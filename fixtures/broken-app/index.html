@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Broken App Benchmark (10+ Intentional Bugs)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #f4f4f5; color: #09090b; }
+    /* Bug: High z-index sticky header occludes overlays */
+    .sticky-header {
+      position: sticky; top: 0; z-index: 500;
+      background: #18181b; color: #fafafa; padding: 14px 16px;
+    }
+    main { padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+    /* Bug 1: Low contrast text (#a1a1aa on #f4f4f5 => ~2.3:1) */
+    .low-contrast { color: #a1a1aa; font-size: 14px; }
+    /* Bug 2: Focus ring suppressed */
+    .no-focus-ring { padding: 10px 14px; background: #1d4ed8; color: #fff; border: none; border-radius: 8px; }
+    .no-focus-ring:focus, .no-focus-ring:focus-visible { outline: none; box-shadow: none; }
+    /* Bug 3: Tiny mobile tap target (16x16) */
+    .tiny-btn { width: 16px; height: 16px; padding: 0; font-size: 10px; border: 1px solid #52525b; background: #fff; }
+    /* Bug 4: Unintentional text overflow clip */
+    .clipped-text { width: 90px; height: 22px; overflow: hidden; white-space: nowrap; font-size: 14px; }
+    /* Bug 5: Sibling text overlap */
+    .overlap-wrap { position: relative; height: 32px; }
+    .overlap-a { position: absolute; left: 0; top: 0; font-size: 14px; }
+    .overlap-b { position: absolute; left: 10px; top: 2px; font-size: 14px; }
+    /* Bug 6: Mobile horizontal scroll */
+    .wide-banner { width: 520px; background: #e4e4e7; padding: 8px; }
+    /* Bug 7: Popover clipped by viewport right edge */
+    .right-anchor { display: flex; justify-content: flex-end; position: relative; }
+    .vp-clip-panel {
+      display: none; position: fixed; right: -60px; top: 120px; width: 220px;
+      background: #ffffff; border: 1px solid #d4d4d8; padding: 12px; z-index: 600;
+    }
+    .vp-clip-panel[data-open] { display: block; }
+    /* Bug 8: Popover clipped by ancestor overflow:hidden */
+    .clip-card { overflow: hidden; position: relative; height: 56px; padding: 8px; background: #fff; border: 1px solid #d4d4d8; }
+    .anc-clip-panel {
+      display: none; position: absolute; top: 40px; left: 8px; width: 200px; height: 110px;
+      background: #ffffff; border: 1px solid #18181b; padding: 10px; z-index: 600;
+    }
+    .anc-clip-panel[data-open] { display: block; }
+    /* Bug 9: Dialog occluded by sticky header (z-index 10 < 500), ignores reduced-motion, no focus trap, Escape doesn't restore focus */
+    .broken-dialog {
+      display: none; position: fixed; top: 8px; left: 20px; width: 280px; padding: 16px;
+      background: #ffffff; border: 1px solid #18181b; z-index: 10;
+      transition: opacity 300ms ease;
+    }
+    .broken-dialog[data-open] { display: block; }
+  </style>
+</head>
+<body>
+  <header class="sticky-header">Broken Benchmark Header</header>
+  <main>
+    <p class="low-contrast" data-kiku-src="fixtures/broken-app/SettingsPage.tsx:6">低コントラスト説明文</p>
+
+    <div>
+      <button id="btn-no-ring" class="no-focus-ring" data-kiku-src="fixtures/broken-app/SettingsPage.tsx:16">フォーカスリング欠落</button>
+      <button id="btn-tiny" class="tiny-btn" aria-label="微小ボタン">x</button>
+    </div>
+
+    <div class="clipped-text">この文字列は幅90pxの枠から意図せずはみ出して切れます</div>
+
+    <div class="overlap-wrap">
+      <span class="overlap-a">重なるテキストA</span>
+      <span class="overlap-b">重なるテキストB</span>
+    </div>
+
+    <div class="wide-banner">固定幅520pxのバナー（モバイル375pxで横スクロール発生）</div>
+
+    <!-- Viewport clipping popover -->
+    <div class="right-anchor" data-role="popover">
+      <button id="vp-pop-trigger" data-slot="trigger" aria-haspopup="true" aria-controls="vp-pop-panel" aria-expanded="false">
+        右端ポップオーバー
+      </button>
+      <div id="vp-pop-panel" data-slot="panel" class="vp-clip-panel">右端から60px見切れるパネル</div>
+    </div>
+
+    <!-- Ancestor overflow:hidden clipping popover -->
+    <div class="clip-card" data-role="popover">
+      <button id="anc-pop-trigger" data-slot="trigger" aria-haspopup="true" aria-controls="anc-pop-panel" aria-expanded="false">
+        親クリップメニュー
+      </button>
+      <div id="anc-pop-panel" data-slot="panel" class="anc-clip-panel">親のoverflow:hiddenで切れるパネル</div>
+    </div>
+
+    <!-- Occluded dialog + no focus move + no trap + no focus restore + reduced-motion ignored -->
+    <div data-role="dialog">
+      <button id="dlg-trigger" data-slot="trigger" aria-haspopup="dialog" aria-controls="broken-dlg" aria-expanded="false" data-kiku-src="fixtures/broken-app/SettingsPage.tsx:33">
+        設定モーダルを開く
+      </button>
+      <div id="broken-dlg" data-slot="panel" role="dialog" aria-modal="true" class="broken-dialog">
+        <h2>モーダル見出し</h2>
+        <button id="dlg-inner-btn">中ボタン</button>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    function wireSimpleToggle(triggerId, panelId, restoreFocusOnEscape) {
+      const tr = document.getElementById(triggerId);
+      const pn = document.getElementById(panelId);
+      tr.addEventListener("click", () => {
+        const open = pn.hasAttribute("data-open");
+        if (open) {
+          pn.removeAttribute("data-open");
+          tr.setAttribute("aria-expanded", "false");
+        } else {
+          pn.setAttribute("data-open", "");
+          tr.setAttribute("aria-expanded", "true");
+        }
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && pn.hasAttribute("data-open")) {
+          pn.removeAttribute("data-open");
+          tr.setAttribute("aria-expanded", "false");
+          if (restoreFocusOnEscape) tr.focus();
+          else document.body.focus();
+        }
+      });
+    }
+    wireSimpleToggle("vp-pop-trigger", "vp-pop-panel", true);
+    wireSimpleToggle("anc-pop-trigger", "anc-pop-panel", true);
+    // Dialog intentionally omits focus move, focus trap, and focus restore
+    wireSimpleToggle("dlg-trigger", "broken-dlg", false);
+  </script>
+</body>
+</html>

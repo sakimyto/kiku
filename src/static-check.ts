@@ -1,0 +1,899 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, relative } from "node:path";
+import ts from "typescript";
+import { contrastRatio, oklchDistance } from "./color.ts";
+import type {
+  AntiHackBaseline,
+  CanonicalState,
+  CompiledContract,
+  DomAdapterKind,
+  InteractionRole,
+  InteractiveTargetEntry,
+  KikuManifest,
+  ReplacementHint,
+  StaticCheckResult,
+  StaticDiagnostic,
+  UnknownContrastEntry,
+} from "./types.ts";
+
+const INLINE_TAGS = new Set(["span", "a", "strong", "em", "code", "label", "small", "b", "i"]);
+
+interface ElementContext {
+  readonly surface: string | "unknown";
+  readonly surfaceLine: number | null;
+  readonly display: "block" | "inline" | "flex" | "grid" | "inline-flex" | "inline-grid" | "unknown";
+  readonly position: "static" | "relative" | "absolute" | "fixed" | "sticky";
+  readonly clipsOverflow: boolean;
+  readonly overflowClipLine: number | null;
+  readonly interactionRole: InteractionRole | null;
+}
+
+interface ParsedClassToken {
+  readonly raw: string;
+  readonly variants: readonly string[];
+  readonly base: string;
+  readonly stateKey: string;
+}
+
+function parseClassToken(raw: string): ParsedClassToken {
+  const parts = raw.split(":");
+  const base = parts[parts.length - 1] ?? raw;
+  const variants = parts.slice(0, -1);
+  return { raw, variants, base, stateKey: variants.join(":") };
+}
+
+function extractClassStringsFromExpr(expr: ts.Expression): {
+  classes: string[];
+  roleCall?: { role: string; variants: Record<string, string>; extraClasses: string[] };
+} {
+  const classes: string[] = [];
+
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+    classes.push(...expr.text.split(/\s+/).filter(Boolean));
+    return { classes };
+  }
+
+  // Literal array: ["a", "b"]
+  if (ts.isArrayLiteralExpression(expr)) {
+    for (const el of expr.elements) {
+      if (ts.isExpression(el)) {
+        classes.push(...extractClassStringsFromExpr(el).classes);
+      }
+    }
+    return { classes };
+  }
+
+  // Simple ternary: cond ? "a" : "b"
+  if (ts.isConditionalExpression(expr)) {
+    classes.push(...extractClassStringsFromExpr(expr.whenTrue).classes);
+    classes.push(...extractClassStringsFromExpr(expr.whenFalse).classes);
+    return { classes };
+  }
+
+  // Stage 3 zero-runtime typed function: kiku("button", { variant: "primary", size: "md" }, "w-full")
+  if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression) && expr.expression.text === "kiku") {
+    const roleArg = expr.arguments[0];
+    const variantArg = expr.arguments[1];
+    const extraArgs = expr.arguments.slice(2);
+    if (roleArg && ts.isStringLiteral(roleArg)) {
+      const variants: Record<string, string> = {};
+      if (variantArg && ts.isObjectLiteralExpression(variantArg)) {
+        for (const prop of variantArg.properties) {
+          if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && ts.isStringLiteral(prop.initializer)) {
+            variants[prop.name.text] = prop.initializer.text;
+          }
+        }
+      }
+      const extraClasses: string[] = [];
+      for (const arg of extraArgs) {
+        extraClasses.push(...extractClassStringsFromExpr(arg).classes);
+      }
+      return { classes: extraClasses, roleCall: { role: roleArg.text, variants, extraClasses } };
+    }
+  }
+
+  return { classes };
+}
+
+function resolvePropertyGroup(base: string): string | null {
+  if (/^p-/.test(base)) return "padding";
+  if (/^px-/.test(base)) return "padding-x";
+  if (/^py-/.test(base)) return "padding-y";
+  if (/^m-/.test(base)) return "margin";
+  if (/^bg-/.test(base)) return "background";
+  if (/^text-(xs|sm|base|lg|xl|2xl|3xl|4xl)$/.test(base)) return "font-size";
+  if (/^text-/.test(base)) return "color";
+  if (/^rounded(-|$)/.test(base)) return "border-radius";
+  if (/^(block|inline|inline-block|flex|inline-flex|grid|inline-grid|hidden)$/.test(base)) {
+    return "display";
+  }
+  if (/^(static|relative|absolute|fixed|sticky)$/.test(base)) return "position";
+  if (/^(z-|layer-)/.test(base)) return "z-index";
+  return null;
+}
+
+function mapPropertyForLock(base: string): string | null {
+  if (/^bg-/.test(base)) return "background";
+  if (/^text-(ink-|surface-|border-|#|[a-z]+-\d)/.test(base)) return "color";
+  if (/^rounded/.test(base)) return "border-radius";
+  if (/^(z-|layer-)/.test(base)) return "layer";
+  if (/^(duration-|ease-|transition|motion-)/.test(base)) return "motion";
+  return null;
+}
+
+function detectImportAdapters(sf: ts.SourceFile): {
+  adapters: Set<DomAdapterKind>;
+  importedSymbolToAdapter: Map<string, { adapter: DomAdapterKind; role?: InteractionRole; slot?: string }>;
+} {
+  const adapters = new Set<DomAdapterKind>(["native"]);
+  const importedSymbolToAdapter = new Map<
+    string,
+    { adapter: DomAdapterKind; role?: InteractionRole; slot?: string }
+  >();
+
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const mod = stmt.moduleSpecifier.text;
+    let adapter: DomAdapterKind | null = null;
+    if (mod.startsWith("@base-ui/")) adapter = "base-ui";
+    else if (mod.startsWith("@radix-ui/")) adapter = "radix";
+    else if (mod.startsWith("@ark-ui/") || mod.startsWith("@zag-js/")) adapter = "ark-zag";
+    if (!adapter) continue;
+
+    adapters.add(adapter);
+    const clause = stmt.importClause;
+    if (!clause) continue;
+    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+      for (const el of clause.namedBindings.elements) {
+        const local = el.name.text;
+        const lower = local.toLowerCase();
+        let role: InteractionRole | undefined;
+        if (lower.includes("dialog")) role = "dialog";
+        else if (lower.includes("popover")) role = "popover";
+        else if (lower.includes("menu") || lower.includes("dropdown")) role = "menu";
+        else if (lower.includes("tabs")) role = "tabs";
+        importedSymbolToAdapter.set(local, { adapter, role });
+      }
+    }
+  }
+
+  return { adapters, importedSymbolToAdapter };
+}
+
+function findBestInkReplacements(
+  contract: CompiledContract,
+  surfaceKey: string,
+  currentInkKey: string,
+  theme: string,
+  requiredRatio: number
+): ReplacementHint[] {
+  const surfaceColor = contract.visual.surfaces[surfaceKey]?.[theme];
+  const currentInkColor = contract.visual.inks[currentInkKey]?.[theme];
+  if (!surfaceColor) return [];
+
+  const candidates: ReplacementHint[] = [];
+  for (const [inkKey, themeMap] of Object.entries(contract.visual.inks)) {
+    const candidateColor = themeMap[theme];
+    if (!candidateColor) continue;
+    const ratio = contrastRatio(candidateColor.rgba, surfaceColor.rgba);
+    if (ratio >= requiredRatio) {
+      const delta = currentInkColor
+        ? oklchDistance(currentInkColor.oklch, candidateColor.oklch)
+        : 0;
+      candidates.push({
+        token: `text-ink-${inkKey}`,
+        ratio,
+        oklchDelta: delta,
+      });
+    }
+  }
+
+  return candidates
+    .sort((a, b) => (a.oklchDelta ?? 0) - (b.oklchDelta ?? 0))
+    .slice(0, 3);
+}
+
+function hasStateCoverage(
+  tokens: readonly ParsedClassToken[],
+  state: CanonicalState
+): boolean {
+  if (state === "default") return true;
+  for (const t of tokens) {
+    const v = t.variants;
+    switch (state) {
+      case "hover":
+        if (v.includes("hover")) return true;
+        break;
+      case "focus-visible":
+        if (v.includes("focus-visible") || v.includes("focus")) return true;
+        break;
+      case "disabled":
+        if (v.includes("disabled") || v.includes("data-[disabled]") || v.includes("aria-disabled")) {
+          return true;
+        }
+        break;
+      case "invalid":
+        if (
+          v.includes("invalid") ||
+          v.includes("aria-invalid") ||
+          v.includes("data-[invalid]") ||
+          v.includes("aria-[invalid=true]")
+        ) {
+          return true;
+        }
+        break;
+      case "open":
+        if (
+          v.includes("open") ||
+          v.includes("data-[open]") ||
+          v.includes("data-[state=open]") ||
+          v.includes("popover-open")
+        ) {
+          return true;
+        }
+        break;
+      case "closing":
+        if (
+          v.includes("data-[ending-style]") ||
+          v.includes("data-[state=closed]") ||
+          v.includes("data-[closed]")
+        ) {
+          return true;
+        }
+        break;
+      case "expanded":
+        if (
+          v.includes("aria-expanded") ||
+          v.includes("data-[popup-open]") ||
+          v.includes("data-[state=open]")
+        ) {
+          return true;
+        }
+        break;
+      case "selected":
+        if (
+          v.includes("aria-selected") ||
+          v.includes("data-[selected]") ||
+          v.includes("data-[state=active]")
+        ) {
+          return true;
+        }
+        break;
+      case "highlighted":
+        if (v.includes("data-[highlighted]") || v.includes("focus-visible") || v.includes("focus")) {
+          return true;
+        }
+        break;
+      default:
+        if (v.includes(state)) return true;
+    }
+  }
+  return false;
+}
+
+export interface StaticCheckOptions {
+  readonly contract: CompiledContract;
+  readonly files: readonly string[];
+  readonly cwd: string;
+  readonly manifestPath?: string;
+  readonly acceptBaseline?: boolean;
+}
+
+export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
+  const start = performance.now();
+  const { contract, files, cwd } = options;
+
+  const diagnostics: StaticDiagnostic[] = [];
+  const interactiveTargets: InteractiveTargetEntry[] = [];
+  const staticUnknownContrastNodes: UnknownContrastEntry[] = [];
+  const detectedAdapters = new Set<DomAdapterKind>(["native"]);
+
+  let unsafeClassCount = 0;
+  let kikuIgnoreCount = 0;
+  let allowOverflowCount = 0;
+
+  for (const filePath of files) {
+    if (!existsSync(filePath)) continue;
+    const sourceText = readFileSync(filePath, "utf8");
+    const relFile = relative(cwd, filePath) || filePath;
+    const sf = ts.createSourceFile(
+      filePath,
+      sourceText,
+      ts.ScriptTarget.Latest,
+      true,
+      filePath.endsWith(".tsx") || filePath.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+    );
+
+    const { adapters, importedSymbolToAdapter } = detectImportAdapters(sf);
+    for (const a of adapters) detectedAdapters.add(a);
+
+    const rootContext: ElementContext = {
+      surface: contract.visual.surfaces["canvas"] ? "canvas" : "unknown",
+      surfaceLine: null,
+      display: "block",
+      position: "static",
+      clipsOverflow: false,
+      overflowClipLine: null,
+      interactionRole: null,
+    };
+
+    const visit = (node: ts.Node, parentCtx: ElementContext) => {
+      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const opening = ts.isJsxElement(node) ? node.openingElement : node;
+        const tagText = opening.tagName.getText(sf);
+        const pos = sf.getLineAndCharacterOfPosition(opening.getStart(sf));
+        const line = pos.line + 1;
+        const col = pos.character + 1;
+        const src = `${relFile}:${line}`;
+
+        const attrs = new Map<string, ts.JsxAttribute>();
+        for (const prop of opening.attributes.properties) {
+          if (ts.isJsxAttribute(prop) && ts.isIdentifier(prop.name)) {
+            attrs.set(prop.name.text, prop);
+          }
+        }
+
+        if (attrs.has("data-kiku-ignore")) kikuIgnoreCount++;
+        if (attrs.has("data-allow-overflow")) allowOverflowCount++;
+
+        const isCustomComponent = /^[A-Z]/.test(tagText);
+        let rawClasses: string[] = [];
+        let roleCall:
+          | { role: string; variants: Record<string, string>; extraClasses: string[] }
+          | undefined;
+
+        const classAttr = attrs.get("className") ?? attrs.get("class");
+        if (classAttr?.initializer) {
+          if (ts.isStringLiteral(classAttr.initializer)) {
+            rawClasses = classAttr.initializer.text.split(/\s+/).filter(Boolean);
+          } else if (
+            ts.isJsxExpression(classAttr.initializer) &&
+            classAttr.initializer.expression
+          ) {
+            const extracted = extractClassStringsFromExpr(classAttr.initializer.expression);
+            rawClasses = extracted.classes;
+            roleCall = extracted.roleCall;
+          }
+        }
+
+        // Expand contract recipe classes when kiku(...) is called
+        let effectiveClasses = [...rawClasses];
+        if (roleCall) {
+          const recipe = contract.roles[roleCall.role];
+          if (recipe) {
+            const recipeClasses: string[] = [...recipe.base];
+            for (const [vk, vv] of Object.entries(roleCall.variants)) {
+              const vClasses = recipe.variants?.[vk]?.[vv];
+              if (vClasses) recipeClasses.push(...vClasses);
+            }
+            // Contract Lock check on extraClasses
+            for (const extra of roleCall.extraClasses) {
+              const parsed = parseClassToken(extra);
+              const prop = mapPropertyForLock(parsed.base);
+              if (prop && recipe.ownedProperties.includes(prop)) {
+                diagnostics.push({
+                  code: "ROLE_PROPERTY_OVERRIDE_FORBIDDEN",
+                  severity: "error",
+                  file: relFile,
+                  line,
+                  col,
+                  message: `kiku("${roleCall.role}") owns "${prop}" and forbids override "${extra}"`,
+                  context: { role: roleCall.role, property: prop, className: extra },
+                });
+              }
+            }
+            effectiveClasses = [...recipeClasses, ...roleCall.extraClasses];
+          }
+        }
+
+        for (const cls of effectiveClasses) {
+          if (cls.startsWith("unsafe-")) unsafeClassCount++;
+        }
+
+        const tokens = effectiveClasses.map(parseClassToken);
+        const baseTokens = tokens.filter((t) => t.variants.length === 0);
+
+        // Determine element's own context
+        let ownSurface: string | "unknown" = isCustomComponent ? "unknown" : parentCtx.surface;
+        let ownSurfaceLine = isCustomComponent ? null : parentCtx.surfaceLine;
+        let ownDisplay: ElementContext["display"] = isCustomComponent
+          ? "unknown"
+          : INLINE_TAGS.has(tagText)
+            ? "inline"
+            : "block";
+        let ownPosition: ElementContext["position"] = "static";
+        let ownClipsOverflow = parentCtx.clipsOverflow;
+        let ownClipLine = parentCtx.overflowClipLine;
+        let ownInk: string | null = null;
+        let ownTextScale: string = "base";
+        let isBold = false;
+
+        // Track conflicting utilities within same stateKey
+        const seenGroups = new Map<string, string>();
+        for (const t of tokens) {
+          const group = resolvePropertyGroup(t.base);
+          if (group) {
+            const key = `${t.stateKey}::${group}`;
+            const prev = seenGroups.get(key);
+            if (prev && prev !== t.raw) {
+              diagnostics.push({
+                code: "CONFLICTING_UTILITY",
+                severity: "error",
+                file: relFile,
+                line,
+                col,
+                message: `Conflicting utilities for "${group}": "${prev}" and "${t.raw}"`,
+                context: { group, first: prev, second: t.raw },
+              });
+            } else {
+              seenGroups.set(key, t.raw);
+            }
+          }
+        }
+
+        for (const t of baseTokens) {
+          const b = t.base;
+
+          // Color role misuse checks
+          if (b.startsWith("bg-ink-") || b.startsWith("bg-border-")) {
+            diagnostics.push({
+              code: "COLOR_ROLE_MISUSE",
+              severity: "error",
+              file: relFile,
+              line,
+              col,
+              message: `Background cannot use non-surface token "${b}"`,
+              allowedReplacements: Object.keys(contract.visual.surfaces)
+                .slice(0, 3)
+                .map((s) => ({ token: `bg-surface-${s}` })),
+            });
+          } else if (b.startsWith("text-surface-")) {
+            diagnostics.push({
+              code: "COLOR_ROLE_MISUSE",
+              severity: "error",
+              file: relFile,
+              line,
+              col,
+              message: `Text cannot use surface token "${b}"`,
+              allowedReplacements: Object.keys(contract.visual.inks)
+                .slice(0, 3)
+                .map((i) => ({ token: `text-ink-${i}` })),
+            });
+          }
+
+          if (b.startsWith("bg-surface-")) {
+            const surf = b.slice("bg-surface-".length);
+            if (contract.visual.surfaces[surf]) {
+              ownSurface = surf;
+              ownSurfaceLine = line;
+            }
+          } else if (b.startsWith("text-ink-")) {
+            const ink = b.slice("text-ink-".length);
+            if (contract.visual.inks[ink]) {
+              ownInk = ink;
+            }
+          } else if (b.startsWith("text-")) {
+            const scale = b.slice("text-".length);
+            if (contract.visual.typeScale[scale]) {
+              ownTextScale = scale;
+            }
+          }
+
+          if (b === "font-bold" || b === "font-semibold") isBold = true;
+
+          if (b === "flex") ownDisplay = "flex";
+          else if (b === "inline-flex") ownDisplay = "inline-flex";
+          else if (b === "grid") ownDisplay = "grid";
+          else if (b === "inline-grid") ownDisplay = "inline-grid";
+          else if (b === "block" || b === "inline-block") ownDisplay = "block";
+          else if (b === "inline") ownDisplay = "inline";
+
+          if (b === "relative" || b === "absolute" || b === "fixed" || b === "sticky") {
+            ownPosition = b;
+          }
+
+          if (b === "overflow-hidden" || b === "overflow-clip") {
+            ownClipsOverflow = true;
+            ownClipLine = line;
+          }
+        }
+
+        // 1. Contextual contrast check (same element + same-file direct parent)
+        if (ownInk) {
+          if (ownSurface === "unknown") {
+            staticUnknownContrastNodes.push({
+              src,
+              inkToken: ownInk,
+              textScale: ownTextScale,
+              reason: "cross-component-boundary",
+            });
+          } else {
+            const scaleInfo = contract.visual.typeScale[ownTextScale];
+            const isLarge =
+              (scaleInfo?.isLargeText ?? false) ||
+              ((scaleInfo?.fontSizePx ?? 16) >= 18.66 && isBold);
+            const required = isLarge
+              ? contract.visual.contrast.largeTextMin
+              : contract.visual.contrast.normalTextMin;
+
+            for (const theme of contract.visual.themes) {
+              const bg = contract.visual.surfaces[ownSurface]?.[theme];
+              const fg = contract.visual.inks[ownInk]?.[theme];
+              if (!bg || !fg) continue;
+              const ratio = contrastRatio(fg.rgba, bg.rgba);
+              if (ratio < required) {
+                diagnostics.push({
+                  code: "TREE_CONTRAST_FAIL",
+                  severity: "error",
+                  file: relFile,
+                  line,
+                  col,
+                  theme,
+                  message: `Contrast ratio ${ratio}:1 for text-ink-${ownInk} on bg-surface-${ownSurface} (${theme}) is below ${required}:1`,
+                  context: {
+                    inheritedSurface: `surface.${ownSurface} (${bg.raw})`,
+                    surfaceSourceLine: ownSurfaceLine,
+                    ink: `ink.${ownInk} (${fg.raw})`,
+                    textScale: ownTextScale,
+                  },
+                  measured: { ratio, required },
+                  allowedReplacements: findBestInkReplacements(
+                    contract,
+                    ownSurface,
+                    ownInk,
+                    theme,
+                    required
+                  ),
+                });
+              }
+            }
+          }
+        }
+
+        // 2. Invalid CSS inert properties & direct-parent dependencies
+        for (const t of baseTokens) {
+          const b = t.base;
+
+          if (ownDisplay === "inline" && (/^(w|h|min-w|max-w|my|mt|mb)-/.test(b))) {
+            diagnostics.push({
+              code: "INVALID_CSS_INERT_PROP",
+              severity: "error",
+              file: relFile,
+              line,
+              col,
+              message: `Utility "${b}" has no effect on inline element <${tagText}>`,
+              allowedReplacements: [{ token: "inline-block", reason: "enable box sizing" }],
+            });
+          }
+
+          if (
+            ownDisplay !== "flex" &&
+            ownDisplay !== "inline-flex" &&
+            ownDisplay !== "grid" &&
+            ownDisplay !== "inline-grid" &&
+            /^(gap|gap-x|gap-y|justify-|items-|content-)/.test(b)
+          ) {
+            diagnostics.push({
+              code: "INVALID_CSS_INERT_PROP",
+              severity: "error",
+              file: relFile,
+              line,
+              col,
+              message: `Layout utility "${b}" requires flex or grid display`,
+              allowedReplacements: [{ token: "flex" }, { token: "grid" }],
+            });
+          }
+
+          if (
+            ownPosition === "static" &&
+            /^(top|right|bottom|left|inset|z-|layer-)/.test(b)
+          ) {
+            diagnostics.push({
+              code: "INVALID_CSS_INERT_PROP",
+              severity: "error",
+              file: relFile,
+              line,
+              col,
+              message: `Position utility "${b}" has no effect on static element`,
+              allowedReplacements: [{ token: "relative" }],
+            });
+          }
+
+          if (
+            parentCtx.display !== "flex" &&
+            parentCtx.display !== "inline-flex" &&
+            parentCtx.display !== "unknown" &&
+            /^(flex-1|flex-auto|flex-initial|flex-none|grow|shrink)/.test(b)
+          ) {
+            diagnostics.push({
+              code: "INVALID_PARENT_DEPENDENCY",
+              severity: "error",
+              file: relFile,
+              line,
+              col,
+              message: `Flex child utility "${b}" requires a flex parent`,
+            });
+          }
+
+          if (
+            parentCtx.display !== "grid" &&
+            parentCtx.display !== "inline-grid" &&
+            parentCtx.display !== "unknown" &&
+            /^(col-span-|row-span-|col-start-|row-start-)/.test(b)
+          ) {
+            diagnostics.push({
+              code: "INVALID_PARENT_DEPENDENCY",
+              severity: "error",
+              file: relFile,
+              line,
+              col,
+              message: `Grid child utility "${b}" requires a grid parent`,
+            });
+          }
+
+          // Raw z-index forbidden
+          if (/^z-(\d+|\[.+\])$/.test(b)) {
+            diagnostics.push({
+              code: "RAW_ZINDEX_FORBIDDEN",
+              severity: "error",
+              file: relFile,
+              line,
+              col,
+              message: `Raw z-index "${b}" is forbidden; use a contract layer token`,
+              allowedReplacements: contract.layers.order.map((l) => ({ token: `layer-${l}` })),
+            });
+          }
+        }
+
+        // 3. Implicit & explicit interaction role detection (Anti-Hack fixed roles)
+        let role: InteractionRole | null = null;
+        let slot = "root";
+        let adapter: DomAdapterKind = "native";
+
+        const dataRoleAttr = attrs.get("data-role")?.initializer;
+        const dataSlotAttr = attrs.get("data-slot")?.initializer;
+        if (roleCall && roleCall.role in contract.interactions) {
+          role = roleCall.role as InteractionRole;
+        } else if (dataRoleAttr && ts.isStringLiteral(dataRoleAttr) && dataRoleAttr.text in contract.interactions) {
+          role = dataRoleAttr.text as InteractionRole;
+        }
+        if (dataSlotAttr && ts.isStringLiteral(dataSlotAttr)) {
+          slot = dataSlotAttr.text;
+          if (!role && parentCtx.interactionRole) {
+            role = parentCtx.interactionRole;
+          }
+        }
+
+        // Native HTML implicit role detection (cannot be bypassed by deleting data-role)
+        if (!role) {
+          const rootTag = tagText.split(".")[0]!;
+          const imp = importedSymbolToAdapter.get(rootTag);
+          if (imp) {
+            adapter = imp.adapter;
+            role = imp.role ?? null;
+            const sub = tagText.split(".")[1]?.toLowerCase();
+            if (sub === "trigger") slot = "trigger";
+            else if (sub === "popup" || sub === "content") slot = "panel";
+            else if (sub === "backdrop") slot = "backdrop";
+            else if (sub === "close") slot = "close";
+            else if (sub === "title") slot = "title";
+            else if (sub === "item") slot = "item";
+            else if (sub === "tab") slot = "tab";
+            else if (sub === "list") slot = "list";
+          } else if (tagText === "button") {
+            if (attrs.has("commandfor") && attrs.has("command")) {
+              const cmdInit = attrs.get("command")?.initializer;
+              const cmd = cmdInit && ts.isStringLiteral(cmdInit) ? cmdInit.text : "";
+              if (cmd === "show-modal") {
+                role = "dialog";
+                slot = "trigger";
+              } else if (cmd.includes("popover")) {
+                role = "popover";
+                slot = "trigger";
+              } else {
+                role = "button";
+                slot = "root";
+              }
+            } else if (attrs.has("popovertarget")) {
+              role = "popover";
+              slot = "trigger";
+            } else {
+              role = "button";
+              slot = "root";
+            }
+          } else if (tagText === "input" || tagText === "select" || tagText === "textarea") {
+            role = "input";
+            slot = "root";
+          } else if (tagText === "dialog") {
+            role = "dialog";
+            slot = "panel";
+          } else if (attrs.has("popover")) {
+            role = "popover";
+            slot = "panel";
+          }
+        }
+
+        if (role && !attrs.has("data-kiku-ignore")) {
+          const spec = contract.interactions[role];
+          interactiveTargets.push({
+            id: `${role}:${slot}:${interactiveTargets.length + 1}`,
+            src,
+            role,
+            slot,
+            adapter,
+            invariants: spec.invariants,
+          });
+
+          const slotSpec = spec.slots[slot];
+          if (slotSpec) {
+            for (const reqState of slotSpec.requiredStyleStates) {
+              if (!hasStateCoverage(tokens, reqState)) {
+                diagnostics.push({
+                  code: "MISSING_INTERACTION_STATE",
+                  severity: "error",
+                  file: relFile,
+                  line,
+                  col,
+                  message: `Missing required "${reqState}" style on ${role}.${slot} (<${tagText}>)`,
+                  context: { role, slot, missingState: reqState },
+                });
+              }
+            }
+
+            if (
+              slotSpec.forbiddenAncestorOverflowHidden &&
+              parentCtx.clipsOverflow &&
+              ownPosition !== "fixed"
+            ) {
+              diagnostics.push({
+                code: "STATIC_CLIP_RISK",
+                severity: "error",
+                file: relFile,
+                line,
+                col,
+                message: `${role}.${slot} sits inside overflow-hidden ancestor (line ${parentCtx.overflowClipLine})`,
+                context: { ancestorClipLine: parentCtx.overflowClipLine },
+              });
+            }
+          }
+        }
+
+        if (ownPosition === "sticky" && parentCtx.clipsOverflow) {
+          diagnostics.push({
+            code: "STATIC_CLIP_RISK",
+            severity: "error",
+            file: relFile,
+            line,
+            col,
+            message: `sticky element sits inside overflow-hidden ancestor (line ${parentCtx.overflowClipLine})`,
+          });
+        }
+
+        const nextCtx: ElementContext = {
+          surface: ownSurface,
+          surfaceLine: ownSurfaceLine,
+          display: ownDisplay,
+          position: ownPosition,
+          clipsOverflow: ownClipsOverflow,
+          overflowClipLine: ownClipLine,
+          interactionRole: role ?? parentCtx.interactionRole,
+        };
+
+        if (ts.isJsxElement(node)) {
+          for (const child of node.children) {
+            visit(child, nextCtx);
+          }
+        }
+        return;
+      }
+
+      ts.forEachChild(node, (child) => visit(child, parentCtx));
+    };
+
+    visit(sf, rootContext);
+  }
+
+  const currentBaseline: AntiHackBaseline = {
+    widgetCount: interactiveTargets.length,
+    unsafeClassCount,
+    kikuIgnoreCount,
+    allowOverflowCount,
+  };
+
+  // Anti-hack regression check against prior manifest
+  if (options.manifestPath && existsSync(options.manifestPath) && !options.acceptBaseline) {
+    try {
+      const prev = JSON.parse(readFileSync(options.manifestPath, "utf8")) as KikuManifest;
+      const pb = prev.antiHackBaseline;
+      if (pb) {
+        if (currentBaseline.unsafeClassCount > pb.unsafeClassCount) {
+          diagnostics.push({
+            code: "ANTI_HACK_REGRESSION",
+            severity: "error",
+            file: options.manifestPath,
+            line: 1,
+            col: 1,
+            message: `unsafe-* class count increased from ${pb.unsafeClassCount} to ${currentBaseline.unsafeClassCount}`,
+            measured: { previous: pb.unsafeClassCount, current: currentBaseline.unsafeClassCount },
+          });
+        }
+        if (currentBaseline.kikuIgnoreCount > pb.kikuIgnoreCount) {
+          diagnostics.push({
+            code: "ANTI_HACK_REGRESSION",
+            severity: "error",
+            file: options.manifestPath,
+            line: 1,
+            col: 1,
+            message: `data-kiku-ignore count increased from ${pb.kikuIgnoreCount} to ${currentBaseline.kikuIgnoreCount}`,
+            measured: { previous: pb.kikuIgnoreCount, current: currentBaseline.kikuIgnoreCount },
+          });
+        }
+        if (currentBaseline.allowOverflowCount > pb.allowOverflowCount) {
+          diagnostics.push({
+            code: "ANTI_HACK_REGRESSION",
+            severity: "error",
+            file: options.manifestPath,
+            line: 1,
+            col: 1,
+            message: `data-allow-overflow count increased from ${pb.allowOverflowCount} to ${currentBaseline.allowOverflowCount}`,
+            measured: {
+              previous: pb.allowOverflowCount,
+              current: currentBaseline.allowOverflowCount,
+            },
+          });
+        }
+        if (currentBaseline.widgetCount < pb.widgetCount) {
+          diagnostics.push({
+            code: "ANTI_HACK_REGRESSION",
+            severity: "error",
+            file: options.manifestPath,
+            line: 1,
+            col: 1,
+            message: `Interactive target count dropped from ${pb.widgetCount} to ${currentBaseline.widgetCount} without --accept-baseline`,
+            measured: { previous: pb.widgetCount, current: currentBaseline.widgetCount },
+          });
+        }
+      }
+    } catch {
+      // Ignore corrupt prior manifest
+    }
+  }
+
+  const manifest: KikuManifest = {
+    version: 1,
+    contractHash: contract.contractHash,
+    adapters: Array.from(detectedAdapters),
+    interactiveTargets,
+    staticUnknownContrastNodes,
+    antiHackBaseline: currentBaseline,
+  };
+
+  if (options.manifestPath) {
+    mkdirSync(dirname(options.manifestPath), { recursive: true });
+    // Preserve previous antiHackBaseline unless acceptBaseline or first write so subsequent runs still catch regressions
+    let baselineToStore = currentBaseline;
+    if (existsSync(options.manifestPath) && !options.acceptBaseline) {
+      try {
+        const prev = JSON.parse(readFileSync(options.manifestPath, "utf8")) as KikuManifest;
+        if (prev.antiHackBaseline) baselineToStore = prev.antiHackBaseline;
+      } catch {
+        // use currentBaseline
+      }
+    }
+    const storedManifest: KikuManifest = {
+      ...manifest,
+      antiHackBaseline: baselineToStore,
+    };
+    writeFileSync(options.manifestPath, JSON.stringify(storedManifest, null, 2));
+  }
+
+  const errorCount = diagnostics.filter((d) => d.severity === "error").length;
+
+  return {
+    passed: errorCount === 0,
+    durationMs: Number((performance.now() - start).toFixed(2)),
+    filesScanned: files.length,
+    diagnostics,
+    manifest,
+  };
+}

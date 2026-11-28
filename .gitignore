@@ -1,0 +1,5 @@
+node_modules/
+.kiku/
+dist/
+*.log
+.DS_Store

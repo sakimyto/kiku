@@ -1,0 +1,26 @@
+{
+  "name": "kiku",
+  "version": "0.1.0-phase0",
+  "description": "Contract-driven UI compiler and live state verifier that eliminates Tailwind utility soup and broken interactive states.",
+  "type": "module",
+  "bin": {
+    "kiku": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./ui": "./src/ui.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "bench": "bun run scripts/benchmark.ts",
+    "kiku": "bun run src/cli.ts"
+  },
+  "dependencies": {
+    "playwright-core": "^1.59.0",
+    "typescript": "^5.8.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  }
+}

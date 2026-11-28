@@ -1,0 +1,204 @@
+import { KikuOracleEngine } from "./oracle.ts";
+
+export interface McpRequest {
+  jsonrpc: "2.0";
+  id?: string | number | null;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export interface McpResponse {
+  jsonrpc: "2.0";
+  id: string | number | null;
+  result?: unknown;
+  error?: { code: number; message: string };
+}
+
+export const KIKU_MCP_TOOLS = [
+  {
+    name: "kiku_verify",
+    description:
+      "Run deterministic zero-test state-crawl UI verification against a URL and return KikuOracleReport JSON.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        viewports: { type: "array", items: { type: "string" } },
+        manifestPath: { type: "string" },
+        storageStatePath: { type: "string" },
+        mode: { type: "string", enum: ["route", "component"] },
+        blockMutations: { type: "string", enum: ["probe-only", "always"] },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "kiku_probe_widget",
+    description:
+      "Re-verify a single interactive widget by trigger selector for fast (<500ms) self-repair loops.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        triggerSelector: { type: "string" },
+        viewport: { type: "string" },
+        storageStatePath: { type: "string" },
+      },
+      required: ["url", "triggerSelector"],
+    },
+  },
+  {
+    name: "kiku_inspect_violation",
+    description: "Inspect detailed diagnostics and fix hints for a cached violationId.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        violationId: { type: "string" },
+      },
+      required: ["violationId"],
+    },
+  },
+] as const;
+
+export async function handleMcpRequest(
+  engine: KikuOracleEngine,
+  req: McpRequest
+): Promise<McpResponse> {
+  const id = req.id ?? null;
+
+  if (req.method === "initialize") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: "2024-11-05",
+        serverInfo: { name: "kiku-mcp", version: "0.1.0-phase0" },
+        capabilities: { tools: {} },
+      },
+    };
+  }
+
+  if (req.method === "tools/list") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: { tools: KIKU_MCP_TOOLS },
+    };
+  }
+
+  if (req.method === "tools/call") {
+    const name = String(req.params?.["name"] ?? "");
+    const args = (req.params?.["arguments"] ?? {}) as Record<string, unknown>;
+
+    try {
+      if (name === "kiku_verify") {
+        const report = await engine.verify({
+          url: String(args["url"]),
+          viewports: Array.isArray(args["viewports"])
+            ? args["viewports"].map(String)
+            : undefined,
+          manifestPath: args["manifestPath"] ? String(args["manifestPath"]) : undefined,
+          storageStatePath: args["storageStatePath"] ? String(args["storageStatePath"]) : undefined,
+          mode: args["mode"] === "component" ? "component" : "route",
+          blockMutations: args["blockMutations"] === "always" ? "always" : "probe-only",
+        });
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: JSON.stringify(report) }],
+            structuredContent: report,
+          },
+        };
+      }
+
+      if (name === "kiku_probe_widget") {
+        const report = await engine.verify({
+          url: String(args["url"]),
+          viewports: args["viewport"] ? [String(args["viewport"])] : ["1280x800"],
+          targetSelector: String(args["triggerSelector"]),
+          storageStatePath: args["storageStatePath"] ? String(args["storageStatePath"]) : undefined,
+          timeoutBudgetMs: 1000,
+        });
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: JSON.stringify(report) }],
+            structuredContent: report,
+          },
+        };
+      }
+
+      if (name === "kiku_inspect_violation") {
+        const v = engine.getCachedViolation(String(args["violationId"]));
+        if (!v) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: `Unknown violationId: ${String(args["violationId"])}` },
+          };
+        }
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: JSON.stringify(v) }],
+            structuredContent: v,
+          },
+        };
+      }
+
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: `Unknown tool: ${name}` },
+      };
+    } catch (err) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
+      };
+    }
+  }
+
+  return {
+    jsonrpc: "2.0",
+    id,
+    error: { code: -32601, message: `Unknown method: ${req.method}` },
+  };
+}
+
+export async function startMcpStdioServer(): Promise<void> {
+  const engine = new KikuOracleEngine();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  process.stdin.on("data", async (chunk: Buffer) => {
+    buffer += decoder.decode(chunk, { stream: true });
+    let nlIdx: number;
+    while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+      const line = buffer.slice(0, nlIdx).trim();
+      buffer = buffer.slice(nlIdx + 1);
+      if (!line) continue;
+      try {
+        const req = JSON.parse(line) as McpRequest;
+        const res = await handleMcpRequest(engine, req);
+        process.stdout.write(JSON.stringify(res) + "\n");
+      } catch (err) {
+        const errRes: McpResponse = {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: err instanceof Error ? err.message : "Parse error" },
+        };
+        process.stdout.write(JSON.stringify(errRes) + "\n");
+      }
+    }
+  });
+
+  process.on("SIGINT", async () => {
+    await engine.close();
+    process.exit(0);
+  });
+}

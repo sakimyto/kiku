@@ -1,0 +1,322 @@
+type Brand<T, B extends string> = T & { readonly __brand: B };
+
+export type SurfaceTokenId = Brand<string, "SurfaceTokenId">;
+export type InkTokenId = Brand<string, "InkTokenId">;
+export type BorderTokenId = Brand<string, "BorderTokenId">;
+export type SpaceTokenId = Brand<string, "SpaceTokenId">;
+export type RadiusTokenId = Brand<string, "RadiusTokenId">;
+export type TypeScaleId = Brand<string, "TypeScaleId">;
+export type ThemeId = Brand<string, "ThemeId">;
+export type LayerName = Brand<string, "LayerName">;
+export type MotionTokenId = Brand<string, "MotionTokenId">;
+
+export interface RgbaColor {
+  readonly r: number; // 0..255
+  readonly g: number; // 0..255
+  readonly b: number; // 0..255
+  readonly a: number; // 0..1
+}
+
+export interface NormalizedColor {
+  readonly raw: string;
+  readonly rgba: RgbaColor;
+  readonly oklch: readonly [l: number, c: number, h: number, alpha: number];
+  readonly relativeLuminance: number;
+}
+
+export interface VisualContract {
+  readonly themes: readonly ThemeId[];
+  readonly surfaces: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
+  readonly inks: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
+  readonly borders: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
+  readonly space: Readonly<Record<string, number>>;
+  readonly radius: Readonly<Record<string, number>>;
+  readonly typeScale: Readonly<
+    Record<
+      string,
+      {
+        readonly fontSizePx: number;
+        readonly lineHeight: number;
+        readonly isLargeText: boolean;
+      }
+    >
+  >;
+  readonly contrast: {
+    readonly normalTextMin: number;
+    readonly largeTextMin: number;
+    readonly uiComponentMin: number;
+  };
+}
+
+export interface LayerContract {
+  readonly order: readonly LayerName[];
+}
+
+export type SafeAnimProp =
+  | "opacity"
+  | "transform"
+  | "color"
+  | "background-color"
+  | "border-color";
+
+export interface MotionSpec {
+  readonly durationMs: number;
+  readonly easing: readonly [number, number, number, number];
+  readonly properties: readonly SafeAnimProp[];
+}
+
+export interface MotionContract {
+  readonly tokens: Readonly<Record<string, MotionSpec>>;
+  readonly reducedMotion: "instant" | "opacity-only";
+}
+
+export type InvariantId =
+  | "panel-within-viewport"
+  | "panel-not-clipped-by-ancestor-overflow"
+  | "panel-above-backdrop-layer"
+  | "focus-moves-inside-panel-on-open"
+  | "escape-closes-and-restores-focus"
+  | "focus-ring-visible"
+  | "reduced-motion-respected"
+  | "tap-target-min-size"
+  | "computed-contrast-aa"
+  | "no-unintended-overlap"
+  | "no-horizontal-scroll"
+  | "no-text-clip"
+  | "no-anti-hack-regression";
+
+export type ViolationCode =
+  | "VIEWPORT_CLIPPING"
+  | "ANCESTOR_CLIPPING"
+  | "OVERLAY_OCCLUDED"
+  | "FOCUS_NOT_MOVED_IN"
+  | "FOCUS_TRAP_ESCAPE"
+  | "ESCAPE_NOT_CLOSED"
+  | "FOCUS_NOT_RESTORED"
+  | "FOCUS_RING_INVISIBLE"
+  | "REDUCED_MOTION_IGNORED"
+  | "TAP_TARGET_TOO_SMALL"
+  | "COMPUTED_CONTRAST_FAIL"
+  | "ELEMENT_OVERLAP"
+  | "HORIZONTAL_SCROLL"
+  | "TEXT_OVERFLOW_CLIP"
+  | "ANTI_HACK_REGRESSION";
+
+export const INVARIANT_TO_VIOLATIONS = {
+  "panel-within-viewport": ["VIEWPORT_CLIPPING"],
+  "panel-not-clipped-by-ancestor-overflow": ["ANCESTOR_CLIPPING"],
+  "panel-above-backdrop-layer": ["OVERLAY_OCCLUDED"],
+  "focus-moves-inside-panel-on-open": ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"],
+  "escape-closes-and-restores-focus": ["ESCAPE_NOT_CLOSED", "FOCUS_NOT_RESTORED"],
+  "focus-ring-visible": ["FOCUS_RING_INVISIBLE"],
+  "reduced-motion-respected": ["REDUCED_MOTION_IGNORED"],
+  "tap-target-min-size": ["TAP_TARGET_TOO_SMALL"],
+  "computed-contrast-aa": ["COMPUTED_CONTRAST_FAIL"],
+  "no-unintended-overlap": ["ELEMENT_OVERLAP"],
+  "no-horizontal-scroll": ["HORIZONTAL_SCROLL"],
+  "no-text-clip": ["TEXT_OVERFLOW_CLIP"],
+  "no-anti-hack-regression": ["ANTI_HACK_REGRESSION"],
+} as const satisfies Record<InvariantId, readonly ViolationCode[]>;
+
+export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>> = {
+  VIEWPORT_CLIPPING: "panel-within-viewport",
+  ANCESTOR_CLIPPING: "panel-not-clipped-by-ancestor-overflow",
+  OVERLAY_OCCLUDED: "panel-above-backdrop-layer",
+  FOCUS_NOT_MOVED_IN: "focus-moves-inside-panel-on-open",
+  FOCUS_TRAP_ESCAPE: "focus-moves-inside-panel-on-open",
+  ESCAPE_NOT_CLOSED: "escape-closes-and-restores-focus",
+  FOCUS_NOT_RESTORED: "escape-closes-and-restores-focus",
+  FOCUS_RING_INVISIBLE: "focus-ring-visible",
+  REDUCED_MOTION_IGNORED: "reduced-motion-respected",
+  TAP_TARGET_TOO_SMALL: "tap-target-min-size",
+  COMPUTED_CONTRAST_FAIL: "computed-contrast-aa",
+  ELEMENT_OVERLAP: "no-unintended-overlap",
+  HORIZONTAL_SCROLL: "no-horizontal-scroll",
+  TEXT_OVERFLOW_CLIP: "no-text-clip",
+  ANTI_HACK_REGRESSION: "no-anti-hack-regression",
+};
+
+export type InteractionRole = "button" | "input" | "dialog" | "popover" | "tabs" | "menu";
+
+export type CanonicalState =
+  | "default"
+  | "hover"
+  | "active"
+  | "focus-visible"
+  | "disabled"
+  | "invalid"
+  | "loading"
+  | "closed"
+  | "opening"
+  | "open"
+  | "closing"
+  | "expanded"
+  | "selected"
+  | "highlighted";
+
+export type DomAdapterKind = "native" | "base-ui" | "radix" | "ark-zag";
+
+export interface SlotContract {
+  readonly required: boolean;
+  readonly requiredStyleStates: readonly CanonicalState[];
+  readonly requiredLayer?: string;
+  readonly forbiddenAncestorOverflowHidden?: boolean;
+}
+
+export interface InteractionSpec {
+  readonly role: InteractionRole;
+  readonly states: readonly CanonicalState[];
+  readonly transitions: Readonly<Partial<Record<CanonicalState, readonly CanonicalState[]>>>;
+  readonly slots: Readonly<Record<string, SlotContract>>;
+  readonly invariants: readonly InvariantId[];
+}
+
+export interface RoleRecipe {
+  readonly base: readonly string[];
+  readonly variants?: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>;
+  readonly ownedProperties: readonly string[];
+}
+
+export interface CompiledContract {
+  readonly version: 1;
+  readonly contractHash: string;
+  readonly visual: VisualContract;
+  readonly layers: LayerContract;
+  readonly motion: MotionContract;
+  readonly interactions: Readonly<Record<InteractionRole, InteractionSpec>>;
+  readonly domAdapters: Readonly<
+    Record<DomAdapterKind, Readonly<Partial<Record<CanonicalState, string>>>>
+  >;
+  readonly roles: Readonly<Record<string, RoleRecipe>>;
+}
+
+export type StaticDiagnosticCode =
+  | "TREE_CONTRAST_FAIL"
+  | "COLOR_ROLE_MISUSE"
+  | "INVALID_CSS_INERT_PROP"
+  | "INVALID_PARENT_DEPENDENCY"
+  | "STATIC_CLIP_RISK"
+  | "CONFLICTING_UTILITY"
+  | "MISSING_INTERACTION_STATE"
+  | "RAW_ZINDEX_FORBIDDEN"
+  | "ROLE_PROPERTY_OVERRIDE_FORBIDDEN"
+  | "ANTI_HACK_REGRESSION";
+
+export interface ReplacementHint {
+  readonly token: string;
+  readonly ratio?: number;
+  readonly oklchDelta?: number;
+  readonly reason?: string;
+}
+
+export interface StaticDiagnostic {
+  readonly code: StaticDiagnosticCode;
+  readonly severity: "error" | "warn";
+  readonly file: string;
+  readonly line: number;
+  readonly col: number;
+  readonly theme?: string;
+  readonly message: string;
+  readonly context?: Record<string, unknown>;
+  readonly measured?: Record<string, number | string>;
+  readonly allowedReplacements?: readonly ReplacementHint[];
+}
+
+export interface InteractiveTargetEntry {
+  readonly id: string;
+  readonly src: string;
+  readonly role: InteractionRole;
+  readonly slot: string;
+  readonly adapter: DomAdapterKind;
+  readonly invariants: readonly InvariantId[];
+}
+
+export interface UnknownContrastEntry {
+  readonly src: string;
+  readonly inkToken: string;
+  readonly textScale: string;
+  readonly reason: "cross-component-boundary" | "dynamic-surface" | "complex-background";
+}
+
+export interface AntiHackBaseline {
+  readonly widgetCount: number;
+  readonly unsafeClassCount: number;
+  readonly kikuIgnoreCount: number;
+  readonly allowOverflowCount: number;
+}
+
+export interface KikuManifest {
+  readonly version: 1;
+  readonly contractHash: string;
+  readonly adapters: readonly DomAdapterKind[];
+  readonly interactiveTargets: readonly InteractiveTargetEntry[];
+  readonly staticUnknownContrastNodes: readonly UnknownContrastEntry[];
+  readonly antiHackBaseline: AntiHackBaseline;
+}
+
+export interface StaticCheckResult {
+  readonly passed: boolean;
+  readonly durationMs: number;
+  readonly filesScanned: number;
+  readonly diagnostics: readonly StaticDiagnostic[];
+  readonly manifest: KikuManifest;
+}
+
+export interface OracleViolation {
+  readonly id: string;
+  readonly severity: "error" | "warn";
+  readonly invariantId: InvariantId;
+  readonly code: ViolationCode;
+  readonly viewport: string;
+  readonly statePath: readonly string[];
+  readonly target: {
+    readonly selector: string;
+    readonly role: string | null;
+    readonly textPreview: string | null;
+    readonly sourceHint: string | null;
+    readonly classes: readonly string[];
+  };
+  readonly measured: Record<string, number | string>;
+  readonly occurrences: number;
+  readonly fixHint: {
+    readonly cause: string;
+    readonly suggestedActions: readonly string[];
+  };
+}
+
+export interface KikuOracleReport {
+  readonly schemaVersion: "1.0";
+  readonly url: string;
+  readonly mode: "route" | "component";
+  readonly durationMs: number;
+  readonly partial: boolean;
+  readonly summary: {
+    readonly passed: boolean;
+    readonly errorCount: number;
+    readonly warningCount: number;
+    readonly widgetsDiscovered: number;
+    readonly manifestWidgetsExpected: number | null;
+    readonly statesExplored: number;
+    readonly suppressedCount: number;
+    readonly skippedComplexBackgroundCount: number;
+  };
+  readonly violations: readonly OracleViolation[];
+}
+
+export interface ContractInput {
+  readonly layers?: readonly string[];
+  readonly motion?: {
+    readonly tokens?: Readonly<Record<string, MotionSpec>>;
+    readonly reducedMotion?: "instant" | "opacity-only";
+  };
+  readonly contrast?: Partial<VisualContract["contrast"]>;
+  readonly surfaces?: Readonly<Record<string, string | Readonly<Record<string, string>>>>;
+  readonly inks?: Readonly<Record<string, string | Readonly<Record<string, string>>>>;
+  readonly borders?: Readonly<Record<string, string | Readonly<Record<string, string>>>>;
+  readonly interactions?: Partial<Record<InteractionRole, Partial<InteractionSpec>>>;
+  readonly roles?: Readonly<Record<string, RoleRecipe>>;
+}
+
+export function defineContract(input: ContractInput): ContractInput {
+  return input;
+}

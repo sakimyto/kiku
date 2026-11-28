@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Clean Realistic App (False-Positive Stress Test)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #09090b; }
+    header { position: sticky; top: 0; z-index: 10; background: #18181b; color: #fafafa; padding: 12px 16px; }
+    main { padding: 16px; display: flex; flex-direction: column; gap: 16px; max-width: 100%; }
+    button, input, a { font-size: 14px; }
+    button, input { min-height: 44px; min-width: 44px; }
+    button:focus-visible, input:focus-visible, a:focus-visible {
+      outline: 2px solid #1d4ed8; outline-offset: 2px;
+    }
+    .primary-btn { background: #1d4ed8; color: #ffffff; border: none; border-radius: 8px; padding: 10px 16px; cursor: pointer; }
+
+    /* Realistic FP trap 1: Input with inner clear button in right padding */
+    .search-box { position: relative; width: 100%; max-width: 320px; }
+    .search-input { width: 100%; padding: 10px 48px 10px 12px; border: 1px solid #d4d4d8; border-radius: 8px; background: #fff; color: #09090b; }
+    .clear-btn {
+      position: absolute; right: 2px; top: 0; height: 44px; width: 44px;
+      border: none; background: transparent; color: #3f3f46; cursor: pointer;
+    }
+
+    /* Realistic FP trap 2: Avatar with decorative status badge (pointer-events: none, non-text) */
+    .avatar-wrap { position: relative; width: 48px; height: 48px; }
+    .avatar-circle { width: 48px; height: 48px; border-radius: 9999px; background: #e4e4e7; display: flex; align-items: center; justify-content: center; font-weight: 600; color: #09090b; }
+    .status-dot { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; border-radius: 9999px; background: #16a34a; border: 2px solid #fff; pointer-events: none; }
+
+    /* Realistic FP trap 3: Intentional Tailwind truncate without title */
+    .truncate-row { width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #3f3f46; }
+
+    /* Realistic FP trap 4: Horizontal scrollable table container */
+    .table-scroll { width: 100%; overflow-x: auto; border: 1px solid #e4e4e7; border-radius: 8px; }
+    .table-scroll table { width: 640px; border-collapse: collapse; }
+    .table-scroll th, .table-scroll td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e4e4e7; color: #09090b; }
+
+    /* Realistic FP trap 5: Inline prose link (WCAG 2.2 exception) */
+    .prose a { color: #1d4ed8; text-decoration: underline; }
+
+    /* Realistic FP trap 6: Gradient card (should be skipped as complex-background, never false positive) */
+    .hero-gradient { background: linear-gradient(135deg, #0f172a, #1e3a8a); color: #ffffff; padding: 16px; border-radius: 12px; }
+
+    /* Clean Base UI style Positioner + Popup popover */
+    .positioner { position: fixed; top: 180px; left: 16px; z-index: 30; display: none; }
+    .positioner[data-open] { display: block; }
+    .popup { background: #ffffff; color: #09090b; border: 1px solid #d4d4d8; border-radius: 8px; padding: 12px; width: 240px; box-shadow: 0 4px 12px rgba(0,0,0,0.12); transition: opacity 150ms ease; }
+
+    /* Clean modal dialog */
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 40; display: none; }
+    .modal-backdrop[data-open] { display: block; }
+    .modal-panel { position: fixed; top: 80px; left: 16px; right: 16px; max-width: 340px; margin: 0 auto; z-index: 50; background: #ffffff; color: #09090b; border-radius: 12px; padding: 20px; display: none; transition: opacity 180ms ease; }
+    .modal-panel[data-open] { display: block; }
+
+    /* Clean native popover via commandfor */
+    #native-help:popover-open {
+      margin: 0; inset: auto; top: 240px; left: 16px; max-width: 300px;
+      background: #ffffff; color: #09090b; border: 1px solid #d4d4d8; border-radius: 8px; padding: 12px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .popup, .modal-panel { transition-duration: 0ms !important; animation-duration: 0ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <header>Clean Realistic App</header>
+  <main>
+    <div id="graphql-status">loading...</div>
+
+    <div class="search-box">
+      <input class="search-input" type="text" aria-label="検索" placeholder="キーワードを検索" />
+      <button class="clear-btn" type="button" aria-label="クリア">×</button>
+    </div>
+
+    <div class="avatar-wrap">
+      <div class="avatar-circle">SK</div>
+      <span class="status-dot" aria-hidden="true"></span>
+    </div>
+
+    <div class="truncate-row">非常に長いプロジェクト名が省略記号で意図的に切り詰められる行</div>
+
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>項目</th><th>状態</th><th>更新日</th><th>担当</th></tr></thead>
+        <tbody><tr><td>UI 契約</td><td>合格</td><td>2026-11-28</td><td>kiku</td></tr></tbody>
+      </table>
+    </div>
+
+    <p class="prose">詳細は <a href="#docs">設計ドキュメント</a> を参照してください。</p>
+
+    <div class="hero-gradient">グラデーション背景カード内の見出し</div>
+
+    <!-- Base UI style Popover -->
+    <div>
+      <button id="clean-pop-trigger" class="primary-btn" data-base-ui-trigger aria-haspopup="true" aria-controls="clean-pop-popup" aria-expanded="false">
+        フィルタを開く
+      </button>
+      <div id="clean-pop-pos" class="positioner" data-slot="positioner">
+        <div id="clean-pop-popup" class="popup" data-slot="panel">フィルタ内容（見切れなし）</div>
+      </div>
+    </div>
+
+    <!-- Clean Modal Dialog with focus move, trap, Escape restore, and a mutation POST on click -->
+    <div data-role="dialog">
+      <button id="clean-dlg-trigger" class="primary-btn" data-slot="trigger" aria-haspopup="dialog" aria-controls="clean-dlg-panel" aria-expanded="false">
+        詳細モーダル
+      </button>
+      <div id="clean-dlg-backdrop" class="modal-backdrop"></div>
+      <div id="clean-dlg-panel" data-slot="panel" role="dialog" aria-modal="true" class="modal-panel" tabindex="-1">
+        <h2>正常なモーダル</h2>
+        <p>キーボード操作と復帰が正しく実装されています。</p>
+        <button id="clean-dlg-close" class="primary-btn" type="button">閉じる</button>
+      </div>
+    </div>
+
+    <!-- Native HTML Invoker Command popover -->
+    <div>
+      <button id="invoker-btn" class="primary-btn" commandfor="native-help" command="toggle-popover" popovertarget="native-help">
+        クイックヘルプ
+      </button>
+      <div id="native-help" popover="auto">HTML Invoker Commands による正常なポップオーバーです。</div>
+    </div>
+  </main>
+
+  <script>
+    // Initial GraphQL POST on page load (must NOT be broken by probe-only blocking)
+    fetch("/api/graphql", { method: "POST", body: JSON.stringify({ query: "{ viewer { id } }" }) })
+      .then((r) => r.ok ? r.json() : { data: null })
+      .then((d) => {
+        document.getElementById("graphql-status").textContent = d?.data?.ready ? "GraphQL loaded" : "GraphQL fallback";
+      })
+      .catch(() => {
+        document.getElementById("graphql-status").textContent = "GraphQL error";
+      });
+
+    // Clean Base UI style popover
+    const popTr = document.getElementById("clean-pop-trigger");
+    const popPos = document.getElementById("clean-pop-pos");
+    const popEl = document.getElementById("clean-pop-popup");
+    function setPop(open) {
+      if (open) {
+        popPos.setAttribute("data-open", "");
+        popEl.setAttribute("data-open", "");
+        popTr.setAttribute("aria-expanded", "true");
+        popTr.setAttribute("data-popup-open", "");
+      } else {
+        popPos.removeAttribute("data-open");
+        popEl.removeAttribute("data-open");
+        popTr.setAttribute("aria-expanded", "false");
+        popTr.removeAttribute("data-popup-open");
+      }
+    }
+    popTr.addEventListener("click", () => {
+      // Simulate analytics/mutation POST during probe (should be blocked by probe-only)
+      fetch("/api/mutate", { method: "POST", body: "{}" }).catch(() => {});
+      setPop(!popEl.hasAttribute("data-open"));
+    });
+
+    // Clean Modal Dialog with focus trap & restore
+    const dlgTr = document.getElementById("clean-dlg-trigger");
+    const dlgBd = document.getElementById("clean-dlg-backdrop");
+    const dlgPn = document.getElementById("clean-dlg-panel");
+    const dlgClose = document.getElementById("clean-dlg-close");
+    function openDlg() {
+      dlgBd.setAttribute("data-open", "");
+      dlgPn.setAttribute("data-open", "");
+      dlgTr.setAttribute("aria-expanded", "true");
+      dlgClose.focus();
+    }
+    function closeDlg() {
+      dlgBd.removeAttribute("data-open");
+      dlgPn.removeAttribute("data-open");
+      dlgTr.setAttribute("aria-expanded", "false");
+      dlgTr.focus();
+    }
+    dlgTr.addEventListener("click", openDlg);
+    dlgClose.addEventListener("click", closeDlg);
+    dlgPn.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        dlgClose.focus();
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (dlgPn.hasAttribute("data-open")) closeDlg();
+        else if (popEl.hasAttribute("data-open")) {
+          setPop(false);
+          popTr.focus();
+        }
+      }
+    });
+
+    // Ensure native popover restores focus on Escape
+    const invBtn = document.getElementById("invoker-btn");
+    const natPop = document.getElementById("native-help");
+    natPop.addEventListener("toggle", (e) => {
+      if (e.newState === "closed") invBtn.focus();
+    });
+  </script>
+</body>
+</html>

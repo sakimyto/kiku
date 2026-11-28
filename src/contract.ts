@@ -1,0 +1,591 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { parseCssColor } from "./color.ts";
+import type {
+  CanonicalState,
+  CompiledContract,
+  ContractInput,
+  DomAdapterKind,
+  InteractionRole,
+  InteractionSpec,
+  LayerName,
+  MotionSpec,
+  NormalizedColor,
+  ThemeId,
+} from "./types.ts";
+
+export const DEFAULT_LAYERS: readonly LayerName[] = [
+  "base",
+  "sticky",
+  "popover",
+  "backdrop",
+  "modal",
+  "toast",
+] as LayerName[];
+
+export const DEFAULT_MOTION_TOKENS: Readonly<Record<string, MotionSpec>> = {
+  snap: {
+    durationMs: 120,
+    easing: [0.2, 0, 0, 1],
+    properties: ["opacity", "transform", "background-color", "color"],
+  },
+  overlay: {
+    durationMs: 180,
+    easing: [0.2, 0, 0, 1],
+    properties: ["opacity", "transform"],
+  },
+};
+
+export const DEFAULT_INTERACTIONS: Readonly<Record<InteractionRole, InteractionSpec>> = {
+  button: {
+    role: "button",
+    states: ["default", "hover", "active", "focus-visible", "disabled", "loading"],
+    transitions: {
+      default: ["hover", "focus-visible", "disabled", "loading"],
+      hover: ["default", "active"],
+      active: ["hover", "default"],
+    },
+    slots: {
+      root: {
+        required: true,
+        requiredStyleStates: ["default", "hover", "focus-visible", "disabled"],
+      },
+    },
+    invariants: [
+      "tap-target-min-size",
+      "computed-contrast-aa",
+      "focus-ring-visible",
+      "no-text-clip",
+      "no-anti-hack-regression",
+    ],
+  },
+  input: {
+    role: "input",
+    states: ["default", "focus-visible", "disabled", "invalid"],
+    transitions: {
+      default: ["focus-visible", "disabled", "invalid"],
+      "focus-visible": ["default", "invalid"],
+    },
+    slots: {
+      root: {
+        required: true,
+        requiredStyleStates: ["default", "focus-visible", "disabled", "invalid"],
+      },
+    },
+    invariants: [
+      "tap-target-min-size",
+      "computed-contrast-aa",
+      "focus-ring-visible",
+      "no-unintended-overlap",
+      "no-anti-hack-regression",
+    ],
+  },
+  dialog: {
+    role: "dialog",
+    states: ["closed", "opening", "open", "closing"],
+    transitions: {
+      closed: ["opening", "open"],
+      opening: ["open"],
+      open: ["closing", "closed"],
+      closing: ["closed"],
+    },
+    slots: {
+      trigger: { required: true, requiredStyleStates: ["focus-visible"] },
+      backdrop: { required: false, requiredStyleStates: ["open"], requiredLayer: "backdrop" },
+      panel: {
+        required: true,
+        requiredStyleStates: ["open", "closing"],
+        requiredLayer: "modal",
+      },
+      title: { required: true, requiredStyleStates: ["default"] },
+      close: { required: false, requiredStyleStates: ["focus-visible"] },
+    },
+    invariants: [
+      "panel-within-viewport",
+      "panel-above-backdrop-layer",
+      "focus-moves-inside-panel-on-open",
+      "escape-closes-and-restores-focus",
+      "reduced-motion-respected",
+      "no-anti-hack-regression",
+    ],
+  },
+  popover: {
+    role: "popover",
+    states: ["closed", "open"],
+    transitions: { closed: ["open"], open: ["closed"] },
+    slots: {
+      trigger: { required: true, requiredStyleStates: ["expanded", "focus-visible"] },
+      panel: {
+        required: true,
+        requiredStyleStates: ["open"],
+        requiredLayer: "popover",
+        forbiddenAncestorOverflowHidden: true,
+      },
+    },
+    invariants: [
+      "panel-within-viewport",
+      "panel-not-clipped-by-ancestor-overflow",
+      "escape-closes-and-restores-focus",
+      "reduced-motion-respected",
+      "no-anti-hack-regression",
+    ],
+  },
+  tabs: {
+    role: "tabs",
+    states: ["default", "selected", "disabled"],
+    transitions: { default: ["selected", "disabled"], selected: ["default"] },
+    slots: {
+      list: { required: true, requiredStyleStates: ["default"] },
+      tab: { required: true, requiredStyleStates: ["selected", "focus-visible", "disabled"] },
+      panel: { required: true, requiredStyleStates: ["selected"] },
+    },
+    invariants: [
+      "tap-target-min-size",
+      "computed-contrast-aa",
+      "no-horizontal-scroll",
+      "no-anti-hack-regression",
+    ],
+  },
+  menu: {
+    role: "menu",
+    states: ["closed", "open", "highlighted", "disabled"],
+    transitions: { closed: ["open"], open: ["closed", "highlighted"] },
+    slots: {
+      trigger: { required: true, requiredStyleStates: ["expanded", "focus-visible"] },
+      panel: {
+        required: true,
+        requiredStyleStates: ["open"],
+        requiredLayer: "popover",
+        forbiddenAncestorOverflowHidden: true,
+      },
+      item: { required: true, requiredStyleStates: ["highlighted", "disabled"] },
+    },
+    invariants: [
+      "panel-within-viewport",
+      "panel-not-clipped-by-ancestor-overflow",
+      "escape-closes-and-restores-focus",
+      "tap-target-min-size",
+      "no-anti-hack-regression",
+    ],
+  },
+};
+
+export const DEFAULT_DOM_ADAPTERS: Readonly<
+  Record<DomAdapterKind, Readonly<Partial<Record<CanonicalState, string>>>>
+> = {
+  native: {
+    open: "[open], :popover-open",
+    opening: "@starting-style",
+    expanded: '[aria-expanded="true"]',
+    selected: '[aria-selected="true"]',
+    highlighted: ":focus-visible",
+    invalid: ':invalid, [aria-invalid="true"]',
+    disabled: ':disabled, [aria-disabled="true"]',
+    "focus-visible": ":focus-visible",
+  },
+  "base-ui": {
+    open: "[data-open]",
+    opening: "[data-starting-style]",
+    closing: "[data-ending-style]",
+    expanded: "[data-popup-open]",
+    selected: "[data-selected]",
+    highlighted: "[data-highlighted]",
+    invalid: "[data-invalid]",
+    disabled: "[data-disabled]",
+    "focus-visible": ":focus-visible",
+  },
+  radix: {
+    open: '[data-state="open"]',
+    opening: '[data-state="open"]',
+    closing: '[data-state="closed"]',
+    expanded: '[data-state="open"], [aria-expanded="true"]',
+    selected: '[data-state="active"], [aria-selected="true"]',
+    highlighted: "[data-highlighted]",
+    invalid: '[data-invalid], [aria-invalid="true"]',
+    disabled: "[data-disabled], :disabled",
+    "focus-visible": ":focus-visible",
+  },
+  "ark-zag": {
+    open: '[data-state="open"]',
+    opening: '[data-state="open"]',
+    closing: '[data-state="closed"]',
+    expanded: '[data-state="open"], [aria-expanded="true"]',
+    selected: '[data-state="checked"], [aria-selected="true"]',
+    highlighted: "[data-highlighted]",
+    invalid: '[data-invalid], [aria-invalid="true"]',
+    disabled: "[data-disabled], :disabled",
+    "focus-visible": ":focus-visible",
+  },
+};
+
+export interface DesignMdTokens {
+  readonly colors: Record<string, string>;
+  readonly spacing: Record<string, number>;
+  readonly radius: Record<string, number>;
+  readonly typography: Record<string, { fontSizePx: number; lineHeight: number }>;
+}
+
+function parsePxValue(raw: string): number | null {
+  const s = raw.trim().replace(/^["']|["']$/g, "");
+  if (s.endsWith("px")) return Number(s.slice(0, -2));
+  if (s.endsWith("rem")) return Number(s.slice(0, -3)) * 16;
+  const num = Number(s);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function parseDesignMd(markdown: string): DesignMdTokens {
+  const colors: Record<string, string> = {};
+  const spacing: Record<string, number> = {};
+  const radius: Record<string, number> = {};
+  const typography: Record<string, { fontSizePx: number; lineHeight: number }> = {};
+
+  const fmMatch = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fmMatch) return { colors, spacing, radius, typography };
+
+  const lines = fmMatch[1]!.split(/\r?\n/);
+  let section: string | null = null;
+  let subKey: string | null = null;
+
+  for (const line of lines) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const indent = line.match(/^(\s*)/)?.[1]?.length ?? 0;
+    const trimmed = line.trim();
+    const colonIdx = trimmed.indexOf(":");
+    if (colonIdx === -1) continue;
+
+    const key = trimmed.slice(0, colonIdx).trim();
+    const val = trimmed.slice(colonIdx + 1).trim().replace(/^["']|["']$/g, "");
+
+    if (indent === 0) {
+      section = key;
+      subKey = null;
+      continue;
+    }
+
+    if (indent === 2) {
+      if (section === "colors" && val) {
+        colors[key] = val;
+      } else if (section === "spacing" && val) {
+        const px = parsePxValue(val);
+        if (px !== null) spacing[key] = px;
+      } else if ((section === "rounded" || section === "radius") && val) {
+        const px = parsePxValue(val);
+        if (px !== null) radius[key] = px;
+      } else if (section === "typography") {
+        subKey = key;
+        typography[key] = { fontSizePx: 16, lineHeight: 1.5 };
+      }
+      continue;
+    }
+
+    if (indent >= 4 && section === "typography" && subKey && typography[subKey]) {
+      if (key === "fontSize") {
+        const px = parsePxValue(val);
+        if (px !== null) typography[subKey]!.fontSizePx = px;
+      } else if (key === "lineHeight") {
+        const num = Number(val);
+        if (Number.isFinite(num)) typography[subKey]!.lineHeight = num;
+      }
+    }
+  }
+
+  return { colors, spacing, radius, typography };
+}
+
+export interface ThemeCssTokens {
+  readonly lightColors: Record<string, string>;
+  readonly darkColors: Record<string, string>;
+  readonly spacing: Record<string, number>;
+  readonly radius: Record<string, number>;
+  readonly textSizes: Record<string, number>;
+}
+
+export function parseTailwindThemeCss(css: string): ThemeCssTokens {
+  const lightColors: Record<string, string> = {};
+  const darkColors: Record<string, string> = {};
+  const spacing: Record<string, number> = {};
+  const radius: Record<string, number> = {};
+  const textSizes: Record<string, number> = {};
+
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  const extractVars = (block: string, targetColors: Record<string, string>, isDark: boolean) => {
+    const varRegex = /--([a-zA-Z0-9-]+)\s*:\s*([^;]+);/g;
+    let m: RegExpExecArray | null;
+    while ((m = varRegex.exec(block)) !== null) {
+      const name = m[1]!;
+      const value = m[2]!.trim();
+      if (value === "initial") continue;
+      if (name.startsWith("color-")) {
+        targetColors[name.slice("color-".length)] = value;
+      } else if (!isDark && name.startsWith("spacing-")) {
+        const px = parsePxValue(value);
+        if (px !== null) spacing[name.slice("spacing-".length)] = px;
+      } else if (!isDark && name.startsWith("radius-")) {
+        const px = parsePxValue(value);
+        if (px !== null) radius[name.slice("radius-".length)] = px;
+      } else if (!isDark && name.startsWith("text-")) {
+        const px = parsePxValue(value);
+        if (px !== null) textSizes[name.slice("text-".length)] = px;
+      }
+    }
+  };
+
+  const themeBlocks = clean.matchAll(/@theme(?:\s+inline)?\s*\{([\s\S]*?)\}/g);
+  for (const m of themeBlocks) {
+    extractVars(m[1]!, lightColors, false);
+  }
+
+  const rootBlocks = clean.matchAll(/:root\s*\{([\s\S]*?)\}/g);
+  for (const m of rootBlocks) {
+    extractVars(m[1]!, lightColors, false);
+  }
+
+  const darkBlocks = clean.matchAll(/(?:\.dark|\[data-theme=["']dark["']\])\s*\{([\s\S]*?)\}/g);
+  for (const m of darkBlocks) {
+    extractVars(m[1]!, darkColors, true);
+  }
+
+  return { lightColors, darkColors, spacing, radius, textSizes };
+}
+
+function classifyColorRole(
+  tokenName: string
+): { bucket: "surfaces" | "inks" | "borders"; key: string } {
+  if (tokenName.startsWith("surface-")) {
+    return { bucket: "surfaces", key: tokenName.slice("surface-".length) };
+  }
+  if (tokenName.startsWith("bg-")) {
+    return { bucket: "surfaces", key: tokenName.slice("bg-".length) };
+  }
+  if (tokenName.startsWith("ink-")) {
+    return { bucket: "inks", key: tokenName.slice("ink-".length) };
+  }
+  if (tokenName.startsWith("text-")) {
+    return { bucket: "inks", key: tokenName.slice("text-".length) };
+  }
+  if (tokenName.startsWith("border-")) {
+    return { bucket: "borders", key: tokenName.slice("border-".length) };
+  }
+  if (/(canvas|card|surface|overlay|accent|danger|neutral)/.test(tokenName)) {
+    return { bucket: "surfaces", key: tokenName };
+  }
+  if (/(border|ring|outline|divider)/.test(tokenName)) {
+    return { bucket: "borders", key: tokenName };
+  }
+  return { bucket: "inks", key: tokenName };
+}
+
+export interface BoundarySources {
+  readonly designMdPath?: string;
+  readonly themeCssPath?: string;
+  readonly contractPath?: string;
+  readonly designMdContent?: string;
+  readonly themeCssContent?: string;
+  readonly contractInput?: ContractInput;
+}
+
+export async function parseContractBoundary(
+  sources: BoundarySources
+): Promise<CompiledContract> {
+  const designMdText =
+    sources.designMdContent ??
+    (sources.designMdPath && existsSync(sources.designMdPath)
+      ? readFileSync(sources.designMdPath, "utf8")
+      : "");
+
+  const themeCssText =
+    sources.themeCssContent ??
+    (sources.themeCssPath && existsSync(sources.themeCssPath)
+      ? readFileSync(sources.themeCssPath, "utf8")
+      : "");
+
+  let contractInput: ContractInput = sources.contractInput ?? {};
+  if (!sources.contractInput && sources.contractPath && existsSync(sources.contractPath)) {
+    const mod = await import(resolve(sources.contractPath));
+    contractInput = (mod.default ?? mod.contract ?? {}) as ContractInput;
+  }
+
+  const design = parseDesignMd(designMdText);
+  const themeCss = parseTailwindThemeCss(themeCssText);
+
+  const surfaces: Record<string, Record<string, NormalizedColor>> = {};
+  const inks: Record<string, Record<string, NormalizedColor>> = {};
+  const borders: Record<string, Record<string, NormalizedColor>> = {};
+  const themeSet = new Set<string>(["light"]);
+
+  const putColor = (
+    bucket: "surfaces" | "inks" | "borders",
+    key: string,
+    theme: string,
+    rawColor: string
+  ) => {
+    themeSet.add(theme);
+    const target = bucket === "surfaces" ? surfaces : bucket === "inks" ? inks : borders;
+    target[key] ??= {};
+    target[key]![theme] = parseCssColor(rawColor);
+  };
+
+  for (const [k, v] of Object.entries(design.colors)) {
+    const { bucket, key } = classifyColorRole(k);
+    putColor(bucket, key, "light", v);
+  }
+
+  for (const [k, v] of Object.entries(themeCss.lightColors)) {
+    const { bucket, key } = classifyColorRole(k);
+    putColor(bucket, key, "light", v);
+  }
+
+  for (const [k, v] of Object.entries(themeCss.darkColors)) {
+    const { bucket, key } = classifyColorRole(k);
+    putColor(bucket, key, "dark", v);
+  }
+
+  const applyColorMap = (
+    bucket: "surfaces" | "inks" | "borders",
+    map?: Readonly<Record<string, string | Readonly<Record<string, string>>>>
+  ) => {
+    if (!map) return;
+    for (const [key, val] of Object.entries(map)) {
+      if (typeof val === "string") {
+        putColor(bucket, key, "light", val);
+      } else {
+        for (const [theme, rawColor] of Object.entries(val)) {
+          putColor(bucket, key, theme, rawColor);
+        }
+      }
+    }
+  };
+
+  applyColorMap("surfaces", contractInput.surfaces);
+  applyColorMap("inks", contractInput.inks);
+  applyColorMap("borders", contractInput.borders);
+
+  const themes = Array.from(themeSet) as ThemeId[];
+
+  // Fill missing theme entries by falling back to light so every theme has complete color lookup
+  for (const table of [surfaces, inks, borders]) {
+    for (const key of Object.keys(table)) {
+      const entries = table[key]!;
+      const fallback = entries["light"] ?? Object.values(entries)[0];
+      if (!fallback) continue;
+      for (const theme of themes) {
+        entries[theme] ??= fallback;
+      }
+    }
+  }
+
+  const space: Record<string, number> = {
+    "0": 0,
+    "1": 4,
+    "2": 8,
+    "3": 12,
+    "4": 16,
+    "6": 24,
+    "8": 32,
+    "12": 48,
+    ...design.spacing,
+    ...themeCss.spacing,
+  };
+
+  const radius: Record<string, number> = {
+    none: 0,
+    sm: 4,
+    md: 8,
+    lg: 12,
+    full: 9999,
+    ...design.radius,
+    ...themeCss.radius,
+  };
+
+  const typeScale: Record<
+    string,
+    { fontSizePx: number; lineHeight: number; isLargeText: boolean }
+  > = {
+    xs: { fontSizePx: 12, lineHeight: 1.4, isLargeText: false },
+    sm: { fontSizePx: 14, lineHeight: 1.45, isLargeText: false },
+    base: { fontSizePx: 16, lineHeight: 1.5, isLargeText: false },
+    lg: { fontSizePx: 18, lineHeight: 1.5, isLargeText: false },
+    xl: { fontSizePx: 20, lineHeight: 1.4, isLargeText: false },
+    "2xl": { fontSizePx: 24, lineHeight: 1.3, isLargeText: true },
+  };
+
+  for (const [k, v] of Object.entries(design.typography)) {
+    typeScale[k] = {
+      fontSizePx: v.fontSizePx,
+      lineHeight: v.lineHeight,
+      isLargeText: v.fontSizePx >= 24,
+    };
+  }
+  for (const [k, px] of Object.entries(themeCss.textSizes)) {
+    typeScale[k] = {
+      fontSizePx: px,
+      lineHeight: 1.4,
+      isLargeText: px >= 24,
+    };
+  }
+
+  const layers: readonly LayerName[] =
+    contractInput.layers && contractInput.layers.length > 0
+      ? (contractInput.layers as LayerName[])
+      : DEFAULT_LAYERS;
+
+  const motion = {
+    tokens: {
+      ...DEFAULT_MOTION_TOKENS,
+      ...(contractInput.motion?.tokens ?? {}),
+    },
+    reducedMotion: contractInput.motion?.reducedMotion ?? ("instant" as const),
+  };
+
+  const interactions = { ...DEFAULT_INTERACTIONS } as Record<InteractionRole, InteractionSpec>;
+  if (contractInput.interactions) {
+    for (const [roleKey, override] of Object.entries(contractInput.interactions)) {
+      const role = roleKey as InteractionRole;
+      if (override && interactions[role]) {
+        interactions[role] = {
+          ...interactions[role],
+          ...override,
+          slots: { ...interactions[role].slots, ...(override.slots ?? {}) },
+        };
+      }
+    }
+  }
+
+  const hashPayload = JSON.stringify({
+    themes,
+    surfaces,
+    inks,
+    borders,
+    layers,
+    motion,
+    interactions,
+    roles: contractInput.roles ?? {},
+  });
+  const contractHash = createHash("sha256").update(hashPayload).digest("hex").slice(0, 12);
+
+  return {
+    version: 1,
+    contractHash,
+    visual: {
+      themes,
+      surfaces,
+      inks,
+      borders,
+      space,
+      radius,
+      typeScale,
+      contrast: {
+        normalTextMin: contractInput.contrast?.normalTextMin ?? 4.5,
+        largeTextMin: contractInput.contrast?.largeTextMin ?? 3.0,
+        uiComponentMin: contractInput.contrast?.uiComponentMin ?? 3.0,
+      },
+    },
+    layers: { order: layers },
+    motion,
+    interactions,
+    domAdapters: DEFAULT_DOM_ADAPTERS,
+    roles: contractInput.roles ?? {},
+  };
+}
