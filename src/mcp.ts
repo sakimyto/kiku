@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { generateAiRules } from "./ai-rules.ts";
 import { formatCompactContract, parseContractBoundary } from "./contract.ts";
 import { auditContractMatrix } from "./doctor.ts";
 import { KikuOracleEngine } from "./oracle.ts";
@@ -96,7 +97,7 @@ export async function handleMcpRequest(
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "kiku-mcp", version: "0.4.0" },
+        serverInfo: { name: "kiku-mcp", version: "0.5.0" },
         capabilities: { tools: {}, resources: {} },
       },
     };
@@ -139,6 +140,22 @@ export async function handleMcpRequest(
               uri,
               mimeType: "application/json",
               text: JSON.stringify(auditContractMatrix(resolved), null, 2),
+            },
+          ],
+        },
+      };
+    }
+    if (uri === "kiku://contract/rules") {
+      const resolved = contract ?? (await resolveDefaultContract());
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          contents: [
+            {
+              uri,
+              mimeType: "text/markdown",
+              text: generateAiRules(resolved, "agents"),
             },
           ],
         },

@@ -115,7 +115,9 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
   // Container query marker
   if (base === "@container") return ["container-type: inline-size;"];
 
-  // Grid columns, rows & spans (1..12)
+  // Grid columns, rows, spans (1..12), & Subgrid
+  if (base === "grid-cols-subgrid") return ["grid-template-columns: subgrid;"];
+  if (base === "grid-rows-subgrid") return ["grid-template-rows: subgrid;"];
   const gridColsMatch = base.match(/^grid-cols-(\d+)$/);
   if (gridColsMatch) {
     const cols = Number(gridColsMatch[1]);
@@ -145,8 +147,16 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
     }
   }
 
-  // Spacing utilities
+  // Spacing utilities (logical & scroll properties before physical shorthands)
   const spacePrefixes: ReadonlyArray<[string, string[]]> = [
+    ["ps-", ["padding-inline-start"]],
+    ["pe-", ["padding-inline-end"]],
+    ["ms-", ["margin-inline-start"]],
+    ["me-", ["margin-inline-end"]],
+    ["scroll-mt-", ["scroll-margin-top"]],
+    ["scroll-mb-", ["scroll-margin-bottom"]],
+    ["scroll-pt-", ["scroll-padding-top"]],
+    ["scroll-pb-", ["scroll-padding-bottom"]],
     ["px-", ["padding-left", "padding-right"]],
     ["py-", ["padding-top", "padding-bottom"]],
     ["pt-", ["padding-top"]],
@@ -172,8 +182,10 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
     }
   }
 
-  // Positioning offsets (including negative -top-2 etc.)
+  // Positioning offsets (physical + RTL-safe logical, including negative -top-2, -end-2 etc.)
   const offsetPrefixes: ReadonlyArray<[string, string]> = [
+    ["start-", "inset-inline-start"],
+    ["end-", "inset-inline-end"],
     ["top-", "top"],
     ["right-", "right"],
     ["bottom-", "bottom"],
@@ -346,12 +358,16 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
     "inset-0": ["inset: 0;"],
     "inset-x-0": ["left: 0;", "right: 0;"],
     "inset-y-0": ["top: 0;", "bottom: 0;"],
+    "inset-inline-0": ["inset-inline: 0;"],
+    "inset-block-0": ["inset-block: 0;"],
     "border-0": ["border-width: 0px;"],
     "border-2": ["border-width: 2px;", "border-style: solid;"],
     "border-t": ["border-top-width: 1px;", "border-top-style: solid;"],
     "border-b": ["border-bottom-width: 1px;", "border-bottom-style: solid;"],
     "border-l": ["border-left-width: 1px;", "border-left-style: solid;"],
     "border-r": ["border-right-width: 1px;", "border-right-style: solid;"],
+    "border-s": ["border-inline-start-width: 1px;", "border-inline-start-style: solid;"],
+    "border-e": ["border-inline-end-width: 1px;", "border-inline-end-style: solid;"],
     "ring-1": ["box-shadow: 0 0 0 1px currentColor;"],
     "ring-offset-2": ["outline-offset: 2px;"],
     "backdrop-blur-sm": ["backdrop-filter: blur(4px);"],
@@ -409,6 +425,25 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
     "text-left": ["text-align: left;"],
     "text-center": ["text-align: center;"],
     "text-right": ["text-align: right;"],
+    "text-start": ["text-align: start;"],
+    "text-end": ["text-align: end;"],
+    "text-balance": ["text-wrap: balance;"],
+    "text-pretty": ["text-wrap: pretty;"],
+    "snap-x": ["scroll-snap-type: x var(--kiku-snap-strictness, mandatory);"],
+    "snap-y": ["scroll-snap-type: y var(--kiku-snap-strictness, mandatory);"],
+    "snap-both": ["scroll-snap-type: both var(--kiku-snap-strictness, mandatory);"],
+    "snap-mandatory": ["--kiku-snap-strictness: mandatory;"],
+    "snap-proximity": ["--kiku-snap-strictness: proximity;"],
+    "snap-start": ["scroll-snap-align: start;"],
+    "snap-center": ["scroll-snap-align: center;"],
+    "snap-end": ["scroll-snap-align: end;"],
+    "snap-always": ["scroll-snap-stop: always;"],
+    "scroll-smooth": ["scroll-behavior: smooth;"],
+    "place-self-center": ["place-self: center;"],
+    "content-start": ["align-content: flex-start;"],
+    "content-center": ["align-content: center;"],
+    "content-between": ["align-content: space-between;"],
+    isolate: ["isolation: isolate;"],
     underline: ["text-decoration-line: underline;"],
     "no-underline": ["text-decoration-line: none;"],
   };
@@ -496,6 +531,18 @@ function buildSelectorForState(
       } else {
         ancestorPrefix += ".dark ";
       }
+    } else if (v === "rtl") {
+      hasStateVariant = true;
+      ancestorPrefix += '[dir="rtl"] ';
+    } else if (v === "ltr") {
+      hasStateVariant = true;
+      ancestorPrefix += '[dir="ltr"] ';
+    } else if (v === "print") {
+      hasStateVariant = true;
+      atRules.push("@media print");
+    } else if (v === "forced-colors") {
+      hasStateVariant = true;
+      atRules.push("@media (forced-colors: active)");
     } else if (v === "group-hover") {
       hasStateVariant = true;
       ancestorPrefix += ".group:hover ";
@@ -730,28 +777,36 @@ export function emitContractCss(
     }
   }
 
-  // Built-in Layer-2 primitive rules (6 contract roles)
+  // Built-in Layer-2 primitive & Web Component rules (6 contract roles + <kiku-*> defaults)
   roleBaseRules.push(
-    `.k-button {\n  min-height: 44px;\n  min-width: 44px;\n  border: 1px solid var(--kiku-border-default, transparent);\n  cursor: pointer;\n}`,
+    `kiku-dialog, kiku-popover, kiku-menu, kiku-toast {\n  display: inline-block;\n}`,
+    `kiku-tabs {\n  display: block;\n}`,
+    `kiku-accordion {\n  display: block;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-card, #f4f4f5);\n}`,
+    `kiku-accordion > [data-slot="item"] + [data-slot="item"] {\n  border-top: 1px solid var(--kiku-border-default, #e4e4e7);\n}`,
+    `.k-button {\n  min-height: 44px;\n  min-width: 44px;\n  padding: 8px 16px;\n  border: 1px solid var(--kiku-border-default, transparent);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  cursor: pointer;\n}`,
     `.k-input {\n  min-height: 44px;\n  width: 100%;\n  padding: 10px 12px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n}`,
-    `.k-dialog-backdrop {\n  display: none;\n  position: fixed;\n  inset: 0;\n  background-color: rgba(0, 0, 0, 0.45);\n}`,
-    `.k-dialog-panel {\n  display: none;\n  position: fixed;\n  top: 80px;\n  left: 16px;\n  right: 16px;\n  max-width: 28rem;\n  margin: 0 auto;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n}`,
-    `.k-popover-positioner {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n}`,
-    `.k-popover-panel {\n  min-width: 14rem;\n  max-width: calc(100vw - 2rem);\n}`,
-    `.k-menu-panel {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  min-width: 12rem;\n  max-width: calc(100vw - 2rem);\n}`,
-    `.k-menu-item {\n  display: flex;\n  align-items: center;\n  width: 100%;\n  min-height: 44px;\n  border: none;\n  background: transparent;\n  color: var(--kiku-ink-primary, #09090b);\n  text-align: left;\n  cursor: pointer;\n}`,
-    `.k-tab {\n  min-height: 44px;\n  min-width: 44px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  cursor: pointer;\n}`,
-    `.k-accordion-trigger {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  width: 100%;\n  min-height: 44px;\n  min-width: 44px;\n  border: none;\n  cursor: pointer;\n  text-align: left;\n}`,
+    `.k-dialog-backdrop {\n  display: none;\n  position: fixed;\n  inset: 0;\n  z-index: var(--kiku-layer-backdrop, 40);\n  background-color: rgba(0, 0, 0, 0.45);\n}`,
+    `.k-dialog-panel {\n  display: none;\n  position: fixed;\n  top: 80px;\n  left: 16px;\n  right: 16px;\n  max-width: 28rem;\n  margin: 0 auto;\n  z-index: var(--kiku-layer-modal, 50);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-lg, 12px);\n  padding: var(--kiku-space-lg, 24px);\n}`,
+    `.k-popover-positioner {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  z-index: var(--kiku-layer-popover, 30);\n}`,
+    `.k-popover-panel {\n  min-width: 14rem;\n  max-width: calc(100vw - 2rem);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  padding: 12px;\n  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);\n}`,
+    `.k-menu-panel {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  min-width: 12rem;\n  max-width: calc(100vw - 2rem);\n  z-index: var(--kiku-layer-popover, 30);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  padding: 8px;\n  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);\n}`,
+    `.k-menu-item {\n  display: flex;\n  align-items: center;\n  width: 100%;\n  min-height: 44px;\n  padding: 8px 12px;\n  border: none;\n  border-radius: var(--kiku-radius-sm, 4px);\n  background: transparent;\n  color: var(--kiku-ink-primary, #09090b);\n  text-align: left;\n  cursor: pointer;\n}`,
+    `.k-tablist {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n  margin-bottom: 8px;\n}`,
+    `.k-tab {\n  min-height: 44px;\n  min-width: 44px;\n  padding: 8px 12px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  cursor: pointer;\n}`,
+    `.k-tab-panel {\n  padding: 8px 0;\n  color: var(--kiku-ink-primary, #09090b);\n}`,
+    `.k-accordion-trigger {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  width: 100%;\n  min-height: 44px;\n  min-width: 44px;\n  border: none;\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-primary, #09090b);\n  padding: 12px 16px;\n  cursor: pointer;\n  text-align: left;\n}`,
+    `.k-accordion-panel {\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-secondary, #3f3f46);\n  padding: 12px 16px;\n}`,
     `.k-accordion-panel[hidden] {\n  display: none;\n}`,
-    `.k-toast-viewport {\n  position: fixed;\n  bottom: 16px;\n  right: 16px;\n  max-width: calc(100vw - 2rem);\n}`,
-    `.k-toast-item {\n  display: none;\n}`
+    `.k-toast-viewport {\n  position: fixed;\n  bottom: 16px;\n  right: 16px;\n  z-index: var(--kiku-layer-toast, 60);\n  max-width: calc(100vw - 2rem);\n}`,
+    `.k-toast-item {\n  display: none;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 16px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-primary, #09090b);\n  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);\n}`
   );
   stateRules.push(
     `.k-dialog-backdrop[data-open], .k-dialog-panel[data-open], .k-popover-positioner[data-open], .k-menu-panel[data-open], .k-accordion-panel[data-open] {\n  display: block;\n}`,
     `.k-toast-item[data-open] {\n  display: flex;\n}`,
     `.k-tab[aria-selected="true"], .k-tab[data-selected] {\n  background-color: var(--kiku-surface-accent, #1d4ed8);\n  color: var(--kiku-ink-on-accent, #ffffff);\n  border-color: var(--kiku-surface-accent, #1d4ed8);\n}`,
     `.k-menu-item[data-highlighted], .k-menu-item:focus-visible {\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n}`,
-    `.k-button:focus-visible, .k-input:focus-visible, .k-tab:focus-visible, .k-accordion-trigger:focus-visible {\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n  outline-offset: 2px;\n}`
+    `.k-button:focus-visible, .k-input:focus-visible, .k-tab:focus-visible, .k-accordion-trigger:focus-visible {\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n  outline-offset: 2px;\n}`,
+    `@media (forced-colors: active) {\n  .k-button, .k-input, .k-tab, .k-dialog-panel, .k-popover-panel, .k-menu-panel, .k-toast-item {\n    border: 1px solid CanvasText;\n  }\n  .k-button:focus-visible, .k-input:focus-visible, .k-tab:focus-visible, .k-accordion-trigger:focus-visible, .k-menu-item:focus-visible {\n    outline: 2px solid Highlight;\n    outline-offset: 2px;\n  }\n}`
   );
 
   // Always enforce contract reducedMotion inside @layer kiku.state

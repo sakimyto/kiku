@@ -158,17 +158,19 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           'import { parseContractBoundary, emitContractCss, kiku } from "kiku";',
           'import { kiku as kikuUi } from "kiku/ui";',
           'import { buttonAttrs } from "kiku/primitives";',
+          'import { defineKikuElements, KIKU_ELEMENT_TAGS } from "kiku/elements";',
           'import { kikuVitePlugin } from "kiku/vite";',
           'import { KikuOracleEngine } from "kiku/oracle";',
           `const contract = await parseContractBoundary({ designMdPath: ${JSON.stringify(join(FIXTURES, "DESIGN.md"))}, themeCssPath: ${JSON.stringify(join(FIXTURES, "theme.css"))} });`,
           'const css = emitContractCss(contract, { backend: "kiku-native", minify: true });',
           'const cls = kikuUi("button", { variant: "primary" }, "w-full");',
           'const btn = buttonAttrs({ variant: "primary" });',
+          'const elReg = defineKikuElements();',
           'const plugin = kikuVitePlugin();',
           'let oracleErr = "";',
           'const eng = new KikuOracleEngine();',
           'try { await eng.ensureBrowser(); } catch (e) { oracleErr = e.message; } finally { await eng.close(); }',
-          'console.log(JSON.stringify({ bytes: css.bytes, cls, hasType: btn.type, pluginName: plugin.name, oracleErr }));',
+          'console.log(JSON.stringify({ bytes: css.bytes, cls, hasType: btn.type, elTagCount: KIKU_ELEMENT_TAGS.length, elRegistered: elReg.registered.length, pluginName: plugin.name, oracleErr }));',
         ].join("\n");
 
         const run = spawnSync("node", ["--input-type=module", "-e", script], {
@@ -180,12 +182,16 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           bytes: number;
           cls: string;
           hasType: string;
+          elTagCount: number;
+          elRegistered: number;
           pluginName: string;
           oracleErr: string;
         };
         expect(out.bytes).toBeGreaterThan(1000);
         expect(out.cls).toContain("k-button--variant-primary");
         expect(out.hasType).toBe("button");
+        expect(out.elTagCount).toBe(6);
+        expect(out.elRegistered).toBe(0);
         expect(out.pluginName).toBe("kiku");
         expect(out.oracleErr).toContain("playwright-core");
       } finally {

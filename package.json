@@ -1,6 +1,6 @@
 {
   "name": "kiku",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "MIT",
   "description": "Contract-driven UI compiler and live state oracle that eliminates Tailwind utility soup and broken interactive states.",
   "type": "module",
@@ -30,6 +30,10 @@
     "./primitives": {
       "types": "./dist/primitives.d.ts",
       "import": "./dist/primitives.js"
+    },
+    "./elements": {
+      "types": "./dist/elements.d.ts",
+      "import": "./dist/elements.js"
     },
     "./vite": {
       "types": "./dist/vite-plugin.d.ts",

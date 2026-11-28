@@ -12,13 +12,15 @@ npm install -D playwright-core
 
 Note: Static linting, AST folding, Vite/PostCSS/Next.js plugins, `kiku typegen`, `kiku doctor`, and `kiku/primitives` run on Node.js (`>=20`) and Bun with zero browser runtime dependencies.
 
-## 1. Scaffold a WCAG-AA Verified Contract
+## 1. Scaffold a WCAG-AA Verified Contract & AI Rules
 
-Pick one of the built-in accessible presets (`minimal`, `editorial`, `industrial`) and optionally generate an MCP snippet (`--mcp`) and GitHub SARIF workflow (`--ci`):
+Pick one of the built-in accessible presets (`minimal`, `editorial`, `industrial`) and optionally generate AI coding rules (`--ai`, writing `AGENTS.md` + `.cursor/rules/kiku.mdc`), an MCP snippet (`--mcp`), and a GitHub SARIF workflow (`--ci`):
 
 ```bash
-npx kiku init --preset minimal --ci --mcp
+npx kiku init --preset minimal --ci --mcp --ai
 npx kiku doctor
+# Or print editor/agent rules on demand:
+npx kiku context --format cursor
 ```
 
 ## 2. Generate Strict TypeScript Types
@@ -60,14 +62,21 @@ export const ui = createKiku(contract);
 - **Vite (`kiku/vite`)**: Add `kikuVitePlugin({ backend: "kiku-native" })` and `import "virtual:kiku.css"`.
 - **PostCSS (`kiku/postcss`)**: Add `kikuPostcssPlugin({ content: ["src"], minify: true })` and write `@kiku;` inside your stylesheet.
 - **Next.js (`kiku/next`)**: Wrap config with `withKiku(nextConfig, { backend: "kiku-native", minify: true })` and import `.kiku/kiku.css`.
+- **Zero-Framework Web Components (`kiku/elements`)**: Call `defineKikuElements()` (SSR-safe) or include `KIKU_ELEMENTS_RUNTIME_SCRIPT` to use `<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, and `<kiku-toast>` in plain HTML, Astro, Vue, Svelte, HTMX, or React.
 - **Standalone / Multi-Framework (`.html`, `.astro`, `.svelte`, `.vue`)**: Run `npx kiku compile src --backend kiku-native --watch --minify --out .kiku/kiku.css`.
 
-## 4. Check, Autofix, Playground & Runtime Oracle
+## 4. Check, Analyze, Contract Diff, Playground & Runtime Oracle
 
 ```bash
 # Static multi-framework checks with pretty or SARIF 2.1.0 output
 npx kiku check src --format pretty
 npx kiku check src --fix
+
+# Measure role adoption %, unused contract tokens, and per-layer CSS bytes
+npx kiku analyze src --format pretty
+
+# Guard against breaking contract changes & dark/theme contrast regressions in PR CI
+npx kiku diff ./contract-v1 ./contract-v2 --fail-on-breaking
 
 # Build an offline interactive playground documenting your contrast matrix & layers
 npx kiku playground --out .kiku/playground.html

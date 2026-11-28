@@ -10,9 +10,12 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { generateAiRules, writeAiRulesFiles, type AiRulesTarget } from "./ai-rules.ts";
+import { analyzeProject, formatAnalyzePretty } from "./analyze.ts";
 import { applyStaticFixes } from "./autofix.ts";
 import { emitContractCss, transformSource } from "./compiler.ts";
 import { formatCompactContract, parseContractBoundary } from "./contract.ts";
+import { diffContracts, formatContractDiffPretty, loadContractFromPath } from "./contract-diff.ts";
 import { runDoctor } from "./doctor.ts";
 import { exportDtcgTokens } from "./dtcg.ts";
 import {
@@ -38,6 +41,42 @@ function getFlag(args: readonly string[], name: string): string | undefined {
 
 function hasFlag(args: readonly string[], name: string): boolean {
   return args.includes(name);
+}
+
+const VALUE_FLAGS = new Set([
+  "--preset",
+  "--design",
+  "--theme",
+  "--contract",
+  "--tokens",
+  "--format",
+  "--out",
+  "--backend",
+  "--dts",
+  "--manifest",
+  "--viewports",
+  "--storage-state",
+  "--target",
+  "--mode",
+  "--block-mutations",
+  "--url",
+  "--title",
+]);
+
+const AI_RULE_TARGETS = new Set(["agents", "claude", "cursor", "copilot", "all"]);
+
+function getPositionals(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a.startsWith("-")) {
+      if (VALUE_FLAGS.has(a)) i++;
+      else if (a === "--ai" && args[i + 1] && AI_RULE_TARGETS.has(args[i + 1]!)) i++;
+      continue;
+    }
+    out.push(a);
+  }
+  return out;
 }
 
 function parseOutputFormat(args: readonly string[]): OutputFormat {
@@ -88,9 +127,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "kiku (規矩) - Contract-driven UI CSS compiler & live state oracle",
         "",
         "Commands:",
-        "  kiku init [dir] [--preset] [--ci] [--mcp] Generate contract preset, CI & MCP files",
-        "  kiku context                              Print compact <=300-token contract cheatsheet",
+        "  kiku init [dir] [--preset] [--ci] [--mcp] [--ai [target]] Generate contract, CI, MCP & AI rules",
+        "  kiku context [--format compact|agents|claude|cursor|copilot] Print contract cheatsheet or AI rules",
         "  kiku doctor                               Audit runtime, contract AA matrix, typegen & oracle",
+        "  kiku analyze [target] [--format json|pretty] Inspect role adoption %, token coverage & layer bytes",
+        "  kiku diff <before> <after> [--fail-on-breaking] Compare two contracts & catch contrast regressions",
         "  kiku typegen [--out .kiku/kiku.d.ts]      Generate strict TS definitions from contract",
         "  kiku export [--format dtcg|css|json]      Export W3C DTCG tokens, native CSS, or JSON IR",
         "  kiku playground [--out .kiku/playground.html] Generate zero-server interactive playground",
@@ -109,7 +150,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const cwd = process.cwd();
 
     if (cmd === "init") {
-      const targetDirArg = rest.find((a) => !a.startsWith("-")) ?? ".";
+      const positionals = getPositionals(rest);
+      const targetDirArg = positionals[0] ?? ".";
       const dir = resolve(targetDirArg);
       const presetArg = getFlag(rest, "--preset");
       if (
@@ -128,6 +170,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const includeCi = hasFlag(rest, "--ci");
       const force = hasFlag(rest, "--force");
 
+      let aiTarget: AiRulesTarget | "all" | undefined;
+      if (hasFlag(rest, "--ai")) {
+        const nextAfterAi = getFlag(rest, "--ai");
+        if (nextAfterAi && AI_RULE_TARGETS.has(nextAfterAi)) {
+          aiTarget = nextAfterAi as AiRulesTarget | "all";
+        } else {
+          aiTarget = "all";
+        }
+      }
+
       const scaffolded = scaffoldProject(dir, {
         preset,
         mcp: includeMcp,
@@ -135,14 +187,29 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         force,
       });
 
+      const createdFiles = [...scaffolded.createdFiles];
+      const skippedFiles = [...scaffolded.skippedFiles];
+
+      if (aiTarget) {
+        const loadedContract = await parseContractBoundary({
+          designMdPath: existsSync(join(dir, "DESIGN.md")) ? join(dir, "DESIGN.md") : undefined,
+          themeCssPath: existsSync(join(dir, "theme.css")) ? join(dir, "theme.css") : undefined,
+          contractPath: scaffolded.contractPath,
+        });
+        const aiRes = writeAiRulesFiles(dir, loadedContract, aiTarget, { force });
+        createdFiles.push(...aiRes.createdFiles);
+        skippedFiles.push(...aiRes.skippedFiles);
+      }
+
       console.log(
         JSON.stringify(
           {
             status: "initialized",
             contractPath: scaffolded.contractPath,
-            createdFiles: scaffolded.createdFiles,
-            skippedFiles: scaffolded.skippedFiles,
+            createdFiles,
+            skippedFiles,
             ...(preset ? { preset } : {}),
+            ...(aiTarget ? { ai: aiTarget } : {}),
             ...(includeMcp
               ? {
                   mcpConfig: {
@@ -172,8 +239,55 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "context") {
+      const fmt = getFlag(rest, "--format") ?? "compact";
+      if (fmt !== "compact" && fmt !== "agents" && fmt !== "claude" && fmt !== "cursor" && fmt !== "copilot") {
+        console.error(`Unknown context format "${fmt}". Expected: compact, agents, claude, cursor, copilot`);
+        return 2;
+      }
       const contract = await loadContractFromFlags(rest, cwd);
-      console.log(formatCompactContract(contract));
+      if (fmt === "compact") {
+        console.log(formatCompactContract(contract));
+      } else {
+        console.log(generateAiRules(contract, fmt));
+      }
+      return 0;
+    }
+
+    if (cmd === "diff") {
+      const positionals = getPositionals(rest);
+      const beforePath = positionals[0];
+      const afterPath = positionals[1];
+      if (!beforePath || !afterPath) {
+        console.error("Usage: kiku diff <before> <after> [--format json|pretty] [--fail-on-breaking]");
+        return 2;
+      }
+      const beforeContract = await loadContractFromPath(beforePath);
+      const afterContract = await loadContractFromPath(afterPath);
+      const report = diffContracts(beforeContract, afterContract);
+      const fmt = getFlag(rest, "--format") ?? "json";
+      if (fmt === "pretty") {
+        console.log(formatContractDiffPretty(report));
+      } else {
+        console.log(JSON.stringify(report, null, 2));
+      }
+      if (hasFlag(rest, "--fail-on-breaking") && !report.compatible) {
+        return 1;
+      }
+      return 0;
+    }
+
+    if (cmd === "analyze") {
+      const positionals = getPositionals(rest);
+      const target = positionals[0] ?? ".";
+      const contract = await loadContractFromFlags(rest, cwd);
+      const files = collectSourceFiles(target);
+      const report = analyzeProject({ contract, files, cwd });
+      const fmt = getFlag(rest, "--format") ?? "json";
+      if (fmt === "pretty") {
+        console.log(formatAnalyzePretty(report));
+      } else {
+        console.log(JSON.stringify(report, null, 2));
+      }
       return 0;
     }
 
@@ -259,7 +373,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "compile") {
-      const target = rest.find((a) => !a.startsWith("-")) ?? ".";
+      const target = getPositionals(rest)[0] ?? ".";
       const backendArg = getFlag(rest, "--backend");
       const backend: CompileBackend =
         backendArg === "kiku-native" ? "kiku-native" : "tailwind-v4";
@@ -344,7 +458,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "lift") {
-      const target = rest.find((a) => !a.startsWith("-")) ?? ".";
+      const target = getPositionals(rest)[0] ?? ".";
       const write = hasFlag(rest, "--write");
       const contract = await loadContractFromFlags(rest, cwd);
       const files = collectSourceFiles(target);
@@ -359,7 +473,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "check") {
-      const target = rest.find((a) => !a.startsWith("-")) ?? ".";
+      const target = getPositionals(rest)[0] ?? ".";
       const manifestPath = getFlag(rest, "--manifest") ?? join(cwd, ".kiku", "manifest.json");
       const acceptBaseline = hasFlag(rest, "--accept-baseline");
       const format = parseOutputFormat(rest);
@@ -413,7 +527,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "verify") {
-      const url = rest.find((a) => !a.startsWith("-"));
+      const url = getPositionals(rest)[0];
       if (!url) {
         console.error("Missing required <url> argument");
         return 2;
@@ -455,7 +569,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "audit") {
-      const target = rest.find((a) => !a.startsWith("-")) ?? ".";
+      const target = getPositionals(rest)[0] ?? ".";
       const url = getFlag(rest, "--url");
       if (!url) {
         console.error("Missing required --url <url> flag for audit");

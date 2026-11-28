@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 (Phase 6)
+- Added zero-dependency Light-DOM Custom Elements (`kiku/elements`: `<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`) with SSR-safe `defineKikuElements()` and `KIKU_ELEMENTS_RUNTIME_SCRIPT`, built-in `@layer kiku.role.base` defaults, RTL-aware tab keyboard navigation, and full `kiku check` + Chromium `kiku verify` support.
+- Added global CSS platform utilities in `kiku-native`: i18n/RTL logical properties (`ps-*`, `pe-*`, `ms-*`, `me-*`, `start-*`, `-end-*`, `border-s`/`border-e`, `inset-inline-0`/`inset-block-0`, `text-start`, `text-end`, `text-balance`, `text-pretty`), CSS Subgrid (`grid-cols-subgrid`, `grid-rows-subgrid`), scroll snap & margin/padding (`snap-x`/`snap-y`/`snap-both`, `snap-mandatory`/`snap-proximity`, `snap-start`/`snap-center`/`snap-end`/`snap-always`, `scroll-smooth`, `scroll-mt-*`/`scroll-mb-*`/`scroll-pt-*`/`scroll-pb-*`), and `rtl:` / `ltr:` / `print:` / `forced-colors:` variants plus built-in `@media (forced-colors: active)` accessibility defaults.
+- Fixed `text-left` / `text-center` / `text-right` / `text-start` / `text-end` and `text-wrap` / `text-balance` / `text-pretty` property grouping in `static-check` so alignment/wrap utilities detect conflicts accurately without tripping color checks.
+- Added semantic contract diff governance (`src/contract-diff.ts`, `kiku diff <before> <after> [--fail-on-breaking]`) catching removed tokens/roles/variants, z-index layer reorderings, and theme contrast regressions in CI.
+- Added bundle and migration analytics (`src/analyze.ts`, `kiku analyze [target] [--format json|pretty]`) reporting role adoption %, token coverage, 7-layer CSS byte breakdown, top utilities, lift candidates, and migration readiness score.
+- Added AI coding rules generator (`src/ai-rules.ts`, `kiku init --ai [target]`, `kiku context --format agents|claude|cursor|copilot`, MCP `kiku://contract/rules`) emitting ready-to-drop rules for `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/kiku.mdc`, and `.github/copilot-instructions.md`.
+
 ## 0.4.0 (Phase 5)
 - Added W3C Design Tokens Community Group (`tokens.json`) bidirectional import/export (`src/dtcg.ts`, `kiku export --format dtcg|css|json`).
 - Added multi-brand and high-contrast multi-theme CSS variable compilation (`emitTokenVariables` supporting custom `[data-theme="..."]`, `.theme-*`, and `@media (prefers-contrast: more)`).

@@ -28,6 +28,7 @@ interface ElementContext {
   readonly clipsOverflow: boolean;
   readonly overflowClipLine: number | null;
   readonly interactionRole: InteractionRole | null;
+  readonly insideKikuElement?: boolean;
 }
 
 interface ParsedClassToken {
@@ -131,6 +132,8 @@ function resolvePropertyGroup(base: string): string | null {
   if (/^py-/.test(base)) return "padding-y";
   if (/^m-/.test(base)) return "margin";
   if (/^bg-/.test(base)) return "background";
+  if (/^text-(left|center|right|justify|start|end)$/.test(base)) return "text-align";
+  if (/^text-(wrap|nowrap|balance|pretty)$/.test(base)) return "text-wrap";
   if (/^text-(xs|sm|base|lg|xl|2xl|3xl|4xl)$/.test(base)) return "font-size";
   if (/^text-/.test(base)) return "color";
   if (/^rounded(-|$)/.test(base)) return "border-radius";
@@ -453,16 +456,45 @@ function checkElement(input: ElementInspectionInput): ElementContext {
   const tokens = effectiveClasses.map(parseClassToken);
   const baseTokens = tokens.filter((t) => t.variants.length === 0);
 
+  const lowerTag = tagText.toLowerCase();
+  const isKikuElHost =
+    lowerTag === "kiku-dialog" ||
+    lowerTag === "kiku-popover" ||
+    lowerTag === "kiku-tabs" ||
+    lowerTag === "kiku-menu" ||
+    lowerTag === "kiku-accordion" ||
+    lowerTag === "kiku-toast";
+  const effectiveCustomComponent = isCustomComponent && !isKikuElHost;
+
   // Determine element's own context
-  let ownSurface: string | "unknown" = isCustomComponent ? "unknown" : parentCtx.surface;
-  let ownSurfaceLine = isCustomComponent ? null : parentCtx.surfaceLine;
-  let ownSurfaceNestingDepth = isCustomComponent ? 0 : parentCtx.surfaceNestingDepth;
-  let ownDisplay: ElementContext["display"] = isCustomComponent
+  let ownSurface: string | "unknown" = effectiveCustomComponent ? "unknown" : parentCtx.surface;
+  let ownSurfaceLine = effectiveCustomComponent ? null : parentCtx.surfaceLine;
+  let ownSurfaceNestingDepth = effectiveCustomComponent ? 0 : parentCtx.surfaceNestingDepth;
+  let ownDisplay: ElementContext["display"] = effectiveCustomComponent
     ? "unknown"
     : INLINE_TAGS.has(tagText)
       ? "inline"
       : "block";
   let ownPosition: ElementContext["position"] = "static";
+  if (parentCtx.insideKikuElement) {
+    const preSlot = getAttrString("data-slot");
+    if (
+      (preSlot === "panel" &&
+        (parentCtx.interactionRole === "dialog" ||
+          parentCtx.interactionRole === "popover" ||
+          parentCtx.interactionRole === "menu")) ||
+      preSlot === "positioner" ||
+      preSlot === "backdrop" ||
+      preSlot === "viewport"
+    ) {
+      ownPosition = "fixed";
+      if (preSlot === "panel" || preSlot === "positioner") {
+        if (contract.visual.surfaces["canvas"]) ownSurface = "canvas";
+      }
+    } else if (preSlot === "item" && !parentCtx.interactionRole) {
+      if (contract.visual.surfaces["card"]) ownSurface = "card";
+    }
+  }
   let ownClipsOverflow = parentCtx.clipsOverflow;
   let ownClipLine = parentCtx.overflowClipLine;
   let ownInk: string | null = null;
@@ -758,6 +790,18 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       else if (sub === "item") slot = "item";
       else if (sub === "tab") slot = "tab";
       else if (sub === "list") slot = "list";
+    } else if (lowerTag === "kiku-dialog") {
+      role = "dialog";
+      slot = "root";
+    } else if (lowerTag === "kiku-popover") {
+      role = "popover";
+      slot = "root";
+    } else if (lowerTag === "kiku-tabs") {
+      role = "tabs";
+      slot = "root";
+    } else if (lowerTag === "kiku-menu") {
+      role = "menu";
+      slot = "root";
     } else if (tagText === "button") {
       if (hasAttr("commandfor") && hasAttr("command")) {
         const cmd = getAttrString("command") ?? "";
@@ -803,17 +847,19 @@ function checkElement(input: ElementInspectionInput): ElementContext {
 
     const slotSpec = spec.slots[slot];
     if (slotSpec) {
-      for (const reqState of slotSpec.requiredStyleStates) {
-        if (!hasStateCoverage(tokens, reqState)) {
-          diagnostics.push({
-            code: "MISSING_INTERACTION_STATE",
-            severity: "error",
-            file: relFile,
-            line,
-            col,
-            message: `Missing required "${reqState}" style on ${role}.${slot} (<${tagText}>)`,
-            context: { role, slot, missingState: reqState },
-          });
+      if (!(parentCtx.insideKikuElement && Boolean(dataSlot))) {
+        for (const reqState of slotSpec.requiredStyleStates) {
+          if (!hasStateCoverage(tokens, reqState)) {
+            diagnostics.push({
+              code: "MISSING_INTERACTION_STATE",
+              severity: "error",
+              file: relFile,
+              line,
+              col,
+              message: `Missing required "${reqState}" style on ${role}.${slot} (<${tagText}>)`,
+              context: { role, slot, missingState: reqState },
+            });
+          }
         }
       }
 
@@ -855,6 +901,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     clipsOverflow: ownClipsOverflow,
     overflowClipLine: ownClipLine,
     interactionRole: role ?? parentCtx.interactionRole,
+    insideKikuElement: isKikuElHost || Boolean(parentCtx.insideKikuElement),
   };
 }
 
