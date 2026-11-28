@@ -1036,20 +1036,20 @@ export class KikuOracleEngine {
       }
     }
     const orderedCandidates = [...firstPerCode, ...overflowPool].slice(0, 20);
-    const MAX_REPORT_CHARS = 7950;
+    const MAX_REPORT_CHARS = 7880;
     const sortedViolations: OracleViolation[] = [];
-    let approxChars = 250;
+    let approxChars = this.lastViolationIdsByUrl.has(options.url) ? 400 : 250;
     for (const v of orderedCandidates) {
       const compactViolation: OracleViolation = {
         ...v,
         target: {
           ...v.target,
-          textPreview: v.target.textPreview ? v.target.textPreview.slice(0, 20) : null,
+          textPreview: v.target.textPreview ? v.target.textPreview.slice(0, 16) : null,
           classes: v.target.classes.slice(0, 3),
         },
         fixHint: {
-          cause: v.fixHint.cause.slice(0, 48),
-          suggestedActions: v.fixHint.suggestedActions.slice(0, 1).map((a) => a.slice(0, 68)),
+          cause: v.fixHint.cause.slice(0, 42),
+          suggestedActions: v.fixHint.suggestedActions.slice(0, 1).map((a) => a.slice(0, 56)),
         },
       };
       const size = JSON.stringify(compactViolation).length + 1;

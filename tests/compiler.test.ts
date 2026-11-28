@@ -121,4 +121,32 @@ export function Demo({ danger }: { danger: boolean }) {
     expect(report.summary.passed).toBe(true);
     expect(report.violations.filter((v) => v.severity === "error")).toEqual([]);
   });
+
+  test("emits container queries (@container/@md:), grid-cols, dark: variants, and multi-pseudo selectors", async () => {
+    const contract = await parseContractBoundary({
+      designMdPath: join(FIXTURES, "DESIGN.md"),
+      themeCssPath: join(FIXTURES, "theme.css"),
+      contractPath: join(FIXTURES, "kiku.contract.ts"),
+    });
+
+    const emitted = emitContractCss(contract, {
+      backend: "kiku-native",
+      usedUtilities: [
+        "@container",
+        "@md:grid-cols-2",
+        "grid-cols-1",
+        "dark:bg-surface-card",
+        "hover:focus-visible:outline-2",
+        "shadow-md",
+        "-top-2",
+      ],
+    });
+
+    expect(emitted.css).toContain("container-type: inline-size;");
+    expect(emitted.css).toContain("@container (min-width: 28rem)");
+    expect(emitted.css).toContain("grid-template-columns: repeat(2, minmax(0, 1fr));");
+    expect(emitted.css).toContain(".dark .dark\\:bg-surface-card");
+    expect(emitted.css).toContain(":hover:focus-visible");
+    expect(emitted.css).toContain("top: -8px;");
+  });
 });

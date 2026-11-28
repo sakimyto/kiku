@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join, resolve } from "node:path";
 import { emitContractCss, transformSource } from "./compiler.ts";
 import { formatCompactContract, parseContractBoundary } from "./contract.ts";
+import { liftSourceFiles } from "./lift.ts";
 import { startMcpStdioServer } from "./mcp.ts";
 import { KikuOracleEngine } from "./oracle.ts";
 import { runStaticCheck } from "./static-check.ts";
@@ -62,6 +63,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku context                Print compact <=300-token contract cheatsheet",
         "  kiku check [target]         Run static contextual/state contract checks",
         "  kiku compile [target]       Fold kiku() calls and emit 7-layer CSS",
+        "  kiku lift [target] [--write] Extract cva() and lift verbose classes to kiku()",
         "  kiku verify <url>           Run zero-test state-crawl runtime oracle",
         "  kiku audit [target] --url   Run check + manifest handoff + verify end-to-end",
         "  kiku mcp                    Start JSON-RPC stdio MCP server",
@@ -171,6 +173,21 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           2
         )
       );
+      return 0;
+    }
+
+    if (cmd === "lift") {
+      const target = rest.find((a) => !a.startsWith("-")) ?? ".";
+      const write = hasFlag(rest, "--write");
+      const contract = await loadContractFromFlags(rest, cwd);
+      const files = collectSourceFiles(target);
+      const result = liftSourceFiles({
+        files,
+        contract,
+        cwd,
+        write,
+      });
+      console.log(JSON.stringify(result, null, 2));
       return 0;
     }
 

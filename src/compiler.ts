@@ -24,6 +24,12 @@ const RESPONSIVE_PREFIXES: Readonly<Record<string, number>> = {
   xl: 1280,
 };
 
+const CONTAINER_PREFIXES: Readonly<Record<string, number>> = {
+  "@sm": 24,
+  "@md": 28,
+  "@lg": 32,
+};
+
 const STATE_PSEUDO_MAP: Readonly<Record<string, string>> = {
   hover: ":hover",
   active: ":active",
@@ -41,14 +47,20 @@ function escapeCssIdent(cls: string): string {
 }
 
 function resolveSpaceDecl(contract: CompiledContract, val: string): string | null {
-  if (val === "auto") return "auto";
-  if (val === "full") return "100%";
-  if (val === "px") return "1px";
-  if (val in contract.visual.space) {
-    return `${contract.visual.space[val]}px`;
+  const negative = val.startsWith("-");
+  const clean = negative ? val.slice(1) : val;
+  if (clean === "auto" && !negative) return "auto";
+  if (clean === "full") return negative ? "-100%" : "100%";
+  if (clean === "px") return negative ? "-1px" : "1px";
+  if (clean in contract.visual.space) {
+    const px = contract.visual.space[clean]!;
+    return `${negative ? -px : px}px`;
   }
-  const num = Number(val);
-  if (Number.isFinite(num)) return `${num * 4}px`;
+  const num = Number(clean);
+  if (Number.isFinite(num)) {
+    const px = num * 4;
+    return `${negative ? -px : px}px`;
+  }
   return null;
 }
 
@@ -99,6 +111,26 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
     }
   }
 
+  // Container query marker
+  if (base === "@container") return ["container-type: inline-size;"];
+
+  // Grid columns & spans (1..12)
+  const gridColsMatch = base.match(/^grid-cols-(\d+)$/);
+  if (gridColsMatch) {
+    const cols = Number(gridColsMatch[1]);
+    if (cols >= 1 && cols <= 12) {
+      return [`grid-template-columns: repeat(${cols}, minmax(0, 1fr));`];
+    }
+  }
+  if (base === "col-span-full") return ["grid-column: 1 / -1;"];
+  const colSpanMatch = base.match(/^col-span-(\d+)$/);
+  if (colSpanMatch) {
+    const span = Number(colSpanMatch[1]);
+    if (span >= 1 && span <= 12) {
+      return [`grid-column: span ${span} / span ${span};`];
+    }
+  }
+
   // Spacing utilities
   const spacePrefixes: ReadonlyArray<[string, string[]]> = [
     ["px-", ["padding-left", "padding-right"]],
@@ -126,11 +158,51 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
     }
   }
 
+  // Positioning offsets (including negative -top-2 etc.)
+  const offsetPrefixes: ReadonlyArray<[string, string]> = [
+    ["top-", "top"],
+    ["right-", "right"],
+    ["bottom-", "bottom"],
+    ["left-", "left"],
+  ];
+  const isNegOffset = base.startsWith("-");
+  const cleanOffsetBase = isNegOffset ? base.slice(1) : base;
+  for (const [pref, prop] of offsetPrefixes) {
+    if (cleanOffsetBase.startsWith(pref)) {
+      const val = resolveSpaceDecl(
+        contract,
+        (isNegOffset ? "-" : "") + cleanOffsetBase.slice(pref.length)
+      );
+      if (val) return [`${prop}: ${val};`];
+    }
+  }
+
   // Sizing
   if (base === "w-full") return ["width: 100%;"];
   if (base === "w-auto") return ["width: auto;"];
+  if (base === "w-fit") return ["width: fit-content;"];
   if (base === "h-full") return ["height: 100%;"];
   if (base === "h-auto") return ["height: auto;"];
+  if (base === "h-fit") return ["height: fit-content;"];
+  if (base === "min-h-screen") return ["min-height: 100vh;"];
+  if (base === "min-h-0") return ["min-height: 0px;"];
+  if (base === "min-w-0") return ["min-width: 0px;"];
+  if (base.startsWith("size-")) {
+    const v = resolveSpaceDecl(contract, base.slice(5));
+    if (v) return [`width: ${v};`, `height: ${v};`];
+  }
+  if (base.startsWith("min-w-")) {
+    const v = resolveSpaceDecl(contract, base.slice(6));
+    if (v) return [`min-width: ${v};`];
+  }
+  if (base.startsWith("min-h-")) {
+    const v = resolveSpaceDecl(contract, base.slice(6));
+    if (v) return [`min-height: ${v};`];
+  }
+  if (base.startsWith("max-h-")) {
+    const v = resolveSpaceDecl(contract, base.slice(6));
+    if (v) return [`max-height: ${v};`];
+  }
   if (base.startsWith("w-")) {
     const v = resolveSpaceDecl(contract, base.slice(2));
     if (v) return [`width: ${v};`];
@@ -149,7 +221,10 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
       xl: "36rem",
       "2xl": "42rem",
       full: "100%",
-      prose: `${contract.aesthetics.maxProseLineWidthCh}ch`,
+      prose: `${Math.floor(contract.aesthetics.maxProseLineWidthCh * 0.52)}em`,
+      "screen-md": "768px",
+      "screen-lg": "1024px",
+      "screen-xl": "1280px",
     };
     if (maxMap[k]) return [`max-width: ${maxMap[k]};`];
   }
@@ -168,7 +243,7 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
     return ["overflow: hidden;", "text-overflow: ellipsis;", "white-space: nowrap;"];
   }
 
-  // Display, flex/grid, position, overflow, interactive
+  // Display, flex/grid, position, overflow, shadows, a11y, interactive
   const staticMap: Readonly<Record<string, string[]>> = {
     block: ["display: block;"],
     inline: ["display: inline;"],
@@ -206,6 +281,34 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
     "outline-none": ["outline: 2px solid transparent;", "outline-offset: 2px;"],
     "outline-2": ["outline-style: solid;", "outline-width: 2px;", "outline-offset: 2px;"],
     "ring-2": ["box-shadow: 0 0 0 2px currentColor;"],
+    "shadow-sm": ["box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);"],
+    "shadow-md": [
+      "box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);",
+    ],
+    "shadow-lg": [
+      "box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);",
+    ],
+    "sr-only": [
+      "position: absolute;",
+      "width: 1px;",
+      "height: 1px;",
+      "padding: 0;",
+      "margin: -1px;",
+      "overflow: hidden;",
+      "clip: rect(0, 0, 0, 0);",
+      "white-space: nowrap;",
+      "border-width: 0;",
+    ],
+    "pointer-events-none": ["pointer-events: none;"],
+    "pointer-events-auto": ["pointer-events: auto;"],
+    "select-none": ["user-select: none;"],
+    "whitespace-nowrap": ["white-space: nowrap;"],
+    "break-words": ["overflow-wrap: break-word;"],
+    "text-left": ["text-align: left;"],
+    "text-center": ["text-align: center;"],
+    "text-right": ["text-align: right;"],
+    underline: ["text-decoration-line: underline;"],
+    "no-underline": ["text-decoration-line: none;"],
   };
   if (staticMap[base]) return staticMap[base]!;
 
@@ -217,43 +320,73 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
   return [];
 }
 
-function buildSelectorForState(baseSelector: string, variants: readonly string[]): {
+function buildSelectorForState(
+  baseSelector: string,
+  variants: readonly string[],
+  contract: CompiledContract
+): {
   selector: string;
-  mediaQuery: string | null;
+  atRules: readonly string[];
   hasStateVariant: boolean;
 } {
-  let mediaQuery: string | null = null;
-  const pseudos: string[] = [];
+  const atRules: string[] = [];
+  const pseudoLists: string[][] = [];
   let hasStateVariant = false;
+  let darkAncestor = "";
 
   for (const v of variants) {
-    if (RESPONSIVE_PREFIXES[v]) {
-      mediaQuery = `@media (min-width: ${RESPONSIVE_PREFIXES[v]}px)`;
+    if (v === "dark") {
+      hasStateVariant = true;
+      if (contract.visual.themeSwitchStrategy === "media") {
+        atRules.push("@media (prefers-color-scheme: dark)");
+      } else if (contract.visual.themeSwitchStrategy === "data-theme") {
+        darkAncestor = '[data-theme="dark"] ';
+      } else {
+        darkAncestor = ".dark ";
+      }
+    } else if (RESPONSIVE_PREFIXES[v]) {
+      atRules.push(`@media (min-width: ${RESPONSIVE_PREFIXES[v]}px)`);
+    } else if (CONTAINER_PREFIXES[v]) {
+      atRules.push(`@container (min-width: ${CONTAINER_PREFIXES[v]}rem)`);
     } else if (STATE_PSEUDO_MAP[v]) {
       hasStateVariant = true;
-      pseudos.push(STATE_PSEUDO_MAP[v]!);
+      pseudoLists.push(
+        STATE_PSEUDO_MAP[v]!.split(",").map((s) => {
+          const t = s.trim();
+          return t.startsWith("&") ? t.slice(1) : t;
+        })
+      );
     } else if (v.startsWith("data-[")) {
       hasStateVariant = true;
       const inner = v.slice("data-[".length, -1);
-      pseudos.push(`[data-${inner}]`);
+      pseudoLists.push([`[data-${inner}]`]);
     } else if (v.startsWith("aria-[")) {
       hasStateVariant = true;
       const inner = v.slice("aria-[".length, -1);
-      pseudos.push(`[aria-${inner}]`);
+      pseudoLists.push([`[aria-${inner}]`]);
     }
   }
 
-  if (pseudos.length === 0) {
-    return { selector: baseSelector, mediaQuery, hasStateVariant };
+  let selectors = [`${darkAncestor}${baseSelector}`];
+  for (const list of pseudoLists) {
+    const next: string[] = [];
+    for (const sel of selectors) {
+      for (const part of list) {
+        next.push(`${sel}${part}`);
+      }
+    }
+    selectors = next;
   }
 
-  const expanded: string[] = [];
-  const first = pseudos[0]!;
-  for (const part of first.split(",").map((s) => s.trim())) {
-    const cleanPart = part.startsWith("&") ? part.slice(1) : part;
-    expanded.push(`${baseSelector}${cleanPart}`);
+  return { selector: selectors.join(", "), atRules, hasStateVariant };
+}
+
+function wrapAtRules(rule: string, atRules: readonly string[]): string {
+  let out = rule;
+  for (let i = atRules.length - 1; i >= 0; i--) {
+    out = `${atRules[i]} {\n${out}\n}`;
   }
-  return { selector: expanded.join(", "), mediaQuery, hasStateVariant };
+  return out;
 }
 
 function emitTokenVariables(contract: CompiledContract): string {
@@ -308,7 +441,7 @@ function collectClassRules(
   contract: CompiledContract
 ): { baseRules: string[]; stateRules: string[] } {
   const baseDecls: string[] = [];
-  const stateBuckets = new Map<string, string[]>();
+  const stateBuckets = new Map<string, { atRules: readonly string[]; sel: string; decls: string[] }>();
 
   for (const raw of classes) {
     const parts = raw.split(":");
@@ -320,11 +453,15 @@ function collectClassRules(
     if (variants.length === 0) {
       baseDecls.push(...decls);
     } else {
-      const target = buildSelectorForState(selector, variants);
-      const key = `${target.mediaQuery ?? ""}||${target.selector}`;
-      const list = stateBuckets.get(key) ?? [];
-      list.push(...decls);
-      stateBuckets.set(key, list);
+      const target = buildSelectorForState(selector, variants, contract);
+      const key = `${target.atRules.join("&&")}||${target.selector}`;
+      const existing = stateBuckets.get(key) ?? {
+        atRules: target.atRules,
+        sel: target.selector,
+        decls: [],
+      };
+      existing.decls.push(...decls);
+      stateBuckets.set(key, existing);
     }
   }
 
@@ -334,10 +471,9 @@ function collectClassRules(
   }
 
   const stateRules: string[] = [];
-  for (const [key, decls] of stateBuckets.entries()) {
-    const [media, sel] = key.split("||");
-    const rule = `${sel} {\n${decls.map((d) => `  ${d}`).join("\n")}\n}`;
-    stateRules.push(media ? `${media} {\n${rule}\n}` : rule);
+  for (const entry of stateBuckets.values()) {
+    const rule = `${entry.sel} {\n${entry.decls.map((d) => `  ${d}`).join("\n")}\n}`;
+    stateRules.push(wrapAtRules(rule, entry.atRules));
   }
 
   return { baseRules, stateRules };
@@ -372,6 +508,25 @@ export function emitContractCss(
     }
   }
 
+  // Built-in Layer-2 primitive rules (6 contract roles)
+  roleBaseRules.push(
+    `.k-button {\n  min-height: 44px;\n  min-width: 44px;\n  border: 1px solid var(--kiku-border-default, transparent);\n  cursor: pointer;\n}`,
+    `.k-input {\n  min-height: 44px;\n  width: 100%;\n  padding: 10px 12px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n}`,
+    `.k-dialog-backdrop {\n  display: none;\n  position: fixed;\n  inset: 0;\n  background-color: rgba(0, 0, 0, 0.45);\n}`,
+    `.k-dialog-panel {\n  display: none;\n  position: fixed;\n  top: 80px;\n  left: 16px;\n  right: 16px;\n  max-width: 28rem;\n  margin: 0 auto;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n}`,
+    `.k-popover-positioner {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n}`,
+    `.k-popover-panel {\n  min-width: 14rem;\n  max-width: calc(100vw - 2rem);\n}`,
+    `.k-menu-panel {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  min-width: 12rem;\n  max-width: calc(100vw - 2rem);\n}`,
+    `.k-menu-item {\n  display: flex;\n  align-items: center;\n  width: 100%;\n  min-height: 44px;\n  border: none;\n  background: transparent;\n  color: var(--kiku-ink-primary, #09090b);\n  text-align: left;\n  cursor: pointer;\n}`,
+    `.k-tab {\n  min-height: 44px;\n  min-width: 44px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  cursor: pointer;\n}`
+  );
+  stateRules.push(
+    `.k-dialog-backdrop[data-open], .k-dialog-panel[data-open], .k-popover-positioner[data-open], .k-menu-panel[data-open] {\n  display: block;\n}`,
+    `.k-tab[aria-selected="true"], .k-tab[data-selected] {\n  background-color: var(--kiku-surface-accent, #1d4ed8);\n  color: var(--kiku-ink-on-accent, #ffffff);\n  border-color: var(--kiku-surface-accent, #1d4ed8);\n}`,
+    `.k-menu-item[data-highlighted], .k-menu-item:focus-visible {\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n}`,
+    `.k-button:focus-visible, .k-input:focus-visible, .k-tab:focus-visible {\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n  outline-offset: 2px;\n}`
+  );
+
   // Always enforce contract reducedMotion inside @layer kiku.state
   if (contract.motion.reducedMotion === "instant") {
     stateRules.push(
@@ -395,9 +550,9 @@ export function emitContractCss(
       const decls = utilityToDecls(base, contract);
       if (decls.length === 0) continue;
       const classSel = `.${escapeCssIdent(raw)}`;
-      const built = buildSelectorForState(classSel, variants);
+      const built = buildSelectorForState(classSel, variants, contract);
       const rule = `${built.selector} {\n${decls.map((d) => `  ${d}`).join("\n")}\n}`;
-      const wrapped = built.mediaQuery ? `${built.mediaQuery} {\n${rule}\n}` : rule;
+      const wrapped = wrapAtRules(rule, built.atRules);
       if (built.hasStateVariant) stateRules.push(wrapped);
       else layoutRules.push(wrapped);
     }

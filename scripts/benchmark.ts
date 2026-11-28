@@ -1,8 +1,10 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildShowcaseHtml } from "../examples/showcase-app/build-showcase.ts";
 import { emitContractCss, transformSource } from "../src/compiler.ts";
 import { formatCompactContract, parseContractBoundary } from "../src/contract.ts";
+import { liftSourceFiles } from "../src/lift.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { runStaticCheck } from "../src/static-check.ts";
 
@@ -33,6 +35,7 @@ async function main() {
   let graphqlHits = 0;
   let mutationHits = 0;
 
+  let showcaseHtml = "";
   const server = Bun.serve({
     port: 0,
     fetch(req) {
@@ -62,6 +65,11 @@ async function main() {
       }
       if (url.pathname === "/table50") {
         return new Response(buildFiftyRowTableHtml(), {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      if (url.pathname === "/showcase") {
+        return new Response(showcaseHtml, {
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
@@ -185,7 +193,31 @@ async function main() {
     });
     const compactText = formatCompactContract(contract);
 
-    // 7. Anti-hack resistance (static + runtime)
+    // 7. Showcase zero-Tailwind app verify + kiku lift reduction
+    const builtShowcase = buildShowcaseHtml(contract);
+    showcaseHtml = builtShowcase.html;
+    const showcaseReport = await engine.verify({
+      url: `${baseUrl}/showcase`,
+      viewports: ["1280x800", "375x812"],
+      contract,
+    });
+
+    const { writeFileSync } = await import("node:fs");
+    const liftSamplePath = join(tmp, "LiftBench.tsx");
+    writeFileSync(
+      liftSamplePath,
+      `export function LiftBench() {
+  return <button className="inline-flex items-center justify-center rounded-md bg-surface-accent text-ink-on-accent px-4 py-2 text-sm w-full md:w-auto">Save</button>;
+}`
+    );
+    const liftRes = liftSourceFiles({
+      files: [liftSamplePath],
+      contract,
+      cwd: tmp,
+      write: false,
+    });
+
+    // 8. Anti-hack resistance (static + runtime)
     const manifestPath = join(tmp, "manifest.json");
     runStaticCheck({
       contract,
@@ -255,7 +287,21 @@ async function main() {
           emittedLayoutRules: emittedNative.emittedLayoutRules,
           compactContractChars: compactText.length,
           compactContractEstTokens: Math.ceil(compactText.length / 4),
-          pass: emittedNative.bytes > 0 && compactText.length <= 1200,
+          liftTokenReductionPct: liftRes.tokenReductionPct,
+          pass: emittedNative.bytes > 0 && compactText.length <= 1200 && liftRes.tokenReductionPct > 50,
+        },
+        showcaseZeroTailwind: {
+          cssBytes: builtShowcase.cssBytes,
+          widgetsDiscovered: showcaseReport.summary.widgetsDiscovered,
+          errorCount: showcaseReport.summary.errorCount,
+          warningCount: showcaseReport.summary.warningCount,
+          durationMs: showcaseReport.durationMs,
+          pass:
+            showcaseReport.summary.passed &&
+            showcaseReport.summary.errorCount === 0 &&
+            showcaseReport.summary.warningCount === 0 &&
+            showcaseReport.summary.widgetsDiscovered >= 4 &&
+            showcaseReport.durationMs < 2000,
         },
         payloadAndSafety: {
           brokenReportBytes: brokenPayloadBytes,
