@@ -1,6 +1,6 @@
 {
   "name": "kiku",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "description": "Contract-driven UI compiler and live state oracle that eliminates Tailwind utility soup and broken interactive states.",
   "type": "module",
@@ -37,6 +37,14 @@
     "./oracle": {
       "types": "./dist/oracle-entry.d.ts",
       "import": "./dist/oracle-entry.js"
+    },
+    "./postcss": {
+      "types": "./dist/postcss-plugin.d.ts",
+      "import": "./dist/postcss-plugin.js"
+    },
+    "./next": {
+      "types": "./dist/next-plugin.d.ts",
+      "import": "./dist/next-plugin.js"
     }
   },
   "scripts": {

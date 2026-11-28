@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { applyStaticFixes } from "./autofix.ts";
 import { emitContractCss, transformSource } from "./compiler.ts";
 import { formatCompactContract, parseContractBoundary } from "./contract.ts";
+import { runDoctor } from "./doctor.ts";
 import {
   formatOraclePretty,
   formatOracleSarif,
@@ -21,9 +22,11 @@ import {
   type OutputFormat,
 } from "./formatters.ts";
 import { liftSourceFiles } from "./lift.ts";
+import { type KikuPresetName, scaffoldProject } from "./presets.ts";
 import { runStaticCheck } from "./static-check.ts";
 import { generateContractDts } from "./typegen.ts";
 import type { CompileBackend } from "./types.ts";
+import { watchKikuProject } from "./watch.ts";
 
 function getFlag(args: readonly string[], name: string): string | undefined {
   const idx = args.indexOf(name);
@@ -81,15 +84,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "kiku (規矩) - Contract-driven UI CSS compiler & live state oracle",
         "",
         "Commands:",
-        "  kiku init [dir] [--mcp]           Generate kiku.contract.ts (and MCP snippet)",
-        "  kiku context                      Print compact <=300-token contract cheatsheet",
-        "  kiku typegen [--out .kiku/kiku.d.ts] Generate strict TS definitions from contract",
-        "  kiku check [target] [--fix]       Run static contextual/state contract checks",
-        "  kiku compile [target] [--minify]  Fold kiku() calls and emit 7-layer CSS",
-        "  kiku lift [target] [--write]      Extract cva() and lift verbose classes to kiku()",
-        "  kiku verify <url>                 Run zero-test state-crawl runtime oracle",
-        "  kiku audit [target] --url <url>   Run check + manifest handoff + verify end-to-end",
-        "  kiku mcp                          Start JSON-RPC stdio MCP server",
+        "  kiku init [dir] [--preset] [--ci] [--mcp] Generate contract preset, CI & MCP files",
+        "  kiku context                              Print compact <=300-token contract cheatsheet",
+        "  kiku doctor                               Audit runtime, contract AA matrix, typegen & oracle",
+        "  kiku typegen [--out .kiku/kiku.d.ts]      Generate strict TS definitions from contract",
+        "  kiku check [target] [--fix]               Run static contextual/state contract checks",
+        "  kiku compile [target] [--minify] [--watch] Fold kiku() calls and emit 7-layer CSS",
+        "  kiku lift [target] [--write]              Extract cva() and lift verbose classes to kiku()",
+        "  kiku verify <url>                         Run zero-test state-crawl runtime oracle",
+        "  kiku audit [target] --url <url>           Run check + manifest handoff + verify end-to-end",
+        "  kiku mcp                                  Start JSON-RPC stdio MCP server",
       ].join("\n")
     );
     return 0;
@@ -101,27 +105,38 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     if (cmd === "init") {
       const targetDirArg = rest.find((a) => !a.startsWith("-")) ?? ".";
       const dir = resolve(targetDirArg);
-      const outPath = join(dir, "kiku.contract.ts");
-      if (!existsSync(outPath)) {
-        writeFileSync(
-          outPath,
-          [
-            'import { defineContract } from "kiku";',
-            "",
-            "export default defineContract({",
-            '  layers: ["base", "sticky", "popover", "backdrop", "modal", "toast"],',
-            '  motion: { reducedMotion: "instant" },',
-            "});",
-            "",
-          ].join("\n")
+      const presetArg = getFlag(rest, "--preset");
+      if (
+        presetArg &&
+        presetArg !== "minimal" &&
+        presetArg !== "editorial" &&
+        presetArg !== "industrial"
+      ) {
+        console.error(
+          `Unknown preset "${presetArg}". Expected one of: minimal, editorial, industrial`
         );
+        return 2;
       }
+      const preset = presetArg as KikuPresetName | undefined;
       const includeMcp = hasFlag(rest, "--mcp");
+      const includeCi = hasFlag(rest, "--ci");
+      const force = hasFlag(rest, "--force");
+
+      const scaffolded = scaffoldProject(dir, {
+        preset,
+        mcp: includeMcp,
+        ci: includeCi,
+        force,
+      });
+
       console.log(
         JSON.stringify(
           {
             status: "initialized",
-            contractPath: outPath,
+            contractPath: scaffolded.contractPath,
+            createdFiles: scaffolded.createdFiles,
+            skippedFiles: scaffolded.skippedFiles,
+            ...(preset ? { preset } : {}),
             ...(includeMcp
               ? {
                   mcpConfig: {
@@ -137,6 +152,17 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         )
       );
       return 0;
+    }
+
+    if (cmd === "doctor") {
+      const report = await runDoctor({
+        cwd,
+        designMdPath: getFlag(rest, "--design"),
+        themeCssPath: getFlag(rest, "--theme"),
+        contractPath: getFlag(rest, "--contract"),
+      });
+      console.log(JSON.stringify(report, null, 2));
+      return report.healthy ? 0 : 1;
     }
 
     if (cmd === "context") {
@@ -175,6 +201,34 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const outCssPath = getFlag(rest, "--out");
       const devInstrumentation = hasFlag(rest, "--dev");
       const minify = hasFlag(rest, "--minify");
+      const watchMode = hasFlag(rest, "--watch");
+
+      if (watchMode) {
+        const controller = await watchKikuProject({
+          targetDir: target,
+          cwd,
+          designMdPath: getFlag(rest, "--design"),
+          themeCssPath: getFlag(rest, "--theme"),
+          contractPath: getFlag(rest, "--contract"),
+          backend,
+          outCssPath: outCssPath ?? join(cwd, ".kiku", "kiku.css"),
+          outDtsPath: getFlag(rest, "--dts"),
+          minify,
+          onRebuild(res) {
+            console.log(JSON.stringify({ event: "rebuilt", ...res }));
+          },
+        });
+        console.log(JSON.stringify({ event: "watching", ...controller.initial }));
+        await new Promise<void>((resPromise) => {
+          const shutdown = () => {
+            controller.stop();
+            resPromise();
+          };
+          process.once("SIGINT", shutdown);
+          process.once("SIGTERM", shutdown);
+        });
+        return 0;
+      }
 
       const contract = await loadContractFromFlags(rest, cwd);
       const files = collectSourceFiles(target);

@@ -606,7 +606,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     // 1. contract
     for (const el of scope.querySelectorAll('[data-role] [data-slot="trigger"]')) {
       const role = el.closest("[data-role]")?.getAttribute("data-role") || "popover";
-      const kind = role === "dialog" ? "dialog" : role === "menu" ? "menu" : "popover";
+      const kind =
+        role === "dialog"
+          ? "dialog"
+          : role === "menu"
+            ? "menu"
+            : role === "accordion"
+              ? "accordion"
+              : "popover";
       tryAdd(el, "contract", kind, kind === "dialog");
     }
 
@@ -651,7 +658,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (roleAttr === "tab") {
         tryAdd(el, "aria-generic", "tabs", false);
       } else {
-        const kind = hp === "dialog" ? "dialog" : hp === "menu" ? "menu" : "popover";
+        const accScope = el.closest('[data-role="accordion"], [data-kiku-primitive="accordion"]');
+        const kind = accScope
+          ? "accordion"
+          : hp === "dialog"
+            ? "dialog"
+            : hp === "menu"
+              ? "menu"
+              : "popover";
         tryAdd(el, "aria-generic", kind, kind === "dialog");
       }
     }

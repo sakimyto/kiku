@@ -115,13 +115,26 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
   // Container query marker
   if (base === "@container") return ["container-type: inline-size;"];
 
-  // Grid columns & spans (1..12)
+  // Grid columns, rows & spans (1..12)
   const gridColsMatch = base.match(/^grid-cols-(\d+)$/);
   if (gridColsMatch) {
     const cols = Number(gridColsMatch[1]);
     if (cols >= 1 && cols <= 12) {
       return [`grid-template-columns: repeat(${cols}, minmax(0, 1fr));`];
     }
+  }
+  const gridColsArbMatch = base.match(/^grid-cols-\[([0-9a-zA-Z._%(),\s-]+)\]$/);
+  if (gridColsArbMatch) {
+    const tracks = gridColsArbMatch[1]!.replace(/_/g, " ").trim();
+    if (tracks) return [`grid-template-columns: ${tracks};`];
+  }
+  const gridRowsMatch = base.match(/^grid-rows-([1-6])$/);
+  if (gridRowsMatch) {
+    return [`grid-template-rows: repeat(${gridRowsMatch[1]}, minmax(0, 1fr));`];
+  }
+  const rowSpanMatch = base.match(/^row-span-([1-6])$/);
+  if (rowSpanMatch) {
+    return [`grid-row: span ${rowSpanMatch[1]} / span ${rowSpanMatch[1]};`];
   }
   if (base === "col-span-full") return ["grid-column: 1 / -1;"];
   const colSpanMatch = base.match(/^col-span-(\d+)$/);
@@ -175,6 +188,38 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
         (isNegOffset ? "-" : "") + cleanOffsetBase.slice(pref.length)
       );
       if (val) return [`${prop}: ${val};`];
+    }
+  }
+
+  // Fractional & viewport sizing + safe arbitrary layout geometry (never arbitrary colors or z-index)
+  if (base === "w-1/2") return ["width: 50%;"];
+  if (base === "w-1/3") return ["width: 33.333333%;"];
+  if (base === "w-2/3") return ["width: 66.666667%;"];
+  if (base === "w-1/4") return ["width: 25%;"];
+  if (base === "w-3/4") return ["width: 75%;"];
+  if (base === "w-screen") return ["width: 100vw;"];
+  if (base === "h-screen") return ["height: 100vh;"];
+  if (base === "h-dvh") return ["height: 100dvh;"];
+  if (base === "min-h-dvh") return ["min-height: 100dvh;"];
+  if (base === "max-w-none") return ["max-width: none;"];
+  if (base === "max-w-fit") return ["max-width: fit-content;"];
+
+  const arbLayoutMatch = base.match(/^(w|h|min-w|max-w|min-h|max-h|gap|p)-\[([^\]]+)\]$/);
+  if (arbLayoutMatch) {
+    const prefix = arbLayoutMatch[1]!;
+    const expr = arbLayoutMatch[2]!.replace(/_/g, " ").trim();
+    if (/^(?:\d+(?:\.\d+)?(?:px|rem|em|%|vw|vh|dvh|ch)|calc\([^;{}]+\))$/.test(expr)) {
+      const propMap: Readonly<Record<string, string>> = {
+        w: "width",
+        h: "height",
+        "min-w": "min-width",
+        "max-w": "max-width",
+        "min-h": "min-height",
+        "max-h": "max-height",
+        gap: "gap",
+        p: "padding",
+      };
+      return [`${propMap[prefix]!}: ${expr};`];
     }
   }
 
@@ -237,9 +282,23 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
       return [`font-size: ${scale.fontSizePx}px;`, `line-height: ${scale.lineHeight};`];
     }
   }
+  if (base === "font-normal") return ["font-weight: 400;"];
   if (base === "font-medium") return ["font-weight: 500;"];
   if (base === "font-semibold") return ["font-weight: 600;"];
   if (base === "font-bold") return ["font-weight: 700;"];
+  if (base === "font-sans") return ["font-family: ui-sans-serif, system-ui, sans-serif;"];
+  if (base === "font-mono") return ["font-family: ui-monospace, SFMono-Regular, monospace;"];
+  if (base === "tracking-tight") return ["letter-spacing: -0.025em;"];
+  if (base === "tracking-wide") return ["letter-spacing: 0.025em;"];
+  if (base === "leading-none") return ["line-height: 1;"];
+  if (base === "leading-tight") return ["line-height: 1.25;"];
+  if (base === "leading-normal") return ["line-height: 1.5;"];
+  if (base === "leading-relaxed") return ["line-height: 1.625;"];
+  if (base === "tabular-nums") return ["font-variant-numeric: tabular-nums;"];
+  if (base === "uppercase") return ["text-transform: uppercase;"];
+  if (base === "capitalize") return ["text-transform: capitalize;"];
+  if (base === "italic") return ["font-style: italic;"];
+  if (base === "antialiased") return ["-webkit-font-smoothing: antialiased;", "-moz-osx-font-smoothing: grayscale;"];
   if (base === "truncate") {
     return ["overflow: hidden;", "text-overflow: ellipsis;", "white-space: nowrap;"];
   }
@@ -267,12 +326,54 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
     "justify-between": ["justify-content: space-between;"],
     "justify-start": ["justify-content: flex-start;"],
     "justify-end": ["justify-content: flex-end;"],
+    "place-items-center": ["place-items: center;"],
+    "place-content-center": ["place-content: center;"],
+    "self-start": ["align-self: flex-start;"],
+    "self-center": ["align-self: center;"],
+    "self-end": ["align-self: flex-end;"],
+    "self-stretch": ["align-self: stretch;"],
+    "justify-items-start": ["justify-items: start;"],
+    "justify-items-center": ["justify-items: center;"],
+    "justify-items-end": ["justify-items: end;"],
+    "order-first": ["order: -9999;"],
+    "order-last": ["order: 9999;"],
+    "order-none": ["order: 0;"],
     static: ["position: static;"],
     relative: ["position: relative;"],
     absolute: ["position: absolute;"],
     fixed: ["position: fixed;"],
     sticky: ["position: sticky;"],
     "inset-0": ["inset: 0;"],
+    "inset-x-0": ["left: 0;", "right: 0;"],
+    "inset-y-0": ["top: 0;", "bottom: 0;"],
+    "border-0": ["border-width: 0px;"],
+    "border-2": ["border-width: 2px;", "border-style: solid;"],
+    "border-t": ["border-top-width: 1px;", "border-top-style: solid;"],
+    "border-b": ["border-bottom-width: 1px;", "border-bottom-style: solid;"],
+    "border-l": ["border-left-width: 1px;", "border-left-style: solid;"],
+    "border-r": ["border-right-width: 1px;", "border-right-style: solid;"],
+    "ring-1": ["box-shadow: 0 0 0 1px currentColor;"],
+    "ring-offset-2": ["outline-offset: 2px;"],
+    "backdrop-blur-sm": ["backdrop-filter: blur(4px);"],
+    "backdrop-blur-md": ["backdrop-filter: blur(12px);"],
+    "scale-95": ["transform: scale(0.95);"],
+    "scale-100": ["transform: scale(1);"],
+    "translate-y-0": ["transform: translateY(0px);"],
+    "translate-y-1": ["transform: translateY(4px);"],
+    "-translate-y-1": ["transform: translateY(-4px);"],
+    "rotate-45": ["transform: rotate(45deg);"],
+    "rotate-90": ["transform: rotate(90deg);"],
+    "rotate-180": ["transform: rotate(180deg);"],
+    "not-sr-only": [
+      "position: static;",
+      "width: auto;",
+      "height: auto;",
+      "padding: 0;",
+      "margin: 0;",
+      "overflow: visible;",
+      "clip: auto;",
+      "white-space: normal;",
+    ],
     "overflow-hidden": ["overflow: hidden;"],
     "overflow-clip": ["overflow: clip;"],
     "overflow-auto": ["overflow: auto;"],
@@ -398,6 +499,12 @@ function buildSelectorForState(
     } else if (v === "group-hover") {
       hasStateVariant = true;
       ancestorPrefix += ".group:hover ";
+    } else if (v === "peer-focus") {
+      hasStateVariant = true;
+      ancestorPrefix += ".peer:focus ~ ";
+    } else if (v === "starting") {
+      hasStateVariant = true;
+      atRules.push("@starting-style");
     } else if (RESPONSIVE_PREFIXES[v]) {
       atRules.push(`@media (min-width: ${RESPONSIVE_PREFIXES[v]}px)`);
     } else if (CONTAINER_PREFIXES[v]) {
@@ -405,6 +512,24 @@ function buildSelectorForState(
     } else if (v === "focus-within") {
       hasStateVariant = true;
       pseudoLists.push([":focus-within"]);
+    } else if (v === "aria-disabled") {
+      hasStateVariant = true;
+      pseudoLists.push(['[aria-disabled="true"]']);
+    } else if (v === "first") {
+      hasStateVariant = true;
+      pseudoLists.push([":first-child"]);
+    } else if (v === "last") {
+      hasStateVariant = true;
+      pseudoLists.push([":last-child"]);
+    } else if (v === "even") {
+      hasStateVariant = true;
+      pseudoLists.push([":nth-child(even)"]);
+    } else if (v === "odd") {
+      hasStateVariant = true;
+      pseudoLists.push([":nth-child(odd)"]);
+    } else if (v === "not-last") {
+      hasStateVariant = true;
+      pseudoLists.push([":not(:last-child)"]);
     } else if (STATE_PSEUDO_MAP[v]) {
       hasStateVariant = true;
       pseudoLists.push(
@@ -596,13 +721,18 @@ export function emitContractCss(
     `.k-popover-panel {\n  min-width: 14rem;\n  max-width: calc(100vw - 2rem);\n}`,
     `.k-menu-panel {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  min-width: 12rem;\n  max-width: calc(100vw - 2rem);\n}`,
     `.k-menu-item {\n  display: flex;\n  align-items: center;\n  width: 100%;\n  min-height: 44px;\n  border: none;\n  background: transparent;\n  color: var(--kiku-ink-primary, #09090b);\n  text-align: left;\n  cursor: pointer;\n}`,
-    `.k-tab {\n  min-height: 44px;\n  min-width: 44px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  cursor: pointer;\n}`
+    `.k-tab {\n  min-height: 44px;\n  min-width: 44px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  cursor: pointer;\n}`,
+    `.k-accordion-trigger {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  width: 100%;\n  min-height: 44px;\n  min-width: 44px;\n  border: none;\n  cursor: pointer;\n  text-align: left;\n}`,
+    `.k-accordion-panel[hidden] {\n  display: none;\n}`,
+    `.k-toast-viewport {\n  position: fixed;\n  bottom: 16px;\n  right: 16px;\n  max-width: calc(100vw - 2rem);\n}`,
+    `.k-toast-item {\n  display: none;\n}`
   );
   stateRules.push(
-    `.k-dialog-backdrop[data-open], .k-dialog-panel[data-open], .k-popover-positioner[data-open], .k-menu-panel[data-open] {\n  display: block;\n}`,
+    `.k-dialog-backdrop[data-open], .k-dialog-panel[data-open], .k-popover-positioner[data-open], .k-menu-panel[data-open], .k-accordion-panel[data-open] {\n  display: block;\n}`,
+    `.k-toast-item[data-open] {\n  display: flex;\n}`,
     `.k-tab[aria-selected="true"], .k-tab[data-selected] {\n  background-color: var(--kiku-surface-accent, #1d4ed8);\n  color: var(--kiku-ink-on-accent, #ffffff);\n  border-color: var(--kiku-surface-accent, #1d4ed8);\n}`,
     `.k-menu-item[data-highlighted], .k-menu-item:focus-visible {\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n}`,
-    `.k-button:focus-visible, .k-input:focus-visible, .k-tab:focus-visible {\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n  outline-offset: 2px;\n}`
+    `.k-button:focus-visible, .k-input:focus-visible, .k-tab:focus-visible, .k-accordion-trigger:focus-visible {\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n  outline-offset: 2px;\n}`
   );
 
   // Always enforce contract reducedMotion inside @layer kiku.state
@@ -625,6 +755,21 @@ export function emitContractCss(
       const parts = raw.split(":");
       const base = parts[parts.length - 1] ?? raw;
       const variants = parts.slice(0, -1);
+
+      if (base === "divide-y" || base === "divide-x") {
+        const classSel = `.${escapeCssIdent(raw)}`;
+        const built = buildSelectorForState(classSel, variants, contract);
+        const childSel = built.selector
+          .split(",")
+          .map((s) => `${s.trim()} > :not([hidden]) ~ :not([hidden])`)
+          .join(", ");
+        const borderProp = base === "divide-y" ? "border-top" : "border-left";
+        const rule = `${childSel} {\n  ${borderProp}: 1px solid var(--kiku-border-default, #e4e4e7);\n}`;
+        const wrapped = wrapAtRules(rule, built.atRules);
+        if (built.hasStateVariant) stateRules.push(wrapped);
+        else layoutRules.push(wrapped);
+        continue;
+      }
 
       if (base.startsWith("space-y-") || base.startsWith("space-x-")) {
         const isY = base.startsWith("space-y-");

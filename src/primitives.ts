@@ -151,6 +151,104 @@ export function menuAttrs(opts: { id: string }) {
   };
 }
 
+export function accordionAttrs(opts: { id: string }) {
+  return {
+    root: {
+      "data-kiku-primitive": "accordion",
+      "data-role": "accordion",
+      className: "divide-y border border-border-default rounded-md bg-surface-card",
+    },
+    item: (index: number) => ({
+      id: `${opts.id}-item-${index}`,
+      "data-slot": "item",
+    }),
+    trigger: (index: number, open = false) => ({
+      id: `${opts.id}-trigger-${index}`,
+      type: "button",
+      "data-slot": "trigger",
+      "aria-expanded": open ? "true" : "false",
+      "aria-controls": `${opts.id}-panel-${index}`,
+      className:
+        "k-accordion-trigger w-full flex items-center justify-between px-4 py-3 text-ink-primary bg-surface-card",
+    }),
+    panel: (index: number, open = false) => ({
+      id: `${opts.id}-panel-${index}`,
+      "data-slot": "panel",
+      "aria-labelledby": `${opts.id}-trigger-${index}`,
+      className: "k-accordion-panel px-4 py-3 text-ink-secondary",
+      ...(open ? { "data-open": "" } : { hidden: true }),
+    }),
+  };
+}
+
+export function toastAttrs(opts: { id: string; closeLabel?: string; open?: boolean }) {
+  return {
+    root: {
+      "data-kiku-primitive": "toast",
+      "data-role": "toast",
+    },
+    viewport: {
+      id: `${opts.id}-viewport`,
+      "data-slot": "viewport",
+      className: "k-toast-viewport layer-toast",
+    },
+    item: {
+      id: `${opts.id}-item`,
+      "data-slot": "item",
+      role: "status",
+      "aria-live": "polite",
+      ...(opts.open ? { "data-open": "" } : {}),
+      className:
+        "k-toast-item motion-overlay bg-surface-card text-ink-primary rounded-md p-4 border border-border-default shadow-lg flex items-center justify-between gap-4",
+    },
+    title: {
+      id: `${opts.id}-title`,
+      "data-slot": "title",
+      className: "font-semibold text-sm text-ink-primary",
+    },
+    description: {
+      id: `${opts.id}-desc`,
+      "data-slot": "description",
+      className: "text-sm text-ink-secondary",
+    },
+    close: {
+      type: "button",
+      "data-slot": "close",
+      "aria-label": opts.closeLabel ?? "Dismiss notification",
+      className: kiku("button", { variant: "ghost", size: "md" }),
+    },
+  };
+}
+
+/** Convert primitive attribute maps to standard DOM/Astro/Svelte/Vue HTML attributes (`class`, `for`, `tabindex`). */
+export function toHtmlAttrs(
+  props: Readonly<Record<string, unknown>>
+): Record<string, string | boolean | undefined> {
+  const out: Record<string, string | boolean | undefined> = {};
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === false) continue;
+    const key =
+      k === "className" ? "class" : k === "htmlFor" ? "for" : k === "tabIndex" ? "tabindex" : k;
+    out[key] = v === true ? true : String(v);
+  }
+  return out;
+}
+
+/** Convert primitive attribute maps to React JSX props (`className`, `htmlFor`, numeric `tabIndex`). */
+export function toReactProps(
+  props: Readonly<Record<string, unknown>>
+): Record<string, string | number | boolean | undefined> {
+  const out: Record<string, string | number | boolean | undefined> = {};
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined) continue;
+    if (k === "class") out["className"] = String(v);
+    else if (k === "for") out["htmlFor"] = String(v);
+    else if (k === "tabindex") out["tabIndex"] = Number(v);
+    else out[k] = v as string | number | boolean;
+  }
+  return out;
+}
+
 /** Zero-dependency DOM controller (<4KB) that enforces focus trap, viewport clamping, keyboard nav, and Escape restore. */
 export const KIKU_PRIMITIVES_RUNTIME_SCRIPT = /* js */ `
 (() => {
@@ -359,6 +457,66 @@ export const KIKU_PRIMITIVES_RUNTIME_SCRIPT = /* js */ `
       document.addEventListener("click", (e) => {
         if (panel.hasAttribute("data-open") && !host.contains(e.target)) {
           closeMenu(false);
+        }
+      });
+    }
+
+    // 5. Accordion primitives
+    for (const host of root.querySelectorAll('[data-kiku-primitive="accordion"]')) {
+      if (host.dataset.kikuMounted) continue;
+      host.dataset.kikuMounted = "1";
+      const triggers = Array.from(host.querySelectorAll('[data-slot="trigger"]'));
+      triggers.forEach((tr, idx) => {
+        tr.addEventListener("click", () => {
+          const isOpen = tr.getAttribute("aria-expanded") === "true";
+          const nextOpen = !isOpen;
+          tr.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+          const panelId = tr.getAttribute("aria-controls");
+          const panel = panelId ? document.getElementById(panelId) : null;
+          if (panel) {
+            if (nextOpen) {
+              panel.setAttribute("data-open", "");
+              panel.removeAttribute("hidden");
+            } else {
+              panel.removeAttribute("data-open");
+              panel.setAttribute("hidden", "");
+            }
+          }
+        });
+        tr.addEventListener("keydown", (e) => {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            triggers[(idx + 1) % triggers.length]?.focus();
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            triggers[(idx - 1 + triggers.length) % triggers.length]?.focus();
+          } else if (e.key === "Home") {
+            e.preventDefault();
+            triggers[0]?.focus();
+          } else if (e.key === "End") {
+            e.preventDefault();
+            triggers[triggers.length - 1]?.focus();
+          }
+        });
+      });
+    }
+
+    // 6. Toast primitives
+    for (const host of root.querySelectorAll('[data-kiku-primitive="toast"]')) {
+      if (host.dataset.kikuMounted) continue;
+      host.dataset.kikuMounted = "1";
+      const item = host.querySelector('[data-slot="item"]');
+      const closeBtn = host.querySelector('[data-slot="close"]');
+      if (item && closeBtn) {
+        closeBtn.addEventListener("click", () => {
+          item.removeAttribute("data-open");
+          item.setAttribute("hidden", "");
+        });
+      }
+      host.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && item && item.hasAttribute("data-open")) {
+          item.removeAttribute("data-open");
+          item.setAttribute("hidden", "");
         }
       });
     }

@@ -86,16 +86,18 @@ Phase 0 の静的 HTML 実証から実戦 SPA へ踏み出すため、5 つの�
 - **層 1（アダプタ境界・現在完了）。** Base UI、Radix UI、Ark UI / Zag.js、ネイティブ `<dialog>`・`[popover]`・`[commandfor]` を DOM 属性境界で無改造検証する。
 - **層 2（`@kiku/primitives`・Phase 1.5〜2）。** React 向けは Base UI、非 React 向けはネイティブ HTML 要素を薄くラップし、`Button` / `Field` / `Dialog` / `Popover` / `Tabs` / `Menu` の 6 プリミティブへレイヤー・モーション・フォーカス規約を初期焼き込みする。
 
-### 採用障壁を下げる公開エントリ境界と配布設計（Phase 3 実装済み）
+### 採用障壁を下げる公開エントリ境界と配布設計（Phase 3〜4 実装済み）
 
 単一パッケージの複数 ESM エントリポイント（`package.json` `exports`）として境界を分離し、Node.js（`>=20`）と Bun の双方で `dist/*.js` + `dist/*.d.ts` が動作する。
 
 | エントリ | 依存方針 | 責務 |
 |---|---|---|
-| `kiku`（`.`） | ゼロブラウザ依存 | CLI（`init`, `context`, `typegen`, `check`, `compile`, `lift`）、パーサ（TSX/JSX + HTML/Astro/Svelte/Vue）、SARIF/Pretty 出力、安全な `--fix` |
+| `kiku`（`.`） | ゼロブラウザ依存 | CLI（`init --preset --ci`, `context`, `doctor`, `typegen`, `check`, `compile --watch`, `lift`）、パーサ（TSX/JSX + HTML/Astro/Svelte/Vue）、SARIF/Pretty 出力、安全な `--fix` |
 | `kiku/ui` | ゼロ依存・ゼロランタイム | `kiku()`、`createKiku()`（`defineContract` 厳格型推論）、`__kikuLookup`、`KikuContractRegistry` |
-| `kiku/primitives` | ゼロ依存（<4KB JS） | 契約焼き込み済み 6 インタラクションプリミティブ＋汎用 DOM ランタイム |
+| `kiku/primitives` | ゼロ依存（約 6KB JS） | 契約焼き込み済み 8 プリミティブ（Button/Field/Dialog/Popover/Tabs/Menu/Accordion/Toast）＋ `toHtmlAttrs` / `toReactProps` |
 | `kiku/vite` | ゼロ外部プラグイン依存 | `virtual:kiku.css`、Dev 時 `data-kiku-src` 注入、Prod 静的畳み込み、HMR 無効化 |
+| `kiku/postcss` | ゼロ外部依存 | `@kiku;` ディレクティブ展開・`kikuPostcssPlugin` |
+| `kiku/next` | ゼロ外部依存 | Next.js / Webpack 向け `withKiku()` と自動 `.kiku/kiku.css`・`.kiku/kiku.d.ts` 生成 |
 | `kiku/oracle` | optional peer `playwright-core`（遅延ロード） | `KikuOracleEngine`、`kiku verify`、MCP サーバー（3 ツール + `kiku://contract/compact`） |
 
 ---
