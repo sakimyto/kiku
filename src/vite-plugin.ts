@@ -85,7 +85,10 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
 
     async transform(code, id) {
       const cleanId = id.split("?")[0] ?? id;
-      if (cleanId.includes("node_modules") || !/\.(tsx|jsx)$/.test(cleanId)) {
+      if (
+        cleanId.includes("node_modules") ||
+        !/\.(tsx|jsx|html|htm|astro|svelte|vue)$/i.test(cleanId)
+      ) {
         return null;
       }
       const contract = await ensureContract();

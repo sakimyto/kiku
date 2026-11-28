@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import ts from "typescript";
 import { parseCssColor } from "./color.ts";
 import type {
   AestheticsContract,
@@ -405,8 +407,27 @@ export async function parseContractBoundary(
 
   let contractInput: ContractInput = sources.contractInput ?? {};
   if (!sources.contractInput && sources.contractPath && existsSync(sources.contractPath)) {
-    const mod = await import(resolve(sources.contractPath));
-    contractInput = (mod.default ?? mod.contract ?? {}) as ContractInput;
+    const absContractPath = resolve(sources.contractPath);
+    try {
+      const mod = await import(pathToFileURL(absContractPath).href);
+      contractInput = (mod.default ?? mod.contract ?? {}) as ContractInput;
+    } catch {
+      const raw = readFileSync(absContractPath, "utf8");
+      const stripped = raw.replace(
+        /^\s*import\s+[^;]*\bdefineContract\b[^;]*from\s+["'][^"']+["'];?\s*$/gm,
+        ""
+      );
+      const transpiled = ts.transpileModule(stripped, {
+        compilerOptions: {
+          module: ts.ModuleKind.ESNext,
+          target: ts.ScriptTarget.ES2022,
+        },
+      });
+      const jsCode = `const defineContract = (x) => x;\n${transpiled.outputText}`;
+      const dataUrl = `data:text/javascript;base64,${Buffer.from(jsCode, "utf8").toString("base64")}`;
+      const mod = await import(dataUrl);
+      contractInput = (mod.default ?? mod.contract ?? {}) as ContractInput;
+    }
   }
 
   const design = parseDesignMd(designMdText);

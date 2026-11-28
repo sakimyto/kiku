@@ -382,6 +382,6 @@ export interface ContractInput {
   readonly roles?: Readonly<Record<string, RoleRecipe>>;
 }
 
-export function defineContract(input: ContractInput): ContractInput {
+export function defineContract<const T extends ContractInput>(input: T): T {
   return input;
 }

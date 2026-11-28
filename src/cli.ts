@@ -1,12 +1,28 @@
-#!/usr/bin/env bun
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+#!/usr/bin/env node
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { applyStaticFixes } from "./autofix.ts";
 import { emitContractCss, transformSource } from "./compiler.ts";
 import { formatCompactContract, parseContractBoundary } from "./contract.ts";
+import {
+  formatOraclePretty,
+  formatOracleSarif,
+  formatStaticPretty,
+  formatStaticSarif,
+  type OutputFormat,
+} from "./formatters.ts";
 import { liftSourceFiles } from "./lift.ts";
-import { startMcpStdioServer } from "./mcp.ts";
-import { KikuOracleEngine } from "./oracle.ts";
 import { runStaticCheck } from "./static-check.ts";
+import { generateContractDts } from "./typegen.ts";
 import type { CompileBackend } from "./types.ts";
 
 function getFlag(args: readonly string[], name: string): string | undefined {
@@ -17,6 +33,12 @@ function getFlag(args: readonly string[], name: string): string | undefined {
 
 function hasFlag(args: readonly string[], name: string): boolean {
   return args.includes(name);
+}
+
+function parseOutputFormat(args: readonly string[]): OutputFormat {
+  const f = getFlag(args, "--format");
+  if (f === "pretty" || f === "sarif") return f;
+  return "json";
 }
 
 function collectSourceFiles(target: string): string[] {
@@ -31,7 +53,7 @@ function collectSourceFiles(target: string): string[] {
       const full = join(dir, entry);
       const est = statSync(full);
       if (est.isDirectory()) walk(full);
-      else if (/\.(tsx|jsx)$/.test(entry)) results.push(full);
+      else if (/\.(tsx|jsx|html|htm|astro|svelte|vue)$/i.test(entry)) results.push(full);
     }
   };
   walk(abs);
@@ -59,14 +81,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "kiku (規矩) - Contract-driven UI CSS compiler & live state oracle",
         "",
         "Commands:",
-        "  kiku init [dir] [--mcp]     Generate kiku.contract.ts (and MCP snippet)",
-        "  kiku context                Print compact <=300-token contract cheatsheet",
-        "  kiku check [target]         Run static contextual/state contract checks",
-        "  kiku compile [target]       Fold kiku() calls and emit 7-layer CSS",
-        "  kiku lift [target] [--write] Extract cva() and lift verbose classes to kiku()",
-        "  kiku verify <url>           Run zero-test state-crawl runtime oracle",
-        "  kiku audit [target] --url   Run check + manifest handoff + verify end-to-end",
-        "  kiku mcp                    Start JSON-RPC stdio MCP server",
+        "  kiku init [dir] [--mcp]           Generate kiku.contract.ts (and MCP snippet)",
+        "  kiku context                      Print compact <=300-token contract cheatsheet",
+        "  kiku typegen [--out .kiku/kiku.d.ts] Generate strict TS definitions from contract",
+        "  kiku check [target] [--fix]       Run static contextual/state contract checks",
+        "  kiku compile [target] [--minify]  Fold kiku() calls and emit 7-layer CSS",
+        "  kiku lift [target] [--write]      Extract cva() and lift verbose classes to kiku()",
+        "  kiku verify <url>                 Run zero-test state-crawl runtime oracle",
+        "  kiku audit [target] --url <url>   Run check + manifest handoff + verify end-to-end",
+        "  kiku mcp                          Start JSON-RPC stdio MCP server",
       ].join("\n")
     );
     return 0;
@@ -122,6 +145,28 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return 0;
     }
 
+    if (cmd === "typegen") {
+      const contract = await loadContractFromFlags(rest, cwd);
+      const outPath = resolve(getFlag(rest, "--out") ?? join(cwd, ".kiku", "kiku.d.ts"));
+      const dts = generateContractDts(contract);
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, dts);
+      console.log(
+        JSON.stringify(
+          {
+            generated: true,
+            outPath,
+            contractHash: contract.contractHash,
+            roles: Object.keys(contract.roles),
+            bytes: Buffer.byteLength(dts, "utf8"),
+          },
+          null,
+          2
+        )
+      );
+      return 0;
+    }
+
     if (cmd === "compile") {
       const target = rest.find((a) => !a.startsWith("-")) ?? ".";
       const backendArg = getFlag(rest, "--backend");
@@ -129,6 +174,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         backendArg === "kiku-native" ? "kiku-native" : "tailwind-v4";
       const outCssPath = getFlag(rest, "--out");
       const devInstrumentation = hasFlag(rest, "--dev");
+      const minify = hasFlag(rest, "--minify");
 
       const contract = await loadContractFromFlags(rest, cwd);
       const files = collectSourceFiles(target);
@@ -149,6 +195,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const emitted = emitContractCss(contract, {
         backend,
         usedUtilities: Array.from(usedSet),
+        minify,
       });
 
       if (outCssPath) {
@@ -160,6 +207,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         JSON.stringify(
           {
             backend: emitted.backend,
+            minify,
             filesTransformed: files.length,
             staticFolds,
             dynamicLookups,
@@ -195,10 +243,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const target = rest.find((a) => !a.startsWith("-")) ?? ".";
       const manifestPath = getFlag(rest, "--manifest") ?? join(cwd, ".kiku", "manifest.json");
       const acceptBaseline = hasFlag(rest, "--accept-baseline");
+      const format = parseOutputFormat(rest);
+      const fixWrite = hasFlag(rest, "--fix");
+      const fixDryRun = hasFlag(rest, "--fix-dry-run");
 
       const contract = await loadContractFromFlags(rest, cwd);
       const files = collectSourceFiles(target);
-      const result = runStaticCheck({
+      let result = runStaticCheck({
         contract,
         files,
         cwd,
@@ -206,7 +257,39 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         acceptBaseline,
       });
 
-      console.log(JSON.stringify(result, null, 2));
+      let fixResult: ReturnType<typeof applyStaticFixes> | undefined;
+      if (fixWrite || fixDryRun) {
+        fixResult = applyStaticFixes({
+          files,
+          diagnostics: result.diagnostics,
+          contract,
+          cwd,
+          write: fixWrite,
+        });
+        if (fixWrite && fixResult.fixesApplied > 0) {
+          result = runStaticCheck({
+            contract,
+            files,
+            cwd,
+            manifestPath,
+            acceptBaseline,
+          });
+        }
+      }
+
+      if (format === "pretty") {
+        console.log(formatStaticPretty(result));
+      } else if (format === "sarif") {
+        console.log(formatStaticSarif(result));
+      } else {
+        console.log(
+          JSON.stringify(
+            fixResult ? { ...result, autofix: fixResult } : result,
+            null,
+            2
+          )
+        );
+      }
       return result.passed ? 0 : 1;
     }
 
@@ -224,7 +307,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const blockMutations =
         getFlag(rest, "--block-mutations") === "always" ? "always" : "probe-only";
       const acceptBaseline = hasFlag(rest, "--accept-baseline");
+      const format = parseOutputFormat(rest);
 
+      const { KikuOracleEngine } = await import("./oracle.ts");
       const engine = new KikuOracleEngine();
       try {
         const report = await engine.verify({
@@ -237,7 +322,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           blockMutations,
           acceptBaseline,
         });
-        console.log(JSON.stringify(report, null, 2));
+        if (format === "pretty") {
+          console.log(formatOraclePretty(report));
+        } else if (format === "sarif") {
+          console.log(formatOracleSarif(report));
+        } else {
+          console.log(JSON.stringify(report, null, 2));
+        }
         return report.summary.passed ? 0 : 1;
       } finally {
         await engine.close();
@@ -266,6 +357,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         acceptBaseline,
       });
 
+      const { KikuOracleEngine } = await import("./oracle.ts");
       const engine = new KikuOracleEngine();
       try {
         const runtimeReport = await engine.verify({
@@ -295,6 +387,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "mcp") {
+      const { startMcpStdioServer } = await import("./mcp.ts");
       await startMcpStdioServer();
       return 0;
     }
@@ -307,7 +400,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   }
 }
 
-if (import.meta.main) {
+const isDirectRun = (() => {
+  if ((import.meta as { main?: boolean }).main) return true;
+  const arg1 = process.argv[1];
+  if (!arg1) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(arg1));
+  } catch {
+    return fileURLToPath(import.meta.url) === resolve(arg1);
+  }
+})();
+
+if (isDirectRun) {
   const code = await runCli(process.argv.slice(2));
   process.exit(code);
 }

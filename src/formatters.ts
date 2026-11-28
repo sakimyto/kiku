@@ -1,0 +1,153 @@
+import type { KikuOracleReport, StaticCheckResult } from "./types.ts";
+
+export type OutputFormat = "json" | "pretty" | "sarif";
+
+export function formatStaticPretty(result: StaticCheckResult): string {
+  const lines: string[] = [];
+  for (const d of result.diagnostics) {
+    const loc = `${d.file}:${d.line}:${d.col}`;
+    const themeSuffix = d.theme ? ` [${d.theme}]` : "";
+    lines.push(`${loc} [${d.severity}] ${d.code}${themeSuffix}: ${d.message}`);
+    if (d.allowedReplacements && d.allowedReplacements.length > 0) {
+      const tokens = d.allowedReplacements.map((r) => r.token).join(", ");
+      lines.push(`  replace with: ${tokens}`);
+    }
+  }
+  const errs = result.diagnostics.filter((d) => d.severity === "error").length;
+  const warns = result.diagnostics.filter((d) => d.severity === "warn").length;
+  lines.push(
+    `kiku check: ${result.passed ? "PASSED" : "FAILED"} (${errs} errors, ${warns} warnings, ${result.filesScanned} files, ${result.durationMs}ms)`
+  );
+  return lines.join("\n");
+}
+
+export function formatStaticSarif(result: StaticCheckResult, version = "0.2.0"): string {
+  const rulesMap = new Map<string, { id: string; shortDescription: { text: string } }>();
+  for (const d of result.diagnostics) {
+    if (!rulesMap.has(d.code)) {
+      rulesMap.set(d.code, {
+        id: d.code,
+        shortDescription: { text: `kiku static invariant: ${d.code}` },
+      });
+    }
+  }
+
+  const sarif = {
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "kiku",
+            version,
+            informationUri: "https://github.com/sakimyto/kiku",
+            rules: Array.from(rulesMap.values()),
+          },
+        },
+        results: result.diagnostics.map((d) => ({
+          ruleId: d.code,
+          level: d.severity === "error" ? "error" : "warning",
+          message: { text: d.message },
+          locations: [
+            {
+              physicalLocation: {
+                artifactLocation: { uri: d.file },
+                region: {
+                  startLine: Math.max(1, d.line),
+                  startColumn: Math.max(1, d.col),
+                },
+              },
+            },
+          ],
+        })),
+      },
+    ],
+  };
+
+  return JSON.stringify(sarif, null, 2);
+}
+
+export function formatOraclePretty(report: KikuOracleReport): string {
+  const lines: string[] = [];
+  for (const v of report.violations) {
+    const src = v.target.sourceHint ?? v.target.selector;
+    lines.push(
+      `[${v.severity}] ${v.code} (${v.viewport} | ${v.statePath.join(" > ")}) at ${src}: ${v.fixHint.cause}`
+    );
+    if (v.fixHint.suggestedActions.length > 0) {
+      lines.push(`  fix: ${v.fixHint.suggestedActions.join("; ")}`);
+    }
+  }
+  lines.push(
+    `kiku verify: ${report.summary.passed ? "PASSED" : "FAILED"} (${report.summary.errorCount} errors, ${report.summary.warningCount} warnings, ${report.summary.widgetsDiscovered} widgets, ${report.durationMs}ms)`
+  );
+  return lines.join("\n");
+}
+
+function parseSourceHint(
+  sourceHint: string | null,
+  fallbackUrl: string
+): { uri: string; startLine: number } {
+  if (!sourceHint) return { uri: fallbackUrl, startLine: 1 };
+  const idx = sourceHint.lastIndexOf(":");
+  if (idx > 0) {
+    const maybeLine = Number(sourceHint.slice(idx + 1));
+    if (Number.isFinite(maybeLine) && maybeLine >= 1) {
+      return { uri: sourceHint.slice(0, idx), startLine: maybeLine };
+    }
+  }
+  return { uri: sourceHint, startLine: 1 };
+}
+
+export function formatOracleSarif(report: KikuOracleReport, version = "0.2.0"): string {
+  const rulesMap = new Map<string, { id: string; shortDescription: { text: string } }>();
+  for (const v of report.violations) {
+    if (!rulesMap.has(v.code)) {
+      rulesMap.set(v.code, {
+        id: v.code,
+        shortDescription: { text: `${v.invariantId} (${v.code})` },
+      });
+    }
+  }
+
+  const sarif = {
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "kiku-oracle",
+            version,
+            informationUri: "https://github.com/sakimyto/kiku",
+            rules: Array.from(rulesMap.values()),
+          },
+        },
+        results: report.violations.map((v) => {
+          const loc = parseSourceHint(v.target.sourceHint, report.url);
+          return {
+            ruleId: v.code,
+            level: v.severity === "error" ? "error" : "warning",
+            message: {
+              text: `${v.fixHint.cause} [${v.viewport} | ${v.statePath.join(" > ")}]`,
+            },
+            locations: [
+              {
+                physicalLocation: {
+                  artifactLocation: { uri: loc.uri },
+                  region: {
+                    startLine: loc.startLine,
+                    startColumn: 1,
+                  },
+                },
+              },
+            ],
+          };
+        }),
+      },
+    ],
+  };
+
+  return JSON.stringify(sarif, null, 2);
+}

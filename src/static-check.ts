@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative } from "node:path";
 import ts from "typescript";
 import { contrastRatio, oklchDistance } from "./color.ts";
+import { isTemplateFile, parseTemplateFile, type TemplateElementNode } from "./template-parser.ts";
 import type {
   AntiHackBaseline,
   CanonicalState,
@@ -308,6 +309,555 @@ export interface StaticCheckOptions {
   readonly acceptBaseline?: boolean;
 }
 
+interface StaticCheckCounters {
+  unsafeClassCount: number;
+  kikuIgnoreCount: number;
+  allowOverflowCount: number;
+}
+
+interface ElementInspectionInput {
+  readonly tagText: string;
+  readonly line: number;
+  readonly col: number;
+  readonly relFile: string;
+  readonly src: string;
+  readonly contract: CompiledContract;
+  readonly parentCtx: ElementContext;
+  readonly isCustomComponent: boolean;
+  readonly rawClasses: readonly string[];
+  readonly roleCall?: {
+    readonly role: string;
+    readonly variantsList: Record<string, string>[];
+    readonly extraClasses: string[];
+  };
+  readonly hasAttr: (name: string) => boolean;
+  readonly getAttrString: (name: string) => string | undefined;
+  readonly importedSymbolToAdapter: ReadonlyMap<
+    string,
+    { adapter: DomAdapterKind; role?: InteractionRole; slot?: string }
+  >;
+  readonly diagnostics: StaticDiagnostic[];
+  readonly interactiveTargets: InteractiveTargetEntry[];
+  readonly staticUnknownContrastNodes: UnknownContrastEntry[];
+  readonly counters: StaticCheckCounters;
+}
+
+function checkElement(input: ElementInspectionInput): ElementContext {
+  const {
+    tagText,
+    line,
+    col,
+    relFile,
+    src,
+    contract,
+    parentCtx,
+    isCustomComponent,
+    rawClasses,
+    roleCall,
+    hasAttr,
+    getAttrString,
+    importedSymbolToAdapter,
+    diagnostics,
+    interactiveTargets,
+    staticUnknownContrastNodes,
+    counters,
+  } = input;
+
+  if (hasAttr("data-kiku-ignore")) counters.kikuIgnoreCount++;
+  if (hasAttr("data-allow-overflow")) counters.allowOverflowCount++;
+
+  // Expand contract recipe classes when kiku(...) is called (including ternary variant branches)
+  let effectiveClasses = [...rawClasses];
+  const variantClassBranches: string[][] = [];
+  if (roleCall) {
+    const recipe = contract.roles[roleCall.role];
+    if (recipe) {
+      const mergedVariantClasses = new Set<string>(recipe.base);
+      for (const variantCombo of roleCall.variantsList) {
+        const branchClasses = [...recipe.base];
+        for (const [vk, vv] of Object.entries(variantCombo)) {
+          const vClasses = recipe.variants?.[vk]?.[vv];
+          if (vClasses) {
+            for (const vc of vClasses) {
+              mergedVariantClasses.add(vc);
+              branchClasses.push(vc);
+            }
+          }
+        }
+        variantClassBranches.push(branchClasses);
+      }
+      // Contract Lock check on extraClasses
+      for (const extra of roleCall.extraClasses) {
+        const parsed = parseClassToken(extra);
+        const prop = mapPropertyForLock(parsed.base);
+        if (prop && recipe.ownedProperties.includes(prop)) {
+          diagnostics.push({
+            code: "ROLE_PROPERTY_OVERRIDE_FORBIDDEN",
+            severity: "error",
+            file: relFile,
+            line,
+            col,
+            message: `kiku("${roleCall.role}") owns "${prop}" and forbids override "${extra}"`,
+            context: { role: roleCall.role, property: prop, className: extra },
+          });
+        }
+      }
+      effectiveClasses = [...Array.from(mergedVariantClasses), ...roleCall.extraClasses];
+    }
+  }
+
+  // Check per-branch variant contrast when multiple ternary branches exist
+  if (roleCall && variantClassBranches.length > 1) {
+    for (const branchClasses of variantClassBranches) {
+      let bSurf: string | null = null;
+      let bInk: string | null = null;
+      let bScale = "base";
+      for (const cls of branchClasses) {
+        if (cls.startsWith("bg-surface-")) bSurf = cls.slice("bg-surface-".length);
+        else if (cls.startsWith("text-ink-")) bInk = cls.slice("text-ink-".length);
+        else if (cls.startsWith("text-") && contract.visual.typeScale[cls.slice(5)]) {
+          bScale = cls.slice(5);
+        }
+      }
+      if (bSurf && bInk) {
+        const req = contract.visual.typeScale[bScale]?.isLargeText
+          ? contract.visual.contrast.largeTextMin
+          : contract.visual.contrast.normalTextMin;
+        for (const theme of contract.visual.themes) {
+          const bg = contract.visual.surfaces[bSurf]?.[theme];
+          const fg = contract.visual.inks[bInk]?.[theme];
+          if (!bg || !fg) continue;
+          const ratio = contrastRatio(fg.rgba, bg.rgba);
+          if (ratio < req) {
+            diagnostics.push({
+              code: "TREE_CONTRAST_FAIL",
+              severity: "error",
+              file: relFile,
+              line,
+              col,
+              theme,
+              message: `Variant branch contrast ${ratio}:1 for text-ink-${bInk} on bg-surface-${bSurf} (${theme}) is below ${req}:1`,
+              measured: { ratio, required: req },
+              allowedReplacements: findBestInkReplacements(contract, bSurf, bInk, theme, req),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  for (const cls of effectiveClasses) {
+    if (cls.startsWith("unsafe-")) counters.unsafeClassCount++;
+  }
+
+  const tokens = effectiveClasses.map(parseClassToken);
+  const baseTokens = tokens.filter((t) => t.variants.length === 0);
+
+  // Determine element's own context
+  let ownSurface: string | "unknown" = isCustomComponent ? "unknown" : parentCtx.surface;
+  let ownSurfaceLine = isCustomComponent ? null : parentCtx.surfaceLine;
+  let ownSurfaceNestingDepth = isCustomComponent ? 0 : parentCtx.surfaceNestingDepth;
+  let ownDisplay: ElementContext["display"] = isCustomComponent
+    ? "unknown"
+    : INLINE_TAGS.has(tagText)
+      ? "inline"
+      : "block";
+  let ownPosition: ElementContext["position"] = "static";
+  let ownClipsOverflow = parentCtx.clipsOverflow;
+  let ownClipLine = parentCtx.overflowClipLine;
+  let ownInk: string | null = null;
+  let ownTextScale: string = "base";
+  let isBold = false;
+
+  // Track conflicting utilities within same stateKey
+  const seenGroups = new Map<string, string>();
+  for (const t of tokens) {
+    const group = resolvePropertyGroup(t.base);
+    if (group) {
+      const key = `${t.stateKey}::${group}`;
+      const prev = seenGroups.get(key);
+      if (prev && prev !== t.raw) {
+        diagnostics.push({
+          code: "CONFLICTING_UTILITY",
+          severity: "error",
+          file: relFile,
+          line,
+          col,
+          message: `Conflicting utilities for "${group}": "${prev}" and "${t.raw}"`,
+          context: { group, first: prev, second: t.raw },
+        });
+      } else {
+        seenGroups.set(key, t.raw);
+      }
+    }
+  }
+
+  for (const t of baseTokens) {
+    const b = t.base;
+
+    // Color role misuse checks
+    if (b.startsWith("bg-ink-") || b.startsWith("bg-border-")) {
+      diagnostics.push({
+        code: "COLOR_ROLE_MISUSE",
+        severity: "error",
+        file: relFile,
+        line,
+        col,
+        message: `Background cannot use non-surface token "${b}"`,
+        allowedReplacements: Object.keys(contract.visual.surfaces)
+          .slice(0, 3)
+          .map((s) => ({ token: `bg-surface-${s}` })),
+      });
+    } else if (b.startsWith("text-surface-")) {
+      diagnostics.push({
+        code: "COLOR_ROLE_MISUSE",
+        severity: "error",
+        file: relFile,
+        line,
+        col,
+        message: `Text cannot use surface token "${b}"`,
+        allowedReplacements: Object.keys(contract.visual.inks)
+          .slice(0, 3)
+          .map((i) => ({ token: `text-ink-${i}` })),
+      });
+    }
+
+    if (b.startsWith("bg-surface-")) {
+      const surf = b.slice("bg-surface-".length);
+      if (contract.visual.surfaces[surf]) {
+        ownSurface = surf;
+        ownSurfaceLine = line;
+        if (surf !== "canvas") {
+          ownSurfaceNestingDepth = parentCtx.surfaceNestingDepth + 1;
+          if (
+            contract.aesthetics.enabled &&
+            ownSurfaceNestingDepth > contract.aesthetics.maxSurfaceNestingDepth
+          ) {
+            diagnostics.push({
+              code: "DEEP_CARD_NESTING",
+              severity: "warn",
+              file: relFile,
+              line,
+              col,
+              message: `Non-canvas surface nesting depth ${ownSurfaceNestingDepth} exceeds max ${contract.aesthetics.maxSurfaceNestingDepth}`,
+              measured: {
+                depth: ownSurfaceNestingDepth,
+                maxAllowed: contract.aesthetics.maxSurfaceNestingDepth,
+              },
+            });
+          }
+        }
+      }
+    } else if (b.startsWith("text-ink-")) {
+      const ink = b.slice("text-ink-".length);
+      if (contract.visual.inks[ink]) {
+        ownInk = ink;
+      }
+    } else if (b.startsWith("text-")) {
+      const scale = b.slice("text-".length);
+      if (contract.visual.typeScale[scale]) {
+        ownTextScale = scale;
+      }
+    }
+
+    if (b === "font-bold" || b === "font-semibold") isBold = true;
+
+    if (b === "flex") ownDisplay = "flex";
+    else if (b === "inline-flex") ownDisplay = "inline-flex";
+    else if (b === "grid") ownDisplay = "grid";
+    else if (b === "inline-grid") ownDisplay = "inline-grid";
+    else if (b === "block" || b === "inline-block") ownDisplay = "block";
+    else if (b === "inline") ownDisplay = "inline";
+
+    if (b === "relative" || b === "absolute" || b === "fixed" || b === "sticky") {
+      ownPosition = b;
+    }
+
+    if (b === "overflow-hidden" || b === "overflow-clip") {
+      ownClipsOverflow = true;
+      ownClipLine = line;
+    }
+  }
+
+  // 1. Contextual contrast check (same element + same-file direct parent)
+  if (ownInk) {
+    if (ownSurface === "unknown") {
+      staticUnknownContrastNodes.push({
+        src,
+        inkToken: ownInk,
+        textScale: ownTextScale,
+        reason: "cross-component-boundary",
+      });
+    } else {
+      const scaleInfo = contract.visual.typeScale[ownTextScale];
+      const isLarge =
+        (scaleInfo?.isLargeText ?? false) ||
+        ((scaleInfo?.fontSizePx ?? 16) >= 18.66 && isBold);
+      const required = isLarge
+        ? contract.visual.contrast.largeTextMin
+        : contract.visual.contrast.normalTextMin;
+
+      for (const theme of contract.visual.themes) {
+        const bg = contract.visual.surfaces[ownSurface]?.[theme];
+        const fg = contract.visual.inks[ownInk]?.[theme];
+        if (!bg || !fg) continue;
+        const ratio = contrastRatio(fg.rgba, bg.rgba);
+        if (ratio < required) {
+          diagnostics.push({
+            code: "TREE_CONTRAST_FAIL",
+            severity: "error",
+            file: relFile,
+            line,
+            col,
+            theme,
+            message: `Contrast ratio ${ratio}:1 for text-ink-${ownInk} on bg-surface-${ownSurface} (${theme}) is below ${required}:1`,
+            context: {
+              inheritedSurface: `surface.${ownSurface} (${bg.raw})`,
+              surfaceSourceLine: ownSurfaceLine,
+              ink: `ink.${ownInk} (${fg.raw})`,
+              textScale: ownTextScale,
+            },
+            measured: { ratio, required },
+            allowedReplacements: findBestInkReplacements(
+              contract,
+              ownSurface,
+              ownInk,
+              theme,
+              required
+            ),
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Invalid CSS inert properties & direct-parent dependencies
+  for (const t of baseTokens) {
+    const b = t.base;
+
+    if (ownDisplay === "inline" && /^(w|h|min-w|max-w|my|mt|mb)-/.test(b)) {
+      diagnostics.push({
+        code: "INVALID_CSS_INERT_PROP",
+        severity: "error",
+        file: relFile,
+        line,
+        col,
+        message: `Utility "${b}" has no effect on inline element <${tagText}>`,
+        allowedReplacements: [{ token: "inline-block", reason: "enable box sizing" }],
+      });
+    }
+
+    if (
+      ownDisplay !== "flex" &&
+      ownDisplay !== "inline-flex" &&
+      ownDisplay !== "grid" &&
+      ownDisplay !== "inline-grid" &&
+      /^(gap|gap-x|gap-y|justify-|items-|content-)/.test(b)
+    ) {
+      diagnostics.push({
+        code: "INVALID_CSS_INERT_PROP",
+        severity: "error",
+        file: relFile,
+        line,
+        col,
+        message: `Layout utility "${b}" requires flex or grid display`,
+        allowedReplacements: [{ token: "flex" }, { token: "grid" }],
+      });
+    }
+
+    if (ownPosition === "static" && /^(top|right|bottom|left|inset|z-|layer-)/.test(b)) {
+      diagnostics.push({
+        code: "INVALID_CSS_INERT_PROP",
+        severity: "error",
+        file: relFile,
+        line,
+        col,
+        message: `Position utility "${b}" has no effect on static element`,
+        allowedReplacements: [{ token: "relative" }],
+      });
+    }
+
+    if (
+      parentCtx.display !== "flex" &&
+      parentCtx.display !== "inline-flex" &&
+      parentCtx.display !== "unknown" &&
+      /^(flex-1|flex-auto|flex-initial|flex-none|grow|shrink)/.test(b)
+    ) {
+      diagnostics.push({
+        code: "INVALID_PARENT_DEPENDENCY",
+        severity: "error",
+        file: relFile,
+        line,
+        col,
+        message: `Flex child utility "${b}" requires a flex parent`,
+      });
+    }
+
+    if (
+      parentCtx.display !== "grid" &&
+      parentCtx.display !== "inline-grid" &&
+      parentCtx.display !== "unknown" &&
+      /^(col-span-|row-span-|col-start-|row-start-)/.test(b)
+    ) {
+      diagnostics.push({
+        code: "INVALID_PARENT_DEPENDENCY",
+        severity: "error",
+        file: relFile,
+        line,
+        col,
+        message: `Grid child utility "${b}" requires a grid parent`,
+      });
+    }
+
+    // Raw z-index forbidden
+    if (/^z-(\d+|\[.+\])$/.test(b)) {
+      diagnostics.push({
+        code: "RAW_ZINDEX_FORBIDDEN",
+        severity: "error",
+        file: relFile,
+        line,
+        col,
+        message: `Raw z-index "${b}" is forbidden; use a contract layer token`,
+        allowedReplacements: contract.layers.order.map((l) => ({ token: `layer-${l}` })),
+      });
+    }
+  }
+
+  // 3. Implicit & explicit interaction role detection (Anti-Hack fixed roles)
+  let role: InteractionRole | null = null;
+  let slot = "root";
+  let adapter: DomAdapterKind = "native";
+
+  const dataRole = getAttrString("data-role");
+  const dataSlot = getAttrString("data-slot");
+  if (roleCall && roleCall.role in contract.interactions) {
+    role = roleCall.role as InteractionRole;
+  } else if (dataRole && dataRole in contract.interactions) {
+    role = dataRole as InteractionRole;
+  }
+  if (dataSlot) {
+    slot = dataSlot;
+    if (!role && parentCtx.interactionRole) {
+      role = parentCtx.interactionRole;
+    }
+  }
+
+  // Native HTML implicit role detection (cannot be bypassed by deleting data-role)
+  if (!role) {
+    const rootTag = tagText.split(".")[0]!;
+    const imp = importedSymbolToAdapter.get(rootTag);
+    if (imp) {
+      adapter = imp.adapter;
+      role = imp.role ?? null;
+      const sub = tagText.split(".")[1]?.toLowerCase();
+      if (sub === "trigger") slot = "trigger";
+      else if (sub === "popup" || sub === "content") slot = "panel";
+      else if (sub === "backdrop") slot = "backdrop";
+      else if (sub === "close") slot = "close";
+      else if (sub === "title") slot = "title";
+      else if (sub === "item") slot = "item";
+      else if (sub === "tab") slot = "tab";
+      else if (sub === "list") slot = "list";
+    } else if (tagText === "button") {
+      if (hasAttr("commandfor") && hasAttr("command")) {
+        const cmd = getAttrString("command") ?? "";
+        if (cmd === "show-modal") {
+          role = "dialog";
+          slot = "trigger";
+        } else if (cmd.includes("popover")) {
+          role = "popover";
+          slot = "trigger";
+        } else {
+          role = "button";
+          slot = "root";
+        }
+      } else if (hasAttr("popovertarget")) {
+        role = "popover";
+        slot = "trigger";
+      } else {
+        role = "button";
+        slot = "root";
+      }
+    } else if (tagText === "input" || tagText === "select" || tagText === "textarea") {
+      role = "input";
+      slot = "root";
+    } else if (tagText === "dialog") {
+      role = "dialog";
+      slot = "panel";
+    } else if (hasAttr("popover")) {
+      role = "popover";
+      slot = "panel";
+    }
+  }
+
+  if (role && !hasAttr("data-kiku-ignore")) {
+    const spec = contract.interactions[role];
+    interactiveTargets.push({
+      id: `${role}:${slot}:${interactiveTargets.length + 1}`,
+      src,
+      role,
+      slot,
+      adapter,
+      invariants: spec.invariants,
+    });
+
+    const slotSpec = spec.slots[slot];
+    if (slotSpec) {
+      for (const reqState of slotSpec.requiredStyleStates) {
+        if (!hasStateCoverage(tokens, reqState)) {
+          diagnostics.push({
+            code: "MISSING_INTERACTION_STATE",
+            severity: "error",
+            file: relFile,
+            line,
+            col,
+            message: `Missing required "${reqState}" style on ${role}.${slot} (<${tagText}>)`,
+            context: { role, slot, missingState: reqState },
+          });
+        }
+      }
+
+      if (
+        slotSpec.forbiddenAncestorOverflowHidden &&
+        parentCtx.clipsOverflow &&
+        ownPosition !== "fixed"
+      ) {
+        diagnostics.push({
+          code: "STATIC_CLIP_RISK",
+          severity: "error",
+          file: relFile,
+          line,
+          col,
+          message: `${role}.${slot} sits inside overflow-hidden ancestor (line ${parentCtx.overflowClipLine})`,
+          context: { ancestorClipLine: parentCtx.overflowClipLine },
+        });
+      }
+    }
+  }
+
+  if (ownPosition === "sticky" && parentCtx.clipsOverflow) {
+    diagnostics.push({
+      code: "STATIC_CLIP_RISK",
+      severity: "error",
+      file: relFile,
+      line,
+      col,
+      message: `sticky element sits inside overflow-hidden ancestor (line ${parentCtx.overflowClipLine})`,
+    });
+  }
+
+  return {
+    surface: ownSurface,
+    surfaceLine: ownSurfaceLine,
+    surfaceNestingDepth: ownSurfaceNestingDepth,
+    display: ownDisplay,
+    position: ownPosition,
+    clipsOverflow: ownClipsOverflow,
+    overflowClipLine: ownClipLine,
+    interactionRole: role ?? parentCtx.interactionRole,
+  };
+}
+
 export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
   const start = performance.now();
   const { contract, files, cwd } = options;
@@ -317,24 +867,16 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
   const staticUnknownContrastNodes: UnknownContrastEntry[] = [];
   const detectedAdapters = new Set<DomAdapterKind>(["native"]);
 
-  let unsafeClassCount = 0;
-  let kikuIgnoreCount = 0;
-  let allowOverflowCount = 0;
+  const counters: StaticCheckCounters = {
+    unsafeClassCount: 0,
+    kikuIgnoreCount: 0,
+    allowOverflowCount: 0,
+  };
 
   for (const filePath of files) {
     if (!existsSync(filePath)) continue;
     const sourceText = readFileSync(filePath, "utf8");
     const relFile = relative(cwd, filePath) || filePath;
-    const sf = ts.createSourceFile(
-      filePath,
-      sourceText,
-      ts.ScriptTarget.Latest,
-      true,
-      filePath.endsWith(".tsx") || filePath.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-    );
-
-    const { adapters, importedSymbolToAdapter } = detectImportAdapters(sf);
-    for (const a of adapters) detectedAdapters.add(a);
 
     const rootContext: ElementContext = {
       surface: contract.visual.surfaces["canvas"] ? "canvas" : "unknown",
@@ -346,6 +888,55 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
       overflowClipLine: null,
       interactionRole: null,
     };
+
+    if (isTemplateFile(filePath)) {
+      const parsed = parseTemplateFile(sourceText, filePath);
+      const emptyAdapters = new Map<
+        string,
+        { adapter: DomAdapterKind; role?: InteractionRole; slot?: string }
+      >();
+      const visitTemplateNode = (node: TemplateElementNode, parentCtx: ElementContext) => {
+        const nextCtx = checkElement({
+          tagText: node.tag,
+          line: node.line,
+          col: node.col,
+          relFile,
+          src: `${relFile}:${node.line}`,
+          contract,
+          parentCtx,
+          isCustomComponent: /^[A-Z]/.test(node.tag) || node.tag.includes("-"),
+          rawClasses: node.classes,
+          hasAttr: (name) => node.attrs.has(name),
+          getAttrString: (name) => {
+            const v = node.attrs.get(name);
+            return typeof v === "string" ? v : undefined;
+          },
+          importedSymbolToAdapter: emptyAdapters,
+          diagnostics,
+          interactiveTargets,
+          staticUnknownContrastNodes,
+          counters,
+        });
+        for (const child of node.children) {
+          visitTemplateNode(child, nextCtx);
+        }
+      };
+      for (const root of parsed.roots) {
+        visitTemplateNode(root, rootContext);
+      }
+      continue;
+    }
+
+    const sf = ts.createSourceFile(
+      filePath,
+      sourceText,
+      ts.ScriptTarget.Latest,
+      true,
+      filePath.endsWith(".tsx") || filePath.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+    );
+
+    const { adapters, importedSymbolToAdapter } = detectImportAdapters(sf);
+    for (const a of adapters) detectedAdapters.add(a);
 
     const visit = (node: ts.Node, parentCtx: ElementContext) => {
       if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
@@ -362,9 +953,6 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
             attrs.set(prop.name.text, prop);
           }
         }
-
-        if (attrs.has("data-kiku-ignore")) kikuIgnoreCount++;
-        if (attrs.has("data-allow-overflow")) allowOverflowCount++;
 
         const isCustomComponent = /^[A-Z]/.test(tagText);
         let rawClasses: string[] = [];
@@ -386,500 +974,28 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
           }
         }
 
-        // Expand contract recipe classes when kiku(...) is called (including ternary variant branches)
-        let effectiveClasses = [...rawClasses];
-        const variantClassBranches: string[][] = [];
-        if (roleCall) {
-          const recipe = contract.roles[roleCall.role];
-          if (recipe) {
-            const mergedVariantClasses = new Set<string>(recipe.base);
-            for (const variantCombo of roleCall.variantsList) {
-              const branchClasses = [...recipe.base];
-              for (const [vk, vv] of Object.entries(variantCombo)) {
-                const vClasses = recipe.variants?.[vk]?.[vv];
-                if (vClasses) {
-                  for (const vc of vClasses) {
-                    mergedVariantClasses.add(vc);
-                    branchClasses.push(vc);
-                  }
-                }
-              }
-              variantClassBranches.push(branchClasses);
-            }
-            // Contract Lock check on extraClasses
-            for (const extra of roleCall.extraClasses) {
-              const parsed = parseClassToken(extra);
-              const prop = mapPropertyForLock(parsed.base);
-              if (prop && recipe.ownedProperties.includes(prop)) {
-                diagnostics.push({
-                  code: "ROLE_PROPERTY_OVERRIDE_FORBIDDEN",
-                  severity: "error",
-                  file: relFile,
-                  line,
-                  col,
-                  message: `kiku("${roleCall.role}") owns "${prop}" and forbids override "${extra}"`,
-                  context: { role: roleCall.role, property: prop, className: extra },
-                });
-              }
-            }
-            effectiveClasses = [...Array.from(mergedVariantClasses), ...roleCall.extraClasses];
-          }
-        }
-
-        // Check per-branch variant contrast when multiple ternary branches exist
-        if (roleCall && variantClassBranches.length > 1) {
-          for (const branchClasses of variantClassBranches) {
-            let bSurf: string | null = null;
-            let bInk: string | null = null;
-            let bScale = "base";
-            for (const cls of branchClasses) {
-              if (cls.startsWith("bg-surface-")) bSurf = cls.slice("bg-surface-".length);
-              else if (cls.startsWith("text-ink-")) bInk = cls.slice("text-ink-".length);
-              else if (cls.startsWith("text-") && contract.visual.typeScale[cls.slice(5)]) {
-                bScale = cls.slice(5);
-              }
-            }
-            if (bSurf && bInk) {
-              const req = contract.visual.typeScale[bScale]?.isLargeText
-                ? contract.visual.contrast.largeTextMin
-                : contract.visual.contrast.normalTextMin;
-              for (const theme of contract.visual.themes) {
-                const bg = contract.visual.surfaces[bSurf]?.[theme];
-                const fg = contract.visual.inks[bInk]?.[theme];
-                if (!bg || !fg) continue;
-                const ratio = contrastRatio(fg.rgba, bg.rgba);
-                if (ratio < req) {
-                  diagnostics.push({
-                    code: "TREE_CONTRAST_FAIL",
-                    severity: "error",
-                    file: relFile,
-                    line,
-                    col,
-                    theme,
-                    message: `Variant branch contrast ${ratio}:1 for text-ink-${bInk} on bg-surface-${bSurf} (${theme}) is below ${req}:1`,
-                    measured: { ratio, required: req },
-                    allowedReplacements: findBestInkReplacements(contract, bSurf, bInk, theme, req),
-                  });
-                }
-              }
-            }
-          }
-        }
-
-        for (const cls of effectiveClasses) {
-          if (cls.startsWith("unsafe-")) unsafeClassCount++;
-        }
-
-        const tokens = effectiveClasses.map(parseClassToken);
-        const baseTokens = tokens.filter((t) => t.variants.length === 0);
-
-        // Determine element's own context
-        let ownSurface: string | "unknown" = isCustomComponent ? "unknown" : parentCtx.surface;
-        let ownSurfaceLine = isCustomComponent ? null : parentCtx.surfaceLine;
-        let ownSurfaceNestingDepth = isCustomComponent ? 0 : parentCtx.surfaceNestingDepth;
-        let ownDisplay: ElementContext["display"] = isCustomComponent
-          ? "unknown"
-          : INLINE_TAGS.has(tagText)
-            ? "inline"
-            : "block";
-        let ownPosition: ElementContext["position"] = "static";
-        let ownClipsOverflow = parentCtx.clipsOverflow;
-        let ownClipLine = parentCtx.overflowClipLine;
-        let ownInk: string | null = null;
-        let ownTextScale: string = "base";
-        let isBold = false;
-
-        // Track conflicting utilities within same stateKey
-        const seenGroups = new Map<string, string>();
-        for (const t of tokens) {
-          const group = resolvePropertyGroup(t.base);
-          if (group) {
-            const key = `${t.stateKey}::${group}`;
-            const prev = seenGroups.get(key);
-            if (prev && prev !== t.raw) {
-              diagnostics.push({
-                code: "CONFLICTING_UTILITY",
-                severity: "error",
-                file: relFile,
-                line,
-                col,
-                message: `Conflicting utilities for "${group}": "${prev}" and "${t.raw}"`,
-                context: { group, first: prev, second: t.raw },
-              });
-            } else {
-              seenGroups.set(key, t.raw);
-            }
-          }
-        }
-
-        for (const t of baseTokens) {
-          const b = t.base;
-
-          // Color role misuse checks
-          if (b.startsWith("bg-ink-") || b.startsWith("bg-border-")) {
-            diagnostics.push({
-              code: "COLOR_ROLE_MISUSE",
-              severity: "error",
-              file: relFile,
-              line,
-              col,
-              message: `Background cannot use non-surface token "${b}"`,
-              allowedReplacements: Object.keys(contract.visual.surfaces)
-                .slice(0, 3)
-                .map((s) => ({ token: `bg-surface-${s}` })),
-            });
-          } else if (b.startsWith("text-surface-")) {
-            diagnostics.push({
-              code: "COLOR_ROLE_MISUSE",
-              severity: "error",
-              file: relFile,
-              line,
-              col,
-              message: `Text cannot use surface token "${b}"`,
-              allowedReplacements: Object.keys(contract.visual.inks)
-                .slice(0, 3)
-                .map((i) => ({ token: `text-ink-${i}` })),
-            });
-          }
-
-          if (b.startsWith("bg-surface-")) {
-            const surf = b.slice("bg-surface-".length);
-            if (contract.visual.surfaces[surf]) {
-              ownSurface = surf;
-              ownSurfaceLine = line;
-              if (surf !== "canvas") {
-                ownSurfaceNestingDepth = parentCtx.surfaceNestingDepth + 1;
-                if (
-                  contract.aesthetics.enabled &&
-                  ownSurfaceNestingDepth > contract.aesthetics.maxSurfaceNestingDepth
-                ) {
-                  diagnostics.push({
-                    code: "DEEP_CARD_NESTING",
-                    severity: "warn",
-                    file: relFile,
-                    line,
-                    col,
-                    message: `Non-canvas surface nesting depth ${ownSurfaceNestingDepth} exceeds max ${contract.aesthetics.maxSurfaceNestingDepth}`,
-                    measured: {
-                      depth: ownSurfaceNestingDepth,
-                      maxAllowed: contract.aesthetics.maxSurfaceNestingDepth,
-                    },
-                  });
-                }
-              }
-            }
-          } else if (b.startsWith("text-ink-")) {
-            const ink = b.slice("text-ink-".length);
-            if (contract.visual.inks[ink]) {
-              ownInk = ink;
-            }
-          } else if (b.startsWith("text-")) {
-            const scale = b.slice("text-".length);
-            if (contract.visual.typeScale[scale]) {
-              ownTextScale = scale;
-            }
-          }
-
-          if (b === "font-bold" || b === "font-semibold") isBold = true;
-
-          if (b === "flex") ownDisplay = "flex";
-          else if (b === "inline-flex") ownDisplay = "inline-flex";
-          else if (b === "grid") ownDisplay = "grid";
-          else if (b === "inline-grid") ownDisplay = "inline-grid";
-          else if (b === "block" || b === "inline-block") ownDisplay = "block";
-          else if (b === "inline") ownDisplay = "inline";
-
-          if (b === "relative" || b === "absolute" || b === "fixed" || b === "sticky") {
-            ownPosition = b;
-          }
-
-          if (b === "overflow-hidden" || b === "overflow-clip") {
-            ownClipsOverflow = true;
-            ownClipLine = line;
-          }
-        }
-
-        // 1. Contextual contrast check (same element + same-file direct parent)
-        if (ownInk) {
-          if (ownSurface === "unknown") {
-            staticUnknownContrastNodes.push({
-              src,
-              inkToken: ownInk,
-              textScale: ownTextScale,
-              reason: "cross-component-boundary",
-            });
-          } else {
-            const scaleInfo = contract.visual.typeScale[ownTextScale];
-            const isLarge =
-              (scaleInfo?.isLargeText ?? false) ||
-              ((scaleInfo?.fontSizePx ?? 16) >= 18.66 && isBold);
-            const required = isLarge
-              ? contract.visual.contrast.largeTextMin
-              : contract.visual.contrast.normalTextMin;
-
-            for (const theme of contract.visual.themes) {
-              const bg = contract.visual.surfaces[ownSurface]?.[theme];
-              const fg = contract.visual.inks[ownInk]?.[theme];
-              if (!bg || !fg) continue;
-              const ratio = contrastRatio(fg.rgba, bg.rgba);
-              if (ratio < required) {
-                diagnostics.push({
-                  code: "TREE_CONTRAST_FAIL",
-                  severity: "error",
-                  file: relFile,
-                  line,
-                  col,
-                  theme,
-                  message: `Contrast ratio ${ratio}:1 for text-ink-${ownInk} on bg-surface-${ownSurface} (${theme}) is below ${required}:1`,
-                  context: {
-                    inheritedSurface: `surface.${ownSurface} (${bg.raw})`,
-                    surfaceSourceLine: ownSurfaceLine,
-                    ink: `ink.${ownInk} (${fg.raw})`,
-                    textScale: ownTextScale,
-                  },
-                  measured: { ratio, required },
-                  allowedReplacements: findBestInkReplacements(
-                    contract,
-                    ownSurface,
-                    ownInk,
-                    theme,
-                    required
-                  ),
-                });
-              }
-            }
-          }
-        }
-
-        // 2. Invalid CSS inert properties & direct-parent dependencies
-        for (const t of baseTokens) {
-          const b = t.base;
-
-          if (ownDisplay === "inline" && (/^(w|h|min-w|max-w|my|mt|mb)-/.test(b))) {
-            diagnostics.push({
-              code: "INVALID_CSS_INERT_PROP",
-              severity: "error",
-              file: relFile,
-              line,
-              col,
-              message: `Utility "${b}" has no effect on inline element <${tagText}>`,
-              allowedReplacements: [{ token: "inline-block", reason: "enable box sizing" }],
-            });
-          }
-
-          if (
-            ownDisplay !== "flex" &&
-            ownDisplay !== "inline-flex" &&
-            ownDisplay !== "grid" &&
-            ownDisplay !== "inline-grid" &&
-            /^(gap|gap-x|gap-y|justify-|items-|content-)/.test(b)
-          ) {
-            diagnostics.push({
-              code: "INVALID_CSS_INERT_PROP",
-              severity: "error",
-              file: relFile,
-              line,
-              col,
-              message: `Layout utility "${b}" requires flex or grid display`,
-              allowedReplacements: [{ token: "flex" }, { token: "grid" }],
-            });
-          }
-
-          if (
-            ownPosition === "static" &&
-            /^(top|right|bottom|left|inset|z-|layer-)/.test(b)
-          ) {
-            diagnostics.push({
-              code: "INVALID_CSS_INERT_PROP",
-              severity: "error",
-              file: relFile,
-              line,
-              col,
-              message: `Position utility "${b}" has no effect on static element`,
-              allowedReplacements: [{ token: "relative" }],
-            });
-          }
-
-          if (
-            parentCtx.display !== "flex" &&
-            parentCtx.display !== "inline-flex" &&
-            parentCtx.display !== "unknown" &&
-            /^(flex-1|flex-auto|flex-initial|flex-none|grow|shrink)/.test(b)
-          ) {
-            diagnostics.push({
-              code: "INVALID_PARENT_DEPENDENCY",
-              severity: "error",
-              file: relFile,
-              line,
-              col,
-              message: `Flex child utility "${b}" requires a flex parent`,
-            });
-          }
-
-          if (
-            parentCtx.display !== "grid" &&
-            parentCtx.display !== "inline-grid" &&
-            parentCtx.display !== "unknown" &&
-            /^(col-span-|row-span-|col-start-|row-start-)/.test(b)
-          ) {
-            diagnostics.push({
-              code: "INVALID_PARENT_DEPENDENCY",
-              severity: "error",
-              file: relFile,
-              line,
-              col,
-              message: `Grid child utility "${b}" requires a grid parent`,
-            });
-          }
-
-          // Raw z-index forbidden
-          if (/^z-(\d+|\[.+\])$/.test(b)) {
-            diagnostics.push({
-              code: "RAW_ZINDEX_FORBIDDEN",
-              severity: "error",
-              file: relFile,
-              line,
-              col,
-              message: `Raw z-index "${b}" is forbidden; use a contract layer token`,
-              allowedReplacements: contract.layers.order.map((l) => ({ token: `layer-${l}` })),
-            });
-          }
-        }
-
-        // 3. Implicit & explicit interaction role detection (Anti-Hack fixed roles)
-        let role: InteractionRole | null = null;
-        let slot = "root";
-        let adapter: DomAdapterKind = "native";
-
-        const dataRoleAttr = attrs.get("data-role")?.initializer;
-        const dataSlotAttr = attrs.get("data-slot")?.initializer;
-        if (roleCall && roleCall.role in contract.interactions) {
-          role = roleCall.role as InteractionRole;
-        } else if (dataRoleAttr && ts.isStringLiteral(dataRoleAttr) && dataRoleAttr.text in contract.interactions) {
-          role = dataRoleAttr.text as InteractionRole;
-        }
-        if (dataSlotAttr && ts.isStringLiteral(dataSlotAttr)) {
-          slot = dataSlotAttr.text;
-          if (!role && parentCtx.interactionRole) {
-            role = parentCtx.interactionRole;
-          }
-        }
-
-        // Native HTML implicit role detection (cannot be bypassed by deleting data-role)
-        if (!role) {
-          const rootTag = tagText.split(".")[0]!;
-          const imp = importedSymbolToAdapter.get(rootTag);
-          if (imp) {
-            adapter = imp.adapter;
-            role = imp.role ?? null;
-            const sub = tagText.split(".")[1]?.toLowerCase();
-            if (sub === "trigger") slot = "trigger";
-            else if (sub === "popup" || sub === "content") slot = "panel";
-            else if (sub === "backdrop") slot = "backdrop";
-            else if (sub === "close") slot = "close";
-            else if (sub === "title") slot = "title";
-            else if (sub === "item") slot = "item";
-            else if (sub === "tab") slot = "tab";
-            else if (sub === "list") slot = "list";
-          } else if (tagText === "button") {
-            if (attrs.has("commandfor") && attrs.has("command")) {
-              const cmdInit = attrs.get("command")?.initializer;
-              const cmd = cmdInit && ts.isStringLiteral(cmdInit) ? cmdInit.text : "";
-              if (cmd === "show-modal") {
-                role = "dialog";
-                slot = "trigger";
-              } else if (cmd.includes("popover")) {
-                role = "popover";
-                slot = "trigger";
-              } else {
-                role = "button";
-                slot = "root";
-              }
-            } else if (attrs.has("popovertarget")) {
-              role = "popover";
-              slot = "trigger";
-            } else {
-              role = "button";
-              slot = "root";
-            }
-          } else if (tagText === "input" || tagText === "select" || tagText === "textarea") {
-            role = "input";
-            slot = "root";
-          } else if (tagText === "dialog") {
-            role = "dialog";
-            slot = "panel";
-          } else if (attrs.has("popover")) {
-            role = "popover";
-            slot = "panel";
-          }
-        }
-
-        if (role && !attrs.has("data-kiku-ignore")) {
-          const spec = contract.interactions[role];
-          interactiveTargets.push({
-            id: `${role}:${slot}:${interactiveTargets.length + 1}`,
-            src,
-            role,
-            slot,
-            adapter,
-            invariants: spec.invariants,
-          });
-
-          const slotSpec = spec.slots[slot];
-          if (slotSpec) {
-            for (const reqState of slotSpec.requiredStyleStates) {
-              if (!hasStateCoverage(tokens, reqState)) {
-                diagnostics.push({
-                  code: "MISSING_INTERACTION_STATE",
-                  severity: "error",
-                  file: relFile,
-                  line,
-                  col,
-                  message: `Missing required "${reqState}" style on ${role}.${slot} (<${tagText}>)`,
-                  context: { role, slot, missingState: reqState },
-                });
-              }
-            }
-
-            if (
-              slotSpec.forbiddenAncestorOverflowHidden &&
-              parentCtx.clipsOverflow &&
-              ownPosition !== "fixed"
-            ) {
-              diagnostics.push({
-                code: "STATIC_CLIP_RISK",
-                severity: "error",
-                file: relFile,
-                line,
-                col,
-                message: `${role}.${slot} sits inside overflow-hidden ancestor (line ${parentCtx.overflowClipLine})`,
-                context: { ancestorClipLine: parentCtx.overflowClipLine },
-              });
-            }
-          }
-        }
-
-        if (ownPosition === "sticky" && parentCtx.clipsOverflow) {
-          diagnostics.push({
-            code: "STATIC_CLIP_RISK",
-            severity: "error",
-            file: relFile,
-            line,
-            col,
-            message: `sticky element sits inside overflow-hidden ancestor (line ${parentCtx.overflowClipLine})`,
-          });
-        }
-
-        const nextCtx: ElementContext = {
-          surface: ownSurface,
-          surfaceLine: ownSurfaceLine,
-          surfaceNestingDepth: ownSurfaceNestingDepth,
-          display: ownDisplay,
-          position: ownPosition,
-          clipsOverflow: ownClipsOverflow,
-          overflowClipLine: ownClipLine,
-          interactionRole: role ?? parentCtx.interactionRole,
-        };
+        const nextCtx = checkElement({
+          tagText,
+          line,
+          col,
+          relFile,
+          src,
+          contract,
+          parentCtx,
+          isCustomComponent,
+          rawClasses,
+          roleCall,
+          hasAttr: (name) => attrs.has(name),
+          getAttrString: (name) => {
+            const init = attrs.get(name)?.initializer;
+            return init && ts.isStringLiteral(init) ? init.text : undefined;
+          },
+          importedSymbolToAdapter,
+          diagnostics,
+          interactiveTargets,
+          staticUnknownContrastNodes,
+          counters,
+        });
 
         if (ts.isJsxElement(node)) {
           for (const child of node.children) {
@@ -897,9 +1013,9 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
 
   const currentBaseline: AntiHackBaseline = {
     widgetCount: interactiveTargets.length,
-    unsafeClassCount,
-    kikuIgnoreCount,
-    allowOverflowCount,
+    unsafeClassCount: counters.unsafeClassCount,
+    kikuIgnoreCount: counters.kikuIgnoreCount,
+    allowOverflowCount: counters.allowOverflowCount,
   };
 
   // Anti-hack regression check against prior manifest

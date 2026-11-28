@@ -1,5 +1,6 @@
 import { relative } from "node:path";
 import ts from "typescript";
+import { isTemplateFile, parseTemplateFile } from "./template-parser.ts";
 import type {
   CompileBackend,
   CompiledContract,
@@ -312,6 +313,56 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
   };
   if (staticMap[base]) return staticMap[base]!;
 
+  // Aspect, object-fit, line-clamp, transition
+  if (base === "aspect-square") return ["aspect-ratio: 1 / 1;"];
+  if (base === "aspect-video") return ["aspect-ratio: 16 / 9;"];
+  if (base === "aspect-auto") return ["aspect-ratio: auto;"];
+  if (base === "object-cover") return ["object-fit: cover;"];
+  if (base === "object-contain") return ["object-fit: contain;"];
+  if (base === "object-center") return ["object-position: center;"];
+
+  const lineClampMatch = base.match(/^line-clamp-([1-6])$/);
+  if (lineClampMatch) {
+    return [
+      "overflow: hidden;",
+      "display: -webkit-box;",
+      "-webkit-box-orient: vertical;",
+      `-webkit-line-clamp: ${lineClampMatch[1]};`,
+    ];
+  }
+
+  if (base === "transition") {
+    return [
+      "transition-property: color, background-color, border-color, opacity, box-shadow, transform;",
+      "transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);",
+      "transition-duration: 150ms;",
+    ];
+  }
+  if (base === "transition-colors") {
+    return [
+      "transition-property: color, background-color, border-color;",
+      "transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);",
+      "transition-duration: 150ms;",
+    ];
+  }
+  if (base === "transition-opacity") {
+    return [
+      "transition-property: opacity;",
+      "transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);",
+      "transition-duration: 150ms;",
+    ];
+  }
+  if (base === "transition-transform") {
+    return [
+      "transition-property: transform;",
+      "transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);",
+      "transition-duration: 150ms;",
+    ];
+  }
+  if (base === "duration-150") return ["transition-duration: 150ms;"];
+  if (base === "duration-200") return ["transition-duration: 200ms;"];
+  if (base === "duration-300") return ["transition-duration: 300ms;"];
+
   if (base.startsWith("opacity-")) {
     const n = Number(base.slice("opacity-".length));
     if (Number.isFinite(n)) return [`opacity: ${n / 100};`];
@@ -332,7 +383,7 @@ function buildSelectorForState(
   const atRules: string[] = [];
   const pseudoLists: string[][] = [];
   let hasStateVariant = false;
-  let darkAncestor = "";
+  let ancestorPrefix = "";
 
   for (const v of variants) {
     if (v === "dark") {
@@ -340,14 +391,20 @@ function buildSelectorForState(
       if (contract.visual.themeSwitchStrategy === "media") {
         atRules.push("@media (prefers-color-scheme: dark)");
       } else if (contract.visual.themeSwitchStrategy === "data-theme") {
-        darkAncestor = '[data-theme="dark"] ';
+        ancestorPrefix += '[data-theme="dark"] ';
       } else {
-        darkAncestor = ".dark ";
+        ancestorPrefix += ".dark ";
       }
+    } else if (v === "group-hover") {
+      hasStateVariant = true;
+      ancestorPrefix += ".group:hover ";
     } else if (RESPONSIVE_PREFIXES[v]) {
       atRules.push(`@media (min-width: ${RESPONSIVE_PREFIXES[v]}px)`);
     } else if (CONTAINER_PREFIXES[v]) {
       atRules.push(`@container (min-width: ${CONTAINER_PREFIXES[v]}rem)`);
+    } else if (v === "focus-within") {
+      hasStateVariant = true;
+      pseudoLists.push([":focus-within"]);
     } else if (STATE_PSEUDO_MAP[v]) {
       hasStateVariant = true;
       pseudoLists.push(
@@ -367,7 +424,7 @@ function buildSelectorForState(
     }
   }
 
-  let selectors = [`${darkAncestor}${baseSelector}`];
+  let selectors = [`${ancestorPrefix}${baseSelector}`];
   for (const list of pseudoLists) {
     const next: string[] = [];
     for (const sel of selectors) {
@@ -479,9 +536,30 @@ function collectClassRules(
   return { baseRules, stateRules };
 }
 
+/** Zero-dependency CSS minifier preserving `@layer`, `@media`, `@container`, `calc()` expressions, and quoted strings. */
+export function minifyCss(css: string): string {
+  const strings: string[] = [];
+  let out = css.replace(/(["'])(?:\\.|(?!\1)[^\\\r\n])*\1/g, (m) => {
+    const id = `__KIKU_STR_${strings.length}__`;
+    strings.push(m);
+    return id;
+  });
+
+  out = out
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s*([{};,>~])\s*/g, "$1")
+    .replace(/:\s+/g, ":")
+    .replace(/;}/g, "}")
+    .trim();
+
+  out = out.replace(/__KIKU_STR_(\d+)__/g, (_, idx) => strings[Number(idx)] ?? "");
+  return out;
+}
+
 export function emitContractCss(
   contract: CompiledContract,
-  options?: { backend?: CompileBackend; usedUtilities?: readonly string[] }
+  options?: { backend?: CompileBackend; usedUtilities?: readonly string[]; minify?: boolean }
 ): EmitCssResult {
   const backend: CompileBackend = options?.backend ?? "tailwind-v4";
   const layerHeader = `@layer ${LAYER_ORDER.join(", ")};`;
@@ -547,6 +625,26 @@ export function emitContractCss(
       const parts = raw.split(":");
       const base = parts[parts.length - 1] ?? raw;
       const variants = parts.slice(0, -1);
+
+      if (base.startsWith("space-y-") || base.startsWith("space-x-")) {
+        const isY = base.startsWith("space-y-");
+        const val = resolveSpaceDecl(contract, base.slice(8));
+        if (val) {
+          const classSel = `.${escapeCssIdent(raw)}`;
+          const built = buildSelectorForState(classSel, variants, contract);
+          const childSel = built.selector
+            .split(",")
+            .map((s) => `${s.trim()} > :not([hidden]) ~ :not([hidden])`)
+            .join(", ");
+          const prop = isY ? "margin-top" : "margin-left";
+          const rule = `${childSel} {\n  ${prop}: ${val};\n}`;
+          const wrapped = wrapAtRules(rule, built.atRules);
+          if (built.hasStateVariant) stateRules.push(wrapped);
+          else layoutRules.push(wrapped);
+        }
+        continue;
+      }
+
       const decls = utilityToDecls(base, contract);
       if (decls.length === 0) continue;
       const classSel = `.${escapeCssIdent(raw)}`;
@@ -568,7 +666,8 @@ export function emitContractCss(
     `@layer kiku.state {\n${stateRules.join("\n")}\n}`,
   ];
 
-  const css = sections.join("\n\n") + "\n";
+  const rawCss = sections.join("\n\n") + "\n";
+  const css = options?.minify ? minifyCss(rawCss) + "\n" : rawCss;
 
   return {
     css,
@@ -629,6 +728,17 @@ export function transformSource(
   contract: CompiledContract,
   options?: { devInstrumentation?: boolean; cwd?: string }
 ): TransformResult {
+  if (isTemplateFile(filePath)) {
+    const parsed = parseTemplateFile(code, filePath);
+    return {
+      code,
+      staticFolds: 0,
+      dynamicLookups: 0,
+      instrumentedElements: 0,
+      usedUtilities: parsed.allUtilities,
+    };
+  }
+
   const sf = ts.createSourceFile(
     filePath,
     code,

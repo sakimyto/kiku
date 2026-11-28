@@ -1,0 +1,197 @@
+import { beforeAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const ROOT = join(import.meta.dir, "..");
+const FIXTURES = join(ROOT, "fixtures");
+const DIST_CLI = join(ROOT, "dist", "cli.js");
+
+describe("Node.js dist build and zero-browser core boundary", () => {
+  beforeAll(() => {
+    if (!existsSync(DIST_CLI)) {
+      const build = spawnSync("bun", ["run", "scripts/build.ts"], {
+        cwd: ROOT,
+        encoding: "utf8",
+      });
+      if (build.status !== 0) {
+        throw new Error(`Build failed: ${build.stderr}`);
+      }
+    }
+  }, 20000);
+
+  test(
+    "node dist/cli.js executes context, check --format sarif, compile --minify, and typegen without Bun",
+    () => {
+      const tmp = mkdtempSync(join(tmpdir(), "kiku-node-cli-"));
+      try {
+        const help = spawnSync("node", [DIST_CLI, "--help"], { cwd: ROOT, encoding: "utf8" });
+        expect(help.status).toBe(0);
+        expect(help.stdout).toContain("kiku typegen");
+        expect(help.stdout).toContain("--minify");
+
+        const ctx = spawnSync(
+          "node",
+          [
+            DIST_CLI,
+            "context",
+            "--design",
+            join(FIXTURES, "DESIGN.md"),
+            "--theme",
+            join(FIXTURES, "theme.css"),
+            "--contract",
+            join(FIXTURES, "kiku.contract.ts"),
+          ],
+          { cwd: ROOT, encoding: "utf8" }
+        );
+        expect(ctx.status).toBe(0);
+        expect(ctx.stdout).toContain("# kiku compact contract");
+
+        const dtsPath = join(tmp, "kiku.d.ts");
+        const typegen = spawnSync(
+          "node",
+          [
+            DIST_CLI,
+            "typegen",
+            "--design",
+            join(FIXTURES, "DESIGN.md"),
+            "--theme",
+            join(FIXTURES, "theme.css"),
+            "--contract",
+            join(FIXTURES, "kiku.contract.ts"),
+            "--out",
+            dtsPath,
+          ],
+          { cwd: ROOT, encoding: "utf8" }
+        );
+        expect(typegen.status).toBe(0);
+        expect(existsSync(dtsPath)).toBe(true);
+        expect(readFileSync(dtsPath, "utf8")).toContain("KikuRoleVariants");
+
+        const htmlFile = join(tmp, "Broken.html");
+        writeFileSync(
+          htmlFile,
+          '<section class="bg-surface-card"><p class="text-ink-faint text-sm">Low</p></section>'
+        );
+        const sarifCheck = spawnSync(
+          "node",
+          [
+            DIST_CLI,
+            "check",
+            htmlFile,
+            "--design",
+            join(FIXTURES, "DESIGN.md"),
+            "--theme",
+            join(FIXTURES, "theme.css"),
+            "--contract",
+            join(FIXTURES, "kiku.contract.ts"),
+            "--manifest",
+            join(tmp, "manifest.json"),
+            "--format",
+            "sarif",
+          ],
+          { cwd: ROOT, encoding: "utf8" }
+        );
+        expect(sarifCheck.status).toBe(1);
+        const parsedSarif = JSON.parse(sarifCheck.stdout) as {
+          version: string;
+          runs: { results: unknown[] }[];
+        };
+        expect(parsedSarif.version).toBe("2.1.0");
+        expect(parsedSarif.runs[0]!.results.length).toBeGreaterThan(0);
+
+        const minOut = join(tmp, "kiku.min.css");
+        const compileRes = spawnSync(
+          "node",
+          [
+            DIST_CLI,
+            "compile",
+            join(FIXTURES, "clean-app", "CleanPage.tsx"),
+            "--design",
+            join(FIXTURES, "DESIGN.md"),
+            "--theme",
+            join(FIXTURES, "theme.css"),
+            "--contract",
+            join(FIXTURES, "kiku.contract.ts"),
+            "--backend",
+            "kiku-native",
+            "--minify",
+            "--out",
+            minOut,
+          ],
+          { cwd: ROOT, encoding: "utf8" }
+        );
+        expect(compileRes.status).toBe(0);
+        expect(readFileSync(minOut, "utf8")).not.toContain("\n  ");
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+    15000
+  );
+
+  test(
+    "core dist entrypoints work in Node.js even when playwright-core is NOT installed",
+    () => {
+      const tmp = mkdtempSync(join(tmpdir(), "kiku-no-pw-"));
+      try {
+        const nm = join(tmp, "node_modules");
+        mkdirSync(nm, { recursive: true });
+        const pkgDir = join(nm, "kiku");
+        mkdirSync(pkgDir, { recursive: true });
+        cpSync(join(ROOT, "dist"), join(pkgDir, "dist"), { recursive: true });
+        copyFileSync(join(ROOT, "package.json"), join(pkgDir, "package.json"));
+        symlinkSync(join(ROOT, "node_modules", "typescript"), join(nm, "typescript"));
+
+        const script = [
+          'import { parseContractBoundary, emitContractCss, kiku } from "kiku";',
+          'import { kiku as kikuUi } from "kiku/ui";',
+          'import { buttonAttrs } from "kiku/primitives";',
+          'import { kikuVitePlugin } from "kiku/vite";',
+          'import { KikuOracleEngine } from "kiku/oracle";',
+          `const contract = await parseContractBoundary({ designMdPath: ${JSON.stringify(join(FIXTURES, "DESIGN.md"))}, themeCssPath: ${JSON.stringify(join(FIXTURES, "theme.css"))} });`,
+          'const css = emitContractCss(contract, { backend: "kiku-native", minify: true });',
+          'const cls = kikuUi("button", { variant: "primary" }, "w-full");',
+          'const btn = buttonAttrs({ variant: "primary" });',
+          'const plugin = kikuVitePlugin();',
+          'let oracleErr = "";',
+          'const eng = new KikuOracleEngine();',
+          'try { await eng.ensureBrowser(); } catch (e) { oracleErr = e.message; } finally { await eng.close(); }',
+          'console.log(JSON.stringify({ bytes: css.bytes, cls, hasType: btn.type, pluginName: plugin.name, oracleErr }));',
+        ].join("\n");
+
+        const run = spawnSync("node", ["--input-type=module", "-e", script], {
+          cwd: tmp,
+          encoding: "utf8",
+        });
+        expect(run.status).toBe(0);
+        const out = JSON.parse(run.stdout) as {
+          bytes: number;
+          cls: string;
+          hasType: string;
+          pluginName: string;
+          oracleErr: string;
+        };
+        expect(out.bytes).toBeGreaterThan(1000);
+        expect(out.cls).toContain("k-button--variant-primary");
+        expect(out.hasType).toBe("button");
+        expect(out.pluginName).toBe("kiku");
+        expect(out.oracleErr).toContain("playwright-core");
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+    15000
+  );
+});

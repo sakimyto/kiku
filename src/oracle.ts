@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import {
@@ -63,35 +63,75 @@ const DEFAULT_AESTHETICS: AestheticsContract = {
 };
 
 function findCachedChromiumExecutable(): string | undefined {
-  const cacheDir = join(homedir(), "Library", "Caches", "ms-playwright");
-  if (!existsSync(cacheDir)) return undefined;
+  const customDir = process.env["PLAYWRIGHT_BROWSERS_PATH"];
+  const defaultCacheDir =
+    process.platform === "darwin"
+      ? join(homedir(), "Library", "Caches", "ms-playwright")
+      : process.platform === "win32"
+        ? join(process.env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local"), "ms-playwright")
+        : join(homedir(), ".cache", "ms-playwright");
+  const cacheDir = customDir || defaultCacheDir;
 
-  const entries = readdirSync(cacheDir).sort().reverse();
-  for (const entry of entries) {
-    if (entry.startsWith("chromium_headless_shell-")) {
-      const candidate = join(
-        cacheDir,
-        entry,
-        "chrome-headless-shell-mac-arm64",
-        "chrome-headless-shell"
-      );
-      if (existsSync(candidate)) return candidate;
+  if (existsSync(cacheDir)) {
+    const entries = readdirSync(cacheDir).sort().reverse();
+    const headlessRelPaths =
+      process.platform === "darwin"
+        ? [
+            ["chrome-headless-shell-mac-arm64", "chrome-headless-shell"],
+            ["chrome-headless-shell-mac-x64", "chrome-headless-shell"],
+          ]
+        : process.platform === "win32"
+          ? [["chrome-headless-shell-win64", "chrome-headless-shell.exe"]]
+          : [
+              ["chrome-headless-shell-linux64", "chrome-headless-shell"],
+              ["chrome-headless-shell-linux-arm64", "chrome-headless-shell"],
+            ];
+
+    for (const entry of entries) {
+      if (!entry.startsWith("chromium_headless_shell-")) continue;
+      for (const parts of headlessRelPaths) {
+        const candidate = join(cacheDir, entry, ...parts);
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+
+    const fullRelPaths =
+      process.platform === "darwin"
+        ? [
+            [
+              "chrome-mac-arm64",
+              "Google Chrome for Testing.app",
+              "Contents",
+              "MacOS",
+              "Google Chrome for Testing",
+            ],
+            [
+              "chrome-mac-x64",
+              "Google Chrome for Testing.app",
+              "Contents",
+              "MacOS",
+              "Google Chrome for Testing",
+            ],
+          ]
+        : process.platform === "win32"
+          ? [["chrome-win", "chrome.exe"]]
+          : [["chrome-linux", "chrome"]];
+
+    for (const entry of entries) {
+      if (!entry.startsWith("chromium-")) continue;
+      for (const parts of fullRelPaths) {
+        const candidate = join(cacheDir, entry, ...parts);
+        if (existsSync(candidate)) return candidate;
+      }
     }
   }
-  for (const entry of entries) {
-    if (entry.startsWith("chromium-")) {
-      const candidate = join(
-        cacheDir,
-        entry,
-        "chrome-mac-arm64",
-        "Google Chrome for Testing.app",
-        "Contents",
-        "MacOS",
-        "Google Chrome for Testing"
-      );
-      if (existsSync(candidate)) return candidate;
+
+  if (process.platform === "linux") {
+    for (const sysBin of ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"]) {
+      if (existsSync(sysBin)) return sysBin;
     }
   }
+
   return undefined;
 }
 
@@ -313,6 +353,14 @@ export class KikuOracleEngine {
 
   async ensureBrowser(): Promise<Browser> {
     if (this.browser && this.browser.isConnected()) return this.browser;
+    let chromium: typeof import("playwright-core").chromium;
+    try {
+      ({ chromium } = await import("playwright-core"));
+    } catch (err) {
+      throw new Error(
+        `kiku runtime oracle requires optional peer dependency "playwright-core". Install it with: npm i -D playwright-core (${err instanceof Error ? err.message : String(err)})`
+      );
+    }
     const executablePath = findCachedChromiumExecutable();
     this.browser = await chromium.launch({
       headless: true,
@@ -484,10 +532,12 @@ export class KikuOracleEngine {
       });
 
       await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: 10000 });
-      await page.evaluate(async () => {
-        if (document.fonts) await document.fonts.ready;
-        await new Promise((r) => requestAnimationFrame(() => r(null)));
-      });
+      if (!options.targetSelector) {
+        await page.evaluate(async () => {
+          if (document.fonts) await document.fonts.ready;
+          await new Promise((r) => requestAnimationFrame(() => r(null)));
+        });
+      }
       await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
 
       // Conditional DOM settled wait (0ms if already quiet, up to 600ms for active SPA loads)
@@ -497,36 +547,38 @@ export class KikuOracleEngine {
 
       const isMobile = vp.width <= 480;
 
-      // Phase 0: Initial baseline geometry, contrast, tap targets, aesthetics
-      const baseline = await page.evaluate(
-        ({ isMobile, normalTextMin, largeTextMin, mode, aesthetics }) => {
-          return window.__kikuProbe.scanGeometry({
+      // Phase 0: Initial baseline geometry, contrast, tap targets, aesthetics (skip during single-widget probe)
+      if (!options.targetSelector) {
+        const baseline = await page.evaluate(
+          ({ isMobile, normalTextMin, largeTextMin, mode, aesthetics }) => {
+            return window.__kikuProbe.scanGeometry({
+              isMobile,
+              normalTextMin,
+              largeTextMin,
+              mode,
+              aesthetics,
+            });
+          },
+          {
             isMobile,
-            normalTextMin,
-            largeTextMin,
+            normalTextMin: options.contract?.visual.contrast.normalTextMin ?? 4.5,
+            largeTextMin: options.contract?.visual.contrast.largeTextMin ?? 3.0,
             mode,
             aesthetics,
-          });
-        },
-        {
-          isMobile,
-          normalTextMin: options.contract?.visual.contrast.normalTextMin ?? 4.5,
-          largeTextMin: options.contract?.visual.contrast.largeTextMin ?? 3.0,
-          mode,
-          aesthetics,
+          }
+        );
+
+        totalStatesExplored++;
+        totalSuppressed += baseline.suppressedCount;
+        totalSkippedComplexBg += baseline.skippedComplexBackgroundCount;
+        if (isPrimary) {
+          observedIgnoreCount = baseline.antiHackCounts.ignore;
+          observedAllowOverflowCount = baseline.antiHackCounts.allowOverflow;
         }
-      );
 
-      totalStatesExplored++;
-      totalSuppressed += baseline.suppressedCount;
-      totalSkippedComplexBg += baseline.skippedComplexBackgroundCount;
-      if (isPrimary) {
-        observedIgnoreCount = baseline.antiHackCounts.ignore;
-        observedAllowOverflowCount = baseline.antiHackCounts.allowOverflow;
-      }
-
-      for (const f of baseline.findings as RawFinding[]) {
-        addFinding(f, vp.label, ["initial"]);
+        for (const f of baseline.findings as RawFinding[]) {
+          addFinding(f, vp.label, ["initial"]);
+        }
       }
 
       // Phase 0a: Dark-mode initial contrast rescan (no full widget re-crawl)
