@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseCssColor } from "./color.ts";
 import type {
+  AestheticsContract,
   CanonicalState,
   CompiledContract,
   ContractInput,
@@ -13,6 +14,7 @@ import type {
   MotionSpec,
   NormalizedColor,
   ThemeId,
+  ThemeSwitchStrategy,
 } from "./types.ts";
 
 export const DEFAULT_LAYERS: readonly LayerName[] = [
@@ -553,13 +555,26 @@ export async function parseContractBoundary(
     }
   }
 
+  const themeSwitchStrategy: ThemeSwitchStrategy =
+    contractInput.themeSwitchStrategy ?? "class";
+
+  const aesthetics: AestheticsContract = {
+    enabled: contractInput.aesthetics?.enabled ?? true,
+    maxSurfaceNestingDepth: contractInput.aesthetics?.maxSurfaceNestingDepth ?? 2,
+    maxPrimaryCtaPerViewport: contractInput.aesthetics?.maxPrimaryCtaPerViewport ?? 2,
+    minHeadingBodyRatio: contractInput.aesthetics?.minHeadingBodyRatio ?? 1.25,
+    maxProseLineWidthCh: contractInput.aesthetics?.maxProseLineWidthCh ?? 75,
+  };
+
   const hashPayload = JSON.stringify({
     themes,
+    themeSwitchStrategy,
     surfaces,
     inks,
     borders,
     layers,
     motion,
+    aesthetics,
     interactions,
     roles: contractInput.roles ?? {},
   });
@@ -570,6 +585,7 @@ export async function parseContractBoundary(
     contractHash,
     visual: {
       themes,
+      themeSwitchStrategy,
       surfaces,
       inks,
       borders,
@@ -584,8 +600,51 @@ export async function parseContractBoundary(
     },
     layers: { order: layers },
     motion,
+    aesthetics,
     interactions,
     domAdapters: DEFAULT_DOM_ADAPTERS,
     roles: contractInput.roles ?? {},
   };
+}
+
+/** Format a compact <=1200 char contract cheatsheet for AI context resources. */
+export function formatCompactContract(contract: CompiledContract): string {
+  const lines: string[] = [];
+  lines.push(`# kiku compact contract (${contract.contractHash})`);
+  lines.push(`themes: ${contract.visual.themes.join(",")} (${contract.visual.themeSwitchStrategy})`);
+
+  const surf = Object.keys(contract.visual.surfaces).map((k) => `bg-surface-${k}`);
+  const inks = Object.keys(contract.visual.inks).map((k) => `text-ink-${k}`);
+  const borders = Object.keys(contract.visual.borders).map((k) => `border-border-${k}`);
+  if (surf.length) lines.push(`surfaces: ${surf.join(", ")}`);
+  if (inks.length) lines.push(`inks: ${inks.join(", ")}`);
+  if (borders.length) lines.push(`borders: ${borders.join(", ")}`);
+
+  lines.push(`layers: ${contract.layers.order.map((l) => `layer-${l}`).join(" < ")}`);
+  lines.push(
+    `motion: ${Object.entries(contract.motion.tokens)
+      .map(([k, m]) => `motion-${k}(${m.durationMs}ms)`)
+      .join(", ")} | reduced=${contract.motion.reducedMotion}`
+  );
+
+  const roleSummaries: string[] = [];
+  for (const [role, recipe] of Object.entries(contract.roles)) {
+    const vars = recipe.variants
+      ? Object.entries(recipe.variants)
+          .map(([vk, vals]) => `${vk}:${Object.keys(vals).join("|")}`)
+          .join(",")
+      : "none";
+    roleSummaries.push(`kiku("${role}",{${vars}})`);
+  }
+  if (roleSummaries.length) lines.push(`roles: ${roleSummaries.join("; ")}`);
+
+  lines.push(
+    `aesthetics(enabled=${contract.aesthetics.enabled}): maxCardNest=${contract.aesthetics.maxSurfaceNestingDepth}, maxPrimaryCTA=${contract.aesthetics.maxPrimaryCtaPerViewport}, minHeadingRatio=${contract.aesthetics.minHeadingBodyRatio}, maxProseCh=${contract.aesthetics.maxProseLineWidthCh}`
+  );
+  lines.push(
+    `contrast: normal>=${contract.visual.contrast.normalTextMin}, large>=${contract.visual.contrast.largeTextMin}`
+  );
+
+  const out = lines.join("\n");
+  return out.length <= 1200 ? out : out.slice(0, 1197) + "...";
 }

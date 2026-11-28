@@ -10,6 +10,8 @@ export type ThemeId = Brand<string, "ThemeId">;
 export type LayerName = Brand<string, "LayerName">;
 export type MotionTokenId = Brand<string, "MotionTokenId">;
 
+export type ThemeSwitchStrategy = "media" | "class" | "data-theme";
+
 export interface RgbaColor {
   readonly r: number; // 0..255
   readonly g: number; // 0..255
@@ -26,6 +28,7 @@ export interface NormalizedColor {
 
 export interface VisualContract {
   readonly themes: readonly ThemeId[];
+  readonly themeSwitchStrategy: ThemeSwitchStrategy;
   readonly surfaces: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
   readonly inks: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
   readonly borders: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
@@ -70,6 +73,14 @@ export interface MotionContract {
   readonly reducedMotion: "instant" | "opacity-only";
 }
 
+export interface AestheticsContract {
+  readonly enabled: boolean;
+  readonly maxSurfaceNestingDepth: number;
+  readonly maxPrimaryCtaPerViewport: number;
+  readonly minHeadingBodyRatio: number;
+  readonly maxProseLineWidthCh: number;
+}
+
 export type InvariantId =
   | "panel-within-viewport"
   | "panel-not-clipped-by-ancestor-overflow"
@@ -83,7 +94,12 @@ export type InvariantId =
   | "no-unintended-overlap"
   | "no-horizontal-scroll"
   | "no-text-clip"
-  | "no-anti-hack-regression";
+  | "no-anti-hack-regression"
+  | "aesthetics-no-deep-card-nesting"
+  | "aesthetics-primary-cta-budget"
+  | "aesthetics-type-hierarchy"
+  | "aesthetics-prose-measure"
+  | "keyboard-navigation-works";
 
 export type ViolationCode =
   | "VIEWPORT_CLIPPING"
@@ -100,7 +116,12 @@ export type ViolationCode =
   | "ELEMENT_OVERLAP"
   | "HORIZONTAL_SCROLL"
   | "TEXT_OVERFLOW_CLIP"
-  | "ANTI_HACK_REGRESSION";
+  | "ANTI_HACK_REGRESSION"
+  | "DEEP_CARD_NESTING"
+  | "EXCESSIVE_PRIMARY_CTA"
+  | "FLAT_TYPE_HIERARCHY"
+  | "EXCESSIVE_PROSE_MEASURE"
+  | "KEYBOARD_NAV_BROKEN";
 
 export const INVARIANT_TO_VIOLATIONS = {
   "panel-within-viewport": ["VIEWPORT_CLIPPING"],
@@ -116,6 +137,11 @@ export const INVARIANT_TO_VIOLATIONS = {
   "no-horizontal-scroll": ["HORIZONTAL_SCROLL"],
   "no-text-clip": ["TEXT_OVERFLOW_CLIP"],
   "no-anti-hack-regression": ["ANTI_HACK_REGRESSION"],
+  "aesthetics-no-deep-card-nesting": ["DEEP_CARD_NESTING"],
+  "aesthetics-primary-cta-budget": ["EXCESSIVE_PRIMARY_CTA"],
+  "aesthetics-type-hierarchy": ["FLAT_TYPE_HIERARCHY"],
+  "aesthetics-prose-measure": ["EXCESSIVE_PROSE_MEASURE"],
+  "keyboard-navigation-works": ["KEYBOARD_NAV_BROKEN"],
 } as const satisfies Record<InvariantId, readonly ViolationCode[]>;
 
 export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>> = {
@@ -134,6 +160,11 @@ export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>
   HORIZONTAL_SCROLL: "no-horizontal-scroll",
   TEXT_OVERFLOW_CLIP: "no-text-clip",
   ANTI_HACK_REGRESSION: "no-anti-hack-regression",
+  DEEP_CARD_NESTING: "aesthetics-no-deep-card-nesting",
+  EXCESSIVE_PRIMARY_CTA: "aesthetics-primary-cta-budget",
+  FLAT_TYPE_HIERARCHY: "aesthetics-type-hierarchy",
+  EXCESSIVE_PROSE_MEASURE: "aesthetics-prose-measure",
+  KEYBOARD_NAV_BROKEN: "keyboard-navigation-works",
 };
 
 export type InteractionRole = "button" | "input" | "dialog" | "popover" | "tabs" | "menu";
@@ -183,6 +214,7 @@ export interface CompiledContract {
   readonly visual: VisualContract;
   readonly layers: LayerContract;
   readonly motion: MotionContract;
+  readonly aesthetics: AestheticsContract;
   readonly interactions: Readonly<Record<InteractionRole, InteractionSpec>>;
   readonly domAdapters: Readonly<
     Record<DomAdapterKind, Readonly<Partial<Record<CanonicalState, string>>>>
@@ -200,7 +232,8 @@ export type StaticDiagnosticCode =
   | "MISSING_INTERACTION_STATE"
   | "RAW_ZINDEX_FORBIDDEN"
   | "ROLE_PROPERTY_OVERRIDE_FORBIDDEN"
-  | "ANTI_HACK_REGRESSION";
+  | "ANTI_HACK_REGRESSION"
+  | "DEEP_CARD_NESTING";
 
 export interface ReplacementHint {
   readonly token: string;
@@ -301,14 +334,46 @@ export interface KikuOracleReport {
     readonly skippedComplexBackgroundCount: number;
   };
   readonly violations: readonly OracleViolation[];
+  readonly delta?: {
+    readonly fixed: readonly string[];
+    readonly remaining: readonly string[];
+    readonly newlyIntroduced: readonly string[];
+  };
+}
+
+export type CompileBackend = "tailwind-v4" | "kiku-native";
+
+export interface KikuStyleIR {
+  readonly role: string;
+  readonly variants: Readonly<Record<string, string>>;
+  readonly layoutClasses: readonly string[];
+}
+
+export interface TransformResult {
+  readonly code: string;
+  readonly staticFolds: number;
+  readonly dynamicLookups: number;
+  readonly instrumentedElements: number;
+  readonly usedUtilities: readonly string[];
+}
+
+export interface EmitCssResult {
+  readonly css: string;
+  readonly backend: CompileBackend;
+  readonly bytes: number;
+  readonly layerOrder: readonly string[];
+  readonly emittedRoleRules: number;
+  readonly emittedLayoutRules: number;
 }
 
 export interface ContractInput {
+  readonly themeSwitchStrategy?: ThemeSwitchStrategy;
   readonly layers?: readonly string[];
   readonly motion?: {
     readonly tokens?: Readonly<Record<string, MotionSpec>>;
     readonly reducedMotion?: "instant" | "opacity-only";
   };
+  readonly aesthetics?: Partial<AestheticsContract>;
   readonly contrast?: Partial<VisualContract["contrast"]>;
   readonly surfaces?: Readonly<Record<string, string | Readonly<Record<string, string>>>>;
   readonly inks?: Readonly<Record<string, string | Readonly<Record<string, string>>>>;

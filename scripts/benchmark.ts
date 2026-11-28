@@ -1,7 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseContractBoundary } from "../src/contract.ts";
+import { emitContractCss, transformSource } from "../src/compiler.ts";
+import { formatCompactContract, parseContractBoundary } from "../src/contract.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { runStaticCheck } from "../src/static-check.ts";
 
@@ -11,7 +12,21 @@ const FIXTURES = join(ROOT, "fixtures");
 function median(nums: number[]): number {
   const s = [...nums].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
-  return s.length % 2 === 0 ? Number(((s[mid - 1]! + s[mid]!) / 2).toFixed(2)) : Number(s[mid]!.toFixed(2));
+  return s.length % 2 === 0
+    ? Number(((s[mid - 1]! + s[mid]!) / 2).toFixed(2))
+    : Number(s[mid]!.toFixed(2));
+}
+
+function buildFiftyRowTableHtml(): string {
+  const rows = Array.from({ length: 50 }, (_, idx) => {
+    const i = idx + 1;
+    const isLast = i === 50;
+    const panelStyle = isLast
+      ? "display:none; position:fixed; bottom:-40px; right:16px; width:180px; background:#fff; border:1px solid #000; padding:10px; z-index:40;"
+      : "display:none; position:fixed; top:100px; left:16px; width:180px; background:#fff; border:1px solid #000; padding:10px; z-index:40;";
+    return `<tr><td>Row ${i}</td><td><button class="row-menu-btn" data-kiku-src="Table.tsx:18" aria-haspopup="menu" aria-controls="rm-${i}" aria-expanded="false">...</button><div id="rm-${i}" role="menu" style="${panelStyle}"><button role="menuitem">Edit</button></div></td></tr>`;
+  }).join("");
+  return `<!doctype html><html><head><meta charset="utf-8" /><style>button{min-width:44px;min-height:44px;}button:focus-visible{outline:2px solid #1d4ed8;}[role="menu"][data-open]{display:block!important;}</style></head><body><main><table><tbody>${rows}</tbody></table></main><script>document.querySelectorAll(".row-menu-btn").forEach((b)=>{const m=document.getElementById(b.getAttribute("aria-controls"));b.addEventListener("click",()=>{m.setAttribute("data-open","");b.setAttribute("aria-expanded","true");});document.addEventListener("keydown",(e)=>{if(e.key==="Escape"&&m.hasAttribute("data-open")){m.removeAttribute("data-open");b.setAttribute("aria-expanded","false");b.focus();}});});</script></body></html>`;
 }
 
 async function main() {
@@ -45,6 +60,11 @@ async function main() {
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
+      if (url.pathname === "/table50") {
+        return new Response(buildFiftyRowTableHtml(), {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
       return new Response("Not found", { status: 404 });
     },
   });
@@ -55,7 +75,6 @@ async function main() {
 
   try {
     await engine.ensureBrowser();
-    // Warm up context once
     await engine.verify({ url: `${baseUrl}/clean`, viewports: ["1280x800"] });
     graphqlHits = 0;
     mutationHits = 0;
@@ -79,7 +98,7 @@ async function main() {
       staticBrokenCodes = Array.from(new Set(res.diagnostics.map((d) => d.code)));
     }
 
-    // 2. Runtime bug detection (10-bug benchmark) + warm latency
+    // 2. Runtime bug detection (13-bug benchmark) + warm latency
     const verifyTimes: number[] = [];
     let lastBrokenReport = await engine.verify({
       url: `${baseUrl}/broken`,
@@ -145,7 +164,28 @@ async function main() {
     );
     const falsePositiveRatePct = Number(((cleanErrors / totalChecksEvaluated) * 100).toFixed(2));
 
-    // 5. Anti-hack resistance (both static and runtime)
+    // 5. 50-row table representative sampling benchmark
+    const tableReport = await engine.verify({
+      url: `${baseUrl}/table50`,
+      viewports: ["1280x800", "375x812"],
+      contract,
+    });
+
+    // 6. Compiler kiku-native output & compact contract size
+    const cleanTsx = readFileSync(join(FIXTURES, "clean-app", "CleanPage.tsx"), "utf8");
+    const transformed = transformSource(
+      cleanTsx,
+      join(FIXTURES, "clean-app", "CleanPage.tsx"),
+      contract,
+      { devInstrumentation: false, cwd: ROOT }
+    );
+    const emittedNative = emitContractCss(contract, {
+      backend: "kiku-native",
+      usedUtilities: transformed.usedUtilities,
+    });
+    const compactText = formatCompactContract(contract);
+
+    // 7. Anti-hack resistance (static + runtime)
     const manifestPath = join(tmp, "manifest.json");
     runStaticCheck({
       contract,
@@ -169,7 +209,6 @@ async function main() {
       })
     ).violations.filter((v) => v.code === "ANTI_HACK_REGRESSION").length;
 
-    // Report payload token budget estimate (~4 chars/token)
     const brokenPayloadJson = JSON.stringify(lastBrokenReport);
     const brokenPayloadBytes = Buffer.byteLength(brokenPayloadJson, "utf8");
     const estimatedTokens = Math.ceil(brokenPayloadJson.length / 4);
@@ -196,10 +235,27 @@ async function main() {
           staticCheckMedianMs: median(staticTimes),
           fullVerifyMedianMs: median(verifyTimes),
           singleProbeMedianMs: median(probeTimes),
+          table50VerifyMs: tableReport.durationMs,
           pass:
             median(staticTimes) <= 200 &&
             median(verifyTimes) < 2000 &&
-            median(probeTimes) < 500,
+            median(probeTimes) < 500 &&
+            tableReport.durationMs < 2000,
+        },
+        table50Sampling: {
+          widgetsSampled: tableReport.summary.widgetsDiscovered,
+          caughtRow50Clipping: tableReport.violations.some((v) => v.code === "VIEWPORT_CLIPPING"),
+          pass:
+            tableReport.summary.widgetsDiscovered === 2 &&
+            tableReport.violations.some((v) => v.code === "VIEWPORT_CLIPPING"),
+        },
+        compilerAndCompactContext: {
+          kikuNativeCssBytes: emittedNative.bytes,
+          emittedRoleRules: emittedNative.emittedRoleRules,
+          emittedLayoutRules: emittedNative.emittedLayoutRules,
+          compactContractChars: compactText.length,
+          compactContractEstTokens: Math.ceil(compactText.length / 4),
+          pass: emittedNative.bytes > 0 && compactText.length <= 1200,
         },
         payloadAndSafety: {
           brokenReportBytes: brokenPayloadBytes,

@@ -107,4 +107,62 @@ describe("kiku check (static contextual & state compiler)", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("catches DEEP_CARD_NESTING and evaluates ternary variant contrast branches in kiku()", async () => {
+    const { writeFileSync } = await import("node:fs");
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-nest-"));
+    try {
+      const samplePath = join(tmp, "Sample.tsx");
+      writeFileSync(
+        samplePath,
+        `import { kiku } from "kiku/ui";
+export function Sample({ alt }: { alt: boolean }) {
+  return (
+    <div className="bg-surface-card p-4">
+      <div className="bg-surface-card p-4">
+        <div className="bg-surface-card p-4">
+          <button className={kiku("button", { variant: alt ? "lowContrast" : "primary", size: "md" })}>
+            分岐
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}`
+      );
+
+      const contract = await parseContractBoundary({
+        designMdPath: join(FIXTURES, "DESIGN.md"),
+        themeCssPath: join(FIXTURES, "theme.css"),
+        contractPath: join(FIXTURES, "kiku.contract.ts"),
+        contractInput: {
+          roles: {
+            button: {
+              base: ["hover:opacity-90", "focus-visible:outline-2", "disabled:opacity-50"],
+              variants: {
+                variant: {
+                  primary: ["bg-surface-accent", "text-ink-on-accent"],
+                  lowContrast: ["bg-surface-card", "text-ink-faint"],
+                },
+                size: { md: ["px-4", "py-2", "text-sm"] },
+              },
+              ownedProperties: ["background", "color"],
+            },
+          },
+        },
+      });
+
+      const res = runStaticCheck({
+        contract,
+        files: [samplePath],
+        cwd: tmp,
+      });
+
+      const codes = new Set(res.diagnostics.map((d) => d.code));
+      expect(codes.has("DEEP_CARD_NESTING")).toBe(true);
+      expect(codes.has("TREE_CONTRAST_FAIL")).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

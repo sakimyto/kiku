@@ -1,4 +1,4 @@
-// Single self-contained browser evaluation script (<15KB) injected once per page.
+// Single self-contained browser evaluation script (<22KB) injected once per page.
 // Uses native DOM APIs (Range.getClientRects, elementsFromPoint, getComputedStyle).
 
 export const BROWSER_PROBE_SCRIPT = /* js */ `
@@ -51,7 +51,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
-    // sr-only exclusion
     if (rect.width <= 2 && rect.height <= 2 && (style.overflow === "hidden" || style.clip !== "auto")) return false;
     return true;
   }
@@ -160,6 +159,50 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return "base";
   }
 
+  function rgbDiff(a, b) {
+    return Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b);
+  }
+
+  function isDistinctCardBox(el) {
+    if (!el || !(el instanceof Element)) return false;
+    const tag = el.tagName;
+    if (tag === "HTML" || tag === "BODY" || tag === "MAIN" || tag === "HEADER" || tag === "NAV" || tag === "FOOTER") {
+      return false;
+    }
+    if (!isVisible(el)) return false;
+    const st = getComputedStyle(el);
+    const hasPadding = parseFloat(st.paddingTop) >= 8 || parseFloat(st.paddingLeft) >= 8;
+    if (!hasPadding) return false;
+    const hasBorder = parseFloat(st.borderTopWidth) >= 1 && st.borderTopStyle !== "none";
+    if (hasBorder) return true;
+    const bg = parseRgba(st.backgroundColor);
+    if (bg && bg.a > 0.9 && el.parentElement) {
+      const pBg = effectiveBackground(el.parentElement);
+      if (!pBg.complex && pBg.color && rgbDiff(bg, pBg.color) > 15) return true;
+    }
+    return false;
+  }
+
+  async function waitUntilSettled(maxMs) {
+    const limit = maxMs || 600;
+    const startTs = performance.now();
+    const isSettledNow = () => {
+      const pending = window.__kikuPendingGets || 0;
+      const busy = Boolean(document.querySelector('[aria-busy="true"]'));
+      const lastMut = window.__kikuLastMutationTs || 0;
+      const quietMs = lastMut === 0 ? 1000 : performance.now() - lastMut;
+      return pending <= 0 && !busy && quietMs >= 80;
+    };
+    if (isSettledNow()) return { settled: true, waitedMs: 0 };
+    while (performance.now() - startTs < limit) {
+      await new Promise((r) => setTimeout(r, 20));
+      if (isSettledNow()) {
+        return { settled: true, waitedMs: Math.round(performance.now() - startTs) };
+      }
+    }
+    return { settled: false, waitedMs: Math.round(performance.now() - startTs) };
+  }
+
   function scanGeometry(opts) {
     const root = opts?.rootSelector ? document.querySelector(opts.rootSelector) : document.body;
     if (!root) {
@@ -169,13 +212,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const normalMin = opts?.normalTextMin ?? 4.5;
     const largeMin = opts?.largeTextMin ?? 3.0;
     const skipDocScroll = Boolean(opts?.rootSelector);
+    const contrastOnly = Boolean(opts?.contrastOnly);
+    const aesthetics = opts?.aesthetics;
 
     const findings = [];
     let suppressedCount = 0;
     let skippedComplexBackgroundCount = 0;
 
     // 1. Horizontal scroll
-    if (!skipDocScroll && document.documentElement.scrollWidth > window.innerWidth + 1) {
+    if (!contrastOnly && !skipDocScroll && document.documentElement.scrollWidth > window.innerWidth + 1) {
       let culprit = document.body;
       let maxRight = window.innerWidth;
       for (const el of document.querySelectorAll("body *")) {
@@ -202,6 +247,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const allEls = opts?.rootSelector ? [root, ...root.querySelectorAll("*")] : Array.from(root.querySelectorAll("*"));
     const textBoxes = [];
     const interactiveSelectors = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="switch"]';
+    const headingSizes = [];
+    let maxHeadingEl = null;
+    let maxHeadingPx = 0;
+    const bodySizes = [];
+    const primaryCtas = [];
 
     for (const el of allEls) {
       if (el.closest?.("[data-kiku-ignore]")) {
@@ -216,7 +266,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const hasDirectText = textRects.length > 0;
 
       // 2. Text overflow clipping
-      if (hasDirectText) {
+      if (!contrastOnly && hasDirectText) {
         const overflowX = el.scrollWidth > el.clientWidth + 2;
         const overflowY = el.scrollHeight > el.clientHeight + 2;
         if (overflowX || overflowY) {
@@ -268,6 +318,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             const req = isLarge ? largeMin : normalMin;
             const ratio = contrast(fg, bgRes.color);
             if (ratio < req) {
+              const bgR = Math.round(bgRes.color.r);
+              const bgG = Math.round(bgRes.color.g);
+              const bgB = Math.round(bgRes.color.b);
               findings.push({
                 code: "COMPUTED_CONTRAST_FAIL",
                 severity: "error",
@@ -276,7 +329,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   ratio,
                   required: req,
                   color: st.color,
-                  effectiveBg: "rgb(" + Math.round(bgRes.color.r) + ", " + Math.round(bgRes.color.g) + ", " + Math.round(bgRes.color.b) + ")",
+                  effectiveBg: "rgb(" + bgR + ", " + bgG + ", " + bgB + ")",
                   fontSizePx: Math.round(fontSize),
                 },
                 cause: "Rendered text contrast ratio " + ratio + ":1 is below WCAG AA " + req + ":1",
@@ -285,6 +338,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
         }
       }
+
+      if (contrastOnly) continue;
 
       // 4. Tap target size (mobile)
       if (isMobile && el.matches(interactiveSelectors)) {
@@ -313,6 +368,64 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
 
+      // 5. Aesthetics (AI Slop) checks on full-route initial scan
+      if (!skipDocScroll && opts?.mode !== "component" && aesthetics?.enabled) {
+        if (isDistinctCardBox(el)) {
+          let depth = 1;
+          let anc = el.parentElement;
+          while (anc && anc !== document.body) {
+            if (isDistinctCardBox(anc)) depth++;
+            anc = anc.parentElement;
+          }
+          if (depth > aesthetics.maxSurfaceNestingDepth) {
+            findings.push({
+              code: "DEEP_CARD_NESTING",
+              severity: "warn",
+              target: targetMeta(el),
+              measured: { depth, maxAllowed: aesthetics.maxSurfaceNestingDepth },
+              cause: "Card surface nesting depth " + depth + " exceeds max " + aesthetics.maxSurfaceNestingDepth,
+            });
+          }
+        }
+
+        if (
+          el.matches('.k-button--variant-primary, [data-kiku-variant="primary"], .primary-btn') &&
+          rect.top < window.innerHeight &&
+          rect.bottom > 0
+        ) {
+          primaryCtas.push(el);
+        }
+
+        const fontSize = parseFloat(st.fontSize) || 16;
+        if ((el.tagName === "H1" || el.tagName === "H2") && (el.textContent || "").trim().length > 0) {
+          headingSizes.push(fontSize);
+          if (fontSize > maxHeadingPx) {
+            maxHeadingPx = fontSize;
+            maxHeadingEl = el;
+          }
+        }
+        if (el.tagName === "P") {
+          const textLen = (el.textContent || "").trim().length;
+          if (textLen >= 10) bodySizes.push(fontSize);
+          if (window.innerWidth >= 1024 && textLen >= 80) {
+            const maxPx = fontSize * 0.55 * aesthetics.maxProseLineWidthCh;
+            if (rect.width > maxPx) {
+              findings.push({
+                code: "EXCESSIVE_PROSE_MEASURE",
+                severity: "warn",
+                target: targetMeta(el),
+                measured: {
+                  widthPx: Math.round(rect.width),
+                  maxAllowedPx: Math.round(maxPx),
+                  maxCh: aesthetics.maxProseLineWidthCh,
+                },
+                cause: "Prose paragraph width " + Math.round(rect.width) + "px exceeds ~" + aesthetics.maxProseLineWidthCh + "ch measure",
+              });
+            }
+          }
+        }
+      }
+
       // Collect text Range rects for precise overlap check
       if (hasDirectText && st.pointerEvents !== "none") {
         const bucket = layerBucket(el);
@@ -322,30 +435,68 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
 
-    // 5. Element overlap using Range API text rects
-    for (let i = 0; i < textBoxes.length; i++) {
-      for (let j = i + 1; j < textBoxes.length; j++) {
-        const a = textBoxes[i];
-        const b = textBoxes[j];
-        if (a.el === b.el) continue;
-        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
-        if (a.bucket !== b.bucket) continue;
-        const area = rectIntersectionArea(a.rect, b.rect);
-        if (area <= 4) continue;
-        const minArea = Math.min(a.rect.width * a.rect.height, b.rect.width * b.rect.height);
-        if (minArea <= 0 || area / minArea <= 0.05) continue;
-
+    if (!contrastOnly && !skipDocScroll && opts?.mode !== "component" && aesthetics?.enabled) {
+      if (primaryCtas.length > aesthetics.maxPrimaryCtaPerViewport) {
+        const extra = primaryCtas[aesthetics.maxPrimaryCtaPerViewport];
         findings.push({
-          code: "ELEMENT_OVERLAP",
-          severity: "error",
-          target: targetMeta(b.el),
+          code: "EXCESSIVE_PRIMARY_CTA",
+          severity: "warn",
+          target: targetMeta(extra),
           measured: {
-            overlapAreaPx2: Math.round(area),
-            overlapRatio: Number((area / minArea).toFixed(2)),
-            collidesWith: buildSelector(a.el),
+            count: primaryCtas.length,
+            maxAllowed: aesthetics.maxPrimaryCtaPerViewport,
           },
-          cause: "Text bounding box collides with sibling element " + buildSelector(a.el),
+          cause: primaryCtas.length + " primary CTAs in viewport exceed max " + aesthetics.maxPrimaryCtaPerViewport,
         });
+      }
+
+      if (headingSizes.length > 0 && bodySizes.length > 0 && maxHeadingEl) {
+        const sortedBody = [...bodySizes].sort((a, b) => a - b);
+        const medianBodyPx = sortedBody[Math.floor(sortedBody.length / 2)];
+        const ratio = Number((maxHeadingPx / medianBodyPx).toFixed(2));
+        if (ratio < aesthetics.minHeadingBodyRatio) {
+          findings.push({
+            code: "FLAT_TYPE_HIERARCHY",
+            severity: "warn",
+            target: targetMeta(maxHeadingEl),
+            measured: {
+              headingPx: Math.round(maxHeadingPx),
+              bodyMedianPx: Math.round(medianBodyPx),
+              ratio,
+              minRequired: aesthetics.minHeadingBodyRatio,
+            },
+            cause: "Heading-to-body ratio " + ratio + " is below minimum " + aesthetics.minHeadingBodyRatio,
+          });
+        }
+      }
+    }
+
+    // 6. Element overlap using Range API text rects
+    if (!contrastOnly) {
+      for (let i = 0; i < textBoxes.length; i++) {
+        for (let j = i + 1; j < textBoxes.length; j++) {
+          const a = textBoxes[i];
+          const b = textBoxes[j];
+          if (a.el === b.el) continue;
+          if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+          if (a.bucket !== b.bucket) continue;
+          const area = rectIntersectionArea(a.rect, b.rect);
+          if (area <= 4) continue;
+          const minArea = Math.min(a.rect.width * a.rect.height, b.rect.width * b.rect.height);
+          if (minArea <= 0 || area / minArea <= 0.05) continue;
+
+          findings.push({
+            code: "ELEMENT_OVERLAP",
+            severity: "error",
+            target: targetMeta(b.el),
+            measured: {
+              overlapAreaPx2: Math.round(area),
+              overlapRatio: Number((area / minArea).toFixed(2)),
+              collidesWith: buildSelector(a.el),
+            },
+            cause: "Text bounding box collides with sibling element " + buildSelector(a.el),
+          });
+        }
       }
     }
 
@@ -361,19 +512,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function resolvePanelAndPositioner(trigger, adapter, kind) {
-    // 1. HTML Invoker Commands (commandfor)
     const cmdFor = trigger.getAttribute("commandfor");
     if (cmdFor) {
       const panel = document.getElementById(cmdFor);
       if (panel) return { panel, positioner: panel };
     }
-    // 2. Popover API
     const popTarget = trigger.getAttribute("popovertarget");
     if (popTarget) {
       const panel = document.getElementById(popTarget);
       if (panel) return { panel, positioner: panel };
     }
-    // 3. aria-controls
     const controls = trigger.getAttribute("aria-controls");
     if (controls) {
       const panel = document.getElementById(controls);
@@ -384,14 +532,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return { panel, positioner };
       }
     }
-    // 4. Contract sibling / scope
     const scope = trigger.closest("[data-role]");
     if (scope) {
       const panel = scope.querySelector('[data-slot="panel"]');
       const positioner = scope.querySelector('[data-slot="positioner"]') || panel;
       if (panel) return { panel, positioner };
     }
-    // 5. Open dialog fallback
     if (kind === "dialog") {
       const openDialog = document.querySelector('dialog[open], [role="dialog"][data-open], [role="dialog"][data-state="open"]');
       if (openDialog) {
@@ -399,7 +545,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return { panel: openDialog, positioner };
       }
     }
-    // 6. details > summary
     if (trigger.tagName === "SUMMARY" && trigger.parentElement?.tagName === "DETAILS") {
       return { panel: trigger.parentElement, positioner: trigger.parentElement };
     }
@@ -427,7 +572,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!scope) return [];
 
     const seen = new Set();
-    const widgets = [];
+    const rawWidgets = [];
     const priorityMap = { dialog: 1, popover: 2, menu: 2, combobox: 3, tabs: 4, accordion: 5, switch: 6, disclosure: 7 };
 
     function tryAdd(el, adapter, kind, isModal) {
@@ -440,17 +585,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       if (el.getAttribute("type") === "submit") return;
       seen.add(el);
-      const id = "w-" + (widgets.length + 1);
+      const id = "w-" + (rawWidgets.length + 1);
       el.setAttribute("data-kiku-wid", id);
-      widgets.push({
+      const srcHint = el.getAttribute("data-kiku-src") || null;
+      const clsStr = typeof el.className === "string" ? el.className : "";
+      const sig = srcHint || (kind + "|" + el.tagName + "|" + clsStr + "|" + (el.parentElement?.tagName || "") + "|" + (el.getAttribute("aria-haspopup") || ""));
+      rawWidgets.push({
         id,
         kind,
         adapter,
         isModal,
         triggerSelector: '[data-kiku-wid="' + id + '"]',
-        sourceHint: el.getAttribute("data-kiku-src") || null,
+        sourceHint: srcHint,
         textPreview: (el.textContent || "").trim().slice(0, 40) || null,
         priority: priorityMap[kind] || 9,
+        sig,
       });
     }
 
@@ -482,7 +631,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       tryAdd(el, "radix", kind, kind === "dialog");
     }
 
-    // 5. native (HTML Invoker Commands commandfor/command + popovertarget + details)
+    // 5. native
     for (const el of scope.querySelectorAll('[commandfor][command]')) {
       const cmd = (el.getAttribute("command") || "").toLowerCase();
       if (cmd === "show-modal") tryAdd(el, "native", "dialog", true);
@@ -507,7 +656,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
 
-    return widgets
+    // Structural signature representative sampling: if >=3 identical triggers, keep only first & last
+    const groups = new Map();
+    for (const w of rawWidgets) {
+      const g = groups.get(w.sig) || [];
+      g.push(w);
+      groups.set(w.sig, g);
+    }
+    const sampled = [];
+    for (const g of groups.values()) {
+      if (g.length >= 3) {
+        sampled.push(g[0], g[g.length - 1]);
+      } else {
+        sampled.push(...g);
+      }
+    }
+
+    return sampled
       .sort((a, b) => a.priority - b.priority)
       .slice(0, 30);
   }
@@ -527,7 +692,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const panelStyle = getComputedStyle(panel);
     const posEl = positioner || panel;
 
-    // 1. Reduced motion check inside Phase 2 (no separate Phase 3 needed)
+    // 1. Reduced motion check
     const parseMaxMs = (str) => {
       if (!str) return 0;
       return Math.max(
@@ -576,7 +741,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       });
     }
 
-    // 3. Ancestor overflow clipping (containing block aware)
+    // 3. Ancestor overflow clipping
     let isTopLayer = false;
     try {
       isTopLayer = panel.matches(":popover-open") || panel.matches("dialog:modal");
@@ -631,7 +796,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
 
-    // 4. Overlay occlusion (5-point elementsFromPoint)
+    // 4. Overlay occlusion
     const inset = Math.min(8, panelRect.width / 4, panelRect.height / 4);
     const samplePoints =
       panelRect.width < 20 || panelRect.height < 20
@@ -687,6 +852,53 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
+  function getMenuHighlightState(triggerSelector, adapter, kind) {
+    const trigger = document.querySelector(triggerSelector);
+    if (!trigger) return { panelFound: false, itemCount: 0, sig: "" };
+    const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
+    if (!panel) return { panelFound: false, itemCount: 0, sig: "" };
+    const items = panel.querySelectorAll('[role="menuitem"], [role="option"], [data-slot="item"]');
+    const highlighted = panel.querySelector('[data-highlighted], [aria-selected="true"], [data-active]');
+    const activeEl = document.activeElement;
+    const activeDesc =
+      panel.getAttribute("aria-activedescendant") ||
+      (activeEl ? activeEl.getAttribute("aria-activedescendant") : "") ||
+      "";
+    const sig =
+      (activeEl ? buildSelector(activeEl) : "") +
+      "|" +
+      (highlighted ? buildSelector(highlighted) : "") +
+      "|" +
+      activeDesc;
+    return { panelFound: true, itemCount: items.length, sig };
+  }
+
+  function getTabSelectionState(triggerSelector) {
+    const trigger = document.querySelector(triggerSelector);
+    if (!trigger) return { tabCount: 0, selectedSig: "" };
+    const list = trigger.closest('[role="tablist"]') || trigger.parentElement;
+    const tabs = list ? Array.from(list.querySelectorAll('[role="tab"]')) : [trigger];
+    const selected = tabs.filter(
+      (t) =>
+        t.getAttribute("aria-selected") === "true" ||
+        t.hasAttribute("data-selected") ||
+        t.getAttribute("data-state") === "active"
+    );
+    return {
+      tabCount: tabs.length,
+      selectedSig: selected.map(buildSelector).join(","),
+    };
+  }
+
+  function getFallbackCloseSelector(panelSelector, triggerSelector) {
+    const panel = panelSelector ? document.querySelector(panelSelector) : null;
+    if (panel) {
+      const btn = panel.querySelector('[data-slot="close"], [aria-label*="Close"], [aria-label*="close"], [aria-label*="閉"]');
+      if (btn && isVisible(btn)) return buildSelector(btn);
+    }
+    return triggerSelector || null;
+  }
+
   function isFocusInside(panelSelector) {
     const panel = document.querySelector(panelSelector);
     const active = document.activeElement;
@@ -733,9 +945,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   window.__kikuProbe = {
+    waitUntilSettled,
     scanGeometry,
     discoverWidgets,
     inspectOpenPanel,
+    getMenuHighlightState,
+    getTabSelectionState,
+    getFallbackCloseSelector,
     isFocusInside,
     isFocusOnTrigger,
     isStillOpen,

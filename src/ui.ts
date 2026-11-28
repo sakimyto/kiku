@@ -2,8 +2,33 @@ import type { CompiledContract } from "./types.ts";
 
 export type VariantMap = Readonly<Record<string, string | undefined>>;
 
+/** Zero-overhead closed-set lookup helper used when variants are dynamic. */
+export function __kikuLookup(
+  role: string,
+  variants: VariantMap = {},
+  ...layoutClasses: (string | false | null | undefined)[]
+): string {
+  const out = [`k-${role}`];
+  for (const [k, v] of Object.entries(variants)) {
+    if (v) out.push(`k-${role}--${k}-${v}`);
+  }
+  for (const extra of layoutClasses) {
+    if (extra) out.push(extra);
+  }
+  return out.join(" ").trim();
+}
+
+export function kiku(
+  role: string,
+  variants: VariantMap = {},
+  ...layoutClasses: (string | false | null | undefined)[]
+): string {
+  return __kikuLookup(role, variants, ...layoutClasses);
+}
+
+/** Expand contract role recipe tokens directly (Tailwind v4 utility fallback / inspection). */
 export function createKikuUi(contract: CompiledContract) {
-  return function kiku(
+  return function kikuRecipe(
     role: string,
     variants: VariantMap = {},
     ...layoutClasses: (string | false | null | undefined)[]
@@ -21,9 +46,9 @@ export function createKikuUi(contract: CompiledContract) {
         }
       }
     } else {
-      out.push(`kiku-${role}`);
+      out.push(`k-${role}`);
       for (const [k, v] of Object.entries(variants)) {
-        if (v) out.push(`kiku-${k}-${v}`);
+        if (v) out.push(`k-${role}--${k}-${v}`);
       }
     }
 
@@ -33,19 +58,4 @@ export function createKikuUi(contract: CompiledContract) {
 
     return out.join(" ").trim();
   };
-}
-
-export function kiku(
-  role: string,
-  variants: VariantMap = {},
-  ...layoutClasses: (string | false | null | undefined)[]
-): string {
-  const out = [`kiku-${role}`];
-  for (const [k, v] of Object.entries(variants)) {
-    if (v) out.push(`kiku-${k}-${v}`);
-  }
-  for (const extra of layoutClasses) {
-    if (extra) out.push(extra);
-  }
-  return out.join(" ").trim();
 }

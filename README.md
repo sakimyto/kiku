@@ -1,10 +1,20 @@
-# kiku（規矩）
+# kiku (規矩)
 
-AI が壊れた UI と過剰なクラス文字列を出荷できなくする、契約駆動の UI コンパイラおよび動的状態オラクル。
+[日本語](README.ja.md)
 
-`DESIGN.md` と Tailwind v4 `@theme` CSS をそのまま入力として受け取り、静的文脈検査（`kiku check`）とゼロテストの状態遷移クロール検証（`kiku verify` / MCP）を単一契約（`kiku.contract.ts` + `.kiku/manifest.json`）で実行する。
+A contract-driven UI CSS compiler and live state oracle built to replace Tailwind utility soup, runtime `tailwind-merge` workarounds, and blind screenshot debugging.
 
-## クイックスタート
+`kiku` ingests `DESIGN.md` and Tailwind CSS v4 `@theme` stylesheets into a single compiled contract, compiles orthogonal 7-layer CSS, folds typed `kiku()` calls at build time, and runs a zero-test Playwright state-crawl oracle against live DOM geometry, focus traps, keyboard navigation, and anti-slop structural budgets.
+
+## Why kiku
+
+- **Orthogonal 7-layer cascade (`@layer kiku.*`).** Visual role styles (`kiku.role.base`, `kiku.role.variant`) and layout utilities (`kiku.layout`) own disjoint CSS properties. Contract Lock rejects property overrides at compile time so `tailwind-merge` and `cva` boilerplate disappear.
+- **Two-mode compilation and dual backends.** Static literal `kiku("button", { variant: "primary", size: "md" }, "w-full")` calls fold to constant class strings (`0` runtime bytes). Dynamic variants compile to a closed-set lookup (`__kikuLookup`). The same IR targets `tailwind-v4` (zero-friction adoption) or `kiku-native` (standalone CSS without Tailwind).
+- **Zero-test live state oracle (`kiku verify`).** Discovers interactive triggers across Base UI, Radix UI, Ark/Zag, and native `<dialog>` / `[popover]` / `[commandfor]` elements, probes open/close/Tab/Arrow/Escape transitions across desktop and mobile viewports, and detects clipping, overlap, occlusion, focus leaks, and contrast failures without writing E2E scripts or reading screenshots.
+- **AI convergence & anti-hack guards.** Returns compact (`<= 2,000` token) JSON reports with OKLCH contract token fix suggestions, run-over-run `delta` diffs (`fixed`, `remaining`, `newlyIntroduced`), an MCP resource (`kiku://contract/compact`, ~150 tokens), and `ANTI_HACK_REGRESSION` checks that catch deleted widgets or added ignore attributes.
+- **Built-in AI slop guardrails.** Opt-in `aesthetics` budgets enforce surface nesting depth (`<= 2`), primary CTA count per viewport (`<= 2`), heading-to-body ratio (`>= 1.25`), and prose measure (`<= 75ch`).
+
+## Quick Start
 
 ```bash
 bun install
@@ -13,33 +23,50 @@ bun test
 bun run bench
 ```
 
-CLI コマンド一覧。
+## CLI Commands
 
 ```bash
-bun run src/cli.ts init
+# Initialize kiku.contract.ts (add --mcp for IDE MCP config snippet)
+bun run src/cli.ts init --mcp
+
+# Print compact <=300-token contract summary for AI prompts
+bun run src/cli.ts context --design fixtures/DESIGN.md --theme fixtures/theme.css --contract fixtures/kiku.contract.ts
+
+# Run static contextual, state-coverage, and anti-hack checks
 bun run src/cli.ts check fixtures/broken-app/SettingsPage.tsx --design fixtures/DESIGN.md --theme fixtures/theme.css --contract fixtures/kiku.contract.ts
+
+# Fold static kiku() calls and emit 7-layer CSS (tailwind-v4 or kiku-native)
+bun run src/cli.ts compile fixtures/clean-app/CleanPage.tsx --backend kiku-native --out .kiku/kiku.css
+
+# Run zero-test runtime state-crawl oracle (or full static+runtime audit)
 bun run src/cli.ts verify http://localhost:3000/settings --viewports 1280x800,375x812
+bun run src/cli.ts audit src --url http://localhost:3000/settings
+
+# Start JSON-RPC stdio MCP server (3 tools + kiku://contract/compact resource)
 bun run src/cli.ts mcp
 ```
 
-## Phase 0 実測結果（2026-11-28）
+## Phase 1 Measured Results (2026-11-28)
 
-`bun run bench` によるローカル Chromium 実測値。
+Observed locally via `bun run typecheck && bun test && bun run bench` (`21 pass / 0 fail / 101 assertions`, `0` TypeScript errors):
 
-| 指標 | 実測値 | 目標 | 判定 |
+| Metric | Measured Result | Target | Status |
 |---|---|---|---|
-| ランタイムバグ検出率（`broken-app`） | 13/13 種別（100%） | 9/10 以上 | PASS |
-| 静的検査検出種別（`SettingsPage.tsx`） | 9 種別（コントラスト・役割誤用・無効 CSS・状態欠落・生 `z-index`・クリップ予兆・Contract Lock） | 構造検査網羅 | PASS |
-| 偽陽性率（`clean-app` 現実 UI 画面） | 0.00%（error 0 / warn 0） | 5% 未満 | PASS |
-| 静的検査レイテンシ（中央値） | 0.50ms | 200ms 以下 | PASS |
-| 全画面 `kiku verify`（2 viewport 並列・中央値） | 174.39ms | 2,000ms 未満 | PASS |
-| 単体 `kiku_probe_widget`（中央値） | 91.57ms | 500ms 未満 | PASS |
-| 診断レポート推定トークン数 | 1,887 tokens（7,788 bytes） | 2,000 tokens 以下 | PASS |
-| 副作用安全（`probe-only`） | 初期 GraphQL `POST` 通過、操作中 `POST /api/mutate` 遮断 | 両立 | PASS |
-| 反ハック耐性（`ANTI_HACK_REGRESSION`） | 静的 4 件・動的 3 件検知 | 抜け道 0 | PASS |
+| Runtime bug detection (`broken-app`) | `13 / 13` classes (`100%`) | `>= 9 / 10` | PASS |
+| Static check categories (`SettingsPage.tsx`) | `9` categories (+ `DEEP_CARD_NESTING`, `ANTI_HACK_REGRESSION`) | Full coverage | PASS |
+| False positive rate (`clean-app`) | `0.00%` (`0` errors, `0` warnings) | `< 5%` | PASS |
+| Static check median latency | `3.50ms` | `<= 200ms` | PASS |
+| Full route `kiku verify` median (2 viewports) | `538.36ms` | `< 2,000ms` | PASS |
+| Single `kiku_probe_widget` median | `272.91ms` | `< 500ms` | PASS |
+| 50-row table verify (`table50`) | `493.21ms` (`2` sampled triggers, row-50 clip caught) | `< 2,000ms` | PASS |
+| `kiku-native` standalone CSS size | `3,610 bytes` (`4` role rules, `13` layout rules) | Compact | PASS |
+| Compact MCP contract (`kiku://contract/compact`) | `598 chars` (~`150` est. tokens) | `<= 300` tokens | PASS |
+| Max oracle payload (`13` violation classes) | `1,991` est. tokens (`8,204` bytes) | `<= 2,000` tokens | PASS |
+| Mutation safety (`probe-only`) | Initial GraphQL `POST` preserved, probe `POST` blocked | Safe | PASS |
+| Anti-hack resistance | `4` static + `3` runtime regressions caught | `0` bypasses | PASS |
 
-未計測範囲として、複数 AI エージェントによる「Playwright スクショ目視のみ vs `kiku` MCP 付き」の修正ターン比較実験は Phase 0.5 の対象とする。
+Unverified scope for the next phase: multi-agent head-to-head trials comparing Playwright screenshot loops against `kiku` MCP repair turns on live production apps.
 
-## ドキュメント
+## Architecture Docs
 
-- 設計正本: [docs/concept-and-design.md](docs/concept-and-design.md)
+- Design specification (Japanese): [docs/concept-and-design.md](docs/concept-and-design.md)

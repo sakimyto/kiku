@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../src/cli.ts";
-import { handleMcpRequest, KIKU_MCP_TOOLS } from "../src/mcp.ts";
+import { parseContractBoundary } from "../src/contract.ts";
+import { handleMcpRequest, KIKU_MCP_RESOURCES, KIKU_MCP_TOOLS } from "../src/mcp.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { createKikuUi } from "../src/ui.ts";
-import { parseContractBoundary } from "../src/contract.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const FIXTURES = join(ROOT, "fixtures");
@@ -24,6 +25,11 @@ beforeAll(async () => {
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
+      if (url.pathname === "/clean") {
+        return new Response(readFileSync(join(FIXTURES, "clean-app", "index.html"), "utf8"), {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
       return new Response("ok");
     },
   });
@@ -37,55 +43,150 @@ afterAll(async () => {
   server.stop(true);
 });
 
-describe("MCP protocol, CLI exit codes, and kiku() Stage 3 helper", () => {
-  test("MCP exposes 3 tools and runs kiku_verify -> kiku_inspect_violation -> kiku_probe_widget", async () => {
-    const listRes = await handleMcpRequest(engine, {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/list",
+describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () => {
+  test("MCP exposes 3 tools + compact contract resource and executes verify -> inspect -> probe", async () => {
+    const contract = await parseContractBoundary({
+      designMdPath: join(FIXTURES, "DESIGN.md"),
+      themeCssPath: join(FIXTURES, "theme.css"),
+      contractPath: join(FIXTURES, "kiku.contract.ts"),
     });
+
+    const listRes = await handleMcpRequest(
+      engine,
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      contract
+    );
     expect((listRes.result as { tools: typeof KIKU_MCP_TOOLS }).tools.map((t) => t.name)).toEqual([
       "kiku_verify",
       "kiku_probe_widget",
       "kiku_inspect_violation",
     ]);
 
-    const verifyRes = await handleMcpRequest(engine, {
-      jsonrpc: "2.0",
-      id: 2,
-      method: "tools/call",
-      params: { name: "kiku_verify", arguments: { url: `${baseUrl}/broken` } },
-    });
+    const resList = await handleMcpRequest(
+      engine,
+      { jsonrpc: "2.0", id: 2, method: "resources/list" },
+      contract
+    );
+    expect(
+      (resList.result as { resources: typeof KIKU_MCP_RESOURCES }).resources.map((r) => r.uri)
+    ).toEqual(["kiku://contract/compact"]);
+
+    const resRead = await handleMcpRequest(
+      engine,
+      { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: "kiku://contract/compact" } },
+      contract
+    );
+    const compactText = (resRead.result as { contents: { text: string }[] }).contents[0]!.text;
+    expect(compactText.length).toBeLessThanOrEqual(1200);
+    expect(compactText).toContain("kiku compact contract");
+
+    const verifyRes = await handleMcpRequest(
+      engine,
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "kiku_verify", arguments: { url: `${baseUrl}/broken` } },
+      },
+      contract
+    );
     const report = (verifyRes.result as { structuredContent: { violations: { id: string }[] } })
       .structuredContent;
     expect(report.violations.length).toBeGreaterThan(0);
 
-    const inspectRes = await handleMcpRequest(engine, {
-      jsonrpc: "2.0",
-      id: 3,
-      method: "tools/call",
-      params: {
-        name: "kiku_inspect_violation",
-        arguments: { violationId: report.violations[0]!.id },
+    const inspectRes = await handleMcpRequest(
+      engine,
+      {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "kiku_inspect_violation",
+          arguments: { violationId: report.violations[0]!.id },
+        },
       },
-    });
+      contract
+    );
     expect(inspectRes.error).toBeUndefined();
 
-    const probeRes = await handleMcpRequest(engine, {
-      jsonrpc: "2.0",
-      id: 4,
-      method: "tools/call",
-      params: {
-        name: "kiku_probe_widget",
-        arguments: { url: `${baseUrl}/broken`, triggerSelector: "#anc-pop-trigger" },
+    const probeRes = await handleMcpRequest(
+      engine,
+      {
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: {
+          name: "kiku_probe_widget",
+          arguments: { url: `${baseUrl}/broken`, triggerSelector: "#anc-pop-trigger" },
+        },
       },
-    });
+      contract
+    );
     expect(probeRes.error).toBeUndefined();
   });
 
-  test("CLI returns exit code 2 for missing verify url and 0 for help", async () => {
-    expect(await runCli(["--help"])).toBe(0);
-    expect(await runCli(["verify"])).toBe(2);
+  test("CLI runs init --mcp, context, compile --backend kiku-native, audit, and error exit codes", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-cli-"));
+    try {
+      expect(await runCli(["--help"])).toBe(0);
+      expect(await runCli(["verify"])).toBe(2);
+      expect(await runCli(["init", tmp, "--mcp"])).toBe(0);
+      expect(existsSync(join(tmp, "kiku.contract.ts"))).toBe(true);
+
+      expect(
+        await runCli([
+          "context",
+          "--design",
+          join(FIXTURES, "DESIGN.md"),
+          "--theme",
+          join(FIXTURES, "theme.css"),
+          "--contract",
+          join(FIXTURES, "kiku.contract.ts"),
+        ])
+      ).toBe(0);
+
+      const outCss = join(tmp, "kiku.css");
+      expect(
+        await runCli([
+          "compile",
+          join(FIXTURES, "clean-app", "CleanPage.tsx"),
+          "--design",
+          join(FIXTURES, "DESIGN.md"),
+          "--theme",
+          join(FIXTURES, "theme.css"),
+          "--contract",
+          join(FIXTURES, "kiku.contract.ts"),
+          "--backend",
+          "kiku-native",
+          "--out",
+          outCss,
+        ])
+      ).toBe(0);
+      expect(existsSync(outCss)).toBe(true);
+      const css = readFileSync(outCss, "utf8");
+      expect(css).toContain("@layer kiku.reset, kiku.tokens");
+      expect(css).toContain(".k-button--variant-primary");
+
+      expect(
+        await runCli([
+          "audit",
+          join(FIXTURES, "clean-app", "CleanPage.tsx"),
+          "--url",
+          `${baseUrl}/clean`,
+          "--design",
+          join(FIXTURES, "DESIGN.md"),
+          "--theme",
+          join(FIXTURES, "theme.css"),
+          "--contract",
+          join(FIXTURES, "kiku.contract.ts"),
+          "--manifest",
+          join(tmp, "manifest.json"),
+          "--accept-baseline",
+        ])
+      ).toBe(0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   test("createKikuUi resolves contract role classes cleanly", async () => {

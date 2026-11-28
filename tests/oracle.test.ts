@@ -14,6 +14,58 @@ let baseUrl = "";
 let engine: KikuOracleEngine;
 let graphqlPostCount = 0;
 let mutatePostCount = 0;
+let dynamicPageHtml = "";
+
+function buildFiftyRowTableHtml(): string {
+  const rows = Array.from({ length: 50 }, (_, idx) => {
+    const i = idx + 1;
+    const isLast = i === 50;
+    const panelStyle = isLast
+      ? "display:none; position:fixed; bottom:-40px; right:16px; width:180px; background:#fff; border:1px solid #000; padding:10px; z-index:40;"
+      : "display:none; position:fixed; top:100px; left:16px; width:180px; background:#fff; border:1px solid #000; padding:10px; z-index:40;";
+    return `<tr>
+      <td>Row ${i}</td>
+      <td>
+        <button class="row-menu-btn" data-kiku-src="Table.tsx:18" aria-haspopup="menu" aria-controls="row-menu-${i}" aria-expanded="false">...</button>
+        <div id="row-menu-${i}" role="menu" style="${panelStyle}">
+          <button role="menuitem">Edit ${i}</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join("\n");
+
+  return `<!doctype html>
+<html>
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; }
+  button { min-width: 44px; min-height: 44px; }
+  button:focus-visible { outline: 2px solid #1d4ed8; }
+  [role="menu"][data-open] { display: block !important; }
+</style>
+</head>
+<body>
+  <main><table><tbody>${rows}</tbody></table></main>
+  <script>
+    document.querySelectorAll(".row-menu-btn").forEach((btn) => {
+      const id = btn.getAttribute("aria-controls");
+      const menu = document.getElementById(id);
+      btn.addEventListener("click", () => {
+        menu.setAttribute("data-open", "");
+        btn.setAttribute("aria-expanded", "true");
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && menu.hasAttribute("data-open")) {
+          menu.removeAttribute("data-open");
+          btn.setAttribute("aria-expanded", "false");
+          btn.focus();
+        }
+      });
+    });
+  </script>
+</body>
+</html>`;
+}
 
 beforeAll(async () => {
   server = Bun.serve({
@@ -43,6 +95,16 @@ beforeAll(async () => {
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
+      if (url.pathname === "/table50") {
+        return new Response(buildFiftyRowTableHtml(), {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      if (url.pathname === "/dynamic") {
+        return new Response(dynamicPageHtml, {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
       return new Response("Not found", { status: 404 });
     },
   });
@@ -57,14 +119,21 @@ afterAll(async () => {
 });
 
 describe("kiku verify (runtime state-crawl oracle)", () => {
-  test("detects >= 9 of 10 intentional UI and interaction bugs on broken-app", async () => {
+  test("detects all intentional UI and interaction bugs on broken-app and returns contract ink reverse-lookup suggestions", async () => {
+    const contract = await parseContractBoundary({
+      designMdPath: join(FIXTURES, "DESIGN.md"),
+      themeCssPath: join(FIXTURES, "theme.css"),
+      contractPath: join(FIXTURES, "kiku.contract.ts"),
+    });
+
     const report = await engine.verify({
       url: `${baseUrl}/broken`,
       viewports: ["1280x800", "375x812"],
+      contract,
     });
 
     const codes = new Set(report.violations.map((v) => v.code));
-    const targetTen = [
+    const targetBugs = [
       "COMPUTED_CONTRAST_FAIL",
       "FOCUS_RING_INVISIBLE",
       "TAP_TARGET_TOO_SMALL",
@@ -80,11 +149,15 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       "REDUCED_MOTION_IGNORED",
     ] as const;
 
-    const detected = targetTen.filter((c) => codes.has(c));
+    const detected = targetBugs.filter((c) => codes.has(c));
     expect(report.summary.passed).toBe(false);
-    expect(detected.length).toBe(targetTen.length);
+    expect(detected.length).toBe(targetBugs.length);
     expect(report.durationMs).toBeLessThan(2000);
     expect(Math.ceil(JSON.stringify(report).length / 4)).toBeLessThanOrEqual(2000);
+
+    // Reverse lookup suggestion from effectiveBg should recommend concrete contract ink token
+    const contrastV = report.violations.find((v) => v.code === "COMPUTED_CONTRAST_FAIL");
+    expect(contrastV?.fixHint.suggestedActions[0]).toContain("text-ink-");
   });
 
   test("achieves 0 false positives on clean realistic app while preserving initial GraphQL POST and blocking probe mutations", async () => {
@@ -97,13 +170,11 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       blockMutations: "probe-only",
     });
 
-    expect(report.violations.filter((v) => v.severity === "error")).toEqual([]);
+    expect(report.violations).toEqual([]);
     expect(report.summary.passed).toBe(true);
     expect(report.summary.widgetsDiscovered).toBeGreaterThanOrEqual(3);
     expect(report.summary.skippedComplexBackgroundCount).toBeGreaterThan(0);
     expect(report.durationMs).toBeLessThan(2000);
-
-    // Probe-only safety: initial GraphQL POST ran, mutation POST during click was blocked
     expect(graphqlPostCount).toBeGreaterThanOrEqual(2);
     expect(mutatePostCount).toBe(0);
   });
@@ -117,6 +188,138 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
 
     expect(report.violations.some((v) => v.code === "VIEWPORT_CLIPPING")).toBe(true);
     expect(report.durationMs).toBeLessThan(500);
+  });
+
+  test("samples only first and last repeated triggers in a 50-row table and catches row-50 viewport clipping under 2s", async () => {
+    const report = await engine.verify({
+      url: `${baseUrl}/table50`,
+      viewports: ["1280x800", "375x812"],
+    });
+
+    expect(report.summary.widgetsDiscovered).toBe(2);
+    expect(report.violations.some((v) => v.code === "VIEWPORT_CLIPPING")).toBe(true);
+    expect(report.durationMs).toBeLessThan(2000);
+  });
+
+  test("detects dark-mode-only contrast failure via Phase 0a rescan without full re-crawl", async () => {
+    const contract = await parseContractBoundary({
+      designMdPath: join(FIXTURES, "DESIGN.md"),
+      themeCssPath: join(FIXTURES, "theme.css"),
+      contractPath: join(FIXTURES, "kiku.contract.ts"),
+    });
+
+    dynamicPageHtml = `<!doctype html>
+<html>
+<head><meta charset="utf-8" />
+<style>
+  body { background: #ffffff; color: #09090b; }
+  .dark body { background: #18181b; }
+  .dark-broken { color: #09090b; }
+  .dark .dark-broken { color: #27272a; }
+</style>
+</head>
+<body><p class="dark-broken">Dark theme only contrast bug</p></body>
+</html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic`,
+      viewports: ["1280x800"],
+      contract,
+    });
+
+    const darkFail = report.violations.find(
+      (v) => v.code === "COMPUTED_CONTRAST_FAIL" && v.statePath.includes("theme:dark")
+    );
+    expect(darkFail).toBeDefined();
+    expect(darkFail?.fixHint.suggestedActions[0]).toContain("text-ink-");
+  });
+
+  test("tracks delta (fixed, remaining, newlyIntroduced) across consecutive verify runs", async () => {
+    const deltaUrl = `${baseUrl}/dynamic?case=delta`;
+    dynamicPageHtml = `<!doctype html>
+<html><head><meta charset="utf-8" /></head>
+<body style="background:#fff">
+  <p id="p1" style="color:#a1a1aa">Low contrast 1</p>
+  <p id="p2" style="color:#a1a1aa">Low contrast 2</p>
+</body></html>`;
+
+    const run1 = await engine.verify({ url: deltaUrl, viewports: ["1280x800"] });
+    expect(run1.delta).toBeUndefined();
+    expect(run1.violations.length).toBe(2);
+
+    // Fix #p1, keep #p2, introduce #p3
+    dynamicPageHtml = `<!doctype html>
+<html><head><meta charset="utf-8" /></head>
+<body style="background:#fff">
+  <p id="p1" style="color:#09090b">Fixed contrast 1</p>
+  <p id="p2" style="color:#a1a1aa">Low contrast 2</p>
+  <p id="p3" style="color:#d4d4d8">New low contrast 3</p>
+</body></html>`;
+
+    const run2 = await engine.verify({ url: deltaUrl, viewports: ["1280x800"] });
+    expect(run2.delta?.fixed.length).toBe(1);
+    expect(run2.delta?.remaining.length).toBe(1);
+    expect(run2.delta?.newlyIntroduced.length).toBe(1);
+  });
+
+  test("detects AI slop 4 aesthetics violations and keyboard nav failures on tabs and menu", async () => {
+    dynamicPageHtml = `<!doctype html>
+<html><head><meta charset="utf-8" /><style>
+  body { margin: 0; background: #fff; color: #09090b; }
+  .card { border: 1px solid #d4d4d8; padding: 12px; background: #fff; }
+  button, [role="tab"] { min-width: 44px; min-height: 44px; }
+  button:focus-visible, [role="tab"]:focus-visible { outline: 2px solid #1d4ed8; }
+</style></head>
+<body>
+  <h1 style="font-size:16px">Flat heading</h1>
+  <p style="font-size:15px; width:1100px;">This is a very long desktop prose paragraph intentionally exceeding 75ch measure and more than eighty characters to verify aesthetics rule.</p>
+  <div class="card"><div class="card"><div class="card">Too deep nested card</div></div></div>
+  <button class="k-button--variant-primary">CTA 1</button>
+  <button class="k-button--variant-primary">CTA 2</button>
+  <button class="k-button--variant-primary">CTA 3</button>
+  <div role="tablist">
+    <button id="t1" role="tab" aria-selected="true" aria-controls="tp1">Tab 1</button>
+    <button id="t2" role="tab" aria-selected="false" aria-controls="tp2">Tab 2</button>
+  </div>
+  <div id="tp1" role="tabpanel">Panel 1</div>
+  <div id="tp2" role="tabpanel" hidden>Panel 2</div>
+  <div>
+    <button id="m-trig" aria-haspopup="menu" aria-controls="m-panel" aria-expanded="false">Menu</button>
+    <div id="m-panel" role="menu" style="display:none; position:fixed; top:120px; left:20px; background:#fff; border:1px solid #000; padding:8px;">
+      <button role="menuitem">Item A</button>
+      <button role="menuitem">Item B</button>
+    </div>
+  </div>
+  <script>
+    const mt = document.getElementById("m-trig");
+    const mp = document.getElementById("m-panel");
+    mt.addEventListener("click", () => {
+      mp.style.display = "block";
+      mp.setAttribute("data-open", "");
+      mt.setAttribute("aria-expanded", "true");
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && mp.hasAttribute("data-open")) {
+        mp.style.display = "none";
+        mp.removeAttribute("data-open");
+        mt.setAttribute("aria-expanded", "false");
+        mt.focus();
+      }
+    });
+  </script>
+</body></html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=slop`,
+      viewports: ["1280x800"],
+    });
+
+    const codes = new Set(report.violations.map((v) => v.code));
+    expect(codes.has("DEEP_CARD_NESTING")).toBe(true);
+    expect(codes.has("EXCESSIVE_PRIMARY_CTA")).toBe(true);
+    expect(codes.has("FLAT_TYPE_HIERARCHY")).toBe(true);
+    expect(codes.has("EXCESSIVE_PROSE_MEASURE")).toBe(true);
+    expect(codes.has("KEYBOARD_NAV_BROKEN")).toBe(true);
   });
 
   test("detects ANTI_HACK_REGRESSION when live DOM adds ignore attrs or drops manifest widgets", async () => {

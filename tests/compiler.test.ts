@@ -1,0 +1,124 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { emitContractCss, LAYER_ORDER, transformSource } from "../src/compiler.ts";
+import { parseContractBoundary } from "../src/contract.ts";
+import { KikuOracleEngine } from "../src/oracle.ts";
+
+const ROOT = join(import.meta.dir, "..");
+const FIXTURES = join(ROOT, "fixtures");
+
+let server: ReturnType<typeof Bun.serve>;
+let baseUrl = "";
+let engine: KikuOracleEngine;
+let servedHtml = "";
+
+beforeAll(async () => {
+  server = Bun.serve({
+    port: 0,
+    fetch() {
+      return new Response(servedHtml, {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    },
+  });
+  baseUrl = `http://127.0.0.1:${server.port}`;
+  engine = new KikuOracleEngine();
+  await engine.ensureBrowser();
+});
+
+afterAll(async () => {
+  await engine.close();
+  server.stop(true);
+});
+
+describe("kiku orthogonal @layer compiler & AST transform", () => {
+  test("folds static literal kiku() calls to 0-byte strings, rewrites dynamic variants to __kikuLookup, and injects dev-only data-kiku-src", async () => {
+    const contract = await parseContractBoundary({
+      designMdPath: join(FIXTURES, "DESIGN.md"),
+      themeCssPath: join(FIXTURES, "theme.css"),
+      contractPath: join(FIXTURES, "kiku.contract.ts"),
+    });
+
+    const source = `import { kiku } from "kiku/ui";
+export function Demo({ danger }: { danger: boolean }) {
+  return (
+    <div className="flex gap-4 p-6">
+      <button className={kiku("button", { variant: "primary", size: "md" }, "md:w-auto")}>
+        Static
+      </button>
+      <button className={kiku("button", { variant: danger ? "ghost" : "primary" }, "w-full")}>
+        Dynamic
+      </button>
+    </div>
+  );
+}`;
+
+    const prod = transformSource(source, join(ROOT, "Demo.tsx"), contract, {
+      devInstrumentation: false,
+      cwd: ROOT,
+    });
+    expect(prod.staticFolds).toBe(1);
+    expect(prod.dynamicLookups).toBe(1);
+    expect(prod.instrumentedElements).toBe(0);
+    expect(prod.code).toContain('"k-button k-button--variant-primary k-button--size-md md:w-auto"');
+    expect(prod.code).toContain('__kikuLookup("button"');
+    expect(prod.code).toContain("import { kiku, __kikuLookup }");
+    expect(prod.code).not.toContain("data-kiku-src");
+    expect(prod.usedUtilities).toContain("md:w-auto");
+    expect(prod.usedUtilities).toContain("flex");
+
+    const dev = transformSource(source, join(ROOT, "Demo.tsx"), contract, {
+      devInstrumentation: true,
+      cwd: ROOT,
+    });
+    expect(dev.instrumentedElements).toBe(3);
+    expect(dev.code).toContain('data-kiku-src="Demo.tsx:');
+  });
+
+  test("emits 7-layer kiku-native standalone CSS and renders in real Chromium with passing kiku verify", async () => {
+    const contract = await parseContractBoundary({
+      designMdPath: join(FIXTURES, "DESIGN.md"),
+      themeCssPath: join(FIXTURES, "theme.css"),
+      contractPath: join(FIXTURES, "kiku.contract.ts"),
+    });
+
+    const emitted = emitContractCss(contract, {
+      backend: "kiku-native",
+      usedUtilities: ["bg-surface-canvas", "text-ink-primary", "flex", "gap-4", "p-6", "md:w-auto"],
+    });
+
+    expect(emitted.css).toContain(`@layer ${LAYER_ORDER.join(", ")};`);
+    expect(emitted.css).toContain("--kiku-surface-accent: #1d4ed8;");
+    expect(emitted.css).toContain(".k-button--variant-primary");
+    expect(emitted.css).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(emitted.css).toContain(".md\\:w-auto");
+    expect(emitted.emittedRoleRules).toBeGreaterThanOrEqual(3);
+    expect(emitted.emittedLayoutRules).toBeGreaterThanOrEqual(5);
+
+    // Load generated standalone CSS (no Tailwind at all!) into Chromium and verify real layout + colors
+    servedHtml = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>${emitted.css}</style>
+</head>
+<body class="bg-surface-canvas text-ink-primary">
+  <main class="flex gap-4 p-6">
+    <button style="min-height:44px;border:none;" class="k-button k-button--variant-primary k-button--size-md md:w-auto">
+      Standalone CSS Button
+    </button>
+  </main>
+</body>
+</html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/`,
+      viewports: ["1280x800", "375x812"],
+      contract,
+    });
+
+    expect(report.summary.passed).toBe(true);
+    expect(report.violations.filter((v) => v.severity === "error")).toEqual([]);
+  });
+});

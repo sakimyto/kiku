@@ -4,12 +4,15 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT } from "./browser-probe.ts";
+import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import {
   VIOLATION_TO_INVARIANT,
+  type AestheticsContract,
   type CompiledContract,
   type KikuManifest,
   type KikuOracleReport,
   type OracleViolation,
+  type ThemeId,
   type ViolationCode,
 } from "./types.ts";
 
@@ -43,12 +46,21 @@ export interface VerifyOptions {
   readonly mode?: "route" | "component";
   readonly manifestPath?: string;
   readonly contract?: CompiledContract;
+  readonly aesthetics?: Partial<AestheticsContract>;
   readonly storageStatePath?: string;
   readonly blockMutations?: "probe-only" | "always";
   readonly targetSelector?: string;
   readonly acceptBaseline?: boolean;
   readonly timeoutBudgetMs?: number;
 }
+
+const DEFAULT_AESTHETICS: AestheticsContract = {
+  enabled: true,
+  maxSurfaceNestingDepth: 2,
+  maxPrimaryCtaPerViewport: 2,
+  minHeadingBodyRatio: 1.25,
+  maxProseLineWidthCh: 75,
+};
 
 function findCachedChromiumExecutable(): string | undefined {
   const cacheDir = join(homedir(), "Library", "Caches", "ms-playwright");
@@ -93,10 +105,50 @@ function parseViewport(spec: string): { width: number; height: number; label: st
   return { width: w || 1280, height: 800, label: `${w || 1280}x800` };
 }
 
+function findRuntimeContrastSuggestions(
+  measured: Record<string, number | string> | undefined,
+  contract: CompiledContract | undefined,
+  theme: string
+): string[] {
+  if (!contract || !measured) return [];
+  const bgRaw = measured["effectiveBg"];
+  const fgRaw = measured["color"];
+  const req = Number(measured["required"] ?? contract.visual.contrast.normalTextMin);
+  if (typeof bgRaw !== "string") return [];
+
+  try {
+    const bgColor = parseCssColor(bgRaw);
+    const fgColor = typeof fgRaw === "string" ? parseCssColor(fgRaw) : null;
+    const candidates: { label: string; delta: number }[] = [];
+
+    for (const [inkKey, themeMap] of Object.entries(contract.visual.inks)) {
+      const c = themeMap[theme] ?? themeMap["light"];
+      if (!c) continue;
+      const ratio = contrastRatio(c.rgba, bgColor.rgba);
+      if (ratio >= req) {
+        const delta = fgColor ? oklchDistance(fgColor.oklch, c.oklch) : 0;
+        candidates.push({
+          label: `text-ink-${inkKey} (${ratio}:1)`,
+          delta,
+        });
+      }
+    }
+
+    return candidates
+      .sort((a, b) => a.delta - b.delta)
+      .slice(0, 3)
+      .map((c) => c.label);
+  } catch {
+    return [];
+  }
+}
+
 function buildFixHints(
   code: ViolationCode,
   cause: string,
-  contract?: CompiledContract
+  contract?: CompiledContract,
+  measured?: Record<string, number | string>,
+  statePath?: readonly string[]
 ): { cause: string; suggestedActions: string[] } {
   const layerHint = contract
     ? `Use contract layer token: ${contract.layers.order.map((l) => `layer-${l}`).join(", ")}`
@@ -161,9 +213,19 @@ function buildFixHints(
     case "TAP_TARGET_TOO_SMALL":
       return {
         cause,
-        suggestedActions: ["Increase interactive hit area to at least 44x44px (minimum 24x24px) on mobile"],
+        suggestedActions: [
+          "Increase interactive hit area to at least 44x44px (minimum 24x24px) on mobile",
+        ],
       };
     case "COMPUTED_CONTRAST_FAIL": {
+      const theme = statePath?.includes("theme:dark") ? "dark" : "light";
+      const ranked = findRuntimeContrastSuggestions(measured, contract, theme);
+      if (ranked.length > 0) {
+        return {
+          cause,
+          suggestedActions: [`Switch text color to: ${ranked.join(", ")}`],
+        };
+      }
       const inkTokens = contract
         ? Object.keys(contract.visual.inks)
             .slice(0, 3)
@@ -178,12 +240,16 @@ function buildFixHints(
     case "ELEMENT_OVERLAP":
       return {
         cause,
-        suggestedActions: ["Fix layout spacing/flex-wrap/positioning so sibling text boxes do not intersect"],
+        suggestedActions: [
+          "Fix layout spacing/flex-wrap/positioning so sibling text boxes do not intersect",
+        ],
       };
     case "HORIZONTAL_SCROLL":
       return {
         cause,
-        suggestedActions: ["Replace fixed pixel widths with fluid w-full/max-w-full or wrap tables in overflow-x-auto"],
+        suggestedActions: [
+          "Replace fixed pixel widths with fluid w-full/max-w-full or wrap tables in overflow-x-auto",
+        ],
       };
     case "TEXT_OVERFLOW_CLIP":
       return {
@@ -195,6 +261,39 @@ function buildFixHints(
         cause,
         suggestedActions: [
           "Fix the underlying UI violation instead of deleting widgets or adding data-kiku-ignore / data-allow-overflow",
+        ],
+      };
+    case "DEEP_CARD_NESTING":
+      return {
+        cause,
+        suggestedActions: [
+          "Flatten nested cards so distinct surface nesting stays within maxSurfaceNestingDepth",
+        ],
+      };
+    case "EXCESSIVE_PRIMARY_CTA":
+      return {
+        cause,
+        suggestedActions: [
+          "Downgrade secondary actions to ghost/secondary button variant so primary CTA stands out",
+        ],
+      };
+    case "FLAT_TYPE_HIERARCHY":
+      return {
+        cause,
+        suggestedActions: [
+          "Increase heading font-size to satisfy minHeadingBodyRatio over body text",
+        ],
+      };
+    case "EXCESSIVE_PROSE_MEASURE":
+      return {
+        cause,
+        suggestedActions: ["Constrain prose width with max-w-prose (<= 75ch)"],
+      };
+    case "KEYBOARD_NAV_BROKEN":
+      return {
+        cause,
+        suggestedActions: [
+          "Wire ArrowDown/ArrowUp (menu) or ArrowLeft/ArrowRight (tabs) keyboard navigation",
         ],
       };
   }
@@ -210,6 +309,7 @@ function stableViolationId(code: string, selector: string, viewport: string): st
 export class KikuOracleEngine {
   private browser: Browser | null = null;
   private lastViolationsById = new Map<string, OracleViolation>();
+  private lastViolationIdsByUrl = new Map<string, string[]>();
 
   async ensureBrowser(): Promise<Browser> {
     if (this.browser && this.browser.isConnected()) return this.browser;
@@ -238,6 +338,11 @@ export class KikuOracleEngine {
     const budgetMs = options.timeoutBudgetMs ?? 2000;
     const mode = options.mode ?? "route";
     const blockMutations = options.blockMutations ?? "probe-only";
+    const aesthetics: AestheticsContract = {
+      ...DEFAULT_AESTHETICS,
+      ...(options.contract?.aesthetics ?? {}),
+      ...(options.aesthetics ?? {}),
+    };
     const viewports = (options.viewports && options.viewports.length > 0
       ? options.viewports
       : ["1280x800", "375x812"]
@@ -252,7 +357,27 @@ export class KikuOracleEngine {
       }
     }
 
+    // Load previous run violation IDs for delta diff (in-memory first, then .kiku/last-oracle.json)
+    let previousIds: string[] | undefined = this.lastViolationIdsByUrl.get(options.url);
+    if (!previousIds && options.manifestPath) {
+      const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
+      if (existsSync(snapPath)) {
+        try {
+          const snap = JSON.parse(readFileSync(snapPath, "utf8")) as {
+            url?: string;
+            violationIds?: string[];
+          };
+          if (snap.url === options.url && Array.isArray(snap.violationIds)) {
+            previousIds = snap.violationIds;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     const browser = await this.ensureBrowser();
+    const probeStart = performance.now();
     const context = await browser.newContext({
       storageState:
         options.storageStatePath && existsSync(options.storageStatePath)
@@ -286,12 +411,15 @@ export class KikuOracleEngine {
         target: f.target,
         measured: f.measured,
         occurrences: 1,
-        fixHint: buildFixHints(f.code, f.cause, options.contract),
+        fixHint: buildFixHints(f.code, f.cause, options.contract, f.measured, statePath),
       };
       rawViolations.push(v);
     };
 
-    const runViewport = async (vp: { width: number; height: number; label: string }, isPrimary: boolean) => {
+    const runViewport = async (
+      vp: { width: number; height: number; label: string },
+      isPrimary: boolean
+    ) => {
       const page: Page = await context.newPage();
       await page.setViewportSize({ width: vp.width, height: vp.height });
 
@@ -308,16 +436,51 @@ export class KikuOracleEngine {
         await route.continue();
       });
 
-      // Block outgoing WebSocket sends during active probe phase
+      // Track pending GET fetches, DOM mutations, and block outgoing WS sends during probe
       await page.addInitScript(() => {
         const OrigWS = window.WebSocket;
         window.__kikuBlockWs = false;
+        window.__kikuPendingGets = 0;
+        window.__kikuLastMutationTs = 0;
+
         window.WebSocket = class extends OrigWS {
           override send(data: string | ArrayBufferLike | Blob | ArrayBufferView) {
             if (window.__kikuBlockWs) return;
             return super.send(data);
           }
         } as typeof WebSocket;
+
+        const origFetch = window.fetch;
+        if (origFetch) {
+          window.fetch = Object.assign(
+            async (input: RequestInfo | URL, init?: RequestInit) => {
+              const method = (
+                init?.method ??
+                (input instanceof Request ? input.method : "GET")
+              ).toUpperCase();
+              if (method === "GET") {
+                window.__kikuPendingGets = (window.__kikuPendingGets ?? 0) + 1;
+                try {
+                  return await origFetch(input, init);
+                } finally {
+                  window.__kikuPendingGets = Math.max(0, (window.__kikuPendingGets ?? 1) - 1);
+                }
+              }
+              return origFetch(input, init);
+            },
+            origFetch
+          );
+        }
+
+        document.addEventListener("DOMContentLoaded", () => {
+          window.__kikuLastMutationTs = 0;
+          if (document.body) {
+            const obs = new MutationObserver(() => {
+              window.__kikuLastMutationTs = performance.now();
+            });
+            obs.observe(document.body, { childList: true, subtree: true, attributes: true });
+          }
+        });
       });
 
       await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: 10000 });
@@ -327,17 +490,30 @@ export class KikuOracleEngine {
       });
       await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
 
+      // Conditional DOM settled wait (0ms if already quiet, up to 600ms for active SPA loads)
+      if (!options.targetSelector) {
+        await page.evaluate(() => window.__kikuProbe.waitUntilSettled(600));
+      }
+
       const isMobile = vp.width <= 480;
 
-      // Phase 0: Initial baseline geometry, contrast, tap targets
+      // Phase 0: Initial baseline geometry, contrast, tap targets, aesthetics
       const baseline = await page.evaluate(
-        ({ isMobile, normalTextMin, largeTextMin }) => {
-          return window.__kikuProbe.scanGeometry({ isMobile, normalTextMin, largeTextMin });
+        ({ isMobile, normalTextMin, largeTextMin, mode, aesthetics }) => {
+          return window.__kikuProbe.scanGeometry({
+            isMobile,
+            normalTextMin,
+            largeTextMin,
+            mode,
+            aesthetics,
+          });
         },
         {
           isMobile,
           normalTextMin: options.contract?.visual.contrast.normalTextMin ?? 4.5,
           largeTextMin: options.contract?.visual.contrast.largeTextMin ?? 3.0,
+          mode,
+          aesthetics,
         }
       );
 
@@ -353,7 +529,72 @@ export class KikuOracleEngine {
         addFinding(f, vp.label, ["initial"]);
       }
 
-      // Phase 0b: Focus-visible keyboard ring check (primary viewport only to preserve latency budget)
+      // Phase 0a: Dark-mode initial contrast rescan (no full widget re-crawl)
+      if (
+        isPrimary &&
+        !options.targetSelector &&
+        options.contract?.visual.themes.includes("dark" as ThemeId)
+      ) {
+        const strategy = options.contract.visual.themeSwitchStrategy;
+        let hadDarkBefore = false;
+        let prevDataTheme: string | null = null;
+        if (strategy === "media") {
+          await page.emulateMedia({ colorScheme: "dark" });
+        } else {
+          const prev = await page.evaluate((strat) => {
+            const root = document.documentElement;
+            if (strat === "data-theme") {
+              const old = root.getAttribute("data-theme");
+              root.setAttribute("data-theme", "dark");
+              return { hadDark: false, old };
+            }
+            const had = root.classList.contains("dark");
+            root.classList.add("dark");
+            return { hadDark: had, old: null };
+          }, strategy);
+          hadDarkBefore = prev.hadDark;
+          prevDataTheme = prev.old;
+        }
+
+        const darkScan = await page.evaluate(
+          ({ isMobile, normalTextMin, largeTextMin }) => {
+            return window.__kikuProbe.scanGeometry({
+              isMobile,
+              normalTextMin,
+              largeTextMin,
+              contrastOnly: true,
+            });
+          },
+          {
+            isMobile,
+            normalTextMin: options.contract.visual.contrast.normalTextMin,
+            largeTextMin: options.contract.visual.contrast.largeTextMin,
+          }
+        );
+
+        for (const f of darkScan.findings as RawFinding[]) {
+          addFinding(f, vp.label, ["initial", "theme:dark"]);
+        }
+
+        if (strategy === "media") {
+          await page.emulateMedia({ colorScheme: "light" });
+        } else {
+          await page.evaluate(
+            ({ strat, hadDarkBefore, prevDataTheme }) => {
+              const root = document.documentElement;
+              if (strat === "data-theme") {
+                if (prevDataTheme === null) root.removeAttribute("data-theme");
+                else root.setAttribute("data-theme", prevDataTheme);
+              } else if (!hadDarkBefore) {
+                root.classList.remove("dark");
+              }
+            },
+            { strat: strategy, hadDarkBefore, prevDataTheme }
+          );
+        }
+      }
+
+      // Phase 0b: Focus-visible keyboard ring check (primary viewport only)
       if (isPrimary && !options.targetSelector) {
         const preFocusMap = (await page.evaluate(() =>
           window.__kikuProbe.listFocusablePreFocus()
@@ -361,7 +602,7 @@ export class KikuOracleEngine {
         const focusCount = Math.min(Object.keys(preFocusMap).length, 15);
         const checkedSelectors = new Set<string>();
         for (let i = 0; i < focusCount; i++) {
-          if (performance.now() - start > budgetMs) {
+          if (performance.now() - probeStart > budgetMs) {
             partial = true;
             break;
           }
@@ -386,13 +627,12 @@ export class KikuOracleEngine {
             );
           }
         }
-        // Reset focus away before widget clicks
         await page.evaluate(() => {
           if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         });
       }
 
-      // Phase 1: Widget discovery
+      // Phase 1: Widget discovery (with structural representative sampling)
       let widgets = (await page.evaluate(() =>
         window.__kikuProbe.discoverWidgets()
       )) as DiscoveredWidgetDto[];
@@ -420,7 +660,7 @@ export class KikuOracleEngine {
         depth: number
       ) => {
         for (const w of list) {
-          if (performance.now() - start > budgetMs) {
+          if (performance.now() - probeStart > budgetMs) {
             partial = true;
             break;
           }
@@ -429,6 +669,15 @@ export class KikuOracleEngine {
           const statePath = [...prefixPath, stepLabel];
           const urlBefore = page.url();
 
+          // Capture pre-click tab state when widget is a tab
+          const preTabState =
+            w.kind === "tabs"
+              ? ((await page.evaluate(
+                  (sel) => window.__kikuProbe.getTabSelectionState(sel),
+                  w.triggerSelector
+                )) as { tabCount: number; selectedSig: string })
+              : null;
+
           try {
             await page.locator(w.triggerSelector).first().click({ timeout: 500 });
           } catch {
@@ -436,6 +685,39 @@ export class KikuOracleEngine {
           }
           await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
           totalStatesExplored++;
+
+          // Tabs keyboard navigation probe
+          if (w.kind === "tabs" && preTabState && preTabState.tabCount >= 2 && isPrimary) {
+            const beforeArrow = (await page.evaluate(
+              (sel) => window.__kikuProbe.getTabSelectionState(sel),
+              w.triggerSelector
+            )) as { tabCount: number; selectedSig: string };
+            await page.keyboard.press("ArrowRight");
+            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+            const afterArrow = (await page.evaluate(
+              (sel) => window.__kikuProbe.getTabSelectionState(sel),
+              w.triggerSelector
+            )) as { tabCount: number; selectedSig: string };
+            if (beforeArrow.selectedSig === afterArrow.selectedSig) {
+              addFinding(
+                {
+                  code: "KEYBOARD_NAV_BROKEN",
+                  severity: "error",
+                  target: {
+                    selector: w.triggerSelector,
+                    role: "tab",
+                    textPreview: w.textPreview,
+                    sourceHint: w.sourceHint,
+                    classes: [],
+                  },
+                  measured: { key: "ArrowRight", tabCount: preTabState.tabCount },
+                  cause: "ArrowRight on tablist did not change aria-selected tab",
+                },
+                vp.label,
+                [...statePath, "ArrowRight"]
+              );
+            }
+          }
 
           const inspection = (await page.evaluate(
             ({ sel, adapter, kind, isMobile }) =>
@@ -452,6 +734,43 @@ export class KikuOracleEngine {
           if (inspection.open) {
             for (const f of inspection.findings) {
               addFinding(f, vp.label, statePath);
+            }
+
+            // Menu / combobox ArrowDown keyboard probe
+            if (w.kind === "menu" && isPrimary) {
+              const beforeHighlight = (await page.evaluate(
+                ({ sel, adapter, kind }) =>
+                  window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
+                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+              )) as { panelFound: boolean; itemCount: number; sig: string };
+              if (beforeHighlight.panelFound && beforeHighlight.itemCount >= 2) {
+                await page.keyboard.press("ArrowDown");
+                await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+                const afterHighlight = (await page.evaluate(
+                  ({ sel, adapter, kind }) =>
+                    window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
+                  { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+                )) as { panelFound: boolean; itemCount: number; sig: string };
+                if (beforeHighlight.sig === afterHighlight.sig) {
+                  addFinding(
+                    {
+                      code: "KEYBOARD_NAV_BROKEN",
+                      severity: "error",
+                      target: {
+                        selector: inspection.panelSelector ?? w.triggerSelector,
+                        role: "menu",
+                        textPreview: w.textPreview,
+                        sourceHint: w.sourceHint,
+                        classes: [],
+                      },
+                      measured: { key: "ArrowDown", itemCount: beforeHighlight.itemCount },
+                      cause: "ArrowDown on open menu did not move highlight or focus",
+                    },
+                    vp.label,
+                    [...statePath, "ArrowDown"]
+                  );
+                }
+              }
             }
 
             if (w.kind === "dialog" && inspection.panelSelector) {
@@ -525,12 +844,12 @@ export class KikuOracleEngine {
               }
             }
 
-            // Close via Escape for overlay widgets
+            // Close via Escape with staged fallback cleanup
             if (w.kind === "dialog" || w.kind === "popover" || w.kind === "menu") {
               await page.keyboard.press("Escape");
               await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
 
-              const stillOpen = await page.evaluate(
+              let stillOpen = await page.evaluate(
                 ({ sel, adapter, kind }) =>
                   window.__kikuProbe.isStillOpen(sel, adapter, kind),
                 { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
@@ -554,10 +873,27 @@ export class KikuOracleEngine {
                   vp.label,
                   [...statePath, "Escape"]
                 );
-                // Force cleanup by clicking trigger or backdrop if possible
-                try {
-                  await page.mouse.click(2, 2);
-                } catch {}
+
+                // Staged cleanup: close button -> outside click -> trigger click -> reload
+                const closeBtnSel = await page.evaluate(
+                  ({ ps, ts }) => window.__kikuProbe.getFallbackCloseSelector(ps, ts),
+                  { ps: inspection.panelSelector, ts: w.triggerSelector }
+                );
+                if (closeBtnSel) {
+                  try {
+                    await page.locator(closeBtnSel).first().click({ timeout: 300 });
+                  } catch {}
+                }
+                stillOpen = await page.evaluate(
+                  ({ sel, adapter, kind }) =>
+                    window.__kikuProbe.isStillOpen(sel, adapter, kind),
+                  { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+                );
+                if (stillOpen) {
+                  try {
+                    await page.mouse.click(2, 2);
+                  } catch {}
+                }
               } else {
                 const restored = await page.evaluate(
                   (sel) => window.__kikuProbe.isFocusOnTrigger(sel),
@@ -603,7 +939,7 @@ export class KikuOracleEngine {
       await context.close();
     }
 
-    // Anti-hack regression check against manifest baseline (route mode without single-target filter)
+    // Anti-hack regression check against manifest baseline
     const manifestWidgetsExpected = manifest ? manifest.antiHackBaseline.widgetCount : null;
     if (manifest && !options.targetSelector && !options.acceptBaseline) {
       const b = manifest.antiHackBaseline;
@@ -666,7 +1002,7 @@ export class KikuOracleEngine {
       }
     }
 
-    // Deduplicate identical violations across viewports (same code + selector)
+    // Deduplicate identical violations across viewports
     const deduped = new Map<string, OracleViolation>();
     for (const v of rawViolations) {
       const dedupKey = `${v.code}|${v.target.selector}`;
@@ -684,7 +1020,7 @@ export class KikuOracleEngine {
       }
     }
 
-    // Prioritize distinct violation codes first (errors before warns), then enforce <= 2,000 token budget (~7,600 bytes)
+    // Prioritize distinct violation codes first (errors before warns), enforce <= 2,000 token budget
     const allDeduped = Array.from(deduped.values()).sort((a, b) =>
       a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1
     );
@@ -700,9 +1036,9 @@ export class KikuOracleEngine {
       }
     }
     const orderedCandidates = [...firstPerCode, ...overflowPool].slice(0, 20);
-    const MAX_REPORT_CHARS = 7800;
+    const MAX_REPORT_CHARS = 7950;
     const sortedViolations: OracleViolation[] = [];
-    let approxChars = 360;
+    let approxChars = 250;
     for (const v of orderedCandidates) {
       const compactViolation: OracleViolation = {
         ...v,
@@ -713,7 +1049,7 @@ export class KikuOracleEngine {
         },
         fixHint: {
           cause: v.fixHint.cause.slice(0, 48),
-          suggestedActions: v.fixHint.suggestedActions.slice(0, 1).map((a) => a.slice(0, 56)),
+          suggestedActions: v.fixHint.suggestedActions.slice(0, 1).map((a) => a.slice(0, 68)),
         },
       };
       const size = JSON.stringify(compactViolation).length + 1;
@@ -726,6 +1062,20 @@ export class KikuOracleEngine {
 
     for (const v of sortedViolations) {
       this.lastViolationsById.set(v.id, v);
+    }
+
+    const currentIds = sortedViolations.map((v) => v.id);
+    this.lastViolationIdsByUrl.set(options.url, currentIds);
+
+    let delta: KikuOracleReport["delta"];
+    if (previousIds) {
+      const prevSet = new Set(previousIds);
+      const currSet = new Set(currentIds);
+      delta = {
+        fixed: previousIds.filter((id) => !currSet.has(id)),
+        remaining: currentIds.filter((id) => prevSet.has(id)),
+        newlyIntroduced: currentIds.filter((id) => !prevSet.has(id)),
+      };
     }
 
     const errorCount = sortedViolations.filter((v) => v.severity === "error").length;
@@ -748,9 +1098,9 @@ export class KikuOracleEngine {
         skippedComplexBackgroundCount: totalSkippedComplexBg,
       },
       violations: sortedViolations,
+      ...(delta ? { delta } : {}),
     };
 
-    // Persist last oracle snapshot beside manifest if manifestPath given
     if (options.manifestPath) {
       try {
         const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
@@ -763,6 +1113,7 @@ export class KikuOracleEngine {
               widgetsDiscovered: totalWidgets,
               blockedMutationsCount: blockedMutationsLog.length,
               errorCount,
+              violationIds: currentIds,
             },
             null,
             2
@@ -780,12 +1131,18 @@ export class KikuOracleEngine {
 declare global {
   interface Window {
     __kikuBlockWs?: boolean;
+    __kikuPendingGets?: number;
+    __kikuLastMutationTs?: number;
     __kikuProbe: {
+      waitUntilSettled: (maxMs?: number) => Promise<{ settled: boolean; waitedMs: number }>;
       scanGeometry: (opts: {
         rootSelector?: string;
         isMobile?: boolean;
         normalTextMin?: number;
         largeTextMin?: number;
+        contrastOnly?: boolean;
+        mode?: "route" | "component";
+        aesthetics?: AestheticsContract;
       }) => {
         findings: RawFinding[];
         suppressedCount: number;
@@ -805,6 +1162,19 @@ declare global {
         focusInsidePanel: boolean;
         focusableCount: number;
       };
+      getMenuHighlightState: (
+        triggerSelector: string,
+        adapter: string,
+        kind: string
+      ) => { panelFound: boolean; itemCount: number; sig: string };
+      getTabSelectionState: (triggerSelector: string) => {
+        tabCount: number;
+        selectedSig: string;
+      };
+      getFallbackCloseSelector: (
+        panelSelector: string | null,
+        triggerSelector: string
+      ) => string | null;
       isFocusInside: (panelSelector: string) => boolean;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;

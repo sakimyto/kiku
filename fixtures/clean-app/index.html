@@ -15,6 +15,7 @@
       outline: 2px solid #1d4ed8; outline-offset: 2px;
     }
     .primary-btn { background: #1d4ed8; color: #ffffff; border: none; border-radius: 8px; padding: 10px 16px; cursor: pointer; }
+    .secondary-btn { background: #ffffff; color: #09090b; border: 1px solid #d4d4d8; border-radius: 8px; padding: 10px 16px; cursor: pointer; }
 
     /* Realistic FP trap 1: Input with inner clear button in right padding */
     .search-box { position: relative; width: 100%; max-width: 320px; }
@@ -95,7 +96,7 @@
 
     <!-- Base UI style Popover -->
     <div>
-      <button id="clean-pop-trigger" class="primary-btn" data-base-ui-trigger aria-haspopup="true" aria-controls="clean-pop-popup" aria-expanded="false">
+      <button id="clean-pop-trigger" class="secondary-btn" data-base-ui-trigger aria-haspopup="true" aria-controls="clean-pop-popup" aria-expanded="false">
         フィルタを開く
       </button>
       <div id="clean-pop-pos" class="positioner" data-slot="positioner">
@@ -118,7 +119,7 @@
 
     <!-- Native HTML Invoker Command popover -->
     <div>
-      <button id="invoker-btn" class="primary-btn" commandfor="native-help" command="toggle-popover" popovertarget="native-help">
+      <button id="invoker-btn" class="secondary-btn" commandfor="native-help" command="toggle-popover" popovertarget="native-help">
         クイックヘルプ
       </button>
       <div id="native-help" popover="auto">HTML Invoker Commands による正常なポップオーバーです。</div>

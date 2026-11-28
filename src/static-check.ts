@@ -21,6 +21,7 @@ const INLINE_TAGS = new Set(["span", "a", "strong", "em", "code", "label", "smal
 interface ElementContext {
   readonly surface: string | "unknown";
   readonly surfaceLine: number | null;
+  readonly surfaceNestingDepth: number;
   readonly display: "block" | "inline" | "flex" | "grid" | "inline-flex" | "inline-grid" | "unknown";
   readonly position: "static" | "relative" | "absolute" | "fixed" | "sticky";
   readonly clipsOverflow: boolean;
@@ -42,9 +43,23 @@ function parseClassToken(raw: string): ParsedClassToken {
   return { raw, variants, base, stateKey: variants.join(":") };
 }
 
+function extractStringValues(expr: ts.Expression): string[] {
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+    return [expr.text];
+  }
+  if (ts.isConditionalExpression(expr)) {
+    return [...extractStringValues(expr.whenTrue), ...extractStringValues(expr.whenFalse)];
+  }
+  return [];
+}
+
 function extractClassStringsFromExpr(expr: ts.Expression): {
   classes: string[];
-  roleCall?: { role: string; variants: Record<string, string>; extraClasses: string[] };
+  roleCall?: {
+    role: string;
+    variantsList: Record<string, string>[];
+    extraClasses: string[];
+  };
 } {
   const classes: string[] = [];
 
@@ -76,11 +91,22 @@ function extractClassStringsFromExpr(expr: ts.Expression): {
     const variantArg = expr.arguments[1];
     const extraArgs = expr.arguments.slice(2);
     if (roleArg && ts.isStringLiteral(roleArg)) {
-      const variants: Record<string, string> = {};
+      let variantsList: Record<string, string>[] = [{}];
       if (variantArg && ts.isObjectLiteralExpression(variantArg)) {
         for (const prop of variantArg.properties) {
-          if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && ts.isStringLiteral(prop.initializer)) {
-            variants[prop.name.text] = prop.initializer.text;
+          if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name)) {
+            const possibleVals = extractStringValues(prop.initializer);
+            if (possibleVals.length > 0) {
+              const nextList: Record<string, string>[] = [];
+              for (const existing of variantsList) {
+                for (const val of possibleVals) {
+                  if (nextList.length < 8) {
+                    nextList.push({ ...existing, [prop.name.text]: val });
+                  }
+                }
+              }
+              variantsList = nextList;
+            }
           }
         }
       }
@@ -88,7 +114,10 @@ function extractClassStringsFromExpr(expr: ts.Expression): {
       for (const arg of extraArgs) {
         extraClasses.push(...extractClassStringsFromExpr(arg).classes);
       }
-      return { classes: extraClasses, roleCall: { role: roleArg.text, variants, extraClasses } };
+      return {
+        classes: extraClasses,
+        roleCall: { role: roleArg.text, variantsList, extraClasses },
+      };
     }
   }
 
@@ -310,6 +339,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
     const rootContext: ElementContext = {
       surface: contract.visual.surfaces["canvas"] ? "canvas" : "unknown",
       surfaceLine: null,
+      surfaceNestingDepth: 0,
       display: "block",
       position: "static",
       clipsOverflow: false,
@@ -339,7 +369,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
         const isCustomComponent = /^[A-Z]/.test(tagText);
         let rawClasses: string[] = [];
         let roleCall:
-          | { role: string; variants: Record<string, string>; extraClasses: string[] }
+          | { role: string; variantsList: Record<string, string>[]; extraClasses: string[] }
           | undefined;
 
         const classAttr = attrs.get("className") ?? attrs.get("class");
@@ -356,15 +386,25 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
           }
         }
 
-        // Expand contract recipe classes when kiku(...) is called
+        // Expand contract recipe classes when kiku(...) is called (including ternary variant branches)
         let effectiveClasses = [...rawClasses];
+        const variantClassBranches: string[][] = [];
         if (roleCall) {
           const recipe = contract.roles[roleCall.role];
           if (recipe) {
-            const recipeClasses: string[] = [...recipe.base];
-            for (const [vk, vv] of Object.entries(roleCall.variants)) {
-              const vClasses = recipe.variants?.[vk]?.[vv];
-              if (vClasses) recipeClasses.push(...vClasses);
+            const mergedVariantClasses = new Set<string>(recipe.base);
+            for (const variantCombo of roleCall.variantsList) {
+              const branchClasses = [...recipe.base];
+              for (const [vk, vv] of Object.entries(variantCombo)) {
+                const vClasses = recipe.variants?.[vk]?.[vv];
+                if (vClasses) {
+                  for (const vc of vClasses) {
+                    mergedVariantClasses.add(vc);
+                    branchClasses.push(vc);
+                  }
+                }
+              }
+              variantClassBranches.push(branchClasses);
             }
             // Contract Lock check on extraClasses
             for (const extra of roleCall.extraClasses) {
@@ -382,7 +422,47 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
                 });
               }
             }
-            effectiveClasses = [...recipeClasses, ...roleCall.extraClasses];
+            effectiveClasses = [...Array.from(mergedVariantClasses), ...roleCall.extraClasses];
+          }
+        }
+
+        // Check per-branch variant contrast when multiple ternary branches exist
+        if (roleCall && variantClassBranches.length > 1) {
+          for (const branchClasses of variantClassBranches) {
+            let bSurf: string | null = null;
+            let bInk: string | null = null;
+            let bScale = "base";
+            for (const cls of branchClasses) {
+              if (cls.startsWith("bg-surface-")) bSurf = cls.slice("bg-surface-".length);
+              else if (cls.startsWith("text-ink-")) bInk = cls.slice("text-ink-".length);
+              else if (cls.startsWith("text-") && contract.visual.typeScale[cls.slice(5)]) {
+                bScale = cls.slice(5);
+              }
+            }
+            if (bSurf && bInk) {
+              const req = contract.visual.typeScale[bScale]?.isLargeText
+                ? contract.visual.contrast.largeTextMin
+                : contract.visual.contrast.normalTextMin;
+              for (const theme of contract.visual.themes) {
+                const bg = contract.visual.surfaces[bSurf]?.[theme];
+                const fg = contract.visual.inks[bInk]?.[theme];
+                if (!bg || !fg) continue;
+                const ratio = contrastRatio(fg.rgba, bg.rgba);
+                if (ratio < req) {
+                  diagnostics.push({
+                    code: "TREE_CONTRAST_FAIL",
+                    severity: "error",
+                    file: relFile,
+                    line,
+                    col,
+                    theme,
+                    message: `Variant branch contrast ${ratio}:1 for text-ink-${bInk} on bg-surface-${bSurf} (${theme}) is below ${req}:1`,
+                    measured: { ratio, required: req },
+                    allowedReplacements: findBestInkReplacements(contract, bSurf, bInk, theme, req),
+                  });
+                }
+              }
+            }
           }
         }
 
@@ -396,6 +476,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
         // Determine element's own context
         let ownSurface: string | "unknown" = isCustomComponent ? "unknown" : parentCtx.surface;
         let ownSurfaceLine = isCustomComponent ? null : parentCtx.surfaceLine;
+        let ownSurfaceNestingDepth = isCustomComponent ? 0 : parentCtx.surfaceNestingDepth;
         let ownDisplay: ElementContext["display"] = isCustomComponent
           ? "unknown"
           : INLINE_TAGS.has(tagText)
@@ -466,6 +547,26 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
             if (contract.visual.surfaces[surf]) {
               ownSurface = surf;
               ownSurfaceLine = line;
+              if (surf !== "canvas") {
+                ownSurfaceNestingDepth = parentCtx.surfaceNestingDepth + 1;
+                if (
+                  contract.aesthetics.enabled &&
+                  ownSurfaceNestingDepth > contract.aesthetics.maxSurfaceNestingDepth
+                ) {
+                  diagnostics.push({
+                    code: "DEEP_CARD_NESTING",
+                    severity: "warn",
+                    file: relFile,
+                    line,
+                    col,
+                    message: `Non-canvas surface nesting depth ${ownSurfaceNestingDepth} exceeds max ${contract.aesthetics.maxSurfaceNestingDepth}`,
+                    measured: {
+                      depth: ownSurfaceNestingDepth,
+                      maxAllowed: contract.aesthetics.maxSurfaceNestingDepth,
+                    },
+                  });
+                }
+              }
             }
           } else if (b.startsWith("text-ink-")) {
             const ink = b.slice("text-ink-".length);
@@ -772,6 +873,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
         const nextCtx: ElementContext = {
           surface: ownSurface,
           surfaceLine: ownSurfaceLine,
+          surfaceNestingDepth: ownSurfaceNestingDepth,
           display: ownDisplay,
           position: ownPosition,
           clipsOverflow: ownClipsOverflow,

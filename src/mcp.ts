@@ -1,4 +1,7 @@
+import { join } from "node:path";
+import { formatCompactContract, parseContractBoundary } from "./contract.ts";
 import { KikuOracleEngine } from "./oracle.ts";
+import type { CompiledContract } from "./types.ts";
 
 export interface McpRequest {
   jsonrpc: "2.0";
@@ -60,9 +63,29 @@ export const KIKU_MCP_TOOLS = [
   },
 ] as const;
 
+export const KIKU_MCP_RESOURCES = [
+  {
+    uri: "kiku://contract/compact",
+    name: "Compact Kiku Design Contract",
+    description:
+      "Compact <=300-token summary of design tokens, layers, motion, roles, and aesthetics budgets.",
+    mimeType: "text/plain",
+  },
+] as const;
+
+async function resolveDefaultContract(): Promise<CompiledContract> {
+  const cwd = process.cwd();
+  return parseContractBoundary({
+    designMdPath: join(cwd, "DESIGN.md"),
+    themeCssPath: join(cwd, "theme.css"),
+    contractPath: join(cwd, "kiku.contract.ts"),
+  });
+}
+
 export async function handleMcpRequest(
   engine: KikuOracleEngine,
-  req: McpRequest
+  req: McpRequest,
+  contract?: CompiledContract
 ): Promise<McpResponse> {
   const id = req.id ?? null;
 
@@ -72,9 +95,42 @@ export async function handleMcpRequest(
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "kiku-mcp", version: "0.1.0-phase0" },
-        capabilities: { tools: {} },
+        serverInfo: { name: "kiku-mcp", version: "0.2.0-phase1" },
+        capabilities: { tools: {}, resources: {} },
       },
+    };
+  }
+
+  if (req.method === "resources/list") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: { resources: KIKU_MCP_RESOURCES },
+    };
+  }
+
+  if (req.method === "resources/read") {
+    const uri = String(req.params?.["uri"] ?? "");
+    if (uri === "kiku://contract/compact") {
+      const resolved = contract ?? (await resolveDefaultContract());
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          contents: [
+            {
+              uri,
+              mimeType: "text/plain",
+              text: formatCompactContract(resolved),
+            },
+          ],
+        },
+      };
+    }
+    return {
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32602, message: `Unknown resource uri: ${uri}` },
     };
   }
 
@@ -101,6 +157,7 @@ export async function handleMcpRequest(
           storageStatePath: args["storageStatePath"] ? String(args["storageStatePath"]) : undefined,
           mode: args["mode"] === "component" ? "component" : "route",
           blockMutations: args["blockMutations"] === "always" ? "always" : "probe-only",
+          contract,
         });
         return {
           jsonrpc: "2.0",
@@ -118,6 +175,7 @@ export async function handleMcpRequest(
           viewports: args["viewport"] ? [String(args["viewport"])] : ["1280x800"],
           targetSelector: String(args["triggerSelector"]),
           storageStatePath: args["storageStatePath"] ? String(args["storageStatePath"]) : undefined,
+          contract,
           timeoutBudgetMs: 1000,
         });
         return {
@@ -172,6 +230,13 @@ export async function handleMcpRequest(
 
 export async function startMcpStdioServer(): Promise<void> {
   const engine = new KikuOracleEngine();
+  let cachedContract: CompiledContract | undefined;
+  try {
+    cachedContract = await resolveDefaultContract();
+  } catch {
+    cachedContract = undefined;
+  }
+
   const decoder = new TextDecoder();
   let buffer = "";
 
@@ -184,7 +249,7 @@ export async function startMcpStdioServer(): Promise<void> {
       if (!line) continue;
       try {
         const req = JSON.parse(line) as McpRequest;
-        const res = await handleMcpRequest(engine, req);
+        const res = await handleMcpRequest(engine, req, cachedContract);
         process.stdout.write(JSON.stringify(res) + "\n");
       } catch (err) {
         const errRes: McpResponse = {
