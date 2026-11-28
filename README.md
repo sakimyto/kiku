@@ -8,8 +8,8 @@ A contract-driven UI CSS compiler and live state oracle built to replace Tailwin
 
 ## Why kiku
 
-- **Universal Core CSS, ecosystem plugins & dual Node.js + Bun runtime.** Runs natively on both Node.js (`>=20`) and Bun from compiled ESM `dist/` + `.d.ts` builds (`package.json` `exports`: `.`, `./ui`, `./primitives`, `./vite`, `./postcss`, `./next`, `./oracle`; `kiku-0.3.0.tgz` = `104,505 bytes` packed across `76` files). Includes `kikuPostcssPlugin` (`@kiku;` expansion), `withKiku` for Next.js/Webpack, and `kiku compile --watch`. Static compilation, linting, `typegen`, `doctor`, `lift`, and `primitives` require zero browser runtime dependencies (`playwright-core` is an optional lazy-loaded peer for `./oracle` / `verify`).
-- **Curated WCAG-AA presets, `kiku doctor`, and GitHub SARIF CI.** Scaffold zero-config themes with `kiku init --preset minimal|editorial|industrial --ci --mcp` (all presets verified AA `>= 4.5:1` across light & dark modes) and audit runtime + contrast matrices with `kiku doctor`.
+- **Universal Core CSS, W3C DTCG (`tokens.json`), & multi-theme engine (`v0.4.0`).** Runs natively on both Node.js (`>=20`) and Bun from compiled ESM `dist/` + `.d.ts` builds (`kiku-0.4.0.tgz` = `111,604 bytes` packed across `83` files). Supports bidirectional W3C DTCG `tokens.json` (`kiku export --format dtcg|css|json`) with `{alias}` chains and cycle protection, plus multi-brand / high-contrast theme blocks (`light`, `dark`, `[data-theme="*"]`, `.theme-*`, `@media (prefers-contrast: more)`). Static compilation, linting, `typegen`, `doctor`, `playground`, `lift`, and `primitives` require zero browser runtime dependencies (`playwright-core` is an optional lazy-loaded peer for `./oracle` / `verify`).
+- **Offline interactive playground, WCAG presets & GitHub SARIF CI.** Generate a zero-server HTML contrast-matrix and primitive playground with `kiku playground` (verified by `kiku verify` at `0` errors / `0` warnings across desktop, mobile, and dark mode), scaffold AA-verified presets with `kiku init --preset minimal|editorial|industrial --ci --mcp`, and run full diagnostics with `kiku doctor`.
 - **Orthogonal 7-layer cascade (`@layer kiku.*`).** Visual role styles (`kiku.role.base`, `kiku.role.variant`) and layout utilities (`kiku.layout`) own disjoint CSS properties. Contract Lock rejects property overrides at compile time so `tailwind-merge` and `cva` boilerplate disappear.
 - **Two-mode compilation, strict typed `createKiku()`, and production CSS compiler.** Static literal `kiku("button", { variant: "primary", size: "md" }, "w-full")` calls fold to constant class strings (`0` runtime bytes), while `createKiku(contract)` + `kiku typegen` reject invalid roles and variant values at TypeScript compile time. `kiku-native` emits standalone CSS (`--minify` supported) with Grid (`grid-cols-[...]`, `grid-rows-*`), Container Queries (`@container`/`@md:`), `@starting-style` (`starting:`), `dark:`, `space-y-*`/`divide-y`, fractional sizing (`w-1/2`, `h-dvh`), safe arbitrary geometry (`w-[calc(...)]`), `peer-focus:`, `group-hover:`, `focus-within:`, `first:`/`last:`/`even:`/`odd:`, `line-clamp-*`, `backdrop-blur-*`, and multi-pseudo selectors while blocking arbitrary colors (`bg-[#...]`) and raw `z-[...]`.
 - **Universal multi-framework template scanning & CI output (`SARIF` + `--fix`).** Scans `.tsx`, `.jsx`, `.html`, `.htm`, `.astro`, `.svelte`, and `.vue` templates with parent-child contrast, layout, and anti-hack checks, outputs `--format json|pretty|sarif` (SARIF 2.1.0), and provides safe single-line autofixes (`kiku check --fix`).
@@ -42,6 +42,10 @@ node dist/cli.js init --preset editorial --ci --mcp
 # Run environment, WCAG AA contrast matrix, and typegen health check
 node dist/cli.js doctor
 
+# Generate offline interactive playground and export W3C DTCG tokens.json
+node dist/cli.js playground --out .kiku/playground.html
+node dist/cli.js export --format dtcg --out tokens.json
+
 # Print compact <=300-token contract summary or generate strict .d.ts types
 node dist/cli.js context --design fixtures/DESIGN.md --theme fixtures/theme.css --contract fixtures/kiku.contract.ts
 node dist/cli.js typegen --out .kiku/kiku.d.ts
@@ -65,34 +69,37 @@ node dist/cli.js audit src --url http://localhost:3000/settings
 # Build the zero-Tailwind interactive showcase app using kiku-native + kiku/primitives
 bun run examples/showcase-app/build-showcase.ts
 
-# Start JSON-RPC stdio MCP server (3 tools + kiku://contract/compact resource)
+# Start JSON-RPC stdio MCP server (3 tools + kiku://contract/compact & kiku://contract/matrix)
 node dist/cli.js mcp
 ```
 
 ## Measured Results (2026-11-29)
 
-Observed locally via `bun run build && bun run typecheck && bun test && bun run bench && bun run bench:repair && npm pack --dry-run --json` (`37 pass / 0 fail / 253 expect()` across 11 test files, `0` TypeScript errors, `dist/` built as `72` files / `24` JS + `24` `.d.ts` modules, `npm pack` `76` files / `104,505 bytes` packed):
+Observed locally via `bun run build && bun run typecheck && bun test && bun run bench && bun run bench:repair && npm pack --dry-run --json` (`41 pass / 0 fail / 296 expect()` across 12 test files, `0` TypeScript errors, `dist/` built as `78` files / `26` JS + `26` `.d.ts` modules, `npm pack` `83` files / `111,604 bytes` packed):
 
 | Metric | Measured Result | Target | Status |
 |---|---|---|---|
 | Runtime bug detection (`broken-app`) | `13 / 13` classes (`100%`) | `>= 9 / 10` | PASS |
 | Static check categories (`SettingsPage.tsx`) | `9` categories (+ multi-framework `.html`/`.vue`/`.svelte`/`.astro`) | Full coverage | PASS |
 | False positive rate (`clean-app`) | `0.00%` (`0` errors, `0` warnings) | `< 5%` | PASS |
-| Static check median latency | `1.70ms` | `<= 200ms` | PASS |
-| Full route `kiku verify` median (2 viewports) | `310.44ms` | `< 2,000ms` | PASS |
-| Single `kiku_probe_widget` median | `147.27ms` | `< 500ms` | PASS |
-| 50-row table verify (`table50`) | `235.06ms` (`2` sampled triggers, row-50 clip caught) | `< 2,000ms` | PASS |
+| Static check median latency | `0.69ms` | `<= 200ms` | PASS |
+| Full route `kiku verify` median (2 viewports) | `274.57ms` | `< 2,000ms` | PASS |
+| Single `kiku_probe_widget` median | `121.90ms` | `< 500ms` | PASS |
+| 50-row table verify (`table50`) | `206.93ms` (`2` sampled triggers, row-50 clip caught) | `< 2,000ms` | PASS |
 | `kiku-native` standalone CSS size | `6,253 bytes` (`17` role rules, `13` layout rules) | Compact | PASS |
-| Zero-Tailwind showcase (`kiku/primitives` + `kiku-native`) | `7,939 bytes` CSS, `5` widgets, `0` errors, `0` warnings (`506.25ms`) | Clean verify | PASS |
+| Zero-Tailwind showcase (`kiku/primitives` + `kiku-native`) | `7,939 bytes` CSS, `5` widgets, `0` errors, `0` warnings (`485.48ms`) | Clean verify | PASS |
 | `kiku lift` class-token reduction | `72.7%` (`11` classes to `3`) | Reduction | PASS |
 | Compact MCP contract (`kiku://contract/compact`) | `598 chars` (`150` est. tokens) | `<= 300` tokens | PASS |
-| Max oracle payload (`13` violation classes) | `1,935` est. tokens (`7,962` bytes) | `<= 2,000` tokens | PASS |
-| Closed-loop repair benchmark (`bench:repair`) | Static `18 -> 14` (`3` autofixes, `0` anti-hack); Runtime `9 -> 0` in `1` repair iteration (`1,378` total tokens, `0` regressions) | Convergent | PASS |
+| Max oracle payload (`13` violation classes) | `1,925` est. tokens (`7,923` bytes) | `<= 2,000` tokens | PASS |
+| Closed-loop repair benchmark (`bench:repair`) | Static `18 -> 14` (`3` autofixes, `0` anti-hack); Runtime `9 -> 0` in `1` repair iteration (`1,377` total tokens, `0` regressions) | Convergent | PASS |
 | Mutation safety (`probe-only`) | Initial GraphQL `POST` preserved, probe `POST` blocked | Safe | PASS |
 | Anti-hack resistance | `4` static + `3` runtime regressions caught | `0` bypasses | PASS |
 
 Unverified scope for the next step: live npm registry publish (not published yet) and multi-agent LLM head-to-head repair trials on external production apps.
 
-## Architecture Docs
+## Docs
 
+- Getting started: [docs/getting-started.md](docs/getting-started.md)
+- Migrating from Tailwind CSS + cva + tailwind-merge: [docs/migration-from-tailwind.md](docs/migration-from-tailwind.md)
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
 - Design specification (Japanese): [docs/concept-and-design.md](docs/concept-and-design.md)

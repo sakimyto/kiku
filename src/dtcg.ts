@@ -1,0 +1,224 @@
+import type { CompiledContract } from "./types.ts";
+
+export interface ParsedDtcgTokens {
+  readonly colorsByTheme: Record<string, Record<string, string>>;
+  readonly spacing: Record<string, number>;
+  readonly radius: Record<string, number>;
+  readonly motionDurationsMs: Record<string, number>;
+  readonly cyclesDetected: readonly string[];
+}
+
+function parseDtcgPx(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (s.endsWith("px")) {
+    const n = Number(s.slice(0, -2));
+    return Number.isFinite(n) ? n : null;
+  }
+  if (s.endsWith("rem")) {
+    const n = Number(s.slice(0, -3));
+    return Number.isFinite(n) ? n * 16 : null;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseDtcgDurationMs(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (s.endsWith("ms")) {
+    const n = Number(s.slice(0, -2));
+    return Number.isFinite(n) ? n : null;
+  }
+  if (s.endsWith("s")) {
+    const n = Number(s.slice(0, -1));
+    return Number.isFinite(n) ? Math.round(n * 1000) : null;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Parse W3C Design Tokens Community Group (DTCG) JSON into multi-theme color, spacing, radius, and duration tokens. */
+export function parseDtcgTokens(jsonText: string): ParsedDtcgTokens {
+  const colorsByTheme: Record<string, Record<string, string>> = { light: {} };
+  const spacing: Record<string, number> = {};
+  const radius: Record<string, number> = {};
+  const motionDurationsMs: Record<string, number> = {};
+  const cyclesDetected: string[] = [];
+
+  const parsed = JSON.parse(jsonText) as unknown;
+  if (!isPlainObject(parsed)) {
+    return { colorsByTheme, spacing, radius, motionDurationsMs, cyclesDetected };
+  }
+
+  interface FlatEntry {
+    readonly path: string[];
+    readonly type?: string;
+    readonly value: unknown;
+    readonly extensions?: Record<string, unknown>;
+  }
+
+  const flatByDot = new Map<string, FlatEntry>();
+  const walk = (node: Record<string, unknown>, path: string[], inheritedType?: string) => {
+    const groupType = typeof node["$type"] === "string" ? node["$type"] : inheritedType;
+    if ("$value" in node) {
+      flatByDot.set(path.join("."), {
+        path,
+        type: groupType,
+        value: node["$value"],
+        extensions: isPlainObject(node["$extensions"]) ? node["$extensions"] : undefined,
+      });
+      return;
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k.startsWith("$")) continue;
+      if (isPlainObject(v)) {
+        walk(v, [...path, k], groupType);
+      }
+    }
+  };
+  walk(parsed, []);
+
+  const resolveValue = (
+    raw: unknown,
+    visited: Set<string>,
+    depth = 0
+  ): unknown => {
+    if (typeof raw !== "string") return raw;
+    const m = raw.trim().match(/^\{([^}]+)\}$/);
+    if (!m) return raw;
+    const refPath = m[1]!;
+    if (visited.has(refPath) || depth >= 12) {
+      cyclesDetected.push(refPath);
+      return null;
+    }
+    const target = flatByDot.get(refPath);
+    if (!target) return raw;
+    const nextVisited = new Set(visited);
+    nextVisited.add(refPath);
+    return resolveValue(target.value, nextVisited, depth + 1);
+  };
+
+  for (const [dotPath, entry] of flatByDot.entries()) {
+    const resolved = resolveValue(entry.value, new Set([dotPath]));
+    if (resolved === null) continue;
+
+    const p = entry.path;
+    const inferredType =
+      entry.type ??
+      (p[0] === "color"
+        ? "color"
+        : p[0] === "duration"
+          ? "duration"
+          : p[0] === "dimension"
+            ? "dimension"
+            : undefined);
+
+    if (inferredType === "color" && typeof resolved === "string") {
+      const roleParts = p[0] === "color" ? p.slice(1) : p;
+      const tokenName = roleParts.join("-");
+      colorsByTheme["light"]![tokenName] = resolved;
+
+      const kikuExt = entry.extensions?.["com.kiku"];
+      const modesObj = isPlainObject(kikuExt) && isPlainObject(kikuExt["modes"])
+        ? kikuExt["modes"]
+        : isPlainObject(entry.extensions?.["mode"])
+          ? entry.extensions!["mode"]
+          : undefined;
+      if (modesObj) {
+        for (const [themeName, modeRaw] of Object.entries(modesObj)) {
+          const modeResolved = resolveValue(modeRaw, new Set([`${dotPath}@${themeName}`]));
+          if (typeof modeResolved === "string") {
+            colorsByTheme[themeName] ??= {};
+            colorsByTheme[themeName]![tokenName] = modeResolved;
+          }
+        }
+      }
+    } else if (inferredType === "dimension") {
+      const px = parseDtcgPx(resolved);
+      if (px === null) continue;
+      if (p.includes("radius") || p.includes("rounded")) {
+        const key = p[p.length - 1]!;
+        radius[key] = px;
+      } else {
+        const key = p[p.length - 1]!;
+        spacing[key] = px;
+      }
+    } else if (inferredType === "duration") {
+      const ms = parseDtcgDurationMs(resolved);
+      if (ms !== null) {
+        const key = p[p.length - 1]!;
+        motionDurationsMs[key] = ms;
+      }
+    }
+  }
+
+  return { colorsByTheme, spacing, radius, motionDurationsMs, cyclesDetected };
+}
+
+/** Export a compiled kiku contract as W3C Design Tokens Community Group (DTCG) JSON. */
+export function exportDtcgTokens(contract: CompiledContract): Record<string, unknown> {
+  const buildColorGroup = (
+    bucket: Readonly<Record<string, Readonly<Record<string, { readonly raw: string }>>>>
+  ): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const [key, themeMap] of Object.entries(bucket)) {
+      const lightVal = themeMap["light"]?.raw ?? Object.values(themeMap)[0]?.raw;
+      if (!lightVal) continue;
+      const modes: Record<string, string> = {};
+      for (const theme of contract.visual.themes) {
+        if (theme === "light") continue;
+        const val = themeMap[theme]?.raw;
+        if (val) modes[theme] = val;
+      }
+      out[key] = {
+        $type: "color",
+        $value: lightVal,
+        ...(Object.keys(modes).length > 0 ? { $extensions: { "com.kiku": { modes } } } : {}),
+      };
+    }
+    return out;
+  };
+
+  const spaceOut: Record<string, unknown> = {};
+  for (const [k, px] of Object.entries(contract.visual.space)) {
+    spaceOut[k] = { $type: "dimension", $value: `${px}px` };
+  }
+
+  const radiusOut: Record<string, unknown> = {};
+  for (const [k, px] of Object.entries(contract.visual.radius)) {
+    radiusOut[k] = { $type: "dimension", $value: `${px}px` };
+  }
+
+  const durationOut: Record<string, unknown> = {};
+  const bezierOut: Record<string, unknown> = {};
+  for (const [k, m] of Object.entries(contract.motion.tokens)) {
+    durationOut[k] = { $type: "duration", $value: `${m.durationMs}ms` };
+    bezierOut[k] = { $type: "cubicBezier", $value: [...m.easing] };
+  }
+
+  return {
+    $schema: "https://tr.designtokens.org/format/",
+    color: {
+      surface: buildColorGroup(contract.visual.surfaces),
+      ink: buildColorGroup(contract.visual.inks),
+      border: buildColorGroup(contract.visual.borders),
+    },
+    dimension: {
+      space: spaceOut,
+      radius: radiusOut,
+    },
+    duration: {
+      motion: durationOut,
+    },
+    cubicBezier: {
+      motion: bezierOut,
+    },
+  };
+}

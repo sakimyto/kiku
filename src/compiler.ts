@@ -573,19 +573,15 @@ function wrapAtRules(rule: string, atRules: readonly string[]): string {
 
 function emitTokenVariables(contract: CompiledContract): string {
   const lightVars: string[] = [];
-  const darkVars: string[] = [];
 
   for (const [k, map] of Object.entries(contract.visual.surfaces)) {
     if (map["light"]) lightVars.push(`  --kiku-surface-${k}: ${map["light"].raw};`);
-    if (map["dark"]) darkVars.push(`  --kiku-surface-${k}: ${map["dark"].raw};`);
   }
   for (const [k, map] of Object.entries(contract.visual.inks)) {
     if (map["light"]) lightVars.push(`  --kiku-ink-${k}: ${map["light"].raw};`);
-    if (map["dark"]) darkVars.push(`  --kiku-ink-${k}: ${map["dark"].raw};`);
   }
   for (const [k, map] of Object.entries(contract.visual.borders)) {
     if (map["light"]) lightVars.push(`  --kiku-border-${k}: ${map["light"].raw};`);
-    if (map["dark"]) darkVars.push(`  --kiku-border-${k}: ${map["dark"].raw};`);
   }
   for (const [k, px] of Object.entries(contract.visual.space)) {
     lightVars.push(`  --kiku-space-${k}: ${px}px;`);
@@ -604,13 +600,36 @@ function emitTokenVariables(contract: CompiledContract): string {
   const chunks: string[] = [];
   chunks.push(`:root {\n${lightVars.join("\n")}\n}`);
 
-  if (darkVars.length > 0) {
-    if (contract.visual.themeSwitchStrategy === "media") {
-      chunks.push(`@media (prefers-color-scheme: dark) {\n  :root {\n${darkVars.map((l) => "  " + l).join("\n")}\n  }\n}`);
-    } else if (contract.visual.themeSwitchStrategy === "data-theme") {
-      chunks.push(`[data-theme="dark"] {\n${darkVars.join("\n")}\n}`);
+  for (const theme of contract.visual.themes) {
+    if (theme === "light") continue;
+    const themeVars: string[] = [];
+    for (const [k, map] of Object.entries(contract.visual.surfaces)) {
+      if (map[theme]) themeVars.push(`  --kiku-surface-${k}: ${map[theme]!.raw};`);
+    }
+    for (const [k, map] of Object.entries(contract.visual.inks)) {
+      if (map[theme]) themeVars.push(`  --kiku-ink-${k}: ${map[theme]!.raw};`);
+    }
+    for (const [k, map] of Object.entries(contract.visual.borders)) {
+      if (map[theme]) themeVars.push(`  --kiku-border-${k}: ${map[theme]!.raw};`);
+    }
+    if (themeVars.length === 0) continue;
+
+    if (theme === "dark") {
+      if (contract.visual.themeSwitchStrategy === "media") {
+        chunks.push(
+          `@media (prefers-color-scheme: dark) {\n  :root {\n${themeVars.map((l) => "  " + l).join("\n")}\n  }\n}`
+        );
+      } else if (contract.visual.themeSwitchStrategy === "data-theme") {
+        chunks.push(`[data-theme="dark"] {\n${themeVars.join("\n")}\n}`);
+      } else {
+        chunks.push(`.dark {\n${themeVars.join("\n")}\n}`);
+      }
+    } else if (theme === "high-contrast" && contract.visual.themeSwitchStrategy === "media") {
+      chunks.push(
+        `@media (prefers-contrast: more) {\n  :root {\n${themeVars.map((l) => "  " + l).join("\n")}\n  }\n}`
+      );
     } else {
-      chunks.push(`.dark {\n${darkVars.join("\n")}\n}`);
+      chunks.push(`[data-theme="${theme}"], .theme-${theme} {\n${themeVars.join("\n")}\n}`);
     }
   }
 

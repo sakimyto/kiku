@@ -14,6 +14,7 @@ import { applyStaticFixes } from "./autofix.ts";
 import { emitContractCss, transformSource } from "./compiler.ts";
 import { formatCompactContract, parseContractBoundary } from "./contract.ts";
 import { runDoctor } from "./doctor.ts";
+import { exportDtcgTokens } from "./dtcg.ts";
 import {
   formatOraclePretty,
   formatOracleSarif,
@@ -22,6 +23,7 @@ import {
   type OutputFormat,
 } from "./formatters.ts";
 import { liftSourceFiles } from "./lift.ts";
+import { generatePlaygroundHtml } from "./playground.ts";
 import { type KikuPresetName, scaffoldProject } from "./presets.ts";
 import { runStaticCheck } from "./static-check.ts";
 import { generateContractDts } from "./typegen.ts";
@@ -67,10 +69,12 @@ async function loadContractFromFlags(args: readonly string[], cwd: string) {
   const designMdPath = getFlag(args, "--design") ?? join(cwd, "DESIGN.md");
   const themeCssPath = getFlag(args, "--theme") ?? join(cwd, "theme.css");
   const contractPath = getFlag(args, "--contract") ?? join(cwd, "kiku.contract.ts");
+  const tokensJsonPath = getFlag(args, "--tokens") ?? join(cwd, "tokens.json");
   return parseContractBoundary({
     designMdPath,
     themeCssPath,
     contractPath,
+    tokensJsonPath,
   });
 }
 
@@ -88,6 +92,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku context                              Print compact <=300-token contract cheatsheet",
         "  kiku doctor                               Audit runtime, contract AA matrix, typegen & oracle",
         "  kiku typegen [--out .kiku/kiku.d.ts]      Generate strict TS definitions from contract",
+        "  kiku export [--format dtcg|css|json]      Export W3C DTCG tokens, native CSS, or JSON IR",
+        "  kiku playground [--out .kiku/playground.html] Generate zero-server interactive playground",
         "  kiku check [target] [--fix]               Run static contextual/state contract checks",
         "  kiku compile [target] [--minify] [--watch] Fold kiku() calls and emit 7-layer CSS",
         "  kiku lift [target] [--write]              Extract cva() and lift verbose classes to kiku()",
@@ -168,6 +174,65 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     if (cmd === "context") {
       const contract = await loadContractFromFlags(rest, cwd);
       console.log(formatCompactContract(contract));
+      return 0;
+    }
+
+    if (cmd === "export") {
+      const contract = await loadContractFromFlags(rest, cwd);
+      const format = getFlag(rest, "--format") ?? "dtcg";
+      const outPath = getFlag(rest, "--out");
+      const minify = hasFlag(rest, "--minify");
+
+      let content: string;
+      if (format === "css") {
+        content = emitContractCss(contract, { backend: "kiku-native", minify }).css;
+      } else if (format === "json") {
+        content = JSON.stringify(contract, null, 2);
+      } else {
+        content = JSON.stringify(exportDtcgTokens(contract), null, 2);
+      }
+
+      if (outPath) {
+        const resolvedOut = resolve(outPath);
+        mkdirSync(dirname(resolvedOut), { recursive: true });
+        writeFileSync(resolvedOut, content);
+        console.log(
+          JSON.stringify(
+            {
+              exported: true,
+              format,
+              outPath: resolvedOut,
+              bytes: Buffer.byteLength(content, "utf8"),
+            },
+            null,
+            2
+          )
+        );
+      } else {
+        console.log(content);
+      }
+      return 0;
+    }
+
+    if (cmd === "playground") {
+      const contract = await loadContractFromFlags(rest, cwd);
+      const outPath = resolve(getFlag(rest, "--out") ?? join(cwd, ".kiku", "playground.html"));
+      const generated = generatePlaygroundHtml(contract, { title: getFlag(rest, "--title") });
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, generated.html);
+      console.log(
+        JSON.stringify(
+          {
+            generated: true,
+            outPath,
+            cssBytes: generated.cssBytes,
+            matrixRows: generated.matrixRows,
+            themes: generated.themes,
+          },
+          null,
+          2
+        )
+      );
       return 0;
     }
 

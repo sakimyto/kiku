@@ -1,5 +1,6 @@
 export * from "./types.ts";
 export * from "./color.ts";
+export * from "./dtcg.ts";
 export * from "./contract.ts";
 export * from "./template-parser.ts";
 export * from "./compiler.ts";
@@ -7,6 +8,7 @@ export * from "./typegen.ts";
 export * from "./presets.ts";
 export * from "./doctor.ts";
 export * from "./watch.ts";
+export * from "./playground.ts";
 export * from "./vite-plugin.ts";
 export * from "./postcss-plugin.ts";
 export * from "./next-plugin.ts";

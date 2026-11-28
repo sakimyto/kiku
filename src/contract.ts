@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { parseCssColor } from "./color.ts";
+import { parseDtcgTokens } from "./dtcg.ts";
 import type {
   AestheticsContract,
   CanonicalState,
@@ -300,6 +301,7 @@ export function parseDesignMd(markdown: string): DesignMdTokens {
 export interface ThemeCssTokens {
   readonly lightColors: Record<string, string>;
   readonly darkColors: Record<string, string>;
+  readonly extraThemeColors: Record<string, Record<string, string>>;
   readonly spacing: Record<string, number>;
   readonly radius: Record<string, number>;
   readonly textSizes: Record<string, number>;
@@ -308,6 +310,7 @@ export interface ThemeCssTokens {
 export function parseTailwindThemeCss(css: string): ThemeCssTokens {
   const lightColors: Record<string, string> = {};
   const darkColors: Record<string, string> = {};
+  const extraThemeColors: Record<string, Record<string, string>> = {};
   const spacing: Record<string, number> = {};
   const radius: Record<string, number> = {};
   const textSizes: Record<string, number> = {};
@@ -351,7 +354,23 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
     extractVars(m[1]!, darkColors, true);
   }
 
-  return { lightColors, darkColors, spacing, radius, textSizes };
+  const attrThemeBlocks = clean.matchAll(/\[data-theme=["']([^"']+)["']\]\s*\{([\s\S]*?)\}/g);
+  for (const m of attrThemeBlocks) {
+    const tName = m[1]!;
+    if (tName === "light" || tName === "dark") continue;
+    extraThemeColors[tName] ??= {};
+    extractVars(m[1] ? m[2]! : "", extraThemeColors[tName]!, true);
+  }
+
+  const classThemeBlocks = clean.matchAll(/\.theme-([a-zA-Z0-9_-]+)\s*\{([\s\S]*?)\}/g);
+  for (const m of classThemeBlocks) {
+    const tName = m[1]!;
+    if (tName === "light" || tName === "dark") continue;
+    extraThemeColors[tName] ??= {};
+    extractVars(m[2]!, extraThemeColors[tName]!, true);
+  }
+
+  return { lightColors, darkColors, extraThemeColors, spacing, radius, textSizes };
 }
 
 function classifyColorRole(
@@ -385,8 +404,10 @@ export interface BoundarySources {
   readonly designMdPath?: string;
   readonly themeCssPath?: string;
   readonly contractPath?: string;
+  readonly tokensJsonPath?: string;
   readonly designMdContent?: string;
   readonly themeCssContent?: string;
+  readonly tokensJsonContent?: string;
   readonly contractInput?: ContractInput;
 }
 
@@ -431,6 +452,12 @@ export async function parseContractBoundary(
   }
 
   const design = parseDesignMd(designMdText);
+  const tokensJsonText =
+    sources.tokensJsonContent ??
+    (sources.tokensJsonPath && existsSync(sources.tokensJsonPath)
+      ? readFileSync(sources.tokensJsonPath, "utf8")
+      : "");
+  const dtcg = tokensJsonText ? parseDtcgTokens(tokensJsonText) : null;
   const themeCss = parseTailwindThemeCss(themeCssText);
 
   const surfaces: Record<string, Record<string, NormalizedColor>> = {};
@@ -455,6 +482,15 @@ export async function parseContractBoundary(
     putColor(bucket, key, "light", v);
   }
 
+  if (dtcg) {
+    for (const [themeName, colorMap] of Object.entries(dtcg.colorsByTheme)) {
+      for (const [k, v] of Object.entries(colorMap)) {
+        const { bucket, key } = classifyColorRole(k);
+        putColor(bucket, key, themeName, v);
+      }
+    }
+  }
+
   for (const [k, v] of Object.entries(themeCss.lightColors)) {
     const { bucket, key } = classifyColorRole(k);
     putColor(bucket, key, "light", v);
@@ -463,6 +499,13 @@ export async function parseContractBoundary(
   for (const [k, v] of Object.entries(themeCss.darkColors)) {
     const { bucket, key } = classifyColorRole(k);
     putColor(bucket, key, "dark", v);
+  }
+
+  for (const [themeName, colorMap] of Object.entries(themeCss.extraThemeColors)) {
+    for (const [k, v] of Object.entries(colorMap)) {
+      const { bucket, key } = classifyColorRole(k);
+      putColor(bucket, key, themeName, v);
+    }
   }
 
   const applyColorMap = (
@@ -509,6 +552,7 @@ export async function parseContractBoundary(
     "8": 32,
     "12": 48,
     ...design.spacing,
+    ...(dtcg?.spacing ?? {}),
     ...themeCss.spacing,
   };
 
@@ -519,6 +563,7 @@ export async function parseContractBoundary(
     lg: 12,
     full: 9999,
     ...design.radius,
+    ...(dtcg?.radius ?? {}),
     ...themeCss.radius,
   };
 
@@ -554,9 +599,22 @@ export async function parseContractBoundary(
       ? (contractInput.layers as LayerName[])
       : DEFAULT_LAYERS;
 
+  const dtcgMotion: Record<string, MotionSpec> = {};
+  if (dtcg) {
+    for (const [k, ms] of Object.entries(dtcg.motionDurationsMs)) {
+      const existing = DEFAULT_MOTION_TOKENS[k];
+      dtcgMotion[k] = {
+        durationMs: ms,
+        easing: existing?.easing ?? [0.2, 0, 0, 1],
+        properties: existing?.properties ?? ["opacity", "transform"],
+      };
+    }
+  }
+
   const motion = {
     tokens: {
       ...DEFAULT_MOTION_TOKENS,
+      ...dtcgMotion,
       ...(contractInput.motion?.tokens ?? {}),
     },
     reducedMotion: contractInput.motion?.reducedMotion ?? ("instant" as const),

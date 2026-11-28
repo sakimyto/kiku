@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { formatCompactContract, parseContractBoundary } from "./contract.ts";
+import { auditContractMatrix } from "./doctor.ts";
 import { KikuOracleEngine } from "./oracle.ts";
 import type { CompiledContract } from "./types.ts";
 
@@ -95,7 +96,7 @@ export async function handleMcpRequest(
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "kiku-mcp", version: "0.2.0-phase1" },
+        serverInfo: { name: "kiku-mcp", version: "0.4.0" },
         capabilities: { tools: {}, resources: {} },
       },
     };
@@ -122,6 +123,22 @@ export async function handleMcpRequest(
               uri,
               mimeType: "text/plain",
               text: formatCompactContract(resolved),
+            },
+          ],
+        },
+      };
+    }
+    if (uri === "kiku://contract/matrix") {
+      const resolved = contract ?? (await resolveDefaultContract());
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          contents: [
+            {
+              uri,
+              mimeType: "application/json",
+              text: JSON.stringify(auditContractMatrix(resolved), null, 2),
             },
           ],
         },
