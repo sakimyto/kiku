@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import ts from "typescript";
 import { contrastRatio, parseCssColor } from "./color.ts";
-import { parseContractBoundary } from "./contract.ts";
+import { parseContractBoundary, readCssWithLocalImports } from "./contract.ts";
 import { auditContractMatrix, type ContractMatrixAudit } from "./doctor.ts";
 import { parseDtcgTokens } from "./dtcg.ts";
 import { exportTailwindV4ThemeCss, parseFigmaVariablesJson } from "./exporters.ts";
@@ -268,7 +268,9 @@ function parseCssCustomProperties(cssText: string): {
   let hasExplicitLightBlock = false;
   let hasExplicitDarkBlock = false;
 
-  for (const m of clean.matchAll(/@theme(?:\s+inline)?\s*\{([\s\S]*?)\}/g)) {
+  for (const m of clean.matchAll(
+    /@theme(?:\s+(?:inline|static|reference|default))*\s*\{([\s\S]*?)\}/g
+  )) {
     scanDeclBlock(m[1]!, "__root", true);
   }
   for (const m of clean.matchAll(/:root\s*\{([\s\S]*?)\}/g)) {
@@ -726,7 +728,9 @@ export async function importDesignTokens(
     if (!existsSync(resolvedInput)) {
       throw new Error(`Input token file not found: ${resolvedInput}`);
     }
-    rawContent = readFileSync(resolvedInput, "utf8");
+    rawContent = resolvedInput.toLowerCase().endsWith(".css")
+      ? readCssWithLocalImports(resolvedInput)
+      : readFileSync(resolvedInput, "utf8");
   }
 
   const requested = options.format ?? "auto";

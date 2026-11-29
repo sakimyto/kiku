@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.x"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: bunx playwright install chromium
+
+      - name: Build dist + type declarations
+        run: bun run build
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Run full test suite
+        run: bun test
+
+      - name: Run benchmarks and repair convergence checks
+        run: bun run bench && bun run bench:repair
+
+      - name: Verify Node.js ESM package surface
+        run: node --input-type=module -e 'import { parseContractBoundary, emitContractCss, runStaticCheck } from "./dist/index.js"; if (!parseContractBoundary || !emitContractCss || !runStaticCheck) process.exit(1);'
+
+      - name: Verify npm pack manifest
+        run: npm pack --dry-run --json > /dev/null

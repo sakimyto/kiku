@@ -310,6 +310,22 @@ export interface ThemeCssTokens {
   readonly detectedDefaultTheme?: "light" | "dark";
 }
 
+export function readCssWithLocalImports(absPath: string, visited = new Set<string>()): string {
+  const resolved = resolve(absPath);
+  if (visited.has(resolved) || !existsSync(resolved)) return "";
+  visited.add(resolved);
+  const raw = readFileSync(resolved, "utf8");
+  const dir = dirname(resolved);
+  return raw.replace(
+    /@import\s+(?:url\(\s*)?["'](\.[^"']+)["']\s*\)?[^;]*;/g,
+    (full, relTarget: string) => {
+      const targetPath = resolve(dir, relTarget);
+      if (!existsSync(targetPath)) return full;
+      return `\n${readCssWithLocalImports(targetPath, visited)}\n`;
+    }
+  );
+}
+
 export function parseTailwindThemeCss(css: string): ThemeCssTokens {
   const rootColors: Record<string, string> = {};
   const explicitLightColors: Record<string, string> = {};
@@ -318,17 +334,59 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
   const spacing: Record<string, number> = {};
   const radius: Record<string, number> = {};
   const textSizes: Record<string, number> = {};
+  const rawVarsByScope: Record<string, Record<string, string>> = {};
 
   const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
 
-  const extractVars = (block: string, targetColors: Record<string, string>, collectPrimitives: boolean) => {
-    const varRegex = /--([a-zA-Z0-9-]+)\s*:\s*([^;]+);/g;
+  const isConcreteColor = (v: string): boolean => {
+    const s = v.trim().toLowerCase();
+    if (!s || s.includes("var(") || s.includes("color-mix(")) return false;
+    return (
+      s === "white" ||
+      s === "black" ||
+      s === "transparent" ||
+      /^#[0-9a-f]{3,8}$/.test(s) ||
+      /^(?:rgb|rgba|hsl|hsla|oklch)\(.+\)$/.test(s)
+    );
+  };
+
+  const resolveVar = (scope: string, val: string, selfName?: string, depth = 0): string => {
+    if (depth > 5) return val;
+    const m = val.match(/^var\(\s*--([a-zA-Z0-9_-]+)(?:\s*,\s*([^)]+))?\s*\)$/);
+    if (!m) return val;
+    const ref = m[1]!;
+    if (ref === selfName) return val;
+    const found =
+      rawVarsByScope[scope]?.[ref] ??
+      rawVarsByScope["__root"]?.[ref] ??
+      m[2]?.trim();
+    return found ? resolveVar(scope, found, ref, depth + 1) : val;
+  };
+
+  const extractVars = (
+    block: string,
+    targetColors: Record<string, string>,
+    collectPrimitives: boolean,
+    scope: string
+  ) => {
+    rawVarsByScope[scope] ??= {};
+    const varRegex = /--([a-zA-Z0-9_-]+)\s*:\s*([^;]+);/g;
+    const entries: Array<[string, string]> = [];
     let m: RegExpExecArray | null;
     while ((m = varRegex.exec(block)) !== null) {
       const name = m[1]!;
       const value = m[2]!.trim();
       if (value === "initial") continue;
+      // Avoid overwriting concrete var with self-referential `@theme inline reference` alias
+      if (value !== `var(--${name})`) {
+        rawVarsByScope[scope]![name] = value;
+      }
+      entries.push([name, value]);
+    }
+    for (const [name, rawValue] of entries) {
+      const value = resolveVar(scope, rawValue, name);
       if (name.startsWith("color-")) {
+        if (!isConcreteColor(value)) continue;
         targetColors[name.slice("color-".length)] = value;
       } else if (collectPrimitives && name.startsWith("spacing-")) {
         const px = parsePxValue(value);
@@ -336,35 +394,37 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
       } else if (collectPrimitives && name.startsWith("radius-")) {
         const px = parsePxValue(value);
         if (px !== null) radius[name.slice("radius-".length)] = px;
-      } else if (collectPrimitives && name.startsWith("text-")) {
+      } else if (collectPrimitives && name.startsWith("text-") && !name.includes("--")) {
         const px = parsePxValue(value);
         if (px !== null) textSizes[name.slice("text-".length)] = px;
       }
     }
   };
 
-  const themeBlocks = clean.matchAll(/@theme(?:\s+inline)?\s*\{([\s\S]*?)\}/g);
+  const themeBlocks = clean.matchAll(
+    /@theme(?:\s+(?:inline|static|reference|default))*\s*\{([\s\S]*?)\}/g
+  );
   for (const m of themeBlocks) {
-    extractVars(m[1]!, rootColors, true);
+    extractVars(m[1]!, rootColors, true, "__root");
   }
 
   const rootBlocks = clean.matchAll(/:root\s*\{([\s\S]*?)\}/g);
   for (const m of rootBlocks) {
-    extractVars(m[1]!, rootColors, true);
+    extractVars(m[1]!, rootColors, true, "__root");
   }
 
   const lightBlocks = clean.matchAll(
     /(?:(?:html)?\.light|\[data-theme=["']light["']\])\s*\{([\s\S]*?)\}/g
   );
   for (const m of lightBlocks) {
-    extractVars(m[1]!, explicitLightColors, false);
+    extractVars(m[1]!, explicitLightColors, false, "light");
   }
 
   const darkBlocks = clean.matchAll(
     /(?:(?:html)?\.dark|\[data-theme=["']dark["']\])\s*\{([\s\S]*?)\}/g
   );
   for (const m of darkBlocks) {
-    extractVars(m[1]!, darkColors, false);
+    extractVars(m[1]!, darkColors, false, "dark");
   }
 
   const attrThemeBlocks = clean.matchAll(/\[data-theme=["']([^"']+)["']\]\s*\{([\s\S]*?)\}/g);
@@ -372,7 +432,7 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
     const tName = m[1]!;
     if (tName === "light" || tName === "dark") continue;
     extraThemeColors[tName] ??= {};
-    extractVars(m[1] ? m[2]! : "", extraThemeColors[tName]!, false);
+    extractVars(m[1] ? m[2]! : "", extraThemeColors[tName]!, false, tName);
   }
 
   const classThemeBlocks = clean.matchAll(/\.theme-([a-zA-Z0-9_-]+)\s*\{([\s\S]*?)\}/g);
@@ -380,7 +440,7 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
     const tName = m[1]!;
     if (tName === "light" || tName === "dark") continue;
     extraThemeColors[tName] ??= {};
-    extractVars(m[2]!, extraThemeColors[tName]!, false);
+    extractVars(m[2]!, extraThemeColors[tName]!, false, tName);
   }
 
   const hasExplicitLight = Object.keys(explicitLightColors).length > 0;
@@ -627,7 +687,7 @@ export async function parseContractBoundary(
   const themeCssText =
     sources.themeCssContent ??
     (sources.themeCssPath && existsSync(sources.themeCssPath)
-      ? readFileSync(sources.themeCssPath, "utf8")
+      ? readCssWithLocalImports(sources.themeCssPath)
       : "");
 
   const presetAssets: PresetInheritedAssets = { designMds: [], themeCssList: [] };

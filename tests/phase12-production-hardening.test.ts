@@ -362,4 +362,84 @@ html.light {
     expect(report.violations.filter((v) => v.code === "OVERLAY_OCCLUDED")).toEqual([]);
     expect(report.violations.filter((v) => v.code === "DEEP_CARD_NESTING")).toEqual([]);
   }, 20000);
+
+  test("follows local @import CSS, parses @theme static/reference tokens, classifies custom --text-* typeScale, and handles cn(buttonVariants()), line-clamp-2, content-center, and dynamic style", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-p12-tw4-modular-"));
+    try {
+      writeFileSync(
+        join(tmp, "tokens.css"),
+        `@theme {
+  --palette-gray-500: #7a8097;
+  --color-gray-500: var(--palette-gray-500);
+}
+@theme inline reference {
+  --color-background: var(--color-background);
+}
+@theme static {
+  --text-heading: 24px;
+  --text-heading--line-height: 1.5;
+  --text-body: 16px;
+  --text-ui: 16px;
+}
+:root {
+  --color-background: #0c1020;
+  --color-foreground: #f5f6f8;
+}
+html.light {
+  --color-background: #ffffff;
+  --color-foreground: #111629;
+}
+`
+      );
+      writeFileSync(
+        join(tmp, "app.css"),
+        `@import "tailwindcss";
+@import "./tokens.css";
+`
+      );
+      const tsxPath = join(tmp, "ModernTw4.tsx");
+      writeFileSync(
+        tsxPath,
+        `import { cn } from "./utils";
+declare function buttonVariants(o: Record<string, string>): string;
+export function ModernTw4({ style }: { style: Record<string, string> }) {
+  const badge = <span className="min-w-0 truncate text-ui">Standalone</span>;
+  return (
+    <div>
+      <h2 className="text-heading text-foreground">Heading</h2>
+      <p className="text-body text-muted-foreground">Body copy</p>
+      <a href="/" className={cn(buttonVariants({ variant: "outline" }), "mt-4 justify-between")}>
+        Action
+      </a>
+      <details>
+        <summary className="min-h-12 content-center">Block align-content</summary>
+        <span className="mt-1 line-clamp-2">Clamped inline blockified</span>
+      </details>
+      <div style={style} className="layer-modal">Dynamic inline style</div>
+      {badge}
+      {/* Real bugs that MUST still be caught */}
+      <button type="button" className="block flex justify-center">Conflict</button>
+      <nav className="mt-16 gap-4"><a href="/">Prev</a></nav>
+    </div>
+  );
+}`
+      );
+
+      const contract = await parseContractBoundary({ themeCssPath: join(tmp, "app.css") });
+      expect(contract.visual.defaultTheme).toBe("dark");
+      expect(contract.visual.typeScale["heading"]?.fontSizePx).toBe(24);
+      expect(contract.visual.typeScale["body"]?.fontSizePx).toBe(16);
+      expect(contract.visual.typeScale["heading--line-height"]).toBeUndefined();
+      expect(contract.visual.surfaces["canvas"]?.["dark"]?.raw).toBe("#0c1020");
+      expect(contract.visual.surfaces["canvas"]?.["light"]?.raw).toBe("#ffffff");
+
+      const res = runStaticCheck({ contract, files: [tsxPath], cwd: tmp });
+      const nonInteraction = res.diagnostics.filter((d) => d.code !== "MISSING_INTERACTION_STATE");
+      expect(nonInteraction.length).toBe(2);
+      expect(nonInteraction.some((d) => d.code === "CONFLICTING_UTILITY" && d.message.includes('"block"'))).toBe(true);
+      expect(nonInteraction.some((d) => d.code === "INVALID_CSS_INERT_PROP" && d.message.includes('"gap-4"'))).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -77,6 +77,7 @@ function extractClassStringsFromExpr(
 ): {
   classes: string[];
   conditionalClasses: Set<string>;
+  hasDynamicClasses: boolean;
   roleCall?: {
     role: string;
     variantsList: Record<string, string>[];
@@ -85,6 +86,7 @@ function extractClassStringsFromExpr(
 } {
   const classes: string[] = [];
   const conditionalClasses = new Set<string>();
+  let hasDynamicClasses = false;
 
   const pushTokens = (raw: string, cond: boolean) => {
     for (const tok of raw.split(/\s+/).filter(Boolean)) {
@@ -99,7 +101,7 @@ function extractClassStringsFromExpr(
 
   if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
     pushTokens(expr.text, inConditional);
-    return { classes, conditionalClasses };
+    return { classes, conditionalClasses, hasDynamicClasses };
   }
 
   // Template literal with interpolations: `flex items-center ${cond ? "opacity-100" : "opacity-30"}`
@@ -109,9 +111,10 @@ function extractClassStringsFromExpr(
       const sub = extractClassStringsFromExpr(span.expression, true);
       classes.push(...sub.classes);
       for (const c of sub.conditionalClasses) conditionalClasses.add(c);
+      if (sub.hasDynamicClasses) hasDynamicClasses = true;
       pushTokens(span.literal.text, inConditional);
     }
-    return { classes, conditionalClasses };
+    return { classes, conditionalClasses, hasDynamicClasses };
   }
 
   // Logical expressions: cond && "class", a || "fallback", a ?? "fallback"
@@ -121,7 +124,8 @@ function extractClassStringsFromExpr(
       const right = extractClassStringsFromExpr(expr.right, true);
       classes.push(...right.classes);
       for (const c of right.conditionalClasses) conditionalClasses.add(c);
-      return { classes, conditionalClasses };
+      if (right.hasDynamicClasses) hasDynamicClasses = true;
+      return { classes, conditionalClasses, hasDynamicClasses };
     }
     if (
       op === ts.SyntaxKind.BarBarToken ||
@@ -132,7 +136,8 @@ function extractClassStringsFromExpr(
       classes.push(...left.classes, ...right.classes);
       for (const c of left.conditionalClasses) conditionalClasses.add(c);
       for (const c of right.conditionalClasses) conditionalClasses.add(c);
-      return { classes, conditionalClasses };
+      if (left.hasDynamicClasses || right.hasDynamicClasses) hasDynamicClasses = true;
+      return { classes, conditionalClasses, hasDynamicClasses };
     }
   }
 
@@ -147,7 +152,7 @@ function extractClassStringsFromExpr(
         }
       }
     }
-    return { classes, conditionalClasses };
+    return { classes, conditionalClasses, hasDynamicClasses };
   }
 
   // Literal array: ["a", "b"]
@@ -157,9 +162,10 @@ function extractClassStringsFromExpr(
         const sub = extractClassStringsFromExpr(el, inConditional);
         classes.push(...sub.classes);
         for (const c of sub.conditionalClasses) conditionalClasses.add(c);
+        if (sub.hasDynamicClasses) hasDynamicClasses = true;
       }
     }
-    return { classes, conditionalClasses };
+    return { classes, conditionalClasses, hasDynamicClasses };
   }
 
   // Simple ternary: cond ? "a" : "b"
@@ -169,10 +175,11 @@ function extractClassStringsFromExpr(
     classes.push(...t.classes, ...f.classes);
     for (const c of t.conditionalClasses) conditionalClasses.add(c);
     for (const c of f.conditionalClasses) conditionalClasses.add(c);
-    return { classes, conditionalClasses };
+    if (t.hasDynamicClasses || f.hasDynamicClasses) hasDynamicClasses = true;
+    return { classes, conditionalClasses, hasDynamicClasses };
   }
 
-  // Common class-merging helpers: cn("flex", active && "bg-surface-card", ...)
+  // Common class-merging helpers: cn("flex", buttonVariants(...), active && "bg-surface-card")
   if (
     ts.isCallExpression(expr) &&
     ts.isIdentifier(expr.expression) &&
@@ -182,8 +189,9 @@ function extractClassStringsFromExpr(
       const sub = extractClassStringsFromExpr(arg, inConditional);
       classes.push(...sub.classes);
       for (const c of sub.conditionalClasses) conditionalClasses.add(c);
+      if (sub.hasDynamicClasses) hasDynamicClasses = true;
     }
-    return { classes, conditionalClasses };
+    return { classes, conditionalClasses, hasDynamicClasses };
   }
 
   // Stage 3 zero-runtime typed function: kiku("button", { variant: "primary", size: "md" }, "w-full")
@@ -216,16 +224,28 @@ function extractClassStringsFromExpr(
         const sub = extractClassStringsFromExpr(arg, inConditional);
         extraClasses.push(...sub.classes);
         for (const c of sub.conditionalClasses) conditionalClasses.add(c);
+        if (sub.hasDynamicClasses) hasDynamicClasses = true;
       }
       return {
         classes: extraClasses,
         conditionalClasses,
+        hasDynamicClasses,
         roleCall: { role: roleArg.text, variantsList, extraClasses },
       };
     }
   }
 
-  return { classes, conditionalClasses };
+  // Opaque runtime class source (e.g., buttonVariants(...), className prop, helper call)
+  if (
+    ts.isCallExpression(expr) ||
+    ts.isIdentifier(expr) ||
+    ts.isPropertyAccessExpression(expr) ||
+    ts.isElementAccessExpression(expr)
+  ) {
+    hasDynamicClasses = true;
+  }
+
+  return { classes, conditionalClasses, hasDynamicClasses };
 }
 
 function parseStaticColorToken(
@@ -244,7 +264,7 @@ function parseStaticColorToken(
   return { key, alpha };
 }
 
-function resolvePropertyGroup(base: string): string | null {
+function resolvePropertyGroup(base: string, contract?: CompiledContract): string | null {
   if (/^p-/.test(base)) return "padding";
   if (/^px-/.test(base)) return "padding-x";
   if (/^py-/.test(base)) return "padding-y";
@@ -269,7 +289,8 @@ function resolvePropertyGroup(base: string): string | null {
   if (/^text-(ellipsis|clip)$/.test(base)) return "text-overflow";
   if (
     /^text-(?:fluid-)?(xs|sm|base|lg|xl|[2-9]xl)$/.test(base) ||
-    /^text-\[(?:length:|clamp\(|calc\(|min\(|max\(|\d)/.test(base)
+    /^text-\[(?:length:|clamp\(|calc\(|min\(|max\(|\d)/.test(base) ||
+    (base.startsWith("text-") && Boolean(contract?.visual.typeScale[base.slice(5)]))
   ) {
     return "font-size";
   }
@@ -470,6 +491,8 @@ interface ElementInspectionInput {
   readonly isCustomComponent: boolean;
   readonly rawClasses: readonly string[];
   readonly conditionalClasses?: ReadonlySet<string>;
+  readonly hasDynamicClasses?: boolean;
+  readonly hasDynamicInlineStyle?: boolean;
   readonly inlineStyleDisplay?: ElementContext["display"];
   readonly inlineStylePosition?: ElementContext["position"];
   readonly roleCall?: {
@@ -501,6 +524,8 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     isCustomComponent,
     rawClasses,
     conditionalClasses,
+    hasDynamicClasses,
+    hasDynamicInlineStyle,
     inlineStyleDisplay,
     inlineStylePosition,
     roleCall,
@@ -659,17 +684,20 @@ function checkElement(input: ElementInspectionInput): ElementContext {
   let ownSurfaceLine = effectiveCustomComponent ? null : parentCtx.surfaceLine;
   let ownSurfaceNestingDepth = effectiveCustomComponent ? 0 : parentCtx.surfaceNestingDepth;
   // Per CSS Display Level 3 (Flexbox §4 / Grid §6), direct children of flex/grid containers are automatically blockified.
-  let ownDisplay: ElementContext["display"] = effectiveCustomComponent
-    ? "unknown"
-    : inlineStyleDisplay
-      ? inlineStyleDisplay
-      : inheritedChildDisplay
-        ? inheritedChildDisplay
-        : INLINE_TAGS.has(tagText)
-          ? parentIsFlexOrGrid
-            ? "block"
-            : "inline"
-          : "block";
+  let ownDisplay: ElementContext["display"] =
+    effectiveCustomComponent || hasDynamicClasses || hasDynamicInlineStyle
+      ? "unknown"
+      : inlineStyleDisplay
+        ? inlineStyleDisplay
+        : inheritedChildDisplay
+          ? inheritedChildDisplay
+          : INLINE_TAGS.has(tagText)
+            ? parentIsFlexOrGrid
+              ? "block"
+              : parentCtx.display === "unknown"
+                ? "unknown"
+                : "inline"
+            : "block";
   let ownPosition: ElementContext["position"] = inlineStylePosition ?? "static";
   let hasFloatBlockification = false;
   let hasConditionalFlexOrGrid = false;
@@ -724,7 +752,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     }
 
     if (conditionalClasses?.has(t.raw)) continue;
-    const group = resolvePropertyGroup(t.base);
+    const group = resolvePropertyGroup(t.base, contract);
     if (group) {
       const key = `${t.stateKey}::${group}`;
       const prev = seenGroups.get(key);
@@ -848,7 +876,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     } else if (b === "inline-grid") {
       if (isCond) hasConditionalFlexOrGrid = true;
       else ownDisplay = "inline-grid";
-    } else if (b === "block" || b === "inline-block") {
+    } else if (b === "block" || b === "inline-block" || /^line-clamp-\d+$/.test(b)) {
       if (!isCond) ownDisplay = "block";
     } else if (b === "inline") {
       if (!isCond && !parentIsFlexOrGrid) ownDisplay = "inline";
@@ -969,9 +997,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       ownDisplay !== "grid" &&
       ownDisplay !== "inline-grid" &&
       ownDisplay !== "unknown" &&
-      /^(gap|gap-x|gap-y|justify-|items-|content-(?:normal|center|start|end|between|around|evenly|baseline|stretch))/.test(
-        b
-      )
+      /^(gap|gap-x|gap-y|justify-|items-)/.test(b)
     ) {
       diagnostics.push({
         code: "INVALID_CSS_INERT_PROP",
@@ -986,6 +1012,8 @@ function checkElement(input: ElementInspectionInput): ElementContext {
 
     if (
       ownPosition === "static" &&
+      !hasDynamicClasses &&
+      !hasDynamicInlineStyle &&
       (/^(top|right|bottom|left|inset)-/.test(b) ||
         (!parentIsFlexOrGrid && parentCtx.display !== "unknown" && /^(z-|layer-)/.test(b)))
     ) {
@@ -1329,6 +1357,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
         const isCustomComponent = /^[A-Z]/.test(tagText);
         let rawClasses: string[] = [];
         let conditionalClasses: ReadonlySet<string> | undefined;
+        let hasDynamicClasses = false;
         let roleCall:
           | { role: string; variantsList: Record<string, string>[]; extraClasses: string[] }
           | undefined;
@@ -1344,12 +1373,14 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
             const extracted = extractClassStringsFromExpr(classAttr.initializer.expression);
             rawClasses = extracted.classes;
             conditionalClasses = extracted.conditionalClasses;
+            hasDynamicClasses = extracted.hasDynamicClasses;
             roleCall = extracted.roleCall;
           }
         }
 
         let inlineStyleDisplay: ElementContext["display"] | undefined;
         let inlineStylePosition: ElementContext["position"] | undefined;
+        let hasDynamicInlineStyle = false;
         const styleAttr = attrs.get("style");
         if (styleAttr?.initializer) {
           if (ts.isStringLiteral(styleAttr.initializer)) {
@@ -1358,42 +1389,49 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
             inlineStylePosition = parsedStyle.position;
           } else if (
             ts.isJsxExpression(styleAttr.initializer) &&
-            styleAttr.initializer.expression &&
-            ts.isObjectLiteralExpression(styleAttr.initializer.expression)
+            styleAttr.initializer.expression
           ) {
-            for (const prop of styleAttr.initializer.expression.properties) {
-              if (!ts.isPropertyAssignment(prop)) continue;
-              const propName = ts.isIdentifier(prop.name)
-                ? prop.name.text
-                : ts.isStringLiteral(prop.name)
-                  ? prop.name.text
-                  : null;
-              const vals = extractStringValues(prop.initializer);
-              const val = vals[0]?.toLowerCase();
-              if (propName === "position" && val) {
-                if (
-                  val === "static" ||
-                  val === "relative" ||
-                  val === "absolute" ||
-                  val === "fixed" ||
-                  val === "sticky"
-                ) {
-                  inlineStylePosition = val;
+            if (ts.isObjectLiteralExpression(styleAttr.initializer.expression)) {
+              for (const prop of styleAttr.initializer.expression.properties) {
+                if (ts.isSpreadAssignment(prop)) {
+                  hasDynamicInlineStyle = true;
+                  continue;
                 }
-              } else if (propName === "display" && val) {
-                if (
-                  val === "flex" ||
-                  val === "inline-flex" ||
-                  val === "grid" ||
-                  val === "inline-grid" ||
-                  val === "block" ||
-                  val === "inline"
-                ) {
-                  inlineStyleDisplay = val;
-                } else if (val === "inline-block") {
-                  inlineStyleDisplay = "block";
+                if (!ts.isPropertyAssignment(prop)) continue;
+                const propName = ts.isIdentifier(prop.name)
+                  ? prop.name.text
+                  : ts.isStringLiteral(prop.name)
+                    ? prop.name.text
+                    : null;
+                const vals = extractStringValues(prop.initializer);
+                const val = vals[0]?.toLowerCase();
+                if (propName === "position" && val) {
+                  if (
+                    val === "static" ||
+                    val === "relative" ||
+                    val === "absolute" ||
+                    val === "fixed" ||
+                    val === "sticky"
+                  ) {
+                    inlineStylePosition = val;
+                  }
+                } else if (propName === "display" && val) {
+                  if (
+                    val === "flex" ||
+                    val === "inline-flex" ||
+                    val === "grid" ||
+                    val === "inline-grid" ||
+                    val === "block" ||
+                    val === "inline"
+                  ) {
+                    inlineStyleDisplay = val;
+                  } else if (val === "inline-block") {
+                    inlineStyleDisplay = "block";
+                  }
                 }
               }
+            } else {
+              hasDynamicInlineStyle = true;
             }
           }
         }
@@ -1409,6 +1447,8 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
           isCustomComponent,
           rawClasses,
           conditionalClasses,
+          hasDynamicClasses,
+          hasDynamicInlineStyle,
           inlineStyleDisplay,
           inlineStylePosition,
           roleCall,
