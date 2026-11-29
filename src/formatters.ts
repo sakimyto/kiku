@@ -1,4 +1,4 @@
-import type { KikuOracleReport, StaticCheckResult } from "./types.ts";
+import type { KikuOracleReport, MultiRouteVerifyReport, StaticCheckResult } from "./types.ts";
 
 export type OutputFormat = "json" | "pretty" | "sarif";
 
@@ -145,6 +145,88 @@ export function formatOracleSarif(report: KikuOracleReport, version = "0.2.0"): 
             ],
           };
         }),
+      },
+    ],
+  };
+
+  return JSON.stringify(sarif, null, 2);
+}
+
+export function formatMultiRoutePretty(report: MultiRouteVerifyReport): string {
+  const lines: string[] = [];
+  for (const entry of report.routes) {
+    lines.push(
+      `[${entry.report.summary.passed ? "PASS" : "FAIL"}] ${entry.route} (${entry.url}) — ${entry.report.summary.errorCount} errors, ${entry.report.summary.warningCount} warnings, ${entry.report.summary.widgetsDiscovered} widgets`
+    );
+    for (const v of entry.report.violations) {
+      const src = v.target.sourceHint ?? v.target.selector;
+      lines.push(
+        `  [${v.severity}] ${v.code} (${v.viewport} | ${v.statePath.join(" > ")}) at ${src}: ${v.fixHint.cause}`
+      );
+    }
+  }
+  lines.push(
+    `kiku verify --routes: ${report.summary.passed ? "PASSED" : "FAILED"} (${report.summary.routesChecked} routes, ${report.summary.routesFailed} failed, ${report.summary.totalErrors} errors, ${report.summary.totalWarnings} warnings, ${report.durationMs}ms)`
+  );
+  return lines.join("\n");
+}
+
+export function formatMultiRouteSarif(
+  report: MultiRouteVerifyReport,
+  version = "0.7.0"
+): string {
+  const rulesMap = new Map<string, { id: string; shortDescription: { text: string } }>();
+  const results: Array<Record<string, unknown>> = [];
+
+  for (const entry of report.routes) {
+    for (const v of entry.report.violations) {
+      if (!rulesMap.has(v.code)) {
+        rulesMap.set(v.code, {
+          id: v.code,
+          shortDescription: { text: `${v.invariantId} (${v.code})` },
+        });
+      }
+      const loc = parseSourceHint(v.target.sourceHint, entry.url);
+      results.push({
+        ruleId: v.code,
+        level: v.severity === "error" ? "error" : "warning",
+        message: {
+          text: `[${entry.route}] ${v.fixHint.cause} [${v.viewport} | ${v.statePath.join(" > ")}]`,
+        },
+        locations: [
+          {
+            physicalLocation: {
+              artifactLocation: { uri: loc.uri },
+              region: {
+                startLine: loc.startLine,
+                startColumn: 1,
+              },
+            },
+          },
+        ],
+        properties: {
+          route: entry.route,
+          url: entry.url,
+          viewport: v.viewport,
+        },
+      });
+    }
+  }
+
+  const sarif = {
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "kiku-oracle",
+            version,
+            informationUri: "https://github.com/sakimyto/kiku",
+            rules: Array.from(rulesMap.values()),
+          },
+        },
+        results,
       },
     ],
   };

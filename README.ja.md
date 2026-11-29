@@ -6,11 +6,13 @@
 
 ## 主な特徴
 
-- **契約継承（`extends`）・JSON 契約（`kiku.contract.json`）・JSON Schema（`v0.6.0`）。** プリセット名（`"minimal" | "editorial" | "industrial"`）・相対 `.json`/`.ts`・配列・インラインオブジェクトの循環参照検出付き継承に対応し、Draft 2020-12 JSON Schema（`kiku schema --kind contract|dtcg`）を出力します。また `defaultVariants` と `compoundVariants` をゼロランタイムで AST 畳み込み・`createKiku()`・`@layer kiku.role.variant` CSS・`static-check`・`doctor`・`diff` まで一貫サポートします。
+- **ゼロ依存 LSP（`kiku lsp`）・Zero-FOUC テーマ切替（`kiku/theme`）・複数ルート＆予算強制（`v0.7.0`）。** `kiku lsp` は保存前バッファを含むリアルタイム診断、ロール/バリアント/トークン補完、hover 時の WCAG AA コントラスト対比表、quickfix `codeAction` を返します。SSR 安全な `createThemeController()` と `<600` バイトの `getThemeInitScript()` で初回描画前のダークチラつきを防ぎ、`kiku verify <url> --routes /,/settings`（JSON/pretty/SARIF）と `kiku analyze --max-css-bytes --min-adoption --max-unused-tokens` で CI 予算を強制できます。
+- **モダン CSS ネイティブ出力（`color-mix()`・`color-scheme`・契約グラデーション・tree-shaken `@keyframes`）。** `color-scheme: light/dark` 出力、`/0..100` の `color-mix(in oklab, ...)` 透明度修飾子、契約限定グラデーション（`bg-gradient-to-*` + `from|via|to-surface-*`）、`ring-surface-*`/`ring-border-*`/`outline-*`/`divide-border-*`/`accent-surface-*`、`group-focus-within:`/`peer-checked:`、未使用時 0 バイト・`@scope` 外出しの `@keyframes kiku-spin`/`kiku-pulse`、および透過文字色 `text-ink-*/pct` の静的合成コントラスト検査を備えます。
+- **契約継承（`extends`）・JSON 契約（`kiku.contract.json`）・JSON Schema。** プリセット名（`"minimal" | "editorial" | "industrial"`）・相対 `.json`/`.ts`・配列・インラインオブジェクトの循環参照検出付き継承に対応し、Draft 2020-12 JSON Schema（`kiku schema --kind contract|dtcg`）を出力します。また `defaultVariants` と `compoundVariants` をゼロランタイムで AST 畳み込み・`createKiku()`・`@layer kiku.role.variant` CSS・`static-check`・`doctor`・`diff` まで一貫サポートします。
 - **CSS `@scope` 分離 ＆ マルチプラットフォーム出力。** `kiku compile --scope ".kiku-app"` / `kiku export --format css --scope ".kiku-app"`（および Vite / PostCSS / Next.js プラグインの `scope` オプション）により、レガシー DOM にスタイルを漏らさず段階移行できます。`kiku export` は W3C DTCG（`dtcg`）・CSS（`css`）・JSON IR（`json`）に加え、Tailwind v4 `@theme` 往復変換（`tailwind-v4`）と厳格型付き `as const` TypeScript トークン（`ts`）にも対応します。
 - **ゼロフレームワーク標準 Web Components 8 種（`kiku/elements`）＆グローバル CSS 基盤。** SSR 安全な `defineKikuElements()` または `KIKU_ELEMENTS_RUNTIME_SCRIPT` により、Light-DOM の `<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, `<kiku-tooltip>` が HTML / Astro / Vue / Svelte / HTMX / React でそのまま動作します。さらに RTL/i18n 論理プロパティ（`ps-*`, `pe-*`, `ms-*`, `me-*`, `start-*`, `-end-*`, `border-s`/`border-e`, `text-start`, `text-end`, `text-balance`）、CSS Subgrid（`grid-cols-subgrid`, `grid-rows-subgrid`）、Scroll Snap、`rounded-full`/`rounded-t-*`、`aspect-[4/3]`、`checked:` / `aria-checked:` / `placeholder:` / `motion-safe:` / `motion-reduce:` / `has-[...]` / `2xl:` / `@xl:` / `rtl:` / `ltr:` / `print:` / `forced-colors:` と `@media (forced-colors: active)` 規約を出力します。
 - **契約差分ガード（`kiku diff`）・導入分析（`kiku analyze`）・AI ルール自動生成（`--ai`）。** `kiku diff <before> <after> --fail-on-breaking` でトークン削除・レイヤー順入替・テーマ別コントラスト悪化を PR CI で阻止し、`kiku analyze` でロール採用率・未使用トークン・7 レイヤー別 CSS バイト数を計測できます。`kiku init --ai` や `kiku context --format cursor|claude|agents|copilot`、MCP `kiku://contract/rules` から各 AI エージェント向けルールを即座に出力できます。
-- **Node.js / Bun 両対応・W3C DTCG 相互運用・マルチテーマ。** `dist/` の ESM JS と `.d.ts` を出力し（`dist/` `96` ファイル = JS `32` + `.d.ts` `32`、`npm pack` `101` ファイル）、Node.js（`>=20`）と Bun の両方で動作します。静的検査・型生成・差分検証・Playground・`lift`・`primitives`・`elements` はブラウザ依存ゼロで動作し、`playwright-core` は `kiku/oracle` / `verify` 時のみ遅延ロードします。
+- **Node.js / Bun 両対応・W3C DTCG 相互運用・マルチテーマ。** `dist/` の ESM JS と `.d.ts` を出力し（`dist/` `102` ファイル = JS `34` + `.d.ts` `34`、`npm pack` `107` ファイル）、Node.js（`>=20`）と Bun の両方で動作します。静的検査・`lsp`・`theme`・型生成・差分検証・Playground・`lift`・`primitives`・`elements` はブラウザ依存ゼロで動作し、`playwright-core` は `kiku/oracle` / `verify` 時のみ遅延ロードします。
 - **ゼロサーバー Playwright 検証済みプレイグラウンド・AA プリセット・`kiku doctor`。** `kiku playground` でコントラストマトリクス＋プリミティブ体験 HTML（自身が `kiku verify` 0 エラー合格）を生成し、`kiku init --preset minimal|editorial|industrial --ci --mcp --ai` と `kiku doctor` で即座に検証環境を整えられます。
 - **直交 7 `@layer` カスケード（`@layer kiku.*`）。** ロール層（`kiku.role.base`, `kiku.role.variant`）と配置層（`kiku.layout`）が互いに素な CSS プロパティを所有します。Contract Lock が上書きをコンパイル時に拒否するため、`tailwind-merge` や `cva` が不要になります。
 - **厳格型チェック付き `createKiku()`・`kiku typegen`・実用 CSS コンパイラ。** `defineContract` + `createKiku()` および `kiku typegen` により、未定義ロール・不正バリアント値を TypeScript コンパイル時に検出します。`kiku-native`（`--minify` 対応）は Grid（`grid-cols-[...]`、`grid-rows-*`）、`@container` / `@md:`、`@starting-style`（`starting:`）、`dark:`、`space-y-*` / `divide-y`、分数・画面サイズ（`w-1/2`, `h-dvh`, `w-[calc(...)]`）、`peer-focus:`、`group-hover:`、`first:`/`last:`/`even:`/`odd:`、`line-clamp-*`、`backdrop-blur-*` を出力しつつ、契約外の色ベタ書き（`bg-[#...]`）と生 `z-[...]` はブロックします。
@@ -32,23 +34,24 @@ bun run bench
 bun run bench:repair
 ```
 
-## 実測結果（`v0.6.0`）
+## 実測結果（`v0.7.0`）
 
-`bun run build && bun run typecheck && bun test && bun run bench && bun run bench:repair && npm pack --dry-run --json` によるローカル実測値（14 ファイル・`50 pass / 0 fail / 413 expect()`、`tsc --noEmit` エラー 0 件、`dist/` 96 ファイル / JS 32 + `.d.ts` 32 生成、`npm pack` `101` ファイル）：
+`bun run build && bun run typecheck && bun test && bun run bench && bun run bench:repair && npm pack --dry-run --json` によるローカル実測値（15 ファイル・`55 pass / 0 fail / 499 expect()`、`tsc --noEmit` エラー 0 件、`dist/` 102 ファイル / JS 34 + `.d.ts` 34 生成、`npm pack` `107` ファイル）：
 
 | 指標 | 実測値 / 検証済み結果 | 目標 | 判定 |
 |---|---|---|---|
 | ランタイムバグ検出率（`broken-app`） | `13 / 13` 種別（`100%`） | `9 / 10` 以上 | PASS |
-| 静的検査検出種別（TSX + HTML/Vue/Svelte/Astro + `<kiku-*>`） | `9` 種別（+ `compoundVariants`・テンプレート・マルチテーマ） | 網羅 | PASS |
+| 静的検査検出種別（TSX + HTML/Vue/Svelte/Astro + `<kiku-*>`） | `9` 種別（+ 透過文字合成・`compoundVariants`・テンプレート・マルチテーマ） | 網羅 | PASS |
 | 偽陽性率（`clean-app`） | `0.00%`（error `0` / warn `0`） | `5%` 未満 | PASS |
 | レイテンシ目標（静的 / 全画面 / 単体プローブ / 50行表） | 静的 `5ms` 未満、全画面・単体・50行表いずれも `500ms` 未満で通過 | `200ms` / `2,000ms` / `500ms` | PASS |
 | 50 行テーブル画面（`table50`） | 代表 `2` 件抽出、50 行目見切れ検出 | `2,000ms` 未満 | PASS |
-| `kiku-native` 出力 CSS サイズ | `10,922 bytes`（role `28` 含む 8 種 `<kiku-*>` 既定 / layout `13` ルール） | 軽量 | PASS |
-| ゼロ Tailwind ショーケース（`kiku/primitives` + `kiku-native`） | `12,608 bytes` CSS、widget `5` 件、error `0` / warn `0` | 合格 | PASS |
+| `kiku-native` 出力 CSS サイズ | `10,967 bytes`（role `28` 含む 8 種 `<kiku-*>` 既定 / layout `13` ルール） | 軽量 | PASS |
+| ゼロ Tailwind ショーケース（`kiku/primitives` + `kiku-native`） | `12,653 bytes` CSS、widget `5` 件、error `0` / warn `0` | 合格 | PASS |
+| LSP・`kiku/theme`・複数ルート＆予算検証（`phase8`） | `kiku lsp` stdio/quickfix、Chromium zero-FOUC 切替、`--routes` SARIF・`analyze` 予算確認済み | 合格 | PASS |
 | Web Components 8 種 ＆ `@scope` 分離検証（`kiku/elements`） | 全 8 要素 + RTL カード + `@scope (.kiku-app)` 隔離を Chromium 実測（error `0` / warn `0`） | 合格 | PASS |
 | `kiku lift` クラス数削減率 | `72.7%`（`11` クラスから `3` クラス） | 削減 | PASS |
 | 圧縮契約（`kiku://contract/compact`） | `598 chars`（推定 `150` tokens） | `300` tokens 以下 | PASS |
-| 診断レポート（13 種別フル検出時） | 推定 `1,945` tokens（`8,001` bytes） | `2,000` tokens 以下 | PASS |
+| 診断レポート（13 種別フル検出時） | 推定 `1,932` tokens（`7,949` bytes） | `2,000` tokens 以下 | PASS |
 | 閉ループ修復収束（`bench:repair`） | 静的 `18 -> 14`（`3` 件自動修復・反ハック `0`）／動的 `9 -> 0`（`1` 回修正で収束、累計 `1,378` tokens・新規悪化 `0`） | 収束 | PASS |
 | 副作用安全（`probe-only`） | 初期 GraphQL `POST` 通過、プローブ中 `POST` 遮断 | 両立 | PASS |
 | 反ハック耐性 | 静的 `4` 件・動的 `3` 件の回避を阻止 | 抜け道 `0` | PASS |

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 (Phase 8)
+- Added native modern CSS capabilities (`src/compiler.ts`, `src/static-check.ts`): automatic `color-scheme: light` / `color-scheme: dark` declarations on theme blocks, `color-mix(in oklab, var(--kiku-*) <pct>%, transparent)` opacity modifiers (`/0`..`/100`), contract-only gradients (`bg-gradient-to-r|b|br|t`, `from-surface-*`, `via-surface-*`, `to-surface-*`), `ring-surface-*`/`ring-border-*`/`outline-surface-*`/`outline-border-*`/`divide-border-*`/`accent-surface-*`, tree-shaken `@keyframes kiku-spin` & `kiku-pulse` emitted inside `@layer kiku.state` outside `@scope`, `group-focus-within:`/`peer-checked:`, and static alpha-composited contrast + gradient/rounded conflict precision.
+- Added zero-dependency SSR-safe theme switcher runtime and zero-FOUC inline `<head>` script (`src/theme.ts`, exported at `kiku/theme`): `createThemeController()` and `<600`-byte `getThemeInitScript()`.
+- Added zero-dependency Language Server Protocol server (`src/lsp.ts`, `kiku lsp`) supporting `textDocument/publishDiagnostics` (via `inMemoryFiles`), contract role/variant/token completions, interactive hover WCAG contrast tables, and `quickfix` code actions.
+- Added warm-browser multi-route verification (`KikuOracleEngine.verifyRoutes()`, `kiku verify <url> --routes /a,/b` with JSON/pretty/SARIF output) and enforceable CI bundle/adoption/unused-token budgets in `kiku analyze` (`--max-css-bytes`, `--max-minified-css-bytes`, `--min-adoption`, `--max-unused-tokens`).
+
 ## 0.6.0 (Phase 7)
 - Added contract inheritance (`extends`: preset names `"minimal" | "editorial" | "industrial"`, relative `.ts`/`.json` paths, arrays, inline objects, with DFS cycle detection) plus non-TS `kiku.contract.json` support across `parseContractBoundary`, `doctor`, `diff`, CLI, Vite, PostCSS, Next.js, and Watch.
 - Added JSON Schema Draft 2020-12 generator (`src/schema.ts`, `kiku schema --kind contract|dtcg [--out]`) for IDE autocompletion on `kiku.contract.json` and W3C DTCG `tokens.json`.

@@ -1,0 +1,894 @@
+import { existsSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { contrastRatio } from "./color.ts";
+import { parseContractBoundary } from "./contract.ts";
+import { runStaticCheck } from "./static-check.ts";
+import type { CompiledContract, ReplacementHint, StaticDiagnostic } from "./types.ts";
+
+export interface LspPosition {
+  readonly line: number;
+  readonly character: number;
+}
+
+export interface LspRange {
+  readonly start: LspPosition;
+  readonly end: LspPosition;
+}
+
+export interface LspDiagnostic {
+  readonly range: LspRange;
+  readonly severity: 1 | 2 | 3 | 4;
+  readonly code: string;
+  readonly source: "kiku";
+  readonly message: string;
+  readonly data?: {
+    readonly allowedReplacements?: readonly ReplacementHint[];
+    readonly offendingToken?: string | null;
+  };
+}
+
+export interface LspCompletionItem {
+  readonly label: string;
+  readonly kind: number;
+  readonly detail?: string;
+  readonly documentation?: { readonly kind: "markdown"; readonly value: string };
+  readonly insertText?: string;
+}
+
+export interface LspCodeAction {
+  readonly title: string;
+  readonly kind: "quickfix";
+  readonly isPreferred?: boolean;
+  readonly diagnostics: readonly LspDiagnostic[];
+  readonly edit: {
+    readonly changes: Record<string, ReadonlyArray<{ readonly range: LspRange; readonly newText: string }>>;
+  };
+}
+
+export interface LspMessage {
+  readonly jsonrpc: "2.0";
+  readonly id?: string | number | null;
+  readonly method?: string;
+  readonly params?: Record<string, unknown>;
+  readonly result?: unknown;
+  readonly error?: { readonly code: number; readonly message: string };
+}
+
+export interface OpenDocument {
+  readonly uri: string;
+  readonly filePath: string;
+  text: string;
+  version: number;
+}
+
+export interface KikuLspSessionOptions {
+  readonly cwd?: string;
+  readonly contract?: CompiledContract;
+  readonly designMdPath?: string;
+  readonly themeCssPath?: string;
+  readonly contractPath?: string;
+  readonly tokensJsonPath?: string;
+}
+
+const CONTRACT_FILENAMES = new Set([
+  "DESIGN.md",
+  "theme.css",
+  "kiku.contract.ts",
+  "kiku.contract.json",
+  "tokens.json",
+]);
+
+function uriToFilePath(uri: string, fallbackCwd: string): string {
+  if (uri.startsWith("file://")) {
+    try {
+      return fileURLToPath(uri);
+    } catch {
+      return resolve(fallbackCwd, uri.slice("file://".length));
+    }
+  }
+  const clean = uri.replace(/^[a-zA-Z0-9+.-]+:/, "").replace(/^\/+/, "");
+  return resolve(fallbackCwd, clean || "untitled.tsx");
+}
+
+function splitVariantPrefix(raw: string): { prefix: string; base: string } {
+  let depth = 0;
+  let lastColon = -1;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "[") depth++;
+    else if (ch === "]" && depth > 0) depth--;
+    else if (ch === ":" && depth === 0) lastColon = i;
+  }
+  if (lastColon === -1) return { prefix: "", base: raw };
+  return {
+    prefix: raw.slice(0, lastColon + 1),
+    base: raw.slice(lastColon + 1),
+  };
+}
+
+function parseColorAlphaSuffix(raw: string, prefix: string): { key: string; alpha: number } | null {
+  if (!raw.startsWith(prefix)) return null;
+  const rest = raw.slice(prefix.length);
+  const slashIdx = rest.indexOf("/");
+  if (slashIdx === -1) return { key: rest, alpha: 100 };
+  const key = rest.slice(0, slashIdx);
+  const rawAlpha = rest.slice(slashIdx + 1);
+  if (!/^\d{1,3}$/.test(rawAlpha)) return { key: rest, alpha: 100 };
+  const alpha = Number(rawAlpha);
+  if (alpha < 0 || alpha > 100) return { key: rest, alpha: 100 };
+  return { key, alpha };
+}
+
+function extractTokenAtPosition(text: string, pos: LspPosition): { token: string; range: LspRange } | null {
+  const lines = text.split("\n");
+  const lineText = lines[pos.line];
+  if (lineText === undefined) return null;
+  const delim = /[\s"'`<>(){}[\]=,;]/;
+  let start = Math.max(0, Math.min(pos.character, lineText.length));
+  if (start === lineText.length && start > 0) start--;
+  // Handle brackets cleanly inside arbitrary utilities like data-[open]: or aspect-[4/3]
+  const isTokenChar = (idx: number): boolean => {
+    const ch = lineText[idx];
+    if (!ch) return false;
+    if (ch === "[" || ch === "]") return true;
+    return !delim.test(ch);
+  };
+  if (!isTokenChar(start) && start > 0 && isTokenChar(start - 1)) {
+    start--;
+  }
+  if (!isTokenChar(start)) return null;
+  let left = start;
+  while (left > 0 && isTokenChar(left - 1)) left--;
+  let right = start + 1;
+  while (right < lineText.length && isTokenChar(right)) right++;
+  const token = lineText.slice(left, right);
+  if (!token) return null;
+  return {
+    token,
+    range: {
+      start: { line: pos.line, character: left },
+      end: { line: pos.line, character: right },
+    },
+  };
+}
+
+function extractOffendingToken(diag: StaticDiagnostic, lineText: string): string | null {
+  if (diag.code === "TREE_CONTRAST_FAIL") {
+    const m = diag.message.match(/\bfor\s+(text-ink-[a-zA-Z0-9_-]+(?:\/\d{1,3})?)/);
+    if (m?.[1] && lineText.includes(m[1])) return m[1];
+  }
+  if (diag.code === "CONFLICTING_UTILITY") {
+    const second = diag.context?.["second"];
+    if (typeof second === "string" && lineText.includes(second)) return second;
+    const first = diag.context?.["first"];
+    if (typeof first === "string" && lineText.includes(first)) return first;
+  }
+  const quoted = diag.message.match(/"([^"]+)"/)?.[1];
+  if (quoted && lineText.includes(quoted)) return quoted;
+  return null;
+}
+
+function findTokenColumn(lineText: string, token: string, preferCol: number): number {
+  const after = lineText.indexOf(token, Math.max(0, preferCol));
+  if (after !== -1) return after;
+  return lineText.indexOf(token);
+}
+
+function rangesOverlap(a: LspRange, b: LspRange): boolean {
+  if (a.end.line < b.start.line || a.start.line > b.end.line) return false;
+  if (a.end.line === b.start.line && a.end.character < b.start.character) return false;
+  if (a.start.line === b.end.line && a.start.character > b.end.character) return false;
+  return true;
+}
+
+function toLspDiagnostic(diag: StaticDiagnostic, text: string): LspDiagnostic {
+  const lines = text.split("\n");
+  const zeroLine = Math.max(0, diag.line - 1);
+  const zeroCol = Math.max(0, diag.col - 1);
+  const lineText = lines[zeroLine] ?? "";
+  const offendingToken = extractOffendingToken(diag, lineText);
+
+  let startChar = Math.min(zeroCol, lineText.length);
+  let endChar = lineText.length;
+  if (offendingToken) {
+    const foundCol = findTokenColumn(lineText, offendingToken, zeroCol);
+    if (foundCol !== -1) {
+      startChar = foundCol;
+      endChar = foundCol + offendingToken.length;
+    }
+  }
+
+  return {
+    range: {
+      start: { line: zeroLine, character: startChar },
+      end: { line: zeroLine, character: endChar },
+    },
+    severity: diag.severity === "error" ? 1 : 2,
+    code: diag.code,
+    source: "kiku",
+    message: diag.theme ? `[${diag.theme}] ${diag.message}` : diag.message,
+    data: {
+      ...(diag.allowedReplacements ? { allowedReplacements: diag.allowedReplacements } : {}),
+      offendingToken,
+    },
+  };
+}
+
+/** Stateful LSP session holding open documents, cached contract, and published diagnostics. */
+export class KikuLspSession {
+  cwd: string;
+  private pinnedContract: CompiledContract | null;
+  private cachedContract: CompiledContract | null = null;
+  private readonly options: KikuLspSessionOptions;
+  readonly documents = new Map<string, OpenDocument>();
+  readonly diagnosticsByUri = new Map<string, LspDiagnostic[]>();
+  shutdownRequested = false;
+
+  constructor(options: KikuLspSessionOptions = {}) {
+    this.cwd = resolve(options.cwd ?? process.cwd());
+    this.options = options;
+    this.pinnedContract = options.contract ?? null;
+    this.cachedContract = options.contract ?? null;
+  }
+
+  invalidateContract(): void {
+    if (!this.pinnedContract) {
+      this.cachedContract = null;
+    }
+  }
+
+  async ensureContract(): Promise<CompiledContract> {
+    if (this.cachedContract) return this.cachedContract;
+    const tsContract = join(this.cwd, "kiku.contract.ts");
+    const jsonContract = join(this.cwd, "kiku.contract.json");
+    const contractPath =
+      this.options.contractPath ??
+      (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
+
+    const loaded = await parseContractBoundary({
+      designMdPath: this.options.designMdPath ?? join(this.cwd, "DESIGN.md"),
+      themeCssPath: this.options.themeCssPath ?? join(this.cwd, "theme.css"),
+      contractPath,
+      tokensJsonPath: this.options.tokensJsonPath ?? join(this.cwd, "tokens.json"),
+    });
+    this.cachedContract = loaded;
+    return loaded;
+  }
+
+  async diagnoseDocument(doc: OpenDocument): Promise<LspDiagnostic[]> {
+    const contract = await this.ensureContract();
+    const res = runStaticCheck({
+      contract,
+      files: [doc.filePath],
+      cwd: this.cwd,
+      inMemoryFiles: new Map([[doc.filePath, doc.text]]),
+    });
+    const converted = res.diagnostics.map((d) => toLspDiagnostic(d, doc.text));
+    this.diagnosticsByUri.set(doc.uri, converted);
+    return converted;
+  }
+}
+
+function buildCompletionItems(
+  contract: CompiledContract,
+  text: string,
+  pos: LspPosition
+): LspCompletionItem[] {
+  const lines = text.split("\n");
+  const line = lines[pos.line] ?? "";
+  const before = line.slice(0, Math.max(0, pos.character));
+
+  // 1. Inside kiku("...": role names
+  const roleCallMatch = before.match(/kiku\(\s*["']([a-zA-Z0-9_-]*)$/);
+  if (roleCallMatch) {
+    const prefix = roleCallMatch[1] ?? "";
+    return Object.entries(contract.roles)
+      .filter(([name]) => name.startsWith(prefix))
+      .map(([name, recipe]) => ({
+        label: name,
+        kind: 13,
+        detail: `kiku role (${recipe.base.join(" ")})`,
+        documentation: {
+          kind: "markdown",
+          value: `**Role \`${name}\`**\n- Base: \`${recipe.base.join(" ")}\`${
+            recipe.variants
+              ? `\n- Variants: \`${Object.keys(recipe.variants).join("`, `")}\``
+              : ""
+          }`,
+        },
+      }));
+  }
+
+  // 2. Inside kiku("role", { variantKey: "value...
+  const variantValMatch = before.match(
+    /kiku\(\s*["']([a-zA-Z0-9_-]+)["']\s*,\s*\{[^}]*\b([a-zA-Z0-9_-]+)\s*:\s*["']([a-zA-Z0-9_-]*)$/
+  );
+  if (variantValMatch) {
+    const roleName = variantValMatch[1]!;
+    const varKey = variantValMatch[2]!;
+    const prefix = variantValMatch[3] ?? "";
+    const recipe = contract.roles[roleName];
+    const valMap = recipe?.variants?.[varKey];
+    if (valMap) {
+      return Object.entries(valMap)
+        .filter(([v]) => v.startsWith(prefix))
+        .map(([v, classes]) => ({
+          label: v,
+          kind: 20,
+          detail: classes.join(" "),
+        }));
+    }
+  }
+
+  // 3. Inside kiku("role", { variantKey...
+  const variantKeyMatch = before.match(
+    /kiku\(\s*["']([a-zA-Z0-9_-]+)["']\s*,\s*\{([^}]*)$/
+  );
+  if (variantKeyMatch) {
+    const roleName = variantKeyMatch[1]!;
+    const bodyBefore = variantKeyMatch[2] ?? "";
+    const partialMatch = bodyBefore.match(/([a-zA-Z0-9_-]*)$/);
+    const prefix = partialMatch?.[1] ?? "";
+    const recipe = contract.roles[roleName];
+    if (recipe?.variants) {
+      return Object.entries(recipe.variants)
+        .filter(([vk]) => vk.startsWith(prefix))
+        .map(([vk, vals]) => ({
+          label: vk,
+          kind: 5,
+          detail: `values: ${Object.keys(vals).join(" | ")}`,
+        }));
+    }
+  }
+
+  // 4. Utility & token class completions
+  const tokMatch = before.match(/([a-zA-Z0-9_@/:.\-\[\]]*)$/);
+  const rawToken = tokMatch?.[1] ?? "";
+  const { prefix: variantPrefix, base: basePrefix } = splitVariantPrefix(rawToken);
+  const items: LspCompletionItem[] = [];
+
+  const pushColorToken = (
+    token: string,
+    kindLabel: string,
+    themeMap: Readonly<Record<string, { raw: string }>>
+  ) => {
+    if (basePrefix && !token.startsWith(basePrefix)) return;
+    const summary = Object.entries(themeMap)
+      .map(([t, c]) => `${t}:${c.raw}`)
+      .join(" | ");
+    items.push({
+      label: `${variantPrefix}${token}`,
+      kind: 16,
+      detail: `${kindLabel} (${summary})`,
+      insertText: token,
+    });
+  };
+
+  for (const [k, map] of Object.entries(contract.visual.surfaces)) {
+    pushColorToken(`bg-surface-${k}`, "surface bg", map);
+    pushColorToken(`from-surface-${k}`, "gradient from", map);
+    pushColorToken(`via-surface-${k}`, "gradient via", map);
+    pushColorToken(`to-surface-${k}`, "gradient to", map);
+    pushColorToken(`ring-surface-${k}`, "ring color", map);
+    pushColorToken(`outline-surface-${k}`, "outline color", map);
+    pushColorToken(`accent-surface-${k}`, "accent color", map);
+  }
+  for (const [k, map] of Object.entries(contract.visual.inks)) {
+    pushColorToken(`text-ink-${k}`, "ink text", map);
+  }
+  for (const [k, map] of Object.entries(contract.visual.borders)) {
+    pushColorToken(`border-border-${k}`, "border color", map);
+    pushColorToken(`ring-border-${k}`, "ring border", map);
+    pushColorToken(`divide-border-${k}`, "divide color", map);
+  }
+
+  contract.layers.order.forEach((layer, idx) => {
+    const token = `layer-${layer}`;
+    if (basePrefix && !token.startsWith(basePrefix)) return;
+    items.push({
+      label: `${variantPrefix}${token}`,
+      kind: 21,
+      detail: `z-index: ${(idx + 1) * 10}`,
+      insertText: token,
+    });
+  });
+
+  for (const [k, m] of Object.entries(contract.motion.tokens)) {
+    const token = `motion-${k}`;
+    if (basePrefix && !token.startsWith(basePrefix)) continue;
+    items.push({
+      label: `${variantPrefix}${token}`,
+      kind: 12,
+      detail: `${m.durationMs}ms cubic-bezier(${m.easing.join(", ")})`,
+      insertText: token,
+    });
+  }
+
+  for (const [k, px] of Object.entries(contract.visual.radius)) {
+    const token = `rounded-${k}`;
+    if (basePrefix && !token.startsWith(basePrefix)) continue;
+    items.push({
+      label: `${variantPrefix}${token}`,
+      kind: 12,
+      detail: `border-radius: ${px}px`,
+      insertText: token,
+    });
+  }
+
+  for (const roleName of Object.keys(contract.roles)) {
+    const token = `k-${roleName}`;
+    if (basePrefix && !token.startsWith(basePrefix)) continue;
+    items.push({
+      label: token,
+      kind: 13,
+      detail: `kiku role .k-${roleName}`,
+    });
+  }
+
+  return items;
+}
+
+function buildHoverMarkdown(
+  contract: CompiledContract,
+  token: string
+): string | null {
+  const { base } = splitVariantPrefix(token);
+  const minNormal = contract.visual.contrast.normalTextMin;
+
+  const surf = parseColorAlphaSuffix(base, "bg-surface-");
+  if (surf && contract.visual.surfaces[surf.key]) {
+    const themeMap = contract.visual.surfaces[surf.key]!;
+    const lines = [`**kiku surface: \`${surf.key}\`${surf.alpha < 100 ? ` (${surf.alpha}% alpha)` : ""}**`];
+    for (const [theme, col] of Object.entries(themeMap)) {
+      lines.push(`- **${theme}**: \`${col.raw}\` (\`oklch(${col.oklch.slice(0, 3).join(" ")})\`)`);
+    }
+    const primaryTheme = contract.visual.themes[0] ?? "light";
+    const bgCol = themeMap[primaryTheme];
+    if (bgCol && surf.alpha === 100) {
+      lines.push("", `| Ink (${primaryTheme}) | Ratio | AA (${minNormal}:1) |`, "|---|---|---|");
+      for (const [inkKey, inkMap] of Object.entries(contract.visual.inks)) {
+        const fgCol = inkMap[primaryTheme];
+        if (!fgCol) continue;
+        const r = contrastRatio(fgCol.rgba, bgCol.rgba);
+        lines.push(`| \`text-ink-${inkKey}\` | ${r}:1 | ${r >= minNormal ? "PASS" : "FAIL"} |`);
+      }
+    }
+    return lines.join("\n");
+  }
+
+  const ink = parseColorAlphaSuffix(base, "text-ink-");
+  if (ink && contract.visual.inks[ink.key]) {
+    const themeMap = contract.visual.inks[ink.key]!;
+    const lines = [`**kiku ink: \`${ink.key}\`${ink.alpha < 100 ? ` (${ink.alpha}% alpha)` : ""}**`];
+    for (const [theme, col] of Object.entries(themeMap)) {
+      lines.push(`- **${theme}**: \`${col.raw}\` (\`oklch(${col.oklch.slice(0, 3).join(" ")})\`)`);
+    }
+    const primaryTheme = contract.visual.themes[0] ?? "light";
+    const fgCol = themeMap[primaryTheme];
+    if (fgCol) {
+      const effFg =
+        ink.alpha < 100 ? { ...fgCol.rgba, a: fgCol.rgba.a * (ink.alpha / 100) } : fgCol.rgba;
+      lines.push("", `| Surface (${primaryTheme}) | Ratio | AA (${minNormal}:1) |`, "|---|---|---|");
+      for (const [surfKey, surfMap] of Object.entries(contract.visual.surfaces)) {
+        const bgCol = surfMap[primaryTheme];
+        if (!bgCol) continue;
+        const r = contrastRatio(effFg, bgCol.rgba);
+        lines.push(`| \`bg-surface-${surfKey}\` | ${r}:1 | ${r >= minNormal ? "PASS" : "FAIL"} |`);
+      }
+    }
+    return lines.join("\n");
+  }
+
+  const border =
+    parseColorAlphaSuffix(base, "border-border-") ??
+    parseColorAlphaSuffix(base, "ring-border-") ??
+    parseColorAlphaSuffix(base, "divide-border-") ??
+    parseColorAlphaSuffix(base, "outline-border-");
+  if (border && contract.visual.borders[border.key]) {
+    const themeMap = contract.visual.borders[border.key]!;
+    const lines = [`**kiku border: \`${border.key}\`**`];
+    for (const [theme, col] of Object.entries(themeMap)) {
+      lines.push(`- **${theme}**: \`${col.raw}\` (\`oklch(${col.oklch.slice(0, 3).join(" ")})\`)`);
+    }
+    return lines.join("\n");
+  }
+
+  if (base.startsWith("layer-")) {
+    const layer = base.slice("layer-".length);
+    const idx = contract.layers.order.indexOf(layer as never);
+    if (idx !== -1) {
+      return `**kiku layer: \`${layer}\`**\n- Stack order: ${idx + 1}/${contract.layers.order.length}\n- \`z-index: ${(idx + 1) * 10}\``;
+    }
+  }
+
+  if (base.startsWith("motion-")) {
+    const key = base.slice("motion-".length);
+    const m = contract.motion.tokens[key];
+    if (m) {
+      return `**kiku motion: \`${key}\`**\n- Duration: \`${m.durationMs}ms\`\n- Easing: \`cubic-bezier(${m.easing.join(", ")})\`\n- Properties: \`${m.properties.join(", ")}\``;
+    }
+  }
+
+  const roleKey = base.startsWith("k-") ? base.slice(2) : base;
+  const recipe = contract.roles[roleKey];
+  if (recipe) {
+    const lines = [
+      `**kiku role: \`${roleKey}\`**`,
+      `- Base: \`${recipe.base.join(" ")}\``,
+      `- Owned properties: \`${recipe.ownedProperties.join(", ")}\``,
+    ];
+    if (recipe.variants) {
+      for (const [vk, valMap] of Object.entries(recipe.variants)) {
+        lines.push(`- Variant \`${vk}\`: \`${Object.keys(valMap).join(" | ")}\``);
+      }
+    }
+    if (recipe.defaultVariants) {
+      lines.push(
+        `- Defaults: ${Object.entries(recipe.defaultVariants)
+          .map(([k, v]) => `\`${k}=${v}\``)
+          .join(", ")}`
+      );
+    }
+    return lines.join("\n");
+  }
+
+  return null;
+}
+
+const PREFIXED_ENABLER_TOKENS = new Set([
+  "inline-block",
+  "flex",
+  "grid",
+  "relative",
+]);
+
+function buildCodeActions(
+  doc: OpenDocument,
+  diagnostics: readonly LspDiagnostic[],
+  requestedRange: LspRange
+): LspCodeAction[] {
+  const actions: LspCodeAction[] = [];
+  const lines = doc.text.split("\n");
+
+  for (const diag of diagnostics) {
+    if (!rangesOverlap(diag.range, requestedRange)) continue;
+    const replacements = diag.data?.allowedReplacements;
+    if (!replacements || replacements.length === 0) continue;
+
+    const lineText = lines[diag.range.start.line] ?? "";
+    const offending = diag.data?.offendingToken ?? null;
+
+    let editRange = diag.range;
+    if (offending) {
+      const idx = findTokenColumn(lineText, offending, diag.range.start.character);
+      if (idx !== -1) {
+        editRange = {
+          start: { line: diag.range.start.line, character: idx },
+          end: { line: diag.range.start.line, character: idx + offending.length },
+        };
+      }
+    }
+
+    replacements.forEach((rep, idx) => {
+      const isPrefixEnabler =
+        diag.code === "INVALID_CSS_INERT_PROP" && PREFIXED_ENABLER_TOKENS.has(rep.token) && offending;
+      const newText = isPrefixEnabler ? `${rep.token} ${offending}` : rep.token;
+      const titleSuffix = rep.ratio !== undefined ? ` (${rep.ratio}:1)` : "";
+      actions.push({
+        title: isPrefixEnabler
+          ? `kiku: add "${rep.token}" before "${offending}"`
+          : `kiku: replace with "${rep.token}"${titleSuffix}`,
+        kind: "quickfix",
+        isPreferred: idx === 0,
+        diagnostics: [diag],
+        edit: {
+          changes: {
+            [doc.uri]: [{ range: editRange, newText }],
+          },
+        },
+      });
+    });
+  }
+
+  return actions;
+}
+
+/** Handle a single LSP JSON-RPC request or notification and return zero or more outgoing messages. */
+export async function handleLspMessage(
+  session: KikuLspSession,
+  msg: LspMessage
+): Promise<LspMessage[]> {
+  const id = msg.id ?? null;
+  const method = msg.method ?? "";
+  const params = msg.params ?? {};
+
+  if (method === "initialize") {
+    const rootUri = typeof params["rootUri"] === "string" ? params["rootUri"] : undefined;
+    const rootPath = typeof params["rootPath"] === "string" ? params["rootPath"] : undefined;
+    if (rootUri && rootUri.startsWith("file://")) {
+      session.cwd = uriToFilePath(rootUri, session.cwd);
+    } else if (rootPath) {
+      session.cwd = resolve(rootPath);
+    }
+    return [
+      {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          serverInfo: { name: "kiku-lsp", version: "0.7.0" },
+          capabilities: {
+            textDocumentSync: {
+              openClose: true,
+              change: 1,
+              save: { includeText: true },
+            },
+            completionProvider: {
+              resolveProvider: false,
+              triggerCharacters: ["-", ":", '"', "'", "/", " "],
+            },
+            hoverProvider: true,
+            codeActionProvider: {
+              codeActionKinds: ["quickfix"],
+            },
+          },
+        },
+      },
+    ];
+  }
+
+  if (method === "initialized" || method === "exit") {
+    return [];
+  }
+
+  if (method === "shutdown") {
+    session.shutdownRequested = true;
+    return [{ jsonrpc: "2.0", id, result: null }];
+  }
+
+  if (method === "textDocument/didOpen") {
+    const td = params["textDocument"] as { uri?: string; text?: string; version?: number } | undefined;
+    if (!td?.uri || typeof td.text !== "string") return [];
+    const doc: OpenDocument = {
+      uri: td.uri,
+      filePath: uriToFilePath(td.uri, session.cwd),
+      text: td.text,
+      version: td.version ?? 1,
+    };
+    session.documents.set(td.uri, doc);
+    const diagnostics = await session.diagnoseDocument(doc);
+    return [
+      {
+        jsonrpc: "2.0",
+        method: "textDocument/publishDiagnostics",
+        params: { uri: doc.uri, version: doc.version, diagnostics },
+      },
+    ];
+  }
+
+  if (method === "textDocument/didChange") {
+    const td = params["textDocument"] as { uri?: string; version?: number } | undefined;
+    const changes = params["contentChanges"] as ReadonlyArray<{ text?: string }> | undefined;
+    if (!td?.uri || !changes || changes.length === 0) return [];
+    const latestText = changes[changes.length - 1]?.text;
+    if (typeof latestText !== "string") return [];
+    const existing = session.documents.get(td.uri);
+    const doc: OpenDocument = existing
+      ? { ...existing, text: latestText, version: td.version ?? existing.version + 1 }
+      : {
+          uri: td.uri,
+          filePath: uriToFilePath(td.uri, session.cwd),
+          text: latestText,
+          version: td.version ?? 1,
+        };
+    session.documents.set(td.uri, doc);
+    const diagnostics = await session.diagnoseDocument(doc);
+    return [
+      {
+        jsonrpc: "2.0",
+        method: "textDocument/publishDiagnostics",
+        params: { uri: doc.uri, version: doc.version, diagnostics },
+      },
+    ];
+  }
+
+  if (method === "textDocument/didSave") {
+    const td = params["textDocument"] as { uri?: string } | undefined;
+    if (!td?.uri) return [];
+    const filePath = uriToFilePath(td.uri, session.cwd);
+    const savedText = typeof params["text"] === "string" ? params["text"] : undefined;
+    const out: LspMessage[] = [];
+
+    if (CONTRACT_FILENAMES.has(basename(filePath))) {
+      session.invalidateContract();
+      for (const doc of session.documents.values()) {
+        const diagnostics = await session.diagnoseDocument(doc);
+        out.push({
+          jsonrpc: "2.0",
+          method: "textDocument/publishDiagnostics",
+          params: { uri: doc.uri, version: doc.version, diagnostics },
+        });
+      }
+      return out;
+    }
+
+    const doc = session.documents.get(td.uri);
+    if (doc) {
+      if (savedText !== undefined) doc.text = savedText;
+      const diagnostics = await session.diagnoseDocument(doc);
+      out.push({
+        jsonrpc: "2.0",
+        method: "textDocument/publishDiagnostics",
+        params: { uri: doc.uri, version: doc.version, diagnostics },
+      });
+    }
+    return out;
+  }
+
+  if (method === "textDocument/didClose") {
+    const td = params["textDocument"] as { uri?: string } | undefined;
+    if (!td?.uri) return [];
+    session.documents.delete(td.uri);
+    session.diagnosticsByUri.delete(td.uri);
+    return [
+      {
+        jsonrpc: "2.0",
+        method: "textDocument/publishDiagnostics",
+        params: { uri: td.uri, diagnostics: [] },
+      },
+    ];
+  }
+
+  if (method === "textDocument/completion") {
+    const td = params["textDocument"] as { uri?: string } | undefined;
+    const position = params["position"] as LspPosition | undefined;
+    if (!td?.uri || !position) {
+      return [{ jsonrpc: "2.0", id, result: [] }];
+    }
+    const doc = session.documents.get(td.uri);
+    if (!doc) return [{ jsonrpc: "2.0", id, result: [] }];
+    const contract = await session.ensureContract();
+    const items = buildCompletionItems(contract, doc.text, position);
+    return [{ jsonrpc: "2.0", id, result: { isIncomplete: false, items } }];
+  }
+
+  if (method === "textDocument/hover") {
+    const td = params["textDocument"] as { uri?: string } | undefined;
+    const position = params["position"] as LspPosition | undefined;
+    if (!td?.uri || !position) {
+      return [{ jsonrpc: "2.0", id, result: null }];
+    }
+    const doc = session.documents.get(td.uri);
+    if (!doc) return [{ jsonrpc: "2.0", id, result: null }];
+    const found = extractTokenAtPosition(doc.text, position);
+    if (!found) return [{ jsonrpc: "2.0", id, result: null }];
+    const contract = await session.ensureContract();
+    const md = buildHoverMarkdown(contract, found.token);
+    if (!md) return [{ jsonrpc: "2.0", id, result: null }];
+    return [
+      {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          contents: { kind: "markdown", value: md },
+          range: found.range,
+        },
+      },
+    ];
+  }
+
+  if (method === "textDocument/codeAction") {
+    const td = params["textDocument"] as { uri?: string } | undefined;
+    const range = params["range"] as LspRange | undefined;
+    if (!td?.uri || !range) return [{ jsonrpc: "2.0", id, result: [] }];
+    const doc = session.documents.get(td.uri);
+    const diags = session.diagnosticsByUri.get(td.uri) ?? [];
+    if (!doc || diags.length === 0) return [{ jsonrpc: "2.0", id, result: [] }];
+    const actions = buildCodeActions(doc, diags, range);
+    return [{ jsonrpc: "2.0", id, result: actions }];
+  }
+
+  if (msg.id !== undefined && msg.id !== null) {
+    return [
+      {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: `Method not found: ${method}` },
+      },
+    ];
+  }
+  return [];
+}
+
+/** Encode an LSP JSON-RPC payload with standard Content-Length framing. */
+export function encodeLspMessage(msg: LspMessage): Buffer {
+  const body = Buffer.from(JSON.stringify(msg), "utf8");
+  const header = Buffer.from(`Content-Length: ${body.byteLength}\r\n\r\n`, "ascii");
+  return Buffer.concat([header, body]);
+}
+
+/** Incremental Content-Length stream parser supporting chunk splits and multi-byte UTF-8 payloads. */
+export function createLspStreamParser(onMessage: (msg: LspMessage) => void): (chunk: Buffer) => void {
+  let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+
+  return (chunk: Buffer) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (true) {
+      const headerEnd = buffer.indexOf("\r\n\r\n");
+      if (headerEnd === -1) break;
+      const headerText = buffer.subarray(0, headerEnd).toString("ascii");
+      const lenMatch = headerText.match(/content-length\s*:\s*(\d+)/i);
+      if (!lenMatch) {
+        buffer = buffer.subarray(headerEnd + 4);
+        continue;
+      }
+      const contentLength = Number(lenMatch[1]);
+      const msgStart = headerEnd + 4;
+      const msgEnd = msgStart + contentLength;
+      if (buffer.length < msgEnd) break;
+      const bodyStr = buffer.subarray(msgStart, msgEnd).toString("utf8");
+      buffer = buffer.subarray(msgEnd);
+      try {
+        const parsed = JSON.parse(bodyStr) as LspMessage;
+        onMessage(parsed);
+      } catch {
+        // Ignore malformed JSON-RPC frame
+      }
+    }
+  };
+}
+
+/** Start a Content-Length stdio LSP server until exit notification or stdin EOF. */
+export async function startLspStdioServer(options: KikuLspSessionOptions = {}): Promise<void> {
+  const session = new KikuLspSession(options);
+  let queue = Promise.resolve();
+
+  await new Promise<void>((resolveDone) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolveDone();
+    };
+
+    const feed = createLspStreamParser((msg) => {
+      queue = queue.then(async () => {
+        if (msg.method === "exit") {
+          finish();
+          return;
+        }
+        try {
+          const replies = await handleLspMessage(session, msg);
+          for (const reply of replies) {
+            process.stdout.write(encodeLspMessage(reply));
+          }
+        } catch (err) {
+          if (msg.id !== undefined && msg.id !== null) {
+            process.stdout.write(
+              encodeLspMessage({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: {
+                  code: -32603,
+                  message: err instanceof Error ? err.message : String(err),
+                },
+              })
+            );
+          }
+        }
+      });
+    });
+
+    process.stdin.on("data", (chunk: Buffer | string) => {
+      feed(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+    });
+    process.stdin.on("end", () => {
+      queue.finally(finish);
+    });
+    process.stdin.resume();
+  });
+}
+
+export function filePathToLspUri(filePath: string): string {
+  return pathToFileURL(filePath).toString();
+}

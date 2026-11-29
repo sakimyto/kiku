@@ -64,6 +64,8 @@ export const ui = createKiku(contract);
 - **PostCSS (`kiku/postcss`)**: Add `kikuPostcssPlugin({ content: ["src"], minify: true })` and write `@kiku;` inside your stylesheet.
 - **Next.js (`kiku/next`)**: Wrap config with `withKiku(nextConfig, { backend: "kiku-native", minify: true })` and import `.kiku/kiku.css`.
 - **Zero-Framework Web Components (`kiku/elements`)**: Call `defineKikuElements()` (SSR-safe) or include `KIKU_ELEMENTS_RUNTIME_SCRIPT` to use `<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, and `<kiku-tooltip>` in plain HTML, Astro, Vue, Svelte, HTMX, or React.
+- **Zero-FOUC Theme Switching (`kiku/theme`)**: Inject `getThemeInitScript({ strategy: "class" })` in `<head>` to apply `.dark` / `data-theme` + `color-scheme` before first paint, and bind UI toggles via `createThemeController()`.
+- **IDE Language Server (`kiku lsp`)**: Configure your editor to launch `npx kiku lsp` over stdio for live static diagnostics, contract role/variant completions, WCAG contrast hover tables, and quick-fix code actions.
 - **Standalone / Multi-Framework (`.html`, `.astro`, `.svelte`, `.vue`)**: Run `npx kiku compile src --backend kiku-native --watch --minify --out .kiku/kiku.css` (add `--scope ".kiku-app"` for progressive legacy migration).
 
 ## 4. Check, Analyze, Contract Diff, Playground & Runtime Oracle
@@ -73,8 +75,8 @@ export const ui = createKiku(contract);
 npx kiku check src --format pretty
 npx kiku check src --fix
 
-# Measure role adoption %, unused contract tokens, and per-layer CSS bytes
-npx kiku analyze src --format pretty
+# Measure role adoption %, unused contract tokens, and enforce CI bundle/adoption budgets
+npx kiku analyze src --format pretty --max-css-bytes 30000 --min-adoption 70
 
 # Guard against breaking contract changes & dark/theme contrast regressions in PR CI
 npx kiku diff ./contract-v1 ./contract-v2 --fail-on-breaking
@@ -88,6 +90,6 @@ npx kiku export --format tailwind-v4 --out theme.css
 npx kiku export --format ts --out src/tokens.ts
 npx kiku export --format css --scope ".kiku-app" --out .kiku/scoped.css
 
-# Verify live DOM states across desktop & mobile
-npx kiku verify http://localhost:3000 --viewports 1280x800,375x812
+# Verify live DOM states across single or multiple routes in one warm browser
+npx kiku verify http://localhost:3000 --routes /,/settings,/pricing --viewports 1280x800,375x812
 ```

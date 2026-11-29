@@ -20,6 +20,8 @@ import { runDoctor } from "./doctor.ts";
 import { exportDtcgTokens } from "./dtcg.ts";
 import { exportTailwindV4ThemeCss, exportTypeScriptTokens } from "./exporters.ts";
 import {
+  formatMultiRoutePretty,
+  formatMultiRouteSarif,
   formatOraclePretty,
   formatOracleSarif,
   formatStaticPretty,
@@ -65,6 +67,11 @@ const VALUE_FLAGS = new Set([
   "--title",
   "--kind",
   "--scope",
+  "--routes",
+  "--max-css-bytes",
+  "--max-minified-css-bytes",
+  "--min-adoption",
+  "--max-unused-tokens",
 ]);
 
 const AI_RULE_TARGETS = new Set(["agents", "claude", "cursor", "copilot", "all"]);
@@ -138,7 +145,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku init [dir] [--preset] [--ci] [--mcp] [--ai [target]] Generate contract, CI, MCP & AI rules",
         "  kiku context [--format compact|agents|claude|cursor|copilot] Print contract cheatsheet or AI rules",
         "  kiku doctor                               Audit runtime, contract AA matrix, typegen & oracle",
-        "  kiku analyze [target] [--format json|pretty] Inspect role adoption %, token coverage & layer bytes",
+        "  kiku analyze [target] [--format json|pretty] [--max-css-bytes N] [--min-adoption N] [--max-unused-tokens N] Inspect adoption, coverage & CI budgets",
         "  kiku diff <before> <after> [--fail-on-breaking] Compare two contracts & catch contrast regressions",
         "  kiku typegen [--out .kiku/kiku.d.ts]      Generate strict TS definitions from contract",
         "  kiku schema [--kind contract|dtcg] [--out] Emit JSON Schema (Draft 2020-12) for contracts/tokens",
@@ -147,8 +154,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku check [target] [--fix]               Run static contextual/state contract checks",
         "  kiku compile [target] [--minify] [--scope] [--watch] Fold kiku() & emit 7-layer CSS",
         "  kiku lift [target] [--write]              Extract cva() and lift verbose classes to kiku()",
-        "  kiku verify <url>                         Run zero-test state-crawl runtime oracle",
+        "  kiku verify <url> [--routes /,/settings]  Run zero-test state-crawl runtime oracle",
         "  kiku audit [target] --url <url>           Run check + manifest handoff + verify end-to-end",
+        "  kiku lsp                                  Start Language Server Protocol (stdio) for live diagnostics",
         "  kiku mcp                                  Start JSON-RPC stdio MCP server",
       ].join("\n")
     );
@@ -288,16 +296,49 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     if (cmd === "analyze") {
       const positionals = getPositionals(rest);
       const target = positionals[0] ?? ".";
+      const parseBudgetFlag = (flag: string): number | undefined => {
+        const raw = getFlag(rest, flag);
+        if (raw === undefined) return undefined;
+        const n = Number(raw);
+        if (!Number.isFinite(n) || n < 0) {
+          throw new Error(`Invalid numeric value for ${flag}: "${raw}"`);
+        }
+        return n;
+      };
+      const maxCssBytes = parseBudgetFlag("--max-css-bytes");
+      const maxMinifiedCssBytes = parseBudgetFlag("--max-minified-css-bytes");
+      const minAdoptionPct = parseBudgetFlag("--min-adoption");
+      const maxUnusedTokens = parseBudgetFlag("--max-unused-tokens");
+      const hasBudgets =
+        maxCssBytes !== undefined ||
+        maxMinifiedCssBytes !== undefined ||
+        minAdoptionPct !== undefined ||
+        maxUnusedTokens !== undefined;
+
       const contract = await loadContractFromFlags(rest, cwd);
       const files = collectSourceFiles(target);
-      const report = analyzeProject({ contract, files, cwd });
+      const report = analyzeProject({
+        contract,
+        files,
+        cwd,
+        ...(hasBudgets
+          ? {
+              budgets: {
+                maxCssBytes,
+                maxMinifiedCssBytes,
+                minAdoptionPct,
+                maxUnusedTokens,
+              },
+            }
+          : {}),
+      });
       const fmt = getFlag(rest, "--format") ?? "json";
       if (fmt === "pretty") {
         console.log(formatAnalyzePretty(report));
       } else {
         console.log(JSON.stringify(report, null, 2));
       }
-      return 0;
+      return report.budgets && !report.budgets.passed ? 1 : 0;
     }
 
     if (cmd === "schema") {
@@ -589,11 +630,36 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const blockMutations =
         getFlag(rest, "--block-mutations") === "always" ? "always" : "probe-only";
       const acceptBaseline = hasFlag(rest, "--accept-baseline");
+      const routesArg = getFlag(rest, "--routes");
       const format = parseOutputFormat(rest);
 
       const { KikuOracleEngine } = await import("./oracle.ts");
       const engine = new KikuOracleEngine();
       try {
+        if (routesArg !== undefined) {
+          const routes = routesArg
+            .split(",")
+            .map((r) => r.trim())
+            .filter(Boolean);
+          const report = await engine.verifyRoutes(url, routes, {
+            viewports: viewportsArg ? viewportsArg.split(",") : undefined,
+            manifestPath,
+            storageStatePath,
+            targetSelector,
+            mode,
+            blockMutations,
+            acceptBaseline,
+          });
+          if (format === "pretty") {
+            console.log(formatMultiRoutePretty(report));
+          } else if (format === "sarif") {
+            console.log(formatMultiRouteSarif(report));
+          } else {
+            console.log(JSON.stringify(report, null, 2));
+          }
+          return report.summary.passed ? 0 : 1;
+        }
+
         const report = await engine.verify({
           url,
           viewports: viewportsArg ? viewportsArg.split(",") : undefined,
@@ -666,6 +732,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       } finally {
         await engine.close();
       }
+    }
+
+    if (cmd === "lsp") {
+      const { startLspStdioServer } = await import("./lsp.ts");
+      await startLspStdioServer({
+        cwd,
+        designMdPath: getFlag(rest, "--design"),
+        themeCssPath: getFlag(rest, "--theme"),
+        contractPath: getFlag(rest, "--contract"),
+        tokensJsonPath: getFlag(rest, "--tokens"),
+      });
+      return 0;
     }
 
     if (cmd === "mcp") {

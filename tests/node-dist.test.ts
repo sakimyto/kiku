@@ -40,6 +40,8 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         expect(help.status).toBe(0);
         expect(help.stdout).toContain("kiku typegen");
         expect(help.stdout).toContain("--minify");
+        expect(help.stdout).toContain("kiku lsp");
+        expect(help.stdout).toContain("--routes");
 
         const ctx = spawnSync(
           "node",
@@ -159,6 +161,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           'import { kiku as kikuUi } from "kiku/ui";',
           'import { buttonAttrs } from "kiku/primitives";',
           'import { defineKikuElements, KIKU_ELEMENT_TAGS } from "kiku/elements";',
+          'import { createThemeController, getThemeInitScript } from "kiku/theme";',
           'import { kikuVitePlugin } from "kiku/vite";',
           'import { KikuOracleEngine } from "kiku/oracle";',
           `const contract = await parseContractBoundary({ designMdPath: ${JSON.stringify(join(FIXTURES, "DESIGN.md"))}, themeCssPath: ${JSON.stringify(join(FIXTURES, "theme.css"))} });`,
@@ -166,11 +169,15 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           'const cls = kikuUi("button", { variant: "primary" }, "w-full");',
           'const btn = buttonAttrs({ variant: "primary" });',
           'const elReg = defineKikuElements();',
+          'const themeCtrl = createThemeController({ defaultTheme: "dark" });',
+          'const themeResolved = themeCtrl.getResolvedTheme();',
+          'const initSnippet = getThemeInitScript({ strategy: "data-theme" });',
+          'themeCtrl.destroy();',
           'const plugin = kikuVitePlugin();',
           'let oracleErr = "";',
           'const eng = new KikuOracleEngine();',
           'try { await eng.ensureBrowser(); } catch (e) { oracleErr = e.message; } finally { await eng.close(); }',
-          'console.log(JSON.stringify({ bytes: css.bytes, cls, hasType: btn.type, elTagCount: KIKU_ELEMENT_TAGS.length, elRegistered: elReg.registered.length, pluginName: plugin.name, oracleErr }));',
+          'console.log(JSON.stringify({ bytes: css.bytes, cls, hasType: btn.type, elTagCount: KIKU_ELEMENT_TAGS.length, elRegistered: elReg.registered.length, themeResolved, hasColorScheme: initSnippet.includes("colorScheme"), pluginName: plugin.name, oracleErr }));',
         ].join("\n");
 
         const run = spawnSync("node", ["--input-type=module", "-e", script], {
@@ -184,6 +191,8 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           hasType: string;
           elTagCount: number;
           elRegistered: number;
+          themeResolved: string;
+          hasColorScheme: boolean;
           pluginName: string;
           oracleErr: string;
         };
@@ -192,6 +201,8 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         expect(out.hasType).toBe("button");
         expect(out.elTagCount).toBe(8);
         expect(out.elRegistered).toBe(0);
+        expect(out.themeResolved).toBe("dark");
+        expect(out.hasColorScheme).toBe(true);
         expect(out.pluginName).toBe("kiku");
         expect(out.oracleErr).toContain("playwright-core");
       } finally {

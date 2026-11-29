@@ -84,23 +84,99 @@ function resolveSpaceDecl(contract: CompiledContract, val: string): string | nul
   return null;
 }
 
+function parseTokenWithAlpha(value: string): { key: string; alpha: number | null } {
+  const slashIdx = value.indexOf("/");
+  if (slashIdx === -1) return { key: value, alpha: null };
+  const key = value.slice(0, slashIdx);
+  const rawAlpha = value.slice(slashIdx + 1);
+  if (!/^\d{1,3}$/.test(rawAlpha)) return { key: value, alpha: null };
+  const alpha = Number(rawAlpha);
+  if (alpha < 0 || alpha > 100) return { key: value, alpha: null };
+  return { key, alpha };
+}
+
+function formatColorVar(
+  bucket: "surface" | "ink" | "border",
+  key: string,
+  alpha: number | null
+): string {
+  const v = `var(--kiku-${bucket}-${key})`;
+  if (alpha === null || alpha === 100) return v;
+  return `color-mix(in oklab, ${v} ${alpha}%, transparent)`;
+}
+
 function utilityToDecls(base: string, contract: CompiledContract): string[] {
   if (base.startsWith("bg-surface-")) {
-    const key = base.slice("bg-surface-".length);
-    if (contract.visual.surfaces[key]) {
-      return [`background-color: var(--kiku-surface-${key});`];
+    const parsed = parseTokenWithAlpha(base.slice("bg-surface-".length));
+    if (contract.visual.surfaces[parsed.key]) {
+      return [`background-color: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("text-ink-")) {
-    const key = base.slice("text-ink-".length);
-    if (contract.visual.inks[key]) {
-      return [`color: var(--kiku-ink-${key});`];
+    const parsed = parseTokenWithAlpha(base.slice("text-ink-".length));
+    if (contract.visual.inks[parsed.key]) {
+      return [`color: ${formatColorVar("ink", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("border-border-")) {
-    const key = base.slice("border-border-".length);
-    if (contract.visual.borders[key]) {
-      return [`border-color: var(--kiku-border-${key});`];
+    const parsed = parseTokenWithAlpha(base.slice("border-border-".length));
+    if (contract.visual.borders[parsed.key]) {
+      return [`border-color: ${formatColorVar("border", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("ring-border-")) {
+    const parsed = parseTokenWithAlpha(base.slice("ring-border-".length));
+    if (contract.visual.borders[parsed.key]) {
+      return [`--kiku-ring-color: ${formatColorVar("border", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("ring-surface-")) {
+    const parsed = parseTokenWithAlpha(base.slice("ring-surface-".length));
+    if (contract.visual.surfaces[parsed.key]) {
+      return [`--kiku-ring-color: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("outline-surface-")) {
+    const parsed = parseTokenWithAlpha(base.slice("outline-surface-".length));
+    if (contract.visual.surfaces[parsed.key]) {
+      return [`outline-color: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("outline-border-")) {
+    const parsed = parseTokenWithAlpha(base.slice("outline-border-".length));
+    if (contract.visual.borders[parsed.key]) {
+      return [`outline-color: ${formatColorVar("border", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("divide-border-")) {
+    const parsed = parseTokenWithAlpha(base.slice("divide-border-".length));
+    if (contract.visual.borders[parsed.key]) {
+      return [`--kiku-divide-color: ${formatColorVar("border", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("accent-surface-")) {
+    const parsed = parseTokenWithAlpha(base.slice("accent-surface-".length));
+    if (contract.visual.surfaces[parsed.key]) {
+      return [`accent-color: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("from-surface-")) {
+    const parsed = parseTokenWithAlpha(base.slice("from-surface-".length));
+    if (contract.visual.surfaces[parsed.key]) {
+      return [`--kiku-grad-from: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("via-surface-")) {
+    const parsed = parseTokenWithAlpha(base.slice("via-surface-".length));
+    if (contract.visual.surfaces[parsed.key]) {
+      const mid = formatColorVar("surface", parsed.key, parsed.alpha);
+      return [`--kiku-grad-stops: var(--kiku-grad-from, transparent), ${mid}, var(--kiku-grad-to, transparent);`];
+    }
+  }
+  if (base.startsWith("to-surface-")) {
+    const parsed = parseTokenWithAlpha(base.slice("to-surface-".length));
+    if (contract.visual.surfaces[parsed.key]) {
+      return [`--kiku-grad-to: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
     }
   }
   if (base === "border") return ["border-width: 1px;", "border-style: solid;"];
@@ -403,10 +479,13 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
     "border-r": ["border-right-width: 1px;", "border-right-style: solid;"],
     "border-s": ["border-inline-start-width: 1px;", "border-inline-start-style: solid;"],
     "border-e": ["border-inline-end-width: 1px;", "border-inline-end-style: solid;"],
-    "ring-1": ["box-shadow: 0 0 0 1px currentColor;"],
+    "ring-1": ["box-shadow: 0 0 0 1px var(--kiku-ring-color, currentColor);"],
     "ring-offset-2": ["outline-offset: 2px;"],
     "backdrop-blur-sm": ["backdrop-filter: blur(4px);"],
     "backdrop-blur-md": ["backdrop-filter: blur(12px);"],
+    "backdrop-blur-lg": ["backdrop-filter: blur(16px);"],
+    "blur-sm": ["filter: blur(4px);"],
+    "blur-md": ["filter: blur(12px);"],
     "scale-95": ["transform: scale(0.95);"],
     "scale-100": ["transform: scale(1);"],
     "translate-y-0": ["transform: translateY(0px);"],
@@ -426,14 +505,36 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
       "white-space: normal;",
     ],
     "overflow-hidden": ["overflow: hidden;"],
+    "overflow-x-hidden": ["overflow-x: hidden;"],
+    "overflow-y-hidden": ["overflow-y: hidden;"],
     "overflow-clip": ["overflow: clip;"],
     "overflow-auto": ["overflow: auto;"],
     "overflow-x-auto": ["overflow-x: auto;"],
     "overflow-y-auto": ["overflow-y: auto;"],
+    "overscroll-contain": ["overscroll-behavior: contain;"],
+    "touch-manipulation": ["touch-action: manipulation;"],
     "cursor-pointer": ["cursor: pointer;"],
     "outline-none": ["outline: 2px solid transparent;", "outline-offset: 2px;"],
     "outline-2": ["outline-style: solid;", "outline-width: 2px;", "outline-offset: 2px;"],
-    "ring-2": ["box-shadow: 0 0 0 2px currentColor;"],
+    "ring-2": ["box-shadow: 0 0 0 2px var(--kiku-ring-color, currentColor);"],
+    "bg-gradient-to-r": [
+      "background-image: linear-gradient(to right, var(--kiku-grad-stops, var(--kiku-grad-from, transparent), var(--kiku-grad-to, transparent)));",
+    ],
+    "bg-gradient-to-b": [
+      "background-image: linear-gradient(to bottom, var(--kiku-grad-stops, var(--kiku-grad-from, transparent), var(--kiku-grad-to, transparent)));",
+    ],
+    "bg-gradient-to-br": [
+      "background-image: linear-gradient(to bottom right, var(--kiku-grad-stops, var(--kiku-grad-from, transparent), var(--kiku-grad-to, transparent)));",
+    ],
+    "bg-gradient-to-t": [
+      "background-image: linear-gradient(to top, var(--kiku-grad-stops, var(--kiku-grad-from, transparent), var(--kiku-grad-to, transparent)));",
+    ],
+    "animate-spin": ["animation: kiku-spin 1s linear infinite;"],
+    "animate-pulse": ["animation: kiku-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;"],
+    "animate-none": ["animation: none;"],
+    "columns-2": ["columns: 2;"],
+    "columns-3": ["columns: 3;"],
+    "break-inside-avoid": ["break-inside: avoid;"],
     "shadow-sm": ["box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);"],
     "shadow-md": [
       "box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);",
@@ -574,9 +675,19 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
       "transition-duration: 150ms;",
     ];
   }
+  if (base === "transition-all") {
+    return [
+      "transition-property: all;",
+      "transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);",
+      "transition-duration: 150ms;",
+    ];
+  }
   if (base === "duration-150") return ["transition-duration: 150ms;"];
   if (base === "duration-200") return ["transition-duration: 200ms;"];
   if (base === "duration-300") return ["transition-duration: 300ms;"];
+  if (base === "ease-in") return ["transition-timing-function: cubic-bezier(0.4, 0, 1, 1);"];
+  if (base === "ease-out") return ["transition-timing-function: cubic-bezier(0, 0, 0.2, 1);"];
+  if (base === "ease-in-out") return ["transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);"];
 
   if (base.startsWith("opacity-")) {
     const n = Number(base.slice("opacity-".length));
@@ -646,9 +757,15 @@ function buildSelectorForState(
     } else if (v === "group-hover") {
       hasStateVariant = true;
       ancestorPrefix += ".group:hover ";
+    } else if (v === "group-focus-within") {
+      hasStateVariant = true;
+      ancestorPrefix += ".group:focus-within ";
     } else if (v === "peer-focus") {
       hasStateVariant = true;
       ancestorPrefix += ".peer:focus ~ ";
+    } else if (v === "peer-checked") {
+      hasStateVariant = true;
+      ancestorPrefix += ".peer:checked ~ ";
     } else if (v === "starting") {
       hasStateVariant = true;
       atRules.push("@starting-style");
@@ -719,7 +836,7 @@ function wrapAtRules(rule: string, atRules: readonly string[]): string {
 }
 
 function emitTokenVariables(contract: CompiledContract, scope?: string): string {
-  const lightVars: string[] = [];
+  const lightVars: string[] = ["  color-scheme: light;"];
 
   for (const [k, map] of Object.entries(contract.visual.surfaces)) {
     if (map["light"]) lightVars.push(`  --kiku-surface-${k}: ${map["light"].raw};`);
@@ -763,14 +880,15 @@ function emitTokenVariables(contract: CompiledContract, scope?: string): string 
     if (themeVars.length === 0) continue;
 
     if (theme === "dark") {
+      const darkThemeVars = ["  color-scheme: dark;", ...themeVars];
       if (contract.visual.themeSwitchStrategy === "media") {
         chunks.push(
-          `@media (prefers-color-scheme: dark) {\n  :root {\n${themeVars.map((l) => "  " + l).join("\n")}\n  }\n}`
+          `@media (prefers-color-scheme: dark) {\n  :root {\n${darkThemeVars.map((l) => "  " + l).join("\n")}\n  }\n}`
         );
       } else if (contract.visual.themeSwitchStrategy === "data-theme") {
-        chunks.push(`[data-theme="dark"] {\n${themeVars.join("\n")}\n}`);
+        chunks.push(`[data-theme="dark"] {\n${darkThemeVars.join("\n")}\n}`);
       } else {
-        chunks.push(`.dark {\n${themeVars.join("\n")}\n}`);
+        chunks.push(`.dark {\n${darkThemeVars.join("\n")}\n}`);
       }
     } else if (theme === "high-contrast" && contract.visual.themeSwitchStrategy === "media") {
       chunks.push(
@@ -967,7 +1085,7 @@ export function emitContractCss(
           .map((s) => `${s.trim()} > :not([hidden]) ~ :not([hidden])`)
           .join(", ");
         const borderProp = base === "divide-y" ? "border-top" : "border-left";
-        const rule = `${childSel} {\n  ${borderProp}: 1px solid var(--kiku-border-default, #e4e4e7);\n}`;
+        const rule = `${childSel} {\n  ${borderProp}: 1px solid var(--kiku-divide-color, var(--kiku-border-default, #e4e4e7));\n}`;
         const wrapped = wrapAtRules(rule, built.atRules);
         if (built.hasStateVariant) stateRules.push(wrapped);
         else layoutRules.push(wrapped);
@@ -1004,10 +1122,38 @@ export function emitContractCss(
     }
   }
 
+  const combinedRuleText = [
+    ...roleBaseRules,
+    ...roleVariantRules,
+    ...layoutRules,
+    ...stateRules,
+  ].join("\n");
+  const keyframeBlocks: string[] = [];
+  if (combinedRuleText.includes("kiku-spin")) {
+    keyframeBlocks.push("@keyframes kiku-spin {\n  to { transform: rotate(360deg); }\n}");
+  }
+  if (combinedRuleText.includes("kiku-pulse")) {
+    keyframeBlocks.push("@keyframes kiku-pulse {\n  50% { opacity: 0.5; }\n}");
+  }
+
   const wrapLayerScope = (layerName: string, body: string): string => {
     if (!body.trim()) return `@layer ${layerName} {}`;
     if (scope) return `@layer ${layerName} {\n@scope (${scope}) {\n${body}\n}\n}`;
     return `@layer ${layerName} {\n${body}\n}`;
+  };
+
+  const renderStateLayer = (): string => {
+    const body = stateRules.join("\n");
+    const kf = keyframeBlocks.join("\n");
+    if (!body.trim() && !kf) return `@layer kiku.state {}`;
+    if (scope) {
+      const inner: string[] = [];
+      if (body.trim()) inner.push(`@scope (${scope}) {\n${body}\n}`);
+      if (kf) inner.push(kf);
+      return `@layer kiku.state {\n${inner.join("\n")}\n}`;
+    }
+    const inner = [body, kf].filter((p) => p.trim().length > 0);
+    return `@layer kiku.state {\n${inner.join("\n")}\n}`;
   };
 
   const sections: string[] = [
@@ -1017,7 +1163,7 @@ export function emitContractCss(
     wrapLayerScope("kiku.role.base", roleBaseRules.join("\n")),
     wrapLayerScope("kiku.role.variant", roleVariantRules.join("\n")),
     wrapLayerScope("kiku.layout", layoutRules.join("\n")),
-    wrapLayerScope("kiku.state", stateRules.join("\n")),
+    renderStateLayer(),
   ];
 
   const rawCss = sections.join("\n\n") + "\n";

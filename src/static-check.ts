@@ -23,6 +23,7 @@ interface ElementContext {
   readonly surface: string | "unknown";
   readonly surfaceLine: number | null;
   readonly surfaceNestingDepth: number;
+  readonly surfaceUnknownReason?: UnknownContrastEntry["reason"];
   readonly display: "block" | "inline" | "flex" | "grid" | "inline-flex" | "inline-grid" | "unknown";
   readonly position: "static" | "relative" | "absolute" | "fixed" | "sticky";
   readonly clipsOverflow: boolean;
@@ -138,16 +139,35 @@ function extractClassStringsFromExpr(expr: ts.Expression): {
   return { classes };
 }
 
+function parseStaticColorToken(
+  raw: string,
+  prefix: string
+): { key: string; alpha: number } | null {
+  if (!raw.startsWith(prefix)) return null;
+  const rest = raw.slice(prefix.length);
+  const slashIdx = rest.indexOf("/");
+  if (slashIdx === -1) return { key: rest, alpha: 100 };
+  const key = rest.slice(0, slashIdx);
+  const rawAlpha = rest.slice(slashIdx + 1);
+  if (!/^\d{1,3}$/.test(rawAlpha)) return { key: rest, alpha: 100 };
+  const alpha = Number(rawAlpha);
+  if (alpha < 0 || alpha > 100) return { key: rest, alpha: 100 };
+  return { key, alpha };
+}
+
 function resolvePropertyGroup(base: string): string | null {
   if (/^p-/.test(base)) return "padding";
   if (/^px-/.test(base)) return "padding-x";
   if (/^py-/.test(base)) return "padding-y";
   if (/^m-/.test(base)) return "margin";
+  if (/^bg-gradient-/.test(base)) return "background-image";
   if (/^bg-/.test(base)) return "background";
   if (/^text-(left|center|right|justify|start|end)$/.test(base)) return "text-align";
   if (/^text-(wrap|nowrap|balance|pretty)$/.test(base)) return "text-wrap";
   if (/^text-(xs|sm|base|lg|xl|2xl|3xl|4xl)$/.test(base)) return "font-size";
   if (/^text-/.test(base)) return "color";
+  if (/^rounded-t-/.test(base)) return "border-radius-top";
+  if (/^rounded-b-/.test(base)) return "border-radius-bottom";
   if (/^rounded(-|$)/.test(base)) return "border-radius";
   if (/^(block|inline|inline-block|flex|inline-flex|grid|inline-grid|hidden)$/.test(base)) {
     return "display";
@@ -322,6 +342,7 @@ export interface StaticCheckOptions {
   readonly cwd: string;
   readonly manifestPath?: string;
   readonly acceptBaseline?: boolean;
+  readonly inMemoryFiles?: ReadonlyMap<string, string>;
 }
 
 interface StaticCheckCounters {
@@ -439,16 +460,28 @@ function checkElement(input: ElementInspectionInput): ElementContext {
   if (roleCall && variantClassBranches.length > 1) {
     for (const branchClasses of variantClassBranches) {
       let bSurf: string | null = null;
+      let bSurfAlpha = 100;
       let bInk: string | null = null;
+      let bInkAlpha = 100;
       let bScale = "base";
       for (const cls of branchClasses) {
-        if (cls.startsWith("bg-surface-")) bSurf = cls.slice("bg-surface-".length);
-        else if (cls.startsWith("text-ink-")) bInk = cls.slice("text-ink-".length);
-        else if (cls.startsWith("text-") && contract.visual.typeScale[cls.slice(5)]) {
+        const surfParsed = parseStaticColorToken(cls, "bg-surface-");
+        if (surfParsed && contract.visual.surfaces[surfParsed.key]) {
+          bSurf = surfParsed.key;
+          bSurfAlpha = surfParsed.alpha;
+          continue;
+        }
+        const inkParsed = parseStaticColorToken(cls, "text-ink-");
+        if (inkParsed && contract.visual.inks[inkParsed.key]) {
+          bInk = inkParsed.key;
+          bInkAlpha = inkParsed.alpha;
+          continue;
+        }
+        if (cls.startsWith("text-") && contract.visual.typeScale[cls.slice(5)]) {
           bScale = cls.slice(5);
         }
       }
-      if (bSurf && bInk) {
+      if (bSurf && bSurfAlpha === 100 && bInk) {
         const req = contract.visual.typeScale[bScale]?.isLargeText
           ? contract.visual.contrast.largeTextMin
           : contract.visual.contrast.normalTextMin;
@@ -456,8 +489,10 @@ function checkElement(input: ElementInspectionInput): ElementContext {
           const bg = contract.visual.surfaces[bSurf]?.[theme];
           const fg = contract.visual.inks[bInk]?.[theme];
           if (!bg || !fg) continue;
-          const ratio = contrastRatio(fg.rgba, bg.rgba);
+          const effFg = bInkAlpha < 100 ? { ...fg.rgba, a: fg.rgba.a * (bInkAlpha / 100) } : fg.rgba;
+          const ratio = contrastRatio(effFg, bg.rgba);
           if (ratio < req) {
+            const inkSuffix = bInkAlpha < 100 ? `/${bInkAlpha}` : "";
             diagnostics.push({
               code: "TREE_CONTRAST_FAIL",
               severity: "error",
@@ -465,7 +500,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
               line,
               col,
               theme,
-              message: `Variant branch contrast ${ratio}:1 for text-ink-${bInk} on bg-surface-${bSurf} (${theme}) is below ${req}:1`,
+              message: `Variant branch contrast ${ratio}:1 for text-ink-${bInk}${inkSuffix} on bg-surface-${bSurf} (${theme}) is below ${req}:1`,
               measured: { ratio, required: req },
               allowedReplacements: findBestInkReplacements(contract, bSurf, bInk, theme, req),
             });
@@ -526,8 +561,12 @@ function checkElement(input: ElementInspectionInput): ElementContext {
   let ownClipsOverflow = parentCtx.clipsOverflow;
   let ownClipLine = parentCtx.overflowClipLine;
   let ownInk: string | null = null;
+  let ownInkAlpha = 100;
   let ownTextScale: string = "base";
   let isBold = false;
+  let surfaceUnknownReason: UnknownContrastEntry["reason"] = effectiveCustomComponent
+    ? "cross-component-boundary"
+    : (parentCtx.surfaceUnknownReason ?? "cross-component-boundary");
 
   // Track conflicting utilities within same stateKey
   const seenGroups = new Map<string, string>();
@@ -580,38 +619,59 @@ function checkElement(input: ElementInspectionInput): ElementContext {
           .slice(0, 3)
           .map((i) => ({ token: `text-ink-${i}` })),
       });
+    } else if (/^(from|via|to)-(ink-|border-|\[#)/.test(b)) {
+      const gradDir = b.split("-")[0] ?? "from";
+      diagnostics.push({
+        code: "COLOR_ROLE_MISUSE",
+        severity: "error",
+        file: relFile,
+        line,
+        col,
+        message: `Gradient stop "${b}" must use a contract surface token (e.g., ${gradDir}-surface-*)`,
+        allowedReplacements: Object.keys(contract.visual.surfaces)
+          .slice(0, 3)
+          .map((s) => ({ token: `${gradDir}-surface-${s}` })),
+      });
     }
 
     if (b.startsWith("bg-surface-")) {
-      const surf = b.slice("bg-surface-".length);
-      if (contract.visual.surfaces[surf]) {
-        ownSurface = surf;
+      const parsed = parseStaticColorToken(b, "bg-surface-");
+      if (parsed && contract.visual.surfaces[parsed.key]) {
+        const surf = parsed.key;
         ownSurfaceLine = line;
-        if (surf !== "canvas") {
-          ownSurfaceNestingDepth = parentCtx.surfaceNestingDepth + 1;
-          if (
-            contract.aesthetics.enabled &&
-            ownSurfaceNestingDepth > contract.aesthetics.maxSurfaceNestingDepth
-          ) {
-            diagnostics.push({
-              code: "DEEP_CARD_NESTING",
-              severity: "warn",
-              file: relFile,
-              line,
-              col,
-              message: `Non-canvas surface nesting depth ${ownSurfaceNestingDepth} exceeds max ${contract.aesthetics.maxSurfaceNestingDepth}`,
-              measured: {
-                depth: ownSurfaceNestingDepth,
-                maxAllowed: contract.aesthetics.maxSurfaceNestingDepth,
-              },
-            });
+        if (parsed.alpha < 100) {
+          ownSurface = "unknown";
+          surfaceUnknownReason = "dynamic-surface";
+        } else {
+          ownSurface = surf;
+          surfaceUnknownReason = "cross-component-boundary";
+          if (surf !== "canvas") {
+            ownSurfaceNestingDepth = parentCtx.surfaceNestingDepth + 1;
+            if (
+              contract.aesthetics.enabled &&
+              ownSurfaceNestingDepth > contract.aesthetics.maxSurfaceNestingDepth
+            ) {
+              diagnostics.push({
+                code: "DEEP_CARD_NESTING",
+                severity: "warn",
+                file: relFile,
+                line,
+                col,
+                message: `Non-canvas surface nesting depth ${ownSurfaceNestingDepth} exceeds max ${contract.aesthetics.maxSurfaceNestingDepth}`,
+                measured: {
+                  depth: ownSurfaceNestingDepth,
+                  maxAllowed: contract.aesthetics.maxSurfaceNestingDepth,
+                },
+              });
+            }
           }
         }
       }
     } else if (b.startsWith("text-ink-")) {
-      const ink = b.slice("text-ink-".length);
-      if (contract.visual.inks[ink]) {
-        ownInk = ink;
+      const parsed = parseStaticColorToken(b, "text-ink-");
+      if (parsed && contract.visual.inks[parsed.key]) {
+        ownInk = parsed.key;
+        ownInkAlpha = parsed.alpha;
       }
     } else if (b.startsWith("text-")) {
       const scale = b.slice("text-".length);
@@ -644,9 +704,9 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     if (ownSurface === "unknown") {
       staticUnknownContrastNodes.push({
         src,
-        inkToken: ownInk,
+        inkToken: ownInkAlpha < 100 ? `${ownInk}/${ownInkAlpha}` : ownInk,
         textScale: ownTextScale,
-        reason: "cross-component-boundary",
+        reason: surfaceUnknownReason,
       });
     } else {
       const scaleInfo = contract.visual.typeScale[ownTextScale];
@@ -661,8 +721,11 @@ function checkElement(input: ElementInspectionInput): ElementContext {
         const bg = contract.visual.surfaces[ownSurface]?.[theme];
         const fg = contract.visual.inks[ownInk]?.[theme];
         if (!bg || !fg) continue;
-        const ratio = contrastRatio(fg.rgba, bg.rgba);
+        const effectiveFg =
+          ownInkAlpha < 100 ? { ...fg.rgba, a: fg.rgba.a * (ownInkAlpha / 100) } : fg.rgba;
+        const ratio = contrastRatio(effectiveFg, bg.rgba);
         if (ratio < required) {
+          const inkSuffix = ownInkAlpha < 100 ? `/${ownInkAlpha}` : "";
           diagnostics.push({
             code: "TREE_CONTRAST_FAIL",
             severity: "error",
@@ -670,11 +733,11 @@ function checkElement(input: ElementInspectionInput): ElementContext {
             line,
             col,
             theme,
-            message: `Contrast ratio ${ratio}:1 for text-ink-${ownInk} on bg-surface-${ownSurface} (${theme}) is below ${required}:1`,
+            message: `Contrast ratio ${ratio}:1 for text-ink-${ownInk}${inkSuffix} on bg-surface-${ownSurface} (${theme}) is below ${required}:1`,
             context: {
               inheritedSurface: `surface.${ownSurface} (${bg.raw})`,
               surfaceSourceLine: ownSurfaceLine,
-              ink: `ink.${ownInk} (${fg.raw})`,
+              ink: `ink.${ownInk}${inkSuffix} (${fg.raw})`,
               textScale: ownTextScale,
             },
             measured: { ratio, required },
@@ -924,6 +987,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     surface: ownSurface,
     surfaceLine: ownSurfaceLine,
     surfaceNestingDepth: ownSurfaceNestingDepth,
+    surfaceUnknownReason,
     display: ownDisplay,
     position: ownPosition,
     clipsOverflow: ownClipsOverflow,
@@ -949,8 +1013,9 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
   };
 
   for (const filePath of files) {
-    if (!existsSync(filePath)) continue;
-    const sourceText = readFileSync(filePath, "utf8");
+    const inMem = options.inMemoryFiles?.get(filePath);
+    if (inMem === undefined && !existsSync(filePath)) continue;
+    const sourceText = inMem !== undefined ? inMem : readFileSync(filePath, "utf8");
     const relFile = relative(cwd, filePath) || filePath;
 
     const rootContext: ElementContext = {

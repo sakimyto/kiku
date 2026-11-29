@@ -11,6 +11,8 @@ import {
   type CompiledContract,
   type KikuManifest,
   type KikuOracleReport,
+  type MultiRouteVerifyEntry,
+  type MultiRouteVerifyReport,
   type OracleViolation,
   type ThemeId,
   type ViolationCode,
@@ -1177,6 +1179,58 @@ export class KikuOracleEngine {
     }
 
     return report;
+  }
+
+  async verifyRoutes(
+    baseUrl: string,
+    routes: readonly string[],
+    options?: Omit<VerifyOptions, "url">
+  ): Promise<MultiRouteVerifyReport> {
+    const start = performance.now();
+    await this.ensureBrowser();
+    const list = routes.length > 0 ? routes : ["/"];
+    const normalizedBase = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
+    const entries: MultiRouteVerifyEntry[] = [];
+    let routesFailed = 0;
+    let totalErrors = 0;
+    let totalWarnings = 0;
+    let totalWidgetsDiscovered = 0;
+
+    for (const rawRoute of list) {
+      const route = rawRoute.trim() || "/";
+      let url: string;
+      if (/^https?:\/\//i.test(route)) {
+        url = route;
+      } else if (route.startsWith("/")) {
+        url = new URL(route, baseUrl).toString();
+      } else {
+        url = new URL(route, normalizedBase).toString();
+      }
+      const report = await this.verify({
+        ...options,
+        url,
+      });
+      entries.push({ route, url, report });
+      if (!report.summary.passed) routesFailed++;
+      totalErrors += report.summary.errorCount;
+      totalWarnings += report.summary.warningCount;
+      totalWidgetsDiscovered += report.summary.widgetsDiscovered;
+    }
+
+    return {
+      schemaVersion: "1.0",
+      baseUrl,
+      durationMs: Number((performance.now() - start).toFixed(2)),
+      summary: {
+        passed: routesFailed === 0 && totalErrors === 0,
+        routesChecked: entries.length,
+        routesFailed,
+        totalErrors,
+        totalWarnings,
+        totalWidgetsDiscovered,
+      },
+      routes: entries,
+    };
   }
 }
 

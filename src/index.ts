@@ -17,6 +17,8 @@ export * from "./next-plugin.ts";
 export * from "./lift.ts";
 export * from "./primitives.ts";
 export * from "./elements.ts";
+export * from "./theme.ts";
+export * from "./lsp.ts";
 export * from "./contract-diff.ts";
 export * from "./analyze.ts";
 export * from "./ai-rules.ts";

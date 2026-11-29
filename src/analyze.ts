@@ -5,10 +5,23 @@ import { liftSourceFiles } from "./lift.ts";
 import { isTemplateFile, parseTemplateFile, type TemplateElementNode } from "./template-parser.ts";
 import type { CompiledContract } from "./types.ts";
 
+export interface AnalyzeBudgets {
+  readonly maxCssBytes?: number;
+  readonly maxMinifiedCssBytes?: number;
+  readonly minAdoptionPct?: number;
+  readonly maxUnusedTokens?: number;
+}
+
+export interface AnalyzeBudgetResult {
+  readonly passed: boolean;
+  readonly failures: readonly string[];
+}
+
 export interface AnalyzeProjectOptions {
   readonly contract: CompiledContract;
   readonly files: readonly string[];
   readonly cwd: string;
+  readonly budgets?: AnalyzeBudgets;
 }
 
 export interface AnalyzeReport {
@@ -43,6 +56,7 @@ export interface AnalyzeReport {
     readonly layerBytes: Readonly<Record<(typeof LAYER_ORDER)[number], number>>;
   };
   readonly topUtilities: ReadonlyArray<{ readonly utility: string; readonly count: number }>;
+  readonly budgets?: AnalyzeBudgetResult;
 }
 
 const KIKU_CUSTOM_ELEMENTS = new Set([
@@ -117,6 +131,23 @@ function measureLayerBytes(css: string): Record<(typeof LAYER_ORDER)[number], nu
     }
   }
   return out;
+}
+
+function extractBaseAndStripAlpha(raw: string): string {
+  let depth = 0;
+  let lastColon = -1;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "[") depth++;
+    else if (ch === "]" && depth > 0) depth--;
+    else if (ch === ":" && depth === 0) lastColon = i;
+  }
+  const base = lastColon === -1 ? raw : raw.slice(lastColon + 1);
+  const slashIdx = base.indexOf("/");
+  if (slashIdx !== -1 && /^\d{1,3}$/.test(base.slice(slashIdx + 1))) {
+    return base.slice(0, slashIdx);
+  }
+  return base;
 }
 
 /** Analyze bundle layer sizes, token utilization coverage, role adoption %, and Tailwind lift readiness. */
@@ -262,15 +293,34 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
   const usedLayersSet = new Set<string>();
 
   for (const raw of usedUtilities) {
-    const base = raw.split(":").pop() ?? raw;
+    const base = extractBaseAndStripAlpha(raw);
     if (base.startsWith("bg-surface-")) {
       const k = base.slice("bg-surface-".length);
+      if (contract.visual.surfaces[k]) usedSurfacesSet.add(k);
+    } else if (
+      base.startsWith("from-surface-") ||
+      base.startsWith("via-surface-") ||
+      base.startsWith("ring-surface-") ||
+      base.startsWith("accent-surface-")
+    ) {
+      const k = base.slice(base.indexOf("-surface-") + "-surface-".length);
+      if (contract.visual.surfaces[k]) usedSurfacesSet.add(k);
+    } else if (base.startsWith("to-surface-")) {
+      const k = base.slice("to-surface-".length);
+      if (contract.visual.surfaces[k]) usedSurfacesSet.add(k);
+    } else if (base.startsWith("outline-surface-")) {
+      const k = base.slice("outline-surface-".length);
       if (contract.visual.surfaces[k]) usedSurfacesSet.add(k);
     } else if (base.startsWith("text-ink-")) {
       const k = base.slice("text-ink-".length);
       if (contract.visual.inks[k]) usedInksSet.add(k);
-    } else if (base.startsWith("border-border-")) {
-      const k = base.slice("border-border-".length);
+    } else if (
+      base.startsWith("border-border-") ||
+      base.startsWith("ring-border-") ||
+      base.startsWith("divide-border-") ||
+      base.startsWith("outline-border-")
+    ) {
+      const k = base.slice(base.indexOf("-border-") + "-border-".length);
       if (contract.visual.borders[k]) usedBordersSet.add(k);
     } else if (base.startsWith("layer-")) {
       const k = base.slice("layer-".length);
@@ -341,6 +391,41 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
     .sort((a, b) => b.count - a.count || a.utility.localeCompare(b.utility))
     .slice(0, 15);
 
+  let budgetsResult: AnalyzeBudgetResult | undefined;
+  const b = options.budgets;
+  if (
+    b &&
+    (b.maxCssBytes !== undefined ||
+      b.maxMinifiedCssBytes !== undefined ||
+      b.minAdoptionPct !== undefined ||
+      b.maxUnusedTokens !== undefined)
+  ) {
+    const failures: string[] = [];
+    if (b.maxCssBytes !== undefined && unmin.bytes > b.maxCssBytes) {
+      failures.push(`css.totalBytes (${unmin.bytes}) exceeds maxCssBytes (${b.maxCssBytes})`);
+    }
+    if (b.maxMinifiedCssBytes !== undefined && min.bytes > b.maxMinifiedCssBytes) {
+      failures.push(
+        `css.minifiedBytes (${min.bytes}) exceeds maxMinifiedCssBytes (${b.maxMinifiedCssBytes})`
+      );
+    }
+    if (b.minAdoptionPct !== undefined && roleAdoptionPct < b.minAdoptionPct) {
+      failures.push(
+        `adoption.roleAdoptionPct (${roleAdoptionPct}%) is below minAdoptionPct (${b.minAdoptionPct}%)`
+      );
+    }
+    const unusedTotal =
+      surf.unused.length +
+      ink.unused.length +
+      border.unused.length +
+      roleUsage.unused.length +
+      layerUsage.unused.length;
+    if (b.maxUnusedTokens !== undefined && unusedTotal > b.maxUnusedTokens) {
+      failures.push(`unused tokens (${unusedTotal}) exceeds maxUnusedTokens (${b.maxUnusedTokens})`);
+    }
+    budgetsResult = { passed: failures.length === 0, failures };
+  }
+
   return {
     contractHash: contract.contractHash,
     filesScanned: files.length,
@@ -373,6 +458,7 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
       layerBytes: measureLayerBytes(unmin.css),
     },
     topUtilities,
+    ...(budgetsResult ? { budgets: budgetsResult } : {}),
   };
 }
 
@@ -384,5 +470,10 @@ export function formatAnalyzePretty(report: AnalyzeReport): string {
     `CSS:      ${report.css.totalBytes} bytes (${report.css.minifiedBytes} minified), ${report.css.emittedRoleRules} role rules, ${report.css.emittedLayoutRules} layout rules`,
     `Layers:   ${Object.entries(report.css.layerBytes).map(([k, v]) => `${k}=${v}B`).join(", ")}`,
   ];
+  if (report.budgets) {
+    lines.push(
+      `Budgets:  ${report.budgets.passed ? "PASSED" : `FAILED (${report.budgets.failures.join("; ")})`}`
+    );
+  }
   return lines.join("\n");
 }

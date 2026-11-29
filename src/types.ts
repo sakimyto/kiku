@@ -348,6 +348,27 @@ export interface KikuOracleReport {
   };
 }
 
+export interface MultiRouteVerifyEntry {
+  readonly route: string;
+  readonly url: string;
+  readonly report: KikuOracleReport;
+}
+
+export interface MultiRouteVerifyReport {
+  readonly schemaVersion: "1.0";
+  readonly baseUrl: string;
+  readonly durationMs: number;
+  readonly summary: {
+    readonly passed: boolean;
+    readonly routesChecked: number;
+    readonly routesFailed: number;
+    readonly totalErrors: number;
+    readonly totalWarnings: number;
+    readonly totalWidgetsDiscovered: number;
+  };
+  readonly routes: readonly MultiRouteVerifyEntry[];
+}
+
 export type CompileBackend = "tailwind-v4" | "kiku-native";
 
 export interface KikuStyleIR {
