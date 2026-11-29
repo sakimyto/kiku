@@ -307,10 +307,12 @@ export interface ThemeCssTokens {
   readonly spacing: Record<string, number>;
   readonly radius: Record<string, number>;
   readonly textSizes: Record<string, number>;
+  readonly detectedDefaultTheme?: "light" | "dark";
 }
 
 export function parseTailwindThemeCss(css: string): ThemeCssTokens {
-  const lightColors: Record<string, string> = {};
+  const rootColors: Record<string, string> = {};
+  const explicitLightColors: Record<string, string> = {};
   const darkColors: Record<string, string> = {};
   const extraThemeColors: Record<string, Record<string, string>> = {};
   const spacing: Record<string, number> = {};
@@ -319,7 +321,7 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
 
   const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
 
-  const extractVars = (block: string, targetColors: Record<string, string>, isDark: boolean) => {
+  const extractVars = (block: string, targetColors: Record<string, string>, collectPrimitives: boolean) => {
     const varRegex = /--([a-zA-Z0-9-]+)\s*:\s*([^;]+);/g;
     let m: RegExpExecArray | null;
     while ((m = varRegex.exec(block)) !== null) {
@@ -328,13 +330,13 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
       if (value === "initial") continue;
       if (name.startsWith("color-")) {
         targetColors[name.slice("color-".length)] = value;
-      } else if (!isDark && name.startsWith("spacing-")) {
+      } else if (collectPrimitives && name.startsWith("spacing-")) {
         const px = parsePxValue(value);
         if (px !== null) spacing[name.slice("spacing-".length)] = px;
-      } else if (!isDark && name.startsWith("radius-")) {
+      } else if (collectPrimitives && name.startsWith("radius-")) {
         const px = parsePxValue(value);
         if (px !== null) radius[name.slice("radius-".length)] = px;
-      } else if (!isDark && name.startsWith("text-")) {
+      } else if (collectPrimitives && name.startsWith("text-")) {
         const px = parsePxValue(value);
         if (px !== null) textSizes[name.slice("text-".length)] = px;
       }
@@ -343,17 +345,26 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
 
   const themeBlocks = clean.matchAll(/@theme(?:\s+inline)?\s*\{([\s\S]*?)\}/g);
   for (const m of themeBlocks) {
-    extractVars(m[1]!, lightColors, false);
+    extractVars(m[1]!, rootColors, true);
   }
 
   const rootBlocks = clean.matchAll(/:root\s*\{([\s\S]*?)\}/g);
   for (const m of rootBlocks) {
-    extractVars(m[1]!, lightColors, false);
+    extractVars(m[1]!, rootColors, true);
   }
 
-  const darkBlocks = clean.matchAll(/(?:\.dark|\[data-theme=["']dark["']\])\s*\{([\s\S]*?)\}/g);
+  const lightBlocks = clean.matchAll(
+    /(?:(?:html)?\.light|\[data-theme=["']light["']\])\s*\{([\s\S]*?)\}/g
+  );
+  for (const m of lightBlocks) {
+    extractVars(m[1]!, explicitLightColors, false);
+  }
+
+  const darkBlocks = clean.matchAll(
+    /(?:(?:html)?\.dark|\[data-theme=["']dark["']\])\s*\{([\s\S]*?)\}/g
+  );
   for (const m of darkBlocks) {
-    extractVars(m[1]!, darkColors, true);
+    extractVars(m[1]!, darkColors, false);
   }
 
   const attrThemeBlocks = clean.matchAll(/\[data-theme=["']([^"']+)["']\]\s*\{([\s\S]*?)\}/g);
@@ -361,7 +372,7 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
     const tName = m[1]!;
     if (tName === "light" || tName === "dark") continue;
     extraThemeColors[tName] ??= {};
-    extractVars(m[1] ? m[2]! : "", extraThemeColors[tName]!, true);
+    extractVars(m[1] ? m[2]! : "", extraThemeColors[tName]!, false);
   }
 
   const classThemeBlocks = clean.matchAll(/\.theme-([a-zA-Z0-9_-]+)\s*\{([\s\S]*?)\}/g);
@@ -369,15 +380,52 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
     const tName = m[1]!;
     if (tName === "light" || tName === "dark") continue;
     extraThemeColors[tName] ??= {};
-    extractVars(m[2]!, extraThemeColors[tName]!, true);
+    extractVars(m[2]!, extraThemeColors[tName]!, false);
   }
 
-  return { lightColors, darkColors, extraThemeColors, spacing, radius, textSizes };
+  const hasExplicitLight = Object.keys(explicitLightColors).length > 0;
+  const hasExplicitDark = Object.keys(darkColors).length > 0;
+  const isDarkDefault = hasExplicitLight && !hasExplicitDark && Object.keys(rootColors).length > 0;
+
+  if (isDarkDefault) {
+    return {
+      lightColors: explicitLightColors,
+      darkColors: rootColors,
+      extraThemeColors,
+      spacing,
+      radius,
+      textSizes,
+      detectedDefaultTheme: "dark",
+    };
+  }
+
+  const lightColors: Record<string, string> = { ...rootColors, ...explicitLightColors };
+  return {
+    lightColors,
+    darkColors,
+    extraThemeColors,
+    spacing,
+    radius,
+    textSizes,
+    detectedDefaultTheme: "light",
+  };
 }
 
 function classifyColorRole(
   tokenName: string
 ): { bucket: "surfaces" | "inks" | "borders"; key: string } {
+  if (tokenName === "bg" || tokenName === "background") {
+    return { bucket: "surfaces", key: "canvas" };
+  }
+  if (tokenName === "surface") {
+    return { bucket: "surfaces", key: "card" };
+  }
+  if (tokenName === "text" || tokenName === "foreground") {
+    return { bucket: "inks", key: "primary" };
+  }
+  if (tokenName === "border") {
+    return { bucket: "borders", key: "default" };
+  }
   if (tokenName.startsWith("surface-")) {
     return { bucket: "surfaces", key: tokenName.slice("surface-".length) };
   }
@@ -466,6 +514,7 @@ function mergeContractInputs(parent: ContractInput, child: ContractInput): Contr
       : undefined;
 
   return {
+    defaultTheme: child.defaultTheme ?? parent.defaultTheme,
     themeSwitchStrategy: child.themeSwitchStrategy ?? parent.themeSwitchStrategy,
     layers: child.layers && child.layers.length > 0 ? child.layers : parent.layers,
     motion: mergedMotion,
@@ -728,15 +777,17 @@ export async function parseContractBoundary(
 
   const themes = Array.from(themeSet) as ThemeId[];
 
-  // Fill missing theme entries by falling back to light so every theme has complete color lookup
+  // Fill missing theme entries in canonical theme order so contractHash is deterministic across sources
   for (const table of [surfaces, inks, borders]) {
     for (const key of Object.keys(table)) {
       const entries = table[key]!;
       const fallback = entries["light"] ?? Object.values(entries)[0];
       if (!fallback) continue;
+      const ordered: Record<string, NormalizedColor> = {};
       for (const theme of themes) {
-        entries[theme] ??= fallback;
+        ordered[theme] = entries[theme] ?? fallback;
       }
+      table[key] = ordered;
     }
   }
 
@@ -862,6 +913,9 @@ export async function parseContractBoundary(
     }
   }
 
+  const defaultTheme: "light" | "dark" =
+    contractInput.defaultTheme ?? themeCss.detectedDefaultTheme ?? "light";
+
   const themeSwitchStrategy: ThemeSwitchStrategy =
     contractInput.themeSwitchStrategy ?? "class";
 
@@ -875,6 +929,7 @@ export async function parseContractBoundary(
 
   const hashPayload = JSON.stringify({
     themes,
+    ...(defaultTheme === "dark" ? { defaultTheme } : {}),
     themeSwitchStrategy,
     surfaces,
     inks,
@@ -892,6 +947,7 @@ export async function parseContractBoundary(
     contractHash,
     visual: {
       themes,
+      defaultTheme,
       themeSwitchStrategy,
       surfaces,
       inks,

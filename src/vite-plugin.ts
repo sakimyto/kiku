@@ -11,6 +11,7 @@ export interface KikuVitePluginOptions {
   readonly backend?: CompileBackend;
   readonly scope?: string;
   readonly treeShake?: boolean;
+  readonly devInstrumentation?: boolean;
 }
 
 export interface KikuVitePlugin {
@@ -72,12 +73,16 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
     },
 
     resolveId(id) {
-      if (id === VIRTUAL_CSS_ID) return RESOLVED_VIRTUAL_CSS_ID;
+      if (id === VIRTUAL_CSS_ID || id.startsWith(`${VIRTUAL_CSS_ID}?`)) {
+        return RESOLVED_VIRTUAL_CSS_ID;
+      }
       return null;
     },
 
     async load(id) {
-      if (id !== RESOLVED_VIRTUAL_CSS_ID) return null;
+      if (id !== RESOLVED_VIRTUAL_CSS_ID && !id.startsWith(`${RESOLVED_VIRTUAL_CSS_ID}?`)) {
+        return null;
+      }
       const contract = await ensureContract();
       const allUtilities = new Set<string>();
       for (const set of usedByFile.values()) {
@@ -107,7 +112,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       }
       const contract = await ensureContract();
       const res = transformSource(code, cleanId, contract, {
-        devInstrumentation: isDev,
+        devInstrumentation: options.devInstrumentation ?? isDev,
         cwd: rootDir,
       });
       usedByFile.set(cleanId, new Set(res.usedUtilities));

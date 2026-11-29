@@ -136,6 +136,11 @@ export function parseCssColor(raw: string): NormalizedColor {
       r = parseInt(hex[0]! + hex[0]!, 16);
       g = parseInt(hex[1]! + hex[1]!, 16);
       b = parseInt(hex[2]! + hex[2]!, 16);
+    } else if (hex.length === 4) {
+      r = parseInt(hex[0]! + hex[0]!, 16);
+      g = parseInt(hex[1]! + hex[1]!, 16);
+      b = parseInt(hex[2]! + hex[2]!, 16);
+      a = parseInt(hex[3]! + hex[3]!, 16) / 255;
     } else if (hex.length === 6) {
       r = parseInt(hex.slice(0, 2), 16);
       g = parseInt(hex.slice(2, 4), 16);
@@ -171,6 +176,50 @@ export function parseCssColor(raw: string): NormalizedColor {
         : Number(rgbMatch[4]);
     }
     const rgba: RgbaColor = { r, g, b, a: clamp(a, 0, 1) };
+    return {
+      raw: raw.trim(),
+      rgba,
+      oklch: rgbaToOklch(rgba),
+      relativeLuminance: relativeLuminance(rgba),
+    };
+  }
+
+  const hslMatch = mapped.match(
+    /^hsla?\(\s*(-?[\d.]+)(deg|rad|grad|turn)?\s*[,\s]\s*([\d.]+)%\s*[,\s]\s*([\d.]+)%(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/
+  );
+  if (hslMatch) {
+    let h = Number(hslMatch[1]);
+    const unit = hslMatch[2];
+    if (unit === "rad") h = (h * 180) / Math.PI;
+    else if (unit === "grad") h = h * 0.9;
+    else if (unit === "turn") h = h * 360;
+    h = ((h % 360) + 360) % 360;
+    const s = clamp(Number(hslMatch[3]) / 100, 0, 1);
+    const l = clamp(Number(hslMatch[4]) / 100, 0, 1);
+    let a = 1;
+    if (hslMatch[5]) {
+      a = hslMatch[5].endsWith("%")
+        ? Number(hslMatch[5].slice(0, -1)) / 100
+        : Number(hslMatch[5]);
+    }
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = l - c / 2;
+    let r1 = 0;
+    let g1 = 0;
+    let b1 = 0;
+    if (h < 60) [r1, g1, b1] = [c, x, 0];
+    else if (h < 120) [r1, g1, b1] = [x, c, 0];
+    else if (h < 180) [r1, g1, b1] = [0, c, x];
+    else if (h < 240) [r1, g1, b1] = [0, x, c];
+    else if (h < 300) [r1, g1, b1] = [x, 0, c];
+    else [r1, g1, b1] = [c, 0, x];
+    const rgba: RgbaColor = {
+      r: Math.round(clamp((r1 + m) * 255, 0, 255)),
+      g: Math.round(clamp((g1 + m) * 255, 0, 255)),
+      b: Math.round(clamp((b1 + m) * 255, 0, 255)),
+      a: clamp(a, 0, 1),
+    };
     return {
       raw: raw.trim(),
       rgba,

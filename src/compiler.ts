@@ -859,6 +859,15 @@ function buildSelectorForState(
       } else {
         ancestorPrefix += ".dark ";
       }
+    } else if (v === "light") {
+      hasStateVariant = true;
+      if (contract.visual.themeSwitchStrategy === "media") {
+        atRules.push("@media (prefers-color-scheme: light)");
+      } else if (contract.visual.themeSwitchStrategy === "data-theme") {
+        ancestorPrefix += '[data-theme="light"] ';
+      } else {
+        ancestorPrefix += ".light ";
+      }
     } else if (v === "rtl") {
       hasStateVariant = true;
       ancestorPrefix += '[dir="rtl"] ';
@@ -1019,37 +1028,41 @@ function wrapAtRules(rule: string, atRules: readonly string[]): string {
 }
 
 function emitTokenVariables(contract: CompiledContract, scope?: string): string {
-  const lightVars: string[] = ["  color-scheme: light;"];
+  const baseTheme: "light" | "dark" = contract.visual.defaultTheme ?? "light";
+  const rootVars: string[] = [`  color-scheme: ${baseTheme};`];
 
   for (const [k, map] of Object.entries(contract.visual.surfaces)) {
-    if (map["light"]) lightVars.push(`  --kiku-surface-${k}: ${map["light"].raw};`);
+    const val = map[baseTheme] ?? map["light"];
+    if (val) rootVars.push(`  --kiku-surface-${k}: ${val.raw};`);
   }
   for (const [k, map] of Object.entries(contract.visual.inks)) {
-    if (map["light"]) lightVars.push(`  --kiku-ink-${k}: ${map["light"].raw};`);
+    const val = map[baseTheme] ?? map["light"];
+    if (val) rootVars.push(`  --kiku-ink-${k}: ${val.raw};`);
   }
   for (const [k, map] of Object.entries(contract.visual.borders)) {
-    if (map["light"]) lightVars.push(`  --kiku-border-${k}: ${map["light"].raw};`);
+    const val = map[baseTheme] ?? map["light"];
+    if (val) rootVars.push(`  --kiku-border-${k}: ${val.raw};`);
   }
   for (const [k, px] of Object.entries(contract.visual.space)) {
-    lightVars.push(`  --kiku-space-${k}: ${px}px;`);
+    rootVars.push(`  --kiku-space-${k}: ${px}px;`);
   }
   for (const [k, px] of Object.entries(contract.visual.radius)) {
-    lightVars.push(`  --kiku-radius-${k}: ${px}px;`);
+    rootVars.push(`  --kiku-radius-${k}: ${px}px;`);
   }
   contract.layers.order.forEach((layer, idx) => {
-    lightVars.push(`  --kiku-layer-${layer}: ${(idx + 1) * 10};`);
+    rootVars.push(`  --kiku-layer-${layer}: ${(idx + 1) * 10};`);
   });
   for (const [k, m] of Object.entries(contract.motion.tokens)) {
-    lightVars.push(`  --kiku-motion-${k}-duration: ${m.durationMs}ms;`);
-    lightVars.push(`  --kiku-motion-${k}-easing: cubic-bezier(${m.easing.join(", ")});`);
+    rootVars.push(`  --kiku-motion-${k}-duration: ${m.durationMs}ms;`);
+    rootVars.push(`  --kiku-motion-${k}-easing: cubic-bezier(${m.easing.join(", ")});`);
   }
 
   const chunks: string[] = [];
   const rootSel = scope ? `:root, ${scope}` : ":root";
-  chunks.push(`${rootSel} {\n${lightVars.join("\n")}\n}`);
+  chunks.push(`${rootSel} {\n${rootVars.join("\n")}\n}`);
 
   for (const theme of contract.visual.themes) {
-    if (theme === "light") continue;
+    if (theme === baseTheme) continue;
     const themeVars: string[] = [];
     for (const [k, map] of Object.entries(contract.visual.surfaces)) {
       if (map[theme]) themeVars.push(`  --kiku-surface-${k}: ${map[theme]!.raw};`);
@@ -1062,16 +1075,16 @@ function emitTokenVariables(contract: CompiledContract, scope?: string): string 
     }
     if (themeVars.length === 0) continue;
 
-    if (theme === "dark") {
-      const darkThemeVars = ["  color-scheme: dark;", ...themeVars];
+    if (theme === "dark" || theme === "light") {
+      const schemeVars = [`  color-scheme: ${theme};`, ...themeVars];
       if (contract.visual.themeSwitchStrategy === "media") {
         chunks.push(
-          `@media (prefers-color-scheme: dark) {\n  :root {\n${darkThemeVars.map((l) => "  " + l).join("\n")}\n  }\n}`
+          `@media (prefers-color-scheme: ${theme}) {\n  :root {\n${schemeVars.map((l) => "  " + l).join("\n")}\n  }\n}`
         );
       } else if (contract.visual.themeSwitchStrategy === "data-theme") {
-        chunks.push(`[data-theme="dark"] {\n${darkThemeVars.join("\n")}\n}`);
+        chunks.push(`[data-theme="${theme}"] {\n${schemeVars.join("\n")}\n}`);
       } else {
-        chunks.push(`.dark {\n${darkThemeVars.join("\n")}\n}`);
+        chunks.push(`.${theme} {\n${schemeVars.join("\n")}\n}`);
       }
     } else if (theme === "high-contrast" && contract.visual.themeSwitchStrategy === "media") {
       chunks.push(
@@ -1742,8 +1755,41 @@ function collectLiterals(expr: ts.Expression): string[] | null {
 }
 
 function collectPossibleLiterals(expr: ts.Expression): string[] {
+  if (ts.isParenthesizedExpression(expr)) {
+    return collectPossibleLiterals(expr.expression);
+  }
   if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
     return expr.text.split(/\s+/).filter(Boolean);
+  }
+  if (ts.isTemplateExpression(expr)) {
+    const out = expr.head.text.split(/\s+/).filter(Boolean);
+    for (const span of expr.templateSpans) {
+      out.push(...collectPossibleLiterals(span.expression));
+      out.push(...span.literal.text.split(/\s+/).filter(Boolean));
+    }
+    return out;
+  }
+  if (ts.isBinaryExpression(expr)) {
+    const op = expr.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      return collectPossibleLiterals(expr.right);
+    }
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
+      return [...collectPossibleLiterals(expr.left), ...collectPossibleLiterals(expr.right)];
+    }
+  }
+  if (ts.isObjectLiteralExpression(expr)) {
+    const out: string[] = [];
+    for (const prop of expr.properties) {
+      if (ts.isPropertyAssignment(prop)) {
+        if (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name)) {
+          out.push(...prop.name.text.split(/\s+/).filter(Boolean));
+        } else if (ts.isIdentifier(prop.name)) {
+          out.push(prop.name.text);
+        }
+      }
+    }
+    return out;
   }
   if (ts.isArrayLiteralExpression(expr)) {
     const out: string[] = [];
@@ -1757,6 +1803,15 @@ function collectPossibleLiterals(expr: ts.Expression): string[] {
       ...collectPossibleLiterals(expr.whenTrue),
       ...collectPossibleLiterals(expr.whenFalse),
     ];
+  }
+  if (
+    ts.isCallExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    ["cn", "clsx", "cx", "twMerge", "classNames", "classnames"].includes(expr.expression.text)
+  ) {
+    const out: string[] = [];
+    for (const arg of expr.arguments) out.push(...collectPossibleLiterals(arg));
+    return out;
   }
   return [];
 }
@@ -1912,24 +1967,36 @@ export function transformSource(
       }
     }
 
-    // 3. Dev-only AST instrumentation: data-kiku-src="rel/path:line"
+    // 3. Dev-only AST instrumentation: data-kiku-src="rel/path:line" (intrinsic HTML elements only; never React.Fragment/Providers)
     if (devInstrumentation && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
-      let alreadyHasSrc = false;
-      for (const prop of node.attributes.properties) {
-        if (ts.isJsxAttribute(prop) && ts.isIdentifier(prop.name) && prop.name.text === "data-kiku-src") {
-          alreadyHasSrc = true;
-          break;
+      const rawTag = node.tagName.getText(sf);
+      const isIntrinsicHtmlTag =
+        /^[a-z][a-z0-9-]*$/.test(rawTag) &&
+        rawTag !== "html" &&
+        rawTag !== "head" &&
+        rawTag !== "meta" &&
+        rawTag !== "title" &&
+        rawTag !== "link" &&
+        rawTag !== "script" &&
+        rawTag !== "style";
+      if (isIntrinsicHtmlTag) {
+        let alreadyHasSrc = false;
+        for (const prop of node.attributes.properties) {
+          if (ts.isJsxAttribute(prop) && ts.isIdentifier(prop.name) && prop.name.text === "data-kiku-src") {
+            alreadyHasSrc = true;
+            break;
+          }
         }
-      }
-      if (!alreadyHasSrc) {
-        const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-        const insertPos = node.tagName.getEnd();
-        edits.push({
-          start: insertPos,
-          end: insertPos,
-          text: ` data-kiku-src="${relFile}:${pos.line + 1}"`,
-        });
-        instrumentedElements++;
+        if (!alreadyHasSrc) {
+          const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+          const insertPos = node.tagName.getEnd();
+          edits.push({
+            start: insertPos,
+            end: insertPos,
+            text: ` data-kiku-src="${relFile}:${pos.line + 1}"`,
+          });
+          instrumentedElements++;
+        }
       }
     }
 

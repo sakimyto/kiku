@@ -16,6 +16,7 @@ export interface ThemeTargetElement {
 
 export interface ThemeControllerOptions {
   readonly strategy?: ThemeSwitchStrategy;
+  readonly baseTheme?: "light" | "dark";
   readonly storageKey?: string;
   readonly themes?: readonly string[];
   readonly defaultTheme?: ThemeMode;
@@ -74,10 +75,12 @@ function applyThemeToElement(
   el: ThemeTargetElement | null,
   resolved: string,
   strategy: ThemeSwitchStrategy,
+  baseTheme: "light" | "dark",
   knownCustomThemes: ReadonlySet<string>
 ): void {
   if (!el) return;
   el.classList.remove("dark");
+  if (baseTheme === "dark") el.classList.remove("light");
   for (const custom of knownCustomThemes) {
     el.classList.remove(`theme-${custom}`);
   }
@@ -92,8 +95,12 @@ function applyThemeToElement(
   if (strategy === "data-theme") {
     el.setAttribute("data-theme", resolved);
   } else {
-    if (strategy === "class" && resolved === "dark") {
-      el.classList.add("dark");
+    if (strategy === "class") {
+      if (baseTheme === "dark" && resolved === "light") {
+        el.classList.add("light");
+      } else if (baseTheme === "light" && resolved === "dark") {
+        el.classList.add("dark");
+      }
     }
     if (resolved !== "light" && resolved !== "dark") {
       el.classList.add(`theme-${resolved}`);
@@ -111,6 +118,7 @@ function applyThemeToElement(
 /** Create an SSR-safe zero-dependency theme controller synced with localStorage and prefers-color-scheme. */
 export function createThemeController(options: ThemeControllerOptions = {}): ThemeController {
   const strategy: ThemeSwitchStrategy = options.strategy ?? "class";
+  const baseTheme: "light" | "dark" = options.baseTheme ?? "light";
   const storageKey = options.storageKey ?? "kiku-theme";
   const defaultTheme: ThemeMode = options.defaultTheme ?? "system";
   const themes = Array.from(
@@ -145,7 +153,7 @@ export function createThemeController(options: ThemeControllerOptions = {}): The
     if (resolvedTheme !== "light" && resolvedTheme !== "dark") {
       knownCustomThemes.add(resolvedTheme);
     }
-    applyThemeToElement(getTarget(), resolvedTheme, strategy, knownCustomThemes);
+    applyThemeToElement(getTarget(), resolvedTheme, strategy, baseTheme, knownCustomThemes);
   };
 
   syncDom();
@@ -217,12 +225,17 @@ export function createThemeController(options: ThemeControllerOptions = {}): The
 /** Generate a tiny (<600B) synchronous inline <head> init script to eliminate dark-mode FOUC before first paint. */
 export function getThemeInitScript(options?: {
   strategy?: ThemeSwitchStrategy;
+  baseTheme?: "light" | "dark";
   storageKey?: string;
   defaultTheme?: ThemeMode;
 }): string {
   const strategy = options?.strategy ?? "class";
+  const baseTheme = options?.baseTheme ?? "light";
   const storageKey = options?.storageKey ?? "kiku-theme";
   const defaultTheme = options?.defaultTheme ?? "system";
   const lit = (s: string) => JSON.stringify(s).replace(/</g, "\\u003c");
+  if (baseTheme === "dark") {
+    return `(function(){try{var k=${lit(storageKey)},d=${lit(defaultTheme)},s=${lit(strategy)},t=localStorage.getItem(k)||d,r=t==="system"?(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"):t,e=document.documentElement;e.classList.remove("dark","light");if(s==="data-theme")e.setAttribute("data-theme",r);else{if(s==="class"&&r==="light")e.classList.add("light");if(r!=="light"&&r!=="dark"){e.classList.add("theme-"+r);e.setAttribute("data-theme",r)}else e.removeAttribute("data-theme")}e.style.colorScheme=r==="dark"?"dark":"light"}catch(_){}})();`;
+  }
   return `(function(){try{var k=${lit(storageKey)},d=${lit(defaultTheme)},s=${lit(strategy)},t=localStorage.getItem(k)||d,r=t==="system"?(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"):t,e=document.documentElement;e.classList.remove("dark");if(s==="data-theme")e.setAttribute("data-theme",r);else{if(s==="class"&&r==="dark")e.classList.add("dark");if(r!=="light"&&r!=="dark"){e.classList.add("theme-"+r);e.setAttribute("data-theme",r)}else e.removeAttribute("data-theme")}e.style.colorScheme=r==="dark"?"dark":"light"}catch(_){}})();`;
 }

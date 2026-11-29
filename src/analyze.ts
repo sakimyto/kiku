@@ -84,8 +84,43 @@ function extractJsxClassMetadata(
   expr: ts.Expression
 ): { classes: string[]; kikuRole?: string } {
   const classes: string[] = [];
+  if (ts.isParenthesizedExpression(expr)) {
+    return extractJsxClassMetadata(expr.expression);
+  }
   if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
     classes.push(...expr.text.split(/\s+/).filter(Boolean));
+    return { classes };
+  }
+  if (ts.isTemplateExpression(expr)) {
+    classes.push(...expr.head.text.split(/\s+/).filter(Boolean));
+    for (const span of expr.templateSpans) {
+      classes.push(...extractJsxClassMetadata(span.expression).classes);
+      classes.push(...span.literal.text.split(/\s+/).filter(Boolean));
+    }
+    return { classes };
+  }
+  if (ts.isBinaryExpression(expr)) {
+    const op = expr.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      classes.push(...extractJsxClassMetadata(expr.right).classes);
+      return { classes };
+    }
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
+      classes.push(...extractJsxClassMetadata(expr.left).classes);
+      classes.push(...extractJsxClassMetadata(expr.right).classes);
+      return { classes };
+    }
+  }
+  if (ts.isObjectLiteralExpression(expr)) {
+    for (const prop of expr.properties) {
+      if (ts.isPropertyAssignment(prop)) {
+        if (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name)) {
+          classes.push(...prop.name.text.split(/\s+/).filter(Boolean));
+        } else if (ts.isIdentifier(prop.name)) {
+          classes.push(prop.name.text);
+        }
+      }
+    }
     return { classes };
   }
   if (ts.isArrayLiteralExpression(expr)) {
@@ -97,6 +132,16 @@ function extractJsxClassMetadata(
   if (ts.isConditionalExpression(expr)) {
     classes.push(...extractJsxClassMetadata(expr.whenTrue).classes);
     classes.push(...extractJsxClassMetadata(expr.whenFalse).classes);
+    return { classes };
+  }
+  if (
+    ts.isCallExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    ["cn", "clsx", "cx", "twMerge", "classNames", "classnames"].includes(expr.expression.text)
+  ) {
+    for (const arg of expr.arguments) {
+      classes.push(...extractJsxClassMetadata(arg).classes);
+    }
     return { classes };
   }
   if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression) && expr.expression.text === "kiku") {

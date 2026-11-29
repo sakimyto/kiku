@@ -2,34 +2,38 @@ import type { CompiledContract } from "./types.ts";
 
 /** Export a compiled contract to Tailwind CSS v4 `@theme` + multi-theme stylesheet format. */
 export function exportTailwindV4ThemeCss(contract: CompiledContract): string {
-  const lightVars: string[] = ["  --color-*: initial;"];
+  const baseTheme: "light" | "dark" = contract.visual.defaultTheme ?? "light";
+  const baseVars: string[] = ["  --color-*: initial;"];
 
   for (const [k, map] of Object.entries(contract.visual.surfaces)) {
-    if (map["light"]) lightVars.push(`  --color-surface-${k}: ${map["light"].raw};`);
+    const val = map[baseTheme] ?? map["light"];
+    if (val) baseVars.push(`  --color-surface-${k}: ${val.raw};`);
   }
   for (const [k, map] of Object.entries(contract.visual.inks)) {
-    if (map["light"]) lightVars.push(`  --color-ink-${k}: ${map["light"].raw};`);
+    const val = map[baseTheme] ?? map["light"];
+    if (val) baseVars.push(`  --color-ink-${k}: ${val.raw};`);
   }
   for (const [k, map] of Object.entries(contract.visual.borders)) {
-    if (map["light"]) lightVars.push(`  --color-border-${k}: ${map["light"].raw};`);
+    const val = map[baseTheme] ?? map["light"];
+    if (val) baseVars.push(`  --color-border-${k}: ${val.raw};`);
   }
   for (const [k, px] of Object.entries(contract.visual.space)) {
-    lightVars.push(`  --spacing-${k}: ${px}px;`);
+    baseVars.push(`  --spacing-${k}: ${px}px;`);
   }
   for (const [k, px] of Object.entries(contract.visual.radius)) {
-    lightVars.push(`  --radius-${k}: ${px}px;`);
+    baseVars.push(`  --radius-${k}: ${px}px;`);
   }
   for (const [k, info] of Object.entries(contract.visual.typeScale)) {
-    lightVars.push(`  --text-${k}: ${info.fontSizePx}px;`);
+    baseVars.push(`  --text-${k}: ${info.fontSizePx}px;`);
   }
 
   const chunks: string[] = [
     '@import "tailwindcss";',
-    `@theme {\n${lightVars.join("\n")}\n}`,
+    `@theme {\n${baseVars.join("\n")}\n}`,
   ];
 
   for (const theme of contract.visual.themes) {
-    if (theme === "light") continue;
+    if (theme === baseTheme) continue;
     const vars: string[] = [];
     for (const [k, map] of Object.entries(contract.visual.surfaces)) {
       if (map[theme]) vars.push(`  --color-surface-${k}: ${map[theme]!.raw};`);
@@ -42,15 +46,15 @@ export function exportTailwindV4ThemeCss(contract: CompiledContract): string {
     }
     if (vars.length === 0) continue;
 
-    if (theme === "dark") {
+    if (theme === "dark" || theme === "light") {
       if (contract.visual.themeSwitchStrategy === "media") {
         chunks.push(
-          `@media (prefers-color-scheme: dark) {\n  :root {\n${vars.map((v) => "  " + v).join("\n")}\n  }\n}`
+          `@media (prefers-color-scheme: ${theme}) {\n  :root {\n${vars.map((v) => "  " + v).join("\n")}\n  }\n}`
         );
       } else if (contract.visual.themeSwitchStrategy === "data-theme") {
-        chunks.push(`[data-theme="dark"] {\n${vars.join("\n")}\n}`);
+        chunks.push(`[data-theme="${theme}"] {\n${vars.join("\n")}\n}`);
       } else {
-        chunks.push(`.dark {\n${vars.join("\n")}\n}`);
+        chunks.push(`.${theme} {\n${vars.join("\n")}\n}`);
       }
     } else {
       chunks.push(`[data-theme="${theme}"] {\n${vars.join("\n")}\n}`);
@@ -105,33 +109,37 @@ export function exportTypeScriptTokens(contract: CompiledContract): string {
 
 /** Export CSS custom properties only (`:root`, dark, custom themes, `color-scheme`) with zero reset/roles/utilities. */
 export function exportCssVariablesOnly(contract: CompiledContract): string {
-  const lightVars: string[] = ["  color-scheme: light;"];
+  const baseTheme: "light" | "dark" = contract.visual.defaultTheme ?? "light";
+  const baseVars: string[] = [`  color-scheme: ${baseTheme};`];
   for (const [k, map] of Object.entries(contract.visual.surfaces)) {
-    if (map["light"]) lightVars.push(`  --kiku-surface-${k}: ${map["light"].raw};`);
+    const val = map[baseTheme] ?? map["light"];
+    if (val) baseVars.push(`  --kiku-surface-${k}: ${val.raw};`);
   }
   for (const [k, map] of Object.entries(contract.visual.inks)) {
-    if (map["light"]) lightVars.push(`  --kiku-ink-${k}: ${map["light"].raw};`);
+    const val = map[baseTheme] ?? map["light"];
+    if (val) baseVars.push(`  --kiku-ink-${k}: ${val.raw};`);
   }
   for (const [k, map] of Object.entries(contract.visual.borders)) {
-    if (map["light"]) lightVars.push(`  --kiku-border-${k}: ${map["light"].raw};`);
+    const val = map[baseTheme] ?? map["light"];
+    if (val) baseVars.push(`  --kiku-border-${k}: ${val.raw};`);
   }
   for (const [k, px] of Object.entries(contract.visual.space)) {
-    lightVars.push(`  --kiku-space-${k}: ${px}px;`);
+    baseVars.push(`  --kiku-space-${k}: ${px}px;`);
   }
   for (const [k, px] of Object.entries(contract.visual.radius)) {
-    lightVars.push(`  --kiku-radius-${k}: ${px}px;`);
+    baseVars.push(`  --kiku-radius-${k}: ${px}px;`);
   }
   contract.layers.order.forEach((layer, idx) => {
-    lightVars.push(`  --kiku-layer-${layer}: ${(idx + 1) * 10};`);
+    baseVars.push(`  --kiku-layer-${layer}: ${(idx + 1) * 10};`);
   });
   for (const [k, m] of Object.entries(contract.motion.tokens)) {
-    lightVars.push(`  --kiku-motion-${k}-duration: ${m.durationMs}ms;`);
-    lightVars.push(`  --kiku-motion-${k}-easing: cubic-bezier(${m.easing.join(", ")});`);
+    baseVars.push(`  --kiku-motion-${k}-duration: ${m.durationMs}ms;`);
+    baseVars.push(`  --kiku-motion-${k}-easing: cubic-bezier(${m.easing.join(", ")});`);
   }
 
-  const chunks: string[] = [`:root {\n${lightVars.join("\n")}\n}`];
+  const chunks: string[] = [`:root {\n${baseVars.join("\n")}\n}`];
   for (const theme of contract.visual.themes) {
-    if (theme === "light") continue;
+    if (theme === baseTheme) continue;
     const themeVars: string[] = [];
     for (const [k, map] of Object.entries(contract.visual.surfaces)) {
       if (map[theme]) themeVars.push(`  --kiku-surface-${k}: ${map[theme]!.raw};`);
@@ -144,16 +152,16 @@ export function exportCssVariablesOnly(contract: CompiledContract): string {
     }
     if (themeVars.length === 0) continue;
 
-    if (theme === "dark") {
-      const darkVars = ["  color-scheme: dark;", ...themeVars];
+    if (theme === "dark" || theme === "light") {
+      const schemeVars = [`  color-scheme: ${theme};`, ...themeVars];
       if (contract.visual.themeSwitchStrategy === "media") {
         chunks.push(
-          `@media (prefers-color-scheme: dark) {\n  :root {\n${darkVars.map((l) => "  " + l).join("\n")}\n  }\n}`
+          `@media (prefers-color-scheme: ${theme}) {\n  :root {\n${schemeVars.map((l) => "  " + l).join("\n")}\n  }\n}`
         );
       } else if (contract.visual.themeSwitchStrategy === "data-theme") {
-        chunks.push(`[data-theme="dark"] {\n${darkVars.join("\n")}\n}`);
+        chunks.push(`[data-theme="${theme}"] {\n${schemeVars.join("\n")}\n}`);
       } else {
-        chunks.push(`.dark {\n${darkVars.join("\n")}\n}`);
+        chunks.push(`.${theme} {\n${schemeVars.join("\n")}\n}`);
       }
     } else if (theme === "high-contrast" && contract.visual.themeSwitchStrategy === "media") {
       chunks.push(

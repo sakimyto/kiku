@@ -617,7 +617,7 @@ export async function handleLspMessage(
         jsonrpc: "2.0",
         id,
         result: {
-          serverInfo: { name: "kiku-lsp", version: "1.0.0" },
+          serverInfo: { name: "kiku-lsp", version: "1.1.0" },
           capabilities: {
             textDocumentSync: {
               openClose: true,

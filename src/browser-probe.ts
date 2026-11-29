@@ -5,16 +5,82 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 (() => {
   if (window.__kikuProbe) return;
 
+  let _colorCanvasCtx = null;
+  function resolveColorViaCanvas(str) {
+    try {
+      if (!_colorCanvasCtx) {
+        const c = document.createElement("canvas");
+        c.width = 1;
+        c.height = 1;
+        _colorCanvasCtx = c.getContext("2d", { willReadFrequently: true });
+      }
+      if (!_colorCanvasCtx) return null;
+      _colorCanvasCtx.clearRect(0, 0, 1, 1);
+      _colorCanvasCtx.fillStyle = "rgba(0, 0, 0, 0)";
+      _colorCanvasCtx.fillStyle = str;
+      _colorCanvasCtx.fillRect(0, 0, 1, 1);
+      const d = _colorCanvasCtx.getImageData(0, 0, 1, 1).data;
+      return { r: d[0], g: d[1], b: d[2], a: d[3] / 255 };
+    } catch {
+      return null;
+    }
+  }
+
+  function linearToSrgb255(c) {
+    const clamped = Math.min(1, Math.max(0, c));
+    const v = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+    return Math.round(Math.min(1, Math.max(0, v)) * 255);
+  }
+
   function parseRgba(str) {
     if (!str || str === "transparent") return { r: 0, g: 0, b: 0, a: 0 };
-    const m = str.match(/rgba?\\(\\s*([\\d.]+)[,\\s]+([\\d.]+)[,\\s]+([\\d.]+)(?:[,/\\s]+([\\d.]+))?\\s*\\)/);
-    if (!m) return null;
-    return {
-      r: Number(m[1]),
-      g: Number(m[2]),
-      b: Number(m[3]),
-      a: m[4] !== undefined ? Number(m[4]) : 1,
-    };
+    const m = str.match(/^rgba?\\(\\s*([\\d.]+)[,\\s]+([\\d.]+)[,\\s]+([\\d.]+)(?:[,/\\s]+([\\d.]+%?))?\\s*\\)$/);
+    if (m) {
+      let a = 1;
+      if (m[4] !== undefined) {
+        a = m[4].endsWith("%") ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
+      }
+      return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: Math.min(1, Math.max(0, a)) };
+    }
+    const srgb = str.match(/^color\\(\\s*srgb\\s+(-?[\\d.]+)\\s+(-?[\\d.]+)\\s+(-?[\\d.]+)(?:\\s*\\/\\s*([\\d.]+%?))?\\s*\\)$/);
+    if (srgb) {
+      let a = 1;
+      if (srgb[4] !== undefined) {
+        a = srgb[4].endsWith("%") ? Number(srgb[4].slice(0, -1)) / 100 : Number(srgb[4]);
+      }
+      return {
+        r: Math.round(Math.min(1, Math.max(0, Number(srgb[1]))) * 255),
+        g: Math.round(Math.min(1, Math.max(0, Number(srgb[2]))) * 255),
+        b: Math.round(Math.min(1, Math.max(0, Number(srgb[3]))) * 255),
+        a: Math.min(1, Math.max(0, a)),
+      };
+    }
+    const ok = str.match(/^oklch\\(\\s*([\\d.]+%?)\\s+([\\d.]+)\\s+([\\d.]+|none)(?:deg)?(?:\\s*\\/\\s*([\\d.]+%?))?\\s*\\)$/);
+    if (ok) {
+      const L = ok[1].endsWith("%") ? Number(ok[1].slice(0, -1)) / 100 : Number(ok[1]);
+      const C = Number(ok[2]);
+      const H = ok[3] === "none" ? 0 : Number(ok[3]);
+      let a = 1;
+      if (ok[4] !== undefined) {
+        a = ok[4].endsWith("%") ? Number(ok[4].slice(0, -1)) / 100 : Number(ok[4]);
+      }
+      const hRad = (H * Math.PI) / 180;
+      const oa = C * Math.cos(hRad);
+      const ob = C * Math.sin(hRad);
+      const l_ = L + 0.3963377774 * oa + 0.2158037573 * ob;
+      const m_ = L - 0.1055613458 * oa - 0.0638541728 * ob;
+      const s_ = L - 0.0894841775 * oa - 1.291485548 * ob;
+      const ll = l_ * l_ * l_;
+      const mm = m_ * m_ * m_;
+      const ss = s_ * s_ * s_;
+      return {
+        r: linearToSrgb255(+4.0767416621 * ll - 3.3077115913 * mm + 0.2309699292 * ss),
+        g: linearToSrgb255(-1.2684380046 * ll + 2.6097574011 * mm - 0.3413193965 * ss),
+        b: linearToSrgb255(-0.0041960863 * ll - 0.7034186147 * mm + 1.707614701 * ss),
+        a: Math.min(1, Math.max(0, a)),
+      };
+    }
+    return resolveColorViaCanvas(str);
   }
 
   function composite(fg, bg) {
@@ -47,8 +113,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function isVisible(el) {
     if (!el || !(el instanceof Element)) return false;
+    const closedDetails = el.closest("details:not([open])");
+    if (closedDetails && closedDetails !== el && !el.closest("summary")) return false;
     const style = getComputedStyle(el);
-    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.contentVisibility === "hidden" ||
+      Number(style.opacity) === 0
+    ) {
+      return false;
+    }
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
     if (rect.width <= 2 && rect.height <= 2 && (style.overflow === "hidden" || style.clip !== "auto")) return false;
@@ -122,13 +197,32 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function getDirectTextRects(el) {
     const rects = [];
+    const st = getComputedStyle(el);
+    const clipsSelf =
+      st.overflow !== "visible" ||
+      st.overflowX !== "visible" ||
+      st.overflowY !== "visible" ||
+      (st.webkitLineClamp && st.webkitLineClamp !== "none");
+    const clipBox = clipsSelf ? el.getBoundingClientRect() : null;
     for (const node of el.childNodes) {
       if (node.nodeType === 3 && node.textContent && node.textContent.trim().length > 0) {
         const range = document.createRange();
         range.selectNodeContents(node);
         for (const r of range.getClientRects()) {
-          if (r.width > 1 && r.height > 1) {
-            rects.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
+          let left = r.left;
+          let top = r.top;
+          let right = r.right;
+          let bottom = r.bottom;
+          if (clipBox) {
+            left = Math.max(left, clipBox.left);
+            top = Math.max(top, clipBox.top);
+            right = Math.min(right, clipBox.right);
+            bottom = Math.min(bottom, clipBox.bottom);
+          }
+          const width = right - left;
+          const height = bottom - top;
+          if (width > 1 && height > 1) {
+            rects.push({ left, top, right, bottom, width, height });
           }
         }
       }
@@ -166,11 +260,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function isDistinctCardBox(el) {
     if (!el || !(el instanceof Element)) return false;
     const tag = el.tagName;
-    if (tag === "HTML" || tag === "BODY" || tag === "MAIN" || tag === "HEADER" || tag === "NAV" || tag === "FOOTER") {
+    if (
+      tag === "HTML" ||
+      tag === "BODY" ||
+      tag === "MAIN" ||
+      tag === "HEADER" ||
+      tag === "NAV" ||
+      tag === "FOOTER" ||
+      tag === "BUTTON" ||
+      tag === "INPUT" ||
+      tag === "SELECT" ||
+      tag === "TEXTAREA" ||
+      tag === "SPAN" ||
+      tag === "LABEL" ||
+      tag === "CODE"
+    ) {
       return false;
     }
     if (!isVisible(el)) return false;
     const st = getComputedStyle(el);
+    if (tag === "A" && parseFloat(st.paddingTop) < 8) return false;
     const hasPadding = parseFloat(st.paddingTop) >= 8 || parseFloat(st.paddingLeft) >= 8;
     if (!hasPadding) return false;
     const hasBorder = parseFloat(st.borderTopWidth) >= 1 && st.borderTopStyle !== "none";
@@ -734,11 +843,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       });
     }
 
-    // 2. Viewport clipping
+    // 2. Viewport clipping (for floating overlays check all 4 edges; for in-flow accordions/<details>, vertical scroll is normal flow so check horizontal edges only)
+    let isTopLayerForClip = false;
+    try {
+      isTopLayerForClip = panel.matches(":popover-open") || panel.matches("dialog:modal");
+    } catch {}
+    const isInFlowDisclosure =
+      (panel.tagName === "DETAILS" || kind === "accordion" || Boolean(panel.closest("kiku-accordion"))) &&
+      panelStyle.position !== "fixed" &&
+      panelStyle.position !== "absolute" &&
+      !isTopLayerForClip;
     const clippedRight = Math.round(panelRect.right - window.innerWidth);
     const clippedLeft = Math.round(-panelRect.left);
-    const clippedBottom = Math.round(panelRect.bottom - window.innerHeight);
-    const clippedTop = Math.round(-panelRect.top);
+    const clippedBottom = isInFlowDisclosure ? 0 : Math.round(panelRect.bottom - window.innerHeight);
+    const clippedTop = isInFlowDisclosure ? 0 : Math.round(-panelRect.top);
     const maxClip = Math.max(clippedRight, clippedLeft, clippedBottom, clippedTop);
     if (maxClip > 1) {
       findings.push({
@@ -810,10 +928,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
 
-    // 4. Overlay occlusion
+    // 4. Overlay occlusion (floating overlays only; in-flow <details>/accordion scrolling beneath a sticky header or fixed banner is normal document flow)
     const inset = Math.min(8, panelRect.width / 4, panelRect.height / 4);
-    const samplePoints =
-      panelRect.width < 20 || panelRect.height < 20
+    const samplePoints = isInFlowDisclosure
+      ? []
+      : panelRect.width < 20 || panelRect.height < 20
         ? [[panelRect.left + panelRect.width / 2, panelRect.top + panelRect.height / 2]]
         : [
             [panelRect.left + panelRect.width / 2, panelRect.top + panelRect.height / 2],

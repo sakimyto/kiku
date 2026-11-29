@@ -28,6 +28,7 @@ export interface NormalizedColor {
 
 export interface VisualContract {
   readonly themes: readonly ThemeId[];
+  readonly defaultTheme?: "light" | "dark";
   readonly themeSwitchStrategy: ThemeSwitchStrategy;
   readonly surfaces: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
   readonly inks: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
@@ -400,6 +401,7 @@ export interface EmitCssResult {
 export interface ContractInput {
   readonly $schema?: string;
   readonly extends?: string | ContractInput | readonly (string | ContractInput)[];
+  readonly defaultTheme?: "light" | "dark";
   readonly themeSwitchStrategy?: ThemeSwitchStrategy;
   readonly layers?: readonly string[];
   readonly motion?: {

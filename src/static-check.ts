@@ -25,6 +25,7 @@ interface ElementContext {
   readonly surfaceNestingDepth: number;
   readonly surfaceUnknownReason?: UnknownContrastEntry["reason"];
   readonly display: "block" | "inline" | "flex" | "grid" | "inline-flex" | "inline-grid" | "unknown";
+  readonly childDisplayHint?: ReadonlyMap<string, ElementContext["display"]>;
   readonly position: "static" | "relative" | "absolute" | "fixed" | "sticky";
   readonly clipsOverflow: boolean;
   readonly overflowClipLine: number | null;
@@ -68,8 +69,14 @@ function extractStringValues(expr: ts.Expression): string[] {
   return [];
 }
 
-function extractClassStringsFromExpr(expr: ts.Expression): {
+const CLASS_HELPER_NAMES = new Set(["cn", "clsx", "cx", "twMerge", "classNames", "classnames"]);
+
+function extractClassStringsFromExpr(
+  expr: ts.Expression,
+  inConditional = false
+): {
   classes: string[];
+  conditionalClasses: Set<string>;
   roleCall?: {
     role: string;
     variantsList: Record<string, string>[];
@@ -77,27 +84,106 @@ function extractClassStringsFromExpr(expr: ts.Expression): {
   };
 } {
   const classes: string[] = [];
+  const conditionalClasses = new Set<string>();
+
+  const pushTokens = (raw: string, cond: boolean) => {
+    for (const tok of raw.split(/\s+/).filter(Boolean)) {
+      classes.push(tok);
+      if (cond) conditionalClasses.add(tok);
+    }
+  };
+
+  if (ts.isParenthesizedExpression(expr)) {
+    return extractClassStringsFromExpr(expr.expression, inConditional);
+  }
 
   if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
-    classes.push(...expr.text.split(/\s+/).filter(Boolean));
-    return { classes };
+    pushTokens(expr.text, inConditional);
+    return { classes, conditionalClasses };
+  }
+
+  // Template literal with interpolations: `flex items-center ${cond ? "opacity-100" : "opacity-30"}`
+  if (ts.isTemplateExpression(expr)) {
+    pushTokens(expr.head.text, inConditional);
+    for (const span of expr.templateSpans) {
+      const sub = extractClassStringsFromExpr(span.expression, true);
+      classes.push(...sub.classes);
+      for (const c of sub.conditionalClasses) conditionalClasses.add(c);
+      pushTokens(span.literal.text, inConditional);
+    }
+    return { classes, conditionalClasses };
+  }
+
+  // Logical expressions: cond && "class", a || "fallback", a ?? "fallback"
+  if (ts.isBinaryExpression(expr)) {
+    const op = expr.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      const right = extractClassStringsFromExpr(expr.right, true);
+      classes.push(...right.classes);
+      for (const c of right.conditionalClasses) conditionalClasses.add(c);
+      return { classes, conditionalClasses };
+    }
+    if (
+      op === ts.SyntaxKind.BarBarToken ||
+      op === ts.SyntaxKind.QuestionQuestionToken
+    ) {
+      const left = extractClassStringsFromExpr(expr.left, true);
+      const right = extractClassStringsFromExpr(expr.right, true);
+      classes.push(...left.classes, ...right.classes);
+      for (const c of left.conditionalClasses) conditionalClasses.add(c);
+      for (const c of right.conditionalClasses) conditionalClasses.add(c);
+      return { classes, conditionalClasses };
+    }
+  }
+
+  // Object literal inside class helper: { "flex items-center": isRow }
+  if (ts.isObjectLiteralExpression(expr)) {
+    for (const prop of expr.properties) {
+      if (ts.isPropertyAssignment(prop)) {
+        if (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name)) {
+          pushTokens(prop.name.text, true);
+        } else if (ts.isIdentifier(prop.name)) {
+          pushTokens(prop.name.text, true);
+        }
+      }
+    }
+    return { classes, conditionalClasses };
   }
 
   // Literal array: ["a", "b"]
   if (ts.isArrayLiteralExpression(expr)) {
     for (const el of expr.elements) {
       if (ts.isExpression(el)) {
-        classes.push(...extractClassStringsFromExpr(el).classes);
+        const sub = extractClassStringsFromExpr(el, inConditional);
+        classes.push(...sub.classes);
+        for (const c of sub.conditionalClasses) conditionalClasses.add(c);
       }
     }
-    return { classes };
+    return { classes, conditionalClasses };
   }
 
   // Simple ternary: cond ? "a" : "b"
   if (ts.isConditionalExpression(expr)) {
-    classes.push(...extractClassStringsFromExpr(expr.whenTrue).classes);
-    classes.push(...extractClassStringsFromExpr(expr.whenFalse).classes);
-    return { classes };
+    const t = extractClassStringsFromExpr(expr.whenTrue, true);
+    const f = extractClassStringsFromExpr(expr.whenFalse, true);
+    classes.push(...t.classes, ...f.classes);
+    for (const c of t.conditionalClasses) conditionalClasses.add(c);
+    for (const c of f.conditionalClasses) conditionalClasses.add(c);
+    return { classes, conditionalClasses };
+  }
+
+  // Common class-merging helpers: cn("flex", active && "bg-surface-card", ...)
+  if (
+    ts.isCallExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    CLASS_HELPER_NAMES.has(expr.expression.text)
+  ) {
+    for (const arg of expr.arguments) {
+      const sub = extractClassStringsFromExpr(arg, inConditional);
+      classes.push(...sub.classes);
+      for (const c of sub.conditionalClasses) conditionalClasses.add(c);
+    }
+    return { classes, conditionalClasses };
   }
 
   // Stage 3 zero-runtime typed function: kiku("button", { variant: "primary", size: "md" }, "w-full")
@@ -127,16 +213,19 @@ function extractClassStringsFromExpr(expr: ts.Expression): {
       }
       const extraClasses: string[] = [];
       for (const arg of extraArgs) {
-        extraClasses.push(...extractClassStringsFromExpr(arg).classes);
+        const sub = extractClassStringsFromExpr(arg, inConditional);
+        extraClasses.push(...sub.classes);
+        for (const c of sub.conditionalClasses) conditionalClasses.add(c);
       }
       return {
         classes: extraClasses,
+        conditionalClasses,
         roleCall: { role: roleArg.text, variantsList, extraClasses },
       };
     }
   }
 
-  return { classes };
+  return { classes, conditionalClasses };
 }
 
 function parseStaticColorToken(
@@ -160,14 +249,33 @@ function resolvePropertyGroup(base: string): string | null {
   if (/^px-/.test(base)) return "padding-x";
   if (/^py-/.test(base)) return "padding-y";
   if (/^m-/.test(base)) return "margin";
-  if (/^bg-gradient-/.test(base)) return "background-image";
+  if (/^bg-(?:gradient|linear|radial|conic)-/.test(base) || base === "bg-none") {
+    return "background-image";
+  }
+  if (/^bg-(auto|cover|contain)$/.test(base)) return "background-size";
+  if (/^bg-(bottom|center|left|left-bottom|left-top|right|right-bottom|right-top|top)$/.test(base)) {
+    return "background-position";
+  }
+  if (/^bg-(repeat|no-repeat|repeat-x|repeat-y|repeat-round|repeat-space)$/.test(base)) {
+    return "background-repeat";
+  }
+  if (/^bg-clip-(border|padding|content|text)$/.test(base)) return "background-clip";
+  if (/^bg-origin-(border|padding|content)$/.test(base)) return "background-origin";
+  if (/^bg-(fixed|local|scroll)$/.test(base)) return "background-attachment";
+  if (/^bg-blend-/.test(base)) return "background-blend-mode";
   if (/^bg-/.test(base)) return "background";
   if (/^text-(left|center|right|justify|start|end)$/.test(base)) return "text-align";
   if (/^text-(wrap|nowrap|balance|pretty)$/.test(base)) return "text-wrap";
-  if (/^text-(?:fluid-)?(xs|sm|base|lg|xl|2xl|3xl|4xl)$/.test(base)) return "font-size";
+  if (/^text-(ellipsis|clip)$/.test(base)) return "text-overflow";
+  if (
+    /^text-(?:fluid-)?(xs|sm|base|lg|xl|[2-9]xl)$/.test(base) ||
+    /^text-\[(?:length:|clamp\(|calc\(|min\(|max\(|\d)/.test(base)
+  ) {
+    return "font-size";
+  }
   if (/^text-/.test(base)) return "color";
-  if (/^rounded-t-/.test(base)) return "border-radius-top";
-  if (/^rounded-b-/.test(base)) return "border-radius-bottom";
+  const roundedDir = base.match(/^rounded-(tl|tr|bl|br|ss|se|es|ee|t|b|l|r|s|e)(?:-|$)/);
+  if (roundedDir) return `border-radius-${roundedDir[1]}`;
   if (/^rounded(-|$)/.test(base)) return "border-radius";
   if (/^(block|inline|inline-block|flex|inline-flex|grid|inline-grid|hidden)$/.test(base)) {
     return "display";
@@ -361,6 +469,9 @@ interface ElementInspectionInput {
   readonly parentCtx: ElementContext;
   readonly isCustomComponent: boolean;
   readonly rawClasses: readonly string[];
+  readonly conditionalClasses?: ReadonlySet<string>;
+  readonly inlineStyleDisplay?: ElementContext["display"];
+  readonly inlineStylePosition?: ElementContext["position"];
   readonly roleCall?: {
     readonly role: string;
     readonly variantsList: Record<string, string>[];
@@ -389,6 +500,9 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     parentCtx,
     isCustomComponent,
     rawClasses,
+    conditionalClasses,
+    inlineStyleDisplay,
+    inlineStylePosition,
     roleCall,
     hasAttr,
     getAttrString,
@@ -534,15 +648,32 @@ function checkElement(input: ElementInspectionInput): ElementContext {
   const effectiveCustomComponent = isCustomComponent && !isKikuElHost;
 
   // Determine element's own context
+  const parentIsFlexOrGrid =
+    parentCtx.display === "flex" ||
+    parentCtx.display === "inline-flex" ||
+    parentCtx.display === "grid" ||
+    parentCtx.display === "inline-grid";
+  const inheritedChildDisplay =
+    parentCtx.childDisplayHint?.get(lowerTag) ?? parentCtx.childDisplayHint?.get("*");
   let ownSurface: string | "unknown" = effectiveCustomComponent ? "unknown" : parentCtx.surface;
   let ownSurfaceLine = effectiveCustomComponent ? null : parentCtx.surfaceLine;
   let ownSurfaceNestingDepth = effectiveCustomComponent ? 0 : parentCtx.surfaceNestingDepth;
+  // Per CSS Display Level 3 (Flexbox §4 / Grid §6), direct children of flex/grid containers are automatically blockified.
   let ownDisplay: ElementContext["display"] = effectiveCustomComponent
     ? "unknown"
-    : INLINE_TAGS.has(tagText)
-      ? "inline"
-      : "block";
-  let ownPosition: ElementContext["position"] = "static";
+    : inlineStyleDisplay
+      ? inlineStyleDisplay
+      : inheritedChildDisplay
+        ? inheritedChildDisplay
+        : INLINE_TAGS.has(tagText)
+          ? parentIsFlexOrGrid
+            ? "block"
+            : "inline"
+          : "block";
+  let ownPosition: ElementContext["position"] = inlineStylePosition ?? "static";
+  let hasFloatBlockification = false;
+  let hasConditionalFlexOrGrid = false;
+  const ownChildDisplayHint = new Map<string, ElementContext["display"]>();
   if (parentCtx.insideKikuElement) {
     const preSlot = getAttrString("data-slot");
     if (
@@ -572,9 +703,27 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     ? "cross-component-boundary"
     : (parentCtx.surfaceUnknownReason ?? "cross-component-boundary");
 
-  // Track conflicting utilities within same stateKey
+  // Track conflicting utilities within same stateKey (unconditional tokens only — ternary/&& branches are intentional overrides)
   const seenGroups = new Map<string, string>();
   for (const t of tokens) {
+    // Capture parent arbitrary child-selector display rules like `[&>article]:flex` or `[&>*]:grid`
+    for (const v of t.variants) {
+      const childSel = v.match(/^\[&(?:>|_)([a-zA-Z0-9*_-]+)\]$/);
+      if (childSel) {
+        const targetTag = childSel[1]!.toLowerCase();
+        if (
+          t.base === "flex" ||
+          t.base === "inline-flex" ||
+          t.base === "grid" ||
+          t.base === "inline-grid" ||
+          t.base === "block"
+        ) {
+          ownChildDisplayHint.set(targetTag, t.base);
+        }
+      }
+    }
+
+    if (conditionalClasses?.has(t.raw)) continue;
     const group = resolvePropertyGroup(t.base);
     if (group) {
       const key = `${t.stateKey}::${group}`;
@@ -686,12 +835,28 @@ function checkElement(input: ElementInspectionInput): ElementContext {
 
     if (b === "font-bold" || b === "font-semibold") isBold = true;
 
-    if (b === "flex") ownDisplay = "flex";
-    else if (b === "inline-flex") ownDisplay = "inline-flex";
-    else if (b === "grid") ownDisplay = "grid";
-    else if (b === "inline-grid") ownDisplay = "inline-grid";
-    else if (b === "block" || b === "inline-block") ownDisplay = "block";
-    else if (b === "inline") ownDisplay = "inline";
+    const isCond = Boolean(conditionalClasses?.has(t.raw));
+    if (b === "flex") {
+      if (isCond) hasConditionalFlexOrGrid = true;
+      else ownDisplay = "flex";
+    } else if (b === "inline-flex") {
+      if (isCond) hasConditionalFlexOrGrid = true;
+      else ownDisplay = "inline-flex";
+    } else if (b === "grid") {
+      if (isCond) hasConditionalFlexOrGrid = true;
+      else ownDisplay = "grid";
+    } else if (b === "inline-grid") {
+      if (isCond) hasConditionalFlexOrGrid = true;
+      else ownDisplay = "inline-grid";
+    } else if (b === "block" || b === "inline-block") {
+      if (!isCond) ownDisplay = "block";
+    } else if (b === "inline") {
+      if (!isCond && !parentIsFlexOrGrid) ownDisplay = "inline";
+    }
+
+    if (b === "float-left" || b === "float-right" || b === "float-start" || b === "float-end") {
+      hasFloatBlockification = true;
+    }
 
     if (b === "relative" || b === "absolute" || b === "fixed" || b === "sticky") {
       ownPosition = b;
@@ -701,6 +866,30 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       ownClipsOverflow = true;
       ownClipLine = line;
     }
+  }
+
+  // Per CSS 2.1 §9.7, absolute/fixed positioning and floats automatically blockify inline elements.
+  if (
+    ownDisplay === "inline" &&
+    (ownPosition === "absolute" || ownPosition === "fixed" || hasFloatBlockification)
+  ) {
+    ownDisplay = "block";
+  }
+
+  // Responsive flex/grid variants (e.g. `sm:flex`, `md:grid`) or conditional flex/grid mean display is dynamic for children
+  const hasResponsiveFlexOrGrid = tokens.some(
+    (t) =>
+      t.variants.length > 0 &&
+      (t.base === "flex" || t.base === "inline-flex" || t.base === "grid" || t.base === "inline-grid")
+  );
+  if (
+    (hasConditionalFlexOrGrid || hasResponsiveFlexOrGrid) &&
+    ownDisplay !== "flex" &&
+    ownDisplay !== "inline-flex" &&
+    ownDisplay !== "grid" &&
+    ownDisplay !== "inline-grid"
+  ) {
+    ownDisplay = "unknown";
   }
 
   // 1. Contextual contrast check (same element + same-file direct parent)
@@ -779,7 +968,10 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       ownDisplay !== "inline-flex" &&
       ownDisplay !== "grid" &&
       ownDisplay !== "inline-grid" &&
-      /^(gap|gap-x|gap-y|justify-|items-|content-)/.test(b)
+      ownDisplay !== "unknown" &&
+      /^(gap|gap-x|gap-y|justify-|items-|content-(?:normal|center|start|end|between|around|evenly|baseline|stretch))/.test(
+        b
+      )
     ) {
       diagnostics.push({
         code: "INVALID_CSS_INERT_PROP",
@@ -792,7 +984,11 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       });
     }
 
-    if (ownPosition === "static" && /^(top|right|bottom|left|inset|z-|layer-)/.test(b)) {
+    if (
+      ownPosition === "static" &&
+      (/^(top|right|bottom|left|inset)-/.test(b) ||
+        (!parentIsFlexOrGrid && parentCtx.display !== "unknown" && /^(z-|layer-)/.test(b)))
+    ) {
       diagnostics.push({
         code: "INVALID_CSS_INERT_PROP",
         severity: "error",
@@ -993,6 +1189,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     surfaceNestingDepth: ownSurfaceNestingDepth,
     surfaceUnknownReason,
     display: ownDisplay,
+    ...(ownChildDisplayHint.size > 0 ? { childDisplayHint: ownChildDisplayHint } : {}),
     position: ownPosition,
     clipsOverflow: ownClipsOverflow,
     overflowClipLine: ownClipLine,
@@ -1026,11 +1223,36 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
       surface: contract.visual.surfaces["canvas"] ? "canvas" : "unknown",
       surfaceLine: null,
       surfaceNestingDepth: 0,
-      display: "block",
+      display: "unknown",
       position: "static",
       clipsOverflow: false,
       overflowClipLine: null,
       interactionRole: null,
+    };
+
+    const parseInlineCssStyleString = (
+      styleText: string | undefined
+    ): { display?: ElementContext["display"]; position?: ElementContext["position"] } => {
+      if (!styleText) return {};
+      let display: ElementContext["display"] | undefined;
+      let position: ElementContext["position"] | undefined;
+      const dMatch = styleText.match(/(?:^|;)\s*display\s*:\s*([a-z-]+)/i);
+      if (dMatch) {
+        const v = dMatch[1]!.toLowerCase();
+        if (v === "flex" || v === "inline-flex" || v === "grid" || v === "inline-grid" || v === "block" || v === "inline") {
+          display = v;
+        } else if (v === "inline-block") {
+          display = "block";
+        }
+      }
+      const pMatch = styleText.match(/(?:^|;)\s*position\s*:\s*([a-z-]+)/i);
+      if (pMatch) {
+        const v = pMatch[1]!.toLowerCase();
+        if (v === "static" || v === "relative" || v === "absolute" || v === "fixed" || v === "sticky") {
+          position = v;
+        }
+      }
+      return { display, position };
     };
 
     if (isTemplateFile(filePath)) {
@@ -1040,6 +1262,10 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
         { adapter: DomAdapterKind; role?: InteractionRole; slot?: string }
       >();
       const visitTemplateNode = (node: TemplateElementNode, parentCtx: ElementContext) => {
+        const rawStyle = node.attrs.get("style");
+        const parsedStyle = parseInlineCssStyleString(
+          typeof rawStyle === "string" ? rawStyle : undefined
+        );
         const nextCtx = checkElement({
           tagText: node.tag,
           line: node.line,
@@ -1050,6 +1276,8 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
           parentCtx,
           isCustomComponent: /^[A-Z]/.test(node.tag) || node.tag.includes("-"),
           rawClasses: node.classes,
+          inlineStyleDisplay: parsedStyle.display,
+          inlineStylePosition: parsedStyle.position,
           hasAttr: (name) => node.attrs.has(name),
           getAttrString: (name) => {
             const v = node.attrs.get(name);
@@ -1100,6 +1328,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
 
         const isCustomComponent = /^[A-Z]/.test(tagText);
         let rawClasses: string[] = [];
+        let conditionalClasses: ReadonlySet<string> | undefined;
         let roleCall:
           | { role: string; variantsList: Record<string, string>[]; extraClasses: string[] }
           | undefined;
@@ -1114,7 +1343,58 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
           ) {
             const extracted = extractClassStringsFromExpr(classAttr.initializer.expression);
             rawClasses = extracted.classes;
+            conditionalClasses = extracted.conditionalClasses;
             roleCall = extracted.roleCall;
+          }
+        }
+
+        let inlineStyleDisplay: ElementContext["display"] | undefined;
+        let inlineStylePosition: ElementContext["position"] | undefined;
+        const styleAttr = attrs.get("style");
+        if (styleAttr?.initializer) {
+          if (ts.isStringLiteral(styleAttr.initializer)) {
+            const parsedStyle = parseInlineCssStyleString(styleAttr.initializer.text);
+            inlineStyleDisplay = parsedStyle.display;
+            inlineStylePosition = parsedStyle.position;
+          } else if (
+            ts.isJsxExpression(styleAttr.initializer) &&
+            styleAttr.initializer.expression &&
+            ts.isObjectLiteralExpression(styleAttr.initializer.expression)
+          ) {
+            for (const prop of styleAttr.initializer.expression.properties) {
+              if (!ts.isPropertyAssignment(prop)) continue;
+              const propName = ts.isIdentifier(prop.name)
+                ? prop.name.text
+                : ts.isStringLiteral(prop.name)
+                  ? prop.name.text
+                  : null;
+              const vals = extractStringValues(prop.initializer);
+              const val = vals[0]?.toLowerCase();
+              if (propName === "position" && val) {
+                if (
+                  val === "static" ||
+                  val === "relative" ||
+                  val === "absolute" ||
+                  val === "fixed" ||
+                  val === "sticky"
+                ) {
+                  inlineStylePosition = val;
+                }
+              } else if (propName === "display" && val) {
+                if (
+                  val === "flex" ||
+                  val === "inline-flex" ||
+                  val === "grid" ||
+                  val === "inline-grid" ||
+                  val === "block" ||
+                  val === "inline"
+                ) {
+                  inlineStyleDisplay = val;
+                } else if (val === "inline-block") {
+                  inlineStyleDisplay = "block";
+                }
+              }
+            }
           }
         }
 
@@ -1128,6 +1408,9 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
           parentCtx,
           isCustomComponent,
           rawClasses,
+          conditionalClasses,
+          inlineStyleDisplay,
+          inlineStylePosition,
           roleCall,
           hasAttr: (name) => attrs.has(name),
           getAttrString: (name) => {

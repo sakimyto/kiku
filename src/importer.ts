@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import ts from "typescript";
+import { contrastRatio, parseCssColor } from "./color.ts";
 import { parseContractBoundary } from "./contract.ts";
 import { auditContractMatrix, type ContractMatrixAudit } from "./doctor.ts";
 import { parseDtcgTokens } from "./dtcg.ts";
@@ -78,6 +79,18 @@ function classifyImportedColorName(
   tokenName: string
 ): { bucket: "surfaces" | "inks" | "borders"; key: string } {
   const clean = tokenName.replace(/^color-/, "");
+  if (clean === "bg" || clean === "background") {
+    return { bucket: "surfaces", key: "canvas" };
+  }
+  if (clean === "surface") {
+    return { bucket: "surfaces", key: "card" };
+  }
+  if (clean === "text" || clean === "foreground") {
+    return { bucket: "inks", key: "primary" };
+  }
+  if (clean === "border") {
+    return { bucket: "borders", key: "default" };
+  }
   if (clean.startsWith("surface-")) {
     return { bucket: "surfaces", key: clean.slice("surface-".length) };
   }
@@ -129,6 +142,8 @@ function parsePxOrMs(raw: string, unit: "px" | "ms"): number | null {
 
 function parseCssCustomProperties(cssText: string): {
   themes: string[];
+  defaultTheme: "light" | "dark";
+  themeSwitchStrategy: ThemeSwitchStrategy;
   surfaces: Record<string, Record<string, string>>;
   inks: Record<string, Record<string, string>>;
   borders: Record<string, Record<string, string>>;
@@ -147,35 +162,77 @@ function parseCssCustomProperties(cssText: string): {
   const motionDurationsMs: Record<string, number> = {};
   const themesSet = new Set<string>(["light"]);
 
+  const rawByTheme: Record<string, Record<string, string>> = {};
+  const recordRaw = (theme: string, name: string, value: string) => {
+    rawByTheme[theme] ??= {};
+    rawByTheme[theme]![name] = value;
+  };
+  const resolveVarRef = (theme: string, value: string, depth = 0): string => {
+    if (depth > 4) return value;
+    const m = value.match(/^var\(\s*--([a-zA-Z0-9_-]+)(?:\s*,\s*([^)]+))?\s*\)$/);
+    if (!m) return value;
+    const refName = m[1]!;
+    const fallback = m[2]?.trim();
+    const resolved =
+      rawByTheme[theme]?.[refName] ??
+      rawByTheme["__root"]?.[refName] ??
+      rawByTheme["light"]?.[refName] ??
+      fallback;
+    return resolved ? resolveVarRef(theme, resolved, depth + 1) : value;
+  };
+
+  const isParseableColorValue = (v: string): boolean => {
+    const s = v.trim().toLowerCase();
+    if (!s || s.includes("var(") || s.includes("color-mix(")) return false;
+    return (
+      s === "white" ||
+      s === "black" ||
+      s === "transparent" ||
+      /^#[0-9a-f]{3,8}$/.test(s) ||
+      /^(?:rgb|rgba|hsl|hsla|oklch)\(.+\)$/.test(s)
+    );
+  };
+
   const scanDeclBlock = (block: string, theme: string, collectPrimitives: boolean) => {
-    themesSet.add(theme);
+    if (theme !== "__root") themesSet.add(theme);
     const varRegex = /--([a-zA-Z0-9_-]+)\s*:\s*([^;]+);/g;
+    const entries: Array<[string, string]> = [];
     let m: RegExpExecArray | null;
     while ((m = varRegex.exec(block)) !== null) {
       const name = m[1]!;
       const value = m[2]!.trim();
       if (!value || value === "initial") continue;
+      recordRaw(theme, name, value);
+      entries.push([name, value]);
+    }
+
+    for (const [name, rawVal] of entries) {
+      const value = resolveVarRef(theme, rawVal);
 
       if (name.startsWith("kiku-surface-")) {
+        if (!isParseableColorValue(value)) continue;
         const k = name.slice("kiku-surface-".length);
         surfaces[k] ??= {};
         surfaces[k]![theme] = value;
       } else if (name.startsWith("kiku-ink-")) {
+        if (!isParseableColorValue(value)) continue;
         const k = name.slice("kiku-ink-".length);
         inks[k] ??= {};
         inks[k]![theme] = value;
       } else if (name.startsWith("kiku-border-")) {
+        if (!isParseableColorValue(value)) continue;
         const k = name.slice("kiku-border-".length);
         borders[k] ??= {};
         borders[k]![theme] = value;
       } else if (name.startsWith("color-")) {
+        if (!isParseableColorValue(value)) continue;
         const { bucket, key } = classifyImportedColorName(name);
         const dest = bucket === "surfaces" ? surfaces : bucket === "inks" ? inks : borders;
         dest[key] ??= {};
         dest[key]![theme] = value;
       } else if (
         (name.startsWith("surface-") || name.startsWith("ink-") || name.startsWith("border-")) &&
-        (/^(#|rgb|hsl|oklch|lab|lch|color)/i.test(value))
+        isParseableColorValue(value)
       ) {
         const { bucket, key } = classifyImportedColorName(name);
         const dest = bucket === "surfaces" ? surfaces : bucket === "inks" ? inks : borders;
@@ -205,30 +262,82 @@ function parseCssCustomProperties(cssText: string): {
     }
   };
 
+  let hasClassSwitch = false;
+  let hasDataThemeSwitch = false;
+  let hasMediaSwitch = false;
+  let hasExplicitLightBlock = false;
+  let hasExplicitDarkBlock = false;
+
   for (const m of clean.matchAll(/@theme(?:\s+inline)?\s*\{([\s\S]*?)\}/g)) {
-    scanDeclBlock(m[1]!, "light", true);
+    scanDeclBlock(m[1]!, "__root", true);
   }
   for (const m of clean.matchAll(/:root\s*\{([\s\S]*?)\}/g)) {
-    scanDeclBlock(m[1]!, "light", true);
+    scanDeclBlock(m[1]!, "__root", true);
+  }
+  for (const m of clean.matchAll(
+    /@media\s*\(\s*prefers-color-scheme\s*:\s*light\s*\)\s*\{\s*:root\s*\{([\s\S]*?)\}\s*\}/g
+  )) {
+    hasMediaSwitch = true;
+    hasExplicitLightBlock = true;
+    scanDeclBlock(m[1]!, "light", false);
+  }
+  for (const m of clean.matchAll(
+    /(?:(?:html)?\.light|\[data-theme=["']light["']\])\s*\{([\s\S]*?)\}/g
+  )) {
+    if (m[0].includes("data-theme")) hasDataThemeSwitch = true;
+    else hasClassSwitch = true;
+    hasExplicitLightBlock = true;
+    scanDeclBlock(m[1]!, "light", false);
   }
   for (const m of clean.matchAll(
     /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{\s*:root\s*\{([\s\S]*?)\}\s*\}/g
   )) {
+    hasMediaSwitch = true;
+    hasExplicitDarkBlock = true;
     scanDeclBlock(m[1]!, "dark", false);
   }
-  for (const m of clean.matchAll(/(?:\.dark|\[data-theme=["']dark["']\])\s*\{([\s\S]*?)\}/g)) {
+  for (const m of clean.matchAll(
+    /(?:(?:html)?\.dark|\[data-theme=["']dark["']\])\s*\{([\s\S]*?)\}/g
+  )) {
+    if (m[0].includes("data-theme")) hasDataThemeSwitch = true;
+    else hasClassSwitch = true;
+    hasExplicitDarkBlock = true;
     scanDeclBlock(m[1]!, "dark", false);
   }
   for (const m of clean.matchAll(/\[data-theme=["']([^"']+)["']\]\s*\{([\s\S]*?)\}/g)) {
     const tName = m[1]!;
     if (tName === "light" || tName === "dark") continue;
+    hasDataThemeSwitch = true;
     scanDeclBlock(m[2]!, tName, false);
   }
   for (const m of clean.matchAll(/\.theme-([a-zA-Z0-9_-]+)\s*\{([\s\S]*?)\}/g)) {
     const tName = m[1]!;
     if (tName === "light" || tName === "dark") continue;
+    hasClassSwitch = true;
     scanDeclBlock(m[2]!, tName, false);
   }
+
+  const isDarkDefault = hasExplicitLightBlock && !hasExplicitDarkBlock;
+  const rootThemeTarget = isDarkDefault ? "dark" : "light";
+  if (isDarkDefault) themesSet.add("dark");
+
+  for (const table of [surfaces, inks, borders]) {
+    for (const key of Object.keys(table)) {
+      const map = table[key]!;
+      if (map["__root"] !== undefined) {
+        map[rootThemeTarget] ??= map["__root"];
+        delete map["__root"];
+      }
+    }
+  }
+
+  const themeSwitchStrategy: ThemeSwitchStrategy = hasDataThemeSwitch
+    ? "data-theme"
+    : hasClassSwitch
+      ? "class"
+      : hasMediaSwitch
+        ? "media"
+        : "data-theme";
 
   layerPairs.sort((a, b) => a.order - b.order);
   const seenLayers = new Set<string>();
@@ -242,6 +351,8 @@ function parseCssCustomProperties(cssText: string): {
 
   return {
     themes: Array.from(themesSet),
+    defaultTheme: isDarkDefault ? "dark" : "light",
+    themeSwitchStrategy,
     surfaces,
     inks,
     borders,
@@ -295,10 +406,70 @@ function buildStarterRoles(
   const canvasKey = "canvas" in surfaces ? "canvas" : sKeys[0];
   const accentKey = "accent" in surfaces ? "accent" : canvasKey;
   const primaryInkKey = "primary" in inks ? "primary" : iKeys[0];
-  const onAccentInkKey = "on-accent" in inks ? "on-accent" : primaryInkKey;
   const borderKey = "default" in borders ? "default" : bKeys[0];
 
   if (!canvasKey || !primaryInkKey) return undefined;
+
+  const allThemes = Array.from(
+    new Set([
+      ...Object.values(surfaces).flatMap((m) => Object.keys(m)),
+      ...Object.values(inks).flatMap((m) => Object.keys(m)),
+    ])
+  );
+  if (allThemes.length === 0) allThemes.push("light");
+
+  const minContrastForPair = (sKey: string, iKey: string): number => {
+    const sMap = surfaces[sKey];
+    const iMap = inks[iKey];
+    if (!sMap || !iMap) return 0;
+    const sFallback = sMap["light"] ?? Object.values(sMap)[0];
+    const iFallback = iMap["light"] ?? Object.values(iMap)[0];
+    if (!sFallback || !iFallback) return 0;
+    let minRatio = Infinity;
+    for (const theme of allThemes) {
+      const sRaw = sMap[theme] ?? sFallback;
+      const iRaw = iMap[theme] ?? iFallback;
+      try {
+        const sColor = parseCssColor(sRaw);
+        const iColor = parseCssColor(iRaw);
+        const r = contrastRatio(iColor.rgba, sColor.rgba);
+        if (r < minRatio) minRatio = r;
+      } catch {
+        return 0;
+      }
+    }
+    return Number.isFinite(minRatio) ? minRatio : 0;
+  };
+
+  const findBestInk = (sKey: string, preferred: readonly string[]): { key: string; ratio: number } => {
+    for (const p of preferred) {
+      if (p in inks) {
+        const r = minContrastForPair(sKey, p);
+        if (r >= 4.5) return { key: p, ratio: r };
+      }
+    }
+    let bestKey = primaryInkKey;
+    let bestRatio = -1;
+    for (const k of iKeys) {
+      const r = minContrastForPair(sKey, k);
+      if (r > bestRatio) {
+        bestRatio = r;
+        bestKey = k;
+      }
+    }
+    return { key: bestKey, ratio: bestRatio };
+  };
+
+  const ghostInk = findBestInk(canvasKey, [primaryInkKey]);
+  let primarySurface = canvasKey;
+  let primaryInk = ghostInk.key;
+  if (accentKey) {
+    const accentBest = findBestInk(accentKey, ["on-accent", primaryInkKey]);
+    if (accentBest.ratio >= 4.5) {
+      primarySurface = accentKey;
+      primaryInk = accentBest.key;
+    }
+  }
 
   return {
     button: {
@@ -311,17 +482,17 @@ function buildStarterRoles(
         "focus-visible:outline-none",
       ],
       defaultVariants: {
-        variant: accentKey && onAccentInkKey ? "primary" : "ghost",
+        variant: primarySurface === accentKey && accentKey !== canvasKey ? "primary" : "ghost",
       },
       variants: {
         variant: {
           primary: [
-            `bg-surface-${accentKey ?? canvasKey}`,
-            `text-ink-${onAccentInkKey ?? primaryInkKey}`,
+            `bg-surface-${primarySurface}`,
+            `text-ink-${primaryInk}`,
           ],
           ghost: [
             `bg-surface-${canvasKey}`,
-            `text-ink-${primaryInkKey}`,
+            `text-ink-${ghostInk.key}`,
             ...(borderKey ? [`border-border-${borderKey}`] : []),
           ],
         },
@@ -570,6 +741,7 @@ export async function importDesignTokens(
   let dtcgSpacing: Record<string, number> = {};
   let dtcgRadius: Record<string, number> = {};
   let detectedStrategy: ThemeSwitchStrategy = "data-theme";
+  let detectedDefaultTheme: "light" | "dark" = "light";
 
   if (detectedFormat === "figma-variables") {
     const parsed = parseFigmaVariablesJson(rawContent);
@@ -610,6 +782,8 @@ export async function importDesignTokens(
     dtcgRadius = parsed.radius;
     layers = parsed.layers;
     motionDurationsMs = parsed.motionDurationsMs;
+    detectedStrategy = parsed.themeSwitchStrategy;
+    detectedDefaultTheme = parsed.defaultTheme;
   }
 
   const starterRoles = buildStarterRoles(surfaces, inks, borders);
@@ -627,6 +801,7 @@ export async function importDesignTokens(
 
   const contractInput: ContractInput = {
     $schema: "https://kiku-ui.dev/schemas/kiku.contract.schema.json",
+    ...(detectedDefaultTheme === "dark" ? { defaultTheme: "dark" as const } : {}),
     themeSwitchStrategy: detectedStrategy,
     ...(layers.length > 0 ? { layers } : {}),
     ...(Object.keys(motionTokens).length > 0 ? { motion: { tokens: motionTokens } } : {}),

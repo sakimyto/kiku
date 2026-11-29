@@ -583,68 +583,71 @@ export class KikuOracleEngine {
         }
       }
 
-      // Phase 0a: Dark-mode initial contrast rescan (no full widget re-crawl)
-      if (
-        isPrimary &&
-        !options.targetSelector &&
-        options.contract?.visual.themes.includes("dark" as ThemeId)
-      ) {
-        const strategy = options.contract.visual.themeSwitchStrategy;
-        let hadDarkBefore = false;
-        let prevDataTheme: string | null = null;
-        if (strategy === "media") {
-          await page.emulateMedia({ colorScheme: "dark" });
-        } else {
-          const prev = await page.evaluate((strat) => {
-            const root = document.documentElement;
-            if (strat === "data-theme") {
-              const old = root.getAttribute("data-theme");
-              root.setAttribute("data-theme", "dark");
-              return { hadDark: false, old };
-            }
-            const had = root.classList.contains("dark");
-            root.classList.add("dark");
-            return { hadDark: had, old: null };
-          }, strategy);
-          hadDarkBefore = prev.hadDark;
-          prevDataTheme = prev.old;
-        }
-
-        const darkScan = await page.evaluate(
-          ({ isMobile, normalTextMin, largeTextMin }) => {
-            return window.__kikuProbe.scanGeometry({
-              isMobile,
-              normalTextMin,
-              largeTextMin,
-              contrastOnly: true,
-            });
-          },
-          {
-            isMobile,
-            normalTextMin: options.contract.visual.contrast.normalTextMin,
-            largeTextMin: options.contract.visual.contrast.largeTextMin,
+      // Phase 0a: Alternate-theme initial contrast rescan (dark on light-default apps, light on dark-default apps)
+      if (isPrimary && !options.targetSelector && options.contract) {
+        const baseTheme: "light" | "dark" = options.contract.visual.defaultTheme ?? "light";
+        const altTheme: "light" | "dark" = baseTheme === "dark" ? "light" : "dark";
+        if (options.contract.visual.themes.includes(altTheme as ThemeId)) {
+          const strategy = options.contract.visual.themeSwitchStrategy;
+          let hadClassBefore = false;
+          let prevDataTheme: string | null = null;
+          if (strategy === "media") {
+            await page.emulateMedia({ colorScheme: altTheme });
+          } else {
+            const prev = await page.evaluate(
+              ({ strat, targetTheme }) => {
+                const root = document.documentElement;
+                if (strat === "data-theme") {
+                  const old = root.getAttribute("data-theme");
+                  root.setAttribute("data-theme", targetTheme);
+                  return { hadClass: false, old };
+                }
+                const had = root.classList.contains(targetTheme);
+                root.classList.add(targetTheme);
+                return { hadClass: had, old: null };
+              },
+              { strat: strategy, targetTheme: altTheme }
+            );
+            hadClassBefore = prev.hadClass;
+            prevDataTheme = prev.old;
           }
-        );
 
-        for (const f of darkScan.findings as RawFinding[]) {
-          addFinding(f, vp.label, ["initial", "theme:dark"]);
-        }
-
-        if (strategy === "media") {
-          await page.emulateMedia({ colorScheme: "light" });
-        } else {
-          await page.evaluate(
-            ({ strat, hadDarkBefore, prevDataTheme }) => {
-              const root = document.documentElement;
-              if (strat === "data-theme") {
-                if (prevDataTheme === null) root.removeAttribute("data-theme");
-                else root.setAttribute("data-theme", prevDataTheme);
-              } else if (!hadDarkBefore) {
-                root.classList.remove("dark");
-              }
+          const altScan = await page.evaluate(
+            ({ isMobile, normalTextMin, largeTextMin }) => {
+              return window.__kikuProbe.scanGeometry({
+                isMobile,
+                normalTextMin,
+                largeTextMin,
+                contrastOnly: true,
+              });
             },
-            { strat: strategy, hadDarkBefore, prevDataTheme }
+            {
+              isMobile,
+              normalTextMin: options.contract.visual.contrast.normalTextMin,
+              largeTextMin: options.contract.visual.contrast.largeTextMin,
+            }
           );
+
+          for (const f of altScan.findings as RawFinding[]) {
+            addFinding(f, vp.label, ["initial", `theme:${altTheme}`]);
+          }
+
+          if (strategy === "media") {
+            await page.emulateMedia({ colorScheme: baseTheme });
+          } else {
+            await page.evaluate(
+              ({ strat, targetTheme, hadClassBefore, prevDataTheme }) => {
+                const root = document.documentElement;
+                if (strat === "data-theme") {
+                  if (prevDataTheme === null) root.removeAttribute("data-theme");
+                  else root.setAttribute("data-theme", prevDataTheme);
+                } else if (!hadClassBefore) {
+                  root.classList.remove(targetTheme);
+                }
+              },
+              { strat: strategy, targetTheme: altTheme, hadClassBefore, prevDataTheme }
+            );
+          }
         }
       }
 
