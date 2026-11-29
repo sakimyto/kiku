@@ -13,6 +13,7 @@ export interface KikuPostcssOptions {
   readonly backend?: CompileBackend;
   readonly minify?: boolean;
   readonly scope?: string;
+  readonly treeShake?: boolean;
 }
 
 export interface KikuPostcssProcessResult {
@@ -63,18 +64,22 @@ export async function processCssWithKiku(
   const scanRoots = options.content && options.content.length > 0 ? options.content : [rootDir];
   const files = collectContentFiles(scanRoots);
   const used = new Set<string>();
+  const usedElements = new Set<string>();
 
   for (const f of files) {
     const src = readFileSync(f, "utf8");
     const tr = transformSource(src, f, contract, { devInstrumentation: false, cwd: rootDir });
     for (const u of tr.usedUtilities) used.add(u);
+    for (const el of tr.usedElements) usedElements.add(el);
   }
 
   const emitted = emitContractCss(contract, {
     backend: options.backend ?? "kiku-native",
     usedUtilities: Array.from(used),
+    usedElements: Array.from(usedElements),
     minify: options.minify,
     scope: options.scope,
+    treeShake: options.treeShake,
   });
 
   const hasDirective = /@kiku\s*;/i.test(inputCss);

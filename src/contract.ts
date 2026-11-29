@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { parseCssColor } from "./color.ts";
 import { parseDtcgTokens } from "./dtcg.ts";
+import { parseFigmaVariablesJson } from "./exporters.ts";
 import { KIKU_PRESETS, type KikuPresetName } from "./presets.ts";
 import type {
   AestheticsContract,
@@ -557,9 +558,11 @@ export interface BoundarySources {
   readonly themeCssPath?: string;
   readonly contractPath?: string;
   readonly tokensJsonPath?: string;
+  readonly figmaVariablesPath?: string;
   readonly designMdContent?: string;
   readonly themeCssContent?: string;
   readonly tokensJsonContent?: string;
+  readonly figmaVariablesContent?: string;
   readonly contractInput?: ContractInput;
 }
 
@@ -605,6 +608,12 @@ export async function parseContractBoundary(
       ? readFileSync(sources.tokensJsonPath, "utf8")
       : "");
   const dtcg = tokensJsonText ? parseDtcgTokens(tokensJsonText) : null;
+  const figmaText =
+    sources.figmaVariablesContent ??
+    (sources.figmaVariablesPath && existsSync(sources.figmaVariablesPath)
+      ? readFileSync(sources.figmaVariablesPath, "utf8")
+      : "");
+  const figma = figmaText ? parseFigmaVariablesJson(figmaText) : null;
   const themeCss = parseTailwindThemeCss(themeCssText);
   const presetThemeCssList = presetAssets.themeCssList.map(parseTailwindThemeCss);
 
@@ -658,6 +667,24 @@ export async function parseContractBoundary(
       for (const [k, v] of Object.entries(colorMap)) {
         const { bucket, key } = classifyColorRole(k);
         putColor(bucket, key, themeName, v);
+      }
+    }
+  }
+
+  if (figma) {
+    for (const [k, themeMap] of Object.entries(figma.surfaces)) {
+      for (const [themeName, v] of Object.entries(themeMap)) {
+        putColor("surfaces", k, themeName, v);
+      }
+    }
+    for (const [k, themeMap] of Object.entries(figma.inks)) {
+      for (const [themeName, v] of Object.entries(themeMap)) {
+        putColor("inks", k, themeName, v);
+      }
+    }
+    for (const [k, themeMap] of Object.entries(figma.borders)) {
+      for (const [themeName, v] of Object.entries(themeMap)) {
+        putColor("borders", k, themeName, v);
       }
     }
   }
@@ -728,6 +755,7 @@ export async function parseContractBoundary(
     ...presetSpacing,
     ...design.spacing,
     ...(dtcg?.spacing ?? {}),
+    ...(figma?.spacing ?? {}),
     ...themeCss.spacing,
   };
 
@@ -740,6 +768,7 @@ export async function parseContractBoundary(
     ...presetRadius,
     ...design.radius,
     ...(dtcg?.radius ?? {}),
+    ...(figma?.radius ?? {}),
     ...themeCss.radius,
   };
 
@@ -792,18 +821,22 @@ export async function parseContractBoundary(
   const layers: readonly LayerName[] =
     contractInput.layers && contractInput.layers.length > 0
       ? (contractInput.layers as LayerName[])
-      : DEFAULT_LAYERS;
+      : figma && figma.layers.length > 0
+        ? (figma.layers as LayerName[])
+        : DEFAULT_LAYERS;
 
   const dtcgMotion: Record<string, MotionSpec> = {};
-  if (dtcg) {
-    for (const [k, ms] of Object.entries(dtcg.motionDurationsMs)) {
-      const existing = DEFAULT_MOTION_TOKENS[k];
-      dtcgMotion[k] = {
-        durationMs: ms,
-        easing: existing?.easing ?? [0.2, 0, 0, 1],
-        properties: existing?.properties ?? ["opacity", "transform"],
-      };
-    }
+  const motionDurationsSource: Record<string, number> = {
+    ...(dtcg?.motionDurationsMs ?? {}),
+    ...(figma?.motionDurationsMs ?? {}),
+  };
+  for (const [k, ms] of Object.entries(motionDurationsSource)) {
+    const existing = DEFAULT_MOTION_TOKENS[k];
+    dtcgMotion[k] = {
+      durationMs: ms,
+      easing: existing?.easing ?? [0.2, 0, 0, 1],
+      properties: existing?.properties ?? ["opacity", "transform"],
+    };
   }
 
   const motion = {

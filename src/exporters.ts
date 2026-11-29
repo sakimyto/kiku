@@ -254,3 +254,216 @@ export function exportFigmaVariablesJson(contract: CompiledContract): Record<str
     },
   };
 }
+
+export interface ParsedFigmaVariables {
+  readonly themes: readonly string[];
+  readonly surfaces: Record<string, Record<string, string>>;
+  readonly inks: Record<string, Record<string, string>>;
+  readonly borders: Record<string, Record<string, string>>;
+  readonly spacing: Record<string, number>;
+  readonly radius: Record<string, number>;
+  readonly layers: readonly string[];
+  readonly motionDurationsMs: Record<string, number>;
+}
+
+function formatRgbaObjectToCssColor(val: Record<string, unknown>): string | null {
+  if (typeof val["hex"] === "string" && val["hex"].trim()) {
+    return val["hex"].trim();
+  }
+  const r = val["r"];
+  const g = val["g"];
+  const b = val["b"];
+  if (typeof r !== "number" || typeof g !== "number" || typeof b !== "number") return null;
+  const clampByte = (n: number) => Math.max(0, Math.min(255, Math.round(n <= 1 ? n * 255 : n)));
+  const r255 = clampByte(r);
+  const g255 = clampByte(g);
+  const b255 = clampByte(b);
+  const a = typeof val["a"] === "number" ? Math.max(0, Math.min(1, val["a"])) : 1;
+  if (a >= 0.999) {
+    const toHex = (n: number) => n.toString(16).padStart(2, "0");
+    return `#${toHex(r255)}${toHex(g255)}${toHex(b255)}`;
+  }
+  return `rgba(${r255}, ${g255}, ${b255}, ${Number(a.toFixed(4))})`;
+}
+
+/** Parse a Figma Variables JSON payload (`kiku.figma-variables.v1` or generic Figma Variables export) into kiku token maps. */
+export function parseFigmaVariablesJson(input: unknown): ParsedFigmaVariables {
+  const parsed: unknown = typeof input === "string" ? JSON.parse(input) : input;
+  const surfaces: Record<string, Record<string, string>> = {};
+  const inks: Record<string, Record<string, string>> = {};
+  const borders: Record<string, Record<string, string>> = {};
+  const spacing: Record<string, number> = {};
+  const radius: Record<string, number> = {};
+  const layerOrderPairs: { name: string; order: number }[] = [];
+  const motionDurationsMs: Record<string, number> = {};
+  const themesSet = new Set<string>();
+
+  if (!parsed || typeof parsed !== "object") {
+    return {
+      themes: ["light"],
+      surfaces,
+      inks,
+      borders,
+      spacing,
+      radius,
+      layers: [],
+      motionDurationsMs,
+    };
+  }
+
+  const root = parsed as Record<string, unknown>;
+  const modeIdToName = new Map<string, string>();
+  const registerModes = (modesRaw: unknown) => {
+    if (Array.isArray(modesRaw)) {
+      for (const m of modesRaw) {
+        if (typeof m === "string") {
+          modeIdToName.set(m, m);
+          if (m !== "default") themesSet.add(m);
+        } else if (m && typeof m === "object") {
+          const rec = m as Record<string, unknown>;
+          const id = typeof rec["modeId"] === "string" ? rec["modeId"] : typeof rec["id"] === "string" ? rec["id"] : undefined;
+          const name = typeof rec["name"] === "string" ? rec["name"] : id;
+          if (id && name) {
+            modeIdToName.set(id, name);
+            if (name !== "default") themesSet.add(name);
+          }
+        }
+      }
+    } else if (modesRaw && typeof modesRaw === "object") {
+      for (const [k, v] of Object.entries(modesRaw)) {
+        if (typeof v === "string") {
+          modeIdToName.set(k, v);
+          if (v !== "default") themesSet.add(v);
+        }
+      }
+    }
+  };
+
+  const assignColorVariable = (varName: string, valuesByMode: Record<string, unknown>) => {
+    const segs = varName.trim().replace(/\./g, "/").split("/").filter(Boolean);
+    const cleaned = segs[0] === "color" || segs[0] === "colors" ? segs.slice(1) : segs;
+    const prefix = cleaned[0]?.toLowerCase() ?? "";
+    const restKey = cleaned.slice(1).join("-");
+
+    let target: Record<string, Record<string, string>>;
+    let tokenKey: string;
+    if ((prefix === "surface" || prefix === "surfaces" || prefix === "bg") && restKey) {
+      target = surfaces;
+      tokenKey = restKey;
+    } else if ((prefix === "ink" || prefix === "inks" || prefix === "text") && restKey) {
+      target = inks;
+      tokenKey = restKey;
+    } else if ((prefix === "border" || prefix === "borders") && restKey) {
+      target = borders;
+      tokenKey = restKey;
+    } else {
+      tokenKey = cleaned.join("-") || varName.trim();
+      if (/(border|ring|outline|divider)/i.test(tokenKey)) target = borders;
+      else if (/(ink|text|foreground)/i.test(tokenKey)) target = inks;
+      else target = surfaces;
+    }
+
+    target[tokenKey] ??= {};
+    for (const [rawMode, rawVal] of Object.entries(valuesByMode)) {
+      const modeName = modeIdToName.get(rawMode) ?? rawMode;
+      if (modeName !== "default") themesSet.add(modeName);
+      let cssColor: string | null = null;
+      if (typeof rawVal === "string") cssColor = rawVal.trim();
+      else if (rawVal && typeof rawVal === "object") {
+        cssColor = formatRgbaObjectToCssColor(rawVal as Record<string, unknown>);
+      }
+      if (cssColor) {
+        target[tokenKey]![modeName] = cssColor;
+      }
+    }
+  };
+
+  const assignPrimitiveVariable = (varName: string, valuesByMode: Record<string, unknown>) => {
+    const firstNumeric = Object.values(valuesByMode).find(
+      (v): v is number => typeof v === "number" && Number.isFinite(v)
+    );
+    if (firstNumeric === undefined) return;
+    const segs = varName.trim().replace(/\./g, "/").split("/").filter(Boolean);
+    const head = segs[0]?.toLowerCase() ?? "";
+    const tail = segs.slice(1).join("-");
+    if ((head === "space" || head === "spacing") && tail) {
+      spacing[tail] = firstNumeric;
+    } else if (head === "radius" && tail) {
+      radius[tail] = firstNumeric;
+    } else if (head === "layer" && tail) {
+      layerOrderPairs.push({ name: tail, order: firstNumeric });
+    } else if (head === "motion" && segs[1]) {
+      motionDurationsMs[segs[1]] = firstNumeric;
+    }
+  };
+
+  const processVariableEntry = (name: string, entryRaw: unknown) => {
+    if (!entryRaw || typeof entryRaw !== "object") return;
+    const entry = entryRaw as Record<string, unknown>;
+    const varName = typeof entry["name"] === "string" ? entry["name"] : name;
+    const values =
+      entry["valuesByMode"] && typeof entry["valuesByMode"] === "object"
+        ? (entry["valuesByMode"] as Record<string, unknown>)
+        : entry["values"] && typeof entry["values"] === "object"
+          ? (entry["values"] as Record<string, unknown>)
+          : undefined;
+    if (!values) return;
+
+    const resolvedType = typeof entry["resolvedType"] === "string" ? entry["resolvedType"].toUpperCase() : "";
+    const looksColor =
+      resolvedType === "COLOR" ||
+      Object.values(values).some(
+        (v) =>
+          (typeof v === "string" && (v.startsWith("#") || v.includes("("))) ||
+          (v && typeof v === "object" && "r" in (v as Record<string, unknown>))
+      );
+    if (looksColor) assignColorVariable(varName, values);
+    else assignPrimitiveVariable(varName, values);
+  };
+
+  const visitCollection = (col: unknown) => {
+    if (!col || typeof col !== "object") return;
+    const rec = col as Record<string, unknown>;
+    registerModes(rec["modes"]);
+    const vars = rec["variables"];
+    if (Array.isArray(vars)) {
+      for (const item of vars) {
+        if (item && typeof item === "object") {
+          const itemRec = item as Record<string, unknown>;
+          const n = typeof itemRec["name"] === "string" ? itemRec["name"] : typeof itemRec["id"] === "string" ? itemRec["id"] : "";
+          if (n) processVariableEntry(n, item);
+        }
+      }
+    } else if (vars && typeof vars === "object") {
+      for (const [k, v] of Object.entries(vars)) {
+        processVariableEntry(k, v);
+      }
+    }
+  };
+
+  registerModes(root["modes"]);
+  const cols = root["collections"];
+  if (Array.isArray(cols)) {
+    for (const c of cols) visitCollection(c);
+  } else if (cols && typeof cols === "object") {
+    for (const c of Object.values(cols)) visitCollection(c);
+  }
+  if (root["variables"] && typeof root["variables"] === "object") {
+    visitCollection({ variables: root["variables"], modes: root["modes"] });
+  }
+
+  layerOrderPairs.sort((a, b) => a.order - b.order);
+  const layers = layerOrderPairs.map((l) => l.name);
+  if (themesSet.size === 0) themesSet.add("light");
+
+  return {
+    themes: Array.from(themesSet),
+    surfaces,
+    inks,
+    borders,
+    spacing,
+    radius,
+    layers,
+    motionDurationsMs,
+  };
+}

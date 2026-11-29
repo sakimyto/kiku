@@ -44,6 +44,11 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         expect(help.stdout).toContain("--routes");
         expect(help.stdout).toContain("kiku palette");
         expect(help.stdout).toContain("kiku fmt");
+        expect(help.stdout).toContain("kiku import");
+        expect(help.stdout).toContain("--tree-shake");
+        expect(help.stdout).toContain("--report-html");
+        expect(help.stdout).toContain("--strict");
+        expect(help.stdout).toContain("--no-jsx");
 
         const ctx = spawnSync(
           "node",
@@ -159,15 +164,21 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         symlinkSync(join(ROOT, "node_modules", "typescript"), join(nm, "typescript"));
 
         const script = [
-          'import { parseContractBoundary, emitContractCss, generateAccessiblePalette, sortKikuClasses } from "kiku";',
+          'import { parseContractBoundary, emitContractCss, generateAccessiblePalette, sortKikuClasses, exportFigmaVariablesJson, parseFigmaVariablesJson, importDesignTokens, generateAuditReportHtml } from "kiku";',
           'import { kiku as kikuUi } from "kiku/ui";',
           'import { buttonAttrs } from "kiku/primitives";',
           'import { defineKikuElements, KIKU_ELEMENT_TAGS } from "kiku/elements";',
           'import { createThemeController, getThemeInitScript } from "kiku/theme";',
           'import { kikuVitePlugin } from "kiku/vite";',
+          'import { kikuEsbuildPlugin } from "kiku/esbuild";',
           'import { KikuOracleEngine } from "kiku/oracle";',
           `const contract = await parseContractBoundary({ designMdPath: ${JSON.stringify(join(FIXTURES, "DESIGN.md"))}, themeCssPath: ${JSON.stringify(join(FIXTURES, "theme.css"))} });`,
           'const css = emitContractCss(contract, { backend: "kiku-native", minify: true });',
+          'const shaken = emitContractCss(contract, { backend: "kiku-native", minify: true, treeShake: true, usedUtilities: ["k-button", "flex"], usedElements: [] });',
+          'const figmaObj = exportFigmaVariablesJson(contract);',
+          'const parsedFigma = parseFigmaVariablesJson(figmaObj);',
+          'const importedFigma = await importDesignTokens({ content: JSON.stringify(figmaObj) });',
+          'const reportHtml = generateAuditReportHtml({ contract });',
           'const pal = generateAccessiblePalette({ brand: "#2563eb" });',
           'const sortedCls = sortKikuClasses("hover:opacity-90 text-sm bg-surface-card flex k-button");',
           'const cls = kikuUi("button", { variant: "primary" }, "w-full");',
@@ -178,10 +189,11 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           'const initSnippet = getThemeInitScript({ strategy: "data-theme" });',
           'themeCtrl.destroy();',
           'const plugin = kikuVitePlugin();',
+          'const esbuildPlugin = kikuEsbuildPlugin();',
           'let oracleErr = "";',
           'const eng = new KikuOracleEngine();',
           'try { await eng.ensureBrowser(); } catch (e) { oracleErr = e.message; } finally { await eng.close(); }',
-          'console.log(JSON.stringify({ bytes: css.bytes, palOk: pal.contrastChecks.every((c) => c.passed), sortedCls, cls, hasType: btn.type, elTagCount: KIKU_ELEMENT_TAGS.length, elRegistered: elReg.registered.length, themeResolved, hasColorScheme: initSnippet.includes("colorScheme"), pluginName: plugin.name, oracleErr }));',
+          'console.log(JSON.stringify({ bytes: css.bytes, shakenBytes: shaken.bytes, shakenGzip: shaken.gzipBytes, shakenFlag: shaken.treeShaken, hasDrawerInShaken: shaken.css.includes(".k-drawer-panel"), figmaThemes: parsedFigma.themes.length, importedFormat: importedFigma.detectedFormat, hasHtmlTag: reportHtml.html.includes("<html"), palOk: pal.contrastChecks.every((c) => c.passed), sortedCls, cls, hasType: btn.type, elTagCount: KIKU_ELEMENT_TAGS.length, elRegistered: elReg.registered.length, themeResolved, hasColorScheme: initSnippet.includes("colorScheme"), pluginName: plugin.name, esbuildPluginName: esbuildPlugin.name, oracleErr }));',
         ].join("\n");
 
         const run = spawnSync("node", ["--input-type=module", "-e", script], {
@@ -191,6 +203,13 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         expect(run.status).toBe(0);
         const out = JSON.parse(run.stdout) as {
           bytes: number;
+          shakenBytes: number;
+          shakenGzip: number;
+          shakenFlag: boolean;
+          hasDrawerInShaken: boolean;
+          figmaThemes: number;
+          importedFormat: string;
+          hasHtmlTag: boolean;
           palOk: boolean;
           sortedCls: string;
           cls: string;
@@ -200,9 +219,17 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           themeResolved: string;
           hasColorScheme: boolean;
           pluginName: string;
+          esbuildPluginName: string;
           oracleErr: string;
         };
         expect(out.bytes).toBeGreaterThan(1000);
+        expect(out.shakenFlag).toBe(true);
+        expect(out.shakenBytes).toBeLessThan(out.bytes);
+        expect(out.shakenGzip).toBeGreaterThan(0);
+        expect(out.hasDrawerInShaken).toBe(false);
+        expect(out.figmaThemes).toBeGreaterThanOrEqual(2);
+        expect(out.importedFormat).toBe("figma-variables");
+        expect(out.hasHtmlTag).toBe(true);
         expect(out.palOk).toBe(true);
         expect(out.sortedCls).toBe("k-button flex bg-surface-card text-sm hover:opacity-90");
         expect(out.cls).toContain("k-button--variant-primary");
@@ -212,6 +239,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         expect(out.themeResolved).toBe("dark");
         expect(out.hasColorScheme).toBe(true);
         expect(out.pluginName).toBe("kiku");
+        expect(out.esbuildPluginName).toBe("kiku");
         expect(out.oracleErr).toContain("playwright-core");
       } finally {
         rmSync(tmp, { recursive: true, force: true });

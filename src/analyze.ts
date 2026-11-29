@@ -8,6 +8,7 @@ import type { CompiledContract } from "./types.ts";
 export interface AnalyzeBudgets {
   readonly maxCssBytes?: number;
   readonly maxMinifiedCssBytes?: number;
+  readonly maxGzipBytes?: number;
   readonly minAdoptionPct?: number;
   readonly maxUnusedTokens?: number;
 }
@@ -21,6 +22,7 @@ export interface AnalyzeProjectOptions {
   readonly contract: CompiledContract;
   readonly files: readonly string[];
   readonly cwd: string;
+  readonly treeShake?: boolean;
   readonly budgets?: AnalyzeBudgets;
 }
 
@@ -51,6 +53,10 @@ export interface AnalyzeReport {
   readonly css: {
     readonly totalBytes: number;
     readonly minifiedBytes: number;
+    readonly gzipBytes: number;
+    readonly minifiedGzipBytes: number;
+    readonly treeShakenMinifiedBytes: number;
+    readonly treeShakenGzipBytes: number;
     readonly emittedRoleRules: number;
     readonly emittedLayoutRules: number;
     readonly layerBytes: Readonly<Record<(typeof LAYER_ORDER)[number], number>>;
@@ -160,6 +166,7 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
   let kikuRoleElements = 0;
   const utilityCounts = new Map<string, number>();
   const usedUtilities = new Set<string>();
+  const usedElements = new Set<string>();
   const usedRolesSet = new Set<string>();
 
   const recordClassToken = (cls: string) => {
@@ -197,6 +204,7 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
       const parsed = parseTemplateFile(src, filePath);
       const visitTemplate = (node: TemplateElementNode) => {
         const lowerTag = node.tag.toLowerCase();
+        if (lowerTag.includes("-")) usedElements.add(lowerTag);
         const isKikuTag = KIKU_CUSTOM_ELEMENTS.has(lowerTag);
         const hasClasses = node.classes.length > 0;
         const hasRoleClass = node.classes.some((c) => {
@@ -242,6 +250,7 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
       if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
         const opening = ts.isJsxElement(node) ? node.openingElement : node;
         const tagText = opening.tagName.getText(sf).toLowerCase();
+        if (tagText.includes("-")) usedElements.add(tagText);
         const isKikuTag = KIKU_CUSTOM_ELEMENTS.has(tagText);
         let classAttr: ts.JsxAttribute | undefined;
         for (const prop of opening.attributes.properties) {
@@ -369,16 +378,33 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
   const tokenCoveragePct =
     totalTokens === 0 ? 100 : Number(((usedTokenCount / totalTokens) * 100).toFixed(1));
 
+  const usedUtilityList = Array.from(usedUtilities);
+  const usedElementList = Array.from(usedElements);
+  const useTreeShake = Boolean(options.treeShake);
+
   const unmin = emitContractCss(contract, {
     backend: "kiku-native",
-    usedUtilities: Array.from(usedUtilities),
+    usedUtilities: usedUtilityList,
+    usedElements: usedElementList,
     minify: false,
+    treeShake: useTreeShake,
   });
   const min = emitContractCss(contract, {
     backend: "kiku-native",
-    usedUtilities: Array.from(usedUtilities),
+    usedUtilities: usedUtilityList,
+    usedElements: usedElementList,
     minify: true,
+    treeShake: useTreeShake,
   });
+  const shakenMin = useTreeShake
+    ? min
+    : emitContractCss(contract, {
+        backend: "kiku-native",
+        usedUtilities: usedUtilityList,
+        usedElements: usedElementList,
+        minify: true,
+        treeShake: true,
+      });
 
   const liftRes = liftSourceFiles({
     files,
@@ -410,6 +436,7 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
     b &&
     (b.maxCssBytes !== undefined ||
       b.maxMinifiedCssBytes !== undefined ||
+      b.maxGzipBytes !== undefined ||
       b.minAdoptionPct !== undefined ||
       b.maxUnusedTokens !== undefined)
   ) {
@@ -420,6 +447,11 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
     if (b.maxMinifiedCssBytes !== undefined && min.bytes > b.maxMinifiedCssBytes) {
       failures.push(
         `css.minifiedBytes (${min.bytes}) exceeds maxMinifiedCssBytes (${b.maxMinifiedCssBytes})`
+      );
+    }
+    if (b.maxGzipBytes !== undefined && min.gzipBytes > b.maxGzipBytes) {
+      failures.push(
+        `css.minifiedGzipBytes (${min.gzipBytes}) exceeds maxGzipBytes (${b.maxGzipBytes})`
       );
     }
     if (b.minAdoptionPct !== undefined && roleAdoptionPct < b.minAdoptionPct) {
@@ -466,6 +498,10 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
     css: {
       totalBytes: unmin.bytes,
       minifiedBytes: min.bytes,
+      gzipBytes: unmin.gzipBytes,
+      minifiedGzipBytes: min.gzipBytes,
+      treeShakenMinifiedBytes: shakenMin.bytes,
+      treeShakenGzipBytes: shakenMin.gzipBytes,
       emittedRoleRules: unmin.emittedRoleRules,
       emittedLayoutRules: unmin.emittedLayoutRules,
       layerBytes: measureLayerBytes(unmin.css),
@@ -480,7 +516,7 @@ export function formatAnalyzePretty(report: AnalyzeReport): string {
     `kiku analyze (contract ${report.contractHash}, ${report.filesScanned} files)`,
     `Adoption: ${report.adoption.kikuRoleElements}/${report.adoption.totalElements} kiku elements (${report.adoption.roleAdoptionPct}%), readiness ${report.adoption.migrationReadinessScore}/100, lift candidates: ${report.adoption.liftCandidatesCount}`,
     `Tokens:   ${report.tokens.tokenCoveragePct}% coverage (unused surfaces: ${report.tokens.unusedSurfaces.join(", ") || "none"}; unused inks: ${report.tokens.unusedInks.join(", ") || "none"})`,
-    `CSS:      ${report.css.totalBytes} bytes (${report.css.minifiedBytes} minified), ${report.css.emittedRoleRules} role rules, ${report.css.emittedLayoutRules} layout rules`,
+    `CSS:      ${report.css.totalBytes} bytes (${report.css.minifiedBytes} minified, ${report.css.minifiedGzipBytes} gzip; tree-shaken: ${report.css.treeShakenMinifiedBytes}B / ${report.css.treeShakenGzipBytes}B gzip), ${report.css.emittedRoleRules} role rules, ${report.css.emittedLayoutRules} layout rules`,
     `Layers:   ${Object.entries(report.css.layerBytes).map(([k, v]) => `${k}=${v}B`).join(", ")}`,
   ];
   if (report.budgets) {

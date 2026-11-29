@@ -10,6 +10,7 @@ export interface TemplateElementNode {
 export interface ParsedTemplateResult {
   readonly roots: readonly TemplateElementNode[];
   readonly allUtilities: readonly string[];
+  readonly usedElements: readonly string[];
 }
 
 const VOID_TAGS = new Set([
@@ -184,6 +185,7 @@ export function parseTemplateFile(sourceText: string, filePath: string): ParsedT
   const roots: TemplateElementNode[] = [];
   const stack: TemplateElementNode[] = [];
   const allUtilitiesSet = new Set<string>();
+  const usedElementsSet = new Set<string>();
 
   const len = cleaned.length;
   let i = 0;
@@ -254,6 +256,7 @@ export function parseTemplateFile(sourceText: string, filePath: string): ParsedT
 
     const { attrs, classes } = parseAttributes(attrSlice);
     for (const cls of classes) allUtilitiesSet.add(cls);
+    if (lowerTag.includes("-")) usedElementsSet.add(lowerTag);
 
     const { line, col } = offsetToLineCol(lineStarts, tagStart);
     const node: TemplateElementNode = {
@@ -277,5 +280,6 @@ export function parseTemplateFile(sourceText: string, filePath: string): ParsedT
   return {
     roots,
     allUtilities: Array.from(allUtilitiesSet),
+    usedElements: Array.from(usedElementsSet),
   };
 }

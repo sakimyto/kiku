@@ -383,12 +383,15 @@ export interface TransformResult {
   readonly dynamicLookups: number;
   readonly instrumentedElements: number;
   readonly usedUtilities: readonly string[];
+  readonly usedElements: readonly string[];
 }
 
 export interface EmitCssResult {
   readonly css: string;
   readonly backend: CompileBackend;
   readonly bytes: number;
+  readonly gzipBytes: number;
+  readonly treeShaken: boolean;
   readonly layerOrder: readonly string[];
   readonly emittedRoleRules: number;
   readonly emittedLayoutRules: number;

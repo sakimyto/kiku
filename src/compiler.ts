@@ -1,4 +1,5 @@
 import { relative } from "node:path";
+import { gzipSync } from "node:zlib";
 import ts from "typescript";
 import { isTemplateFile, parseTemplateFile } from "./template-parser.ts";
 import type {
@@ -1092,13 +1093,295 @@ export function minifyCss(css: string): string {
   return out;
 }
 
+type BuiltinWidgetId =
+  | "button"
+  | "input"
+  | "dialog"
+  | "popover"
+  | "menu"
+  | "tabs"
+  | "accordion"
+  | "toast"
+  | "switch"
+  | "tooltip"
+  | "drawer"
+  | "select";
+
+interface BuiltinWidgetSpec {
+  readonly id: BuiltinWidgetId;
+  readonly inlineBlockTag?: string;
+  readonly customElementTag?: string;
+  readonly matchClass: (cls: string) => boolean;
+  readonly alsoRequires?: readonly BuiltinWidgetId[];
+  readonly baseRules: readonly string[];
+  readonly openBlockSelectors?: readonly string[];
+  readonly stateRules?: readonly string[];
+  readonly focusRingSelectors?: readonly string[];
+  readonly forcedColorsBorderSelectors: readonly string[];
+  readonly forcedColorsFocusSelectors: readonly string[];
+}
+
+const BUILTIN_WIDGET_SPECS: readonly BuiltinWidgetSpec[] = [
+  {
+    id: "button",
+    matchClass: (cls) => cls === "k-button" || cls.startsWith("k-button--"),
+    baseRules: [
+      `.k-button {\n  min-height: 44px;\n  min-width: 44px;\n  padding: 8px 16px;\n  border: 1px solid var(--kiku-border-default, transparent);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  cursor: pointer;\n}`,
+    ],
+    focusRingSelectors: [".k-button:focus-visible"],
+    forcedColorsBorderSelectors: [".k-button"],
+    forcedColorsFocusSelectors: [".k-button:focus-visible"],
+  },
+  {
+    id: "input",
+    matchClass: (cls) => cls === "k-input" || cls.startsWith("k-input--"),
+    baseRules: [
+      `.k-input {\n  min-height: 44px;\n  width: 100%;\n  padding: 10px 12px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n}`,
+    ],
+    focusRingSelectors: [".k-input:focus-visible"],
+    forcedColorsBorderSelectors: [".k-input"],
+    forcedColorsFocusSelectors: [".k-input:focus-visible"],
+  },
+  {
+    id: "dialog",
+    inlineBlockTag: "kiku-dialog",
+    customElementTag: "kiku-dialog",
+    matchClass: (cls) => cls.startsWith("k-dialog-"),
+    alsoRequires: ["button"],
+    baseRules: [
+      `.k-dialog-backdrop {\n  display: none;\n  position: fixed;\n  inset: 0;\n  z-index: var(--kiku-layer-backdrop, 40);\n  background-color: rgba(0, 0, 0, 0.45);\n}`,
+      `.k-dialog-panel {\n  display: none;\n  position: fixed;\n  top: 80px;\n  left: 16px;\n  right: 16px;\n  max-width: 28rem;\n  margin: 0 auto;\n  z-index: var(--kiku-layer-modal, 50);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-lg, 12px);\n  padding: var(--kiku-space-lg, 24px);\n}`,
+    ],
+    openBlockSelectors: [".k-dialog-backdrop[data-open]", ".k-dialog-panel[data-open]"],
+    forcedColorsBorderSelectors: [".k-dialog-panel"],
+    forcedColorsFocusSelectors: [],
+  },
+  {
+    id: "popover",
+    inlineBlockTag: "kiku-popover",
+    customElementTag: "kiku-popover",
+    matchClass: (cls) => cls.startsWith("k-popover-"),
+    alsoRequires: ["button"],
+    baseRules: [
+      `.k-popover-positioner {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  z-index: var(--kiku-layer-popover, 30);\n}`,
+      `.k-popover-panel {\n  min-width: 14rem;\n  max-width: calc(100vw - 2rem);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  padding: 12px;\n  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);\n}`,
+    ],
+    openBlockSelectors: [".k-popover-positioner[data-open]"],
+    forcedColorsBorderSelectors: [".k-popover-panel"],
+    forcedColorsFocusSelectors: [],
+  },
+  {
+    id: "menu",
+    inlineBlockTag: "kiku-menu",
+    customElementTag: "kiku-menu",
+    matchClass: (cls) => cls.startsWith("k-menu-"),
+    alsoRequires: ["button"],
+    baseRules: [
+      `.k-menu-panel {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  min-width: 12rem;\n  max-width: calc(100vw - 2rem);\n  z-index: var(--kiku-layer-popover, 30);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  padding: 8px;\n  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);\n}`,
+      `.k-menu-item {\n  display: flex;\n  align-items: center;\n  width: 100%;\n  min-height: 44px;\n  padding: 8px 12px;\n  border: none;\n  border-radius: var(--kiku-radius-sm, 4px);\n  background: transparent;\n  color: var(--kiku-ink-primary, #09090b);\n  text-align: left;\n  cursor: pointer;\n}`,
+    ],
+    openBlockSelectors: [".k-menu-panel[data-open]"],
+    stateRules: [
+      `.k-menu-item[data-highlighted], .k-menu-item:focus-visible {\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-primary, #09090b);\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n}`,
+    ],
+    forcedColorsBorderSelectors: [".k-menu-panel"],
+    forcedColorsFocusSelectors: [".k-menu-item:focus-visible"],
+  },
+  {
+    id: "tabs",
+    customElementTag: "kiku-tabs",
+    matchClass: (cls) => cls === "k-tab" || cls === "k-tablist" || cls === "k-tab-panel",
+    baseRules: [
+      `kiku-tabs {\n  display: block;\n}`,
+      `.k-tablist {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n  margin-bottom: 8px;\n}`,
+      `.k-tab {\n  min-height: 44px;\n  min-width: 44px;\n  padding: 8px 12px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  cursor: pointer;\n}`,
+      `.k-tab-panel {\n  padding: 8px 0;\n  color: var(--kiku-ink-primary, #09090b);\n}`,
+    ],
+    stateRules: [
+      `.k-tab[aria-selected="true"], .k-tab[data-selected] {\n  background-color: var(--kiku-surface-accent, #1d4ed8);\n  color: var(--kiku-ink-on-accent, #ffffff);\n  border-color: var(--kiku-surface-accent, #1d4ed8);\n}`,
+    ],
+    focusRingSelectors: [".k-tab:focus-visible"],
+    forcedColorsBorderSelectors: [".k-tab"],
+    forcedColorsFocusSelectors: [".k-tab:focus-visible"],
+  },
+  {
+    id: "accordion",
+    customElementTag: "kiku-accordion",
+    matchClass: (cls) => cls.startsWith("k-accordion-"),
+    baseRules: [
+      `kiku-accordion {\n  display: block;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-card, #f4f4f5);\n}`,
+      `kiku-accordion > [data-slot="item"] + [data-slot="item"] {\n  border-top: 1px solid var(--kiku-border-default, #e4e4e7);\n}`,
+      `.k-accordion-trigger {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  width: 100%;\n  min-height: 44px;\n  min-width: 44px;\n  border: none;\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-primary, #09090b);\n  padding: 12px 16px;\n  cursor: pointer;\n  text-align: left;\n}`,
+      `.k-accordion-panel {\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-secondary, #3f3f46);\n  padding: 12px 16px;\n}`,
+      `.k-accordion-panel[hidden] {\n  display: none;\n}`,
+    ],
+    openBlockSelectors: [".k-accordion-panel[data-open]"],
+    focusRingSelectors: [".k-accordion-trigger:focus-visible"],
+    forcedColorsBorderSelectors: [],
+    forcedColorsFocusSelectors: [".k-accordion-trigger:focus-visible"],
+  },
+  {
+    id: "toast",
+    inlineBlockTag: "kiku-toast",
+    customElementTag: "kiku-toast",
+    matchClass: (cls) => cls.startsWith("k-toast-"),
+    alsoRequires: ["button"],
+    baseRules: [
+      `.k-toast-viewport {\n  position: fixed;\n  bottom: 16px;\n  right: 16px;\n  z-index: var(--kiku-layer-toast, 60);\n  max-width: calc(100vw - 2rem);\n}`,
+      `.k-toast-item {\n  display: none;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 16px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-primary, #09090b);\n  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);\n}`,
+    ],
+    stateRules: [`.k-toast-item[data-open] {\n  display: flex;\n}`],
+    forcedColorsBorderSelectors: [".k-toast-item"],
+    forcedColorsFocusSelectors: [],
+  },
+  {
+    id: "switch",
+    inlineBlockTag: "kiku-switch",
+    customElementTag: "kiku-switch",
+    matchClass: (cls) => cls === "k-switch" || cls === "k-switch-thumb",
+    baseRules: [
+      `.k-switch {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  min-width: 56px;\n  min-height: 44px;\n  padding: 10px 4px;\n  border: none;\n  background: transparent;\n  cursor: pointer;\n}`,
+      `.k-switch::before {\n  content: "";\n  display: block;\n  width: 48px;\n  height: 24px;\n  border-radius: 9999px;\n  background-color: var(--kiku-border-default, #e4e4e7);\n  border: 1px solid var(--kiku-ink-muted, #52525b);\n}`,
+      `.k-switch-thumb {\n  position: absolute;\n  left: 7px;\n  top: 13px;\n  width: 18px;\n  height: 18px;\n  border-radius: 9999px;\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  border: 1px solid var(--kiku-ink-muted, #52525b);\n  transition-property: transform;\n  transition-duration: var(--kiku-motion-snap-duration, 120ms);\n  transition-timing-function: var(--kiku-motion-snap-easing, cubic-bezier(0.2, 0, 0, 1));\n}`,
+    ],
+    stateRules: [
+      `.k-switch[aria-checked="true"]::before, .k-switch[data-checked]::before {\n  background-color: var(--kiku-surface-accent, #1d4ed8);\n  border-color: var(--kiku-surface-accent, #1d4ed8);\n}`,
+      `.k-switch[aria-checked="true"] .k-switch-thumb, .k-switch[data-checked] .k-switch-thumb {\n  transform: translateX(24px);\n  background-color: var(--kiku-ink-on-accent, #ffffff);\n  border-color: transparent;\n}`,
+    ],
+    focusRingSelectors: [".k-switch:focus-visible"],
+    forcedColorsBorderSelectors: [".k-switch::before"],
+    forcedColorsFocusSelectors: [".k-switch:focus-visible"],
+  },
+  {
+    id: "tooltip",
+    inlineBlockTag: "kiku-tooltip",
+    customElementTag: "kiku-tooltip",
+    matchClass: (cls) => cls.startsWith("k-tooltip-"),
+    alsoRequires: ["button"],
+    baseRules: [
+      `.k-tooltip-panel {\n  display: none;\n  position: fixed;\n  z-index: var(--kiku-layer-popover, 30);\n  padding: 6px 10px;\n  border-radius: var(--kiku-radius-sm, 4px);\n  background-color: var(--kiku-ink-primary, #09090b);\n  color: var(--kiku-surface-canvas, #ffffff);\n  font-size: 12px;\n  line-height: 1.4;\n  max-width: 18rem;\n  pointer-events: none;\n}`,
+    ],
+    openBlockSelectors: [".k-tooltip-panel[data-open]"],
+    forcedColorsBorderSelectors: [".k-tooltip-panel"],
+    forcedColorsFocusSelectors: [],
+  },
+  {
+    id: "drawer",
+    inlineBlockTag: "kiku-drawer",
+    customElementTag: "kiku-drawer",
+    matchClass: (cls) => cls.startsWith("k-drawer-"),
+    alsoRequires: ["button"],
+    baseRules: [
+      `.k-drawer-backdrop {\n  display: none;\n  position: fixed;\n  inset: 0;\n  z-index: var(--kiku-layer-backdrop, 40);\n  background-color: rgba(0, 0, 0, 0.45);\n}`,
+      `.k-drawer-panel {\n  display: none;\n  position: fixed;\n  inset-block: 0;\n  inset-inline-end: 0;\n  width: 100%;\n  max-width: min(24rem, calc(100vw - 2rem));\n  z-index: var(--kiku-layer-modal, 50);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border-inline-start: 1px solid var(--kiku-border-default, #e4e4e7);\n  padding: var(--kiku-space-lg, 24px);\n  overflow-y: auto;\n}`,
+      `.k-drawer-panel[data-side="left"] {\n  inset-inline-end: auto;\n  inset-inline-start: 0;\n  border-inline-start: none;\n  border-inline-end: 1px solid var(--kiku-border-default, #e4e4e7);\n}`,
+    ],
+    openBlockSelectors: [".k-drawer-backdrop[data-open]", ".k-drawer-panel[data-open]"],
+    forcedColorsBorderSelectors: [".k-drawer-panel"],
+    forcedColorsFocusSelectors: [],
+  },
+  {
+    id: "select",
+    inlineBlockTag: "kiku-select",
+    customElementTag: "kiku-select",
+    matchClass: (cls) => cls.startsWith("k-select-"),
+    alsoRequires: ["button"],
+    baseRules: [
+      `.k-select-panel {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  min-width: 12rem;\n  max-width: calc(100vw - 2rem);\n  max-height: 16rem;\n  overflow-y: auto;\n  z-index: var(--kiku-layer-popover, 30);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  padding: 6px;\n  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);\n}`,
+      `.k-select-option {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  width: 100%;\n  min-height: 44px;\n  padding: 8px 12px;\n  border: none;\n  border-radius: var(--kiku-radius-sm, 4px);\n  background: transparent;\n  color: var(--kiku-ink-primary, #09090b);\n  text-align: start;\n  cursor: pointer;\n}`,
+    ],
+    openBlockSelectors: [".k-select-panel[data-open]"],
+    stateRules: [
+      `.k-select-option[aria-selected="true"], .k-select-option[data-selected] {\n  background-color: var(--kiku-surface-accent, #1d4ed8);\n  color: var(--kiku-ink-on-accent, #ffffff);\n  border-color: var(--kiku-surface-accent, #1d4ed8);\n}`,
+      `.k-select-option[data-highlighted], .k-select-option:focus-visible {\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-primary, #09090b);\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n}`,
+    ],
+    forcedColorsBorderSelectors: [".k-select-panel"],
+    forcedColorsFocusSelectors: [".k-select-option:focus-visible"],
+  },
+];
+
+const BUILTIN_BY_ID = new Map<BuiltinWidgetId, BuiltinWidgetSpec>(
+  BUILTIN_WIDGET_SPECS.map((s) => [s.id, s])
+);
+
+function resolveActiveBuiltinsAndRoles(
+  contract: CompiledContract,
+  usedUtilities: readonly string[],
+  usedElements: readonly string[]
+): { activeBuiltins: Set<BuiltinWidgetId>; activeRoles: Set<string> } {
+  const activeBuiltins = new Set<BuiltinWidgetId>();
+  const activeRoles = new Set<string>();
+  const roleNames = Object.keys(contract.roles);
+  const elSet = new Set(usedElements.map((e) => e.toLowerCase()));
+
+  for (const raw of usedUtilities) {
+    const parts = splitVariantTokens(raw);
+    const base = parts[parts.length - 1] ?? raw;
+    for (const candidate of [raw, base]) {
+      for (const spec of BUILTIN_WIDGET_SPECS) {
+        if (spec.matchClass(candidate)) activeBuiltins.add(spec.id);
+      }
+      for (const role of roleNames) {
+        if (candidate === `k-${role}` || candidate.startsWith(`k-${role}--`)) {
+          activeRoles.add(role);
+        }
+      }
+    }
+  }
+
+  for (const spec of BUILTIN_WIDGET_SPECS) {
+    if (spec.customElementTag && elSet.has(spec.customElementTag)) {
+      activeBuiltins.add(spec.id);
+    }
+  }
+  for (const role of roleNames) {
+    if (elSet.has(`kiku-${role}`)) activeRoles.add(role);
+  }
+
+  for (const role of activeRoles) {
+    const recipe = contract.roles[role];
+    if (!recipe) continue;
+    const roleClasses = [
+      ...recipe.base,
+      ...Object.values(recipe.variants ?? {}).flatMap((v) => Object.values(v).flat()),
+      ...(recipe.compoundVariants ?? []).flatMap((cv) => cv.classes),
+    ];
+    for (const cls of roleClasses) {
+      for (const spec of BUILTIN_WIDGET_SPECS) {
+        if (spec.matchClass(cls)) activeBuiltins.add(spec.id);
+      }
+    }
+  }
+
+  // Expand transitive builtin dependencies (e.g. <kiku-dialog> attaches .k-button at runtime)
+  const queue = Array.from(activeBuiltins);
+  while (queue.length > 0) {
+    const id = queue.pop()!;
+    const spec = BUILTIN_BY_ID.get(id);
+    if (!spec?.alsoRequires) continue;
+    for (const dep of spec.alsoRequires) {
+      if (!activeBuiltins.has(dep)) {
+        activeBuiltins.add(dep);
+        queue.push(dep);
+      }
+    }
+  }
+
+  if (activeBuiltins.has("button") && "button" in contract.roles) activeRoles.add("button");
+  if (activeBuiltins.has("input") && "input" in contract.roles) activeRoles.add("input");
+
+  return { activeBuiltins, activeRoles };
+}
+
 export function emitContractCss(
   contract: CompiledContract,
   options?: {
     backend?: CompileBackend;
     usedUtilities?: readonly string[];
+    usedElements?: readonly string[];
     minify?: boolean;
     scope?: string;
+    treeShake?: boolean;
   }
 ): EmitCssResult {
   const scope = options?.scope?.trim() || undefined;
@@ -1108,11 +1391,22 @@ export function emitContractCss(
   const backend: CompileBackend = options?.backend ?? "tailwind-v4";
   const layerHeader = `@layer ${LAYER_ORDER.join(", ")};`;
 
+  const shouldTreeShake = Boolean(
+    options?.treeShake && (options.usedUtilities !== undefined || options.usedElements !== undefined)
+  );
+  const { activeBuiltins, activeRoles } = shouldTreeShake
+    ? resolveActiveBuiltinsAndRoles(contract, options?.usedUtilities ?? [], options?.usedElements ?? [])
+    : {
+        activeBuiltins: new Set<BuiltinWidgetId>(BUILTIN_WIDGET_SPECS.map((s) => s.id)),
+        activeRoles: new Set<string>(Object.keys(contract.roles)),
+      };
+
   const roleBaseRules: string[] = [];
   const roleVariantRules: string[] = [];
   const stateRules: string[] = [];
 
   for (const [role, recipe] of Object.entries(contract.roles)) {
+    if (!activeRoles.has(role)) continue;
     const baseSel = `.k-${role}`;
     const baseOut = collectClassRules(baseSel, recipe.base, contract);
     roleBaseRules.push(...baseOut.baseRules);
@@ -1143,48 +1437,45 @@ export function emitContractCss(
     }
   }
 
-  // Built-in Layer-2 primitive & Web Component rules (10 <kiku-*> widgets + primitives defaults)
-  roleBaseRules.push(
-    `kiku-dialog, kiku-popover, kiku-menu, kiku-toast, kiku-switch, kiku-tooltip, kiku-drawer, kiku-select {\n  display: inline-block;\n}`,
-    `kiku-tabs {\n  display: block;\n}`,
-    `kiku-accordion {\n  display: block;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-card, #f4f4f5);\n}`,
-    `kiku-accordion > [data-slot="item"] + [data-slot="item"] {\n  border-top: 1px solid var(--kiku-border-default, #e4e4e7);\n}`,
-    `.k-button {\n  min-height: 44px;\n  min-width: 44px;\n  padding: 8px 16px;\n  border: 1px solid var(--kiku-border-default, transparent);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  cursor: pointer;\n}`,
-    `.k-input {\n  min-height: 44px;\n  width: 100%;\n  padding: 10px 12px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n}`,
-    `.k-dialog-backdrop {\n  display: none;\n  position: fixed;\n  inset: 0;\n  z-index: var(--kiku-layer-backdrop, 40);\n  background-color: rgba(0, 0, 0, 0.45);\n}`,
-    `.k-dialog-panel {\n  display: none;\n  position: fixed;\n  top: 80px;\n  left: 16px;\n  right: 16px;\n  max-width: 28rem;\n  margin: 0 auto;\n  z-index: var(--kiku-layer-modal, 50);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-lg, 12px);\n  padding: var(--kiku-space-lg, 24px);\n}`,
-    `.k-popover-positioner {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  z-index: var(--kiku-layer-popover, 30);\n}`,
-    `.k-popover-panel {\n  min-width: 14rem;\n  max-width: calc(100vw - 2rem);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  padding: 12px;\n  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);\n}`,
-    `.k-menu-panel {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  min-width: 12rem;\n  max-width: calc(100vw - 2rem);\n  z-index: var(--kiku-layer-popover, 30);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  padding: 8px;\n  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);\n}`,
-    `.k-menu-item {\n  display: flex;\n  align-items: center;\n  width: 100%;\n  min-height: 44px;\n  padding: 8px 12px;\n  border: none;\n  border-radius: var(--kiku-radius-sm, 4px);\n  background: transparent;\n  color: var(--kiku-ink-primary, #09090b);\n  text-align: left;\n  cursor: pointer;\n}`,
-    `.k-tablist {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n  margin-bottom: 8px;\n}`,
-    `.k-tab {\n  min-height: 44px;\n  min-width: 44px;\n  padding: 8px 12px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  cursor: pointer;\n}`,
-    `.k-tab-panel {\n  padding: 8px 0;\n  color: var(--kiku-ink-primary, #09090b);\n}`,
-    `.k-accordion-trigger {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  width: 100%;\n  min-height: 44px;\n  min-width: 44px;\n  border: none;\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-primary, #09090b);\n  padding: 12px 16px;\n  cursor: pointer;\n  text-align: left;\n}`,
-    `.k-accordion-panel {\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-secondary, #3f3f46);\n  padding: 12px 16px;\n}`,
-    `.k-accordion-panel[hidden] {\n  display: none;\n}`,
-    `.k-toast-viewport {\n  position: fixed;\n  bottom: 16px;\n  right: 16px;\n  z-index: var(--kiku-layer-toast, 60);\n  max-width: calc(100vw - 2rem);\n}`,
-    `.k-toast-item {\n  display: none;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 16px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-primary, #09090b);\n  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);\n}`,
-    `.k-switch {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  min-width: 56px;\n  min-height: 44px;\n  padding: 10px 4px;\n  border: none;\n  background: transparent;\n  cursor: pointer;\n}`,
-    `.k-switch::before {\n  content: "";\n  display: block;\n  width: 48px;\n  height: 24px;\n  border-radius: 9999px;\n  background-color: var(--kiku-border-default, #e4e4e7);\n  border: 1px solid var(--kiku-ink-muted, #52525b);\n}`,
-    `.k-switch-thumb {\n  position: absolute;\n  left: 7px;\n  top: 13px;\n  width: 18px;\n  height: 18px;\n  border-radius: 9999px;\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  border: 1px solid var(--kiku-ink-muted, #52525b);\n  transition-property: transform;\n  transition-duration: var(--kiku-motion-snap-duration, 120ms);\n  transition-timing-function: var(--kiku-motion-snap-easing, cubic-bezier(0.2, 0, 0, 1));\n}`,
-    `.k-tooltip-panel {\n  display: none;\n  position: fixed;\n  z-index: var(--kiku-layer-popover, 30);\n  padding: 6px 10px;\n  border-radius: var(--kiku-radius-sm, 4px);\n  background-color: var(--kiku-ink-primary, #09090b);\n  color: var(--kiku-surface-canvas, #ffffff);\n  font-size: 12px;\n  line-height: 1.4;\n  max-width: 18rem;\n  pointer-events: none;\n}`,
-    `.k-drawer-backdrop {\n  display: none;\n  position: fixed;\n  inset: 0;\n  z-index: var(--kiku-layer-backdrop, 40);\n  background-color: rgba(0, 0, 0, 0.45);\n}`,
-    `.k-drawer-panel {\n  display: none;\n  position: fixed;\n  inset-block: 0;\n  inset-inline-end: 0;\n  width: 100%;\n  max-width: min(24rem, calc(100vw - 2rem));\n  z-index: var(--kiku-layer-modal, 50);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border-inline-start: 1px solid var(--kiku-border-default, #e4e4e7);\n  padding: var(--kiku-space-lg, 24px);\n  overflow-y: auto;\n}`,
-    `.k-drawer-panel[data-side="left"] {\n  inset-inline-end: auto;\n  inset-inline-start: 0;\n  border-inline-start: none;\n  border-inline-end: 1px solid var(--kiku-border-default, #e4e4e7);\n}`,
-    `.k-select-panel {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  min-width: 12rem;\n  max-width: calc(100vw - 2rem);\n  max-height: 16rem;\n  overflow-y: auto;\n  z-index: var(--kiku-layer-popover, 30);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  padding: 6px;\n  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);\n}`,
-    `.k-select-option {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  width: 100%;\n  min-height: 44px;\n  padding: 8px 12px;\n  border: none;\n  border-radius: var(--kiku-radius-sm, 4px);\n  background: transparent;\n  color: var(--kiku-ink-primary, #09090b);\n  text-align: start;\n  cursor: pointer;\n}`
-  );
-  stateRules.push(
-    `.k-dialog-backdrop[data-open], .k-dialog-panel[data-open], .k-popover-positioner[data-open], .k-menu-panel[data-open], .k-accordion-panel[data-open], .k-tooltip-panel[data-open], .k-drawer-backdrop[data-open], .k-drawer-panel[data-open], .k-select-panel[data-open] {\n  display: block;\n}`,
-    `.k-toast-item[data-open] {\n  display: flex;\n}`,
-    `.k-switch[aria-checked="true"]::before, .k-switch[data-checked]::before {\n  background-color: var(--kiku-surface-accent, #1d4ed8);\n  border-color: var(--kiku-surface-accent, #1d4ed8);\n}`,
-    `.k-switch[aria-checked="true"] .k-switch-thumb, .k-switch[data-checked] .k-switch-thumb {\n  transform: translateX(24px);\n  background-color: var(--kiku-ink-on-accent, #ffffff);\n  border-color: transparent;\n}`,
-    `.k-tab[aria-selected="true"], .k-tab[data-selected], .k-select-option[aria-selected="true"], .k-select-option[data-selected] {\n  background-color: var(--kiku-surface-accent, #1d4ed8);\n  color: var(--kiku-ink-on-accent, #ffffff);\n  border-color: var(--kiku-surface-accent, #1d4ed8);\n}`,
-    `.k-menu-item[data-highlighted], .k-menu-item:focus-visible, .k-select-option[data-highlighted], .k-select-option:focus-visible {\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-primary, #09090b);\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n}`,
-    `.k-button:focus-visible, .k-input:focus-visible, .k-tab:focus-visible, .k-accordion-trigger:focus-visible, .k-switch:focus-visible {\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n  outline-offset: 2px;\n  border-radius: var(--kiku-radius-md, 8px);\n}`,
-    `@media (forced-colors: active) {\n  .k-button, .k-input, .k-tab, .k-dialog-panel, .k-popover-panel, .k-menu-panel, .k-drawer-panel, .k-select-panel, .k-toast-item, .k-tooltip-panel, .k-switch::before {\n    border: 1px solid CanvasText;\n  }\n  .k-button:focus-visible, .k-input:focus-visible, .k-tab:focus-visible, .k-accordion-trigger:focus-visible, .k-menu-item:focus-visible, .k-select-option:focus-visible, .k-switch:focus-visible {\n    outline: 2px solid Highlight;\n    outline-offset: 2px;\n  }\n}`
-  );
+  // Built-in Layer-2 primitive & Web Component rules (filtered when treeShake=true)
+  const activeSpecs = BUILTIN_WIDGET_SPECS.filter((s) => activeBuiltins.has(s.id));
+  const inlineBlockTags = activeSpecs
+    .map((s) => s.inlineBlockTag)
+    .filter((t): t is string => Boolean(t));
+  if (inlineBlockTags.length > 0) {
+    roleBaseRules.push(`${inlineBlockTags.join(", ")} {\n  display: inline-block;\n}`);
+  }
+  for (const spec of activeSpecs) {
+    roleBaseRules.push(...spec.baseRules);
+  }
+
+  const openBlockSelectors = activeSpecs.flatMap((s) => s.openBlockSelectors ?? []);
+  if (openBlockSelectors.length > 0) {
+    stateRules.push(`${openBlockSelectors.join(", ")} {\n  display: block;\n}`);
+  }
+  for (const spec of activeSpecs) {
+    if (spec.stateRules) stateRules.push(...spec.stateRules);
+  }
+  const focusRingSelectors = activeSpecs.flatMap((s) => s.focusRingSelectors ?? []);
+  if (focusRingSelectors.length > 0) {
+    stateRules.push(
+      `${focusRingSelectors.join(", ")} {\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n  outline-offset: 2px;\n  border-radius: var(--kiku-radius-md, 8px);\n}`
+    );
+  }
+  const fcBorders = activeSpecs.flatMap((s) => s.forcedColorsBorderSelectors);
+  const fcFocus = activeSpecs.flatMap((s) => s.forcedColorsFocusSelectors);
+  if (fcBorders.length > 0 || fcFocus.length > 0) {
+    const fcParts: string[] = [];
+    if (fcBorders.length > 0) {
+      fcParts.push(`  ${fcBorders.join(", ")} {\n    border: 1px solid CanvasText;\n  }`);
+    }
+    if (fcFocus.length > 0) {
+      fcParts.push(
+        `  ${fcFocus.join(", ")} {\n    outline: 2px solid Highlight;\n    outline-offset: 2px;\n  }`
+      );
+    }
+    stateRules.push(`@media (forced-colors: active) {\n${fcParts.join("\n")}\n}`);
+  }
 
   // Always enforce contract reducedMotion inside @layer kiku.state
   if (contract.motion.reducedMotion === "instant") {
@@ -1298,11 +1589,14 @@ export function emitContractCss(
 
   const rawCss = sections.join("\n\n") + "\n";
   const css = options?.minify ? minifyCss(rawCss) + "\n" : rawCss;
+  const gzipBytes = gzipSync(Buffer.from(css, "utf8"), { level: 9 }).length;
 
   return {
     css,
     backend,
     bytes: Buffer.byteLength(css, "utf8"),
+    gzipBytes,
+    treeShaken: shouldTreeShake,
     layerOrder: [...LAYER_ORDER],
     emittedRoleRules: roleBaseRules.length + roleVariantRules.length,
     emittedLayoutRules: layoutRules.length,
@@ -1366,6 +1660,7 @@ export function transformSource(
       dynamicLookups: 0,
       instrumentedElements: 0,
       usedUtilities: parsed.allUtilities,
+      usedElements: parsed.usedElements,
     };
   }
 
@@ -1382,6 +1677,7 @@ export function transformSource(
 
   const edits: TextEdit[] = [];
   const usedUtilities = new Set<string>();
+  const usedElements = new Set<string>();
   let staticFolds = 0;
   let dynamicLookups = 0;
   let instrumentedElements = 0;
@@ -1398,6 +1694,11 @@ export function transformSource(
   }
 
   const visit = (node: ts.Node) => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const tag = node.tagName.getText(sf).toLowerCase();
+      if (tag.includes("-")) usedElements.add(tag);
+    }
+
     // 1. Collect class utilities and transform kiku(...) calls
     if (ts.isJsxAttribute(node) && ts.isIdentifier(node.name)) {
       const attrName = node.name.text;
@@ -1425,6 +1726,13 @@ export function transformSource(
 
       let canStaticFold = Boolean(roleArg && ts.isStringLiteral(roleArg));
       const roleName = roleArg && ts.isStringLiteral(roleArg) ? roleArg.text : "";
+      if (roleName) {
+        usedUtilities.add(`k-${roleName}`);
+      } else if (roleArg) {
+        for (const possibleRole of collectPossibleLiterals(roleArg)) {
+          if (possibleRole in contract.roles) usedUtilities.add(`k-${possibleRole}`);
+        }
+      }
 
       const staticVariants: Record<string, string> = {};
       if (variantArg) {
@@ -1462,7 +1770,9 @@ export function transformSource(
         };
         const classes = [`k-${roleName}`];
         for (const [vk, vv] of Object.entries(mergedVariants)) {
-          classes.push(`k-${roleName}--${vk}-${vv}`);
+          const varCls = `k-${roleName}--${vk}-${vv}`;
+          classes.push(varCls);
+          usedUtilities.add(varCls);
         }
         classes.push(...staticExtras);
         edits.push({
@@ -1544,5 +1854,6 @@ export function transformSource(
     dynamicLookups,
     instrumentedElements,
     usedUtilities: Array.from(usedUtilities),
+    usedElements: Array.from(usedElements),
   };
 }

@@ -1,9 +1,10 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { contrastRatio } from "./color.ts";
 import { parseContractBoundary } from "./contract.ts";
+import { runStaticCheck } from "./static-check.ts";
 import type { CompiledContract } from "./types.ts";
 
 export interface RoleContrastFailure {
@@ -51,6 +52,33 @@ export interface DoctorReport {
     readonly exists: boolean;
     readonly upToDate: boolean;
   };
+  readonly strict?: {
+    readonly enabled: boolean;
+    readonly passed: boolean;
+    readonly failures: readonly string[];
+    readonly staticErrors?: number;
+    readonly unsafeClassCount?: number;
+    readonly kikuIgnoreCount?: number;
+  };
+}
+
+function collectDoctorSourceFiles(target: string): string[] {
+  const abs = resolve(target);
+  if (!existsSync(abs)) return [];
+  const st = statSync(abs);
+  if (st.isFile()) return [abs];
+  const results: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      if (entry === "node_modules" || entry.startsWith(".") || entry === "dist") continue;
+      const full = join(dir, entry);
+      const est = statSync(full);
+      if (est.isDirectory()) walk(full);
+      else if (/\.(tsx|jsx|html|htm|astro|svelte|vue)$/i.test(entry)) results.push(full);
+    }
+  };
+  walk(abs);
+  return results;
 }
 
 function findDoctorChromium(): string | null {
@@ -191,6 +219,8 @@ export async function runDoctor(
     readonly designMdPath?: string;
     readonly themeCssPath?: string;
     readonly contractPath?: string;
+    readonly strict?: boolean;
+    readonly targetDir?: string;
   } = {}
 ): Promise<DoctorReport> {
   const cwd = resolve(options.cwd ?? process.cwd());
@@ -230,8 +260,58 @@ export async function runDoctor(
   const dtsUpToDate =
     dtsExists && readFileSync(dtsPath, "utf8").includes(`contractHash: ${contract.contractHash}`);
 
+  let healthy = supported && matrix.failingRoles.length === 0;
+  let strictReport: DoctorReport["strict"];
+  if (options.strict) {
+    const failures: string[] = [];
+    if (!supported) {
+      failures.push(`Unsupported Node.js runtime ${process.version}; >= 20 required`);
+    }
+    if (matrix.failingRoles.length > 0) {
+      failures.push(
+        `${matrix.failingRoles.length} role contrast pair(s) failed contract AA/AAA thresholds`
+      );
+    }
+    if (!dtsExists) {
+      failures.push(`TypeScript definitions missing at ${dtsPath}; run \`kiku typegen\``);
+    } else if (!dtsUpToDate) {
+      failures.push(`TypeScript definitions stale at ${dtsPath}; re-run \`kiku typegen\``);
+    }
+
+    let staticErrors: number | undefined;
+    let unsafeClassCount: number | undefined;
+    let kikuIgnoreCount: number | undefined;
+
+    if (options.targetDir) {
+      const files = collectDoctorSourceFiles(resolve(cwd, options.targetDir));
+      const staticRes = runStaticCheck({ contract, files, cwd });
+      staticErrors = staticRes.diagnostics.filter((d) => d.severity === "error").length;
+      unsafeClassCount = staticRes.manifest.antiHackBaseline.unsafeClassCount;
+      kikuIgnoreCount = staticRes.manifest.antiHackBaseline.kikuIgnoreCount;
+      if (staticErrors > 0) {
+        failures.push(`${staticErrors} static contract error(s) found in ${options.targetDir}`);
+      }
+      if (unsafeClassCount > 0) {
+        failures.push(`${unsafeClassCount} \`unsafe-*\` escape class(es) forbidden in strict mode`);
+      }
+      if (kikuIgnoreCount > 0) {
+        failures.push(`${kikuIgnoreCount} \`data-kiku-ignore\` bypass attribute(s) forbidden in strict mode`);
+      }
+    }
+
+    strictReport = {
+      enabled: true,
+      passed: failures.length === 0,
+      failures,
+      ...(staticErrors !== undefined ? { staticErrors } : {}),
+      ...(unsafeClassCount !== undefined ? { unsafeClassCount } : {}),
+      ...(kikuIgnoreCount !== undefined ? { kikuIgnoreCount } : {}),
+    };
+    healthy = healthy && strictReport.passed;
+  }
+
   return {
-    healthy: supported && matrix.failingRoles.length === 0,
+    healthy,
     runtime: {
       nodeVersion: process.version,
       major,
@@ -257,5 +337,6 @@ export async function runDoctor(
       exists: dtsExists,
       upToDate: dtsUpToDate,
     },
+    ...(strictReport ? { strict: strictReport } : {}),
   };
 }

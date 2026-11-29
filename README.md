@@ -8,14 +8,16 @@ A contract-driven UI CSS compiler and live state oracle built to replace Tailwin
 
 ## Why kiku
 
-- **Mathematical OKLCH Accessible Palette Generator (`kiku palette`, `kiku init --brand`) (`v0.8.0`).** Generate full `light`, `dark`, and optional WCAG AAA `high-contrast` token palettes from any single CSS brand seed (`#hex` or `oklch(...)`). Binary search over OKLCH lightness with automatic sRGB gamut chroma decay guarantees every semantic surface/ink/accent/danger/success pairing passes `auditContractMatrix` and `kiku doctor`.
+- **Tree-Shaken Layer-2 CSS, `gzipBytes` Budgets, `kiku/esbuild`, & Custom Element JSX Types (`v0.9.0`).** `emitContractCss(..., { treeShake: true, usedUtilities, usedElements })` drops unused roles and built-in Layer-2 widget CSS while keeping transitive runtime dependencies (such as `.k-button` inside `<kiku-dialog>`), and reports native `gzipBytes` telemetry with enforceable `--max-gzip-bytes` budgets in `kiku analyze`. Bundle with zero external deps via `kiku/esbuild` (`virtual:kiku.css` across `esbuild` / `Bun.build` / `tsup`), and emit typed `<kiku-*>` `JSX.IntrinsicElements` directly in `kiku typegen` (`--no-jsx` opt-out).
+- **Bidirectional Design-Tool Token Import (`kiku import`), HTML Audit Report (`--report-html`), & Strict Gate (`kiku doctor --strict`).** Round-trip Figma Variables JSON (`parseFigmaVariablesJson` / `figmaVariablesPath`), W3C DTCG JSON, `:root`/dark CSS variables, or Tailwind v4 `@theme` directly into `kiku.contract.json` + `DESIGN.md` + `theme.css` via `kiku import`. Export offline, XSS-escaped audit dashboards via `--report-html <path>` on `check`/`verify`/`audit` (self-verified by `kiku verify`), and gate releases with `kiku doctor [target] --strict`.
+- **Mathematical OKLCH Accessible Palette Generator (`kiku palette`, `kiku init --brand`).** Generate full `light`, `dark`, and optional WCAG AAA `high-contrast` token palettes from any single CSS brand seed (`#hex` or `oklch(...)`). Binary search over OKLCH lightness with automatic sRGB gamut chroma decay guarantees every semantic surface/ink/accent/danger/success pairing passes `auditContractMatrix` and `kiku doctor`.
 - **Deterministic 7-Layer Class Formatter (`kiku fmt` + LSP `textDocument/formatting`).** Deduplicate and canonically order TSX `className`, `kiku()` extra classes, and static `.html`/`.astro`/`.svelte`/`.vue` `class="..."` attributes (`role -> layout -> position/layer -> sizing/spacing -> surface/border -> typography -> motion -> variants -> unsafe-*`) without touching framework `{...}` expressions (`--check` in CI or `--write` locally / on editor format).
 - **Zero-Dep IDE Language Server (`kiku lsp`), Theme Switcher (`kiku/theme`), & Multi-Route/CI Governance.** Run `npx kiku lsp` for live unsaved-buffer diagnostics, contract role/variant/token completions, interactive WCAG contrast ratio hover tables, `quickfix` edits, and formatting. Switch themes with zero dark-mode FOUC via SSR-safe `createThemeController()` and `<600`-byte `getThemeInitScript()`, verify multiple routes in one warm browser (`kiku verify <url> --routes /,/settings` with JSON/pretty/SARIF), and gate PR builds on enforceable `kiku analyze` budgets (`--max-css-bytes`, `--min-adoption`, `--max-unused-tokens`).
 - **Modern Native CSS & Design Tool Exporters (`css-vars`, `figma-variables`).** `kiku-native` emits automatic `color-scheme: light/dark` declarations, `color-mix(in oklab, ...)` `/0..100` opacity modifiers, named container queries (`@container/sidebar` + `@md/sidebar:`), View Transitions (`view-transition-[...]`), SVG/caret/decoration contract colors (`fill-ink-*`, `stroke-border-*`, `caret-surface-*`, `decoration-*`), contract-only gradients (`bg-gradient-to-*`, `from|via|to-surface-*`), `before:`/`after:`/`selection:`/`aria-current:`/`hover-device:`/`group-focus-within:`/`peer-checked:`, scrollbar/list utilities, and tree-shaken `@keyframes kiku-spin`/`kiku-pulse` outside `@scope`. `kiku export` outputs DTCG (`dtcg`), CSS variables only (`css-vars`), Figma Variables JSON (`figma-variables`), standalone scoped CSS (`css`), Tailwind v4 (`tailwind-v4`), JSON IR (`json`), or typed `as const` TypeScript (`ts`).
 - **Zero-Framework Web Components (`kiku/elements`, 10 elements) & Global CSS Platform.** Call `defineKikuElements()` (SSR-safe no-op in Node.js) or drop in `KIKU_ELEMENTS_RUNTIME_SCRIPT` for Light-DOM `<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, `<kiku-tooltip>`, `<kiku-drawer>`, and `<kiku-select>` styled by `@layer kiku.role.base` + `kiku.state` out of the box across HTML, Astro, Vue, Svelte, HTMX, and React. `kiku-native` also compiles RTL/i18n logical properties, CSS Subgrid, scroll snap, `has-[...]`, `2xl:`, and `@media (forced-colors: active)` defaults.
 - **Enterprise Contract Inheritance (`extends`), `kiku.contract.json`, & JSON Schema.** Extend curated presets (`"minimal" | "editorial" | "industrial"`), shared repo `.json`/`.ts` files, or layered base contracts with cycle protection, and validate configs in IDEs via Draft 2020-12 JSON Schema (`kiku schema --kind contract|dtcg`). `RoleRecipe` supports zero-runtime `defaultVariants` and `compoundVariants` across AST folding, `createKiku()`, `@layer kiku.role.variant` CSS, `kiku check`, `kiku doctor`, and `kiku diff`.
 - **Contract Diff Governance (`kiku diff`), Bundle Analytics (`kiku analyze`), & AI Coding Rules (`--ai`).** Detect breaking token removals, layer reorderings, and theme contrast regressions in PR CI (`kiku diff <before> <after> --fail-on-breaking`), measure `kiku()` role adoption %, unused contract tokens, and 7-layer CSS byte budgets (`kiku analyze src --format pretty`), and generate `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/kiku.mdc`, or `.github/copilot-instructions.md` (`kiku init --ai`, `kiku context --format cursor`, MCP `kiku://contract/rules`).
-- **Universal Core CSS, W3C DTCG (`tokens.json`), & multi-theme engine.** Runs natively on both Node.js (`>=20`) and Bun from compiled ESM `dist/` + `.d.ts` builds (`108` dist files: `36` JS + `36` `.d.ts` modules; `113` files in `kiku@0.8.0`). Static compilation, linting, `palette`, `fmt`, `lsp`, `theme`, `schema`, `typegen`, `doctor`, `diff`, `analyze`, `playground`, `lift`, `primitives`, and `elements` require zero browser runtime dependencies (`playwright-core` is an optional lazy-loaded peer for `./oracle` / `verify`).
+- **Universal Core CSS, W3C DTCG (`tokens.json`), & multi-theme engine.** Runs natively on both Node.js (`>=20`) and Bun from compiled ESM `dist/` + `.d.ts` builds (`117` dist files: `39` JS + `39` `.d.ts` modules; `122` files in `kiku@0.9.0`). Static compilation, linting, `import`, `palette`, `fmt`, `lsp`, `theme`, `schema`, `typegen`, `doctor`, `diff`, `analyze`, `report-html`, `playground`, `lift`, `primitives`, `elements`, and bundler plugins (`vite`, `esbuild`, `postcss`, `next`) require zero browser runtime dependencies (`playwright-core` is an optional lazy-loaded peer for `./oracle` / `verify`).
 - **Offline interactive playground, WCAG presets & GitHub SARIF CI.** Generate a zero-server HTML contrast-matrix and primitive playground with `kiku playground` (verified by `kiku verify` at `0` errors / `0` warnings across desktop, mobile, and dark mode), scaffold AA-verified presets with `kiku init --preset minimal|editorial|industrial --ci --mcp --ai`, and run full diagnostics with `kiku doctor`.
 - **Orthogonal 7-layer cascade (`@layer kiku.*`).** Visual role styles (`kiku.role.base`, `kiku.role.variant`) and layout utilities (`kiku.layout`) own disjoint CSS properties. Contract Lock rejects property overrides at compile time so `tailwind-merge` and `cva` boilerplate disappear.
 - **Two-mode compilation, strict typed `createKiku()`, and production CSS compiler.** Static literal `kiku("button", { variant: "primary", size: "md" }, "w-full")` calls fold to constant class strings (`0` runtime bytes), while `createKiku(contract)` + `kiku typegen` reject invalid roles and variant values at TypeScript compile time. `kiku-native` emits standalone CSS (`--minify` supported) with Grid (`grid-cols-[...]`, `grid-rows-*`), Container Queries (`@container`/`@md:`), `@starting-style` (`starting:`), `dark:`, `space-y-*`/`divide-y`, fractional sizing (`w-1/2`, `h-dvh`), safe arbitrary geometry (`w-[calc(...)]`), `peer-focus:`, `group-hover:`, `focus-within:`, `first:`/`last:`/`even:`/`odd:`, `line-clamp-*`, `backdrop-blur-*`, and multi-pseudo selectors while blocking arbitrary colors (`bg-[#...]`) and raw `z-[...]`.
@@ -52,11 +54,14 @@ node dist/cli.js palette "#2563eb" --high-contrast --format figma-variables
 node dist/cli.js fmt src --write
 node dist/cli.js fmt src --check
 
-# Run environment, WCAG AA contrast matrix, and typegen health check
-node dist/cli.js doctor
+# Import existing Figma Variables, W3C DTCG, CSS variables, or Tailwind v4 @theme into a contract
+node dist/cli.js import figma-variables.json --out-dir ./imported --write
 
-# Analyze role adoption %, unused contract tokens, 7-layer CSS byte breakdown, and enforce CI budgets
-node dist/cli.js analyze src --format pretty --max-css-bytes 30000 --min-adoption 70
+# Run environment, WCAG AA contrast matrix, typegen freshness, and strict readiness gate
+node dist/cli.js doctor src --strict
+
+# Analyze role adoption %, unused contract tokens, 7-layer CSS + gzip byte breakdown, and enforce CI budgets
+node dist/cli.js analyze src --tree-shake --format pretty --max-gzip-bytes 8000 --min-adoption 70
 
 # Compare two contract versions and fail CI on breaking removals, layer shifts, or contrast regressions
 node dist/cli.js diff ./v1 ./v2 --fail-on-breaking --format pretty
@@ -81,16 +86,16 @@ node dist/cli.js check fixtures/broken-app/SettingsPage.tsx --format pretty
 node dist/cli.js check src --format sarif > kiku.sarif
 node dist/cli.js check src --fix
 
-# Fold static kiku() calls and emit 7-layer CSS (--minify, --watch)
-node dist/cli.js compile fixtures/clean-app/CleanPage.tsx --backend kiku-native --minify --out .kiku/kiku.css
+# Fold static kiku() calls and emit tree-shaken 7-layer CSS (--minify, --tree-shake, --watch)
+node dist/cli.js compile fixtures/clean-app/CleanPage.tsx --backend kiku-native --tree-shake --minify --out .kiku/kiku.css
 node dist/cli.js compile src --backend kiku-native --watch --out .kiku/kiku.css
 
 # Extract cva() recipes and lift verbose Tailwind class strings to kiku()
 node dist/cli.js lift src --write
 
-# Run zero-test runtime state-crawl oracle across single or multiple routes, or full static+runtime audit
-node dist/cli.js verify http://localhost:3000 --routes /,/settings --viewports 1280x800,375x812
-node dist/cli.js audit src --url http://localhost:3000/settings
+# Run zero-test runtime state-crawl oracle (with offline HTML audit report) across single or multiple routes
+node dist/cli.js verify http://localhost:3000 --routes /,/settings --viewports 1280x800,375x812 --report-html .kiku/verify-report.html
+node dist/cli.js audit src --url http://localhost:3000/settings --report-html .kiku/audit-report.html
 
 # Start zero-dependency stdio Language Server Protocol (LSP) or MCP server
 node dist/cli.js lsp
@@ -100,26 +105,27 @@ node dist/cli.js mcp
 bun run examples/showcase-app/build-showcase.ts
 ```
 
-## Measured Results (`v0.8.0`)
+## Measured Results (`v0.9.0`)
 
-Verified locally via `bun run build && bun run typecheck && bun test && bun run bench && bun run bench:repair && npm pack --dry-run --json` (`59 pass / 0 fail / 582 expect()` across `16` test files, `0` TypeScript errors, `dist/` = `108` files / `36` JS + `36` `.d.ts` modules, `npm pack` = `113` files):
+Verified locally via `bun run build && bun run typecheck && bun test && bun run bench && bun run bench:repair && npm pack --dry-run --json` (`65 pass / 0 fail / 673 expect()` across `17` test files, `0` TypeScript errors, `dist/` = `117` files / `39` JS + `39` `.d.ts` modules, `npm pack` = `122` files):
 
 | Metric | Measured / Verified Result | Target | Status |
 |---|---|---|---|
 | Runtime bug detection (`broken-app`) | `13 / 13` classes (`100%`) | `>= 9 / 10` | PASS |
 | Static check categories (`SettingsPage.tsx`) | `9` categories (+ alpha contrast, HTML/Vue/Svelte/Astro, 10 `<kiku-*>`, `compoundVariants`) | Full coverage | PASS |
 | False positive rate (`clean-app`) | `0.00%` (`0` errors, `0` warnings) | `< 5%` | PASS |
-| Latency gates (`static` / `verify` / `probe` / `table50`) | `1.35ms` static; `435.78ms` verify, `284.57ms` probe, `294.26ms` table50 | `< 200ms` / `< 2,000ms` / `< 500ms` | PASS |
+| Latency gates (`static` / `verify` / `probe` / `table50`) | `0.54ms` static; `277.88ms` verify, `122.89ms` probe, `210.9ms` table50 | `< 200ms` / `< 2,000ms` / `< 500ms` | PASS |
 | 50-row table verify (`table50`) | `2` sampled triggers, row-50 clipping caught | `< 2,000ms` | PASS |
-| `kiku-native` standalone CSS size | `12,941 bytes` (`33` role rules including 10 `<kiku-*>` widgets, `13` layout rules) | Compact | PASS |
-| Zero-Tailwind showcase (`kiku/primitives` + `kiku-native`) | `14,627 bytes` CSS, `5` widgets, `0` errors, `0` warnings | Clean verify | PASS |
+| `kiku-native` full CSS size | `13,258 bytes` (`33` role rules including 10 `<kiku-*>` widgets, `13` layout rules) | Compact | PASS |
+| Zero-Tailwind showcase (`kiku/primitives` + `kiku-native`) | `14,944 bytes` CSS, `5` widgets, `0` errors, `0` warnings | Clean verify | PASS |
+| Phase 10 RC (`treeShake`, `kiku/esbuild`, JSX types, `import`, `--report-html`, `doctor --strict`) | Layer-2 tree-shaking (`>45%` size reduction on 1-button pages) + `gzipBytes`, `Bun.build` `virtual:kiku.css` folding, `<kiku-*>` JSX `tsc` check, Figma/CSS-vars/Tailwind round-trip, offline HTML audit report self-verified at `0` errors / `0` warnings | Verified | PASS |
 | Palette, Formatter & 10 Elements (`phase9`) | AA/AAA OKLCH seed solver, `kiku fmt` + LSP format, Figma/CSS-vars, `<kiku-drawer>` + `<kiku-select>` verified in Chromium (`0` errors) | Verified | PASS |
 | LSP, Theme Runtime & Multi-Route Verify (`phase8`) | LSP stdio/quickfix, zero-FOUC `kiku/theme`, `--routes` SARIF & `analyze` CI budgets verified | Verified | PASS |
 | Web Components & `@scope` verify (`kiku/elements`) | Full Light-DOM widgets + RTL card + `@scope (.kiku-app)` isolation verified in Chromium (`0` errors, `0` warnings) | Clean verify | PASS |
 | `kiku lift` class-token reduction | `72.7%` (`11` classes to `3`) | Reduction | PASS |
 | Compact MCP contract (`kiku://contract/compact`) | `598 chars` (`150` est. tokens) | `<= 300` tokens | PASS |
-| Max oracle payload (`13` violation classes) | `1,922` est. tokens (`7,912` bytes) | `<= 2,000` tokens | PASS |
-| Closed-loop repair benchmark (`bench:repair`) | Static `18 -> 14` (`3` autofixes, `0` anti-hack); Runtime `9 -> 0` in `1` repair iteration (`1,378` total tokens, `0` regressions) | Convergent | PASS |
+| Max oracle payload (`13` violation classes) | `1,932` est. tokens (`7,949` bytes) | `<= 2,000` tokens | PASS |
+| Closed-loop repair benchmark (`bench:repair`) | Static `18 -> 14` (`3` autofixes, `0` anti-hack); Runtime `9 -> 0` in `1` repair iteration (`1,377` total tokens, `0` regressions) | Convergent | PASS |
 | Mutation safety (`probe-only`) | Initial GraphQL `POST` preserved, probe `POST` blocked | Safe | PASS |
 | Anti-hack resistance | `4` static + `3` runtime regressions caught | `0` bypasses | PASS |
 

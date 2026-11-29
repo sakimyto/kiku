@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 (Phase 10)
+- Added dead-code Layer-2 built-in & role tree-shaking (`src/compiler.ts`: declarative `BUILTIN_WIDGET_SPECS` with transitive `alsoRequires`, `usedElements` collection across `transformSource` / `template-parser` / plugins / `watch`, `emitContractCss(..., { treeShake: true })`) plus native `gzipBytes` telemetry (`node:zlib`) and `--max-gzip-bytes` / `--tree-shake` enforcement in `kiku analyze` and `kiku compile`.
+- Added zero-dependency esbuild / Bun.build plugin (`src/esbuild-plugin.ts`, exported at `kiku/esbuild`) with virtual `"virtual:kiku.css"`, AST folding, `treeShake`, and optional `outCssPath`, plus `<kiku-*>` Custom Element `JSX.IntrinsicElements` definitions in `kiku typegen` (`--no-jsx` opt-out).
+- Added bidirectional Figma Variables JSON parser & multi-format token importer (`parseFigmaVariablesJson` in `src/exporters.ts`, `figmaVariablesPath` in `parseContractBoundary`, and `src/importer.ts` + `kiku import` supporting `auto`, `figma-variables`, `dtcg`, `css-vars`, and `tailwind-v4`).
+- Added self-contained, offline, XSS-escaped HTML audit & verification dashboard generator (`src/report-html.ts`, `--report-html <path>` on `kiku check`, `kiku verify`, and `kiku audit`) supporting Light/Dark toggling, multi-route & static findings, delta regression badges, and bundle analytics — self-verified by `KikuOracleEngine` (`0` errors, `0` warnings).
+- Added strict production readiness gate (`kiku doctor [target] --strict`) checking Node runtime, contrast matrix, `.kiku/kiku.d.ts` freshness, static errors, `unsafe-*` escapes, and `data-kiku-ignore` bypasses.
+
 ## 0.8.0 (Phase 9)
 - Added mathematical OKLCH accessible palette generator (`src/palette.ts`, `kiku palette`, `kiku init --brand <color> [--high-contrast]`): binary-searches OKLCH lightness with automatic gamut chroma decay across `light`, `dark`, and optional WCAG AAA `high-contrast` themes so semantic surface/ink/accent/danger/success pairs mathematically satisfy `auditContractMatrix`.
 - Added deterministic 7-layer class formatter (`src/format-classes.ts`, `kiku fmt [target] [--write] [--check]`, and LSP `textDocument/formatting`): deduplicates and orders TSX `className`, `kiku()` extra classes, and static template classes (`role -> layout -> position/layer -> sizing/spacing -> surface/border -> typography -> motion -> variants -> unsafe-*`) without touching framework `{...}` expressions.

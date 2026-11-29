@@ -10,6 +10,7 @@ export interface KikuVitePluginOptions {
   readonly contractPath?: string;
   readonly backend?: CompileBackend;
   readonly scope?: string;
+  readonly treeShake?: boolean;
 }
 
 export interface KikuVitePlugin {
@@ -42,6 +43,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
   let rootDir = process.cwd();
   let cachedContract: CompiledContract | null = null;
   const usedByFile = new Map<string, Set<string>>();
+  const elementsByFile = new Map<string, Set<string>>();
 
   const ensureContract = async (): Promise<CompiledContract> => {
     if (cachedContract) return cachedContract;
@@ -81,10 +83,16 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       for (const set of usedByFile.values()) {
         for (const cls of set) allUtilities.add(cls);
       }
+      const allElements = new Set<string>();
+      for (const set of elementsByFile.values()) {
+        for (const el of set) allElements.add(el);
+      }
       const emitted = emitContractCss(contract, {
         backend: options.backend ?? "tailwind-v4",
         usedUtilities: Array.from(allUtilities),
+        usedElements: Array.from(allElements),
         scope: options.scope,
+        treeShake: options.treeShake,
       });
       return emitted.css;
     },
@@ -103,6 +111,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
         cwd: rootDir,
       });
       usedByFile.set(cleanId, new Set(res.usedUtilities));
+      elementsByFile.set(cleanId, new Set(res.usedElements));
 
       if (res.staticFolds === 0 && res.dynamicLookups === 0 && res.instrumentedElements === 0) {
         return null;

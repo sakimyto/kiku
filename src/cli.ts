@@ -25,6 +25,7 @@ import {
   exportTypeScriptTokens,
 } from "./exporters.ts";
 import { formatFiles } from "./format-classes.ts";
+import { importDesignTokens, type TokenImportFormat } from "./importer.ts";
 import { generateAccessiblePalette } from "./palette.ts";
 import {
   formatMultiRoutePretty,
@@ -38,6 +39,7 @@ import {
 import { liftSourceFiles } from "./lift.ts";
 import { generatePlaygroundHtml } from "./playground.ts";
 import { type KikuPresetName, scaffoldProject } from "./presets.ts";
+import { generateAuditReportHtml } from "./report-html.ts";
 import { generateContractJsonSchema, generateDtcgJsonSchema } from "./schema.ts";
 import { runStaticCheck } from "./static-check.ts";
 import { generateContractDts } from "./typegen.ts";
@@ -77,10 +79,14 @@ const VALUE_FLAGS = new Set([
   "--routes",
   "--max-css-bytes",
   "--max-minified-css-bytes",
+  "--max-gzip-bytes",
   "--min-adoption",
   "--max-unused-tokens",
   "--brand",
   "--name",
+  "--from",
+  "--out-dir",
+  "--report-html",
 ]);
 
 const AI_RULE_TARGETS = new Set(["agents", "claude", "cursor", "copilot", "all"]);
@@ -154,19 +160,20 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku init [dir] [--preset] [--brand #hex] [--high-contrast] [--ci] [--mcp] [--ai] Generate contract, CI, MCP & AI rules",
         "  kiku palette <brandColor> [--high-contrast] [--format summary|css-vars|figma-variables|...] Generate AA/AAA OKLCH palette",
         "  kiku fmt [target] [--write] [--check]     Sort className & kiku() classes by 7-layer cascade order",
+        "  kiku import <file> [--from auto|figma-variables|dtcg|css-vars|tailwind-v4] [--out-dir dir] [--write] Import tokens to contract",
         "  kiku context [--format compact|agents|claude|cursor|copilot] Print contract cheatsheet or AI rules",
-        "  kiku doctor                               Audit runtime, contract AA matrix, typegen & oracle",
-        "  kiku analyze [target] [--format json|pretty] [--max-css-bytes N] [--min-adoption N] [--max-unused-tokens N] Inspect adoption, coverage & CI budgets",
+        "  kiku doctor [target] [--strict]           Audit runtime, contract AA matrix, typegen & oracle",
+        "  kiku analyze [target] [--format json|pretty] [--tree-shake] [--max-css-bytes N] [--max-gzip-bytes N] [--min-adoption N] [--max-unused-tokens N] Inspect adoption, coverage & CI budgets",
         "  kiku diff <before> <after> [--fail-on-breaking] Compare two contracts & catch contrast regressions",
-        "  kiku typegen [--out .kiku/kiku.d.ts]      Generate strict TS definitions from contract",
+        "  kiku typegen [--out .kiku/kiku.d.ts] [--no-jsx] Generate strict TS & JSX definitions from contract",
         "  kiku schema [--kind contract|dtcg] [--out] Emit JSON Schema (Draft 2020-12) for contracts/tokens",
         "  kiku export [--format dtcg|css|css-vars|figma-variables|json|tailwind-v4|ts] [--scope] Export tokens or CSS",
         "  kiku playground [--out .kiku/playground.html] Generate zero-server interactive playground",
-        "  kiku check [target] [--fix]               Run static contextual/state contract checks",
-        "  kiku compile [target] [--minify] [--scope] [--watch] Fold kiku() & emit 7-layer CSS",
+        "  kiku check [target] [--fix] [--report-html path] Run static contextual/state contract checks",
+        "  kiku compile [target] [--minify] [--tree-shake] [--scope] [--watch] Fold kiku() & emit 7-layer CSS",
         "  kiku lift [target] [--write]              Extract cva() and lift verbose classes to kiku()",
-        "  kiku verify <url> [--routes /,/settings]  Run zero-test state-crawl runtime oracle",
-        "  kiku audit [target] --url <url>           Run check + manifest handoff + verify end-to-end",
+        "  kiku verify <url> [--routes /,/settings] [--report-html path] Run zero-test state-crawl runtime oracle",
+        "  kiku audit [target] --url <url> [--report-html path] Run check + manifest handoff + verify end-to-end",
         "  kiku lsp                                  Start Language Server Protocol (stdio) for live diagnostics",
         "  kiku mcp                                  Start JSON-RPC stdio MCP server",
       ].join("\n")
@@ -348,12 +355,65 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return 0;
     }
 
+    if (cmd === "import") {
+      const inputPath = getPositionals(rest)[0];
+      if (!inputPath) {
+        console.error(
+          "Usage: kiku import <file> [--from auto|figma-variables|dtcg|css-vars|tailwind-v4] [--out-dir <dir>] [--write]"
+        );
+        return 2;
+      }
+      const fromArg = (getFlag(rest, "--from") ?? "auto") as TokenImportFormat;
+      if (
+        fromArg !== "auto" &&
+        fromArg !== "figma-variables" &&
+        fromArg !== "dtcg" &&
+        fromArg !== "css-vars" &&
+        fromArg !== "tailwind-v4"
+      ) {
+        console.error(
+          `Unknown import format "${fromArg}". Expected: auto, figma-variables, dtcg, css-vars, tailwind-v4`
+        );
+        return 2;
+      }
+      const outDir = getFlag(rest, "--out-dir") ?? ".";
+      const write = hasFlag(rest, "--write");
+      const imported = await importDesignTokens({
+        inputPath: resolve(inputPath),
+        format: fromArg,
+        outDir: resolve(outDir),
+        write,
+      });
+      console.log(
+        JSON.stringify(
+          {
+            imported: true,
+            detectedFormat: imported.detectedFormat,
+            contractHash: imported.compiled.contractHash,
+            themes: imported.themes,
+            surfacesCount: imported.surfacesCount,
+            inksCount: imported.inksCount,
+            bordersCount: imported.bordersCount,
+            failingRolesCount: imported.matrixAudit.failingRoles.length,
+            writtenFiles: imported.writtenFiles,
+          },
+          null,
+          2
+        )
+      );
+      return 0;
+    }
+
     if (cmd === "doctor") {
+      const strict = hasFlag(rest, "--strict");
+      const targetDir = getPositionals(rest)[0] ?? getFlag(rest, "--target");
       const report = await runDoctor({
         cwd,
         designMdPath: getFlag(rest, "--design"),
         themeCssPath: getFlag(rest, "--theme"),
         contractPath: getFlag(rest, "--contract"),
+        strict,
+        targetDir,
       });
       console.log(JSON.stringify(report, null, 2));
       return report.healthy ? 0 : 1;
@@ -411,11 +471,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       };
       const maxCssBytes = parseBudgetFlag("--max-css-bytes");
       const maxMinifiedCssBytes = parseBudgetFlag("--max-minified-css-bytes");
+      const maxGzipBytes = parseBudgetFlag("--max-gzip-bytes");
       const minAdoptionPct = parseBudgetFlag("--min-adoption");
       const maxUnusedTokens = parseBudgetFlag("--max-unused-tokens");
+      const treeShake = hasFlag(rest, "--tree-shake");
       const hasBudgets =
         maxCssBytes !== undefined ||
         maxMinifiedCssBytes !== undefined ||
+        maxGzipBytes !== undefined ||
         minAdoptionPct !== undefined ||
         maxUnusedTokens !== undefined;
 
@@ -425,11 +488,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         contract,
         files,
         cwd,
+        treeShake,
         ...(hasBudgets
           ? {
               budgets: {
                 maxCssBytes,
                 maxMinifiedCssBytes,
+                maxGzipBytes,
                 minAdoptionPct,
                 maxUnusedTokens,
               },
@@ -548,7 +613,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     if (cmd === "typegen") {
       const contract = await loadContractFromFlags(rest, cwd);
       const outPath = resolve(getFlag(rest, "--out") ?? join(cwd, ".kiku", "kiku.d.ts"));
-      const dts = generateContractDts(contract);
+      const includeCustomElements = !hasFlag(rest, "--no-jsx");
+      const dts = generateContractDts(contract, { includeCustomElements });
       mkdirSync(dirname(outPath), { recursive: true });
       writeFileSync(outPath, dts);
       console.log(
@@ -558,6 +624,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             outPath,
             contractHash: contract.contractHash,
             roles: Object.keys(contract.roles),
+            includeCustomElements,
             bytes: Buffer.byteLength(dts, "utf8"),
           },
           null,
@@ -575,6 +642,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const outCssPath = getFlag(rest, "--out");
       const devInstrumentation = hasFlag(rest, "--dev");
       const minify = hasFlag(rest, "--minify");
+      const treeShake = hasFlag(rest, "--tree-shake");
       const scope = getFlag(rest, "--scope");
       const watchMode = hasFlag(rest, "--watch");
 
@@ -590,6 +658,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           outDtsPath: getFlag(rest, "--dts"),
           minify,
           scope,
+          treeShake,
           onRebuild(res) {
             console.log(JSON.stringify({ event: "rebuilt", ...res }));
           },
@@ -609,6 +678,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const contract = await loadContractFromFlags(rest, cwd);
       const files = collectSourceFiles(target);
       const usedSet = new Set<string>();
+      const usedElementSet = new Set<string>();
       let staticFolds = 0;
       let dynamicLookups = 0;
       let instrumentedElements = 0;
@@ -620,13 +690,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         dynamicLookups += tr.dynamicLookups;
         instrumentedElements += tr.instrumentedElements;
         for (const u of tr.usedUtilities) usedSet.add(u);
+        for (const el of tr.usedElements) usedElementSet.add(el);
       }
 
       const emitted = emitContractCss(contract, {
         backend,
         usedUtilities: Array.from(usedSet),
+        usedElements: Array.from(usedElementSet),
         minify,
         scope,
+        treeShake,
       });
 
       if (outCssPath) {
@@ -639,11 +712,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           {
             backend: emitted.backend,
             minify,
+            treeShaken: emitted.treeShaken,
             filesTransformed: files.length,
             staticFolds,
             dynamicLookups,
             instrumentedElements,
             cssBytes: emitted.bytes,
+            cssGzipBytes: emitted.gzipBytes,
             emittedRoleRules: emitted.emittedRoleRules,
             emittedLayoutRules: emitted.emittedLayoutRules,
             ...(outCssPath ? { outPath: resolve(outCssPath) } : {}),
@@ -677,6 +752,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const format = parseOutputFormat(rest);
       const fixWrite = hasFlag(rest, "--fix");
       const fixDryRun = hasFlag(rest, "--fix-dry-run");
+      const reportHtmlPath = getFlag(rest, "--report-html");
 
       const contract = await loadContractFromFlags(rest, cwd);
       const files = collectSourceFiles(target);
@@ -706,6 +782,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             acceptBaseline,
           });
         }
+      }
+
+      if (reportHtmlPath) {
+        const resolvedReport = resolve(reportHtmlPath);
+        const rendered = generateAuditReportHtml({ contract, staticReport: result });
+        mkdirSync(dirname(resolvedReport), { recursive: true });
+        writeFileSync(resolvedReport, rendered.html);
       }
 
       if (format === "pretty") {
@@ -739,6 +822,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         getFlag(rest, "--block-mutations") === "always" ? "always" : "probe-only";
       const acceptBaseline = hasFlag(rest, "--accept-baseline");
       const routesArg = getFlag(rest, "--routes");
+      const reportHtmlPath = getFlag(rest, "--report-html");
       const format = parseOutputFormat(rest);
 
       const { KikuOracleEngine } = await import("./oracle.ts");
@@ -758,6 +842,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             blockMutations,
             acceptBaseline,
           });
+          if (reportHtmlPath) {
+            const resolvedReport = resolve(reportHtmlPath);
+            const rendered = generateAuditReportHtml({ multiRouteReport: report });
+            mkdirSync(dirname(resolvedReport), { recursive: true });
+            writeFileSync(resolvedReport, rendered.html);
+          }
           if (format === "pretty") {
             console.log(formatMultiRoutePretty(report));
           } else if (format === "sarif") {
@@ -778,6 +868,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           blockMutations,
           acceptBaseline,
         });
+        if (reportHtmlPath) {
+          const resolvedReport = resolve(reportHtmlPath);
+          const rendered = generateAuditReportHtml({ runtimeReport: report });
+          mkdirSync(dirname(resolvedReport), { recursive: true });
+          writeFileSync(resolvedReport, rendered.html);
+        }
         if (format === "pretty") {
           console.log(formatOraclePretty(report));
         } else if (format === "sarif") {
@@ -802,6 +898,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const viewportsArg = getFlag(rest, "--viewports");
       const storageStatePath = getFlag(rest, "--storage-state");
       const acceptBaseline = hasFlag(rest, "--accept-baseline");
+      const reportHtmlPath = getFlag(rest, "--report-html");
 
       const contract = await loadContractFromFlags(rest, cwd);
       const files = collectSourceFiles(target);
@@ -824,6 +921,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           storageStatePath,
           acceptBaseline,
         });
+        if (reportHtmlPath) {
+          const resolvedReport = resolve(reportHtmlPath);
+          const rendered = generateAuditReportHtml({
+            contract,
+            staticReport: staticResult,
+            runtimeReport,
+          });
+          mkdirSync(dirname(resolvedReport), { recursive: true });
+          writeFileSync(resolvedReport, rendered.html);
+        }
         const passed = staticResult.passed && runtimeReport.summary.passed;
         console.log(
           JSON.stringify(

@@ -63,23 +63,31 @@ export const ui = createKiku(contract);
 
 ## 3. Framework & Bundler Setup
 
-- **Vite (`kiku/vite`)**: Add `kikuVitePlugin({ backend: "kiku-native", scope: ".kiku-app" })` (optional `scope` isolates `@layer` rules via `@scope`) and `import "virtual:kiku.css"`.
-- **PostCSS (`kiku/postcss`)**: Add `kikuPostcssPlugin({ content: ["src"], minify: true })` and write `@kiku;` inside your stylesheet.
-- **Next.js (`kiku/next`)**: Wrap config with `withKiku(nextConfig, { backend: "kiku-native", minify: true })` and import `.kiku/kiku.css`.
+- **Vite (`kiku/vite`)**: Add `kikuVitePlugin({ backend: "kiku-native", treeShake: true, scope: ".kiku-app" })` (optional `scope` isolates `@layer` rules via `@scope`) and `import "virtual:kiku.css"`.
+- **esbuild / Bun / tsup (`kiku/esbuild`)**: Add `kikuEsbuildPlugin({ backend: "kiku-native", treeShake: true, minify: true })` to resolve `virtual:kiku.css` and fold `kiku()` calls at bundle time.
+- **PostCSS (`kiku/postcss`)**: Add `kikuPostcssPlugin({ content: ["src"], treeShake: true, minify: true })` and write `@kiku;` inside your stylesheet.
+- **Next.js (`kiku/next`)**: Wrap config with `withKiku(nextConfig, { backend: "kiku-native", treeShake: true, minify: true })` and import `.kiku/kiku.css`.
+- **Custom Element JSX Types (`kiku typegen`)**: `.kiku/kiku.d.ts` automatically adds `JSX.IntrinsicElements` declarations for all 10 `<kiku-*>` tags alongside `kiku()` variant types (pass `--no-jsx` to omit global JSX augmentation).
 - **Zero-Framework Web Components (`kiku/elements`)**: Call `defineKikuElements()` (SSR-safe) or include `KIKU_ELEMENTS_RUNTIME_SCRIPT` to use 10 accessible Light-DOM widgets (`<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, `<kiku-tooltip>`, `<kiku-drawer>`, `<kiku-select>`) in plain HTML, Astro, Vue, Svelte, HTMX, or React.
 - **Zero-FOUC Theme Switching (`kiku/theme`)**: Inject `getThemeInitScript({ strategy: "class" })` in `<head>` to apply `.dark` / `data-theme` + `color-scheme` before first paint, and bind UI toggles via `createThemeController()`.
 - **IDE Language Server (`kiku lsp`) & Class Formatter (`kiku fmt`)**: Configure your editor to launch `npx kiku lsp` over stdio for live static diagnostics, contract role/variant completions, WCAG contrast hover tables, quick-fix code actions, and `textDocument/formatting`, or run `npx kiku fmt src --write` / `--check` in CI.
-- **Standalone / Multi-Framework (`.html`, `.astro`, `.svelte`, `.vue`)**: Run `npx kiku compile src --backend kiku-native --watch --minify --out .kiku/kiku.css` (add `--scope ".kiku-app"` for progressive legacy migration).
+- **Standalone / Multi-Framework (`.html`, `.astro`, `.svelte`, `.vue`)**: Run `npx kiku compile src --backend kiku-native --tree-shake --watch --minify --out .kiku/kiku.css` (add `--scope ".kiku-app"` for progressive legacy migration).
 
-## 4. Check, Analyze, Contract Diff, Playground & Runtime Oracle
+## 4. Check, Analyze, Import, Report, Contract Diff & Runtime Oracle
 
 ```bash
-# Static multi-framework checks with pretty or SARIF 2.1.0 output
-npx kiku check src --format pretty
+# Import Figma Variables JSON, W3C DTCG, CSS variables, or Tailwind v4 @theme into a kiku contract
+npx kiku import figma-variables.json --out-dir . --write
+
+# Strict release readiness check (Node version, contrast matrix, fresh typegen, 0 static/anti-hack errors)
+npx kiku doctor src --strict
+
+# Static multi-framework checks with pretty/SARIF output, autofix, or offline HTML report
+npx kiku check src --format pretty --report-html .kiku/check-report.html
 npx kiku check src --fix
 
-# Measure role adoption %, unused contract tokens, and enforce CI bundle/adoption budgets
-npx kiku analyze src --format pretty --max-css-bytes 30000 --min-adoption 70
+# Measure role adoption %, unused contract tokens, gzip CSS size, and enforce CI budgets
+npx kiku analyze src --tree-shake --format pretty --max-gzip-bytes 8000 --min-adoption 70
 
 # Guard against breaking contract changes & dark/theme contrast regressions in PR CI
 npx kiku diff ./contract-v1 ./contract-v2 --fail-on-breaking
@@ -95,6 +103,6 @@ npx kiku export --format tailwind-v4 --out theme.css
 npx kiku export --format ts --out src/tokens.ts
 npx kiku export --format css --scope ".kiku-app" --out .kiku/scoped.css
 
-# Verify live DOM states across single or multiple routes in one warm browser
-npx kiku verify http://localhost:3000 --routes /,/settings,/pricing --viewports 1280x800,375x812
+# Verify live DOM states across single or multiple routes and write an offline HTML report
+npx kiku verify http://localhost:3000 --routes /,/settings,/pricing --viewports 1280x800,375x812 --report-html .kiku/verify-report.html
 ```
