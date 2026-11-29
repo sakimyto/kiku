@@ -97,7 +97,7 @@ export async function handleMcpRequest(
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "kiku-mcp", version: "0.5.0" },
+        serverInfo: { name: "kiku-mcp", version: "0.6.0" },
         capabilities: { tools: {}, resources: {} },
       },
     };

@@ -101,6 +101,14 @@ export function auditContractMatrix(contract: CompiledContract): ContractMatrixA
     const branches: { label: string; classes: string[] }[] = [
       { label: "base", classes: [...recipe.base] },
     ];
+    if (recipe.defaultVariants) {
+      const defClasses = [...recipe.base];
+      for (const [vk, vv] of Object.entries(recipe.defaultVariants)) {
+        const vc = recipe.variants?.[vk]?.[vv];
+        if (vc) defClasses.push(...vc);
+      }
+      branches.push({ label: "defaultVariants", classes: defClasses });
+    }
     if (recipe.variants) {
       for (const [vk, valMap] of Object.entries(recipe.variants)) {
         for (const [vv, vClasses] of Object.entries(valMap)) {
@@ -109,6 +117,25 @@ export function auditContractMatrix(contract: CompiledContract): ContractMatrixA
             classes: [...recipe.base, ...vClasses],
           });
         }
+      }
+    }
+    if (recipe.compoundVariants) {
+      for (const cv of recipe.compoundVariants) {
+        const resolved = { ...(recipe.defaultVariants ?? {}), ...cv.when };
+        const compClasses = [...recipe.base];
+        for (const [vk, vv] of Object.entries(resolved)) {
+          const vc = recipe.variants?.[vk]?.[vv];
+          if (vc) compClasses.push(...vc);
+        }
+        compClasses.push(...cv.classes);
+        const label = Object.entries(cv.when)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}=${v}`)
+          .join("+");
+        branches.push({
+          label: `compound(${label})`,
+          classes: compClasses,
+        });
       }
     }
 
@@ -169,13 +196,20 @@ export async function runDoctor(
   const cwd = resolve(options.cwd ?? process.cwd());
   const designMdPath = options.designMdPath ?? join(cwd, "DESIGN.md");
   const themeCssPath = options.themeCssPath ?? join(cwd, "theme.css");
-  const contractPath = options.contractPath ?? join(cwd, "kiku.contract.ts");
+  const tsContract = join(cwd, "kiku.contract.ts");
+  const jsonContract = join(cwd, "kiku.contract.json");
+  const contractPath =
+    options.contractPath ?? (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
+  const tokensJsonPath = join(cwd, "tokens.json");
 
-  const filesFound = [designMdPath, themeCssPath, contractPath].filter((p) => existsSync(p));
+  const filesFound = [designMdPath, themeCssPath, contractPath, tokensJsonPath].filter((p) =>
+    existsSync(p)
+  );
   const contract = await parseContractBoundary({
     designMdPath: existsSync(designMdPath) ? designMdPath : undefined,
     themeCssPath: existsSync(themeCssPath) ? themeCssPath : undefined,
     contractPath: existsSync(contractPath) ? contractPath : undefined,
+    tokensJsonPath: existsSync(tokensJsonPath) ? tokensJsonPath : undefined,
   });
 
   const matrix = auditContractMatrix(contract);

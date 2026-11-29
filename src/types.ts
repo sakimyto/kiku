@@ -202,9 +202,16 @@ export interface InteractionSpec {
   readonly invariants: readonly InvariantId[];
 }
 
+export interface CompoundVariantRule {
+  readonly when: Readonly<Record<string, string>>;
+  readonly classes: readonly string[];
+}
+
 export interface RoleRecipe {
   readonly base: readonly string[];
   readonly variants?: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>;
+  readonly defaultVariants?: Readonly<Record<string, string>>;
+  readonly compoundVariants?: readonly CompoundVariantRule[];
   readonly ownedProperties: readonly string[];
 }
 
@@ -367,6 +374,8 @@ export interface EmitCssResult {
 }
 
 export interface ContractInput {
+  readonly $schema?: string;
+  readonly extends?: string | ContractInput | readonly (string | ContractInput)[];
   readonly themeSwitchStrategy?: ThemeSwitchStrategy;
   readonly layers?: readonly string[];
   readonly motion?: {

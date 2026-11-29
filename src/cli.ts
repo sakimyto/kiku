@@ -18,6 +18,7 @@ import { formatCompactContract, parseContractBoundary } from "./contract.ts";
 import { diffContracts, formatContractDiffPretty, loadContractFromPath } from "./contract-diff.ts";
 import { runDoctor } from "./doctor.ts";
 import { exportDtcgTokens } from "./dtcg.ts";
+import { exportTailwindV4ThemeCss, exportTypeScriptTokens } from "./exporters.ts";
 import {
   formatOraclePretty,
   formatOracleSarif,
@@ -28,6 +29,7 @@ import {
 import { liftSourceFiles } from "./lift.ts";
 import { generatePlaygroundHtml } from "./playground.ts";
 import { type KikuPresetName, scaffoldProject } from "./presets.ts";
+import { generateContractJsonSchema, generateDtcgJsonSchema } from "./schema.ts";
 import { runStaticCheck } from "./static-check.ts";
 import { generateContractDts } from "./typegen.ts";
 import type { CompileBackend } from "./types.ts";
@@ -61,6 +63,8 @@ const VALUE_FLAGS = new Set([
   "--block-mutations",
   "--url",
   "--title",
+  "--kind",
+  "--scope",
 ]);
 
 const AI_RULE_TARGETS = new Set(["agents", "claude", "cursor", "copilot", "all"]);
@@ -107,7 +111,11 @@ function collectSourceFiles(target: string): string[] {
 async function loadContractFromFlags(args: readonly string[], cwd: string) {
   const designMdPath = getFlag(args, "--design") ?? join(cwd, "DESIGN.md");
   const themeCssPath = getFlag(args, "--theme") ?? join(cwd, "theme.css");
-  const contractPath = getFlag(args, "--contract") ?? join(cwd, "kiku.contract.ts");
+  const explicitContract = getFlag(args, "--contract");
+  const tsContract = join(cwd, "kiku.contract.ts");
+  const jsonContract = join(cwd, "kiku.contract.json");
+  const contractPath =
+    explicitContract ?? (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
   const tokensJsonPath = getFlag(args, "--tokens") ?? join(cwd, "tokens.json");
   return parseContractBoundary({
     designMdPath,
@@ -133,10 +141,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku analyze [target] [--format json|pretty] Inspect role adoption %, token coverage & layer bytes",
         "  kiku diff <before> <after> [--fail-on-breaking] Compare two contracts & catch contrast regressions",
         "  kiku typegen [--out .kiku/kiku.d.ts]      Generate strict TS definitions from contract",
-        "  kiku export [--format dtcg|css|json]      Export W3C DTCG tokens, native CSS, or JSON IR",
+        "  kiku schema [--kind contract|dtcg] [--out] Emit JSON Schema (Draft 2020-12) for contracts/tokens",
+        "  kiku export [--format dtcg|css|json|tailwind-v4|ts] [--scope] Export tokens or CSS",
         "  kiku playground [--out .kiku/playground.html] Generate zero-server interactive playground",
         "  kiku check [target] [--fix]               Run static contextual/state contract checks",
-        "  kiku compile [target] [--minify] [--watch] Fold kiku() calls and emit 7-layer CSS",
+        "  kiku compile [target] [--minify] [--scope] [--watch] Fold kiku() & emit 7-layer CSS",
         "  kiku lift [target] [--write]              Extract cva() and lift verbose classes to kiku()",
         "  kiku verify <url>                         Run zero-test state-crawl runtime oracle",
         "  kiku audit [target] --url <url>           Run check + manifest handoff + verify end-to-end",
@@ -291,17 +300,54 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return 0;
     }
 
+    if (cmd === "schema") {
+      const kind = getFlag(rest, "--kind") ?? "contract";
+      if (kind !== "contract" && kind !== "dtcg") {
+        console.error(`Unknown schema kind "${kind}". Expected: contract, dtcg`);
+        return 2;
+      }
+      const schemaObj =
+        kind === "dtcg" ? generateDtcgJsonSchema() : generateContractJsonSchema();
+      const content = JSON.stringify(schemaObj, null, 2);
+      const outPath = getFlag(rest, "--out");
+      if (outPath) {
+        const resolvedOut = resolve(outPath);
+        mkdirSync(dirname(resolvedOut), { recursive: true });
+        writeFileSync(resolvedOut, content);
+        console.log(
+          JSON.stringify(
+            {
+              generated: true,
+              kind,
+              outPath: resolvedOut,
+              bytes: Buffer.byteLength(content, "utf8"),
+            },
+            null,
+            2
+          )
+        );
+      } else {
+        console.log(content);
+      }
+      return 0;
+    }
+
     if (cmd === "export") {
       const contract = await loadContractFromFlags(rest, cwd);
       const format = getFlag(rest, "--format") ?? "dtcg";
       const outPath = getFlag(rest, "--out");
       const minify = hasFlag(rest, "--minify");
+      const scope = getFlag(rest, "--scope");
 
       let content: string;
       if (format === "css") {
-        content = emitContractCss(contract, { backend: "kiku-native", minify }).css;
+        content = emitContractCss(contract, { backend: "kiku-native", minify, scope }).css;
       } else if (format === "json") {
         content = JSON.stringify(contract, null, 2);
+      } else if (format === "tailwind-v4") {
+        content = exportTailwindV4ThemeCss(contract);
+      } else if (format === "ts") {
+        content = exportTypeScriptTokens(contract);
       } else {
         content = JSON.stringify(exportDtcgTokens(contract), null, 2);
       }
@@ -380,6 +426,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const outCssPath = getFlag(rest, "--out");
       const devInstrumentation = hasFlag(rest, "--dev");
       const minify = hasFlag(rest, "--minify");
+      const scope = getFlag(rest, "--scope");
       const watchMode = hasFlag(rest, "--watch");
 
       if (watchMode) {
@@ -393,6 +440,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           outCssPath: outCssPath ?? join(cwd, ".kiku", "kiku.css"),
           outDtsPath: getFlag(rest, "--dts"),
           minify,
+          scope,
           onRebuild(res) {
             console.log(JSON.stringify({ event: "rebuilt", ...res }));
           },
@@ -429,6 +477,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         backend,
         usedUtilities: Array.from(usedSet),
         minify,
+        scope,
       });
 
       if (outCssPath) {

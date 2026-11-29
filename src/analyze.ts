@@ -52,6 +52,8 @@ const KIKU_CUSTOM_ELEMENTS = new Set([
   "kiku-menu",
   "kiku-accordion",
   "kiku-toast",
+  "kiku-switch",
+  "kiku-tooltip",
 ]);
 
 function extractJsxClassMetadata(
@@ -145,6 +147,11 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
         for (const clsList of Object.values(valMap)) {
           for (const c of clsList) usedUtilities.add(c);
         }
+      }
+    }
+    if (recipe.compoundVariants) {
+      for (const cv of recipe.compoundVariants) {
+        for (const c of cv.classes) usedUtilities.add(c);
       }
     }
   };

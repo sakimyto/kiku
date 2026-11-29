@@ -9,6 +9,7 @@ export interface KikuVitePluginOptions {
   readonly themeCssPath?: string;
   readonly contractPath?: string;
   readonly backend?: CompileBackend;
+  readonly scope?: string;
 }
 
 export interface KikuVitePlugin {
@@ -46,7 +47,11 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
     if (cachedContract) return cachedContract;
     const designMdPath = options.designMdPath ?? join(rootDir, "DESIGN.md");
     const themeCssPath = options.themeCssPath ?? join(rootDir, "theme.css");
-    const contractPath = options.contractPath ?? join(rootDir, "kiku.contract.ts");
+    const tsContract = join(rootDir, "kiku.contract.ts");
+    const jsonContract = join(rootDir, "kiku.contract.json");
+    const contractPath =
+      options.contractPath ??
+      (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
     cachedContract = await parseContractBoundary({
       designMdPath: existsSync(designMdPath) ? designMdPath : undefined,
       themeCssPath: existsSync(themeCssPath) ? themeCssPath : undefined,
@@ -79,6 +84,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       const emitted = emitContractCss(contract, {
         backend: options.backend ?? "tailwind-v4",
         usedUtilities: Array.from(allUtilities),
+        scope: options.scope,
       });
       return emitted.css;
     },
@@ -109,7 +115,8 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       if (
         f.endsWith("DESIGN.md") ||
         f.endsWith("theme.css") ||
-        f.endsWith("kiku.contract.ts")
+        f.endsWith("kiku.contract.ts") ||
+        f.endsWith("kiku.contract.json")
       ) {
         cachedContract = null;
         const mod = ctx.server?.moduleGraph?.getModuleById(RESOLVED_VIRTUAL_CSS_ID);

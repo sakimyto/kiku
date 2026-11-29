@@ -322,6 +322,34 @@ export function diffContracts(
       });
     }
 
+    const bDefStr = JSON.stringify(bRole.defaultVariants ?? {});
+    const aDefStr = JSON.stringify(aRole.defaultVariants ?? {});
+    if (bDefStr !== aDefStr) {
+      changes.push({
+        kind: "role-modified",
+        category: "role",
+        target: `role.${roleName}.defaultVariants`,
+        breaking: false,
+        before: bDefStr,
+        after: aDefStr,
+        message: `Modified defaultVariants for role "${roleName}"`,
+      });
+    }
+
+    const bCompStr = JSON.stringify(bRole.compoundVariants ?? []);
+    const aCompStr = JSON.stringify(aRole.compoundVariants ?? []);
+    if (bCompStr !== aCompStr) {
+      changes.push({
+        kind: "role-modified",
+        category: "role",
+        target: `role.${roleName}.compoundVariants`,
+        breaking: false,
+        before: bCompStr,
+        after: aCompStr,
+        message: `Modified compoundVariants for role "${roleName}"`,
+      });
+    }
+
     const bVars = bRole.variants ?? {};
     const aVars = aRole.variants ?? {};
     const varAxes = new Set([...Object.keys(bVars), ...Object.keys(aVars)]);
@@ -427,18 +455,34 @@ export async function loadContractFromPath(targetPath: string): Promise<Compiled
   }
   const st = statSync(abs);
   if (st.isDirectory()) {
+    const tsContract = join(abs, "kiku.contract.ts");
+    const jsonContract = join(abs, "kiku.contract.json");
     return parseContractBoundary({
       designMdPath: join(abs, "DESIGN.md"),
       themeCssPath: join(abs, "theme.css"),
-      contractPath: join(abs, "kiku.contract.ts"),
+      contractPath: existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract,
       tokensJsonPath: join(abs, "tokens.json"),
     });
   }
   const lower = abs.toLowerCase();
   if (lower.endsWith(".json")) {
-    const raw = JSON.parse(readFileSync(abs, "utf8")) as Partial<CompiledContract>;
-    if (typeof raw.contractHash === "string" && raw.visual?.surfaces) {
-      return raw as CompiledContract;
+    const raw = JSON.parse(readFileSync(abs, "utf8")) as Record<string, unknown>;
+    if (
+      typeof raw["contractHash"] === "string" &&
+      raw["visual"] &&
+      typeof (raw["visual"] as Record<string, unknown>)["surfaces"] === "object"
+    ) {
+      return raw as unknown as CompiledContract;
+    }
+    if (
+      "roles" in raw ||
+      "extends" in raw ||
+      "surfaces" in raw ||
+      "inks" in raw ||
+      "layers" in raw ||
+      (typeof raw["$schema"] === "string" && raw["$schema"].includes("contract"))
+    ) {
+      return parseContractBoundary({ contractPath: abs });
     }
     return parseContractBoundary({ tokensJsonPath: abs });
   }

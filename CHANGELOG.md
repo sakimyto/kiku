@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 (Phase 7)
+- Added contract inheritance (`extends`: preset names `"minimal" | "editorial" | "industrial"`, relative `.ts`/`.json` paths, arrays, inline objects, with DFS cycle detection) plus non-TS `kiku.contract.json` support across `parseContractBoundary`, `doctor`, `diff`, CLI, Vite, PostCSS, Next.js, and Watch.
+- Added JSON Schema Draft 2020-12 generator (`src/schema.ts`, `kiku schema --kind contract|dtcg [--out]`) for IDE autocompletion on `kiku.contract.json` and W3C DTCG `tokens.json`.
+- Added zero-runtime `defaultVariants` and `compoundVariants` support across `createKiku()`, AST static folding (`transformSource`), `@layer kiku.role.variant` CSS generation, `static-check`, `analyze`, `diff`, and `auditContractMatrix`.
+- Added native CSS `@scope` isolation (`emitContractCss(..., { scope })`, `kiku compile --scope`, `kiku export --format css --scope`, plus `scope` plugin option) to prevent kiku rules from leaking into legacy host markup during gradual migrations.
+- Expanded `kiku-native` utilities & variants: `2xl:`, `@xl:`, `rounded-full`/`rounded-none`/`rounded-t-*`/`rounded-b-*`, `aspect-[w/h]`, `checked:`, `aria-checked:`, `placeholder:`, `motion-safe:`, `motion-reduce:`, bracket-safe `has-[...]`, grid flow/basis utilities, and centering offsets/transforms.
+- Added multi-platform token exporters (`src/exporters.ts`, `kiku export --format tailwind-v4|ts`) for round-trip Tailwind v4 `@theme` CSS and typed `as const` TypeScript tokens.
+- Expanded `kiku/primitives` to 10 primitives (`switchAttrs`, `tooltipAttrs` + runtime controllers) and `kiku/elements` to 8 Light-DOM Web Components (`<kiku-switch>`, `<kiku-tooltip>`).
+
 ## 0.5.0 (Phase 6)
 - Added zero-dependency Light-DOM Custom Elements (`kiku/elements`: `<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`) with SSR-safe `defineKikuElements()` and `KIKU_ELEMENTS_RUNTIME_SCRIPT`, built-in `@layer kiku.role.base` defaults, RTL-aware tab keyboard navigation, and full `kiku check` + Chromium `kiku verify` support.
 - Added global CSS platform utilities in `kiku-native`: i18n/RTL logical properties (`ps-*`, `pe-*`, `ms-*`, `me-*`, `start-*`, `-end-*`, `border-s`/`border-e`, `inset-inline-0`/`inset-block-0`, `text-start`, `text-end`, `text-balance`, `text-pretty`), CSS Subgrid (`grid-cols-subgrid`, `grid-rows-subgrid`), scroll snap & margin/padding (`snap-x`/`snap-y`/`snap-both`, `snap-mandatory`/`snap-proximity`, `snap-start`/`snap-center`/`snap-end`/`snap-always`, `scroll-smooth`, `scroll-mt-*`/`scroll-mb-*`/`scroll-pt-*`/`scroll-pb-*`), and `rtl:` / `ltr:` / `print:` / `forced-colors:` variants plus built-in `@media (forced-colors: active)` accessibility defaults.

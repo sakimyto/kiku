@@ -1,6 +1,6 @@
 # Getting Started with kiku (規矩)
 
-`kiku` compiles a single design contract (`DESIGN.md`, W3C `tokens.json`, Tailwind v4 `@theme`, and `kiku.contract.ts`) into orthogonal 7-layer CSS and verifies real rendered state transitions in Chromium without handwritten E2E scripts.
+`kiku` compiles a single design contract (`DESIGN.md`, W3C `tokens.json`, Tailwind v4 `@theme`, `kiku.contract.ts`, or `kiku.contract.json` with `extends`) into orthogonal 7-layer CSS and verifies real rendered state transitions in Chromium without handwritten E2E scripts.
 
 ## Installation
 
@@ -19,8 +19,9 @@ Pick one of the built-in accessible presets (`minimal`, `editorial`, `industrial
 ```bash
 npx kiku init --preset minimal --ci --mcp --ai
 npx kiku doctor
-# Or print editor/agent rules on demand:
+# Or print editor/agent rules or Draft 2020-12 JSON Schema:
 npx kiku context --format cursor
+npx kiku schema --kind contract --out .kiku/contract.schema.json
 ```
 
 ## 2. Generate Strict TypeScript Types
@@ -59,11 +60,11 @@ export const ui = createKiku(contract);
 
 ## 3. Framework & Bundler Setup
 
-- **Vite (`kiku/vite`)**: Add `kikuVitePlugin({ backend: "kiku-native" })` and `import "virtual:kiku.css"`.
+- **Vite (`kiku/vite`)**: Add `kikuVitePlugin({ backend: "kiku-native", scope: ".kiku-app" })` (optional `scope` isolates `@layer` rules via `@scope`) and `import "virtual:kiku.css"`.
 - **PostCSS (`kiku/postcss`)**: Add `kikuPostcssPlugin({ content: ["src"], minify: true })` and write `@kiku;` inside your stylesheet.
 - **Next.js (`kiku/next`)**: Wrap config with `withKiku(nextConfig, { backend: "kiku-native", minify: true })` and import `.kiku/kiku.css`.
-- **Zero-Framework Web Components (`kiku/elements`)**: Call `defineKikuElements()` (SSR-safe) or include `KIKU_ELEMENTS_RUNTIME_SCRIPT` to use `<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, and `<kiku-toast>` in plain HTML, Astro, Vue, Svelte, HTMX, or React.
-- **Standalone / Multi-Framework (`.html`, `.astro`, `.svelte`, `.vue`)**: Run `npx kiku compile src --backend kiku-native --watch --minify --out .kiku/kiku.css`.
+- **Zero-Framework Web Components (`kiku/elements`)**: Call `defineKikuElements()` (SSR-safe) or include `KIKU_ELEMENTS_RUNTIME_SCRIPT` to use `<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, and `<kiku-tooltip>` in plain HTML, Astro, Vue, Svelte, HTMX, or React.
+- **Standalone / Multi-Framework (`.html`, `.astro`, `.svelte`, `.vue`)**: Run `npx kiku compile src --backend kiku-native --watch --minify --out .kiku/kiku.css` (add `--scope ".kiku-app"` for progressive legacy migration).
 
 ## 4. Check, Analyze, Contract Diff, Playground & Runtime Oracle
 
@@ -81,8 +82,11 @@ npx kiku diff ./contract-v1 ./contract-v2 --fail-on-breaking
 # Build an offline interactive playground documenting your contrast matrix & layers
 npx kiku playground --out .kiku/playground.html
 
-# Export compiled contract to W3C DTCG tokens.json or standalone CSS
+# Export compiled contract to W3C DTCG tokens.json, Tailwind v4 @theme, TypeScript tokens, or scoped CSS
 npx kiku export --format dtcg --out tokens.json
+npx kiku export --format tailwind-v4 --out theme.css
+npx kiku export --format ts --out src/tokens.ts
+npx kiku export --format css --scope ".kiku-app" --out .kiku/scoped.css
 
 # Verify live DOM states across desktop & mobile
 npx kiku verify http://localhost:3000 --viewports 1280x800,375x812

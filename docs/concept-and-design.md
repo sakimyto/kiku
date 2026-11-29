@@ -86,18 +86,18 @@ Phase 0 の静的 HTML 実証から実戦 SPA へ踏み出すため、5 つの�
 - **層 1（アダプタ境界・現在完了）。** Base UI、Radix UI、Ark UI / Zag.js、ネイティブ `<dialog>`・`[popover]`・`[commandfor]` を DOM 属性境界で無改造検証する。
 - **層 2（`@kiku/primitives`・Phase 1.5〜2）。** React 向けは Base UI、非 React 向けはネイティブ HTML 要素を薄くラップし、`Button` / `Field` / `Dialog` / `Popover` / `Tabs` / `Menu` の 6 プリミティブへレイヤー・モーション・フォーカス規約を初期焼き込みする。
 
-### 採用障壁を下げる公開エントリ境界と配布設計（Phase 3〜6 実装済み）
+### 採用障壁を下げる公開エントリ境界と配布設計（Phase 3〜7 実装済み）
 
 単一パッケージの複数 ESM エントリポイント（`package.json` `exports`）として境界を分離し、Node.js（`>=20`）と Bun の双方で `dist/*.js` + `dist/*.d.ts` が動作する。
 
 | エントリ | 依存方針 | 責務 |
 |---|---|---|
-| `kiku`（`.`） | ゼロブラウザ依存 | CLI（`init --preset --ci --ai`, `context --format`, `doctor`, `analyze`, `diff`, `typegen`, `export`, `playground`, `check`, `compile --watch`, `lift`）、W3C DTCG 入出力、マルチテーマ CSS、SARIF/Pretty 出力、安全な `--fix` |
-| `kiku/ui` | ゼロ依存・ゼロランタイム | `kiku()`、`createKiku()`（`defineContract` 厳格型推論）、`__kikuLookup`、`KikuContractRegistry` |
-| `kiku/primitives` | ゼロ依存 | 契約焼き込み済み 8 プリミティブ（Button/Field/Dialog/Popover/Tabs/Menu/Accordion/Toast）＋ `toHtmlAttrs` / `toReactProps` |
-| `kiku/elements` | ゼロ依存（SSR 安全） | Light-DOM 標準 Web Components 6 種（`<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`）＋ `defineKikuElements()`・`KIKU_ELEMENTS_RUNTIME_SCRIPT` |
-| `kiku/vite` | ゼロ外部プラグイン依存 | `virtual:kiku.css`、Dev 時 `data-kiku-src` 注入、Prod 静的畳み込み、HMR 無効化 |
-| `kiku/postcss` | ゼロ外部依存 | `@kiku;` ディレクティブ展開・`kikuPostcssPlugin` |
+| `kiku`（`.`） | ゼロブラウザ依存 | CLI（`init --preset --ci --ai`, `context --format`, `doctor`, `analyze`, `diff`, `schema`, `typegen`, `export`, `playground`, `check`, `compile --scope --watch`, `lift`）、`extends` 契約継承＋ `kiku.contract.json`、Draft 2020-12 JSON Schema、W3C DTCG / Tailwind v4 / TS トークン出力、CSS `@scope` 分離 |
+| `kiku/ui` | ゼロ依存・ゼロランタイム | `kiku()`、`createKiku()`（`defaultVariants` / `compoundVariants` / 厳格型推論）、`__kikuLookup`、`KikuContractRegistry` |
+| `kiku/primitives` | ゼロ依存 | 契約焼き込み済み 10 プリミティブ（Button/Field/Dialog/Popover/Tabs/Menu/Accordion/Toast/Switch/Tooltip）＋ `toHtmlAttrs` / `toReactProps` |
+| `kiku/elements` | ゼロ依存（SSR 安全） | Light-DOM 標準 Web Components 8 種（`<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, `<kiku-tooltip>`）＋ `defineKikuElements()`・`KIKU_ELEMENTS_RUNTIME_SCRIPT` |
+| `kiku/vite` | ゼロ外部プラグイン依存 | `virtual:kiku.css`、`scope`、Dev 時 `data-kiku-src` 注入、Prod 静的畳み込み、HMR 無効化 |
+| `kiku/postcss` | ゼロ外部依存 | `@kiku;` ディレクティブ展開・`kikuPostcssPlugin`・`scope` |
 | `kiku/next` | ゼロ外部依存 | Next.js / Webpack 向け `withKiku()` と自動 `.kiku/kiku.css`・`.kiku/kiku.d.ts` 生成 |
 | `kiku/oracle` | optional peer `playwright-core`（遅延ロード） | `KikuOracleEngine`、`kiku verify`、MCP サーバー（3 ツール + `kiku://contract/compact`, `kiku://contract/matrix`, `kiku://contract/rules`） |
 

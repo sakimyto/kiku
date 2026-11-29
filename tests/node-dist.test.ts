@@ -190,7 +190,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         expect(out.bytes).toBeGreaterThan(1000);
         expect(out.cls).toContain("k-button--variant-primary");
         expect(out.hasType).toBe("button");
-        expect(out.elTagCount).toBe(6);
+        expect(out.elTagCount).toBe(8);
         expect(out.elRegistered).toBe(0);
         expect(out.pluginName).toBe("kiku");
         expect(out.oracleErr).toContain("playwright-core");

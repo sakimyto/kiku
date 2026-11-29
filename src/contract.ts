@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { parseCssColor } from "./color.ts";
 import { parseDtcgTokens } from "./dtcg.ts";
+import { KIKU_PRESETS, type KikuPresetName } from "./presets.ts";
 import type {
   AestheticsContract,
   CanonicalState,
@@ -400,6 +401,157 @@ function classifyColorRole(
   return { bucket: "inks", key: tokenName };
 }
 
+async function parseContractTsText(tsText: string): Promise<ContractInput> {
+  const stripped = tsText.replace(
+    /^\s*import\s+[^;]*\bdefineContract\b[^;]*from\s+["'][^"']+["'];?\s*$/gm,
+    ""
+  );
+  const transpiled = ts.transpileModule(stripped, {
+    compilerOptions: {
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+  });
+  const jsCode = `const defineContract = (x) => x;\n${transpiled.outputText}`;
+  const dataUrl = `data:text/javascript;base64,${Buffer.from(jsCode, "utf8").toString("base64")}`;
+  const mod = await import(dataUrl);
+  return (mod.default ?? mod.contract ?? {}) as ContractInput;
+}
+
+async function loadSingleContractInput(absPath: string): Promise<ContractInput> {
+  const lower = absPath.toLowerCase();
+  if (lower.endsWith(".json")) {
+    return JSON.parse(readFileSync(absPath, "utf8")) as ContractInput;
+  }
+  try {
+    const mod = await import(pathToFileURL(absPath).href);
+    return (mod.default ?? mod.contract ?? {}) as ContractInput;
+  } catch {
+    return parseContractTsText(readFileSync(absPath, "utf8"));
+  }
+}
+
+function mergeColorRoleInputs(
+  baseMap?: Readonly<Record<string, string | Readonly<Record<string, string>>>>,
+  overMap?: Readonly<Record<string, string | Readonly<Record<string, string>>>>
+): Readonly<Record<string, string | Readonly<Record<string, string>>>> | undefined {
+  if (!baseMap && !overMap) return undefined;
+  const out: Record<string, string | Readonly<Record<string, string>>> = { ...(baseMap ?? {}) };
+  if (overMap) {
+    for (const [k, v] of Object.entries(overMap)) {
+      const prev = out[k];
+      if (prev && typeof prev === "object" && typeof v === "object") {
+        out[k] = { ...prev, ...v };
+      } else {
+        out[k] = v;
+      }
+    }
+  }
+  return out;
+}
+
+function mergeContractInputs(parent: ContractInput, child: ContractInput): ContractInput {
+  const mergedMotion =
+    parent.motion || child.motion
+      ? {
+          tokens: { ...(parent.motion?.tokens ?? {}), ...(child.motion?.tokens ?? {}) },
+          reducedMotion: child.motion?.reducedMotion ?? parent.motion?.reducedMotion,
+        }
+      : undefined;
+
+  const mergedInteractions =
+    parent.interactions || child.interactions
+      ? { ...(parent.interactions ?? {}), ...(child.interactions ?? {}) }
+      : undefined;
+
+  return {
+    themeSwitchStrategy: child.themeSwitchStrategy ?? parent.themeSwitchStrategy,
+    layers: child.layers && child.layers.length > 0 ? child.layers : parent.layers,
+    motion: mergedMotion,
+    aesthetics:
+      parent.aesthetics || child.aesthetics
+        ? { ...(parent.aesthetics ?? {}), ...(child.aesthetics ?? {}) }
+        : undefined,
+    contrast:
+      parent.contrast || child.contrast
+        ? { ...(parent.contrast ?? {}), ...(child.contrast ?? {}) }
+        : undefined,
+    surfaces: mergeColorRoleInputs(parent.surfaces, child.surfaces),
+    inks: mergeColorRoleInputs(parent.inks, child.inks),
+    borders: mergeColorRoleInputs(parent.borders, child.borders),
+    interactions: mergedInteractions,
+    roles:
+      parent.roles || child.roles
+        ? { ...(parent.roles ?? {}), ...(child.roles ?? {}) }
+        : undefined,
+  };
+}
+
+interface PresetInheritedAssets {
+  designMds: string[];
+  themeCssList: string[];
+}
+
+function resolvePresetName(spec: string): KikuPresetName | null {
+  const clean = spec.startsWith("kiku/presets/") ? spec.slice("kiku/presets/".length) : spec;
+  if (clean === "minimal" || clean === "editorial" || clean === "industrial") {
+    return clean;
+  }
+  return null;
+}
+
+async function resolveContractExtends(
+  input: ContractInput,
+  baseDir: string,
+  visited: Set<string>,
+  presetAssets: PresetInheritedAssets
+): Promise<ContractInput> {
+  if (!input.extends) return input;
+  const entries = Array.isArray(input.extends) ? input.extends : [input.extends];
+  let acc: ContractInput = {};
+
+  for (const entry of entries) {
+    if (typeof entry === "string") {
+      const presetName = resolvePresetName(entry);
+      if (presetName) {
+        const bundle = KIKU_PRESETS[presetName];
+        presetAssets.designMds.push(bundle.designMd);
+        presetAssets.themeCssList.push(bundle.themeCss);
+        const presetContract = await parseContractTsText(bundle.contractTs);
+        acc = mergeContractInputs(acc, presetContract);
+        continue;
+      }
+
+      const absPath = resolve(baseDir, entry);
+      if (!existsSync(absPath)) {
+        throw new Error(`Extended contract file not found: ${absPath}`);
+      }
+      if (visited.has(absPath)) {
+        throw new Error(`Cyclic contract extends detected: ${absPath}`);
+      }
+      visited.add(absPath);
+      try {
+        const loaded = await loadSingleContractInput(absPath);
+        const resolved = await resolveContractExtends(loaded, dirname(absPath), visited, presetAssets);
+        acc = mergeContractInputs(acc, resolved);
+      } finally {
+        visited.delete(absPath);
+      }
+    } else if (entry && typeof entry === "object") {
+      const resolved = await resolveContractExtends(
+        entry as ContractInput,
+        baseDir,
+        visited,
+        presetAssets
+      );
+      acc = mergeContractInputs(acc, resolved);
+    }
+  }
+
+  const { extends: _ignoredExtends, $schema: _ignoredSchema, ...own } = input;
+  return mergeContractInputs(acc, own);
+}
+
 export interface BoundarySources {
   readonly designMdPath?: string;
   readonly themeCssPath?: string;
@@ -426,32 +578,27 @@ export async function parseContractBoundary(
       ? readFileSync(sources.themeCssPath, "utf8")
       : "");
 
-  let contractInput: ContractInput = sources.contractInput ?? {};
+  const presetAssets: PresetInheritedAssets = { designMds: [], themeCssList: [] };
+  const visited = new Set<string>();
+  let baseDir = process.cwd();
+  let rawContractInput: ContractInput = sources.contractInput ?? {};
+
   if (!sources.contractInput && sources.contractPath && existsSync(sources.contractPath)) {
     const absContractPath = resolve(sources.contractPath);
-    try {
-      const mod = await import(pathToFileURL(absContractPath).href);
-      contractInput = (mod.default ?? mod.contract ?? {}) as ContractInput;
-    } catch {
-      const raw = readFileSync(absContractPath, "utf8");
-      const stripped = raw.replace(
-        /^\s*import\s+[^;]*\bdefineContract\b[^;]*from\s+["'][^"']+["'];?\s*$/gm,
-        ""
-      );
-      const transpiled = ts.transpileModule(stripped, {
-        compilerOptions: {
-          module: ts.ModuleKind.ESNext,
-          target: ts.ScriptTarget.ES2022,
-        },
-      });
-      const jsCode = `const defineContract = (x) => x;\n${transpiled.outputText}`;
-      const dataUrl = `data:text/javascript;base64,${Buffer.from(jsCode, "utf8").toString("base64")}`;
-      const mod = await import(dataUrl);
-      contractInput = (mod.default ?? mod.contract ?? {}) as ContractInput;
-    }
+    baseDir = dirname(absContractPath);
+    visited.add(absContractPath);
+    rawContractInput = await loadSingleContractInput(absContractPath);
   }
 
+  const contractInput = await resolveContractExtends(
+    rawContractInput,
+    baseDir,
+    visited,
+    presetAssets
+  );
+
   const design = parseDesignMd(designMdText);
+  const presetDesigns = presetAssets.designMds.map(parseDesignMd);
   const tokensJsonText =
     sources.tokensJsonContent ??
     (sources.tokensJsonPath && existsSync(sources.tokensJsonPath)
@@ -459,6 +606,7 @@ export async function parseContractBoundary(
       : "");
   const dtcg = tokensJsonText ? parseDtcgTokens(tokensJsonText) : null;
   const themeCss = parseTailwindThemeCss(themeCssText);
+  const presetThemeCssList = presetAssets.themeCssList.map(parseTailwindThemeCss);
 
   const surfaces: Record<string, Record<string, NormalizedColor>> = {};
   const inks: Record<string, Record<string, NormalizedColor>> = {};
@@ -476,6 +624,29 @@ export async function parseContractBoundary(
     target[key] ??= {};
     target[key]![theme] = parseCssColor(rawColor);
   };
+
+  for (const pd of presetDesigns) {
+    for (const [k, v] of Object.entries(pd.colors)) {
+      const { bucket, key } = classifyColorRole(k);
+      putColor(bucket, key, "light", v);
+    }
+  }
+  for (const ptc of presetThemeCssList) {
+    for (const [k, v] of Object.entries(ptc.lightColors)) {
+      const { bucket, key } = classifyColorRole(k);
+      putColor(bucket, key, "light", v);
+    }
+    for (const [k, v] of Object.entries(ptc.darkColors)) {
+      const { bucket, key } = classifyColorRole(k);
+      putColor(bucket, key, "dark", v);
+    }
+    for (const [themeName, colorMap] of Object.entries(ptc.extraThemeColors)) {
+      for (const [k, v] of Object.entries(colorMap)) {
+        const { bucket, key } = classifyColorRole(k);
+        putColor(bucket, key, themeName, v);
+      }
+    }
+  }
 
   for (const [k, v] of Object.entries(design.colors)) {
     const { bucket, key } = classifyColorRole(k);
@@ -542,6 +713,9 @@ export async function parseContractBoundary(
     }
   }
 
+  const presetSpacing = Object.assign({}, ...presetDesigns.map((d) => d.spacing), ...presetThemeCssList.map((t) => t.spacing));
+  const presetRadius = Object.assign({}, ...presetDesigns.map((d) => d.radius), ...presetThemeCssList.map((t) => t.radius));
+
   const space: Record<string, number> = {
     "0": 0,
     "1": 4,
@@ -551,6 +725,7 @@ export async function parseContractBoundary(
     "6": 24,
     "8": 32,
     "12": 48,
+    ...presetSpacing,
     ...design.spacing,
     ...(dtcg?.spacing ?? {}),
     ...themeCss.spacing,
@@ -562,6 +737,7 @@ export async function parseContractBoundary(
     md: 8,
     lg: 12,
     full: 9999,
+    ...presetRadius,
     ...design.radius,
     ...(dtcg?.radius ?? {}),
     ...themeCss.radius,
@@ -578,6 +754,25 @@ export async function parseContractBoundary(
     xl: { fontSizePx: 20, lineHeight: 1.4, isLargeText: false },
     "2xl": { fontSizePx: 24, lineHeight: 1.3, isLargeText: true },
   };
+
+  for (const pd of presetDesigns) {
+    for (const [k, v] of Object.entries(pd.typography)) {
+      typeScale[k] = {
+        fontSizePx: v.fontSizePx,
+        lineHeight: v.lineHeight,
+        isLargeText: v.fontSizePx >= 24,
+      };
+    }
+  }
+  for (const ptc of presetThemeCssList) {
+    for (const [k, px] of Object.entries(ptc.textSizes)) {
+      typeScale[k] = {
+        fontSizePx: px,
+        lineHeight: 1.4,
+        isLargeText: px >= 24,
+      };
+    }
+  }
 
   for (const [k, v] of Object.entries(design.typography)) {
     typeScale[k] = {

@@ -57,8 +57,9 @@ export function kiku<
 }
 
 /** Create a strictly typed zero-runtime `kiku()` helper scoped directly to a `defineContract()` value. */
-export function createKiku<const T extends ContractInput>(_contract?: T) {
+export function createKiku<const T extends ContractInput>(contract?: T) {
   type Roles = T["roles"] extends Readonly<Record<string, RoleRecipe>> ? T["roles"] : never;
+  const roleDefs = contract?.roles;
   return function typedKiku<
     R extends [Roles] extends [never] ? string : keyof Roles & string
   >(
@@ -70,7 +71,14 @@ export function createKiku<const T extends ContractInput>(_contract?: T) {
         : VariantMap,
     ...layoutClasses: (string | false | null | undefined)[]
   ): string {
-    return __kikuLookup(role, variants as VariantMap, ...layoutClasses);
+    const defaults = roleDefs?.[role]?.defaultVariants;
+    const merged: Record<string, string | undefined> = { ...(defaults ?? {}) };
+    if (variants) {
+      for (const [k, v] of Object.entries(variants as VariantMap)) {
+        if (v !== undefined) merged[k] = v;
+      }
+    }
+    return __kikuLookup(role, merged, ...layoutClasses);
   };
 }
 
@@ -85,12 +93,21 @@ export function createKikuUi(contract: CompiledContract) {
     const out: string[] = [];
 
     if (recipe) {
+      const resolved: Record<string, string> = { ...(recipe.defaultVariants ?? {}) };
+      for (const [k, v] of Object.entries(variants)) {
+        if (v !== undefined) resolved[k] = v;
+      }
       out.push(...recipe.base);
       if (recipe.variants) {
-        for (const [k, v] of Object.entries(variants)) {
-          if (!v) continue;
+        for (const [k, v] of Object.entries(resolved)) {
           const classes = recipe.variants[k]?.[v];
           if (classes) out.push(...classes);
+        }
+      }
+      if (recipe.compoundVariants) {
+        for (const cv of recipe.compoundVariants) {
+          const matches = Object.entries(cv.when).every(([k, v]) => resolved[k] === v);
+          if (matches) out.push(...cv.classes);
         }
       }
     } else {

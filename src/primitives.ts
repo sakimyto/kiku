@@ -220,6 +220,58 @@ export function toastAttrs(opts: { id: string; closeLabel?: string; open?: boole
   };
 }
 
+export function switchAttrs(opts: {
+  id: string;
+  checked?: boolean;
+  disabled?: boolean;
+  label?: string;
+}) {
+  const checked = Boolean(opts.checked);
+  return {
+    root: {
+      "data-kiku-primitive": "switch",
+      "data-role": "switch",
+    },
+    control: {
+      id: opts.id,
+      type: "button",
+      "data-slot": "control",
+      role: "switch",
+      "aria-checked": checked ? "true" : "false",
+      ...(opts.label ? { "aria-label": opts.label } : {}),
+      ...(checked ? { "data-checked": "" } : {}),
+      ...(opts.disabled ? { disabled: true, "aria-disabled": "true" } : {}),
+      className: "k-switch",
+    },
+    thumb: {
+      "data-slot": "thumb",
+      "aria-hidden": "true",
+      className: "k-switch-thumb",
+    },
+  };
+}
+
+export function tooltipAttrs(opts: { id: string }) {
+  return {
+    root: {
+      "data-kiku-primitive": "tooltip",
+      "data-role": "tooltip",
+    },
+    anchor: {
+      type: "button",
+      "data-slot": "anchor",
+      "aria-describedby": `${opts.id}-panel`,
+      className: kiku("button", { variant: "ghost", size: "md" }),
+    },
+    panel: {
+      id: `${opts.id}-panel`,
+      "data-slot": "panel",
+      role: "tooltip",
+      className: "k-tooltip-panel layer-popover motion-overlay",
+    },
+  };
+}
+
 /** Convert primitive attribute maps to standard DOM/Astro/Svelte/Vue HTML attributes (`class`, `for`, `tabindex`). */
 export function toHtmlAttrs(
   props: Readonly<Record<string, unknown>>
@@ -518,6 +570,60 @@ export const KIKU_PRIMITIVES_RUNTIME_SCRIPT = /* js */ `
           item.removeAttribute("data-open");
           item.setAttribute("hidden", "");
         }
+      });
+    }
+
+    // 7. Switch primitives
+    for (const host of root.querySelectorAll('[data-kiku-primitive="switch"]')) {
+      if (host.dataset.kikuMounted) continue;
+      host.dataset.kikuMounted = "1";
+      const control = host.querySelector('[data-slot="control"]') || host.querySelector('[role="switch"]');
+      if (!control) continue;
+      function toggleSwitch() {
+        if (control.hasAttribute("disabled") || control.getAttribute("aria-disabled") === "true") return;
+        const next = control.getAttribute("aria-checked") !== "true";
+        control.setAttribute("aria-checked", next ? "true" : "false");
+        if (next) control.setAttribute("data-checked", "");
+        else control.removeAttribute("data-checked");
+      }
+      control.addEventListener("click", toggleSwitch);
+      if (control.tagName !== "BUTTON") {
+        control.addEventListener("keydown", (e) => {
+          if (e.key === " " || e.key === "Enter") {
+            e.preventDefault();
+            toggleSwitch();
+          }
+        });
+      }
+    }
+
+    // 8. Tooltip primitives
+    for (const host of root.querySelectorAll('[data-kiku-primitive="tooltip"]')) {
+      if (host.dataset.kikuMounted) continue;
+      host.dataset.kikuMounted = "1";
+      const anchor = host.querySelector('[data-slot="anchor"]');
+      const panel = host.querySelector('[data-slot="panel"]');
+      if (!anchor || !panel) continue;
+      function showTip() {
+        const aRect = anchor.getBoundingClientRect();
+        panel.setAttribute("data-open", "");
+        const pRect = panel.getBoundingClientRect();
+        const left = Math.max(8, Math.min(aRect.left, window.innerWidth - pRect.width - 8));
+        const top = aRect.bottom + 8 + pRect.height <= window.innerHeight - 8
+          ? aRect.bottom + 8
+          : Math.max(8, aRect.top - pRect.height - 8);
+        panel.style.left = Math.round(left) + "px";
+        panel.style.top = Math.round(top) + "px";
+      }
+      function hideTip() {
+        panel.removeAttribute("data-open");
+      }
+      anchor.addEventListener("mouseenter", showTip);
+      anchor.addEventListener("focus", showTip);
+      anchor.addEventListener("mouseleave", hideTip);
+      anchor.addEventListener("blur", hideTip);
+      anchor.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") hideTip();
       });
     }
   }

@@ -5,6 +5,8 @@ export const KIKU_ELEMENT_TAGS = [
   "kiku-menu",
   "kiku-accordion",
   "kiku-toast",
+  "kiku-switch",
+  "kiku-tooltip",
 ] as const;
 
 export type KikuElementTag = (typeof KIKU_ELEMENT_TAGS)[number];
@@ -592,6 +594,149 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     }
   }
 
+  class KikuSwitchElement extends KikuElementBase {
+    private controlEl: HTMLElement | null = null;
+
+    connectedCallback(): void {
+      if (this.dataset.kikuElMounted === "1") return;
+      this.dataset.kikuElMounted = "1";
+      this.setAttribute("data-kiku-primitive", "switch");
+      this.setAttribute("data-role", "switch");
+
+      let control = this.querySelector<HTMLElement>('[data-slot="control"], [role="switch"]');
+      if (!control) {
+        control = document.createElement("button");
+        control.setAttribute("type", "button");
+        control.setAttribute("data-slot", "control");
+        const label = this.getAttribute("aria-label") ?? this.textContent?.trim();
+        if (label) control.setAttribute("aria-label", label);
+        this.textContent = "";
+        this.appendChild(control);
+      } else {
+        if (control.tagName === "BUTTON" && !control.hasAttribute("type")) {
+          control.setAttribute("type", "button");
+        }
+        if (!control.hasAttribute("data-slot")) control.setAttribute("data-slot", "control");
+        if (!control.hasAttribute("aria-label") && this.hasAttribute("aria-label")) {
+          control.setAttribute("aria-label", this.getAttribute("aria-label")!);
+        }
+      }
+
+      if (!control.querySelector('[data-slot="thumb"]')) {
+        const thumb = document.createElement("span");
+        thumb.setAttribute("data-slot", "thumb");
+        thumb.setAttribute("aria-hidden", "true");
+        addMissingClasses(thumb, ["k-switch-thumb"]);
+        control.appendChild(thumb);
+      }
+
+      this.controlEl = control;
+      ensureId(control, "kiku-switch");
+      control.setAttribute("role", "switch");
+      addMissingClasses(control, ["k-switch"]);
+      if (this.hasAttribute("disabled")) {
+        control.setAttribute("disabled", "");
+        control.setAttribute("aria-disabled", "true");
+      }
+
+      const initialChecked =
+        this.hasAttribute("checked") ||
+        control.getAttribute("aria-checked") === "true" ||
+        control.hasAttribute("data-checked");
+      this.setChecked(initialChecked, false);
+
+      this.listen(control, "click", () => this.toggle());
+      if (control.tagName !== "BUTTON") {
+        if (!control.hasAttribute("tabindex")) control.setAttribute("tabindex", "0");
+        this.listen(control, "keydown", (rawEvent) => {
+          const e = rawEvent as KeyboardEvent;
+          if (e.key === " " || e.key === "Enter") {
+            e.preventDefault();
+            this.toggle();
+          }
+        });
+      }
+    }
+
+    setChecked(next: boolean, notify = true): void {
+      if (!this.controlEl) return;
+      this.controlEl.setAttribute("aria-checked", next ? "true" : "false");
+      if (next) {
+        this.controlEl.setAttribute("data-checked", "");
+        this.setAttribute("checked", "");
+      } else {
+        this.controlEl.removeAttribute("data-checked");
+        this.removeAttribute("checked");
+      }
+      if (notify) emitChange(this, { role: "switch", checked: next });
+    }
+
+    toggle(): void {
+      if (!this.controlEl) return;
+      if (
+        this.controlEl.hasAttribute("disabled") ||
+        this.controlEl.getAttribute("aria-disabled") === "true"
+      ) {
+        return;
+      }
+      this.setChecked(this.controlEl.getAttribute("aria-checked") !== "true", true);
+    }
+  }
+
+  class KikuTooltipElement extends KikuElementBase {
+    private anchorEl: HTMLElement | null = null;
+    private panelEl: HTMLElement | null = null;
+
+    connectedCallback(): void {
+      if (this.dataset.kikuElMounted === "1") return;
+      this.dataset.kikuElMounted = "1";
+      this.setAttribute("data-kiku-primitive", "tooltip");
+      this.setAttribute("data-role", "tooltip");
+
+      const anchor = this.querySelector<HTMLElement>('[data-slot="anchor"]');
+      const panel = this.querySelector<HTMLElement>('[data-slot="panel"]');
+      if (!anchor || !panel) return;
+
+      this.anchorEl = anchor;
+      this.panelEl = panel;
+      const panelId = ensureId(panel, "kiku-tooltip-panel");
+      panel.setAttribute("role", "tooltip");
+      addMissingClasses(panel, ["k-tooltip-panel", "layer-popover", "motion-overlay"]);
+      if (!anchor.hasAttribute("aria-describedby")) anchor.setAttribute("aria-describedby", panelId);
+      if (anchor.tagName === "BUTTON") ensureButtonRoleDefaults(anchor, "ghost");
+
+      this.listen(anchor, "mouseenter", () => this.open());
+      this.listen(anchor, "focus", () => this.open());
+      this.listen(anchor, "mouseleave", () => this.close());
+      this.listen(anchor, "blur", () => this.close());
+      this.listen(anchor, "keydown", (rawEvent) => {
+        const e = rawEvent as KeyboardEvent;
+        if (e.key === "Escape") this.close();
+      });
+    }
+
+    open(): void {
+      if (!this.anchorEl || !this.panelEl) return;
+      const aRect = this.anchorEl.getBoundingClientRect();
+      this.panelEl.setAttribute("data-open", "");
+      const pRect = this.panelEl.getBoundingClientRect();
+      const left = Math.max(8, Math.min(aRect.left, window.innerWidth - pRect.width - 8));
+      const top =
+        aRect.bottom + 8 + pRect.height <= window.innerHeight - 8
+          ? aRect.bottom + 8
+          : Math.max(8, aRect.top - pRect.height - 8);
+      this.panelEl.style.left = `${Math.round(left)}px`;
+      this.panelEl.style.top = `${Math.round(top)}px`;
+      emitChange(this, { role: "tooltip", open: true });
+    }
+
+    close(): void {
+      if (!this.panelEl) return;
+      this.panelEl.removeAttribute("data-open");
+      emitChange(this, { role: "tooltip", open: false });
+    }
+  }
+
   const tagMap: Readonly<Record<KikuElementTag, CustomElementConstructor>> = {
     "kiku-dialog": KikuDialogElement,
     "kiku-popover": KikuPopoverElement,
@@ -599,6 +744,8 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     "kiku-menu": KikuMenuElement,
     "kiku-accordion": KikuAccordionElement,
     "kiku-toast": KikuToastElement,
+    "kiku-switch": KikuSwitchElement,
+    "kiku-tooltip": KikuTooltipElement,
   };
 
   const registered: KikuElementTag[] = [];
@@ -895,6 +1042,99 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
         }
         open() { if (this._it) { this._it.setAttribute('data-open', ''); this._it.removeAttribute('hidden'); emit(this, { role: 'toast', open: true }); } }
         close() { if (this._it) { this._it.removeAttribute('data-open'); this._it.setAttribute('hidden', ''); emit(this, { role: 'toast', open: false }); } }
+      });
+    }
+    if (!customElements.get('kiku-switch')) {
+      customElements.define('kiku-switch', class extends Base {
+        connectedCallback() {
+          if (this.dataset.kikuElMounted) return;
+          this.dataset.kikuElMounted = '1';
+          this.setAttribute('data-kiku-primitive', 'switch');
+          this.setAttribute('data-role', 'switch');
+          let ctrl = this.querySelector('[data-slot="control"], [role="switch"]');
+          if (!ctrl) {
+            ctrl = document.createElement('button');
+            ctrl.setAttribute('type', 'button');
+            ctrl.setAttribute('data-slot', 'control');
+            const lbl = this.getAttribute('aria-label') || this.textContent.trim();
+            if (lbl) ctrl.setAttribute('aria-label', lbl);
+            this.textContent = '';
+            this.appendChild(ctrl);
+          } else {
+            if (ctrl.tagName === 'BUTTON' && !ctrl.hasAttribute('type')) ctrl.setAttribute('type', 'button');
+            if (!ctrl.hasAttribute('data-slot')) ctrl.setAttribute('data-slot', 'control');
+            if (!ctrl.hasAttribute('aria-label') && this.hasAttribute('aria-label')) ctrl.setAttribute('aria-label', this.getAttribute('aria-label'));
+          }
+          if (!ctrl.querySelector('[data-slot="thumb"]')) {
+            const th = document.createElement('span');
+            th.setAttribute('data-slot', 'thumb');
+            th.setAttribute('aria-hidden', 'true');
+            addCls(th, ['k-switch-thumb']);
+            ctrl.appendChild(th);
+          }
+          this._ctrl = ctrl;
+          eid(ctrl, 'kiku-switch');
+          ctrl.setAttribute('role', 'switch');
+          addCls(ctrl, ['k-switch']);
+          if (this.hasAttribute('disabled')) { ctrl.setAttribute('disabled', ''); ctrl.setAttribute('aria-disabled', 'true'); }
+          this.setChecked(this.hasAttribute('checked') || ctrl.getAttribute('aria-checked') === 'true' || ctrl.hasAttribute('data-checked'), false);
+          this.on(ctrl, 'click', () => this.toggle());
+          if (ctrl.tagName !== 'BUTTON') {
+            if (!ctrl.hasAttribute('tabindex')) ctrl.setAttribute('tabindex', '0');
+            this.on(ctrl, 'keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); this.toggle(); } });
+          }
+        }
+        setChecked(next, notify = true) {
+          if (!this._ctrl) return;
+          this._ctrl.setAttribute('aria-checked', next ? 'true' : 'false');
+          if (next) { this._ctrl.setAttribute('data-checked', ''); this.setAttribute('checked', ''); }
+          else { this._ctrl.removeAttribute('data-checked'); this.removeAttribute('checked'); }
+          if (notify) emit(this, { role: 'switch', checked: next });
+        }
+        toggle() {
+          if (!this._ctrl || this._ctrl.hasAttribute('disabled') || this._ctrl.getAttribute('aria-disabled') === 'true') return;
+          this.setChecked(this._ctrl.getAttribute('aria-checked') !== 'true', true);
+        }
+      });
+    }
+    if (!customElements.get('kiku-tooltip')) {
+      customElements.define('kiku-tooltip', class extends Base {
+        connectedCallback() {
+          if (this.dataset.kikuElMounted) return;
+          this.dataset.kikuElMounted = '1';
+          this.setAttribute('data-kiku-primitive', 'tooltip');
+          this.setAttribute('data-role', 'tooltip');
+          const anc = this.querySelector('[data-slot="anchor"]');
+          const pn = this.querySelector('[data-slot="panel"]');
+          if (!anc || !pn) return;
+          this._anc = anc; this._pn = pn;
+          const pid = eid(pn, 'kiku-tooltip-panel');
+          pn.setAttribute('role', 'tooltip');
+          addCls(pn, ['k-tooltip-panel', 'layer-popover', 'motion-overlay']);
+          if (!anc.hasAttribute('aria-describedby')) anc.setAttribute('aria-describedby', pid);
+          if (anc.tagName === 'BUTTON') btnCls(anc, 'ghost');
+          this.on(anc, 'mouseenter', () => this.open());
+          this.on(anc, 'focus', () => this.open());
+          this.on(anc, 'mouseleave', () => this.close());
+          this.on(anc, 'blur', () => this.close());
+          this.on(anc, 'keydown', (e) => { if (e.key === 'Escape') this.close(); });
+        }
+        open() {
+          if (!this._anc || !this._pn) return;
+          const ar = this._anc.getBoundingClientRect();
+          this._pn.setAttribute('data-open', '');
+          const pr = this._pn.getBoundingClientRect();
+          const left = Math.max(8, Math.min(ar.left, window.innerWidth - pr.width - 8));
+          const top = ar.bottom + 8 + pr.height <= window.innerHeight - 8 ? ar.bottom + 8 : Math.max(8, ar.top - pr.height - 8);
+          this._pn.style.left = Math.round(left) + 'px';
+          this._pn.style.top = Math.round(top) + 'px';
+          emit(this, { role: 'tooltip', open: true });
+        }
+        close() {
+          if (!this._pn) return;
+          this._pn.removeAttribute('data-open');
+          emit(this, { role: 'tooltip', open: false });
+        }
       });
     }
   }

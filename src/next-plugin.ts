@@ -15,6 +15,7 @@ export interface KikuNextOptions {
   readonly outCssPath?: string;
   readonly outDtsPath?: string;
   readonly minify?: boolean;
+  readonly scope?: string;
 }
 
 export interface KikuNextPrepareResult {
@@ -49,7 +50,11 @@ export async function prepareKikuNextAssets(
   const contentDir = resolve(options.contentDir ?? rootDir);
   const designMdPath = options.designMdPath ?? join(rootDir, "DESIGN.md");
   const themeCssPath = options.themeCssPath ?? join(rootDir, "theme.css");
-  const contractPath = options.contractPath ?? join(rootDir, "kiku.contract.ts");
+  const tsContract = join(rootDir, "kiku.contract.ts");
+  const jsonContract = join(rootDir, "kiku.contract.json");
+  const contractPath =
+    options.contractPath ??
+    (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
   const outCssPath = resolve(options.outCssPath ?? join(rootDir, ".kiku", "kiku.css"));
   const outDtsPath = resolve(options.outDtsPath ?? join(rootDir, ".kiku", "kiku.d.ts"));
 
@@ -71,6 +76,7 @@ export async function prepareKikuNextAssets(
     backend: options.backend ?? "kiku-native",
     usedUtilities: Array.from(used),
     minify: options.minify,
+    scope: options.scope,
   });
   const dts = generateContractDts(contract);
 

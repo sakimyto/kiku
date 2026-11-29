@@ -60,6 +60,7 @@ export async function watchKikuProject(options: {
   readonly outCssPath: string;
   readonly outDtsPath?: string;
   readonly minify?: boolean;
+  readonly scope?: string;
   readonly debounceMs?: number;
   readonly onRebuild?: (res: WatchBuildResult) => void;
 }): Promise<WatchController> {
@@ -69,7 +70,11 @@ export async function watchKikuProject(options: {
   const absOutDts = options.outDtsPath ? resolve(cwd, options.outDtsPath) : undefined;
   const designMdPath = options.designMdPath ?? join(cwd, "DESIGN.md");
   const themeCssPath = options.themeCssPath ?? join(cwd, "theme.css");
-  const contractPath = options.contractPath ?? join(cwd, "kiku.contract.ts");
+  const tsContract = join(cwd, "kiku.contract.ts");
+  const jsonContract = join(cwd, "kiku.contract.json");
+  const contractPath =
+    options.contractPath ??
+    (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
 
   const rebuild = async (): Promise<WatchBuildResult> => {
     const start = performance.now();
@@ -91,6 +96,7 @@ export async function watchKikuProject(options: {
       backend: options.backend ?? "kiku-native",
       usedUtilities: Array.from(used),
       minify: options.minify,
+      scope: options.scope,
     });
 
     mkdirSync(dirname(absOutCss), { recursive: true });
@@ -158,7 +164,7 @@ export async function watchKikuProject(options: {
           return;
         }
         if (
-          /\.(tsx|jsx|html|htm|astro|svelte|vue|css|md|ts)$/i.test(fStr)
+          /\.(tsx|jsx|html|htm|astro|svelte|vue|css|md|ts|json)$/i.test(fStr)
         ) {
           scheduleRebuild();
         }

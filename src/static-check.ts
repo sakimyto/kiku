@@ -39,7 +39,19 @@ interface ParsedClassToken {
 }
 
 function parseClassToken(raw: string): ParsedClassToken {
-  const parts = raw.split(":");
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "[") depth++;
+    else if (ch === "]" && depth > 0) depth--;
+    else if (ch === ":" && depth === 0) {
+      parts.push(raw.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(raw.slice(start));
   const base = parts[parts.length - 1] ?? raw;
   const variants = parts.slice(0, -1);
   return { raw, variants, base, stateKey: variants.join(":") };
@@ -377,13 +389,27 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     if (recipe) {
       const mergedVariantClasses = new Set<string>(recipe.base);
       for (const variantCombo of roleCall.variantsList) {
+        const resolvedCombo: Record<string, string> = {
+          ...(recipe.defaultVariants ?? {}),
+          ...variantCombo,
+        };
         const branchClasses = [...recipe.base];
-        for (const [vk, vv] of Object.entries(variantCombo)) {
+        for (const [vk, vv] of Object.entries(resolvedCombo)) {
           const vClasses = recipe.variants?.[vk]?.[vv];
           if (vClasses) {
             for (const vc of vClasses) {
               mergedVariantClasses.add(vc);
               branchClasses.push(vc);
+            }
+          }
+        }
+        if (recipe.compoundVariants) {
+          for (const cv of recipe.compoundVariants) {
+            if (Object.entries(cv.when).every(([k, v]) => resolvedCombo[k] === v)) {
+              for (const cc of cv.classes) {
+                mergedVariantClasses.add(cc);
+                branchClasses.push(cc);
+              }
             }
           }
         }
@@ -463,7 +489,9 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     lowerTag === "kiku-tabs" ||
     lowerTag === "kiku-menu" ||
     lowerTag === "kiku-accordion" ||
-    lowerTag === "kiku-toast";
+    lowerTag === "kiku-toast" ||
+    lowerTag === "kiku-switch" ||
+    lowerTag === "kiku-tooltip";
   const effectiveCustomComponent = isCustomComponent && !isKikuElHost;
 
   // Determine element's own context

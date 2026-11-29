@@ -12,6 +12,7 @@ export interface KikuPostcssOptions {
   readonly contractPath?: string;
   readonly backend?: CompileBackend;
   readonly minify?: boolean;
+  readonly scope?: string;
 }
 
 export interface KikuPostcssProcessResult {
@@ -47,7 +48,11 @@ export async function processCssWithKiku(
   const rootDir = resolve(options.rootDir ?? process.cwd());
   const designMdPath = options.designMdPath ?? join(rootDir, "DESIGN.md");
   const themeCssPath = options.themeCssPath ?? join(rootDir, "theme.css");
-  const contractPath = options.contractPath ?? join(rootDir, "kiku.contract.ts");
+  const tsContract = join(rootDir, "kiku.contract.ts");
+  const jsonContract = join(rootDir, "kiku.contract.json");
+  const contractPath =
+    options.contractPath ??
+    (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
 
   const contract = await parseContractBoundary({
     designMdPath: existsSync(designMdPath) ? designMdPath : undefined,
@@ -69,6 +74,7 @@ export async function processCssWithKiku(
     backend: options.backend ?? "kiku-native",
     usedUtilities: Array.from(used),
     minify: options.minify,
+    scope: options.scope,
   });
 
   const hasDirective = /@kiku\s*;/i.test(inputCss);
