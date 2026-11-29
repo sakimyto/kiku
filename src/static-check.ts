@@ -164,7 +164,7 @@ function resolvePropertyGroup(base: string): string | null {
   if (/^bg-/.test(base)) return "background";
   if (/^text-(left|center|right|justify|start|end)$/.test(base)) return "text-align";
   if (/^text-(wrap|nowrap|balance|pretty)$/.test(base)) return "text-wrap";
-  if (/^text-(xs|sm|base|lg|xl|2xl|3xl|4xl)$/.test(base)) return "font-size";
+  if (/^text-(?:fluid-)?(xs|sm|base|lg|xl|2xl|3xl|4xl)$/.test(base)) return "font-size";
   if (/^text-/.test(base)) return "color";
   if (/^rounded-t-/.test(base)) return "border-radius-top";
   if (/^rounded-b-/.test(base)) return "border-radius-bottom";
@@ -528,7 +528,9 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     lowerTag === "kiku-switch" ||
     lowerTag === "kiku-tooltip" ||
     lowerTag === "kiku-drawer" ||
-    lowerTag === "kiku-select";
+    lowerTag === "kiku-select" ||
+    lowerTag === "kiku-combobox" ||
+    lowerTag === "kiku-alert-dialog";
   const effectiveCustomComponent = isCustomComponent && !isKikuElHost;
 
   // Determine element's own context
@@ -883,7 +885,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       else if (sub === "item") slot = "item";
       else if (sub === "tab") slot = "tab";
       else if (sub === "list") slot = "list";
-    } else if (lowerTag === "kiku-dialog" || lowerTag === "kiku-drawer") {
+    } else if (lowerTag === "kiku-dialog" || lowerTag === "kiku-drawer" || lowerTag === "kiku-alert-dialog") {
       role = "dialog";
       slot = "root";
     } else if (lowerTag === "kiku-popover") {
@@ -892,7 +894,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     } else if (lowerTag === "kiku-tabs") {
       role = "tabs";
       slot = "root";
-    } else if (lowerTag === "kiku-menu" || lowerTag === "kiku-select") {
+    } else if (lowerTag === "kiku-menu" || lowerTag === "kiku-select" || lowerTag === "kiku-combobox") {
       role = "menu";
       slot = "root";
     } else if (tagText === "button") {

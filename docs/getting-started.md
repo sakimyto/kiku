@@ -68,7 +68,7 @@ export const ui = createKiku(contract);
 - **PostCSS (`kiku/postcss`)**: Add `kikuPostcssPlugin({ content: ["src"], treeShake: true, minify: true })` and write `@kiku;` inside your stylesheet.
 - **Next.js (`kiku/next`)**: Wrap config with `withKiku(nextConfig, { backend: "kiku-native", treeShake: true, minify: true })` and import `.kiku/kiku.css`.
 - **Custom Element JSX Types (`kiku typegen`)**: `.kiku/kiku.d.ts` automatically adds `JSX.IntrinsicElements` declarations for all 10 `<kiku-*>` tags alongside `kiku()` variant types (pass `--no-jsx` to omit global JSX augmentation).
-- **Zero-Framework Web Components (`kiku/elements`)**: Call `defineKikuElements()` (SSR-safe) or include `KIKU_ELEMENTS_RUNTIME_SCRIPT` to use 10 accessible Light-DOM widgets (`<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, `<kiku-tooltip>`, `<kiku-drawer>`, `<kiku-select>`) in plain HTML, Astro, Vue, Svelte, HTMX, or React.
+- **Zero-Framework Web Components (`kiku/elements`) & CDN Bundle (`kiku bundle`)**: Call `defineKikuElements()` (SSR-safe), include `KIKU_ELEMENTS_RUNTIME_SCRIPT`, or run `npx kiku bundle --typed-properties --out-dir dist/kiku` to emit SRI-hashed static CSS/JS assets with 12 accessible Light-DOM widgets (`<kiku-dialog>`, `<kiku-alert-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, `<kiku-tooltip>`, `<kiku-drawer>`, `<kiku-select>`, `<kiku-combobox>`) in plain HTML, Astro, Vue, Svelte, HTMX, or React.
 - **Zero-FOUC Theme Switching (`kiku/theme`)**: Inject `getThemeInitScript({ strategy: "class" })` in `<head>` to apply `.dark` / `data-theme` + `color-scheme` before first paint, and bind UI toggles via `createThemeController()`.
 - **IDE Language Server (`kiku lsp`) & Class Formatter (`kiku fmt`)**: Configure your editor to launch `npx kiku lsp` over stdio for live static diagnostics, contract role/variant completions, WCAG contrast hover tables, quick-fix code actions, and `textDocument/formatting`, or run `npx kiku fmt src --write` / `--check` in CI.
 - **Standalone / Multi-Framework (`.html`, `.astro`, `.svelte`, `.vue`)**: Run `npx kiku compile src --backend kiku-native --tree-shake --watch --minify --out .kiku/kiku.css` (add `--scope ".kiku-app"` for progressive legacy migration).
@@ -76,8 +76,12 @@ export const ui = createKiku(contract);
 ## 4. Check, Analyze, Import, Report, Contract Diff & Runtime Oracle
 
 ```bash
-# Import Figma Variables JSON, W3C DTCG, CSS variables, or Tailwind v4 @theme into a kiku contract
+# Import Figma Variables JSON, W3C DTCG, CSS variables, Tailwind v4 @theme, or Tailwind v3 tailwind.config.*
 npx kiku import figma-variables.json --out-dir . --write
+npx kiku import tailwind.config.ts --out-dir . --write
+
+# Build standalone CDN assets with SHA-256 SRI integrity hashes
+npx kiku bundle --typed-properties --out-dir dist/kiku
 
 # Strict release readiness check (Node version, contrast matrix, fresh typegen, 0 static/anti-hack errors)
 npx kiku doctor src --strict

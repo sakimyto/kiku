@@ -18,6 +18,7 @@ export * from "./esbuild-plugin.ts";
 export * from "./postcss-plugin.ts";
 export * from "./next-plugin.ts";
 export * from "./importer.ts";
+export * from "./bundle.ts";
 export * from "./report-html.ts";
 export * from "./lift.ts";
 export * from "./primitives.ts";

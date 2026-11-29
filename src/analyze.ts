@@ -76,6 +76,8 @@ const KIKU_CUSTOM_ELEMENTS = new Set([
   "kiku-tooltip",
   "kiku-drawer",
   "kiku-select",
+  "kiku-combobox",
+  "kiku-alert-dialog",
 ]);
 
 function extractJsxClassMetadata(

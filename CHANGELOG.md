@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0 (Phase 11 — Global Production Release)
+- Added typed CSS `@property` registration (`emitContractCss(..., { emitTypedProperties: true })`, `--typed-properties` on `compile`/`export`/`bundle`), fluid `clamp()` responsive typography & spacing (`text-fluid-sm`..`4xl`, `p-fluid`, `px-fluid`, `py-fluid`, `gap-fluid`), next-gen platform utilities (`overscroll-*`, `touch-*`, `isolate`, `content-auto`, `field-sizing-content`, `interpolate-size`), and `backdrop:` / `popover-open:` / `supports-[...]:` variants.
+- Added zero-dependency CDN / static-host bundle generator (`src/bundle.ts`, `generateStandaloneBundle`, `kiku bundle`): emits `kiku.css`, `kiku.min.css`, `kiku-theme-init.js` (zero-FOUC), `kiku-runtime.js` (all 12 Light-DOM Web Components + 14 Primitives + `window.kikuTheme`), `kiku.tokens.json`, and `kiku.manifest.json` with SHA-256 Subresource Integrity (SRI) hashes.
+- Added AST-safe Tailwind CSS v3 `tailwind.config.{js,ts,mjs}` importer (`parseTailwindV3Config` in `src/importer.ts`, `kiku import tailwind.config.ts --from tailwind-config`): extracts colors, spacing, borderRadius, and `darkMode` statically via TypeScript AST with zero code execution.
+- Expanded `kiku/primitives` to 14 primitives (`comboboxAttrs`, `alertDialogAttrs`) and `kiku/elements` to 12 Light-DOM Web Components (`<kiku-combobox>` live filtering + keyboard selection, `<kiku-alert-dialog>` WAI-ARIA backdrop-click immunity + safe Cancel-first focus + Escape restore), fully integrated with `--tree-shake`, `kiku typegen` JSX types, `static-check`, `analyze`, and Chromium `kiku verify`.
+- Synchronized MCP, LSP, and SARIF driver version metadata to `1.0.0`.
+
 ## 0.9.0 (Phase 10)
 - Added dead-code Layer-2 built-in & role tree-shaking (`src/compiler.ts`: declarative `BUILTIN_WIDGET_SPECS` with transitive `alsoRequires`, `usedElements` collection across `transformSource` / `template-parser` / plugins / `watch`, `emitContractCss(..., { treeShake: true })`) plus native `gzipBytes` telemetry (`node:zlib`) and `--max-gzip-bytes` / `--tree-shake` enforcement in `kiku analyze` and `kiku compile`.
 - Added zero-dependency esbuild / Bun.build plugin (`src/esbuild-plugin.ts`, exported at `kiku/esbuild`) with virtual `"virtual:kiku.css"`, AST folding, `treeShake`, and optional `outCssPath`, plus `<kiku-*>` Custom Element `JSX.IntrinsicElements` definitions in `kiku typegen` (`--no-jsx` opt-out).

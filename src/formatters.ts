@@ -173,7 +173,7 @@ export function formatMultiRoutePretty(report: MultiRouteVerifyReport): string {
 
 export function formatMultiRouteSarif(
   report: MultiRouteVerifyReport,
-  version = "0.7.0"
+  version = "1.0.0"
 ): string {
   const rulesMap = new Map<string, { id: string; shortDescription: { text: string } }>();
   const results: Array<Record<string, unknown>> = [];

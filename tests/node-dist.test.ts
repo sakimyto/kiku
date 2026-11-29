@@ -45,6 +45,8 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         expect(help.stdout).toContain("kiku palette");
         expect(help.stdout).toContain("kiku fmt");
         expect(help.stdout).toContain("kiku import");
+        expect(help.stdout).toContain("kiku bundle");
+        expect(help.stdout).toContain("--typed-properties");
         expect(help.stdout).toContain("--tree-shake");
         expect(help.stdout).toContain("--report-html");
         expect(help.stdout).toContain("--strict");
@@ -164,17 +166,19 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         symlinkSync(join(ROOT, "node_modules", "typescript"), join(nm, "typescript"));
 
         const script = [
-          'import { parseContractBoundary, emitContractCss, generateAccessiblePalette, sortKikuClasses, exportFigmaVariablesJson, parseFigmaVariablesJson, importDesignTokens, generateAuditReportHtml } from "kiku";',
+          'import { parseContractBoundary, emitContractCss, generateAccessiblePalette, sortKikuClasses, exportFigmaVariablesJson, parseFigmaVariablesJson, importDesignTokens, parseTailwindV3Config, generateStandaloneBundle, generateAuditReportHtml } from "kiku";',
           'import { kiku as kikuUi } from "kiku/ui";',
-          'import { buttonAttrs } from "kiku/primitives";',
+          'import { buttonAttrs, comboboxAttrs, alertDialogAttrs } from "kiku/primitives";',
           'import { defineKikuElements, KIKU_ELEMENT_TAGS } from "kiku/elements";',
           'import { createThemeController, getThemeInitScript } from "kiku/theme";',
           'import { kikuVitePlugin } from "kiku/vite";',
           'import { kikuEsbuildPlugin } from "kiku/esbuild";',
           'import { KikuOracleEngine } from "kiku/oracle";',
           `const contract = await parseContractBoundary({ designMdPath: ${JSON.stringify(join(FIXTURES, "DESIGN.md"))}, themeCssPath: ${JSON.stringify(join(FIXTURES, "theme.css"))} });`,
-          'const css = emitContractCss(contract, { backend: "kiku-native", minify: true });',
+          'const css = emitContractCss(contract, { backend: "kiku-native", minify: true, emitTypedProperties: true });',
           'const shaken = emitContractCss(contract, { backend: "kiku-native", minify: true, treeShake: true, usedUtilities: ["k-button", "flex"], usedElements: [] });',
+          'const bundle = generateStandaloneBundle({ contract });',
+          'const tw3 = parseTailwindV3Config("export default { darkMode: \\"class\\", theme: { extend: { colors: { background: \\"#ffffff\\", foreground: \\"#09090b\\" } } } };");',
           'const figmaObj = exportFigmaVariablesJson(contract);',
           'const parsedFigma = parseFigmaVariablesJson(figmaObj);',
           'const importedFigma = await importDesignTokens({ content: JSON.stringify(figmaObj) });',
@@ -183,6 +187,8 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           'const sortedCls = sortKikuClasses("hover:opacity-90 text-sm bg-surface-card flex k-button");',
           'const cls = kikuUi("button", { variant: "primary" }, "w-full");',
           'const btn = buttonAttrs({ variant: "primary" });',
+          'const cb = comboboxAttrs({ id: "cb" });',
+          'const ad = alertDialogAttrs({ id: "ad" });',
           'const elReg = defineKikuElements();',
           'const themeCtrl = createThemeController({ defaultTheme: "dark" });',
           'const themeResolved = themeCtrl.getResolvedTheme();',
@@ -193,7 +199,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           'let oracleErr = "";',
           'const eng = new KikuOracleEngine();',
           'try { await eng.ensureBrowser(); } catch (e) { oracleErr = e.message; } finally { await eng.close(); }',
-          'console.log(JSON.stringify({ bytes: css.bytes, shakenBytes: shaken.bytes, shakenGzip: shaken.gzipBytes, shakenFlag: shaken.treeShaken, hasDrawerInShaken: shaken.css.includes(".k-drawer-panel"), figmaThemes: parsedFigma.themes.length, importedFormat: importedFigma.detectedFormat, hasHtmlTag: reportHtml.html.includes("<html"), palOk: pal.contrastChecks.every((c) => c.passed), sortedCls, cls, hasType: btn.type, elTagCount: KIKU_ELEMENT_TAGS.length, elRegistered: elReg.registered.length, themeResolved, hasColorScheme: initSnippet.includes("colorScheme"), pluginName: plugin.name, esbuildPluginName: esbuildPlugin.name, oracleErr }));',
+          'console.log(JSON.stringify({ bytes: css.bytes, hasAtProp: css.css.includes("@property --kiku-surface-canvas"), bundleFiles: bundle.files.length, tw3Canvas: tw3.surfaces.canvas?.light, cbRole: cb.input.role, adRole: ad.panel.role, shakenBytes: shaken.bytes, shakenGzip: shaken.gzipBytes, shakenFlag: shaken.treeShaken, hasDrawerInShaken: shaken.css.includes(".k-drawer-panel"), figmaThemes: parsedFigma.themes.length, importedFormat: importedFigma.detectedFormat, hasHtmlTag: reportHtml.html.includes("<html"), palOk: pal.contrastChecks.every((c) => c.passed), sortedCls, cls, hasType: btn.type, elTagCount: KIKU_ELEMENT_TAGS.length, elRegistered: elReg.registered.length, themeResolved, hasColorScheme: initSnippet.includes("colorScheme"), pluginName: plugin.name, esbuildPluginName: esbuildPlugin.name, oracleErr }));',
         ].join("\n");
 
         const run = spawnSync("node", ["--input-type=module", "-e", script], {
@@ -203,6 +209,11 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         expect(run.status).toBe(0);
         const out = JSON.parse(run.stdout) as {
           bytes: number;
+          hasAtProp: boolean;
+          bundleFiles: number;
+          tw3Canvas: string;
+          cbRole: string;
+          adRole: string;
           shakenBytes: number;
           shakenGzip: number;
           shakenFlag: boolean;
@@ -223,6 +234,11 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           oracleErr: string;
         };
         expect(out.bytes).toBeGreaterThan(1000);
+        expect(out.hasAtProp).toBe(true);
+        expect(out.bundleFiles).toBe(6);
+        expect(out.tw3Canvas).toBe("#ffffff");
+        expect(out.cbRole).toBe("combobox");
+        expect(out.adRole).toBe("alertdialog");
         expect(out.shakenFlag).toBe(true);
         expect(out.shakenBytes).toBeLessThan(out.bytes);
         expect(out.shakenGzip).toBeGreaterThan(0);
@@ -234,7 +250,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         expect(out.sortedCls).toBe("k-button flex bg-surface-card text-sm hover:opacity-90");
         expect(out.cls).toContain("k-button--variant-primary");
         expect(out.hasType).toBe("button");
-        expect(out.elTagCount).toBe(10);
+        expect(out.elTagCount).toBe(12);
         expect(out.elRegistered).toBe(0);
         expect(out.themeResolved).toBe("dark");
         expect(out.hasColorScheme).toBe(true);

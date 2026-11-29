@@ -79,6 +79,8 @@ export function generateContractDts(
       '  "kiku-tooltip": KikuCustomElementBaseProps & { open?: boolean };',
       '  "kiku-drawer": KikuCustomElementBaseProps & { open?: boolean; side?: "left" | "right" };',
       '  "kiku-select": KikuCustomElementBaseProps & { open?: boolean; value?: string; placeholder?: string; name?: string; disabled?: boolean };',
+      '  "kiku-combobox": KikuCustomElementBaseProps & { open?: boolean; value?: string; placeholder?: string; name?: string; disabled?: boolean };',
+      '  "kiku-alert-dialog": KikuCustomElementBaseProps & { open?: boolean };',
       "}",
       "",
       "declare global {",

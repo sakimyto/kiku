@@ -351,6 +351,109 @@ export function selectAttrs(opts: { id: string; label?: string }) {
   };
 }
 
+export function comboboxAttrs(opts: { id: string; label?: string; placeholder?: string }) {
+  return {
+    root: {
+      "data-kiku-primitive": "combobox",
+      "data-role": "combobox",
+    },
+    input: {
+      id: `${opts.id}-input`,
+      type: "text",
+      "data-slot": "input",
+      role: "combobox",
+      "aria-autocomplete": "list",
+      "aria-haspopup": "listbox",
+      "aria-expanded": "false",
+      "aria-controls": `${opts.id}-panel`,
+      ...(opts.label ? { "aria-label": opts.label } : {}),
+      ...(opts.placeholder ? { placeholder: opts.placeholder } : {}),
+      className: "k-combobox-input",
+    },
+    panel: {
+      id: `${opts.id}-panel`,
+      "data-slot": "panel",
+      role: "listbox",
+      ...(opts.label ? { "aria-label": opts.label } : {}),
+      className: "k-combobox-panel layer-popover motion-snap",
+    },
+    option: (value: string, selected = false) => ({
+      id: `${opts.id}-opt-${value.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+      type: "button",
+      "data-slot": "option",
+      "data-value": value,
+      role: "option",
+      "aria-selected": selected ? "true" : "false",
+      ...(selected ? { "data-selected": "" } : {}),
+      className: "k-combobox-option",
+    }),
+    empty: {
+      "data-slot": "empty",
+      hidden: true,
+      className: "k-combobox-empty",
+    },
+  };
+}
+
+export function alertDialogAttrs(opts: {
+  id: string;
+  cancelLabel?: string;
+  confirmLabel?: string;
+}) {
+  return {
+    root: {
+      "data-kiku-primitive": "alert-dialog",
+      "data-role": "dialog",
+    },
+    trigger: {
+      id: `${opts.id}-trigger`,
+      type: "button",
+      "data-slot": "trigger",
+      "aria-haspopup": "dialog",
+      "aria-expanded": "false",
+      "aria-controls": `${opts.id}-panel`,
+      className: kiku("button", { variant: "primary", size: "md" }),
+    },
+    backdrop: {
+      id: `${opts.id}-backdrop`,
+      "data-slot": "backdrop",
+      className: "k-alert-dialog-backdrop layer-backdrop",
+    },
+    panel: {
+      id: `${opts.id}-panel`,
+      "data-slot": "panel",
+      role: "alertdialog",
+      "aria-modal": "true",
+      "aria-labelledby": `${opts.id}-title`,
+      "aria-describedby": `${opts.id}-desc`,
+      tabIndex: -1,
+      className: "k-alert-dialog-panel layer-modal motion-overlay",
+    },
+    title: {
+      id: `${opts.id}-title`,
+      "data-slot": "title",
+      className: "text-lg font-semibold text-ink-primary",
+    },
+    description: {
+      id: `${opts.id}-desc`,
+      "data-slot": "description",
+      className: "text-sm text-ink-secondary max-w-prose",
+    },
+    cancel: {
+      type: "button",
+      "data-slot": "cancel",
+      "aria-label": opts.cancelLabel ?? "Cancel",
+      className: kiku("button", { variant: "ghost", size: "md" }),
+    },
+    confirm: {
+      type: "button",
+      "data-slot": "confirm",
+      "aria-label": opts.confirmLabel ?? "Confirm",
+      className: kiku("button", { variant: "primary", size: "md" }),
+    },
+  };
+}
+
 /** Convert primitive attribute maps to standard DOM/Astro/Svelte/Vue HTML attributes (`class`, `for`, `tabindex`). */
 export function toHtmlAttrs(
   props: Readonly<Record<string, unknown>>
@@ -849,6 +952,174 @@ export const KIKU_PRIMITIVES_RUNTIME_SCRIPT = /* js */ `
       document.addEventListener("click", (e) => {
         if (panel.hasAttribute("data-open") && !host.contains(e.target)) {
           closeSelect(false);
+        }
+      });
+    }
+
+    // 11. Combobox primitives
+    for (const host of root.querySelectorAll('[data-kiku-primitive="combobox"]')) {
+      const input = host.querySelector('[data-slot="input"]') || host.querySelector("input");
+      const panel = host.querySelector('[data-slot="panel"]');
+      if (!input || !panel || host.dataset.kikuMounted) continue;
+      host.dataset.kikuMounted = "1";
+      const allOpts = Array.from(panel.querySelectorAll('[role="option"], [data-slot="option"], [data-slot="item"]'));
+      const emptyEl = panel.querySelector('[data-slot="empty"]');
+      let hiIdx = -1;
+
+      function visibleOpts() {
+        return allOpts.filter((o) => !o.hasAttribute("hidden"));
+      }
+      function highlight(idx) {
+        const vis = visibleOpts();
+        allOpts.forEach((o) => o.removeAttribute("data-highlighted"));
+        if (vis.length === 0 || idx < 0 || idx >= vis.length) {
+          hiIdx = -1;
+          input.removeAttribute("aria-activedescendant");
+          return;
+        }
+        hiIdx = idx;
+        vis[idx].setAttribute("data-highlighted", "");
+        if (vis[idx].id) input.setAttribute("aria-activedescendant", vis[idx].id);
+      }
+      function filterOptions(q) {
+        const needle = (q || "").trim().toLowerCase();
+        let shown = 0;
+        for (const opt of allOpts) {
+          const text = ((opt.textContent || "") + " " + (opt.getAttribute("data-value") || "")).toLowerCase();
+          const match = !needle || text.includes(needle);
+          if (match) {
+            opt.removeAttribute("hidden");
+            shown++;
+          } else {
+            opt.setAttribute("hidden", "");
+          }
+        }
+        if (emptyEl) {
+          if (shown === 0) emptyEl.removeAttribute("hidden");
+          else emptyEl.setAttribute("hidden", "");
+        }
+        highlight(shown > 0 ? 0 : -1);
+      }
+      function openBox() {
+        const ir = input.getBoundingClientRect();
+        panel.setAttribute("data-open", "");
+        const pr = panel.getBoundingClientRect();
+        const left = Math.max(8, Math.min(ir.left, window.innerWidth - pr.width - 8));
+        const top = ir.bottom + 4 + pr.height <= window.innerHeight - 8 ? ir.bottom + 4 : Math.max(8, ir.top - pr.height - 4);
+        panel.style.left = Math.round(left) + "px";
+        panel.style.top = Math.round(top) + "px";
+        input.setAttribute("aria-expanded", "true");
+        const vis = visibleOpts();
+        if (vis.length > 0 && hiIdx < 0) highlight(0);
+      }
+      function closeBox() {
+        panel.removeAttribute("data-open");
+        input.setAttribute("aria-expanded", "false");
+        input.removeAttribute("aria-activedescendant");
+      }
+      function choose(opt) {
+        if (!opt) return;
+        const val = opt.getAttribute("data-value") || (opt.textContent || "").trim();
+        const label = (opt.textContent || "").trim();
+        allOpts.forEach((o) => {
+          const act = o === opt;
+          o.setAttribute("aria-selected", act ? "true" : "false");
+          if (act) o.setAttribute("data-selected", "");
+          else o.removeAttribute("data-selected");
+        });
+        input.value = label;
+        host.setAttribute("data-value", val);
+        closeBox();
+        input.focus();
+      }
+
+      input.addEventListener("click", () => openBox());
+      input.addEventListener("input", () => {
+        filterOptions(input.value);
+        openBox();
+      });
+      input.addEventListener("keydown", (e) => {
+        const vis = visibleOpts();
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (!panel.hasAttribute("data-open")) openBox();
+          else if (vis.length > 0) highlight((hiIdx + 1) % vis.length);
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (vis.length > 0) highlight((hiIdx - 1 + vis.length) % vis.length);
+        } else if (e.key === "Enter" && panel.hasAttribute("data-open") && hiIdx >= 0 && vis[hiIdx]) {
+          e.preventDefault();
+          choose(vis[hiIdx]);
+        } else if (e.key === "Escape" && panel.hasAttribute("data-open")) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeBox();
+        }
+      });
+      allOpts.forEach((opt) => {
+        opt.addEventListener("click", () => choose(opt));
+      });
+      document.addEventListener("click", (e) => {
+        if (panel.hasAttribute("data-open") && !host.contains(e.target)) closeBox();
+      });
+    }
+
+    // 12. Alert Dialog primitives (no backdrop dismiss; focuses safe cancel first)
+    for (const host of root.querySelectorAll('[data-kiku-primitive="alert-dialog"]')) {
+      const trigger = host.querySelector('[data-slot="trigger"]');
+      const backdrop = host.querySelector('[data-slot="backdrop"]');
+      const panel = host.querySelector('[data-slot="panel"]');
+      const cancelBtn = host.querySelector('[data-slot="cancel"]') || host.querySelector('[data-slot="close"]');
+      const confirmBtn = host.querySelector('[data-slot="confirm"]');
+      if (!trigger || !panel || host.dataset.kikuMounted) continue;
+      host.dataset.kikuMounted = "1";
+
+      function openAlert() {
+        if (backdrop) backdrop.setAttribute("data-open", "");
+        panel.setAttribute("data-open", "");
+        trigger.setAttribute("aria-expanded", "true");
+        const target = cancelBtn || panel.querySelector(FOCUSABLE) || panel;
+        target.focus();
+      }
+      function closeAlert() {
+        if (backdrop) backdrop.removeAttribute("data-open");
+        panel.removeAttribute("data-open");
+        trigger.setAttribute("aria-expanded", "false");
+        trigger.focus();
+      }
+
+      trigger.addEventListener("click", openAlert);
+      if (backdrop) backdrop.addEventListener("click", () => (cancelBtn || panel).focus());
+      if (cancelBtn) cancelBtn.addEventListener("click", closeAlert);
+      if (confirmBtn) confirmBtn.addEventListener("click", closeAlert);
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && panel.hasAttribute("data-open")) {
+          e.stopPropagation();
+          closeAlert();
+        }
+      });
+      panel.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          closeAlert();
+          return;
+        }
+        if (e.key === "Tab") {
+          const items = Array.from(panel.querySelectorAll(FOCUSABLE));
+          if (items.length === 0) {
+            e.preventDefault();
+            panel.focus();
+            return;
+          }
+          const first = items[0];
+          const last = items[items.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
         }
       });
     }

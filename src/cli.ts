@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { generateAiRules, writeAiRulesFiles, type AiRulesTarget } from "./ai-rules.ts";
 import { analyzeProject, formatAnalyzePretty } from "./analyze.ts";
 import { applyStaticFixes } from "./autofix.ts";
+import { generateStandaloneBundle } from "./bundle.ts";
 import { emitContractCss, transformSource } from "./compiler.ts";
 import { formatCompactContract, parseContractBoundary } from "./contract.ts";
 import { diffContracts, formatContractDiffPretty, loadContractFromPath } from "./contract-diff.ts";
@@ -160,17 +161,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku init [dir] [--preset] [--brand #hex] [--high-contrast] [--ci] [--mcp] [--ai] Generate contract, CI, MCP & AI rules",
         "  kiku palette <brandColor> [--high-contrast] [--format summary|css-vars|figma-variables|...] Generate AA/AAA OKLCH palette",
         "  kiku fmt [target] [--write] [--check]     Sort className & kiku() classes by 7-layer cascade order",
-        "  kiku import <file> [--from auto|figma-variables|dtcg|css-vars|tailwind-v4] [--out-dir dir] [--write] Import tokens to contract",
+        "  kiku import <file> [--from auto|figma-variables|dtcg|css-vars|tailwind-v4|tailwind-config] [--out-dir dir] [--write] Import tokens to contract",
+        "  kiku bundle [target] [--out-dir .kiku/bundle] [--tree-shake] [--typed-properties] [--scope] Build CDN-ready CSS/JS/SRI asset bundle",
         "  kiku context [--format compact|agents|claude|cursor|copilot] Print contract cheatsheet or AI rules",
         "  kiku doctor [target] [--strict]           Audit runtime, contract AA matrix, typegen & oracle",
         "  kiku analyze [target] [--format json|pretty] [--tree-shake] [--max-css-bytes N] [--max-gzip-bytes N] [--min-adoption N] [--max-unused-tokens N] Inspect adoption, coverage & CI budgets",
         "  kiku diff <before> <after> [--fail-on-breaking] Compare two contracts & catch contrast regressions",
         "  kiku typegen [--out .kiku/kiku.d.ts] [--no-jsx] Generate strict TS & JSX definitions from contract",
         "  kiku schema [--kind contract|dtcg] [--out] Emit JSON Schema (Draft 2020-12) for contracts/tokens",
-        "  kiku export [--format dtcg|css|css-vars|figma-variables|json|tailwind-v4|ts] [--scope] Export tokens or CSS",
+        "  kiku export [--format dtcg|css|css-vars|figma-variables|json|tailwind-v4|ts] [--scope] [--typed-properties] Export tokens or CSS",
         "  kiku playground [--out .kiku/playground.html] Generate zero-server interactive playground",
         "  kiku check [target] [--fix] [--report-html path] Run static contextual/state contract checks",
-        "  kiku compile [target] [--minify] [--tree-shake] [--scope] [--watch] Fold kiku() & emit 7-layer CSS",
+        "  kiku compile [target] [--minify] [--tree-shake] [--typed-properties] [--scope] [--watch] Fold kiku() & emit 7-layer CSS",
         "  kiku lift [target] [--write]              Extract cva() and lift verbose classes to kiku()",
         "  kiku verify <url> [--routes /,/settings] [--report-html path] Run zero-test state-crawl runtime oracle",
         "  kiku audit [target] --url <url> [--report-html path] Run check + manifest handoff + verify end-to-end",
@@ -369,10 +371,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         fromArg !== "figma-variables" &&
         fromArg !== "dtcg" &&
         fromArg !== "css-vars" &&
-        fromArg !== "tailwind-v4"
+        fromArg !== "tailwind-v4" &&
+        fromArg !== "tailwind-config"
       ) {
         console.error(
-          `Unknown import format "${fromArg}". Expected: auto, figma-variables, dtcg, css-vars, tailwind-v4`
+          `Unknown import format "${fromArg}". Expected: auto, figma-variables, dtcg, css-vars, tailwind-v4, tailwind-config`
         );
         return 2;
       }
@@ -396,6 +399,57 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             bordersCount: imported.bordersCount,
             failingRolesCount: imported.matrixAudit.failingRoles.length,
             writtenFiles: imported.writtenFiles,
+          },
+          null,
+          2
+        )
+      );
+      return 0;
+    }
+
+    if (cmd === "bundle") {
+      const targetArg = getPositionals(rest)[0];
+      const outDir = resolve(getFlag(rest, "--out-dir") ?? join(cwd, ".kiku", "bundle"));
+      const treeShake = hasFlag(rest, "--tree-shake");
+      const emitTypedProperties = hasFlag(rest, "--typed-properties");
+      const scope = getFlag(rest, "--scope");
+      const contract = await loadContractFromFlags(rest, cwd);
+
+      const usedSet = new Set<string>();
+      const usedElementSet = new Set<string>();
+      if (targetArg) {
+        for (const filePath of collectSourceFiles(targetArg)) {
+          const src = readFileSync(filePath, "utf8");
+          const tr = transformSource(src, filePath, contract, { devInstrumentation: false, cwd });
+          for (const u of tr.usedUtilities) usedSet.add(u);
+          for (const el of tr.usedElements) usedElementSet.add(el);
+        }
+      }
+
+      const bundled = generateStandaloneBundle({
+        contract,
+        usedUtilities: targetArg ? Array.from(usedSet) : undefined,
+        usedElements: targetArg ? Array.from(usedElementSet) : undefined,
+        scope,
+        treeShake,
+        emitTypedProperties,
+        outDir,
+        write: true,
+      });
+
+      console.log(
+        JSON.stringify(
+          {
+            bundled: true,
+            version: bundled.version,
+            contractHash: bundled.contractHash,
+            outDir,
+            files: bundled.files.map((f) => ({
+              filename: f.filename,
+              bytes: f.bytes,
+              gzipBytes: f.gzipBytes,
+              integrity: f.integrity,
+            })),
           },
           null,
           2
@@ -548,10 +602,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const outPath = getFlag(rest, "--out");
       const minify = hasFlag(rest, "--minify");
       const scope = getFlag(rest, "--scope");
+      const emitTypedProperties = hasFlag(rest, "--typed-properties");
 
       let content: string;
       if (format === "css") {
-        content = emitContractCss(contract, { backend: "kiku-native", minify, scope }).css;
+        content = emitContractCss(contract, {
+          backend: "kiku-native",
+          minify,
+          scope,
+          emitTypedProperties,
+        }).css;
       } else if (format === "css-vars") {
         content = exportCssVariablesOnly(contract);
       } else if (format === "figma-variables") {
@@ -643,6 +703,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const devInstrumentation = hasFlag(rest, "--dev");
       const minify = hasFlag(rest, "--minify");
       const treeShake = hasFlag(rest, "--tree-shake");
+      const emitTypedProperties = hasFlag(rest, "--typed-properties");
       const scope = getFlag(rest, "--scope");
       const watchMode = hasFlag(rest, "--watch");
 
@@ -700,6 +761,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         minify,
         scope,
         treeShake,
+        emitTypedProperties,
       });
 
       if (outCssPath) {

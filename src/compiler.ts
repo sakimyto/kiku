@@ -782,6 +782,51 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
   if (base === "ease-out") return ["transition-timing-function: cubic-bezier(0, 0, 0.2, 1);"];
   if (base === "ease-in-out") return ["transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);"];
 
+  // Fluid responsive typography & spacing (clamp())
+  if (base === "text-fluid-sm") {
+    return ["font-size: clamp(0.875rem, 0.84rem + 0.18vw, 0.95rem);", "line-height: 1.45;"];
+  }
+  if (base === "text-fluid-base") {
+    return ["font-size: clamp(1rem, 0.95rem + 0.25vw, 1.125rem);", "line-height: 1.55;"];
+  }
+  if (base === "text-fluid-lg") {
+    return ["font-size: clamp(1.125rem, 1.02rem + 0.5vw, 1.375rem);", "line-height: 1.4;"];
+  }
+  if (base === "text-fluid-xl") {
+    return ["font-size: clamp(1.25rem, 1.08rem + 0.85vw, 1.75rem);", "line-height: 1.3;"];
+  }
+  if (base === "text-fluid-2xl") {
+    return ["font-size: clamp(1.5rem, 1.2rem + 1.5vw, 2.25rem);", "line-height: 1.2;"];
+  }
+  if (base === "text-fluid-3xl") {
+    return ["font-size: clamp(1.875rem, 1.35rem + 2.2vw, 3rem);", "line-height: 1.15;"];
+  }
+  if (base === "text-fluid-4xl") {
+    return ["font-size: clamp(2.25rem, 1.5rem + 3vw, 3.75rem);", "line-height: 1.1;"];
+  }
+  if (base === "p-fluid") return ["padding: clamp(1rem, 0.75rem + 1.5vw, 2rem);"];
+  if (base === "px-fluid") return ["padding-inline: clamp(1rem, 0.75rem + 1.5vw, 2.5rem);"];
+  if (base === "py-fluid") return ["padding-block: clamp(1.25rem, 0.9rem + 2vw, 3rem);"];
+  if (base === "gap-fluid") return ["gap: clamp(0.75rem, 0.5rem + 1.2vw, 2rem);"];
+
+  // Modern CSS platform utilities (overscroll, touch-action, isolation, content-visibility, field-sizing, interpolate-size)
+  if (base === "overscroll-auto") return ["overscroll-behavior: auto;"];
+  if (base === "overscroll-contain") return ["overscroll-behavior: contain;"];
+  if (base === "overscroll-none") return ["overscroll-behavior: none;"];
+  if (base === "touch-auto") return ["touch-action: auto;"];
+  if (base === "touch-none") return ["touch-action: none;"];
+  if (base === "touch-manipulation") return ["touch-action: manipulation;"];
+  if (base === "touch-pan-x") return ["touch-action: pan-x;"];
+  if (base === "touch-pan-y") return ["touch-action: pan-y;"];
+  if (base === "isolate") return ["isolation: isolate;"];
+  if (base === "isolation-auto") return ["isolation: auto;"];
+  if (base === "content-auto") {
+    return ["content-visibility: auto;", "contain-intrinsic-size: auto 400px;"];
+  }
+  if (base === "field-sizing-content") return ["field-sizing: content;"];
+  if (base === "field-sizing-fixed") return ["field-sizing: fixed;"];
+  if (base === "interpolate-size") return ["interpolate-size: allow-keywords;"];
+
   if (base.startsWith("opacity-")) {
     const n = Number(base.slice("opacity-".length));
     if (Number.isFinite(n)) return [`opacity: ${n / 100};`];
@@ -874,6 +919,18 @@ function buildSelectorForState(
     } else if (v === "selection") {
       hasStateVariant = true;
       pseudoLists.push(["::selection"]);
+    } else if (v === "backdrop") {
+      hasStateVariant = true;
+      pseudoLists.push(["::backdrop"]);
+    } else if (v === "popover-open") {
+      hasStateVariant = true;
+      pseudoLists.push([":popover-open"]);
+    } else if (v.startsWith("supports-[") && v.endsWith("]")) {
+      const inner = v.slice("supports-[".length, -1).replace(/_/g, " ").trim();
+      if (/^[a-zA-Z0-9_:()\-\s.%/'"]+$/.test(inner)) {
+        const cond = inner.startsWith("(") ? inner : `(${inner})`;
+        atRules.push(`@supports ${cond}`);
+      }
     } else if (v === "aria-current") {
       hasStateVariant = true;
       pseudoLists.push(['[aria-current="page"]', '[aria-current="true"]']);
@@ -1105,7 +1162,9 @@ type BuiltinWidgetId =
   | "switch"
   | "tooltip"
   | "drawer"
-  | "select";
+  | "select"
+  | "combobox"
+  | "alert-dialog";
 
 interface BuiltinWidgetSpec {
   readonly id: BuiltinWidgetId;
@@ -1298,6 +1357,42 @@ const BUILTIN_WIDGET_SPECS: readonly BuiltinWidgetSpec[] = [
     forcedColorsBorderSelectors: [".k-select-panel"],
     forcedColorsFocusSelectors: [".k-select-option:focus-visible"],
   },
+  {
+    id: "combobox",
+    inlineBlockTag: "kiku-combobox",
+    customElementTag: "kiku-combobox",
+    matchClass: (cls) => cls.startsWith("k-combobox-"),
+    alsoRequires: ["input", "button"],
+    baseRules: [
+      `.k-combobox-input {\n  min-height: 44px;\n  width: 100%;\n  padding: 10px 12px;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n}`,
+      `.k-combobox-panel {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  min-width: 14rem;\n  max-width: calc(100vw - 2rem);\n  max-height: 16rem;\n  overflow-y: auto;\n  z-index: var(--kiku-layer-popover, 30);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  padding: 6px;\n  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);\n}`,
+      `.k-combobox-option {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  width: 100%;\n  min-height: 44px;\n  padding: 8px 12px;\n  border: none;\n  border-radius: var(--kiku-radius-sm, 4px);\n  background: transparent;\n  color: var(--kiku-ink-primary, #09090b);\n  text-align: start;\n  cursor: pointer;\n}`,
+      `.k-combobox-option[hidden] {\n  display: none;\n}`,
+      `.k-combobox-empty {\n  padding: 8px 12px;\n  font-size: 14px;\n  color: var(--kiku-ink-muted, #52525b);\n}`,
+    ],
+    openBlockSelectors: [".k-combobox-panel[data-open]"],
+    stateRules: [
+      `.k-combobox-option[aria-selected="true"], .k-combobox-option[data-selected] {\n  background-color: var(--kiku-surface-accent, #1d4ed8);\n  color: var(--kiku-ink-on-accent, #ffffff);\n  border-color: var(--kiku-surface-accent, #1d4ed8);\n}`,
+      `.k-combobox-option[data-highlighted], .k-combobox-option:focus-visible {\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-primary, #09090b);\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n}`,
+    ],
+    focusRingSelectors: [".k-combobox-input:focus-visible"],
+    forcedColorsBorderSelectors: [".k-combobox-input", ".k-combobox-panel"],
+    forcedColorsFocusSelectors: [".k-combobox-input:focus-visible", ".k-combobox-option:focus-visible"],
+  },
+  {
+    id: "alert-dialog",
+    inlineBlockTag: "kiku-alert-dialog",
+    customElementTag: "kiku-alert-dialog",
+    matchClass: (cls) => cls.startsWith("k-alert-dialog-"),
+    alsoRequires: ["button"],
+    baseRules: [
+      `.k-alert-dialog-backdrop {\n  display: none;\n  position: fixed;\n  inset: 0;\n  z-index: var(--kiku-layer-backdrop, 40);\n  background-color: rgba(0, 0, 0, 0.55);\n}`,
+      `.k-alert-dialog-panel {\n  display: none;\n  position: fixed;\n  top: 80px;\n  left: 16px;\n  right: 16px;\n  max-width: 28rem;\n  margin: 0 auto;\n  z-index: var(--kiku-layer-modal, 50);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-lg, 12px);\n  padding: var(--kiku-space-lg, 24px);\n}`,
+    ],
+    openBlockSelectors: [".k-alert-dialog-backdrop[data-open]", ".k-alert-dialog-panel[data-open]"],
+    forcedColorsBorderSelectors: [".k-alert-dialog-panel"],
+    forcedColorsFocusSelectors: [],
+  },
 ];
 
 const BUILTIN_BY_ID = new Map<BuiltinWidgetId, BuiltinWidgetSpec>(
@@ -1373,6 +1468,26 @@ function resolveActiveBuiltinsAndRoles(
   return { activeBuiltins, activeRoles };
 }
 
+function emitTypedColorProperties(contract: CompiledContract): string {
+  const rules: string[] = [];
+  const pushProp = (name: string, rawVal: string | undefined) => {
+    if (!rawVal || rawVal.includes("var(")) return;
+    rules.push(
+      `@property ${name} {\n  syntax: "<color>";\n  inherits: true;\n  initial-value: ${rawVal};\n}`
+    );
+  };
+  for (const [k, map] of Object.entries(contract.visual.surfaces)) {
+    pushProp(`--kiku-surface-${k}`, map["light"]?.raw);
+  }
+  for (const [k, map] of Object.entries(contract.visual.inks)) {
+    pushProp(`--kiku-ink-${k}`, map["light"]?.raw);
+  }
+  for (const [k, map] of Object.entries(contract.visual.borders)) {
+    pushProp(`--kiku-border-${k}`, map["light"]?.raw);
+  }
+  return rules.join("\n\n");
+}
+
 export function emitContractCss(
   contract: CompiledContract,
   options?: {
@@ -1382,6 +1497,7 @@ export function emitContractCss(
     minify?: boolean;
     scope?: string;
     treeShake?: boolean;
+    emitTypedProperties?: boolean;
   }
 ): EmitCssResult {
   const scope = options?.scope?.trim() || undefined;
@@ -1577,8 +1693,13 @@ export function emitContractCss(
     return `@layer kiku.state {\n${inner.join("\n")}\n}`;
   };
 
+  const typedPropertiesBlock = options?.emitTypedProperties
+    ? emitTypedColorProperties(contract)
+    : "";
+
   const sections: string[] = [
     layerHeader,
+    ...(typedPropertiesBlock ? [typedPropertiesBlock] : []),
     wrapLayerScope("kiku.reset", "  *, *::before, *::after { box-sizing: border-box; }"),
     `@layer kiku.tokens {\n${emitTokenVariables(contract, scope)}\n}`,
     wrapLayerScope("kiku.role.base", roleBaseRules.join("\n")),
