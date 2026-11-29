@@ -305,7 +305,9 @@ export function Demo() {
   });
 
   test("8-element suite (<kiku-switch> & <kiku-tooltip> + switchAttrs/tooltipAttrs) toggles via mouse/keyboard and passes Chromium kiku verify cleanly", async () => {
-    expect(KIKU_ELEMENT_TAGS.length).toBe(8);
+    expect(KIKU_ELEMENT_TAGS.length).toBeGreaterThanOrEqual(8);
+    expect(KIKU_ELEMENT_TAGS).toContain("kiku-switch");
+    expect(KIKU_ELEMENT_TAGS).toContain("kiku-tooltip");
     expect(switchAttrs({ id: "sw-a", checked: true }).control["aria-checked"]).toBe("true");
     expect(tooltipAttrs({ id: "tip-a" }).panel["role"]).toBe("tooltip");
 

@@ -86,16 +86,16 @@ Phase 0 の静的 HTML 実証から実戦 SPA へ踏み出すため、5 つの�
 - **層 1（アダプタ境界・現在完了）。** Base UI、Radix UI、Ark UI / Zag.js、ネイティブ `<dialog>`・`[popover]`・`[commandfor]` を DOM 属性境界で無改造検証する。
 - **層 2（`@kiku/primitives`・Phase 1.5〜2）。** React 向けは Base UI、非 React 向けはネイティブ HTML 要素を薄くラップし、`Button` / `Field` / `Dialog` / `Popover` / `Tabs` / `Menu` の 6 プリミティブへレイヤー・モーション・フォーカス規約を初期焼き込みする。
 
-### 採用障壁を下げる公開エントリ境界と配布設計（Phase 3〜8 実装済み）
+### 採用障壁を下げる公開エントリ境界と配布設計（Phase 3〜9 実装済み）
 
 単一パッケージの複数 ESM エントリポイント（`package.json` `exports`）として境界を分離し、Node.js（`>=20`）と Bun の双方で `dist/*.js` + `dist/*.d.ts` が動作する。
 
 | エントリ | 依存方針 | 責務 |
 |---|---|---|
-| `kiku`（`.`） | ゼロブラウザ依存 | CLI（`init --preset --ci --ai`, `context --format`, `doctor`, `analyze` + CI budgets, `diff`, `schema`, `typegen`, `export`, `playground`, `check`, `compile --scope --watch`, `lift`, `lsp`）、`extends` 契約継承＋ `kiku.contract.json`、Draft 2020-12 JSON Schema、W3C DTCG / Tailwind v4 / TS トークン出力、CSS `@scope`・`color-mix()`・`color-scheme`・契約グラデーション・tree-shaken `@keyframes` |
+| `kiku`（`.`） | ゼロブラウザ依存 | CLI（`init --preset --brand --ci --ai`, `palette`, `fmt --write|--check`, `context --format`, `doctor`, `analyze` + CI budgets, `diff`, `schema`, `typegen`, `export` (`dtcg` / `css` / `css-vars` / `figma-variables` / `tailwind-v4` / `ts`), `playground`, `check`, `compile --scope --watch`, `lift`, `lsp`）、OKLCH AA/AAA パレット自動生成、`extends` 契約継承＋ `kiku.contract.json`、Draft 2020-12 JSON Schema、CSS `@scope`・named `@container`・`color-mix()`・`color-scheme`・契約グラデーション・tree-shaken `@keyframes` |
 | `kiku/ui` | ゼロ依存・ゼロランタイム | `kiku()`、`createKiku()`（`defaultVariants` / `compoundVariants` / 厳格型推論）、`__kikuLookup`、`KikuContractRegistry` |
-| `kiku/primitives` | ゼロ依存 | 契約焼き込み済み 10 プリミティブ（Button/Field/Dialog/Popover/Tabs/Menu/Accordion/Toast/Switch/Tooltip）＋ `toHtmlAttrs` / `toReactProps` |
-| `kiku/elements` | ゼロ依存（SSR 安全） | Light-DOM 標準 Web Components 8 種（`<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, `<kiku-tooltip>`）＋ `defineKikuElements()`・`KIKU_ELEMENTS_RUNTIME_SCRIPT` |
+| `kiku/primitives` | ゼロ依存 | 契約焼き込み済み 12 プリミティブ（Button/Field/Dialog/Popover/Tabs/Menu/Accordion/Toast/Switch/Tooltip/Drawer/Select）＋ `toHtmlAttrs` / `toReactProps` |
+| `kiku/elements` | ゼロ依存（SSR 安全） | Light-DOM 標準 Web Components 10 種（`<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, `<kiku-tooltip>`, `<kiku-drawer>`, `<kiku-select>`）＋ `defineKikuElements()`・`KIKU_ELEMENTS_RUNTIME_SCRIPT` |
 | `kiku/theme` | ゼロ依存（SSR 安全） | `createThemeController()`（`class` / `data-theme` / `media` / `prefers-color-scheme`・タブ間同期）＋ zero-FOUC インライン `getThemeInitScript()` |
 | `kiku/vite` | ゼロ外部プラグイン依存 | `virtual:kiku.css`、`scope`、Dev 時 `data-kiku-src` 注入、Prod 静的畳み込み、HMR 無効化 |
 | `kiku/postcss` | ゼロ外部依存 | `@kiku;` ディレクティブ展開・`kikuPostcssPlugin`・`scope` |

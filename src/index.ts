@@ -3,6 +3,8 @@ export * from "./color.ts";
 export * from "./dtcg.ts";
 export * from "./schema.ts";
 export * from "./exporters.ts";
+export * from "./palette.ts";
+export * from "./format-classes.ts";
 export * from "./contract.ts";
 export * from "./template-parser.ts";
 export * from "./compiler.ts";

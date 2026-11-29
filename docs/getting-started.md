@@ -14,10 +14,13 @@ Note: Static linting, AST folding, Vite/PostCSS/Next.js plugins, `kiku typegen`,
 
 ## 1. Scaffold a WCAG-AA Verified Contract & AI Rules
 
-Pick one of the built-in accessible presets (`minimal`, `editorial`, `industrial`) and optionally generate AI coding rules (`--ai`, writing `AGENTS.md` + `.cursor/rules/kiku.mdc`), an MCP snippet (`--mcp`), and a GitHub SARIF workflow (`--ci`):
+Pick one of the built-in accessible presets (`minimal`, `editorial`, `industrial`) — or generate a custom WCAG AA/AAA contract directly from your brand color (`--brand "#7c3aed" --high-contrast`) — and optionally generate AI coding rules (`--ai`, writing `AGENTS.md` + `.cursor/rules/kiku.mdc`), an MCP snippet (`--mcp`), and a GitHub SARIF workflow (`--ci`):
 
 ```bash
 npx kiku init --preset minimal --ci --mcp --ai
+# Or generate a brand-driven accessible palette directly:
+npx kiku init --brand "#2563eb" --high-contrast --ai
+npx kiku palette "#2563eb" --high-contrast --format summary
 npx kiku doctor
 # Or print editor/agent rules or Draft 2020-12 JSON Schema:
 npx kiku context --format cursor
@@ -63,9 +66,9 @@ export const ui = createKiku(contract);
 - **Vite (`kiku/vite`)**: Add `kikuVitePlugin({ backend: "kiku-native", scope: ".kiku-app" })` (optional `scope` isolates `@layer` rules via `@scope`) and `import "virtual:kiku.css"`.
 - **PostCSS (`kiku/postcss`)**: Add `kikuPostcssPlugin({ content: ["src"], minify: true })` and write `@kiku;` inside your stylesheet.
 - **Next.js (`kiku/next`)**: Wrap config with `withKiku(nextConfig, { backend: "kiku-native", minify: true })` and import `.kiku/kiku.css`.
-- **Zero-Framework Web Components (`kiku/elements`)**: Call `defineKikuElements()` (SSR-safe) or include `KIKU_ELEMENTS_RUNTIME_SCRIPT` to use `<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, and `<kiku-tooltip>` in plain HTML, Astro, Vue, Svelte, HTMX, or React.
+- **Zero-Framework Web Components (`kiku/elements`)**: Call `defineKikuElements()` (SSR-safe) or include `KIKU_ELEMENTS_RUNTIME_SCRIPT` to use 10 accessible Light-DOM widgets (`<kiku-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, `<kiku-tooltip>`, `<kiku-drawer>`, `<kiku-select>`) in plain HTML, Astro, Vue, Svelte, HTMX, or React.
 - **Zero-FOUC Theme Switching (`kiku/theme`)**: Inject `getThemeInitScript({ strategy: "class" })` in `<head>` to apply `.dark` / `data-theme` + `color-scheme` before first paint, and bind UI toggles via `createThemeController()`.
-- **IDE Language Server (`kiku lsp`)**: Configure your editor to launch `npx kiku lsp` over stdio for live static diagnostics, contract role/variant completions, WCAG contrast hover tables, and quick-fix code actions.
+- **IDE Language Server (`kiku lsp`) & Class Formatter (`kiku fmt`)**: Configure your editor to launch `npx kiku lsp` over stdio for live static diagnostics, contract role/variant completions, WCAG contrast hover tables, quick-fix code actions, and `textDocument/formatting`, or run `npx kiku fmt src --write` / `--check` in CI.
 - **Standalone / Multi-Framework (`.html`, `.astro`, `.svelte`, `.vue`)**: Run `npx kiku compile src --backend kiku-native --watch --minify --out .kiku/kiku.css` (add `--scope ".kiku-app"` for progressive legacy migration).
 
 ## 4. Check, Analyze, Contract Diff, Playground & Runtime Oracle
@@ -84,8 +87,10 @@ npx kiku diff ./contract-v1 ./contract-v2 --fail-on-breaking
 # Build an offline interactive playground documenting your contrast matrix & layers
 npx kiku playground --out .kiku/playground.html
 
-# Export compiled contract to W3C DTCG tokens.json, Tailwind v4 @theme, TypeScript tokens, or scoped CSS
+# Export compiled contract to W3C DTCG, Figma Variables, Tailwind v4 @theme, TypeScript tokens, CSS variables, or scoped CSS
 npx kiku export --format dtcg --out tokens.json
+npx kiku export --format figma-variables --out figma-variables.json
+npx kiku export --format css-vars --out .kiku/tokens.css
 npx kiku export --format tailwind-v4 --out theme.css
 npx kiku export --format ts --out src/tokens.ts
 npx kiku export --format css --scope ".kiku-app" --out .kiku/scoped.css

@@ -1,6 +1,6 @@
 {
   "name": "kiku",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "license": "MIT",
   "description": "Contract-driven UI compiler and live state oracle that eliminates Tailwind utility soup and broken interactive states.",
   "type": "module",

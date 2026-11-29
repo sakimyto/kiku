@@ -3,6 +3,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { contrastRatio } from "./color.ts";
 import { parseContractBoundary } from "./contract.ts";
+import { formatSourceClasses } from "./format-classes.ts";
 import { runStaticCheck } from "./static-check.ts";
 import type { CompiledContract, ReplacementHint, StaticDiagnostic } from "./types.ts";
 
@@ -616,7 +617,7 @@ export async function handleLspMessage(
         jsonrpc: "2.0",
         id,
         result: {
-          serverInfo: { name: "kiku-lsp", version: "0.7.0" },
+          serverInfo: { name: "kiku-lsp", version: "0.8.0" },
           capabilities: {
             textDocumentSync: {
               openClose: true,
@@ -631,6 +632,7 @@ export async function handleLspMessage(
             codeActionProvider: {
               codeActionKinds: ["quickfix"],
             },
+            documentFormattingProvider: true,
           },
         },
       },
@@ -786,6 +788,33 @@ export async function handleLspMessage(
     if (!doc || diags.length === 0) return [{ jsonrpc: "2.0", id, result: [] }];
     const actions = buildCodeActions(doc, diags, range);
     return [{ jsonrpc: "2.0", id, result: actions }];
+  }
+
+  if (method === "textDocument/formatting") {
+    const td = params["textDocument"] as { uri?: string } | undefined;
+    if (!td?.uri) return [{ jsonrpc: "2.0", id, result: [] }];
+    const doc = session.documents.get(td.uri);
+    if (!doc) return [{ jsonrpc: "2.0", id, result: [] }];
+    const formatted = formatSourceClasses(doc.text, doc.filePath);
+    if (!formatted.changed) return [{ jsonrpc: "2.0", id, result: [] }];
+    const lines = doc.text.split("\n");
+    const lastLine = Math.max(0, lines.length - 1);
+    const lastChar = (lines[lastLine] ?? "").length;
+    return [
+      {
+        jsonrpc: "2.0",
+        id,
+        result: [
+          {
+            range: {
+              start: { line: 0, character: 0 },
+              end: { line: lastLine, character: lastChar },
+            },
+            newText: formatted.code,
+          },
+        ],
+      },
+    ];
   }
 
   if (msg.id !== undefined && msg.id !== null) {

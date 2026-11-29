@@ -609,7 +609,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const kind =
         role === "dialog"
           ? "dialog"
-          : role === "menu"
+          : role === "menu" || role === "select"
             ? "menu"
             : role === "accordion"
               ? "accordion"
@@ -627,14 +627,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     // 3. base-ui
     for (const el of scope.querySelectorAll('[data-base-ui-trigger], [data-popup-open], [aria-haspopup][data-base-ui]')) {
       const hp = el.getAttribute("aria-haspopup");
-      const kind = hp === "dialog" ? "dialog" : hp === "menu" ? "menu" : "popover";
+      const kind = hp === "dialog" ? "dialog" : hp === "menu" || hp === "listbox" ? "menu" : "popover";
       tryAdd(el, "base-ui", kind, kind === "dialog");
     }
 
     // 4. radix
     for (const el of scope.querySelectorAll('[aria-haspopup][data-state]')) {
       const hp = el.getAttribute("aria-haspopup");
-      const kind = hp === "dialog" ? "dialog" : hp === "menu" ? "menu" : "popover";
+      const kind = hp === "dialog" ? "dialog" : hp === "menu" || hp === "listbox" ? "menu" : "popover";
       tryAdd(el, "radix", kind, kind === "dialog");
     }
 
@@ -663,7 +663,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           ? "accordion"
           : hp === "dialog"
             ? "dialog"
-            : hp === "menu"
+            : hp === "menu" || hp === "listbox"
               ? "menu"
               : "popover";
         tryAdd(el, "aria-generic", kind, kind === "dialog");
@@ -872,16 +872,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
     if (!panel) return { panelFound: false, itemCount: 0, sig: "" };
     const items = panel.querySelectorAll('[role="menuitem"], [role="option"], [data-slot="item"]');
-    const highlighted = panel.querySelector('[data-highlighted], [aria-selected="true"], [data-active]');
+    const itemsList = Array.from(items);
+    const highlighted =
+      panel.querySelector('[data-highlighted]') ||
+      panel.querySelector('[data-active]') ||
+      panel.querySelector('[aria-selected="true"]');
     const activeEl = document.activeElement;
+    const activeIdx = activeEl ? itemsList.indexOf(activeEl) : -1;
+    const hiIdx = highlighted ? itemsList.indexOf(highlighted) : -1;
     const activeDesc =
       panel.getAttribute("aria-activedescendant") ||
       (activeEl ? activeEl.getAttribute("aria-activedescendant") : "") ||
       "";
     const sig =
-      (activeEl ? buildSelector(activeEl) : "") +
+      (activeEl ? buildSelector(activeEl) + "#" + activeIdx : "") +
       "|" +
-      (highlighted ? buildSelector(highlighted) : "") +
+      (highlighted ? buildSelector(highlighted) + "#" + hiIdx : "") +
       "|" +
       activeDesc;
     return { panelFound: true, itemCount: items.length, sig };

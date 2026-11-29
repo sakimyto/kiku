@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { generateAccessiblePalette } from "./palette.ts";
 
 export type KikuPresetName = "minimal" | "editorial" | "industrial";
 
@@ -305,13 +306,16 @@ export interface ScaffoldResult {
   readonly createdFiles: readonly string[];
   readonly skippedFiles: readonly string[];
   readonly preset?: KikuPresetName;
+  readonly brand?: string;
 }
 
-/** Scaffold contract files (`kiku.contract.ts`, optional preset `DESIGN.md` + `theme.css`, and optional GitHub CI workflow). */
+/** Scaffold contract files (`kiku.contract.ts`, optional preset or `--brand` OKLCH `DESIGN.md` + `theme.css`, and optional GitHub CI workflow). */
 export function scaffoldProject(
   dir: string,
   options: {
     readonly preset?: KikuPresetName;
+    readonly brand?: string;
+    readonly highContrast?: boolean;
     readonly mcp?: boolean;
     readonly ci?: boolean;
     readonly force?: boolean;
@@ -333,7 +337,15 @@ export function scaffoldProject(
   };
 
   const contractPath = join(absDir, "kiku.contract.ts");
-  if (options.preset) {
+  if (options.brand) {
+    const pal = generateAccessiblePalette({
+      brand: options.brand,
+      includeHighContrast: options.highContrast,
+    });
+    maybeWrite(join(absDir, "DESIGN.md"), pal.designMd);
+    maybeWrite(join(absDir, "theme.css"), pal.themeCss);
+    maybeWrite(contractPath, pal.contractTs);
+  } else if (options.preset) {
     const bundle = KIKU_PRESETS[options.preset];
     maybeWrite(join(absDir, "DESIGN.md"), bundle.designMd);
     maybeWrite(join(absDir, "theme.css"), bundle.themeCss);
@@ -362,5 +374,6 @@ export function scaffoldProject(
     createdFiles,
     skippedFiles,
     ...(options.preset ? { preset: options.preset } : {}),
+    ...(options.brand ? { brand: options.brand } : {}),
   };
 }

@@ -102,3 +102,155 @@ export function exportTypeScriptTokens(contract: CompiledContract): string {
     "",
   ].join("\n");
 }
+
+/** Export CSS custom properties only (`:root`, dark, custom themes, `color-scheme`) with zero reset/roles/utilities. */
+export function exportCssVariablesOnly(contract: CompiledContract): string {
+  const lightVars: string[] = ["  color-scheme: light;"];
+  for (const [k, map] of Object.entries(contract.visual.surfaces)) {
+    if (map["light"]) lightVars.push(`  --kiku-surface-${k}: ${map["light"].raw};`);
+  }
+  for (const [k, map] of Object.entries(contract.visual.inks)) {
+    if (map["light"]) lightVars.push(`  --kiku-ink-${k}: ${map["light"].raw};`);
+  }
+  for (const [k, map] of Object.entries(contract.visual.borders)) {
+    if (map["light"]) lightVars.push(`  --kiku-border-${k}: ${map["light"].raw};`);
+  }
+  for (const [k, px] of Object.entries(contract.visual.space)) {
+    lightVars.push(`  --kiku-space-${k}: ${px}px;`);
+  }
+  for (const [k, px] of Object.entries(contract.visual.radius)) {
+    lightVars.push(`  --kiku-radius-${k}: ${px}px;`);
+  }
+  contract.layers.order.forEach((layer, idx) => {
+    lightVars.push(`  --kiku-layer-${layer}: ${(idx + 1) * 10};`);
+  });
+  for (const [k, m] of Object.entries(contract.motion.tokens)) {
+    lightVars.push(`  --kiku-motion-${k}-duration: ${m.durationMs}ms;`);
+    lightVars.push(`  --kiku-motion-${k}-easing: cubic-bezier(${m.easing.join(", ")});`);
+  }
+
+  const chunks: string[] = [`:root {\n${lightVars.join("\n")}\n}`];
+  for (const theme of contract.visual.themes) {
+    if (theme === "light") continue;
+    const themeVars: string[] = [];
+    for (const [k, map] of Object.entries(contract.visual.surfaces)) {
+      if (map[theme]) themeVars.push(`  --kiku-surface-${k}: ${map[theme]!.raw};`);
+    }
+    for (const [k, map] of Object.entries(contract.visual.inks)) {
+      if (map[theme]) themeVars.push(`  --kiku-ink-${k}: ${map[theme]!.raw};`);
+    }
+    for (const [k, map] of Object.entries(contract.visual.borders)) {
+      if (map[theme]) themeVars.push(`  --kiku-border-${k}: ${map[theme]!.raw};`);
+    }
+    if (themeVars.length === 0) continue;
+
+    if (theme === "dark") {
+      const darkVars = ["  color-scheme: dark;", ...themeVars];
+      if (contract.visual.themeSwitchStrategy === "media") {
+        chunks.push(
+          `@media (prefers-color-scheme: dark) {\n  :root {\n${darkVars.map((l) => "  " + l).join("\n")}\n  }\n}`
+        );
+      } else if (contract.visual.themeSwitchStrategy === "data-theme") {
+        chunks.push(`[data-theme="dark"] {\n${darkVars.join("\n")}\n}`);
+      } else {
+        chunks.push(`.dark {\n${darkVars.join("\n")}\n}`);
+      }
+    } else if (theme === "high-contrast" && contract.visual.themeSwitchStrategy === "media") {
+      chunks.push(
+        `@media (prefers-contrast: more) {\n  :root {\n${themeVars.map((l) => "  " + l).join("\n")}\n  }\n}`
+      );
+    } else {
+      chunks.push(`[data-theme="${theme}"], .theme-${theme} {\n${themeVars.join("\n")}\n}`);
+    }
+  }
+
+  return chunks.join("\n\n") + "\n";
+}
+
+/** Export a structured Figma Variables / Tokens Studio compatible JSON payload with 0..1 RGBA color values. */
+export function exportFigmaVariablesJson(contract: CompiledContract): Record<string, unknown> {
+  const themes = contract.visual.themes.map(String);
+  const colorVariables: Record<
+    string,
+    {
+      resolvedType: "COLOR";
+      valuesByMode: Record<string, { r: number; g: number; b: number; a: number; hex: string }>;
+    }
+  > = {};
+
+  const recordGroup = (
+    prefix: string,
+    group: Readonly<
+      Record<
+        string,
+        Readonly<
+          Record<
+            string,
+            { readonly raw: string; readonly rgba: { r: number; g: number; b: number; a: number } }
+          >
+        >
+      >
+    >
+  ) => {
+    for (const [token, themeMap] of Object.entries(group)) {
+      const valuesByMode: Record<string, { r: number; g: number; b: number; a: number; hex: string }> = {};
+      for (const theme of themes) {
+        const c = themeMap[theme];
+        if (!c) continue;
+        valuesByMode[theme] = {
+          r: Number((c.rgba.r / 255).toFixed(4)),
+          g: Number((c.rgba.g / 255).toFixed(4)),
+          b: Number((c.rgba.b / 255).toFixed(4)),
+          a: Number(c.rgba.a.toFixed(4)),
+          hex: c.raw,
+        };
+      }
+      colorVariables[`${prefix}/${token}`] = {
+        resolvedType: "COLOR",
+        valuesByMode,
+      };
+    }
+  };
+
+  recordGroup("surface", contract.visual.surfaces);
+  recordGroup("ink", contract.visual.inks);
+  recordGroup("border", contract.visual.borders);
+
+  const primitiveVariables: Record<
+    string,
+    { resolvedType: "FLOAT"; valuesByMode: { default: number } }
+  > = {};
+  for (const [k, px] of Object.entries(contract.visual.space)) {
+    primitiveVariables[`space/${k}`] = { resolvedType: "FLOAT", valuesByMode: { default: px } };
+  }
+  for (const [k, px] of Object.entries(contract.visual.radius)) {
+    primitiveVariables[`radius/${k}`] = { resolvedType: "FLOAT", valuesByMode: { default: px } };
+  }
+  contract.layers.order.forEach((layer, idx) => {
+    primitiveVariables[`layer/${layer}`] = {
+      resolvedType: "FLOAT",
+      valuesByMode: { default: (idx + 1) * 10 },
+    };
+  });
+  for (const [k, m] of Object.entries(contract.motion.tokens)) {
+    primitiveVariables[`motion/${k}/durationMs`] = {
+      resolvedType: "FLOAT",
+      valuesByMode: { default: m.durationMs },
+    };
+  }
+
+  return {
+    schema: "kiku.figma-variables.v1",
+    contractHash: contract.contractHash,
+    collections: {
+      colors: {
+        modes: themes,
+        variables: colorVariables,
+      },
+      primitives: {
+        modes: ["default"],
+        variables: primitiveVariables,
+      },
+    },
+  };
+}

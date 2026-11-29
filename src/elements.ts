@@ -7,6 +7,8 @@ export const KIKU_ELEMENT_TAGS = [
   "kiku-toast",
   "kiku-switch",
   "kiku-tooltip",
+  "kiku-drawer",
+  "kiku-select",
 ] as const;
 
 export type KikuElementTag = (typeof KIKU_ELEMENT_TAGS)[number];
@@ -737,6 +739,263 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     }
   }
 
+  class KikuDrawerElement extends KikuElementBase {
+    private triggerEl: HTMLElement | null = null;
+    private backdropEl: HTMLElement | null = null;
+    private panelEl: HTMLElement | null = null;
+
+    connectedCallback(): void {
+      if (this.dataset.kikuElMounted === "1") return;
+      this.dataset.kikuElMounted = "1";
+      this.setAttribute("data-kiku-primitive", "drawer");
+      this.setAttribute("data-role", "dialog");
+
+      const trigger = this.querySelector<HTMLElement>('[data-slot="trigger"]');
+      const backdrop = this.querySelector<HTMLElement>('[data-slot="backdrop"]');
+      const panel = this.querySelector<HTMLElement>('[data-slot="panel"]');
+      const title = this.querySelector<HTMLElement>('[data-slot="title"]');
+      const closeBtn = this.querySelector<HTMLElement>('[data-slot="close"]');
+      if (!trigger || !panel) return;
+
+      this.triggerEl = trigger;
+      this.backdropEl = backdrop;
+      this.panelEl = panel;
+      const panelId = ensureId(panel, "kiku-drawer-panel");
+      trigger.setAttribute("aria-haspopup", "dialog");
+      trigger.setAttribute("aria-controls", panelId);
+      if (!trigger.hasAttribute("aria-expanded")) trigger.setAttribute("aria-expanded", "false");
+      ensureButtonRoleDefaults(trigger, "primary");
+
+      if (backdrop) addMissingClasses(backdrop, ["k-drawer-backdrop", "layer-backdrop"]);
+      addMissingClasses(panel, ["k-drawer-panel", "layer-modal", "motion-overlay"]);
+      if (this.getAttribute("side") === "left") panel.setAttribute("data-side", "left");
+      panel.setAttribute("role", "dialog");
+      panel.setAttribute("aria-modal", "true");
+      if (!panel.hasAttribute("tabindex")) panel.setAttribute("tabindex", "-1");
+      if (title && !panel.hasAttribute("aria-labelledby")) {
+        panel.setAttribute("aria-labelledby", ensureId(title, "kiku-drawer-title"));
+      }
+      if (closeBtn) {
+        if (!closeBtn.hasAttribute("aria-label")) closeBtn.setAttribute("aria-label", "Close drawer");
+        ensureButtonRoleDefaults(closeBtn, "ghost");
+        this.listen(closeBtn, "click", () => this.close());
+      }
+      if (backdrop) this.listen(backdrop, "click", () => this.close());
+      this.listen(trigger, "click", () => this.open());
+      this.listen(panel, "keydown", (rawEvent) => {
+        const e = rawEvent as KeyboardEvent;
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          this.close();
+          return;
+        }
+        if (e.key === "Tab") {
+          const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+          if (items.length === 0) {
+            e.preventDefault();
+            panel.focus();
+            return;
+          }
+          const first = items[0]!;
+          const last = items[items.length - 1]!;
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      });
+    }
+
+    open(): void {
+      if (!this.panelEl || !this.triggerEl) return;
+      if (this.backdropEl) this.backdropEl.setAttribute("data-open", "");
+      this.panelEl.setAttribute("data-open", "");
+      this.triggerEl.setAttribute("aria-expanded", "true");
+      const first = this.panelEl.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ?? this.panelEl;
+      first.focus();
+      emitChange(this, { role: "drawer", open: true });
+    }
+
+    close(): void {
+      if (!this.panelEl || !this.triggerEl) return;
+      if (this.backdropEl) this.backdropEl.removeAttribute("data-open");
+      this.panelEl.removeAttribute("data-open");
+      this.triggerEl.setAttribute("aria-expanded", "false");
+      this.triggerEl.focus();
+      emitChange(this, { role: "drawer", open: false });
+    }
+
+    toggle(): void {
+      if (this.panelEl?.hasAttribute("data-open")) this.close();
+      else this.open();
+    }
+  }
+
+  class KikuSelectElement extends KikuElementBase {
+    private triggerEl: HTMLElement | null = null;
+    private panelEl: HTMLElement | null = null;
+    private optionEls: HTMLElement[] = [];
+    private highlightedIdx = 0;
+
+    get value(): string {
+      return this.getAttribute("data-value") ?? this.getAttribute("value") ?? "";
+    }
+
+    set value(next: string) {
+      this.selectValue(next, false);
+    }
+
+    connectedCallback(): void {
+      if (this.dataset.kikuElMounted === "1") return;
+      this.dataset.kikuElMounted = "1";
+      this.setAttribute("data-kiku-primitive", "select");
+      this.setAttribute("data-role", "select");
+
+      const trigger = this.querySelector<HTMLElement>('[data-slot="trigger"]');
+      const panel = this.querySelector<HTMLElement>('[data-slot="panel"]');
+      if (!trigger || !panel) return;
+
+      this.triggerEl = trigger;
+      this.panelEl = panel;
+      const panelId = ensureId(panel, "kiku-select-panel");
+      trigger.setAttribute("aria-haspopup", "listbox");
+      trigger.setAttribute("aria-controls", panelId);
+      if (!trigger.hasAttribute("aria-expanded")) trigger.setAttribute("aria-expanded", "false");
+      ensureButtonRoleDefaults(trigger, "ghost");
+
+      panel.setAttribute("role", "listbox");
+      addMissingClasses(panel, ["k-select-panel", "layer-popover", "motion-snap"]);
+      this.optionEls = Array.from(
+        panel.querySelectorAll<HTMLElement>('[role="option"], [data-slot="item"]')
+      );
+      this.optionEls.forEach((opt, idx) => {
+        if (opt.tagName === "BUTTON" && !opt.hasAttribute("type")) opt.setAttribute("type", "button");
+        opt.setAttribute("role", "option");
+        if (!opt.hasAttribute("data-slot")) opt.setAttribute("data-slot", "item");
+        addMissingClasses(opt, ["k-select-option"]);
+        if (!opt.hasAttribute("data-value")) {
+          opt.setAttribute("data-value", (opt.textContent ?? "").trim());
+        }
+        this.listen(opt, "click", () => this.selectIndex(idx, true));
+      });
+
+      const initialVal = this.getAttribute("value");
+      if (initialVal) {
+        this.selectValue(initialVal, false);
+      } else {
+        const pre = this.optionEls.findIndex(
+          (o) => o.getAttribute("aria-selected") === "true" || o.hasAttribute("data-selected")
+        );
+        if (pre >= 0) this.selectIndex(pre, false);
+      }
+
+      this.listen(trigger, "click", () => this.toggle());
+      this.listen(panel, "keydown", (rawEvent) => {
+        const e = rawEvent as KeyboardEvent;
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          this.close(true);
+        } else if (e.key === "ArrowDown" && this.optionEls.length > 0) {
+          e.preventDefault();
+          this.highlight((this.highlightedIdx + 1) % this.optionEls.length);
+        } else if (e.key === "ArrowUp" && this.optionEls.length > 0) {
+          e.preventDefault();
+          this.highlight((this.highlightedIdx - 1 + this.optionEls.length) % this.optionEls.length);
+        } else if (e.key === "Home" && this.optionEls.length > 0) {
+          e.preventDefault();
+          this.highlight(0);
+        } else if (e.key === "End" && this.optionEls.length > 0) {
+          e.preventDefault();
+          this.highlight(this.optionEls.length - 1);
+        } else if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          this.selectIndex(this.highlightedIdx, true);
+        }
+      });
+      this.listen(document, "click", (rawEvent) => {
+        if (this.panelEl?.hasAttribute("data-open") && !this.contains(rawEvent.target as Node)) {
+          this.close(false);
+        }
+      });
+    }
+
+    private highlight(idx: number): void {
+      this.highlightedIdx = idx;
+      this.optionEls.forEach((opt, i) => {
+        if (i === idx) opt.setAttribute("data-highlighted", "");
+        else opt.removeAttribute("data-highlighted");
+      });
+      this.optionEls[idx]?.focus();
+    }
+
+    selectValue(val: string, notify = true): void {
+      const idx = this.optionEls.findIndex((o) => o.getAttribute("data-value") === val);
+      if (idx >= 0) this.selectIndex(idx, notify);
+    }
+
+    private selectIndex(idx: number, notify: boolean): void {
+      const chosen = this.optionEls[idx];
+      if (!chosen || !this.triggerEl) return;
+      const val = chosen.getAttribute("data-value") ?? (chosen.textContent ?? "").trim();
+      const label = (chosen.textContent ?? "").trim();
+      this.highlightedIdx = idx;
+      this.optionEls.forEach((opt, i) => {
+        const act = i === idx;
+        opt.setAttribute("aria-selected", act ? "true" : "false");
+        if (act) opt.setAttribute("data-selected", "");
+        else opt.removeAttribute("data-selected");
+      });
+      const valSlot = this.triggerEl.querySelector<HTMLElement>('[data-slot="value"]');
+      if (valSlot) valSlot.textContent = label;
+      else if (this.triggerEl.children.length === 0) this.triggerEl.textContent = label;
+      this.setAttribute("data-value", val);
+      this.setAttribute("value", val);
+      if (notify) {
+        this.close(true);
+        emitChange(this, { role: "select", value: val });
+        this.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+
+    open(): void {
+      if (!this.panelEl || !this.triggerEl) return;
+      const tRect = this.triggerEl.getBoundingClientRect();
+      this.panelEl.setAttribute("data-open", "");
+      const pRect = this.panelEl.getBoundingClientRect();
+      const left = Math.max(8, Math.min(tRect.left, window.innerWidth - pRect.width - 8));
+      const top =
+        tRect.bottom + 4 + pRect.height <= window.innerHeight - 8
+          ? tRect.bottom + 4
+          : Math.max(8, tRect.top - pRect.height - 4);
+      this.panelEl.style.left = `${Math.round(left)}px`;
+      this.panelEl.style.top = `${Math.round(top)}px`;
+      this.triggerEl.setAttribute("aria-expanded", "true");
+      this.triggerEl.setAttribute("data-popup-open", "");
+      if (this.optionEls.length > 0) {
+        const selectedIdx = this.optionEls.findIndex((o) => o.getAttribute("aria-selected") === "true");
+        this.highlight(selectedIdx >= 0 ? selectedIdx : 0);
+      }
+      emitChange(this, { role: "select", open: true });
+    }
+
+    close(restoreFocus: boolean): void {
+      if (!this.panelEl || !this.triggerEl) return;
+      this.panelEl.removeAttribute("data-open");
+      this.triggerEl.setAttribute("aria-expanded", "false");
+      this.triggerEl.removeAttribute("data-popup-open");
+      if (restoreFocus) this.triggerEl.focus();
+      emitChange(this, { role: "select", open: false });
+    }
+
+    toggle(): void {
+      if (this.panelEl?.hasAttribute("data-open")) this.close(false);
+      else this.open();
+    }
+  }
+
   const tagMap: Readonly<Record<KikuElementTag, CustomElementConstructor>> = {
     "kiku-dialog": KikuDialogElement,
     "kiku-popover": KikuPopoverElement,
@@ -746,6 +1005,8 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     "kiku-toast": KikuToastElement,
     "kiku-switch": KikuSwitchElement,
     "kiku-tooltip": KikuTooltipElement,
+    "kiku-drawer": KikuDrawerElement,
+    "kiku-select": KikuSelectElement,
   };
 
   const registered: KikuElementTag[] = [];
@@ -1135,6 +1396,159 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this._pn.removeAttribute('data-open');
           emit(this, { role: 'tooltip', open: false });
         }
+      });
+    }
+    if (!customElements.get('kiku-drawer')) {
+      customElements.define('kiku-drawer', class extends Base {
+        connectedCallback() {
+          if (this.dataset.kikuElMounted) return;
+          this.dataset.kikuElMounted = '1';
+          this.setAttribute('data-kiku-primitive', 'drawer');
+          this.setAttribute('data-role', 'dialog');
+          const tr = this.querySelector('[data-slot="trigger"]');
+          const bd = this.querySelector('[data-slot="backdrop"]');
+          const pn = this.querySelector('[data-slot="panel"]');
+          const tl = this.querySelector('[data-slot="title"]');
+          const cl = this.querySelector('[data-slot="close"]');
+          if (!tr || !pn) return;
+          this._tr = tr; this._bd = bd; this._pn = pn;
+          const pid = eid(pn, 'kiku-drawer-panel');
+          tr.setAttribute('aria-haspopup', 'dialog');
+          tr.setAttribute('aria-controls', pid);
+          if (!tr.hasAttribute('aria-expanded')) tr.setAttribute('aria-expanded', 'false');
+          btnCls(tr, 'primary');
+          if (bd) addCls(bd, ['k-drawer-backdrop', 'layer-backdrop']);
+          addCls(pn, ['k-drawer-panel', 'layer-modal', 'motion-overlay']);
+          if (this.getAttribute('side') === 'left') pn.setAttribute('data-side', 'left');
+          pn.setAttribute('role', 'dialog');
+          pn.setAttribute('aria-modal', 'true');
+          if (!pn.hasAttribute('tabindex')) pn.setAttribute('tabindex', '-1');
+          if (tl && !pn.hasAttribute('aria-labelledby')) pn.setAttribute('aria-labelledby', eid(tl, 'kiku-drawer-title'));
+          if (cl) {
+            if (!cl.hasAttribute('aria-label')) cl.setAttribute('aria-label', 'Close drawer');
+            btnCls(cl, 'ghost');
+            this.on(cl, 'click', () => this.close());
+          }
+          if (bd) this.on(bd, 'click', () => this.close());
+          this.on(tr, 'click', () => this.open());
+          this.on(pn, 'keydown', (e) => {
+            if (e.key === 'Escape') { e.stopPropagation(); this.close(); return; }
+            if (e.key === 'Tab') {
+              const items = Array.from(pn.querySelectorAll(FOCUSABLE));
+              if (!items.length) { e.preventDefault(); pn.focus(); return; }
+              if (e.shiftKey && document.activeElement === items[0]) { e.preventDefault(); items[items.length - 1].focus(); }
+              else if (!e.shiftKey && document.activeElement === items[items.length - 1]) { e.preventDefault(); items[0].focus(); }
+            }
+          });
+        }
+        open() { if (this._bd) this._bd.setAttribute('data-open', ''); this._pn.setAttribute('data-open', ''); this._tr.setAttribute('aria-expanded', 'true'); (this._pn.querySelector(FOCUSABLE) || this._pn).focus(); emit(this, { role: 'drawer', open: true }); }
+        close() { if (this._bd) this._bd.removeAttribute('data-open'); this._pn.removeAttribute('data-open'); this._tr.setAttribute('aria-expanded', 'false'); this._tr.focus(); emit(this, { role: 'drawer', open: false }); }
+        toggle() { if (this._pn?.hasAttribute('data-open')) this.close(); else this.open(); }
+      });
+    }
+    if (!customElements.get('kiku-select')) {
+      customElements.define('kiku-select', class extends Base {
+        get value() { return this.getAttribute('data-value') || this.getAttribute('value') || ''; }
+        set value(next) { this.selectValue(next, false); }
+        connectedCallback() {
+          if (this.dataset.kikuElMounted) return;
+          this.dataset.kikuElMounted = '1';
+          this.setAttribute('data-kiku-primitive', 'select');
+          this.setAttribute('data-role', 'select');
+          const tr = this.querySelector('[data-slot="trigger"]');
+          const pn = this.querySelector('[data-slot="panel"]');
+          if (!tr || !pn) return;
+          this._tr = tr; this._pn = pn; this._idx = 0;
+          const pid = eid(pn, 'kiku-select-panel');
+          tr.setAttribute('aria-haspopup', 'listbox');
+          tr.setAttribute('aria-controls', pid);
+          if (!tr.hasAttribute('aria-expanded')) tr.setAttribute('aria-expanded', 'false');
+          btnCls(tr, 'ghost');
+          pn.setAttribute('role', 'listbox');
+          addCls(pn, ['k-select-panel', 'layer-popover', 'motion-snap']);
+          this._opts = Array.from(pn.querySelectorAll('[role="option"], [data-slot="item"]'));
+          this._opts.forEach((o, i) => {
+            if (o.tagName === 'BUTTON' && !o.hasAttribute('type')) o.setAttribute('type', 'button');
+            o.setAttribute('role', 'option');
+            if (!o.hasAttribute('data-slot')) o.setAttribute('data-slot', 'item');
+            addCls(o, ['k-select-option']);
+            if (!o.hasAttribute('data-value')) o.setAttribute('data-value', (o.textContent || '').trim());
+            this.on(o, 'click', () => this.selectIndex(i, true));
+          });
+          const iv = this.getAttribute('value');
+          if (iv) this.selectValue(iv, false);
+          else {
+            const pre = this._opts.findIndex((o) => o.getAttribute('aria-selected') === 'true' || o.hasAttribute('data-selected'));
+            if (pre >= 0) this.selectIndex(pre, false);
+          }
+          this.on(tr, 'click', () => this.toggle());
+          this.on(pn, 'keydown', (e) => {
+            if (e.key === 'Escape') { e.stopPropagation(); this.close(true); }
+            else if (e.key === 'ArrowDown' && this._opts.length) { e.preventDefault(); this.hi((this._idx + 1) % this._opts.length); }
+            else if (e.key === 'ArrowUp' && this._opts.length) { e.preventDefault(); this.hi((this._idx - 1 + this._opts.length) % this._opts.length); }
+            else if (e.key === 'Home' && this._opts.length) { e.preventDefault(); this.hi(0); }
+            else if (e.key === 'End' && this._opts.length) { e.preventDefault(); this.hi(this._opts.length - 1); }
+            else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.selectIndex(this._idx, true); }
+          });
+          this.on(document, 'click', (e) => { if (pn.hasAttribute('data-open') && !this.contains(e.target)) this.close(false); });
+        }
+        hi(i) {
+          this._idx = i;
+          this._opts.forEach((o, j) => { if (j === i) o.setAttribute('data-highlighted', ''); else o.removeAttribute('data-highlighted'); });
+          if (this._opts[i]) this._opts[i].focus();
+        }
+        selectValue(val, notify = true) {
+          const i = this._opts.findIndex((o) => o.getAttribute('data-value') === val);
+          if (i >= 0) this.selectIndex(i, notify);
+        }
+        selectIndex(idx, notify) {
+          const ch = this._opts[idx];
+          if (!ch || !this._tr) return;
+          const val = ch.getAttribute('data-value') || (ch.textContent || '').trim();
+          const lbl = (ch.textContent || '').trim();
+          this._idx = idx;
+          this._opts.forEach((o, i) => {
+            const act = i === idx;
+            o.setAttribute('aria-selected', act ? 'true' : 'false');
+            if (act) o.setAttribute('data-selected', ''); else o.removeAttribute('data-selected');
+          });
+          const vs = this._tr.querySelector('[data-slot="value"]');
+          if (vs) vs.textContent = lbl;
+          else if (!this._tr.children.length) this._tr.textContent = lbl;
+          this.setAttribute('data-value', val);
+          this.setAttribute('value', val);
+          if (notify) {
+            this.close(true);
+            emit(this, { role: 'select', value: val });
+            this.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
+        open() {
+          if (!this._pn || !this._tr) return;
+          const tr = this._tr.getBoundingClientRect();
+          this._pn.setAttribute('data-open', '');
+          const pr = this._pn.getBoundingClientRect();
+          const left = Math.max(8, Math.min(tr.left, window.innerWidth - pr.width - 8));
+          const top = tr.bottom + 4 + pr.height <= window.innerHeight - 8 ? tr.bottom + 4 : Math.max(8, tr.top - pr.height - 4);
+          this._pn.style.left = Math.round(left) + 'px';
+          this._pn.style.top = Math.round(top) + 'px';
+          this._tr.setAttribute('aria-expanded', 'true');
+          this._tr.setAttribute('data-popup-open', '');
+          if (this._opts.length) {
+            const sel = this._opts.findIndex((o) => o.getAttribute('aria-selected') === 'true');
+            this.hi(sel >= 0 ? sel : 0);
+          }
+          emit(this, { role: 'select', open: true });
+        }
+        close(rf) {
+          if (!this._pn || !this._tr) return;
+          this._pn.removeAttribute('data-open');
+          this._tr.setAttribute('aria-expanded', 'false');
+          this._tr.removeAttribute('data-popup-open');
+          if (rf) this._tr.focus();
+          emit(this, { role: 'select', open: false });
+        }
+        toggle() { if (this._pn?.hasAttribute('data-open')) this.close(false); else this.open(); }
       });
     }
   }

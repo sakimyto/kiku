@@ -18,7 +18,14 @@ import { formatCompactContract, parseContractBoundary } from "./contract.ts";
 import { diffContracts, formatContractDiffPretty, loadContractFromPath } from "./contract-diff.ts";
 import { runDoctor } from "./doctor.ts";
 import { exportDtcgTokens } from "./dtcg.ts";
-import { exportTailwindV4ThemeCss, exportTypeScriptTokens } from "./exporters.ts";
+import {
+  exportCssVariablesOnly,
+  exportFigmaVariablesJson,
+  exportTailwindV4ThemeCss,
+  exportTypeScriptTokens,
+} from "./exporters.ts";
+import { formatFiles } from "./format-classes.ts";
+import { generateAccessiblePalette } from "./palette.ts";
 import {
   formatMultiRoutePretty,
   formatMultiRouteSarif,
@@ -72,6 +79,8 @@ const VALUE_FLAGS = new Set([
   "--max-minified-css-bytes",
   "--min-adoption",
   "--max-unused-tokens",
+  "--brand",
+  "--name",
 ]);
 
 const AI_RULE_TARGETS = new Set(["agents", "claude", "cursor", "copilot", "all"]);
@@ -142,14 +151,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "kiku (規矩) - Contract-driven UI CSS compiler & live state oracle",
         "",
         "Commands:",
-        "  kiku init [dir] [--preset] [--ci] [--mcp] [--ai [target]] Generate contract, CI, MCP & AI rules",
+        "  kiku init [dir] [--preset] [--brand #hex] [--high-contrast] [--ci] [--mcp] [--ai] Generate contract, CI, MCP & AI rules",
+        "  kiku palette <brandColor> [--high-contrast] [--format summary|css-vars|figma-variables|...] Generate AA/AAA OKLCH palette",
+        "  kiku fmt [target] [--write] [--check]     Sort className & kiku() classes by 7-layer cascade order",
         "  kiku context [--format compact|agents|claude|cursor|copilot] Print contract cheatsheet or AI rules",
         "  kiku doctor                               Audit runtime, contract AA matrix, typegen & oracle",
         "  kiku analyze [target] [--format json|pretty] [--max-css-bytes N] [--min-adoption N] [--max-unused-tokens N] Inspect adoption, coverage & CI budgets",
         "  kiku diff <before> <after> [--fail-on-breaking] Compare two contracts & catch contrast regressions",
         "  kiku typegen [--out .kiku/kiku.d.ts]      Generate strict TS definitions from contract",
         "  kiku schema [--kind contract|dtcg] [--out] Emit JSON Schema (Draft 2020-12) for contracts/tokens",
-        "  kiku export [--format dtcg|css|json|tailwind-v4|ts] [--scope] Export tokens or CSS",
+        "  kiku export [--format dtcg|css|css-vars|figma-variables|json|tailwind-v4|ts] [--scope] Export tokens or CSS",
         "  kiku playground [--out .kiku/playground.html] Generate zero-server interactive playground",
         "  kiku check [target] [--fix]               Run static contextual/state contract checks",
         "  kiku compile [target] [--minify] [--scope] [--watch] Fold kiku() & emit 7-layer CSS",
@@ -183,6 +194,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return 2;
       }
       const preset = presetArg as KikuPresetName | undefined;
+      const brand = getFlag(rest, "--brand");
+      const highContrast = hasFlag(rest, "--high-contrast");
       const includeMcp = hasFlag(rest, "--mcp");
       const includeCi = hasFlag(rest, "--ci");
       const force = hasFlag(rest, "--force");
@@ -199,6 +212,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       const scaffolded = scaffoldProject(dir, {
         preset,
+        brand,
+        highContrast,
         mcp: includeMcp,
         ci: includeCi,
         force,
@@ -226,6 +241,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             createdFiles,
             skippedFiles,
             ...(preset ? { preset } : {}),
+            ...(brand ? { brand } : {}),
             ...(aiTarget ? { ai: aiTarget } : {}),
             ...(includeMcp
               ? {
@@ -241,6 +257,94 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           2
         )
       );
+      return 0;
+    }
+
+    if (cmd === "palette") {
+      const brand = getPositionals(rest)[0] ?? getFlag(rest, "--brand");
+      if (!brand) {
+        console.error("Usage: kiku palette <brandColor> [--name Brand] [--high-contrast] [--format summary|contract-json|contract-ts|design-md|dtcg|css|css-vars|figma-variables|tailwind-v4|ts] [--out path]");
+        return 2;
+      }
+      const name = getFlag(rest, "--name");
+      const highContrast = hasFlag(rest, "--high-contrast");
+      const fmt = getFlag(rest, "--format") ?? "summary";
+      const outPath = getFlag(rest, "--out");
+      const pal = generateAccessiblePalette({
+        brand,
+        name,
+        includeHighContrast: highContrast,
+      });
+
+      let content: string;
+      if (fmt === "contract-ts") {
+        content = pal.contractTs;
+      } else if (fmt === "design-md") {
+        content = pal.designMd;
+      } else if (fmt === "tailwind-v4") {
+        content = pal.themeCss;
+      } else if (fmt === "contract-json") {
+        content = JSON.stringify(pal.contractInput, null, 2);
+      } else if (
+        fmt === "dtcg" ||
+        fmt === "css" ||
+        fmt === "css-vars" ||
+        fmt === "figma-variables" ||
+        fmt === "ts"
+      ) {
+        const compiled = await parseContractBoundary({ contractInput: pal.contractInput });
+        if (fmt === "dtcg") content = JSON.stringify(exportDtcgTokens(compiled), null, 2);
+        else if (fmt === "css") content = emitContractCss(compiled, { backend: "kiku-native" }).css;
+        else if (fmt === "css-vars") content = exportCssVariablesOnly(compiled);
+        else if (fmt === "figma-variables") content = JSON.stringify(exportFigmaVariablesJson(compiled), null, 2);
+        else content = exportTypeScriptTokens(compiled);
+      } else {
+        content = JSON.stringify(
+          {
+            brandInput: pal.brandInput,
+            name: pal.name,
+            themes: pal.themes,
+            surfaces: pal.surfaces,
+            inks: pal.inks,
+            borders: pal.borders,
+            allContrastChecksPassed: pal.contrastChecks.every((c) => c.passed),
+            contrastChecks: pal.contrastChecks,
+          },
+          null,
+          2
+        );
+      }
+
+      if (outPath) {
+        const resolvedOut = resolve(outPath);
+        mkdirSync(dirname(resolvedOut), { recursive: true });
+        writeFileSync(resolvedOut, content);
+        console.log(
+          JSON.stringify(
+            {
+              generated: true,
+              format: fmt,
+              outPath: resolvedOut,
+              bytes: Buffer.byteLength(content, "utf8"),
+            },
+            null,
+            2
+          )
+        );
+      } else {
+        console.log(content);
+      }
+      return 0;
+    }
+
+    if (cmd === "fmt") {
+      const target = getPositionals(rest)[0] ?? ".";
+      const checkOnly = hasFlag(rest, "--check");
+      const write = hasFlag(rest, "--write") && !checkOnly;
+      const files = collectSourceFiles(target);
+      const res = formatFiles({ files, cwd, write });
+      console.log(JSON.stringify(res, null, 2));
+      if (checkOnly && res.filesChanged > 0) return 1;
       return 0;
     }
 
@@ -383,6 +487,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       let content: string;
       if (format === "css") {
         content = emitContractCss(contract, { backend: "kiku-native", minify, scope }).css;
+      } else if (format === "css-vars") {
+        content = exportCssVariablesOnly(contract);
+      } else if (format === "figma-variables") {
+        content = JSON.stringify(exportFigmaVariablesJson(contract), null, 2);
       } else if (format === "json") {
         content = JSON.stringify(contract, null, 2);
       } else if (format === "tailwind-v4") {

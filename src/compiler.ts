@@ -179,6 +179,60 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
       return [`--kiku-grad-to: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
     }
   }
+  if (base.startsWith("fill-ink-")) {
+    const parsed = parseTokenWithAlpha(base.slice("fill-ink-".length));
+    if (contract.visual.inks[parsed.key]) {
+      return [`fill: ${formatColorVar("ink", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("fill-surface-")) {
+    const parsed = parseTokenWithAlpha(base.slice("fill-surface-".length));
+    if (contract.visual.surfaces[parsed.key]) {
+      return [`fill: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("stroke-ink-")) {
+    const parsed = parseTokenWithAlpha(base.slice("stroke-ink-".length));
+    if (contract.visual.inks[parsed.key]) {
+      return [`stroke: ${formatColorVar("ink", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("stroke-border-")) {
+    const parsed = parseTokenWithAlpha(base.slice("stroke-border-".length));
+    if (contract.visual.borders[parsed.key]) {
+      return [`stroke: ${formatColorVar("border", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("caret-surface-")) {
+    const parsed = parseTokenWithAlpha(base.slice("caret-surface-".length));
+    if (contract.visual.surfaces[parsed.key]) {
+      return [`caret-color: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("caret-ink-")) {
+    const parsed = parseTokenWithAlpha(base.slice("caret-ink-".length));
+    if (contract.visual.inks[parsed.key]) {
+      return [`caret-color: ${formatColorVar("ink", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("decoration-surface-")) {
+    const parsed = parseTokenWithAlpha(base.slice("decoration-surface-".length));
+    if (contract.visual.surfaces[parsed.key]) {
+      return [`text-decoration-color: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("decoration-border-")) {
+    const parsed = parseTokenWithAlpha(base.slice("decoration-border-".length));
+    if (contract.visual.borders[parsed.key]) {
+      return [`text-decoration-color: ${formatColorVar("border", parsed.key, parsed.alpha)};`];
+    }
+  }
+  if (base.startsWith("decoration-ink-")) {
+    const parsed = parseTokenWithAlpha(base.slice("decoration-ink-".length));
+    if (contract.visual.inks[parsed.key]) {
+      return [`text-decoration-color: ${formatColorVar("ink", parsed.key, parsed.alpha)};`];
+    }
+  }
   if (base === "border") return ["border-width: 1px;", "border-style: solid;"];
   if (base === "rounded-full") return ["border-radius: 9999px;"];
   if (base === "rounded-none") return ["border-radius: 0px;"];
@@ -223,8 +277,16 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
     }
   }
 
-  // Container query marker
+  // Container query marker & named container query & View Transitions
   if (base === "@container") return ["container-type: inline-size;"];
+  const namedContainerDef = base.match(/^@container\/([a-zA-Z_][a-zA-Z0-9_-]*)$/);
+  if (namedContainerDef) {
+    return ["container-type: inline-size;", `container-name: ${namedContainerDef[1]};`];
+  }
+  const viewTransMatch = base.match(/^view-transition-\[([a-zA-Z_][a-zA-Z0-9_-]*)\]$/);
+  if (viewTransMatch) {
+    return [`view-transition-name: ${viewTransMatch[1]};`];
+  }
 
   // Grid columns, rows, spans (1..12), & Subgrid
   if (base === "grid-cols-subgrid") return ["grid-template-columns: subgrid;"];
@@ -622,6 +684,36 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
     isolate: ["isolation: isolate;"],
     underline: ["text-decoration-line: underline;"],
     "no-underline": ["text-decoration-line: none;"],
+    "bg-transparent": ["background-color: transparent;"],
+    "text-inherit": ["color: inherit;"],
+    "text-current": ["color: currentColor;"],
+    "fill-current": ["fill: currentColor;"],
+    "stroke-current": ["stroke: currentColor;"],
+    "stroke-1": ["stroke-width: 1;"],
+    "stroke-2": ["stroke-width: 2;"],
+    "content-empty": ['content: "";'],
+    "font-serif": ["font-family: ui-serif, Georgia, Cambria, Times New Roman, serif;"],
+    "tracking-wider": ["letter-spacing: 0.05em;"],
+    "tracking-widest": ["letter-spacing: 0.1em;"],
+    "leading-snug": ["line-height: 1.375;"],
+    "leading-loose": ["line-height: 2;"],
+    "text-wrap": ["text-wrap: wrap;"],
+    "text-nowrap": ["text-wrap: nowrap;"],
+    "underline-offset-2": ["text-underline-offset: 2px;"],
+    "underline-offset-4": ["text-underline-offset: 4px;"],
+    "list-none": ["list-style-type: none;"],
+    "list-disc": ["list-style-type: disc;"],
+    "list-decimal": ["list-style-type: decimal;"],
+    "list-inside": ["list-style-position: inside;"],
+    "scrollbar-none": ["scrollbar-width: none;"],
+    "scrollbar-thin": ["scrollbar-width: thin;"],
+    "flex-row-reverse": ["flex-direction: row-reverse;"],
+    "flex-col-reverse": ["flex-direction: column-reverse;"],
+    "items-stretch": ["align-items: stretch;"],
+    "items-baseline": ["align-items: baseline;"],
+    "justify-around": ["justify-content: space-around;"],
+    "justify-evenly": ["justify-content: space-evenly;"],
+    "inset-auto": ["inset: auto;"],
   };
   if (staticMap[base]) return staticMap[base]!;
 
@@ -769,8 +861,41 @@ function buildSelectorForState(
     } else if (v === "starting") {
       hasStateVariant = true;
       atRules.push("@starting-style");
+    } else if (v === "hover-device") {
+      hasStateVariant = true;
+      atRules.push("@media (hover: hover) and (pointer: fine)");
+    } else if (v === "before") {
+      hasStateVariant = true;
+      pseudoLists.push(["::before"]);
+    } else if (v === "after") {
+      hasStateVariant = true;
+      pseudoLists.push(["::after"]);
+    } else if (v === "selection") {
+      hasStateVariant = true;
+      pseudoLists.push(["::selection"]);
+    } else if (v === "aria-current") {
+      hasStateVariant = true;
+      pseudoLists.push(['[aria-current="page"]', '[aria-current="true"]']);
+    } else if (v === "aria-busy") {
+      hasStateVariant = true;
+      pseudoLists.push(['[aria-busy="true"]']);
+    } else if (v === "inert") {
+      hasStateVariant = true;
+      pseudoLists.push(["[inert]"]);
+    } else if (v === "empty") {
+      hasStateVariant = true;
+      pseudoLists.push([":empty"]);
+    } else if (v === "only") {
+      hasStateVariant = true;
+      pseudoLists.push([":only-child"]);
+    } else if (v === "not-first") {
+      hasStateVariant = true;
+      pseudoLists.push([":not(:first-child)"]);
     } else if (RESPONSIVE_PREFIXES[v]) {
       atRules.push(`@media (min-width: ${RESPONSIVE_PREFIXES[v]}px)`);
+    } else if (/^(@sm|@md|@lg|@xl)\/([a-zA-Z_][a-zA-Z0-9_-]*)$/.test(v)) {
+      const m = v.match(/^(@sm|@md|@lg|@xl)\/([a-zA-Z_][a-zA-Z0-9_-]*)$/)!;
+      atRules.push(`@container ${m[2]} (min-width: ${CONTAINER_PREFIXES[m[1]!]!}rem)`);
     } else if (CONTAINER_PREFIXES[v]) {
       atRules.push(`@container (min-width: ${CONTAINER_PREFIXES[v]}rem)`);
     } else if (v === "focus-within") {
@@ -1018,9 +1143,9 @@ export function emitContractCss(
     }
   }
 
-  // Built-in Layer-2 primitive & Web Component rules (8 contract roles + <kiku-*> defaults)
+  // Built-in Layer-2 primitive & Web Component rules (10 <kiku-*> widgets + primitives defaults)
   roleBaseRules.push(
-    `kiku-dialog, kiku-popover, kiku-menu, kiku-toast, kiku-switch, kiku-tooltip {\n  display: inline-block;\n}`,
+    `kiku-dialog, kiku-popover, kiku-menu, kiku-toast, kiku-switch, kiku-tooltip, kiku-drawer, kiku-select {\n  display: inline-block;\n}`,
     `kiku-tabs {\n  display: block;\n}`,
     `kiku-accordion {\n  display: block;\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  background-color: var(--kiku-surface-card, #f4f4f5);\n}`,
     `kiku-accordion > [data-slot="item"] + [data-slot="item"] {\n  border-top: 1px solid var(--kiku-border-default, #e4e4e7);\n}`,
@@ -1043,17 +1168,22 @@ export function emitContractCss(
     `.k-switch {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  min-width: 56px;\n  min-height: 44px;\n  padding: 10px 4px;\n  border: none;\n  background: transparent;\n  cursor: pointer;\n}`,
     `.k-switch::before {\n  content: "";\n  display: block;\n  width: 48px;\n  height: 24px;\n  border-radius: 9999px;\n  background-color: var(--kiku-border-default, #e4e4e7);\n  border: 1px solid var(--kiku-ink-muted, #52525b);\n}`,
     `.k-switch-thumb {\n  position: absolute;\n  left: 7px;\n  top: 13px;\n  width: 18px;\n  height: 18px;\n  border-radius: 9999px;\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  border: 1px solid var(--kiku-ink-muted, #52525b);\n  transition-property: transform;\n  transition-duration: var(--kiku-motion-snap-duration, 120ms);\n  transition-timing-function: var(--kiku-motion-snap-easing, cubic-bezier(0.2, 0, 0, 1));\n}`,
-    `.k-tooltip-panel {\n  display: none;\n  position: fixed;\n  z-index: var(--kiku-layer-popover, 30);\n  padding: 6px 10px;\n  border-radius: var(--kiku-radius-sm, 4px);\n  background-color: var(--kiku-ink-primary, #09090b);\n  color: var(--kiku-surface-canvas, #ffffff);\n  font-size: 12px;\n  line-height: 1.4;\n  max-width: 18rem;\n  pointer-events: none;\n}`
+    `.k-tooltip-panel {\n  display: none;\n  position: fixed;\n  z-index: var(--kiku-layer-popover, 30);\n  padding: 6px 10px;\n  border-radius: var(--kiku-radius-sm, 4px);\n  background-color: var(--kiku-ink-primary, #09090b);\n  color: var(--kiku-surface-canvas, #ffffff);\n  font-size: 12px;\n  line-height: 1.4;\n  max-width: 18rem;\n  pointer-events: none;\n}`,
+    `.k-drawer-backdrop {\n  display: none;\n  position: fixed;\n  inset: 0;\n  z-index: var(--kiku-layer-backdrop, 40);\n  background-color: rgba(0, 0, 0, 0.45);\n}`,
+    `.k-drawer-panel {\n  display: none;\n  position: fixed;\n  inset-block: 0;\n  inset-inline-end: 0;\n  width: 100%;\n  max-width: min(24rem, calc(100vw - 2rem));\n  z-index: var(--kiku-layer-modal, 50);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border-inline-start: 1px solid var(--kiku-border-default, #e4e4e7);\n  padding: var(--kiku-space-lg, 24px);\n  overflow-y: auto;\n}`,
+    `.k-drawer-panel[data-side="left"] {\n  inset-inline-end: auto;\n  inset-inline-start: 0;\n  border-inline-start: none;\n  border-inline-end: 1px solid var(--kiku-border-default, #e4e4e7);\n}`,
+    `.k-select-panel {\n  display: none;\n  position: fixed;\n  top: 180px;\n  left: 16px;\n  min-width: 12rem;\n  max-width: calc(100vw - 2rem);\n  max-height: 16rem;\n  overflow-y: auto;\n  z-index: var(--kiku-layer-popover, 30);\n  background-color: var(--kiku-surface-canvas, #ffffff);\n  color: var(--kiku-ink-primary, #09090b);\n  border: 1px solid var(--kiku-border-default, #e4e4e7);\n  border-radius: var(--kiku-radius-md, 8px);\n  padding: 6px;\n  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);\n}`,
+    `.k-select-option {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  width: 100%;\n  min-height: 44px;\n  padding: 8px 12px;\n  border: none;\n  border-radius: var(--kiku-radius-sm, 4px);\n  background: transparent;\n  color: var(--kiku-ink-primary, #09090b);\n  text-align: start;\n  cursor: pointer;\n}`
   );
   stateRules.push(
-    `.k-dialog-backdrop[data-open], .k-dialog-panel[data-open], .k-popover-positioner[data-open], .k-menu-panel[data-open], .k-accordion-panel[data-open], .k-tooltip-panel[data-open] {\n  display: block;\n}`,
+    `.k-dialog-backdrop[data-open], .k-dialog-panel[data-open], .k-popover-positioner[data-open], .k-menu-panel[data-open], .k-accordion-panel[data-open], .k-tooltip-panel[data-open], .k-drawer-backdrop[data-open], .k-drawer-panel[data-open], .k-select-panel[data-open] {\n  display: block;\n}`,
     `.k-toast-item[data-open] {\n  display: flex;\n}`,
     `.k-switch[aria-checked="true"]::before, .k-switch[data-checked]::before {\n  background-color: var(--kiku-surface-accent, #1d4ed8);\n  border-color: var(--kiku-surface-accent, #1d4ed8);\n}`,
     `.k-switch[aria-checked="true"] .k-switch-thumb, .k-switch[data-checked] .k-switch-thumb {\n  transform: translateX(24px);\n  background-color: var(--kiku-ink-on-accent, #ffffff);\n  border-color: transparent;\n}`,
-    `.k-tab[aria-selected="true"], .k-tab[data-selected] {\n  background-color: var(--kiku-surface-accent, #1d4ed8);\n  color: var(--kiku-ink-on-accent, #ffffff);\n  border-color: var(--kiku-surface-accent, #1d4ed8);\n}`,
-    `.k-menu-item[data-highlighted], .k-menu-item:focus-visible {\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n}`,
+    `.k-tab[aria-selected="true"], .k-tab[data-selected], .k-select-option[aria-selected="true"], .k-select-option[data-selected] {\n  background-color: var(--kiku-surface-accent, #1d4ed8);\n  color: var(--kiku-ink-on-accent, #ffffff);\n  border-color: var(--kiku-surface-accent, #1d4ed8);\n}`,
+    `.k-menu-item[data-highlighted], .k-menu-item:focus-visible, .k-select-option[data-highlighted], .k-select-option:focus-visible {\n  background-color: var(--kiku-surface-card, #f4f4f5);\n  color: var(--kiku-ink-primary, #09090b);\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n}`,
     `.k-button:focus-visible, .k-input:focus-visible, .k-tab:focus-visible, .k-accordion-trigger:focus-visible, .k-switch:focus-visible {\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n  outline-offset: 2px;\n  border-radius: var(--kiku-radius-md, 8px);\n}`,
-    `@media (forced-colors: active) {\n  .k-button, .k-input, .k-tab, .k-dialog-panel, .k-popover-panel, .k-menu-panel, .k-toast-item, .k-tooltip-panel, .k-switch::before {\n    border: 1px solid CanvasText;\n  }\n  .k-button:focus-visible, .k-input:focus-visible, .k-tab:focus-visible, .k-accordion-trigger:focus-visible, .k-menu-item:focus-visible, .k-switch:focus-visible {\n    outline: 2px solid Highlight;\n    outline-offset: 2px;\n  }\n}`
+    `@media (forced-colors: active) {\n  .k-button, .k-input, .k-tab, .k-dialog-panel, .k-popover-panel, .k-menu-panel, .k-drawer-panel, .k-select-panel, .k-toast-item, .k-tooltip-panel, .k-switch::before {\n    border: 1px solid CanvasText;\n  }\n  .k-button:focus-visible, .k-input:focus-visible, .k-tab:focus-visible, .k-accordion-trigger:focus-visible, .k-menu-item:focus-visible, .k-select-option:focus-visible, .k-switch:focus-visible {\n    outline: 2px solid Highlight;\n    outline-offset: 2px;\n  }\n}`
   );
 
   // Always enforce contract reducedMotion inside @layer kiku.state

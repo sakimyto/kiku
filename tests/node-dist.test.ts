@@ -42,6 +42,8 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         expect(help.stdout).toContain("--minify");
         expect(help.stdout).toContain("kiku lsp");
         expect(help.stdout).toContain("--routes");
+        expect(help.stdout).toContain("kiku palette");
+        expect(help.stdout).toContain("kiku fmt");
 
         const ctx = spawnSync(
           "node",
@@ -157,7 +159,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         symlinkSync(join(ROOT, "node_modules", "typescript"), join(nm, "typescript"));
 
         const script = [
-          'import { parseContractBoundary, emitContractCss, kiku } from "kiku";',
+          'import { parseContractBoundary, emitContractCss, generateAccessiblePalette, sortKikuClasses } from "kiku";',
           'import { kiku as kikuUi } from "kiku/ui";',
           'import { buttonAttrs } from "kiku/primitives";',
           'import { defineKikuElements, KIKU_ELEMENT_TAGS } from "kiku/elements";',
@@ -166,6 +168,8 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           'import { KikuOracleEngine } from "kiku/oracle";',
           `const contract = await parseContractBoundary({ designMdPath: ${JSON.stringify(join(FIXTURES, "DESIGN.md"))}, themeCssPath: ${JSON.stringify(join(FIXTURES, "theme.css"))} });`,
           'const css = emitContractCss(contract, { backend: "kiku-native", minify: true });',
+          'const pal = generateAccessiblePalette({ brand: "#2563eb" });',
+          'const sortedCls = sortKikuClasses("hover:opacity-90 text-sm bg-surface-card flex k-button");',
           'const cls = kikuUi("button", { variant: "primary" }, "w-full");',
           'const btn = buttonAttrs({ variant: "primary" });',
           'const elReg = defineKikuElements();',
@@ -177,7 +181,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           'let oracleErr = "";',
           'const eng = new KikuOracleEngine();',
           'try { await eng.ensureBrowser(); } catch (e) { oracleErr = e.message; } finally { await eng.close(); }',
-          'console.log(JSON.stringify({ bytes: css.bytes, cls, hasType: btn.type, elTagCount: KIKU_ELEMENT_TAGS.length, elRegistered: elReg.registered.length, themeResolved, hasColorScheme: initSnippet.includes("colorScheme"), pluginName: plugin.name, oracleErr }));',
+          'console.log(JSON.stringify({ bytes: css.bytes, palOk: pal.contrastChecks.every((c) => c.passed), sortedCls, cls, hasType: btn.type, elTagCount: KIKU_ELEMENT_TAGS.length, elRegistered: elReg.registered.length, themeResolved, hasColorScheme: initSnippet.includes("colorScheme"), pluginName: plugin.name, oracleErr }));',
         ].join("\n");
 
         const run = spawnSync("node", ["--input-type=module", "-e", script], {
@@ -187,6 +191,8 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         expect(run.status).toBe(0);
         const out = JSON.parse(run.stdout) as {
           bytes: number;
+          palOk: boolean;
+          sortedCls: string;
           cls: string;
           hasType: string;
           elTagCount: number;
@@ -197,9 +203,11 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           oracleErr: string;
         };
         expect(out.bytes).toBeGreaterThan(1000);
+        expect(out.palOk).toBe(true);
+        expect(out.sortedCls).toBe("k-button flex bg-surface-card text-sm hover:opacity-90");
         expect(out.cls).toContain("k-button--variant-primary");
         expect(out.hasType).toBe("button");
-        expect(out.elTagCount).toBe(8);
+        expect(out.elTagCount).toBe(10);
         expect(out.elRegistered).toBe(0);
         expect(out.themeResolved).toBe("dark");
         expect(out.hasColorScheme).toBe(true);

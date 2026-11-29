@@ -526,7 +526,9 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     lowerTag === "kiku-accordion" ||
     lowerTag === "kiku-toast" ||
     lowerTag === "kiku-switch" ||
-    lowerTag === "kiku-tooltip";
+    lowerTag === "kiku-tooltip" ||
+    lowerTag === "kiku-drawer" ||
+    lowerTag === "kiku-select";
   const effectiveCustomComponent = isCustomComponent && !isKikuElHost;
 
   // Determine element's own context
@@ -881,7 +883,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       else if (sub === "item") slot = "item";
       else if (sub === "tab") slot = "tab";
       else if (sub === "list") slot = "list";
-    } else if (lowerTag === "kiku-dialog") {
+    } else if (lowerTag === "kiku-dialog" || lowerTag === "kiku-drawer") {
       role = "dialog";
       slot = "root";
     } else if (lowerTag === "kiku-popover") {
@@ -890,7 +892,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     } else if (lowerTag === "kiku-tabs") {
       role = "tabs";
       slot = "root";
-    } else if (lowerTag === "kiku-menu") {
+    } else if (lowerTag === "kiku-menu" || lowerTag === "kiku-select") {
       role = "menu";
       slot = "root";
     } else if (tagText === "button") {

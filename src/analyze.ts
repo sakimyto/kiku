@@ -68,6 +68,8 @@ const KIKU_CUSTOM_ELEMENTS = new Set([
   "kiku-toast",
   "kiku-switch",
   "kiku-tooltip",
+  "kiku-drawer",
+  "kiku-select",
 ]);
 
 function extractJsxClassMetadata(
@@ -301,7 +303,10 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
       base.startsWith("from-surface-") ||
       base.startsWith("via-surface-") ||
       base.startsWith("ring-surface-") ||
-      base.startsWith("accent-surface-")
+      base.startsWith("accent-surface-") ||
+      base.startsWith("fill-surface-") ||
+      base.startsWith("caret-surface-") ||
+      base.startsWith("decoration-surface-")
     ) {
       const k = base.slice(base.indexOf("-surface-") + "-surface-".length);
       if (contract.visual.surfaces[k]) usedSurfacesSet.add(k);
@@ -311,14 +316,22 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
     } else if (base.startsWith("outline-surface-")) {
       const k = base.slice("outline-surface-".length);
       if (contract.visual.surfaces[k]) usedSurfacesSet.add(k);
-    } else if (base.startsWith("text-ink-")) {
-      const k = base.slice("text-ink-".length);
+    } else if (
+      base.startsWith("text-ink-") ||
+      base.startsWith("fill-ink-") ||
+      base.startsWith("stroke-ink-") ||
+      base.startsWith("caret-ink-") ||
+      base.startsWith("decoration-ink-")
+    ) {
+      const k = base.slice(base.indexOf("-ink-") + "-ink-".length);
       if (contract.visual.inks[k]) usedInksSet.add(k);
     } else if (
       base.startsWith("border-border-") ||
       base.startsWith("ring-border-") ||
       base.startsWith("divide-border-") ||
-      base.startsWith("outline-border-")
+      base.startsWith("outline-border-") ||
+      base.startsWith("stroke-border-") ||
+      base.startsWith("decoration-border-")
     ) {
       const k = base.slice(base.indexOf("-border-") + "-border-".length);
       if (contract.visual.borders[k]) usedBordersSet.add(k);
