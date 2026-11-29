@@ -1068,14 +1068,42 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return isWidgetOpen(trigger, adapter, kind);
   }
 
+  function focusVisualSig(el) {
+    const st = getComputedStyle(el);
+    const parts = [
+      st.outlineStyle,
+      st.outlineWidth,
+      st.outlineColor,
+      st.boxShadow,
+      st.borderColor,
+      st.backgroundColor,
+      st.textDecorationColor,
+      st.stroke,
+      st.strokeWidth,
+    ];
+    // Child focus indicator (e.g. SVG \`a:focus-visible .rx-box { stroke: var(--focus); stroke-width: 3 }\`)
+    const childIndicators = el.querySelectorAll("rect, circle, ellipse, path, polygon, line, polyline, g, [data-focus-ring]");
+    const maxChildren = Math.min(childIndicators.length, 6);
+    for (let i = 0; i < maxChildren; i++) {
+      const cst = getComputedStyle(childIndicators[i]);
+      parts.push("c" + i + ":" + [cst.outlineStyle, cst.outlineWidth, cst.outlineColor, cst.boxShadow, cst.borderColor, cst.stroke, cst.strokeWidth, cst.fill].join(","));
+    }
+    // Immediate parent focus-within / :has(:focus-visible) wrapper (e.g. \`label:has(input:focus-visible)\`)
+    const parent = el.parentElement;
+    if (parent && parent !== document.body && parent !== document.documentElement) {
+      const pst = getComputedStyle(parent);
+      parts.push("p:" + [pst.outlineStyle, pst.outlineWidth, pst.outlineColor, pst.boxShadow, pst.borderColor].join(","));
+    }
+    return parts.join("|");
+  }
+
   function captureActiveFocusVisual() {
     const el = document.activeElement;
     if (!el || el === document.body || el === document.documentElement) return null;
-    const st = getComputedStyle(el);
     return {
       selector: buildSelector(el),
       meta: targetMeta(el),
-      sig: [st.outlineStyle, st.outlineWidth, st.outlineColor, st.boxShadow, st.borderColor, st.backgroundColor, st.textDecorationColor].join("|"),
+      sig: focusVisualSig(el),
     };
   }
 
@@ -1089,8 +1117,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const map = {};
     for (const el of nodes) {
       const sel = buildSelector(el);
-      const st = getComputedStyle(el);
-      map[sel] = [st.outlineStyle, st.outlineWidth, st.outlineColor, st.boxShadow, st.borderColor, st.backgroundColor, st.textDecorationColor].join("|");
+      map[sel] = focusVisualSig(el);
     }
     return map;
   }

@@ -540,4 +540,56 @@ html.light {
     expect(report.violations.filter((v) => v.code === "TEXT_OVERFLOW_CLIP")).toEqual([]);
     expect(report.violations.filter((v) => v.code === "ELEMENT_OVERLAP")).toEqual([]);
   }, 20000);
+
+  test("recognizes SVG child-shape focus indicators and parent :has(:focus-visible) rings while still catching truly invisible focus rings", async () => {
+    servedHtml = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body { margin: 0; padding: 24px; background: #0c1020; color: #eceef3; font-family: sans-serif; }
+    .rx-node a:focus-visible { outline: none; }
+    .rx-node a:focus-visible .rx-box { stroke: #a9b1ff; stroke-width: 3px; }
+    .dead-svg a:focus-visible { outline: none; }
+    .seg-label { display: inline-flex; align-items: center; gap: 8px; padding: 10px 14px; border: 1px solid #3c4257; border-radius: 8px; }
+    .seg-label:has(input:focus-visible) { outline: 2px solid #a9b1ff; outline-offset: 2px; }
+    .seg-label input:focus-visible { outline: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1 style="font-size:32px;margin:0 0 16px;">SVG and wrapper focus indicator test</h1>
+    <svg width="360" height="80" viewBox="0 0 360 80">
+      <g class="rx-node">
+        <a href="#good-svg">
+          <rect class="rx-box" x="4" y="4" width="150" height="44" rx="6" fill="#171c30" stroke="#3c4257" stroke-width="1"></rect>
+          <text x="16" y="30" fill="#eceef3" font-size="14">Good SVG Link</text>
+        </a>
+      </g>
+      <g class="dead-svg">
+        <a href="#bad-svg">
+          <rect x="180" y="4" width="150" height="44" rx="6" fill="#171c30" stroke="#3c4257" stroke-width="1"></rect>
+          <text x="192" y="30" fill="#eceef3" font-size="14">Broken SVG Link</text>
+        </a>
+      </g>
+    </svg>
+    <div style="margin-top:16px;">
+      <label class="seg-label">
+        <input type="radio" name="mode" value="a" />
+        <span>Parent-ring radio</span>
+      </label>
+    </div>
+  </main>
+</body>
+</html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/`,
+      viewports: ["1280x800"],
+    });
+    const focusFails = report.violations.filter((v) => v.code === "FOCUS_RING_INVISIBLE");
+    expect(focusFails.some((v) => v.target.textPreview?.includes("Good SVG Link"))).toBe(false);
+    expect(focusFails.some((v) => v.target.selector.includes("input"))).toBe(false);
+    expect(focusFails.some((v) => v.target.textPreview?.includes("Broken SVG Link"))).toBe(true);
+  }, 20000);
 });
