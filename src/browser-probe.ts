@@ -113,8 +113,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function isVisible(el) {
     if (!el || !(el instanceof Element)) return false;
-    const closedDetails = el.closest("details:not([open])");
-    if (closedDetails && closedDetails !== el && !el.closest("summary")) return false;
+    let closedDetails = el.parentElement ? el.parentElement.closest("details:not([open])") : null;
+    while (closedDetails) {
+      const directSummary = el.closest("summary");
+      if (!directSummary || directSummary.parentElement !== closedDetails) return false;
+      closedDetails = closedDetails.parentElement
+        ? closedDetails.parentElement.closest("details:not([open])")
+        : null;
+    }
     const style = getComputedStyle(el);
     if (
       style.display === "none" ||
@@ -374,10 +380,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const textRects = getDirectTextRects(el);
       const hasDirectText = textRects.length > 0;
 
-      // 2. Text overflow clipping
-      if (!contrastOnly && hasDirectText) {
-        const overflowX = el.scrollWidth > el.clientWidth + 2;
-        const overflowY = el.scrollHeight > el.clientHeight + 2;
+      const isDecorative = Boolean(el.closest('[aria-hidden="true"]'));
+
+      // 2. Text overflow clipping (only when CSS actually clips overflow on non-decorative text)
+      if (!contrastOnly && hasDirectText && !isDecorative) {
+        const clipsX = st.overflowX === "hidden" || st.overflowX === "clip";
+        const clipsY = st.overflowY === "hidden" || st.overflowY === "clip";
+        const fontSizePx = parseFloat(st.fontSize) || 16;
+        const yTol = Math.max(2, Math.round(fontSizePx * 0.2));
+        const overflowX = clipsX && el.scrollWidth > el.clientWidth + 2;
+        const overflowY = clipsY && el.scrollHeight > el.clientHeight + yTol;
         if (overflowX || overflowY) {
           const isScrollable =
             st.overflowX === "auto" ||
@@ -535,8 +547,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
 
-      // Collect text Range rects for precise overlap check
-      if (hasDirectText && st.pointerEvents !== "none") {
+      // Collect text Range rects for precise overlap check (skip aria-hidden decorative previews)
+      if (hasDirectText && !isDecorative && st.pointerEvents !== "none") {
         const bucket = layerBucket(el);
         for (const tr of textRects) {
           textBoxes.push({ el, rect: tr, bucket, isInput: el.tagName === "INPUT" || el.tagName === "TEXTAREA" });

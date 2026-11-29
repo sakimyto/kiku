@@ -997,7 +997,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       ownDisplay !== "grid" &&
       ownDisplay !== "inline-grid" &&
       ownDisplay !== "unknown" &&
-      /^(gap|gap-x|gap-y|justify-|items-)/.test(b)
+      /^(gap-|gap-x-|gap-y-|justify-|items-)/.test(b)
     ) {
       diagnostics.push({
         code: "INVALID_CSS_INERT_PROP",
@@ -1010,12 +1010,17 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       });
     }
 
+    const isContractLayerToken =
+      b.startsWith("layer-") &&
+      (contract.layers.order as readonly string[]).includes(b.slice("layer-".length));
     if (
       ownPosition === "static" &&
       !hasDynamicClasses &&
       !hasDynamicInlineStyle &&
       (/^(top|right|bottom|left|inset)-/.test(b) ||
-        (!parentIsFlexOrGrid && parentCtx.display !== "unknown" && /^(z-|layer-)/.test(b)))
+        (!parentIsFlexOrGrid &&
+          parentCtx.display !== "unknown" &&
+          (/^z-(?:\d+|auto|\[.+\])$/.test(b) || isContractLayerToken)))
     ) {
       diagnostics.push({
         code: "INVALID_CSS_INERT_PROP",

@@ -75,6 +75,38 @@ function detectFormat(
   return "css-vars";
 }
 
+const SEMANTIC_UNPREFIXED_COLOR_VARS = new Set([
+  "bg",
+  "background",
+  "surface",
+  "card",
+  "tint",
+  "overlay",
+  "accent",
+  "accent-light",
+  "accent-ink",
+  "primary",
+  "primary-foreground",
+  "secondary",
+  "secondary-foreground",
+  "text",
+  "fg",
+  "foreground",
+  "ink",
+  "muted",
+  "muted-foreground",
+  "subtle",
+  "border",
+  "control-border",
+  "ring",
+  "focus",
+  "divider",
+  "success",
+  "warning",
+  "danger",
+  "destructive",
+]);
+
 function classifyImportedColorName(
   tokenName: string
 ): { bucket: "surfaces" | "inks" | "borders"; key: string } {
@@ -82,14 +114,23 @@ function classifyImportedColorName(
   if (clean === "bg" || clean === "background") {
     return { bucket: "surfaces", key: "canvas" };
   }
-  if (clean === "surface") {
+  if (clean === "surface" || clean === "card") {
     return { bucket: "surfaces", key: "card" };
   }
-  if (clean === "text" || clean === "foreground") {
+  if (clean === "text" || clean === "fg" || clean === "foreground" || clean === "ink") {
     return { bucket: "inks", key: "primary" };
+  }
+  if (clean === "accent-ink" || clean === "primary-foreground" || clean === "accent-foreground") {
+    return { bucket: "inks", key: "on-accent" };
+  }
+  if (clean === "muted-foreground") {
+    return { bucket: "inks", key: "muted" };
   }
   if (clean === "border") {
     return { bucket: "borders", key: "default" };
+  }
+  if (clean === "focus") {
+    return { bucket: "borders", key: "focus" };
   }
   if (clean.startsWith("surface-")) {
     return { bucket: "surfaces", key: clean.slice("surface-".length) };
@@ -106,10 +147,10 @@ function classifyImportedColorName(
   if (clean.startsWith("border-")) {
     return { bucket: "borders", key: clean.slice("border-".length) };
   }
-  if (/(canvas|card|surface|overlay|accent|danger|neutral)/.test(clean)) {
+  if (/(canvas|card|surface|overlay|tint|accent|danger|destructive|success|warning|neutral)/.test(clean)) {
     return { bucket: "surfaces", key: clean };
   }
-  if (/(border|ring|outline|divider)/.test(clean)) {
+  if (/(border|ring|focus|outline|divider)/.test(clean)) {
     return { bucket: "borders", key: clean };
   }
   return { bucket: "inks", key: clean };
@@ -231,17 +272,25 @@ function parseCssCustomProperties(cssText: string): {
         dest[key] ??= {};
         dest[key]![theme] = value;
       } else if (
-        (name.startsWith("surface-") || name.startsWith("ink-") || name.startsWith("border-")) &&
+        (name.startsWith("surface-") ||
+          name.startsWith("ink-") ||
+          name.startsWith("border-") ||
+          SEMANTIC_UNPREFIXED_COLOR_VARS.has(name)) &&
         isParseableColorValue(value)
       ) {
         const { bucket, key } = classifyImportedColorName(name);
         const dest = bucket === "surfaces" ? surfaces : bucket === "inks" ? inks : borders;
         dest[key] ??= {};
         dest[key]![theme] = value;
-      } else if (collectPrimitives && (name.startsWith("kiku-space-") || name.startsWith("spacing-"))) {
+      } else if (
+        collectPrimitives &&
+        (name.startsWith("kiku-space-") || name.startsWith("spacing-") || name.startsWith("space-"))
+      ) {
         const k = name.startsWith("kiku-space-")
           ? name.slice("kiku-space-".length)
-          : name.slice("spacing-".length);
+          : name.startsWith("spacing-")
+            ? name.slice("spacing-".length)
+            : name.slice("space-".length);
         const px = parsePxOrMs(value, "px");
         if (px !== null) spacing[k] = px;
       } else if (collectPrimitives && (name.startsWith("kiku-radius-") || name.startsWith("radius-"))) {

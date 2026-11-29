@@ -442,4 +442,102 @@ export function ModernTw4({ style }: { style: Record<string, string> }) {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("imports unprefixed semantic CSS variables (painting-history pattern), avoids false inert errors on custom .layer-chip/.gap classes, and survives full-page navigation during oracle probe", async () => {
+    const vanillaCss = `
+:root {
+  color-scheme: dark;
+  --gray-100: #eceef3;
+  --gray-400: #a2a8c0;
+  --gray-700: #262c42;
+  --gray-800: #171c30;
+  --gray-950: #0c1020;
+  --accent-300: #a9b1ff;
+  --accent-700: #4b53cf;
+  --bg: var(--gray-950);
+  --surface: var(--gray-800);
+  --border: var(--gray-700);
+  --text: var(--gray-100);
+  --muted: var(--gray-400);
+  --accent: var(--accent-300);
+  --accent-ink: var(--gray-950);
+  --space-1: 4px;
+  --space-4: 16px;
+}
+html.light {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --border: #e1e4eb;
+  --text: #0c1020;
+  --muted: #565d75;
+  --accent: var(--accent-700);
+  --accent-ink: #ffffff;
+}
+`;
+    const imp = await importDesignTokens({ content: vanillaCss, format: "css-vars" });
+    expect(imp.compiled.visual.defaultTheme).toBe("dark");
+    expect(imp.compiled.visual.surfaces["canvas"]?.["dark"]?.raw).toBe("#0c1020");
+    expect(imp.compiled.visual.surfaces["canvas"]?.["light"]?.raw).toBe("#f5f6f8");
+    expect(imp.compiled.visual.inks["on-accent"]?.["light"]?.raw).toBe("#ffffff");
+    expect(imp.compiled.visual.space["4"]).toBe(16);
+    expect(imp.matrixAudit.failingRoles).toEqual([]);
+
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-p12-customcss-"));
+    try {
+      const f = join(tmp, "CustomCss.tsx");
+      writeFileSync(
+        f,
+        `export function CustomCss() {
+  return (
+    <div className="gap">
+      <span className="layer-chip">Layer label</span>
+      <span className="layer-h">Heading</span>
+    </div>
+  );
+}`
+      );
+      const res = runStaticCheck({ contract: imp.compiled, files: [f], cwd: tmp });
+      expect(res.diagnostics.filter((d) => d.code === "INVALID_CSS_INERT_PROP")).toEqual([]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // Chromium oracle survives full-page navigation on widget click, ignores overflow:visible CJK overhang,
+    // ignores aria-hidden decorative tickers, and hides nested <details><summary> inside closed outer <details>.
+    servedHtml = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body { margin: 0; padding: 24px; background: #0c1020; color: #eceef3; font-family: sans-serif; }
+    .cjk-head { font-size: 32px; line-height: 1.2; overflow: visible; }
+    .ticker { width: 80px; height: 20px; overflow: hidden; white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1 class="cjk-head">チームの毎日を、少し軽く。</h1>
+    <div aria-hidden="true" class="ticker">¥12,000 ¥24,000 ¥36,000 decorative ticker</div>
+    <a href="/navigated-page" role="button" aria-expanded="false" style="display:inline-flex;min-height:44px;align-items:center;color:#a9b1ff;">Navigate trigger</a>
+    <details>
+      <summary style="min-height:44px;cursor:pointer;">Outer closed</summary>
+      <div>
+        <details>
+          <summary>Nested hidden summary</summary>
+          <p>Nested body</p>
+        </details>
+      </div>
+    </details>
+  </main>
+</body>
+</html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/`,
+      viewports: ["1280x800"],
+      contract: imp.compiled,
+    });
+    expect(report.violations.filter((v) => v.code === "TEXT_OVERFLOW_CLIP")).toEqual([]);
+    expect(report.violations.filter((v) => v.code === "ELEMENT_OVERLAP")).toEqual([]);
+  }, 20000);
 });

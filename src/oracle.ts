@@ -735,13 +735,57 @@ export class KikuOracleEngine {
                 )) as { tabCount: number; selectedSig: string })
               : null;
 
+          const ensureProbeAndUrl = async (): Promise<boolean> => {
+            if (page.url() !== urlBefore) {
+              try {
+                await page.goto(urlBefore, { waitUntil: "domcontentloaded", timeout: 5000 });
+                await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+                await page.evaluate(() => {
+                  window.__kikuBlockWs = true;
+                  window.__kikuProbe?.discoverWidgets();
+                });
+              } catch {
+                // ignore recovery failure on broken route
+              }
+              return false;
+            }
+            const hasProbe = await page
+              .evaluate(() => Boolean(window.__kikuProbe))
+              .catch(() => false);
+            if (!hasProbe) {
+              try {
+                await page.waitForLoadState("domcontentloaded", { timeout: 3000 }).catch(() => {});
+                await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+                await page.evaluate(() => {
+                  window.__kikuBlockWs = true;
+                  window.__kikuProbe?.discoverWidgets();
+                });
+              } catch {
+                return false;
+              }
+              return false;
+            }
+            return true;
+          };
+
           try {
             await page.locator(w.triggerSelector).first().click({ timeout: 500 });
           } catch {
             continue;
           }
-          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+          try {
+            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+          } catch {
+            // Execution context was destroyed by a full-page navigation triggered by click
+            await ensureProbeAndUrl();
+            continue;
+          }
           totalStatesExplored++;
+
+          // If click triggered a full document navigation or cleared the probe, restore urlBefore and skip overlay inspection
+          if (!(await ensureProbeAndUrl())) {
+            continue;
+          }
 
           // Tabs keyboard navigation probe
           if (w.kind === "tabs" && preTabState && preTabState.tabCount >= 2 && isPrimary) {
