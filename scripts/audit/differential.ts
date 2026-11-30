@@ -11,7 +11,7 @@ import {
   ORACLE, Rng, SCRIPT_PAIRS, capture, diffNature, diffShape, diffWindow, loadTree, normalize, outcomeDiffs, scratchDir, setNormRoots, short, surfaceOf,
   type Case, type Env, type LeafDiff, type Outcome, type RunCtx, type Side, type Tree,
 } from "./diff-core.ts";
-import { INTENDED_IDS, classify, setEnabledIntended, type IntendedId, type Verdict } from "./diff-intended.ts";
+import { DEFAULT_INTENDED, INTENDED_IDS, classify, setEnabledIntended, type IntendedId, type Verdict } from "./diff-intended.ts";
 import { valueSuites } from "./diff-suite-values.ts";
 import { behaviorSuites } from "./diff-suite-behavior.ts";
 import { browserSuites } from "./diff-suite-browser.ts";
@@ -272,8 +272,8 @@ if (SELF_CHECK) {
     ["manifest text: size of new text", verdict([swap, leaf("$.manifestJson", manifest(1, "a"), manifest(NEW_JS.length, "a"))]), "intended"],
     ["manifest text: wrong size", verdict([swap, leaf("$.manifestJson", manifest(1, "a"), manifest(999999, "a"))]), "unexplained"],
     ["manifest text: other line changed", verdict([swap, leaf("$.manifestJson", manifest(1, "a"), manifest(NEW_JS.length, "b"))]), "unexplained"],
-    ["hash field: one old hash, two new", (verdict([leaf("$.contractHash", "aaaaaaaaaaaa", "111111111111")]), verdict([leaf("$.contractHash", "aaaaaaaaaaaa", "222222222222")])), "unexplained"],
   ];
+
   // pairs an independent review found to be wrongly explained before the predicates were tightened
   const WHITE = { r: 255, g: 255, b: 255, a: 1 }, HOT = { r: 300, g: 0, b: 0, a: 0.5 };
   const on = (exp: string, input: unknown, o: unknown, n: unknown) => {
@@ -303,7 +303,22 @@ if (SELF_CHECK) {
     const made = out(parsedNew("rgb(255, 0, 0)"));
     unit.push(["a colour the fix does not accept", classify(c, threw, made, outcomeDiffs(threw, made)).kind, "unexplained"]);
   }
-  for (const [name, got, want] of unit) {
+  // contractHash classes, each with only its own id allowed (both are off by default): the key-sorted hash (af4260c)
+  // and its revert must each explain only their own direction.
+  const allowing = <T,>(ids: IntendedId[], f: () => T): T => { setEnabledIntended(ids); try { return f(); } finally { setEnabledIntended(DEFAULT_INTENDED); } };
+  const hashLeaf = (o: string, n: string) => verdict([leaf("$.contractHash", o, n)]);
+  const docPair = (o: object, n: object) => on("parseContractBoundary", { hashOrder: [{}, {}] }, o, n);
+  const SORTED = { a: "5a5a5a5a5a5a", b: "5a5a5a5a5a5a", equal: true }, ORDERED = { a: "6b6b6b6b6b6b", b: "7c7c7c7c7c7c", equal: false };
+  unit.push(
+    ["default: a hash change with no content change", hashLeaf("0a0a0a0a0a0a", "0b0b0b0b0b0b"), "unexplained"],
+    ["hash-canonical: doc pair now agrees", allowing(["hash-canonical"], () => docPair(ORDERED, SORTED)), "intended"],
+    ["hash-canonical: doc pair now differs", allowing(["hash-canonical"], () => docPair(SORTED, ORDERED)), "unexplained"],
+    ["hash-canonical: one old hash, two new", allowing(["hash-canonical"], () => (hashLeaf("aaaaaaaaaaaa", "111111111111"), hashLeaf("aaaaaaaaaaaa", "222222222222"))), "unexplained"],
+    ["revert: doc pair now differs", allowing(["hash-canonical-revert"], () => docPair(SORTED, ORDERED)), "intended"],
+    ["revert: doc pair now agrees", allowing(["hash-canonical-revert"], () => docPair(ORDERED, SORTED)), "unexplained"],
+    ["revert: one old hash, two new", allowing(["hash-canonical-revert"], () => [hashLeaf("cccccccccccc", "333333333333"), hashLeaf("cccccccccccc", "444444444444")].join()), "intended,intended"],
+    ["revert: one new hash, two old", allowing(["hash-canonical-revert"], () => (hashLeaf("dddddddddddd", "555555555555"), hashLeaf("eeeeeeeeeeee", "555555555555"))), "unexplained"],
+  );  for (const [name, got, want] of unit) {
     ok &&= got === want;
     console.log(`  ${got === want ? "PASS" : "FAIL"}  classifier     ${name.padEnd(34)} ${got} (want ${want})`);
   }
