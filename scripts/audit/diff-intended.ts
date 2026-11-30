@@ -93,7 +93,8 @@ export function sortChangeExplainsPair(x: string, y: string): boolean {
   return cuv !== Math.sign(vx.localeCompare(vy));
 }
 
-/** Split into class-ish tokens and separators (whitespace and quote/brace characters outside [...]). */
+/** Split into class-ish tokens and separators (whitespace, and quote/brace characters outside [...]).
+ * Whitespace always separates: sortKikuClasses splits on it, so no class token spans it, even inside an unclosed [. */
 function splitClassText(s: string): string[] {
   const out: string[] = [];
   let cur = "", depth = 0, i = 0;
@@ -101,12 +102,13 @@ function splitClassText(s: string): string[] {
     const c = s[i]!;
     if (c === "[") depth++;
     else if (c === "]" && depth > 0) depth--;
-    if (depth === 0 && /[\s"'`{}]/.test(c)) {
+    if (/\s/.test(c) || (depth === 0 && /["'`{}]/.test(c))) {
       out.push(cur);
       let sep = "";
       while (i < s.length && /[\s"'`{}]/.test(s[i]!)) sep += s[i++];
       out.push(sep);
       cur = "";
+      depth = 0;
       continue;
     }
     cur += c;
@@ -125,10 +127,12 @@ export function isSortReorder(o: string, n: string): boolean {
   let i = 0, changed = false;
   while (i < a.length) {
     if (a[i] === b[i]) { i++; continue; }
-    let j = i;
-    while (j < a.length && a[j] !== b[j]) j++;
+    // the window ends at the first point where both sides hold the same tokens; a token can stay put inside it
+    const same = (j: number) => [...a.slice(i, j)].sort().join("\0") === [...b.slice(i, j)].sort().join("\0");
+    let j = i + 1;
+    while (j <= a.length && !same(j)) j++;
+    if (j > a.length) return false;
     const wa = a.slice(i, j), wb = b.slice(i, j);
-    if ([...wa].sort().join("\0") !== [...wb].sort().join("\0")) return false;
     if (wa.some((t) => /[<>=()]/.test(t.replace(/\[[^\]]*\]/g, "")))) return false;
     const posB = new Map(wb.map((t, k) => [t, k]));
     for (let p = 0; p < wa.length; p++) for (let q = p + 1; q < wa.length; q++) {
