@@ -341,37 +341,6 @@ function buildFixHints(
   }
 }
 
-// Text types Chromium downloads instead of showing (its list of unsupported text types; text/csv, text/calendar,
-// text/vcard, text/rtf, text/tab-separated-values and text/x-vcard were checked against the bundled Chromium).
-const DOWNLOADED_TEXT_TYPES = new Set([
-  "text/calendar", "text/x-calendar", "text/x-vcalendar", "text/vcalendar", "text/vcard", "text/x-vcard",
-  "text/directory", "text/ldif", "text/qif", "text/x-qif", "text/x-csv", "text/x-vcf", "text/rtf",
-  "text/comma-separated-values", "text/csv", "text/tab-separated-values", "text/tsv", "text/ofx",
-  "text/vnd.sun.j2me.app-descriptor",
-]);
-
-// Image types Chromium shows as an image document; others, such as image/tiff and image/heic, download (checked
-// against the bundled Chromium).
-const SHOWN_IMAGE_TYPES = new Set([
-  "image/jpeg", "image/pjpeg", "image/jpg", "image/webp", "image/png", "image/apng", "image/gif", "image/bmp",
-  "image/vnd.microsoft.icon", "image/x-icon", "image/x-xbitmap", "image/x-png", "image/avif", "image/jxl", "image/svg+xml",
-]);
-
-/** Whether Chromium would replace the document with this navigation response, rather than keep it (204, 205,
- *  304) or download the body (an attachment, or a type it does not render). A missing type is sniffed and shown. */
-function navigationResponseReplacesDocument(status: number, headers: Record<string, string>): boolean {
-  if (status === 204 || status === 205 || status === 304) return false;
-  if (/^\s*attachment/i.test(headers["content-disposition"] ?? "")) return false;
-  const type = (headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
-  if (type === "") return true;
-  if (DOWNLOADED_TEXT_TYPES.has(type)) return false;
-  return (
-    /^(text|audio|video)\//.test(type) ||
-    SHOWN_IMAGE_TYPES.has(type) ||
-    /^application\/(xhtml\+xml|xml|json|javascript|x-javascript|ecmascript|[\w.-]+\+(xml|json))$/.test(type)
-  );
-}
-
 function stableViolationId(code: string, selector: string, viewport: string): string {
   return createHash("sha256")
     .update(`${code}|${selector}|${viewport}`)
@@ -505,87 +474,17 @@ export class KikuOracleEngine {
       await page.setViewportSize({ width: vp.width, height: vp.height });
 
       let probeBlockingActive = blockMutations === "always";
-      // While widgets are probed, a main-frame navigation the page starts is answered with 204, so Chromium
-      // keeps the document and its execution context. Only the oracle's own goto passes.
-      let navigationBlockingActive = false;
-      let ownNavigationUrl: string | null = null;
-      const withoutHash = (url: string) => url.replace(/#.*$/s, "");
-      // One entry per page-started main-frame navigation request answered while widgets are probed: whether it would
-      // have replaced the document. The real response decides, so a 204, a download or a blocked POST does not count.
-      let navDecisions: { url: string; unloads: Promise<boolean> }[] = [];
-      // Set when such a navigation was stopped: the document is one no user would see any more. documentGeneration
-      // counts the documents the oracle loaded, so an answer about an earlier one does not mark the current one.
-      let staleDocument = false;
-      let documentGeneration = 0;
-      const decide = (url: string) => {
-        let settle!: (unloads: boolean) => void;
-        navDecisions.push({ url: withoutHash(url), unloads: new Promise((r) => (settle = r)) });
-        return settle;
-      };
-      /** Whether the page's navigation to `url` would have replaced the document. No request within 10 s: the page
-       *  dropped it (a later navigation replaced it before it was sent), so the document stays. Only a dropped
-       *  navigation waits that long; the generous limit keeps a slow machine from turning a skip into an inspection. */
-      const navigationUnloads = async (url: string): Promise<boolean> => {
-        const deadline = performance.now() + 10_000;
-        for (;;) {
-          const i = navDecisions.findIndex((d) => d.url === url);
-          if (i >= 0) return navDecisions.splice(i, 1)[0]!.unloads;
-          if (performance.now() > deadline) return false;
-          await new Promise((r) => setTimeout(r, 20));
-        }
-      };
 
       await page.route("**/*", async (route) => {
         const req = route.request();
         const method = req.method().toUpperCase();
-        const pageNavigation =
-          navigationBlockingActive &&
-          req.isNavigationRequest() &&
-          req.frame() === page.mainFrame() &&
-          withoutHash(req.url()) !== ownNavigationUrl;
         if (probeBlockingActive && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
           blockedMutationsLog.push(`${method} ${req.url()}`);
-          // A form POST answered with 204 leaves the document in place, as it did before navigations were blocked.
-          if (pageNavigation) decide(req.url())(false);
           await route.fulfill({ status: 204, body: "" });
-          return;
-        }
-        if (pageNavigation) {
-          // The document that started it is being replaced by the oracle's own navigation.
-          if (ownNavigationUrl !== null) {
-            await route.fulfill({ status: 204, body: "" });
-            return;
-          }
-          const generation = documentGeneration;
-          const settle = decide(req.url());
-          const response = await route.fetch({ timeout: 5000 }).catch(() => null);
-          // A failed request shows an error page, which replaces the document too.
-          const unloads = !response || navigationResponseReplacesDocument(response.status(), response.headers());
-          if (unloads && generation === documentGeneration) staleDocument = true;
-          settle(unloads);
-          if (unloads || !response) await route.fulfill({ status: 204, body: "" });
-          else await route.fulfill({ response });
           return;
         }
         await route.continue();
       });
-
-      const gotoOwn = async (url: string) => {
-        ownNavigationUrl = withoutHash(url);
-        try {
-          await page.goto(url, { waitUntil: "domcontentloaded", timeout: 5000 });
-        } finally {
-          ownNavigationUrl = null;
-        }
-      };
-      const reloadOwn = async () => {
-        ownNavigationUrl = withoutHash(page.url());
-        try {
-          await page.reload({ waitUntil: "domcontentloaded", timeout: 5000 });
-        } finally {
-          ownNavigationUrl = null;
-        }
-      };
 
       // Track pending GET fetches, DOM mutations, and block outgoing WS sends during probe
       await page.addInitScript(() => {
@@ -621,61 +520,6 @@ export class KikuOracleEngine {
             },
             origFetch
           );
-        }
-
-        if (window === window.top) {
-          // Which trigger started a cross-document navigation: the target of the trusted click being
-          // dispatched (script navigations), else the link or form the event names. Timers never run
-          // inside a dispatch, so a deferred navigation is never charged to the click that is current.
-          window.__kikuBlockNav = false;
-          type NavEvent = Event & {
-            destination: { url: string; sameDocument: boolean };
-            sourceElement?: Element | null;
-            downloadRequest?: string | null;
-          };
-          let trustedClick: Event | null = null;
-          const started: { e: NavEvent; from: Element | null; cancelledHere: boolean }[] = [];
-          // A navigation the page turns into a same-document one (Navigation API intercept) never leaves.
-          const intercepted = new WeakSet<Event>();
-          const NavigateEventProto = (window as unknown as { NavigateEvent?: { prototype: Record<string, unknown> } })
-            .NavigateEvent?.prototype;
-          for (const name of ["intercept", "transitionWhile"]) {
-            const orig = NavigateEventProto?.[name];
-            if (typeof orig !== "function") continue;
-            NavigateEventProto![name] = function (this: Event, ...args: unknown[]) {
-              intercepted.add(this);
-              return orig.apply(this, args);
-            };
-          }
-          window.addEventListener("click", (e) => {
-            if (e.isTrusted) trustedClick = e;
-          }, true);
-          const nav = (window as unknown as { navigation?: EventTarget }).navigation;
-          nav?.addEventListener("navigate", (event) => {
-            const e = event as NavEvent;
-            if (e.destination.sameDocument) return;
-            const from = trustedClick && trustedClick.eventPhase !== Event.NONE ? trustedClick.target : e.sourceElement;
-            // about:blank, blob: and the like make no request, so page.route never sees them.
-            const cancelledHere = Boolean(window.__kikuBlockNav && e.cancelable && !/^https?:/i.test(e.destination.url));
-            if (cancelledHere) e.preventDefault();
-            started.push({ e, from: from instanceof Element ? from : null, cancelledHere });
-          });
-          // The cross-document navigations started since the last call that can replace the document, read once the
-          // other listeners have run: one the page cancelled or intercepted, or a download, leaves it in place.
-          window.__kikuTakeNavigations = (selector: string | null) => {
-            const trigger = selector ? document.querySelector(selector) : null;
-            const out: { url: string; http: boolean; fromTrigger: boolean }[] = [];
-            for (const { e, from, cancelledHere } of started.splice(0)) {
-              if ((e.defaultPrevented && !cancelledHere) || intercepted.has(e) || e.downloadRequest != null) continue;
-              const url = e.destination.url;
-              const http = /^https?:/i.test(url);
-              // Without a request only about: and blob: replace the document; mailto:, tel: and the like keep it.
-              if (!http && !/^(about|blob):/i.test(url)) continue;
-              const fromTrigger = Boolean(trigger && from && (trigger === from || trigger.contains(from)));
-              out.push({ url: url.replace(/#.*$/s, ""), http, fromTrigger });
-            }
-            return out;
-          };
         }
 
         document.addEventListener("DOMContentLoaded", () => {
@@ -859,370 +703,10 @@ export class KikuOracleEngine {
 
       // Phase 2: Enable probe-only mutation blocking + reducedMotion: "reduce"
       probeBlockingActive = true;
-      navigationBlockingActive = true;
       await page.evaluate(() => {
         window.__kikuBlockWs = true;
-        window.__kikuBlockNav = true;
       });
       await page.emulateMedia({ reducedMotion: "reduce" });
-
-      // `fresh`: end on a newly loaded document. A goto to `url` is a same-document navigation when `url` has a
-      // fragment and the page is still on it (its own navigation was answered with 204), so it loads nothing.
-      const loadDocument = async (url: string, fresh: boolean) => {
-        try {
-          await page.evaluate(() => { window.__kikuOldDocument = true; }).catch(() => {});
-          await gotoOwn(url);
-          let replaced = !(await page.evaluate(() => window.__kikuOldDocument === true));
-          if (!replaced && fresh) {
-            await reloadOwn();
-            replaced = true;
-          }
-          if (replaced) {
-            documentGeneration++;
-            staleDocument = false;
-            navDecisions = [];
-          }
-          await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-          await page.evaluate(() => {
-            window.__kikuBlockWs = true;
-            window.__kikuBlockNav = true;
-            window.__kikuProbe?.discoverWidgets();
-          });
-        } catch {
-          // ignore recovery failure on broken route
-        }
-      };
-
-      /** Reads the navigations the page started since the last call and waits for the route's answer to each. One that
-       *  would have replaced the document marks it stale. Returns whether one of those came from `triggerSelector`. */
-      const noteNavigations = async (triggerSelector: string | null): Promise<boolean> => {
-        const navs = await page
-          .evaluate((sel) => window.__kikuTakeNavigations?.(sel) ?? [], triggerSelector)
-          .catch(() => []);
-        let fromTrigger = false;
-        for (const n of navs) {
-          if (n.http && !(await navigationUnloads(n.url))) continue;
-          staleDocument = true;
-          if (n.fromTrigger) fromTrigger = true;
-        }
-        return fromTrigger;
-      };
-
-      // Findings of the widget being probed at depth 1, kept until it is known that no page-started navigation landed
-      // during its probe. Nested widgets add to their dialog's list.
-      let probeFindings: Parameters<typeof addFinding>[] | null = null;
-      // States explored by that probe, taken back from the shared total when its findings are dropped.
-      let attemptStates = 0;
-      const addProbeFinding = (...args: Parameters<typeof addFinding>) => {
-        if (probeFindings) probeFindings.push(args);
-        else addFinding(...args);
-      };
-
-      const probeWidget = async (w: DiscoveredWidgetDto, prefixPath: readonly string[], depth: number) => {
-        const stepLabel = `click(${w.triggerSelector})`;
-        const statePath = [...prefixPath, stepLabel];
-        const urlBefore = page.url();
-
-        // Capture pre-click tab state when widget is a tab
-        const preTabState =
-          w.kind === "tabs"
-            ? ((await page.evaluate(
-                (sel) => window.__kikuProbe.getTabSelectionState(sel),
-                w.triggerSelector
-              )) as { tabCount: number; selectedSig: string })
-            : null;
-
-        const reloadUrlBefore = (fresh = false) => loadDocument(urlBefore, fresh);
-
-        const ensureProbeAndUrl = async (): Promise<boolean> => {
-          if (page.url() !== urlBefore) {
-            await reloadUrlBefore();
-            return false;
-          }
-          const hasProbe = await page
-            .evaluate(() => Boolean(window.__kikuProbe))
-            .catch(() => false);
-          if (!hasProbe) {
-            try {
-              await page.waitForLoadState("domcontentloaded", { timeout: 3000 }).catch(() => {});
-              await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-              await page.evaluate(() => {
-                window.__kikuBlockWs = true;
-                window.__kikuBlockNav = true;
-                window.__kikuProbe?.discoverWidgets();
-              });
-            } catch {
-              return false;
-            }
-            return false;
-          }
-          return true;
-        };
-
-        try {
-          await page.locator(w.triggerSelector).first().click({ timeout: 500 });
-        } catch {
-          return;
-        }
-        try {
-          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-        } catch {
-          // Execution context was destroyed by a full-page navigation triggered by click
-          await ensureProbeAndUrl();
-          return;
-        }
-        totalStatesExplored++;
-        attemptStates++;
-
-        // If click triggered a full document navigation or cleared the probe, restore urlBefore and skip overlay inspection
-        if (!(await ensureProbeAndUrl())) {
-          return;
-        }
-        // The click started a navigation that would have replaced the document and was answered with 204. Skip the
-        // trigger and reload, as if the page had left: whatever the handler changed must not reach later widgets.
-        if (await noteNavigations(w.triggerSelector)) {
-          await reloadUrlBefore(true);
-          return;
-        }
-
-        // Tabs keyboard navigation probe
-        if (w.kind === "tabs" && preTabState && preTabState.tabCount >= 2 && isPrimary) {
-          const beforeArrow = (await page.evaluate(
-            (sel) => window.__kikuProbe.getTabSelectionState(sel),
-            w.triggerSelector
-          )) as { tabCount: number; selectedSig: string };
-          await page.keyboard.press("ArrowRight");
-          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-          const afterArrow = (await page.evaluate(
-            (sel) => window.__kikuProbe.getTabSelectionState(sel),
-            w.triggerSelector
-          )) as { tabCount: number; selectedSig: string };
-          if (beforeArrow.selectedSig === afterArrow.selectedSig) {
-            addProbeFinding(
-              {
-                code: "KEYBOARD_NAV_BROKEN",
-                severity: "error",
-                target: {
-                  selector: w.triggerSelector,
-                  role: "tab",
-                  textPreview: w.textPreview,
-                  sourceHint: w.sourceHint,
-                  classes: [],
-                },
-                measured: { key: "ArrowRight", tabCount: preTabState.tabCount },
-                cause: "ArrowRight on tablist did not change aria-selected tab",
-              },
-              vp.label,
-              [...statePath, "ArrowRight"]
-            );
-          }
-        }
-
-        const inspection = (await page.evaluate(
-          ({ sel, adapter, kind, isMobile }) =>
-            window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile),
-          { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile }
-        )) as {
-          open: boolean;
-          findings: RawFinding[];
-          panelSelector: string | null;
-          focusInsidePanel: boolean;
-          focusableCount: number;
-        };
-
-        if (inspection.open) {
-          for (const f of inspection.findings) {
-            addProbeFinding(f, vp.label, statePath);
-          }
-
-          // Menu / combobox ArrowDown keyboard probe
-          if (w.kind === "menu" && isPrimary) {
-            const beforeHighlight = (await page.evaluate(
-              ({ sel, adapter, kind }) =>
-                window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
-              { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-            )) as { panelFound: boolean; itemCount: number; sig: string };
-            if (beforeHighlight.panelFound && beforeHighlight.itemCount >= 2) {
-              await page.keyboard.press("ArrowDown");
-              await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-              const afterHighlight = (await page.evaluate(
-                ({ sel, adapter, kind }) =>
-                  window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
-                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-              )) as { panelFound: boolean; itemCount: number; sig: string };
-              if (beforeHighlight.sig === afterHighlight.sig) {
-                addProbeFinding(
-                  {
-                    code: "KEYBOARD_NAV_BROKEN",
-                    severity: "error",
-                    target: {
-                      selector: inspection.panelSelector ?? w.triggerSelector,
-                      role: "menu",
-                      textPreview: w.textPreview,
-                      sourceHint: w.sourceHint,
-                      classes: [],
-                    },
-                    measured: { key: "ArrowDown", itemCount: beforeHighlight.itemCount },
-                    cause: "ArrowDown on open menu did not move highlight or focus",
-                  },
-                  vp.label,
-                  [...statePath, "ArrowDown"]
-                );
-              }
-            }
-          }
-
-          if (w.kind === "dialog" && inspection.panelSelector) {
-            if (!inspection.focusInsidePanel) {
-              addProbeFinding(
-                {
-                  code: "FOCUS_NOT_MOVED_IN",
-                  severity: "error",
-                  target: {
-                    selector: inspection.panelSelector,
-                    role: "dialog",
-                    textPreview: w.textPreview,
-                    sourceHint: w.sourceHint,
-                    classes: [],
-                  },
-                  measured: { focusInsidePanel: 0 },
-                  cause: "Focus did not move inside opened dialog panel",
-                },
-                vp.label,
-                statePath
-              );
-            }
-
-            if (w.isModal) {
-              const tabs = Math.min(inspection.focusableCount + 2, 6);
-              let escaped = false;
-              for (let t = 0; t < tabs; t++) {
-                await page.keyboard.press("Tab");
-                const inside = await page.evaluate(
-                  (ps) => window.__kikuProbe.isFocusInside(ps),
-                  inspection.panelSelector
-                );
-                if (!inside) {
-                  escaped = true;
-                  break;
-                }
-              }
-              if (escaped) {
-                addProbeFinding(
-                  {
-                    code: "FOCUS_TRAP_ESCAPE",
-                    severity: "error",
-                    target: {
-                      selector: inspection.panelSelector,
-                      role: "dialog",
-                      textPreview: w.textPreview,
-                      sourceHint: w.sourceHint,
-                      classes: [],
-                    },
-                    measured: { tabPresses: tabs },
-                    cause: "Tab navigation escaped modal dialog focus trap",
-                  },
-                  vp.label,
-                  [...statePath, "Tab"]
-                );
-              }
-            }
-
-            // Nested depth 2: popover/menu inside open dialog
-            if (depth < 2 && inspection.panelSelector) {
-              const nested = (await page.evaluate(
-                (ps) => window.__kikuProbe.discoverWidgets(ps),
-                inspection.panelSelector
-              )) as DiscoveredWidgetDto[];
-              const overlayNested = nested.filter(
-                (nw) => nw.kind === "popover" || nw.kind === "menu"
-              );
-              if (overlayNested.length > 0) {
-                await probeWidgetList(overlayNested.slice(0, 3), statePath, depth + 1);
-              }
-            }
-          }
-
-          // Close via Escape with staged fallback cleanup
-          if (w.kind === "dialog" || w.kind === "popover" || w.kind === "menu") {
-            await page.keyboard.press("Escape");
-            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-
-            let stillOpen = await page.evaluate(
-              ({ sel, adapter, kind }) =>
-                window.__kikuProbe.isStillOpen(sel, adapter, kind),
-              { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-            );
-
-            if (stillOpen) {
-              addProbeFinding(
-                {
-                  code: "ESCAPE_NOT_CLOSED",
-                  severity: "error",
-                  target: {
-                    selector: inspection.panelSelector ?? w.triggerSelector,
-                    role: w.kind,
-                    textPreview: w.textPreview,
-                    sourceHint: w.sourceHint,
-                    classes: [],
-                  },
-                  measured: { stillOpenAfterEscape: 1 },
-                  cause: "Pressing Escape did not close opened overlay",
-                },
-                vp.label,
-                [...statePath, "Escape"]
-              );
-
-              // Staged cleanup: close button -> outside click -> trigger click -> reload
-              const closeBtnSel = await page.evaluate(
-                ({ ps, ts }) => window.__kikuProbe.getFallbackCloseSelector(ps, ts),
-                { ps: inspection.panelSelector, ts: w.triggerSelector }
-              );
-              if (closeBtnSel) {
-                try {
-                  await page.locator(closeBtnSel).first().click({ timeout: 300 });
-                } catch {}
-              }
-              stillOpen = await page.evaluate(
-                ({ sel, adapter, kind }) =>
-                  window.__kikuProbe.isStillOpen(sel, adapter, kind),
-                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-              );
-              if (stillOpen) {
-                try {
-                  await page.mouse.click(2, 2);
-                } catch {}
-              }
-            } else {
-              const restored = await page.evaluate(
-                (sel) => window.__kikuProbe.isFocusOnTrigger(sel),
-                w.triggerSelector
-              );
-              if (!restored) {
-                addProbeFinding(
-                  {
-                    code: "FOCUS_NOT_RESTORED",
-                    severity: "error",
-                    target: {
-                      selector: w.triggerSelector,
-                      role: w.kind,
-                      textPreview: w.textPreview,
-                      sourceHint: w.sourceHint,
-                      classes: [],
-                    },
-                    measured: { focusRestored: 0 },
-                    cause: "Closing overlay with Escape did not restore focus to trigger",
-                  },
-                  vp.label,
-                  [...statePath, "Escape"]
-                );
-              }
-            }
-          }
-        }
-
-        await ensureProbeAndUrl();
-      };
 
       const probeWidgetList = async (
         list: DiscoveredWidgetDto[],
@@ -1234,31 +718,311 @@ export class KikuOracleEngine {
             partial = true;
             break;
           }
-          if (depth > 1) {
-            // A navigation landed while the dialog around these widgets was probed: the dialog is probed again.
-            if (staleDocument) break;
-            await probeWidget(w, prefixPath, depth);
+
+          const stepLabel = `click(${w.triggerSelector})`;
+          const statePath = [...prefixPath, stepLabel];
+          const urlBefore = page.url();
+
+          // Capture pre-click tab state when widget is a tab
+          const preTabState =
+            w.kind === "tabs"
+              ? ((await page.evaluate(
+                  (sel) => window.__kikuProbe.getTabSelectionState(sel),
+                  w.triggerSelector
+                )) as { tabCount: number; selectedSig: string })
+              : null;
+
+          const ensureProbeAndUrl = async (): Promise<boolean> => {
+            if (page.url() !== urlBefore) {
+              try {
+                await page.goto(urlBefore, { waitUntil: "domcontentloaded", timeout: 5000 });
+                await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+                await page.evaluate(() => {
+                  window.__kikuBlockWs = true;
+                  window.__kikuProbe?.discoverWidgets();
+                });
+              } catch {
+                // ignore recovery failure on broken route
+              }
+              return false;
+            }
+            const hasProbe = await page
+              .evaluate(() => Boolean(window.__kikuProbe))
+              .catch(() => false);
+            if (!hasProbe) {
+              try {
+                await page.waitForLoadState("domcontentloaded", { timeout: 3000 }).catch(() => {});
+                await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+                await page.evaluate(() => {
+                  window.__kikuBlockWs = true;
+                  window.__kikuProbe?.discoverWidgets();
+                });
+              } catch {
+                return false;
+              }
+              return false;
+            }
+            return true;
+          };
+
+          try {
+            await page.locator(w.triggerSelector).first().click({ timeout: 500 });
+          } catch {
             continue;
           }
-          // A page-started navigation that lands while a widget is probed (a timer, a handler after an await) would
-          // have replaced the document. Its findings were read on a document no user sees, so they are dropped and the
-          // widget is probed once more on a newly loaded document. When one lands again, the second probe's findings
-          // are kept. Either way the next widget starts on a newly loaded document.
-          for (let attempt = 1; ; attempt++) {
-            if (staleDocument) await loadDocument(page.url(), true);
-            probeFindings = [];
-            attemptStates = 0;
-            await probeWidget(w, prefixPath, depth);
-            await noteNavigations(null);
-            await Promise.all(navDecisions.map((d) => d.unloads));
-            const found = probeFindings;
-            probeFindings = null;
-            if (staleDocument && attempt === 1) {
-              totalStatesExplored -= attemptStates;
-              continue;
+          try {
+            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+          } catch {
+            // Execution context was destroyed by a full-page navigation triggered by click
+            await ensureProbeAndUrl();
+            continue;
+          }
+          totalStatesExplored++;
+
+          // If click triggered a full document navigation or cleared the probe, restore urlBefore and skip overlay inspection
+          if (!(await ensureProbeAndUrl())) {
+            continue;
+          }
+
+          // Tabs keyboard navigation probe
+          if (w.kind === "tabs" && preTabState && preTabState.tabCount >= 2 && isPrimary) {
+            const beforeArrow = (await page.evaluate(
+              (sel) => window.__kikuProbe.getTabSelectionState(sel),
+              w.triggerSelector
+            )) as { tabCount: number; selectedSig: string };
+            await page.keyboard.press("ArrowRight");
+            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+            const afterArrow = (await page.evaluate(
+              (sel) => window.__kikuProbe.getTabSelectionState(sel),
+              w.triggerSelector
+            )) as { tabCount: number; selectedSig: string };
+            if (beforeArrow.selectedSig === afterArrow.selectedSig) {
+              addFinding(
+                {
+                  code: "KEYBOARD_NAV_BROKEN",
+                  severity: "error",
+                  target: {
+                    selector: w.triggerSelector,
+                    role: "tab",
+                    textPreview: w.textPreview,
+                    sourceHint: w.sourceHint,
+                    classes: [],
+                  },
+                  measured: { key: "ArrowRight", tabCount: preTabState.tabCount },
+                  cause: "ArrowRight on tablist did not change aria-selected tab",
+                },
+                vp.label,
+                [...statePath, "ArrowRight"]
+              );
             }
-            for (const args of found) addFinding(...args);
-            break;
+          }
+
+          const inspection = (await page.evaluate(
+            ({ sel, adapter, kind, isMobile }) =>
+              window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile),
+            { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile }
+          )) as {
+            open: boolean;
+            findings: RawFinding[];
+            panelSelector: string | null;
+            focusInsidePanel: boolean;
+            focusableCount: number;
+          };
+
+          if (inspection.open) {
+            for (const f of inspection.findings) {
+              addFinding(f, vp.label, statePath);
+            }
+
+            // Menu / combobox ArrowDown keyboard probe
+            if (w.kind === "menu" && isPrimary) {
+              const beforeHighlight = (await page.evaluate(
+                ({ sel, adapter, kind }) =>
+                  window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
+                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+              )) as { panelFound: boolean; itemCount: number; sig: string };
+              if (beforeHighlight.panelFound && beforeHighlight.itemCount >= 2) {
+                await page.keyboard.press("ArrowDown");
+                await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+                const afterHighlight = (await page.evaluate(
+                  ({ sel, adapter, kind }) =>
+                    window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
+                  { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+                )) as { panelFound: boolean; itemCount: number; sig: string };
+                if (beforeHighlight.sig === afterHighlight.sig) {
+                  addFinding(
+                    {
+                      code: "KEYBOARD_NAV_BROKEN",
+                      severity: "error",
+                      target: {
+                        selector: inspection.panelSelector ?? w.triggerSelector,
+                        role: "menu",
+                        textPreview: w.textPreview,
+                        sourceHint: w.sourceHint,
+                        classes: [],
+                      },
+                      measured: { key: "ArrowDown", itemCount: beforeHighlight.itemCount },
+                      cause: "ArrowDown on open menu did not move highlight or focus",
+                    },
+                    vp.label,
+                    [...statePath, "ArrowDown"]
+                  );
+                }
+              }
+            }
+
+            if (w.kind === "dialog" && inspection.panelSelector) {
+              if (!inspection.focusInsidePanel) {
+                addFinding(
+                  {
+                    code: "FOCUS_NOT_MOVED_IN",
+                    severity: "error",
+                    target: {
+                      selector: inspection.panelSelector,
+                      role: "dialog",
+                      textPreview: w.textPreview,
+                      sourceHint: w.sourceHint,
+                      classes: [],
+                    },
+                    measured: { focusInsidePanel: 0 },
+                    cause: "Focus did not move inside opened dialog panel",
+                  },
+                  vp.label,
+                  statePath
+                );
+              }
+
+              if (w.isModal) {
+                const tabs = Math.min(inspection.focusableCount + 2, 6);
+                let escaped = false;
+                for (let t = 0; t < tabs; t++) {
+                  await page.keyboard.press("Tab");
+                  const inside = await page.evaluate(
+                    (ps) => window.__kikuProbe.isFocusInside(ps),
+                    inspection.panelSelector
+                  );
+                  if (!inside) {
+                    escaped = true;
+                    break;
+                  }
+                }
+                if (escaped) {
+                  addFinding(
+                    {
+                      code: "FOCUS_TRAP_ESCAPE",
+                      severity: "error",
+                      target: {
+                        selector: inspection.panelSelector,
+                        role: "dialog",
+                        textPreview: w.textPreview,
+                        sourceHint: w.sourceHint,
+                        classes: [],
+                      },
+                      measured: { tabPresses: tabs },
+                      cause: "Tab navigation escaped modal dialog focus trap",
+                    },
+                    vp.label,
+                    [...statePath, "Tab"]
+                  );
+                }
+              }
+
+              // Nested depth 2: popover/menu inside open dialog
+              if (depth < 2 && inspection.panelSelector) {
+                const nested = (await page.evaluate(
+                  (ps) => window.__kikuProbe.discoverWidgets(ps),
+                  inspection.panelSelector
+                )) as DiscoveredWidgetDto[];
+                const overlayNested = nested.filter(
+                  (nw) => nw.kind === "popover" || nw.kind === "menu"
+                );
+                if (overlayNested.length > 0) {
+                  await probeWidgetList(overlayNested.slice(0, 3), statePath, depth + 1);
+                }
+              }
+            }
+
+            // Close via Escape with staged fallback cleanup
+            if (w.kind === "dialog" || w.kind === "popover" || w.kind === "menu") {
+              await page.keyboard.press("Escape");
+              await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+
+              let stillOpen = await page.evaluate(
+                ({ sel, adapter, kind }) =>
+                  window.__kikuProbe.isStillOpen(sel, adapter, kind),
+                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+              );
+
+              if (stillOpen) {
+                addFinding(
+                  {
+                    code: "ESCAPE_NOT_CLOSED",
+                    severity: "error",
+                    target: {
+                      selector: inspection.panelSelector ?? w.triggerSelector,
+                      role: w.kind,
+                      textPreview: w.textPreview,
+                      sourceHint: w.sourceHint,
+                      classes: [],
+                    },
+                    measured: { stillOpenAfterEscape: 1 },
+                    cause: "Pressing Escape did not close opened overlay",
+                  },
+                  vp.label,
+                  [...statePath, "Escape"]
+                );
+
+                // Staged cleanup: close button -> outside click -> trigger click -> reload
+                const closeBtnSel = await page.evaluate(
+                  ({ ps, ts }) => window.__kikuProbe.getFallbackCloseSelector(ps, ts),
+                  { ps: inspection.panelSelector, ts: w.triggerSelector }
+                );
+                if (closeBtnSel) {
+                  try {
+                    await page.locator(closeBtnSel).first().click({ timeout: 300 });
+                  } catch {}
+                }
+                stillOpen = await page.evaluate(
+                  ({ sel, adapter, kind }) =>
+                    window.__kikuProbe.isStillOpen(sel, adapter, kind),
+                  { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+                );
+                if (stillOpen) {
+                  try {
+                    await page.mouse.click(2, 2);
+                  } catch {}
+                }
+              } else {
+                const restored = await page.evaluate(
+                  (sel) => window.__kikuProbe.isFocusOnTrigger(sel),
+                  w.triggerSelector
+                );
+                if (!restored) {
+                  addFinding(
+                    {
+                      code: "FOCUS_NOT_RESTORED",
+                      severity: "error",
+                      target: {
+                        selector: w.triggerSelector,
+                        role: w.kind,
+                        textPreview: w.textPreview,
+                        sourceHint: w.sourceHint,
+                        classes: [],
+                      },
+                      measured: { focusRestored: 0 },
+                      cause: "Closing overlay with Escape did not restore focus to trigger",
+                    },
+                    vp.label,
+                    [...statePath, "Escape"]
+                  );
+                }
+              }
+            }
+          }
+
+          if (page.url() !== urlBefore) {
+            await page.goto(urlBefore, { waitUntil: "domcontentloaded", timeout: 5000 });
+            await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
           }
         }
       };
@@ -1517,9 +1281,6 @@ export class KikuOracleEngine {
 declare global {
   interface Window {
     __kikuBlockWs?: boolean;
-    __kikuBlockNav?: boolean;
-    __kikuOldDocument?: boolean;
-    __kikuTakeNavigations?: (triggerSelector: string | null) => { url: string; http: boolean; fromTrigger: boolean }[];
     __kikuPendingGets?: number;
     __kikuLastMutationTs?: number;
     __kikuProbe: {
