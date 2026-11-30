@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { emitContractCss, transformSource } from "./compiler.ts";
-import { loadProjectContract, UI_FILE_RE } from "./project-scan.ts";
+import { parseContractBoundary } from "./contract.ts";
 import type { CompileBackend, CompiledContract } from "./types.ts";
 
 export interface KikuVitePluginOptions {
@@ -19,10 +20,18 @@ export interface KikuVitePlugin {
   configResolved: (config: { command: "serve" | "build"; root?: string }) => void;
   resolveId: (id: string) => string | null;
   load: (id: string) => Promise<string | null>;
-  transform: (code: string, id: string) => Promise<{ code: string; map: null } | null>;
+  transform: (
+    code: string,
+    id: string
+  ) => Promise<{ code: string; map: null } | null>;
   handleHotUpdate: (ctx: {
     file: string;
-    server?: { moduleGraph?: { getModuleById: (id: string) => unknown; invalidateModule: (mod: unknown) => void } };
+    server?: {
+      moduleGraph?: {
+        getModuleById: (id: string) => unknown;
+        invalidateModule: (mod: unknown) => void;
+      };
+    };
   }) => unknown[] | void;
 }
 
@@ -37,45 +46,92 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
   const usedByFile = new Map<string, Set<string>>();
   const elementsByFile = new Map<string, Set<string>>();
 
-  const ensureContract = async (): Promise<CompiledContract> =>
-    (cachedContract ??= await loadProjectContract({ ...options, rootDir }));
+  const ensureContract = async (): Promise<CompiledContract> => {
+    if (cachedContract) return cachedContract;
+    const designMdPath = options.designMdPath ?? join(rootDir, "DESIGN.md");
+    const themeCssPath = options.themeCssPath ?? join(rootDir, "theme.css");
+    const tsContract = join(rootDir, "kiku.contract.ts");
+    const jsonContract = join(rootDir, "kiku.contract.json");
+    const contractPath =
+      options.contractPath ??
+      (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
+    cachedContract = await parseContractBoundary({
+      designMdPath: existsSync(designMdPath) ? designMdPath : undefined,
+      themeCssPath: existsSync(themeCssPath) ? themeCssPath : undefined,
+      contractPath: existsSync(contractPath) ? contractPath : undefined,
+    });
+    return cachedContract;
+  };
 
   return {
     name: "kiku",
     enforce: "pre",
+
     configResolved(config) {
       isDev = config.command === "serve";
       if (config.root) rootDir = config.root;
     },
+
     resolveId(id) {
-      return id === VIRTUAL_CSS_ID || id.startsWith(`${VIRTUAL_CSS_ID}?`) ? RESOLVED_VIRTUAL_CSS_ID : null;
+      if (id === VIRTUAL_CSS_ID || id.startsWith(`${VIRTUAL_CSS_ID}?`)) {
+        return RESOLVED_VIRTUAL_CSS_ID;
+      }
+      return null;
     },
+
     async load(id) {
-      if (id !== RESOLVED_VIRTUAL_CSS_ID && !id.startsWith(`${RESOLVED_VIRTUAL_CSS_ID}?`)) return null;
+      if (id !== RESOLVED_VIRTUAL_CSS_ID && !id.startsWith(`${RESOLVED_VIRTUAL_CSS_ID}?`)) {
+        return null;
+      }
       const contract = await ensureContract();
-      const allUtilities = new Set<string>(), allElements = new Set<string>();
-      for (const s of usedByFile.values()) for (const c of s) allUtilities.add(c);
-      for (const s of elementsByFile.values()) for (const e of s) allElements.add(e);
-      return emitContractCss(contract, {
+      const allUtilities = new Set<string>();
+      for (const set of usedByFile.values()) {
+        for (const cls of set) allUtilities.add(cls);
+      }
+      const allElements = new Set<string>();
+      for (const set of elementsByFile.values()) {
+        for (const el of set) allElements.add(el);
+      }
+      const emitted = emitContractCss(contract, {
         backend: options.backend ?? "tailwind-v4",
         usedUtilities: Array.from(allUtilities),
         usedElements: Array.from(allElements),
         scope: options.scope,
         treeShake: options.treeShake,
-      }).css;
+      });
+      return emitted.css;
     },
+
     async transform(code, id) {
       const cleanId = id.split("?")[0] ?? id;
-      if (cleanId.includes("node_modules") || !UI_FILE_RE.test(cleanId)) return null;
+      if (
+        cleanId.includes("node_modules") ||
+        !/\.(tsx|jsx|html|htm|astro|svelte|vue)$/i.test(cleanId)
+      ) {
+        return null;
+      }
       const contract = await ensureContract();
-      const res = transformSource(code, cleanId, contract, { devInstrumentation: options.devInstrumentation ?? isDev, cwd: rootDir });
+      const res = transformSource(code, cleanId, contract, {
+        devInstrumentation: options.devInstrumentation ?? isDev,
+        cwd: rootDir,
+      });
       usedByFile.set(cleanId, new Set(res.usedUtilities));
       elementsByFile.set(cleanId, new Set(res.usedElements));
-      if (res.staticFolds === 0 && res.dynamicLookups === 0 && res.instrumentedElements === 0) return null;
+
+      if (res.staticFolds === 0 && res.dynamicLookups === 0 && res.instrumentedElements === 0) {
+        return null;
+      }
       return { code: res.code, map: null };
     },
+
     handleHotUpdate(ctx) {
-      if (/(?:DESIGN\.md|theme\.css|kiku\.contract\.(?:ts|json))$/.test(ctx.file)) {
+      const f = ctx.file;
+      if (
+        f.endsWith("DESIGN.md") ||
+        f.endsWith("theme.css") ||
+        f.endsWith("kiku.contract.ts") ||
+        f.endsWith("kiku.contract.json")
+      ) {
         cachedContract = null;
         const mod = ctx.server?.moduleGraph?.getModuleById(RESOLVED_VIRTUAL_CSS_ID);
         if (mod) {

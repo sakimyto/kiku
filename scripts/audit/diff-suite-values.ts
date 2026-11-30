@@ -72,9 +72,10 @@ const GEN_ROLES = ["button", "card", "badge", "toolbar", "constructor", "toStrin
 // ---------- TSX family: the scanner's consumers ----------
 async function tsxSuite(env: Env, trees: { old: Tree; new: Tree }): Promise<Case[]> {
   const r = env.rng.fork();
-  const scanner = await trees.new.mod("src/jsx-scanner.ts");
-  const fastStatic = (s: string) => scanner.scanFastJsx(s) !== null;
-  const fastKiku = (s: string) => scanner.scanFastJsx(s, { collectKikuCalls: true }) !== null;
+  // The hand-written scanner only exists in trees that carry the 7b994a0 rewrite. Without it there is no fast path to tag.
+  const scanner = existsSync(join(env.root, "src/jsx-scanner.ts")) ? await trees.new.mod("src/jsx-scanner.ts") : null;
+  const fastStatic = (s: string): boolean | undefined => (scanner ? scanner.scanFastJsx(s) !== null : undefined);
+  const fastKiku = (s: string): boolean | undefined => (scanner ? scanner.scanFastJsx(s, { collectKikuCalls: true }) !== null : undefined);
   const ts = (await import(join(env.root, "node_modules/typescript/lib/typescript.js"))).default;
   const parses = (src: string, path: string) => !/\.(tsx|jsx|ts)$/.test(path) || (ts.createSourceFile(path, src, ts.ScriptTarget.Latest, false, path.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.TSX) as any).parseDiagnostics.length === 0;
   const genContract = { input: { roles: { button: { base: ["inline-flex", "p-2"], variants: { variant: { primary: ["bg-surface-accent"], ghost: ["bg-surface-canvas"] }, size: { md: ["px-4"], sm: ["px-2"] } }, defaultVariants: { size: "md" } }, card: { base: ["rounded-md", "p-4"] }, badge: { base: ["text-sm"], variants: { tone: { neutral: ["text-ink-secondary"] } } }, toolbar: { base: ["flex", "gap-2"] } } } };
@@ -85,7 +86,7 @@ async function tsxSuite(env: Env, trees: { old: Tree; new: Tree }): Promise<Case
   const corpus = corpusFiles(env, 400);
   for (const f of corpus) sources.push({ ...f, origin: "corpus" });
   for (let i = 0; i < n(env, 900); i++) sources.push({ path: `gen/G${i}.${r.pick(["tsx", "tsx", "tsx", "jsx", "ts"])}`, src: G.tsxFile(r, { roles: GEN_ROLES }), origin: "gen" });
-  const fastCorpus = corpus.filter((f) => fastStatic(f.src));
+  const fastCorpus = scanner ? corpus.filter((f) => fastStatic(f.src)) : corpus;
   for (let i = 0; i < n(env, 300) && fastCorpus.length; i++) { const f = r.pick(fastCorpus); sources.push({ path: `mut/${i}-${f.path.replace(/\//g, "_")}`, src: G.mutateTsx(r, f.src), origin: "corpus-mutant" }); }
   const fixtures = fixtureTsx(env).filter((f) => f.path.endsWith(".tsx"));
   for (let i = 0; i < n(env, 120); i++) { const f = r.pick(fixtures); sources.push({ path: `mutfx/${i}-${f.path.replace(/\//g, "_")}`, src: G.mutateTsx(r, f.src), origin: "fixture-mutant" }); }

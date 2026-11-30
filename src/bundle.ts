@@ -38,55 +38,94 @@ export interface StandaloneBundleResult {
 
 function buildFileEntry(filename: string, content: string): StandaloneBundleFile {
   const buf = Buffer.from(content, "utf8");
+  const digest = createHash("sha256").update(buf).digest("base64");
   return {
     filename,
     bytes: buf.length,
     gzipBytes: gzipSync(buf, { level: 9 }).length,
-    integrity: `sha256-${createHash("sha256").update(buf).digest("base64")}`,
+    integrity: `sha256-${digest}`,
     content,
   };
 }
 
 function buildBrowserThemeRuntimeScript(contract: CompiledContract): string {
+  const strategy = contract.visual.themeSwitchStrategy;
+  const themes = contract.visual.themes.map(String);
   return `(() => {
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  const strategy = ${JSON.stringify(contract.visual.themeSwitchStrategy)}, themes = ${JSON.stringify(contract.visual.themes.map(String))}, k = "kiku-theme";
-  const apply = (theme) => {
-    const r = theme === "system" ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
+  const strategy = ${JSON.stringify(strategy)};
+  const themes = ${JSON.stringify(themes)};
+  const storageKey = "kiku-theme";
+  function apply(theme) {
+    const resolved = theme === "system"
+      ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+      : theme;
     const el = document.documentElement;
     el.classList.remove("dark");
-    for (const t of themes) if (t !== "light" && t !== "dark") el.classList.remove("theme-" + t);
-    if (strategy === "data-theme") el.setAttribute("data-theme", r);
-    else {
-      if (strategy === "class" && r === "dark") el.classList.add("dark");
-      if (r !== "light" && r !== "dark") { el.classList.add("theme-" + r); el.setAttribute("data-theme", r); }
-      else el.removeAttribute("data-theme");
+    for (const t of themes) {
+      if (t !== "light" && t !== "dark") el.classList.remove("theme-" + t);
     }
-    el.style.colorScheme = r === "dark" ? "dark" : "light";
-    return r;
-  };
+    if (strategy === "data-theme") {
+      el.setAttribute("data-theme", resolved);
+    } else {
+      if (strategy === "class" && resolved === "dark") el.classList.add("dark");
+      if (resolved !== "light" && resolved !== "dark") {
+        el.classList.add("theme-" + resolved);
+        el.setAttribute("data-theme", resolved);
+      } else {
+        el.removeAttribute("data-theme");
+      }
+    }
+    el.style.colorScheme = resolved === "dark" ? "dark" : "light";
+    return resolved;
+  }
   window.kikuTheme = {
-    getTheme() { try { return localStorage.getItem(k) || "system"; } catch (_) { return "system"; } },
-    setTheme(next) { try { localStorage.setItem(k, next); } catch (_) {} return apply(next); },
-    toggle() { const el = document.documentElement; return this.setTheme(el.getAttribute("data-theme") === "dark" || el.classList.contains("dark") ? "light" : "dark"); },
+    getTheme() {
+      try { return localStorage.getItem(storageKey) || "system"; } catch (_) { return "system"; }
+    },
+    setTheme(next) {
+      try { localStorage.setItem(storageKey, next); } catch (_) {}
+      return apply(next);
+    },
+    toggle() {
+      const el = document.documentElement;
+      const isDark = el.getAttribute("data-theme") === "dark" || el.classList.contains("dark");
+      return this.setTheme(isDark ? "light" : "dark");
+    },
   };
 })();\n`;
 }
 
 /** Generate a zero-dependency CDN / static-host bundle (CSS, minified CSS, browser runtime, zero-FOUC theme init, DTCG tokens, SRI manifest). */
-export function generateStandaloneBundle(options: StandaloneBundleOptions): StandaloneBundleResult {
+export function generateStandaloneBundle(
+  options: StandaloneBundleOptions
+): StandaloneBundleResult {
   const { contract } = options;
-  const cssOpts = {
-    backend: "kiku-native" as const,
+  const unminCss = emitContractCss(contract, {
+    backend: "kiku-native",
     usedUtilities: options.usedUtilities,
     usedElements: options.usedElements,
+    minify: false,
     scope: options.scope,
     treeShake: options.treeShake,
     emitTypedProperties: options.emitTypedProperties,
-  };
-  const unminCss = emitContractCss(contract, { ...cssOpts, minify: false });
-  const minCss = emitContractCss(contract, { ...cssOpts, minify: true });
-  const themeInitJs = `${getThemeInitScript({ strategy: contract.visual.themeSwitchStrategy, defaultTheme: "system" })}\n`;
+  });
+  const minCss = emitContractCss(contract, {
+    backend: "kiku-native",
+    usedUtilities: options.usedUtilities,
+    usedElements: options.usedElements,
+    minify: true,
+    scope: options.scope,
+    treeShake: options.treeShake,
+    emitTypedProperties: options.emitTypedProperties,
+  });
+
+  const themeInitJs =
+    getThemeInitScript({
+      strategy: contract.visual.themeSwitchStrategy,
+      defaultTheme: "system",
+    }) + "\n";
+
   const runtimeJs = [
     "/* kiku v1.0.0 zero-dependency browser runtime (Web Components + Primitives + Theme API) */",
     buildBrowserThemeRuntimeScript(contract),
@@ -95,24 +134,36 @@ export function generateStandaloneBundle(options: StandaloneBundleOptions): Stan
     "",
   ].join("\n");
 
-  const assets: StandaloneBundleFile[] = [
+  const tokensJson = JSON.stringify(exportDtcgTokens(contract), null, 2) + "\n";
+
+  const assetFiles: StandaloneBundleFile[] = [
     buildFileEntry("kiku.css", unminCss.css),
     buildFileEntry("kiku.min.css", minCss.css),
     buildFileEntry("kiku-theme-init.js", themeInitJs),
     buildFileEntry("kiku-runtime.js", runtimeJs),
-    buildFileEntry("kiku.tokens.json", `${JSON.stringify(exportDtcgTokens(contract), null, 2)}\n`),
+    buildFileEntry("kiku.tokens.json", tokensJson),
   ];
 
-  const manifestJson = `${JSON.stringify({
+  const manifestPayload = {
     schema: "kiku.bundle.v1",
     version: "1.1.0",
     contractHash: contract.contractHash,
     themes: contract.visual.themes,
     themeSwitchStrategy: contract.visual.themeSwitchStrategy,
     treeShaken: minCss.treeShaken,
-    files: Object.fromEntries(assets.map((f) => [f.filename, { bytes: f.bytes, gzipBytes: f.gzipBytes, integrity: f.integrity }])),
-  }, null, 2)}\n`;
-  const allFiles = [...assets, buildFileEntry("kiku.manifest.json", manifestJson)];
+    files: Object.fromEntries(
+      assetFiles.map((f) => [
+        f.filename,
+        {
+          bytes: f.bytes,
+          gzipBytes: f.gzipBytes,
+          integrity: f.integrity,
+        },
+      ])
+    ),
+  };
+  const manifestJson = JSON.stringify(manifestPayload, null, 2) + "\n";
+  const allFiles = [...assetFiles, buildFileEntry("kiku.manifest.json", manifestJson)];
 
   const writtenFiles: string[] = [];
   if (options.write && options.outDir) {
@@ -124,5 +175,12 @@ export function generateStandaloneBundle(options: StandaloneBundleOptions): Stan
       writtenFiles.push(target);
     }
   }
-  return { contractHash: contract.contractHash, version: "1.1.0", files: allFiles, manifestJson, writtenFiles };
+
+  return {
+    contractHash: contract.contractHash,
+    version: "1.1.0",
+    files: allFiles,
+    manifestJson,
+    writtenFiles,
+  };
 }
