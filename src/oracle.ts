@@ -736,7 +736,7 @@ export class KikuOracleEngine {
       };
 
       let restoredWidgets: DiscoveredWidgetDto[] | undefined;
-      const restoreWidgetDocument = async (fresh: boolean): Promise<boolean> => {
+      const restoreWidgetDocument = async (fresh: boolean, widget: DiscoveredWidgetDto): Promise<boolean> => {
         const timeout = Math.max(1, Math.ceil(budgetMs - (performance.now() - probeStart)));
         const load = { waitUntil: "domcontentloaded" as const, timeout };
         try {
@@ -745,8 +745,12 @@ export class KikuOracleEngine {
           else await page.waitForLoadState("domcontentloaded", { timeout });
           if (page.url() !== widgetUrl) return false;
           await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-          const settleMs = options.targetSelector ? 0 : Math.min(600, budgetMs - (performance.now() - probeStart));
-          const discovery = await discover(true, settleMs);
+          let discovery = await discover(true);
+          // Wait for late-rendered content only on a missing widget's isolated retry.
+          if (fresh && discovery.url === widgetUrl && !options.targetSelector && !findRestoredWidget(widget, discovery.widgets)) {
+            const remainingMs = budgetMs - (performance.now() - probeStart);
+            if (remainingMs > 0) discovery = await discover(true, Math.min(600, remainingMs));
+          }
           if (discovery.url !== widgetUrl) return false;
           restoredWidgets = discovery.widgets;
           return true;
@@ -1045,7 +1049,7 @@ export class KikuOracleEngine {
             break;
           }
           if (replay || !(await onWidgetDocument())) {
-            if (!(await restoreWidgetDocument(replay))) {
+            if (!(await restoreWidgetDocument(replay, widget))) {
               partial = true;
               break;
             }
@@ -1053,7 +1057,8 @@ export class KikuOracleEngine {
           }
           const target = restoredWidgets ? findRestoredWidget(widget, restoredWidgets) : widget;
           if (!target) {
-            partial = true;
+            if (replay) partial = true;
+            else retry.set(widget, undefined);
             continue;
           }
           const pending: Parameters<typeof addFinding>[] = [];
