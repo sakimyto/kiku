@@ -81,10 +81,7 @@ export const BUGS: BugEntry[] = [
   R("BUG-43", "ed98b71", "3fee5a4", "KikuOracleEngine", "text clipped by -webkit-line-clamp or overflow:hidden never ELEMENT_OVERLAPs the following block"),
   R("BUG-44", "ed98b71", "3fee5a4", "KikuOracleEngine", "an in-flow <details> opened below the fold or under a fixed banner is never VIEWPORT_CLIPPING or OVERLAY_OCCLUDED"),
   R("BUG-45", "ed98b71", "3fee5a4", "KikuOracleEngine", "buttons, badges and pill links inside a card are never DEEP_CARD_NESTING"),
-  {
-    ...R("BUG-47", "ecd7cbf", "abc0d6e", "KikuOracleEngine", "a menu whose ArrowDown moves data-highlighted is never KEYBOARD_NAV_BROKEN, whatever static aria-selected/data-active item it has"),
-    live: "REGRESSED in 7b994a0: d0333f1 passes, current queries '[data-highlighted], [data-active], [aria-selected]' as one selector again",
-  },
+  R("BUG-47", "ecd7cbf", "abc0d6e", "KikuOracleEngine", "a menu whose ArrowDown moves data-highlighted is never KEYBOARD_NAV_BROKEN, whatever static aria-selected/data-active item it has"),
   R("BUG-48", "ed98b71", "3fee5a4", "kikuVitePlugin", "resolveId maps virtual:kiku.css?<any query> to the resolved virtual id"),
   {
     id: "BUG-07",

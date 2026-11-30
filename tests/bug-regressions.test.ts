@@ -1066,8 +1066,8 @@ bugTest(
       { runs: 6, seed: 4747 }
     );
   },
-  // Regressed: d0333f1 passes this property; the 7b994a0 rewrite went back to one combined querySelector.
-  { timeout: 180_000, failing: "browser-probe getMenuHighlightState picks the first of [data-highlighted], [data-active], [aria-selected] in DOM order" }
+  // The 7b994a0 rewrite broke this by going back to one combined querySelector; the restored d0333f1 probe passes.
+  { timeout: 180_000 }
 );
 const vs0 = (vs: any[]) => vs.some((v) => v.code === "KEYBOARD_NAV_BROKEN");
 
