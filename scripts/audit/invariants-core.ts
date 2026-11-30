@@ -18,6 +18,7 @@ import {
   exportFigmaVariablesJson,
   exportTailwindV4ThemeCss,
   generateAccessiblePalette,
+  generateContractDts,
   importDesignTokens,
   KIKU_PRESETS,
   oklchToRgba,
@@ -35,7 +36,7 @@ const STEP = QUICK ? 5 : 1;
 
 type Verdict = "deductive" | "exhaustive" | "tested" | "counterexample";
 const KNOWN_COUNTEREXAMPLES = new Set([
-  "C8-oklch-hue-range", "C10-parse-finite", "F2-sort-order-unrestricted", "K3-hash-covers-css-inputs",
+  "C4b-contrast-sound-all-pairs", "C8-oklch-hue-range", "C10-parse-finite", "F2-sort-order-unrestricted", "K3-hash-covers-css-inputs",
   "R1-dtcg-roundtrip-motion", "R2-figma-roundtrip-space-keys", "R3-tailwind-roundtrip-media", "R4-cssvars-roundtrip-media",
   "D3-diff-compatible-complete", "K2b-canonical-json-undefined", "R5-tailwind-import-roundtrip",
 ]);
@@ -195,6 +196,61 @@ function runColorFamily(): void {
   mustReject("hex-drops-low-nibble", cubeCheck(nibbleHex, coarse, { hex: true }).hexBad > 0);
 }
 
+// C4b/C4c: for every pair of opaque sRGB colors, the floored contrastRatio F meets a threshold T only if the real ratio
+// R does (C4b, soundness) and whenever it does (C4c, completeness). For a fixed darker luminance Yd the ratio
+// (Yl+0.05)/(Yd+0.05) increases with Yl, so only the two lighter luminances that bracket T*(Yd+0.05)-0.05 can be the
+// closest to T from below and from above. contrastRatio computes the same float expression (color.ts:30-35) and then
+// F = floor((R + 1e-12) * 100) / 100, so evaluating that formula on every bracketing pair covers all 2^48 pairs.
+// The float error of R is below 2e-14 here, far smaller than the gaps reported, and the test file re-checks the
+// minimal C4b pair with exact rational arithmetic.
+export function contrastThresholdSearch(lums: Float64Array, thresholds: readonly number[], floored: (r: number) => number) {
+  const ys = Float64Array.from(lums).sort();
+  const out: Record<string, { below: number; above: number; unsound: number; incomplete: number }> = {};
+  for (const T of thresholds) {
+    let below = Infinity, above = Infinity, unsound = 0, incomplete = 0;
+    for (let i = 0; i < ys.length; i++) {
+      const yd = ys[i]!;
+      const target = T * (yd + 0.05) - 0.05;
+      if (target > 1) break;
+      let lo = i, hi = ys.length;
+      while (lo < hi) { const mid = (lo + hi) >>> 1; if (ys[mid]! < target) lo = mid + 1; else hi = mid; }
+      for (const j of [lo - 1, lo]) {
+        if (j < i || j >= ys.length) continue;
+        const R = (ys[j]! + 0.05) / (yd + 0.05);
+        if (R < T) { below = Math.min(below, T - R); if (floored(R) >= T) unsound++; }
+        else { above = Math.min(above, R - T); if (floored(R) < T) incomplete++; }
+      }
+    }
+    out[String(T)] = { below, above, unsound, incomplete };
+  }
+  return out;
+}
+const LIB_FLOOR = (R: number) => Math.floor((R + 1e-12) * 100) / 100; // color.ts:35
+// The minimal C4b pairs found by the full search, one per threshold (lighter, darker). QUICK mode adds them to its
+// lattice so the counterexample reproduces there too.
+export const C4B_PAIRS = [["#89bb09", "#8212db", 3], ["#898cb8", "#3e2217", 4.5], ["#63d2ad", "#013740", 7]] as const;
+function runContrastPairFamily(): void {
+  const extra = QUICK ? C4B_PAIRS.flatMap(([l, d]) => [l, d]) : [];
+  const lums = new Float64Array((QUICK ? 52 ** 3 : 2 ** 24) + extra.length);
+  let k = 0;
+  for (let r = 0; r < 256; r += STEP) for (let g = 0; g < 256; g += STEP) for (let b = 0; b < 256; b += STEP) lums[k++] = relativeLuminance({ r, g, b, a: 1 });
+  for (const h of extra) lums[k++] = parseCssColor(h).relativeLuminance;
+  for (const [l, d, T] of C4B_PAIRS) console.log(`    C4b minimal pair T=${T}: contrastRatio(${l}, ${d}) = ${contrastRatio(parseCssColor(l).rgba, parseCssColor(d).rgba)}, float R = ${(parseCssColor(l).relativeLuminance + 0.05) / (parseCssColor(d).relativeLuminance + 0.05)}`);
+  const t0 = performance.now();
+  const res = contrastThresholdSearch(lums.subarray(0, k), THRESHOLDS, LIB_FLOOR);
+  const secs = ((performance.now() - t0) / 1000).toFixed(1);
+  const dom = `domain=all ${k}*(${k}+1)/2 unordered opaque pairs${QUICK ? " (QUICK lattice + 6 known colors)" : ""} in ${secs}s`;
+  const row = (T: number) => res[String(T)]!;
+  report("C4b-contrast-sound-all-pairs", "counterexample", THRESHOLDS.every((T) => row(T).unsound === 0),
+    `${dom}; darker colors with a sub-threshold partner reported as meeting T: ${THRESHOLDS.map((T) => `T=${T}: ${row(T).unsound} (nearest R below T by ${row(T).below.toExponential(3)})`).join("; ")}`);
+  report("C4c-contrast-complete-all-pairs", QUICK ? "tested" : "exhaustive", THRESHOLDS.every((T) => row(T).incomplete === 0),
+    `${dom}; pairs with R >= T reported below T: ${THRESHOLDS.map((T) => `T=${T}: ${row(T).incomplete} (nearest R above T by ${row(T).above.toExponential(3)})`).join("; ")}`);
+  // Broken variants: rounding is unsound (some pair lies within 0.005 below T); flooring without the nudge must still be
+  // complete on this domain, so the completeness checker is exercised with a floor that subtracts 0.01.
+  mustReject("contrast-round-not-floor(all-pairs)", THRESHOLDS.some((T) => contrastThresholdSearch(lums.subarray(0, k), [T], (R) => Number(R.toFixed(2)))[String(T)]!.unsound > 0));
+  mustReject("contrast-floor-minus-0.01(all-pairs)", THRESHOLDS.some((T) => contrastThresholdSearch(lums.subarray(0, k), [T], (R) => Math.floor(R * 100) / 100 - 0.01)[String(T)]!.incomplete > 0));
+}
+
 // ---------------------------------------------------------------------------
 // Family 2: parseCssColor totality over generated strings (counterexample family).
 // ---------------------------------------------------------------------------
@@ -275,53 +331,49 @@ function runSortFamily(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Family 4: contractHash coverage, cache staleness, diff completeness (one perturbation table).
+// Family 4: contractHash coverage and diff completeness (one perturbation table).
 // ---------------------------------------------------------------------------
-async function flushEmitCache(): Promise<void> {
-  const tiny = await parseContractBoundary({ contractInput: { layers: ["base"] } });
-  for (let i = 0; i < 130; i++) emitContractCss(tiny, { scope: `.kiku-flush-${i}` });
-}
-const ROLE_FOR_TABLE: ContractInput["roles"] = { tbl: { base: ["p-4", "rounded-md", "text-sm", "max-w-prose", "bg-surface-canvas", "motion-snap", "layer-modal"], ownedProperties: [] } };
+const TBL_ROLE = { base: ["p-4", "rounded-md", "text-sm", "max-w-prose", "bg-surface-canvas", "motion-snap", "layer-modal"], ownedProperties: [] };
+const TBL2_ROLE = { base: ["p-2"], ownedProperties: [] };
+const ROLE_FOR_TABLE: ContractInput["roles"] = { tbl: TBL_ROLE, tbl2: TBL2_ROLE };
 const BASE_INPUT: ContractInput = { roles: ROLE_FOR_TABLE, surfaces: { canvas: { light: "#ffffff", dark: "#000000", contrast: "#eeeeee" } }, inks: { primary: { light: "#111111", dark: "#fafafa", contrast: "#000000" } } };
 const PERTURBATIONS: ReadonlyArray<readonly [string, ContractInput, string?]> = [
   ["space", BASE_INPUT, "---\nspacing:\n  4: 20px\n---\n"],
   ["radius", BASE_INPUT, "---\nrounded:\n  md: 10px\n---\n"],
   ["typeScale", BASE_INPUT, "---\ntypography:\n  sm:\n    fontSize: 15px\n---\n"],
-  ["contrast", { ...BASE_INPUT, contrast: { normalTextMin: 7 } }],
+  ["contrast", { ...BASE_INPUT, contrast: { normalTextMin: 7, largeTextMin: 4.5, uiComponentMin: 4.5 } }],
   ["themes-order", { ...BASE_INPUT, surfaces: { canvas: { light: "#ffffff", contrast: "#eeeeee", dark: "#000000" } } }],
+  ["roles-order", { ...BASE_INPUT, roles: { tbl2: TBL2_ROLE, tbl: TBL_ROLE } }],
   ["surface-color", { ...BASE_INPUT, surfaces: { canvas: { light: "#fefefe", dark: "#000000", contrast: "#eeeeee" } } }],
   ["strategy", { ...BASE_INPUT, themeSwitchStrategy: "media" }],
   ["aesthetics", { ...BASE_INPUT, aesthetics: { maxProseLineWidthCh: 60 } }],
   ["motion-easing", { ...BASE_INPUT, motion: { tokens: { snap: { durationMs: 120, easing: [0.4, 0, 1, 1], properties: ["opacity"] } } } }],
   ["layers", { ...BASE_INPUT, layers: ["base", "modal", "popover"] }],
 ];
+const dtsBody = (c: CompiledContract) => generateContractDts(c).replace(/contractHash: \w+/, "");
 export async function perturbationTable(hashOf: (c: CompiledContract) => string) {
   const base = await parseContractBoundary({ contractInput: BASE_INPUT });
-  await flushEmitCache();
-  const baseCss = emitContractCss(base).css;
-  const rows: { field: string; hashChanged: boolean; cssChanged: boolean; cachedStale: boolean; diffListed: boolean }[] = [];
+  const baseCss = emitContractCss(base).css, baseDts = dtsBody(base);
+  const rows: { field: string; hashChanged: boolean; cssChanged: boolean; dtsChanged: boolean; diffListed: boolean }[] = [];
   for (const [field, input, md] of PERTURBATIONS) {
     const p = await parseContractBoundary({ contractInput: input, ...(md ? { designMdContent: md } : {}) });
-    await flushEmitCache();
-    emitContractCss(base);
-    const cached = emitContractCss(p).css;
-    await flushEmitCache();
-    const fresh = emitContractCss(p).css;
-    rows.push({ field, hashChanged: hashOf(p) !== hashOf(base), cssChanged: fresh !== baseCss, cachedStale: cached !== fresh, diffListed: diffContracts(base, p).changes.length > 0 });
+    rows.push({ field, hashChanged: hashOf(p) !== hashOf(base), cssChanged: emitContractCss(p).css !== baseCss, dtsChanged: dtsBody(p) !== baseDts, diffListed: diffContracts(base, p).changes.length > 0 });
   }
   return rows;
 }
 async function runHashFamily(): Promise<void> {
   const rows = await perturbationTable((c) => c.contractHash);
-  const holes = rows.filter((r) => r.cssChanged && !r.hashChanged).map((r) => r.field);
-  const stale = rows.filter((r) => r.cachedStale).map((r) => r.field);
-  for (const r of rows) console.log(`    field=${r.field.padEnd(14)} hashChanged=${r.hashChanged} cssChanged=${r.cssChanged} cachedCssStale=${r.cachedStale} diffListsChange=${r.diffListed}`);
-  report("K3-hash-covers-css-inputs", "counterexample", holes.length === 0 && stale.length === 0, `CSS changes but hash does not: [${holes.join(", ")}]; cache returned stale CSS for: [${stale.join(", ")}]`);
-  // Checker sanity: a hash over the whole visual+roles+motion+layers object covers every row.
+  const holes = rows.filter((r) => (r.cssChanged || r.dtsChanged) && !r.hashChanged).map((r) => `${r.field}${r.dtsChanged ? "(css+dts)" : "(css)"}`);
+  for (const r of rows) console.log(`    field=${r.field.padEnd(14)} hashChanged=${r.hashChanged} cssChanged=${r.cssChanged} dtsChanged=${r.dtsChanged} diffListsChange=${r.diffListed}`);
+  report("K3-hash-covers-css-inputs", "counterexample", holes.length === 0, `CSS or .d.ts changes but hash does not: [${holes.join(", ")}]`);
+  // Checker sanity: a hash over the whole visual+layers+motion+aesthetics+roles object covers every row.
   const { createHash } = await import("node:crypto");
   const full = (c: CompiledContract) => createHash("sha256").update(JSON.stringify([c.visual, c.layers, c.motion, c.aesthetics, c.roles])).digest("hex");
   const fixedRows = await perturbationTable(full);
-  console.log(`  ${"control:full-hash-has-no-holes".padEnd(32)} ${"".padEnd(14)} ${fixedRows.every((r) => !r.cssChanged || r.hashChanged) ? "ok" : "NOT-OK"}`);
+  const controlOk = fixedRows.every((r) => !(r.cssChanged || r.dtsChanged) || r.hashChanged);
+  console.log(`  ${"control:full-hash-has-no-holes".padEnd(32)} ${"".padEnd(14)} ${controlOk ? "ok" : "NOT-OK"}`);
+  if (!controlOk) exitCode = 1;
+  mustReject("hash-constant", (await perturbationTable(() => "x")).some((r) => (r.cssChanged || r.dtsChanged) && !r.hashChanged));
   const silent = rows.filter((r) => r.cssChanged && !r.diffListed).map((r) => r.field);
   report("D3-diff-compatible-complete", "counterexample", silent.length === 0, `CSS changes but diffContracts lists nothing (prints "No contract differences detected."): [${silent.join(", ")}]`);
 }
@@ -465,26 +517,27 @@ export function canonicalJsonFromSource(): (v: unknown) => string {
   const js = ts.transpile(decl.getText(sf), { target: ts.ScriptTarget.ES2022 });
   return new Function(`${js}\nreturn canonicalJson;`)() as (v: unknown) => string;
 }
-function runOldDocNumbers(): void {
+/** Reference numbers printed for docs/invariants/core.md (no pass/fail). */
+function runReferenceNumbers(): void {
   const lum = (h: string) => parseCssColor(h).relativeLuminance;
   const exact = (y1: number, y2: number) => (Math.max(y1, y2) + 0.05) / (Math.min(y1, y2) + 0.05);
   const y100 = relativeLuminance({ r: 100, g: 123, b: 125, a: 1 });
-  console.log(`  doc: rgb(100,123,125) Y=${y100.toFixed(5)} exact-vs-white=${exact(y100, 1).toFixed(5)} floored=${contrastRatio({ r: 100, g: 123, b: 125, a: 1 }, WHITE)}`);
+  console.log(`  ref: rgb(100,123,125) Y=${y100.toFixed(5)} exact-vs-white=${exact(y100, 1).toFixed(5)} floored=${contrastRatio({ r: 100, g: 123, b: 125, a: 1 }, WHITE)}`);
   const ystar = Math.sqrt(1.05 * 0.05) - 0.05;
-  console.log(`  doc: sqrt(21)=${Math.sqrt(21).toFixed(8)} Y*=${ystar.toFixed(8)} Y(#757575)=${lum("#757575").toFixed(5)} Y(#767676)=${lum("#767676").toFixed(5)} Y(#777777)=${lum("#777777").toFixed(5)}`);
-  console.log(`  doc: #777777 vs white floored=${contrastRatio(WHITE, parseCssColor("#777777").rgba)} rounded=${exact(1, lum("#777777")).toFixed(2)} vs black floored=${contrastRatio(BLACK, parseCssColor("#777777").rgba)} rounded=${exact(0, lum("#777777")).toFixed(2)}`);
-  console.log(`  doc: AAA band white>=7 iff Y<=${(1.05 / 7 - 0.05).toFixed(4)}, black>=7 iff Y>=${(7 * 0.05 - 0.05).toFixed(4)} (doc said lower edge 0.0929)`);
+  console.log(`  ref: sqrt(21)=${Math.sqrt(21).toFixed(8)} Y*=${ystar.toFixed(8)} Y(#757575)=${lum("#757575").toFixed(5)} Y(#767676)=${lum("#767676").toFixed(5)} Y(#777777)=${lum("#777777").toFixed(5)}`);
+  console.log(`  ref: #777777 vs white floored=${contrastRatio(WHITE, parseCssColor("#777777").rgba)} rounded=${exact(1, lum("#777777")).toFixed(2)} vs black floored=${contrastRatio(BLACK, parseCssColor("#777777").rgba)} rounded=${exact(0, lum("#777777")).toFixed(2)}`);
+  console.log(`  ref: AAA band white>=7 iff Y<=${(1.05 / 7 - 0.05).toFixed(4)}, black>=7 iff Y>=${(7 * 0.05 - 0.05).toFixed(4)}`);
   const t = 0.04045;
-  console.log(`  doc: f(0.04045-)=${(t / 12.92).toPrecision(12)} f(0.04045+)=${(((t + 0.055) / 1.055) ** 2.4).toPrecision(12)} jump=${(((t + 0.055) / 1.055) ** 2.4 - t / 12.92).toExponential(3)}`);
+  console.log(`  ref: f(0.04045-)=${(t / 12.92).toPrecision(12)} f(0.04045+)=${(((t + 0.055) / 1.055) ** 2.4).toPrecision(12)} jump=${(((t + 0.055) / 1.055) ** 2.4 - t / 12.92).toExponential(3)}`);
   let lat = 0;
   for (let r = 0; r < 256; r += 17) for (let g = 0; g < 256; g += 17) for (let b = 0; b < 256; b += 17) {
     const o = rgbaToOklch({ r, g, b, a: 1 }), back = oklchToRgba(o[0], o[1], o[2]);
     lat = Math.max(lat, Math.abs(back.r - r), Math.abs(back.g - g), Math.abs(back.b - b));
   }
-  console.log(`  doc: 16^3 lattice (step 17) roundtrip max error=${lat}`);
+  console.log(`  ref: 16^3 lattice (step 17) roundtrip max error=${lat}`);
   const L = (h: string) => parseCssColor(h).oklch[0];
   const p = generateAccessiblePalette({ brand: "#3366cc" });
-  console.log(`  doc: palette OKLCH L light canvas/card/subtle=${L(p.surfaces["canvas"]!["light"]!)}/${L(p.surfaces["card"]!["light"]!)}/${L(p.surfaces["subtle"]!["light"]!)} dark=${L(p.surfaces["canvas"]!["dark"]!)}/${L(p.surfaces["card"]!["dark"]!)}/${L(p.surfaces["subtle"]!["dark"]!)}`);
+  console.log(`  ref: palette OKLCH L light canvas/card/subtle=${L(p.surfaces["canvas"]!["light"]!)}/${L(p.surfaces["card"]!["light"]!)}/${L(p.surfaces["subtle"]!["light"]!)} dark=${L(p.surfaces["canvas"]!["dark"]!)}/${L(p.surfaces["card"]!["dark"]!)}/${L(p.surfaces["subtle"]!["dark"]!)}`);
 }
 
 // types.ts: VIOLATION_TO_INVARIANT inverts INVARIANT_TO_VIOLATIONS, which is only correct when every ViolationCode
@@ -515,6 +568,7 @@ async function runTypesFamily(): Promise<void> {
 async function main(): Promise<void> {
   console.log(`invariants-core ${QUICK ? "(QUICK)" : "(full)"} bun ${Bun.version}`);
   runColorFamily();
+  runContrastPairFamily();
   runParseFamily();
   runSortFamily();
   await runHashFamily();
@@ -524,7 +578,7 @@ async function main(): Promise<void> {
   await runTypesFamily();
   const cj = canonicalJsonFromSource();
   report("K2b-canonical-json-undefined", "counterexample", cj([undefined]) !== cj([]), `outside JSON values: canonicalJson([undefined]) = ${cj([undefined])} = canonicalJson([])`);
-  runOldDocNumbers();
+  runReferenceNumbers();
   console.log(exitCode === 0 ? "RESULT: all unlisted invariants hold, all known counterexamples reproduce" : "RESULT: FAILURE (see VIOLATED / KNOWN-CEX-GONE / NOT-REJECTED lines)");
   process.exit(exitCode);
 }

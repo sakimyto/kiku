@@ -2,24 +2,32 @@
 // Exhaustive checks (2^24 colors, class-order triples, palettes, round trips) live in
 // scripts/audit/invariants-core.ts. `test.failing` marks a counterexample on the current code:
 // the test passes while the bug exists and flips to a failure when the bug is fixed.
+// Verdicts and evidence for every test are listed in docs/invariants/core.md.
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import ts from "typescript";
 import {
   alphaComposite,
+  auditContractMatrix,
   contrastRatio,
   createKiku,
   diffContracts,
   kiku,
   emitContractCss,
   formatSourceClasses,
+  generateContractDts,
+  generateStandaloneBundle,
   generateContractJsonSchema,
   importDesignTokens,
   minifyCss,
   oklchDistance,
   parseContractBoundary,
   parseCssColor,
+  relativeLuminance,
   rgbaToOklch,
+  runDoctor,
   solveOklchForContrast,
   sortKikuClasses,
   transformSource,
@@ -63,12 +71,6 @@ async function forAllAsync<T>(gen: (rng: Rng) => T, predicate: (val: T) => Promi
 const byte = (r: Rng) => r.int(0, 255);
 const color = (r: Rng): RgbaColor => ({ r: byte(r), g: byte(r), b: byte(r), a: 1 });
 
-/** Evicts EMIT_CSS_CACHE (cleared once it holds 128 entries) so the next call computes fresh CSS. */
-async function flushEmitCache(): Promise<void> {
-  const tiny = await parseContractBoundary({ contractInput: { layers: ["base"] } });
-  for (let i = 0; i < 130; i++) emitContractCss(tiny, { scope: `.kiku-test-flush-${i}` });
-}
-
 /** Loads the non-exported canonicalJson from the exact source text of src/contract.ts. */
 function canonicalJsonFromSource(): (v: unknown) => string {
   const path = new URL("../src/contract.ts", import.meta.url).pathname;
@@ -83,6 +85,42 @@ const canonicalJson = canonicalJsonFromSource();
 const k3Role = { k3pad: { base: ["p-4"], ownedProperties: [] } };
 const k3a = await parseContractBoundary({ contractInput: { roles: k3Role } });
 const k3b = await parseContractBoundary({ contractInput: { roles: k3Role }, designMdContent: "---\nspacing:\n  4: 20px\n---\n" });
+const k3RadiusRole = { k3r: { base: ["rounded-md"], ownedProperties: [] } };
+const k3RadiusA = await parseContractBoundary({ contractInput: { roles: k3RadiusRole } });
+const k3RadiusB = await parseContractBoundary({ contractInput: { roles: k3RadiusRole }, designMdContent: "---\nrounded:\n  md: 10px\n---\n" });
+const k3TypeRole = { k3t: { base: ["text-sm"], ownedProperties: [] } };
+const k3TypeA = await parseContractBoundary({ contractInput: { roles: k3TypeRole } });
+const k3TypeB = await parseContractBoundary({ contractInput: { roles: k3TypeRole }, designMdContent: "---\ntypography:\n  sm:\n    fontSize: 15px\n---\n" });
+const themeOrderA: ContractInput = { surfaces: { canvas: { light: "#fff", sepia: "#eee", hc: "#000" } } };
+const themeOrderB: ContractInput = { surfaces: { canvas: { light: "#fff", hc: "#000", sepia: "#eee" } } };
+const k3ThemesA = await parseContractBoundary({ contractInput: themeOrderA });
+const k3ThemesB = await parseContractBoundary({ contractInput: themeOrderB });
+const roleOrderA: ContractInput = { roles: { a: { base: ["p-2"], ownedProperties: [] }, b: { base: ["p-4"], ownedProperties: [] } } };
+const roleOrderB: ContractInput = { roles: { b: { base: ["p-4"], ownedProperties: [] }, a: { base: ["p-2"], ownedProperties: [] } } };
+const k3RolesA = await parseContractBoundary({ contractInput: roleOrderA });
+const k3RolesB = await parseContractBoundary({ contractInput: roleOrderB });
+const k3ContrastRole = { k3c: { base: ["bg-surface-canvas", "text-ink-primary"], ownedProperties: [] } };
+const k3ContrastA = await parseContractBoundary({ contractInput: { roles: k3ContrastRole, surfaces: { canvas: "#ffffff" }, inks: { primary: "#767676" } } });
+const k3ContrastB = await parseContractBoundary({ contractInput: { roles: k3ContrastRole, surfaces: { canvas: "#ffffff" }, inks: { primary: "#767676" }, contrast: { normalTextMin: 7 } } });
+/** Writes `.kiku/kiku.d.ts` for contract A, rewrites kiku.contract.json to B, and asks runDoctor whether the .d.ts is fresh. */
+async function doctorAfterEdit(a: ContractInput, b: ContractInput): Promise<{ upToDate: boolean; written: string; regenerated: string }> {
+  const dir = mkdtempSync(join(tmpdir(), "kiku-inv-core-"));
+  try {
+    const contractPath = join(dir, "kiku.contract.json");
+    writeFileSync(contractPath, JSON.stringify(a));
+    mkdirSync(join(dir, ".kiku"));
+    const written = generateContractDts(await parseContractBoundary({ contractPath }));
+    writeFileSync(join(dir, ".kiku", "kiku.d.ts"), written);
+    writeFileSync(contractPath, JSON.stringify(b));
+    const report = await runDoctor({ cwd: dir });
+    return { upToDate: report.typegen.upToDate, written, regenerated: generateContractDts(await parseContractBoundary({ contractPath })) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const doctorRoleOrder = await doctorAfterEdit(roleOrderA, roleOrderB);
+const doctorThemeOrder = await doctorAfterEdit(themeOrderA, themeOrderB);
+const doctorInkAdded = await doctorAfterEdit(themeOrderA, { ...themeOrderA, inks: { primary: "#111" } });
 const proto = await parseContractBoundary({ contractInput: { roles: { x8: { base: ["p-constructor", "constructor:p-2", "text-constructor"], ownedProperties: [] } } } });
 const protoMotion = await parseContractBoundary({ contractInput: { roles: { x8m: { base: ["motion-constructor"], ownedProperties: [] } } } });
 const x2 = await parseContractBoundary({ contractInput: { roles: { x2alias: { base: ["p-2"], ownedProperties: [] } } } });
@@ -100,7 +138,7 @@ const imported = await importDesignTokens({ content: ":root { --color-bg: #fffff
 // color.ts
 // ---------------------------------------------------------------------------
 describe("color.ts invariants", () => {
-  // C13: alphaComposite returns channels in [0,255], alpha in [0,1]; a=1 gives fg, a=0 over opaque bg gives bg (color.ts:38-56).
+  // C13: alphaComposite returns channels in [0,255], alpha in [0,1]; a=1 gives fg, a=0 over opaque bg gives bg (color.ts:38-45).
   const compositeLaws = (fn: typeof alphaComposite) => (s: { fg: RgbaColor; bg: RgbaColor }) => {
     const o = fn(s.fg, s.bg);
     const inRange = [o.r, o.g, o.b].every((v) => Number.isInteger(v) && v >= 0 && v <= 255) && o.a >= 0 && o.a <= 1;
@@ -118,35 +156,75 @@ describe("color.ts invariants", () => {
     expect(() => forAll(compositeGen, compositeLaws(unclamped), { runs: 200 })).toThrow();
   });
 
-  // C10: parseCssColor never returns non-finite numbers. Counterexample: a 103-digit chroma overflows l^3 to
-  // +Infinity and m^3 to -Infinity in oklchToRgba, so r = Inf - Inf = NaN (color.ts:79-86).
+  // C10: parseCssColor never returns non-finite numbers. assertFinite (color.ts:251) accepts the finite chroma 8e102,
+  // then oklchToRgba cubes it to +Infinity and -Infinity (color.ts:88-90), r = Inf - Inf = NaN (color.ts:92), and
+  // clamp passes NaN through (color.ts:3-5, 13-18). Minimal on this tree: 103 digits, observed rgba.r = NaN.
   test.failing("C10 parseCssColor returns finite numbers for oklch(0.5 8e102 30)", () => {
     const c = parseCssColor(`oklch(0.5 8${"0".repeat(102)} 30)`);
     expect([c.rgba.r, c.rgba.g, c.rgba.b, c.relativeLuminance].every(Number.isFinite)).toBe(true);
   });
-  // C11: NormalizedColor.oklch[2] lies in [0,360). Counterexample: rounding to 2 decimals after the >=360 guard (color.ts:224).
+  // C11: NormalizedColor.oklch[2] lies in [0,360). The hue is wrapped into [0,360) (color.ts:244) and then rounded
+  // to 2 decimals (color.ts:256), so 359.999 is stored as 360.
   test.failing("C11 parseCssColor hue of oklch(0.5 0.1 359.999) stays below 360", () => {
     expect(parseCssColor("oklch(0.5 0.1 359.999)").oklch[2]).toBeLessThan(360);
   });
-  // C8: rgbaToOklch hue lies in [0,360). The 2^24 sweep finds 224 colors with H = 360, first rgb(48,1,21):
-  // the hue is rounded to 2 decimals after the >= 360 guard (color.ts:72).
+  // C8: rgbaToOklch hue lies in [0,360). The hue is wrapped by `if (H < 0) H += 360` (color.ts:68) and then rounded
+  // to 2 decimals (color.ts:74); the full 2^24 sweep in the audit script counts every color that lands on 360.
   test.failing("C8 rgbaToOklch hue of rgb(48,1,21) stays below 360", () => {
     expect(rgbaToOklch({ r: 48, g: 1, b: 21, a: 1 })[2]).toBeLessThan(360);
   });
-  // C12: NormalizedColor.oklch describes NormalizedColor.rgba. The oklch branch stores the requested
-  // coordinates, not the gamut-clamped color (color.ts:220-225). Consumers: static-check.ts:263, oracle.ts:99.
+  // C12: NormalizedColor.oklch describes NormalizedColor.rgba. The oklch branch stores the requested coordinates
+  // (color.ts:256), not those of the gamut-clamped rgba (color.ts:252). Observed: oklch [0.7,0.4,150] for rgb(0,214,0),
+  // whose own OKLCH is [0.7591,0.2583,142.5] (distance 0.1592).
   const outOfGamut = parseCssColor("oklch(0.7 0.4 150)");
   test.failing("C12 oklch field of oklch(0.7 0.4 150) matches its rgba", () => {
     expect(oklchDistance(outOfGamut.oklch, rgbaToOklch(outOfGamut.rgba))).toBeLessThan(0.01);
   });
-  // C14: COLOR_CACHE returns the cached object itself, so a caller mutating it corrupts later parses (color.ts:146-147).
+  // C14: a caller mutating a parsed color never changes a later parse. parseCssColor builds a fresh object on every
+  // call (color.ts:128-262 has no shared state), so this guards against a memoizing cache that hands out its entries.
   const aliasKey = "rgb( 7, 8, 9 )";
-  test.failing("C14 mutating a parsed color does not change the next parse of the same string", () => {
+  test("C14 mutating a parsed color does not change the next parse of the same string", () => {
     const first = parseCssColor(aliasKey);
     (first.rgba as { r: number }).r = 200;
     expect(parseCssColor(aliasKey).rgba.r).toBe(7);
   });
-  // C5/C6 deductive (color.ts:34): max/min selection makes the ratio symmetric and >= 1 for opaque colors.
+  // C4b: contrastRatio reports a ratio >= T only when the real ratio is >= T. The `+ 1e-12` before flooring (color.ts:35)
+  // lifts real ratios within 1e-12 below T to T. The full 2^48-pair search in the audit script finds such pairs at
+  // T = 3, 4.5 and 7; the minimal one at 4.5 is checked here with exact rational arithmetic, so float error cannot explain it.
+  const SCALE = 10n ** 40n;
+  /** floor(WCAG linear(c) * SCALE), exact: x^2.4 is the integer 5th root of x^12 scaled by SCALE^5. */
+  const linExact = (c: number): bigint => {
+    if (c <= 10) return (BigInt(c) * 100n * SCALE) / (255n * 1292n); // c/255 <= 0.04045: c/255/12.92
+    const p = BigInt(1000 * c + 14025), q = 269025n; // (c/255 + 0.055) / 1.055 = p / q
+    const n = (p ** 12n * SCALE ** 5n) / q ** 12n;
+    let x = 1n << BigInt(Math.ceil(n.toString(2).length / 5) + 1);
+    for (;;) { const y = (4n * x + n / x ** 4n) / 5n; if (y >= x) return x; x = y; }
+  };
+  /** Luminance * 10000 * SCALE, exact up to a few units. */
+  const lumExactWith = (kr: bigint) => (hex: string) => { const { r, g, b } = parseCssColor(hex).rgba; return kr * linExact(r) + 7152n * linExact(g) + 722n * linExact(b); };
+  /** Sign of real ratio minus T for T = tn / 10, as -1, 0 or 1. */
+  const exactRatioVsWith = (lum: (hex: string) => bigint) => (lighter: string, darker: string, tn: bigint) => {
+    const diff = 10n * (lum(lighter) + 500n * SCALE) - tn * (lum(darker) + 500n * SCALE);
+    return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+  };
+  const exactRatioVs = exactRatioVsWith(lumExactWith(2126n));
+  const oracleAgrees = (vs: typeof exactRatioVs) => (s: { a: RgbaColor; b: RgbaColor; tn: bigint }) => {
+    const hex = (c: RgbaColor) => `#${[c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+    const [hi, lo] = relativeLuminance(s.a) >= relativeLuminance(s.b) ? [s.a, s.b] : [s.b, s.a];
+    const R = (relativeLuminance(hi) + 0.05) / (relativeLuminance(lo) + 0.05), T = Number(s.tn) / 10;
+    return Math.abs(R - T) <= 1e-9 || vs(hex(hi), hex(lo), s.tn) === Math.sign(R - T);
+  };
+  // Pairs near a threshold, so the sign comparison is not decided by the ratio being far from T.
+  const nearGen = (r: Rng) => { const tn = r.pick([30n, 45n, 70n]); const b = color(r); const a = solveOklchForContrast(r.float(0, 360), r.float(0, 0.2), b, Number(tn) / 10, r.bool() ? "darker" : "lighter").rgba; return { a, b, tn }; };
+  test("C4b exact oracle agrees with the float ratio wherever they are more than 1e-9 apart", () => forAll(nearGen, oracleAgrees(exactRatioVs), { runs: 300 }));
+  test("C4b checker rejects an oracle with a wrong red coefficient", () =>
+    expect(() => forAll(nearGen, oracleAgrees(exactRatioVsWith(lumExactWith(2200n))), { runs: 300 })).toThrow());
+  test.failing("C4b contrastRatio(#898cb8, #3e2217) reports 4.5 only if the real ratio is at least 4.5", () => {
+    const reported = contrastRatio(parseCssColor("#898cb8").rgba, parseCssColor("#3e2217").rgba);
+    expect(reported < 4.5 || exactRatioVs("#898cb8", "#3e2217", 45n) >= 0).toBe(true);
+  });
+  // C5/C6 deductive (color.ts:29-35): for opaque fg no composite runs, max/min selection makes the ratio symmetric,
+  // and (Y+0.05)/(Y'+0.05) with Y,Y' in [0,1] lies in [1,21]; flooring keeps 1 and 21 exact.
   test("C5 contrastRatio symmetric and within [1,21] on opaque pairs", () =>
     forAll((r) => ({ a: color(r), b: color(r) }), ({ a, b }) => {
       const x = contrastRatio(a, b);
@@ -159,7 +237,7 @@ describe("color.ts invariants", () => {
 // ---------------------------------------------------------------------------
 describe("palette.ts invariants", () => {
   // P1: the reported ratio is the true (floored) contrast of the returned hex, and it meets the target
-  // unless the solver fell back to black/white (palette.ts:59-84).
+  // unless the solver fell back to black/white (palette.ts:60-90: bestRatio is only assigned a ratio >= target).
   type SolverCase = { hue: number; chroma: number; bg: RgbaColor; target: number; dir: "darker" | "lighter" };
   const solverGen = (r: Rng): SolverCase => ({ hue: r.float(0, 360), chroma: r.float(0, 0.4), bg: color(r), target: r.float(1, 21), dir: r.bool() ? "darker" : "lighter" });
   const solverPost = (solve: typeof solveOklchForContrast) => (s: SolverCase) => {
@@ -201,7 +279,7 @@ const sortedDeep = (v: unknown): unknown =>
   Array.isArray(v) ? v.map(sortedDeep) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortedDeep((v as Record<string, unknown>)[k])])) : v;
 
 describe("contract.ts invariants", () => {
-  // K1: canonicalJson is invariant under key insertion order (contract.ts:106 sorts keys by code unit at every level).
+  // K1: canonicalJson is invariant under key insertion order (contract.ts:241 sorts keys by code unit at every level).
   const orderInvariant = (fn: (v: unknown) => string) => (s: { v: Json; seed: number }) => fn(s.v) === fn(shuffleKeys(s.v, new Rng(s.seed)));
   const orderGen = (r: Rng) => ({ v: genJson(r), seed: r.int(1, 1e9) });
   test("K1 canonicalJson is key-order invariant", () => forAll(orderGen, orderInvariant(canonicalJson), { runs: 3000 }));
@@ -212,10 +290,11 @@ describe("contract.ts invariants", () => {
   test("K2 JSON.parse inverts canonicalJson on JSON values", () => forAll((r) => genJson(r), leftInverse(canonicalJson), { runs: 3000 }));
   test("K2 checker rejects a case-folding serializer", () =>
     expect(() => forAll((r) => genJson(r), leftInverse((v) => canonicalJson(v).toLowerCase()), { runs: 3000 })).toThrow());
-  // K2b: outside JSON values, `undefined` array members are dropped, so [undefined] and [] collide (contract.ts:103-104).
+  // K2b: outside JSON values, an `undefined` array member serializes to nothing (JSON.stringify(undefined) is
+  // undefined, joined as ""), so [undefined] and [] collide (contract.ts:238-239). ContractInput from JSON cannot hold it.
   test.failing("K2b canonicalJson distinguishes [undefined] from []", () => expect(canonicalJson([undefined])).not.toBe(canonicalJson([])));
 
-  // K4: after parseContractBoundary every color token has an entry for every theme (contract.ts:418-428).
+  // K4: after parseContractBoundary every color token has an entry for every theme (contract.ts:849-861).
   const themeFilled = (c: CompiledContract) =>
     [c.visual.surfaces, c.visual.inks, c.visual.borders].every((t) => Object.values(t).every((m) => c.visual.themes.every((th) => m[th] !== undefined)));
   const contractGen = (r: Rng): ContractInput => {
@@ -230,12 +309,80 @@ describe("contract.ts invariants", () => {
     expect(themeFilled(broken)).toBe(false);
   });
 
-  // K3: contractHash covers every field the emitted CSS reads. Counterexample: spacing from DESIGN.md is not
-  // hashed (contract.ts:487-492), so EMIT_CSS_CACHE (compiler.ts:623-625) serves the old CSS.
-  test.failing("K3 contracts with different spacing have different hashes", () => expect(k3b.contractHash).not.toBe(k3a.contractHash));
-  test.failing("K3 emitContractCss reflects the new spacing after the old contract was emitted", () => {
+  // K3: equal contractHash implies equal emitted CSS and equal generated .d.ts (ignoring the hash comment line). The hash
+  // is sha256 of canonicalJson({ sorted themes, defaultTheme if "dark", themeSwitchStrategy, surfaces, inks, borders,
+  // layers, motion, aesthetics, interactions, roles }) (contract.ts:999-1012). It omits visual.space, visual.radius,
+  // visual.typeScale and visual.contrast, and canonicalJson sorts keys while emitContractCss and generateContractDts
+  // iterate surfaces, inks, borders, motion tokens, roles, variants and themes in insertion order (typegen.ts:13-30).
+  // Each pair below is a minimal counterexample: identical hash, different output.
+  const dtsBody = (c: CompiledContract) => generateContractDts(c).replace(/contractHash: \w+/, "");
+  const sameHashSameOutput = (a: CompiledContract, b: CompiledContract) =>
+    a.contractHash !== b.contractHash || (emitContractCss(a).css === emitContractCss(b).css && dtsBody(a) === dtsBody(b));
+  test.failing("K3 equal hash implies equal output: DESIGN.md spacing 4 = 20px", () => expect(sameHashSameOutput(k3a, k3b)).toBe(true));
+  test.failing("K3 equal hash implies equal output: DESIGN.md rounded md = 10px", () => expect(sameHashSameOutput(k3RadiusA, k3RadiusB)).toBe(true));
+  test.failing("K3 equal hash implies equal output: DESIGN.md typography sm = 15px", () => expect(sameHashSameOutput(k3TypeA, k3TypeB)).toBe(true));
+  test.failing("K3 equal hash implies equal output: two roles listed in the other order", () => expect(sameHashSameOutput(k3RolesA, k3RolesB)).toBe(true));
+  test.failing("K3 equal hash implies equal output: themes listed in the other order", () => expect(sameHashSameOutput(k3ThemesA, k3ThemesB)).toBe(true));
+  // K3e: a bundle manifest identifies its CSS: equal manifest contractHash implies equal kiku.css integrity (bundle.ts:147-160).
+  test.failing("K3e equal bundle manifest contractHash implies equal kiku.css", () => {
+    const m = (c: CompiledContract) => JSON.parse(generateStandaloneBundle({ contract: c }).manifestJson) as { contractHash: string; files: Record<string, { integrity: string }> };
+    const [a, b] = [m(k3a), m(k3b)];
+    expect(a.contractHash !== b.contractHash || a.files["kiku.css"]!.integrity === b.files["kiku.css"]!.integrity).toBe(true);
+  });
+  // K3d: runDoctor calls .kiku/kiku.d.ts up to date exactly when `kiku typegen` would write the same file. It checks only
+  // that the file contains `contractHash: <hash>` (doctor.ts:259-261), so each K3 hole that reaches the .d.ts makes it
+  // call a stale file fresh. The control (an added ink, which the hash covers) shows the check works otherwise.
+  const doctorTruthful = (d: { upToDate: boolean; written: string; regenerated: string }) => d.upToDate === (d.regenerated === d.written);
+  test.failing("K3d doctor is truthful about .d.ts freshness after two roles are reordered", () => expect(doctorTruthful(doctorRoleOrder)).toBe(true));
+  test.failing("K3d doctor is truthful about .d.ts freshness after the themes are reordered", () => expect(doctorTruthful(doctorThemeOrder)).toBe(true));
+  test("K3d control: doctor is truthful about .d.ts freshness after an ink is added", () => {
+    expect(doctorTruthful(doctorInkAdded)).toBe(true);
+    expect(doctorInkAdded.upToDate).toBe(false);
+  });
+  // K3c: equal contractHash implies an equal audit verdict. The contrast thresholds are outside the hash (see K3), and
+  // auditContractMatrix reads them, so `kiku doctor` reports one `contract.hash` with two verdicts. Minimal pair: ink
+  // #767676 on #ffffff (4.54:1) with normalTextMin 4.5 versus 7. The thresholds change no CSS and no .d.ts (first test),
+  // so this hole is not a K3 counterexample.
+  test("K3c contrast thresholds change neither the CSS nor the .d.ts", () => {
+    expect(emitContractCss(k3ContrastB).css).toBe(emitContractCss(k3ContrastA).css);
+    expect(dtsBody(k3ContrastB)).toBe(dtsBody(k3ContrastA));
+  });
+  test.failing("K3c equal hash implies an equal audit verdict", () => {
+    const failing = (c: CompiledContract) => auditContractMatrix(c).failingRoles.length;
+    expect(k3ContrastA.contractHash !== k3ContrastB.contractHash || failing(k3ContrastA) === failing(k3ContrastB)).toBe(true);
+  });
+  // K3b: emitContractCss reflects the contract it is given, even after a contract with the same hash was emitted.
+  // emitContractCss keeps no state between calls (compiler.ts:1504 onward), so the K3 hole cannot serve stale CSS here.
+  test("K3b emitContractCss reflects the new spacing after the old contract was emitted", () => {
     emitContractCss(k3a);
     expect(emitContractCss(k3b).css).toContain("padding: 20px;");
+  });
+  // K5: contractHash does not depend on the key order of the contract input when every color token has a "light"
+  // entry. Theme order is canonicalized for the hash (sorted theme list and canonicalJson, contract.ts:999-1000); the
+  // generator is K4's with "light" forced into every token: 1-4 themes, 4 tokens, every key level shuffled.
+  const k5Gen = (r: Rng) => {
+    const input = contractGen(r);
+    const withLight = (m: Record<string, string>) => ({ light: "#808080", ...m });
+    for (const table of [input.surfaces, input.inks, input.borders] as Record<string, Record<string, string>>[]) for (const k of Object.keys(table)) table[k] = withLight(table[k]!);
+    return { input, seed: r.int(1, 1e9) };
+  };
+  const k5Holds = (hashOf: (c: CompiledContract, input: ContractInput) => string) => async (s: { input: ContractInput; seed: number }) => {
+    const shuffled = shuffleKeys(s.input as Json, new Rng(s.seed)) as ContractInput;
+    const [a, b] = await Promise.all([parseContractBoundary({ contractInput: s.input }), parseContractBoundary({ contractInput: shuffled })]);
+    return hashOf(a, s.input) === hashOf(b, shuffled);
+  };
+  test("K5 contractHash is invariant under key order of the contract input", () => forAllAsync(k5Gen, k5Holds((c) => c.contractHash), { runs: 60 }));
+  test("K5 checker rejects a hash over JSON.stringify of the input", async () => {
+    await expect(forAllAsync(k5Gen, k5Holds((_, input) => JSON.stringify(input)), { runs: 60 })).rejects.toThrow();
+  });
+  // K5b: without a "light" entry the missing light value is filled from the first-listed entry
+  // (`entries["light"] ?? Object.values(entries)[0]`, contract.ts:852), so key order changes the compiled contract,
+  // its hash and the default theme's CSS. Observed: { dark: "#000", hc: "#fff" } gives a light canvas of #000,
+  // { hc: "#fff", dark: "#000" } gives #fff.
+  test.failing("K5b reordering the keys of a token without a light entry keeps the light color", async () => {
+    const a = await parseContractBoundary({ contractInput: { surfaces: { canvas: { dark: "#000", hc: "#fff" } } } });
+    const b = await parseContractBoundary({ contractInput: { surfaces: { canvas: { hc: "#fff", dark: "#000" } } } });
+    expect(b.visual.surfaces["canvas"]!["light"]!.raw).toBe(a.visual.surfaces["canvas"]!["light"]!.raw);
   });
 });
 
@@ -295,7 +442,8 @@ describe("compiler.ts invariants", () => {
   test("X6b tree-shaken CSS is a (context, single selector, declaration) subset of full CSS", () => forAll(shakeGen, subsetHolds(realShake), { runs: 150 }));
   test("X6b checker rejects a shaker that adds one declaration", () =>
     expect(() => forAll(shakeGen, subsetHolds((s) => `${realShake(s)}\n.k-x {\n  color: red;\n}\n`), { runs: 5 })).toThrow());
-  // X6a: rule texts are not a subset, because grouped selectors (compiler.ts:654-672) depend on the active set.
+  // X6a: rule texts are not a subset, because grouped selector lists depend on the active widget set (compiler.ts:1568-1576):
+  // the full CSS writes "kiku-dialog, kiku-popover, ... {", the shaken CSS writes "kiku-dialog {".
   test.failing("X6a every tree-shaken rule text appears verbatim in the full CSS", () => {
     const full = emitContractCss(subsetContract, { scope: ".x6a" }).css;
     const shaken = emitContractCss(subsetContract, { scope: ".x6a", treeShake: true, usedUtilities: ["k-dialog-panel"] }).css;
@@ -303,12 +451,14 @@ describe("compiler.ts invariants", () => {
     expect(shaken).toContain("kiku-dialog {\n  display: inline-block;\n}");
   });
 
-  // X5 (deductive): emitContractCss reads no clock, randomness or environment, only (contract, options) and
-  // module constants (compiler.ts:607-734), so it is deterministic. This is a smoke check, not a property test.
-  test("X5 smoke: emitContractCss deterministic across a cache flush", async () => {
+  // X5 (deductive): emitContractCss (compiler.ts:1504 onward) and its helpers read no clock, randomness, environment
+  // or module-level mutable state, only (contract, options) and constant tables; compiler.ts has no Date, Math.random,
+  // process.env or cache map. So it is deterministic. This is a smoke check, not a property test.
+  test("X5 smoke: emitContractCss deterministic across calls with other contracts in between", () => {
     const opts = { backend: "kiku-native" as const, usedUtilities: UTILS, minify: true };
     const a = emitContractCss(subsetContract, opts).css;
-    await flushEmitCache();
+    emitContractCss(k3b, opts);
+    emitContractCss(foldContract);
     expect(emitContractCss(subsetContract, opts).css).toBe(a);
   });
 
@@ -330,11 +480,13 @@ describe("compiler.ts invariants", () => {
   test("X7 checker rejects a minifier that deletes every space (.dark .k-x -> .dark.k-x)", () =>
     expect(() => forAll(minGen, minLaws((c) => minifyCss(c).replace(/ /g, "")), { runs: 5 })).toThrow());
   test("X7 checker rejects a non-idempotent minifier", () => expect(() => forAll(minGen, minLaws((c) => minifyCss(c).replace(";", ";;")), { runs: 3 })).toThrow());
-  // X7b: a literal placeholder in the input is replaced by the first protected string (compiler.ts:388,395).
+  // X7b: a literal placeholder in the input is replaced by the first protected string (compiler.ts:1148-1151, 1162).
   test.failing("X7b minifyCss keeps a literal __KIKU_STR_0__ token", () => expect(minifyCss('a{content:"x";b:__KIKU_STR_0__}')).toContain("__KIKU_STR_0__"));
 
-  // X8: compiler lookup tables are consulted for own keys only. Counterexample: `in`/[] lookups reach
-  // Object.prototype (compiler.ts:188, 239, 243, 277, 295).
+  // X8: compiler lookup tables are consulted for own keys only. Counterexample: `in`/[] lookups reach Object.prototype:
+  // space (compiler.ts:76), radius (242, 249, 256), motion (271-274), typeScale (466), breakpoints (961-962).
+  // Observed: "padding: function Object() { [native code] }px;", "font-size: undefinedpx;", and for
+  // motion-constructor a TypeError "undefined is not an object (evaluating 'm.properties.join')".
   test.failing("X8 emitted CSS never contains Object.prototype values", () => {
     const css = emitContractCss(proto).css;
     expect(css).not.toContain("[native code]");
@@ -342,16 +494,17 @@ describe("compiler.ts invariants", () => {
   });
   test.failing("X8 motion-constructor does not crash emitContractCss", () => expect(() => emitContractCss(protoMotion)).not.toThrow());
 
-  // X2: EMIT_CSS_CACHE returns the cached result object; mutating it changes later results (compiler.ts:624-625).
-  test.failing("X2 mutating a returned EmitCssResult does not change the next result", () => {
+  // X2: mutating a returned EmitCssResult never changes a later result. emitContractCss builds a new result per call
+  // (see X5); this guards against a result cache that hands out its entries.
+  test("X2 mutating a returned EmitCssResult does not change the next result", () => {
     (emitContractCss(x2).layerOrder as string[]).push("injected");
     expect(emitContractCss(x2).layerOrder).not.toContain("injected");
   });
-  // X4: DECL_CACHE is keyed by the contract object, so a contract mutated after compile keeps stale declarations (compiler.ts:205-217).
-  test.failing("X4 a contract mutated after compile emits its new spacing", async () => {
+  // X4: a contract mutated after it was emitted emits its new values. resolveSpaceDecl reads contract.visual.space on
+  // every call (compiler.ts:76-77); this guards against a declaration cache keyed by the contract object.
+  test("X4 a contract mutated after compile emits its new spacing", () => {
     emitContractCss(x4);
     (x4.visual.space as Record<string, number>)["4"] = 99;
-    await flushEmitCache();
     expect(emitContractCss(x4).css).toContain("padding: 99px;");
   });
 
@@ -378,13 +531,15 @@ describe("compiler.ts invariants", () => {
   test("X9 checker rejects a runtime that ignores defaultVariants", async () => {
     await expect(forAllAsync(foldGen, foldEq(() => __kikuLookup as never), { runs: 80 })).rejects.toThrow();
   });
-  // X9b: with an empty-string variant value the fold emits "k-btn--variant-" but the runtime skips falsy values (ui.ts:33).
+  // X9b: with an empty-string variant value the fold emits "k-button k-button--variant-" (compiler.ts:1948-1950) but
+  // the runtime skips falsy values (ui.ts:35) and returns "k-button".
   test.failing("X9b fold of kiku(\"button\", { variant: \"\" }) equals createKiku", () => {
     const code = transformSource(`const x = kiku("button", { variant: "" });`, "f.ts", foldContract).code;
     expect(JSON.parse(code.match(/^const x = (".*");$/)![1]!)).toBe(createKiku({ roles: foldRoles })("button", { variant: "" } as never));
   });
   // X10: the same call yields the same classes whether its variant argument is a literal or a variable.
-  // The dynamic rewrite calls __kikuLookup, which never applies defaultVariants (compiler.ts:913, ui.ts:24-40).
+  // The dynamic rewrite calls __kikuLookup (compiler.ts:1960-1966), which never applies defaultVariants (ui.ts:28-41).
+  // Observed: literal "k-button k-button--variant-primary", dynamic "k-button".
   test.failing("X10 kiku(\"button\", {}) and kiku(\"button\", v) with v = {} give the same classes", () => {
     const lit = transformSource(`const x = kiku("button", {});`, "f.ts", foldContract).code;
     const dyn = transformSource(`const v = {};\nconst x = kiku("button", v);`, "f.ts", foldContract).code;
@@ -395,23 +550,24 @@ describe("compiler.ts invariants", () => {
   });
 });
 
-describe("compiler.ts invariants (cache key, fold oracles)", () => {
-  // X12: the EMIT_CSS_CACHE key joins usedUtilities with " " (compiler.ts:623), so ["k-button k-input"] and
-  // ["k-button", "k-input"] share a key though tree shaking treats them differently.
-  test.failing("X12 usedUtilities [\"k-button k-input\"] is not served the CSS of [\"k-button\", \"k-input\"]", async () => {
-    await flushEmitCache();
+describe("compiler.ts invariants (argument identity, fold oracles)", () => {
+  // X12: emitContractCss(c, { usedUtilities: ["k-button k-input"] }) does not depend on an earlier call with
+  // ["k-button", "k-input"]. No state is kept between calls (see X5); this guards against a cache key that joins the
+  // list with " " and so collides on these two arguments.
+  test("X12 usedUtilities [\"k-button k-input\"] is not served the CSS of [\"k-button\", \"k-input\"]", () => {
     const fresh = emitContractCss(x12, { treeShake: true, usedUtilities: ["k-button k-input"] }).css;
-    await flushEmitCache();
     emitContractCss(x12, { treeShake: true, usedUtilities: ["k-button", "k-input"] });
     expect(emitContractCss(x12, { treeShake: true, usedUtilities: ["k-button k-input"] }).css).toBe(fresh);
   });
-  // X9c: with `extends`, the fold reads the merged roles but createKiku reads only the child's own roles (ui.ts:59).
+  // X9c: with `extends`, the fold reads the merged roles (compiler.ts:1944) but createKiku reads only the input's own
+  // roles (ui.ts:62, 74). Observed: fold "k-btn k-btn--size-md", runtime "k-btn".
   test.failing("X9c fold equals createKiku for a role whose defaultVariants come from extends", () => {
     const code = transformSource(`const x = kiku("btn", {});`, "f.ts", extendsContract).code;
     expect(JSON.parse(code.match(/^const x = (".*");$/)![1]!)).toBe(createKiku(extendsInput as never)("btn", {}));
   });
   // X10b: with the stock `kiku` export as the runtime, folding a literal call adds defaultVariants that the
-  // untransformed program never applies (ui.ts:42-54 delegates to __kikuLookup).
+  // untransformed program never applies (ui.ts:43-57 delegates to __kikuLookup). Observed: "k-button k-button--variant-primary"
+  // versus "k-button".
   test.failing("X10b fold of kiku(\"button\", {}) equals the stock kiku export", () => {
     const code = transformSource(`const x = kiku("button", {});`, "f.ts", foldContract).code;
     expect(JSON.parse(code.match(/^const x = (".*");$/)![1]!)).toBe(kiku("button", {}));
@@ -439,14 +595,16 @@ describe("format-classes.ts invariants", () => {
     }).join(" ");
     expect(() => forAll(tokGen, sortLaws(broken), { runs: 2000 })).toThrow();
   });
-  // F2: unrestricted, a variant named after an Object.prototype key makes VARIANT_ORDER[first] a function
-  // (format-classes.ts:66), the subtraction yields NaN, and the comparator stops being transitive.
+  // F2: unrestricted, a variant named after an Object.prototype key passes `first in VARIANT_ORDER` and ranks as a
+  // function (format-classes.ts:123), the rank subtraction yields NaN (format-classes.ts:166), and the output depends
+  // on input order. Observed: "sm:p-2 active:p-2 constructor:p-2" versus "constructor:p-2 sm:p-2 active:p-2" reversed.
   test.failing("F2 sort output does not depend on input order with a constructor: variant", () => {
     const toks = ["sm:p-2", "active:p-2", "constructor:p-2"];
     expect(sortKikuClasses(toks.join(" "))).toBe(sortKikuClasses([...toks].reverse().join(" ")));
   });
-  // F4: the single-token fast path splits on " \t\n" only, the general path on /\s+/ (format-classes.ts:88-92).
-  test.failing("F4 classes separated by a form feed are sorted like space-separated ones", () => expect(sortKikuClasses("p-2\fflex")).toBe(sortKikuClasses("p-2 flex")));
+  // F4 (deductive): every whitespace separator is treated alike, because sortKikuClasses splits on /\s+/
+  // (format-classes.ts:142) and \f, \v, U+00A0 and the other ECMAScript WhiteSpace code points are all in \s.
+  test("F4 classes separated by a form feed are sorted like space-separated ones", () => expect(sortKikuClasses("p-2\fflex")).toBe(sortKikuClasses("p-2 flex")));
   // F6: formatSourceClasses is idempotent.
   test("F6 formatSourceClasses idempotent on generated JSX", () => forAll((r) => {
     const attrs = Array.from({ length: r.int(1, 4) }, () => `<div className="${tokGen(r).join(" ")}" />`);
@@ -494,10 +652,12 @@ describe("contract-diff.ts, schema.ts, importer.ts invariants", () => {
     await expect(forAllAsync(pairGen, mirrorHolds(lossy), { runs: 60 })).rejects.toThrow();
   });
   // D3: compatible=true means no consumer-visible change. Counterexample: switching the theme strategy changes how
-  // dark mode is selected but produces no change entry (contract-diff.ts:87-157).
+  // dark mode is selected but produces no change entry: diffContracts (contract-diff.ts:184-437) never reads
+  // visual.themeSwitchStrategy. Observed: 0 changes, compatible=true, for themeSwitchStrategy "class" versus "media".
   test.failing("D3 a themeSwitchStrategy change is reported by diffContracts", () => expect(diffContracts(cls, med).changes.length).toBeGreaterThan(0));
 
-  // S1: the contract JSON schema (additionalProperties: false) accepts every ContractInput key. Counterexample: defaultTheme.
+  // S1: the contract JSON schema (additionalProperties: false) accepts every ContractInput key. Counterexample: defaultTheme
+  // is a ContractInput key (types.ts) but not a schema property, so an editor using the schema flags a valid contract.
   const typesPath = new URL("../src/types.ts", import.meta.url).pathname;
   const typesSf = ts.createSourceFile(typesPath, readFileSync(typesPath, "utf8"), ts.ScriptTarget.Latest, true);
   const ci = typesSf.statements.find((s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === "ContractInput");
@@ -505,7 +665,8 @@ describe("contract-diff.ts, schema.ts, importer.ts invariants", () => {
   const inputKeys = ci.members.map((m) => m.name?.getText(typesSf).replace(/^"|"$/g, "") ?? "");
   const schemaKeys = Object.keys((generateContractJsonSchema() as { properties: Record<string, unknown> }).properties);
   test.failing("S1 contract schema lists every ContractInput key", () => expect(inputKeys.filter((k) => !schemaKeys.includes(k))).toEqual([]));
-  // S2: the $schema URL the importer writes is the $id of the schema kiku generates (importer.ts:420, schema.ts:7).
+  // S2: the $schema URL the importer writes is the $id of the schema kiku generates. Observed: importer.ts:856 writes
+  // https://kiku-ui.dev/..., schema.ts:15 declares https://kiku.dev/....
   test.failing("S2 importer $schema equals generateContractJsonSchema().$id", () =>
     expect(imported.contractInput.$schema).toBe((generateContractJsonSchema() as { $id: string }).$id));
 });
