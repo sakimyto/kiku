@@ -52,7 +52,7 @@ const PAGES: Page[] = [fixturePage("broken-app"), fixturePage("clean-app"), fixt
 const pageHtml = new Map<string, string>();
 const scripts = new Map<string, string>();
 let server: ReturnType<typeof Bun.serve> | null = null;
-function serve(): string {
+export function serve(): string {
   server ??= Bun.serve({ port: 0, fetch(req) {
     const u = new URL(req.url);
     if (req.method === "POST") return Response.json({ ok: true });
@@ -331,7 +331,7 @@ const SNAP = () => {
 
 const actLabel = (a: Act) => (a.k === "key" ? a.key : a.k === "type" ? `type ${a.text}` : a.k === "sel" ? `click ${a.sel}` : a.k === "click" || a.k === "hover" ? `${a.k} #${a.n}` : a.k === "api" ? `api ${a.n}/${a.m}` : a.k);
 
-async function elementsTrace(t: Tree, url: string, acts: readonly Act[]): Promise<unknown> {
+export async function elementsTrace(t: Tree, url: string, acts: readonly Act[]): Promise<unknown> {
   const browser = await (await engineFor(t)).ensureBrowser();
   const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
   const errors: string[] = [];
@@ -339,7 +339,9 @@ async function elementsTrace(t: Tree, url: string, acts: readonly Act[]): Promis
   try {
     await page.goto(url);
     await page.waitForFunction(() => (window as any).__kikuReady === 1, null, { timeout: 60000 });
-    const settle = () => page.evaluate(() => new Promise((r) => setTimeout(r, 5)));
+    // Two animation frames include a rendering update, where Chromium blurs a focused element that became display:none
+    // ("focus fixup"). A plain timer can run before that update, which made focus differ between runs of one tree.
+    const settle = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0)))));
     await settle();
     const steps: unknown[] = [{ act: "load", ...(await page.evaluate(SNAP)) }];
     for (const a of acts) {
@@ -364,7 +366,7 @@ async function elementsTrace(t: Tree, url: string, acts: readonly Act[]): Promis
 interface ElCase { readonly path: ElPath; readonly name: string; readonly html: string; readonly acts: readonly Act[]; readonly boot: Boot; readonly exception?: string }
 
 /** Pages for one tree under `prefix`: the module page loads `<prefix>/bun/elements.js`, the script page inlines `script`. */
-async function registerElementPages(prefix: string, t: Tree, list: readonly ElCase[], mutate?: (src: string) => string): Promise<void> {
+export async function registerElementPages(prefix: string, t: Tree, list: readonly ElCase[], mutate?: (src: string) => string): Promise<void> {
   scripts.set(`${prefix}/bun/elements.js`, await bunBundle(t.root, mutate));
   for (const [f, js] of tscModules(t.root)) scripts.set(`${prefix}/tsc/${f}`, js);
   const script = String(t.idx.KIKU_ELEMENTS_RUNTIME_SCRIPT);
@@ -374,7 +376,7 @@ async function registerElementPages(prefix: string, t: Tree, list: readonly ElCa
   });
 }
 
-function elementsCaseList(env: Env): ElCase[] {
+export function elementsCaseList(env: Env): ElCase[] {
   const list: ElCase[] = [];
   const seeds = Math.max(1, Math.round(3 * env.scale));
   for (const path of ["module", "script"] as const) {
