@@ -38,14 +38,8 @@ export const BUGS: BugEntry[] = [
   R("LIVE-03", "d0333f1", "1a849f4", "KikuOracleEngine", "an SVG link whose focus ring shape follows any number of icon paths is never FOCUS_RING_INVISIBLE"),
   R("BUG-13", "d0333f1", "1a849f4", "KikuOracleEngine", "an input whose focus is drawn by its parent via :has(input:focus-visible) is never FOCUS_RING_INVISIBLE"),
   R("BUG-14", "1a849f4", "285086a", "KikuOracleEngine", "a trigger that reloads or navigates synchronously never makes verify() throw"),
-  {
-    ...R("LIVE-04", "1a849f4", "285086a", "KikuOracleEngine", "a trigger that reloads or navigates synchronously never drops another widget's finding"),
-    live: "INTERMITTENT: 3/12 combined-suite runs lost the menu finding (href, menu first); 0/11 solo runs. Mechanism not measured",
-  },
-  {
-    ...R("LIVE-02", "1a849f4", "285086a", "KikuOracleEngine", "a trigger that navigates or reloads asynchronously after the click does not drop later widgets' findings"),
-    live: "deterministic in every run so far; inferred (not measured) cause: ensureProbeAndUrl checks the URL once right after the click, so a deferred navigation lands during the next widget",
-  },
+  R("LIVE-04", "1a849f4", "285086a", "KikuOracleEngine", "a trigger that reloads or navigates synchronously never drops another widget's finding"),
+  R("LIVE-02", "1a849f4", "285086a", "KikuOracleEngine", "triggers that navigate or reload, synchronously or later, never make verify() throw or drop another widget's finding"),
   R("BUG-15", "1a849f4", "285086a", "KikuOracleEngine", "text overflowing a box whose overflow is visible is never TEXT_OVERFLOW_CLIP"),
   R("BUG-16", "1a849f4", "285086a", "KikuOracleEngine", "clipped text inside an aria-hidden subtree is never TEXT_OVERFLOW_CLIP"),
   R("BUG-17", "1a849f4", "285086a", "KikuOracleEngine", "a nested <summary> is contrast-checked iff every outer <details> is open"),

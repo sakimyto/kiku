@@ -474,6 +474,11 @@ export class KikuOracleEngine {
       await page.setViewportSize({ width: vp.width, height: vp.height });
 
       let probeBlockingActive = blockMutations === "always";
+      // While widgets are probed, a main-frame navigation the page starts is answered with 204, so Chromium
+      // keeps the document and its execution context. Only the oracle's own goto passes.
+      let navigationBlockingActive = false;
+      let ownNavigationUrl: string | null = null;
+      const withoutHash = (url: string) => url.replace(/#.*$/s, "");
 
       await page.route("**/*", async (route) => {
         const req = route.request();
@@ -483,8 +488,26 @@ export class KikuOracleEngine {
           await route.fulfill({ status: 204, body: "" });
           return;
         }
+        if (
+          navigationBlockingActive &&
+          req.isNavigationRequest() &&
+          req.frame() === page.mainFrame() &&
+          withoutHash(req.url()) !== ownNavigationUrl
+        ) {
+          await route.fulfill({ status: 204, body: "" });
+          return;
+        }
         await route.continue();
       });
+
+      const gotoOwn = async (url: string) => {
+        ownNavigationUrl = withoutHash(url);
+        try {
+          await page.goto(url, { waitUntil: "domcontentloaded", timeout: 5000 });
+        } finally {
+          ownNavigationUrl = null;
+        }
+      };
 
       // Track pending GET fetches, DOM mutations, and block outgoing WS sends during probe
       await page.addInitScript(() => {
@@ -520,6 +543,33 @@ export class KikuOracleEngine {
             },
             origFetch
           );
+        }
+
+        if (window === window.top) {
+          // Which trigger started a cross-document navigation: the target of the trusted click being
+          // dispatched (script navigations), else the link or form the event names. Timers never run
+          // inside a dispatch, so a deferred navigation is never charged to the click that is current.
+          window.__kikuBlockNav = false;
+          let trustedClick: Event | null = null;
+          const startedFrom: Element[] = [];
+          window.addEventListener("click", (e) => {
+            if (e.isTrusted) trustedClick = e;
+          }, true);
+          const nav = (window as unknown as { navigation?: EventTarget }).navigation;
+          nav?.addEventListener("navigate", (event) => {
+            const e = event as Event & { destination: { url: string; sameDocument: boolean }; sourceElement?: Element | null };
+            if (e.destination.sameDocument) return;
+            const from = trustedClick && trustedClick.eventPhase !== Event.NONE ? trustedClick.target : e.sourceElement;
+            if (from instanceof Element) startedFrom.push(from);
+            // about:blank, blob: and the like make no request, so page.route never sees them.
+            if (window.__kikuBlockNav && e.cancelable && !/^https?:/i.test(e.destination.url)) e.preventDefault();
+          });
+          window.__kikuTakeNavigation = (selector: string) => {
+            const trigger = document.querySelector(selector);
+            const hit = Boolean(trigger) && startedFrom.some((el) => trigger === el || trigger!.contains(el));
+            startedFrom.length = 0;
+            return hit;
+          };
         }
 
         document.addEventListener("DOMContentLoaded", () => {
@@ -703,8 +753,10 @@ export class KikuOracleEngine {
 
       // Phase 2: Enable probe-only mutation blocking + reducedMotion: "reduce"
       probeBlockingActive = true;
+      navigationBlockingActive = true;
       await page.evaluate(() => {
         window.__kikuBlockWs = true;
+        window.__kikuBlockNav = true;
       });
       await page.emulateMedia({ reducedMotion: "reduce" });
 
@@ -735,10 +787,11 @@ export class KikuOracleEngine {
           const ensureProbeAndUrl = async (): Promise<boolean> => {
             if (page.url() !== urlBefore) {
               try {
-                await page.goto(urlBefore, { waitUntil: "domcontentloaded", timeout: 5000 });
+                await gotoOwn(urlBefore);
                 await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
                 await page.evaluate(() => {
                   window.__kikuBlockWs = true;
+                  window.__kikuBlockNav = true;
                   window.__kikuProbe?.discoverWidgets();
                 });
               } catch {
@@ -755,6 +808,7 @@ export class KikuOracleEngine {
                 await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
                 await page.evaluate(() => {
                   window.__kikuBlockWs = true;
+                  window.__kikuBlockNav = true;
                   window.__kikuProbe?.discoverWidgets();
                 });
               } catch {
@@ -781,6 +835,10 @@ export class KikuOracleEngine {
 
           // If click triggered a full document navigation or cleared the probe, restore urlBefore and skip overlay inspection
           if (!(await ensureProbeAndUrl())) {
+            continue;
+          }
+          // The click started a navigation that was answered with 204: skip it as if it had left the page.
+          if (await page.evaluate((sel) => window.__kikuTakeNavigation?.(sel) ?? false, w.triggerSelector)) {
             continue;
           }
 
@@ -1020,10 +1078,7 @@ export class KikuOracleEngine {
             }
           }
 
-          if (page.url() !== urlBefore) {
-            await page.goto(urlBefore, { waitUntil: "domcontentloaded", timeout: 5000 });
-            await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-          }
+          await ensureProbeAndUrl();
         }
       };
 
@@ -1281,6 +1336,8 @@ export class KikuOracleEngine {
 declare global {
   interface Window {
     __kikuBlockWs?: boolean;
+    __kikuBlockNav?: boolean;
+    __kikuTakeNavigation?: (triggerSelector: string) => boolean;
     __kikuPendingGets?: number;
     __kikuLastMutationTs?: number;
     __kikuProbe: {

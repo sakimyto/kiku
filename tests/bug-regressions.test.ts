@@ -1,7 +1,7 @@
 // One property test per fixed bug (ids and fix commits in scripts/audit/bugs.ts).
 // KIKU_SRC points the imports at another tree's src/, so scripts/audit/red-green.ts can run the same
 // properties against the pre-fix tree (must fail) and the current tree (must pass).
-import { afterAll } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -571,41 +571,79 @@ const NAV_JS = {
   "async-reload": "setTimeout(function(){location.reload()},30)",
 } as const;
 type NavMode = keyof typeof NAV_JS;
-async function navigationProperty({ navs, menuFirst }: { navs: NavMode[]; menuFirst: boolean }, requireFinding = true): Promise<void> {
+const NAV_MODES = Object.keys(NAV_JS) as NavMode[];
+// menuAt: how many navigating triggers come before the menu in document order, which is also probe order.
+interface NavCase { navs: NavMode[]; menuAt: number }
+const navTrigger = (m: NavMode, i: number) => `<button type="button" aria-haspopup="menu" aria-expanded="false" style="min-height:44px" onclick="${NAV_JS[m]}">nav ${i}</button>`;
+async function navigationProperty({ navs, menuAt }: NavCase, requireFinding = true): Promise<void> {
   const solo = await verifyHtml(doc("", brokenMenu)); // control on the same tree: the menu alone is reported
   if (!hits(solo, "VIEWPORT_CLIPPING", "m1")) throw new Error("control: off-screen menu alone not reported");
-  const triggers = navs.map((m, i) => `<button type="button" aria-haspopup="menu" aria-expanded="false" style="min-height:44px" onclick="${NAV_JS[m]}">nav ${i}</button>`).join("");
-  const vs = await mustNotThrow(`verify() with ${navs.join(",")} triggers`, () => verifyHtml(doc("", menuFirst ? brokenMenu + triggers : triggers + brokenMenu)));
-  if (requireFinding) check(hits(vs, "VIEWPORT_CLIPPING", "m1"), `menu finding lost with ${navs.join(",")} triggers (${menuFirst ? "menu first" : "menu last"})`);
+  const triggers = navs.map(navTrigger);
+  triggers.splice(menuAt, 0, brokenMenu);
+  const vs = await mustNotThrow(`verify() with ${navs.join(",")} triggers`, () => verifyHtml(doc("", triggers.join(""))));
+  if (requireFinding) check(hits(vs, "VIEWPORT_CLIPPING", "m1"), `menu finding lost with ${navs.join(",")} triggers (menu after ${menuAt})`);
 }
+const shrinkNavCase = (v: NavCase): NavCase[] => (v.navs.length > 1 ? v.navs.map((_, i) => ({ navs: v.navs.filter((_, k) => k !== i), menuAt: i < v.menuAt ? v.menuAt - 1 : v.menuAt })) : []);
 bugTest(
   "BUG-14",
   () =>
     forAll(
-      { gen: (rng) => ({ navs: Array.from({ length: rng.int(1, 2) }, () => rng.pick(["reload", "href"] as NavMode[])), menuFirst: rng.bool() }), shrink: (v) => (v.navs.length > 1 ? v.navs.map((n) => ({ ...v, navs: [n] })) : []) },
-      // The fix's claim: verify() survives the navigation (pre-fix it threw). Keeping the other widget's finding
-      // under a synchronous navigation is intermittent on the current tree (LIVE-04, run only by red-green).
+      {
+        gen: (rng) => {
+          const navs = Array.from({ length: rng.int(1, 2) }, () => rng.pick(["reload", "href"] as NavMode[]));
+          return { navs, menuAt: rng.bool() ? 0 : navs.length };
+        },
+        shrink: shrinkNavCase,
+      },
+      // The fix's claim: verify() survives the navigation (pre-fix it threw). LIVE-04 adds the other widget's finding.
       (v) => navigationProperty(v, false),
       { ...BROWSER, seed: 1414 }
     ),
   { timeout: 120_000 }
 );
-// LIVE-04: intermittent. A synchronous href/reload trigger sometimes drops the menu's finding on the current tree
-// (3 of 12 combined-suite runs, 0 of 11 solo runs, on a loaded machine). Not in the default suite: a flaky
-// test.failing would fail it at random. red-green.ts runs it with KIKU_PBT_REPORT set.
-if (process.env.KIKU_PBT_REPORT) {
-  bugTest("LIVE-04", () => forAll({ gen: (rng) => ({ navs: [rng.pick(["reload", "href"] as NavMode[])], menuFirst: rng.bool() }) }, (v) => navigationProperty(v), { runs: 8, seed: 1416 }), { timeout: 240_000 });
-}
+// LIVE-04: on the pre-fix tree a synchronous href/reload trigger drops the menu's finding only sometimes.
+bugTest(
+  "LIVE-04",
+  () => forAll({ gen: (rng) => ({ navs: [rng.pick(["reload", "href"] as NavMode[])], menuAt: rng.int(0, 1) }) }, (v) => navigationProperty(v), { runs: 8, seed: 1416 }),
+  { timeout: 240_000 }
+);
+// LIVE-02: all four modes, one to three navigating triggers, the menu at any position among them.
 bugTest(
   "LIVE-02",
   () =>
     forAll(
-      { gen: (rng) => ({ navs: [rng.pick(["async-href", "async-reload"] as NavMode[])], menuFirst: false }) },
+      {
+        gen: (rng) => {
+          const navs = Array.from({ length: rng.int(1, 3) }, () => rng.pick(NAV_MODES));
+          return { navs, menuAt: rng.int(0, navs.length) };
+        },
+        shrink: shrinkNavCase,
+      },
       navigationProperty,
-      { ...BROWSER, seed: 1415 }
+      { runs: 6, maxShrinks: 8, seed: 1415 }
     ),
-  { timeout: 120_000, failing: "oracle.ts ensureProbeAndUrl runs once right after the click; a navigation that lands later drops the remaining widgets silently" }
+  { timeout: 240_000 }
 );
+
+// Guard for the LIVE-02 fix: blocking navigations must not make the oracle inspect a trigger that left the page.
+// Each skipped trigger opens an off-screen panel first, so inspecting it would report that panel. Distinct classes
+// keep discoverWidgets from sampling identical triggers away.
+test("a trigger whose own click navigates is still skipped, and real panels and pushState routes still work", async () => {
+  const opens = (id: string) => `var p=document.getElementById('${id}');p.hidden=false;this.setAttribute('aria-expanded','true');`;
+  const panel = (id: string, role: string) => `<div id="${id}" role="${role}" hidden style="position:absolute;left:2000px;top:10px;width:300px;background:#fff"><button>in ${id}</button></div>`;
+  const body =
+    `<a id="lnk" href="/elsewhere" aria-haspopup="dialog" aria-expanded="false" aria-controls="p1" onclick="${opens("p1")}">link</a>${panel("p1", "dialog")}` +
+    `<button type="button" class="t2" aria-haspopup="menu" aria-expanded="false" aria-controls="p2" onclick="${opens("p2")}location.href='/elsewhere'">href</button>${panel("p2", "menu")}` +
+    `<button type="button" class="t3" aria-haspopup="menu" aria-expanded="false" aria-controls="p3" onclick="${opens("p3")}location.reload()">reload</button>${panel("p3", "menu")}` +
+    `<div role="tablist"><button role="tab" aria-selected="true" onclick="location.href='/a'">A</button><button role="tab" aria-selected="false" onclick="location.href='/b'">B</button></div>` +
+    `<button type="button" class="t4" aria-haspopup="menu" aria-expanded="false" onclick="history.pushState({},'','/pushed')">push</button>` +
+    `<button type="button" class="t5" aria-haspopup="menu" aria-expanded="false" onclick="setTimeout(function(){location.href='about:blank'},0)">blank</button>` +
+    brokenMenu;
+  const vs = await verifyHtml(doc("", body));
+  const reported = (id: string) => vs.filter((v) => v.target?.selector === `#${id}` || v.target?.selector?.startsWith(`#${id} `)).map((v) => v.code);
+  expect({ p1: reported("p1"), p2: reported("p2"), p3: reported("p3"), tabNav: vs.filter((v) => v.code === "KEYBOARD_NAV_BROKEN" && v.target?.role === "tab").length }).toEqual({ p1: [], p2: [], p3: [], tabNav: 0 });
+  expect(hits(vs, "VIEWPORT_CLIPPING", "m1")).toBe(true);
+}, 120_000);
 
 // BUG-15: text that overflows a box with overflow: visible is not TEXT_OVERFLOW_CLIP.
 bugTest(
