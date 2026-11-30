@@ -6,6 +6,10 @@
 // value is right. That rests on each fix's property test (scripts/audit/red-green.ts) and on the invariant
 // suites. Run one fix at a time with --intended <ids> (scripts/audit/staged-differential.ts) so a
 // difference caused by one fix cannot be explained by another fix's predicate.
+//
+// `hash-canonical` (the key-sorted contractHash of af4260c) and `hash-canonical-revert` (its revert) are off unless
+// --intended names them. After the revert a contract hashes as it did on d0333f1, so a hash may differ from the
+// baseline only next to an explained change of the contract's content. The staged run names each one for its own step.
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { HASH_PAIRS, ORACLE, SCRIPT_PAIRS, type Case, type LeafDiff, type Outcome } from "./diff-core.ts";
@@ -15,17 +19,21 @@ export type IntendedId =
   | "alpha-clamp"
   | "contrast-floor"
   | "palette-aaa"
-  | "hash-canonical"
+  | "hash-canonical" // af4260c: key-sorted contractHash (off by default)
+  | "hash-canonical-revert" // contractHash follows key order again (off by default)
   | "static-cwd"
   | "sort-order" // code-unit tie-break and `light:` rank
   | "elements-script" // the embedded custom-elements script is now generated from the one bootstrap function
   | "elements-missing-slots" // script path: open/close/toggle on a widget with missing slots is a no-op, not a TypeError
   | "elements-names"; // script path: internal method and field names on element instances follow the module's
 
-export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "static-cwd", "sort-order", "elements-script", "elements-missing-slots", "elements-names"];
+export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "hash-canonical-revert", "static-cwd", "sort-order", "elements-script", "elements-missing-slots", "elements-names"];
+const OFF_BY_DEFAULT: readonly IntendedId[] = ["hash-canonical", "hash-canonical-revert"];
 
-/** Predicates that may explain a difference in this run. Narrowed by --intended. */
-const ENABLED = new Set<IntendedId>(INTENDED_IDS);
+export const DEFAULT_INTENDED: readonly IntendedId[] = INTENDED_IDS.filter((id) => !OFF_BY_DEFAULT.includes(id));
+/** Predicates that may explain a difference in this run. Set by --intended; without it, DEFAULT_INTENDED. */
+const ENABLED = new Set<IntendedId>(DEFAULT_INTENDED);
+const HASH_CHANGE_IDS: readonly IntendedId[] = ["hash-canonical", "hash-canonical-revert"];
 export function setEnabledIntended(ids: readonly IntendedId[]): void {
   ENABLED.clear();
   for (const id of ids) ENABLED.add(id);
@@ -242,7 +250,9 @@ const CASE_PREDS: [IntendedId, CasePred][] = [
     if (c.exp !== "contrastRatio" || !o.ok || !n.ok) return false;
     const [fg, bg] = c.input as any[];
     const x = clampedContrast(fg, bg);
-    const floored = Math.floor((x + 1e-12) * 100) / 100;
+    // the rule contrastRatio uses now (no nudge). 80fba2a floored with `+ 1e-12`; the two differ only for a ratio that
+    // misses a grid point by less than 1e-12, and no differential case has one (the staged run checks that step).
+    const floored = Math.floor(x * 100) / 100;
     // with a translucent, out-of-range fg the old composite used unclamped channels, so old may differ by more than a step
     const compositeWasClamped = fg.a < 1 && (!rgbaInRange(fg) || !rgbaInRange(bg));
     return Number.isFinite(x) && near(n.value as number, floored) && (compositeWasClamped || Math.abs((o.value as number) - floored) <= 0.011) && (o.value as number) !== (n.value as number);
@@ -264,6 +274,12 @@ const CASE_PREDS: [IntendedId, CasePred][] = [
     if (!(c.input as any)?.hashOrder || !o.ok || !n.ok) return false;
     const ov = o.value as any, nv = n.value as any;
     return ov.a !== ov.b && nv.a === nv.b && nv.equal === true;
+  }],
+  ["hash-canonical-revert", (c, o, n) => {
+    // the same pair in the other direction: old (key-sorted) hashes agree, new hashes differ
+    if (!(c.input as any)?.hashOrder || !o.ok || !n.ok) return false;
+    const ov = o.value as any, nv = n.value as any;
+    return ov.a === ov.b && ov.equal === true && nv.a !== nv.b && nv.equal === false;
   }],
 ];
 
@@ -307,10 +323,17 @@ const HASH_LINE = /^(\s*"(?:contractHash|hash|beforeHash|afterHash)":\s*")([0-9a
 
 /** Old hashes seen with two different new hashes. An old hash fixes the contract's content, so its new hash has to be one value. */
 const HASH_CONFLICTS = new Set<string>();
+/** new hash -> old hash, and new hashes seen with two old ones. Reverting the key-sorted hash turns one old hash into one
+ * new hash per key order, so there the new hash is the one that fixes the content and must pair with a single old hash. */
+const HASH_BACK = new Map<string, string>();
+const BACK_CONFLICTS = new Set<string>();
 function learnHash(o: string, n: string): void {
   const prev = HASH_PAIRS.get(o);
   if (prev !== undefined && prev !== n) HASH_CONFLICTS.add(o);
   else HASH_PAIRS.set(o, n);
+  const back = HASH_BACK.get(n);
+  if (back !== undefined && back !== o) BACK_CONFLICTS.add(n);
+  else HASH_BACK.set(n, o);
 }
 
 /** Serialized JSON (CLI stdout, a written file): a line that is one hash field differing only in its value pairs the two hashes. */
@@ -367,6 +390,7 @@ const LEAF_PREDS: [IntendedId, LeafPred][] = [
   ["elements-names", (c, d) => c.tags?.exception === "names" && c.tags?.path === "script" && /\.steps\[\d+\]\.note$/.test(d.path) && typeof d.old === "string" && typeof d.new === "string"],
   ["palette-aaa", (c, d, _all, _o, n) => paletteAaaLeaf(c, d, n)],
   ["hash-canonical", (_c, d) => typeof d.old === "string" && typeof d.new === "string" && d.old !== d.new && !HASH_CONFLICTS.has(d.old) && (substituteHashes(d.old) === d.new || (HASH_FIELD.test(d.path) && HASH_PAIRS.get(d.old) === d.new))],
+  ["hash-canonical-revert", (_c, d) => typeof d.old === "string" && typeof d.new === "string" && d.old !== d.new && !BACK_CONFLICTS.has(d.new) && (HASH_FIELD.test(d.path) ? HEX12.test(d.new) && HASH_BACK.get(d.new) === d.old : substituteHashes(d.old) === d.new)],
   ["elements-script", (_c, d) => {
     if (typeof d.old !== "string" || typeof d.new !== "string") return false;
     const swapped = substituteScripts(d.old);
@@ -452,7 +476,7 @@ export function classify(c: Case, o: Outcome, n: Outcome, diffs: readonly LeafDi
       if (verified().has(JSON.stringify(d.new))) derived.push(d); else residual.push(d);
       continue;
     }
-    if (!ENABLED.has("hash-canonical") && hashOnly(d)) { hashFollows.push(d); continue; }
+    if (!HASH_CHANGE_IDS.some((id) => ENABLED.has(id)) && hashOnly(d)) { hashFollows.push(d); continue; }
     if (typeof d.old === "string" && typeof d.new === "string" && isDerivedText(d.old, d.new, verified)) { derived.push(d); continue; }
     const hit = LEAF_PREDS.find(([id, p]) => ENABLED.has(id) && p(c, d, diffs, o, n));
     if (hit) ids.add(hit[0]); else residual.push(d);

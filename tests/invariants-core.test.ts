@@ -71,16 +71,6 @@ async function forAllAsync<T>(gen: (rng: Rng) => T, predicate: (val: T) => Promi
 const byte = (r: Rng) => r.int(0, 255);
 const color = (r: Rng): RgbaColor => ({ r: byte(r), g: byte(r), b: byte(r), a: 1 });
 
-/** Loads the non-exported canonicalJson from the exact source text of src/contract.ts. */
-function canonicalJsonFromSource(): (v: unknown) => string {
-  const path = new URL("../src/contract.ts", import.meta.url).pathname;
-  const sf = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
-  const decl = sf.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === "canonicalJson");
-  if (!decl) throw new Error("canonicalJson not found in src/contract.ts");
-  return new Function(`${ts.transpile(decl.getText(sf), { target: ts.ScriptTarget.ES2022 })}\nreturn canonicalJson;`)() as (v: unknown) => string;
-}
-const canonicalJson = canonicalJsonFromSource();
-
 // Fixtures: built at module scope so a setup failure fails the file instead of satisfying a test.failing.
 const k3Role = { k3pad: { base: ["p-4"], ownedProperties: [] } };
 const k3a = await parseContractBoundary({ contractInput: { roles: k3Role } });
@@ -188,9 +178,10 @@ describe("color.ts invariants", () => {
     (first.rgba as { r: number }).r = 200;
     expect(parseCssColor(aliasKey).rgba.r).toBe(7);
   });
-  // C4b: contrastRatio reports a ratio >= T only when the real ratio is >= T. The `+ 1e-12` before flooring (color.ts:35)
-  // lifts real ratios within 1e-12 below T to T. The full 2^48-pair search in the audit script finds such pairs at
-  // T = 3, 4.5 and 7; the minimal one at 4.5 is checked here with exact rational arithmetic, so float error cannot explain it.
+  // C4b: contrastRatio reports a ratio >= T only when the real ratio is >= T. contrastRatio floors with no nudge
+  // (color.ts:36); the all-pairs search in the audit script proves this for T = 3, 4.5, 7 and 21. The pairs below are the
+  // nearest misses, which an earlier `+ 1e-12` before flooring reported as meeting T; they are checked here with exact
+  // rational arithmetic, so float error cannot explain the result.
   const SCALE = 10n ** 40n;
   /** floor(WCAG linear(c) * SCALE), exact: x^2.4 is the integer 5th root of x^12 scaled by SCALE^5. */
   const linExact = (c: number): bigint => {
@@ -219,10 +210,13 @@ describe("color.ts invariants", () => {
   test("C4b exact oracle agrees with the float ratio wherever they are more than 1e-9 apart", () => forAll(nearGen, oracleAgrees(exactRatioVs), { runs: 300 }));
   test("C4b checker rejects an oracle with a wrong red coefficient", () =>
     expect(() => forAll(nearGen, oracleAgrees(exactRatioVsWith(lumExactWith(2200n))), { runs: 300 })).toThrow());
-  test.failing("C4b contrastRatio(#898cb8, #3e2217) reports 4.5 only if the real ratio is at least 4.5", () => {
-    const reported = contrastRatio(parseCssColor("#898cb8").rgba, parseCssColor("#3e2217").rgba);
-    expect(reported < 4.5 || exactRatioVs("#898cb8", "#3e2217", 45n) >= 0).toBe(true);
-  });
+  const C4B_NEAREST_MISSES = [["#89bb09", "#8212db", 30n], ["#898cb8", "#3e2217", 45n], ["#63d2ad", "#013740", 70n]] as const;
+  for (const [lighter, darker, tn] of C4B_NEAREST_MISSES) {
+    test(`C4b contrastRatio(${lighter}, ${darker}) reports ${Number(tn) / 10} only if the real ratio is at least ${Number(tn) / 10}`, () => {
+      const reported = contrastRatio(parseCssColor(lighter).rgba, parseCssColor(darker).rgba);
+      expect(reported < Number(tn) / 10 || exactRatioVs(lighter, darker, tn) >= 0).toBe(true);
+    });
+  }
   // C5/C6 deductive (color.ts:29-35): for opaque fg no composite runs, max/min selection makes the ratio symmetric,
   // and (Y+0.05)/(Y'+0.05) with Y,Y' in [0,1] lies in [1,21]; flooring keeps 1 and 21 exact.
   test("C5 contrastRatio symmetric and within [1,21] on opaque pairs", () =>
@@ -258,42 +252,12 @@ describe("palette.ts invariants", () => {
 // contract.ts
 // ---------------------------------------------------------------------------
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
-const KEYS = ["a", "b", "aa", "A", "0", "10", "2", "__proto__x", "x.y", "\"q", "é", ""];
-function genJson(r: Rng, depth = 0): Json {
-  const k = r.int(0, depth > 2 ? 3 : 5);
-  if (k === 0) return null;
-  if (k === 1) return r.bool();
-  if (k === 2) return r.pick([0, 1, -1, 0.5, 1e21, 123456789]);
-  if (k === 3) return r.pick(["", "a", "{}", "[]", "\"", "a,b", "é"]);
-  if (k === 4) return Array.from({ length: r.int(0, 3) }, () => genJson(r, depth + 1));
-  const o: Record<string, Json> = {};
-  for (let i = r.int(0, 4); i > 0; i--) o[r.pick(KEYS)] = genJson(r, depth + 1);
-  return o;
-}
 function shuffleKeys(v: Json, r: Rng): Json {
   if (Array.isArray(v)) return v.map((x) => shuffleKeys(x, r));
   if (v === null || typeof v !== "object") return v;
   return Object.fromEntries(r.shuffle(Object.entries(v)).map(([k, x]) => [k, shuffleKeys(x, r)]));
 }
-const sortedDeep = (v: unknown): unknown =>
-  Array.isArray(v) ? v.map(sortedDeep) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortedDeep((v as Record<string, unknown>)[k])])) : v;
-
 describe("contract.ts invariants", () => {
-  // K1: canonicalJson is invariant under key insertion order (contract.ts:241 sorts keys by code unit at every level).
-  const orderInvariant = (fn: (v: unknown) => string) => (s: { v: Json; seed: number }) => fn(s.v) === fn(shuffleKeys(s.v, new Rng(s.seed)));
-  const orderGen = (r: Rng) => ({ v: genJson(r), seed: r.int(1, 1e9) });
-  test("K1 canonicalJson is key-order invariant", () => forAll(orderGen, orderInvariant(canonicalJson), { runs: 3000 }));
-  test("K1 checker rejects JSON.stringify", () => expect(() => forAll(orderGen, orderInvariant(JSON.stringify), { runs: 3000 })).toThrow());
-
-  // K2: on JSON values (no undefined, NaN, -0, functions) JSON.parse is a left inverse of canonicalJson, so it is injective.
-  const leftInverse = (fn: (v: unknown) => string) => (v: Json) => Bun.deepEquals(JSON.parse(fn(v)), sortedDeep(v), true);
-  test("K2 JSON.parse inverts canonicalJson on JSON values", () => forAll((r) => genJson(r), leftInverse(canonicalJson), { runs: 3000 }));
-  test("K2 checker rejects a case-folding serializer", () =>
-    expect(() => forAll((r) => genJson(r), leftInverse((v) => canonicalJson(v).toLowerCase()), { runs: 3000 })).toThrow());
-  // K2b: outside JSON values, an `undefined` array member serializes to nothing (JSON.stringify(undefined) is
-  // undefined, joined as ""), so [undefined] and [] collide (contract.ts:238-239). ContractInput from JSON cannot hold it.
-  test.failing("K2b canonicalJson distinguishes [undefined] from []", () => expect(canonicalJson([undefined])).not.toBe(canonicalJson([])));
-
   // K4: after parseContractBoundary every color token has an entry for every theme (contract.ts:849-861).
   const themeFilled = (c: CompiledContract) =>
     [c.visual.surfaces, c.visual.inks, c.visual.borders].every((t) => Object.values(t).every((m) => c.visual.themes.every((th) => m[th] !== undefined)));
@@ -310,19 +274,19 @@ describe("contract.ts invariants", () => {
   });
 
   // K3: equal contractHash implies equal emitted CSS and equal generated .d.ts (ignoring the hash comment line). The hash
-  // is sha256 of canonicalJson({ sorted themes, defaultTheme if "dark", themeSwitchStrategy, surfaces, inks, borders,
-  // layers, motion, aesthetics, interactions, roles }) (contract.ts:999-1012). It omits visual.space, visual.radius,
-  // visual.typeScale and visual.contrast, and canonicalJson sorts keys while emitContractCss and generateContractDts
-  // iterate surfaces, inks, borders, motion tokens, roles, variants and themes in insertion order (typegen.ts:13-30).
-  // Each pair below is a minimal counterexample: identical hash, different output.
+  // is sha256 of JSON.stringify({ themes, defaultTheme if "dark", themeSwitchStrategy, surfaces, inks, borders, layers,
+  // motion, aesthetics, interactions, roles }) (contract.ts:990-1003), in the order the contract lists them, which is the
+  // order emitContractCss and generateContractDts write (typegen.ts:13-30). It omits visual.space, visual.radius,
+  // visual.typeScale and visual.contrast: the first three pairs are minimal counterexamples (identical hash, different
+  // output). The two order pairs guard against a key-sorted hash coming back (it gave them one hash).
   const dtsBody = (c: CompiledContract) => generateContractDts(c).replace(/contractHash: \w+/, "");
   const sameHashSameOutput = (a: CompiledContract, b: CompiledContract) =>
     a.contractHash !== b.contractHash || (emitContractCss(a).css === emitContractCss(b).css && dtsBody(a) === dtsBody(b));
   test.failing("K3 equal hash implies equal output: DESIGN.md spacing 4 = 20px", () => expect(sameHashSameOutput(k3a, k3b)).toBe(true));
   test.failing("K3 equal hash implies equal output: DESIGN.md rounded md = 10px", () => expect(sameHashSameOutput(k3RadiusA, k3RadiusB)).toBe(true));
   test.failing("K3 equal hash implies equal output: DESIGN.md typography sm = 15px", () => expect(sameHashSameOutput(k3TypeA, k3TypeB)).toBe(true));
-  test.failing("K3 equal hash implies equal output: two roles listed in the other order", () => expect(sameHashSameOutput(k3RolesA, k3RolesB)).toBe(true));
-  test.failing("K3 equal hash implies equal output: themes listed in the other order", () => expect(sameHashSameOutput(k3ThemesA, k3ThemesB)).toBe(true));
+  test("K3 equal hash implies equal output: two roles listed in the other order", () => expect(sameHashSameOutput(k3RolesA, k3RolesB)).toBe(true));
+  test("K3 equal hash implies equal output: themes listed in the other order", () => expect(sameHashSameOutput(k3ThemesA, k3ThemesB)).toBe(true));
   // K3e: a bundle manifest identifies its CSS: equal manifest contractHash implies equal kiku.css integrity (bundle.ts:147-160).
   test.failing("K3e equal bundle manifest contractHash implies equal kiku.css", () => {
     const m = (c: CompiledContract) => JSON.parse(generateStandaloneBundle({ contract: c }).manifestJson) as { contractHash: string; files: Record<string, { integrity: string }> };
@@ -330,11 +294,12 @@ describe("contract.ts invariants", () => {
     expect(a.contractHash !== b.contractHash || a.files["kiku.css"]!.integrity === b.files["kiku.css"]!.integrity).toBe(true);
   });
   // K3d: runDoctor calls .kiku/kiku.d.ts up to date exactly when `kiku typegen` would write the same file. It checks only
-  // that the file contains `contractHash: <hash>` (doctor.ts:259-261), so each K3 hole that reaches the .d.ts makes it
-  // call a stale file fresh. The control (an added ink, which the hash covers) shows the check works otherwise.
+  // that the file contains `contractHash: <hash>` (doctor.ts:259-261), so a K3 hole that reached the .d.ts would make it
+  // call a stale file fresh. The remaining K3 holes (space, radius, typeScale) do not reach the .d.ts; the two reorderings
+  // guard against a key-sorted hash, which made doctor call both files fresh. The control is an added ink.
   const doctorTruthful = (d: { upToDate: boolean; written: string; regenerated: string }) => d.upToDate === (d.regenerated === d.written);
-  test.failing("K3d doctor is truthful about .d.ts freshness after two roles are reordered", () => expect(doctorTruthful(doctorRoleOrder)).toBe(true));
-  test.failing("K3d doctor is truthful about .d.ts freshness after the themes are reordered", () => expect(doctorTruthful(doctorThemeOrder)).toBe(true));
+  test("K3d doctor is truthful about .d.ts freshness after two roles are reordered", () => expect(doctorTruthful(doctorRoleOrder)).toBe(true));
+  test("K3d doctor is truthful about .d.ts freshness after the themes are reordered", () => expect(doctorTruthful(doctorThemeOrder)).toBe(true));
   test("K3d control: doctor is truthful about .d.ts freshness after an ink is added", () => {
     expect(doctorTruthful(doctorInkAdded)).toBe(true);
     expect(doctorInkAdded.upToDate).toBe(false);
@@ -357,23 +322,22 @@ describe("contract.ts invariants", () => {
     emitContractCss(k3a);
     expect(emitContractCss(k3b).css).toContain("padding: 20px;");
   });
-  // K5: contractHash does not depend on the key order of the contract input when every color token has a "light"
-  // entry. Theme order is canonicalized for the hash (sorted theme list and canonicalJson, contract.ts:999-1000); the
-  // generator is K4's with "light" forced into every token: 1-4 themes, 4 tokens, every key level shuffled.
-  const k5Gen = (r: Rng) => {
-    const input = contractGen(r);
-    const withLight = (m: Record<string, string>) => ({ light: "#808080", ...m });
-    for (const table of [input.surfaces, input.inks, input.borders] as Record<string, Record<string, string>>[]) for (const k of Object.keys(table)) table[k] = withLight(table[k]!);
-    return { input, seed: r.int(1, 1e9) };
-  };
-  const k5Holds = (hashOf: (c: CompiledContract, input: ContractInput) => string) => async (s: { input: ContractInput; seed: number }) => {
+  // K5: a key reordering of the contract input that changes the emitted CSS or the .d.ts changes contractHash. The emitter
+  // and the type generator write tokens and themes in contract order, so the hash keeps that order (contract.ts:990-1003).
+  // Generator: K4's, with every key level of the input shuffled. The checker must reject a key-sorted hash, the change
+  // that was reverted.
+  const k5Gen = (r: Rng) => ({ input: contractGen(r), seed: r.int(1, 1e9) });
+  const k5Body = (c: CompiledContract) => `${emitContractCss(c).css}\n${dtsBody(c)}`;
+  const k5Holds = (hashOf: (c: CompiledContract) => string) => async (s: { input: ContractInput; seed: number }) => {
     const shuffled = shuffleKeys(s.input as Json, new Rng(s.seed)) as ContractInput;
     const [a, b] = await Promise.all([parseContractBoundary({ contractInput: s.input }), parseContractBoundary({ contractInput: shuffled })]);
-    return hashOf(a, s.input) === hashOf(b, shuffled);
+    return k5Body(a) === k5Body(b) || hashOf(a) !== hashOf(b);
   };
-  test("K5 contractHash is invariant under key order of the contract input", () => forAllAsync(k5Gen, k5Holds((c) => c.contractHash), { runs: 60 }));
-  test("K5 checker rejects a hash over JSON.stringify of the input", async () => {
-    await expect(forAllAsync(k5Gen, k5Holds((_, input) => JSON.stringify(input)), { runs: 60 })).rejects.toThrow();
+  test("K5 a key reordering that changes the output changes contractHash", () => forAllAsync(k5Gen, k5Holds((c) => c.contractHash), { runs: 60 }));
+  test("K5 checker rejects a hash over key-sorted JSON of the compiled contract", async () => {
+    const sorted = (v: unknown): unknown =>
+      Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted((v as Record<string, unknown>)[k])])) : v;
+    await expect(forAllAsync(k5Gen, k5Holds((c) => JSON.stringify(sorted([[...c.visual.themes].sort(), c.visual.surfaces, c.visual.inks, c.visual.borders]))), { runs: 60 })).rejects.toThrow();
   });
   // K5b: without a "light" entry the missing light value is filled from the first-listed entry
   // (`entries["light"] ?? Object.values(entries)[0]`, contract.ts:852), so key order changes the compiled contract,

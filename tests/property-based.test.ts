@@ -16,6 +16,7 @@ import {
   exportFigmaVariablesJson,
   generateAccessiblePalette,
   generateAuditReportHtml,
+  generateContractDts,
   importDesignTokens,
   KIKU_PRESETS,
   oklchToRgba,
@@ -389,38 +390,63 @@ describe("Property-based tests for all fixed bugs and implicit invariants", () =
     );
   });
 
-  // PBT-7: contractHash key-order invariance & determinism
-  test("PBT-7: contractHash is deterministic and invariant to surface/ink/border key insertion order", async () => {
+  // PBT-7: contractHash is deterministic, and a key reordering that changes the emitted CSS or the generated .d.ts changes it.
+  // The CSS emitter and the type generator write roles, variants, tokens and themes in contract order, so the hash must not
+  // be order-invariant: a key-sorted hash gives two contracts with different output one hash.
+  const pbt7Colors = ["#ffffff", "#0f172a", "#f8fafc", "#1d4ed8", "#09090b"];
+  const pbt7Classes = ["p-2", "p-4", "flex", "rounded-md"];
+  type Pbt7Table = Record<string, Record<string, string>>;
+  type Pbt7Roles = Record<string, { base: string[]; variants?: Record<string, Record<string, string[]>>; ownedProperties: string[] }>;
+  const pbt7Gen = (rng: Rng) => {
+    const themes = rng.shuffle(["light", "dark", "hc", "sepia"]).slice(0, rng.int(1, 4));
+    const token = () => Object.fromEntries(rng.shuffle(themes).slice(0, rng.int(1, themes.length)).map((t) => [t, rng.pick(pbt7Colors)]));
+    const table = (names: string[]): Pbt7Table => Object.fromEntries(names.slice(0, rng.int(1, names.length)).map((n) => [n, token()]));
+    const roles: Pbt7Roles = {};
+    for (const name of rng.shuffle(["button", "card", "badge"]).slice(0, rng.int(1, 3))) {
+      const variants: Record<string, Record<string, string[]>> = {};
+      for (const axis of rng.shuffle(["size", "tone"]).slice(0, rng.int(0, 2))) {
+        variants[axis] = Object.fromEntries(rng.shuffle(["a", "b", "c"]).slice(0, rng.int(2, 3)).map((v) => [v, [rng.pick(pbt7Classes)]]));
+      }
+      roles[name] = { base: [rng.pick(pbt7Classes)], ...(Object.keys(variants).length ? { variants } : {}), ownedProperties: [] };
+    }
+    return { surfaces: table(["canvas", "card", "subtle", "accent"]), inks: table(["primary", "muted"]), borders: table(["default", "strong"]), roles };
+  };
+  const pbt7Shuffle = <T,>(rng: Rng, obj: Record<string, T>, inner: (v: T) => T = (v) => v): Record<string, T> =>
+    Object.fromEntries(rng.shuffle(Object.keys(obj)).map((k) => [k, inner(obj[k]!)]));
+  const pbt7Reorder = (rng: Rng, c: ReturnType<typeof pbt7Gen>): ReturnType<typeof pbt7Gen> => {
+    const tbl = (t: Pbt7Table) => pbt7Shuffle(rng, t, (m) => pbt7Shuffle(rng, m));
+    const roles = pbt7Shuffle(rng, c.roles, (r) => (r.variants ? { ...r, variants: pbt7Shuffle(rng, r.variants, (vals) => pbt7Shuffle(rng, vals)) } : r));
+    return { surfaces: tbl(c.surfaces), inks: tbl(c.inks), borders: tbl(c.borders), roles };
+  };
+  const pbt7DtsBody = (c: Awaited<ReturnType<typeof parseContractBoundary>>) => generateContractDts(c).replace(/contractHash: \w+/, "");
+
+  test("PBT-7: contractHash is deterministic", async () => {
     await forAllAsync(
-      {
-        gen: (rng) => {
-          const names = rng.shuffle(["canvas", "card", "subtle", "accent", "elevated"]);
-          return {
-            orderA: names,
-            orderB: rng.shuffle(names),
-            themeOrderSwap: rng.bool(),
-          };
-        },
+      { gen: pbt7Gen },
+      async (input) => {
+        const c1 = await parseContractBoundary({ contractInput: input });
+        const c2 = await parseContractBoundary({ contractInput: structuredClone(input) });
+        expect(c2.contractHash).toBe(c1.contractHash);
       },
-      async ({ orderA, orderB, themeOrderSwap }) => {
-        const mk = (order: string[], swap: boolean) => {
-          const surfaces: Record<string, Record<string, string>> = {};
-          for (const n of order) {
-            surfaces[n] = swap
-              ? { dark: "#0f172a", light: "#ffffff" }
-              : { light: "#ffffff", dark: "#0f172a" };
-          }
-          return {
-            surfaces,
-            inks: { primary: { light: "#0f172a", dark: "#f8fafc" } },
-          };
-        };
-        const c1 = await parseContractBoundary({ contractInput: mk(orderA, false) });
-        const c2 = await parseContractBoundary({ contractInput: mk(orderB, themeOrderSwap) });
-        expect(c1.contractHash).toBe(c2.contractHash);
-      },
-      { runs: 40, seed: 707, label: "contractHash-order-invariance" }
+      { runs: 40, seed: 707, label: "contractHash-determinism" }
     );
+  });
+
+  test("PBT-7: a key reordering that changes the emitted CSS or the .d.ts changes contractHash", async () => {
+    let outputChanged = 0;
+    const runs = 60;
+    await forAllAsync(
+      { gen: (rng) => { const base = pbt7Gen(rng); return { base, permuted: pbt7Reorder(rng, base) }; } },
+      async ({ base, permuted }) => {
+        const a = await parseContractBoundary({ contractInput: base });
+        const b = await parseContractBoundary({ contractInput: permuted });
+        if (emitContractCss(a).css === emitContractCss(b).css && pbt7DtsBody(a) === pbt7DtsBody(b)) return;
+        outputChanged++;
+        expect(b.contractHash).not.toBe(a.contractHash);
+      },
+      { runs, seed: 708, label: "contractHash-follows-output-order" }
+    );
+    expect(outputChanged).toBeGreaterThanOrEqual(runs / 4);
   });
 
   // PBT-8: Dark-default stylesheet import & unprefixed vars & cyclic var() resilience (sakimytocom + painting-history bugs)

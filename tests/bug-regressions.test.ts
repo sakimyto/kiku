@@ -13,42 +13,62 @@ const K = (await import(join(SRC, "index.ts"))) as Record<string, unknown>;
 type Fn = (...args: any[]) => any;
 const fn = (name: string) => need<Fn>(K, name);
 
+// BUG-07 was withdrawn (listed in NOT_REPRODUCIBLE in scripts/audit/bugs.ts). emitContractCss and generateContractDts write roles, variants,
+// tokens and themes in the order the contract lists them, so contractHash has to depend on that order. What holds instead,
+// and what a key-sorted hash breaks: whenever a reordering changes the emitted CSS or the generated .d.ts, it changes the hash.
 const colorPool = ["#ffffff", "#0f172a", "#f4f4f5", "#1d4ed8", "#09090b", "#e4e4e7", "#18181b", "#fafafa"];
-function genThemed(rng: Rng): Record<string, string> {
-  return rng.bool() ? { light: rng.pick(colorPool), dark: rng.pick(colorPool) } : { dark: rng.pick(colorPool), light: rng.pick(colorPool) };
-}
-function permuteKeys<T>(rng: Rng, obj: Record<string, T>, deep: boolean): Record<string, T> {
-  const out: Record<string, T> = {};
-  for (const k of rng.shuffle(Object.keys(obj))) {
-    const v = obj[k]!;
-    out[k] = deep && v && typeof v === "object" ? (permuteKeys(rng, v as Record<string, unknown>, false) as T) : v;
+const classPool = ["p-2", "p-4", "flex", "rounded-md", "text-ink-primary", "bg-surface-canvas"];
+type Table = Record<string, Record<string, string>>;
+type Roles = Record<string, { base: string[]; variants?: Record<string, Record<string, string[]>>; ownedProperties: string[] }>;
+function genOrderedContract(rng: Rng): { surfaces: Table; inks: Table; borders: Table; roles: Roles } {
+  const themes = rng.shuffle(["light", "dark", "hc", "sepia"]).slice(0, rng.int(1, 4));
+  const token = () => Object.fromEntries(rng.shuffle(themes).slice(0, rng.int(1, themes.length)).map((t) => [t, rng.pick(colorPool)]));
+  const table = (first: string, prefix: string, extra: number): Table => {
+    const o: Table = { [first]: token() };
+    for (let i = rng.int(0, extra); i > 0; i--) o[`${prefix}${rng.ident(2, 5)}`] = token();
+    return o;
+  };
+  const roles: Roles = {};
+  for (let i = rng.int(1, 3); i > 0; i--) {
+    const variants: Record<string, Record<string, string[]>> = {};
+    for (let a = rng.int(0, 2); a > 0; a--) {
+      const vals: Record<string, string[]> = {};
+      for (let v = rng.int(2, 3); v > 0; v--) vals[`v${rng.ident(1, 3)}`] = [rng.pick(classPool)];
+      variants[`x${rng.ident(1, 3)}`] = vals;
+    }
+    roles[`r${rng.ident(2, 5)}`] = { base: [rng.pick(classPool)], ...(Object.keys(variants).length ? { variants } : {}), ownedProperties: [] };
   }
-  return out;
+  return { surfaces: table("canvas", "s", 3), inks: table("primary", "i", 2), borders: table("default", "b", 2), roles };
+}
+function shuffled<T>(rng: Rng, obj: Record<string, T>, inner: (v: T) => T = (v) => v): Record<string, T> {
+  return Object.fromEntries(rng.shuffle(Object.keys(obj)).map((k) => [k, inner(obj[k]!)]));
+}
+/** The same contract with the keys of roles, variant axes, variant values, token tables and theme maps reordered. */
+function reorderContract(rng: Rng, c: ReturnType<typeof genOrderedContract>): ReturnType<typeof genOrderedContract> {
+  const tbl = (t: Table) => shuffled(rng, t, (m) => shuffled(rng, m));
+  const roles = shuffled(rng, c.roles, (r) => (r.variants ? { ...r, variants: shuffled(rng, r.variants, (vals) => shuffled(rng, vals)) } : r));
+  return { surfaces: tbl(c.surfaces), inks: tbl(c.inks), borders: tbl(c.borders), roles };
 }
 
-bugTest("BUG-07", async () => {
+test("BUG-07 (withdrawn): a key reordering that changes the emitted CSS or the .d.ts changes contractHash", async () => {
   const parse = fn("parseContractBoundary");
+  const css = fn("emitContractCss");
+  const dts = fn("generateContractDts");
+  const dtsBody = (c: { contractHash: string }) => (dts(c) as string).replace(/contractHash: \w+/, "");
+  let outputChanged = 0;
+  const runs = 60;
   await forAll(
-    {
-      gen: (rng) => {
-        const bucket = (prefix: string) => {
-          const o: Record<string, Record<string, string>> = {};
-          const n = rng.int(1, 5);
-          for (let i = 0; i < n; i++) o[`${prefix}${rng.ident(2, 6)}`] = genThemed(rng);
-          return o;
-        };
-        const base = { surfaces: { canvas: genThemed(rng), ...bucket("s") }, inks: { primary: genThemed(rng), ...bucket("i") }, borders: bucket("b") };
-        const permuted = permuteKeys(rng, { surfaces: permuteKeys(rng, base.surfaces, true), inks: permuteKeys(rng, base.inks, true), borders: permuteKeys(rng, base.borders, true) }, false);
-        return { base, permuted };
-      },
-    },
+    { gen: (rng) => { const base = genOrderedContract(rng); return { base, permuted: reorderContract(rng, base) }; } },
     async ({ base, permuted }) => {
       const a = await parse({ contractInput: base });
       const b = await parse({ contractInput: permuted });
-      check(a.contractHash === b.contractHash, `hash ${a.contractHash} != ${b.contractHash}`);
+      if (css(a).css === css(b).css && dtsBody(a) === dtsBody(b)) return;
+      outputChanged++;
+      check(a.contractHash !== b.contractHash, `output differs but both hash to ${a.contractHash}`);
     },
-    { runs: 40, seed: 7 }
+    { runs, seed: 7 }
   );
+  control(outputChanged >= runs / 4, `only ${outputChanged}/${runs} reorderings changed the output`);
 });
 
 // ---------------------------------------------------------------------------
@@ -170,16 +190,22 @@ bugTest("BUG-04", async () => {
   );
 });
 
-// BUG-05: contrastRatio never reports more than the exact WCAG ratio (it may floor to 2 decimals).
+// BUG-05: contrastRatio floors to 2 decimals: it is at most the WCAG ratio and within 0.01 below it. "At most" allows
+// 1e-14, a few rounding steps of a ratio up to 21, which a floor can overshoot at a two-decimal grid point
+// (docs/invariants/core.md C4d). The nearest misses below sit 6e-14 and more below their threshold. Every fourth sample is
+// one of the three pairs whose exact ratio falls short of 3, 4.5 or 7 by less than 1e-12, which a `+ 1e-12` nudge before
+// flooring reports as meeting the threshold.
+const NEAREST_MISSES = [["#89bb09", "#8212db"], ["#898cb8", "#3e2217"], ["#63d2ad", "#013740"]] as const;
 bugTest("BUG-05", async () => {
   const ratio = fn("contrastRatio");
   const rgb = (rng: Rng) => ({ r: rng.int(0, 255), g: rng.int(0, 255), b: rng.int(0, 255), a: 1 });
+  const miss = (rng: Rng) => { const [l, d] = rng.pick(NEAREST_MISSES); return { fg: { ...hexRgb(l), a: 1 }, bg: { ...hexRgb(d), a: 1 } }; };
   await forAll(
-    { gen: (rng) => ({ fg: rgb(rng), bg: rgb(rng) }) },
+    { gen: (rng) => (rng.int(0, 3) === 0 ? miss(rng) : { fg: rgb(rng), bg: rgb(rng) }) },
     ({ fg, bg }) => {
       const reported = ratio(fg, bg);
       const exact = exactRatio(fg, bg);
-      check(reported <= exact + 1e-9 && reported > exact - 0.01 - 1e-9, `reported ${reported} vs exact ${exact}`);
+      check(reported <= exact + 1e-14 && reported > exact - 0.01 - 1e-9, `reported ${reported} vs exact ${exact}`);
     },
     { runs: 400, seed: 505 }
   );
@@ -459,28 +485,29 @@ function singles<T>(xs: readonly T[]): T[][] {
 }
 const BROWSER = { runs: 3, maxShrinks: 8 };
 
-// BUG-05B: the browser probe floors contrast too: text at an exact ratio in [4.495, 4.5) on white is reported.
+// BUG-05B: the browser probe floors contrast too: text whose exact ratio is in [4.495, 4.5) is reported. Each sample has
+// five colors on white and the nearest miss at 4.5 (#898cb8 on #3e2217, 3.5e-13 short), which a nudge before flooring hides.
 bugTest(
   "BUG-05B",
   async () => {
     await forAll(
       {
         gen: (rng) => {
-          const cases: string[] = [];
+          const cases: [string, string][] = [];
           while (cases.length < 5) {
             const c = { r: rng.int(0, 255), g: rng.int(0, 255), b: rng.int(0, 255) };
             const r = exactRatio(c, { r: 255, g: 255, b: 255 });
-            if (r >= 4.495 && r < 4.4999) cases.push(`#${[c.r, c.g, c.b].map((x) => x.toString(16).padStart(2, "0")).join("")}`);
+            if (r >= 4.495 && r < 4.5) cases.push([`#${[c.r, c.g, c.b].map((x) => x.toString(16).padStart(2, "0")).join("")}`, "#ffffff"]);
           }
-          return cases;
+          return [...cases, ["#898cb8", "#3e2217"] as [string, string]];
         },
         shrink: singles,
       },
-      async (colors) => {
-        const body = colors.map((c, i) => `<p id="c${i}" style="color:${c};font-size:16px">near threshold ${i}</p>`).join("") + `<p id="ctl" style="color:#999999;font-size:16px">control</p>`;
+      async (pairs) => {
+        const body = pairs.map(([c, bg], i) => `<p id="c${i}" style="color:${c};background:${bg};font-size:16px">near threshold ${i}</p>`).join("") + `<p id="ctl" style="color:#999999;font-size:16px">control</p>`;
         const vs = await verifyHtml(doc("", body));
         if (!hits(vs, "COMPUTED_CONTRAST_FAIL", "ctl")) throw new Error("control #999 on white not reported");
-        colors.forEach((c, i) => check(hits(vs, "COMPUTED_CONTRAST_FAIL", `c${i}`), `${c} on #ffffff (exact ${exactRatio(hexRgb(c), { r: 255, g: 255, b: 255 }).toFixed(4)}) not reported`));
+        pairs.forEach(([c, bg], i) => check(hits(vs, "COMPUTED_CONTRAST_FAIL", `c${i}`), `${c} on ${bg} (exact ${exactRatio(hexRgb(c), hexRgb(bg)).toPrecision(15)}) not reported`));
       },
       { ...BROWSER, seed: 5050 }
     );

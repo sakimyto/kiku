@@ -26,14 +26,14 @@ export const BUGS: BugEntry[] = [
   R("BUG-02", "7b994a0", "d0333f1", "parseCssColor", "accepted rgb()/rgba()/oklch() values are clamped to [0,255], [0,1], L in [0,1], H in [0,360)"),
   R("BUG-03", "7b994a0", "d0333f1", "parseCssColor", "a negative oklch() hue parses to the same color as its positive equivalent"),
   R("BUG-04", "7b994a0", "d0333f1", "alphaComposite", "alphaComposite output stays in [0,255] and [0,1] for out-of-range alpha and channels"),
-  R("BUG-05", "7b994a0", "d0333f1", "contrastRatio", "contrastRatio never exceeds the exact WCAG ratio and is within 0.01 below it"),
+  R("BUG-05", "7b994a0", "d0333f1", "contrastRatio", "contrastRatio is within 0.01 below the WCAG ratio and above it by at most 1e-14, also for the pairs that miss 3, 4.5 and 7 by less than 1e-12"),
   R("BUG-06", "7b994a0", "d0333f1", "generateAccessiblePalette", "every light/dark pair in contrastChecks meets minNormalContrast in [4.5, 8] by exact ratio"),
   R("BUG-08", "7b994a0", "d0333f1", "runStaticCheck", "runStaticCheck without cwd does not throw and equals the run with cwd = process.cwd()"),
   R("BUG-09", "7b994a0", "d0333f1", "createKikuUi", "Object.prototype names as role or variant key behave like undefined names"),
   R("LIVE-01", "7b994a0", "d0333f1", "createKikuUi", "an Object.prototype name as a variant value behaves like an undefined value"),
   R("BUG-10", "7b994a0", "d0333f1", "sortKikuClasses", "light: and dark: tokens are adjacent, never interleaved with unknown variants"),
   R("BUG-11", "7b994a0", "d0333f1", "sortKikuClasses", "equal-rank tokens are ordered by code units, not by localeCompare"),
-  R("BUG-05B", "7b994a0", "d0333f1", "KikuOracleEngine", "browser probe reports COMPUTED_CONTRAST_FAIL for text whose exact ratio on white is in [4.495, 4.5)"),
+  R("BUG-05B", "7b994a0", "d0333f1", "KikuOracleEngine", "browser probe reports COMPUTED_CONTRAST_FAIL for text whose exact ratio is in [4.495, 4.5), on white and for #898cb8 on #3e2217 (3.5e-13 short)"),
   R("BUG-12", "d0333f1", "1a849f4", "KikuOracleEngine", "an SVG link whose focus is drawn by a child shape's stroke/stroke-width (within its first 6 shape descendants) is never FOCUS_RING_INVISIBLE"),
   R("LIVE-03", "d0333f1", "1a849f4", "KikuOracleEngine", "an SVG link whose focus ring shape follows any number of icon paths is never FOCUS_RING_INVISIBLE"),
   R("BUG-13", "d0333f1", "1a849f4", "KikuOracleEngine", "an input whose focus is drawn by its parent via :has(input:focus-visible) is never FOCUS_RING_INVISIBLE"),
@@ -74,16 +74,10 @@ export const BUGS: BugEntry[] = [
   R("BUG-45", "ed98b71", "3fee5a4", "KikuOracleEngine", "buttons, badges and pill links inside a card are never DEEP_CARD_NESTING"),
   R("BUG-47", "ecd7cbf", "abc0d6e", "KikuOracleEngine", "a menu whose ArrowDown moves data-highlighted is never KEYBOARD_NAV_BROKEN, whatever static aria-selected/data-active item it has"),
   R("BUG-48", "ed98b71", "3fee5a4", "kikuVitePlugin", "resolveId maps virtual:kiku.css?<any query> to the resolved virtual id"),
-  {
-    id: "BUG-07",
-    fix: "7b994a0",
-    preFix: "d0333f1",
-    export: "parseContractBoundary",
-    property: "contractHash is invariant to key insertion order of surfaces/inks/borders and their theme maps",
-  },
 ];
 
-// Fixes that no generated input reproduces on the pre-fix tree. Evidence is in `tried`.
+// Claims that did not hold: fixes that no generated input reproduces on the pre-fix tree, and a claimed bug that is the
+// intended behavior. Evidence is in `tried`.
 export interface NotReproducible {
   id: string;
   fix: string;
@@ -112,5 +106,12 @@ export const NOT_REPRODUCIBLE: NotReproducible[] = [
     preFix: "abc0d6e",
     claim: ".k-select-option[data-highlighted] specificity / color in the layer-2 CSS",
     tried: "NOT ATTEMPTED: the select half has no pre-fix surface (<kiku-select> is new in ecd7cbf); the .k-menu-item[data-highlighted] half (added color:) did exist pre-fix and was not tried",
+  },
+  {
+    id: "BUG-07",
+    fix: "7b994a0",
+    preFix: "d0333f1",
+    claim: "contractHash should not depend on the key order of surfaces/inks/borders and their theme maps (withdrawn, the sorted hash reverted)",
+    tried: "REPRODUCES BUT IS NOT A BUG: emitContractCss and generateContractDts write roles, variants, tokens and themes in contract order, so the hash has to depend on it. The sorted hash gave roles {a, b} and {b, a} one hash with different CSS and .d.ts (K3, K3d in docs/invariants/core.md). The test BUG-07 (withdrawn) now checks that a reordering which changes the output changes the hash",
   },
 ];
