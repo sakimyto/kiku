@@ -140,6 +140,18 @@ export function isSortReorder(o: string, n: string): boolean {
   return changed;
 }
 
+/** Exact ratio by the code's luminance formula; a translucent fg is composited with clamped channels (alpha-clamp). */
+function clampedContrast(fg: any, bg: any): number {
+  const cl = (x: number, hi: number) => Math.min(hi, Math.max(0, x));
+  let eff = fg;
+  if (fg.a < 1) {
+    const fa = cl(fg.a, 1), ba = cl(bg.a, 1), a = fa + ba * (1 - fa);
+    const mix = (f: number, b: number) => (a <= 0 ? 0 : Math.round((cl(f, 255) * fa + cl(b, 255) * ba * (1 - fa)) / a));
+    eff = { r: mix(fg.r, bg.r), g: mix(fg.g, bg.g), b: mix(fg.b, bg.b), a };
+  }
+  return exactContrast(eff, bg);
+}
+
 // ---------- predicates ----------
 type CasePred = (c: Case, o: Outcome, n: Outcome) => boolean;
 
@@ -179,23 +191,17 @@ export function colorChangeExplains(input: string, o: Outcome, n: Outcome): bool
 const CASE_PREDS: [IntendedId, CasePred][] = [
   ["color-parse", (c, o, n) => c.exp === "parseCssColor" && typeof c.input === "string" && colorChangeExplains(c.input, o, n)],
   ["alpha-clamp", (c, o, n) => {
-    if (c.exp !== "alphaComposite" || !o.ok || !n.ok) return false;
+    if ((c.exp !== "alphaComposite" && c.exp !== "contrastRatio") || !o.ok || !n.ok) return false;
     const [fg, bg] = c.input as any[];
     const outOfRange = !rgbaInRange(fg) || !rgbaInRange(bg);
-    return outOfRange && rgbaInRange(n.value);
+    if (c.exp === "alphaComposite") return outOfRange && rgbaInRange(n.value);
+    // contrastRatio composites a translucent fg first: same 2-decimal rounding, now over the clamped composite
+    return c.exp === "contrastRatio" && fg.a < 1 && outOfRange && near(n.value as number, Number(clampedContrast(fg, bg).toFixed(2)));
   }],
   ["contrast-floor", (c, o, n) => {
     if (c.exp !== "contrastRatio" || !o.ok || !n.ok) return false;
     const [fg, bg] = c.input as any[];
-    // same luminance formula as the code; a translucent fg is composited with clamped channels (alpha-clamp)
-    const cl = (x: number, hi: number) => Math.min(hi, Math.max(0, x));
-    let eff = fg;
-    if (fg.a < 1) {
-      const fa = cl(fg.a, 1), ba = cl(bg.a, 1), a = fa + ba * (1 - fa);
-      const mix = (f: number, b: number) => (a <= 0 ? 0 : Math.round((cl(f, 255) * fa + cl(b, 255) * ba * (1 - fa)) / a));
-      eff = { r: mix(fg.r, bg.r), g: mix(fg.g, bg.g), b: mix(fg.b, bg.b), a };
-    }
-    const x = exactContrast(eff, bg);
+    const x = clampedContrast(fg, bg);
     const floored = Math.floor((x + 1e-12) * 100) / 100;
     // with a translucent, out-of-range fg the old composite used unclamped channels, so old may differ by more than a step
     const clampedComposite = fg.a < 1 && (!rgbaInRange(fg) || !rgbaInRange(bg));

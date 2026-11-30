@@ -35,14 +35,12 @@ export function contrastRatio(fg: RgbaColor, bg: RgbaColor): number {
 }
 
 export function alphaComposite(fg: RgbaColor, bg: RgbaColor): RgbaColor {
-  const alpha = fg.a + bg.a * (1 - fg.a);
+  const fa = clamp(fg.a, 0, 1);
+  const ba = clamp(bg.a, 0, 1);
+  const alpha = fa + ba * (1 - fa);
   if (alpha <= 0) return { r: 0, g: 0, b: 0, a: 0 };
-  return {
-    r: Math.round((fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / alpha),
-    g: Math.round((fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / alpha),
-    b: Math.round((fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / alpha),
-    a: alpha,
-  };
+  const mix = (f: number, b: number) => Math.round((clamp(f, 0, 255) * fa + clamp(b, 0, 255) * ba * (1 - fa)) / alpha);
+  return { r: mix(fg.r, bg.r), g: mix(fg.g, bg.g), b: mix(fg.b, bg.b), a: alpha };
 }
 
 export function rgbaToOklch(
