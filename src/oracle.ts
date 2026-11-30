@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Browser, Page } from "playwright-core";
+import type { Browser, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import {
@@ -33,6 +33,8 @@ interface RawFinding {
 }
 
 interface PageLoadState {
+  completed: number;
+  nextTimerMs: number | null;
   gets: [string, number][];
   busy: boolean;
 }
@@ -50,6 +52,43 @@ interface DiscoveredWidgetDto {
   groupSize: number;
   sourceHint: string | null;
   textPreview: string | null;
+}
+
+async function discoverLateWidgets({ original, target, maxMs, reload }: {
+  original: DiscoveredWidgetDto[]; target?: string; maxMs: number; reload: boolean;
+}) {
+  const probe = window.__kikuProbe;
+  const first = probe.discoverWidgets();
+  const known = new Set(reload ? first.map(w => document.querySelector(w.triggerSelector)) : []);
+  const deadline = performance.now() + maxMs;
+  // Sample clean startup, before any click can create or reveal a panel.
+  let load = probe.readLoadState();
+  while (performance.now() < deadline) {
+    const remaining = deadline - performance.now();
+    const timer = load.nextTimerMs;
+    if (!load.gets.length && (timer === null || timer >= remaining)) break;
+    await new Promise(resolve => setTimeout(resolve, Math.min(remaining, 40, timer === null ? 40 : Math.ceil(timer) + 1)));
+    const next = probe.readLoadState();
+    // A long-poll can remain while a different request or timer renders a widget.
+    if (next.completed !== load.completed && next.nextTimerMs === null &&
+        probe.discoverWidgets().some(w => !known.has(document.querySelector(w.triggerSelector)))) break;
+    load = next;
+  }
+  return probe.discoverWidgets().filter(w => {
+    const node = document.querySelector(w.triggerSelector);
+    if (!node || (target && !node.matches(target)) || known.has(node)) return false;
+    const family = original.filter(v => v.kind === w.kind && v.adapter === w.adapter && v.sig === w.sig);
+    return !family.length || w.groupSize > family[0]!.groupSize ||
+      (w.elementId && !family.some(v => v.elementId === w.elementId));
+  });
+}
+
+async function pressTabArrow(page: Page, selector: string) {
+  await page.keyboard.press("ArrowRight");
+  return page.evaluate(async sel => {
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return window.__kikuProbe.getTabSelectionState(sel);
+  }, selector);
 }
 
 function findRestoredWidget(original: DiscoveredWidgetDto, widgets: DiscoveredWidgetDto[]) {
@@ -453,12 +492,13 @@ export class KikuOracleEngine {
 
     const browser = await this.ensureBrowser();
     const probeStart = performance.now();
-    const context = await browser.newContext({
+    const contextOptions = {
       storageState:
         options.storageStatePath && existsSync(options.storageStatePath)
           ? options.storageStatePath
           : undefined,
-    });
+    };
+    const context = await browser.newContext(contextOptions);
 
     const rawViolations: OracleViolation[] = [];
     let totalWidgets = 0;
@@ -493,12 +533,15 @@ export class KikuOracleEngine {
 
     const runViewport = async (
       vp: { width: number; height: number; label: string },
-      isPrimary: boolean
-    ) => {
-      const page: Page = await context.newPage();
+      isPrimary: boolean,
+      lateSource?: { url: string; widgets: DiscoveredWidgetDto[]; healthyTabs: Set<string>; normalChecks: Promise<void>; requested: Set<string> },
+      viewContext = context
+    ): Promise<void> => {
+      const remaining = () => probeStart + budgetMs - performance.now();
+      const page: Page = await viewContext.newPage();
       await page.setViewportSize({ width: vp.width, height: vp.height });
 
-      let probeBlockingActive = blockMutations === "always";
+      let probeBlockingActive = Boolean(lateSource) || blockMutations === "always";
 
       await page.route("**/*", async (route) => {
         const req = route.request();
@@ -512,11 +555,44 @@ export class KikuOracleEngine {
       });
 
       // Track pending GET fetches, DOM mutations, and block outgoing WS sends during probe
-      await page.addInitScript(() => {
+      await page.addInitScript((blockWs: boolean) => {
+        const timers = new Map<number, number>();
+        let discovering = true;
+        // Track one-shot callbacks scheduled before the first widget inventory. Preserve
+        // the browser handle, callback receiver, arguments and cancellation behavior.
+        window.setTimeout = new Proxy(window.setTimeout, {
+          apply(target, receiver, args) {
+            const [callback, delay, ...rest] = args;
+            if (!discovering || typeof callback !== "function" || typeof delay !== "number" || delay <= 0) {
+              return Reflect.apply(target, receiver, args);
+            }
+            const id: number = Reflect.apply(target, receiver, [function(this: unknown, ...values: unknown[]) {
+              timers.delete(id);
+              window.__kikuCompletedTasks++;
+              return Reflect.apply(callback, this, values);
+            }, delay, ...rest]);
+            timers.set(id, performance.now() + delay);
+            return id;
+          },
+        });
+        const cancel = (method: typeof window.clearTimeout) => new Proxy(method, {
+          apply(target, receiver, args) {
+            timers.delete(args[0]);
+            return Reflect.apply(target, receiver, args);
+          },
+        });
+        window.clearTimeout = cancel(window.clearTimeout);
+        window.clearInterval = cancel(window.clearInterval);
+        window.__kikuStartupDelays = (seal = false) => {
+          if (seal) discovering = false;
+          const now = performance.now();
+          return Array.from(timers.values(), due => Math.max(0, due - now));
+        };
         const OrigWS = window.WebSocket;
-        window.__kikuBlockWs = false;
+        window.__kikuBlockWs = blockWs;
         const pendingGets = new Map<string, number>();
         window.__kikuPendingGets = pendingGets;
+        window.__kikuCompletedTasks = 0;
         window.__kikuLastMutationTs = 0;
 
         window.WebSocket = class extends OrigWS {
@@ -540,6 +616,7 @@ export class KikuOracleEngine {
                 try {
                   return await origFetch(input, init);
                 } finally {
+                  window.__kikuCompletedTasks++;
                   const count = pendingGets.get(url)! - 1;
                   if (count) pendingGets.set(url, count);
                   else pendingGets.delete(url);
@@ -560,10 +637,18 @@ export class KikuOracleEngine {
             obs.observe(document.body, { childList: true, subtree: true, attributes: true });
           }
         });
-      });
+      }, Boolean(lateSource));
 
-      await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: 10000 });
-      if (!options.targetSelector) {
+      try {
+        await page.goto(lateSource?.url ?? options.url, {
+          waitUntil: "domcontentloaded", timeout: lateSource ? Math.max(1, Math.ceil(remaining())) : 10000,
+        });
+      } catch (error) {
+        if (!lateSource) throw error;
+        partial = true;
+        return;
+      }
+      if (!lateSource && !options.targetSelector) {
         await page.evaluate(async () => {
           if (document.fonts) await document.fonts.ready;
           await new Promise((r) => requestAnimationFrame(() => r(null)));
@@ -572,14 +657,14 @@ export class KikuOracleEngine {
       await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
 
       // Conditional DOM settled wait (0ms if already quiet, up to 600ms for active SPA loads)
-      if (!options.targetSelector) {
+      if (!lateSource && !options.targetSelector) {
         await page.evaluate(() => window.__kikuProbe.waitUntilSettled(600));
       }
 
       const isMobile = vp.width <= 480;
 
       // Phase 0: Initial baseline geometry, contrast, tap targets, aesthetics (skip during single-widget probe)
-      if (!options.targetSelector) {
+      if (!lateSource && !options.targetSelector) {
         const baseline = await page.evaluate(
           ({ isMobile, normalTextMin, largeTextMin, mode, aesthetics }) => {
             return window.__kikuProbe.scanGeometry({
@@ -613,7 +698,7 @@ export class KikuOracleEngine {
       }
 
       // Phase 0a: Alternate-theme initial contrast rescan (dark on light-default apps, light on dark-default apps)
-      if (isPrimary && !options.targetSelector && options.contract) {
+      if (!lateSource && isPrimary && !options.targetSelector && options.contract) {
         const baseTheme: "light" | "dark" = options.contract.visual.defaultTheme ?? "light";
         const altTheme: "light" | "dark" = baseTheme === "dark" ? "light" : "dark";
         if (options.contract.visual.themes.includes(altTheme as ThemeId)) {
@@ -681,7 +766,7 @@ export class KikuOracleEngine {
       }
 
       // Phase 0b: Focus-visible keyboard ring check (primary viewport only)
-      if (isPrimary && !options.targetSelector) {
+      if (!lateSource && isPrimary && !options.targetSelector) {
         const preFocusCount = await page.evaluate(() => window.__kikuProbe.listFocusablePreFocus());
         const focusCount = Math.min(preFocusCount, 15);
         const checkedSelectors = new Set<string>();
@@ -724,13 +809,26 @@ export class KikuOracleEngine {
             const matched = document.querySelector(selector)?.getAttribute("data-kiku-wid");
             widgets = widgets.filter(w => w.id === matched);
           }
-          return { url: location.href, widgets, loading: recovery ? undefined : window.__kikuProbe.readLoadState() };
+          return { url: location.href, widgets, delays: window.__kikuStartupDelays(true), loading: recovery ? undefined : window.__kikuProbe.readLoadState() };
         },
         { recovery, selector: options.targetSelector }
       );
       const initial = await discover(false);
-      const { url: widgetUrl, widgets } = initial;
-      if (isPrimary) totalWidgets = widgets.length;
+      const widgetUrl = initial.url;
+      if (lateSource && lateSource.url !== widgetUrl) return;
+      let widgets = initial.widgets;
+      const unfinished = initial.delays.some(ms => ms < remaining()) || Boolean(initial.loading?.gets.length);
+      // Keep an untouched startup document while normal input probes run. If there
+      // are no ready widgets, the current page already serves that purpose.
+      if (lateSource || (unfinished && !widgets.length)) {
+        try {
+          widgets = await page.evaluate(discoverLateWidgets, { original: lateSource?.widgets ?? [], target: options.targetSelector, maxMs: remaining(), reload: Boolean(lateSource) });
+        } catch (error) {
+          if (!(error instanceof Error) || !/navigation|Execution context was destroyed/i.test(error.message)) throw error;
+          return;
+        }
+      }
+      if (isPrimary) totalWidgets += widgets.length;
 
       // Phase 2: Enable probe-only mutation blocking + reducedMotion: "reduce"
       probeBlockingActive = true;
@@ -786,8 +884,17 @@ export class KikuOracleEngine {
       };
 
       type PanelAction = "nested" | "escape" | "cleanup";
+      type TabCheck = { id: string; generation: number; node: JSHandle<Element | null>; document: number; load: PageLoadState };
+      type WidgetFinding = [...Parameters<typeof addFinding>, TabCheck?];
+      const lateTabs = new Map<TabCheck, Parameters<typeof addFinding>>();
+      let generation = 0;
+      let previousTabGroup = 0;
+      const healthyTabs = new Set<string>();
+      const requested = new Set<string>();
+      const needCleanConfirmation: Array<[string, Parameters<typeof addFinding>]> = [];
       type Observation = {
-        record: typeof addFinding;
+        id: string;
+        record: (...args: WidgetFinding) => void;
         beforeAction: (action: PanelAction) => Promise<boolean>;
       };
       const probeWidget = async (
@@ -805,11 +912,13 @@ export class KikuOracleEngine {
         // Capture pre-click tab state when widget is a tab
         const preTabState =
           w.kind === "tabs"
-            ? ((await page.evaluate(
-                (sel) => window.__kikuProbe.getTabSelectionState(sel),
-                w.triggerSelector
-              )) as { tabCount: number; selectedSig: string })
+            ? await page.evaluate(sel => window.__kikuProbe.getTabSelectionState(sel), w.triggerSelector)
             : null;
+        if (!preTabState || preTabState.group !== previousTabGroup) {
+          generation++;
+          if (lateTabs.size) startCleanObservation();
+        }
+        previousTabGroup = preTabState?.group ?? 0;
 
         try {
           await page.locator(w.triggerSelector).first().click({ timeout: 500 });
@@ -826,14 +935,11 @@ export class KikuOracleEngine {
           const baseline = restored && performance.now() < readyDeadline ? initial.loading : undefined;
           const before = await page.evaluate(({ selector, baseline }) => ({
             selected: window.__kikuProbe.getTabSelectionState(selector).selectedSig,
+            load: window.__kikuProbe.readLoadState(),
+            document: performance.timeOrigin,
             loading: baseline && window.__kikuProbe.hasNewLoad(baseline),
           }), { selector, baseline });
-          const afterArrow = async () => {
-            await page.keyboard.press("ArrowRight");
-            await page.evaluate(() => new Promise(r => requestAnimationFrame(r)));
-            return page.evaluate(sel => window.__kikuProbe.getTabSelectionState(sel).selectedSig, selector);
-          };
-          let responded = before.selected !== await afterArrow();
+          let responded = before.selected !== (await pressTabArrow(page, selector)).selectedSig;
           if (!responded && before.loading && baseline) {
             // Retry this key on the same tab. Traffic already present at initial discovery
             // must not delay a real keyboard finding until after the widget budget expires.
@@ -843,9 +949,15 @@ export class KikuOracleEngine {
               return window.__kikuProbe.getTabSelectionState(selector);
             }, { selector, baseline, maxMs });
             if (ready.tabCount < 2) { partial = true; return; }
-            responded = ready.selectedSig !== await afterArrow();
+            responded = ready.selectedSig !== (await pressTabArrow(page, selector)).selectedSig;
           }
           if (!responded) {
+            const check = before.load.gets.length || before.load.busy || before.load.nextTimerMs !== null ? {
+              id: observation.id, generation,
+              node: await page.evaluateHandle(sel => document.querySelector(sel), selector),
+              document: before.document,
+              load: before.load,
+            } : undefined;
             record(
               {
                 code: "KEYBOARD_NAV_BROKEN",
@@ -861,7 +973,8 @@ export class KikuOracleEngine {
                 cause: "ArrowRight on tablist did not change aria-selected tab",
               },
               vp.label,
-              [...statePath, "ArrowRight"]
+              [...statePath, "ArrowRight"],
+              check
             );
           }
         }
@@ -1080,77 +1193,175 @@ export class KikuOracleEngine {
       const retry = new Map<DiscoveredWidgetDto, PanelAction | undefined>();
       const deferredGroups = new Set<DiscoveredWidgetDto>();
       let earlierClick = false;
-      const passes = [
-        ["initial", widgets], ["render", deferredGroups], ["replay", retry.keys()],
-      ] as const;
-      for (const [pass, work] of passes) {
-        const replay = pass === "replay";
-        for (const widget of work) {
-          if (performance.now() - probeStart >= budgetMs) {
-            partial = true;
-            break;
+      async function confirmTabs() {
+        try {
+          // Keep every observed failure unless a real keypress succeeds on its original node.
+          // A long-poll cannot spend any of the time reserved for the regular widget pass.
+          while (lateTabs.size && performance.now() < probeStart + budgetMs && await onWidgetDocument()) {
+            const now = await page.evaluate(() => ({ document: performance.timeOrigin, load: window.__kikuProbe.readLoadState() }));
+            for (const [check, args] of lateTabs) {
+              if (check.document !== now.document) {
+                addFinding(...args);
+                lateTabs.delete(check);
+                continue;
+              }
+              if (check.load.completed === now.load.completed && !(check.load.busy && !now.load.busy)) continue;
+              const selector = args[0].target.selector;
+              const selected = await page.evaluate(({ node, selector }) => {
+                if (!(node instanceof HTMLElement) || node !== document.querySelector(selector)) return null;
+                node.focus({ preventScroll: true });
+                if (document.activeElement !== node) return null;
+                return window.__kikuProbe.getTabSelectionState(selector).selectedSig;
+              }, { node: check.node, selector });
+              if (selected !== null) {
+                const after = await pressTabArrow(page, selector);
+                if (after.tabCount >= 2 && selected !== after.selectedSig) {
+                  if (generation !== check.generation) {
+                    requested.add(check.id);
+                    needCleanConfirmation.push([check.id, args]);
+                  }
+                  lateTabs.delete(check);
+                  continue;
+                }
+              }
+              check.load = now.load;
+              if (selected === null || (!now.load.busy && !now.load.gets.length && now.load.nextTimerMs === null)) {
+                addFinding(...args);
+                lateTabs.delete(check);
+              }
+            }
+            if (lateTabs.size) await page.waitForTimeout(Math.min(40, Math.max(0, probeStart + budgetMs - performance.now())));
           }
-          if (replay || !(await onWidgetDocument())) {
-            if (!(await restoreWidgetDocument(replay))) {
+        } catch (error) {
+          if (await onWidgetDocument()) throw error;
+        }
+      }
+      const inspectWidgets = async () => {
+        const passes = [
+          ["initial", widgets], ["render", deferredGroups], ["replay", retry.keys()],
+        ] as const;
+        for (const [pass, work] of passes) {
+          const replay = pass === "replay";
+          for (const widget of work) {
+            if (performance.now() - probeStart >= budgetMs) {
               partial = true;
               break;
             }
-            earlierClick = false;
-          }
-          const pending: Parameters<typeof addFinding>[] = [];
-          const publish = () => {
-            for (const args of pending) addFinding(...args);
-            pending.length = 0;
-          };
-          let action: PanelAction | undefined;
-          try {
-            const match = await resolveWidget(widget, pass);
-            if (pass === "initial" && match && !match.complete) {
-              // Waiting on each returning page would spend the budget of unrelated, ready widgets.
-              deferredGroups.add(widget);
-              continue;
+            if (replay || !(await onWidgetDocument())) {
+              if (!(await restoreWidgetDocument(replay))) {
+                partial = true;
+                break;
+              }
+              earlierClick = false;
             }
-            if (!match?.target) {
-              if (pass === "initial") retry.set(widget, undefined);
-              else partial = true;
-              continue;
+            const pending: WidgetFinding[] = [];
+            const publish = () => {
+              for (const [finding, viewport, path, check] of pending) {
+                if (check) lateTabs.set(check, [finding, viewport, path]);
+                else addFinding(finding, viewport, path);
+              }
+              pending.length = 0;
+            };
+            let action: PanelAction | undefined;
+            try {
+              const match = await resolveWidget(widget, pass);
+              if (pass === "initial" && match && !match.complete) {
+                // Waiting on each returning page would spend the budget of unrelated, ready widgets.
+                deferredGroups.add(widget);
+                continue;
+              }
+              if (!match?.target) {
+                if (pass === "initial") retry.set(widget, undefined);
+                else partial = true;
+                continue;
+              }
+              if (!match.complete) partial = true;
+              await probeWidget(match.target, [], 1, {
+                id: widget.id,
+                record: (...args) => { pending.push(args); },
+                beforeAction: async (next) => {
+                  action = next;
+                  if (replay && retry.get(widget) === next && pending.length) {
+                    // Observe the panel across paints without the input that preceded
+                    // navigation. A timer can still dismiss it on the fresh document.
+                    await page.evaluate(() => new Promise<void>((done) =>
+                      requestAnimationFrame(() => requestAnimationFrame(() => done()))
+                    ));
+                    if (!(await onWidgetDocument())) return false;
+                    publish();
+                  }
+                  // Each retry starts from a fresh page, so it needs no fallback close.
+                  return !(replay && next === "cleanup");
+                },
+              });
+            } catch (error) {
+              if (await onWidgetDocument()) throw error;
             }
-            if (!match.complete) partial = true;
-            await probeWidget(match.target, [], 1, {
-              record: (...args) => { pending.push(args); },
-              beforeAction: async (next) => {
-                action = next;
-                if (replay && retry.get(widget) === next && pending.length) {
-                  // Observe the panel across paints without the input that preceded
-                  // navigation. A timer can still dismiss it on the fresh document.
-                  await page.evaluate(() => new Promise<void>((done) =>
-                    requestAnimationFrame(() => requestAnimationFrame(() => done()))
-                  ));
-                  if (!(await onWidgetDocument())) return false;
-                  publish();
-                }
-                // Each retry starts from a fresh page, so it needs no fallback close.
-                return !(replay && next === "cleanup");
-              },
-            });
-          } catch (error) {
-            if (await onWidgetDocument()) throw error;
-          }
-          if (await onWidgetDocument()) {
-            publish();
-            earlierClick = true;
-
-          } else if (!replay && (earlierClick || (action && pending.length))) {
-            retry.set(widget, action);
-          } else if (pending.length > 0) {
-            partial = true;
+            if (await onWidgetDocument()) {
+              publish();
+              earlierClick = true;
+            } else if (!replay && (earlierClick || (action && pending.length))) {
+              retry.set(widget, action);
+            } else if (pending.length > 0) {
+              partial = true;
+            }
           }
         }
+
+        await confirmTabs();
+        for (const args of lateTabs.values()) addFinding(...args);
+      };
+      let extra: Promise<PromiseSettledResult<void>[]> | undefined;
+      const normalChecks = inspectWidgets();
+      function startCleanObservation() {
+        if (extra || lateSource || !initial.widgets.length || remaining() <= 0) return;
+        extra = Promise.allSettled([inspectLateStartup()]);
       }
+      async function inspectLateStartup() {
+        const clean = await browser.newContext(contextOptions);
+        try {
+          await runViewport(vp, isPrimary, { widgets: initial.widgets, url: widgetUrl, healthyTabs, requested, normalChecks }, clean);
+        } catch (error) {
+          if (!(error instanceof Error) || !/Timeout|net::|navigation|Execution context was destroyed|frame was detached/i.test(error.message)) throw error;
+          partial = true;
+        } finally {
+          await clean.close();
+        }
+      }
+      if (unfinished) startCleanObservation();
+      const results = await Promise.allSettled([normalChecks]);
+      if (extra) results.push(...await extra);
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+      // A later disclosure may install tab handlers. Its action cannot clear an
+      // earlier finding unless the tab also responds on a clean startup document.
+      if (lateSource && isPrimary && !widgets.length) await lateSource.normalChecks;
+      if (lateSource && !widgets.length && lateSource.requested.size && remaining() > 0 && await onWidgetDocument()) {
+        try {
+          const candidates = (await discover(true)).widgets;
+          for (const original of lateSource.widgets.filter(w => lateSource.requested.has(w.id))) {
+            const match = findRestoredWidget(original, candidates);
+            if (!match?.complete || !match.target || remaining() <= 0) continue;
+            const selector = match.target.triggerSelector;
+            const before = await page.evaluate(sel => {
+              const tab = document.querySelector(sel);
+              if (!(tab instanceof HTMLElement)) return null;
+              tab.focus({ preventScroll: true });
+              return document.activeElement === tab ? window.__kikuProbe.getTabSelectionState(sel) : null;
+            }, selector);
+            if (!before || before.tabCount < 2) continue;
+            const after = await pressTabArrow(page, selector);
+            if (before.selectedSig !== after.selectedSig && after.tabCount >= 2) lateSource.healthyTabs.add(original.id);
+          }
+        } catch (error) {
+          if (await onWidgetDocument()) throw error;
+        }
+      }
+      for (const [id, args] of needCleanConfirmation) if (!healthyTabs.has(id)) addFinding(...args);
     };
 
     try {
-      await Promise.all(viewports.map((vp, idx) => runViewport(vp, idx === 0)));
+      const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx === 0)));
+      for (const result of results) if (result.status === "rejected") throw result.reason;
     } finally {
       await context.close();
     }
@@ -1400,6 +1611,8 @@ declare global {
   interface Window {
     __kikuBlockWs?: boolean;
     __kikuPendingGets?: Map<string, number>;
+    __kikuCompletedTasks: number;
+    __kikuStartupDelays: (seal?: boolean) => number[];
     __kikuLastMutationTs?: number;
     __kikuProbe: {
       readLoadState: () => PageLoadState;
@@ -1439,6 +1652,7 @@ declare global {
         kind: string
       ) => { panelFound: boolean; itemCount: number; sig: string };
       getTabSelectionState: (triggerSelector: string) => {
+        group: number;
         tabCount: number;
         selectedSig: string;
       };

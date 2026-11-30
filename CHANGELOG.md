@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `kiku verify` uses the remaining visit budget to check tabs that initialize after 600 ms and discover buttons rendered by startup timers or GETs. When ready widgets can already be exercised, the additional startup observation uses a separate browser context with mutation blocking.
 - After returning from a navigation, `kiku verify` rechecks unresponsive tabs once their page has had time to load. It also waits for late-rendered anonymous triggers when an identical sibling is already present.
 - `parseCssColor` throws on malformed hex digits and numbers (`#12g`, `1..2`, a lone `.`) instead of returning `NaN` channels. It also throws on a number so large that it overflows to `Infinity`, which used to be clamped into a valid color: `hsl(10, <400 nines>%, 50%)` returned `rgb(255, 42, 0)`.
 - `parseCssColor` clamps accepted `rgb()`/`rgba()` channels to [0, 255] and `oklch()` lightness to [0, 1], and wraps the `oklch()` hue into [0, 360). The stored hue is rounded to two decimals after wrapping, so a hue within 0.005 below a multiple of 360 is stored as 360. **Output-changing:** a contract whose colors were out of range (for example `rgb(300, 0, 0)` or `oklch(0.9 0.05 400)`) gets a new `contractHash`, because the hash covers the parsed color, so `kiku doctor` reports its generated `.d.ts` as stale until you rerun `kiku typegen`. Contracts with in-range colors hash as before.

@@ -299,7 +299,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function readLoadState() {
-    return { gets: Array.from(window.__kikuPendingGets || []), busy: Boolean(document.querySelector('[aria-busy="true"]')) };
+    const delays = window.__kikuStartupDelays?.() || [];
+    return { completed: window.__kikuCompletedTasks || 0, nextTimerMs: delays.length ? Math.min(...delays) : null, gets: Array.from(window.__kikuPendingGets || []), busy: Boolean(document.querySelector('[aria-busy="true"]')) };
   }
 
   function hasNewLoad(baseline) {
@@ -323,7 +324,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const busy = Boolean(document.querySelector('[aria-busy="true"]'));
       const lastMut = window.__kikuLastMutationTs || 0;
       const quietMs = lastMut === 0 ? 1000 : performance.now() - lastMut;
-      return pending <= 0 && !busy && quietMs >= 80;
+      const remaining = startTs + limit - performance.now();
+      const timer = window.__kikuStartupDelays?.().some(ms => ms < remaining);
+      return pending <= 0 && !busy && quietMs >= 80 && !timer;
     };
     if (isSettledNow()) return { settled: true, waitedMs: 0 };
     while (performance.now() - startTs < limit) {
@@ -1040,10 +1043,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { panelFound: true, itemCount: items.length, sig };
   }
 
+  const tabGroups = new WeakMap();
+  let nextTabGroup = 1;
   function getTabSelectionState(triggerSelector) {
     const trigger = document.querySelector(triggerSelector);
-    if (!trigger) return { tabCount: 0, selectedSig: "" };
+    if (!trigger) return { group: 0, tabCount: 0, selectedSig: "" };
     const list = trigger.closest('[role="tablist"]') || trigger.parentElement;
+    if (list && !tabGroups.has(list)) tabGroups.set(list, nextTabGroup++);
     const tabs = list ? Array.from(list.querySelectorAll('[role="tab"]')) : [trigger];
     const selected = tabs.filter(
       (t) =>
@@ -1052,6 +1058,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         t.getAttribute("data-state") === "active"
     );
     return {
+      group: tabGroups.get(list) || 0,
       tabCount: tabs.length,
       selectedSig: selected.map(buildSelector).join(","),
     };
