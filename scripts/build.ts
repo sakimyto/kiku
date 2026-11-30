@@ -6,12 +6,6 @@ const ROOT = resolve(import.meta.dirname, "..");
 const DIST_DIR = join(ROOT, "dist");
 const TSC_BIN = join(ROOT, "node_modules", ".bin", "tsc");
 
-// dist ships the committed KIKU_ELEMENTS_RUNTIME_SCRIPT literal, so refuse to build when it lags src/elements.ts.
-const genRes = spawnSync(process.execPath, [join(ROOT, "scripts", "gen-elements-script.ts"), "--check"], { cwd: ROOT, stdio: "inherit" });
-if (genRes.status !== 0) {
-  process.exit(genRes.status ?? 1);
-}
-
 if (existsSync(DIST_DIR)) {
   rmSync(DIST_DIR, { recursive: true, force: true });
 }

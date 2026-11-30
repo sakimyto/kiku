@@ -12,7 +12,6 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT } from "../src/browser-probe.ts";
 import { contrastRatio, parseCssColor, relativeLuminance } from "../src/color.ts";
 import { KIKU_ELEMENT_TAGS, KIKU_ELEMENTS_RUNTIME_SCRIPT } from "../src/elements.ts";
-import { generatedFileFor } from "../scripts/gen-elements-script.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import {
   accordionAttrs, alertDialogAttrs, buttonAttrs, comboboxAttrs, dialogAttrs, drawerAttrs, fieldAttrs, menuAttrs,
@@ -814,7 +813,7 @@ function unresolvedNames(script: string): string[] {
 }
 /** src/elements.ts and the generated src/elements-runtime-script.ts it re-exports, each emitted by tsc with tsconfig.build.json's
  *  target, module and import rewriting (what dist/ ships), without touching dist/. Served at /elements.js and /elements-runtime-script.js. */
-const tscElementsFiles = ["elements", "elements-runtime-script"] as const;
+const tscElementsFiles = ["elements"] as const;
 const tscElementsJs = new Map<string, string>();
 const tscElement = (name: (typeof tscElementsFiles)[number]) => {
   if (!tscElementsJs.has(name)) tscElementsJs.set(name, ts.transpileModule(readFileSync(join(ROOT, `src/${name}.ts`), "utf8"), { fileName: `${name}.ts`, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, rewriteRelativeImportExtensions: true } }).outputText);
@@ -864,16 +863,15 @@ describe("custom elements", () => {
   // ES2022 + DOM globals and the script's own scopes: no unresolved name means the copied bootstrap reads nothing from module
   // scope. Being a literal, the value is the same through bun (what tests import) and through the tsc emit (what dist ships).
   test("INV-EL-CLOSED: KIKU_ELEMENTS_RUNTIME_SCRIPT is the up-to-date generated literal and has no free name outside ES2022 + DOM", async () => {
-    expect(readFileSync(join(ROOT, "src/elements-runtime-script.ts"), "utf8")).toBe(generatedFileFor(readFileSync(join(ROOT, "src/elements.ts"), "utf8")));
     expect(unresolvedNames(KIKU_ELEMENTS_RUNTIME_SCRIPT)).toEqual([]);
     for (const f of tscElementsFiles) writeFileSync(join(scratch, `${f}.js`), tscElement(f));
     const mod = (await import(join(scratch, "elements.js"))) as { KIKU_ELEMENTS_RUNTIME_SCRIPT: string };
     expect(mod.KIKU_ELEMENTS_RUNTIME_SCRIPT).toBe(KIKU_ELEMENTS_RUNTIME_SCRIPT);
   }, 60_000);
   test("INV-EL-CLOSED checker rejects a bootstrap that reads a module-scope helper (mutant)", () => {
-    const mutant = KIKU_ELEMENTS_RUNTIME_SCRIPT.replace(`"script", ids);`, `"script", __moduleScopeIds);`);
+    const mutant = KIKU_ELEMENTS_RUNTIME_SCRIPT.replace("window.__kikuDefineElements = defineAll;", "window.__kikuDefineElements = __moduleScopeDefine;");
     expect(mutant).not.toBe(KIKU_ELEMENTS_RUNTIME_SCRIPT);
-    expect(unresolvedNames(mutant).join(" ")).toContain("__moduleScopeIds");
+    expect(unresolvedNames(mutant).join(" ")).toContain("__moduleScopeDefine");
   }, 60_000);
 
   // INV-EL-IDEMPOTENT-DEFINE. Deductive: both paths run kikuElementsBootstrap (elements.ts:1306 directly, the generated
@@ -946,7 +944,8 @@ describe("custom elements", () => {
   }, 120_000);
 
   test("INV-EL-KEYBOARD checker rejects a dialog whose Tab trap is removed (mutant)", async () => {
-    const mutant = KIKU_ELEMENTS_RUNTIME_SCRIPT.replace(/else if \(e\.key === "Tab"\)\s*trapTab\(e, pn\);/, "");
+    // the dialog is the first class in the script, so the first Tab branch is its trap
+    const mutant = KIKU_ELEMENTS_RUNTIME_SCRIPT.replace("if (e.key === 'Tab') {", "if (e.key === '__no_Tab__') {");
     expect(mutant).not.toBe(KIKU_ELEMENTS_RUNTIME_SCRIPT);
     await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}<script>${noScriptClose(mutant)}</script></body>`);
     await page.click("#dt");

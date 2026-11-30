@@ -23,12 +23,10 @@ export type IntendedId =
   | "hash-canonical-revert" // contractHash follows key order again (off by default)
   | "static-cwd"
   | "sort-order" // code-unit tie-break and `light:` rank
-  | "elements-script" // the embedded custom-elements script is now generated from the one bootstrap function
-  | "elements-missing-slots" // script path: open/close/toggle on a widget with missing slots is a no-op, not a TypeError
-  | "elements-names"; // script path: internal method and field names on element instances follow the module's
+  | "elements-script"; // history only: a withdrawn refactor changed the embedded custom-elements script's text (off by default)
 
-export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "hash-canonical-revert", "static-cwd", "sort-order", "elements-script", "elements-missing-slots", "elements-names"];
-const OFF_BY_DEFAULT: readonly IntendedId[] = ["hash-canonical", "hash-canonical-revert"];
+export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "hash-canonical-revert", "static-cwd", "sort-order", "elements-script"];
+const OFF_BY_DEFAULT: readonly IntendedId[] = ["hash-canonical", "hash-canonical-revert", "elements-script"];
 
 export const DEFAULT_INTENDED: readonly IntendedId[] = INTENDED_IDS.filter((id) => !OFF_BY_DEFAULT.includes(id));
 /** Predicates that may explain a difference in this run. Set by --intended; without it, DEFAULT_INTENDED. */
@@ -370,13 +368,6 @@ function isSolverStep(o: string, n: string): boolean {
   return changed;
 }
 
-/** "<host>.<method>:<result>" items of the missing-slots scenario: old threw a TypeError, new returned, nothing else differs. */
-function missingSlotsLeaf(c: Case, d: LeafDiff): boolean {
-  if (c.tags?.exception !== "missing-slots" || c.tags?.path !== "script" || !/\.steps\[\d+\]\.note$/.test(d.path) || typeof d.old !== "string" || typeof d.new !== "string") return false;
-  const A = d.old.split(", "), B = d.new.split(", ");
-  return A.length === B.length && A.some((a, i) => a !== B[i]) && A.every((a, i) => a === B[i] || (/^[\w-]+\.(open|close|toggle):threw TypeError$/.test(a) && B[i] === a.replace(/:threw TypeError$/, ":ok")));
-}
-
 const LEAF_PREDS: [IntendedId, LeafPred][] = [
   // the case runs the check twice: without cwd, which used to throw, and with cwd = process.cwd(). The fix is
   // explained only when the new result without cwd is the new result with it.
@@ -385,9 +376,6 @@ const LEAF_PREDS: [IntendedId, LeafPred][] = [
     const ov = o.value as any, nv = n.value as any;
     return typeof ov?.noCwd?.threw === "string" && /path|argument|string/i.test(ov.noCwd.threw) && JSON.stringify(nv?.noCwd) === JSON.stringify(nv?.withCwd);
   }],
-  ["elements-missing-slots", (c, d) => missingSlotsLeaf(c, d)],
-  // only the names listing of the names scenario on the script path; every other leaf of that case must still match
-  ["elements-names", (c, d) => c.tags?.exception === "names" && c.tags?.path === "script" && /\.steps\[\d+\]\.note$/.test(d.path) && typeof d.old === "string" && typeof d.new === "string"],
   ["palette-aaa", (c, d, _all, _o, n) => paletteAaaLeaf(c, d, n)],
   ["hash-canonical", (_c, d) => typeof d.old === "string" && typeof d.new === "string" && d.old !== d.new && !HASH_CONFLICTS.has(d.old) && (substituteHashes(d.old) === d.new || (HASH_FIELD.test(d.path) && HASH_PAIRS.get(d.old) === d.new))],
   ["hash-canonical-revert", (_c, d) => typeof d.old === "string" && typeof d.new === "string" && d.old !== d.new && !BACK_CONFLICTS.has(d.new) && (HASH_FIELD.test(d.path) ? HEX12.test(d.new) && HASH_BACK.get(d.new) === d.old : substituteHashes(d.old) === d.new)],

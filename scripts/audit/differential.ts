@@ -67,7 +67,8 @@ const newT = await loadTree(ROOT, "new");
 
 ORACLE.parseNew = (css) => normalize(newT.idx.parseCssColor(css));
 
-// The custom-elements script is generated from one function now, so its text differs wherever it is embedded.
+// When the two trees embed different custom-elements scripts (a staged step across a withdrawn refactor), the
+// elements-script class can swap one text for the other. On the current tree the scripts are equal.
 {
   const o = String(oldT.idx.KIKU_ELEMENTS_RUNTIME_SCRIPT ?? "").trim(), n = String(newT.idx.KIKU_ELEMENTS_RUNTIME_SCRIPT ?? "").trim();
   if (o && n && o !== n) SCRIPT_PAIRS.push([o, n]);
@@ -264,17 +265,22 @@ if (SELF_CHECK) {
   const out = (value: unknown): Outcome => ({ ok: true, value, logs: [] });
   const withFile = out({ files: [{ content: NEW_JS, integrity: sha(NEW_JS), bytes: NEW_JS.length }] });
   const verdict = (diffs: LeafDiff[], n: Outcome = withFile) => classify(syn, out(null), n, diffs).kind;
+  /** Run `f` with exactly these classes allowed, then go back to the default set. */
+  const allowing = <T,>(ids: readonly IntendedId[], f: () => T): T => { setEnabledIntended(ids); try { return f(); } finally { setEnabledIntended(DEFAULT_INTENDED); } };
+  // elements-script is off by default: these cases allow it, the way a staged step across the withdrawn refactor does
+  const withScript = <T,>(f: () => T): T => allowing([...DEFAULT_INTENDED, "elements-script"], f);
   const swap = leaf("$.files[0].content", "a;/*old-script*/;b", NEW_JS);
   const manifest = (bytes: number, name: string) => `{\n  "bytes": ${bytes},\n  "name": "${name}"\n}`;
   const unit: [string, string, string][] = [
-    ["script swapped, digest of new text", verdict([swap, leaf("$.files[0].integrity", "sha256-x", sha(NEW_JS))]), "intended"],
-    ["script swapped, rest changed", verdict([leaf("$.files[0].content", "a;/*old-script*/;b", "a;/*new-script*/;c")]), "unexplained"],
-    ["script swapped, wrong digest", verdict([swap, leaf("$.files[0].integrity", "sha256-x", "sha256-WRONG")]), "unexplained"],
-    ["digest changed, content equal", verdict([leaf("$.files[0].integrity", "sha256-x", sha(NEW_JS))]), "unexplained"],
-    ["a field that only ends in a digest name", verdict([swap, leaf("$.visual.shadow", "0 1px 2px #000", "none")]), "unexplained"],
-    ["manifest text: size of new text", verdict([swap, leaf("$.manifestJson", manifest(1, "a"), manifest(NEW_JS.length, "a"))]), "intended"],
-    ["manifest text: wrong size", verdict([swap, leaf("$.manifestJson", manifest(1, "a"), manifest(999999, "a"))]), "unexplained"],
-    ["manifest text: other line changed", verdict([swap, leaf("$.manifestJson", manifest(1, "a"), manifest(NEW_JS.length, "b"))]), "unexplained"],
+    ["script swapped, digest of new text", withScript(() => verdict([swap, leaf("$.files[0].integrity", "sha256-x", sha(NEW_JS))])), "intended"],
+    ["script swapped, class not allowed", verdict([swap, leaf("$.files[0].integrity", "sha256-x", sha(NEW_JS))]), "unexplained"],
+    ["script swapped, rest changed", withScript(() => verdict([leaf("$.files[0].content", "a;/*old-script*/;b", "a;/*new-script*/;c")])), "unexplained"],
+    ["script swapped, wrong digest", withScript(() => verdict([swap, leaf("$.files[0].integrity", "sha256-x", "sha256-WRONG")])), "unexplained"],
+    ["digest changed, content equal", withScript(() => verdict([leaf("$.files[0].integrity", "sha256-x", sha(NEW_JS))])), "unexplained"],
+    ["a field that only ends in a digest name", withScript(() => verdict([swap, leaf("$.visual.shadow", "0 1px 2px #000", "none")])), "unexplained"],
+    ["manifest text: size of new text", withScript(() => verdict([swap, leaf("$.manifestJson", manifest(1, "a"), manifest(NEW_JS.length, "a"))])), "intended"],
+    ["manifest text: wrong size", withScript(() => verdict([swap, leaf("$.manifestJson", manifest(1, "a"), manifest(999999, "a"))])), "unexplained"],
+    ["manifest text: other line changed", withScript(() => verdict([swap, leaf("$.manifestJson", manifest(1, "a"), manifest(NEW_JS.length, "b"))])), "unexplained"],
   ];
 
   // pairs an independent review found to be wrongly explained before the predicates were tightened
@@ -308,7 +314,6 @@ if (SELF_CHECK) {
   }
   // contractHash classes, each with only its own id allowed (both are off by default): the key-sorted hash (af4260c)
   // and its revert must each explain only their own direction.
-  const allowing = <T,>(ids: IntendedId[], f: () => T): T => { setEnabledIntended(ids); try { return f(); } finally { setEnabledIntended(DEFAULT_INTENDED); } };
   const hashLeaf = (o: string, n: string) => verdict([leaf("$.contractHash", o, n)]);
   const docPair = (o: object, n: object) => on("parseContractBoundary", { hashOrder: [{}, {}] }, o, n);
   const SORTED = { a: "5a5a5a5a5a5a", b: "5a5a5a5a5a5a", equal: true }, ORDERED = { a: "6b6b6b6b6b6b", b: "7c7c7c7c7c7c", equal: false };
