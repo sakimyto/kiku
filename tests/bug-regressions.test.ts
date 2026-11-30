@@ -255,24 +255,20 @@ bugTest("BUG-09", async () => {
   );
 });
 
-// LIVE-01: the fix in 7b994a0 guards the variant key but not the variant value: recipe.variants[k][v]
-// with v = "toString" reads Object.prototype and spreads a function. Still broken on the current tree.
-bugTest(
-  "LIVE-01",
-  async () => {
-    const mk = fn("createKikuUi");
-    await forAll(
-      arbRecipe,
-      async ({ roles, role, vkey, probe }) => {
-        const k = mk({ roles });
-        const out = await mustNotThrow(`kikuRecipe(${role}, { ${vkey}: ${probe} })`, () => k(role, { [vkey]: probe }));
-        check(out === k(role, {}), `variant ${vkey}=${probe}: ${JSON.stringify(out)} vs ${JSON.stringify(k(role, {}))}`);
-      },
-      { runs: 80, seed: 919 }
-    );
-  },
-  { failing: "createKikuUi reads Object.prototype for a variant value (src/ui.ts recipe.variants[k]?.[v])" }
-);
+// LIVE-01: 7b994a0 guarded the variant key but not the variant value: recipe.variants[k][v] with
+// v = "toString" read Object.prototype and spread a function. Fixed together with BUG-09.
+bugTest("LIVE-01", async () => {
+  const mk = fn("createKikuUi");
+  await forAll(
+    arbRecipe,
+    async ({ roles, role, vkey, probe }) => {
+      const k = mk({ roles });
+      const out = await mustNotThrow(`kikuRecipe(${role}, { ${vkey}: ${probe} })`, () => k(role, { [vkey]: probe }));
+      check(out === k(role, {}), `variant ${vkey}=${probe}: ${JSON.stringify(out)} vs ${JSON.stringify(k(role, {}))}`);
+    },
+    { runs: 80, seed: 919 }
+  );
+});
 
 // BUG-10: light: is ranked next to dark:, never interleaved with unknown variants.
 bugTest("BUG-10", async () => {
@@ -1070,8 +1066,8 @@ bugTest(
       { runs: 6, seed: 4747 }
     );
   },
-  // Regressed: d0333f1 passes this property; the 7b994a0 rewrite went back to one combined querySelector.
-  { timeout: 180_000, failing: "browser-probe getMenuHighlightState picks the first of [data-highlighted], [data-active], [aria-selected] in DOM order" }
+  // The 7b994a0 rewrite broke this by going back to one combined querySelector; the restored d0333f1 probe passes.
+  { timeout: 180_000 }
 );
 const vs0 = (vs: any[]) => vs.some((v) => v.code === "KEYBOARD_NAV_BROKEN");
 

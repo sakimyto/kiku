@@ -108,6 +108,7 @@ const VARIANT_ORDER: Readonly<Record<string, number>> = {
   disabled: 70,
   invalid: 71,
   inert: 72,
+  light: 79,
   dark: 80,
   rtl: 81,
   ltr: 82,
@@ -129,6 +130,11 @@ function resolveVariantRank(variants: readonly string[]): number {
   if (first.startsWith("data-")) return 48;
   if (first.startsWith("has-[")) return 53;
   return 75;
+}
+
+/** Locale-independent order, so `kiku fmt` gives the same output on every machine. */
+function codeUnitCompare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /** Deterministically deduplicate and sort class tokens according to kiku's orthogonal 7-layer cascade. */
@@ -158,9 +164,9 @@ export function sortKikuClasses(input: string): string {
   keyed.sort((a, b) => {
     if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
     if (a.variantRank !== b.variantRank) return a.variantRank - b.variantRank;
-    if (a.variantStr !== b.variantStr) return a.variantStr.localeCompare(b.variantStr);
+    if (a.variantStr !== b.variantStr) return codeUnitCompare(a.variantStr, b.variantStr);
     if (a.bucket !== b.bucket) return a.bucket - b.bucket;
-    return a.tok.localeCompare(b.tok);
+    return codeUnitCompare(a.tok, b.tok);
   });
 
   return keyed.map((k) => k.tok).join(" ");

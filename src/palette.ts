@@ -167,6 +167,7 @@ export function generateAccessiblePalette(options: PaletteGeneratorOptions): Gen
   const strategy: ThemeSwitchStrategy = options.strategy ?? "class";
   const baseMin = Math.max(4.5, options.minNormalContrast ?? 4.5);
   const targetAA = baseMin + 0.15;
+  const targetSecondary = Math.max(6.5, targetAA + 0.1);
   const tintC = Math.max(0, Math.min(0.03, options.neutralTint ?? Math.min(0.012, brandC * 0.1)));
   const isAchromatic = brandC < 0.02;
 
@@ -192,7 +193,7 @@ export function generateAccessiblePalette(options: PaletteGeneratorOptions): Gen
 
   // Solve light inks against lightSubtle (darkest light neutral) -> guarantees AA on canvas, card, and subtle
   const lightInkPrimary = solveOklchForContrast(brandH, tintC, lightSubtleRgb, 10.5, "darker", 0.25).hex;
-  const lightInkSecondary = solveOklchForContrast(brandH, tintC, lightSubtleRgb, 6.5, "darker", 0.4).hex;
+  const lightInkSecondary = solveOklchForContrast(brandH, tintC, lightSubtleRgb, targetSecondary, "darker", 0.4).hex;
   const lightInkMuted = solveOklchForContrast(brandH, tintC, lightSubtleRgb, targetAA, "darker", 0.5).hex;
   const lightInkDanger = solveOklchForContrast(25, 0.18, lightSubtleRgb, targetAA + 0.2, "darker", 0.5).hex;
   const lightInkSuccess = solveOklchForContrast(152, 0.15, lightSubtleRgb, targetAA + 0.2, "darker", 0.48).hex;
@@ -217,7 +218,7 @@ export function generateAccessiblePalette(options: PaletteGeneratorOptions): Gen
 
   // Solve dark inks against darkSubtle (lightest dark neutral) -> guarantees AA on canvas, card, and subtle
   const darkInkPrimary = solveOklchForContrast(brandH, tintC, darkSubtleRgb, 10.5, "lighter", 0.94).hex;
-  const darkInkSecondary = solveOklchForContrast(brandH, tintC, darkSubtleRgb, 6.5, "lighter", 0.84).hex;
+  const darkInkSecondary = solveOklchForContrast(brandH, tintC, darkSubtleRgb, targetSecondary, "lighter", 0.84).hex;
   const darkInkMuted = solveOklchForContrast(brandH, tintC, darkSubtleRgb, targetAA, "lighter", 0.74).hex;
   const darkInkDanger = solveOklchForContrast(25, 0.16, darkSubtleRgb, targetAA + 0.2, "lighter", 0.75).hex;
   const darkInkSuccess = solveOklchForContrast(152, 0.14, darkSubtleRgb, targetAA + 0.2, "lighter", 0.76).hex;
@@ -250,20 +251,21 @@ export function generateAccessiblePalette(options: PaletteGeneratorOptions): Gen
   if (options.includeHighContrast) {
     themes.push("high-contrast");
     const hcSubtleRgb = oklchToRgba(0.92, 0, 0);
+    const hcTarget = Math.max(7.2, targetAA);
     surfaces["canvas"]!["high-contrast"] = "#ffffff";
     surfaces["card"]!["high-contrast"] = "#f4f4f5";
     surfaces["subtle"]!["high-contrast"] = rgbaToHex(hcSubtleRgb);
     surfaces["accent"]!["high-contrast"] = isAchromatic
       ? "#000000"
-      : solveOklchForContrast(brandH, Math.min(brandC, 0.2), whiteRgb, 7.2, "darker", 0.45).hex;
-    surfaces["danger"]!["high-contrast"] = solveOklchForContrast(25, 0.2, whiteRgb, 7.2, "darker", 0.45).hex;
-    surfaces["success"]!["high-contrast"] = solveOklchForContrast(152, 0.16, whiteRgb, 7.2, "darker", 0.45).hex;
+      : solveOklchForContrast(brandH, Math.min(brandC, 0.2), whiteRgb, hcTarget, "darker", 0.45).hex;
+    surfaces["danger"]!["high-contrast"] = solveOklchForContrast(25, 0.2, whiteRgb, hcTarget, "darker", 0.45).hex;
+    surfaces["success"]!["high-contrast"] = solveOklchForContrast(152, 0.16, whiteRgb, hcTarget, "darker", 0.45).hex;
 
     inks["primary"]!["high-contrast"] = "#000000";
-    inks["secondary"]!["high-contrast"] = solveOklchForContrast(brandH, 0, hcSubtleRgb, 8.5, "darker", 0.28).hex;
-    inks["muted"]!["high-contrast"] = solveOklchForContrast(brandH, 0, hcSubtleRgb, 7.2, "darker", 0.36).hex;
-    inks["danger"]!["high-contrast"] = solveOklchForContrast(25, 0.18, hcSubtleRgb, 7.2, "darker", 0.42).hex;
-    inks["success"]!["high-contrast"] = solveOklchForContrast(152, 0.15, hcSubtleRgb, 7.2, "darker", 0.4).hex;
+    inks["secondary"]!["high-contrast"] = solveOklchForContrast(brandH, 0, hcSubtleRgb, Math.max(8.5, hcTarget), "darker", 0.28).hex;
+    inks["muted"]!["high-contrast"] = solveOklchForContrast(brandH, 0, hcSubtleRgb, hcTarget, "darker", 0.36).hex;
+    inks["danger"]!["high-contrast"] = solveOklchForContrast(25, 0.18, hcSubtleRgb, hcTarget, "darker", 0.42).hex;
+    inks["success"]!["high-contrast"] = solveOklchForContrast(152, 0.15, hcSubtleRgb, hcTarget, "darker", 0.4).hex;
     inks["on-accent"]!["high-contrast"] = "#ffffff";
     inks["on-danger"]!["high-contrast"] = "#ffffff";
 

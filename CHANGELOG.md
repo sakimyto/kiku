@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+- `parseCssColor` throws on malformed hex digits and numbers (`#12g`, `1..2`, a lone `.`) instead of returning `NaN` channels.
+- `parseCssColor` clamps accepted `rgb()`/`rgba()` channels to [0, 255] and `oklch()` lightness to [0, 1] and hue to [0, 360).
+- `parseCssColor` accepts a negative `oklch()` hue and normalizes it, so `-1` parses like `359`.
+- `alphaComposite` clamps its inputs, so its output stays in [0, 255] and [0, 1] for out-of-range alpha or channels.
+- `contrastRatio` floors to two decimals instead of rounding, so a ratio below a WCAG threshold (for example 4.496) never reports as meeting it.
+- The browser probe floors its in-page contrast ratio the same way, so `kiku verify` reports `COMPUTED_CONTRAST_FAIL` for text just below 4.5:1.
+- `generateAccessiblePalette` solves the secondary ink and the high-contrast surfaces and inks to the requested `minNormalContrast`, so requests above about 7.25 meet it.
+- **Output-changing:** `contractHash` is computed from a canonical, key-sorted JSON, so it no longer depends on key order. Every hash changes: `kiku doctor` reports generated `.d.ts` files as stale until you rerun `kiku typegen`.
+- `runStaticCheck` accepts a missing `cwd` and defaults it to `process.cwd()`.
+- `createKikuUi` treats `Object.prototype` names (`toString`, `constructor`, ...) as unknown roles, variant keys and variant values instead of reading inherited members.
+- `sortKikuClasses` ranks `light:` next to `dark:`, so theme variants are never interleaved with unknown variants.
+- **Output-changing:** `sortKikuClasses` breaks ties by code-unit order instead of `localeCompare`, so `kiku fmt` writes the same order on every machine. Some class lists reorder, for example `[&_li>span]:text-sm` now sorts before `[&_li]:flex`.
+
 ## 1.1.0 (Phase 12 — Real-World Production Hardening)
 - Hardened static CSS/JSX analysis (`src/static-check.ts`, `src/compiler.ts`, `src/analyze.ts`) against a live 336-file React 19 + Vite 7 + Tailwind CSS v4 + TanStack Start + Cloudflare Workers production codebase:
   - Implemented CSS Display Level 3 flex/grid child blockification and CSS 2.1 §9.7 absolute/fixed/float blockification plus flex/grid `z-index` stacking contexts (eliminating 200+ false `INVALID_CSS_INERT_PROP` diagnostics on `<span>`/`<label>` inside flex/grid parents).

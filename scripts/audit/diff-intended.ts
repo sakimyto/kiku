@@ -93,7 +93,8 @@ export function sortChangeExplainsPair(x: string, y: string): boolean {
   return cuv !== Math.sign(vx.localeCompare(vy));
 }
 
-/** Split into class-ish tokens and separators (whitespace and quote/brace characters outside [...]). */
+/** Split into class-ish tokens and separators (whitespace, and quote/brace characters outside [...]).
+ * Whitespace always separates: sortKikuClasses splits on it, so no class token spans it, even inside an unclosed [. */
 function splitClassText(s: string): string[] {
   const out: string[] = [];
   let cur = "", depth = 0, i = 0;
@@ -101,12 +102,13 @@ function splitClassText(s: string): string[] {
     const c = s[i]!;
     if (c === "[") depth++;
     else if (c === "]" && depth > 0) depth--;
-    if (depth === 0 && /[\s"'`{}]/.test(c)) {
+    if (/\s/.test(c) || (depth === 0 && /["'`{}]/.test(c))) {
       out.push(cur);
       let sep = "";
       while (i < s.length && /[\s"'`{}]/.test(s[i]!)) sep += s[i++];
       out.push(sep);
       cur = "";
+      depth = 0;
       continue;
     }
     cur += c;
@@ -125,10 +127,12 @@ export function isSortReorder(o: string, n: string): boolean {
   let i = 0, changed = false;
   while (i < a.length) {
     if (a[i] === b[i]) { i++; continue; }
-    let j = i;
-    while (j < a.length && a[j] !== b[j]) j++;
+    // the window ends at the first point where both sides hold the same tokens; a token can stay put inside it
+    const same = (j: number) => [...a.slice(i, j)].sort().join("\0") === [...b.slice(i, j)].sort().join("\0");
+    let j = i + 1;
+    while (j <= a.length && !same(j)) j++;
+    if (j > a.length) return false;
     const wa = a.slice(i, j), wb = b.slice(i, j);
-    if ([...wa].sort().join("\0") !== [...wb].sort().join("\0")) return false;
     if (wa.some((t) => /[<>=()]/.test(t.replace(/\[[^\]]*\]/g, "")))) return false;
     const posB = new Map(wb.map((t, k) => [t, k]));
     for (let p = 0; p < wa.length; p++) for (let q = p + 1; q < wa.length; q++) {
@@ -140,6 +144,18 @@ export function isSortReorder(o: string, n: string): boolean {
   return changed;
 }
 
+/** Exact ratio by the code's luminance formula; a translucent fg is composited with clamped channels (alpha-clamp). */
+function clampedContrast(fg: any, bg: any): number {
+  const cl = (x: number, hi: number) => Math.min(hi, Math.max(0, x));
+  let eff = fg;
+  if (fg.a < 1) {
+    const fa = cl(fg.a, 1), ba = cl(bg.a, 1), a = fa + ba * (1 - fa);
+    const mix = (f: number, b: number) => (a <= 0 ? 0 : Math.round((cl(f, 255) * fa + cl(b, 255) * ba * (1 - fa)) / a));
+    eff = { r: mix(fg.r, bg.r), g: mix(fg.g, bg.g), b: mix(fg.b, bg.b), a };
+  }
+  return exactContrast(eff, bg);
+}
+
 // ---------- predicates ----------
 type CasePred = (c: Case, o: Outcome, n: Outcome) => boolean;
 
@@ -148,6 +164,7 @@ const NEG_HUE = /^(hsla?|oklch|lch|hwb)\(\s*[^,\s/)]+[\s,]+[^,\s/)]+[\s,]+-\d|^h
 /** A hue written with a CSS Color 4 angle unit, which INV-COLOR-BOUNDS says must be accepted. */
 const HUE_UNIT = /^(hsla?|oklch|lch|hwb)\(.*\d(deg|rad|turn|grad)\b/i;
 const NEG_CHANNEL = /^(rgba?|hsla?)\((.*[\s,/])?\s*-\d/i;
+const MALFORMED_NUM = /\d*\.\d*\.|(^|[^\d.])\.([^\d.]|$)/;
 
 export function colorChangeExplains(input: string, o: Outcome, n: Outcome): boolean {
   const s = input.trim();
@@ -178,23 +195,17 @@ export function colorChangeExplains(input: string, o: Outcome, n: Outcome): bool
 const CASE_PREDS: [IntendedId, CasePred][] = [
   ["color-parse", (c, o, n) => c.exp === "parseCssColor" && typeof c.input === "string" && colorChangeExplains(c.input, o, n)],
   ["alpha-clamp", (c, o, n) => {
-    if (c.exp !== "alphaComposite" || !o.ok || !n.ok) return false;
+    if ((c.exp !== "alphaComposite" && c.exp !== "contrastRatio") || !o.ok || !n.ok) return false;
     const [fg, bg] = c.input as any[];
     const outOfRange = !rgbaInRange(fg) || !rgbaInRange(bg);
-    return outOfRange && rgbaInRange(n.value);
+    if (c.exp === "alphaComposite") return outOfRange && rgbaInRange(n.value);
+    // contrastRatio composites a translucent fg first: same 2-decimal rounding, now over the clamped composite
+    return c.exp === "contrastRatio" && fg.a < 1 && outOfRange && near(n.value as number, Number(clampedContrast(fg, bg).toFixed(2)));
   }],
   ["contrast-floor", (c, o, n) => {
     if (c.exp !== "contrastRatio" || !o.ok || !n.ok) return false;
     const [fg, bg] = c.input as any[];
-    // same luminance formula as the code; a translucent fg is composited with clamped channels (alpha-clamp)
-    const cl = (x: number, hi: number) => Math.min(hi, Math.max(0, x));
-    let eff = fg;
-    if (fg.a < 1) {
-      const fa = cl(fg.a, 1), ba = cl(bg.a, 1), a = fa + ba * (1 - fa);
-      const mix = (f: number, b: number) => (a <= 0 ? 0 : Math.round((cl(f, 255) * fa + cl(b, 255) * ba * (1 - fa)) / a));
-      eff = { r: mix(fg.r, bg.r), g: mix(fg.g, bg.g), b: mix(fg.b, bg.b), a };
-    }
-    const x = exactContrast(eff, bg);
+    const x = clampedContrast(fg, bg);
     const floored = Math.floor((x + 1e-12) * 100) / 100;
     // with a translucent, out-of-range fg the old composite used unclamped channels, so old may differ by more than a step
     const clampedComposite = fg.a < 1 && (!rgbaInRange(fg) || !rgbaInRange(bg));
@@ -207,6 +218,9 @@ const CASE_PREDS: [IntendedId, CasePred][] = [
     // any export: a partial-parseInt hex the old code accepted is now rejected by the strict hex check
     const h = !n.ok ? /^Invalid hex color: (#\S+)$/.exec(n.error) : null;
     if (h && /[^#0-9a-f]/i.test(h[1]!) && (o.ok || /NaN/.test(o.error))) return true;
+    // any export: a colour with a malformed number (1..2, 1.2.3, a lone dot) that old parsed to NaN is now rejected
+    const u = !n.ok ? /^Unsupported CSS color format: (.+)$/.exec(n.error) : null;
+    if (u && o.ok && MALFORMED_NUM.test(u[1]!)) return true;
     return false;
   }],
   ["hash-canonical", (c, o, n) => {

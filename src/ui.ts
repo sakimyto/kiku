@@ -82,6 +82,11 @@ export function createKiku<const T extends ContractInput>(contract?: T) {
   };
 }
 
+/** Own-property read, so a name like "toString" never resolves to an Object.prototype member. */
+function own<T>(rec: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
 /** Expand contract role recipe tokens directly (Tailwind v4 utility fallback / inspection). */
 export function createKikuUi(contract: CompiledContract) {
   return function kikuRecipe(
@@ -89,7 +94,7 @@ export function createKikuUi(contract: CompiledContract) {
     variants: VariantMap = {},
     ...layoutClasses: (string | false | null | undefined)[]
   ): string {
-    const recipe = contract.roles[role];
+    const recipe = own(contract.roles, role);
     const out: string[] = [];
 
     if (recipe) {
@@ -100,7 +105,8 @@ export function createKikuUi(contract: CompiledContract) {
       out.push(...recipe.base);
       if (recipe.variants) {
         for (const [k, v] of Object.entries(resolved)) {
-          const classes = recipe.variants[k]?.[v];
+          const options = own(recipe.variants, k);
+          const classes = options && own(options, v);
           if (classes) out.push(...classes);
         }
       }

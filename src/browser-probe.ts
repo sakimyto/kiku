@@ -108,7 +108,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const l2 = luminance(bg);
     const hi = Math.max(l1, l2);
     const lo = Math.min(l1, l2);
-    return Number(((hi + 0.05) / (lo + 0.05)).toFixed(2));
+    return Math.floor(((hi + 0.05) / (lo + 0.05) + 1e-12) * 100) / 100;
   }
 
   function isVisible(el) {

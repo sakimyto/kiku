@@ -31,18 +31,17 @@ export function contrastRatio(fg: RgbaColor, bg: RgbaColor): number {
   const l2 = relativeLuminance(bg);
   const lighter = Math.max(l1, l2);
   const darker = Math.min(l1, l2);
-  return Number(((lighter + 0.05) / (darker + 0.05)).toFixed(2));
+  // Floor, not round, to two decimals: a ratio of 4.496 must not report as meeting 4.5.
+  return Math.floor(((lighter + 0.05) / (darker + 0.05) + 1e-12) * 100) / 100;
 }
 
 export function alphaComposite(fg: RgbaColor, bg: RgbaColor): RgbaColor {
-  const alpha = fg.a + bg.a * (1 - fg.a);
+  const fa = clamp(fg.a, 0, 1);
+  const ba = clamp(bg.a, 0, 1);
+  const alpha = fa + ba * (1 - fa);
   if (alpha <= 0) return { r: 0, g: 0, b: 0, a: 0 };
-  return {
-    r: Math.round((fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / alpha),
-    g: Math.round((fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / alpha),
-    b: Math.round((fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / alpha),
-    a: alpha,
-  };
+  const mix = (f: number, b: number) => Math.round((clamp(f, 0, 255) * fa + clamp(b, 0, 255) * ba * (1 - fa)) / alpha);
+  return { r: mix(fg.r, bg.r), g: mix(fg.g, bg.g), b: mix(fg.b, bg.b), a: alpha };
 }
 
 export function rgbaToOklch(
@@ -116,6 +115,10 @@ export function oklchDistance(
   return Number(Math.sqrt(dL * dL + da * da + db * db).toFixed(4));
 }
 
+function assertFinite(raw: string, ...values: number[]): void {
+  if (!values.every(Number.isFinite)) throw new Error(`Unsupported CSS color format: ${raw}`);
+}
+
 const NAMED_COLORS: Readonly<Record<string, string>> = {
   white: "#ffffff",
   black: "#000000",
@@ -128,6 +131,7 @@ export function parseCssColor(raw: string): NormalizedColor {
 
   if (mapped.startsWith("#")) {
     const hex = mapped.slice(1);
+    if (!/^[0-9a-f]*$/.test(hex)) throw new Error(`Invalid hex color: ${raw}`);
     let r = 0;
     let g = 0;
     let b = 0;
@@ -175,7 +179,8 @@ export function parseCssColor(raw: string): NormalizedColor {
         ? Number(rgbMatch[4].slice(0, -1)) / 100
         : Number(rgbMatch[4]);
     }
-    const rgba: RgbaColor = { r, g, b, a: clamp(a, 0, 1) };
+    assertFinite(raw, r, g, b, a);
+    const rgba: RgbaColor = { r: clamp(r, 0, 255), g: clamp(g, 0, 255), b: clamp(b, 0, 255), a: clamp(a, 0, 1) };
     return {
       raw: raw.trim(),
       rgba,
@@ -202,6 +207,7 @@ export function parseCssColor(raw: string): NormalizedColor {
         ? Number(hslMatch[5].slice(0, -1)) / 100
         : Number(hslMatch[5]);
     }
+    assertFinite(raw, h, Number(hslMatch[3]), Number(hslMatch[4]), a);
     const c = (1 - Math.abs(2 * l - 1)) * s;
     const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
     const m = l - c / 2;
@@ -229,19 +235,20 @@ export function parseCssColor(raw: string): NormalizedColor {
   }
 
   const oklchMatch = mapped.match(
-    /^oklch\(\s*([\d.]+%?)\s+([\d.]+)\s+([\d.]+)(?:deg)?(?:\s*\/\s*([\d.]+%?))?\s*\)$/
+    /^oklch\(\s*([\d.]+%?)\s+([\d.]+)\s+(-?[\d.]+)(?:deg)?(?:\s*\/\s*([\d.]+%?))?\s*\)$/
   );
   if (oklchMatch) {
     const rawL = oklchMatch[1]!;
-    const L = rawL.endsWith("%") ? Number(rawL.slice(0, -1)) / 100 : Number(rawL);
+    const L = clamp(rawL.endsWith("%") ? Number(rawL.slice(0, -1)) / 100 : Number(rawL), 0, 1);
     const C = Number(oklchMatch[2]);
-    const H = Number(oklchMatch[3]);
+    const H = ((Number(oklchMatch[3]) % 360) + 360) % 360;
     let a = 1;
     if (oklchMatch[4]) {
       a = oklchMatch[4].endsWith("%")
         ? Number(oklchMatch[4].slice(0, -1)) / 100
         : Number(oklchMatch[4]);
     }
+    assertFinite(raw, L, C, H, a);
     const rgba = oklchToRgba(L, C, H, a);
     return {
       raw: raw.trim(),

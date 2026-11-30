@@ -30,10 +30,7 @@ export const BUGS: BugEntry[] = [
   R("BUG-06", "7b994a0", "d0333f1", "generateAccessiblePalette", "every light/dark pair in contrastChecks meets minNormalContrast in [4.5, 8] by exact ratio"),
   R("BUG-08", "7b994a0", "d0333f1", "runStaticCheck", "runStaticCheck without cwd does not throw and equals the run with cwd = process.cwd()"),
   R("BUG-09", "7b994a0", "d0333f1", "createKikuUi", "Object.prototype names as role or variant key behave like undefined names"),
-  {
-    ...R("LIVE-01", "7b994a0", "d0333f1", "createKikuUi", "an Object.prototype name as a variant value behaves like an undefined value"),
-    live: "7b994a0 guarded role and variant-key lookups but not recipe.variants[k][v]; v = \"toString\" spreads a function",
-  },
+  R("LIVE-01", "7b994a0", "d0333f1", "createKikuUi", "an Object.prototype name as a variant value behaves like an undefined value"),
   R("BUG-10", "7b994a0", "d0333f1", "sortKikuClasses", "light: and dark: tokens are adjacent, never interleaved with unknown variants"),
   R("BUG-11", "7b994a0", "d0333f1", "sortKikuClasses", "equal-rank tokens are ordered by code units, not by localeCompare"),
   R("BUG-05B", "7b994a0", "d0333f1", "KikuOracleEngine", "browser probe reports COMPUTED_CONTRAST_FAIL for text whose exact ratio on white is in [4.495, 4.5)"),
@@ -84,10 +81,7 @@ export const BUGS: BugEntry[] = [
   R("BUG-43", "ed98b71", "3fee5a4", "KikuOracleEngine", "text clipped by -webkit-line-clamp or overflow:hidden never ELEMENT_OVERLAPs the following block"),
   R("BUG-44", "ed98b71", "3fee5a4", "KikuOracleEngine", "an in-flow <details> opened below the fold or under a fixed banner is never VIEWPORT_CLIPPING or OVERLAY_OCCLUDED"),
   R("BUG-45", "ed98b71", "3fee5a4", "KikuOracleEngine", "buttons, badges and pill links inside a card are never DEEP_CARD_NESTING"),
-  {
-    ...R("BUG-47", "ecd7cbf", "abc0d6e", "KikuOracleEngine", "a menu whose ArrowDown moves data-highlighted is never KEYBOARD_NAV_BROKEN, whatever static aria-selected/data-active item it has"),
-    live: "REGRESSED in 7b994a0: d0333f1 passes, current queries '[data-highlighted], [data-active], [aria-selected]' as one selector again",
-  },
+  R("BUG-47", "ecd7cbf", "abc0d6e", "KikuOracleEngine", "a menu whose ArrowDown moves data-highlighted is never KEYBOARD_NAV_BROKEN, whatever static aria-selected/data-active item it has"),
   R("BUG-48", "ed98b71", "3fee5a4", "kikuVitePlugin", "resolveId maps virtual:kiku.css?<any query> to the resolved virtual id"),
   {
     id: "BUG-07",
