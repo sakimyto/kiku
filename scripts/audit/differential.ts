@@ -6,7 +6,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-  Rng, capture, diffNature, diffShape, diffWindow, loadTree, outcomeDiffs, scratchDir, setNormRoots, short, surfaceOf,
+  Rng, SCRIPT_PAIRS, capture, diffNature, diffShape, diffWindow, loadTree, outcomeDiffs, scratchDir, setNormRoots, short, surfaceOf,
   type Case, type Env, type LeafDiff, type Outcome, type RunCtx, type Side, type Tree,
 } from "./diff-core.ts";
 import { INTENDED_IDS, classify, type IntendedId, type Verdict } from "./diff-intended.ts";
@@ -55,6 +55,12 @@ const env: Env = {
 const oldT = await loadTree(BASE, "old");
 const newT = await loadTree(ROOT, "new");
 
+// The custom-elements script is generated from one function now, so its text differs wherever it is embedded.
+{
+  const o = String(oldT.idx.KIKU_ELEMENTS_RUNTIME_SCRIPT ?? "").trim(), n = String(newT.idx.KIKU_ELEMENTS_RUNTIME_SCRIPT ?? "").trim();
+  if (o && n && o !== n) SCRIPT_PAIRS.push([o, n]);
+}
+
 // ---------- surface ----------
 const SURFACE = surfaceOf(newT);
 const SURFACE_NAMES = [...new Set(SURFACE.map((s) => s.name))].sort();
@@ -73,6 +79,9 @@ const surfaceIssues: string[] = [];
   }
 }
 
+const KNOWN_REGRESSION_LABEL = "known regression: multi-line className";
+const KNOWN_REGRESSION_SRC = `export const A = () => <div className="p-4 flex\n  m-2 items-center" />;\n`;
+
 // ---------- self-check perturbations ----------
 // Wrap one new-tree export so it is wrong for one known input. The harness must report each as unexplained.
 interface Perturbation { readonly name: string; readonly exp: string; readonly label: string; readonly wrap: (f: any) => any }
@@ -85,6 +94,8 @@ const PERTURBATIONS: Perturbation[] = [
   { name: "on-intended-2", exp: "contrastRatio", label: "self-check contrastRatio", wrap: (f) => (a: any, b: any) => { const r = f(a, b); return a?.r === 100 && a?.g === 123 && a?.b === 125 ? r - 0.01 : r; } },
   // a reorder that the claimed sort change cannot explain must not hide behind the sort-order predicate
   { name: "on-intended-3", exp: "sortKikuClasses", label: "self-check sortKikuClasses", wrap: (f) => (s: string) => { const r = f(s); return s === "[&_li]:p-1 [&_li>span]:p-2 flex" ? r.split(" ").reverse().join(" ") : r; } },
+  // a regression found by hand in a discarded rewrite: a className that spans lines is left unformatted
+  { name: "multi-line", exp: "formatSourceClasses", label: KNOWN_REGRESSION_LABEL, wrap: (f) => (code: string, file: string) => (code === KNOWN_REGRESSION_SRC ? { code, changed: false, formattedAttributes: 0 } : f(code, file)) },
 ];
 function perturbed(t: Tree): Tree {
   const idx = { ...t.idx };
@@ -208,6 +219,7 @@ if (SELF_CHECK) {
     { exp: "parseCssColor", label: "self-check parseCssColor clamp", input: "rgb(300, 0, 0)", run: (t) => t.idx.parseCssColor("rgb(300, 0, 0)") },
     { exp: "sortKikuClasses", label: "self-check sortKikuClasses", input: "[&_li]:p-1 [&_li>span]:p-2 flex", run: (t) => t.idx.sortKikuClasses("[&_li]:p-1 [&_li>span]:p-2 flex") },
     { exp: "contrastRatio", label: "self-check contrastRatio", input: [{ r: 100, g: 123, b: 125, a: 1 }, { r: 255, g: 255, b: 255, a: 1 }], run: (t) => t.idx.contrastRatio({ r: 100, g: 123, b: 125, a: 1 }, { r: 255, g: 255, b: 255, a: 1 }) },
+    knownRegressionCase(),
   ];
   const clean = await runAll(oldT, newT, cases);
   const dirty = await runAll(oldT, pn, cases);
@@ -219,18 +231,30 @@ if (SELF_CHECK) {
     ok &&= pass;
     console.log(`  ${pass ? "PASS" : "FAIL"}  ${PERTURBATIONS.find((p) => p.exp === cases[i]!.exp)!.name.padEnd(14)} ${cases[i]!.label.padEnd(34)} unperturbed=${a.v.kind}${a.v.kind === "intended" ? `(${a.v.ids.join(",")})` : ""} perturbed=${b.v.kind}`);
   }
-  // The known hand-found regression is the positive control: it must come out unexplained.
-  const control = await runCase(knownRegressionCase(), oldT, newT);
-  const cpass = control.v.kind === "unexplained";
-  ok &&= cpass;
-  console.log(`  ${cpass ? "PASS" : "FAIL"}  positive-control formatSourceClasses multi-line className -> ${control.v.kind}`);
+  // The classifier on its own: an embedded-script swap is explained only when everything around the script is unchanged,
+  // and a size or digest change is never explained without a content change that is.
+  const leaf = (path: string, o: unknown, n: unknown): LeafDiff => ({ path, old: o, new: n });
+  const syn: Case = { exp: "generateStandaloneBundle", label: "self-check classifier", input: null, run: () => null };
+  const res: Outcome = { ok: true, value: null, logs: [] };
+  SCRIPT_PAIRS.push(["/*old-script*/", "/*new-script*/"]);
+  const verdict = (diffs: LeafDiff[]) => classify(syn, res, res, diffs).kind;
+  const unit: [string, string, string][] = [
+    ["script swapped, rest equal", verdict([leaf("$.files[3].content", "a;/*old-script*/;b", "a;/*new-script*/;b"), leaf("$.files[3].integrity", "sha256-x", "sha256-y")]), "intended"],
+    ["script swapped, rest changed", verdict([leaf("$.files[3].content", "a;/*old-script*/;b", "a;/*new-script*/;c")]), "unexplained"],
+    ["digest changed, content equal", verdict([leaf("$.files[3].integrity", "sha256-x", "sha256-y")]), "unexplained"],
+    ["manifest text: digest line only", verdict([leaf("$.manifestJson", '{\n  "bytes": 1,\n  "name": "a"\n}', '{\n  "bytes": 2,\n  "name": "a"\n}')]), "unexplained"],
+    ["manifest text: other line changed", verdict([leaf("$.files[3].content", "/*old-script*/", "/*new-script*/"), leaf("$.manifestJson", '{\n  "bytes": 1,\n  "name": "a"\n}', '{\n  "bytes": 2,\n  "name": "b"\n}')]), "unexplained"],
+  ];
+  for (const [name, got, want] of unit) {
+    ok &&= got === want;
+    console.log(`  ${got === want ? "PASS" : "FAIL"}  classifier     ${name.padEnd(34)} ${got} (want ${want})`);
+  }
   rmSync(RUN_DIR, { recursive: true, force: true });
   process.exit(ok ? 0 : 1);
 }
 
 function knownRegressionCase(): Case {
-  const src = `export const A = () => <div className="p-4 flex\n  m-2 items-center" />;\n`;
-  return { exp: "formatSourceClasses", label: "known regression: multi-line className", input: src, run: (t) => t.idx.formatSourceClasses(src, "Known.tsx") };
+  return { exp: "formatSourceClasses", label: KNOWN_REGRESSION_LABEL, input: KNOWN_REGRESSION_SRC, run: (t) => t.idx.formatSourceClasses(KNOWN_REGRESSION_SRC, "Known.tsx") };
 }
 
 // ---------- full run ----------
@@ -299,7 +323,7 @@ console.log(`unexplained difference classes: ${classes.size}`);
 let k = 0;
 for (const [key, rs] of [...classes].sort((a, b) => b[1].length - a[1].length)) {
   const r = repro.get(key)!;
-  const d = (r.v as { residual: LeafDiff[] }).residual;
+  const d = r.v.kind === "unexplained" ? r.v.residual : [];
   console.log(`\n[U${++k}] ${key}`);
   const origins = new Map<string, number>();
   for (const x of rs) { const o = String(x.c.tags?.origin ?? x.c.tags?.kind ?? "-"); origins.set(o, (origins.get(o) ?? 0) + 1); }

@@ -1,7 +1,7 @@
-// Classifier: a difference is "intended" only when a predicate tied to one of the eight changes the
-// rewrite claims (docs/invariants-and-proofs.md, FAILED -> FIXED) explains it. Predicates look at the
-// case input and both outputs; none of them waives a whole export.
-import { HASH_PAIRS, type Case, type LeafDiff, type Outcome } from "./diff-core.ts";
+// Classifier: a difference is "intended" only when a predicate tied to one of the listed changes
+// (CHANGELOG.md, "Unreleased") explains it. Predicates look at the case input and both outputs; none of
+// them waives a whole export.
+import { HASH_PAIRS, SCRIPT_PAIRS, type Case, type LeafDiff, type Outcome } from "./diff-core.ts";
 
 export type IntendedId =
   | "color-parse" // rejects NaN-producing input, clamps channels, accepts negative hues
@@ -11,9 +11,10 @@ export type IntendedId =
   | "hash-canonical"
   | "static-cwd"
   | "proto-keys"
-  | "sort-order"; // code-unit tie-break and `light:` rank
+  | "sort-order" // code-unit tie-break and `light:` rank
+  | "elements-script"; // the embedded custom-elements script is now generated from the one bootstrap function
 
-export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "static-cwd", "proto-keys", "sort-order"];
+export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "static-cwd", "proto-keys", "sort-order", "elements-script"];
 
 export type Verdict =
   | { readonly kind: "same" }
@@ -65,6 +66,13 @@ function stringIsFloorStep(o: string, n: string): boolean {
 function substituteHashes(s: string): string {
   let out = s;
   for (const [o, n] of HASH_PAIRS) if (out.includes(o)) out = out.split(o).join(n);
+  return out;
+}
+
+/** Swap each old embedded runtime script for the new one. Everything around the script has to match by itself. */
+function substituteScripts(s: string): string {
+  let out = s;
+  for (const [o, n] of SCRIPT_PAIRS) if (out.includes(o)) out = out.split(o).join(n);
   return out;
 }
 
@@ -289,6 +297,11 @@ function isSolverStep(o: string, n: string): boolean {
 const LEAF_PREDS: [IntendedId, LeafPred][] = [
   ["palette-aaa", (c, d, _all, _o, n) => paletteAaaLeaf(c, d, n)],
   ["hash-canonical", (_c, d) => typeof d.old === "string" && typeof d.new === "string" && d.old !== d.new && (substituteHashes(d.old) === d.new || (HASH_FIELD.test(d.path) && HEX12.test(d.old) && HEX12.test(d.new)))],
+  ["elements-script", (_c, d) => {
+    if (typeof d.old !== "string" || typeof d.new !== "string") return false;
+    const swapped = substituteScripts(d.old);
+    return swapped !== d.old && substituteHashes(swapped) === d.new;
+  }],
   ["sort-order", (_c, d) => typeof d.old === "string" && typeof d.new === "string" && isSortReorder(substituteHashes(d.old), d.new)],
   ["contrast-floor", (_c, d) => {
     if (typeof d.old === "number" && typeof d.new === "number") return /ratio|contrast|actual|min/i.test(d.path) && isFloorOfRound(d.old, d.new);
@@ -310,6 +323,20 @@ const LEAF_PREDS: [IntendedId, LeafPred][] = [
 
 /** Sizes and digests of content: explained only when every content leaf of the case is explained. */
 const DERIVED = /(integrity|[bB]ytes|gzip\w*|sha\w*)$/;
+const DERIVED_LINE = /^\s*"(integrity|bytes|gzipBytes)":/;
+
+/** A manifest serialized into one string: after hash substitution only its size and digest lines differ. */
+function isDerivedText(o: string, n: string): boolean {
+  const A = substituteHashes(o).split("\n"), B = n.split("\n");
+  if (A.length !== B.length) return false;
+  let changed = false;
+  for (let i = 0; i < A.length; i++) {
+    if (A[i] === B[i]) continue;
+    if (!DERIVED_LINE.test(A[i]!) || DERIVED_LINE.exec(A[i]!)![1] !== DERIVED_LINE.exec(B[i]!)?.[1]) return false;
+    changed = true;
+  }
+  return changed;
+}
 
 export function classify(c: Case, o: Outcome, n: Outcome, diffs: readonly LeafDiff[]): Verdict {
   if (diffs.length === 0) return { kind: "same" };
@@ -320,7 +347,7 @@ export function classify(c: Case, o: Outcome, n: Outcome, diffs: readonly LeafDi
   const residual: LeafDiff[] = [];
   const derived: LeafDiff[] = [];
   for (const d of diffs) {
-    if (DERIVED.test(d.path)) { derived.push(d); continue; }
+    if (DERIVED.test(d.path) || (typeof d.old === "string" && typeof d.new === "string" && isDerivedText(d.old, d.new))) { derived.push(d); continue; }
     const hit = LEAF_PREDS.find(([, p]) => p(c, d, diffs, o, n));
     if (hit) ids.add(hit[0]); else residual.push(d);
   }

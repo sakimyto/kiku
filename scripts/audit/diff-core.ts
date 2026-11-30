@@ -243,6 +243,9 @@ export function diffShape(d: LeafDiff): string {
 // ---------- contracts and hash pairing ----------
 /** old contractHash -> new contractHash, for contracts both trees compiled from the same source. */
 export const HASH_PAIRS = new Map<string, string>();
+/** old text -> new text of an embedded runtime script whose source text is expected to differ.
+ * The script itself is compared for syntax here and for behavior in the browser suite. */
+export const SCRIPT_PAIRS: [string, string][] = [];
 const CONTRACT_CACHE = new Map<string, Promise<any>>();
 const HASH_BY_SPEC = new Map<string, { old?: string; new?: string }>();
 
@@ -252,15 +255,16 @@ export interface Sources { readonly designMd?: string; readonly themeCss?: strin
 export function contractFor(t: Tree, spec: Sources, specKey?: string): Promise<any> {
   const key = specKey ?? JSON.stringify(spec);
   const ck = `${t.root}\0${key}`;
-  let p = CONTRACT_CACHE.get(ck);
+  let p: Promise<any> | undefined = CONTRACT_CACHE.get(ck);
   if (!p) {
-    p = t.idx.parseContractBoundary({
+    const compiled: Promise<any> = t.idx.parseContractBoundary({
       ...(spec.designMd !== undefined ? { designMdContent: spec.designMd } : {}),
       ...(spec.themeCss !== undefined ? { themeCssContent: spec.themeCss } : {}),
       ...(spec.input !== undefined ? { contractInput: structuredClone(spec.input) } : {}),
       ...(spec.paths ?? {}),
     });
-    CONTRACT_CACHE.set(ck, p);
+    CONTRACT_CACHE.set(ck, compiled);
+    p = compiled;
   }
   return p.then((c: any) => { pairHash(key, t.side, c.contractHash); return c; });
 }
