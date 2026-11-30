@@ -2,7 +2,7 @@
 
 ## Unreleased
 - `parseCssColor` throws on malformed hex digits and numbers (`#12g`, `1..2`, a lone `.`) instead of returning `NaN` channels. It also throws on a number so large that it overflows to `Infinity`, which used to be clamped into a valid color: `hsl(10, <400 nines>%, 50%)` returned `rgb(255, 42, 0)`.
-- `parseCssColor` clamps accepted `rgb()`/`rgba()` channels to [0, 255] and `oklch()` lightness to [0, 1], and wraps the `oklch()` hue into [0, 360). The stored hue is rounded to two decimals after wrapping, so a hue within 0.005 below a multiple of 360 is stored as 360.
+- `parseCssColor` clamps accepted `rgb()`/`rgba()` channels to [0, 255] and `oklch()` lightness to [0, 1], and wraps the `oklch()` hue into [0, 360). The stored hue is rounded to two decimals after wrapping, so a hue within 0.005 below a multiple of 360 is stored as 360. **Output-changing:** a contract whose colors were out of range (for example `rgb(300, 0, 0)` or `oklch(0.9 0.05 400)`) gets a new `contractHash`, because the hash covers the parsed color, so `kiku doctor` reports its generated `.d.ts` as stale until you rerun `kiku typegen`. Contracts with in-range colors hash as before.
 - `parseCssColor` accepts a negative `oklch()` hue and normalizes it, so `-1` parses like `359`.
 - `alphaComposite` clamps its inputs, so its output stays in [0, 255] and [0, 1] for out-of-range alpha or channels.
 - `contrastRatio` floors to two decimals instead of rounding, so a ratio below a WCAG threshold (for example 4.496) does not report as meeting it. For 8-bit colors this holds on every pair at 3, 4.5 and 7. At other two-decimal thresholds a ratio within about 1e-15 of the threshold can land on the wrong side.
