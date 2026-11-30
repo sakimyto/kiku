@@ -717,6 +717,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         adapter,
         isModal,
         triggerSelector: '[data-kiku-wid="' + id + '"]',
+        elementId: el.id || null,
         sourceHint: srcHint,
         textPreview: (el.textContent || "").trim().slice(0, 40) || null,
         priority: priorityMap[kind] || 9,

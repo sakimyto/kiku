@@ -448,7 +448,8 @@ bugTest("BUG-21", async () => {
 // One page holds several generated cases plus a must-report control; a page load is one forAll run.
 // Shrinking tries each case alone (one page load per candidate).
 // ---------------------------------------------------------------------------
-const pages = new Map<string, string>();
+type TestPage = string | (() => string);
+const pages = new Map<string, TestPage>();
 let server: ReturnType<typeof Bun.serve> | undefined;
 let engine: any;
 let pageSeq = 0;
@@ -459,7 +460,7 @@ afterAll(async () => {
 /** How the page's URL is written: the navigation rows vary it, since a fragment changes what a goto to it does. */
 type UrlForm = "plain" | "fragment" | "query-fragment" | "redirect";
 const URL_FORMS: UrlForm[] = ["plain", "fragment", "query-fragment", "redirect"];
-async function verifyHtml(html: string, opts: Record<string, unknown> = {}, form: UrlForm = "plain"): Promise<any[]> {
+async function verifyHtml(html: TestPage, opts: Record<string, unknown> = {}, form: UrlForm = "plain"): Promise<any[]> {
   server ??= Bun.serve({
     port: 0,
     fetch(req) {
@@ -471,7 +472,7 @@ async function verifyHtml(html: string, opts: Record<string, unknown> = {}, form
       if (path === "/octet") return new Response("bin", { headers: { "content-type": "application/octet-stream" } });
       if (path === "/scan.tiff") return new Response("II*", { headers: { "content-type": "image/tiff" } });
       const body = pages.get(path) ?? `<!doctype html><html><body><p>navigated to ${path}</p></body></html>`;
-      return new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } });
+      return new Response(typeof body === "function" ? body() : body, { headers: { "content-type": "text/html; charset=utf-8" } });
     },
   });
   engine ??= new (need<any>(K, "KikuOracleEngine"))();
@@ -638,14 +639,12 @@ bugTest(
     ),
   { timeout: 120_000 }
 );
-// LIVE-04 is intermittent. The red/green audit runs it and records the observed result.
-if (process.env.KIKU_PBT_REPORT) {
-  bugTest(
-    "LIVE-04",
-    () => forAll({ gen: (rng) => ({ navs: [rng.pick(["reload", "href"] as NavMode[])], menuAt: rng.int(0, 1) }) }, (v) => navigationProperty(v), { runs: 8, seed: 1416 }),
-    { timeout: 240_000 }
-  );
-}
+// A synchronous navigation used to lose the next menu intermittently.
+bugTest(
+  "LIVE-04",
+  () => forAll({ gen: (rng) => ({ navs: [rng.pick(["reload", "href"] as NavMode[])], menuAt: rng.int(0, 1) }) }, (v) => navigationProperty(v), { runs: 8, seed: 1416 }),
+  { timeout: 240_000 }
+);
 // LIVE-02: all four modes, one to three navigating triggers, the menu at any position among them. Seed 1416's six
 // runs draw every mode, the menu first, between and last, a three-trigger page and a deferred navigation before the menu.
 bugTest(
@@ -662,7 +661,7 @@ bugTest(
       navigationProperty,
       { runs: 6, maxShrinks: 8, seed: 1416 }
     ),
-  { timeout: 240_000, failing: "Deferred navigation can destroy the execution context or hide a later widget" }
+  { timeout: 240_000 }
 );
 
 // A synchronous navigation dismisses its panel. Deferred navigations are exercised by LIVE-02 and LIVE-07.
@@ -740,6 +739,51 @@ bugTest("NAV-03", async () => {
     { runs: 3, seed: 803 }
   );
 }, { timeout: 120_000 });
+
+const triggerA = (handler: string) =>
+  `<button id="ta" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="ad" onclick="${handler}">Open A</button>`;
+const faintPanel = dialogPanel("ad", 300).replace("</div>", '<p id="faint" style="color:#ccc;background:white">label</p></div>');
+
+test.each([0, 30])("a panel dismissed by a %i ms navigation contributes no errors", async (ms) => {
+  const a = triggerA(`${openDialog("ad")};setTimeout(()=>location.assign('/elsewhere'),${ms})`) + faintPanel;
+  const vs = await verifyHtml(page2(a, true));
+  expect(codesOn(vs, "bd")).toEqual(DIALOG_CODES);
+  expect(codesOn(vs, "ad")).toEqual([]);
+  expect(codesOn(vs, "faint")).toEqual([]);
+});
+
+test.each(["escape", "outside"])("a panel reachable until %s keeps its visible defects", async (action) => {
+  const close = action === "escape"
+    ? "document.addEventListener('keydown',e=>{if(e.key==='Escape')location.assign('/elsewhere')})"
+    : "document.addEventListener('click',e=>{if(e.clientX===2 && e.clientY===2)location.assign('/elsewhere')})";
+  const vs = await verifyHtml(page2(triggerA(`${openDialog("ad")};${close}`) + faintPanel, true));
+  expect(codesOn(vs, "bd")).toEqual(DIALOG_CODES);
+  expect(codesOn(vs, "faint")).toEqual(["COMPUTED_CONTRAST_FAIL"]);
+  expect(codesOn(vs, "ad")).toEqual(action === "escape" ? DIALOG_CODES.filter(code => code !== "ESCAPE_NOT_CLOSED") : DIALOG_CODES);
+});
+
+test("a nested menu that navigates preserves findings already visible on its parent dialog", async () => {
+  const menu = `<button type="button" aria-haspopup="menu" aria-controls="m" onclick="location.assign('/elsewhere')">menu</button><div role="menu" id="m" hidden>menu</div>`;
+  const parent = faintPanel.replace("</div>", menu + "</div>") + triggerA(openDialog("ad"));
+  const vs = await verifyHtml(page2(parent, true));
+  expect(codesOn(vs, "bd")).toEqual(DIALOG_CODES);
+  expect(codesOn(vs, "ad")).toEqual(["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]);
+  expect(codesOn(vs, "faint")).toEqual(["COMPUTED_CONTRAST_FAIL"]);
+  expect(vs.some(v => v.code === "FOCUS_NOT_RESTORED")).toBe(false);
+});
+
+test("an earlier widget navigating on Escape cannot hide the next dialog's Escape finding", async () => {
+  const arm = triggerA("document.addEventListener('keydown',e=>{if(e.key==='Escape')location.assign('/elsewhere')})");
+  expect(codesOn(await verifyHtml(page2(arm, true)), "bd")).toEqual(DIALOG_CODES);
+});
+
+test("recovery finds the original trigger when the page changes widget order on reload", async () => {
+  const link = triggerA("location.assign('/elsewhere')");
+  let loads = 0;
+  const vs = await verifyHtml(() => page2(link, loads++ === 0));
+  expect(loads).toBeGreaterThan(1);
+  expect(codesOn(vs, "bd")).toEqual(DIALOG_CODES);
+});
 
 // LIVE-05: navigating after changing the page must not hide the next dialog, including on fragment URLs.
 const SELF_NAV = {
@@ -855,7 +899,7 @@ bugTest(
       { runs: 8, seed: 707 }
     );
   },
-  { timeout: 300_000, failing: "Deferred navigation can destroy the execution context or hide a later widget" }
+  { timeout: 300_000 }
 );
 
 // BUG-15: text that overflows a box with overflow: visible is not TEXT_OVERFLOW_CLIP.
