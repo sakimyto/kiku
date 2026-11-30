@@ -26,11 +26,10 @@ export type IntendedId =
   | "hash-canonical" // af4260c: key-sorted contractHash (off by default)
   | "hash-canonical-revert" // contractHash follows key order again (off by default)
   | "static-cwd"
-  | "oracle-deferred-nav" // kiku verify: a widget probed after a page-started navigation lands later keeps its findings
   | "sort-order" // code-unit tie-break and `light:` rank
   | "elements-script"; // history only: a withdrawn refactor changed the embedded custom-elements script's text (off by default)
 
-export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "hash-canonical-revert", "static-cwd", "oracle-deferred-nav", "sort-order", "elements-script"];
+export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "hash-canonical-revert", "static-cwd", "sort-order", "elements-script"];
 const OFF_BY_DEFAULT: readonly IntendedId[] = ["hash-canonical", "hash-canonical-revert", "elements-script"];
 
 export const DEFAULT_INTENDED: readonly IntendedId[] = INTENDED_IDS.filter((id) => !OFF_BY_DEFAULT.includes(id));
@@ -248,30 +247,6 @@ export function colorChangeExplains(input: string, o: Outcome, n: Outcome): bool
   return false;
 }
 
-/** The parts of a reduced oracle report that are findings. widgetsDiscovered is left out: the page without the
- *  navigating trigger has one widget fewer. */
-const oracleFindings = (r: any) => JSON.stringify({ passed: r?.passed, errorCount: r?.errorCount, warningCount: r?.warningCount, codes: r?.codes, violations: r?.violations, partial: r?.partial });
-
-/** A page whose trigger navigates later (diff-suite-browser.ts, tags.deferred). The old run threw "Execution context
- *  was destroyed" or missed findings (its violations are a proper part of the new ones, on as many widgets), the page
- *  without the trigger reports the same on both trees, and the new run's findings are exactly that page's. */
-export function deferredNavExplains(o: Outcome, n: Outcome): boolean {
-  if (!o.ok || !n.ok) return false;
-  const ov = o.value as any, nv = n.value as any;
-  if (!nv?.report || !nv.withoutTrigger || nv.report.threw !== undefined) return false;
-  if (JSON.stringify(ov?.withoutTrigger) !== JSON.stringify(nv.withoutTrigger)) return false;
-  if (oracleFindings(nv.report) !== oracleFindings(nv.withoutTrigger)) return false;
-  if (typeof ov?.report?.threw === "string") return /Execution context was destroyed/.test(ov.report.threw);
-  if (!Array.isArray(ov?.report?.violations) || ov.report.widgetsDiscovered !== nv.report.widgetsDiscovered) return false;
-  const rest = [...(nv.report.violations as string[])];
-  for (const v of ov.report.violations as string[]) {
-    const i = rest.indexOf(v);
-    if (i < 0) return false;
-    rest.splice(i, 1);
-  }
-  return rest.length > 0;
-}
-
 const CASE_PREDS: [IntendedId, CasePred][] = [
   ["color-parse", (c, o, n) => c.exp === "parseCssColor" && typeof c.input === "string" && colorChangeExplains(c.input, o, n)],
   ["alpha-clamp", (c, o, n) => {
@@ -319,7 +294,6 @@ const CASE_PREDS: [IntendedId, CasePred][] = [
     const ov = o.value as any, nv = n.value as any;
     return ov.a === ov.b && ov.equal === true && nv.a !== nv.b && nv.equal === false;
   }],
-  ["oracle-deferred-nav", (c, o, n) => c.exp === "KikuOracleEngine" && c.tags?.deferred === true && deferredNavExplains(o, n)],
 ];
 
 type LeafPred = (c: Case, d: LeafDiff, all: readonly LeafDiff[], o: Outcome, n: Outcome) => boolean;

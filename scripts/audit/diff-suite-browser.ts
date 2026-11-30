@@ -115,10 +115,7 @@ async function interactionTrace(t: Tree, url: string): Promise<unknown> {
 }
 
 // ---------- oracle: triggers that navigate ----------
-// The same pages on both trees. Each holds the broken dialog #bd (focus stays on its trigger, Tab leaves it, Escape does
-// not close it) and a trigger A that navigates. For every kind but the deferred ones the new oracle must report what
-// d0333f1 did. A deferred navigation (a timer, a meta refresh, armed for the next click) is where the new oracle may
-// report more: the case also verifies the page without A, which the classifier compares against (oracle-deferred-nav).
+// Compare the same navigation in both trees, including pages on which the baseline loses findings.
 const navPanel = (id: string, top: number) => `<div id="${id}" role="dialog" aria-modal="true" hidden style="position:fixed;left:200px;top:${top}px;width:300px;background:#fff"><button>a ${id}</button><button>b ${id}</button></div>`;
 const navOpens = (id: string) => `var d=document.getElementById('${id}');if(d){d.hidden=false;this.setAttribute('aria-expanded','true')}`;
 const NAV_B = `<button type="button" id="tb" aria-haspopup="dialog" aria-controls="bd" aria-expanded="false" style="min-height:44px;padding:0 12px" onclick="${navOpens("bd")}">open bd</button>${navPanel("bd", 100)}`;
@@ -130,7 +127,7 @@ const navSelf = (fx: string, nav: string) => `<button type="button" class="na" a
 const navOpener = (tag: "a" | "button", attrs: string) => `<${tag} id="ta" ${attrs} aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" style="min-height:44px" onclick="${navOpens("ad")}">A</${tag}>${navPanel("ad", 300)}`;
 const REMOVE_B = "document.getElementById('bd').remove();";
 type NavAt = "plain" | "fragment" | "query-fragment" | "redirect" | "redirect-plain";
-interface NavPage { readonly name: string; readonly body: string; readonly at: NavAt; readonly deferred?: boolean }
+interface NavPage { readonly name: string; readonly body: string; readonly at: NavAt }
 const NAV_PAGES: NavPage[] = [
   // defect 1: the reload after a self-navigating trigger, at every URL form
   ...(["plain", "fragment", "query-fragment", "redirect"] as const).map((at): NavPage => ({ name: `self-remove-${at}`, body: navSelf(REMOVE_B, "location.href='/elsewhere'") + NAV_B, at })),
@@ -155,11 +152,11 @@ const NAV_PAGES: NavPage[] = [
   { name: "same-start-redirect", body: navOpener("button", `type="button"`) + NAV_B, at: "redirect-plain" },
   { name: "same-no-navigation", body: navOpener("button", `type="button"`) + NAV_B, at: "fragment" },
   // defect 3: the navigation lands later
-  { name: "later-timer-0", body: navSelf("", "setTimeout(function(){location.href='/elsewhere'},0)") + NAV_B, at: "plain", deferred: true },
-  { name: "later-reload-30", body: navSelf("", "setTimeout(function(){location.reload()},30)") + NAV_B, at: "fragment", deferred: true },
-  { name: "later-veil-30", body: navSelf(NAV_VEIL, "setTimeout(function(){location.href='/elsewhere'},30)") + NAV_B, at: "plain", deferred: true },
-  { name: "later-armed-veil", body: navSelf("", `document.addEventListener('click',function f(){document.removeEventListener('click',f,true);${NAV_VEIL}setTimeout(function(){location.href='/elsewhere'},0)},true);`) + NAV_B, at: "query-fragment", deferred: true },
-  { name: "later-meta-refresh", body: navSelf(`var m=document.createElement('meta');m.httpEquiv='refresh';m.content='0;url=/elsewhere';document.head.appendChild(m);${NAV_VEIL}`, "") + NAV_B, at: "plain", deferred: true },
+  { name: "later-timer-0", body: navSelf("", "setTimeout(function(){location.href='/elsewhere'},0)") + NAV_B, at: "plain" },
+  { name: "later-reload-30", body: navSelf("", "setTimeout(function(){location.reload()},30)") + NAV_B, at: "fragment" },
+  { name: "later-veil-30", body: navSelf(NAV_VEIL, "setTimeout(function(){location.href='/elsewhere'},30)") + NAV_B, at: "plain" },
+  { name: "later-armed-veil", body: navSelf("", `document.addEventListener('click',function f(){document.removeEventListener('click',f,true);${NAV_VEIL}setTimeout(function(){location.href='/elsewhere'},0)},true);`) + NAV_B, at: "query-fragment" },
+  { name: "later-meta-refresh", body: navSelf(`var m=document.createElement('meta');m.httpEquiv='refresh';m.content='0;url=/elsewhere';document.head.appendChild(m);${NAV_VEIL}`, "") + NAV_B, at: "plain" },
 ];
 /** Targets the navigation pages send requests to, and the redirect in front of a page. */
 function navigationTarget(u: URL): Response | null {
@@ -177,27 +174,18 @@ function navUrl(base: string, t: Tree, name: string, at: NavAt): string {
 async function navReport(t: Tree, url: string): Promise<unknown> {
   return reduceReport(await (await engineFor(t)).verify({ url, viewports: ["1280x800"], timeoutBudgetMs: 60000 }));
 }
-/** A deferred page: its report (a throw is part of the value, so both trees return one) and the page without A. */
-export async function deferredNavigationValue(base: string, t: Tree, p: NavPage): Promise<{ report: unknown; withoutTrigger: unknown }> {
-  const report = await navReport(t, navUrl(base, t, p.name, p.at)).catch((e: Error) => ({ threw: String(e?.message ?? e).split("\n")[0] }));
-  return { report, withoutTrigger: await navReport(t, navUrl(base, t, `${p.name}-without`, p.at)) };
-}
 function navigationCases(base: string): Case[] {
-  for (const side of ["old", "new"]) for (const p of NAV_PAGES) {
-    pageHtml.set(`/${side}/nav-${p.name}`, navDoc(p.body));
-    if (p.deferred) pageHtml.set(`/${side}/nav-${p.name}-without`, navDoc(NAV_B));
+  for (const side of ["old", "new"]) {
+    for (const p of NAV_PAGES) pageHtml.set(`/${side}/nav-${p.name}`, navDoc(p.body));
   }
-  return NAV_PAGES.map((p): Case => p.deferred
-    // old throws or loses findings at random, so its rerun is no control; the classifier checks the case as a whole
-    ? { exp: "KikuOracleEngine", label: `verify navigation ${p.name}`, input: { page: p.name, at: p.at }, tags: { kind: "oracle-navigation", deferred: true }, control: false, run: (t) => deferredNavigationValue(base, t, p) }
-    : { exp: "KikuOracleEngine", label: `verify navigation ${p.name}`, input: { page: p.name, at: p.at }, tags: { kind: "oracle-navigation" }, control: true, run: (t) => navReport(t, navUrl(base, t, p.name, p.at)) });
-}
-/** --self-check for oracle-deferred-nav: the real old and new values of the page whose veil hides #bd, which d0333f1 misses. */
-export async function navigationSelfCheckValues(oldT: Tree, newT: Tree): Promise<{ old: unknown; new: unknown; page: string }> {
-  const base = serve();
-  navigationCases(base);
-  const p = NAV_PAGES.find((x) => x.name === "later-veil-30")!;
-  return { old: await deferredNavigationValue(base, oldT, p), new: await deferredNavigationValue(base, newT, p), page: p.name };
+  return NAV_PAGES.map((p) => ({
+    exp: "KikuOracleEngine",
+    label: `verify navigation ${p.name}`,
+    input: { page: p.name, at: p.at },
+    tags: { kind: "oracle-navigation" },
+    control: true,
+    run: (t) => navReport(t, navUrl(base, t, p.name, p.at)),
+  }));
 }
 
 async function browserCases(env: Env, trees: { old: Tree; new: Tree }): Promise<Case[]> {
