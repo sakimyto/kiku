@@ -17,28 +17,13 @@ export interface StaticFixResult {
   readonly patches: readonly AppliedFixPatch[];
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function mapRawZIndexToLayer(rawToken: string, layers: readonly string[]): string {
   const m = rawToken.match(/^z-(?:\[(\d+)\]|(\d+))$/);
-  const numeric = m ? Number(m[1] ?? m[2]) : 20;
-  const preferred =
-    numeric <= 10
-      ? "base"
-      : numeric <= 20
-        ? "sticky"
-        : numeric <= 30
-          ? "popover"
-          : numeric <= 40
-            ? "backdrop"
-            : numeric <= 50
-              ? "modal"
-              : "toast";
-  if (layers.includes(preferred)) return `layer-${preferred}`;
-  const fallback = layers[Math.min(layers.length - 1, 2)] ?? layers[0] ?? "base";
-  return `layer-${fallback}`;
+  const n = m ? Number(m[1] ?? m[2]) : 20;
+  const pref = n <= 10 ? "base" : n <= 20 ? "sticky" : n <= 30 ? "popover" : n <= 40 ? "backdrop" : n <= 50 ? "modal" : "toast";
+  return `layer-${layers.includes(pref) ? pref : (layers[Math.min(layers.length - 1, 2)] ?? layers[0] ?? "base")}`;
 }
 
 /** Deterministically apply safe single-line fixes for mechanical static violations (never adds ignore bypasses). */
@@ -49,111 +34,71 @@ export function applyStaticFixes(options: {
   readonly cwd: string;
   readonly write: boolean;
 }): StaticFixResult {
-  const fileByRelOrAbs = new Map<string, string>();
+  const absCwd = resolve(options.cwd);
+  const fileMap = new Map<string, string>();
   for (const abs of options.files) {
-    const resolvedAbs = resolve(abs);
-    fileByRelOrAbs.set(resolvedAbs, resolvedAbs);
-    const rel = resolvedAbs.startsWith(resolve(options.cwd) + "/")
-      ? resolvedAbs.slice(resolve(options.cwd).length + 1)
-      : abs;
-    fileByRelOrAbs.set(rel, resolvedAbs);
+    const r = resolve(abs);
+    fileMap.set(r, r);
+    fileMap.set(r.startsWith(absCwd + "/") ? r.slice(absCwd.length + 1) : abs, r);
   }
 
-  const diagsByAbsFile = new Map<string, StaticDiagnostic[]>();
+  const diagsByFile = new Map<string, StaticDiagnostic[]>();
   for (const d of options.diagnostics) {
-    if (d.code === "ANTI_HACK_REGRESSION") continue;
-    if (
-      d.code !== "TREE_CONTRAST_FAIL" &&
-      d.code !== "RAW_ZINDEX_FORBIDDEN" &&
-      d.code !== "CONFLICTING_UTILITY"
-    ) {
-      continue;
-    }
-    const targetAbs = fileByRelOrAbs.get(d.file) ?? fileByRelOrAbs.get(resolve(options.cwd, d.file));
-    if (!targetAbs || !existsSync(targetAbs)) continue;
-    const list = diagsByAbsFile.get(targetAbs) ?? [];
+    if (d.code !== "TREE_CONTRAST_FAIL" && d.code !== "RAW_ZINDEX_FORBIDDEN" && d.code !== "CONFLICTING_UTILITY") continue;
+    const target = fileMap.get(d.file) ?? fileMap.get(resolve(absCwd, d.file));
+    if (!target || !existsSync(target)) continue;
+    const list = diagsByFile.get(target) ?? [];
     list.push(d);
-    diagsByAbsFile.set(targetAbs, list);
+    diagsByFile.set(target, list);
   }
 
   const patches: AppliedFixPatch[] = [];
   let filesModified = 0;
 
-  for (const [absFile, diags] of diagsByAbsFile.entries()) {
-    const original = readFileSync(absFile, "utf8");
-    const lines = original.split("\n");
-    let modifiedFile = false;
+  for (const [absFile, diags] of diagsByFile) {
+    const lines = readFileSync(absFile, "utf8").split("\n");
+    let modified = false;
 
-    const sortedDiags = [...diags].sort((a, b) => a.line - b.line);
-    for (const d of sortedDiags) {
+    for (const d of [...diags].sort((a, b) => a.line - b.line)) {
       const idx = d.line - 1;
       if (idx < 0 || idx >= lines.length) continue;
-      const lineBefore = lines[idx]!;
-      let lineAfter = lineBefore;
+      const before = lines[idx]!;
+      let after = before;
 
       if (d.code === "TREE_CONTRAST_FAIL") {
-        const replacement = d.allowedReplacements?.[0]?.token;
+        const rep = d.allowedReplacements?.[0]?.token;
         const inkRaw = d.context?.["ink"];
-        let currentInkToken: string | null = null;
-        if (typeof inkRaw === "string" && inkRaw.startsWith("ink.")) {
-          currentInkToken = `text-ink-${inkRaw.slice("ink.".length).split(" ")[0]}`;
-        }
-        if (replacement) {
-          if (currentInkToken && lineAfter.includes(currentInkToken)) {
-            lineAfter = lineAfter.replace(
-              new RegExp(`(?<![\\w-])${escapeRegExp(currentInkToken)}(?![\\w-])`),
-              replacement
-            );
-          } else {
-            lineAfter = lineAfter.replace(/(?<![\w-])text-ink-[a-z0-9-]+(?![\w-])/, replacement);
-          }
+        const curInk = typeof inkRaw === "string" && inkRaw.startsWith("ink.") ? `text-ink-${inkRaw.slice(4).split(" ")[0]}` : null;
+        if (rep) {
+          after = curInk && after.includes(curInk)
+            ? after.replace(new RegExp(`(?<![\\w-])${escRe(curInk)}(?![\\w-])`), rep)
+            : after.replace(/(?<![\w-])text-ink-[a-z0-9-]+(?![\w-])/, rep);
         }
       } else if (d.code === "RAW_ZINDEX_FORBIDDEN") {
-        const m = d.message.match(/Raw z-index "([^"]+)"/);
-        const rawTok = m?.[1];
-        if (rawTok && lineAfter.includes(rawTok)) {
-          const layerToken = mapRawZIndexToLayer(rawTok, options.contract.layers.order);
-          lineAfter = lineAfter.replace(
-            new RegExp(`(?<![\\w-])${escapeRegExp(rawTok)}(?![\\w-])`),
-            layerToken
-          );
+        const tok = d.message.match(/Raw z-index "([^"]+)"/)?.[1];
+        if (tok && after.includes(tok)) {
+          after = after.replace(new RegExp(`(?<![\\w-])${escRe(tok)}(?![\\w-])`), mapRawZIndexToLayer(tok, options.contract.layers.order));
         }
       } else if (d.code === "CONFLICTING_UTILITY") {
         const firstTok = d.context?.["first"];
         if (typeof firstTok === "string") {
-          const escaped = escapeRegExp(firstTok);
-          const pat = new RegExp(`(?:(?<=["'\\s])${escaped}\\s+|\\s+${escaped}(?=["'\\s]))`);
-          if (pat.test(lineAfter)) {
-            lineAfter = lineAfter.replace(pat, "");
-          }
+          const e = escRe(firstTok);
+          after = after.replace(new RegExp(`(?:(?<=["'\\s])${e}\\s+|\\s+${e}(?=["'\\s]))`), "");
         }
       }
 
-      if (lineAfter !== lineBefore) {
-        lines[idx] = lineAfter;
-        modifiedFile = true;
-        patches.push({
-          file: d.file,
-          line: d.line,
-          code: d.code,
-          before: lineBefore.trim(),
-          after: lineAfter.trim(),
-        });
+      if (after !== before) {
+        lines[idx] = after;
+        modified = true;
+        patches.push({ file: d.file, line: d.line, code: d.code, before: before.trim(), after: after.trim() });
       }
     }
 
-    if (modifiedFile) {
+    if (modified) {
       filesModified++;
-      if (options.write) {
-        writeFileSync(absFile, lines.join("\n"));
-      }
+      if (options.write) writeFileSync(absFile, lines.join("\n"));
     }
   }
 
-  return {
-    write: options.write,
-    filesModified,
-    fixesApplied: patches.length,
-    patches,
-  };
+  return { write: options.write, filesModified, fixesApplied: patches.length, patches };
 }

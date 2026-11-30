@@ -24,98 +24,62 @@ export interface LiftResult {
   readonly diffs: readonly LiftFileDiff[];
 }
 
-interface TextEdit {
-  readonly start: number;
-  readonly end: number;
-  readonly text: string;
-}
-
 function inferOwnedProperties(classes: readonly string[]): string[] {
   const props = new Set<string>();
   for (const raw of classes) {
-    const base = raw.split(":").pop() ?? raw;
-    if (/^bg-/.test(base)) props.add("background");
-    if (/^text-(ink-|surface-|border-|#|[a-z]+-\d)/.test(base)) props.add("color");
-    if (/^rounded/.test(base)) props.add("border-radius");
-    if (/^(z-|layer-)/.test(base)) props.add("layer");
-    if (/^(duration-|ease-|transition|motion-)/.test(base)) props.add("motion");
+    const b = raw.split(":").pop() ?? raw;
+    if (b.startsWith("bg-")) props.add("background");
+    if (/^text-(ink-|surface-|border-|#|[a-z]+-\d)/.test(b)) props.add("color");
+    if (b.startsWith("rounded")) props.add("border-radius");
+    if (b.startsWith("z-") || b.startsWith("layer-")) props.add("layer");
+    if (/^(duration-|ease-|transition|motion-)/.test(b)) props.add("motion");
   }
   return Array.from(props);
 }
 
 function extractCvaRecipes(sf: ts.SourceFile): Record<string, RoleRecipe> {
   const recipes: Record<string, RoleRecipe> = {};
+  const isStr = (n: ts.Node): n is ts.StringLiteral | ts.NoSubstitutionTemplateLiteral =>
+    ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n);
 
-  const visit = (node: ts.Node, currentVarName: string | null) => {
+  const visit = (node: ts.Node, varName: string | null) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      ts.forEachChild(node, (child) => visit(child, node.name.getText(sf)));
+      ts.forEachChild(node, (c) => visit(c, node.name.getText(sf)));
       return;
     }
-
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === "cva"
-    ) {
-      const baseArg = node.arguments[0];
-      const optArg = node.arguments[1];
-      const baseClasses =
-        baseArg && (ts.isStringLiteral(baseArg) || ts.isNoSubstitutionTemplateLiteral(baseArg))
-          ? baseArg.text.split(/\s+/).filter(Boolean)
-          : [];
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "cva") {
+      const [baseArg, optArg] = node.arguments;
+      const base = baseArg && isStr(baseArg) ? baseArg.text.split(/\s+/).filter(Boolean) : [];
       const variants: Record<string, Record<string, string[]>> = {};
-      const allVariantClasses: string[] = [];
-
+      const allVar: string[] = [];
       if (optArg && ts.isObjectLiteralExpression(optArg)) {
-        for (const prop of optArg.properties) {
-          if (
-            ts.isPropertyAssignment(prop) &&
-            ts.isIdentifier(prop.name) &&
-            prop.name.text === "variants" &&
-            ts.isObjectLiteralExpression(prop.initializer)
-          ) {
-            for (const vGroup of prop.initializer.properties) {
-              if (
-                ts.isPropertyAssignment(vGroup) &&
-                ts.isIdentifier(vGroup.name) &&
-                ts.isObjectLiteralExpression(vGroup.initializer)
-              ) {
-                const valMap: Record<string, string[]> = {};
-                for (const vEntry of vGroup.initializer.properties) {
-                  if (
-                    ts.isPropertyAssignment(vEntry) &&
-                    (ts.isIdentifier(vEntry.name) || ts.isStringLiteral(vEntry.name)) &&
-                    (ts.isStringLiteral(vEntry.initializer) ||
-                      ts.isNoSubstitutionTemplateLiteral(vEntry.initializer))
-                  ) {
-                    const key = ts.isIdentifier(vEntry.name)
-                      ? vEntry.name.text
-                      : vEntry.name.text;
-                    const clsList = vEntry.initializer.text.split(/\s+/).filter(Boolean);
-                    valMap[key] = clsList;
-                    allVariantClasses.push(...clsList);
-                  }
+        for (const p of optArg.properties) {
+          if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "variants" && ts.isObjectLiteralExpression(p.initializer)) {
+            for (const g of p.initializer.properties) {
+              if (!ts.isPropertyAssignment(g) || !ts.isIdentifier(g.name) || !ts.isObjectLiteralExpression(g.initializer)) continue;
+              const valMap: Record<string, string[]> = {};
+              for (const e of g.initializer.properties) {
+                if (ts.isPropertyAssignment(e) && (ts.isIdentifier(e.name) || ts.isStringLiteral(e.name)) && isStr(e.initializer)) {
+                  const list = e.initializer.text.split(/\s+/).filter(Boolean);
+                  valMap[e.name.text] = list;
+                  allVar.push(...list);
                 }
-                variants[vGroup.name.text] = valMap;
               }
+              variants[g.name.text] = valMap;
             }
           }
         }
       }
-
-      const rawName = (currentVarName ?? "component").replace(/Variants?$/i, "").toLowerCase();
-      const roleName = rawName || "component";
+      const roleName = (varName ?? "component").replace(/Variants?$/i, "").toLowerCase() || "component";
       recipes[roleName] = {
-        base: baseClasses,
+        base,
         ...(Object.keys(variants).length > 0 ? { variants } : {}),
-        ownedProperties: inferOwnedProperties([...baseClasses, ...allVariantClasses]),
+        ownedProperties: inferOwnedProperties([...base, ...allVar]),
       };
       return;
     }
-
-    ts.forEachChild(node, (child) => visit(child, currentVarName));
+    ts.forEachChild(node, (c) => visit(c, varName));
   };
-
   visit(sf, null);
   return recipes;
 }
@@ -129,172 +93,85 @@ export function liftSourceFiles(options: {
   const write = Boolean(options.write);
   const allCvaRecipes: Record<string, RoleRecipe> = {};
   const diffs: LiftFileDiff[] = [];
-
-  let filesModified = 0;
-  let elementsPromoted = 0;
-  let totalClassesBefore = 0;
-  let totalClassesAfter = 0;
+  let filesModified = 0, elementsPromoted = 0, totalBefore = 0, totalAfter = 0;
 
   for (const filePath of options.files) {
     if (!existsSync(filePath)) continue;
     const code = readFileSync(filePath, "utf8");
     const relFile = relative(options.cwd, filePath) || filePath;
     const sf = ts.createSourceFile(
-      filePath,
-      code,
-      ts.ScriptTarget.Latest,
-      true,
+      filePath, code, ts.ScriptTarget.Latest, true,
       filePath.endsWith(".tsx") || filePath.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
     );
+    const extracted = extractCvaRecipes(sf);
+    Object.assign(allCvaRecipes, extracted);
 
-    const extractedHere = extractCvaRecipes(sf);
-    for (const [rk, rv] of Object.entries(extractedHere)) {
-      allCvaRecipes[rk] = rv;
-    }
-
-    const edits: TextEdit[] = [];
-    let hasKikuImport = false;
-    let promotedInFile = 0;
-    let fileClassesBefore = 0;
-    let fileClassesAfter = 0;
-
-    for (const stmt of sf.statements) {
-      if (
-        ts.isImportDeclaration(stmt) &&
-        stmt.importClause?.namedBindings &&
-        ts.isNamedImports(stmt.importClause.namedBindings)
-      ) {
-        for (const el of stmt.importClause.namedBindings.elements) {
-          if (el.name.text === "kiku") hasKikuImport = true;
-        }
-      }
-    }
+    const edits: { start: number; end: number; text: string }[] = [];
+    const hasKikuImport = sf.statements.some(
+      (s) => ts.isImportDeclaration(s) && s.importClause?.namedBindings && ts.isNamedImports(s.importClause.namedBindings) &&
+        s.importClause.namedBindings.elements.some((el) => el.name.text === "kiku")
+    );
+    let promoted = 0, beforeCls = 0, afterCls = 0;
 
     const visit = (node: ts.Node) => {
       if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
         const tag = node.tagName.getText(sf);
-        let roleCandidate: string | null = null;
-
-        for (const prop of node.attributes.properties) {
-          if (
-            ts.isJsxAttribute(prop) &&
-            ts.isIdentifier(prop.name) &&
-            prop.name.text === "data-role" &&
-            prop.initializer &&
-            ts.isStringLiteral(prop.initializer)
-          ) {
-            roleCandidate = prop.initializer.text;
-          }
+        let role: string | null = null;
+        let clsAttr: ts.JsxAttribute | null = null;
+        for (const p of node.attributes.properties) {
+          if (!ts.isJsxAttribute(p) || !ts.isIdentifier(p.name) || !p.initializer || !ts.isStringLiteral(p.initializer)) continue;
+          if (p.name.text === "data-role") role = p.initializer.text;
+          else if (p.name.text === "className" || p.name.text === "class") clsAttr = p;
         }
-        if (!roleCandidate && (tag === "button" || tag === "input")) {
-          roleCandidate = tag;
-        }
-
-        const recipe = roleCandidate ? options.contract.roles[roleCandidate] : undefined;
-        if (roleCandidate && recipe) {
-          for (const prop of node.attributes.properties) {
-            if (
-              ts.isJsxAttribute(prop) &&
-              ts.isIdentifier(prop.name) &&
-              (prop.name.text === "className" || prop.name.text === "class") &&
-              prop.initializer &&
-              ts.isStringLiteral(prop.initializer)
-            ) {
-              const classes = prop.initializer.text.split(/\s+/).filter(Boolean);
-              if (classes.length >= 5) {
-                const classSet = new Set(classes);
-                const matchedVariants: Record<string, string> = {};
-                const consumed = new Set<string>();
-
-                let matchedBaseCount = 0;
-                for (const b of recipe.base) {
-                  if (classSet.has(b)) {
-                    consumed.add(b);
-                    matchedBaseCount++;
-                  }
-                }
-
-                if (recipe.variants) {
-                  for (const [vk, vMap] of Object.entries(recipe.variants)) {
-                    for (const [vv, vClasses] of Object.entries(vMap)) {
-                      if (vClasses.length > 0 && vClasses.every((c) => classSet.has(c))) {
-                        matchedVariants[vk] = vv;
-                        for (const c of vClasses) consumed.add(c);
-                        break;
-                      }
-                    }
-                  }
-                }
-
-                if (Object.keys(matchedVariants).length > 0 || matchedBaseCount >= 3) {
-                  const remaining = classes.filter((c) => !consumed.has(c));
-                  const varPairs = Object.entries(matchedVariants)
-                    .map(([k, v]) => `${k}: ${JSON.stringify(v)}`)
-                    .join(", ");
-                  const args: string[] = [JSON.stringify(roleCandidate)];
-                  if (varPairs.length > 0) args.push(`{ ${varPairs} }`);
-                  else if (remaining.length > 0) args.push(`{}`);
-                  if (remaining.length > 0) args.push(JSON.stringify(remaining.join(" ")));
-
-                  const replacement = `{kiku(${args.join(", ")})}`;
-                  edits.push({
-                    start: prop.initializer.getStart(sf),
-                    end: prop.initializer.getEnd(),
-                    text: replacement,
-                  });
-
-                  promotedInFile++;
-                  elementsPromoted++;
-                  fileClassesBefore += classes.length;
-                  fileClassesAfter += remaining.length + 1;
+        if (!role && (tag === "button" || tag === "input")) role = tag;
+        const recipe = role ? options.contract.roles[role] : undefined;
+        if (role && recipe && clsAttr?.initializer && ts.isStringLiteral(clsAttr.initializer)) {
+          const classes = clsAttr.initializer.text.split(/\s+/).filter(Boolean);
+          if (classes.length >= 5) {
+            const set = new Set(classes);
+            const matched: Record<string, string> = {};
+            const consumed = new Set<string>();
+            let baseHits = 0;
+            for (const b of recipe.base) if (set.has(b)) { consumed.add(b); baseHits++; }
+            for (const [vk, vMap] of Object.entries(recipe.variants ?? {})) {
+              for (const [vv, vCls] of Object.entries(vMap)) {
+                if (vCls.length > 0 && vCls.every((c) => set.has(c))) {
+                  matched[vk] = vv;
+                  for (const c of vCls) consumed.add(c);
+                  break;
                 }
               }
+            }
+            if (Object.keys(matched).length > 0 || baseHits >= 3) {
+              const rem = classes.filter((c) => !consumed.has(c));
+              const vp = Object.entries(matched).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(", ");
+              const args = [JSON.stringify(role)];
+              if (vp) args.push(`{ ${vp} }`);
+              else if (rem.length > 0) args.push(`{}`);
+              if (rem.length > 0) args.push(JSON.stringify(rem.join(" ")));
+              edits.push({ start: clsAttr.initializer.getStart(sf), end: clsAttr.initializer.getEnd(), text: `{kiku(${args.join(", ")})}` });
+              promoted++; elementsPromoted++; beforeCls += classes.length; afterCls += rem.length + 1;
             }
           }
         }
       }
       ts.forEachChild(node, visit);
     };
-
     visit(sf);
 
-    totalClassesBefore += fileClassesBefore;
-    totalClassesAfter += fileClassesAfter;
-
-    if (promotedInFile > 0) {
-      if (!hasKikuImport) {
-        edits.push({
-          start: 0,
-          end: 0,
-          text: 'import { kiku } from "kiku/ui";\n',
-        });
-      }
+    totalBefore += beforeCls; totalAfter += afterCls;
+    if (promoted > 0) {
+      if (!hasKikuImport) edits.push({ start: 0, end: 0, text: 'import { kiku } from "kiku/ui";\n' });
       edits.sort((a, b) => b.start - a.start || b.end - a.end);
       let out = code;
-      for (const e of edits) {
-        out = out.slice(0, e.start) + e.text + out.slice(e.end);
-      }
-      if (write) {
-        writeFileSync(filePath, out);
-      }
+      for (const e of edits) out = out.slice(0, e.start) + e.text + out.slice(e.end);
+      if (write) writeFileSync(filePath, out);
       filesModified++;
     }
-
-    if (promotedInFile > 0 || Object.keys(extractedHere).length > 0) {
-      diffs.push({
-        file: relFile,
-        promotedCount: promotedInFile,
-        cvaExtracted: Object.keys(extractedHere),
-        classesBefore: fileClassesBefore,
-        classesAfter: fileClassesAfter,
-      });
+    if (promoted > 0 || Object.keys(extracted).length > 0) {
+      diffs.push({ file: relFile, promotedCount: promoted, cvaExtracted: Object.keys(extracted), classesBefore: beforeCls, classesAfter: afterCls });
     }
   }
-
-  const tokenReductionPct =
-    totalClassesBefore > 0
-      ? Number((((totalClassesBefore - totalClassesAfter) / totalClassesBefore) * 100).toFixed(1))
-      : 0;
 
   return {
     write,
@@ -303,9 +180,9 @@ export function liftSourceFiles(options: {
     cvaExtractedCount: Object.keys(allCvaRecipes).length,
     cvaRecipes: allCvaRecipes,
     elementsPromoted,
-    classesBefore: totalClassesBefore,
-    classesAfter: totalClassesAfter,
-    tokenReductionPct,
+    classesBefore: totalBefore,
+    classesAfter: totalAfter,
+    tokenReductionPct: totalBefore > 0 ? Number((((totalBefore - totalAfter) / totalBefore) * 100).toFixed(1)) : 0,
     diffs,
   };
 }

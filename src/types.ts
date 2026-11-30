@@ -11,13 +11,16 @@ export type LayerName = Brand<string, "LayerName">;
 export type MotionTokenId = Brand<string, "MotionTokenId">;
 
 export type ThemeSwitchStrategy = "media" | "class" | "data-theme";
+export type SafeAnimProp = "opacity" | "transform" | "color" | "background-color" | "border-color";
+export type InteractionRole = "button" | "input" | "dialog" | "popover" | "tabs" | "menu";
+export type DomAdapterKind = "native" | "base-ui" | "radix" | "ark-zag";
+export type CompileBackend = "tailwind-v4" | "kiku-native";
 
-export interface RgbaColor {
-  readonly r: number; // 0..255
-  readonly g: number; // 0..255
-  readonly b: number; // 0..255
-  readonly a: number; // 0..1
-}
+export type CanonicalState =
+  | "default" | "hover" | "active" | "focus-visible" | "disabled" | "invalid" | "loading"
+  | "closed" | "opening" | "open" | "closing" | "expanded" | "selected" | "highlighted";
+
+export interface RgbaColor { readonly r: number; readonly g: number; readonly b: number; readonly a: number; }
 
 export interface NormalizedColor {
   readonly raw: string;
@@ -35,33 +38,11 @@ export interface VisualContract {
   readonly borders: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
   readonly space: Readonly<Record<string, number>>;
   readonly radius: Readonly<Record<string, number>>;
-  readonly typeScale: Readonly<
-    Record<
-      string,
-      {
-        readonly fontSizePx: number;
-        readonly lineHeight: number;
-        readonly isLargeText: boolean;
-      }
-    >
-  >;
-  readonly contrast: {
-    readonly normalTextMin: number;
-    readonly largeTextMin: number;
-    readonly uiComponentMin: number;
-  };
+  readonly typeScale: Readonly<Record<string, { readonly fontSizePx: number; readonly lineHeight: number; readonly isLargeText: boolean }>>;
+  readonly contrast: { readonly normalTextMin: number; readonly largeTextMin: number; readonly uiComponentMin: number };
 }
 
-export interface LayerContract {
-  readonly order: readonly LayerName[];
-}
-
-export type SafeAnimProp =
-  | "opacity"
-  | "transform"
-  | "color"
-  | "background-color"
-  | "border-color";
+export interface LayerContract { readonly order: readonly LayerName[]; }
 
 export interface MotionSpec {
   readonly durationMs: number;
@@ -83,46 +64,18 @@ export interface AestheticsContract {
 }
 
 export type InvariantId =
-  | "panel-within-viewport"
-  | "panel-not-clipped-by-ancestor-overflow"
-  | "panel-above-backdrop-layer"
-  | "focus-moves-inside-panel-on-open"
-  | "escape-closes-and-restores-focus"
-  | "focus-ring-visible"
-  | "reduced-motion-respected"
-  | "tap-target-min-size"
-  | "computed-contrast-aa"
-  | "no-unintended-overlap"
-  | "no-horizontal-scroll"
-  | "no-text-clip"
-  | "no-anti-hack-regression"
-  | "aesthetics-no-deep-card-nesting"
-  | "aesthetics-primary-cta-budget"
-  | "aesthetics-type-hierarchy"
-  | "aesthetics-prose-measure"
-  | "keyboard-navigation-works";
+  | "panel-within-viewport" | "panel-not-clipped-by-ancestor-overflow" | "panel-above-backdrop-layer"
+  | "focus-moves-inside-panel-on-open" | "escape-closes-and-restores-focus" | "focus-ring-visible"
+  | "reduced-motion-respected" | "tap-target-min-size" | "computed-contrast-aa" | "no-unintended-overlap"
+  | "no-horizontal-scroll" | "no-text-clip" | "no-anti-hack-regression" | "aesthetics-no-deep-card-nesting"
+  | "aesthetics-primary-cta-budget" | "aesthetics-type-hierarchy" | "aesthetics-prose-measure" | "keyboard-navigation-works";
 
 export type ViolationCode =
-  | "VIEWPORT_CLIPPING"
-  | "ANCESTOR_CLIPPING"
-  | "OVERLAY_OCCLUDED"
-  | "FOCUS_NOT_MOVED_IN"
-  | "FOCUS_TRAP_ESCAPE"
-  | "ESCAPE_NOT_CLOSED"
-  | "FOCUS_NOT_RESTORED"
-  | "FOCUS_RING_INVISIBLE"
-  | "REDUCED_MOTION_IGNORED"
-  | "TAP_TARGET_TOO_SMALL"
-  | "COMPUTED_CONTRAST_FAIL"
-  | "ELEMENT_OVERLAP"
-  | "HORIZONTAL_SCROLL"
-  | "TEXT_OVERFLOW_CLIP"
-  | "ANTI_HACK_REGRESSION"
-  | "DEEP_CARD_NESTING"
-  | "EXCESSIVE_PRIMARY_CTA"
-  | "FLAT_TYPE_HIERARCHY"
-  | "EXCESSIVE_PROSE_MEASURE"
-  | "KEYBOARD_NAV_BROKEN";
+  | "VIEWPORT_CLIPPING" | "ANCESTOR_CLIPPING" | "OVERLAY_OCCLUDED" | "FOCUS_NOT_MOVED_IN" | "FOCUS_TRAP_ESCAPE"
+  | "ESCAPE_NOT_CLOSED" | "FOCUS_NOT_RESTORED" | "FOCUS_RING_INVISIBLE" | "REDUCED_MOTION_IGNORED"
+  | "TAP_TARGET_TOO_SMALL" | "COMPUTED_CONTRAST_FAIL" | "ELEMENT_OVERLAP" | "HORIZONTAL_SCROLL"
+  | "TEXT_OVERFLOW_CLIP" | "ANTI_HACK_REGRESSION" | "DEEP_CARD_NESTING" | "EXCESSIVE_PRIMARY_CTA"
+  | "FLAT_TYPE_HIERARCHY" | "EXCESSIVE_PROSE_MEASURE" | "KEYBOARD_NAV_BROKEN";
 
 export const INVARIANT_TO_VIOLATIONS = {
   "panel-within-viewport": ["VIEWPORT_CLIPPING"],
@@ -145,48 +98,10 @@ export const INVARIANT_TO_VIOLATIONS = {
   "keyboard-navigation-works": ["KEYBOARD_NAV_BROKEN"],
 } as const satisfies Record<InvariantId, readonly ViolationCode[]>;
 
-export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>> = {
-  VIEWPORT_CLIPPING: "panel-within-viewport",
-  ANCESTOR_CLIPPING: "panel-not-clipped-by-ancestor-overflow",
-  OVERLAY_OCCLUDED: "panel-above-backdrop-layer",
-  FOCUS_NOT_MOVED_IN: "focus-moves-inside-panel-on-open",
-  FOCUS_TRAP_ESCAPE: "focus-moves-inside-panel-on-open",
-  ESCAPE_NOT_CLOSED: "escape-closes-and-restores-focus",
-  FOCUS_NOT_RESTORED: "escape-closes-and-restores-focus",
-  FOCUS_RING_INVISIBLE: "focus-ring-visible",
-  REDUCED_MOTION_IGNORED: "reduced-motion-respected",
-  TAP_TARGET_TOO_SMALL: "tap-target-min-size",
-  COMPUTED_CONTRAST_FAIL: "computed-contrast-aa",
-  ELEMENT_OVERLAP: "no-unintended-overlap",
-  HORIZONTAL_SCROLL: "no-horizontal-scroll",
-  TEXT_OVERFLOW_CLIP: "no-text-clip",
-  ANTI_HACK_REGRESSION: "no-anti-hack-regression",
-  DEEP_CARD_NESTING: "aesthetics-no-deep-card-nesting",
-  EXCESSIVE_PRIMARY_CTA: "aesthetics-primary-cta-budget",
-  FLAT_TYPE_HIERARCHY: "aesthetics-type-hierarchy",
-  EXCESSIVE_PROSE_MEASURE: "aesthetics-prose-measure",
-  KEYBOARD_NAV_BROKEN: "keyboard-navigation-works",
-};
-
-export type InteractionRole = "button" | "input" | "dialog" | "popover" | "tabs" | "menu";
-
-export type CanonicalState =
-  | "default"
-  | "hover"
-  | "active"
-  | "focus-visible"
-  | "disabled"
-  | "invalid"
-  | "loading"
-  | "closed"
-  | "opening"
-  | "open"
-  | "closing"
-  | "expanded"
-  | "selected"
-  | "highlighted";
-
-export type DomAdapterKind = "native" | "base-ui" | "radix" | "ark-zag";
+export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>> = Object.fromEntries(
+  (Object.entries(INVARIANT_TO_VIOLATIONS) as Array<[InvariantId, readonly ViolationCode[]]>)
+    .flatMap(([inv, codes]) => codes.map((c) => [c, inv]))
+) as Record<ViolationCode, InvariantId>;
 
 export interface SlotContract {
   readonly required: boolean;
@@ -224,24 +139,14 @@ export interface CompiledContract {
   readonly motion: MotionContract;
   readonly aesthetics: AestheticsContract;
   readonly interactions: Readonly<Record<InteractionRole, InteractionSpec>>;
-  readonly domAdapters: Readonly<
-    Record<DomAdapterKind, Readonly<Partial<Record<CanonicalState, string>>>>
-  >;
+  readonly domAdapters: Readonly<Record<DomAdapterKind, Readonly<Partial<Record<CanonicalState, string>>>>>;
   readonly roles: Readonly<Record<string, RoleRecipe>>;
 }
 
 export type StaticDiagnosticCode =
-  | "TREE_CONTRAST_FAIL"
-  | "COLOR_ROLE_MISUSE"
-  | "INVALID_CSS_INERT_PROP"
-  | "INVALID_PARENT_DEPENDENCY"
-  | "STATIC_CLIP_RISK"
-  | "CONFLICTING_UTILITY"
-  | "MISSING_INTERACTION_STATE"
-  | "RAW_ZINDEX_FORBIDDEN"
-  | "ROLE_PROPERTY_OVERRIDE_FORBIDDEN"
-  | "ANTI_HACK_REGRESSION"
-  | "DEEP_CARD_NESTING";
+  | "TREE_CONTRAST_FAIL" | "COLOR_ROLE_MISUSE" | "INVALID_CSS_INERT_PROP" | "INVALID_PARENT_DEPENDENCY"
+  | "STATIC_CLIP_RISK" | "CONFLICTING_UTILITY" | "MISSING_INTERACTION_STATE" | "RAW_ZINDEX_FORBIDDEN"
+  | "ROLE_PROPERTY_OVERRIDE_FORBIDDEN" | "ANTI_HACK_REGRESSION" | "DEEP_CARD_NESTING";
 
 export interface ReplacementHint {
   readonly token: string;
@@ -319,10 +224,7 @@ export interface OracleViolation {
   };
   readonly measured: Record<string, number | string>;
   readonly occurrences: number;
-  readonly fixHint: {
-    readonly cause: string;
-    readonly suggestedActions: readonly string[];
-  };
+  readonly fixHint: { readonly cause: string; readonly suggestedActions: readonly string[] };
 }
 
 export interface KikuOracleReport {
@@ -342,18 +244,10 @@ export interface KikuOracleReport {
     readonly skippedComplexBackgroundCount: number;
   };
   readonly violations: readonly OracleViolation[];
-  readonly delta?: {
-    readonly fixed: readonly string[];
-    readonly remaining: readonly string[];
-    readonly newlyIntroduced: readonly string[];
-  };
+  readonly delta?: { readonly fixed: readonly string[]; readonly remaining: readonly string[]; readonly newlyIntroduced: readonly string[] };
 }
 
-export interface MultiRouteVerifyEntry {
-  readonly route: string;
-  readonly url: string;
-  readonly report: KikuOracleReport;
-}
+export interface MultiRouteVerifyEntry { readonly route: string; readonly url: string; readonly report: KikuOracleReport; }
 
 export interface MultiRouteVerifyReport {
   readonly schemaVersion: "1.0";
@@ -369,8 +263,6 @@ export interface MultiRouteVerifyReport {
   };
   readonly routes: readonly MultiRouteVerifyEntry[];
 }
-
-export type CompileBackend = "tailwind-v4" | "kiku-native";
 
 export interface KikuStyleIR {
   readonly role: string;
@@ -404,10 +296,7 @@ export interface ContractInput {
   readonly defaultTheme?: "light" | "dark";
   readonly themeSwitchStrategy?: ThemeSwitchStrategy;
   readonly layers?: readonly string[];
-  readonly motion?: {
-    readonly tokens?: Readonly<Record<string, MotionSpec>>;
-    readonly reducedMotion?: "instant" | "opacity-only";
-  };
+  readonly motion?: { readonly tokens?: Readonly<Record<string, MotionSpec>>; readonly reducedMotion?: "instant" | "opacity-only" };
   readonly aesthetics?: Partial<AestheticsContract>;
   readonly contrast?: Partial<VisualContract["contrast"]>;
   readonly surfaces?: Readonly<Record<string, string | Readonly<Record<string, string>>>>;

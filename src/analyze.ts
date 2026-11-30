@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { emitContractCss, LAYER_ORDER } from "./compiler.ts";
+import { KIKU_ELEMENT_TAGS } from "./elements.ts";
 import { liftSourceFiles } from "./lift.ts";
 import { isTemplateFile, parseTemplateFile, type TemplateElementNode } from "./template-parser.ts";
 import type { CompiledContract } from "./types.ts";
@@ -13,10 +14,7 @@ export interface AnalyzeBudgets {
   readonly maxUnusedTokens?: number;
 }
 
-export interface AnalyzeBudgetResult {
-  readonly passed: boolean;
-  readonly failures: readonly string[];
-}
+export interface AnalyzeBudgetResult { readonly passed: boolean; readonly failures: readonly string[]; }
 
 export interface AnalyzeProjectOptions {
   readonly contract: CompiledContract;
@@ -30,546 +28,250 @@ export interface AnalyzeReport {
   readonly contractHash: string;
   readonly filesScanned: number;
   readonly adoption: {
-    readonly totalElements: number;
-    readonly kikuRoleElements: number;
-    readonly rawUtilityElements: number;
-    readonly roleAdoptionPct: number;
-    readonly liftCandidatesCount: number;
-    readonly migrationReadinessScore: number;
+    readonly totalElements: number; readonly kikuRoleElements: number; readonly rawUtilityElements: number;
+    readonly roleAdoptionPct: number; readonly liftCandidatesCount: number; readonly migrationReadinessScore: number;
   };
   readonly tokens: {
     readonly tokenCoveragePct: number;
-    readonly usedSurfaces: readonly string[];
-    readonly unusedSurfaces: readonly string[];
-    readonly usedInks: readonly string[];
-    readonly unusedInks: readonly string[];
-    readonly usedBorders: readonly string[];
-    readonly unusedBorders: readonly string[];
-    readonly usedRoles: readonly string[];
-    readonly unusedRoles: readonly string[];
-    readonly usedLayers: readonly string[];
-    readonly unusedLayers: readonly string[];
+    readonly usedSurfaces: readonly string[]; readonly unusedSurfaces: readonly string[];
+    readonly usedInks: readonly string[]; readonly unusedInks: readonly string[];
+    readonly usedBorders: readonly string[]; readonly unusedBorders: readonly string[];
+    readonly usedRoles: readonly string[]; readonly unusedRoles: readonly string[];
+    readonly usedLayers: readonly string[]; readonly unusedLayers: readonly string[];
   };
   readonly css: {
-    readonly totalBytes: number;
-    readonly minifiedBytes: number;
-    readonly gzipBytes: number;
-    readonly minifiedGzipBytes: number;
-    readonly treeShakenMinifiedBytes: number;
-    readonly treeShakenGzipBytes: number;
-    readonly emittedRoleRules: number;
-    readonly emittedLayoutRules: number;
+    readonly totalBytes: number; readonly minifiedBytes: number; readonly gzipBytes: number;
+    readonly minifiedGzipBytes: number; readonly treeShakenMinifiedBytes: number; readonly treeShakenGzipBytes: number;
+    readonly emittedRoleRules: number; readonly emittedLayoutRules: number;
     readonly layerBytes: Readonly<Record<(typeof LAYER_ORDER)[number], number>>;
   };
   readonly topUtilities: ReadonlyArray<{ readonly utility: string; readonly count: number }>;
   readonly budgets?: AnalyzeBudgetResult;
 }
 
-const KIKU_CUSTOM_ELEMENTS = new Set([
-  "kiku-dialog",
-  "kiku-popover",
-  "kiku-tabs",
-  "kiku-menu",
-  "kiku-accordion",
-  "kiku-toast",
-  "kiku-switch",
-  "kiku-tooltip",
-  "kiku-drawer",
-  "kiku-select",
-  "kiku-combobox",
-  "kiku-alert-dialog",
-]);
+const KIKU_CUSTOM_ELEMENTS = new Set<string>(KIKU_ELEMENT_TAGS);
+const CLASS_HELPERS = new Set(["cn", "clsx", "cx", "twMerge", "classNames", "classnames"]);
 
-function extractJsxClassMetadata(
-  expr: ts.Expression
-): { classes: string[]; kikuRole?: string } {
+function extractJsxClassMetadata(expr: ts.Expression): { classes: string[]; kikuRole?: string } {
   const classes: string[] = [];
-  if (ts.isParenthesizedExpression(expr)) {
-    return extractJsxClassMetadata(expr.expression);
-  }
-  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
-    classes.push(...expr.text.split(/\s+/).filter(Boolean));
-    return { classes };
-  }
+  if (ts.isParenthesizedExpression(expr)) return extractJsxClassMetadata(expr.expression);
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return { classes: expr.text.split(/\s+/).filter(Boolean) };
   if (ts.isTemplateExpression(expr)) {
     classes.push(...expr.head.text.split(/\s+/).filter(Boolean));
-    for (const span of expr.templateSpans) {
-      classes.push(...extractJsxClassMetadata(span.expression).classes);
-      classes.push(...span.literal.text.split(/\s+/).filter(Boolean));
-    }
+    for (const s of expr.templateSpans) classes.push(...extractJsxClassMetadata(s.expression).classes, ...s.literal.text.split(/\s+/).filter(Boolean));
     return { classes };
   }
   if (ts.isBinaryExpression(expr)) {
     const op = expr.operatorToken.kind;
-    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
-      classes.push(...extractJsxClassMetadata(expr.right).classes);
-      return { classes };
-    }
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return { classes: extractJsxClassMetadata(expr.right).classes };
     if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
-      classes.push(...extractJsxClassMetadata(expr.left).classes);
-      classes.push(...extractJsxClassMetadata(expr.right).classes);
-      return { classes };
+      return { classes: [...extractJsxClassMetadata(expr.left).classes, ...extractJsxClassMetadata(expr.right).classes] };
     }
   }
   if (ts.isObjectLiteralExpression(expr)) {
-    for (const prop of expr.properties) {
-      if (ts.isPropertyAssignment(prop)) {
-        if (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name)) {
-          classes.push(...prop.name.text.split(/\s+/).filter(Boolean));
-        } else if (ts.isIdentifier(prop.name)) {
-          classes.push(prop.name.text);
-        }
+    for (const p of expr.properties) {
+      if (ts.isPropertyAssignment(p) && (ts.isStringLiteral(p.name) || ts.isNoSubstitutionTemplateLiteral(p.name) || ts.isIdentifier(p.name))) {
+        classes.push(...p.name.text.split(/\s+/).filter(Boolean));
       }
     }
     return { classes };
   }
-  if (ts.isArrayLiteralExpression(expr)) {
-    for (const el of expr.elements) {
-      if (ts.isExpression(el)) classes.push(...extractJsxClassMetadata(el).classes);
+  if (ts.isArrayLiteralExpression(expr)) return { classes: expr.elements.flatMap((e) => (ts.isExpression(e) ? extractJsxClassMetadata(e).classes : [])) };
+  if (ts.isConditionalExpression(expr)) return { classes: [...extractJsxClassMetadata(expr.whenTrue).classes, ...extractJsxClassMetadata(expr.whenFalse).classes] };
+  if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) {
+    if (CLASS_HELPERS.has(expr.expression.text)) return { classes: expr.arguments.flatMap((a) => extractJsxClassMetadata(a).classes) };
+    if (expr.expression.text === "kiku") {
+      const [roleArg, , ...extras] = expr.arguments;
+      return {
+        classes: extras.flatMap((a) => extractJsxClassMetadata(a).classes),
+        kikuRole: roleArg && ts.isStringLiteral(roleArg) ? roleArg.text : undefined,
+      };
     }
-    return { classes };
-  }
-  if (ts.isConditionalExpression(expr)) {
-    classes.push(...extractJsxClassMetadata(expr.whenTrue).classes);
-    classes.push(...extractJsxClassMetadata(expr.whenFalse).classes);
-    return { classes };
-  }
-  if (
-    ts.isCallExpression(expr) &&
-    ts.isIdentifier(expr.expression) &&
-    ["cn", "clsx", "cx", "twMerge", "classNames", "classnames"].includes(expr.expression.text)
-  ) {
-    for (const arg of expr.arguments) {
-      classes.push(...extractJsxClassMetadata(arg).classes);
-    }
-    return { classes };
-  }
-  if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression) && expr.expression.text === "kiku") {
-    const roleArg = expr.arguments[0];
-    const extraClasses: string[] = [];
-    for (const arg of expr.arguments.slice(2)) {
-      extraClasses.push(...extractJsxClassMetadata(arg).classes);
-    }
-    return {
-      classes: extraClasses,
-      kikuRole: roleArg && ts.isStringLiteral(roleArg) ? roleArg.text : undefined,
-    };
   }
   return { classes };
 }
 
 function measureLayerBytes(css: string): Record<(typeof LAYER_ORDER)[number], number> {
-  const out = Object.fromEntries(LAYER_ORDER.map((l) => [l, 0])) as Record<
-    (typeof LAYER_ORDER)[number],
-    number
-  >;
-
-  for (const layerName of LAYER_ORDER) {
-    const marker = `@layer ${layerName} {`;
-    const start = css.indexOf(marker);
+  const out = Object.fromEntries(LAYER_ORDER.map((l) => [l, 0])) as Record<(typeof LAYER_ORDER)[number], number>;
+  for (const name of LAYER_ORDER) {
+    const marker = `@layer ${name} {`, start = css.indexOf(marker);
     if (start === -1) continue;
-    let depth = 0;
-    let end = start;
+    let depth = 0, end = start;
     for (let i = start + marker.length - 1; i < css.length; i++) {
-      const ch = css[i];
-      if (ch === "{") depth++;
-      else if (ch === "}") {
-        depth--;
-        if (depth === 0) {
-          end = i + 1;
-          break;
-        }
-      }
+      if (css.charCodeAt(i) === 123) depth++;
+      else if (css.charCodeAt(i) === 125 && --depth === 0) { end = i + 1; break; }
     }
-    if (end > start) {
-      out[layerName] = Buffer.byteLength(css.slice(start, end), "utf8");
-    }
+    if (end > start) out[name] = Buffer.byteLength(css.slice(start, end), "utf8");
   }
   return out;
 }
 
-function extractBaseAndStripAlpha(raw: string): string {
-  let depth = 0;
-  let lastColon = -1;
+function extractBaseNoAlpha(raw: string): string {
+  let depth = 0, lastColon = -1;
   for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === "[") depth++;
-    else if (ch === "]" && depth > 0) depth--;
-    else if (ch === ":" && depth === 0) lastColon = i;
+    const c = raw.charCodeAt(i);
+    if (c === 91) depth++; else if (c === 93 && depth > 0) depth--; else if (c === 58 && depth === 0) lastColon = i;
   }
   const base = lastColon === -1 ? raw : raw.slice(lastColon + 1);
-  const slashIdx = base.indexOf("/");
-  if (slashIdx !== -1 && /^\d{1,3}$/.test(base.slice(slashIdx + 1))) {
-    return base.slice(0, slashIdx);
-  }
-  return base;
+  const s = base.indexOf("/");
+  return s !== -1 && /^\d{1,3}$/.test(base.slice(s + 1)) ? base.slice(0, s) : base;
 }
 
 /** Analyze bundle layer sizes, token utilization coverage, role adoption %, and Tailwind lift readiness. */
 export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
   const { contract, files, cwd } = options;
-
-  let totalElements = 0;
-  let kikuRoleElements = 0;
+  let totalElements = 0, kikuRoleElements = 0;
   const utilityCounts = new Map<string, number>();
   const usedUtilities = new Set<string>();
   const usedElements = new Set<string>();
   const usedRolesSet = new Set<string>();
 
-  const recordClassToken = (cls: string) => {
+  const recordTok = (cls: string) => {
     usedUtilities.add(cls);
     utilityCounts.set(cls, (utilityCounts.get(cls) ?? 0) + 1);
-    for (const roleName of Object.keys(contract.roles)) {
-      if (cls === `k-${roleName}`) usedRolesSet.add(roleName);
-    }
+    if (cls.startsWith("k-") && cls.slice(2) in contract.roles) usedRolesSet.add(cls.slice(2));
+  };
+  const recordRole = (rn: string) => {
+    usedRolesSet.add(rn);
+    const r = contract.roles[rn];
+    if (!r) return;
+    for (const c of r.base) usedUtilities.add(c);
+    for (const vm of Object.values(r.variants ?? {})) for (const list of Object.values(vm)) for (const c of list) usedUtilities.add(c);
+    for (const cv of r.compoundVariants ?? []) for (const c of cv.classes) usedUtilities.add(c);
   };
 
-  const recordRoleRecipe = (roleName: string) => {
-    usedRolesSet.add(roleName);
-    const recipe = contract.roles[roleName];
-    if (!recipe) return;
-    for (const c of recipe.base) usedUtilities.add(c);
-    if (recipe.variants) {
-      for (const valMap of Object.values(recipe.variants)) {
-        for (const clsList of Object.values(valMap)) {
-          for (const c of clsList) usedUtilities.add(c);
-        }
-      }
-    }
-    if (recipe.compoundVariants) {
-      for (const cv of recipe.compoundVariants) {
-        for (const c of cv.classes) usedUtilities.add(c);
-      }
-    }
-  };
-
-  for (const filePath of files) {
-    if (!existsSync(filePath)) continue;
-    const src = readFileSync(filePath, "utf8");
-
-    if (isTemplateFile(filePath)) {
-      const parsed = parseTemplateFile(src, filePath);
-      const visitTemplate = (node: TemplateElementNode) => {
-        const lowerTag = node.tag.toLowerCase();
-        if (lowerTag.includes("-")) usedElements.add(lowerTag);
-        const isKikuTag = KIKU_CUSTOM_ELEMENTS.has(lowerTag);
-        const hasClasses = node.classes.length > 0;
-        const hasRoleClass = node.classes.some((c) => {
-          const m = c.match(/^k-([a-zA-Z0-9_-]+)/);
-          return Boolean(m?.[1] && (m[1] in contract.roles || KIKU_CUSTOM_ELEMENTS.has(`kiku-${m[1]}`)));
-        });
-
-        if (hasClasses || isKikuTag) {
+  for (const fp of files) {
+    if (!existsSync(fp)) continue;
+    const src = readFileSync(fp, "utf8");
+    if (isTemplateFile(fp)) {
+      const visitTpl = (node: TemplateElementNode) => {
+        const tag = node.tag.toLowerCase();
+        if (tag.includes("-")) usedElements.add(tag);
+        const isKiku = KIKU_CUSTOM_ELEMENTS.has(tag);
+        const hasRole = node.classes.some((c) => { const m = c.match(/^k-([a-zA-Z0-9_-]+)/); return Boolean(m?.[1] && (m[1] in contract.roles || KIKU_CUSTOM_ELEMENTS.has(`kiku-${m[1]}`))); });
+        if (node.classes.length > 0 || isKiku) {
           totalElements++;
-          if (isKikuTag || hasRoleClass) {
+          if (isKiku || hasRole) {
             kikuRoleElements++;
-            if (isKikuTag) {
-              const shortRole = lowerTag.slice("kiku-".length);
-              if (shortRole in contract.roles) recordRoleRecipe(shortRole);
-              if (lowerTag === "kiku-dialog") {
-                usedUtilities.add("layer-backdrop");
-                usedUtilities.add("layer-modal");
-              } else if (lowerTag === "kiku-popover" || lowerTag === "kiku-menu") {
-                usedUtilities.add("layer-popover");
-              } else if (lowerTag === "kiku-toast") {
-                usedUtilities.add("layer-toast");
-              }
+            if (isKiku) {
+              const short = tag.slice(5);
+              if (short in contract.roles) recordRole(short);
+              if (tag === "kiku-dialog") { usedUtilities.add("layer-backdrop"); usedUtilities.add("layer-modal"); }
+              else if (tag === "kiku-popover" || tag === "kiku-menu") usedUtilities.add("layer-popover");
+              else if (tag === "kiku-toast") usedUtilities.add("layer-toast");
             }
           }
-          for (const cls of node.classes) recordClassToken(cls);
+          for (const cls of node.classes) recordTok(cls);
         }
-
-        for (const child of node.children) visitTemplate(child);
+        for (const ch of node.children) visitTpl(ch);
       };
-      for (const root of parsed.roots) visitTemplate(root);
+      for (const root of parseTemplateFile(src, fp).roots) visitTpl(root);
       continue;
     }
 
-    const sf = ts.createSourceFile(
-      filePath,
-      src,
-      ts.ScriptTarget.Latest,
-      true,
-      filePath.endsWith(".tsx") || filePath.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-    );
-
-    const visitTsx = (node: ts.Node) => {
+    const sf = ts.createSourceFile(fp, src, ts.ScriptTarget.Latest, true, fp.endsWith(".tsx") || fp.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    const visit = (node: ts.Node) => {
       if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
         const opening = ts.isJsxElement(node) ? node.openingElement : node;
-        const tagText = opening.tagName.getText(sf).toLowerCase();
-        if (tagText.includes("-")) usedElements.add(tagText);
-        const isKikuTag = KIKU_CUSTOM_ELEMENTS.has(tagText);
-        let classAttr: ts.JsxAttribute | undefined;
-        for (const prop of opening.attributes.properties) {
-          if (
-            ts.isJsxAttribute(prop) &&
-            ts.isIdentifier(prop.name) &&
-            (prop.name.text === "className" || prop.name.text === "class")
-          ) {
-            classAttr = prop;
-            break;
-          }
-        }
-
-        if (classAttr?.initializer || isKikuTag) {
-          let meta: { classes: string[]; kikuRole?: string } = { classes: [] };
-          if (classAttr?.initializer) {
-            if (ts.isStringLiteral(classAttr.initializer)) {
-              meta = { classes: classAttr.initializer.text.split(/\s+/).filter(Boolean) };
-            } else if (
-              ts.isJsxExpression(classAttr.initializer) &&
-              classAttr.initializer.expression
-            ) {
-              meta = extractJsxClassMetadata(classAttr.initializer.expression);
-            }
-          }
-          const hasRoleClass = meta.classes.some((c) => c.startsWith("k-"));
-          if (meta.classes.length > 0 || meta.kikuRole || isKikuTag) {
+        const tag = opening.tagName.getText(sf).toLowerCase();
+        if (tag.includes("-")) usedElements.add(tag);
+        const isKiku = KIKU_CUSTOM_ELEMENTS.has(tag);
+        const clsAttr = opening.attributes.properties.find(
+          (p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && ts.isIdentifier(p.name) && (p.name.text === "className" || p.name.text === "class")
+        );
+        if (clsAttr?.initializer || isKiku) {
+          const meta = !clsAttr?.initializer ? { classes: [] as string[] }
+            : ts.isStringLiteral(clsAttr.initializer) ? { classes: clsAttr.initializer.text.split(/\s+/).filter(Boolean) }
+            : ts.isJsxExpression(clsAttr.initializer) && clsAttr.initializer.expression ? extractJsxClassMetadata(clsAttr.initializer.expression)
+            : { classes: [] as string[] };
+          if (meta.classes.length > 0 || meta.kikuRole || isKiku) {
             totalElements++;
-            if (meta.kikuRole || hasRoleClass || isKikuTag) {
+            if (meta.kikuRole || isKiku || meta.classes.some((c) => c.startsWith("k-"))) {
               kikuRoleElements++;
-              if (meta.kikuRole) recordRoleRecipe(meta.kikuRole);
-              if (isKikuTag) {
-                const shortRole = tagText.slice("kiku-".length);
-                if (shortRole in contract.roles) recordRoleRecipe(shortRole);
-              }
+              if (meta.kikuRole) recordRole(meta.kikuRole);
+              if (isKiku && tag.slice(5) in contract.roles) recordRole(tag.slice(5));
             }
-            for (const cls of meta.classes) recordClassToken(cls);
+            for (const cls of meta.classes) recordTok(cls);
           }
         }
       }
-      ts.forEachChild(node, visitTsx);
+      ts.forEachChild(node, visit);
     };
-    visitTsx(sf);
+    visit(sf);
   }
+  for (const r of usedRolesSet) recordRole(r);
 
-  for (const r of usedRolesSet) recordRoleRecipe(r);
-
-  const usedSurfacesSet = new Set<string>();
-  const usedInksSet = new Set<string>();
-  const usedBordersSet = new Set<string>();
-  const usedLayersSet = new Set<string>();
-
+  const usedS = new Set<string>(), usedI = new Set<string>(), usedB = new Set<string>(), usedL = new Set<string>();
+  const allL = contract.layers.order.map(String), layerSet = new Set(allL);
   for (const raw of usedUtilities) {
-    const base = extractBaseAndStripAlpha(raw);
-    if (base.startsWith("bg-surface-")) {
-      const k = base.slice("bg-surface-".length);
-      if (contract.visual.surfaces[k]) usedSurfacesSet.add(k);
-    } else if (
-      base.startsWith("from-surface-") ||
-      base.startsWith("via-surface-") ||
-      base.startsWith("ring-surface-") ||
-      base.startsWith("accent-surface-") ||
-      base.startsWith("fill-surface-") ||
-      base.startsWith("caret-surface-") ||
-      base.startsWith("decoration-surface-")
-    ) {
-      const k = base.slice(base.indexOf("-surface-") + "-surface-".length);
-      if (contract.visual.surfaces[k]) usedSurfacesSet.add(k);
-    } else if (base.startsWith("to-surface-")) {
-      const k = base.slice("to-surface-".length);
-      if (contract.visual.surfaces[k]) usedSurfacesSet.add(k);
-    } else if (base.startsWith("outline-surface-")) {
-      const k = base.slice("outline-surface-".length);
-      if (contract.visual.surfaces[k]) usedSurfacesSet.add(k);
-    } else if (
-      base.startsWith("text-ink-") ||
-      base.startsWith("fill-ink-") ||
-      base.startsWith("stroke-ink-") ||
-      base.startsWith("caret-ink-") ||
-      base.startsWith("decoration-ink-")
-    ) {
-      const k = base.slice(base.indexOf("-ink-") + "-ink-".length);
-      if (contract.visual.inks[k]) usedInksSet.add(k);
-    } else if (
-      base.startsWith("border-border-") ||
-      base.startsWith("ring-border-") ||
-      base.startsWith("divide-border-") ||
-      base.startsWith("outline-border-") ||
-      base.startsWith("stroke-border-") ||
-      base.startsWith("decoration-border-")
-    ) {
-      const k = base.slice(base.indexOf("-border-") + "-border-".length);
-      if (contract.visual.borders[k]) usedBordersSet.add(k);
-    } else if (base.startsWith("layer-")) {
-      const k = base.slice("layer-".length);
-      if (contract.layers.order.map(String).includes(k)) usedLayersSet.add(k);
-    }
+    const base = extractBaseNoAlpha(raw);
+    const sm = base.match(/^(?:bg|from|via|to|ring|outline|accent|fill|caret|decoration)-surface-(.+)$/);
+    if (sm && contract.visual.surfaces[sm[1]!]) usedS.add(sm[1]!);
+    const im = base.match(/^(?:text|fill|stroke|caret|decoration)-ink-(.+)$/);
+    if (im && contract.visual.inks[im[1]!]) usedI.add(im[1]!);
+    const bm = base.match(/^(?:border|ring|divide|outline|stroke|decoration)-border-(.+)$/);
+    if (bm && contract.visual.borders[bm[1]!]) usedB.add(bm[1]!);
+    if (base.startsWith("layer-") && layerSet.has(base.slice(6))) usedL.add(base.slice(6));
   }
 
-  const allSurfaces = Object.keys(contract.visual.surfaces);
-  const allInks = Object.keys(contract.visual.inks);
-  const allBorders = Object.keys(contract.visual.borders);
-  const allRoles = Object.keys(contract.roles);
-  const allLayers = contract.layers.order.map(String);
+  const split = (all: readonly string[], used: ReadonlySet<string>) => ({ used: all.filter((k) => used.has(k)), unused: all.filter((k) => !used.has(k)) });
+  const surf = split(Object.keys(contract.visual.surfaces), usedS);
+  const ink = split(Object.keys(contract.visual.inks), usedI);
+  const border = split(Object.keys(contract.visual.borders), usedB);
+  const roleUsage = split(Object.keys(contract.roles), usedRolesSet);
+  const layerUsage = split(allL, usedL);
 
-  const splitUsage = (all: readonly string[], used: ReadonlySet<string>) => ({
-    used: all.filter((k) => used.has(k)),
-    unused: all.filter((k) => !used.has(k)),
-  });
+  const totalTokens = surf.used.length + surf.unused.length + ink.used.length + ink.unused.length + border.used.length + border.unused.length + roleUsage.used.length + roleUsage.unused.length + layerUsage.used.length + layerUsage.unused.length;
+  const usedTokenCount = surf.used.length + ink.used.length + border.used.length + roleUsage.used.length + layerUsage.used.length;
+  const tokenCoveragePct = totalTokens === 0 ? 100 : Number(((usedTokenCount / totalTokens) * 100).toFixed(1));
 
-  const surf = splitUsage(allSurfaces, usedSurfacesSet);
-  const ink = splitUsage(allInks, usedInksSet);
-  const border = splitUsage(allBorders, usedBordersSet);
-  const roleUsage = splitUsage(allRoles, usedRolesSet);
-  const layerUsage = splitUsage(allLayers, usedLayersSet);
+  const utilList = Array.from(usedUtilities), elList = Array.from(usedElements), tsFlag = Boolean(options.treeShake);
+  const unmin = emitContractCss(contract, { backend: "kiku-native", usedUtilities: utilList, usedElements: elList, minify: false, treeShake: tsFlag });
+  const min = emitContractCss(contract, { backend: "kiku-native", usedUtilities: utilList, usedElements: elList, minify: true, treeShake: tsFlag });
+  const shakenMin = tsFlag ? min : emitContractCss(contract, { backend: "kiku-native", usedUtilities: utilList, usedElements: elList, minify: true, treeShake: true });
 
-  const totalTokens =
-    allSurfaces.length + allInks.length + allBorders.length + allRoles.length + allLayers.length;
-  const usedTokenCount =
-    surf.used.length +
-    ink.used.length +
-    border.used.length +
-    roleUsage.used.length +
-    layerUsage.used.length;
-  const tokenCoveragePct =
-    totalTokens === 0 ? 100 : Number(((usedTokenCount / totalTokens) * 100).toFixed(1));
-
-  const usedUtilityList = Array.from(usedUtilities);
-  const usedElementList = Array.from(usedElements);
-  const useTreeShake = Boolean(options.treeShake);
-
-  const unmin = emitContractCss(contract, {
-    backend: "kiku-native",
-    usedUtilities: usedUtilityList,
-    usedElements: usedElementList,
-    minify: false,
-    treeShake: useTreeShake,
-  });
-  const min = emitContractCss(contract, {
-    backend: "kiku-native",
-    usedUtilities: usedUtilityList,
-    usedElements: usedElementList,
-    minify: true,
-    treeShake: useTreeShake,
-  });
-  const shakenMin = useTreeShake
-    ? min
-    : emitContractCss(contract, {
-        backend: "kiku-native",
-        usedUtilities: usedUtilityList,
-        usedElements: usedElementList,
-        minify: true,
-        treeShake: true,
-      });
-
-  const liftRes = liftSourceFiles({
-    files,
-    contract,
-    cwd,
-    write: false,
-  });
-
+  const liftRes = liftSourceFiles({ files, contract, cwd, write: false });
   const liftCandidatesCount = liftRes.elementsPromoted + liftRes.cvaExtractedCount;
-  const rawUtilityElements = totalElements - kikuRoleElements;
-  const roleAdoptionPct =
-    totalElements === 0 ? 100 : Number(((kikuRoleElements / totalElements) * 100).toFixed(1));
-  const liftCleanPct =
-    totalElements === 0
-      ? 100
-      : Math.max(0, 100 - Math.round((liftCandidatesCount / totalElements) * 100));
-  const migrationReadinessScore = Math.round(
-    roleAdoptionPct * 0.5 + tokenCoveragePct * 0.25 + liftCleanPct * 0.25
-  );
+  const roleAdoptionPct = totalElements === 0 ? 100 : Number(((kikuRoleElements / totalElements) * 100).toFixed(1));
+  const liftCleanPct = totalElements === 0 ? 100 : Math.max(0, 100 - Math.round((liftCandidatesCount / totalElements) * 100));
+  const migrationReadinessScore = Math.round(roleAdoptionPct * 0.5 + tokenCoveragePct * 0.25 + liftCleanPct * 0.25);
 
   const topUtilities = Array.from(utilityCounts.entries())
     .map(([utility, count]) => ({ utility, count }))
-    .sort((a, b) => b.count - a.count || a.utility.localeCompare(b.utility))
+    .sort((a, b) => b.count - a.count || (a.utility < b.utility ? -1 : a.utility > b.utility ? 1 : 0))
     .slice(0, 15);
 
   let budgetsResult: AnalyzeBudgetResult | undefined;
   const b = options.budgets;
-  if (
-    b &&
-    (b.maxCssBytes !== undefined ||
-      b.maxMinifiedCssBytes !== undefined ||
-      b.maxGzipBytes !== undefined ||
-      b.minAdoptionPct !== undefined ||
-      b.maxUnusedTokens !== undefined)
-  ) {
+  if (b && Object.values(b).some((v) => v !== undefined)) {
     const failures: string[] = [];
-    if (b.maxCssBytes !== undefined && unmin.bytes > b.maxCssBytes) {
-      failures.push(`css.totalBytes (${unmin.bytes}) exceeds maxCssBytes (${b.maxCssBytes})`);
-    }
-    if (b.maxMinifiedCssBytes !== undefined && min.bytes > b.maxMinifiedCssBytes) {
-      failures.push(
-        `css.minifiedBytes (${min.bytes}) exceeds maxMinifiedCssBytes (${b.maxMinifiedCssBytes})`
-      );
-    }
-    if (b.maxGzipBytes !== undefined && min.gzipBytes > b.maxGzipBytes) {
-      failures.push(
-        `css.minifiedGzipBytes (${min.gzipBytes}) exceeds maxGzipBytes (${b.maxGzipBytes})`
-      );
-    }
-    if (b.minAdoptionPct !== undefined && roleAdoptionPct < b.minAdoptionPct) {
-      failures.push(
-        `adoption.roleAdoptionPct (${roleAdoptionPct}%) is below minAdoptionPct (${b.minAdoptionPct}%)`
-      );
-    }
-    const unusedTotal =
-      surf.unused.length +
-      ink.unused.length +
-      border.unused.length +
-      roleUsage.unused.length +
-      layerUsage.unused.length;
-    if (b.maxUnusedTokens !== undefined && unusedTotal > b.maxUnusedTokens) {
-      failures.push(`unused tokens (${unusedTotal}) exceeds maxUnusedTokens (${b.maxUnusedTokens})`);
-    }
+    if (b.maxCssBytes !== undefined && unmin.bytes > b.maxCssBytes) failures.push(`css.totalBytes (${unmin.bytes}) exceeds maxCssBytes (${b.maxCssBytes})`);
+    if (b.maxMinifiedCssBytes !== undefined && min.bytes > b.maxMinifiedCssBytes) failures.push(`css.minifiedBytes (${min.bytes}) exceeds maxMinifiedCssBytes (${b.maxMinifiedCssBytes})`);
+    if (b.maxGzipBytes !== undefined && min.gzipBytes > b.maxGzipBytes) failures.push(`css.minifiedGzipBytes (${min.gzipBytes}) exceeds maxGzipBytes (${b.maxGzipBytes})`);
+    if (b.minAdoptionPct !== undefined && roleAdoptionPct < b.minAdoptionPct) failures.push(`adoption.roleAdoptionPct (${roleAdoptionPct}%) is below minAdoptionPct (${b.minAdoptionPct}%)`);
+    const unusedTotal = surf.unused.length + ink.unused.length + border.unused.length + roleUsage.unused.length + layerUsage.unused.length;
+    if (b.maxUnusedTokens !== undefined && unusedTotal > b.maxUnusedTokens) failures.push(`unused tokens (${unusedTotal}) exceeds maxUnusedTokens (${b.maxUnusedTokens})`);
     budgetsResult = { passed: failures.length === 0, failures };
   }
 
   return {
-    contractHash: contract.contractHash,
-    filesScanned: files.length,
-    adoption: {
-      totalElements,
-      kikuRoleElements,
-      rawUtilityElements,
-      roleAdoptionPct,
-      liftCandidatesCount,
-      migrationReadinessScore,
-    },
-    tokens: {
-      tokenCoveragePct,
-      usedSurfaces: surf.used,
-      unusedSurfaces: surf.unused,
-      usedInks: ink.used,
-      unusedInks: ink.unused,
-      usedBorders: border.used,
-      unusedBorders: border.unused,
-      usedRoles: roleUsage.used,
-      unusedRoles: roleUsage.unused,
-      usedLayers: layerUsage.used,
-      unusedLayers: layerUsage.unused,
-    },
-    css: {
-      totalBytes: unmin.bytes,
-      minifiedBytes: min.bytes,
-      gzipBytes: unmin.gzipBytes,
-      minifiedGzipBytes: min.gzipBytes,
-      treeShakenMinifiedBytes: shakenMin.bytes,
-      treeShakenGzipBytes: shakenMin.gzipBytes,
-      emittedRoleRules: unmin.emittedRoleRules,
-      emittedLayoutRules: unmin.emittedLayoutRules,
-      layerBytes: measureLayerBytes(unmin.css),
-    },
+    contractHash: contract.contractHash, filesScanned: files.length,
+    adoption: { totalElements, kikuRoleElements, rawUtilityElements: totalElements - kikuRoleElements, roleAdoptionPct, liftCandidatesCount, migrationReadinessScore },
+    tokens: { tokenCoveragePct, usedSurfaces: surf.used, unusedSurfaces: surf.unused, usedInks: ink.used, unusedInks: ink.unused, usedBorders: border.used, unusedBorders: border.unused, usedRoles: roleUsage.used, unusedRoles: roleUsage.unused, usedLayers: layerUsage.used, unusedLayers: layerUsage.unused },
+    css: { totalBytes: unmin.bytes, minifiedBytes: min.bytes, gzipBytes: unmin.gzipBytes, minifiedGzipBytes: min.gzipBytes, treeShakenMinifiedBytes: shakenMin.bytes, treeShakenGzipBytes: shakenMin.gzipBytes, emittedRoleRules: unmin.emittedRoleRules, emittedLayoutRules: unmin.emittedLayoutRules, layerBytes: measureLayerBytes(unmin.css) },
     topUtilities,
     ...(budgetsResult ? { budgets: budgetsResult } : {}),
   };
 }
 
 export function formatAnalyzePretty(report: AnalyzeReport): string {
-  const lines: string[] = [
+  const lines = [
     `kiku analyze (contract ${report.contractHash}, ${report.filesScanned} files)`,
     `Adoption: ${report.adoption.kikuRoleElements}/${report.adoption.totalElements} kiku elements (${report.adoption.roleAdoptionPct}%), readiness ${report.adoption.migrationReadinessScore}/100, lift candidates: ${report.adoption.liftCandidatesCount}`,
     `Tokens:   ${report.tokens.tokenCoveragePct}% coverage (unused surfaces: ${report.tokens.unusedSurfaces.join(", ") || "none"}; unused inks: ${report.tokens.unusedInks.join(", ") || "none"})`,
     `CSS:      ${report.css.totalBytes} bytes (${report.css.minifiedBytes} minified, ${report.css.minifiedGzipBytes} gzip; tree-shaken: ${report.css.treeShakenMinifiedBytes}B / ${report.css.treeShakenGzipBytes}B gzip), ${report.css.emittedRoleRules} role rules, ${report.css.emittedLayoutRules} layout rules`,
     `Layers:   ${Object.entries(report.css.layerBytes).map(([k, v]) => `${k}=${v}B`).join(", ")}`,
   ];
-  if (report.budgets) {
-    lines.push(
-      `Budgets:  ${report.budgets.passed ? "PASSED" : `FAILED (${report.budgets.failures.join("; ")})`}`
-    );
-  }
+  if (report.budgets) lines.push(`Budgets:  ${report.budgets.passed ? "PASSED" : `FAILED (${report.budgets.failures.join("; ")})`}`);
   return lines.join("\n");
 }

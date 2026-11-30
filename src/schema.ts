@@ -1,15 +1,7 @@
 /** Generate JSON Schema (Draft 2020-12) for `kiku.contract.json` configuration files. */
 export function generateContractJsonSchema(): Record<string, unknown> {
-  const colorValueSchema = {
-    oneOf: [
-      { type: "string", minLength: 1 },
-      {
-        type: "object",
-        additionalProperties: { type: "string", minLength: 1 },
-      },
-    ],
-  };
-
+  const colorVal = { oneOf: [{ type: "string", minLength: 1 }, { type: "object", additionalProperties: { type: "string", minLength: 1 } }] };
+  const strArr = { type: "array", items: { type: "string" } };
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     $id: "https://kiku.dev/schemas/kiku.contract.schema.json",
@@ -21,22 +13,10 @@ export function generateContractJsonSchema(): Record<string, unknown> {
       $schema: { type: "string" },
       extends: {
         description: "Preset name (minimal | editorial | industrial), relative contract path, or array of base contracts.",
-        oneOf: [
-          { type: "string" },
-          { type: "object" },
-          { type: "array", items: { oneOf: [{ type: "string" }, { type: "object" }] } },
-        ],
+        oneOf: [{ type: "string" }, { type: "object" }, { type: "array", items: { oneOf: [{ type: "string" }, { type: "object" }] } }],
       },
-      themeSwitchStrategy: {
-        type: "string",
-        enum: ["media", "class", "data-theme"],
-        default: "class",
-      },
-      layers: {
-        type: "array",
-        items: { type: "string", minLength: 1 },
-        minItems: 1,
-      },
+      themeSwitchStrategy: { type: "string", enum: ["media", "class", "data-theme"], default: "class" },
+      layers: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1 },
       motion: {
         type: "object",
         additionalProperties: false,
@@ -49,19 +29,8 @@ export function generateContractJsonSchema(): Record<string, unknown> {
               required: ["durationMs", "easing", "properties"],
               properties: {
                 durationMs: { type: "number", minimum: 0 },
-                easing: {
-                  type: "array",
-                  items: { type: "number" },
-                  minItems: 4,
-                  maxItems: 4,
-                },
-                properties: {
-                  type: "array",
-                  items: {
-                    type: "string",
-                    enum: ["opacity", "transform", "color", "background-color", "border-color"],
-                  },
-                },
+                easing: { type: "array", items: { type: "number" }, minItems: 4, maxItems: 4 },
+                properties: { type: "array", items: { type: "string", enum: ["opacity", "transform", "color", "background-color", "border-color"] } },
               },
             },
           },
@@ -87,9 +56,9 @@ export function generateContractJsonSchema(): Record<string, unknown> {
           uiComponentMin: { type: "number", minimum: 1 },
         },
       },
-      surfaces: { type: "object", additionalProperties: colorValueSchema },
-      inks: { type: "object", additionalProperties: colorValueSchema },
-      borders: { type: "object", additionalProperties: colorValueSchema },
+      surfaces: { type: "object", additionalProperties: colorVal },
+      inks: { type: "object", additionalProperties: colorVal },
+      borders: { type: "object", additionalProperties: colorVal },
       interactions: { type: "object", additionalProperties: { type: "object" } },
       roles: {
         type: "object",
@@ -98,34 +67,19 @@ export function generateContractJsonSchema(): Record<string, unknown> {
           required: ["base", "ownedProperties"],
           additionalProperties: false,
           properties: {
-            base: { type: "array", items: { type: "string" } },
-            variants: {
-              type: "object",
-              additionalProperties: {
-                type: "object",
-                additionalProperties: {
-                  type: "array",
-                  items: { type: "string" },
-                },
-              },
-            },
-            defaultVariants: {
-              type: "object",
-              additionalProperties: { type: "string" },
-            },
+            base: strArr,
+            variants: { type: "object", additionalProperties: { type: "object", additionalProperties: strArr } },
+            defaultVariants: { type: "object", additionalProperties: { type: "string" } },
             compoundVariants: {
               type: "array",
               items: {
                 type: "object",
                 required: ["when", "classes"],
                 additionalProperties: false,
-                properties: {
-                  when: { type: "object", additionalProperties: { type: "string" } },
-                  classes: { type: "array", items: { type: "string" } },
-                },
+                properties: { when: { type: "object", additionalProperties: { type: "string" } }, classes: strArr },
               },
             },
-            ownedProperties: { type: "array", items: { type: "string" } },
+            ownedProperties: strArr,
           },
         },
       },
@@ -145,26 +99,10 @@ export function generateDtcgJsonSchema(): Record<string, unknown> {
       tokenNode: {
         type: "object",
         properties: {
-          $type: {
-            type: "string",
-            enum: ["color", "dimension", "duration", "fontFamily", "fontWeight", "number", "cubicBezier"],
-          },
+          $type: { type: "string", enum: ["color", "dimension", "duration", "fontFamily", "fontWeight", "number", "cubicBezier"] },
           $value: {},
           $description: { type: "string" },
-          $extensions: {
-            type: "object",
-            properties: {
-              "com.kiku": {
-                type: "object",
-                properties: {
-                  modes: {
-                    type: "object",
-                    additionalProperties: { type: "string" },
-                  },
-                },
-              },
-            },
-          },
+          $extensions: { type: "object", properties: { "com.kiku": { type: "object", properties: { modes: { type: "object", additionalProperties: { type: "string" } } } } } },
         },
         additionalProperties: { $ref: "#/$defs/tokenNode" },
       },
