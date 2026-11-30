@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-export type Side = "old" | "new" | "old2";
+export type Side = "old" | "new" | "old2" | "new2";
 
 export interface Tree {
   readonly side: Side;
@@ -246,6 +246,9 @@ export const HASH_PAIRS = new Map<string, string>();
 /** old text -> new text of an embedded runtime script whose source text is expected to differ.
  * The script itself is compared for syntax here and for behavior in the browser suite. */
 export const SCRIPT_PAIRS: [string, string][] = [];
+/** Functions of the new tree a predicate may call to check that a new value agrees with the new tree's own
+ * output for a canonical spelling of the same input. differential.ts fills it in. */
+export const ORACLE: { parseNew?: (css: string) => unknown } = {};
 const CONTRACT_CACHE = new Map<string, Promise<any>>();
 const HASH_BY_SPEC = new Map<string, { old?: string; new?: string }>();
 

@@ -123,8 +123,15 @@ async function tsxSuite(env: Env, trees: { old: Tree; new: Tree }): Promise<Case
   }
   // corpus under transformSource too, but only a sample (compare-corpus.ts already covers all 367)
   for (const f of corpus.slice(0, n(env, 60))) cases.push({ exp: "transformSource", label: "transformSource corpus", input: { path: f.path, src: f.src }, tags: { fastPath: fastKiku(f.src), kind: "corpus" }, run: async (t) => t.idx.transformSource(f.src, join("/virtual-kiku", f.path), await contractOf(t, "fixture"), { cwd: "/virtual-kiku" }) });
-  // a missing cwd: the claimed INV-STATIC-CWD change
-  for (const f of fixtures.slice(0, 2)) cases.push({ exp: "runStaticCheck", label: "runStaticCheck no cwd", input: { path: f.path, cwd: undefined }, run: async (t) => { const file = join(process.cwd(), "__virtual__", f.path); const res = t.idx.runStaticCheck({ contract: await contractOf(t, "fixture"), files: [file], inMemoryFiles: new Map([[file, f.src]]) }); return { passed: res.passed, diagnostics: res.diagnostics }; } });
+  // a missing cwd used to throw. The case also runs with cwd = process.cwd(), so the classifier can require the two new results to agree.
+  for (const f of fixtures.slice(0, 2)) cases.push({ exp: "runStaticCheck", label: "runStaticCheck no cwd", input: { path: f.path, cwd: undefined }, run: async (t) => {
+    const file = join(process.cwd(), "__virtual__", f.path);
+    const contract = await contractOf(t, "fixture");
+    const check = (extra: object) => { const res = t.idx.runStaticCheck({ contract, files: [file], inMemoryFiles: new Map([[file, f.src]]), ...extra }); return { passed: res.passed, diagnostics: res.diagnostics }; };
+    let noCwd: unknown;
+    try { noCwd = check({}); } catch (e) { noCwd = { threw: e instanceof Error ? e.message : String(e) }; }
+    return { withCwd: check({ cwd: process.cwd() }), noCwd };
+  } });
   // same path, new content: stale per-path caches would show here
   const seqSrcs = Array.from({ length: n(env, 12) }, () => G.tsxFile(r, { roles: GEN_ROLES }));
   cases.push({ exp: "runStaticCheck", label: "runStaticCheck same-path sequence", input: { srcs: seqSrcs }, tags: { kind: "sequence" }, run: async (t) => {

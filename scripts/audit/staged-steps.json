@@ -1,0 +1,15 @@
+[
+  { "from": "d0333f1", "to": "0bf6389", "intended": ["color-parse"], "what": "parseCssColor rejects malformed hex digits and numbers" },
+  { "from": "0bf6389", "to": "279c578", "intended": ["color-parse"], "what": "parseCssColor clamps rgb() channels and oklch() lightness and hue" },
+  { "from": "279c578", "to": "218a180", "intended": ["color-parse"], "what": "parseCssColor accepts a negative oklch() hue" },
+  { "from": "218a180", "to": "70b567a", "intended": ["alpha-clamp"], "what": "alphaComposite clamps its inputs" },
+  { "from": "70b567a", "to": "80fba2a", "intended": ["contrast-floor"], "what": "contrastRatio floors to two decimals" },
+  { "from": "80fba2a", "to": "b7cc2fe", "intended": [], "what": "the browser probe floors its ratio (no difference outside Chromium)" },
+  { "from": "b7cc2fe", "to": "8923a16", "intended": ["palette-aaa"], "what": "generateAccessiblePalette solves inks to the requested minimum" },
+  { "from": "8923a16", "to": "af4260c", "intended": ["hash-canonical"], "what": "contractHash is computed from canonical JSON" },
+  { "from": "af4260c", "to": "061fe60", "intended": ["static-cwd"], "what": "runStaticCheck accepts a missing cwd" },
+  { "from": "061fe60", "to": "f9528d4", "intended": [], "what": "createKikuUi reads only own properties (no differential case reaches the difference; BUG-09 and LIVE-01 test it)" },
+  { "from": "f9528d4", "to": "68c55a8", "intended": ["sort-order"], "what": "sortKikuClasses ranks light: next to dark:" },
+  { "from": "68c55a8", "to": "6181901", "intended": ["sort-order"], "what": "sortKikuClasses breaks ties by code units" },
+  { "from": "d29c7b4", "to": "ea38a17", "intended": ["elements-script"], "what": "the custom-elements script is generated from one function" }
+]

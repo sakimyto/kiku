@@ -274,7 +274,10 @@ function cliSuite(env: Env): Case[] {
     exp: "<cli>", label: `kiku ${args.join(" ")}`, input: args, tags: { kind: "cli" },
     run: (t, ctx) => {
       const d = makeProject(t, ctx, { "tokens.json": G.dtcgJson(new Rng(7)), "other/DESIGN.md": readFileSync(join(t.root, "fixtures/DESIGN.md"), "utf8").replace('ink-muted: "#52525B"', 'ink-muted: "#A1A1AA"'), "src/Fmt.tsx": 'export const F = () => <div className="p-4 flex m-2 items-center\n  gap-2" />;\n' });
-      return { ...cli(t, d, args), files: projectSnapshot(t, d) };
+      const res = cli(t, d, args);
+      // the HTML report prints how long the check took
+      const files = Object.fromEntries(Object.entries(projectSnapshot(t, d)).map(([k, v]) => [k, k.endsWith(".html") ? v.replace(/\b\d+(\.\d+)?\s?ms\b/g, "<n>ms") : v]));
+      return { ...res, files };
     },
   }));
   for (const dir of [["init"], ["init", "app", "--preset", "editorial", "--ci", "--mcp", "--ai"], ["init", "x", "--preset", "industrial"], ["init", ".", "--brand", "#16a34a", "--high-contrast"]]) {

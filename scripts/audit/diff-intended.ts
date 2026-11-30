@@ -1,7 +1,14 @@
 // Classifier: a difference is "intended" only when a predicate tied to one of the listed changes
 // (CHANGELOG.md, "Unreleased") explains it. Predicates look at the case input and both outputs; none of
 // them waives a whole export.
-import { HASH_PAIRS, SCRIPT_PAIRS, type Case, type LeafDiff, type Outcome } from "./diff-core.ts";
+//
+// What a predicate proves: the difference has the shape its change predicts. It does not prove the new
+// value is right. That rests on each fix's property test (scripts/audit/red-green.ts) and on the invariant
+// suites. Run one fix at a time with --intended <ids> (scripts/audit/staged-differential.ts) so a
+// difference caused by one fix cannot be explained by another fix's predicate.
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
+import { HASH_PAIRS, ORACLE, SCRIPT_PAIRS, type Case, type LeafDiff, type Outcome } from "./diff-core.ts";
 
 export type IntendedId =
   | "color-parse" // rejects NaN-producing input, clamps channels, accepts negative hues
@@ -10,18 +17,22 @@ export type IntendedId =
   | "palette-aaa"
   | "hash-canonical"
   | "static-cwd"
-  | "proto-keys"
   | "sort-order" // code-unit tie-break and `light:` rank
   | "elements-script"; // the embedded custom-elements script is now generated from the one bootstrap function
 
-export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "static-cwd", "proto-keys", "sort-order", "elements-script"];
+export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "static-cwd", "sort-order", "elements-script"];
+
+/** Predicates that may explain a difference in this run. Narrowed by --intended. */
+const ENABLED = new Set<IntendedId>(INTENDED_IDS);
+export function setEnabledIntended(ids: readonly IntendedId[]): void {
+  ENABLED.clear();
+  for (const id of ids) ENABLED.add(id);
+}
 
 export type Verdict =
   | { readonly kind: "same" }
   | { readonly kind: "intended"; readonly ids: readonly IntendedId[] }
   | { readonly kind: "unexplained"; readonly residual: readonly LeafDiff[] };
-
-const PROTO_KEYS = new Set(Object.getOwnPropertyNames(Object.prototype).concat(["__proto__"]));
 
 // ---------- helpers ----------
 const hasNaN = (v: unknown): boolean => JSON.stringify(v ?? null).includes("<NaN>");
@@ -89,16 +100,17 @@ function variantsOf(tok: string): string[] {
   return parts;
 }
 
-/** Could the claimed sort changes (code-unit tie-break, `light:` rank) swap these two tokens? */
+/** Could the two sort changes (code-unit tie-break, `light:` rank) swap these two tokens?
+ * Not checked: that the two tokens sit in the same layer group, which the sort compares first. */
 export function sortChangeExplainsPair(x: string, y: string): boolean {
-  if (variantsOf(x).includes("light") || variantsOf(y).includes("light")) return true;
-  const cu = x < y ? -1 : x > y ? 1 : 0;
-  const lc = Math.sign(x.localeCompare(y));
-  if (cu !== lc) return true;
-  // tie-break may run on the variant prefix rather than the whole token
-  const vx = variantsOf(x).join(":"), vy = variantsOf(y).join(":");
-  const cuv = vx < vy ? -1 : vx > vy ? 1 : 0;
-  return cuv !== Math.sign(vx.localeCompare(vy));
+  const vx = variantsOf(x), vy = variantsOf(y);
+  // `light:` left the unknown-variant rank to sit next to `dark:`, so it can only trade places with another variant token
+  if ((vx.includes("light") && vy.length > 0) || (vy.includes("light") && vx.length > 0)) return true;
+  const differs = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0) !== Math.sign(a.localeCompare(b));
+  // the tie-break runs on the variant prefix first, and on the whole token only when the prefixes are equal
+  const sx = vx.join(":"), sy = vy.join(":");
+  if (sx !== sy) return sx !== "" && sy !== "" && differs(sx, sy);
+  return differs(x, y);
 }
 
 /** Split into class-ish tokens and separators (whitespace, and quote/brace characters outside [...]).
@@ -152,49 +164,61 @@ export function isSortReorder(o: string, n: string): boolean {
   return changed;
 }
 
+/** The composite the fixed alphaComposite documents: inputs clamped to their ranges, channels rounded. */
+function clampedComposite(fg: any, bg: any): { r: number; g: number; b: number; a: number } {
+  const cl = (x: number, hi: number) => Math.min(hi, Math.max(0, x));
+  const fa = cl(fg.a, 1), ba = cl(bg.a, 1), a = fa + ba * (1 - fa);
+  if (a <= 0) return { r: 0, g: 0, b: 0, a: 0 };
+  const mix = (f: number, b: number) => Math.round((cl(f, 255) * fa + cl(b, 255) * ba * (1 - fa)) / a);
+  return { r: mix(fg.r, bg.r), g: mix(fg.g, bg.g), b: mix(fg.b, bg.b), a };
+}
+const sameRgba = (x: any, y: any) => !!x && x.r === y.r && x.g === y.g && x.b === y.b && near(x.a, y.a);
+
 /** Exact ratio by the code's luminance formula; a translucent fg is composited with clamped channels (alpha-clamp). */
 function clampedContrast(fg: any, bg: any): number {
-  const cl = (x: number, hi: number) => Math.min(hi, Math.max(0, x));
-  let eff = fg;
-  if (fg.a < 1) {
-    const fa = cl(fg.a, 1), ba = cl(bg.a, 1), a = fa + ba * (1 - fa);
-    const mix = (f: number, b: number) => (a <= 0 ? 0 : Math.round((cl(f, 255) * fa + cl(b, 255) * ba * (1 - fa)) / a));
-    eff = { r: mix(fg.r, bg.r), g: mix(fg.g, bg.g), b: mix(fg.b, bg.b), a };
-  }
-  return exactContrast(eff, bg);
+  return exactContrast(fg.a < 1 ? clampedComposite(fg, bg) : fg, bg);
 }
 
 // ---------- predicates ----------
 type CasePred = (c: Case, o: Outcome, n: Outcome) => boolean;
 
-const NEG_HUE = /^(hsla?|oklch|lch|hwb)\(\s*[^,\s/)]+[\s,]+[^,\s/)]+[\s,]+-\d|^hsla?\(\s*-\d|^hwb\(\s*-\d/i;
-
-/** A hue written with a CSS Color 4 angle unit, which INV-COLOR-BOUNDS says must be accepted. */
-const HUE_UNIT = /^(hsla?|oklch|lch|hwb)\(.*\d(deg|rad|turn|grad)\b/i;
-const NEG_CHANNEL = /^(rgba?|hsla?)\((.*[\s,/])?\s*-\d/i;
+/** An oklch() colour whose hue is negative: the one spelling the parser newly accepts. */
+const NEG_OKLCH_HUE = /^(oklch\(\s*[\d.]+%?\s+[\d.]+\s+)(-[\d.]+)(.*)$/i;
 const MALFORMED_NUM = /\d*\.\d*\.|(^|[^\d.])\.([^\d.]|$)/;
+const wrapHue = (h: number) => ((h % 360) + 360) % 360;
+
+/** Every field of the new value except `raw` equals what the new parser returns for a canonical spelling of the colour. */
+function matchesCanonical(nv: unknown, canonical: string): boolean {
+  if (!ORACLE.parseNew) return false;
+  let want: unknown;
+  try { want = ORACLE.parseNew(canonical); } catch { return false; }
+  const strip = (v: any) => { const { raw: _raw, ...rest } = v ?? {}; return JSON.stringify(rest); };
+  return strip(nv) === strip(want);
+}
 
 export function colorChangeExplains(input: string, o: Outcome, n: Outcome): boolean {
   const s = input.trim();
   if (o.ok && hasNaN(o.value) && !n.ok) return true; // NaN-producing input now rejected
   if (o.ok && !n.ok && /^#/.test(s) && /[^#0-9a-f]/i.test(s)) return true; // partial-parseInt hex now rejected
-  if (!o.ok && n.ok && (NEG_HUE.test(s) || HUE_UNIT.test(s) || NEG_CHANNEL.test(s)) && rgbaInRange((n.value as any)?.rgba)) return true; // negative/unit hue accepted, negative channel clamped
+  if (!o.ok && n.ok) {
+    // a negative oklch() hue is accepted, as the colour with that hue wrapped into [0, 360)
+    const m = NEG_OKLCH_HUE.exec(s);
+    return !!m && matchesCanonical(n.value, `${m[1]}${wrapHue(Number(m[2]))}${m[3]}`);
+  }
   if (o.ok && n.ok) {
     const ov = o.value as any, nv = n.value as any;
-    const orgba = ov?.rgba ?? ov, nrgba = nv?.rgba ?? nv;
+    const orgba = ov?.rgba, nrgba = nv?.rgba;
     if (!rgbaInRange(nrgba) || !orgba) return false;
-    // rgba channels: new is exactly the clamp of old, and at least one old channel was out of range
+    // rgba channels: new is exactly the clamp of old, at least one old channel was out of range, and everything
+    // else in the new value is what the new parser derives from those clamped channels
     const cl = (x: number, hi: number) => Math.min(hi, Math.max(0, x));
-    const clampRel = !rgbaInRange(orgba) && (["r", "g", "b"] as const).every((k) => nrgba[k] === cl(orgba[k], 255) || (orgba[k] >= 0 && orgba[k] <= 255 ? nrgba[k] === orgba[k] : false)) && Math.abs(nrgba.a - cl(orgba.a, 1)) < 1e-6;
-    if (clampRel) return true;
-    // an out-of-range OKLCH lightness or hue: new oklch is the clamp / modulo of the parsed value
-    const m = /^oklch\(\s*([\d.]+)(%?)\s+([\d.-]+)\s+(-?[\d.]+)(deg)?\s*(?:\/\s*[\d.%]+\s*)?\)$/i.exec(s);
+    const clampRel = !rgbaInRange(orgba) && (["r", "g", "b"] as const).every((k) => nrgba[k] === cl(orgba[k], 255)) && Math.abs(nrgba.a - cl(orgba.a, 1)) < 1e-6;
+    if (clampRel) return matchesCanonical(nv, `rgba(${nrgba.r}, ${nrgba.g}, ${nrgba.b}, ${nrgba.a})`);
+    // an out-of-range OKLCH lightness or hue: new is the colour with lightness clamped and hue wrapped
+    const m = /^oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+(-?[\d.]+)(?:deg)?(\s*\/\s*[\d.%]+)?\s*\)$/i.exec(s);
     if (m) {
-      const L = Number(m[1]) / (m[2] ? 100 : 1), C = Number(m[3]), H = Number(m[4]);
-      const want = [cl(L, 1), Math.max(0, C), ((H % 360) + 360) % 360];
-      const got = Array.isArray(nv?.oklch) ? nv.oklch : null;
-      const outOfRange = L > 1 || L < 0 || C < 0 || H >= 360 || H < 0;
-      if (outOfRange && got && Math.abs(got[0] - want[0]!) < 0.01 && Math.abs(got[1] - want[1]!) < 0.01 && Math.abs(got[2] - want[2]!) < 0.5) return true;
+      const L = Number(m[1]) / (m[2] ? 100 : 1), H = Number(m[4]);
+      if (L > 1 || H >= 360 || H < 0) return matchesCanonical(nv, `oklch(${cl(L, 1)} ${m[3]} ${wrapHue(H)}${m[5] ?? ""})`);
     }
   }
   return false;
@@ -205,10 +229,12 @@ const CASE_PREDS: [IntendedId, CasePred][] = [
   ["alpha-clamp", (c, o, n) => {
     if ((c.exp !== "alphaComposite" && c.exp !== "contrastRatio") || !o.ok || !n.ok) return false;
     const [fg, bg] = c.input as any[];
-    const outOfRange = !rgbaInRange(fg) || !rgbaInRange(bg);
-    if (c.exp === "alphaComposite") return outOfRange && rgbaInRange(n.value);
-    // contrastRatio composites a translucent fg first: same 2-decimal rounding, now over the clamped composite
-    return c.exp === "contrastRatio" && fg.a < 1 && outOfRange && near(n.value as number, Number(clampedContrast(fg, bg).toFixed(2)));
+    if (rgbaInRange(fg) && rgbaInRange(bg)) return false;
+    // new is exactly the composite of the clamped inputs, and at least one input was out of range
+    if (c.exp === "alphaComposite") return sameRgba(n.value, clampedComposite(fg, bg));
+    // contrastRatio composites a translucent fg first. Until the floor change it rounded to two decimals, so this
+    // applies only to a run that does not also allow contrast-floor: the staged step for this one fix.
+    return !ENABLED.has("contrast-floor") && fg.a < 1 && near(n.value as number, Number(clampedContrast(fg, bg).toFixed(2)));
   }],
   ["contrast-floor", (c, o, n) => {
     if (c.exp !== "contrastRatio" || !o.ok || !n.ok) return false;
@@ -216,13 +242,13 @@ const CASE_PREDS: [IntendedId, CasePred][] = [
     const x = clampedContrast(fg, bg);
     const floored = Math.floor((x + 1e-12) * 100) / 100;
     // with a translucent, out-of-range fg the old composite used unclamped channels, so old may differ by more than a step
-    const clampedComposite = fg.a < 1 && (!rgbaInRange(fg) || !rgbaInRange(bg));
-    return Number.isFinite(x) && near(n.value as number, floored) && (clampedComposite || Math.abs((o.value as number) - floored) <= 0.011) && (o.value as number) !== (n.value as number);
+    const compositeWasClamped = fg.a < 1 && (!rgbaInRange(fg) || !rgbaInRange(bg));
+    return Number.isFinite(x) && near(n.value as number, floored) && (compositeWasClamped || Math.abs((o.value as number) - floored) <= 0.011) && (o.value as number) !== (n.value as number);
   }],
   ["color-parse", (_c, o, n) => {
     // any export: old rejected a colour string that the claimed parser change now accepts
     const m = !o.ok ? /Unsupported CSS color format: (.+)$/.exec(o.error) : null;
-    if (m && n.ok && (NEG_HUE.test(m[1]!.trim()) || HUE_UNIT.test(m[1]!.trim()) || NEG_CHANNEL.test(m[1]!.trim()))) return true;
+    if (m && n.ok && NEG_OKLCH_HUE.test(m[1]!.trim())) return true;
     // any export: a partial-parseInt hex the old code accepted is now rejected by the strict hex check
     const h = !n.ok ? /^Invalid hex color: (#\S+)$/.exec(n.error) : null;
     if (h && /[^#0-9a-f]/i.test(h[1]!) && (o.ok || /NaN/.test(o.error))) return true;
@@ -237,24 +263,27 @@ const CASE_PREDS: [IntendedId, CasePred][] = [
     const ov = o.value as any, nv = n.value as any;
     return ov.a !== ov.b && nv.a === nv.b && nv.equal === true;
   }],
-  ["static-cwd", (c, o, n) => c.exp === "runStaticCheck" && !(c.input as any)?.cwd && !o.ok && /path|argument|string/i.test(o.error) && n.ok],
-  ["proto-keys", (c, o, n) => {
-    if (!["createKiku", "kiku", "createKikuUi", "__kikuLookup"].includes(c.exp)) return false;
-    const keys = (c.input as any)?.protoProbe as string[] | undefined;
-    if (!keys?.some((k) => PROTO_KEYS.has(k))) return false;
-    // old leaked an inherited member (a function's source, "[object", or threw on it); new did not
-    const leak = (x: Outcome) => !x.ok || /native code|\[object |function |<fn /.test(JSON.stringify(x.value));
-    return leak(o) && !leak(n);
-  }],
 ];
 
 type LeafPred = (c: Case, d: LeafDiff, all: readonly LeafDiff[], o: Outcome, n: Outcome) => boolean;
 
-/** AAA palettes (minNormalContrast >= 7): only the secondary and muted inks may move, and only to more contrast. */
+const HEX6 = /^#[0-9a-f]{6}$/i;
+const hexRgb = (h: string) => ({ r: parseInt(h.slice(1, 3), 16), g: parseInt(h.slice(3, 5), 16), b: parseInt(h.slice(5, 7), 16) });
+
+/** AAA palettes (minNormalContrast >= 7): the inks and high-contrast surfaces the fix re-solves may move, and only
+ * away from what they are read against (darker on the light and high-contrast themes, lighter on dark). */
 function paletteAaaLeaf(c: Case, d: LeafDiff, n: Outcome): boolean {
   const inp = c.input as any;
   if (c.exp !== "generateAccessiblePalette" || !(inp?.minNormalContrast >= 7) || !n.ok) return false;
-  if (/\.inks\.(secondary|muted)\./.test(d.path)) return true;
+  const moved =
+    /\.(secondary)\.(light|dark)$/.exec(d.path) ??
+    /\.inks\.(secondary|muted|danger|success)\.(high-contrast)$/.exec(d.path) ??
+    /\.surfaces\.(accent|danger|success)\.(high-contrast)$/.exec(d.path);
+  if (moved) {
+    if (typeof d.old !== "string" || typeof d.new !== "string" || !HEX6.test(d.old) || !HEX6.test(d.new)) return false;
+    const lo = lum(hexRgb(d.old)), ln = lum(hexRgb(d.new));
+    return moved[2] === "dark" ? ln > lo : ln < lo;
+  }
   const row = /^\$\.(contrastChecks|checks)\[(\d+)\]/.exec(d.path);
   if (row && typeof d.old === "number" && typeof d.new === "number") {
     const entry = (n.value as any)[row[1]!][Number(row[2])];
@@ -262,8 +291,10 @@ function paletteAaaLeaf(c: Case, d: LeafDiff, n: Outcome): boolean {
     return /secondary|muted/.test(String(ink)) && d.new >= d.old;
   }
   if (typeof d.old === "string" && typeof d.new === "string") {
+    // generated text: the same lines, where a differing line names a re-solved token and differs only in a hex colour
+    const mask = (l: string) => l.replace(/#[0-9a-fA-F]{6}\b/g, "#");
     const A = d.old.split("\n"), B = d.new.split("\n");
-    return A.length === B.length && A.every((l, i) => l === B[i] || /secondary|muted/.test(l));
+    return A.length === B.length && A.some((l, i) => l !== B[i]) && A.every((l, i) => l === B[i] || (/secondary|muted|danger|success|accent/.test(l) && mask(l) === mask(B[i]!)));
   }
   return false;
 }
@@ -272,6 +303,14 @@ const HEX12 = /^[0-9a-f]{12}$/;
 const HASH_FIELD = /\.(contractHash|hash|beforeHash|afterHash)$/;
 const HASH_LINE = /^(\s*"(?:contractHash|hash|beforeHash|afterHash)":\s*")([0-9a-f]{12})(",?)$/;
 
+/** Old hashes seen with two different new hashes. An old hash fixes the contract's content, so its new hash has to be one value. */
+const HASH_CONFLICTS = new Set<string>();
+function learnHash(o: string, n: string): void {
+  const prev = HASH_PAIRS.get(o);
+  if (prev !== undefined && prev !== n) HASH_CONFLICTS.add(o);
+  else HASH_PAIRS.set(o, n);
+}
+
 /** Serialized JSON (CLI stdout, a written file): a line that is one hash field differing only in its value pairs the two hashes. */
 function learnHashLines(o: string, n: string): void {
   const A = o.split("\n"), B = n.split("\n");
@@ -279,7 +318,7 @@ function learnHashLines(o: string, n: string): void {
   for (let i = 0; i < A.length; i++) {
     if (A[i] === B[i]) continue;
     const a = HASH_LINE.exec(A[i]!), b = HASH_LINE.exec(B[i]!);
-    if (a && b && a[1] === b[1] && a[3] === b[3]) HASH_PAIRS.set(a[2]!, b[2]!);
+    if (a && b && a[1] === b[1] && a[3] === b[3]) learnHash(a[2]!, b[2]!);
   }
 }
 /** Exports whose result is solved against contrastRatio: floor instead of round moves a solution by a step. */
@@ -307,8 +346,15 @@ function isSolverStep(o: string, n: string): boolean {
 }
 
 const LEAF_PREDS: [IntendedId, LeafPred][] = [
+  // the case runs the check twice: without cwd, which used to throw, and with cwd = process.cwd(). The fix is
+  // explained only when the new result without cwd is the new result with it.
+  ["static-cwd", (c, d, _all, o, n) => {
+    if (c.label !== "runStaticCheck no cwd" || !d.path.startsWith("$.noCwd") || !o.ok || !n.ok) return false;
+    const ov = o.value as any, nv = n.value as any;
+    return typeof ov?.noCwd?.threw === "string" && /path|argument|string/i.test(ov.noCwd.threw) && JSON.stringify(nv?.noCwd) === JSON.stringify(nv?.withCwd);
+  }],
   ["palette-aaa", (c, d, _all, _o, n) => paletteAaaLeaf(c, d, n)],
-  ["hash-canonical", (_c, d) => typeof d.old === "string" && typeof d.new === "string" && d.old !== d.new && (substituteHashes(d.old) === d.new || (HASH_FIELD.test(d.path) && HEX12.test(d.old) && HEX12.test(d.new)))],
+  ["hash-canonical", (_c, d) => typeof d.old === "string" && typeof d.new === "string" && d.old !== d.new && !HASH_CONFLICTS.has(d.old) && (substituteHashes(d.old) === d.new || (HASH_FIELD.test(d.path) && HASH_PAIRS.get(d.old) === d.new))],
   ["elements-script", (_c, d) => {
     if (typeof d.old !== "string" || typeof d.new !== "string") return false;
     const swapped = substituteScripts(d.old);
@@ -333,18 +379,39 @@ const LEAF_PREDS: [IntendedId, LeafPred][] = [
   }],
 ];
 
-/** Sizes and digests of content: explained only when every content leaf of the case is explained. */
-const DERIVED = /(integrity|[bB]ytes|gzip\w*|sha\w*)$/;
-const DERIVED_LINE = /^\s*"(integrity|bytes|gzipBytes)":/;
+/** Sizes and digests of content. A new value is explained only when it is the size or digest of a content
+ * string that the same new output carries, so a wrong digest, or a digest that moved without its content, is not. */
+const DERIVED = /\.(integrity|bytes|gzipBytes)$/;
+const DERIVED_LINE = /^\s*"(integrity|bytes|gzipBytes)":\s*(.+?),?$/;
 
-/** A manifest serialized into one string: after hash substitution only its size and digest lines differ. */
-function isDerivedText(o: string, n: string): boolean {
+/** JSON text of every size and digest that some content string in `value` has. */
+function derivedValuesOf(value: unknown): Set<string> {
+  const out = new Set<string>();
+  const add = (content: string) => {
+    const buf = Buffer.from(content, "utf8");
+    out.add(JSON.stringify(buf.length));
+    out.add(JSON.stringify(gzipSync(buf, { level: 9 }).length));
+    out.add(JSON.stringify(`sha256-${createHash("sha256").update(buf).digest("base64")}`));
+  };
+  const walk = (v: unknown, key: string, depth: number) => {
+    if (depth > 8) return;
+    if (typeof v === "string") { if (key === "content" || /\.(js|css|json|html|ts|md)$/.test(key)) add(v); return; }
+    if (Array.isArray(v)) { for (const x of v) walk(x, key, depth + 1); return; }
+    if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, k, depth + 1);
+  };
+  walk(value, "", 0);
+  return out;
+}
+
+/** A manifest serialized into one string: after hash substitution only size and digest lines differ, each to a verified value. */
+function isDerivedText(o: string, n: string, verified: () => Set<string>): boolean {
   const A = substituteHashes(o).split("\n"), B = n.split("\n");
   if (A.length !== B.length) return false;
   let changed = false;
   for (let i = 0; i < A.length; i++) {
     if (A[i] === B[i]) continue;
-    if (!DERIVED_LINE.test(A[i]!) || DERIVED_LINE.exec(A[i]!)![1] !== DERIVED_LINE.exec(B[i]!)?.[1]) return false;
+    const a = DERIVED_LINE.exec(A[i]!), b = DERIVED_LINE.exec(B[i]!);
+    if (!a || !b || a[1] !== b[1] || !verified().has(b[2]!)) return false;
     changed = true;
   }
   return changed;
@@ -352,21 +419,33 @@ function isDerivedText(o: string, n: string): boolean {
 
 export function classify(c: Case, o: Outcome, n: Outcome, diffs: readonly LeafDiff[]): Verdict {
   if (diffs.length === 0) return { kind: "same" };
-  for (const [id, p] of CASE_PREDS) if (p(c, o, n)) return { kind: "intended", ids: [id] };
+  for (const [id, p] of CASE_PREDS) if (ENABLED.has(id) && p(c, o, n)) return { kind: "intended", ids: [id] };
   // learn hash pairs this case exposes in hash fields, so the same hash inside strings substitutes too
   for (const d of diffs) {
     if (typeof d.old !== "string" || typeof d.new !== "string") continue;
-    if (HASH_FIELD.test(d.path) && HEX12.test(d.old) && HEX12.test(d.new)) HASH_PAIRS.set(d.old, d.new);
+    if (HASH_FIELD.test(d.path) && HEX12.test(d.old) && HEX12.test(d.new)) learnHash(d.old, d.new);
     else learnHashLines(d.old, d.new);
   }
   const ids = new Set<IntendedId>();
   const residual: LeafDiff[] = [];
   const derived: LeafDiff[] = [];
+  let verifiedSet: Set<string> | undefined;
+  const verified = () => (verifiedSet ??= n.ok ? derivedValuesOf(n.value) : new Set<string>());
+  // A contract hash is a digest of the contract's content. When no predicate for a change to the hash itself is
+  // allowed, a new hash is explained only next to an explained change of content in the same case.
+  const hashFollows: LeafDiff[] = [];
+  const hashOnly = (d: LeafDiff) => typeof d.old === "string" && typeof d.new === "string" && d.old !== d.new && !HASH_CONFLICTS.has(d.old) && ((HASH_FIELD.test(d.path) && HASH_PAIRS.get(d.old) === d.new) || substituteHashes(d.old) === d.new);
   for (const d of diffs) {
-    if (DERIVED.test(d.path) || (typeof d.old === "string" && typeof d.new === "string" && isDerivedText(d.old, d.new))) { derived.push(d); continue; }
-    const hit = LEAF_PREDS.find(([, p]) => p(c, d, diffs, o, n));
+    if (DERIVED.test(d.path)) {
+      if (verified().has(JSON.stringify(d.new))) derived.push(d); else residual.push(d);
+      continue;
+    }
+    if (!ENABLED.has("hash-canonical") && hashOnly(d)) { hashFollows.push(d); continue; }
+    if (typeof d.old === "string" && typeof d.new === "string" && isDerivedText(d.old, d.new, verified)) { derived.push(d); continue; }
+    const hit = LEAF_PREDS.find(([id, p]) => ENABLED.has(id) && p(c, d, diffs, o, n));
     if (hit) ids.add(hit[0]); else residual.push(d);
   }
-  if (residual.length === 0 && (ids.size > 0 || derived.length === 0)) return { kind: "intended", ids: [...ids] };
-  return { kind: "unexplained", residual: [...residual, ...derived] };
+  // sizes, digests and hashes follow content: with no explained content change in the case there is nothing for them to follow
+  if (residual.length === 0 && (ids.size > 0 || derived.length + hashFollows.length === 0)) return { kind: "intended", ids: [...ids] };
+  return { kind: "unexplained", residual: [...residual, ...derived, ...hashFollows] };
 }

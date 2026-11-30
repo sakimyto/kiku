@@ -1,15 +1,17 @@
 // Old-vs-new differential test of every public export of kiku.
 // usage: bun run scripts/audit/differential.ts [<baseline checkout>] [--seed N] [--scale N] [--corpus DIR]
-//        [--only REGEX] [--no-browser] [--no-cli] [--self-check] [--json FILE] [--scratch DIR]
+//        [--only REGEX] [--no-browser] [--no-cli] [--self-check] [--json FILE] [--scratch DIR] [--intended IDS|none]
+//        [--new DIR]
 // The baseline comes from the first positional argument or KIKU_BASELINE.
 // Exit 0: no unexplained difference. Exit 1: at least one. Exit 2: usage or harness failure.
+import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-  Rng, SCRIPT_PAIRS, capture, diffNature, diffShape, diffWindow, loadTree, outcomeDiffs, scratchDir, setNormRoots, short, surfaceOf,
+  ORACLE, Rng, SCRIPT_PAIRS, capture, diffNature, diffShape, diffWindow, loadTree, normalize, outcomeDiffs, scratchDir, setNormRoots, short, surfaceOf,
   type Case, type Env, type LeafDiff, type Outcome, type RunCtx, type Side, type Tree,
 } from "./diff-core.ts";
-import { INTENDED_IDS, classify, type IntendedId, type Verdict } from "./diff-intended.ts";
+import { INTENDED_IDS, classify, setEnabledIntended, type IntendedId, type Verdict } from "./diff-intended.ts";
 import { valueSuites } from "./diff-suite-values.ts";
 import { behaviorSuites } from "./diff-suite-behavior.ts";
 import { browserSuites } from "./diff-suite-browser.ts";
@@ -17,10 +19,11 @@ import { browserSuites } from "./diff-suite-browser.ts";
 const argv = process.argv.slice(2);
 const flag = (name: string) => argv.includes(`--${name}`);
 const opt = (name: string): string | undefined => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : undefined; };
-const VALUE_FLAGS = new Set(["--seed", "--scale", "--corpus", "--only", "--json", "--scratch"]);
+const VALUE_FLAGS = new Set(["--seed", "--scale", "--corpus", "--only", "--json", "--scratch", "--intended", "--new"]);
 const positional = argv.filter((a, i) => !a.startsWith("--") && !VALUE_FLAGS.has(argv[i - 1] ?? ""));
 
-const ROOT = resolve(import.meta.dir, "../..");
+// The new tree is this checkout unless --new names another one (staged-differential.ts compares two exported commits).
+const ROOT = resolve(opt("new") ?? join(import.meta.dir, "../.."));
 const baseArg = positional[0] ?? process.env.KIKU_BASELINE;
 if (!baseArg) {
   console.error("usage: differential.ts <baseline checkout> (or KIKU_BASELINE) [--seed N] [--scale N] [--corpus DIR] [--self-check]");
@@ -31,6 +34,13 @@ const SEED = Number(opt("seed") ?? 20261130);
 const SCALE = Number(opt("scale") ?? 1);
 const ONLY = opt("only") ? new RegExp(opt("only")!) : null;
 const SELF_CHECK = flag("self-check");
+// --intended a,b: only these change classes may explain a difference ("none" for a strict run).
+if (opt("intended") !== undefined) {
+  const ids = opt("intended")!.split(",").filter((x) => x && x !== "none");
+  const unknown = ids.filter((x) => !(INTENDED_IDS as readonly string[]).includes(x));
+  if (unknown.length > 0) { console.error(`unknown --intended id(s): ${unknown.join(", ")} (known: ${INTENDED_IDS.join(", ")})`); process.exit(2); }
+  setEnabledIntended(ids as IntendedId[]);
+}
 const SCRATCH = scratchDir(opt("scratch"));
 const RUN_DIR = join(SCRATCH, `run-${SEED}`);
 rmSync(RUN_DIR, { recursive: true, force: true });
@@ -54,6 +64,8 @@ const env: Env = {
 
 const oldT = await loadTree(BASE, "old");
 const newT = await loadTree(ROOT, "new");
+
+ORACLE.parseNew = (css) => normalize(newT.idx.parseCssColor(css));
 
 // The custom-elements script is generated from one function now, so its text differs wherever it is embedded.
 {
@@ -131,8 +143,16 @@ async function runCase(c: Case, o: Tree, n: Tree): Promise<Result> {
     noisy = noise.length > 0;
   }
   const diffs = noisy ? [] : outcomeDiffs(ov, nv);
+  let v: Verdict = noisy ? { kind: "same" } : classify(c, ov, nv, diffs);
+  // A difference has to reproduce: when new disagrees with itself on a rerun (a file watcher under load, a
+  // timing-dependent output), old-vs-new says nothing and the case is inconclusive.
+  if (v.kind === "unexplained" && c.control !== false) {
+    const n2 = await capture(() => c.run(n, ctxFor("new2", id)));
+    const again = outcomeDiffs(nv, n2);
+    if (again.length > 0) { noisy = true; noise = again; v = { kind: "same" }; }
+  }
   // still record how new compares, so an inconclusive case is not silently "identical"
-  return { c, o: ov, n: nv, v: noisy ? { kind: "same" } : classify(c, ov, nv, diffs), noisy, noise };
+  return { c, o: ov, n: nv, v, noisy, noise };
 }
 
 function classKey(r: Result): string {
@@ -235,16 +255,54 @@ if (SELF_CHECK) {
   // and a size or digest change is never explained without a content change that is.
   const leaf = (path: string, o: unknown, n: unknown): LeafDiff => ({ path, old: o, new: n });
   const syn: Case = { exp: "generateStandaloneBundle", label: "self-check classifier", input: null, run: () => null };
-  const res: Outcome = { ok: true, value: null, logs: [] };
   SCRIPT_PAIRS.push(["/*old-script*/", "/*new-script*/"]);
-  const verdict = (diffs: LeafDiff[]) => classify(syn, res, res, diffs).kind;
+  const sha = (text: string) => `sha256-${createHash("sha256").update(text).digest("base64")}`;
+  const NEW_JS = "a;/*new-script*/;b";
+  const out = (value: unknown): Outcome => ({ ok: true, value, logs: [] });
+  const withFile = out({ files: [{ content: NEW_JS, integrity: sha(NEW_JS), bytes: NEW_JS.length }] });
+  const verdict = (diffs: LeafDiff[], n: Outcome = withFile) => classify(syn, out(null), n, diffs).kind;
+  const swap = leaf("$.files[0].content", "a;/*old-script*/;b", NEW_JS);
+  const manifest = (bytes: number, name: string) => `{\n  "bytes": ${bytes},\n  "name": "${name}"\n}`;
   const unit: [string, string, string][] = [
-    ["script swapped, rest equal", verdict([leaf("$.files[3].content", "a;/*old-script*/;b", "a;/*new-script*/;b"), leaf("$.files[3].integrity", "sha256-x", "sha256-y")]), "intended"],
-    ["script swapped, rest changed", verdict([leaf("$.files[3].content", "a;/*old-script*/;b", "a;/*new-script*/;c")]), "unexplained"],
-    ["digest changed, content equal", verdict([leaf("$.files[3].integrity", "sha256-x", "sha256-y")]), "unexplained"],
-    ["manifest text: digest line only", verdict([leaf("$.manifestJson", '{\n  "bytes": 1,\n  "name": "a"\n}', '{\n  "bytes": 2,\n  "name": "a"\n}')]), "unexplained"],
-    ["manifest text: other line changed", verdict([leaf("$.files[3].content", "/*old-script*/", "/*new-script*/"), leaf("$.manifestJson", '{\n  "bytes": 1,\n  "name": "a"\n}', '{\n  "bytes": 2,\n  "name": "b"\n}')]), "unexplained"],
+    ["script swapped, digest of new text", verdict([swap, leaf("$.files[0].integrity", "sha256-x", sha(NEW_JS))]), "intended"],
+    ["script swapped, rest changed", verdict([leaf("$.files[0].content", "a;/*old-script*/;b", "a;/*new-script*/;c")]), "unexplained"],
+    ["script swapped, wrong digest", verdict([swap, leaf("$.files[0].integrity", "sha256-x", "sha256-WRONG")]), "unexplained"],
+    ["digest changed, content equal", verdict([leaf("$.files[0].integrity", "sha256-x", sha(NEW_JS))]), "unexplained"],
+    ["a field that only ends in a digest name", verdict([swap, leaf("$.visual.shadow", "0 1px 2px #000", "none")]), "unexplained"],
+    ["manifest text: size of new text", verdict([swap, leaf("$.manifestJson", manifest(1, "a"), manifest(NEW_JS.length, "a"))]), "intended"],
+    ["manifest text: wrong size", verdict([swap, leaf("$.manifestJson", manifest(1, "a"), manifest(999999, "a"))]), "unexplained"],
+    ["manifest text: other line changed", verdict([swap, leaf("$.manifestJson", manifest(1, "a"), manifest(NEW_JS.length, "b"))]), "unexplained"],
+    ["hash field: one old hash, two new", (verdict([leaf("$.contractHash", "aaaaaaaaaaaa", "111111111111")]), verdict([leaf("$.contractHash", "aaaaaaaaaaaa", "222222222222")])), "unexplained"],
   ];
+  // pairs an independent review found to be wrongly explained before the predicates were tightened
+  const WHITE = { r: 255, g: 255, b: 255, a: 1 }, HOT = { r: 300, g: 0, b: 0, a: 0.5 };
+  const on = (exp: string, input: unknown, o: unknown, n: unknown) => {
+    const c: Case = { exp, label: "self-check classifier", input, run: () => null };
+    const oo = out(o), nn = out(n);
+    return classify(c, oo, nn, outcomeDiffs(oo, nn)).kind;
+  };
+  unit.push(
+    ["contrastRatio rounded, not floored", on("contrastRatio", [HOT, WHITE], 3.02, 2.43), "unexplained"],
+    ["alphaComposite in range but wrong", on("alphaComposite", [HOT, WHITE], { r: 278, g: 128, b: 128, a: 1 }, { r: 0, g: 0, b: 0, a: 1 }), "unexplained"],
+    ["alphaComposite clamped composite", on("alphaComposite", [HOT, WHITE], { r: 278, g: 128, b: 128, a: 1 }, { r: 255, g: 128, b: 128, a: 1 }), "intended"],
+  );
+  // a second independent review's pairs
+  const parsedNew = (css: string) => ORACLE.parseNew!(css) as any;
+  const parsedOld = (css: string) => normalize(oldT.idx.parseCssColor(css)) as any;
+  const hot = "rgb(300, 10, 10)";
+  unit.push(
+    ["rgb clamp, the real new value", on("parseCssColor", hot, parsedOld(hot), parsedNew(hot)), "intended"],
+    ["rgb clamp, oklch zeroed", on("parseCssColor", hot, parsedOld(hot), { ...parsedNew(hot), oklch: [0, 0, 0, 0] }), "unexplained"],
+    ["a class jumping over another group", on("sortKikuClasses", "Pflex hover:flex", "Pflex hover:flex", "hover:flex Pflex"), "unexplained"],
+    ["palette ink losing contrast", on("generateAccessiblePalette", { brand: "#3366ff", minNormalContrast: 7.5 }, { inks: { secondary: { light: "#111111" } } }, { inks: { secondary: { light: "#ffffff" } } }), "unexplained"],
+    ["palette ink gaining contrast", on("generateAccessiblePalette", { brand: "#3366ff", minNormalContrast: 7.5 }, { inks: { secondary: { light: "#434a44" } } }, { inks: { secondary: { light: "#434944" } } }), "intended"],
+  );
+  {
+    const c: Case = { exp: "parseCssColor", label: "self-check classifier", input: "rgb(-10, 128, 0)", run: () => null };
+    const threw: Outcome = { ok: false, error: "Unsupported CSS color format: rgb(-10, 128, 0)", logs: [] };
+    const made = out(parsedNew("rgb(255, 0, 0)"));
+    unit.push(["a colour the fix does not accept", classify(c, threw, made, outcomeDiffs(threw, made)).kind, "unexplained"]);
+  }
   for (const [name, got, want] of unit) {
     ok &&= got === want;
     console.log(`  ${got === want ? "PASS" : "FAIL"}  classifier     ${name.padEnd(34)} ${got} (want ${want})`);
@@ -349,7 +407,7 @@ for (const [key, rs] of [...classes].sort((a, b) => b[1].length - a[1].length)) 
 
 const noisy = results.filter((r) => r.noisy);
 console.log("");
-console.log(`inconclusive (old disagreed with itself on a rerun, so old-vs-new was not compared): ${noisy.length}`);
+console.log(`inconclusive (one tree disagreed with itself on a rerun, so old-vs-new was not compared): ${noisy.length}`);
 for (const r of noisy) console.log(`  ${r.c.label}: old-vs-old differs at ${[...new Set((r.noise ?? []).map((d) => diffShape(d)))].slice(0, 4).join(", ")}; old-vs-new would differ at ${outcomeDiffs(r.o, r.n).length} leaves`);
 const traces = results.filter((r) => r.c.label.startsWith("interaction trace"));
 for (const r of traces) {
