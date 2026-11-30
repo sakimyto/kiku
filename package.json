@@ -62,6 +62,7 @@
   },
   "scripts": {
     "build": "bun run scripts/build.ts",
+    "gen:elements": "bun run scripts/gen-elements-script.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "bench": "bun run scripts/benchmark.ts",
