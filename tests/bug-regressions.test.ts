@@ -886,6 +886,31 @@ test("background traffic on return does not hide a genuinely broken tab", async 
   expect(report.partial).toBe(false);
 });
 
+bugTest("NAV-09", async () => {
+  const nav = triggerA("location.assign('/away')");
+  const tabs = '<div role="tablist"><button role="tab" aria-selected="true">First</button><button role="tab" aria-selected="false">Second</button></div>';
+  await forAll({ gen: rng => rng.int(360, 440) }, async top => {
+    const dialogs = Array.from({ length: 4 }, (_, n) =>
+      `<button id="o${n}" class="open-${n}" aria-haspopup="dialog" aria-controls="d${n}" onclick="${openDialog("d" + n)}">Open ${n}</button>` +
+      dialogPanel("d" + n, top).replace("left:200px", "left:24px")
+    ).join("");
+    // Opening a disclosure can change the page's tab behavior after the broken state was probed.
+    const disclosure = `<details><summary onclick="document.querySelector('[role=tablist]').onkeydown = () => {
+      for (const tab of document.querySelectorAll('[role=tab]')) tab.setAttribute('aria-selected', String(tab.getAttribute('aria-selected') !== 'true'));
+    }">Settings</summary></details>`;
+    for (const later of ["", disclosure]) {
+      const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", nav + tabs +
+        '<script>fetch("/pending-get")</script>' + dialogs + later));
+      const keys = report.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN");
+      check(keys.length === 2 && !report.partial, `later disclosure=${Boolean(later)}, tab errors=${keys.length}, partial=${report.partial}`);
+      for (let n = 0; n < 4; n++) for (const code of DIALOG_CODES) {
+        const hit = report.violations.find(v => v.code === code && v.target.selector === "#d" + n);
+        check(hit?.viewport.split(",").sort().join() === "1280x800,375x812", `lost ${code} on #d${n}`);
+      }
+    }
+  }, { runs: 1, seed: 809 });
+}, { timeout: 60_000 });
+
 const anonymousDialog = '<button class="twin" aria-haspopup="dialog" onclick="const d=document.getElementById(\'bd\');d.hidden=false;d.setAttribute(\'data-open\',\'\')">Open</button>';
 const anonymousTwin = '<button class="twin" aria-haspopup="dialog">Open</button>';
 
