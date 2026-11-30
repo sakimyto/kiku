@@ -1,14 +1,13 @@
 # Changelog
 
 ## Unreleased
-- `parseCssColor` throws on malformed hex digits and numbers (`#12g`, `1..2`, a lone `.`) instead of returning `NaN` channels.
-- `parseCssColor` clamps accepted `rgb()`/`rgba()` channels to [0, 255] and `oklch()` lightness to [0, 1] and hue to [0, 360).
+- `parseCssColor` throws on malformed hex digits and numbers (`#12g`, `1..2`, a lone `.`) instead of returning `NaN` channels. It also throws on a number so large that it overflows to `Infinity`, which used to be clamped into a valid color: `hsl(10, <400 nines>%, 50%)` returned `rgb(255, 42, 0)`.
+- `parseCssColor` clamps accepted `rgb()`/`rgba()` channels to [0, 255] and `oklch()` lightness to [0, 1], and wraps the `oklch()` hue into [0, 360). The stored hue is rounded to two decimals after wrapping, so a hue within 0.005 below a multiple of 360 is stored as 360.
 - `parseCssColor` accepts a negative `oklch()` hue and normalizes it, so `-1` parses like `359`.
 - `alphaComposite` clamps its inputs, so its output stays in [0, 255] and [0, 1] for out-of-range alpha or channels.
-- `contrastRatio` floors to two decimals instead of rounding, so a ratio below a WCAG threshold (for example 4.496) never reports as meeting it.
+- `contrastRatio` floors to two decimals instead of rounding, so a ratio below a WCAG threshold (for example 4.496) does not report as meeting it. For 8-bit colors this holds on every pair at 3, 4.5 and 7. At other two-decimal thresholds a ratio within about 1e-15 of the threshold can land on the wrong side.
 - The browser probe floors its in-page contrast ratio the same way, so `kiku verify` reports `COMPUTED_CONTRAST_FAIL` for text just below 4.5:1.
-- `generateAccessiblePalette` solves the secondary ink and the high-contrast surfaces and inks to the requested `minNormalContrast`, so requests above about 7.25 meet it.
-- **Output-changing:** `contractHash` is computed from a canonical, key-sorted JSON, so it no longer depends on key order. Every hash changes: `kiku doctor` reports generated `.d.ts` files as stale until you rerun `kiku typegen`.
+- `generateAccessiblePalette` solves the secondary ink and the high-contrast surfaces and inks to the requested `minNormalContrast`, so requests above about 7.25 now meet it. The property test covers minimums from 4.5 to 8. The primary ink is still solved to a fixed 10.5, so above about 12.5 it falls short of the request while the secondary ink meets it.
 - `runStaticCheck` accepts a missing `cwd` and defaults it to `process.cwd()`.
 - `createKikuUi` treats `Object.prototype` names (`toString`, `constructor`, ...) as unknown roles, variant keys and variant values instead of reading inherited members.
 - `sortKikuClasses` ranks `light:` next to `dark:`, so theme variants are never interleaved with unknown variants.
