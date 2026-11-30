@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 import { KIKU_ELEMENTS_RUNTIME_SCRIPT } from "../src/elements.ts";
 import { buildElementsRuntimeScript, eraseTypesAndComments, generatedFileFor, syntaxShape } from "../scripts/gen-elements-script.ts";
 
@@ -26,6 +27,12 @@ describe("generated elements runtime script", () => {
   test("the script keeps the source layout and drops only types and comments", () => {
     expect(KIKU_ELEMENTS_RUNTIME_SCRIPT).toContain('      } else if (e.key === "Tab") trapTab(e, pn);');
     expect(KIKU_ELEMENTS_RUNTIME_SCRIPT).not.toMatch(/\/\/|\/\*|: HTMLElement|<HTMLElement>|\bprivate\b|\bprotected\b|\babstract\b/);
+  });
+
+  test("the declaration emit types the export as string, not as the script text", () => {
+    const dts = ts.transpileDeclaration(readFileSync(join(ROOT, "src/elements-runtime-script.ts"), "utf8"), { fileName: "elements-runtime-script.ts" }).outputText;
+    expect(dts).toContain("export declare const KIKU_ELEMENTS_RUNTIME_SCRIPT: string;");
+    expect(dts.length).toBeLessThan(1000);
   });
 
   test("escaping: backslash, backtick and ${ survive the template literal", () => {

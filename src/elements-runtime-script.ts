@@ -5,7 +5,7 @@
  * Browser runtime script that registers the light-DOM `<kiku-*>` elements without a bundler. It is the text of
  * `kikuElementsBootstrap`, the function `defineKikuElements()` runs, called with `path` "script".
  */
-export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
+export const KIKU_ELEMENTS_RUNTIME_SCRIPT: string = /* js */ `
 (() => {
   if (window.__kikuDefineElements) {
     window.__kikuDefineElements();
