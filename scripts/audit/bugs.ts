@@ -1,0 +1,131 @@
+// Every bug fixed in kiku's history that has a property test in tests/bug-regressions.test.ts.
+// `fix` is the commit that fixed it; `preFix` is the tree the property must fail on (normally fix^).
+// `treeNote` says why a row runs on a tree other than fix^.
+export interface BugEntry {
+  id: string;
+  fix: string;
+  preFix: string;
+  export: string;
+  property: string;
+  treeNote?: string;
+  /** Set when the property still fails on the current tree: the fix is incomplete (test.failing). */
+  live?: string;
+}
+
+const R = (id: string, fix: string, preFix: string, exp: string, property: string, treeNote?: string): BugEntry => ({
+  id,
+  fix,
+  preFix,
+  export: exp,
+  property,
+  ...(treeNote ? { treeNote } : {}),
+});
+
+export const BUGS: BugEntry[] = [
+  R("BUG-01", "7b994a0", "d0333f1", "parseCssColor", "parseCssColor never returns a non-finite channel for malformed hex digits or numbers"),
+  R("BUG-02", "7b994a0", "d0333f1", "parseCssColor", "accepted rgb()/rgba()/oklch() values are clamped to [0,255], [0,1], L in [0,1], H in [0,360)"),
+  R("BUG-03", "7b994a0", "d0333f1", "parseCssColor", "a negative oklch() hue parses to the same color as its positive equivalent"),
+  R("BUG-04", "7b994a0", "d0333f1", "alphaComposite", "alphaComposite output stays in [0,255] and [0,1] for out-of-range alpha and channels"),
+  R("BUG-05", "7b994a0", "d0333f1", "contrastRatio", "contrastRatio never exceeds the exact WCAG ratio and is within 0.01 below it"),
+  R("BUG-06", "7b994a0", "d0333f1", "generateAccessiblePalette", "every light/dark pair in contrastChecks meets minNormalContrast in [4.5, 8] by exact ratio"),
+  R("BUG-08", "7b994a0", "d0333f1", "runStaticCheck", "runStaticCheck without cwd does not throw and equals the run with cwd = process.cwd()"),
+  R("BUG-09", "7b994a0", "d0333f1", "createKikuUi", "Object.prototype names as role or variant key behave like undefined names"),
+  {
+    ...R("LIVE-01", "7b994a0", "d0333f1", "createKikuUi", "an Object.prototype name as a variant value behaves like an undefined value"),
+    live: "7b994a0 guarded role and variant-key lookups but not recipe.variants[k][v]; v = \"toString\" spreads a function",
+  },
+  R("BUG-10", "7b994a0", "d0333f1", "sortKikuClasses", "light: and dark: tokens are adjacent, never interleaved with unknown variants"),
+  R("BUG-11", "7b994a0", "d0333f1", "sortKikuClasses", "equal-rank tokens are ordered by code units, not by localeCompare"),
+  R("BUG-05B", "7b994a0", "d0333f1", "KikuOracleEngine", "browser probe reports COMPUTED_CONTRAST_FAIL for text whose exact ratio on white is in [4.495, 4.5)"),
+  R("BUG-12", "d0333f1", "1a849f4", "KikuOracleEngine", "an SVG link whose focus is drawn by a child shape's stroke/stroke-width (within its first 6 shape descendants) is never FOCUS_RING_INVISIBLE"),
+  {
+    ...R("LIVE-03", "d0333f1", "1a849f4", "KikuOracleEngine", "an SVG link whose focus ring shape follows 6+ icon paths is never FOCUS_RING_INVISIBLE"),
+    live: "focusVisualSig inspects only the first 6 rect/circle/path/g descendants",
+  },
+  R("BUG-13", "d0333f1", "1a849f4", "KikuOracleEngine", "an input whose focus is drawn by its parent via :has(input:focus-visible) is never FOCUS_RING_INVISIBLE"),
+  R("BUG-14", "1a849f4", "285086a", "KikuOracleEngine", "a trigger that reloads or navigates synchronously never makes verify() throw"),
+  {
+    ...R("LIVE-04", "1a849f4", "285086a", "KikuOracleEngine", "a trigger that reloads or navigates synchronously never drops another widget's finding"),
+    live: "INTERMITTENT: 3/12 combined-suite runs lost the menu finding (href, menu first); 0/11 solo runs. Mechanism not measured",
+  },
+  {
+    ...R("LIVE-02", "1a849f4", "285086a", "KikuOracleEngine", "a trigger that navigates or reloads asynchronously after the click does not drop later widgets' findings"),
+    live: "deterministic in every run so far; inferred (not measured) cause: ensureProbeAndUrl checks the URL once right after the click, so a deferred navigation lands during the next widget",
+  },
+  R("BUG-15", "1a849f4", "285086a", "KikuOracleEngine", "text overflowing a box whose overflow is visible is never TEXT_OVERFLOW_CLIP"),
+  R("BUG-16", "1a849f4", "285086a", "KikuOracleEngine", "clipped text inside an aria-hidden subtree is never TEXT_OVERFLOW_CLIP"),
+  R("BUG-17", "1a849f4", "285086a", "KikuOracleEngine", "a nested <summary> is contrast-checked iff every outer <details> is open"),
+  R("BUG-18", "1a849f4", "285086a", "importDesignTokens", "unprefixed --bg/--surface/--text/--border (and aliases) import into canvas/card/primary/default with their raw value"),
+  R("BUG-19", "1a849f4", "285086a", "importDesignTokens", "--space-<n>: <px>px imports into visual.space[n]"),
+  R("BUG-20", "1a849f4", "285086a", "runStaticCheck", "a class starting with gap but not gap- is never INVALID_CSS_INERT_PROP, while gap-<n> on a block still is"),
+  R("BUG-21", "1a849f4", "285086a", "runStaticCheck", "layer-<name> outside contract layers and non-numeric z-<word> are never INVALID_CSS_INERT_PROP, while real ones still are"),
+  R("BUG-22", "285086a", "ed98b71", "runStaticCheck", "a className with an opaque source (call, identifier, member access) never gets INVALID_CSS_INERT_PROP for layout utilities"),
+  R("BUG-23", "285086a", "ed98b71", "runStaticCheck", "an element with a dynamic style={...} never gets INVALID_CSS_INERT_PROP for z-/layer-/inset utilities"),
+  R("BUG-24", "285086a", "ed98b71", "runStaticCheck", "line-clamp-<n> blockifies an inline element, so sizing/margin utilities on it are never INVALID_CSS_INERT_PROP"),
+  R("BUG-25", "285086a", "ed98b71", "runStaticCheck", "content-<align> on a block element is never INVALID_CSS_INERT_PROP"),
+  R("BUG-26", "285086a", "ed98b71", "runStaticCheck", "text-<custom typeScale token> plus a text color is never CONFLICTING_UTILITY"),
+  R("BUG-27", "285086a", "ed98b71", "parseContractBoundary", "tokens inside @theme with any inline/static/reference/default modifiers are parsed"),
+  R("BUG-28", "285086a", "ed98b71", "parseContractBoundary", "--text-<name>--<sub> is never a type scale entry"),
+  R("BUG-29", "285086a", "ed98b71", "parseContractBoundary", "a color var() alias resolves to its concrete value, also next to a self-referential @theme reference alias"),
+  R("BUG-30", "ed98b71", "3fee5a4", "runStaticCheck", "sizing/margin utilities on an inline child of a flex/grid parent are never INVALID_CSS_INERT_PROP (blockification)"),
+  R("BUG-31", "ed98b71", "3fee5a4", "runStaticCheck", "mutually exclusive classes in a ternary, template literal or cn() branch are never CONFLICTING_UTILITY"),
+  R("BUG-32", "ed98b71", "3fee5a4", "runStaticCheck", "bg-size/position/repeat/clip/origin/attachment/image/blend utilities never conflict with a bg color"),
+  R("BUG-33", "ed98b71", "3fee5a4", "runStaticCheck", "text-ellipsis/clip, text-5xl..9xl and text-[<length>] never conflict with a text color"),
+  R("BUG-34", "ed98b71", "3fee5a4", "runStaticCheck", "rounded-<corner>-* for two different corners never conflict"),
+  R("BUG-35", "ed98b71", "3fee5a4", "runStaticCheck", "a parent [&>tag]:flex|grid blockifies that child's inline children"),
+  R("BUG-36", "ed98b71", "3fee5a4", "runStaticCheck", "absolute/fixed/float inline elements are blockified, so width/height on them is never INVALID_CSS_INERT_PROP"),
+  R("BUG-37", "ed98b71", "3fee5a4", "runStaticCheck", "z-index/layer-* on a static flex/grid item is never INVALID_CSS_INERT_PROP"),
+  R("BUG-38", "ed98b71", "3fee5a4", "runStaticCheck", "inline style={{ display | position }} is honored when judging INVALID_CSS_INERT_PROP"),
+  R("BUG-39", "ed98b71", "3fee5a4", "runStaticCheck", "children of a responsive md:flex / sm:grid parent are never INVALID_CSS_INERT_PROP"),
+  R("BUG-40", "ed98b71", "3fee5a4", "runStaticCheck", "the inline root element of an exported component (unknown parent display) is never INVALID_CSS_INERT_PROP"),
+  R("BUG-41", "ed98b71", "3fee5a4", "transformSource", "devInstrumentation adds data-kiku-src to every intrinsic element and to no component or member-expression tag"),
+  R("BUG-46", "318503b", "086b139", "runStaticCheck", "text-left/center/right/start/end and text-wrap/balance/pretty/nowrap never conflict with a text color"),
+  R("BUG-42", "ed98b71", "3fee5a4", "KikuOracleEngine", "oklch() text color is reported COMPUTED_CONTRAST_FAIL iff its exact ratio on white is below 4.5"),
+  R("BUG-43", "ed98b71", "3fee5a4", "KikuOracleEngine", "text clipped by -webkit-line-clamp or overflow:hidden never ELEMENT_OVERLAPs the following block"),
+  R("BUG-44", "ed98b71", "3fee5a4", "KikuOracleEngine", "an in-flow <details> opened below the fold or under a fixed banner is never VIEWPORT_CLIPPING or OVERLAY_OCCLUDED"),
+  R("BUG-45", "ed98b71", "3fee5a4", "KikuOracleEngine", "buttons, badges and pill links inside a card are never DEEP_CARD_NESTING"),
+  {
+    ...R("BUG-47", "ecd7cbf", "abc0d6e", "KikuOracleEngine", "a menu whose ArrowDown moves data-highlighted is never KEYBOARD_NAV_BROKEN, whatever static aria-selected/data-active item it has"),
+    live: "REGRESSED in 7b994a0: d0333f1 passes, current queries '[data-highlighted], [data-active], [aria-selected]' as one selector again",
+  },
+  R("BUG-48", "ed98b71", "3fee5a4", "kikuVitePlugin", "resolveId maps virtual:kiku.css?<any query> to the resolved virtual id"),
+  {
+    id: "BUG-07",
+    fix: "7b994a0",
+    preFix: "d0333f1",
+    export: "parseContractBoundary",
+    property: "contractHash is invariant to key insertion order of surfaces/inks/borders and their theme maps",
+  },
+];
+
+// Fixes that no generated input reproduces on the pre-fix tree. Evidence is in `tried`.
+export interface NotReproducible {
+  id: string;
+  fix: string;
+  preFix: string;
+  claim: string;
+  tried: string;
+}
+export const NOT_REPRODUCIBLE: NotReproducible[] = [
+  {
+    id: "NR-01",
+    fix: "7b994a0",
+    preFix: "d0333f1",
+    claim: "createKiku()(\"toString\") leaks Object.prototype (INV-PROTOTYPE-POLLUTION as written)",
+    tried: "role, variant key and variant value from 8 prototype names on d0333f1: createKiku returns the same string as for an undefined name; the real bug is in createKikuUi (BUG-09, LIVE-01)",
+  },
+  {
+    id: "NR-02",
+    fix: "7b994a0",
+    preFix: "d0333f1",
+    claim: "generateAccessiblePalette fails AAA at minNormalContrast 7.0 (INV-PALETTE-AAA-TARGETS as written)",
+    tried: "300 random brands at exactly 7.0: every checked pair clears 7.0 (solver start lightness overshoots 6.5); the bug appears only above ~7.25 (BUG-06)",
+  },
+  {
+    id: "NR-03",
+    fix: "ecd7cbf",
+    preFix: "abc0d6e",
+    claim: ".k-select-option[data-highlighted] specificity / color in the layer-2 CSS",
+    tried: "NOT ATTEMPTED: the select half has no pre-fix surface (<kiku-select> is new in ecd7cbf); the .k-menu-item[data-highlighted] half (added color:) did exist pre-fix and was not tried",
+  },
+];

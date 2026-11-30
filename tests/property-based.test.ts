@@ -8,6 +8,7 @@ import {
   auditContractMatrix,
   contrastRatio,
   createKiku,
+  createKikuUi,
   createLspStreamParser,
   emitContractCss,
   encodeLspMessage,
@@ -361,9 +362,10 @@ describe("Property-based tests for all fixed bugs and implicit invariants", () =
   test("PBT-6: generateAccessiblePalette passes every contrast check and auditContractMatrix across random brand colors and AA/AAA targets", async () => {
     await forAllAsync(
       {
+        // Red/green proof: BUG-06 in tests/bug-regressions.test.ts. The bug needs minNormalContrast > ~7.25.
         gen: (rng) => ({
           brand: rgbaToHex(arbRgb.gen(rng)),
-          minNormalContrast: rng.pick([4.5, 5.5, 7.0]),
+          minNormalContrast: Number(rng.float(4.5, 8).toFixed(2)),
           includeHighContrast: rng.bool(),
         }),
       },
@@ -371,6 +373,14 @@ describe("Property-based tests for all fixed bugs and implicit invariants", () =
         const pal = generateAccessiblePalette({ brand, minNormalContrast, includeHighContrast });
         const failed = pal.contrastChecks.filter((c) => !c.passed);
         expect(failed).toEqual([]);
+        const tokens = pal.contractInput as unknown as Record<"inks" | "surfaces", Record<string, Record<string, string>>>;
+        for (const c of pal.contrastChecks) {
+          if (c.theme === "high-contrast") continue;
+          const fg = relativeLuminance(parseCssColor(tokens.inks[c.ink]![c.theme]!).rgba);
+          const bg = relativeLuminance(parseCssColor(tokens.surfaces[c.surface]![c.theme]!).rgba);
+          const exact = (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+          expect(exact).toBeGreaterThanOrEqual(minNormalContrast);
+        }
         const compiled = await parseContractBoundary({ contractInput: pal.contractInput });
         const audit = auditContractMatrix(compiled);
         expect(audit.failingRoles).toEqual([]);
@@ -460,9 +470,11 @@ ${lightSelector} { --bg: ${lightBg}; --surface: #ffffff; --text: #0c1020; --mute
     </div>
   );
 }`;
-        // Also verifies INV-STATIC-CWD: cwd omitted must not throw!
+        // cwd is passed so INV-STATIC-CWD cannot mask these properties; its own red/green is BUG-08, and the
+        // false-positive families have their own reds as BUG-20/21 (1a849f4), BUG-30/31 (ed98b71).
         const res = runStaticCheck({
           contract,
+          cwd: "/virtual",
           files: ["/virtual/C.tsx"],
           inMemoryFiles: new Map([["/virtual/C.tsx", src]]),
         });
@@ -487,6 +499,7 @@ ${lightSelector} { --bg: ${lightBg}; --surface: #ffffff; --text: #0c1020; --mute
         const src = `export const Bad = () => <nav className="${c1} ${c2} ${gapVal}" />;`;
         const res = runStaticCheck({
           contract,
+          cwd: "/virtual",
           files: ["/virtual/Bad.tsx"],
           inMemoryFiles: new Map([["/virtual/Bad.tsx", src]]),
         });
@@ -525,13 +538,18 @@ ${lightSelector} { --bg: ${lightBg}; --surface: #ffffff; --text: #0c1020; --mute
       { runs: 60, seed: 1010, label: "fold-runtime-equivalence" }
     );
 
-    for (const protoKey of ["constructor", "toString", "valueOf", "__proto__", "hasOwnProperty"]) {
-      const out = (k as (role: string, v?: Record<string, string>) => string)(protoKey, {
-        constructor: "toString",
-      });
-      expect(typeof out).toBe("string");
-      expect(out.includes("function")).toBe(false);
-    }
+    // createKiku returns the same strings for prototype names before and after 7b994a0; the bug was in
+    // createKikuUi (red/green: BUG-09). A prototype name as a variant VALUE still throws there (LIVE-01).
+    const ui = createKikuUi({ roles: { card: { base: ["k-card"], variants: { tone: { soft: ["k-card--soft"] } } } } } as never);
+    forAll(
+      { gen: (rng) => ({ probe: rng.pick(["toString", "constructor", "valueOf", "hasOwnProperty", "isPrototypeOf", "__proto__"]), plain: `zz${rng.int(0, 1e6)}` }) },
+      ({ probe, plain }) => {
+        expect(ui(probe, {})).toBe(`k-${probe}`);
+        expect(ui(plain, {})).toBe(`k-${plain}`);
+        if (probe !== "__proto__") expect(ui("card", { [probe]: "soft" })).toBe(ui("card", {}));
+      },
+      { runs: 60, seed: 1011, label: "createKikuUi-prototype-keys" }
+    );
   });
 
   // PBT-11: sortKikuClasses idempotence, permutation invariance, token-set preservation, and dark/light grouping
@@ -580,6 +598,26 @@ ${lightSelector} { --bg: ${lightBg}; --surface: #ffffff; --text: #0c1020; --mute
         expect(new Set(s1.split(" ").filter(Boolean))).toEqual(new Set(raw.split(" ").filter(Boolean)));
       },
       { runs: 300, seed: 1111, label: "sortKikuClasses-algebra" }
+    );
+
+    // Order claims (red/green: BUG-10, BUG-11). Any total order passes the algebra above.
+    forAll(
+      {
+        gen: (rng) => {
+          const toks = new Set(["light:p-4", "dark:p-4"]);
+          for (let i = 0; i < rng.int(1, 6); i++) toks.add(`${rng.pick(["m", "n", "q", "x"])}${rng.int(0, 999)}:mt-1`);
+          const ties = new Set<string>();
+          for (let i = 0; i < rng.int(2, 6); i++) ties.add(`${rng.pick(["", "-", "_", "Z", "q"])}zq${rng.pick(["a", "A", "-", "_"])}${rng.int(0, 9)}`);
+          return { themed: rng.shuffle([...toks]).join(" "), ties: [...ties] };
+        },
+      },
+      ({ themed, ties }) => {
+        const out = sortKikuClasses(themed).split(" ");
+        const idx = out.flatMap((t, i) => (/^(light|dark):/.test(t) ? [i] : []));
+        expect(idx[1]! - idx[0]!).toBe(1);
+        expect(sortKikuClasses(ties.join(" "))).toBe([...ties].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(" "));
+      },
+      { runs: 200, seed: 1112, label: "sortKikuClasses-order" }
     );
   });
 

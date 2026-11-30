@@ -1,0 +1,1092 @@
+// One property test per fixed bug (ids and fix commits in scripts/audit/bugs.ts).
+// KIKU_SRC points the imports at another tree's src/, so scripts/audit/red-green.ts can run the same
+// properties against the pre-fix tree (must fail) and the current tree (must pass).
+import { afterAll } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { bugTest, check, control, forAll, mustNotThrow, need, shrinkArray, shrinkString, type Rng } from "../scripts/audit/pbt-harness.ts";
+
+const SRC = resolve(import.meta.dir, process.env.KIKU_SRC ?? "../src");
+const K = (await import(join(SRC, "index.ts"))) as Record<string, unknown>;
+
+type Fn = (...args: any[]) => any;
+const fn = (name: string) => need<Fn>(K, name);
+
+const colorPool = ["#ffffff", "#0f172a", "#f4f4f5", "#1d4ed8", "#09090b", "#e4e4e7", "#18181b", "#fafafa"];
+function genThemed(rng: Rng): Record<string, string> {
+  return rng.bool() ? { light: rng.pick(colorPool), dark: rng.pick(colorPool) } : { dark: rng.pick(colorPool), light: rng.pick(colorPool) };
+}
+function permuteKeys<T>(rng: Rng, obj: Record<string, T>, deep: boolean): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const k of rng.shuffle(Object.keys(obj))) {
+    const v = obj[k]!;
+    out[k] = deep && v && typeof v === "object" ? (permuteKeys(rng, v as Record<string, unknown>, false) as T) : v;
+  }
+  return out;
+}
+
+bugTest("BUG-07", async () => {
+  const parse = fn("parseContractBoundary");
+  await forAll(
+    {
+      gen: (rng) => {
+        const bucket = (prefix: string) => {
+          const o: Record<string, Record<string, string>> = {};
+          const n = rng.int(1, 5);
+          for (let i = 0; i < n; i++) o[`${prefix}${rng.ident(2, 6)}`] = genThemed(rng);
+          return o;
+        };
+        const base = { surfaces: { canvas: genThemed(rng), ...bucket("s") }, inks: { primary: genThemed(rng), ...bucket("i") }, borders: bucket("b") };
+        const permuted = permuteKeys(rng, { surfaces: permuteKeys(rng, base.surfaces, true), inks: permuteKeys(rng, base.inks, true), borders: permuteKeys(rng, base.borders, true) }, false);
+        return { base, permuted };
+      },
+    },
+    async ({ base, permuted }) => {
+      const a = await parse({ contractInput: base });
+      const b = await parse({ contractInput: permuted });
+      check(a.contractHash === b.contractHash, `hash ${a.contractHash} != ${b.contractHash}`);
+    },
+    { runs: 40, seed: 7 }
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Independent WCAG 2.x oracle (never the tree's own contrastRatio, which BUG-05 is about)
+// ---------------------------------------------------------------------------
+const lin = (c: number) => {
+  const s = c / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+};
+const lum = (c: { r: number; g: number; b: number }) => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+const hexRgb = (h: string) => {
+  const n = parseInt(h.slice(1, 7), 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+};
+function exactRatio(a: { r: number; g: number; b: number }, b: { r: number; g: number; b: number }): number {
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+const finite = (...xs: unknown[]) => xs.every((x) => typeof x === "number" && Number.isFinite(x));
+
+// BUG-01: malformed hex digits / numbers must not produce NaN.
+bugTest("BUG-01", async () => {
+  const parse = fn("parseCssColor");
+  const hexChars = "0123456789abcdefABCDEF";
+  const junk = "gGxz.-+ ";
+  await forAll(
+    {
+      gen: (rng) => {
+        const kind = rng.int(0, 3);
+        if (kind === 0) {
+          const len = rng.pick([3, 4, 6, 8]);
+          let s = "#";
+          for (let i = 0; i < len; i++) s += rng.bool(0.25) ? rng.pick([...junk]) : rng.pick([...hexChars]);
+          return s;
+        }
+        const num = () => {
+          const n = String(rng.int(0, 255));
+          const r = rng.int(0, 4);
+          return r === 0 ? `${n}..${rng.int(0, 9)}` : r === 1 ? `${n}.${rng.int(0, 9)}.${rng.int(0, 9)}` : r === 2 ? "." : n;
+        };
+        if (kind === 1) return `rgb(${num()}, ${num()}, ${num()})`;
+        if (kind === 2) return `hsl(${num()}, ${rng.int(0, 100)}%, ${rng.int(0, 100)}%)`;
+        return `oklch(0.${rng.int(1, 9)} 0.1 ${num()})`;
+      },
+      shrink: (s) => shrinkString(s, 2),
+    },
+    (raw) => {
+      let c: any;
+      try {
+        c = parse(raw);
+      } catch {
+        return; // rejecting is allowed
+      }
+      check(finite(c.rgba.r, c.rgba.g, c.rgba.b, c.rgba.a, c.relativeLuminance, ...c.oklch), `parseCssColor(${raw}) returned non-finite ${JSON.stringify(c.rgba)}`);
+    },
+    { runs: 400, seed: 101 }
+  );
+});
+
+// BUG-02: accepted colors are clamped to the sRGB / OKLCH domain.
+bugTest("BUG-02", async () => {
+  const parse = fn("parseCssColor");
+  await forAll(
+    {
+      gen: (rng) => {
+        if (rng.bool()) {
+          // Percentage channels are rejected by every tree (unsupported syntax, not this bug), so numbers only.
+          const ch = () => String(rng.int(0, 400));
+          const a = rng.float(0, 2).toFixed(2);
+          const form = rng.int(0, 2);
+          return form === 0 ? `rgb(${ch()}, ${ch()}, ${ch()})` : form === 1 ? `rgba(${ch()}, ${ch()}, ${ch()}, ${a})` : `rgb(${ch()} ${ch()} ${ch()} / ${a})`;
+        }
+        return `oklch(${rng.float(0, 1.6).toFixed(3)} ${rng.float(0, 0.4).toFixed(3)} ${rng.int(0, 1080)})`;
+      },
+    },
+    (raw) => {
+      const c = parse(raw); // the bug is clamping: a throw here is a crash, not a red
+      const { r, g, b, a } = c.rgba;
+      check([r, g, b].every((x: number) => x >= 0 && x <= 255) && a >= 0 && a <= 1, `rgba out of range ${JSON.stringify(c.rgba)}`);
+      check(c.oklch[0] >= 0 && c.oklch[0] <= 1 && c.oklch[1] >= 0 && c.oklch[2] >= 0 && c.oklch[2] < 360, `oklch out of range ${JSON.stringify(c.oklch)}`);
+    },
+    { runs: 300, seed: 202 }
+  );
+});
+
+// BUG-03: negative CSS angles are valid and equal their positive equivalent.
+bugTest("BUG-03", async () => {
+  const parse = fn("parseCssColor");
+  await forAll(
+    {
+      gen: (rng) => ({ L: rng.float(0.05, 0.95).toFixed(3), C: rng.float(0, 0.3).toFixed(3), H: -rng.int(1, 719), unit: rng.pick(["", "deg"]) }),
+      shrink: (v) => (v.H < -1 ? [{ ...v, H: Math.ceil(v.H / 2) }] : []),
+    },
+    async ({ L, C, H, unit }) => {
+      const positive = parse(`oklch(${L} ${C} ${(((H % 360) + 360) % 360)}${unit})`); // control: must parse on every tree
+      const negative = await mustNotThrow(`parseCssColor(oklch(${L} ${C} ${H}${unit}))`, () => parse(`oklch(${L} ${C} ${H}${unit})`));
+      check(JSON.stringify(negative.rgba) === JSON.stringify(positive.rgba), `H=${H} gives ${JSON.stringify(negative.rgba)} vs ${JSON.stringify(positive.rgba)}`);
+    },
+    { runs: 120, seed: 303 }
+  );
+});
+
+// BUG-04: alphaComposite stays in range for out-of-range alpha / channels.
+bugTest("BUG-04", async () => {
+  const comp = fn("alphaComposite");
+  await forAll(
+    {
+      gen: (rng) => ({
+        fg: { r: rng.int(-60, 320), g: rng.int(-60, 320), b: rng.int(-60, 320), a: Number(rng.float(-0.6, 1.8).toFixed(2)) },
+        bg: { r: rng.int(0, 255), g: rng.int(0, 255), b: rng.int(0, 255), a: 1 },
+      }),
+      shrink: (v) => (["r", "g", "b"] as const).filter((k) => v.fg[k] !== 0).map((k) => ({ ...v, fg: { ...v.fg, [k]: 0 } })),
+    },
+    ({ fg, bg }) => {
+      const o = comp(fg, bg);
+      check([o.r, o.g, o.b].every((x: number) => x >= 0 && x <= 255) && o.a >= 0 && o.a <= 1, `alphaComposite -> ${JSON.stringify(o)}`);
+    },
+    { runs: 300, seed: 404 }
+  );
+});
+
+// BUG-05: contrastRatio never reports more than the exact WCAG ratio (it may floor to 2 decimals).
+bugTest("BUG-05", async () => {
+  const ratio = fn("contrastRatio");
+  const rgb = (rng: Rng) => ({ r: rng.int(0, 255), g: rng.int(0, 255), b: rng.int(0, 255), a: 1 });
+  await forAll(
+    { gen: (rng) => ({ fg: rgb(rng), bg: rgb(rng) }) },
+    ({ fg, bg }) => {
+      const reported = ratio(fg, bg);
+      const exact = exactRatio(fg, bg);
+      check(reported <= exact + 1e-9 && reported > exact - 0.01 - 1e-9, `reported ${reported} vs exact ${exact}`);
+    },
+    { runs: 400, seed: 505 }
+  );
+});
+
+// BUG-06: every pair the palette checks meets the requested minNormalContrast (exact ratio, own oracle).
+bugTest("BUG-06", async () => {
+  const gen = fn("generateAccessiblePalette");
+  await forAll(
+    { gen: (rng) => ({ brand: rng.hex(), min: Number(rng.float(4.5, 8).toFixed(2)), hc: rng.bool() }) },
+    ({ brand, min, hc }) => {
+      const pal = gen({ brand, minNormalContrast: min, includeHighContrast: hc });
+      for (const c of pal.contrastChecks) {
+        if (c.theme === "high-contrast") continue;
+        const fg = pal.contractInput.inks[c.ink]?.[c.theme];
+        const bg = pal.contractInput.surfaces[c.surface]?.[c.theme];
+        if (!fg || !bg) throw new Error(`palette check ${c.ink}/${c.surface} names a missing token`);
+        const r = exactRatio(hexRgb(fg), hexRgb(bg));
+        check(r >= min, `${c.theme} ink-${c.ink} on surface-${c.surface}: ${r.toFixed(3)} < ${min}`);
+      }
+    },
+    { runs: 40, seed: 606 }
+  );
+});
+
+// BUG-08: runStaticCheck without cwd works and equals the run with cwd = process.cwd().
+bugTest("BUG-08", async () => {
+  const parse = fn("parseContractBoundary");
+  const run = fn("runStaticCheck");
+  const contract = await parse({ contractInput: { surfaces: { canvas: "#ffffff" }, inks: { primary: "#09090b" } } });
+  const pool = ["p-4", "flex", "gap-2", "z-[50]", "text-ink-primary", "bg-surface-canvas", "block", "grid", "mt-2", "w-full"];
+  await forAll(
+    {
+      gen: (rng) => {
+        const cls = Array.from({ length: rng.int(1, 4) }, () => rng.pick(pool)).join(" ");
+        return { file: `/virtual/${rng.ident(3, 8)}.tsx`, src: `export const C = () => <div className="${cls}">x</div>;` };
+      },
+    },
+    async ({ file, src }) => {
+      const files = [file];
+      const withCwd = run({ contract, files, cwd: process.cwd(), inMemoryFiles: new Map([[file, src]]) }); // control
+      const without = await mustNotThrow("runStaticCheck without cwd", () => run({ contract, files, inMemoryFiles: new Map([[file, src]]) }));
+      check(JSON.stringify(without.diagnostics) === JSON.stringify(withCwd.diagnostics), "diagnostics differ without cwd");
+    },
+    { runs: 30, seed: 808 }
+  );
+});
+
+// BUG-09 / LIVE-01: createKikuUi treats Object.prototype names as undefined roles, variant keys and values.
+const PROTO_KEYS = ["toString", "constructor", "valueOf", "hasOwnProperty", "isPrototypeOf", "toLocaleString", "propertyIsEnumerable", "__proto__"];
+const arbRecipe = {
+  gen: (rng: Rng) => {
+    const vkey = `v${rng.ident(2, 4)}`;
+    const role = `r${rng.ident(2, 5)}`;
+    const roles = { [role]: { base: [`base-${rng.ident(2, 5)}`], variants: { [vkey]: { [`o${rng.ident(2, 4)}`]: [`c-${rng.ident(2, 5)}`] } } } };
+    return { roles, role, vkey, probe: rng.pick(PROTO_KEYS), plain: `zz${rng.ident(3, 6)}` };
+  },
+};
+bugTest("BUG-09", async () => {
+  const mk = fn("createKikuUi");
+  await forAll(
+    arbRecipe,
+    async ({ roles, role, probe, plain }) => {
+      const k = mk({ roles });
+      control(k(plain, {}) === `k-${plain}`, `control: unknown role ${plain} -> ${k(plain, {})}`); // same tree, ordinary name
+      const roleOut = await mustNotThrow(`kikuRecipe(${probe})`, () => k(probe, {}));
+      check(roleOut === `k-${probe}`, `prototype role ${probe} -> ${JSON.stringify(roleOut)}`);
+      if (probe === "__proto__") return; // cannot be an own key of a variants object literal
+      const keyOut = await mustNotThrow(`variant key ${probe}`, () => k(role, { [probe]: "toString" }));
+      check(keyOut === k(role, {}), `variant key ${probe}: ${JSON.stringify(keyOut)} vs ${JSON.stringify(k(role, {}))}`);
+    },
+    { runs: 80, seed: 909 }
+  );
+});
+
+// LIVE-01: the fix in 7b994a0 guards the variant key but not the variant value: recipe.variants[k][v]
+// with v = "toString" reads Object.prototype and spreads a function. Still broken on the current tree.
+bugTest(
+  "LIVE-01",
+  async () => {
+    const mk = fn("createKikuUi");
+    await forAll(
+      arbRecipe,
+      async ({ roles, role, vkey, probe }) => {
+        const k = mk({ roles });
+        const out = await mustNotThrow(`kikuRecipe(${role}, { ${vkey}: ${probe} })`, () => k(role, { [vkey]: probe }));
+        check(out === k(role, {}), `variant ${vkey}=${probe}: ${JSON.stringify(out)} vs ${JSON.stringify(k(role, {}))}`);
+      },
+      { runs: 80, seed: 919 }
+    );
+  },
+  { failing: "createKikuUi reads Object.prototype for a variant value (src/ui.ts recipe.variants[k]?.[v])" }
+);
+
+// BUG-10: light: is ranked next to dark:, never interleaved with unknown variants.
+bugTest("BUG-10", async () => {
+  const sort = fn("sortKikuClasses");
+  const known = ["hover", "focus", "md", "rtl", "print", "disabled", "first"];
+  await forAll(
+    {
+      gen: (rng) => {
+        const toks = new Set<string>(["light:p-4", "dark:p-4"]);
+        for (let i = 0; i < rng.int(1, 6); i++) {
+          const v = rng.bool() ? rng.pick(known) : `${rng.ident(1, 1, "mnopqrstuvwxyz")}${rng.ident(1, 6)}`; // unknown variants
+          toks.add(`${v}:${rng.pick(["p-2", "mt-1", "text-sm", "flex"])}`);
+        }
+        return rng.shuffle([...toks]);
+      },
+      shrink: (xs) => shrinkArray(xs, 2).filter((s) => s.includes("light:p-4") && s.includes("dark:p-4")),
+    },
+    (toks) => {
+      const out = sort(toks.join(" ")).split(" ");
+      const theme = out.map((t: string, i: number) => (/^(light|dark):/.test(t) ? i : -1)).filter((i: number) => i >= 0);
+      check(theme[theme.length - 1]! - theme[0]! === theme.length - 1, `light:/dark: not adjacent in ${out.join(" ")}`);
+    },
+    { runs: 200, seed: 1010 }
+  );
+});
+
+// BUG-11: ties are broken by code-unit order (locale-independent), not localeCompare.
+bugTest("BUG-11", async () => {
+  const sort = fn("sortKikuClasses");
+  await forAll(
+    {
+      gen: (rng) => {
+        const toks = new Set<string>();
+        for (let i = 0; i < rng.int(2, 7); i++) toks.add(`${rng.pick(["", "-", "_", "Z", "Q", "q", "z"])}zq${rng.ident(1, 4, "aAbB-_")}`);
+        return [...toks];
+      },
+      shrink: (xs) => shrinkArray(xs, 2),
+    },
+    (toks) => {
+      const out = sort(toks.join(" "));
+      const expected = [...toks].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(" ");
+      check(out === expected, `${out} != ${expected}`);
+    },
+    { runs: 200, seed: 1111 }
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 1a849f4: importer and static-check fixes (pre-fix tree 285086a)
+// ---------------------------------------------------------------------------
+const SEMANTIC_ALIASES: readonly { names: readonly string[]; bucket: "surfaces" | "inks" | "borders"; key: string; light: boolean }[] = [
+  { names: ["bg", "background"], bucket: "surfaces", key: "canvas", light: true },
+  { names: ["surface", "card"], bucket: "surfaces", key: "card", light: true },
+  { names: ["text", "fg", "foreground", "ink"], bucket: "inks", key: "primary", light: false },
+  { names: ["border"], bucket: "borders", key: "default", light: true },
+];
+bugTest("BUG-18", async () => {
+  const imp = fn("importDesignTokens");
+  await forAll(
+    {
+      gen: (rng) =>
+        SEMANTIC_ALIASES.filter(() => rng.bool(0.8)).map((a) => {
+          const c = a.light ? rng.int(236, 255) : rng.int(0, 40); // high contrast, so the importer never repairs it
+          return { name: rng.pick(a.names), bucket: a.bucket, key: a.key, value: `#${[c, c, c].map((x) => x.toString(16).padStart(2, "0")).join("")}` };
+        }),
+      shrink: (xs) => shrinkArray(xs),
+    },
+    async (decls) => {
+      if (decls.length === 0) return;
+      const css = `:root { ${decls.map((d) => `--${d.name}: ${d.value};`).join(" ")} }`;
+      const res = await imp({ format: "css-vars", content: css });
+      for (const d of decls) {
+        const got = res.compiled.visual[d.bucket][d.key]?.light?.raw;
+        check(got === d.value, `--${d.name}: ${d.value} imported as ${d.bucket}.${d.key} = ${got}`);
+      }
+    },
+    { runs: 40, seed: 1818 }
+  );
+});
+
+bugTest("BUG-19", async () => {
+  const imp = fn("importDesignTokens");
+  await forAll(
+    {
+      gen: (rng) => Array.from({ length: rng.int(1, 3) }, () => ({ key: String(rng.int(13, 99)), px: rng.int(1, 400) })),
+      shrink: (xs) => shrinkArray(xs),
+    },
+    async (spaces) => {
+      const css = `:root { --bg: #ffffff; --text: #111111; ${spaces.map((s) => `--space-${s.key}: ${s.px}px;`).join(" ")} }`;
+      const res = await imp({ format: "css-vars", content: css });
+      const last = new Map(spaces.map((s) => [s.key, s.px]));
+      for (const [key, px] of last) check(res.compiled.visual.space[key] === px, `--space-${key}: ${px}px imported as ${res.compiled.visual.space[key]}`);
+    },
+    { runs: 40, seed: 1919 }
+  );
+});
+
+// Static-check helper: diagnostics of one code for a snippet nested in a block parent (known display).
+async function minimalContract() {
+  return fn("parseContractBoundary")({ contractInput: { surfaces: { canvas: "#ffffff" }, inks: { primary: "#09090b" } } });
+}
+// Static-check fixtures are real files: inMemoryFiles did not exist in the oldest trees.
+const FIXTURE_DIR = mkdtempSync(join(tmpdir(), "kiku-bugreg-src-"));
+afterAll(() => rmSync(FIXTURE_DIR, { recursive: true, force: true }));
+let fixtureSeq = 0;
+function staticDiags(contract: unknown, src: string, code: string): string[] {
+  const file = join(FIXTURE_DIR, `F${++fixtureSeq}.tsx`);
+  writeFileSync(file, src);
+  const res = fn("runStaticCheck")({ contract, files: [file], cwd: FIXTURE_DIR });
+  return res.diagnostics.filter((d: any) => d.code === code).map((d: any) => d.message);
+}
+function inertFor(contract: unknown, cls: string): string[] {
+  return staticDiags(contract, `export function C() { return (<div className="block"><div className="${cls}">x</div></div>); }`, "INVALID_CSS_INERT_PROP");
+}
+
+bugTest("BUG-20", async () => {
+  const contract = await minimalContract();
+  await forAll(
+    { gen: (rng) => ({ custom: `gap${rng.bool(0.3) ? "" : rng.ident(1, 6)}`, real: rng.pick(["gap-2", "gap-4", "gap-x-3", "gap-y-1"]) }) },
+    ({ custom, real }) => {
+      control(inertFor(contract, `block ${real}`).length > 0, `control: ${real} on a block element is not reported`);
+      const diags = inertFor(contract, `block ${custom}`);
+      check(diags.length === 0, `custom class "${custom}" reported: ${diags[0]}`);
+    },
+    { runs: 60, seed: 2020 }
+  );
+});
+
+bugTest("BUG-21", async () => {
+  const contract: any = await minimalContract();
+  const layers: string[] = [...contract.layers.order];
+  await forAll(
+    {
+      gen: (rng) => {
+        let name = rng.ident(1, 6);
+        while (layers.includes(name)) name += "x";
+        return { custom: rng.bool() ? `layer-${name}` : `z-${name}`, real: rng.bool() ? `layer-${rng.pick(layers)}` : rng.pick(["z-10", "z-50", "z-[5]", "z-auto"]) };
+      },
+    },
+    ({ custom, real }) => {
+      control(inertFor(contract, real).length > 0, `control: ${real} on a static element is not reported`);
+      const diags = inertFor(contract, custom);
+      check(diags.length === 0, `custom class "${custom}" reported: ${diags[0]}`);
+    },
+    { runs: 60, seed: 2121 }
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Browser rows: KikuOracleEngine from the tree under test, on generated pages.
+// One page holds several generated cases plus a must-report control; a page load is one forAll run.
+// Shrinking tries each case alone (one page load per candidate).
+// ---------------------------------------------------------------------------
+const pages = new Map<string, string>();
+let server: ReturnType<typeof Bun.serve> | undefined;
+let engine: any;
+let pageSeq = 0;
+afterAll(async () => {
+  await engine?.close();
+  server?.stop(true);
+});
+async function verifyHtml(html: string, opts: Record<string, unknown> = {}): Promise<any[]> {
+  server ??= Bun.serve({
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      const body = pages.get(path) ?? `<!doctype html><html><body><p>navigated to ${path}</p></body></html>`;
+      return new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } });
+    },
+  });
+  engine ??= new (need<any>(K, "KikuOracleEngine"))();
+  const path = `/p/${++pageSeq}`;
+  pages.set(path, html);
+  const report = await engine.verify({ url: `http://127.0.0.1:${server.port}${path}`, viewports: ["1280x800"], ...opts });
+  return report.violations;
+}
+const doc = (css: string, body: string) =>
+  `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;padding:24px;background:#ffffff;color:#111111;font-family:sans-serif} ${css}</style></head><body><main><h1 style="font-size:32px">Cases</h1>${body}</main></body></html>`;
+const hits = (vs: any[], code: string, id: string, initialOnly = false) =>
+  vs.some(
+    (v) =>
+      v.code === code &&
+      (v.target?.selector === `#${id}` || v.target?.selector?.startsWith(`#${id} `)) &&
+      (!initialOnly || (v.statePath ?? []).join(">") === "initial")
+  );
+function singles<T>(xs: readonly T[]): T[][] {
+  return xs.length > 1 ? xs.map((x) => [x]) : [];
+}
+const BROWSER = { runs: 3, maxShrinks: 8 };
+
+// BUG-05B: the browser probe floors contrast too: text at an exact ratio in [4.495, 4.5) on white is reported.
+bugTest(
+  "BUG-05B",
+  async () => {
+    await forAll(
+      {
+        gen: (rng) => {
+          const cases: string[] = [];
+          while (cases.length < 5) {
+            const c = { r: rng.int(0, 255), g: rng.int(0, 255), b: rng.int(0, 255) };
+            const r = exactRatio(c, { r: 255, g: 255, b: 255 });
+            if (r >= 4.495 && r < 4.4999) cases.push(`#${[c.r, c.g, c.b].map((x) => x.toString(16).padStart(2, "0")).join("")}`);
+          }
+          return cases;
+        },
+        shrink: singles,
+      },
+      async (colors) => {
+        const body = colors.map((c, i) => `<p id="c${i}" style="color:${c};font-size:16px">near threshold ${i}</p>`).join("") + `<p id="ctl" style="color:#999999;font-size:16px">control</p>`;
+        const vs = await verifyHtml(doc("", body));
+        if (!hits(vs, "COMPUTED_CONTRAST_FAIL", "ctl")) throw new Error("control #999 on white not reported");
+        colors.forEach((c, i) => check(hits(vs, "COMPUTED_CONTRAST_FAIL", `c${i}`), `${c} on #ffffff (exact ${exactRatio(hexRgb(c), { r: 255, g: 255, b: 255 }).toFixed(4)}) not reported`));
+      },
+      { ...BROWSER, seed: 5050 }
+    );
+  },
+  { timeout: 120_000 }
+);
+
+// BUG-12 / LIVE-03: a focus indicator drawn by a child SVG shape's stroke is not FOCUS_RING_INVISIBLE.
+const SVG_SHAPES = [
+  (cls: string) => `<rect class="${cls}" x="4" y="4" width="140" height="40" fill="#f4f4f5" stroke="#d4d4d8" stroke-width="1"></rect>`,
+  (cls: string) => `<circle class="${cls}" cx="70" cy="24" r="20" fill="#f4f4f5" stroke="#d4d4d8" stroke-width="1"></circle>`,
+  (cls: string) => `<ellipse class="${cls}" cx="70" cy="24" rx="60" ry="18" fill="#f4f4f5" stroke="#d4d4d8" stroke-width="1"></ellipse>`,
+  (cls: string) => `<path class="${cls}" d="M4 4 H144 V44 H4 Z" fill="#f4f4f5" stroke="#d4d4d8" stroke-width="1"></path>`,
+  (cls: string) => `<polygon class="${cls}" points="4,4 144,4 144,44 4,44" fill="#f4f4f5" stroke="#d4d4d8" stroke-width="1"></polygon>`,
+];
+interface SvgCase { shape: number; decoys: number; depth: number; change: "stroke" | "stroke-width" | "both"; color: string; width: number }
+function genSvgCase(rng: Rng, decoys: [number, number]): SvgCase {
+  const d = rng.int(decoys[0], decoys[1]);
+  return { shape: rng.int(0, SVG_SHAPES.length - 1), decoys: d, depth: rng.int(0, Math.max(0, Math.min(2, 5 - d))), change: rng.pick(["stroke", "stroke-width", "both"] as const), color: rng.hex(), width: rng.int(2, 6) };
+}
+async function svgFocusProperty(cases: SvgCase[]): Promise<void> {
+  let css = "#ctl:focus-visible{outline:none}";
+  const svgs = cases.map((c, i) => {
+    css += `#c${i}:focus-visible{outline:none} #c${i}:focus-visible .ind{${c.change !== "stroke-width" ? `stroke:${c.color};` : ""}${c.change !== "stroke" ? `stroke-width:${c.width}px;` : ""}}`;
+    let inner = SVG_SHAPES[c.shape]!("ind");
+    for (let d = 0; d < c.depth; d++) inner = `<g>${inner}</g>`;
+    const icon = Array.from({ length: c.decoys }, (_, k) => `<path d="M${2 + k} 2 h2 v2 h-2 Z" fill="#111111"></path>`).join(""); // icon paths before the ring
+    return `<svg width="160" height="52" viewBox="0 0 160 52"><a id="c${i}" href="#c${i}">${icon}${inner}<text x="16" y="30" font-size="14" fill="#111111">svg link ${i}</text></a></svg>`;
+  });
+  const ctl = `<svg width="160" height="52" viewBox="0 0 160 52"><a id="ctl" href="#ctl">${SVG_SHAPES[0]!("x")}<text x="16" y="30" font-size="14" fill="#111111">control</text></a></svg>`;
+  const vs = await verifyHtml(doc(css, svgs.join("") + ctl));
+  if (!hits(vs, "FOCUS_RING_INVISIBLE", "ctl")) throw new Error("control SVG link without indicator not reported");
+  cases.forEach((c, i) => check(!hits(vs, "FOCUS_RING_INVISIBLE", `c${i}`), `SVG link with child ${c.change} indicator reported: ${JSON.stringify(c)}`));
+}
+// The indicator is among the first six shape/g descendants (decoys + wrappers + itself <= 6).
+bugTest("BUG-12", () => forAll({ gen: (rng) => Array.from({ length: 5 }, () => genSvgCase(rng, [0, 5])), shrink: singles }, svgFocusProperty, { ...BROWSER, seed: 1212 }), { timeout: 120_000 });
+// LIVE-03: focusVisualSig reads only the first 6 shape descendants, so a ring after a 6+ path icon is missed.
+bugTest(
+  "LIVE-03",
+  () => forAll({ gen: (rng) => Array.from({ length: 3 }, () => ({ ...genSvgCase(rng, [6, 9]), depth: 0 })), shrink: singles }, svgFocusProperty, { ...BROWSER, seed: 1213 }),
+  { timeout: 120_000, failing: "browser-probe focusVisualSig caps child indicators at 6 (Math.min(childIndicators.length, 6))" }
+);
+
+// BUG-13: a focus indicator drawn by the immediate parent via :has(:focus-visible) is not FOCUS_RING_INVISIBLE.
+bugTest(
+  "BUG-13",
+  async () => {
+    await forAll(
+      {
+        gen: (rng) =>
+          Array.from({ length: 5 }, () => ({
+            wrapper: rng.pick(["label", "div", "span"] as const),
+            type: rng.pick(["text", "checkbox", "radio"] as const),
+            ring: rng.pick(["outline", "box-shadow", "border-color"] as const),
+            color: rng.hex(),
+          })),
+        shrink: singles,
+      },
+      async (cases) => {
+        let css = "#ctl:focus-visible{outline:none} .w{display:inline-flex;gap:8px;padding:10px;border:1px solid #d4d4d8;margin:4px}";
+        const body = cases.map((c, i) => {
+          const rule = c.ring === "outline" ? `outline:2px solid ${c.color}` : c.ring === "box-shadow" ? `box-shadow:0 0 0 3px ${c.color}` : `border-color:${c.color}`;
+          css += `#c${i}:focus-visible{outline:none} .w${i}:has(input:focus-visible){${rule}}`;
+          return `<${c.wrapper} class="w w${i}"><input id="c${i}" type="${c.type}" name="n${i}" aria-label="case ${i}"><span>case ${i}</span></${c.wrapper}>`;
+        });
+        const ctl = `<label class="w"><input id="ctl" type="checkbox" aria-label="control"><span>control</span></label>`;
+        const vs = await verifyHtml(doc(css, body.join("") + ctl));
+        if (!hits(vs, "FOCUS_RING_INVISIBLE", "ctl")) throw new Error("control input without indicator not reported");
+        cases.forEach((c, i) => check(!hits(vs, "FOCUS_RING_INVISIBLE", `c${i}`), `input with parent :has() ${c.ring} ring reported: ${JSON.stringify(c)}`));
+      },
+      { ...BROWSER, seed: 1313 }
+    );
+  },
+  { timeout: 120_000 }
+);
+
+// BUG-14 / LIVE-02: a trigger that navigates or reloads does not abort verify() or hide other widgets' findings.
+const brokenMenu = `<button type="button" id="t1" aria-expanded="false" aria-controls="m1" style="min-height:44px" onclick="var m=document.getElementById('m1');m.hidden=!m.hidden;this.setAttribute('aria-expanded',String(!m.hidden))">Menu</button><div id="m1" role="menu" hidden style="position:absolute;left:2000px;top:10px;width:300px;background:#fff"><button role="menuitem">Item</button></div>`;
+const NAV_JS = {
+  reload: "location.reload()",
+  href: "location.href='/elsewhere'",
+  "async-href": "setTimeout(function(){location.href='/elsewhere'},0)",
+  "async-reload": "setTimeout(function(){location.reload()},30)",
+} as const;
+type NavMode = keyof typeof NAV_JS;
+async function navigationProperty({ navs, menuFirst }: { navs: NavMode[]; menuFirst: boolean }, requireFinding = true): Promise<void> {
+  const solo = await verifyHtml(doc("", brokenMenu)); // control on the same tree: the menu alone is reported
+  if (!hits(solo, "VIEWPORT_CLIPPING", "m1")) throw new Error("control: off-screen menu alone not reported");
+  const triggers = navs.map((m, i) => `<button type="button" aria-haspopup="menu" aria-expanded="false" style="min-height:44px" onclick="${NAV_JS[m]}">nav ${i}</button>`).join("");
+  const vs = await mustNotThrow(`verify() with ${navs.join(",")} triggers`, () => verifyHtml(doc("", menuFirst ? brokenMenu + triggers : triggers + brokenMenu)));
+  if (requireFinding) check(hits(vs, "VIEWPORT_CLIPPING", "m1"), `menu finding lost with ${navs.join(",")} triggers (${menuFirst ? "menu first" : "menu last"})`);
+}
+bugTest(
+  "BUG-14",
+  () =>
+    forAll(
+      { gen: (rng) => ({ navs: Array.from({ length: rng.int(1, 2) }, () => rng.pick(["reload", "href"] as NavMode[])), menuFirst: rng.bool() }), shrink: (v) => (v.navs.length > 1 ? v.navs.map((n) => ({ ...v, navs: [n] })) : []) },
+      // The fix's claim: verify() survives the navigation (pre-fix it threw). Keeping the other widget's finding
+      // under a synchronous navigation is intermittent on the current tree (LIVE-04, run only by red-green).
+      (v) => navigationProperty(v, false),
+      { ...BROWSER, seed: 1414 }
+    ),
+  { timeout: 120_000 }
+);
+// LIVE-04: intermittent. A synchronous href/reload trigger sometimes drops the menu's finding on the current tree
+// (3 of 12 combined-suite runs, 0 of 11 solo runs, on a loaded machine). Not in the default suite: a flaky
+// test.failing would fail it at random. red-green.ts runs it with KIKU_PBT_REPORT set.
+if (process.env.KIKU_PBT_REPORT) {
+  bugTest("LIVE-04", () => forAll({ gen: (rng) => ({ navs: [rng.pick(["reload", "href"] as NavMode[])], menuFirst: rng.bool() }) }, (v) => navigationProperty(v), { runs: 8, seed: 1416 }), { timeout: 240_000 });
+}
+bugTest(
+  "LIVE-02",
+  () =>
+    forAll(
+      { gen: (rng) => ({ navs: [rng.pick(["async-href", "async-reload"] as NavMode[])], menuFirst: false }) },
+      navigationProperty,
+      { ...BROWSER, seed: 1415 }
+    ),
+  { timeout: 120_000, failing: "oracle.ts ensureProbeAndUrl runs once right after the click; a navigation that lands later drops the remaining widgets silently" }
+);
+
+// BUG-15: text that overflows a box with overflow: visible is not TEXT_OVERFLOW_CLIP.
+bugTest(
+  "BUG-15",
+  () =>
+    forAll(
+      {
+        gen: (rng) => Array.from({ length: 5 }, () => ({ w: rng.int(40, 160), h: rng.int(12, 40), words: rng.int(6, 20), nowrap: rng.bool(), axis: rng.pick(["overflow", "overflow-x", "overflow-y"] as const) })),
+        shrink: singles,
+      },
+      async (cases) => {
+        const box = (id: string, c: (typeof cases)[number], ov: string) =>
+          `<div style="margin:0 0 80px"><div id="${id}" style="width:${c.w}px;height:${c.h}px;${c.axis}:${ov};${c.nowrap ? "white-space:nowrap;" : ""}font-size:16px">${"overflowing words ".repeat(c.words)}</div></div>`;
+        const body = cases.map((c, i) => box(`c${i}`, c, "visible")).join("") + box("ctl", { ...cases[0]!, axis: "overflow" }, "hidden");
+        const vs = await verifyHtml(doc("", body));
+        if (!hits(vs, "TEXT_OVERFLOW_CLIP", "ctl")) throw new Error("control overflow:hidden box not reported");
+        cases.forEach((c, i) => check(!hits(vs, "TEXT_OVERFLOW_CLIP", `c${i}`), `overflow:visible box reported: ${JSON.stringify(c)}`));
+      },
+      { ...BROWSER, seed: 1515 }
+    ),
+  { timeout: 120_000 }
+);
+
+// BUG-16: clipped text inside an aria-hidden="true" subtree is not TEXT_OVERFLOW_CLIP.
+bugTest(
+  "BUG-16",
+  () =>
+    forAll(
+      { gen: (rng) => Array.from({ length: 5 }, () => ({ w: rng.int(40, 120), depth: rng.int(0, 2), words: rng.int(4, 12) })), shrink: singles },
+      async (cases) => {
+        const clipped = (id: string, c: (typeof cases)[number]) => `<div id="${id}" style="width:${c.w}px;height:20px;overflow:hidden;white-space:nowrap;font-size:16px">${"ticker ¥12,000 ".repeat(c.words)}</div>`;
+        const body = cases
+          .map((c, i) => {
+            if (c.depth === 0) return clipped(`c${i}`, c).replace("<div ", '<div aria-hidden="true" ');
+            let inner = clipped(`c${i}`, c);
+            for (let d = 0; d < c.depth; d++) inner = `<div${d === c.depth - 1 ? ' aria-hidden="true"' : ""}>${inner}</div>`;
+            return `<div style="margin-bottom:40px">${inner}</div>`;
+          })
+          .join("") + clipped("ctl", cases[0]!);
+        const vs = await verifyHtml(doc("", body));
+        if (!hits(vs, "TEXT_OVERFLOW_CLIP", "ctl")) throw new Error("control clipped text without aria-hidden not reported");
+        cases.forEach((c, i) => check(!hits(vs, "TEXT_OVERFLOW_CLIP", `c${i}`), `aria-hidden clipped text reported: ${JSON.stringify(c)}`));
+      },
+      { ...BROWSER, seed: 1616 }
+    ),
+  { timeout: 120_000 }
+);
+
+// BUG-17: a <summary> inside a closed outer <details> is not visible, so it is never checked for contrast.
+bugTest(
+  "BUG-17",
+  () =>
+    forAll(
+      { gen: (rng) => Array.from({ length: 6 }, () => Array.from({ length: rng.int(2, 3) }, () => rng.bool())), shrink: singles },
+      async (chains) => {
+        // chain[k] = open flag of the k-th <details>, outermost first; the low-contrast text is the innermost <summary>.
+        // Only the initial state counts: the oracle legitimately reports it again after clicking a disclosure open.
+        const body = chains
+          .map((open, i) => {
+            let inner = `<summary id="c${i}" style="color:#bbbbbb">nested summary ${i}</summary><p>body</p>`;
+            for (let k = open.length - 1; k >= 0; k--) {
+              inner = `<details${open[k] ? " open" : ""}>${k === open.length - 1 ? inner : `<summary>outer ${i}.${k}</summary><div>${inner}</div>`}</details>`;
+            }
+            return inner;
+          })
+          .join("");
+        const vs = await verifyHtml(doc("", body + `<p id="ctl" style="color:#bbbbbb">control</p>`));
+        if (!hits(vs, "COMPUTED_CONTRAST_FAIL", "ctl")) throw new Error("control low-contrast text not reported");
+        chains.forEach((open, i) => {
+          const visible = open.slice(0, -1).every(Boolean);
+          check(hits(vs, "COMPUTED_CONTRAST_FAIL", `c${i}`, true) === visible, `summary under details chain ${JSON.stringify(open)}: visible=${visible} but reported=${!visible}`);
+        });
+      },
+      { ...BROWSER, seed: 1717 }
+    ),
+  { timeout: 120_000 }
+);
+
+// ---------------------------------------------------------------------------
+// 285086a: static-check and theme-CSS fixes (pre-fix tree ed98b71)
+// ---------------------------------------------------------------------------
+function diagsFor(contract: unknown, jsx: string, code: string): string[] {
+  const src = `declare function cn(...a: unknown[]): string;\ndeclare function buttonVariants(o: Record<string, string>): string;\ndeclare const styles: Record<string, string>;\nexport function C({ className, style, ok }: { className: string; style: Record<string, string>; ok: boolean }) { return (${jsx}); }`;
+  return staticDiags(contract, src, code);
+}
+async function contractFromThemeCss(css: string): Promise<any> {
+  const dir = mkdtempSync(join(tmpdir(), "kiku-bugreg-"));
+  try {
+    writeFileSync(join(dir, "theme.css"), css);
+    return await fn("parseContractBoundary")({ themeCssPath: join(dir, "theme.css") });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const LAYOUT_ON_INLINE = ["justify-between", "justify-center", "items-center", "gap-2", "gap-4"];
+
+bugTest("BUG-22", async () => {
+  const contract = await minimalContract();
+  const opaque = ['buttonVariants({ variant: "outline" })', "className", "styles.button", 'styles["button"]'];
+  await forAll(
+    { gen: (rng) => ({ src: rng.pick(opaque), layout: rng.pick(LAYOUT_ON_INLINE), tag: rng.pick(["a", "span", "label"]) }) },
+    ({ src, layout, tag }) => {
+      const el = (cls: string) => `<div className="block"><${tag} className={${cls}}>x</${tag}></div>`;
+      control(diagsFor(contract, el(`cn("${layout}")`), "INVALID_CSS_INERT_PROP").length > 0, `control: ${layout} on a plain <${tag}> is not reported`);
+      const d = diagsFor(contract, el(`cn(${src}, "${layout}")`), "INVALID_CSS_INERT_PROP");
+      check(d.length === 0, `cn(${src}, "${layout}") on <${tag}> reported: ${d[0]}`);
+    },
+    { runs: 40, seed: 2222 }
+  );
+});
+
+bugTest("BUG-23", async () => {
+  const contract: any = await minimalContract();
+  const styles = ["style", "{ ...style }", '{ ...style, color: "red" }'];
+  await forAll(
+    { gen: (rng) => ({ style: rng.pick(styles), cls: rng.bool() ? `layer-${rng.pick(contract.layers.order as string[])}` : rng.pick(["z-10", "z-50", "top-0", "inset-0"]) }) },
+    ({ style, cls }) => {
+      control(diagsFor(contract, `<div className="block"><div className="${cls}">x</div></div>`, "INVALID_CSS_INERT_PROP").length > 0, `control: ${cls} without style is not reported`);
+      const d = diagsFor(contract, `<div className="block"><div style={${style}} className="${cls}">x</div></div>`, "INVALID_CSS_INERT_PROP");
+      check(d.length === 0, `style={${style}} + ${cls} reported: ${d[0]}`);
+    },
+    { runs: 40, seed: 2323 }
+  );
+});
+
+bugTest("BUG-24", async () => {
+  const contract = await minimalContract();
+  await forAll(
+    { gen: (rng) => ({ n: rng.int(1, 6), sizing: rng.pick(["w-24", "h-6", "mt-1", "mb-2", "my-1", "w-8", "h-11"]) }) },
+    ({ n, sizing }) => {
+      control(diagsFor(contract, `<div className="block"><span className="${sizing}">x</span></div>`, "INVALID_CSS_INERT_PROP").length > 0, `control: ${sizing} on inline <span> is not reported`);
+      const d = diagsFor(contract, `<div className="block"><span className="line-clamp-${n} ${sizing}">x</span></div>`, "INVALID_CSS_INERT_PROP");
+      check(d.length === 0, `line-clamp-${n} ${sizing} on <span> reported: ${d[0]}`);
+    },
+    { runs: 40, seed: 2424 }
+  );
+});
+
+bugTest("BUG-25", async () => {
+  const contract = await minimalContract();
+  const vals = ["normal", "center", "start", "end", "between", "around", "evenly", "baseline", "stretch"];
+  await forAll(
+    { gen: (rng) => ({ v: rng.pick(vals), tag: rng.pick(["div", "summary", "section", "p"]) }) },
+    ({ v, tag }) => {
+      control(diagsFor(contract, `<div className="block"><${tag} className="justify-center">x</${tag}></div>`, "INVALID_CSS_INERT_PROP").length > 0, `control: justify-center on block <${tag}> is not reported`);
+      const d = diagsFor(contract, `<div className="block"><${tag} className="content-${v}">x</${tag}></div>`, "INVALID_CSS_INERT_PROP");
+      check(d.length === 0, `content-${v} on block <${tag}> reported: ${d[0]}`);
+    },
+    { runs: 40, seed: 2525 }
+  );
+});
+
+bugTest("BUG-26", async () => {
+  await forAll(
+    { gen: (rng) => ({ name: `t${rng.ident(2, 6)}`, px: rng.int(10, 48), color: rng.pick(["text-ink-primary", "text-gray-400", "text-white"]) }) },
+    async ({ name, px, color }) => {
+      const contract = await contractFromThemeCss(`@theme { --text-${name}: ${px}px; --color-surface-canvas: #ffffff; --color-ink-primary: #111111; }`);
+      control(diagsFor(contract, `<p className="text-red-500 text-blue-500">x</p>`, "CONFLICTING_UTILITY").length > 0, "two text colors are not CONFLICTING_UTILITY");
+      const d = diagsFor(contract, `<p className="text-${name} ${color}">x</p>`, "CONFLICTING_UTILITY");
+      check(d.length === 0, `typeScale text-${name} with ${color} reported: ${d[0]}`);
+    },
+    { runs: 25, seed: 2626 }
+  );
+});
+
+bugTest("BUG-27", async () => {
+  const MODS = ["inline", "static", "reference", "default"];
+  await forAll(
+    {
+      gen: (rng) => ({ mods: Array.from({ length: rng.int(1, 3) }, () => rng.pick(MODS)), name: `t${rng.ident(2, 6)}`, px: rng.int(10, 48) }),
+      shrink: (v) => (v.mods.length > 1 ? v.mods.map((m) => ({ ...v, mods: [m] })) : []),
+    },
+    async ({ mods, name, px }) => {
+      const c = await contractFromThemeCss(`@theme { --text-ctl: 13px; }\n@theme ${mods.join(" ")} { --text-${name}: ${px}px; }`);
+      control(c.visual.typeScale["ctl"]?.fontSizePx === 13, "plain @theme block not parsed"); // fixture is valid on this tree
+      check(c.visual.typeScale[name]?.fontSizePx === px, `@theme ${mods.join(" ")} { --text-${name}: ${px}px } -> ${JSON.stringify(c.visual.typeScale[name])}`);
+    },
+    { runs: 25, seed: 2727 }
+  );
+});
+
+bugTest("BUG-28", async () => {
+  await forAll(
+    { gen: (rng) => ({ name: `t${rng.ident(2, 6)}`, px: rng.int(10, 48), sub: rng.pick(["line-height", "letter-spacing", "font-weight"]) }) },
+    async ({ name, px, sub }) => {
+      const c = await contractFromThemeCss(`@theme { --text-${name}: ${px}px; --text-${name}--${sub}: 1.5; }`);
+      check(c.visual.typeScale[name]?.fontSizePx === px, `--text-${name} lost`);
+      check(c.visual.typeScale[`${name}--${sub}`] === undefined, `--text-${name}--${sub} became a type scale entry`);
+    },
+    { runs: 25, seed: 2828 }
+  );
+});
+
+bugTest("BUG-29", async () => {
+  await forAll(
+    { gen: (rng) => ({ hex: `#${rng.int(0xe0, 0xff).toString(16)}${rng.int(0xe0, 0xff).toString(16)}${rng.int(0xe0, 0xff).toString(16)}`, palette: `p${rng.ident(2, 6)}`, selfRef: rng.bool(), selfFirst: rng.bool() }) },
+    async ({ hex, palette, selfRef, selfFirst }) => {
+      const selfBlock = selfRef ? "@theme inline reference { --color-background: var(--color-background); }\n" : "";
+      const root = `:root { --${palette}: ${hex}; --color-background: var(--${palette}); --color-foreground: #111111; }\n`;
+      const ctl = await contractFromThemeCss(`:root { --color-background: ${hex}; --color-foreground: #111111; }`);
+      control(ctl.visual.surfaces["canvas"]?.["light"]?.raw === hex, "a concrete --color-background is not imported");
+      const c = await mustNotThrow("parseContractBoundary with a var() color alias", () => contractFromThemeCss(selfFirst ? selfBlock + root : root + selfBlock));
+      const got = c.visual.surfaces["canvas"]?.["light"]?.raw;
+      check(got === hex, `--color-background: var(--${palette}) with --${palette}: ${hex} imported as ${got}`);
+    },
+    { runs: 30, seed: 2929 }
+  );
+});
+
+// ---------------------------------------------------------------------------
+// ed98b71: static-check false positives (pre-fix tree 3fee5a4). Each family: the generated snippet gets no
+// diagnostic of `code`, and a control snippet on the same tree does.
+// ---------------------------------------------------------------------------
+function staticFamily(id: string, seed: number, code: string, gen: (rng: Rng) => { jsx: string; ctl: string }): void {
+  bugTest(id, async () => {
+    const contract = await minimalContract();
+    await forAll(
+      { gen },
+      ({ jsx, ctl }) => {
+        control(diagsFor(contract, ctl, code).length > 0, `${code} not reported for ${ctl}`);
+        const d = diagsFor(contract, jsx, code);
+        check(d.length === 0, `${jsx} -> ${d[0]}`);
+      },
+      { runs: 40, seed }
+    );
+  });
+}
+const INLINE_TAGS = ["span", "label", "a", "em", "strong", "small"];
+const SIZING = ["w-4", "h-6", "mt-2", "mb-1", "w-24", "h-3"];
+const wrap = (parent: string, tag: string, cls: string) => `<div className="${parent}"><${tag} className="${cls}">x</${tag}></div>`;
+
+staticFamily("BUG-30", 3030, "INVALID_CSS_INERT_PROP", (rng) => {
+  const [t, u] = [rng.pick(INLINE_TAGS), rng.pick(SIZING)];
+  return { jsx: wrap(rng.pick(["flex", "inline-flex", "grid", "inline-grid"]), t, u), ctl: wrap("block", t, u) };
+});
+staticFamily("BUG-31", 3131, "CONFLICTING_UTILITY", (rng) => {
+  const [a, b] = rng.pick([["block", "hidden"], ["flex", "hidden"], ["text-red-500", "text-blue-500"], ["p-2", "p-4"], ["bg-gray-900", "bg-white"]] as const);
+  const form = rng.int(0, 3);
+  const cls =
+    form === 0 ? `{ok ? "${a}" : "${b}"}` : form === 1 ? `{\`m-1 \${ok ? "${a}" : "${b}"}\`}` : form === 2 ? `{cn("${a}", ok && "${b}")}` : `{cn({ "${a}": ok, "${b}": !ok })}`;
+  return { jsx: `<div className=${cls}>x</div>`, ctl: `<div className="${a} ${b}">x</div>` };
+});
+staticFamily("BUG-32", 3232, "CONFLICTING_UTILITY", (rng) => {
+  const color = rng.pick(["bg-gray-900", "bg-red-500", "bg-white"]);
+  const other = rng.pick(["bg-cover", "bg-contain", "bg-auto", "bg-center", "bg-top", "bg-no-repeat", "bg-repeat-x", "bg-fixed", "bg-clip-text", "bg-origin-border", "bg-linear-to-r", "bg-radial-[at_50%]", "bg-blend-multiply"]);
+  return { jsx: `<div className="${color} ${other}">x</div>`, ctl: `<div className="${color} bg-blue-500">x</div>` };
+});
+staticFamily("BUG-33", 3333, "CONFLICTING_UTILITY", (rng) => {
+  const color = rng.pick(["text-gray-400", "text-white", "text-red-500"]);
+  const other = rng.pick(["text-ellipsis", "text-clip", "text-5xl", "text-6xl", "text-7xl", "text-8xl", "text-9xl", `text-[${rng.int(8, 40)}px]`, "text-[clamp(1rem,2vw,2rem)]"]);
+  return { jsx: `<p className="${color} ${other}">x</p>`, ctl: `<p className="${color} text-blue-500">x</p>` };
+});
+staticFamily("BUG-34", 3434, "CONFLICTING_UTILITY", (rng) => {
+  const dirs = rng.shuffle(["tl", "tr", "bl", "br", "ss", "se", "es", "ee"]);
+  const size = () => rng.pick(["sm", "md", "lg", "xl", "none"]);
+  return { jsx: `<div className="rounded-${dirs[0]}-${size()} rounded-${dirs[1]}-${size()}">x</div>`, ctl: `<div className="rounded-${dirs[0]}-sm rounded-${dirs[0]}-lg">x</div>` };
+});
+staticFamily("BUG-35", 3535, "INVALID_CSS_INERT_PROP", (rng) => {
+  const [child, mode, u, t] = [rng.pick(["article", "li", "section", "div"]), rng.pick(["flex", "grid"]), rng.pick(SIZING), rng.pick(INLINE_TAGS)];
+  const sel = rng.bool() ? child : "*";
+  const inner = `<${child}><${t} className="${u}">x</${t}></${child}>`;
+  return { jsx: `<div className="[&>${sel}]:${mode}">${inner}</div>`, ctl: `<div className="block">${inner}</div>` };
+});
+staticFamily("BUG-36", 3636, "INVALID_CSS_INERT_PROP", (rng) => {
+  const [t, u] = [rng.pick(INLINE_TAGS), rng.pick(["w-3", "h-3", "w-24", "h-6"])];
+  return { jsx: wrap("relative", t, `${rng.pick(["absolute", "fixed", "float-left", "float-right"])} ${u}`), ctl: wrap("relative", t, u) };
+});
+staticFamily("BUG-37", 3737, "INVALID_CSS_INERT_PROP", (rng) => {
+  const cls = rng.pick(["z-10", "z-50", "z-[5]", "layer-modal", "layer-popover"]);
+  return { jsx: wrap(rng.pick(["flex", "grid", "inline-flex"]), "div", cls), ctl: wrap("block", "div", cls) };
+});
+staticFamily("BUG-38", 3838, "INVALID_CSS_INERT_PROP", (rng) => {
+  const kind = rng.int(0, 2);
+  if (kind === 0) {
+    const [t, u] = [rng.pick(INLINE_TAGS), rng.pick(SIZING)];
+    const v = rng.pick(["block", "flex", "grid", "inline-block"]);
+    return { jsx: `<div className="block"><${t} style={{ display: "${v}" }} className="${u}">x</${t}></div>`, ctl: wrap("block", t, u) };
+  }
+  const cls = rng.pick(["z-10", "layer-modal", "top-0", "inset-0"]);
+  const pos = rng.pick(["relative", "absolute", "fixed", "sticky"]);
+  return { jsx: `<div className="block"><div style={{ position: "${pos}" }} className="${cls}">x</div></div>`, ctl: wrap("block", "div", cls) };
+});
+staticFamily("BUG-39", 3939, "INVALID_CSS_INERT_PROP", (rng) => {
+  const [t, u] = [rng.pick(INLINE_TAGS), rng.pick(SIZING)];
+  const parent = rng.pick(["md:flex", "sm:grid", "lg:inline-flex"]);
+  return { jsx: wrap(parent, t, u), ctl: wrap("block", t, u) };
+});
+staticFamily("BUG-40", 4040, "INVALID_CSS_INERT_PROP", (rng) => {
+  const [t, u] = [rng.pick(INLINE_TAGS), rng.pick(SIZING)];
+  return { jsx: `<${t} className="${u}">x</${t}>`, ctl: wrap("block", t, u) }; // jsx is the root of an exported component
+});
+
+// BUG-41: dev instrumentation adds data-kiku-src to intrinsic elements only.
+bugTest("BUG-41", async () => {
+  const transform = fn("transformSource");
+  const contract = await minimalContract();
+  const comps = ["React.Fragment", "Ctx.Provider", "Card", "Layout", "motion.div"];
+  const intrinsic = ["div", "span", "section", "p", "ul", "li"];
+  await forAll(
+    {
+      gen: (rng) => {
+        const tags = Array.from({ length: rng.int(2, 6) }, () => (rng.bool() ? rng.pick(comps) : rng.pick(intrinsic)));
+        return tags;
+      },
+      shrink: (xs) => shrinkArray(xs),
+    },
+    (tags) => {
+      let jsx = "x";
+      for (const t of [...tags].reverse()) jsx = `<${t}>${jsx}</${t}>`;
+      const src = `import React from "react";\ndeclare const Ctx: any, Card: any, Layout: any, motion: any;\nexport function C() { return (<div>${jsx}</div>); }`;
+      const out = transform(src, "/virtual/C.tsx", contract, { devInstrumentation: true, cwd: "/virtual" }).code as string;
+      control(out.includes("<div data-kiku-src="), "root <div> got no data-kiku-src");
+      for (const t of new Set(tags)) {
+        const has = out.includes(`<${t} data-kiku-src=`);
+        check(has === intrinsic.includes(t), `<${t}> ${has ? "got" : "did not get"} data-kiku-src`);
+      }
+    },
+    { runs: 40, seed: 4141 }
+  );
+});
+
+// BUG-46 (318503b): text-align / text-wrap utilities are their own groups, never conflicting with a text color.
+staticFamily("BUG-46", 4646, "CONFLICTING_UTILITY", (rng) => {
+  const color = rng.pick(["text-ink-primary", "text-gray-400", "text-red-500"]);
+  const other = rng.pick(["text-left", "text-center", "text-right", "text-start", "text-end", "text-wrap", "text-balance", "text-pretty", "text-nowrap"]);
+  return { jsx: `<p className="${other} ${color}">x</p>`, ctl: `<p className="text-left text-center ${color}">x</p>` }; // two alignments conflict on every tree
+});
+
+// ---------------------------------------------------------------------------
+// ed98b71 / ecd7cbf browser rows
+// ---------------------------------------------------------------------------
+function oklchLinear(L: number, C: number, H: number): [number, number, number] {
+  const h = (H * Math.PI) / 180;
+  const [a, b] = [C * Math.cos(h), C * Math.sin(h)];
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
+}
+// BUG-42: oklch() computed colors are decoded: text is reported iff its exact ratio on white is below 4.5.
+bugTest(
+  "BUG-42",
+  () =>
+    forAll(
+      {
+        gen: (rng) => {
+          const cases: { css: string; ratio: number }[] = [];
+          while (cases.length < 6) {
+            const [L, C, H] = [Number(rng.float(0.2, 0.9).toFixed(3)), Number(rng.float(0, 0.2).toFixed(3)), Number(rng.float(0, 360).toFixed(2))];
+            const lin = oklchLinear(L, C, H);
+            if (lin.some((x) => x < 0.001 || x > 0.999)) continue; // in gamut only
+            const ratio = 1.05 / (0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2] + 0.05);
+            if (ratio > 4.0 && ratio < 5.2) continue; // stay clear of the threshold
+            cases.push({ css: `oklch(${L} ${C} ${H})`, ratio: Number(ratio.toFixed(3)) });
+          }
+          return cases;
+        },
+        shrink: singles,
+      },
+      async (cases) => {
+        const body = cases.map((c, i) => `<p id="c${i}" style="color:${c.css};font-size:16px">oklch text ${i}</p>`).join("") + `<p id="ctl" style="color:#bbbbbb">control</p>`;
+        const vs = await verifyHtml(doc("", body));
+        if (!hits(vs, "COMPUTED_CONTRAST_FAIL", "ctl")) throw new Error("control #bbb text not reported");
+        cases.forEach((c, i) => check(hits(vs, "COMPUTED_CONTRAST_FAIL", `c${i}`) === c.ratio < 4.5, `${c.css} (exact ${c.ratio}) reported=${hits(vs, "COMPUTED_CONTRAST_FAIL", `c${i}`)}`));
+      },
+      { ...BROWSER, seed: 4242 }
+    ),
+  { timeout: 120_000 }
+);
+
+// BUG-43: text clipped by -webkit-line-clamp or overflow:hidden does not ELEMENT_OVERLAP the next block.
+bugTest(
+  "BUG-43",
+  () =>
+    forAll(
+      { gen: (rng) => Array.from({ length: 4 }, () => ({ clamp: rng.bool(), lines: rng.int(1, 3), w: rng.int(160, 320), words: rng.int(30, 60), gap: rng.int(0, 8) })), shrink: singles },
+      async (cases) => {
+        const body = cases
+          .map((c, i) => {
+            const clip = c.clamp ? `display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${c.lines};overflow:hidden;` : `height:${Math.round(c.lines * 19.6)}px;overflow:hidden;`;
+            return `<div style="border:1px solid #e4e4e7;padding:12px;margin:12px 0"><p id="c${i}" style="${clip}font-size:14px;line-height:1.4;max-width:${c.w}px;margin:0">${"clamped words ".repeat(c.words)}</p><p id="n${i}" style="margin:${c.gap}px 0 0;font-size:14px">next block ${i}</p></div>`;
+          })
+          .join("");
+        const ctl = `<div style="position:relative;height:40px"><span id="ctl" style="position:absolute;left:0;top:0;font-size:16px">overlap control A</span><span style="position:absolute;left:4px;top:2px;font-size:16px">overlap control B</span></div>`;
+        const vs = await verifyHtml(doc("", body + ctl));
+        if (!vs.some((v) => v.code === "ELEMENT_OVERLAP" && JSON.stringify(v).includes("overlap control"))) throw new Error("control overlapping spans not reported");
+        cases.forEach((c, i) => check(!hits(vs, "ELEMENT_OVERLAP", `c${i}`) && !hits(vs, "ELEMENT_OVERLAP", `n${i}`), `clipped text overlaps next block: ${JSON.stringify(c)}`));
+      },
+      { ...BROWSER, seed: 4343 }
+    ),
+  { timeout: 120_000 }
+);
+
+// BUG-44: an in-flow <details> opened below the fold or under a fixed banner is not VIEWPORT_CLIPPING / OVERLAY_OCCLUDED.
+bugTest(
+  "BUG-44",
+  () =>
+    forAll(
+      { gen: (rng) => ({ spacer: rng.int(480, 760), lines: rng.int(2, 8), banner: rng.pick([0, 40, 56]), card: rng.bool() }) },
+      async (c) => {
+        const banner = c.banner ? `<div style="position:fixed;bottom:0;left:0;right:0;height:${c.banner}px;background:#f4f4f5;color:#111111;padding:8px">banner</div>` : "";
+        const details = `<details id="d0"${c.card ? ' style="border:1px solid #e4e4e7;border-radius:12px;padding:16px"' : ""}><summary style="min-height:44px;cursor:pointer">FAQ question</summary><div>${Array.from({ length: c.lines }, (_, k) => `<p>answer line ${k}</p>`).join("")}<a href="#top" style="display:inline-block;padding:4px 12px">Browse</a></div></details>`;
+        const vs = await verifyHtml(doc("", brokenMenu + `<div style="height:${c.spacer}px"></div>${details}${banner}`));
+        if (!hits(vs, "VIEWPORT_CLIPPING", "m1")) throw new Error("control off-screen menu not reported");
+        const bad = vs.filter((v) => (v.code === "VIEWPORT_CLIPPING" || v.code === "OVERLAY_OCCLUDED") && !String(v.target?.selector).startsWith("#m1") && !String(v.target?.selector).startsWith("#t1"));
+        check(bad.length === 0, `in-flow details reported ${bad.map((v) => `${v.code}@${v.target?.selector}`).join(",")}`);
+      },
+      { runs: 4, seed: 4444 }
+    ),
+  { timeout: 120_000 }
+);
+
+// BUG-45: buttons, badges and pill links inside cards do not count as nested cards (DEEP_CARD_NESTING).
+bugTest(
+  "BUG-45",
+  () =>
+    forAll(
+      { gen: (rng) => Array.from({ length: 3 }, () => ({ kind: rng.pick(["button", "a", "span"] as const), radius: rng.pick(["9999px", "999px", "16px"]), pad: `${rng.int(2, 8)}px ${rng.int(8, 16)}px` })), shrink: singles },
+      async (pills) => {
+        const card = (inner: string, id = "") => `<div${id ? ` id="${id}"` : ""} style="border:1px solid #e4e4e7;border-radius:12px;padding:16px;margin:8px;background:#ffffff">${inner}</div>`;
+        const pill = (p: (typeof pills)[number], i: number) => {
+          const st = `display:inline-block;border:1px solid #d4d4d8;border-radius:${p.radius};padding:${p.pad};font-size:14px;color:#111111;background:#ffffff;min-height:24px`;
+          return p.kind === "button" ? `<button id="c${i}" type="button" style="${st}">pill ${i}</button>` : p.kind === "a" ? `<a id="c${i}" href="#x" style="${st}">pill ${i}</a>` : `<span id="c${i}" style="${st}">pill ${i}</span>`;
+        };
+        const good = card(card(`<p>inner card</p>${pills.map(pill).join(" ")}`));
+        const ctl = card(card(card("<p>three deep</p>", "ctl")));
+        const vs = await verifyHtml(doc("", good + ctl));
+        if (!vs.some((v) => v.code === "DEEP_CARD_NESTING")) throw new Error("control: three nested cards not reported");
+        pills.forEach((p, i) => check(!hits(vs, "DEEP_CARD_NESTING", `c${i}`), `pill ${JSON.stringify(p)} counted as a nested card`));
+      },
+      { ...BROWSER, seed: 4545 }
+    ),
+  { timeout: 120_000 }
+);
+
+// BUG-47 (ecd7cbf): getMenuHighlightState follows data-highlighted, so a menu whose ArrowDown moves the highlight
+// is never KEYBOARD_NAV_BROKEN, even when another item carries a static aria-selected / data-active.
+// The highlight moves by data-highlighted alone (focus stays on the trigger, no aria-activedescendant).
+const menuJs = (arrow: boolean) =>
+  `<script>document.addEventListener('click',function(e){var t=e.target.closest('[aria-haspopup=menu]');if(!t)return;var m=document.getElementById(t.getAttribute('aria-controls'));m.hidden=!m.hidden;t.setAttribute('aria-expanded',String(!m.hidden));if(!m.hidden){var f=m.querySelector('[data-init]')||m.querySelector('[role=menuitem]');f.setAttribute('data-highlighted','');}});` +
+  (arrow ? `document.addEventListener('keydown',function(e){if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return;var m=document.querySelector('[role=menu]:not([hidden])');if(!m)return;var it=[].slice.call(m.querySelectorAll('[role=menuitem]'));var i=it.findIndex(function(x){return x.hasAttribute('data-highlighted')});it.forEach(function(x){x.removeAttribute('data-highlighted')});var n=it[(i+(e.key==='ArrowDown'?1:it.length-1))%it.length];n.setAttribute('data-highlighted','');e.preventDefault();});` : "") +
+  `document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;document.querySelectorAll('[role=menu]').forEach(function(m){if(!m.hidden){m.hidden=true;var t=document.querySelector('[aria-controls='+m.id+']');t.setAttribute('aria-expanded','false');t.focus();}});});</script>`;
+bugTest(
+  "BUG-47",
+  async () => {
+    const menu = (id: string, items: number, init: number, staticAt: number, attr: string) =>
+      `<button type="button" id="t${id}" aria-haspopup="menu" aria-expanded="false" aria-controls="${id}" style="min-height:44px">Menu ${id}</button><div id="${id}" role="menu" hidden style="background:#ffffff;border:1px solid #e4e4e7;width:220px">` +
+      Array.from({ length: items }, (_, k) => `<button type="button" role="menuitem" tabindex="-1" ${k === staticAt ? attr : ""} ${k === init ? "data-init" : ""} style="display:block;min-height:44px;width:100%">item ${k}</button>`).join("") +
+      `</div>`;
+    const solo = await verifyHtml(doc("", menu("mctl", 3, 0, -1, "")).replace("</main>", `</main>${menuJs(false)}`));
+    if (!vs0(solo)) throw new Error("control: a menu without ArrowDown handling is not KEYBOARD_NAV_BROKEN");
+    await forAll(
+      {
+        gen: (rng) => {
+          const items = rng.int(3, 6);
+          return { items, init: rng.int(0, items - 2), staticAt: rng.int(0, items - 1), attr: rng.pick(['aria-selected="true"', "data-active"]) };
+        },
+      },
+      async (c) => {
+        const vs = await verifyHtml(doc("", menu("m2", c.items, c.init, c.staticAt, c.attr)).replace("</main>", `</main>${menuJs(true)}`));
+        check(!vs0(vs), `menu ${JSON.stringify(c)} reported KEYBOARD_NAV_BROKEN`);
+      },
+      { runs: 6, seed: 4747 }
+    );
+  },
+  // Regressed: d0333f1 passes this property; the 7b994a0 rewrite went back to one combined querySelector.
+  { timeout: 180_000, failing: "browser-probe getMenuHighlightState picks the first of [data-highlighted], [data-active], [aria-selected] in DOM order" }
+);
+const vs0 = (vs: any[]) => vs.some((v) => v.code === "KEYBOARD_NAV_BROKEN");
+
+// BUG-48 (ed98b71): the Vite plugin resolves virtual:kiku.css with any query suffix (?inline, ?url, ?direct, ...).
+bugTest("BUG-48", async () => {
+  const plugin = fn("kikuVitePlugin")({});
+  const id = need<string>(K, "VIRTUAL_CSS_ID");
+  const resolved = need<string>(K, "RESOLVED_VIRTUAL_CSS_ID");
+  control(plugin.resolveId(id) === resolved, `plain ${id} does not resolve`);
+  await forAll(
+    { gen: (rng) => `${rng.pick(["inline", "url", "direct", "raw", "used", "t"])}${rng.bool() ? `=${rng.int(0, 99)}` : ""}${rng.bool() ? `&${rng.ident(1, 5)}` : ""}` },
+    (query) => {
+      const r = plugin.resolveId(`${id}?${query}`);
+      check(r === resolved, `resolveId("${id}?${query}") -> ${JSON.stringify(r)}`);
+    },
+    { runs: 40, seed: 4848 }
+  );
+});
