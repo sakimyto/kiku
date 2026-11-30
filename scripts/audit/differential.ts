@@ -14,7 +14,7 @@ import {
 import { DEFAULT_INTENDED, INTENDED_IDS, classify, setEnabledIntended, type IntendedId, type Verdict } from "./diff-intended.ts";
 import { valueSuites } from "./diff-suite-values.ts";
 import { behaviorSuites } from "./diff-suite-behavior.ts";
-import { browserSuites, elementsSelfCheck } from "./diff-suite-browser.ts";
+import { browserSuites, elementsSelfCheck, navigationSelfCheckValues } from "./diff-suite-browser.ts";
 
 const argv = process.argv.slice(2);
 const flag = (name: string) => argv.includes(`--${name}`);
@@ -324,6 +324,26 @@ if (SELF_CHECK) {
   );  for (const [name, got, want] of unit) {
     ok &&= got === want;
     console.log(`  ${got === want ? "PASS" : "FAIL"}  classifier     ${name.padEnd(34)} ${got} (want ${want})`);
+  }
+  // oracle-deferred-nav on real reports: the page whose veil hides #bd until the reload, run on both trees in Chromium.
+  // The new value is explained; the same value with one finding dropped from the report must not be.
+  {
+    const nav = await navigationSelfCheckValues(oldT, newT);
+    const c: Case = { exp: "KikuOracleEngine", label: "self-check classifier", input: { page: nav.page }, tags: { kind: "oracle-navigation", deferred: true }, run: () => null };
+    const verdictOf = (nv: unknown, ov: unknown = nav.old) => { const oo = out(ov), nn = out(nv); return classify(c, oo, nn, outcomeDiffs(oo, nn)).kind; };
+    const real = nav.new as { report: { violations: string[] }; withoutTrigger: unknown };
+    const lost = { ...real, report: { ...real.report, violations: real.report.violations.slice(1) } };
+    const added = { ...real, report: { ...real.report, violations: [...real.report.violations, "error OVERLAY_OCCLUDED 1280x800 #bd"].sort() } };
+    const navUnit: [string, string, string][] = [
+      ["deferred nav: the real new run", verdictOf(real), "intended"],
+      ["deferred nav: new loses a finding", verdictOf(lost), "unexplained"],
+      ["deferred nav: new adds a finding", verdictOf(added), "unexplained"],
+      ["deferred nav: old threw something else", verdictOf(real, { ...(nav.old as object), report: { threw: "locator.click: Timeout 500ms exceeded" } }), "unexplained"],
+    ];
+    for (const [name, got, want] of navUnit) {
+      ok &&= got === want;
+      console.log(`  ${got === want ? "PASS" : "FAIL"}  classifier     ${name.padEnd(34)} ${got} (want ${want})`);
+    }
   }
   // The element comparison in Chromium: the menu Home/End scenario on the module path, with End handling removed from the
   // new tree's src/elements.ts before it is bundled. Clean must be identical to old, the mutant must differ.
