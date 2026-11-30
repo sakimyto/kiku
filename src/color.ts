@@ -116,6 +116,10 @@ export function oklchDistance(
   return Number(Math.sqrt(dL * dL + da * da + db * db).toFixed(4));
 }
 
+function assertFinite(raw: string, ...values: number[]): void {
+  if (!values.every(Number.isFinite)) throw new Error(`Unsupported CSS color format: ${raw}`);
+}
+
 const NAMED_COLORS: Readonly<Record<string, string>> = {
   white: "#ffffff",
   black: "#000000",
@@ -128,6 +132,7 @@ export function parseCssColor(raw: string): NormalizedColor {
 
   if (mapped.startsWith("#")) {
     const hex = mapped.slice(1);
+    if (!/^[0-9a-f]*$/.test(hex)) throw new Error(`Invalid hex color: ${raw}`);
     let r = 0;
     let g = 0;
     let b = 0;
@@ -175,6 +180,7 @@ export function parseCssColor(raw: string): NormalizedColor {
         ? Number(rgbMatch[4].slice(0, -1)) / 100
         : Number(rgbMatch[4]);
     }
+    assertFinite(raw, r, g, b, a);
     const rgba: RgbaColor = { r, g, b, a: clamp(a, 0, 1) };
     return {
       raw: raw.trim(),
@@ -202,6 +208,7 @@ export function parseCssColor(raw: string): NormalizedColor {
         ? Number(hslMatch[5].slice(0, -1)) / 100
         : Number(hslMatch[5]);
     }
+    assertFinite(raw, h, Number(hslMatch[3]), Number(hslMatch[4]), a);
     const c = (1 - Math.abs(2 * l - 1)) * s;
     const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
     const m = l - c / 2;
@@ -242,6 +249,7 @@ export function parseCssColor(raw: string): NormalizedColor {
         ? Number(oklchMatch[4].slice(0, -1)) / 100
         : Number(oklchMatch[4]);
     }
+    assertFinite(raw, L, C, H, a);
     const rgba = oklchToRgba(L, C, H, a);
     return {
       raw: raw.trim(),

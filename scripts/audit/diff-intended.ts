@@ -148,6 +148,7 @@ const NEG_HUE = /^(hsla?|oklch|lch|hwb)\(\s*[^,\s/)]+[\s,]+[^,\s/)]+[\s,]+-\d|^h
 /** A hue written with a CSS Color 4 angle unit, which INV-COLOR-BOUNDS says must be accepted. */
 const HUE_UNIT = /^(hsla?|oklch|lch|hwb)\(.*\d(deg|rad|turn|grad)\b/i;
 const NEG_CHANNEL = /^(rgba?|hsla?)\((.*[\s,/])?\s*-\d/i;
+const MALFORMED_NUM = /\d*\.\d*\.|(^|[^\d.])\.([^\d.]|$)/;
 
 export function colorChangeExplains(input: string, o: Outcome, n: Outcome): boolean {
   const s = input.trim();
@@ -207,6 +208,9 @@ const CASE_PREDS: [IntendedId, CasePred][] = [
     // any export: a partial-parseInt hex the old code accepted is now rejected by the strict hex check
     const h = !n.ok ? /^Invalid hex color: (#\S+)$/.exec(n.error) : null;
     if (h && /[^#0-9a-f]/i.test(h[1]!) && (o.ok || /NaN/.test(o.error))) return true;
+    // any export: a colour with a malformed number (1..2, 1.2.3, a lone dot) that old parsed to NaN is now rejected
+    const u = !n.ok ? /^Unsupported CSS color format: (.+)$/.exec(n.error) : null;
+    if (u && o.ok && MALFORMED_NUM.test(u[1]!)) return true;
     return false;
   }],
   ["hash-canonical", (c, o, n) => {
