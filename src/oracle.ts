@@ -784,19 +784,23 @@ export class KikuOracleEngine {
                 )) as { tabCount: number; selectedSig: string })
               : null;
 
+          const reloadUrlBefore = async () => {
+            try {
+              await gotoOwn(urlBefore);
+              await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+              await page.evaluate(() => {
+                window.__kikuBlockWs = true;
+                window.__kikuBlockNav = true;
+                window.__kikuProbe?.discoverWidgets();
+              });
+            } catch {
+              // ignore recovery failure on broken route
+            }
+          };
+
           const ensureProbeAndUrl = async (): Promise<boolean> => {
             if (page.url() !== urlBefore) {
-              try {
-                await gotoOwn(urlBefore);
-                await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-                await page.evaluate(() => {
-                  window.__kikuBlockWs = true;
-                  window.__kikuBlockNav = true;
-                  window.__kikuProbe?.discoverWidgets();
-                });
-              } catch {
-                // ignore recovery failure on broken route
-              }
+              await reloadUrlBefore();
               return false;
             }
             const hasProbe = await page
@@ -837,8 +841,10 @@ export class KikuOracleEngine {
           if (!(await ensureProbeAndUrl())) {
             continue;
           }
-          // The click started a navigation that was answered with 204: skip it as if it had left the page.
+          // The click started a navigation that was answered with 204. Skip the trigger and reload, as if the
+          // page had left: whatever the handler changed before navigating must not reach later widgets.
           if (await page.evaluate((sel) => window.__kikuTakeNavigation?.(sel) ?? false, w.triggerSelector)) {
+            await reloadUrlBefore();
             continue;
           }
 

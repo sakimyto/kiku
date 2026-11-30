@@ -574,7 +574,7 @@ type NavMode = keyof typeof NAV_JS;
 const NAV_MODES = Object.keys(NAV_JS) as NavMode[];
 // menuAt: how many navigating triggers come before the menu in document order, which is also probe order.
 interface NavCase { navs: NavMode[]; menuAt: number }
-const navTrigger = (m: NavMode, i: number) => `<button type="button" aria-haspopup="menu" aria-expanded="false" style="min-height:44px" onclick="${NAV_JS[m]}">nav ${i}</button>`;
+const navTrigger = (m: NavMode, i: number) => `<button type="button" class="nav${i}" aria-haspopup="menu" aria-expanded="false" style="min-height:44px" onclick="${NAV_JS[m]}">nav ${i}</button>`;
 async function navigationProperty({ navs, menuAt }: NavCase, requireFinding = true): Promise<void> {
   const solo = await verifyHtml(doc("", brokenMenu)); // control on the same tree: the menu alone is reported
   if (!hits(solo, "VIEWPORT_CLIPPING", "m1")) throw new Error("control: off-screen menu alone not reported");
@@ -607,7 +607,8 @@ bugTest(
   () => forAll({ gen: (rng) => ({ navs: [rng.pick(["reload", "href"] as NavMode[])], menuAt: rng.int(0, 1) }) }, (v) => navigationProperty(v), { runs: 8, seed: 1416 }),
   { timeout: 240_000 }
 );
-// LIVE-02: all four modes, one to three navigating triggers, the menu at any position among them.
+// LIVE-02: all four modes, one to three navigating triggers, the menu at any position among them. Seed 1416's six
+// runs draw every mode, the menu first, between and last, a three-trigger page and a deferred navigation before the menu.
 bugTest(
   "LIVE-02",
   () =>
@@ -620,7 +621,7 @@ bugTest(
         shrink: shrinkNavCase,
       },
       navigationProperty,
-      { runs: 6, maxShrinks: 8, seed: 1415 }
+      { runs: 6, maxShrinks: 8, seed: 1416 }
     ),
   { timeout: 240_000 }
 );
@@ -638,6 +639,8 @@ test("a trigger whose own click navigates is still skipped, and real panels and 
     `<div role="tablist"><button role="tab" aria-selected="true" onclick="location.href='/a'">A</button><button role="tab" aria-selected="false" onclick="location.href='/b'">B</button></div>` +
     `<button type="button" class="t4" aria-haspopup="menu" aria-expanded="false" onclick="history.pushState({},'','/pushed')">push</button>` +
     `<button type="button" class="t5" aria-haspopup="menu" aria-expanded="false" onclick="setTimeout(function(){location.href='about:blank'},0)">blank</button>` +
+    `<button type="button" class="t6" aria-haspopup="menu" aria-expanded="false" onclick="document.getElementById('veil').hidden=false;location.href='/elsewhere'">veil</button>` +
+    `<div id="veil" hidden style="position:fixed;inset:0;background:#fff;z-index:10"></div>` +
     brokenMenu;
   const vs = await verifyHtml(doc("", body));
   const reported = (id: string) => vs.filter((v) => v.target?.selector === `#${id}` || v.target?.selector?.startsWith(`#${id} `)).map((v) => v.code);
