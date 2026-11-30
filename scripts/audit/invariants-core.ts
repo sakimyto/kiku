@@ -202,7 +202,7 @@ function runColorFamily(): void {
 //  1. Search. For a fixed darker luminance Yd the float ratio (Yl+0.05)/(Yd+0.05) increases with Yl, and so does F, so
 //     for each T only the lighter luminances that bracket T*(Yd+0.05)-0.05 decide whether some pair is misreported.
 //     A two-pointer sweep over the sorted luminances visits every bracketing pair, and also every pair whose float
-//     ratio lies within NEAR of T. contrastRatio computes the same float expression (color.ts:30-35).
+//     ratio lies within NEAR of T. contrastRatio computes the same float expression (color.ts:30-36).
 //  2. Error bound. The float ratio differs from the exact one by less than floatErrorBound(R), derived from the measured
 //     error of the 256 channel values plus the rounding of each operation. It is below NEAR, so outside NEAR the sign
 //     of float R - T is the sign of exact R - T, and the sweep's float comparison decides those pairs.
@@ -323,12 +323,14 @@ export function contrastSweep(colors: Uint32Array, ks: readonly number[], report
   }
   return out;
 }
-const LIB_FLOOR = formula((R) => Math.floor(R * 100) / 100); // the rule at color.ts:35
+const LIB_FLOOR = formula((R) => Math.floor(R * 100) / 100); // the rule at color.ts:36
 // The pairs that reported a threshold they miss under the old `+ 1e-12` rule, one per threshold (lighter, darker), found
 // by the full search. QUICK mode adds them to its lattice.
 export const C4B_PAIRS = [["#89bb09", "#8212db", 3], ["#898cb8", "#3e2217", 4.5], ["#63d2ad", "#013740", 7]] as const;
+// The six pairs the plain floor misjudges at other two-decimal grid points (C4d), found by the full search.
+export const C4D_PAIRS = [["#f19dd8", "#699bb9"], ["#bee071", "#a45ce3"], ["#818513", "#293b0d"], ["#dc26b5", "#29047e"], ["#5ff9af", "#af169b"], ["#7afbe0", "#8f0511"]] as const;
 function sweepColors(): Uint32Array {
-  const extra = QUICK ? C4B_PAIRS.flatMap(([l, d]) => [l, d]).map((h) => parseInt(h.slice(1), 16)) : [];
+  const extra = QUICK ? [...C4B_PAIRS, ...C4D_PAIRS].flatMap(([l, d]) => [l, d]).map((h) => parseInt(h.slice(1), 16)) : [];
   const out: number[] = [];
   for (let r = 0; r < 256; r += STEP) for (let g = 0; g < 256; g += STEP) for (let b = 0; b < 256; b += STEP) out.push((r << 16) | (g << 8) | b);
   // 0 and 255 on every channel (black, white) are on the lattice; the C4b colors are added once
@@ -343,7 +345,7 @@ function runContrastPairFamily(): void {
   console.log(`    float error: max |lin(c) - exact| = ${eLin.toExponential(3)}, bound on |float R - exact R| at R = 3/4.5/7/21: ${[3, 4.5, 7, 21].map((R) => bound(R).toExponential(2)).join("/")}, NEAR = ${NEAR}, colors where relativeLuminance != reference: ${lumMismatch}`);
   for (const [l, d, T] of C4B_PAIRS) console.log(`    C4b pair T=${T}: contrastRatio(${l}, ${d}) = ${contrastRatio(parseCssColor(l).rgba, parseCssColor(d).rgba)}, float R = ${(parseCssColor(l).relativeLuminance + 0.05) / (parseCssColor(d).relativeLuminance + 0.05)}, exact R - T = ${EXACT(parseInt(l.slice(1), 16), parseInt(d.slice(1), 16), Math.round(T * 100))!.gap.toExponential(3)}`);
   const v: Verdict = QUICK ? "tested" : "exhaustive";
-  const dom = (secs: string) => `domain=all ${colors.length}*(${colors.length}+1)/2 unordered opaque pairs${QUICK ? " (QUICK lattice + 6 C4b colors)" : ""} in ${secs}s`;
+  const dom = (secs: string) => `domain=all ${colors.length}*(${colors.length}+1)/2 unordered opaque pairs${QUICK ? " (QUICK lattice + the C4b and C4d colors)" : ""} in ${secs}s`;
   const KS = [300, 450, 700, 2100];
   const t0 = performance.now();
   const res = contrastSweep(colors, KS, REAL_REPORTED, EXACT, bound);

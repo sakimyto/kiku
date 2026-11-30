@@ -26,7 +26,7 @@ export const BUGS: BugEntry[] = [
   R("BUG-02", "7b994a0", "d0333f1", "parseCssColor", "accepted rgb()/rgba()/oklch() values are clamped to [0,255], [0,1], L in [0,1], H in [0,360)"),
   R("BUG-03", "7b994a0", "d0333f1", "parseCssColor", "a negative oklch() hue parses to the same color as its positive equivalent"),
   R("BUG-04", "7b994a0", "d0333f1", "alphaComposite", "alphaComposite output stays in [0,255] and [0,1] for out-of-range alpha and channels"),
-  R("BUG-05", "7b994a0", "d0333f1", "contrastRatio", "contrastRatio is within 0.01 below the WCAG ratio and above it by at most 1e-15, also for the pairs that miss 3, 4.5 and 7 by less than 1e-12"),
+  R("BUG-05", "7b994a0", "d0333f1", "contrastRatio", "contrastRatio is within 0.01 below the WCAG ratio and above it by at most 1e-14, also for the pairs that miss 3, 4.5 and 7 by less than 1e-12"),
   R("BUG-06", "7b994a0", "d0333f1", "generateAccessiblePalette", "every light/dark pair in contrastChecks meets minNormalContrast in [4.5, 8] by exact ratio"),
   R("BUG-08", "7b994a0", "d0333f1", "runStaticCheck", "runStaticCheck without cwd does not throw and equals the run with cwd = process.cwd()"),
   R("BUG-09", "7b994a0", "d0333f1", "createKikuUi", "Object.prototype names as role or variant key behave like undefined names"),

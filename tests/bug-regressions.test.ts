@@ -191,7 +191,8 @@ bugTest("BUG-04", async () => {
 });
 
 // BUG-05: contrastRatio floors to 2 decimals: it is at most the WCAG ratio and within 0.01 below it. "At most" allows
-// 1e-15, the size of one rounding step at a two-decimal grid point (docs/invariants/core.md C4d). Every fourth sample is
+// 1e-14, a few rounding steps of a ratio up to 21, which a floor can overshoot at a two-decimal grid point
+// (docs/invariants/core.md C4d). The nearest misses below sit 6e-14 and more below their threshold. Every fourth sample is
 // one of the three pairs whose exact ratio falls short of 3, 4.5 or 7 by less than 1e-12, which a `+ 1e-12` nudge before
 // flooring reports as meeting the threshold.
 const NEAREST_MISSES = [["#89bb09", "#8212db"], ["#898cb8", "#3e2217"], ["#63d2ad", "#013740"]] as const;
@@ -204,7 +205,7 @@ bugTest("BUG-05", async () => {
     ({ fg, bg }) => {
       const reported = ratio(fg, bg);
       const exact = exactRatio(fg, bg);
-      check(reported <= exact + 1e-15 && reported > exact - 0.01 - 1e-9, `reported ${reported} vs exact ${exact}`);
+      check(reported <= exact + 1e-14 && reported > exact - 0.01 - 1e-9, `reported ${reported} vs exact ${exact}`);
     },
     { runs: 400, seed: 505 }
   );

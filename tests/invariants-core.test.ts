@@ -179,7 +179,7 @@ describe("color.ts invariants", () => {
     expect(parseCssColor(aliasKey).rgba.r).toBe(7);
   });
   // C4b: contrastRatio reports a ratio >= T only when the real ratio is >= T. contrastRatio floors with no nudge
-  // (color.ts:35); the all-pairs search in the audit script proves this for T = 3, 4.5, 7 and 21. The pairs below are the
+  // (color.ts:36); the all-pairs search in the audit script proves this for T = 3, 4.5, 7 and 21. The pairs below are the
   // nearest misses, which an earlier `+ 1e-12` before flooring reported as meeting T; they are checked here with exact
   // rational arithmetic, so float error cannot explain the result.
   const SCALE = 10n ** 40n;
