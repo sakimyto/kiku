@@ -916,6 +916,25 @@ test("a surviving anonymous trigger is still checked when its sibling never retu
   expect(report.partial).toBe(true);
 });
 
+bugTest("NAV-08", async () => {
+  await forAll({ gen: rng => rng.bool() ? ["first", "second"] : ["one", "two", "three"] }, async groups => {
+    let body = '<div aria-busy="true"></div>';
+    for (const group of groups) {
+      const sibling = `<button class="${group}" aria-haspopup="dialog">Open</button>`;
+      body += `<button class="nav-${group}" aria-haspopup="dialog" onclick="location.assign('/away')">Leave</button>`;
+      body += sibling + `<script>if (!sessionStorage.visited) document.write(${JSON.stringify(sibling)});</script>`;
+    }
+    const modal = `<button id="real" aria-haspopup="dialog" aria-controls="bd" onclick="${openDialog("bd")}">Open dialog</button>`;
+    const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", body +
+      '<script>sessionStorage.visited="1"</script>' + modal + dialogPanel("bd", 180)));
+    check(report.partial, "incomplete anonymous group was treated as complete");
+    for (const code of DIALOG_CODES) {
+      const hit = report.violations.find(v => v.code === code && v.target.selector === "#bd");
+      check(hit?.viewport.split(",").sort().join() === "1280x800,375x812", `lost ${code} on the later dialog: ${hit?.viewport}`);
+    }
+  }, { runs: 2, seed: 808 });
+}, { timeout: 60_000 });
+
 test("recovery discovers a previously visible dialog rendered asynchronously on return", async () => {
   let loads = 0;
   const link = triggerA("location.assign('/elsewhere')");

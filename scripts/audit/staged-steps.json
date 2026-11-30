@@ -22,5 +22,6 @@
   { "from": "783265f", "to": "857cd10", "intended": [], "what": "withdrawing navigation interception changes no non-browser output" },
   { "from": "9411325", "to": "48b3e6a", "intended": [], "what": "recovering interrupted widget checks changes no non-browser output" },
   { "from": "c9352b2", "to": "b39f7e1", "intended": [], "what": "immediate rediscovery on busy pages changes no non-browser output" },
-  { "from": "6409f8a", "to": "f541323", "intended": [], "what": "tab readiness and anonymous trigger recovery change no non-browser output" }
+  { "from": "6409f8a", "to": "f541323", "intended": [], "what": "tab readiness and anonymous trigger recovery change no non-browser output" },
+  { "from": "ee4abdd", "to": "44bfd3a", "intended": [], "what": "checking ready widgets before incomplete groups changes no non-browser output" }
 ]
