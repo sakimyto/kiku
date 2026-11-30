@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { KIKU_ELEMENTS_RUNTIME_SCRIPT } from "../src/elements.ts";
-import { buildElementsRuntimeScript, eraseTypesAndComments, generatedFileFor, syntaxShape } from "../scripts/gen-elements-script.ts";
+import { buildElementsRuntimeScript, eraseTypesAndComments, generatedFileFor, syntaxNewerThanEs2020, syntaxShape } from "../scripts/gen-elements-script.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const source = readFileSync(join(ROOT, "src/elements.ts"), "utf8");
@@ -46,6 +46,27 @@ describe("generated elements runtime script", () => {
   test("erasure keeps the syntax tree of TypeScript's own emit", () => {
     const ts = "function f(a: number, b?: string): number { const x = (a as number)!; return g<string>(x, b ?? ''); }";
     expect(syntaxShape(eraseTypesAndComments(ts))).toBe(syntaxShape("function f(a, b) { const x = a; return g(x, b ?? ''); }"));
+  });
+
+  // The hand-written script this literal replaces needed nothing past ES2020 (optional chaining). One class field
+  // would stop the whole script from parsing in Safari 13.1 to 14.0, so the syntax level is pinned.
+  test("the script uses no syntax newer than ES2020", () => {
+    expect(syntaxNewerThanEs2020(KIKU_ELEMENTS_RUNTIME_SCRIPT)).toEqual([]);
+  });
+
+  test("the syntax check rejects newer syntax (mutants)", () => {
+    expect(syntaxNewerThanEs2020("class A { x = 1; }")).toEqual(["class field"]);
+    expect(syntaxNewerThanEs2020("class A { #x() {} static { this.y = 1; } }")).toEqual(["#private name", "static block"]);
+    expect(syntaxNewerThanEs2020("a ??= 1; b ||= 2; c &&= 3; d = 1_000;")).toEqual(["logical assignment", "numeric separator"]);
+    expect(syntaxNewerThanEs2020("class A { constructor() { this.x = a?.b ?? 1; } }")).toEqual([]);
+  });
+
+  test("a class field in the bootstrap is refused, and a type-only field is erased", () => {
+    const tags = 'export const KIKU_ELEMENT_TAGS = ["kiku-dialog"] as const;\n';
+    expect(() => buildElementsRuntimeScript(`${tags}function kikuElementsBootstrap() { class A { x: number = 1; } return A; }\n`)).toThrow(/newer than ES2020.*class field/);
+    const ok = buildElementsRuntimeScript(`${tags}function kikuElementsBootstrap() { class A { private declare x: number;\n constructor() { this.x = 1; } } return A; }\n`);
+    expect(ok).toContain("this.x = 1;");
+    expect(ok).not.toMatch(/declare|: number/);
   });
 
   test("unsupported type syntax inside the bootstrap is rejected, not passed through", () => {

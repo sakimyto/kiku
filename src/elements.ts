@@ -133,7 +133,12 @@ function kikuElementsBootstrap(
   }
 
   abstract class KikuElementBase extends HostBase {
-    protected cleanups: (() => void)[] = [];
+    protected declare cleanups: (() => void)[];
+
+    constructor() {
+      super();
+      this.cleanups = [];
+    }
 
     protected listen(
       target: EventTarget,
@@ -152,9 +157,16 @@ function kikuElementsBootstrap(
   }
 
   class KikuDialogElement extends KikuElementBase {
-    private triggerEl: HTMLElement | null = null;
-    private backdropEl: HTMLElement | null = null;
-    private panelEl: HTMLElement | null = null;
+    private declare triggerEl: HTMLElement | null;
+    private declare backdropEl: HTMLElement | null;
+    private declare panelEl: HTMLElement | null;
+
+    constructor() {
+      super();
+      this.triggerEl = null;
+      this.backdropEl = null;
+      this.panelEl = null;
+    }
 
     connectedCallback(): void {
       if (!mount(this, "dialog")) return;
@@ -228,9 +240,16 @@ function kikuElementsBootstrap(
   }
 
   class KikuPopoverElement extends KikuElementBase {
-    private triggerEl: HTMLElement | null = null;
-    private positionerEl: HTMLElement | null = null;
-    private panelEl: HTMLElement | null = null;
+    private declare triggerEl: HTMLElement | null;
+    private declare positionerEl: HTMLElement | null;
+    private declare panelEl: HTMLElement | null;
+
+    constructor() {
+      super();
+      this.triggerEl = null;
+      this.positionerEl = null;
+      this.panelEl = null;
+    }
 
     connectedCallback(): void {
       if (!mount(this, "popover")) return;
@@ -295,7 +314,12 @@ function kikuElementsBootstrap(
   }
 
   class KikuTabsElement extends KikuElementBase {
-    private tabs: HTMLElement[] = [];
+    private declare tabs: HTMLElement[];
+
+    constructor() {
+      super();
+      this.tabs = [];
+    }
 
     connectedCallback(): void {
       if (!mount(this, "tabs")) return;
@@ -377,10 +401,18 @@ function kikuElementsBootstrap(
   }
 
   class KikuMenuElement extends KikuElementBase {
-    private triggerEl: HTMLElement | null = null;
-    private panelEl: HTMLElement | null = null;
-    private items: HTMLElement[] = [];
-    private activeIdx = 0;
+    private declare triggerEl: HTMLElement | null;
+    private declare panelEl: HTMLElement | null;
+    private declare items: HTMLElement[];
+    private declare activeIdx: number;
+
+    constructor() {
+      super();
+      this.triggerEl = null;
+      this.panelEl = null;
+      this.items = [];
+      this.activeIdx = 0;
+    }
 
     connectedCallback(): void {
       if (!mount(this, "menu")) return;
@@ -476,7 +508,12 @@ function kikuElementsBootstrap(
   }
 
   class KikuAccordionElement extends KikuElementBase {
-    private triggers: HTMLElement[] = [];
+    private declare triggers: HTMLElement[];
+
+    constructor() {
+      super();
+      this.triggers = [];
+    }
 
     connectedCallback(): void {
       if (!mount(this, "accordion")) return;
@@ -553,7 +590,12 @@ function kikuElementsBootstrap(
   }
 
   class KikuToastElement extends KikuElementBase {
-    private itemEl: HTMLElement | null = null;
+    private declare itemEl: HTMLElement | null;
+
+    constructor() {
+      super();
+      this.itemEl = null;
+    }
 
     connectedCallback(): void {
       if (!mount(this, "toast")) return;
@@ -608,7 +650,12 @@ function kikuElementsBootstrap(
   }
 
   class KikuSwitchElement extends KikuElementBase {
-    private controlEl: HTMLElement | null = null;
+    private declare controlEl: HTMLElement | null;
+
+    constructor() {
+      super();
+      this.controlEl = null;
+    }
 
     connectedCallback(): void {
       if (!mount(this, "switch")) return;
@@ -694,8 +741,14 @@ function kikuElementsBootstrap(
   }
 
   class KikuTooltipElement extends KikuElementBase {
-    private anchorEl: HTMLElement | null = null;
-    private panelEl: HTMLElement | null = null;
+    private declare anchorEl: HTMLElement | null;
+    private declare panelEl: HTMLElement | null;
+
+    constructor() {
+      super();
+      this.anchorEl = null;
+      this.panelEl = null;
+    }
 
     connectedCallback(): void {
       if (!mount(this, "tooltip")) return;
@@ -745,9 +798,16 @@ function kikuElementsBootstrap(
   }
 
   class KikuDrawerElement extends KikuElementBase {
-    private triggerEl: HTMLElement | null = null;
-    private backdropEl: HTMLElement | null = null;
-    private panelEl: HTMLElement | null = null;
+    private declare triggerEl: HTMLElement | null;
+    private declare backdropEl: HTMLElement | null;
+    private declare panelEl: HTMLElement | null;
+
+    constructor() {
+      super();
+      this.triggerEl = null;
+      this.backdropEl = null;
+      this.panelEl = null;
+    }
 
     connectedCallback(): void {
       if (!mount(this, "drawer", "dialog")) return;
@@ -819,10 +879,18 @@ function kikuElementsBootstrap(
   }
 
   class KikuSelectElement extends KikuElementBase {
-    private triggerEl: HTMLElement | null = null;
-    private panelEl: HTMLElement | null = null;
-    private optionEls: HTMLElement[] = [];
-    private highlightedIdx = 0;
+    private declare triggerEl: HTMLElement | null;
+    private declare panelEl: HTMLElement | null;
+    private declare optionEls: HTMLElement[];
+    private declare highlightedIdx: number;
+
+    constructor() {
+      super();
+      this.triggerEl = null;
+      this.panelEl = null;
+      this.optionEls = [];
+      this.highlightedIdx = 0;
+    }
 
     get value(): string {
       return orElse(selectKeepsEmptyValue, this.getAttribute("data-value"), orElse(selectKeepsEmptyValue, this.getAttribute("value"), ""));
@@ -978,13 +1046,24 @@ function kikuElementsBootstrap(
   }
 
   class KikuComboboxElement extends HostBase {
-    private mounted = false;
-    private inputEl: HTMLInputElement | null = null;
-    private panelEl: HTMLElement | null = null;
-    private optionEls: HTMLElement[] = [];
-    private emptyEl: HTMLElement | null = null;
-    private activeIdx = -1;
-    private onDocClick?: (e: MouseEvent) => void;
+    private declare mounted: boolean;
+    private declare inputEl: HTMLInputElement | null;
+    private declare panelEl: HTMLElement | null;
+    private declare optionEls: HTMLElement[];
+    private declare emptyEl: HTMLElement | null;
+    private declare activeIdx: number;
+    private declare onDocClick: ((e: MouseEvent) => void) | undefined;
+
+    constructor() {
+      super();
+      this.mounted = false;
+      this.inputEl = null;
+      this.panelEl = null;
+      this.optionEls = [];
+      this.emptyEl = null;
+      this.activeIdx = -1;
+      this.onDocClick = undefined;
+    }
 
     connectedCallback(): void {
       if (this.mounted) return;
@@ -1159,12 +1238,22 @@ function kikuElementsBootstrap(
   }
 
   class KikuAlertDialogElement extends HostBase {
-    private mounted = false;
-    private triggerEl: HTMLElement | null = null;
-    private backdropEl: HTMLElement | null = null;
-    private panelEl: HTMLElement | null = null;
-    private cancelEl: HTMLElement | null = null;
-    private onDocKeydown?: (e: KeyboardEvent) => void;
+    private declare mounted: boolean;
+    private declare triggerEl: HTMLElement | null;
+    private declare backdropEl: HTMLElement | null;
+    private declare panelEl: HTMLElement | null;
+    private declare cancelEl: HTMLElement | null;
+    private declare onDocKeydown: ((e: KeyboardEvent) => void) | undefined;
+
+    constructor() {
+      super();
+      this.mounted = false;
+      this.triggerEl = null;
+      this.backdropEl = null;
+      this.panelEl = null;
+      this.cancelEl = null;
+      this.onDocKeydown = undefined;
+    }
 
     connectedCallback(): void {
       if (this.mounted) return;

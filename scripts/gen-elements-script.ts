@@ -35,6 +35,8 @@ export function buildElementsRuntimeScript(elementsSource: string): string {
   // The erasure must not change the program: the erased text parses to the same syntax tree as TypeScript's own emit of
   // the source (parentheses aside, which the tree's nesting already encodes).
   if (syntaxShape(js) !== syntaxShape(tsEmit(fnText))) throw new Error("type erasure changed kikuElementsBootstrap; extend eraseTypesAndComments");
+  const newer = syntaxNewerThanEs2020(js);
+  if (newer.length > 0) throw new Error(`kikuElementsBootstrap uses syntax newer than ES2020, which the script did not need before: ${newer.join(", ")}`);
   return `
 (() => {
   if (window.__kikuDefineElements) {
@@ -73,6 +75,28 @@ export function syntaxShape(src: string): string {
   return out.join(" ");
 }
 
+/**
+ * Syntax in JavaScript `src` that an ES2020 browser cannot parse. The hand-written script this file replaces needed
+ * nothing past optional chaining, so the generated one must not either: one class field would stop the whole script
+ * from parsing in Safari 13.1 to 14.0. Assign fields in a constructor and declare their types with `declare`.
+ */
+export function syntaxNewerThanEs2020(src: string): string[] {
+  const sf = ts.createSourceFile("floor.js", src, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+  const found = new Set<string>();
+  const LOGICAL_ASSIGNMENT = new Set([ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken]);
+  const walk = (n: ts.Node): void => {
+    if (ts.isPropertyDeclaration(n)) found.add("class field");
+    if (ts.isPrivateIdentifier(n)) found.add("#private name");
+    if (ts.isClassStaticBlockDeclaration(n)) found.add("static block");
+    if (ts.isBinaryExpression(n) && LOGICAL_ASSIGNMENT.has(n.operatorToken.kind)) found.add("logical assignment");
+    if (ts.isNumericLiteral(n) && n.getText(sf).includes("_")) found.add("numeric separator");
+    if (ts.isAwaitExpression(n) && !ts.findAncestor(n, ts.isFunctionLike)) found.add("top-level await");
+    ts.forEachChild(n, walk);
+  };
+  walk(sf);
+  return [...found].sort();
+}
+
 const ERASED_MODIFIERS = new Set([ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.ReadonlyKeyword, ts.SyntaxKind.AbstractKeyword, ts.SyntaxKind.OverrideKeyword]);
 
 /**
@@ -91,6 +115,14 @@ export function eraseTypesAndComments(src: string): string {
   const visit = (n: ts.Node): void => {
     if (ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isEnumDeclaration(n) || ts.isTypeAssertionExpression(n) || ts.isHeritageClause(n) && n.token === ts.SyntaxKind.ImplementsKeyword) {
       throw new Error(`unsupported TypeScript syntax in kikuElementsBootstrap: ${ts.SyntaxKind[n.kind]}`);
+    }
+    if (ts.isPropertyDeclaration(n) && (ts.getModifiers(n) ?? []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) {
+      // a type-only field: the whole declaration goes, with its line
+      let a = n.getStart(sf), b = n.end;
+      while (a > 0 && /[ \t]/.test(src[a - 1]!)) a--;
+      if (src[b] === "\n") b++;
+      cuts.push([a, b]);
+      return;
     }
     if (ts.canHaveModifiers(n)) for (const m of ts.getModifiers(n) ?? []) {
       if (!ERASED_MODIFIERS.has(m.kind)) continue;

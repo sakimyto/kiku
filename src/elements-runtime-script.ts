@@ -106,7 +106,11 @@ function kikuElementsBootstrap(
   }
 
   class KikuElementBase extends HostBase {
-    cleanups = [];
+
+    constructor() {
+      super();
+      this.cleanups = [];
+    }
 
     listen(
       target,
@@ -125,9 +129,13 @@ function kikuElementsBootstrap(
   }
 
   class KikuDialogElement extends KikuElementBase {
-    triggerEl = null;
-    backdropEl = null;
-    panelEl = null;
+
+    constructor() {
+      super();
+      this.triggerEl = null;
+      this.backdropEl = null;
+      this.panelEl = null;
+    }
 
     connectedCallback() {
       if (!mount(this, "dialog")) return;
@@ -201,9 +209,13 @@ function kikuElementsBootstrap(
   }
 
   class KikuPopoverElement extends KikuElementBase {
-    triggerEl = null;
-    positionerEl = null;
-    panelEl = null;
+
+    constructor() {
+      super();
+      this.triggerEl = null;
+      this.positionerEl = null;
+      this.panelEl = null;
+    }
 
     connectedCallback() {
       if (!mount(this, "popover")) return;
@@ -268,7 +280,11 @@ function kikuElementsBootstrap(
   }
 
   class KikuTabsElement extends KikuElementBase {
-    tabs = [];
+
+    constructor() {
+      super();
+      this.tabs = [];
+    }
 
     connectedCallback() {
       if (!mount(this, "tabs")) return;
@@ -350,10 +366,14 @@ function kikuElementsBootstrap(
   }
 
   class KikuMenuElement extends KikuElementBase {
-    triggerEl = null;
-    panelEl = null;
-    items = [];
-    activeIdx = 0;
+
+    constructor() {
+      super();
+      this.triggerEl = null;
+      this.panelEl = null;
+      this.items = [];
+      this.activeIdx = 0;
+    }
 
     connectedCallback() {
       if (!mount(this, "menu")) return;
@@ -449,7 +469,11 @@ function kikuElementsBootstrap(
   }
 
   class KikuAccordionElement extends KikuElementBase {
-    triggers = [];
+
+    constructor() {
+      super();
+      this.triggers = [];
+    }
 
     connectedCallback() {
       if (!mount(this, "accordion")) return;
@@ -526,7 +550,11 @@ function kikuElementsBootstrap(
   }
 
   class KikuToastElement extends KikuElementBase {
-    itemEl = null;
+
+    constructor() {
+      super();
+      this.itemEl = null;
+    }
 
     connectedCallback() {
       if (!mount(this, "toast")) return;
@@ -580,7 +608,11 @@ function kikuElementsBootstrap(
   }
 
   class KikuSwitchElement extends KikuElementBase {
-    controlEl = null;
+
+    constructor() {
+      super();
+      this.controlEl = null;
+    }
 
     connectedCallback() {
       if (!mount(this, "switch")) return;
@@ -666,8 +698,12 @@ function kikuElementsBootstrap(
   }
 
   class KikuTooltipElement extends KikuElementBase {
-    anchorEl = null;
-    panelEl = null;
+
+    constructor() {
+      super();
+      this.anchorEl = null;
+      this.panelEl = null;
+    }
 
     connectedCallback() {
       if (!mount(this, "tooltip")) return;
@@ -717,9 +753,13 @@ function kikuElementsBootstrap(
   }
 
   class KikuDrawerElement extends KikuElementBase {
-    triggerEl = null;
-    backdropEl = null;
-    panelEl = null;
+
+    constructor() {
+      super();
+      this.triggerEl = null;
+      this.backdropEl = null;
+      this.panelEl = null;
+    }
 
     connectedCallback() {
       if (!mount(this, "drawer", "dialog")) return;
@@ -791,10 +831,14 @@ function kikuElementsBootstrap(
   }
 
   class KikuSelectElement extends KikuElementBase {
-    triggerEl = null;
-    panelEl = null;
-    optionEls = [];
-    highlightedIdx = 0;
+
+    constructor() {
+      super();
+      this.triggerEl = null;
+      this.panelEl = null;
+      this.optionEls = [];
+      this.highlightedIdx = 0;
+    }
 
     get value() {
       return orElse(selectKeepsEmptyValue, this.getAttribute("data-value"), orElse(selectKeepsEmptyValue, this.getAttribute("value"), ""));
@@ -950,13 +994,17 @@ function kikuElementsBootstrap(
   }
 
   class KikuComboboxElement extends HostBase {
-    mounted = false;
-    inputEl = null;
-    panelEl = null;
-    optionEls = [];
-    emptyEl = null;
-    activeIdx = -1;
-    onDocClick;
+
+    constructor() {
+      super();
+      this.mounted = false;
+      this.inputEl = null;
+      this.panelEl = null;
+      this.optionEls = [];
+      this.emptyEl = null;
+      this.activeIdx = -1;
+      this.onDocClick = undefined;
+    }
 
     connectedCallback() {
       if (this.mounted) return;
@@ -1131,12 +1179,16 @@ function kikuElementsBootstrap(
   }
 
   class KikuAlertDialogElement extends HostBase {
-    mounted = false;
-    triggerEl = null;
-    backdropEl = null;
-    panelEl = null;
-    cancelEl = null;
-    onDocKeydown;
+
+    constructor() {
+      super();
+      this.mounted = false;
+      this.triggerEl = null;
+      this.backdropEl = null;
+      this.panelEl = null;
+      this.cancelEl = null;
+      this.onDocKeydown = undefined;
+    }
 
     connectedCallback() {
       if (this.mounted) return;
