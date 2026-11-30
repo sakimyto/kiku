@@ -298,11 +298,28 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
+  function readLoadState() {
+    return { gets: Array.from(window.__kikuPendingGets || []), busy: Boolean(document.querySelector('[aria-busy="true"]')) };
+  }
+
+  function hasNewLoad(baseline) {
+    const existing = new Map(baseline.gets);
+    const current = readLoadState();
+    return (current.busy && !baseline.busy) || current.gets.some(([url, count]) => count > (existing.get(url) || 0));
+  }
+
+  async function waitForNewLoad(baseline, maxMs) {
+    const deadline = performance.now() + maxMs;
+    while (performance.now() < deadline && hasNewLoad(baseline)) {
+      await new Promise(resolve => setTimeout(resolve, Math.min(20, deadline - performance.now())));
+    }
+  }
+
   async function waitUntilSettled(maxMs) {
     const limit = maxMs || 600;
     const startTs = performance.now();
     const isSettledNow = () => {
-      const pending = window.__kikuPendingGets || 0;
+      const pending = window.__kikuPendingGets?.size || 0;
       const busy = Boolean(document.querySelector('[aria-busy="true"]'));
       const lastMut = window.__kikuLastMutationTs || 0;
       const quietMs = lastMut === 0 ? 1000 : performance.now() - lastMut;
@@ -1124,6 +1141,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   window.__kikuProbe = {
     waitUntilSettled,
+    readLoadState,
+    hasNewLoad,
+    waitForNewLoad,
     scanGeometry,
     discoverWidgets,
     inspectOpenPanel,

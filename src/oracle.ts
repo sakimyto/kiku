@@ -32,6 +32,11 @@ interface RawFinding {
   cause: string;
 }
 
+interface PageLoadState {
+  gets: [string, number][];
+  busy: boolean;
+}
+
 interface DiscoveredWidgetDto {
   id: string;
   kind: string;
@@ -510,7 +515,8 @@ export class KikuOracleEngine {
       await page.addInitScript(() => {
         const OrigWS = window.WebSocket;
         window.__kikuBlockWs = false;
-        window.__kikuPendingGets = 0;
+        const pendingGets = new Map<string, number>();
+        window.__kikuPendingGets = pendingGets;
         window.__kikuLastMutationTs = 0;
 
         window.WebSocket = class extends OrigWS {
@@ -529,11 +535,14 @@ export class KikuOracleEngine {
                 (input instanceof Request ? input.method : "GET")
               ).toUpperCase();
               if (method === "GET") {
-                window.__kikuPendingGets = (window.__kikuPendingGets ?? 0) + 1;
+                const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+                pendingGets.set(url, (pendingGets.get(url) ?? 0) + 1);
                 try {
                   return await origFetch(input, init);
                 } finally {
-                  window.__kikuPendingGets = Math.max(0, (window.__kikuPendingGets ?? 1) - 1);
+                  const count = pendingGets.get(url)! - 1;
+                  if (count) pendingGets.set(url, count);
+                  else pendingGets.delete(url);
                 }
               }
               return origFetch(input, init);
@@ -715,7 +724,7 @@ export class KikuOracleEngine {
             const matched = document.querySelector(selector)?.getAttribute("data-kiku-wid");
             widgets = widgets.filter(w => w.id === matched);
           }
-          return { url: location.href, widgets };
+          return { url: location.href, widgets, loading: recovery ? undefined : window.__kikuProbe.readLoadState() };
         },
         { recovery, selector: options.targetSelector }
       );
@@ -742,7 +751,6 @@ export class KikuOracleEngine {
 
       let restored: typeof initial | undefined;
       let readyDeadline = 0;
-      let confirmedTabReadiness = false;
       const restoreWidgetDocument = async (fresh: boolean): Promise<boolean> => {
         const timeout = Math.max(1, Math.ceil(budgetMs - (performance.now() - probeStart)));
         const load = { waitUntil: "domcontentloaded" as const, timeout };
@@ -754,7 +762,6 @@ export class KikuOracleEngine {
           await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
           restored = await discover(true);
           if (restored.url !== widgetUrl) return false;
-          confirmedTabReadiness = false;
           readyDeadline = options.targetSelector ? 0 : Math.min(performance.now() + 600, probeStart + budgetMs);
           return true;
         } catch (error) {
@@ -764,17 +771,10 @@ export class KikuOracleEngine {
         }
       };
 
-      type Pass = "initial" | "render" | "replay" | "confirm-tabs";
+      type Pass = "initial" | "render" | "replay";
       const resolveWidget = async (widget: DiscoveredWidgetDto, pass: Pass) => {
         if (!restored) return { target: widget, complete: true };
         if (pass === "render") restored = await discover(true);
-        if (pass === "confirm-tabs" && !confirmedTabReadiness) {
-          // All unresponsive tabs on this document share the initial-load readiness window.
-          const remaining = readyDeadline - performance.now();
-          if (remaining > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), remaining);
-          restored = await discover(true);
-          confirmedTabReadiness = true;
-        }
         while (restored.url === widgetUrl) {
           const match = findRestoredWidget(widget, restored.widgets);
           const remainingMs = readyDeadline - performance.now();
@@ -788,8 +788,6 @@ export class KikuOracleEngine {
       type PanelAction = "nested" | "escape" | "cleanup";
       type Observation = {
         record: typeof addFinding;
-        confirmTab: boolean;
-        deferTab: () => void;
         beforeAction: (action: PanelAction) => Promise<boolean>;
       };
       const probeWidget = async (
@@ -816,7 +814,6 @@ export class KikuOracleEngine {
         try {
           await page.locator(w.triggerSelector).first().click({ timeout: 500 });
         } catch {
-          if (observation.confirmTab) partial = true;
           return;
         }
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
@@ -825,19 +822,30 @@ export class KikuOracleEngine {
 
         // Tabs keyboard navigation probe
         if (w.kind === "tabs" && preTabState && preTabState.tabCount >= 2 && isPrimary) {
-          const beforeArrow = await page.evaluate(sel => ({
-            selection: window.__kikuProbe.getTabSelectionState(sel).selectedSig,
-            loading: Boolean(window.__kikuPendingGets || document.querySelector('[aria-busy="true"]')),
-          }), w.triggerSelector);
-          await page.keyboard.press("ArrowRight");
-          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-          const afterArrow = (await page.evaluate(
-            (sel) => window.__kikuProbe.getTabSelectionState(sel),
-            w.triggerSelector
-          )) as { tabCount: number; selectedSig: string };
-          if (beforeArrow.selection === afterArrow.selectedSig && restored && beforeArrow.loading && !observation.confirmTab) {
-            observation.deferTab();
-          } else if (beforeArrow.selection === afterArrow.selectedSig) {
+          const selector = w.triggerSelector;
+          const baseline = restored && performance.now() < readyDeadline ? initial.loading : undefined;
+          const before = await page.evaluate(({ selector, baseline }) => ({
+            selected: window.__kikuProbe.getTabSelectionState(selector).selectedSig,
+            loading: baseline && window.__kikuProbe.hasNewLoad(baseline),
+          }), { selector, baseline });
+          const afterArrow = async () => {
+            await page.keyboard.press("ArrowRight");
+            await page.evaluate(() => new Promise(r => requestAnimationFrame(r)));
+            return page.evaluate(sel => window.__kikuProbe.getTabSelectionState(sel).selectedSig, selector);
+          };
+          let responded = before.selected !== await afterArrow();
+          if (!responded && before.loading && baseline) {
+            // Retry this key on the same tab. Traffic already present at initial discovery
+            // must not delay a real keyboard finding until after the widget budget expires.
+            const maxMs = Math.max(0, readyDeadline - performance.now());
+            const ready = await page.evaluate(async ({ selector, baseline, maxMs }) => {
+              await window.__kikuProbe.waitForNewLoad(baseline, maxMs);
+              return window.__kikuProbe.getTabSelectionState(selector);
+            }, { selector, baseline, maxMs });
+            if (ready.tabCount < 2) { partial = true; return; }
+            responded = ready.selectedSig !== await afterArrow();
+          }
+          if (!responded) {
             record(
               {
                 code: "KEYBOARD_NAV_BROKEN",
@@ -858,10 +866,6 @@ export class KikuOracleEngine {
           }
         }
 
-        if (observation.confirmTab) {
-          if (!preTabState || preTabState.tabCount < 2) partial = true;
-          return;
-        }
         const inspection = (await page.evaluate(
           ({ sel, adapter, kind, isMobile }) =>
             window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile),
@@ -1075,15 +1079,12 @@ export class KikuOracleEngine {
       // unvisited widgets first, then retry an interrupted widget once on a fresh page.
       const retry = new Map<DiscoveredWidgetDto, PanelAction | undefined>();
       const deferredGroups = new Set<DiscoveredWidgetDto>();
-      const deferredTabs = new Set<DiscoveredWidgetDto>();
       let earlierClick = false;
-      // Confirm unresponsive tabs after reachable widgets, on the same document when possible.
       const passes = [
-        ["initial", widgets], ["render", deferredGroups], ["replay", retry.keys()], ["confirm-tabs", deferredTabs],
+        ["initial", widgets], ["render", deferredGroups], ["replay", retry.keys()],
       ] as const;
       for (const [pass, work] of passes) {
         const replay = pass === "replay";
-        const confirmTab = pass === "confirm-tabs";
         for (const widget of work) {
           if (performance.now() - probeStart >= budgetMs) {
             partial = true;
@@ -1102,7 +1103,6 @@ export class KikuOracleEngine {
             pending.length = 0;
           };
           let action: PanelAction | undefined;
-          let tabUnready = false;
           try {
             const match = await resolveWidget(widget, pass);
             if (pass === "initial" && match && !match.complete) {
@@ -1118,8 +1118,6 @@ export class KikuOracleEngine {
             if (!match.complete) partial = true;
             await probeWidget(match.target, [], 1, {
               record: (...args) => { pending.push(args); },
-              confirmTab,
-              deferTab: () => { tabUnready = true; },
               beforeAction: async (next) => {
                 action = next;
                 if (replay && retry.get(widget) === next && pending.length) {
@@ -1140,10 +1138,8 @@ export class KikuOracleEngine {
           }
           if (await onWidgetDocument()) {
             publish();
-            if (tabUnready) deferredTabs.add(widget);
             earlierClick = true;
-          } else if (confirmTab) {
-            partial = true;
+
           } else if (!replay && (earlierClick || (action && pending.length))) {
             retry.set(widget, action);
           } else if (pending.length > 0) {
@@ -1403,9 +1399,12 @@ export class KikuOracleEngine {
 declare global {
   interface Window {
     __kikuBlockWs?: boolean;
-    __kikuPendingGets?: number;
+    __kikuPendingGets?: Map<string, number>;
     __kikuLastMutationTs?: number;
     __kikuProbe: {
+      readLoadState: () => PageLoadState;
+      hasNewLoad: (baseline: PageLoadState) => boolean;
+      waitForNewLoad: (baseline: PageLoadState, maxMs: number) => Promise<void>;
       waitUntilSettled: (maxMs?: number) => Promise<{ settled: boolean; waitedMs: number }>;
       scanGeometry: (opts: {
         rootSelector?: string;
