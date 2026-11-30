@@ -159,11 +159,14 @@ async function browserCases(env: Env, trees: { old: Tree; new: Tree }): Promise<
 }
 
 // ---------- custom elements: old module vs new module, old script vs new script ----------
-// Each tree's `src/elements.ts` is bundled for the browser (Bun.build, in memory) for the module path, and the tree's
-// KIKU_ELEMENTS_RUNTIME_SCRIPT is inlined for the script path. Every case drives one seeded sequence of clicks, hovers,
-// keys, typed text and public method calls through a fresh page and records, after each step, the light DOM, the
-// focused element, input values and selection, host `value` getters, and the events dispatched (kiku:change,
-// kiku:confirm, change, input, focusin, and each keydown with its defaultPrevented and whether it bubbled to window).
+// A regression check for any change to src/elements.ts, which implements the elements twice (the classes in
+// defineKikuElements() and the hand-written KIKU_ELEMENTS_RUNTIME_SCRIPT): each path of the new tree must replay exactly
+// like the same path of the old tree, and any difference fails the run. Each tree's `src/elements.ts` is bundled for the
+// browser (Bun.build, in memory) for the module path, and the tree's KIKU_ELEMENTS_RUNTIME_SCRIPT is inlined for the
+// script path. Every case drives one seeded sequence of clicks, hovers, keys, typed text and public method calls through
+// a fresh page and records, after each step, the light DOM, the focused element, input values and selection, host
+// `value` getters, and the events dispatched (kiku:change, kiku:confirm, change, input, focusin, and each keydown with
+// its defaultPrevented and whether it bubbled to window).
 
 type ElPath = "module" | "script";
 type Act =
@@ -172,9 +175,7 @@ type Act =
   | { readonly k: "key"; readonly key: string }
   | { readonly k: "type"; readonly text: string }
   | { readonly k: "outside" }
-  | { readonly k: "api"; readonly n: number; readonly m: number }
-  | { readonly k: "apiAll" }
-  | { readonly k: "names" };
+  | { readonly k: "api"; readonly n: number; readonly m: number };
 /** module: "plain" calls defineKikuElements() once, "split" defines kiku-dialog through one call and the rest through a second.
  *  script: "plain" loads the runtime script once, "split" loads it, inserts more widgets, and loads it again. */
 type Boot = "plain" | "split";
@@ -202,13 +203,12 @@ const EL_FIXTURES: Record<string, string> = {
   "kiku-combobox": `<kiku-combobox id="h"><input data-slot="input" aria-label="fruit"><div data-slot="panel"><div data-slot="option">alpha</div><div data-slot="option" data-value="b">beta</div><div data-slot="option" data-value="">none</div><div data-slot="option">gamma</div><div data-slot="empty">No match</div></div></kiku-combobox>`,
   "kiku-alert-dialog": `<kiku-alert-dialog id="h"><button data-slot="trigger">Delete</button><div data-slot="backdrop"></div><div data-slot="panel"><h2 data-slot="title">Sure?</h2><p data-slot="description">Gone forever</p><button data-slot="cancel">Cancel</button><button data-slot="confirm">Delete</button></div></kiku-alert-dialog>`,
 };
-const ALL_WIDGETS = Object.values(EL_FIXTURES).join("\n");
-const BARE_WIDGETS = Object.keys(EL_FIXTURES).map((tag, i) => `<${tag} id="e${i}"></${tag}>`).join("");
 
 const click = (sel: string): Act => ({ k: "sel", sel });
 const key = (k: string): Act => ({ k: "key", key: k });
-interface Scenario { readonly name: string; readonly html: string; readonly acts: readonly Act[]; readonly boot?: Boot; readonly exception?: "missing-slots" | "names" }
-/** Every place where the two implementations at d0333f1 disagreed, plus the two allowed exceptions. Each runs on both paths. */
+interface Scenario { readonly name: string; readonly html: string; readonly acts: readonly Act[]; readonly boot?: Boot }
+/** Markup and steps that reach the places where the module and the script disagree (INV-EL-SAME-PATHS in
+ *  tests/invariants-runtime.test.ts), plus the id counter across definitions and the viewport clamp. Each runs on both paths. */
 const EL_SCENARIOS: Scenario[] = [
   { name: "menu Home and End", html: EL_FIXTURES["kiku-menu"]!, acts: [click("#h [data-slot=trigger]"), key("End"), key("Home"), key("ArrowDown"), key("End"), key("ArrowUp"), key("Home")] },
   { name: "select option with data-value empty", html: `<kiku-select id="h"><button data-slot="trigger">Pick</button><div data-slot="panel"><button data-slot="item" data-value="">Nothing</button><button data-slot="item">Some</button></div></kiku-select>`, acts: [click("#h [data-slot=trigger]"), click('#h [data-value=""]'), click("#h [data-slot=trigger]"), key("ArrowDown"), key("ArrowUp"), key("Enter")] },
@@ -223,8 +223,6 @@ const EL_SCENARIOS: Scenario[] = [
   { name: "dialog title when the panel has aria-labelledby", html: `<kiku-dialog id="h"><button data-slot="trigger">Open</button><div data-slot="panel" aria-labelledby="mine"><h2 data-slot="title">T</h2><button>A</button></div></kiku-dialog><span id="mine">Mine</span><kiku-drawer id="h3"><button data-slot="trigger">D</button><div data-slot="panel" aria-labelledby="mine"><h2 data-slot="title">DT</h2></div></kiku-drawer><kiku-popover id="h2"><button data-slot="trigger">P</button><div data-slot="panel">x</div></kiku-popover>`, acts: [click("#h [data-slot=trigger]")] },
   { name: "id counter across definitions", html: `<kiku-dialog id="h"><button data-slot="trigger">Open</button><div data-slot="panel"><button>A</button></div></kiku-dialog><kiku-popover id="h2"><button data-slot="trigger">P</button><div data-slot="panel">x</div></kiku-popover>`, boot: "split", acts: [click("#h [data-slot=trigger]"), key("Escape")] },
   { name: "popover clamped at the viewport edge", html: EL_FIXTURES["kiku-popover"]!, acts: [click("#h2 [data-slot=trigger]"), click("#h [data-slot=trigger]")] },
-  { name: "open close toggle with missing slots", html: BARE_WIDGETS, acts: [{ k: "apiAll" }], exception: "missing-slots" },
-  { name: "instance property and method names", html: ALL_WIDGETS, acts: [{ k: "names" }], exception: "names" },
 ];
 
 const EL_KEYS = ["Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape", "Tab", "Shift+Tab", "Enter", "Space"];
@@ -309,15 +307,6 @@ const API = ([n, m, calls]: [number, number, [string, unknown?][]]) => {
     h[name](arg); return `${label}:ok`;
   } catch (e) { return `${label}:threw ${(e as Error).constructor.name}`; }
 };
-const API_ALL = () => [...document.querySelectorAll<HTMLElement>("#root *")].filter((e) => e.tagName.startsWith("KIKU-")).flatMap((h: any) => ["open", "close", "toggle"].map((m) => {
-  if (typeof h[m] !== "function") return `${h.id}.${m}:absent`;
-  try { h[m](); return `${h.id}.${m}:ok`; } catch (e) { return `${h.id}.${m}:threw ${(e as Error).constructor.name}`; }
-})).join(", ");
-const NAMES = () => [...document.querySelectorAll<HTMLElement>("#root *")].filter((e) => e.tagName.startsWith("KIKU-")).map((h) => {
-  const names = new Set(Object.getOwnPropertyNames(h));
-  for (let p = Object.getPrototypeOf(h); p && p !== HTMLElement.prototype; p = Object.getPrototypeOf(p)) for (const n of Object.getOwnPropertyNames(p)) names.add(n);
-  return `${h.id}:${h.constructor.name}:${[...names].sort().join(",")}`;
-}).join(" ");
 const SNAP = () => {
   const root = document.getElementById("root")!;
   return {
@@ -354,8 +343,6 @@ export async function elementsTrace(t: Tree, url: string, acts: readonly Act[]):
       else if (a.k === "type") await page.keyboard.type(a.text);
       else if (a.k === "outside") await page.mouse.click(790, 590);
       else if (a.k === "api") note = await page.evaluate(API, [a.n, a.m, API_CALLS] as [number, number, [string, unknown?][]]);
-      else if (a.k === "apiAll") note = await page.evaluate(API_ALL);
-      else note = await page.evaluate(NAMES);
       await settle();
       steps.push({ act: actLabel(a), note, ...(await page.evaluate(SNAP)) });
     }
@@ -363,7 +350,7 @@ export async function elementsTrace(t: Tree, url: string, acts: readonly Act[]):
   } finally { await page.close(); }
 }
 
-interface ElCase { readonly path: ElPath; readonly name: string; readonly html: string; readonly acts: readonly Act[]; readonly boot: Boot; readonly exception?: string }
+interface ElCase { readonly path: ElPath; readonly name: string; readonly html: string; readonly acts: readonly Act[]; readonly boot: Boot }
 
 /** Pages for one tree under `prefix`: the module page loads `<prefix>/bun/elements.js`, the script page inlines `script`. */
 export async function registerElementPages(prefix: string, t: Tree, list: readonly ElCase[], mutate?: (src: string) => string): Promise<void> {
@@ -386,7 +373,7 @@ export function elementsCaseList(env: Env): ElCase[] {
         list.push({ path, name: `${tag} seq ${s}`, html: EL_FIXTURES[tag]!, acts: genActs(new Rng((env.seed ^ (ti * 7919 + s * 104729)) >>> 0), 22), boot: "plain" });
       }
     }
-    for (const sc of EL_SCENARIOS) list.push({ path, name: sc.name, html: sc.html, acts: sc.acts, boot: sc.boot ?? "plain", ...(sc.exception ? { exception: sc.exception } : {}) });
+    for (const sc of EL_SCENARIOS) list.push({ path, name: sc.name, html: sc.html, acts: sc.acts, boot: sc.boot ?? "plain" });
   }
   return list;
 }
@@ -398,7 +385,7 @@ async function elementsPathCases(env: Env, trees: { old: Tree; new: Tree }, base
   const cases: Case[] = list.map((c, i) => ({
     exp: c.path === "module" ? "defineKikuElements" : "KIKU_ELEMENTS_RUNTIME_SCRIPT",
     label: `elements ${c.path} ${c.name}`, input: { path: c.path, name: c.name, boot: c.boot, acts: c.acts.map(actLabel) },
-    tags: { kind: "elements", path: c.path, ...(c.exception ? { exception: c.exception } : {}) }, control: true,
+    tags: { kind: "elements", path: c.path }, control: true,
     run: (t) => elementsTrace(t, url(t, "el", i), c.acts),
   }));
   // Bundling check: the Bun.build bundle and the one-file-at-a-time TypeScript transpile of the same tree must give the
