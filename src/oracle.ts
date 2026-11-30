@@ -341,6 +341,28 @@ function buildFixHints(
   }
 }
 
+// Chromium's own text types that it downloads instead of showing (net/base/mime_util.cc kUnsupportedTextTypes).
+const DOWNLOADED_TEXT_TYPES = new Set([
+  "text/calendar", "text/x-calendar", "text/x-vcalendar", "text/vcalendar", "text/vcard", "text/x-vcard",
+  "text/directory", "text/ldif", "text/qif", "text/x-qif", "text/x-csv", "text/x-vcf", "text/rtf",
+  "text/comma-separated-values", "text/csv", "text/tab-separated-values", "text/tsv", "text/ofx",
+  "text/vnd.sun.j2me.app-descriptor",
+]);
+
+/** Whether Chromium would replace the document with this navigation response, rather than keep it (204, 205,
+ *  304) or download the body (an attachment, or a type it does not render). A missing type is sniffed and shown. */
+function navigationResponseReplacesDocument(status: number, headers: Record<string, string>): boolean {
+  if (status === 204 || status === 205 || status === 304) return false;
+  if (/^\s*attachment/i.test(headers["content-disposition"] ?? "")) return false;
+  const type = (headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+  if (type === "") return true;
+  if (DOWNLOADED_TEXT_TYPES.has(type)) return false;
+  return (
+    /^(text|image|audio|video)\//.test(type) ||
+    /^application\/(xhtml\+xml|xml|json|javascript|x-javascript|ecmascript|[\w.-]+\+(xml|json))$/.test(type)
+  );
+}
+
 function stableViolationId(code: string, selector: string, viewport: string): string {
   return createHash("sha256")
     .update(`${code}|${selector}|${viewport}`)
@@ -479,22 +501,49 @@ export class KikuOracleEngine {
       let navigationBlockingActive = false;
       let ownNavigationUrl: string | null = null;
       const withoutHash = (url: string) => url.replace(/#.*$/s, "");
+      // One entry per page-started main-frame navigation request answered while widgets are probed: whether it would
+      // have replaced the document. The real response decides, so a 204, a download or a blocked POST does not count.
+      let navDecisions: { url: string; unloads: Promise<boolean> }[] = [];
+      const decide = (url: string) => {
+        let settle!: (unloads: boolean) => void;
+        navDecisions.push({ url: withoutHash(url), unloads: new Promise((r) => (settle = r)) });
+        return settle;
+      };
+      /** Whether the page's navigation to `url` would have replaced the document. No request within 3 s: the page
+       *  dropped it (a later navigation replaced it, or a handler cancelled it), so the document stays. */
+      const navigationUnloads = async (url: string): Promise<boolean> => {
+        const deadline = performance.now() + 3000;
+        for (;;) {
+          const i = navDecisions.findIndex((d) => d.url === url);
+          if (i >= 0) return navDecisions.splice(i, 1)[0]!.unloads;
+          if (performance.now() > deadline) return false;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+      };
 
       await page.route("**/*", async (route) => {
         const req = route.request();
         const method = req.method().toUpperCase();
-        if (probeBlockingActive && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
-          blockedMutationsLog.push(`${method} ${req.url()}`);
-          await route.fulfill({ status: 204, body: "" });
-          return;
-        }
-        if (
+        const pageNavigation =
           navigationBlockingActive &&
           req.isNavigationRequest() &&
           req.frame() === page.mainFrame() &&
-          withoutHash(req.url()) !== ownNavigationUrl
-        ) {
+          withoutHash(req.url()) !== ownNavigationUrl;
+        if (probeBlockingActive && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+          blockedMutationsLog.push(`${method} ${req.url()}`);
+          // A form POST answered with 204 leaves the document in place, as it did before navigations were blocked.
+          if (pageNavigation) decide(req.url())(false);
           await route.fulfill({ status: 204, body: "" });
+          return;
+        }
+        if (pageNavigation) {
+          const settle = decide(req.url());
+          const response = await route.fetch({ timeout: 5000 }).catch(() => null);
+          // A failed request shows an error page, which replaces the document too.
+          const unloads = !response || navigationResponseReplacesDocument(response.status(), response.headers());
+          settle(unloads);
+          if (unloads || !response) await route.fulfill({ status: 204, body: "" });
+          else await route.fulfill({ response });
           return;
         }
         await route.continue();
@@ -558,25 +607,53 @@ export class KikuOracleEngine {
           // dispatched (script navigations), else the link or form the event names. Timers never run
           // inside a dispatch, so a deferred navigation is never charged to the click that is current.
           window.__kikuBlockNav = false;
+          type NavEvent = Event & {
+            destination: { url: string; sameDocument: boolean };
+            sourceElement?: Element | null;
+            downloadRequest?: string | null;
+          };
           let trustedClick: Event | null = null;
-          const startedFrom: Element[] = [];
+          const started: { e: NavEvent; from: Element | null; cancelledHere: boolean }[] = [];
+          // A navigation the page turns into a same-document one (Navigation API intercept) never leaves.
+          const intercepted = new WeakSet<Event>();
+          const NavigateEventProto = (window as unknown as { NavigateEvent?: { prototype: Record<string, unknown> } })
+            .NavigateEvent?.prototype;
+          for (const name of ["intercept", "transitionWhile"]) {
+            const orig = NavigateEventProto?.[name];
+            if (typeof orig !== "function") continue;
+            NavigateEventProto![name] = function (this: Event, ...args: unknown[]) {
+              intercepted.add(this);
+              return orig.apply(this, args);
+            };
+          }
           window.addEventListener("click", (e) => {
             if (e.isTrusted) trustedClick = e;
           }, true);
           const nav = (window as unknown as { navigation?: EventTarget }).navigation;
           nav?.addEventListener("navigate", (event) => {
-            const e = event as Event & { destination: { url: string; sameDocument: boolean }; sourceElement?: Element | null };
+            const e = event as NavEvent;
             if (e.destination.sameDocument) return;
             const from = trustedClick && trustedClick.eventPhase !== Event.NONE ? trustedClick.target : e.sourceElement;
-            if (from instanceof Element) startedFrom.push(from);
             // about:blank, blob: and the like make no request, so page.route never sees them.
-            if (window.__kikuBlockNav && e.cancelable && !/^https?:/i.test(e.destination.url)) e.preventDefault();
+            const cancelledHere = Boolean(window.__kikuBlockNav && e.cancelable && !/^https?:/i.test(e.destination.url));
+            if (cancelledHere) e.preventDefault();
+            started.push({ e, from: from instanceof Element ? from : null, cancelledHere });
           });
-          window.__kikuTakeNavigation = (selector: string) => {
-            const trigger = document.querySelector(selector);
-            const hit = Boolean(trigger) && startedFrom.some((el) => trigger === el || trigger!.contains(el));
-            startedFrom.length = 0;
-            return hit;
+          // The cross-document navigations started since the last call that can replace the document, read once the
+          // other listeners have run: one the page cancelled or intercepted, or a download, leaves it in place.
+          window.__kikuTakeNavigations = (selector: string | null) => {
+            const trigger = selector ? document.querySelector(selector) : null;
+            const out: { url: string; http: boolean; fromTrigger: boolean }[] = [];
+            for (const { e, from, cancelledHere } of started.splice(0)) {
+              if ((e.defaultPrevented && !cancelledHere) || intercepted.has(e) || e.downloadRequest != null) continue;
+              const url = e.destination.url;
+              const http = /^https?:/i.test(url);
+              // Without a request only about: and blob: replace the document; mailto:, tel: and the like keep it.
+              if (!http && !/^(about|blob):/i.test(url)) continue;
+              const fromTrigger = Boolean(trigger && from && (trigger === from || trigger.contains(from)));
+              out.push({ url: url.replace(/#.*$/s, ""), http, fromTrigger });
+            }
+            return out;
           };
         }
 
@@ -799,6 +876,7 @@ export class KikuOracleEngine {
               if (fresh) await page.evaluate(() => { window.__kikuOldDocument = true; }).catch(() => {});
               await gotoOwn(urlBefore);
               if (fresh && (await page.evaluate(() => window.__kikuOldDocument === true))) await reloadOwn();
+              navDecisions = [];
               await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
               await page.evaluate(() => {
                 window.__kikuBlockWs = true;
@@ -853,9 +931,12 @@ export class KikuOracleEngine {
           if (!(await ensureProbeAndUrl())) {
             continue;
           }
-          // The click started a navigation that was answered with 204. Skip the trigger and reload, as if the
-          // page had left: whatever the handler changed before navigating must not reach later widgets.
-          if (await page.evaluate((sel) => window.__kikuTakeNavigation?.(sel) ?? false, w.triggerSelector)) {
+          // The click started a navigation that would have replaced the document and was answered with 204. Skip the
+          // trigger and reload, as if the page had left: whatever the handler changed must not reach later widgets.
+          const navs = await page.evaluate((sel) => window.__kikuTakeNavigations?.(sel) ?? [], w.triggerSelector);
+          let ownNavigation = false;
+          for (const n of navs) if (n.fromTrigger && (!n.http || (await navigationUnloads(n.url)))) ownNavigation = true;
+          if (ownNavigation) {
             await reloadUrlBefore(true);
             continue;
           }
@@ -1356,7 +1437,7 @@ declare global {
     __kikuBlockWs?: boolean;
     __kikuBlockNav?: boolean;
     __kikuOldDocument?: boolean;
-    __kikuTakeNavigation?: (triggerSelector: string) => boolean;
+    __kikuTakeNavigations?: (triggerSelector: string | null) => { url: string; http: boolean; fromTrigger: boolean }[];
     __kikuPendingGets?: number;
     __kikuLastMutationTs?: number;
     __kikuProbe: {
