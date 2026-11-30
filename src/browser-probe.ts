@@ -707,7 +707,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (el.getAttribute("type") === "submit") return;
       seen.add(el);
       const id = "w-" + (rawWidgets.length + 1);
-      el.setAttribute("data-kiku-wid", id);
+      if (el.getAttribute("data-kiku-wid") !== id) el.setAttribute("data-kiku-wid", id);
       const srcHint = el.getAttribute("data-kiku-src") || null;
       const clsStr = typeof el.className === "string" ? el.className : "";
       const sig = srcHint || (kind + "|" + el.tagName + "|" + clsStr + "|" + (el.parentElement?.tagName || "") + "|" + (el.getAttribute("aria-haspopup") || ""));
@@ -802,11 +802,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     const sampled = [];
     for (const g of groups.values()) {
-      if (g.length >= 3) {
-        sampled.push(g[0], g[g.length - 1]);
-      } else {
-        sampled.push(...g);
-      }
+      sampled.push({ ...g[0], groupEdge: "first", groupSize: g.length });
+      if (g.length > 1) sampled.push({ ...g[g.length - 1], groupEdge: "last", groupSize: g.length });
     }
 
     return sampled
