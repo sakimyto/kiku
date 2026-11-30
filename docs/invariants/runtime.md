@@ -108,7 +108,7 @@ Each entry was observed in Chromium on this file with the same markup and steps 
 Checked and not a disagreement on this file:
 
 - The generated-id counter. `nextUid` is module scope, and the script's `uid` lives in the closure that a second load reuses through `window.__kikuDefineElements`. A second define or load followed by a late insert gives `kiku-dlg-panel-1`, `kiku-pop-panel-2`, `kiku-tab-0-3` and `kiku-tabpanel-0-4` on both paths (control test).
-- The clamp transform. `clampPositioner` writes `translate(Xpx, Ypx)` and the script's `clampPos` writes `translate(Xpx,Ypx)`; the differential scenario "popover clamped at the viewport edge" gives identical traces on both paths.
+- The clamp transform. `clampPositioner` writes `translate(Xpx, Ypx)` and the script's `clampPos` writes `translate(Xpx,Ypx)`; Chromium serializes both as `transform: translate(-277px, 0px)` in the differential scenario "popover clamped at the viewport edge", and its traces are identical on both paths.
 - The differential suite's 36 seeded 22-step sequences, replayed module against script on this tree, differ only where entries 5, 7 and 10 apply.
 
 Entry points differ by design and are not compared: only `defineKikuElements` takes a `registry` argument and returns `{ registered, skipped }`.
