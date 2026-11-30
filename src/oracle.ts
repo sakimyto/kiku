@@ -39,8 +39,22 @@ interface DiscoveredWidgetDto {
   isModal: boolean;
   triggerSelector: string;
   elementId: string | null;
+  controls: string | null;
+  sig: string;
   sourceHint: string | null;
   textPreview: string | null;
+}
+
+function findRestoredWidget(original: DiscoveredWidgetDto, widgets: DiscoveredWidgetDto[]) {
+  const candidates = widgets.filter(w => w.kind === original.kind && w.adapter === original.adapter);
+  const byId = original.elementId && candidates.find(w => w.elementId === original.elementId);
+  if (byId) return byId;
+  if (original.controls) {
+    const byPanel = candidates.filter(w => w.controls === original.controls);
+    if (byPanel.length === 1) return byPanel[0];
+  }
+  // Anonymous triggers may have live labels. Keep the discovery slot if its structure matches.
+  return candidates.find(w => w.id === original.id && w.sig === original.sig);
 }
 
 export interface VerifyOptions {
@@ -688,21 +702,20 @@ export class KikuOracleEngine {
       }
 
       // Phase 1: Widget discovery (with structural representative sampling)
-      const discovery = await page.evaluate(() => ({
-        url: location.href,
-        widgets: window.__kikuProbe.discoverWidgets(),
-      }));
-      const widgetUrl = discovery.url;
-      let widgets = discovery.widgets;
-
-      if (options.targetSelector) {
-        const matched = await page.evaluate((sel) => {
-          const el = document.querySelector(sel);
-          return el?.getAttribute("data-kiku-wid") ?? null;
-        }, options.targetSelector);
-        widgets = matched ? widgets.filter((w) => w.id === matched) : [];
-      }
-
+      const discover = (recovery: boolean, settleMs = 0) => page.evaluate(
+        async ({ recovery, settleMs, selector }) => {
+          if (recovery) window.__kikuBlockWs = true;
+          if (settleMs > 0) await window.__kikuProbe.waitUntilSettled(settleMs);
+          let widgets = window.__kikuProbe.discoverWidgets();
+          if (selector) {
+            const matched = document.querySelector(selector)?.getAttribute("data-kiku-wid");
+            widgets = widgets.filter(w => w.id === matched);
+          }
+          return { url: location.href, widgets };
+        },
+        { recovery, settleMs, selector: options.targetSelector }
+      );
+      const { url: widgetUrl, widgets } = await discover(false);
       if (isPrimary) totalWidgets = widgets.length;
 
       // Phase 2: Enable probe-only mutation blocking + reducedMotion: "reduce"
@@ -733,11 +746,9 @@ export class KikuOracleEngine {
           if (page.url() !== widgetUrl) return false;
           await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
           const settleMs = options.targetSelector ? 0 : Math.min(600, budgetMs - (performance.now() - probeStart));
-          restoredWidgets = await page.evaluate(async (waitMs) => {
-            window.__kikuBlockWs = true;
-            if (waitMs > 0) await window.__kikuProbe.waitUntilSettled(waitMs);
-            return window.__kikuProbe.discoverWidgets();
-          }, settleMs);
+          const discovery = await discover(true, settleMs);
+          if (discovery.url !== widgetUrl) return false;
+          restoredWidgets = discovery.widgets;
           return true;
         } catch (error) {
           // The app may redirect again, fail to load, or use up the remaining budget.
@@ -1040,14 +1051,7 @@ export class KikuOracleEngine {
             }
             earlierClick = false;
           }
-          // Discovery numbers belong to the document in which they were assigned.
-          // Use the author's id when present, otherwise require the same slot and label.
-          const target = restoredWidgets ? restoredWidgets.find((candidate) =>
-            candidate.kind === widget.kind && candidate.adapter === widget.adapter &&
-            (widget.elementId ? candidate.elementId === widget.elementId :
-              candidate.id === widget.id && candidate.textPreview === widget.textPreview &&
-              candidate.sourceHint === widget.sourceHint && !candidate.elementId)
-          ) : widget;
+          const target = restoredWidgets ? findRestoredWidget(widget, restoredWidgets) : widget;
           if (!target) {
             partial = true;
             continue;

@@ -785,6 +785,15 @@ test("recovery finds the original trigger when the page changes widget order on 
   expect(codesOn(vs, "bd")).toEqual(DIALOG_CODES);
 });
 
+test("recovery still inspects a dialog when its anonymous trigger label changes on reload", async () => {
+  const link = triggerA("location.assign('/elsewhere')");
+  let loads = 0;
+  const vs = await verifyHtml(() =>
+    page2(link, true).replace('id="tb"', "").replace(">open bd<", `>Open (${++loads})<`)
+  );
+  expect(codesOn(vs, "bd")).toEqual(DIALOG_CODES);
+});
+
 // LIVE-05: navigating after changing the page must not hide the next dialog, including on fragment URLs.
 const SELF_NAV = {
   href: (fx: string) => `<button type="button" class="na" aria-haspopup="dialog" style="min-height:44px" onclick="${fx}location.href='/elsewhere'">A</button>`,
