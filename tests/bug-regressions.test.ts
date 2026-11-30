@@ -456,11 +456,20 @@ afterAll(async () => {
   await engine?.close();
   server?.stop(true);
 });
-async function verifyHtml(html: string, opts: Record<string, unknown> = {}): Promise<any[]> {
+/** How the page's URL is written: the navigation rows vary it, since a fragment changes what a goto to it does. */
+type UrlForm = "plain" | "fragment" | "query-fragment" | "redirect";
+const URL_FORMS: UrlForm[] = ["plain", "fragment", "query-fragment", "redirect"];
+async function verifyHtml(html: string, opts: Record<string, unknown> = {}, form: UrlForm = "plain"): Promise<any[]> {
   server ??= Bun.serve({
     port: 0,
     fetch(req) {
       const path = new URL(req.url).pathname;
+      // targets the navigation rows send triggers to: a redirect to /p/..., an attachment and a 204
+      if (path.startsWith("/r/")) return new Response(null, { status: 302, headers: { location: path.slice(2) + new URL(req.url).search } });
+      if (path === "/attachment") return new Response("a,b\n", { headers: { "content-type": "text/csv", "content-disposition": "attachment; filename=a.csv" } });
+      if (path === "/no-content") return new Response(null, { status: 204 });
+      if (path === "/octet") return new Response("bin", { headers: { "content-type": "application/octet-stream" } });
+      if (path === "/scan.tiff") return new Response("II*", { headers: { "content-type": "image/tiff" } });
       const body = pages.get(path) ?? `<!doctype html><html><body><p>navigated to ${path}</p></body></html>`;
       return new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } });
     },
@@ -468,7 +477,8 @@ async function verifyHtml(html: string, opts: Record<string, unknown> = {}): Pro
   engine ??= new (need<any>(K, "KikuOracleEngine"))();
   const path = `/p/${++pageSeq}`;
   pages.set(path, html);
-  const report = await engine.verify({ url: `http://127.0.0.1:${server.port}${path}`, viewports: ["1280x800"], ...opts });
+  const at = { plain: path, fragment: `${path}#top`, "query-fragment": `${path}?x=1#/route`, redirect: `/r${path}#top` }[form];
+  const report = await engine.verify({ url: `http://127.0.0.1:${server.port}${at}`, viewports: ["1280x800"], ...opts });
   return report.violations;
 }
 const doc = (css: string, body: string) =>
@@ -674,6 +684,137 @@ test("a trigger whose own click navigates is still skipped, and real panels and 
   expect({ p1: reported("p1"), p2: reported("p2"), p3: reported("p3"), tabNav: vs.filter((v) => v.code === "KEYBOARD_NAV_BROKEN" && v.target?.role === "tab").length }).toEqual({ p1: [], p2: [], p3: [], tabNav: 0 });
   expect(hits(vs, "VIEWPORT_CLIPPING", "m1")).toBe(true);
 }, 120_000);
+
+// LIVE-05 / LIVE-06 / LIVE-07: the review's inputs for the navigation blocking. Each page holds the broken dialog #bd
+// (focus stays on its trigger, Tab leaves it, Escape does not close it) and one trigger A that navigates.
+const DIALOG_CODES = ["ESCAPE_NOT_CLOSED", "FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"];
+const dialogPanel = (id: string, top: number) => `<div id="${id}" role="dialog" aria-modal="true" hidden style="position:fixed;left:200px;top:${top}px;width:300px;background:#fff"><button>a ${id}</button><button>b ${id}</button></div>`;
+const openDialog = (id: string) => `var d=document.getElementById('${id}');if(d){d.hidden=false;this.setAttribute('aria-expanded','true')}`;
+const dialogB = `<button type="button" id="tb" aria-haspopup="dialog" aria-controls="bd" aria-expanded="false" style="min-height:44px;padding:0 12px" onclick="${openDialog("bd")}">open bd</button>${dialogPanel("bd", 100)}`;
+const veilJs = "var v=document.createElement('div');v.id='veil';v.textContent='Loading';v.style.cssText='position:fixed;inset:0;background:#fff;z-index:99';document.body.appendChild(v);";
+/** Error findings as "code target", sorted: the comparison the rows make against a control page. */
+const errorsOf = (vs: any[]) => vs.filter((v) => v.severity === "error").map((v) => `${v.code} ${v.target?.selector}`).sort();
+const codesOn = (vs: any[], id: string) => vs.filter((v) => v.severity === "error" && (v.target?.selector === `#${id}` || v.target?.selector?.startsWith(`#${id} `))).map((v) => v.code).sort();
+/** A before or after #bd in document order, which is probe order (both are dialog triggers). */
+const page2 = (a: string, aFirst: boolean, head = "") => doc("", head + (aFirst ? a + dialogB : dialogB + a));
+
+// LIVE-05: A's handler changes the page (removes #bd, or shows a full-screen veil) and then navigates. The navigation
+// is answered with 204, so only a reload undoes the change; a goto to a URL with a fragment is not one.
+const SELF_NAV = {
+  href: (fx: string) => `<button type="button" class="na" aria-haspopup="dialog" style="min-height:44px" onclick="${fx}location.href='/elsewhere'">A</button>`,
+  assign: (fx: string) => `<button type="button" class="na" aria-haspopup="dialog" style="min-height:44px" onclick="${fx}location.assign('/elsewhere?q=1')">A</button>`,
+  replace: (fx: string) => `<button type="button" class="na" aria-haspopup="dialog" style="min-height:44px" onclick="${fx}location.replace('/elsewhere')">A</button>`,
+  reload: (fx: string) => `<button type="button" class="na" aria-haspopup="dialog" style="min-height:44px" onclick="${fx}location.reload()">A</button>`,
+  link: (fx: string) => `<a class="na" href="/elsewhere" aria-haspopup="dialog" onclick="${fx}">A</a>`,
+  "form-get": (fx: string) => `<form method="get" action="/elsewhere"><input type="hidden" name="q" value="1"><button class="na" aria-haspopup="dialog" style="min-height:44px" onclick="${fx}">A</button></form>`,
+} as const;
+type SelfNav = keyof typeof SELF_NAV;
+const SELF_NAVS = Object.keys(SELF_NAV) as SelfNav[];
+interface FreshCase { form: UrlForm; nav: SelfNav; effect: "remove" | "veil"; aFirst: boolean }
+bugTest(
+  "LIVE-05",
+  async () => {
+    const solo = new Map<UrlForm, any[]>();
+    let run5 = 0;
+    await forAll(
+      {
+        // run i draws navigation kind i and URL form i, so 8 runs cover every one of each; the effect is random
+        gen: (rng): FreshCase => {
+          const i = run5++;
+          return { form: URL_FORMS[i % URL_FORMS.length]!, nav: SELF_NAVS[i % SELF_NAVS.length]!, effect: rng.pick(["remove", "veil"] as const), aFirst: i % 4 !== 3 };
+        },
+      },
+      async ({ form, nav, effect, aFirst }) => {
+        if (!solo.has(form)) solo.set(form, await verifyHtml(doc("", dialogB), {}, form));
+        control(codesOn(solo.get(form)!, "bd").join() === DIALOG_CODES.join(), `#bd alone at a ${form} URL reports ${codesOn(solo.get(form)!, "bd")}`);
+        const fx = effect === "remove" ? "document.getElementById('bd').remove();" : veilJs;
+        const vs = await verifyHtml(page2(SELF_NAV[nav](fx), aFirst), {}, form);
+        check(codesOn(vs, "bd").join() === DIALOG_CODES.join(), `#bd reports [${codesOn(vs, "bd")}] after a trigger that ${effect === "remove" ? "removes it" : "shows a veil"} and navigates (${nav})`);
+      },
+      { runs: 8, seed: 505 }
+    );
+  },
+  { timeout: 240_000 }
+);
+
+// LIVE-06: A opens its own broken dialog #ad on click, and its click starts a navigation that leaves the document in
+// place, so A's dialog is open and must be inspected like any trigger's.
+const STAYS = {
+  mailto: () => `<a id="ta" href="mailto:someone@example.com" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">mail</a>`,
+  tel: () => `<a id="ta" href="tel:+10000000000" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">call</a>`,
+  download: () => `<a id="ta" href="/file.bin" download aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">download</a>`,
+  attachment: () => `<a id="ta" href="/attachment" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">export</a>`,
+  "no-content": () => `<a id="ta" href="/no-content" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">ping</a>`,
+  "form-post": () => `<form method="post" action="/submit"><button id="ta" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" style="min-height:44px" onclick="${openDialog("ad")}">save</button></form>`,
+  "page-cancels": () => `<a id="ta" href="/cancelled" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">cancel</a>`,
+  // types Chromium downloads without a Content-Disposition header
+  octet: () => `<a id="ta" href="/octet" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">binary</a>`,
+  tiff: () => `<a id="ta" href="/scan.tiff" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">scan</a>`,
+} as const;
+type Stays = keyof typeof STAYS;
+const CANCELS = `<script>navigation.addEventListener("navigate", function (e) { if (e.destination.url.indexOf("/cancelled") >= 0) e.preventDefault(); });</script>`;
+bugTest(
+  "LIVE-06",
+  async () => {
+    // control on the same tree: the same two dialogs behind triggers that do not navigate are both reported
+    const plain = await verifyHtml(page2(`<button type="button" id="ta" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" style="min-height:44px" onclick="${openDialog("ad")}">plain</button>${dialogPanel("ad", 300)}`, true));
+    control(codesOn(plain, "ad").join() === DIALOG_CODES.join() && codesOn(plain, "bd").join() === DIALOG_CODES.join(), `plain page reports #ad [${codesOn(plain, "ad")}] #bd [${codesOn(plain, "bd")}]`);
+    let run6 = 0;
+    await forAll(
+      // run i draws kind i, so every kind runs once; the order and the URL form are random
+      { gen: (rng) => ({ kind: (Object.keys(STAYS) as Stays[])[run6++ % Object.keys(STAYS).length]!, aFirst: rng.bool(), form: rng.pick(URL_FORMS) }) },
+      async ({ kind, aFirst, form }) => {
+        const vs = await verifyHtml(page2(STAYS[kind]() + dialogPanel("ad", 300), aFirst, kind === "page-cancels" ? CANCELS : ""), {}, form);
+        check(codesOn(vs, "ad").join() === DIALOG_CODES.join(), `${kind} trigger's dialog #ad reports [${codesOn(vs, "ad")}]`);
+        check(codesOn(vs, "bd").join() === DIALOG_CODES.join(), `#bd reports [${codesOn(vs, "bd")}] next to a ${kind} trigger`);
+      },
+      { runs: Object.keys(STAYS).length, seed: 606 }
+    );
+  },
+  { timeout: 240_000 }
+);
+
+// LIVE-07: A's navigation lands later. "timer": A's click shows the veil (or not) and navigates after `delay` ms.
+// "armed": A's click arms the page, and the next click anywhere (B's) shows the veil and navigates from a timer, so it
+// lands while B is probed. Whatever lands when, the page's findings must equal those of the page without A.
+const LATER_NAV = { href: "location.href='/elsewhere'", reload: "location.reload()", assign: "location.assign('/elsewhere')", blank: "location.href='about:blank'" } as const;
+type LaterNav = keyof typeof LATER_NAV;
+const LATER_NAVS = Object.keys(LATER_NAV) as LaterNav[];
+interface LaterCase { form: UrlForm; mode: "timer" | "armed"; nav: LaterNav; veil: boolean; delay: number; aFirst: boolean }
+const laterTrigger = ({ mode, nav, veil, delay }: LaterCase) => {
+  const later = `${veil ? veilJs : ""}setTimeout(function(){${LATER_NAV[nav]}},${delay});`;
+  const js = mode === "timer" ? later : `document.addEventListener('click',function f(){document.removeEventListener('click',f,true);${later}},true);`;
+  return `<button type="button" id="na" aria-haspopup="dialog" style="min-height:44px;padding:0 12px" onclick="${js}">A</button>`;
+};
+bugTest(
+  "LIVE-07",
+  async () => {
+    const without = new Map<UrlForm, string[]>();
+    let run7 = 0;
+    await forAll(
+      {
+        // run i: timer or armed in turn, each navigation kind twice, a veil on two runs in three, delay 0/30/150 in turn;
+        // the URL form is random
+        gen: (rng): LaterCase => {
+          const i = run7++;
+          return { form: rng.pick(URL_FORMS), mode: i % 2 === 0 ? "timer" : "armed", nav: LATER_NAVS[(i >> 1) % LATER_NAVS.length]!, veil: i % 3 !== 2, delay: [0, 30, 150][i % 3]!, aFirst: i % 4 !== 3 };
+        },
+      },
+      async (c) => {
+        if (!without.has(c.form)) {
+          const solo = await verifyHtml(doc("", dialogB), {}, c.form);
+          control(codesOn(solo, "bd").join() === DIALOG_CODES.join(), `#bd alone at a ${c.form} URL reports [${codesOn(solo, "bd")}]`);
+          without.set(c.form, errorsOf(solo));
+        }
+        const want = without.get(c.form)!;
+        const got = errorsOf(await mustNotThrow("verify()", () => verifyHtml(page2(laterTrigger(c), c.aFirst), {}, c.form)));
+        check(got.join("|") === want.join("|"), `errors [${got.join(", ")}], without the navigating trigger [${want.join(", ")}]`);
+      },
+      { runs: 8, seed: 707 }
+    );
+  },
+  { timeout: 300_000 }
+);
 
 // BUG-15: text that overflows a box with overflow: visible is not TEXT_OVERFLOW_CLIP.
 bugTest(
