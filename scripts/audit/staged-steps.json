@@ -27,5 +27,6 @@
   { "from": "70f8ddc", "to": "6c64ee2", "intended": [], "what": "distinguishing newly pending tab setup from existing traffic changes no non-browser output" },
   { "from": "da253ee", "to": "6031296", "intended": [], "what": "late startup widget discovery and keyboard confirmation change no non-browser output" },
   { "from": "a2cf588", "to": "0a187d5", "intended": [], "what": "checking observed late widgets on the actual visit changes no non-browser output" },
-  { "from": "bc64303", "to": "6bdfd32", "intended": [], "what": "keeping the first widget inventory prompt changes no non-browser output" }
+  { "from": "bc64303", "to": "6bdfd32", "intended": [], "what": "keeping the first widget inventory prompt changes no non-browser output" },
+  { "from": "ed04ba2", "to": "56a55ed", "intended": [], "what": "confirming startup behavior before navigation replay changes no non-browser output" }
 ]

@@ -449,7 +449,7 @@ bugTest("BUG-21", async () => {
 // One page holds several generated cases plus a must-report control; a page load is one forAll run.
 // Shrinking tries each case alone (one page load per candidate).
 // ---------------------------------------------------------------------------
-type TestPage = string | (() => string);
+type TestPage = string | (() => string | Promise<string>);
 const pages = new Map<string, TestPage>();
 let server: ReturnType<typeof Bun.serve> | undefined;
 let engine: any;
@@ -464,7 +464,7 @@ const URL_FORMS: UrlForm[] = ["plain", "fragment", "query-fragment", "redirect"]
 async function reportForHtml(html: TestPage, opts: Record<string, unknown> = {}, form: UrlForm = "plain"): Promise<KikuOracleReport> {
   server ??= Bun.serve({
     port: 0,
-    fetch(req) {
+    async fetch(req) {
       const path = new URL(req.url).pathname;
       // targets the navigation rows send triggers to: a redirect to /p/..., an attachment and a 204
       if (path.startsWith("/r/")) return new Response(null, { status: 302, headers: { location: path.slice(2) + new URL(req.url).search } });
@@ -484,7 +484,7 @@ async function reportForHtml(html: TestPage, opts: Record<string, unknown> = {},
       if (path === "/octet") return new Response("bin", { headers: { "content-type": "application/octet-stream" } });
       if (path === "/scan.tiff") return new Response("II*", { headers: { "content-type": "image/tiff" } });
       const body = pages.get(path) ?? `<!doctype html><html><body><p>navigated to ${path}</p></body></html>`;
-      return new Response(typeof body === "function" ? body() : body, { headers: { "content-type": "text/html; charset=utf-8" } });
+      return new Response(typeof body === "function" ? await body() : body, { headers: { "content-type": "text/html; charset=utf-8" } });
     },
   });
   engine ??= new (need<any>(K, "KikuOracleEngine"))();
@@ -838,7 +838,10 @@ bugTest("NAV-05", async () => {
   }
 }, { timeout: 60_000 });
 
-async function checkTabSetup(minMs: number, maxMs: number) {
+const cleanDialog = `<button id="open-clean" aria-haspopup="dialog" aria-controls="clean" onclick="clean.showModal(); closeClean.focus()">Open</button>
+  <dialog id="clean" onkeydown="if(event.key==='Tab'){event.preventDefault(); closeClean.focus()}"><button id="closeClean" onclick="clean.close()">Close</button></dialog>`;
+
+async function checkTabSetup(minMs: number, maxMs: number, preceding = "") {
   // A navigation returns to the same markup before the script that wires ArrowRight is ready.
   const tabs = '<div role="tablist"><button id="first" role="tab" aria-selected="true">First</button><button id="second" role="tab" aria-selected="false">Second</button></div>';
   const link = triggerA("location.assign('/elsewhere')");
@@ -853,7 +856,7 @@ async function checkTabSetup(minMs: number, maxMs: number) {
           second.setAttribute('aria-selected', String(!next));
         });
       });</script>`;
-      const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", link + tabs + handler));
+      const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", preceding + link + tabs + handler));
       const errors = report.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN").length;
       check(!report.partial && errors === (working ? 0 : 2), `working=${working}, tab errors=${errors}, partial=${report.partial}`);
     }, { runs: 2, seed: 806 });
@@ -862,6 +865,22 @@ async function checkTabSetup(minMs: number, maxMs: number) {
 
 bugTest("NAV-06", () => checkTabSetup(200, 260), { timeout: 60_000 });
 bugTest("NAV-10", () => checkTabSetup(750, 820), { timeout: 60_000 });
+
+bugTest("NAV-14", () => checkTabSetup(750, 820, cleanDialog), { timeout: 60_000 });
+
+test("waiting on a broken tab leaves time to replay visible dialog findings on a slow document", async () => {
+  const onEscape = "document.addEventListener('keydown', e => { if(e.key === 'Escape') location.assign('/away') })";
+  const tabs = '<div role="tablist"><button role="tab" aria-selected="true">First</button><button role="tab">Second</button></div>';
+  const page = doc("button{min-height:44px;min-width:44px}", triggerA(openDialog("ad") + ";" + onEscape) +
+    dialogPanel("ad", 240).replace("left:200px", "left:24px") + tabs + '<script>fetch("/pending-get")</script>');
+  const report = await reportForHtml(async () => { await Bun.sleep(200); return page; });
+  expect(report.partial).toBe(false);
+  expect(report.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN")).toHaveLength(2);
+  for (const code of ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]) {
+    const hit = report.violations.find(v => v.code === code && v.target.selector === "#ad");
+    expect(hit?.viewport.split(",").sort()).toEqual(["1280x800", "375x812"]);
+  }
+});
 
 test("a pending background GET on the original page does not stand in for keyboard setup on return", async () => {
   const link = triggerA("location.assign('/elsewhere')");
@@ -925,7 +944,7 @@ test("a later disclosure cannot erase a real keyboard error when an unrelated GE
     const setup = `<script>fetch('/tab-setup?delay=780').then(() => { ${healthy ? bind : ""} });</script>`;
     const disclosure = `<details><summary onclick='${bind}'>Settings</summary></details>`;
     const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}",
-      triggerA("location.assign('/away')") + tabs + setup + disclosure));
+      cleanDialog + triggerA("location.assign('/away')") + tabs + setup + '<script>fetch("/pending-get")</script>' + disclosure));
     expect(report.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN")).toHaveLength(healthy ? 0 : 2);
     expect(report.partial).toBe(false);
   }
@@ -975,7 +994,7 @@ test("slow keyboard setup and a late dialog share the default budget with a long
     }; });
   </script>`;
   const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}",
-    triggerA("location.assign('/away')") + tabs + init + dialogPanel("bd", 240)));
+    cleanDialog + triggerA("location.assign('/away')") + tabs + init + dialogPanel("bd", 240)));
   expect(report.violations.some(v => v.code === "KEYBOARD_NAV_BROKEN")).toBe(false);
   for (const code of DIALOG_CODES) {
     const hit = report.violations.find(v => v.code === code && v.target.selector === "#bd");

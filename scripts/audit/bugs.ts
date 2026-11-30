@@ -56,6 +56,7 @@ export const BUGS: BugEntry[] = [
   R("NAV-11", "6031296", "da253ee", "KikuOracleEngine", "a startup timer can render a reachable anonymous trigger without aria-busy"),
   R("NAV-12", "0a187d5", "a2cf588", "KikuOracleEngine", "a different observer response cannot supply findings for the actual visit"),
   R("NAV-13", "6bdfd32", "bc64303", "KikuOracleEngine", "a startup timer cannot hide an initially reachable dialog from regular probes"),
+  R("NAV-14", "56a55ed", "ed04ba2", "KikuOracleEngine", "navigation replay preserves keyboard checks on the original initializing tab"),
   R("BUG-15", "1a849f4", "285086a", "KikuOracleEngine", "text overflowing a box whose overflow is visible is never TEXT_OVERFLOW_CLIP"),
   R("BUG-16", "1a849f4", "285086a", "KikuOracleEngine", "clipped text inside an aria-hidden subtree is never TEXT_OVERFLOW_CLIP"),
   R("BUG-17", "1a849f4", "285086a", "KikuOracleEngine", "a nested <summary> is contrast-checked iff every outer <details> is open"),
