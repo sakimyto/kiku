@@ -56,8 +56,10 @@ function findRestoredWidget(original: DiscoveredWidgetDto, widgets: DiscoveredWi
     if (byPanel.length === 1) return { target: byPanel[0]!, complete: true };
   }
   // An anonymous sibling can occupy this position while the original is still rendering.
-  const target = candidates.find(w => w.sig === original.sig && w.groupEdge === original.groupEdge);
-  return target && { target, complete: target.groupSize === original.groupSize };
+  const group = candidates.filter(w => w.sig === original.sig);
+  if (!group.length) return undefined;
+  const target = group.find(w => w.groupEdge === original.groupEdge);
+  return { target, complete: target?.groupSize === original.groupSize };
 }
 
 export interface VerifyOptions {
@@ -762,9 +764,11 @@ export class KikuOracleEngine {
         }
       };
 
-      const resolveWidget = async (widget: DiscoveredWidgetDto, replay: boolean, confirmTab: boolean) => {
-        if (!restored) return widget;
-        if (confirmTab && !confirmedTabReadiness) {
+      type Pass = "initial" | "render" | "replay" | "confirm-tabs";
+      const resolveWidget = async (widget: DiscoveredWidgetDto, pass: Pass) => {
+        if (!restored) return { target: widget, complete: true };
+        if (pass === "render") restored = await discover(true);
+        if (pass === "confirm-tabs" && !confirmedTabReadiness) {
           // All unresponsive tabs on this document share the initial-load readiness window.
           const remaining = readyDeadline - performance.now();
           if (remaining > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), remaining);
@@ -773,12 +777,8 @@ export class KikuOracleEngine {
         }
         while (restored.url === widgetUrl) {
           const match = findRestoredWidget(widget, restored.widgets);
-          const needsRender = match ? !match.complete : replay;
           const remainingMs = readyDeadline - performance.now();
-          if (!needsRender || remainingMs <= 0) {
-            if (match && !match.complete) partial = true;
-            return match?.target;
-          }
+          if (pass === "initial" || match?.complete || remainingMs <= 0) return match;
           await page.waitForTimeout(Math.min(40, remainingMs));
           restored = await discover(true);
         }
@@ -1074,13 +1074,16 @@ export class KikuOracleEngine {
       // A prior click can navigate while the next widget is being examined. Finish the
       // unvisited widgets first, then retry an interrupted widget once on a fresh page.
       const retry = new Map<DiscoveredWidgetDto, PanelAction | undefined>();
+      const deferredGroups = new Set<DiscoveredWidgetDto>();
       const deferredTabs = new Set<DiscoveredWidgetDto>();
       let earlierClick = false;
       // Confirm unresponsive tabs after reachable widgets, on the same document when possible.
-      for (const pass of ["initial", "replay", "confirm-tabs"] as const) {
+      const passes = [
+        ["initial", widgets], ["render", deferredGroups], ["replay", retry.keys()], ["confirm-tabs", deferredTabs],
+      ] as const;
+      for (const [pass, work] of passes) {
         const replay = pass === "replay";
         const confirmTab = pass === "confirm-tabs";
-        const work = confirmTab ? deferredTabs : replay ? retry.keys() : widgets;
         for (const widget of work) {
           if (performance.now() - probeStart >= budgetMs) {
             partial = true;
@@ -1101,13 +1104,19 @@ export class KikuOracleEngine {
           let action: PanelAction | undefined;
           let tabUnready = false;
           try {
-            const target = await resolveWidget(widget, replay || confirmTab, confirmTab);
-            if (!target) {
-              if (replay || confirmTab) partial = true;
-              else retry.set(widget, undefined);
+            const match = await resolveWidget(widget, pass);
+            if (pass === "initial" && match && !match.complete) {
+              // Waiting on each returning page would spend the budget of unrelated, ready widgets.
+              deferredGroups.add(widget);
               continue;
             }
-            await probeWidget(target, [], 1, {
+            if (!match?.target) {
+              if (pass === "initial") retry.set(widget, undefined);
+              else partial = true;
+              continue;
+            }
+            if (!match.complete) partial = true;
+            await probeWidget(match.target, [], 1, {
               record: (...args) => { pending.push(args); },
               confirmTab,
               deferTab: () => { tabUnready = true; },
