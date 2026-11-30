@@ -14,5 +14,8 @@
   { "from": "d29c7b4", "to": "ea38a17", "intended": ["elements-script"], "what": "the custom-elements script is generated from one function" },
   { "from": "b72ef8d", "to": "2b2be4f", "intended": ["hash-canonical-revert"], "what": "contractHash follows the contract's key order again (af4260c reverted)" },
   { "from": "abed465", "to": "a9b4cd1", "intended": [], "what": "contrastRatio floors without the 1e-12 nudge (no differential case misses a grid point by less than 1e-12)" },
-  { "from": "a9b4cd1", "to": "3c11d50", "intended": [], "what": "the browser probe floors without the nudge (no difference outside Chromium)" }
+  { "from": "a9b4cd1", "to": "3c11d50", "intended": [], "what": "the browser probe floors without the nudge (no difference outside Chromium)" },
+  { "from": "3c4fe45", "to": "bebe6ce", "intended": ["elements-script"], "what": "each elements path keeps its old behavior and the script is a generated literal (behavior is compared in the browser suite)" },
+  { "from": "bebe6ce", "to": "33aab64", "intended": ["elements-script"], "what": "the elements assign fields in constructors so the script stays at ES2020 syntax" },
+  { "from": "33aab64", "to": "5a8b89f", "intended": [], "what": "the oracle keeps the page in place when a trigger navigates and compares every child shape (no difference outside Chromium)" }
 ]
