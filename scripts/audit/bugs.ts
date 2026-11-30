@@ -30,10 +30,7 @@ export const BUGS: BugEntry[] = [
   R("BUG-06", "7b994a0", "d0333f1", "generateAccessiblePalette", "every light/dark pair in contrastChecks meets minNormalContrast in [4.5, 8] by exact ratio"),
   R("BUG-08", "7b994a0", "d0333f1", "runStaticCheck", "runStaticCheck without cwd does not throw and equals the run with cwd = process.cwd()"),
   R("BUG-09", "7b994a0", "d0333f1", "createKikuUi", "Object.prototype names as role or variant key behave like undefined names"),
-  {
-    ...R("LIVE-01", "7b994a0", "d0333f1", "createKikuUi", "an Object.prototype name as a variant value behaves like an undefined value"),
-    live: "7b994a0 guarded role and variant-key lookups but not recipe.variants[k][v]; v = \"toString\" spreads a function",
-  },
+  R("LIVE-01", "7b994a0", "d0333f1", "createKikuUi", "an Object.prototype name as a variant value behaves like an undefined value"),
   R("BUG-10", "7b994a0", "d0333f1", "sortKikuClasses", "light: and dark: tokens are adjacent, never interleaved with unknown variants"),
   R("BUG-11", "7b994a0", "d0333f1", "sortKikuClasses", "equal-rank tokens are ordered by code units, not by localeCompare"),
   R("BUG-05B", "7b994a0", "d0333f1", "KikuOracleEngine", "browser probe reports COMPUTED_CONTRAST_FAIL for text whose exact ratio on white is in [4.495, 4.5)"),
