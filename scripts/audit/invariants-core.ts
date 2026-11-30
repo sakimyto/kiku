@@ -38,7 +38,7 @@ type Verdict = "deductive" | "exhaustive" | "tested" | "counterexample";
 const KNOWN_COUNTEREXAMPLES = new Set([
   "C4b-contrast-sound-all-pairs", "C8-oklch-hue-range", "C10-parse-finite", "F2-sort-order-unrestricted", "K3-hash-covers-css-inputs",
   "R1-dtcg-roundtrip-motion", "R2-figma-roundtrip-space-keys", "R3-tailwind-roundtrip-media", "R4-cssvars-roundtrip-media",
-  "D3-diff-compatible-complete", "K2b-canonical-json-undefined", "R5-tailwind-import-roundtrip",
+  "D3-diff-compatible-complete", "R5-tailwind-import-roundtrip",
 ]);
 let exitCode = 0;
 function report(id: string, verdict: Verdict, ok: boolean, detail: string): void {
@@ -509,14 +509,6 @@ async function runPresetFamily(): Promise<void> {
   const bad = await parseContractBoundary({ contractInput: { extends: "minimal", inks: { primary: { light: "#f4f4f5", dark: "#18181b" } } } });
   mustReject("preset-ink-equals-card", auditContractMatrix(bad).failingRoles.length > 0);
 }
-export function canonicalJsonFromSource(): (v: unknown) => string {
-  const path = new URL("../../src/contract.ts", import.meta.url).pathname;
-  const sf = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
-  const decl = sf.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === "canonicalJson");
-  if (!decl) throw new Error("canonicalJson not found in src/contract.ts; update the audit");
-  const js = ts.transpile(decl.getText(sf), { target: ts.ScriptTarget.ES2022 });
-  return new Function(`${js}\nreturn canonicalJson;`)() as (v: unknown) => string;
-}
 /** Reference numbers printed for docs/invariants/core.md (no pass/fail). */
 function runReferenceNumbers(): void {
   const lum = (h: string) => parseCssColor(h).relativeLuminance;
@@ -576,8 +568,6 @@ async function main(): Promise<void> {
   await runRoundTripFamily();
   await runPresetFamily();
   await runTypesFamily();
-  const cj = canonicalJsonFromSource();
-  report("K2b-canonical-json-undefined", "counterexample", cj([undefined]) !== cj([]), `outside JSON values: canonicalJson([undefined]) = ${cj([undefined])} = canonicalJson([])`);
   runReferenceNumbers();
   console.log(exitCode === 0 ? "RESULT: all unlisted invariants hold, all known counterexamples reproduce" : "RESULT: FAILURE (see VIOLATED / KNOWN-CEX-GONE / NOT-REJECTED lines)");
   process.exit(exitCode);

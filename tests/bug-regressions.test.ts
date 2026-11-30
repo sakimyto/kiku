@@ -1,7 +1,7 @@
 // One property test per fixed bug (ids and fix commits in scripts/audit/bugs.ts).
 // KIKU_SRC points the imports at another tree's src/, so scripts/audit/red-green.ts can run the same
 // properties against the pre-fix tree (must fail) and the current tree (must pass).
-import { afterAll } from "bun:test";
+import { afterAll, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -13,42 +13,62 @@ const K = (await import(join(SRC, "index.ts"))) as Record<string, unknown>;
 type Fn = (...args: any[]) => any;
 const fn = (name: string) => need<Fn>(K, name);
 
+// BUG-07 was withdrawn (listed in NOT_REPRODUCIBLE in scripts/audit/bugs.ts). emitContractCss and generateContractDts write roles, variants,
+// tokens and themes in the order the contract lists them, so contractHash has to depend on that order. What holds instead,
+// and what a key-sorted hash breaks: whenever a reordering changes the emitted CSS or the generated .d.ts, it changes the hash.
 const colorPool = ["#ffffff", "#0f172a", "#f4f4f5", "#1d4ed8", "#09090b", "#e4e4e7", "#18181b", "#fafafa"];
-function genThemed(rng: Rng): Record<string, string> {
-  return rng.bool() ? { light: rng.pick(colorPool), dark: rng.pick(colorPool) } : { dark: rng.pick(colorPool), light: rng.pick(colorPool) };
-}
-function permuteKeys<T>(rng: Rng, obj: Record<string, T>, deep: boolean): Record<string, T> {
-  const out: Record<string, T> = {};
-  for (const k of rng.shuffle(Object.keys(obj))) {
-    const v = obj[k]!;
-    out[k] = deep && v && typeof v === "object" ? (permuteKeys(rng, v as Record<string, unknown>, false) as T) : v;
+const classPool = ["p-2", "p-4", "flex", "rounded-md", "text-ink-primary", "bg-surface-canvas"];
+type Table = Record<string, Record<string, string>>;
+type Roles = Record<string, { base: string[]; variants?: Record<string, Record<string, string[]>>; ownedProperties: string[] }>;
+function genOrderedContract(rng: Rng): { surfaces: Table; inks: Table; borders: Table; roles: Roles } {
+  const themes = rng.shuffle(["light", "dark", "hc", "sepia"]).slice(0, rng.int(1, 4));
+  const token = () => Object.fromEntries(rng.shuffle(themes).slice(0, rng.int(1, themes.length)).map((t) => [t, rng.pick(colorPool)]));
+  const table = (first: string, prefix: string, extra: number): Table => {
+    const o: Table = { [first]: token() };
+    for (let i = rng.int(0, extra); i > 0; i--) o[`${prefix}${rng.ident(2, 5)}`] = token();
+    return o;
+  };
+  const roles: Roles = {};
+  for (let i = rng.int(1, 3); i > 0; i--) {
+    const variants: Record<string, Record<string, string[]>> = {};
+    for (let a = rng.int(0, 2); a > 0; a--) {
+      const vals: Record<string, string[]> = {};
+      for (let v = rng.int(2, 3); v > 0; v--) vals[`v${rng.ident(1, 3)}`] = [rng.pick(classPool)];
+      variants[`x${rng.ident(1, 3)}`] = vals;
+    }
+    roles[`r${rng.ident(2, 5)}`] = { base: [rng.pick(classPool)], ...(Object.keys(variants).length ? { variants } : {}), ownedProperties: [] };
   }
-  return out;
+  return { surfaces: table("canvas", "s", 3), inks: table("primary", "i", 2), borders: table("default", "b", 2), roles };
+}
+function shuffled<T>(rng: Rng, obj: Record<string, T>, inner: (v: T) => T = (v) => v): Record<string, T> {
+  return Object.fromEntries(rng.shuffle(Object.keys(obj)).map((k) => [k, inner(obj[k]!)]));
+}
+/** The same contract with the keys of roles, variant axes, variant values, token tables and theme maps reordered. */
+function reorderContract(rng: Rng, c: ReturnType<typeof genOrderedContract>): ReturnType<typeof genOrderedContract> {
+  const tbl = (t: Table) => shuffled(rng, t, (m) => shuffled(rng, m));
+  const roles = shuffled(rng, c.roles, (r) => (r.variants ? { ...r, variants: shuffled(rng, r.variants, (vals) => shuffled(rng, vals)) } : r));
+  return { surfaces: tbl(c.surfaces), inks: tbl(c.inks), borders: tbl(c.borders), roles };
 }
 
-bugTest("BUG-07", async () => {
+test("BUG-07 (withdrawn): a key reordering that changes the emitted CSS or the .d.ts changes contractHash", async () => {
   const parse = fn("parseContractBoundary");
+  const css = fn("emitContractCss");
+  const dts = fn("generateContractDts");
+  const dtsBody = (c: { contractHash: string }) => (dts(c) as string).replace(/contractHash: \w+/, "");
+  let outputChanged = 0;
+  const runs = 60;
   await forAll(
-    {
-      gen: (rng) => {
-        const bucket = (prefix: string) => {
-          const o: Record<string, Record<string, string>> = {};
-          const n = rng.int(1, 5);
-          for (let i = 0; i < n; i++) o[`${prefix}${rng.ident(2, 6)}`] = genThemed(rng);
-          return o;
-        };
-        const base = { surfaces: { canvas: genThemed(rng), ...bucket("s") }, inks: { primary: genThemed(rng), ...bucket("i") }, borders: bucket("b") };
-        const permuted = permuteKeys(rng, { surfaces: permuteKeys(rng, base.surfaces, true), inks: permuteKeys(rng, base.inks, true), borders: permuteKeys(rng, base.borders, true) }, false);
-        return { base, permuted };
-      },
-    },
+    { gen: (rng) => { const base = genOrderedContract(rng); return { base, permuted: reorderContract(rng, base) }; } },
     async ({ base, permuted }) => {
       const a = await parse({ contractInput: base });
       const b = await parse({ contractInput: permuted });
-      check(a.contractHash === b.contractHash, `hash ${a.contractHash} != ${b.contractHash}`);
+      if (css(a).css === css(b).css && dtsBody(a) === dtsBody(b)) return;
+      outputChanged++;
+      check(a.contractHash !== b.contractHash, `output differs but both hash to ${a.contractHash}`);
     },
-    { runs: 40, seed: 7 }
+    { runs, seed: 7 }
   );
+  control(outputChanged >= runs / 4, `only ${outputChanged}/${runs} reorderings changed the output`);
 });
 
 // ---------------------------------------------------------------------------

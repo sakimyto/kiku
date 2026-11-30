@@ -83,16 +83,10 @@ export const BUGS: BugEntry[] = [
   R("BUG-45", "ed98b71", "3fee5a4", "KikuOracleEngine", "buttons, badges and pill links inside a card are never DEEP_CARD_NESTING"),
   R("BUG-47", "ecd7cbf", "abc0d6e", "KikuOracleEngine", "a menu whose ArrowDown moves data-highlighted is never KEYBOARD_NAV_BROKEN, whatever static aria-selected/data-active item it has"),
   R("BUG-48", "ed98b71", "3fee5a4", "kikuVitePlugin", "resolveId maps virtual:kiku.css?<any query> to the resolved virtual id"),
-  {
-    id: "BUG-07",
-    fix: "7b994a0",
-    preFix: "d0333f1",
-    export: "parseContractBoundary",
-    property: "contractHash is invariant to key insertion order of surfaces/inks/borders and their theme maps",
-  },
 ];
 
-// Fixes that no generated input reproduces on the pre-fix tree. Evidence is in `tried`.
+// Claims that did not hold: fixes that no generated input reproduces on the pre-fix tree, and a claimed bug that is the
+// intended behavior. Evidence is in `tried`.
 export interface NotReproducible {
   id: string;
   fix: string;
@@ -121,5 +115,12 @@ export const NOT_REPRODUCIBLE: NotReproducible[] = [
     preFix: "abc0d6e",
     claim: ".k-select-option[data-highlighted] specificity / color in the layer-2 CSS",
     tried: "NOT ATTEMPTED: the select half has no pre-fix surface (<kiku-select> is new in ecd7cbf); the .k-menu-item[data-highlighted] half (added color:) did exist pre-fix and was not tried",
+  },
+  {
+    id: "BUG-07",
+    fix: "7b994a0",
+    preFix: "d0333f1",
+    claim: "contractHash should not depend on the key order of surfaces/inks/borders and their theme maps (withdrawn, the sorted hash reverted)",
+    tried: "REPRODUCES BUT IS NOT A BUG: emitContractCss and generateContractDts write roles, variants, tokens and themes in contract order, so the hash has to depend on it. The sorted hash gave roles {a, b} and {b, a} one hash with different CSS and .d.ts (K3, K3d in docs/invariants/core.md). The test BUG-07 (withdrawn) now checks that a reordering which changes the output changes the hash",
   },
 ];
