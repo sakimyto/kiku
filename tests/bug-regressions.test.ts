@@ -984,6 +984,35 @@ test("slow keyboard setup and a late dialog share the default budget with a long
   expect(report.partial).toBe(false);
 });
 
+bugTest("NAV-12", async () => {
+  await forAll({ gen: rng => rng.int(720, 790) }, async delay => {
+    // The server returns a different widget on a separate request for the same URL.
+    for (const primaryAddsGoodTwin of [false, true]) {
+      let visits = 0;
+      const report = await reportForHtml(() => {
+        const late = ++visits <= 2 ? (primaryAddsGoodTwin ? anonymousTwin : "") : anonymousDialog;
+        const body = `<div id="group">${anonymousTwin}</div><template id="late">${late}</template>
+          <script>setTimeout(() => group.prepend(late.content.cloneNode(true)), ${delay})</script>`;
+        return doc("button{min-height:44px;min-width:44px}", body + dialogPanel("bd", 240));
+      });
+      check(!report.partial && !report.violations.some(v => v.target.selector === "#bd"),
+        `primary adds good twin=${primaryAddsGoodTwin}, observations=${codesOn(report.violations, "bd")}, partial=${report.partial}`);
+    }
+  }, { runs: 1, seed: 812 });
+}, { timeout: 60_000 });
+
+test("a late anonymous button is matched by its actual insertion when the two documents order it differently", async () => {
+  let visits = 0;
+  const report = await reportForHtml(() => {
+    const insert = ++visits <= 2 ? "append" : "prepend";
+    const body = `<div id="mount">${anonymousTwin}</div><template id="late">${anonymousDialog}</template>
+      <script>setTimeout(() => mount.${insert}(late.content.cloneNode(true)), 780)</script>`;
+    return doc("button{min-height:44px;min-width:44px}", body + dialogPanel("bd", 240).replace("left:200px", "left:24px"));
+  });
+  expect(codesOn(report.violations, "bd")).toEqual(DIALOG_CODES);
+  expect(report.partial).toBe(false);
+});
+
 test("a late startup timer does not turn buttons created by a probe click into initial widgets", async () => {
   const open = `<button id="early" aria-haspopup="dialog" onclick="this.after(late.content.cloneNode(true))">Open</button>`;
   const body = open + `<template id="late">${anonymousDialog}</template><script>setTimeout(() => {}, 750)</script>` + dialogPanel("bd", 240);

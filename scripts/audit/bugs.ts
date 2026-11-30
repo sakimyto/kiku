@@ -54,6 +54,7 @@ export const BUGS: BugEntry[] = [
   R("NAV-09", "6c64ee2", "ee4abdd", "KikuOracleEngine", "background traffic preserves real keyboard findings when four dialogs share the budget"),
   R("NAV-10", "6031296", "da253ee", "KikuOracleEngine", "slow tab setup within the visit budget preserves healthy and broken keyboard behavior"),
   R("NAV-11", "6031296", "da253ee", "KikuOracleEngine", "a startup timer can render a reachable anonymous trigger without aria-busy"),
+  R("NAV-12", "0a187d5", "a2cf588", "KikuOracleEngine", "a different observer response cannot supply findings for the actual visit"),
   R("BUG-15", "1a849f4", "285086a", "KikuOracleEngine", "text overflowing a box whose overflow is visible is never TEXT_OVERFLOW_CLIP"),
   R("BUG-16", "1a849f4", "285086a", "KikuOracleEngine", "clipped text inside an aria-hidden subtree is never TEXT_OVERFLOW_CLIP"),
   R("BUG-17", "1a849f4", "285086a", "KikuOracleEngine", "a nested <summary> is contrast-checked iff every outer <details> is open"),
