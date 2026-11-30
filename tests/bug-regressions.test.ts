@@ -468,6 +468,8 @@ async function verifyHtml(html: string, opts: Record<string, unknown> = {}, form
       if (path.startsWith("/r/")) return new Response(null, { status: 302, headers: { location: path.slice(2) + new URL(req.url).search } });
       if (path === "/attachment") return new Response("a,b\n", { headers: { "content-type": "text/csv", "content-disposition": "attachment; filename=a.csv" } });
       if (path === "/no-content") return new Response(null, { status: 204 });
+      if (path === "/octet") return new Response("bin", { headers: { "content-type": "application/octet-stream" } });
+      if (path === "/scan.tiff") return new Response("II*", { headers: { "content-type": "image/tiff" } });
       const body = pages.get(path) ?? `<!doctype html><html><body><p>navigated to ${path}</p></body></html>`;
       return new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } });
     },
@@ -707,14 +709,20 @@ const SELF_NAV = {
   "form-get": (fx: string) => `<form method="get" action="/elsewhere"><input type="hidden" name="q" value="1"><button class="na" aria-haspopup="dialog" style="min-height:44px" onclick="${fx}">A</button></form>`,
 } as const;
 type SelfNav = keyof typeof SELF_NAV;
+const SELF_NAVS = Object.keys(SELF_NAV) as SelfNav[];
 interface FreshCase { form: UrlForm; nav: SelfNav; effect: "remove" | "veil"; aFirst: boolean }
 bugTest(
   "LIVE-05",
   async () => {
     const solo = new Map<UrlForm, any[]>();
+    let run5 = 0;
     await forAll(
       {
-        gen: (rng): FreshCase => ({ form: rng.pick(URL_FORMS), nav: rng.pick(Object.keys(SELF_NAV) as SelfNav[]), effect: rng.pick(["remove", "veil"] as const), aFirst: rng.bool(0.8) }),
+        // run i draws navigation kind i and URL form i, so 8 runs cover every one of each; the effect is random
+        gen: (rng): FreshCase => {
+          const i = run5++;
+          return { form: URL_FORMS[i % URL_FORMS.length]!, nav: SELF_NAVS[i % SELF_NAVS.length]!, effect: rng.pick(["remove", "veil"] as const), aFirst: i % 4 !== 3 };
+        },
       },
       async ({ form, nav, effect, aFirst }) => {
         if (!solo.has(form)) solo.set(form, await verifyHtml(doc("", dialogB), {}, form));
@@ -723,7 +731,7 @@ bugTest(
         const vs = await verifyHtml(page2(SELF_NAV[nav](fx), aFirst), {}, form);
         check(codesOn(vs, "bd").join() === DIALOG_CODES.join(), `#bd reports [${codesOn(vs, "bd")}] after a trigger that ${effect === "remove" ? "removes it" : "shows a veil"} and navigates (${nav})`);
       },
-      { runs: 6, seed: 505 }
+      { runs: 8, seed: 505 }
     );
   },
   { timeout: 240_000 }
@@ -739,6 +747,9 @@ const STAYS = {
   "no-content": () => `<a id="ta" href="/no-content" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">ping</a>`,
   "form-post": () => `<form method="post" action="/submit"><button id="ta" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" style="min-height:44px" onclick="${openDialog("ad")}">save</button></form>`,
   "page-cancels": () => `<a id="ta" href="/cancelled" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">cancel</a>`,
+  // types Chromium downloads without a Content-Disposition header
+  octet: () => `<a id="ta" href="/octet" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">binary</a>`,
+  tiff: () => `<a id="ta" href="/scan.tiff" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">scan</a>`,
 } as const;
 type Stays = keyof typeof STAYS;
 const CANCELS = `<script>navigation.addEventListener("navigate", function (e) { if (e.destination.url.indexOf("/cancelled") >= 0) e.preventDefault(); });</script>`;
@@ -748,14 +759,16 @@ bugTest(
     // control on the same tree: the same two dialogs behind triggers that do not navigate are both reported
     const plain = await verifyHtml(page2(`<button type="button" id="ta" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" style="min-height:44px" onclick="${openDialog("ad")}">plain</button>${dialogPanel("ad", 300)}`, true));
     control(codesOn(plain, "ad").join() === DIALOG_CODES.join() && codesOn(plain, "bd").join() === DIALOG_CODES.join(), `plain page reports #ad [${codesOn(plain, "ad")}] #bd [${codesOn(plain, "bd")}]`);
+    let run6 = 0;
     await forAll(
-      { gen: (rng) => ({ kind: rng.pick(Object.keys(STAYS) as Stays[]), aFirst: rng.bool(), form: rng.pick(URL_FORMS) }) },
+      // run i draws kind i, so every kind runs once; the order and the URL form are random
+      { gen: (rng) => ({ kind: (Object.keys(STAYS) as Stays[])[run6++ % Object.keys(STAYS).length]!, aFirst: rng.bool(), form: rng.pick(URL_FORMS) }) },
       async ({ kind, aFirst, form }) => {
         const vs = await verifyHtml(page2(STAYS[kind]() + dialogPanel("ad", 300), aFirst, kind === "page-cancels" ? CANCELS : ""), {}, form);
         check(codesOn(vs, "ad").join() === DIALOG_CODES.join(), `${kind} trigger's dialog #ad reports [${codesOn(vs, "ad")}]`);
         check(codesOn(vs, "bd").join() === DIALOG_CODES.join(), `#bd reports [${codesOn(vs, "bd")}] next to a ${kind} trigger`);
       },
-      { runs: 8, seed: 606 }
+      { runs: Object.keys(STAYS).length, seed: 606 }
     );
   },
   { timeout: 240_000 }
@@ -766,6 +779,7 @@ bugTest(
 // lands while B is probed. Whatever lands when, the page's findings must equal those of the page without A.
 const LATER_NAV = { href: "location.href='/elsewhere'", reload: "location.reload()", assign: "location.assign('/elsewhere')", blank: "location.href='about:blank'" } as const;
 type LaterNav = keyof typeof LATER_NAV;
+const LATER_NAVS = Object.keys(LATER_NAV) as LaterNav[];
 interface LaterCase { form: UrlForm; mode: "timer" | "armed"; nav: LaterNav; veil: boolean; delay: number; aFirst: boolean }
 const laterTrigger = ({ mode, nav, veil, delay }: LaterCase) => {
   const later = `${veil ? veilJs : ""}setTimeout(function(){${LATER_NAV[nav]}},${delay});`;
@@ -776,9 +790,15 @@ bugTest(
   "LIVE-07",
   async () => {
     const without = new Map<UrlForm, string[]>();
+    let run7 = 0;
     await forAll(
       {
-        gen: (rng): LaterCase => ({ form: rng.pick(URL_FORMS), mode: rng.pick(["timer", "armed"] as const), nav: rng.pick(Object.keys(LATER_NAV) as LaterNav[]), veil: rng.bool(0.7), delay: rng.pick([0, 30, 150]), aFirst: rng.bool(0.8) }),
+        // run i: timer or armed in turn, each navigation kind twice, a veil on two runs in three, delay 0/30/150 in turn;
+        // the URL form is random
+        gen: (rng): LaterCase => {
+          const i = run7++;
+          return { form: rng.pick(URL_FORMS), mode: i % 2 === 0 ? "timer" : "armed", nav: LATER_NAVS[(i >> 1) % LATER_NAVS.length]!, veil: i % 3 !== 2, delay: [0, 30, 150][i % 3]!, aFirst: i % 4 !== 3 };
+        },
       },
       async (c) => {
         if (!without.has(c.form)) {

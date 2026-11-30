@@ -142,6 +142,8 @@ const NAV_PAGES: NavPage[] = [
   { name: "stays-download", body: navOpener("a", `href="/file.bin" download`) + NAV_B, at: "plain" },
   { name: "stays-attachment", body: navOpener("a", `href="/nav-attachment"`) + NAV_B, at: "query-fragment" },
   { name: "stays-no-content", body: navOpener("a", `href="/nav-no-content"`) + NAV_B, at: "plain" },
+  { name: "stays-octet-stream", body: navOpener("a", `href="/nav-octet"`) + NAV_B, at: "plain" },
+  { name: "stays-tiff", body: NAV_B + navOpener("a", `href="/nav-scan.tiff"`), at: "fragment" },
   { name: "stays-form-post", body: `<form method="post" action="/submit">${navOpener("button", "")}</form>${NAV_B}`, at: "plain" },
   { name: "stays-page-cancels", body: `<script>navigation.addEventListener("navigate", function (e) { if (e.destination.url.indexOf("/cancelled") >= 0) e.preventDefault(); });</script>${navOpener("a", `href="/cancelled"`)}${NAV_B}`, at: "plain" },
   // kinds the two trees already handled alike
@@ -164,6 +166,8 @@ function navigationTarget(u: URL): Response | null {
   if (u.pathname.startsWith("/nav-r/")) return new Response(null, { status: 302, headers: { location: u.pathname.slice("/nav-r".length) + u.search } });
   if (u.pathname === "/nav-attachment") return new Response("a,b\n", { headers: { "content-type": "text/csv", "content-disposition": "attachment; filename=a.csv" } });
   if (u.pathname === "/nav-no-content") return new Response(null, { status: 204 });
+  if (u.pathname === "/nav-octet") return new Response("bin", { headers: { "content-type": "application/octet-stream" } });
+  if (u.pathname === "/nav-scan.tiff") return new Response("II*", { headers: { "content-type": "image/tiff" } });
   return null;
 }
 function navUrl(base: string, t: Tree, name: string, at: NavAt): string {
