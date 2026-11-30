@@ -1,11 +1,12 @@
-// Invariant audit for the source-analysis and tooling modules (scanner, static-check, compiler caller,
-// template parser, autofix, lift, LSP, MCP, CLI, project scan, watch, report, typegen, bundle, plugins).
+// Invariant audit for the source-analysis and tooling modules: static check, compiler transform, class
+// formatter, template parser, autofix, lift, LSP, MCP, CLI, file walkers, watch, report, typegen, bundle, plugins.
 //
-// usage: bun run scripts/audit/invariants-tooling.ts [--runs N] [--seed S]
+// usage: bun run scripts/audit/invariants-tooling.ts [--quick] [--runs N] [--seed S]
 //
 // Prints one line per invariant: id, verdict, counts. Exits 1 when an invariant is violated and the
 // violation is not one of the KNOWN counterexamples below (tests/invariants-tooling.test.ts pins each
-// known one as `test.failing`). This module also exports the generator and checkers that the test uses.
+// known one as `test.failing`), or when a property that must hold fails. --quick uses 300 runs and skips
+// the watch timing probe. This module also exports the generator and checkers that the test uses.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +14,8 @@ import ts from "typescript";
 import { applyStaticFixes } from "../../src/autofix.ts";
 import { transformSource } from "../../src/compiler.ts";
 import { parseContractBoundary } from "../../src/contract.ts";
-import { buildLineStarts, extractFastClassesFromExpr, offsetToLineCol, parseFastInlineStyleExpr, scanFastJsx, type FastJsxNode } from "../../src/jsx-scanner.ts";
+import { formatSourceClasses } from "../../src/format-classes.ts";
+import { handleLspMessage, KikuLspSession } from "../../src/lsp.ts";
 import { runStaticCheck } from "../../src/static-check.ts";
 import { parseTemplateFile } from "../../src/template-parser.ts";
 import type { CompiledContract, StaticCheckResult } from "../../src/types.ts";
@@ -78,8 +80,11 @@ export function assertEq(actual: unknown, expected: unknown, what: string): void
 
 // ---------------------------------------------------------------------------
 // TSX grammar. A program is a structure; it is rendered to text, so shrinking stays syntactic.
-// Every construct carries tags: a Hazard (a known divergence, off unless allowed) or a fallback
-// feature "fb-*" (makes the fast path return null; correct but uninteresting for the differential).
+// Some constructs carry a tag. HAZARDS are constructs that defeat a regex or a hand-written scanner
+// (escapes, regex literals, JSX in odd places, unusual line terminators, style spellings); they are off
+// unless allowed, so a property can name exactly which constructs it covers. "fb-*" tags mark other
+// uncommon constructs (JSX in child expressions, object/ternary/template classes, adapters); their weight
+// is scaled by GenOpts.fallback.
 // ---------------------------------------------------------------------------
 export const HAZARDS = [
   "jsx-escape", "js-escape", "regex-after-paren", "regex-after-brace", "template-jsx", "generic-tag", "space-tag",
@@ -106,12 +111,14 @@ export interface GProgram { readonly pre: readonly GStmt[]; readonly roots: read
 export interface GenOpts {
   /** Hazards that may be generated. Empty set = the hazard-free subgrammar. */
   readonly allow: ReadonlySet<string>;
-  /** Probability multiplier for fallback features (0 disables them). */
+  /** Probability multiplier for the uncommon "fb-*" constructs (0 disables them). */
   readonly fallback: number;
   /** Boost one tag so one-feature-at-a-time samples contain it. */
   readonly boost?: string;
 }
 export const SAFE: GenOpts = { allow: new Set(), fallback: 0.15 };
+/** Every hazard except the listed ones. */
+export const allBut = (...except: string[]): GenOpts => ({ allow: new Set<string>(HAZARDS.filter((h) => !except.includes(h))), fallback: 0.15 });
 export const allHazards = (fallback = 0.15): GenOpts => ({ allow: new Set<string>(HAZARDS), fallback });
 
 const CLASSES = [
@@ -173,7 +180,7 @@ function genClassAttr(r: Rng, o: GenOpts, nl: string): GAttr {
     { w: 1, gen: () => "{cls}" },
     { w: 2, gen: (rr) => `{kiku("button", { variant: ${q(rr.pick(["primary", "ghost"]))} }, ${q(clsList(rr, 2))})}` },
     { w: 1, gen: () => `{kiku("card")}` },
-    { w: 1, tag: "jsx-escape", gen: (rr) => `"${rr.pick(CLASSES)}\\t${rr.pick(CLASSES)}"` },
+    { w: 1, tag: "jsx-escape", gen: (rr) => `"${rr.pick(CLASSES)} ${rr.pick(CLASSES)}\\t${rr.pick(CLASSES)}"` },
     { w: 1, tag: "js-escape", gen: (rr) => `{"${rr.pick(CLASSES)}\\u0020${rr.pick(CLASSES)}"}` },
     { w: 1, tag: "fb-ternary-class", gen: (rr) => `{flag ? ${q(rr.pick(CLASSES))} : ${q(rr.pick(CLASSES))}}` },
     { w: 1, tag: "fb-template-class", gen: (rr) => `{\`${rr.pick(CLASSES)} \${cls}\`}` },
@@ -368,188 +375,150 @@ export const arbProgram = (o: GenOpts): Arb<GProgram> => ({
 });
 
 // ---------------------------------------------------------------------------
-// Oracles
+// Oracles. TypeScript's parser is the reference for what a TSX file contains; the LSP line convention
+// ("\n", "\r\n" and "\r" end a line, U+2028/U+2029 do not, columns count UTF-16 code units) is the
+// reference for positions, because that is how editors and the LSP client number lines.
 // ---------------------------------------------------------------------------
 export const parseTsx = (src: string): ts.SourceFile => ts.createSourceFile("/v/a.tsx", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 export const syntaxOk = (sf: ts.SourceFile): boolean => ((sf as unknown as { parseDiagnostics: unknown[] }).parseDiagnostics ?? []).length === 0;
 
-export interface FlatEl { readonly tagStart: number; readonly tag: string; readonly depth: number; readonly line: number; readonly col: number; readonly attrs: Record<string, string> }
+export function lspLineStarts(text: string): number[] {
+  const out = [0];
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 13) { if (text.charCodeAt(i + 1) === 10) i++; out.push(i + 1); } else if (c === 10) out.push(i + 1);
+  }
+  return out;
+}
+/** 1-based (line, col) of an offset under the LSP convention. */
+export function lspLineCol(text: string, offset: number): { line: number; col: number } {
+  const starts = lspLineStarts(text);
+  let line = 0;
+  while (line + 1 < starts.length && starts[line + 1]! <= offset) line++;
+  return { line: line + 1, col: offset - starts[line]! + 1 };
+}
+export function lspOffset(text: string, line: number, col: number): number {
+  const starts = lspLineStarts(text);
+  return line >= 1 && line <= starts.length ? starts[line - 1]! + col - 1 : -1;
+}
 
-/** The elements runStaticCheck's AST visitor visits (static-check.ts:646-694): JSX children are visited, attributes are not. */
-export function tsVisitedElements(sf: ts.SourceFile): FlatEl[] {
-  const out: FlatEl[] = [];
-  const visit = (node: ts.Node, depth: number) => {
+export interface TsEl {
+  readonly start: number;
+  readonly tag: string;
+  /** The element is written inside another element's attribute (`icon={<b />}`, `render={() => <x-y />}`). */
+  readonly inAttr: boolean;
+  /** Tokens of a static className/class string (`"..."`, `{"..."}`, `{\`...\`}` without substitutions), else null. */
+  readonly classTokens: readonly string[] | null;
+  readonly kikuSrc?: string;
+}
+const tokens = (s: string) => s.split(/\s+/).filter(Boolean);
+/** Every JSX element TypeScript sees anywhere in the file, in document order. */
+export function tsAllElements(sf: ts.SourceFile): TsEl[] {
+  const out: TsEl[] = [];
+  const visit = (node: ts.Node, inAttr: boolean) => {
     if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
-      const op = ts.isJsxElement(node) ? node.openingElement : node, start = op.getStart(sf);
-      const lc = sf.getLineAndCharacterOfPosition(start), attrs: Record<string, string> = {};
-      for (const a of op.attributes.properties) {
-        if (!ts.isJsxAttribute(a) || !ts.isIdentifier(a.name)) continue;
-        const init = a.initializer;
-        attrs[a.name.text] = !init ? "bool:" : ts.isStringLiteral(init) ? `str:${init.text}` : `expr:${sf.text.slice(init.getStart(sf) + 1, init.getEnd() - 1)}`;
-      }
-      out.push({ tagStart: start, tag: op.tagName.getText(sf), depth, line: lc.line + 1, col: lc.character + 1, attrs });
-      if (ts.isJsxElement(node)) for (const c of node.children) visit(c, depth + 1);
-      return;
+      const op = ts.isJsxElement(node) ? node.openingElement : node;
+      const byName = new Map<string, ts.JsxAttribute>();
+      for (const a of op.attributes.properties) if (ts.isJsxAttribute(a) && ts.isIdentifier(a.name)) byName.set(a.name.text, a);
+      const init = (byName.get("className") ?? byName.get("class"))?.initializer;
+      let classTokens: string[] | null = null;
+      if (init && ts.isStringLiteral(init)) classTokens = tokens(init.text);
+      else if (init && ts.isJsxExpression(init) && init.expression && (ts.isStringLiteral(init.expression) || ts.isNoSubstitutionTemplateLiteral(init.expression))) classTokens = tokens(init.expression.text);
+      const src = byName.get("data-kiku-src")?.initializer;
+      out.push({ start: op.getStart(sf), tag: op.tagName.getText(sf), inAttr, classTokens, ...(src && ts.isStringLiteral(src) ? { kikuSrc: src.text } : {}) });
     }
-    ts.forEachChild(node, (c) => visit(c, depth));
+    const next = inAttr || ts.isJsxAttributes(node);
+    ts.forEachChild(node, (c) => visit(c, next));
   };
-  visit(sf, 0);
+  visit(sf, false);
   return out;
 }
 
-export function flattenFast(roots: readonly FastJsxNode[]): FlatEl[] {
-  const out: FlatEl[] = [];
-  const walk = (ns: readonly FastJsxNode[], depth: number) => {
-    for (const n of ns) {
-      const attrs: Record<string, string> = {};
-      for (const [k, a] of n.attrs) if (!k.includes(":")) attrs[k] = `${a.kind}:${a.value}`;
-      out.push({ tagStart: n.tagStart, tag: n.tag, depth, line: n.line, col: n.col, attrs });
-      walk(n.children, depth + 1);
-    }
-  };
-  walk(roots, 0);
-  return out;
-}
-
-export interface KikuCallOracle { readonly start: number; readonly end: number; readonly role: string; readonly variants: Record<string, string>; readonly extras: string[] }
-/** Every `kiku(...)` call TypeScript sees; `null` entries mark calls with non-literal arguments. */
-export function tsKikuCalls(sf: ts.SourceFile): (KikuCallOracle | null)[] {
-  const out: (KikuCallOracle | null)[] = [];
-  const strs = (e: ts.Expression): string[] | null =>
-    ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) ? e.text.split(/\s+/).filter(Boolean)
-      : ts.isArrayLiteralExpression(e) ? (e.elements.every((x) => ts.isExpression(x) && strs(x) !== null) ? e.elements.flatMap((x) => strs(x as ts.Expression)!) : null) : null;
-  const visit = (n: ts.Node) => {
-    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "kiku") {
-      const [role, vars, ...extra] = n.arguments;
-      const variants: Record<string, string> = {};
-      let ok = Boolean(role && ts.isStringLiteral(role));
-      if (vars && !(ts.isIdentifier(vars) && vars.text === "undefined")) {
-        if (ts.isObjectLiteralExpression(vars)) {
-          for (const p of vars.properties) {
-            if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && ts.isStringLiteral(p.initializer)) variants[p.name.text] = p.initializer.text;
-            else ok = false;
-          }
-        } else ok = false;
-      }
-      const ex: string[] = [];
-      for (const e of extra) { const s = strs(e); if (s) ex.push(...s); else ok = false; }
-      out.push(ok ? { start: n.getStart(sf), end: n.getEnd(), role: (role as ts.StringLiteral).text, variants, extras: ex } : null);
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  return out;
-}
-
-/** SCAN-NODES + SCAN-OFFSET + SCAN-KIKU: whenever scanFastJsx returns non-null, it equals the TS oracle. */
-export function checkScannerAgainstTs(src: string, scan: typeof scanFastJsx = scanFastJsx): "discard" | "fallback" | "taken" {
-  const sf = parseTsx(src);
-  if (!syntaxOk(sf)) return "discard";
-  const fast = scan(src);
-  if (!fast) return "fallback";
-  const got = flattenFast(fast.roots), want = tsVisitedElements(sf);
-  for (const el of got) {
-    if (src[el.tagStart] !== "<" || src.slice(el.tagStart + 1, el.tagStart + 1 + el.tag.length) !== el.tag) throw new Error(`offset ${el.tagStart} is not on "<${el.tag}"`);
+/** The base of a class token: what follows the last ":" outside brackets (static-check parseClassToken). */
+export function classBase(tok: string): string {
+  let depth = 0, start = 0;
+  for (let i = 0; i < tok.length; i++) {
+    const ch = tok[i];
+    if (ch === "[") depth++;
+    else if (ch === "]" && depth > 0) depth--;
+    else if (ch === ":" && depth === 0) start = i + 1;
   }
-  assertEq(got, want, "scanner elements (tagStart, tag, depth, line, col, attrs) differ from TypeScript");
-  const withKiku = scan(src, { collectKikuCalls: true });
-  if (withKiku) {
-    const oracle = tsKikuCalls(sf);
-    if (oracle.some((c) => c === null)) throw new Error("scanner accepted a file with a dynamic kiku() call");
-    const norm = (cs: readonly { start: number; end: number; role: string; variants: Record<string, string>; extras: string[] }[]) =>
-      [...cs].map(({ start, end, role, variants, extras }) => ({ start, end, role, variants, extras })).sort((a, b) => a.start - b.start);
-    assertEq(norm(withKiku.kikuCalls), norm(oracle as KikuCallOracle[]), "kiku() call spans/arguments differ from TypeScript");
-  }
-  return "taken";
+  return tok.slice(start);
 }
+export const isRawZIndex = (tok: string): boolean => /^z-(\d+|\[.+\])$/.test(classBase(tok));
 
-// ---------------------------------------------------------------------------
-// Callers: static-check and compiler, fast path vs forced AST path
-// ---------------------------------------------------------------------------
 let contractPromise: Promise<CompiledContract> | null = null;
 export const loadMinimalContract = (): Promise<CompiledContract> => (contractPromise ??= parseContractBoundary({ contractInput: { extends: "minimal" } }));
-
-const ADAPTER_RE = /@base-ui\/|@radix-ui\/|@ark-ui\/|@zag-js\//;
-/** Replicates the acceptance conditions of tryFastStaticCheckFile (static-check.ts:561-589). */
-export function staticFastReason(src: string): "taken" | "adapter" | "scanner-null" | "class-expr" | "style-expr" {
-  if (ADAPTER_RE.test(src)) return "adapter";
-  const s = scanFastJsx(src);
-  if (!s) return "scanner-null";
-  let reason: "taken" | "class-expr" | "style-expr" = "taken";
-  const walk = (ns: readonly FastJsxNode[]) => {
-    for (const n of ns) {
-      if (reason !== "taken") return;
-      const c = n.attrs.get("className") ?? n.attrs.get("class"), st = n.attrs.get("style");
-      if (c?.kind === "expr" && !extractFastClassesFromExpr(c.value)) reason = "class-expr";
-      else if (st?.kind === "expr" && !parseFastInlineStyleExpr(st.value)) reason = "style-expr";
-      walk(n.children);
-    }
-  };
-  walk(s.roots);
-  return reason;
-}
-
-/** Replicates tryFastTransformSource's acceptance (compiler.ts:790-819). */
-export function compilerFastReason(src: string): "taken" | "scanner-null" | "class-expr" {
-  const s = scanFastJsx(src, { collectKikuCalls: true });
-  if (!s) return "scanner-null";
-  let ok = true;
-  const walk = (ns: readonly FastJsxNode[]) => {
-    for (const n of ns) {
-      const c = n.attrs.get("className") ?? n.attrs.get("class");
-      if (c?.kind === "expr" && !c.value.trim().startsWith("kiku(") && !extractFastClassesFromExpr(c.value.trim())) ok = false;
-      if (ok) walk(n.children);
-    }
-  };
-  walk(s.roots);
-  return ok ? "taken" : "class-expr";
-}
-
-/** A trailing comment naming an adapter package makes tryFastStaticCheckFile bail (static-check.ts:561) without changing the TS AST. */
-export const FORCE_AST_STATIC_SUFFIX = "\n// @base-ui/\n";
-/** A leading regex statement makes scanFastJsx bail at offset 0 (jsx-scanner.ts:289, prevChar 0); no newline, so line numbers are unchanged. */
-export const FORCE_AST_COMPILER_PREFIX = "/(?:)/;";
 
 export function staticResult(contract: CompiledContract, files: ReadonlyMap<string, string>, order?: readonly string[]): unknown {
   const res: StaticCheckResult = runStaticCheck({ contract, files: order ?? [...files.keys()], cwd: "/v", inMemoryFiles: files });
   return { passed: res.passed, filesScanned: res.filesScanned, diagnostics: res.diagnostics, manifest: res.manifest };
 }
+type StaticFn = typeof runStaticCheck;
 
-export function checkStaticDifferential(contract: CompiledContract, src: string): "discard" | "fallback" | "taken" {
-  if (!syntaxOk(parseTsx(src))) return "discard";
-  if (staticFastReason(src) !== "taken") return "fallback";
-  const fast = staticResult(contract, new Map([["/v/a.tsx", src]]));
-  const ast = staticResult(contract, new Map([["/v/a.tsx", src + FORCE_AST_STATIC_SUFFIX]]));
-  assertEq(fast, ast, "runStaticCheck fast path result differs from the TypeScript AST path");
-  return "taken";
-}
-
-export function checkCompilerDifferential(contract: CompiledContract, src: string, dev: boolean): "discard" | "fallback" | "taken" {
-  if (!syntaxOk(parseTsx(src))) return "discard";
-  if (compilerFastReason(src) !== "taken") return "fallback";
-  const forced = FORCE_AST_COMPILER_PREFIX + src;
-  if (scanFastJsx(forced, { collectKikuCalls: true }) !== null) throw new Error("forcing prefix did not force the AST path");
-  const f = transformSource(src, "/v/a.tsx", contract, { devInstrumentation: dev, cwd: "/v" });
-  const a = transformSource(forced, "/v/a.tsx", contract, { devInstrumentation: dev, cwd: "/v" });
-  const norm = (t: typeof f, code: string) => ({ code, staticFolds: t.staticFolds, dynamicLookups: t.dynamicLookups, instrumentedElements: t.instrumentedElements, usedUtilities: [...t.usedUtilities].sort(), usedElements: [...t.usedElements].sort() });
-  const aCode = a.code.startsWith(FORCE_AST_COMPILER_PREFIX) ? a.code.slice(FORCE_AST_COMPILER_PREFIX.length) : `<<prefix moved>>${a.code}`;
-  assertEq(norm(f, f.code), norm(a, aCode), "transformSource fast path result differs from the TypeScript AST path");
-  return "taken";
-}
-
-// ---------------------------------------------------------------------------
-// Line/column mapping
-// ---------------------------------------------------------------------------
-/** LINECOL-ROUNDTRIP: for every offset in [0, len], offsetToLineCol inverts buildLineStarts. */
-export function checkLineColRoundTrip(text: string, toLc: typeof offsetToLineCol = offsetToLineCol): void {
-  const starts = buildLineStarts(text);
-  let nl = 0;
-  for (let o = 0; o <= text.length; o++) {
-    const { line, col } = toLc(starts, o);
-    if (line !== nl + 1 || col < 1 || starts[line - 1]! + col - 1 !== o) throw new Error(`offset ${o} in ${JSON.stringify(text)} -> ${line}:${col}`);
-    if (text.charCodeAt(o) === 10) nl++;
+/**
+ * STATIC-REACH: for every JSX element TypeScript sees whose className is a static string, runStaticCheck reports
+ * exactly one RAW_ZINDEX_FORBIDDEN per raw z-index token, at that element's position. Positions are compared with
+ * TypeScript's own numbering here, so this property is about reach; STATIC-POS and LINECOL check the numbering.
+ */
+export function checkStaticReach(contract: CompiledContract, src: string, check: StaticFn = runStaticCheck): "discard" | "checked" {
+  const sf = parseTsx(src);
+  if (!syntaxOk(sf)) return "discard";
+  const res = check({ contract, files: ["/v/a.tsx"], cwd: "/v", inMemoryFiles: new Map([["/v/a.tsx", src]]) });
+  const at = new Map<string, number>();
+  for (const d of res.diagnostics) if (d.code === "RAW_ZINDEX_FORBIDDEN") at.set(`${d.line}:${d.col}`, (at.get(`${d.line}:${d.col}`) ?? 0) + 1);
+  for (const el of tsAllElements(sf)) {
+    if (!el.classTokens) continue;
+    const lc = sf.getLineAndCharacterOfPosition(el.start), key = `${lc.line + 1}:${lc.character + 1}`;
+    const want = el.classTokens.filter(isRawZIndex).length, got = at.get(key) ?? 0;
+    if (got !== want) throw new Error(`<${el.tag}> at ${key}${el.inAttr ? " (inside an attribute)" : ""}: ${got} RAW_ZINDEX_FORBIDDEN, expected ${want}`);
   }
+  return "checked";
 }
+
+/** STATIC-POS: every diagnostic's (line, col), read with the LSP convention, is the "<" of a JSX element. */
+export function checkStaticPositions(contract: CompiledContract, src: string, check: StaticFn = runStaticCheck): number {
+  const sf = parseTsx(src);
+  if (!syntaxOk(sf)) return 0;
+  const starts = new Set(tsAllElements(sf).map((e) => e.start));
+  const diags = check({ contract, files: ["/v/a.tsx"], cwd: "/v", inMemoryFiles: new Map([["/v/a.tsx", src]]) }).diagnostics;
+  for (const d of diags) {
+    const off = lspOffset(src, d.line, d.col);
+    if (src[off] !== "<" || !starts.has(off)) throw new Error(`${d.code} at ${d.line}:${d.col} is not on the "<" of an element`);
+  }
+  return diags.length;
+}
+
+/**
+ * COMPILER-REACH: transformSource collects every token of every static className string and every custom-element
+ * tag, wherever the JSX is written (children, attributes, render props, template substitutions); its output parses;
+ * and with devInstrumentation each inserted data-kiku-src names the element's LSP line.
+ */
+export function checkCompilerReach(contract: CompiledContract, src: string, dev: boolean, transform: typeof transformSource = transformSource): "discard" | "checked" {
+  const sf = parseTsx(src);
+  if (!syntaxOk(sf)) return "discard";
+  const r = transform(src, "/v/a.tsx", contract, { devInstrumentation: dev, cwd: "/v" });
+  const used = new Set(r.usedUtilities), els = new Set(r.usedElements), before = tsAllElements(sf);
+  for (const el of before) {
+    for (const t of el.classTokens ?? []) if (!used.has(t)) throw new Error(`class "${t}" of <${el.tag}>${el.inAttr ? " (inside an attribute)" : ""} missing from usedUtilities`);
+    if (el.tag.includes("-") && !els.has(el.tag.toLowerCase())) throw new Error(`<${el.tag}> missing from usedElements`);
+  }
+  const outSf = parseTsx(r.code);
+  if (!syntaxOk(outSf)) throw new Error("transformSource output does not parse");
+  const after = tsAllElements(outSf);
+  if (after.length !== before.length) throw new Error(`transformSource changed the element count ${before.length} -> ${after.length}`);
+  if (dev) after.forEach((el, i) => {
+    if (el.kikuSrc === undefined || before[i]!.kikuSrc !== undefined) return;
+    const want = `a.tsx:${lspLineCol(src, before[i]!.start).line}`;
+    if (el.kikuSrc !== want) throw new Error(`<${el.tag}> instrumented as ${el.kikuSrc}, expected ${want}`);
+  });
+  return "checked";
+}
+
+// ---------------------------------------------------------------------------
+// Line/column agreement across tools (LINECOL)
+// ---------------------------------------------------------------------------
+export const LINECOL_ALPHABET = ["a", "\n", "\r", "\r\n", "\t", "\u{1F600}", "\u2028"] as const;
 export function* allStrings(alphabet: readonly string[], maxLen: number): Generator<string> {
   for (let len = 0; len <= maxLen; len++) {
     const idx = new Array<number>(len).fill(0);
@@ -561,14 +530,69 @@ export function* allStrings(alphabet: readonly string[], maxLen: number): Genera
     }
   }
 }
-/** LINECOL-TS: scanner line/col equals TypeScript's for every offset. */
-export function lineColAgreesWithTs(text: string): boolean {
-  const starts = buildLineStarts(text), sf = ts.createSourceFile("x.ts", text, ts.ScriptTarget.Latest, false);
-  for (let o = 0; o <= text.length; o++) {
-    const a = offsetToLineCol(starts, o), b = sf.getLineAndCharacterOfPosition(o);
-    if (a.line !== b.line + 1 || a.col !== b.character + 1) return false;
+export type LineColTool = "static" | "compiler" | "lsp" | "template";
+export interface LineColImpls { readonly static?: StaticFn; readonly transform?: typeof transformSource; readonly lsp?: typeof handleLspMessage; readonly template?: typeof parseTemplateFile }
+/** Places one z-10 element after `prefix` (inside a template literal for TSX, inside <p> for HTML) and returns the tools whose position disagrees with the LSP convention. */
+export async function lineColDisagreements(contract: CompiledContract, session: KikuLspSession, prefix: string, only?: readonly LineColTool[], impl: LineColImpls = {}): Promise<LineColTool[]> {
+  const want = (t: LineColTool) => !only || only.includes(t);
+  const bad: LineColTool[] = [];
+  const tsx = "const t = `" + prefix + "`;\nconst a = <div className=\"z-10\" />;\n";
+  const lt = tsx.indexOf("<div"), tok = tsx.indexOf("z-10"), exp = lspLineCol(tsx, lt), expTok = lspLineCol(tsx, tok);
+  if (want("static")) {
+    const d = (impl.static ?? runStaticCheck)({ contract, files: ["/v/a.tsx"], cwd: "/v", inMemoryFiles: new Map([["/v/a.tsx", tsx]]) }).diagnostics.find((x) => x.code === "RAW_ZINDEX_FORBIDDEN");
+    if (!d || d.line !== exp.line || d.col !== exp.col) bad.push("static");
   }
-  return true;
+  if (want("compiler")) {
+    const m = (impl.transform ?? transformSource)(tsx, "/v/a.tsx", contract, { devInstrumentation: true, cwd: "/v" }).code.match(/data-kiku-src="a\.tsx:(\d+)"/);
+    if (Number(m?.[1]) !== exp.line) bad.push("compiler");
+  }
+  if (want("lsp")) {
+    const [msg] = await (impl.lsp ?? handleLspMessage)(session, { jsonrpc: "2.0", method: "textDocument/didOpen", params: { textDocument: { uri: "file:///v/lc.tsx", text: tsx } } });
+    const d = ((msg?.params as { diagnostics?: { code: string; range: { start: { line: number; character: number } } }[] })?.diagnostics ?? []).find((x) => x.code === "RAW_ZINDEX_FORBIDDEN");
+    if (!d || d.range.start.line !== expTok.line - 1 || d.range.start.character !== expTok.col - 1) bad.push("lsp");
+  }
+  if (want("template")) {
+    const html = `<p>${prefix}</p><div class="z-10"></div>`, e = lspLineCol(html, html.indexOf("<div"));
+    const nodes: { tag: string; line: number; col: number; children: readonly unknown[] }[] = [];
+    const walk = (ns: readonly { tag: string; line: number; col: number; children: readonly unknown[] }[]) => { for (const n of ns) { nodes.push(n); walk(n.children as never); } };
+    walk((impl.template ?? parseTemplateFile)(html, "/v/a.html").roots as never);
+    const div = nodes.find((n) => n.tag === "div");
+    if (!div || div.line !== e.line || div.col !== e.col) bad.push("template");
+  }
+  return bad;
+}
+
+// ---------------------------------------------------------------------------
+// Class formatter (kiku fmt)
+// ---------------------------------------------------------------------------
+/** The class lists the formatter may rewrite, as TypeScript reads them, in document order. */
+export function formattableClassLists(sf: ts.SourceFile): string[][] {
+  const out: string[][] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isJsxAttribute(n) && ts.isIdentifier(n.name) && (n.name.text === "className" || n.name.text === "class") && n.initializer) {
+      const i = n.initializer;
+      if (ts.isStringLiteral(i)) out.push(tokens(i.text));
+      else if (ts.isJsxExpression(i) && i.expression && ts.isStringLiteral(i.expression)) out.push(tokens(i.expression.text));
+    }
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "kiku") for (const a of n.arguments.slice(2)) if (ts.isStringLiteral(a)) out.push(tokens(a.text));
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+/**
+ * FMT-PRESERVE + FMT-IDEMP: formatting keeps each class list's token set (order and duplicates do not change the
+ * DOM class set), keeps the file parseable, and is idempotent.
+ */
+export function checkFormatPreserves(src: string, fmt: typeof formatSourceClasses = formatSourceClasses): "discard" | "checked" {
+  const sf = parseTsx(src);
+  if (!syntaxOk(sf)) return "discard";
+  const out = fmt(src, "/v/a.tsx").code, outSf = parseTsx(out);
+  if (!syntaxOk(outSf)) throw new Error("formatted output does not parse");
+  const sets = (ls: string[][]) => ls.map((l) => [...new Set(l)].sort());
+  assertEq(sets(formattableClassLists(outSf)), sets(formattableClassLists(sf)), "formatter changed the class set of a class list");
+  if (fmt(out, "/v/a.tsx").code !== out) throw new Error("formatter is not idempotent");
+  return "checked";
 }
 
 // ---------------------------------------------------------------------------
@@ -652,16 +676,70 @@ export function* autofixDomain(contract: CompiledContract): Generator<string> {
 }
 
 // ---------------------------------------------------------------------------
+// File walkers. Six modules carry their own copy of the same recursive walk (cli.ts collectSourceFiles,
+// watch.ts collectWatchSources, doctor.ts collectDoctorSourceFiles, next-plugin.ts collectFiles,
+// esbuild-plugin.ts collectSourceFiles, postcss-plugin.ts collectContentFiles); none is exported, so they are
+// probed through the public entry points.
+// ---------------------------------------------------------------------------
+export type WalkFixture = "cycle" | "dangling" | "dist" | "ignored";
+export function makeWalkProject(dir: string, kind: WalkFixture): void {
+  mkdirSync(join(dir, "src", "a"), { recursive: true });
+  writeFileSync(join(dir, "kiku.contract.json"), JSON.stringify({ extends: "minimal" }));
+  writeFileSync(join(dir, "src", "a", "x.tsx"), `export const X = () => <div className="p-4" />;\n`);
+  if (kind === "cycle") symlinkSync("..", join(dir, "src", "a", "loop"));
+  if (kind === "dangling") symlinkSync(join(dir, "missing.tsx"), join(dir, "src", "dangling.tsx"));
+  if (kind === "dist" || kind === "ignored") {
+    for (const d of kind === "dist" ? ["dist"] : ["node_modules", ".cache", "a/node_modules", "a/.git"]) {
+      mkdirSync(join(dir, "src", d), { recursive: true });
+      writeFileSync(join(dir, "src", d, "y.tsx"), `export const Y = () => <div className="m-1" />;\n`);
+    }
+  }
+}
+/**
+ * Files scanned by each entry point for `<dir>/src` (-1: did not fail, count not observable), or the error it
+ * failed with. doctor walks only with --strict; its exit 1 means "unhealthy" (no typegen output here), not a crash.
+ */
+export async function probeWalkers(dir: string): Promise<Record<string, number | string>> {
+  const { spawnSync } = await import("node:child_process");
+  const out: Record<string, number | string> = {};
+  const cli = join(import.meta.dir, "..", "..", "src", "cli.ts");
+  const r = spawnSync(process.execPath, [cli, "check", "src", "--manifest", join(dir, "m.json")], { cwd: dir, encoding: "utf8", timeout: 60000 });
+  try { out["cli check"] = (JSON.parse(r.stdout) as { filesScanned: number }).filesScanned; } catch { out["cli check"] = `exit ${r.status}: ${r.stderr.trim().split("\n")[0]!.slice(0, 60)}`; }
+  const dr = spawnSync(process.execPath, [cli, "doctor", "src", "--strict"], { cwd: dir, encoding: "utf8", timeout: 60000 });
+  out["doctor --strict"] = dr.status === 0 || dr.status === 1 ? -1 : `exit ${dr.status}: ${dr.stderr.trim().split("\n")[0]!.slice(0, 60)}`;
+  const attempt = async (name: string, fn: () => Promise<number>) => { try { out[name] = await fn(); } catch (e) { out[name] = `throws ${(e as NodeJS.ErrnoException).code ?? (e as Error).message.slice(0, 40)}`; } };
+  const { prepareKikuNextAssets } = await import("../../src/next-plugin.ts");
+  await attempt("next", async () => (await prepareKikuNextAssets({ rootDir: dir, contentDir: join(dir, "src"), outCssPath: join(dir, "o", "k.css"), outDtsPath: join(dir, "o", "k.d.ts") })).filesScanned);
+  const { watchKikuProject } = await import("../../src/watch.ts");
+  await attempt("watch", async () => { const c = await watchKikuProject({ targetDir: "src", cwd: dir, contractPath: join(dir, "kiku.contract.json"), outCssPath: join(dir, ".kiku", "k.css") }); c.stop(); return c.initial.filesScanned; });
+  const { processCssWithKiku } = await import("../../src/postcss-plugin.ts");
+  await attempt("postcss", async () => { await processCssWithKiku("", { rootDir: dir, content: [join(dir, "src")] }); return -1; });
+  const { kikuEsbuildPlugin } = await import("../../src/esbuild-plugin.ts");
+  await attempt("esbuild", async () => {
+    let load: ((a: { path: string; namespace: string }) => Promise<{ contents: string }>) | undefined;
+    kikuEsbuildPlugin({ rootDir: dir, content: [join(dir, "src")] }).setup({ onResolve() {}, onLoad(o: { namespace?: string }, cb: never) { if (o.namespace === "kiku-css") load = cb; } } as never);
+    await load!({ path: "virtual:kiku.css", namespace: "kiku-css" });
+    return -1;
+  });
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Audit main
 // ---------------------------------------------------------------------------
-/** Counterexamples already pinned as test.failing in tests/invariants-tooling.test.ts. */
+/**
+ * Known counterexamples. Each is pinned as test.failing in tests/invariants-tooling.test.ts, except
+ * WATCH-SELF-TRIGGER, which is timing-dependent and lives only here.
+ */
 export const KNOWN = new Set([
-  "SCAN-NODES", "STATIC-EQUIV", "COMPILER-EQUIV", "LINECOL-TS", "TPL-NONELEMENT", "AUTOFIX-MONO", "AUTOFIX-REPARSE", "AUTOFIX-IDEMP", "WATCH-SELF-TRIGGER", "SCAN-FILES-UNIQUE",
+  "STATIC-ATTR-JSX", "LINECOL", "LINECOL-COMPILER", "TPL-NONELEMENT", "AUTOFIX-MONO", "AUTOFIX-IDEMP", "AUTOFIX-REPARSE",
+  "WATCH-SELF-TRIGGER", "WALK-CYCLE", "WALK-DANGLING", "WALK-AGREE", "FMT-BACKSLASH",
 ]);
 
 async function main(): Promise<number> {
+  const quick = process.argv.includes("--quick");
   const flag = (n: string, d: number) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? Number(process.argv[i + 1]) : d; };
-  const RUNS = flag("runs", 3000), SEED = flag("seed", 0x7a11ed);
+  const RUNS = flag("runs", quick ? 300 : 3000), SEED = flag("seed", 0x7a11ed);
   const contract = await loadMinimalContract();
   let unexpected = 0;
   const line = (id: string, verdict: string, detail: string, violated: boolean) => {
@@ -670,92 +748,72 @@ async function main(): Promise<number> {
     console.log(`${id.padEnd(22)} ${verdict.padEnd(15)} ${detail}${violated ? (known ? "  [known counterexample]" : "  [UNEXPECTED VIOLATION]") : ""}`);
   };
 
-  // 1. Differentials over the hazard-free grammar (must hold) and the full grammar (bucketed by hazard).
-  for (const [id, check] of [
-    ["SCAN-NODES", (s: string) => checkScannerAgainstTs(s)],
-    ["STATIC-EQUIV", (s: string) => checkStaticDifferential(contract, s)],
-    ["COMPILER-EQUIV", (s: string) => checkCompilerDifferential(contract, s, true)],
+  // 1. TSX properties over the grammar, bucketed by the hazards a sample contains.
+  for (const [id, check, excluded] of [
+    ["STATIC-REACH", (s: string) => checkStaticReach(contract, s), ["attr-jsx"]],
+    ["COMPILER-REACH", (s: string) => checkCompilerReach(contract, s, true), ["line-sep"]],
+    ["FMT-PRESERVE", (s: string) => checkFormatPreserves(s), ["jsx-escape"]],
   ] as const) {
-    const counts = { discard: 0, fallback: 0, taken: 0 };
-    let safeFail = "";
+    const byHazard = new Map<string, { n: number; bad: number; example?: string }>();
+    let mustHoldFail = "";
     const rng = new Rng(SEED);
     for (let i = 0; i < RUNS; i++) {
-      const p = genProgram(rng, SAFE);
-      try { counts[check(renderProgram(p))]++; } catch (e) { safeFail ||= `${JSON.stringify(renderProgram(shrinkFailure(arbProgram(SAFE), p, (x) => { check(renderProgram(x)); })))}: ${(e as Error).message.split("\n")[0]}`; }
-    }
-    line(`${id}/safe`, "tested", `${counts.taken} fast-path samples equal (fallback ${counts.fallback}, invalid ${counts.discard})${safeFail ? ` FAIL ${safeFail}` : ""}`, Boolean(safeFail));
-    const byHazard = new Map<string, { n: number; bad: number; example?: string }>();
-    let untagged = "";
-    const rng2 = new Rng(SEED ^ 0x55);
-    for (let i = 0; i < RUNS; i++) {
-      const p = genProgram(rng2, allHazards()), tags = [...programTags(p)].filter((t) => !t.startsWith("fb-")), src = renderProgram(p);
-      let bad = false;
-      try { if (check(src) !== "taken") continue; } catch { bad = true; }
-      if (bad && tags.length === 0) untagged ||= JSON.stringify(src);
-      // Attribute a mismatch to a hazard only when it is the sample's sole hazard.
-      const key = tags.length === 0 ? "(none)" : tags.length === 1 ? tags[0]! : "(several)";
+      const p = genProgram(rng, allHazards()), tags = [...programTags(p)].filter((t) => !t.startsWith("fb-")), src = renderProgram(p);
+      let bad = "";
+      try { if (check(src) === "discard") continue; } catch (e) { bad = (e as Error).message.split("\n")[0]!; }
+      const hit = tags.filter((t) => (excluded as readonly string[]).includes(t));
+      if (bad && hit.length === 0) mustHoldFail ||= `${JSON.stringify(renderProgram(shrinkFailure(arbProgram(allBut(...excluded)), p, (x) => { check(renderProgram(x)); })))}: ${bad}`;
+      const key = hit.length ? hit.join("+") : "(rest)";
       const b = byHazard.get(key) ?? { n: 0, bad: 0 };
       b.n++; if (bad) { b.bad++; b.example ??= src; }
       byHazard.set(key, b);
     }
     const summary = [...byHazard].sort().map(([t, b]) => `${t}=${b.bad}/${b.n}`).join(" ");
-    const anyBad = [...byHazard.values()].some((b) => b.bad > 0);
-    line(id, anyBad ? "counterexample" : "tested", `mismatching/fast-path samples, by sole hazard: ${summary}`, anyBad);
-    if (untagged) { unexpected++; console.log(`  UNEXPECTED untagged mismatch: ${untagged}`); }
-  }
-
-  // 2. One-feature-at-a-time fallback attribution (the scanner returns a bare null).
-  for (const feature of [...FALLBACK_FEATURES, ...HAZARDS]) {
-    const o: GenOpts = { allow: new Set(HAZARDS.includes(feature as Hazard) ? [feature] : []), fallback: 0, boost: feature };
-    const rng = new Rng(SEED ^ feature.length * 7919);
-    const reasons: Record<string, number> = {}, mism = { scan: 0, static: 0, compiler: 0 };
-    let n = 0;
-    for (let i = 0; i < 400; i++) {
-      const p = genProgram(rng, o), tags = programTags(p);
-      if (!tags.has(feature) || tags.size !== 1) continue;
-      const src = renderProgram(p);
-      if (!syntaxOk(parseTsx(src))) continue;
-      n++;
-      const r = `static:${staticFastReason(src)} compiler:${compilerFastReason(src)}`;
-      reasons[r] = (reasons[r] ?? 0) + 1;
-      for (const [k, c] of [["scan", () => checkScannerAgainstTs(src)], ["static", () => checkStaticDifferential(contract, src)], ["compiler", () => checkCompilerDifferential(contract, src, true)]] as const) {
-        try { c(); } catch { mism[k]++; }
-      }
+    line(id, mustHoldFail ? "counterexample" : "tested", `failing/checked samples over the full grammar, by excluded hazard: ${summary}${mustHoldFail ? ` FAIL ${mustHoldFail}` : ""}`, Boolean(mustHoldFail));
+    for (const [key, b] of byHazard) if (key !== "(rest)" && b.bad > 0) {
+      const pinned = { "attr-jsx": "STATIC-ATTR-JSX", "line-sep": "LINECOL-COMPILER", "jsx-escape": "FMT-BACKSLASH" }[key as string] ?? key;
+      line(`  ${pinned}`.trimStart(), "counterexample", `${b.bad}/${b.n} samples with ${key} break ${id}; first ${JSON.stringify(b.example)}`, true);
     }
-    console.log(`FEATURE ${feature.padEnd(20)} n=${n} ${Object.entries(reasons).map(([k, v]) => `${k}=${v}`).join(" ")} | mismatches scan=${mism.scan} static=${mism.static} compiler=${mism.compiler}`);
   }
   {
-    const rng = new Rng(SEED), reasons: Record<string, number> = {};
+    const rng = new Rng(SEED ^ 0x9051);
+    let n = 0, fail = "";
     for (let i = 0; i < RUNS; i++) {
-      const src = renderProgram(genProgram(rng, SAFE));
-      if (!syntaxOk(parseTsx(src))) continue;
-      const r = `static:${staticFastReason(src)}`;
-      reasons[r] = (reasons[r] ?? 0) + 1;
+      const src = renderProgram(genProgram(rng, allBut("line-sep", "lone-cr")));
+      try { n += checkStaticPositions(contract, src); } catch (e) { fail ||= `${JSON.stringify(src)}: ${(e as Error).message}`; }
     }
-    console.log(`FEATURE safe-grammar-mix          ${Object.entries(reasons).map(([k, v]) => `${k}=${v}`).join(" ")}`);
+    line("STATIC-POS", "tested", `${n} diagnostics on "<" (U+2028 and lone CR excluded; see LINECOL)${fail ? ` FAIL ${fail}` : ""}`, Boolean(fail));
   }
 
-  // 3. Exhaustive line/column domains.
+  // 2. LINECOL, exhaustive over prefixes.
   {
-    let n = 0, bad = 0;
-    for (const s of allStrings(["a", "\n", "\r", "\t", "\u{1F600}"], 6)) { n++; try { checkLineColRoundTrip(s); } catch { bad++; } }
-    line("LINECOL-ROUNDTRIP", "exhaustive", `${n} strings over {a,LF,CR,TAB,astral} len<=6, every offset; ${bad} violations`, bad > 0);
-    let m = 0, mism = 0, first = "";
-    for (const s of allStrings(["a", "\n", "\r", "\u2028"], 5)) { m++; if (!lineColAgreesWithTs(s)) { mism++; first ||= JSON.stringify(s); } }
-    line("LINECOL-TS", mism ? "counterexample" : "exhaustive", `${mism}/${m} strings over {a,LF,CR,LS} len<=5 disagree with TypeScript; first ${first}`, mism > 0);
+    const session = new KikuLspSession({ contract, cwd: tmpdir() });
+    const maxLen = quick ? 2 : 3;
+    const perTool: Record<string, number> = { static: 0, compiler: 0, lsp: 0, template: 0 }, first: Record<string, string> = {};
+    let n = 0;
+    for (const p of allStrings(LINECOL_ALPHABET, maxLen)) {
+      n++;
+      for (const t of await lineColDisagreements(contract, session, p)) { perTool[t]!++; first[t] ??= JSON.stringify(p); }
+    }
+    const bad = Object.values(perTool).some((v) => v > 0);
+    line("LINECOL", bad ? "counterexample" : "exhaustive", `${n} prefixes over {a,LF,CR,CRLF,TAB,astral,LS} len<=${maxLen}; disagreeing: ${Object.entries(perTool).map(([k, v]) => `${k}=${v}${first[k] ? ` (first ${first[k]})` : ""}`).join(" ")}`, bad);
+    const safe = ["a", "\n", "\r\n", "\t", "\u{1F600}"];
+    let m = 0, safeBad = 0;
+    for (const p of allStrings(safe, maxLen + 1)) { m++; if ((await lineColDisagreements(contract, session, p)).length) safeBad++; }
+    line("LINECOL-LF-CRLF", "exhaustive", `${m} prefixes over {a,LF,CRLF,TAB,astral} len<=${maxLen + 1}: ${safeBad} disagree`, safeBad > 0);
   }
 
-  // 4. Template parser.
+  // 3. Template parser.
   {
     const rng = new Rng(SEED);
     let safeBad = "", hz = 0;
     for (let i = 0; i < RUNS; i++) { const s = genTemplate(rng, false); try { checkTemplateOffsets(s); } catch (e) { safeBad ||= `${JSON.stringify(s.src)} ${(e as Error).message.split("\n")[0]}`; } }
     for (let i = 0; i < RUNS; i++) { const s = genTemplate(rng, true); try { checkTemplateOffsets(s); } catch { hz++; } }
-    line("TPL-OFFSET", "tested", `${RUNS} hazard-free templates${safeBad ? ` FAIL ${safeBad}` : " hold"}`, Boolean(safeBad));
+    line("TPL-OFFSET", "tested", `${RUNS} templates without "<3" text or "<!--" in <script>${safeBad ? ` FAIL ${safeBad}` : " hold"}`, Boolean(safeBad));
     line("TPL-NONELEMENT", "counterexample", `${hz}/${RUNS} templates with "<3" text or "<!--" inside <script> mis-parse`, hz > 0);
   }
 
-  // 5. Autofix over the finite two-elements-on-one-line domain.
+  // 4. Autofix over the finite two-elements-on-one-line domain.
   {
     let n = 0, mono = 0, reparse = 0, touched = 0, idem = 0, first = "";
     for (const src of autofixDomain(contract)) {
@@ -772,11 +830,27 @@ async function main(): Promise<number> {
     line("AUTOFIX-REPARSE-DOMAIN", "exhaustive", `${reparse}/${n} outputs fail to re-parse in this domain`, reparse > 0);
   }
 
+  // 5. File walkers.
+  for (const kind of ["cycle", "dangling", "dist", "ignored"] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "kiku-inv-walk-"));
+    try {
+      makeWalkProject(dir, kind);
+      const got = await probeWalkers(dir);
+      const shown = Object.entries(got).map(([k, v]) => `${k}=${v === -1 ? "ok" : v}`).join(", ");
+      const counts = Object.values(got).filter((v): v is number => typeof v === "number" && v >= 0);
+      const failed = Object.values(got).some((v) => typeof v === "string");
+      if (kind === "cycle") line("WALK-CYCLE", failed || counts.some((c) => c !== 1) ? "counterexample" : "tested", shown, failed || counts.some((c) => c !== 1));
+      if (kind === "dangling") line("WALK-DANGLING", failed ? "counterexample" : "tested", shown, failed);
+      if (kind === "dist") line("WALK-AGREE", new Set(counts).size > 1 ? "counterexample" : "tested", `src/dist/y.tsx present: ${shown}`, new Set(counts).size > 1);
+      if (kind === "ignored") line("WALK-IGNORE", "tested", `node_modules and dot dirs present: ${shown}`, failed || counts.some((c) => c !== 1));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
   // 6. Watch self-trigger. Timing-dependent (fs.watch, recursive only on darwin/win32), so it lives here and not in
-  // the test file. Deductive part: the filter (watch.ts:108-112) drops only names starting ".kiku"/"dist" and the
+  // the test file. Deductive part: the filter (watch.ts:165-170) drops only names starting ".kiku"/"dist" and the
   // bare out-CSS basename; recursive events carry relative paths ("out/kiku.css"), and the contract's directory
-  // (the project root by default) is watched too (:100-103), so any non-default out path re-triggers a rebuild.
-  {
+  // (the project root by default) is watched too (:154-155), so any non-default out path re-triggers a rebuild.
+  if (!quick) {
     const { watchKikuProject } = await import("../../src/watch.ts");
     for (const [label, css, dts] of [["inside target", "src/out/kiku.css", "src/kiku.d.ts"], ["outside target (e.g. --out public/kiku.css)", "public/kiku.css", "public/kiku.d.ts"], ["default .kiku/", ".kiku/kiku.css", ".kiku/kiku.d.ts"]] as const) {
       const dir = mkdtempSync(join(tmpdir(), "kiku-inv-watch-"));
@@ -795,19 +869,6 @@ async function main(): Promise<number> {
           `${process.platform}: ${rebuilds} rebuilds in 2 s after one source edit, outputs ${label}`, loop);
       } finally { rmSync(dir, { recursive: true, force: true }); }
     }
-  }
-
-  // 7. Symlink cycles in both file walkers.
-  {
-    const { collectUiSourceFiles } = await import("../../src/project-scan.ts");
-    const dir = mkdtempSync(join(tmpdir(), "kiku-inv-sym-"));
-    try {
-      mkdirSync(join(dir, "a"));
-      writeFileSync(join(dir, "a", "x.tsx"), "export {};\n");
-      symlinkSync("..", join(dir, "a", "loop"));
-      const files = collectUiSourceFiles([dir]);
-      line("SCAN-FILES-UNIQUE", files.length > 1 ? "counterexample" : "tested", `collectUiSourceFiles terminates (OS ELOOP limit) and lists 1 real file ${files.length} times`, files.length > 1);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
   }
   console.log(`\n${unexpected === 0 ? "OK" : "FAIL"}: ${unexpected} unexpected violation(s)`);
   return unexpected === 0 ? 0 : 1;
