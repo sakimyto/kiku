@@ -12,5 +12,7 @@
   { "from": "f9528d4", "to": "68c55a8", "intended": ["sort-order"], "what": "sortKikuClasses ranks light: next to dark:" },
   { "from": "68c55a8", "to": "6181901", "intended": ["sort-order"], "what": "sortKikuClasses breaks ties by code units" },
   { "from": "d29c7b4", "to": "ea38a17", "intended": ["elements-script"], "what": "the custom-elements script is generated from one function" },
-  { "from": "b72ef8d", "to": "2b2be4f", "intended": ["hash-canonical-revert"], "what": "contractHash follows the contract's key order again (af4260c reverted)" }
+  { "from": "b72ef8d", "to": "2b2be4f", "intended": ["hash-canonical-revert"], "what": "contractHash follows the contract's key order again (af4260c reverted)" },
+  { "from": "abed465", "to": "a9b4cd1", "intended": [], "what": "contrastRatio floors without the 1e-12 nudge (no differential case misses a grid point by less than 1e-12)" },
+  { "from": "a9b4cd1", "to": "3c11d50", "intended": [], "what": "the browser probe floors without the nudge (no difference outside Chromium)" }
 ]

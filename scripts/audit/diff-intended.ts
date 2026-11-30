@@ -248,7 +248,9 @@ const CASE_PREDS: [IntendedId, CasePred][] = [
     if (c.exp !== "contrastRatio" || !o.ok || !n.ok) return false;
     const [fg, bg] = c.input as any[];
     const x = clampedContrast(fg, bg);
-    const floored = Math.floor((x + 1e-12) * 100) / 100;
+    // the rule contrastRatio uses now (no nudge). 80fba2a floored with `+ 1e-12`; the two differ only for a ratio that
+    // misses a grid point by less than 1e-12, and no differential case has one (the staged run checks that step).
+    const floored = Math.floor(x * 100) / 100;
     // with a translucent, out-of-range fg the old composite used unclamped channels, so old may differ by more than a step
     const compositeWasClamped = fg.a < 1 && (!rgbaInRange(fg) || !rgbaInRange(bg));
     return Number.isFinite(x) && near(n.value as number, floored) && (compositeWasClamped || Math.abs((o.value as number) - floored) <= 0.011) && (o.value as number) !== (n.value as number);
