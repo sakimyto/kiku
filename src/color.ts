@@ -236,13 +236,13 @@ export function parseCssColor(raw: string): NormalizedColor {
   }
 
   const oklchMatch = mapped.match(
-    /^oklch\(\s*([\d.]+%?)\s+([\d.]+)\s+([\d.]+)(?:deg)?(?:\s*\/\s*([\d.]+%?))?\s*\)$/
+    /^oklch\(\s*([\d.]+%?)\s+([\d.]+)\s+(-?[\d.]+)(?:deg)?(?:\s*\/\s*([\d.]+%?))?\s*\)$/
   );
   if (oklchMatch) {
     const rawL = oklchMatch[1]!;
     const L = clamp(rawL.endsWith("%") ? Number(rawL.slice(0, -1)) / 100 : Number(rawL), 0, 1);
     const C = Number(oklchMatch[2]);
-    const H = Number(oklchMatch[3]) % 360;
+    const H = ((Number(oklchMatch[3]) % 360) + 360) % 360;
     let a = 1;
     if (oklchMatch[4]) {
       a = oklchMatch[4].endsWith("%")
