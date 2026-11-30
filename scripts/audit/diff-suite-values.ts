@@ -316,7 +316,7 @@ async function contractSuite(env: Env, trees: { old: Tree; new: Tree }): Promise
     cases.push({ exp: "__kikuLookup", label: "__kikuLookup", input: { role, v, protoProbe: [role] }, run: (t) => [t.idx.__kikuLookup(role, v), t.idx.__kikuLookup(role, v, "mt-2", false, null, undefined, "p-1")] });
     cases.push({ exp: "kiku", label: "kiku (unregistered)", input: { role, v, protoProbe: [role] }, run: (t) => [t.idx.kiku(role, v), t.idx.kiku(role, v, "m-2")] });
   }
-  // documented counterexamples from docs/invariants-and-proofs.md (FAILED -> FIXED), each must show its claimed change
+  // counterexamples an earlier document listed as fixed, each must show its claimed change
   const fixtureInput = async (t: Tree) => (await t.mod("fixtures/kiku.contract.ts")).default;
   for (const role of ["constructor", "toString", "valueOf", "__proto__", "hasOwnProperty"]) cases.push({ exp: "createKiku", label: "doc counterexample createKiku(contract)(protoKey)", input: { protoProbe: [role], role }, tags: { kind: "doc" }, run: async (t) => { const k = t.idx.createKiku(await fixtureInput(t)); return [k(role), k("button", { [role]: "x" }), k("button", { variant: role })]; } });
   const hashA = { surfaces: { canvas: "#ffffff", card: "#f4f4f5", accent: "#1d4ed8" } }, hashB = { surfaces: { accent: "#1d4ed8", card: "#f4f4f5", canvas: "#ffffff" } };

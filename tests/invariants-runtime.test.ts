@@ -594,8 +594,8 @@ describe("browser probe", () => {
   // generated box model, not to the DOM, and is compared with target/collidesWith order kept. 60 seeded pages (seed 0x5eed1).
   // Generator covers: top ties, the 4 px^2 and 5% edges, z-index layers, own stacking, pointer-events:none, aria-hidden,
   // data-kiku-ignore, nesting, two-line boxes. Not covered: fractional coordinates, transforms, fixed/sticky and the other
-  // layerBucket roots (dialog, popover, [data-slot=panel]), inputs. Threshold: docs/invariants-and-proofs.md:188 states
-  // `area >= 20%` of the smaller box; the code uses a ratio > 5% (browser-probe.ts:607), and a 20% reference is rejected below.
+  // layerBucket roots (dialog, popover, [data-slot=panel]), inputs. Threshold: the code uses a ratio > 5% of the smaller
+  // box (browser-probe.ts, the overlap pass). An earlier document said 20%, and a 20% reference is rejected below.
   test("INV-OVERLAP-MODEL tested: probe overlap pairs, in order, equal the model of the overlap rule (60 pages), and INV-PROBE-SCAN-IDEMPOTENT", async () => {
     let pairsSeen = 0;
     const runs = await forAllAsync(overlapArb, async (c) => {
