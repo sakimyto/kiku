@@ -984,6 +984,17 @@ test("slow keyboard setup and a late dialog share the default budget with a long
   expect(report.partial).toBe(false);
 });
 
+bugTest("NAV-13", async () => {
+  await forAll({ gen: rng => rng.int(360, 440) }, async delay => {
+    const remove = `<script>setTimeout(() => document.querySelector(".twin").remove(), ${delay})</script>`;
+    const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}",
+      anonymousDialog + dialogPanel("bd", 240).replace("left:200px", "left:24px") + remove));
+    check(!report.partial && DIALOG_CODES.every(code => report.violations.some(v =>
+      v.code === code && v.target.selector === "#bd" && ["1280x800", "375x812"].every(size => v.viewport.includes(size)))),
+      `transient trigger: partial=${report.partial}, findings=${codesOn(report.violations, "bd")}`);
+  }, { runs: 2, seed: 813 });
+}, { timeout: 60_000 });
+
 bugTest("NAV-12", async () => {
   await forAll({ gen: rng => rng.int(720, 790) }, async delay => {
     // The server returns a different widget on a separate request for the same URL.
