@@ -181,7 +181,7 @@ export function parseCssColor(raw: string): NormalizedColor {
         : Number(rgbMatch[4]);
     }
     assertFinite(raw, r, g, b, a);
-    const rgba: RgbaColor = { r, g, b, a: clamp(a, 0, 1) };
+    const rgba: RgbaColor = { r: clamp(r, 0, 255), g: clamp(g, 0, 255), b: clamp(b, 0, 255), a: clamp(a, 0, 1) };
     return {
       raw: raw.trim(),
       rgba,
@@ -240,9 +240,9 @@ export function parseCssColor(raw: string): NormalizedColor {
   );
   if (oklchMatch) {
     const rawL = oklchMatch[1]!;
-    const L = rawL.endsWith("%") ? Number(rawL.slice(0, -1)) / 100 : Number(rawL);
+    const L = clamp(rawL.endsWith("%") ? Number(rawL.slice(0, -1)) / 100 : Number(rawL), 0, 1);
     const C = Number(oklchMatch[2]);
-    const H = Number(oklchMatch[3]);
+    const H = Number(oklchMatch[3]) % 360;
     let a = 1;
     if (oklchMatch[4]) {
       a = oklchMatch[4].endsWith("%")
