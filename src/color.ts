@@ -31,7 +31,8 @@ export function contrastRatio(fg: RgbaColor, bg: RgbaColor): number {
   const l2 = relativeLuminance(bg);
   const lighter = Math.max(l1, l2);
   const darker = Math.min(l1, l2);
-  return Number(((lighter + 0.05) / (darker + 0.05)).toFixed(2));
+  // Floor, not round, to two decimals: a ratio of 4.496 must not report as meeting 4.5.
+  return Math.floor(((lighter + 0.05) / (darker + 0.05) + 1e-12) * 100) / 100;
 }
 
 export function alphaComposite(fg: RgbaColor, bg: RgbaColor): RgbaColor {
