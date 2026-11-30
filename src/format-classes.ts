@@ -108,6 +108,7 @@ const VARIANT_ORDER: Readonly<Record<string, number>> = {
   disabled: 70,
   invalid: 71,
   inert: 72,
+  light: 79,
   dark: 80,
   rtl: 81,
   ltr: 82,
