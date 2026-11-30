@@ -270,6 +270,18 @@ function paletteAaaLeaf(c: Case, d: LeafDiff, n: Outcome): boolean {
 
 const HEX12 = /^[0-9a-f]{12}$/;
 const HASH_FIELD = /\.(contractHash|hash|beforeHash|afterHash)$/;
+const HASH_LINE = /^(\s*"(?:contractHash|hash|beforeHash|afterHash)":\s*")([0-9a-f]{12})(",?)$/;
+
+/** Serialized JSON (CLI stdout, a written file): a line that is one hash field differing only in its value pairs the two hashes. */
+function learnHashLines(o: string, n: string): void {
+  const A = o.split("\n"), B = n.split("\n");
+  if (A.length !== B.length) return;
+  for (let i = 0; i < A.length; i++) {
+    if (A[i] === B[i]) continue;
+    const a = HASH_LINE.exec(A[i]!), b = HASH_LINE.exec(B[i]!);
+    if (a && b && a[1] === b[1] && a[3] === b[3]) HASH_PAIRS.set(a[2]!, b[2]!);
+  }
+}
 /** Exports whose result is solved against contrastRatio: floor instead of round moves a solution by a step. */
 const SOLVERS = new Set(["solveOklchForContrast", "generateAccessiblePalette", "importDesignTokens", "scaffoldProject", "KIKU_PRESETS"]);
 
@@ -342,7 +354,11 @@ export function classify(c: Case, o: Outcome, n: Outcome, diffs: readonly LeafDi
   if (diffs.length === 0) return { kind: "same" };
   for (const [id, p] of CASE_PREDS) if (p(c, o, n)) return { kind: "intended", ids: [id] };
   // learn hash pairs this case exposes in hash fields, so the same hash inside strings substitutes too
-  for (const d of diffs) if (HASH_FIELD.test(d.path) && typeof d.old === "string" && typeof d.new === "string" && HEX12.test(d.old) && HEX12.test(d.new)) HASH_PAIRS.set(d.old, d.new);
+  for (const d of diffs) {
+    if (typeof d.old !== "string" || typeof d.new !== "string") continue;
+    if (HASH_FIELD.test(d.path) && HEX12.test(d.old) && HEX12.test(d.new)) HASH_PAIRS.set(d.old, d.new);
+    else learnHashLines(d.old, d.new);
+  }
   const ids = new Set<IntendedId>();
   const residual: LeafDiff[] = [];
   const derived: LeafDiff[] = [];
