@@ -324,9 +324,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const busy = Boolean(document.querySelector('[aria-busy="true"]'));
       const lastMut = window.__kikuLastMutationTs || 0;
       const quietMs = lastMut === 0 ? 1000 : performance.now() - lastMut;
-      const remaining = startTs + limit - performance.now();
-      const timer = window.__kikuStartupDelays?.().some(ms => ms < remaining);
-      return pending <= 0 && !busy && quietMs >= 80 && !timer;
+      return pending <= 0 && !busy && quietMs >= 80;
     };
     if (isSettledNow()) return { settled: true, waitedMs: 0 };
     while (performance.now() - startTs < limit) {
