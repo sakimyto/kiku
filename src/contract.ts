@@ -233,15 +233,6 @@ export interface DesignMdTokens {
   readonly typography: Record<string, { fontSizePx: number; lineHeight: number }>;
 }
 
-/** JSON with object keys sorted by code unit at every depth, so key insertion order never changes it. */
-function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  const rec = value as Record<string, unknown>;
-  const keys = Object.keys(rec).filter((k) => rec[k] !== undefined).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(rec[k])}`).join(",")}}`;
-}
-
 function parsePxValue(raw: string): number | null {
   const s = raw.trim().replace(/^["']|["']$/g, "");
   if (s.endsWith("px")) return Number(s.slice(0, -2));
@@ -996,8 +987,8 @@ export async function parseContractBoundary(
     maxProseLineWidthCh: contractInput.aesthetics?.maxProseLineWidthCh ?? 75,
   };
 
-  const hashPayload = canonicalJson({
-    themes: [...themes].sort(),
+  const hashPayload = JSON.stringify({
+    themes,
     ...(defaultTheme === "dark" ? { defaultTheme } : {}),
     themeSwitchStrategy,
     surfaces,
