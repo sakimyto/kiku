@@ -3,6 +3,7 @@
 // properties against the pre-fix tree (must fail) and the current tree (must pass).
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type { KikuOracleReport } from "../src/types.ts";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { bugTest, check, control, forAll, mustNotThrow, need, shrinkArray, shrinkString, type Rng } from "../scripts/audit/pbt-harness.ts";
@@ -460,13 +461,20 @@ afterAll(async () => {
 /** How the page's URL is written: the navigation rows vary it, since a fragment changes what a goto to it does. */
 type UrlForm = "plain" | "fragment" | "query-fragment" | "redirect";
 const URL_FORMS: UrlForm[] = ["plain", "fragment", "query-fragment", "redirect"];
-async function verifyHtml(html: TestPage, opts: Record<string, unknown> = {}, form: UrlForm = "plain"): Promise<any[]> {
+async function reportForHtml(html: TestPage, opts: Record<string, unknown> = {}, form: UrlForm = "plain"): Promise<KikuOracleReport> {
   server ??= Bun.serve({
     port: 0,
     fetch(req) {
       const path = new URL(req.url).pathname;
       // targets the navigation rows send triggers to: a redirect to /p/..., an attachment and a 204
       if (path.startsWith("/r/")) return new Response(null, { status: 302, headers: { location: path.slice(2) + new URL(req.url).search } });
+      if (path === "/pending-get") {
+        return new Promise<Response>(resolve => {
+          const finish = () => resolve(new Response(null, { status: 204 }));
+          if (req.signal.aborted) finish();
+          else req.signal.addEventListener("abort", finish, { once: true });
+        });
+      }
       if (path === "/attachment") return new Response("a,b\n", { headers: { "content-type": "text/csv", "content-disposition": "attachment; filename=a.csv" } });
       if (path === "/no-content") return new Response(null, { status: 204 });
       if (path === "/octet") return new Response("bin", { headers: { "content-type": "application/octet-stream" } });
@@ -479,8 +487,11 @@ async function verifyHtml(html: TestPage, opts: Record<string, unknown> = {}, fo
   const path = `/p/${++pageSeq}`;
   pages.set(path, html);
   const at = { plain: path, fragment: `${path}#top`, "query-fragment": `${path}?x=1#/route`, redirect: `/r${path}#top` }[form];
-  const report = await engine.verify({ url: `http://127.0.0.1:${server.port}${at}`, viewports: ["1280x800"], ...opts });
-  return report.violations;
+  return engine.verify({ url: `http://127.0.0.1:${server.port}${at}`, ...opts });
+}
+async function verifyHtml(html: TestPage, opts: Record<string, unknown> = {}, form: UrlForm = "plain"): Promise<any[]> {
+  const report = await reportForHtml(html, { viewports: ["1280x800"], ...opts }, form);
+  return [...report.violations];
 }
 const doc = (css: string, body: string) =>
   `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;padding:24px;background:#ffffff;color:#111111;font-family:sans-serif} ${css}</style></head><body><main><h1 style="font-size:32px">Cases</h1>${body}</main></body></html>`;
@@ -694,7 +705,7 @@ const dialogB = `<button type="button" id="tb" aria-haspopup="dialog" aria-contr
 const veilJs = "var v=document.createElement('div');v.id='veil';v.textContent='Loading';v.style.cssText='position:fixed;inset:0;background:#fff;z-index:99';document.body.appendChild(v);";
 /** Error findings as "code target", sorted: the comparison the rows make against a control page. */
 const errorsOf = (vs: any[]) => vs.filter((v) => v.severity === "error").map((v) => `${v.code} ${v.target?.selector}`).sort();
-const codesOn = (vs: any[], id: string) => vs.filter((v) => v.severity === "error" && (v.target?.selector === `#${id}` || v.target?.selector?.startsWith(`#${id} `))).map((v) => v.code).sort();
+const codesOn = (vs: readonly any[], id: string) => vs.filter((v) => v.severity === "error" && (v.target?.selector === `#${id}` || v.target?.selector?.startsWith(`#${id} `))).map((v) => v.code).sort();
 /** A before or after #bd in document order, which is probe order (both are dialog triggers). */
 const page2 = (a: string, aFirst: boolean, head = "") => doc("", head + (aFirst ? a + dialogB : dialogB + a));
 
@@ -800,6 +811,41 @@ bugTest("NAV-04", async () => {
     { runs: 4, seed: 804 }
   );
 }, { timeout: 120_000 });
+
+bugTest("NAV-05", async () => {
+  for (const busy of ['<div aria-busy="true"></div>', '<script>fetch("/pending-get")</script>']) {
+    await forAll(
+      { gen: rng => rng.ident(3, 8) },
+      async suffix => {
+        const links = [1, 2].map(i =>
+          `<button class="go-${i}" type="button" aria-haspopup="dialog" onclick="location.assign('/away-${i}-${suffix}')">Go ${i}</button>`
+        ).join("");
+        const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", busy + links + dialogB));
+        const codes = codesOn(report.violations, "bd");
+        const onBothScreens = DIALOG_CODES.every(code => report.violations.some(v =>
+          v.code === code && v.target.selector === "#bd" &&
+          ["1280x800", "375x812"].every(size => v.viewport.split(",").includes(size))
+        ));
+        check(!report.partial && !report.summary.passed && onBothScreens,
+          `reachable dialog on busy page: partial=${report.partial}, passed=${report.summary.passed}, codes=${codes}`);
+      },
+      { runs: 2, seed: 805 }
+    );
+  }
+}, { timeout: 60_000 });
+
+test("recovery discovers a previously visible dialog rendered asynchronously on return", async () => {
+  let loads = 0;
+  const link = triggerA("location.assign('/elsewhere')");
+  const late = `<div id="mount" aria-busy="true"></div><template id="content">${dialogB}</template>
+    <script>setTimeout(() => {
+      const mount = document.querySelector("#mount");
+      mount.replaceChildren(document.querySelector("#content").content.cloneNode(true));
+      mount.removeAttribute("aria-busy");
+    }, 150)</script>`;
+  const vs = await verifyHtml(() => doc("", link + (++loads === 1 ? dialogB : late)));
+  expect(codesOn(vs, "bd")).toEqual(DIALOG_CODES);
+});
 
 // LIVE-05: navigating after changing the page must not hide the next dialog, including on fragment URLs.
 const SELF_NAV = {

@@ -47,6 +47,7 @@ export const BUGS: BugEntry[] = [
   R("NAV-02", "857cd10", "783265f", "KikuOracleEngine", "two successive destinations assigned in one click preserve the next dialog's findings within the default budget"),
   R("NAV-03", "857cd10", "783265f", "KikuOracleEngine", "an attachment downloaded on page load preserves both reachable dialogs' findings within the default budget"),
   R("NAV-04", "48b3e6a", "b95584d", "KikuOracleEngine", "a returning page preserves findings on a dialog whose anonymous trigger label changes"),
+  R("NAV-05", "b39f7e1", "c9352b2", "KikuOracleEngine", "two navigations on a busy page preserve the reachable dialog within the default two-viewport budget"),
   R("BUG-15", "1a849f4", "285086a", "KikuOracleEngine", "text overflowing a box whose overflow is visible is never TEXT_OVERFLOW_CLIP"),
   R("BUG-16", "1a849f4", "285086a", "KikuOracleEngine", "clipped text inside an aria-hidden subtree is never TEXT_OVERFLOW_CLIP"),
   R("BUG-17", "1a849f4", "285086a", "KikuOracleEngine", "a nested <summary> is contrast-checked iff every outer <details> is open"),

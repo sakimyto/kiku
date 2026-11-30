@@ -505,4 +505,3 @@ if (jsonOut) {
 rmSync(RUN_DIR, { recursive: true, force: true });
 const unexplained = classes.size + surfaceIssues.length + elementFailures.length;
 process.exit(unexplained > 0 ? 1 : 0);
-
