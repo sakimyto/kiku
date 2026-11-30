@@ -76,7 +76,7 @@ describe("probe colour parity with color.ts", () => {
   // srgbChannelToLinear + relativeLuminance (color.ts:7-26) evaluate the same expression on the same double v/255 (the clamp in
   // color.ts is the identity on 0..255) and sum the same three products in the same order. Bit-identical luminance then gives
   // bit-identical ratios for opaque fg: both take Math.max/Math.min of the two luminances and floor with the same
-  // (r + 1e-12) * 100 rule (browser-probe.ts:105-112, color.ts:28-36).
+  // Math.floor(r * 100) / 100 rule (the contrast functions in browser-probe.ts and color.ts).
   test("INV-PARITY-LUM exhaustive over 16,777,216 sRGB colours", () => {
     expect(enumerateLuminance(probe)).toEqual({ domain: 16_777_216, mismatches: 0, first: null });
   }, 30_000);
