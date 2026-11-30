@@ -12,9 +12,11 @@ export type IntendedId =
   | "static-cwd"
   | "proto-keys"
   | "sort-order" // code-unit tie-break and `light:` rank
-  | "elements-script"; // the embedded custom-elements script is now generated from the one bootstrap function
+  | "elements-script" // the embedded custom-elements script is now generated from the one bootstrap function
+  | "elements-missing-slots" // script path: open/close/toggle on a widget with missing slots is a no-op, not a TypeError
+  | "elements-names"; // script path: internal method and field names on element instances follow the module's
 
-export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "static-cwd", "proto-keys", "sort-order", "elements-script"];
+export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "static-cwd", "proto-keys", "sort-order", "elements-script", "elements-missing-slots", "elements-names"];
 
 export type Verdict =
   | { readonly kind: "same" }
@@ -306,7 +308,17 @@ function isSolverStep(o: string, n: string): boolean {
   return changed;
 }
 
+/** "<host>.<method>:<result>" items of the missing-slots scenario: old threw a TypeError, new returned, nothing else differs. */
+function missingSlotsLeaf(c: Case, d: LeafDiff): boolean {
+  if (c.tags?.exception !== "missing-slots" || c.tags?.path !== "script" || !/\.steps\[\d+\]\.note$/.test(d.path) || typeof d.old !== "string" || typeof d.new !== "string") return false;
+  const A = d.old.split(", "), B = d.new.split(", ");
+  return A.length === B.length && A.some((a, i) => a !== B[i]) && A.every((a, i) => a === B[i] || (/^[\w-]+\.(open|close|toggle):threw TypeError$/.test(a) && B[i] === a.replace(/:threw TypeError$/, ":ok")));
+}
+
 const LEAF_PREDS: [IntendedId, LeafPred][] = [
+  ["elements-missing-slots", (c, d) => missingSlotsLeaf(c, d)],
+  // only the names listing of the names scenario on the script path; every other leaf of that case must still match
+  ["elements-names", (c, d) => c.tags?.exception === "names" && c.tags?.path === "script" && /\.steps\[\d+\]\.note$/.test(d.path) && typeof d.old === "string" && typeof d.new === "string"],
   ["palette-aaa", (c, d, _all, _o, n) => paletteAaaLeaf(c, d, n)],
   ["hash-canonical", (_c, d) => typeof d.old === "string" && typeof d.new === "string" && d.old !== d.new && (substituteHashes(d.old) === d.new || (HASH_FIELD.test(d.path) && HEX12.test(d.old) && HEX12.test(d.new)))],
   ["elements-script", (_c, d) => {
