@@ -811,8 +811,8 @@ function unresolvedNames(script: string): string[] {
   // 2304 Cannot find name, 2552 ... Did you mean, 2662/2663 ... Did you mean the (static) member
   return program.getSemanticDiagnostics(program.getSourceFile(fileName)).filter((d) => [2304, 2552, 2662, 2663].includes(d.code)).map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "));
 }
-/** src/elements.ts and the generated src/elements-runtime-script.ts it re-exports, each emitted by tsc with tsconfig.build.json's
- *  target, module and import rewriting (what dist/ ships), without touching dist/. Served at /elements.js and /elements-runtime-script.js. */
+/** src/elements.ts emitted by tsc with tsconfig.build.json's target and module (what dist/ ships), without touching dist/.
+ *  Served at /elements.js; the module path of every test below imports it. */
 const tscElementsFiles = ["elements"] as const;
 const tscElementsJs = new Map<string, string>();
 const tscElement = (name: (typeof tscElementsFiles)[number]) => {
@@ -822,6 +822,26 @@ const tscElement = (name: (typeof tscElementsFiles)[number]) => {
 const serveTscElements = () => { for (const f of tscElementsFiles) routes.set(`/${f}.js`, () => new Response(tscElement(f), { headers: { "content-type": "text/javascript" } })); };
 const OVERLAY_CSS = `<style>kiku-dialog [data-slot=panel]:not([data-open]),kiku-popover [data-slot=panel]:not([data-open]),kiku-menu [data-slot=panel]:not([data-open]),kiku-select [data-slot=panel]:not([data-open]),kiku-combobox [data-slot=panel]:not([data-open]),kiku-tooltip [data-slot=panel]:not([data-open]){display:none}</style>`;
 const RT_TAG = `<script>${noScriptClose(KIKU_ELEMENTS_RUNTIME_SCRIPT)}</script>`;
+/** src/elements.ts implements the twelve elements twice: the classes inside defineKikuElements() (the module path) and the
+ *  hand-written KIKU_ELEMENTS_RUNTIME_SCRIPT (the script path). A test that names a path drives that implementation only. */
+type ElPath = "module" | "script";
+const EL_PATHS = ["module", "script"] as const;
+const bootFor = (path: ElPath) => path === "module"
+  ? `<script type="module">import { defineKikuElements } from "/elements.js"; defineKikuElements(); window.__ready = 1;</script>`
+  : `${RT_TAG}<script>window.__ready = 1;</script>`;
+/** Loads `body` with the elements of one path defined at the end of <body>, and waits until the boot script has run. */
+async function loadOn(path: ElPath, body: string, head = OVERLAY_CSS): Promise<void> {
+  serveTscElements();
+  await load(`<!doctype html><head>${head}</head><body>${body}${bootFor(path)}</body>`);
+  await page.waitForFunction(() => (window as { __ready?: number }).__ready === 1, null, { timeout: 20_000 });
+}
+/** The same markup and the same steps on each path, one after the other in the shared page. */
+async function onBothPaths<T>(body: string, observe: (path: ElPath) => Promise<T>, head?: string): Promise<{ module: T; script: T }> {
+  const out: Partial<Record<ElPath, T>> = {};
+  for (const path of EL_PATHS) { await loadOn(path, body, head); out[path] = await observe(path); }
+  return out as { module: T; script: T };
+}
+const both = <T,>(v: T) => ({ module: v, script: v });
 const WIDGETS = `
 <kiku-dialog><button data-slot="trigger" id="dt">Dialog</button><div data-slot="panel" id="dp"><h2 data-slot="title">T</h2><button id="da">A</button><button id="db">B</button><button data-slot="close" id="dc">x</button></div></kiku-dialog>
 <kiku-tabs><div data-slot="list"><button data-slot="tab" id="t0">a</button><button data-slot="tab" id="t1">b</button><button data-slot="tab" id="t2">c</button></div><div data-slot="panel">pa</div><div data-slot="panel">pb</div><div data-slot="panel">pc</div></kiku-tabs>
@@ -855,95 +875,267 @@ const contractState = () => page.evaluate(() => {
   return { active: active?.id ?? "", modalTrapped: !dp.hasAttribute("data-open") || dp.contains(active), tabsOk, expandedOk, switchOk, open };
 });
 const TRIGGER_OF: Record<string, string> = { dp: "dt", pp: "pt", mp: "mt", sp: "st", cp: "ci" };
+const attrSnap = () => page.evaluate(() => Array.from(document.querySelectorAll("body *")).filter((e) => e.tagName !== "SCRIPT").map((e) => e.tagName + Array.from(e.attributes).filter((a) => a.name !== "style").map((a) => ` ${a.name}=${a.value}`).sort().join("")).join("\n"));
+const activeId = () => page.evaluate(() => document.activeElement?.id ?? "");
+const highlighted = () => page.evaluate(() => Array.from(document.querySelectorAll("[data-highlighted]")).map((e) => e.textContent));
+
+// INV-EL-SAME-PATHS, counterexample. Every place found where the two implementations of src/elements.ts disagree, each with
+// the result observed on each path. Found by reading the classes against the script element by element and lifecycle
+// callback by lifecycle callback, and by replaying the differential suite's seeded sequences on both paths of this one tree
+// (which surfaced nothing beyond this list). It is what was found, not a proof that nothing else differs.
+interface PathDisagreement { readonly id: string; readonly body: string; readonly observe: (path: ElPath) => Promise<unknown>; readonly module: unknown; readonly script: unknown }
+const SLOTLESS_CALLS = ["open", "close", "toggle", "selectTab", "toggleItem", "setChecked", "selectValue", "=value"] as const;
+const PATH_DISAGREEMENTS: PathDisagreement[] = [
+  {
+    // KikuElementBase subclasses return when dataset.kikuElMounted === "1"; the script's classes return on any non-empty value.
+    id: "mount flag with a value other than 1",
+    body: `<kiku-dialog id="h" data-kiku-el-mounted="yes"><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button>A</button></div></kiku-dialog>`,
+    observe: async () => { await page.click("#dt"); return page.evaluate(() => ({ flag: document.getElementById("h")!.dataset.kikuElMounted, open: document.getElementById("dp")!.hasAttribute("data-open") })); },
+    module: { flag: "1", open: true }, script: { flag: "yes", open: false },
+  },
+  {
+    // KikuDialogElement calls ensureId(title) before it checks aria-labelledby; the script calls eid(tl) only when the panel has none.
+    id: "dialog title id when the panel has aria-labelledby",
+    body: `<span id="mine">Mine</span><kiku-dialog><button data-slot="trigger">Open</button><div data-slot="panel" aria-labelledby="mine"><h2 data-slot="title">T</h2></div></kiku-dialog><kiku-popover><button data-slot="trigger">P</button><div data-slot="panel">x</div></kiku-popover>`,
+    observe: () => page.evaluate(() => ({ title: document.querySelector("h2")!.id, popoverPanel: document.querySelector("kiku-popover [data-slot=panel]")!.id })),
+    module: { title: "kiku-dlg-title-2", popoverPanel: "kiku-pop-panel-3" }, script: { title: "", popoverPanel: "kiku-pop-panel-2" },
+  },
+  {
+    // KikuTabsElement queries [data-slot=list] and falls back to [role=tablist]; the script takes the first match of either.
+    id: "tabs list lookup with a role=tablist before the list slot",
+    body: `<kiku-tabs><div role="tablist"><button role="tab">r1</button><button role="tab">r2</button></div><div data-slot="list"><button data-slot="tab">s1</button><button data-slot="tab">s2</button></div><div data-slot="panel">p1</div><div data-slot="panel">p2</div></kiku-tabs>`,
+    observe: () => page.evaluate(() => Array.from(document.querySelectorAll("[aria-selected]")).map((t) => `${t.textContent}=${t.getAttribute("aria-selected")}`)),
+    module: ["s1=true", "s2=false"], script: ["r1=true", "r2=false"],
+  },
+  {
+    // KikuTabsElement maps a non-finite default-index to 0; the script clamps Infinity to the last tab.
+    id: "tabs default-index=Infinity",
+    body: `<kiku-tabs default-index="Infinity"><div data-slot="list"><button data-slot="tab">a</button><button data-slot="tab">b</button><button data-slot="tab">c</button></div></kiku-tabs>`,
+    observe: () => page.evaluate(() => document.querySelector('[aria-selected="true"]')!.textContent),
+    module: "a", script: "c",
+  },
+  {
+    // KikuMenuElement's panel keydown handles Home and End; the script's menu handles neither, so the keys keep their default.
+    id: "menu Home and End",
+    body: WIDGETS,
+    observe: async () => {
+      await page.evaluate(() => { (window as unknown as { __prevented: boolean[] }).__prevented = []; window.addEventListener("keydown", (e) => (window as unknown as { __prevented: boolean[] }).__prevented.push(e.defaultPrevented)); });
+      await page.click("#mt"); await page.keyboard.press("End"); const afterEnd = await highlighted();
+      await page.keyboard.press("ArrowUp"); await page.keyboard.press("Home");
+      return { afterEnd, afterHome: await highlighted(), prevented: await page.evaluate(() => (window as unknown as { __prevented: boolean[] }).__prevented) };
+    },
+    module: { afterEnd: ["m3"], afterHome: ["m1"], prevented: [true, true, true] }, script: { afterEnd: ["m1"], afterHome: ["m3"], prevented: [false, true, false] },
+  },
+  {
+    // KikuSwitchElement labels a created control with aria-label ?? text; the script uses aria-label || text.
+    id: "switch with aria-label empty",
+    body: `<kiku-switch aria-label="">Wifi</kiku-switch>`,
+    observe: () => page.evaluate(() => document.querySelector('[role="switch"]')!.getAttribute("aria-label")),
+    module: null, script: "Wifi",
+  },
+  {
+    // KikuSelectElement.selectIndex takes data-value ?? text; the script's selectIndex takes data-value || text.
+    id: "select option with data-value empty",
+    body: `<kiku-select id="s"><button data-slot="trigger" id="st">Pick</button><div data-slot="panel"><button data-slot="item" data-value="" id="o0">Nothing</button><button data-slot="item">Some</button></div></kiku-select>`,
+    observe: async () => { await page.click("#st"); await page.click("#o0"); return page.evaluate(() => { const s = document.getElementById("s") as HTMLElement & { value: string }; return { attr: s.getAttribute("value"), value: s.value }; }); },
+    module: { attr: "", value: "" }, script: { attr: "Nothing", value: "Nothing" },
+  },
+  {
+    // The value getter: data-value ?? value ?? "" on the module path, data-value || value || "" on the script path.
+    id: "select value getter with data-value empty",
+    body: `<kiku-select id="s" data-value="" value="x"><button data-slot="trigger">Pick</button><div data-slot="panel"><button data-slot="item" data-value="a">A</button></div></kiku-select>`,
+    observe: () => page.evaluate(() => (document.getElementById("s") as HTMLElement & { value: string }).value),
+    module: "", script: "x",
+  },
+  {
+    // KikuComboboxElement matches the value attribute and chooses with data-value ?? text; the script with data-value || text.
+    id: "combobox option with data-value empty",
+    body: `<kiku-combobox id="c" value=""><input data-slot="input" id="ci"><div data-slot="panel"><div data-slot="option" data-value="" id="o0">none</div><div data-slot="option">alpha</div></div></kiku-combobox>`,
+    observe: async () => {
+      const initial = await page.inputValue("#ci");
+      await page.click("#ci"); await page.click("#o0");
+      return { initial, chosen: await page.evaluate(() => document.getElementById("c")!.getAttribute("value")) };
+    },
+    module: { initial: "none", chosen: "" }, script: { initial: "", chosen: "none" },
+  },
+  {
+    // KikuComboboxElement calls preventDefault on every ArrowUp; the script only when an option is visible.
+    id: "combobox ArrowUp with no visible option",
+    body: WIDGETS,
+    observe: async () => { await page.focus("#ci"); await page.keyboard.type("zzz"); await page.keyboard.press("ArrowUp"); return page.evaluate(() => (document.getElementById("ci") as HTMLInputElement).selectionStart); },
+    module: 3, script: 0,
+  },
+  {
+    // KikuMenuElement keeps activeIdx (a class field) across disconnect and reconnect; the script sets _idx = 0 in connectedCallback.
+    id: "menu highlight index after the element is removed and inserted again",
+    body: WIDGETS,
+    observe: async () => {
+      await page.click("#mt"); await page.keyboard.press("ArrowDown");
+      await page.evaluate(() => { const m = document.querySelector("kiku-menu")!; m.remove(); document.body.append(m); (m.querySelector("[data-slot=item]") as HTMLElement).focus(); });
+      await page.keyboard.press("ArrowDown");
+      return highlighted();
+    },
+    module: ["m3"], script: ["m2"],
+  },
+  {
+    // The same for KikuSelectElement.highlightedIdx against the script's _idx.
+    id: "select highlight index after the element is removed and inserted again",
+    body: WIDGETS,
+    observe: async () => {
+      await page.click("#st"); await page.keyboard.press("ArrowDown");
+      await page.evaluate(() => { const s = document.querySelector("kiku-select")!; s.remove(); document.body.append(s); (s.querySelector("[data-slot=item]") as HTMLElement).focus(); });
+      await page.keyboard.press("ArrowDown");
+      return highlighted();
+    },
+    module: ["Three"], script: ["Two"],
+  },
+  {
+    // The classes initialise their fields to null or [] and every public method checks them; the script's methods read
+    // this._pn, this._tabs, this._trigs or this._opts, which stay undefined until a mount with slots.
+    id: "public calls on an element with no slots or never connected",
+    body: KIKU_ELEMENT_TAGS.map((tag) => `<${tag}></${tag}>`).join(""),
+    observe: () => page.evaluate(({ tags, calls }) => {
+      const threw: string[] = [];
+      for (const tag of tags) for (const [state, el] of [["no slots", document.querySelector(tag)!], ["never connected", document.createElement(tag)]] as const) {
+        const h = el as unknown as Record<string, unknown>;
+        for (const c of calls) {
+          try {
+            if (c === "=value") { if ("value" in h) h.value = "x"; }
+            else if (typeof h[c] === "function") (h[c] as (a: unknown) => void).call(h, c === "setChecked" ? true : c === "selectValue" ? "x" : 0);
+          } catch (e) { threw.push(`${state} ${tag}.${c} ${(e as Error).constructor.name}`); }
+        }
+      }
+      return threw;
+    }, { tags: [...KIKU_ELEMENT_TAGS], calls: [...SLOTLESS_CALLS] }),
+    module: [],
+    script: [
+      ...["kiku-dialog", "kiku-popover", "kiku-tabs", "kiku-menu", "kiku-accordion", "kiku-drawer", "kiku-select"].flatMap((tag) => ["no slots", "never connected"].flatMap((state) => ({
+        "kiku-dialog": ["open", "close", "toggle"], "kiku-popover": ["open", "close", "toggle"], "kiku-menu": ["open", "close", "toggle"], "kiku-drawer": ["open", "close", "toggle"],
+        "kiku-tabs": ["selectTab"], "kiku-accordion": state === "never connected" ? ["toggleItem"] : [], "kiku-select": ["selectValue", "=value"],
+      } as Record<string, string[]>)[tag]!.map((c) => `${state} ${tag}.${c} TypeError`))),
+    ],
+  },
+  {
+    // The script stores defineAll at window.__kikuDefineElements and, when that name is already truthy, calls it instead of
+    // defining. Named access on window makes an element with that id truthy: the call throws and nothing is registered.
+    id: "an element with id __kikuDefineElements",
+    body: `<div id="__kikuDefineElements"></div><kiku-switch aria-label="s"></kiku-switch>`,
+    observe: () => page.evaluate(() => ({ defined: customElements.get("kiku-switch") !== undefined, controls: document.querySelectorAll('[role="switch"]').length })),
+    module: { defined: true, controls: 1 }, script: { defined: false, controls: 0 },
+  },
+  {
+    // Internal names: the classes are named and use fields such as triggerEl and methods such as listen, highlight and
+    // filterOptions; the script's classes are anonymous and use _tr, on, _hi, hi and filter. Only the script sets a global.
+    id: "class names, instance member names and the global the script sets",
+    body: WIDGETS,
+    observe: () => page.evaluate(() => {
+      const names = (h: Element) => { const n = new Set(Object.getOwnPropertyNames(h)); for (let p = Object.getPrototypeOf(h); p && p !== HTMLElement.prototype; p = Object.getPrototypeOf(p)) for (const x of Object.getOwnPropertyNames(p)) n.add(x); return [...n].sort(); };
+      return { dialogClass: customElements.get("kiku-dialog")!.name, dialog: names(document.querySelector("kiku-dialog")!), comboboxFilter: ["filterOptions", "filter"].filter((m) => typeof (document.querySelector("kiku-combobox") as unknown as Record<string, unknown>)[m] === "function"), global: typeof (window as { __kikuDefineElements?: unknown }).__kikuDefineElements };
+    }),
+    module: { dialogClass: "KikuDialogElement", dialog: ["backdropEl", "cleanups", "close", "connectedCallback", "constructor", "disconnectedCallback", "listen", "open", "panelEl", "toggle", "triggerEl"], comboboxFilter: ["filterOptions"], global: "undefined" },
+    script: { dialogClass: "", dialog: ["_bd", "_offs", "_pn", "_tr", "close", "connectedCallback", "constructor", "disconnectedCallback", "on", "open", "toggle"], comboboxFilter: ["filter"], global: "function" },
+  },
+];
 
 describe("custom elements", () => {
-  // INV-EL-CLOSED, deductive by static check on the generated literal. KIKU_ELEMENTS_RUNTIME_SCRIPT is the string literal in
-  // src/elements-runtime-script.ts, which scripts/gen-elements-script.ts builds from kikuElementsBootstrap; the committed file
-  // must equal a regeneration in memory. The TypeScript checker then parses the literal and resolves every identifier against
-  // ES2022 + DOM globals and the script's own scopes: no unresolved name means the copied bootstrap reads nothing from module
-  // scope. Being a literal, the value is the same through bun (what tests import) and through the tsc emit (what dist ships).
-  test("INV-EL-CLOSED: KIKU_ELEMENTS_RUNTIME_SCRIPT is the up-to-date generated literal and has no free name outside ES2022 + DOM", async () => {
+  // INV-EL-CLOSED, deductive by static check. KIKU_ELEMENTS_RUNTIME_SCRIPT is a hand-written template literal in
+  // src/elements.ts whose one substitution, FOCUSABLE_SELECTOR, is filled in when the module is evaluated, so the shipped
+  // text holds the selector itself. The TypeScript checker parses that text as a classic script and resolves every
+  // identifier against ES2022 + DOM globals and the script's own scopes: no unresolved name means the script reads nothing
+  // from elements.ts (ensureId, addMissingClasses, nextUid ...). The tsc emit (what dist ships) exports the same string.
+  test("INV-EL-CLOSED: KIKU_ELEMENTS_RUNTIME_SCRIPT has no free name beyond ES2022 + DOM globals, and the tsc emit exports the same text", async () => {
     expect(unresolvedNames(KIKU_ELEMENTS_RUNTIME_SCRIPT)).toEqual([]);
     for (const f of tscElementsFiles) writeFileSync(join(scratch, `${f}.js`), tscElement(f));
     const mod = (await import(join(scratch, "elements.js"))) as { KIKU_ELEMENTS_RUNTIME_SCRIPT: string };
     expect(mod.KIKU_ELEMENTS_RUNTIME_SCRIPT).toBe(KIKU_ELEMENTS_RUNTIME_SCRIPT);
   }, 60_000);
-  test("INV-EL-CLOSED checker rejects a bootstrap that reads a module-scope helper (mutant)", () => {
-    const mutant = KIKU_ELEMENTS_RUNTIME_SCRIPT.replace("window.__kikuDefineElements = defineAll;", "window.__kikuDefineElements = __moduleScopeDefine;");
+  test("INV-EL-CLOSED checker rejects a script that calls the module's ensureId instead of its own eid (mutant)", () => {
+    const mutant = KIKU_ELEMENTS_RUNTIME_SCRIPT.replace("eid(pn, 'kiku-dlg-panel')", "ensureId(pn, 'kiku-dlg-panel')");
     expect(mutant).not.toBe(KIKU_ELEMENTS_RUNTIME_SCRIPT);
-    expect(unresolvedNames(mutant).join(" ")).toContain("__moduleScopeDefine");
+    expect(unresolvedNames(mutant).join(" ")).toContain("ensureId");
   }, 60_000);
 
-  // INV-EL-IDEMPOTENT-DEFINE. Deductive: both paths run kikuElementsBootstrap (elements.ts:1306 directly, the generated
-  // literal through a copy of its text) with HTMLElement, customElements and the same tag list, and elements.ts:1281 skips a
-  // tag when reg.get(tag) is set, so a second call registers nothing and binds no listener. Tested: module path twice, then
-  // the runtime script twice, one click toggles the accordion exactly once.
+  // INV-EL-IDEMPOTENT-DEFINE. Deductive. Module path: defineKikuElements() loops over KIKU_ELEMENT_TAGS and calls
+  // reg.define(tag) only when reg.get(tag) is undefined, so a call after any earlier definition defines nothing and lists
+  // every tag as skipped. Script path: the first load stores its defineAll at window.__kikuDefineElements; a later load
+  // finds it and calls it instead of building new classes, and defineAll wraps each customElements.define in
+  // `if (!customElements.get(tag))`. Either way each tag keeps its first class, and listeners are bound only in
+  // connectedCallback, which the browser runs once per insertion of an element whatever the number of define attempts.
+  // Precondition on the script path: no element named __kikuDefineElements (see INV-EL-SAME-PATHS). Tested: both orders.
   test("INV-EL-IDEMPOTENT-DEFINE: defineKikuElements twice, then the runtime script twice: one registration, one listener", async () => {
     serveTscElements();
     await load(`<!doctype html><body>${WIDGETS}<script type="module">
       import { defineKikuElements, KIKU_ELEMENTS_RUNTIME_SCRIPT as RT } from "/elements.js";
       const r1 = defineKikuElements(), cls = customElements.get("kiku-accordion"), r2 = defineKikuElements();
       (0, eval)(RT); (0, eval)(RT);
-      window.__res = { r1, r2, sameClass: customElements.get("kiku-accordion") === cls };
+      window.__res = { r1, r2, sameClass: customElements.get("kiku-accordion") === cls, global: typeof window.__kikuDefineElements };
     </script></body>`);
     await page.waitForFunction(() => (window as { __res?: unknown }).__res);
     const res = await page.evaluate(() => (window as unknown as { __res: unknown }).__res);
-    expect(res).toEqual({ r1: { registered: [...KIKU_ELEMENT_TAGS], skipped: [] }, r2: { registered: [], skipped: [...KIKU_ELEMENT_TAGS] }, sameClass: true });
+    expect(res).toEqual({ r1: { registered: [...KIKU_ELEMENT_TAGS], skipped: [] }, r2: { registered: [], skipped: [...KIKU_ELEMENT_TAGS] }, sameClass: true, global: "function" });
+    await page.click("#a0");
+    expect(await page.getAttribute("#a0", "aria-expanded")).toBe("true");
+  }, 30_000);
+  test("INV-EL-IDEMPOTENT-DEFINE: the runtime script twice, then defineKikuElements: one registration, one listener", async () => {
+    serveTscElements();
+    await load(`<!doctype html><body>${WIDGETS}${RT_TAG}<script>window.__cls = customElements.get("kiku-accordion");</script>${RT_TAG}<script type="module">
+      import { defineKikuElements } from "/elements.js";
+      window.__res = { r: defineKikuElements(), sameClass: customElements.get("kiku-accordion") === window.__cls };
+    </script></body>`);
+    await page.waitForFunction(() => (window as { __res?: unknown }).__res);
+    expect(await page.evaluate(() => (window as unknown as { __res: unknown }).__res)).toEqual({ r: { registered: [], skipped: [...KIKU_ELEMENT_TAGS] }, sameClass: true });
     await page.click("#a0");
     expect(await page.getAttribute("#a0", "aria-expanded")).toBe("true");
   }, 30_000);
 
-  // Counterexample by design: the module path keeps the old defineKikuElements() behavior and the script path keeps the old
-  // runtime script's, and the two disagreed at d0333f1. The named switches at the top of kikuElementsBootstrap (elements.ts:36-58)
-  // list every place: mount flag exactly "1" vs any value; dialog title id even with aria-labelledby; tabs [data-slot=list]
-  // before [role=tablist] vs document order; tabs default-index="Infinity" first vs last tab; menu Home/End vs neither; switch
-  // aria-label="" unlabeled vs text; select and combobox data-value="" a value vs the label (and the select value getter);
-  // combobox ArrowUp with no visible option prevented vs not. Whether to unify them is the owner's decision. The body opens the
-  // menu and presses End on both paths, which the module path handles and the script path ignores; after that it runs the
-  // seeded sequences the invariant used to be tested on.
-  failing("INV-EL-SAME-PATHS: module path and runtime-script path give identical DOM (menu End, then 6 seeded 8-step sequences)", async () => {
-    const pageB = await ctx.newPage();
-    try {
-      serveTscElements();
-      await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}<script type="module">import { defineKikuElements } from "/elements.js"; defineKikuElements(); window.__ready = 1;</script></body>`);
-      await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}${RT_TAG}<script>window.__ready = 1;</script></body>`, pageB);
-      await page.waitForFunction(() => (window as { __ready?: number }).__ready);
-      const dom = (p: Page) => p.evaluate(() => Array.from(document.querySelectorAll("body *")).filter((e) => e.tagName !== "SCRIPT").map((e) => e.tagName + Array.from(e.attributes).map((a) => ` ${a.name}=${a.value}`).sort().join("")).join("\n") + "\nactive=" + (document.activeElement?.id ?? ""));
-      expect(await dom(page)).toBe(await dom(pageB));
-      for (const p of [page, pageB]) { await p.click("#mt"); await p.keyboard.press("End"); }
-      expect(await dom(page)).toBe(await dom(pageB)); // observed: module highlights m3, script keeps m1
-      const rng = new Rng(0xe1e);
-      for (let s = 0; s < 6; s++) {
-        const start = rng.pick(FOCUS_START);
-        await page.focus(start); await pageB.focus(start);
-        for (let k = 0; k < 8; k++) {
-          const key = rng.pick(KEYS);
-          await page.keyboard.press(key); await pageB.keyboard.press(key);
-          expect(await dom(page)).toBe(await dom(pageB));
-        }
-      }
-    } finally { await pageB.close(); }
+  // INV-EL-SAME-PATHS. The control pins each recorded observation, so a page that fails to boot or a step that times out
+  // cannot pass for a disagreement; each counterexample then asserts that the two paths agree on that entry.
+  test("INV-EL-SAME-PATHS control: each listed disagreement is observed as recorded on each path", async () => {
+    for (const d of PATH_DISAGREEMENTS) expect({ id: d.id, ...(await onBothPaths(d.body, d.observe)) }).toEqual({ id: d.id, module: d.module, script: d.script });
+  }, 180_000);
+  for (const d of PATH_DISAGREEMENTS) {
+    failing(`INV-EL-SAME-PATHS (${d.id}): the module path and the runtime-script path agree`, async () => {
+      const obs = await onBothPaths(d.body, d.observe);
+      expect(obs.script).toEqual(obs.module);
+    }, 60_000);
+  }
+  // Not a disagreement on this file: the generated-id counter. nextUid is module scope and the script's uid lives in the
+  // closure that a second load reuses through window.__kikuDefineElements, so a second define or load followed by a late
+  // insert numbers ids the same way on both paths.
+  test("INV-EL-SAME-PATHS control: a second define or load, then a late insert, gives the same ids on both paths", async () => {
+    const ids = await onBothPaths(`<kiku-dialog><button data-slot="trigger">Open</button><div data-slot="panel"><button>A</button></div></kiku-dialog>`, async (path) => {
+      if (path === "module") await page.addScriptTag({ type: "module", content: `import { defineKikuElements } from "/elements.js"; defineKikuElements(); window.__again = 1;` });
+      else await page.addScriptTag({ content: `${KIKU_ELEMENTS_RUNTIME_SCRIPT}; window.__again = 1;` });
+      await page.waitForFunction(() => (window as { __again?: number }).__again === 1);
+      await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", `<kiku-popover><button data-slot="trigger">P</button><div data-slot="panel">x</div></kiku-popover><kiku-tabs><div data-slot="list"><button data-slot="tab">a</button></div><div data-slot="panel">p</div></kiku-tabs>`));
+      return page.evaluate(() => Array.from(document.querySelectorAll("[id]")).map((e) => e.id));
+    });
+    expect(ids.module).toEqual(["kiku-dlg-panel-1", "kiku-pop-panel-2", "kiku-tab-0-3", "kiku-tabpanel-0-4"]);
+    expect(ids.script).toEqual(ids.module);
   }, 60_000);
 
-  // INV-EL-KEYBOARD, tested: 25 seeded sequences of 10 real key presses from a random trigger, on markup whose focusables are
-  // all visible. After every key: an open modal holds focus; each tablist has exactly one tab stop, one selected tab and one
-  // shown panel; aria-expanded equals the panel's open attribute for every trigger; the switch's three checked flags agree; and
-  // an overlay that Escape closed returns focus to its trigger. Not covered: pointer input, nested widgets, hidden focusables.
-  test("INV-EL-KEYBOARD tested over 25 sequences x 10 keys", async () => {
-    await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}${RT_TAG}</body>`);
-    await forAllAsync({ gen: (r) => ({ start: r.pick(FOCUS_START), keys: Array.from({ length: 10 }, () => r.pick(KEYS)) }) }, async ({ start, keys }) => {
-      await page.reload(); await page.focus(start);
-      for (const key of keys) {
-        const before = await contractState();
-        await page.keyboard.press(key);
-        const after = await contractState();
-        expect({ key, ...after, open: undefined, active: undefined }).toEqual({ key, modalTrapped: true, tabsOk: true, expandedOk: true, switchOk: true, open: undefined, active: undefined });
-        if (key === "Escape") for (const id of before.open) if (!after.open.includes(id)) expect(after.active).toBe(TRIGGER_OF[id]!);
-      }
-    }, { runs: 25, seed: 0xc0ffee, label: "keyboard" });
-  }, 120_000);
-
-  test("INV-EL-KEYBOARD checker rejects a dialog whose Tab trap is removed (mutant)", async () => {
+  // INV-EL-KEYBOARD, tested on each path: 25 seeded sequences of 10 real key presses from a random trigger, on markup whose
+  // focusables are all visible. After every key: an open modal holds focus; each tablist has exactly one tab stop, one
+  // selected tab and one shown panel; aria-expanded equals the panel's open attribute for every trigger; the switch's three
+  // checked flags agree; and an overlay that Escape closed returns focus to its trigger. Not covered: pointer input, nested
+  // widgets, hidden focusables.
+  for (const path of EL_PATHS) {
+    test(`INV-EL-KEYBOARD tested over 25 sequences x 10 keys (${path} path)`, async () => {
+      await loadOn(path, WIDGETS);
+      await forAllAsync({ gen: (r) => ({ start: r.pick(FOCUS_START), keys: Array.from({ length: 10 }, () => r.pick(KEYS)) }) }, async ({ start, keys }) => {
+        await page.reload(); await page.waitForFunction(() => (window as { __ready?: number }).__ready === 1); await page.focus(start);
+        for (const key of keys) {
+          const before = await contractState();
+          await page.keyboard.press(key);
+          const after = await contractState();
+          expect({ key, ...after, open: undefined, active: undefined }).toEqual({ key, modalTrapped: true, tabsOk: true, expandedOk: true, switchOk: true, open: undefined, active: undefined });
+          if (key === "Escape") for (const id of before.open) if (!after.open.includes(id)) expect(after.active).toBe(TRIGGER_OF[id]!);
+        }
+      }, { runs: 25, seed: 0xc0ffee, label: `keyboard-${path}` });
+    }, 180_000);
+  }
+  // The mutant edits the script text, so it runs on the script path only.
+  test("INV-EL-KEYBOARD checker rejects a dialog whose Tab trap is removed (mutant, script path)", async () => {
     // the dialog is the first class in the script, so the first Tab branch is its trap
     const mutant = KIKU_ELEMENTS_RUNTIME_SCRIPT.replace("if (e.key === 'Tab') {", "if (e.key === '__no_Tab__') {");
     expect(mutant).not.toBe(KIKU_ELEMENTS_RUNTIME_SCRIPT);
@@ -953,24 +1145,33 @@ describe("custom elements", () => {
     expect((await contractState()).modalTrapped).toBe(false);
   }, 30_000);
 
-  // Counterexample: trapTab compares activeElement with the last match of FOCUSABLE_SELECTOR (elements.ts:60-61, 108-124), which matches
-  // input[type=hidden] and display:none buttons. A form ending in a hidden input lets Tab leave the open modal.
+  // The counterexamples below are defects of both implementations. Each runs the same markup and steps on both paths and
+  // asserts the invariant for both, so KIKU_INV_SHOW=1 prints the observation of each path.
+
+  // Counterexample: the dialog's panel keydown handler (KikuDialogElement, and the script's kiku-dialog class) traps Tab by
+  // comparing activeElement with the last match of FOCUSABLE_SELECTOR, which matches input[type=hidden] and display:none
+  // buttons. A form ending in a hidden input lets Tab leave the open modal. Drawer and alert dialog share the handler text.
   failing("INV-EL-MODAL-TRAP: Tab from the last visible control of an open dialog stays inside (trailing hidden input)", async () => {
-    await load(`<!doctype html><head>${OVERLAY_CSS}</head><body><kiku-dialog><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button id="da">A</button><button id="db">B</button><input type="hidden" name="csrf" value="1"></div></kiku-dialog><button id="after">after</button>${RT_TAG}</body>`);
-    await page.click("#dt"); await page.keyboard.press("Tab");
-    expect(await page.evaluate(() => document.activeElement?.id)).toBe("db");
-    await page.keyboard.press("Tab");
-    expect(await page.evaluate(() => [document.activeElement?.id, document.getElementById("dp")!.hasAttribute("data-open")])).toEqual(["da", true]); // observed ["after", true]
-  }, 30_000);
-  // Counterexample: the panel itself is focusable (tabindex=-1, elements.ts:183) and receives focus on a click on its padding;
-  // Shift+Tab from the panel is not trapped because the panel is not items[0].
+    const obs = await onBothPaths(`<kiku-dialog><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button id="da">A</button><button id="db">B</button><input type="hidden" name="csrf" value="1"></div></kiku-dialog><button id="after">after</button>`, async () => {
+      await page.click("#dt"); await page.keyboard.press("Tab");
+      const first = await activeId();
+      await page.keyboard.press("Tab");
+      return [first, await activeId()];
+    });
+    expect(obs).toEqual(both(["db", "da"])); // observed ["db", "after"] on both paths
+  }, 60_000);
+  // Counterexample: open() focuses the panel when it has no focusable child, and the panel has tabindex=-1 (set in
+  // connectedCallback), so a click on its padding focuses it too. Shift+Tab from the panel is not trapped, because the
+  // handler only wraps when activeElement is the first focusable.
   failing("INV-EL-MODAL-TRAP: Shift+Tab with focus on the dialog panel itself stays inside", async () => {
-    await load(`<!doctype html><head>${OVERLAY_CSS}</head><body><kiku-dialog><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button id="da">A</button></div></kiku-dialog>${RT_TAG}</body>`);
-    await page.click("#dt");
-    await page.evaluate(() => (document.getElementById("dp") as HTMLElement).focus());
-    await page.keyboard.press("Shift+Tab");
-    expect(await page.evaluate(() => document.getElementById("dp")!.contains(document.activeElement))).toBe(true); // observed false: focus leaves the panel
-  }, 30_000);
+    const obs = await onBothPaths(`<kiku-dialog><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button id="da">A</button></div></kiku-dialog>`, async () => {
+      await page.click("#dt");
+      await page.evaluate(() => (document.getElementById("dp") as HTMLElement).focus());
+      await page.keyboard.press("Shift+Tab");
+      return page.evaluate(() => document.getElementById("dp")!.contains(document.activeElement));
+    });
+    expect(obs).toEqual(both(true)); // observed false on both paths: focus leaves the panel
+  }, 60_000);
   // Same trap code is duplicated in KIKU_PRIMITIVES_RUNTIME_SCRIPT (primitives.ts:539-554), so markup from dialogAttrs has it too.
   failing("INV-EL-MODAL-TRAP (primitives runtime): Tab from the last visible control stays inside", async () => {
     const a = dialogAttrs({ id: "pd" }), at = (o: Record<string, unknown>) => Object.entries(toHtmlAttrs(o)).map(([k, v]) => (v === true ? k : `${k}="${v}"`)).join(" ");
@@ -979,77 +1180,99 @@ describe("custom elements", () => {
     expect(await page.evaluate(() => document.getElementById("pd-panel")!.contains(document.activeElement))).toBe(true); // observed: #after
   }, 30_000);
 
-  // Counterexample: mount() sets the mounted flag before looking for slots and never retries (elements.ts:127-133, 162-167, 616-625). With
-  // the runtime script in <head>, the parser runs connectedCallback before children exist: the dialog is inert forever and
-  // the switch builds a second control next to the author's.
+  // Counterexample, script path only: connectedCallback sets the mount flag before it looks for slots and never retries. With
+  // the runtime script in <head>, the parser runs connectedCallback before the children exist: the dialog returns early for
+  // missing slots and stays inert, and the switch builds a second control next to the author's. A <script type="module"> is
+  // deferred, so the same placement does not reach the module path; the next test measures the shared cause on both paths.
   failing("INV-EL-PARSE-ORDER: the runtime script in <head> gives working widgets", async () => {
     await load(`<!doctype html><head>${RT_TAG}</head><body><kiku-dialog><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button>A</button></div></kiku-dialog><kiku-switch aria-label="s"><button role="switch">x</button></kiku-switch></body>`);
     await page.click("#dt");
     expect(await page.evaluate(() => ({ open: document.getElementById("dp")!.hasAttribute("data-open"), switches: document.querySelectorAll('kiku-switch [role="switch"]').length })))
       .toEqual({ open: true, switches: 1 }); // observed { open: false, switches: 2 }
   }, 30_000);
-  // Counterexample: KikuAccordion collects triggers with this.querySelectorAll (elements.ts:484-485), which includes a nested
-  // accordion's triggers; outer and inner both bind a click toggler to the inner trigger, so one click toggles twice.
+  failing("INV-EL-PARSE-ORDER (children after connect): a host inserted before its children gives working widgets", async () => {
+    const obs = await onBothPaths("", async () => {
+      await page.evaluate(() => {
+        const d = document.createElement("kiku-dialog"), s = document.createElement("kiku-switch");
+        s.setAttribute("aria-label", "s");
+        document.body.append(d, s);
+        d.insertAdjacentHTML("beforeend", `<button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button>A</button></div>`);
+        s.insertAdjacentHTML("beforeend", `<button role="switch">x</button>`);
+      });
+      await page.click("#dt");
+      return page.evaluate(() => ({ open: document.getElementById("dp")!.hasAttribute("data-open"), switches: document.querySelectorAll('kiku-switch [role="switch"]').length }));
+    });
+    expect(obs).toEqual(both({ open: true, switches: 1 })); // observed { open: false, switches: 2 } on both paths
+  }, 60_000);
+  // Counterexample: the accordion collects its triggers with this.querySelectorAll('[data-slot="trigger"]'), which includes a
+  // nested accordion's triggers; outer and inner both bind a click toggler to the inner trigger, so one click toggles twice.
   failing("INV-EL-NESTED-ACCORDION: one click on a nested accordion trigger opens its panel", async () => {
-    await load(`<!doctype html><body><kiku-accordion><button data-slot="trigger" id="o0">O</button><div data-slot="panel"><kiku-accordion><button data-slot="trigger" id="i0">I</button><div data-slot="panel" id="ip">in</div></kiku-accordion></div></kiku-accordion>${RT_TAG}</body>`);
-    await page.click("#o0"); await page.click("#i0");
-    expect(await page.evaluate(() => [document.getElementById("i0")!.getAttribute("aria-expanded"), document.getElementById("ip")!.hasAttribute("hidden")])).toEqual(["true", false]); // observed ["false", true]
-  }, 30_000);
-  // Counterexample: KikuTabs pairs tabs with this.querySelectorAll(panel) by index (elements.ts:311-313), which includes a nested
-  // tabs' panels; the outer second tab controls the inner first panel and the outer second panel is never hidden.
+    const obs = await onBothPaths(`<kiku-accordion><button data-slot="trigger" id="o0">O</button><div data-slot="panel"><kiku-accordion><button data-slot="trigger" id="i0">I</button><div data-slot="panel" id="ip">in</div></kiku-accordion></div></kiku-accordion>`, async () => {
+      await page.click("#o0"); await page.click("#i0");
+      return page.evaluate(() => [document.getElementById("i0")!.getAttribute("aria-expanded"), document.getElementById("ip")!.hasAttribute("hidden")]);
+    });
+    expect(obs).toEqual(both(["true", false])); // observed ["false", true] on both paths
+  }, 60_000);
+  // Counterexample: the tabs pair tabs with this.querySelectorAll('[data-slot="panel"], [role="tabpanel"]') by index, which
+  // includes a nested tabs' panels; the outer second tab controls the inner first panel and the outer second panel is never hidden.
   failing("INV-EL-NESTED-TABS: each outer tab controls its own outer panel", async () => {
-    await load(`<!doctype html><body><kiku-tabs><div data-slot="list"><button data-slot="tab" id="o0">A</button><button data-slot="tab" id="o1">B</button></div><div data-slot="panel" id="op0"><kiku-tabs><div data-slot="list"><button data-slot="tab">a</button><button data-slot="tab">b</button></div><div data-slot="panel" id="ip0">ia</div><div data-slot="panel" id="ip1">ib</div></kiku-tabs></div><div data-slot="panel" id="op1">B body</div></kiku-tabs>${RT_TAG}</body>`);
-    expect(await page.evaluate(() => [document.getElementById("o1")!.getAttribute("aria-controls"), document.getElementById("op1")!.hasAttribute("hidden")])).toEqual(["op1", true]); // observed ["ip0", false]
-  }, 30_000);
-  // Counterexample: default-index is clamped but not truncated (elements.ts:354-357); a non-integer index selects no tab.
+    const obs = await onBothPaths(`<kiku-tabs><div data-slot="list"><button data-slot="tab" id="o0">A</button><button data-slot="tab" id="o1">B</button></div><div data-slot="panel" id="op0"><kiku-tabs><div data-slot="list"><button data-slot="tab">a</button><button data-slot="tab">b</button></div><div data-slot="panel" id="ip0">ia</div><div data-slot="panel" id="ip1">ib</div></kiku-tabs></div><div data-slot="panel" id="op1">B body</div></kiku-tabs>`,
+      () => page.evaluate(() => [document.getElementById("o1")!.getAttribute("aria-controls"), document.getElementById("op1")!.hasAttribute("hidden")]));
+    expect(obs).toEqual(both(["op1", true])); // observed ["ip0", false] on both paths
+  }, 60_000);
+  // Counterexample: connectedCallback clamps default-index to [0, tabs - 1] but does not truncate it, and selectTab marks the
+  // tab whose index equals it exactly, so a non-integer index selects no tab.
   failing("INV-EL-ROVING: kiku-tabs default-index=\"1.5\" still leaves exactly one tab stop", async () => {
-    await load(`<!doctype html><body><kiku-tabs default-index="1.5"><div data-slot="list"><button data-slot="tab">a</button><button data-slot="tab">b</button><button data-slot="tab">c</button></div></kiku-tabs>${RT_TAG}</body>`);
-    expect(await page.evaluate(() => document.querySelectorAll('[role="tab"][tabindex="0"]').length)).toBe(1); // observed 0
-  }, 30_000);
-  // Counterexample: ensureId assigns prefix + "-" + counter without checking the document (elements.ts:63-69), so an author id of the same
-  // shape is duplicated.
+    const obs = await onBothPaths(`<kiku-tabs default-index="1.5"><div data-slot="list"><button data-slot="tab">a</button><button data-slot="tab">b</button><button data-slot="tab">c</button></div></kiku-tabs>`,
+      () => page.evaluate(() => document.querySelectorAll('[role="tab"][tabindex="0"]').length));
+    expect(obs).toEqual(both(1)); // observed 0 on both paths
+  }, 60_000);
+  // Counterexample: ensureId (module) and eid (script) assign prefix + "-" + counter without checking the document, so an
+  // author id of the same shape is duplicated.
   failing("INV-EL-ID-UNIQUE: generated ids never duplicate an id already in the document", async () => {
-    await load(`<!doctype html><body><p id="kiku-tab-0-1">author</p><kiku-tabs><div data-slot="list"><button data-slot="tab">a</button></div><div data-slot="panel">p</div></kiku-tabs>${RT_TAG}</body>`);
-    expect(await page.evaluate(() => document.querySelectorAll('[id="kiku-tab-0-1"]').length)).toBe(1); // observed 2
-  }, 30_000);
-  // INV-EL-OPEN-CLOSE-RESTORE: open then Escape returns every attribute to its post-mount value. Holds for dialog and popover
-  // (checked here). Counterexample for select and combobox: close() leaves data-highlighted on the highlighted option
-  // (elements.ts:965-972, 1150-1158); select, combobox and tooltip also keep the inline left/top their positioning wrote (elements.ts:735-736, 954-955, 1142-1143).
-  const attrSnap = () => page.evaluate(() => Array.from(document.querySelectorAll("body *")).filter((e) => e.tagName !== "SCRIPT").map((e) => e.tagName + Array.from(e.attributes).filter((a) => a.name !== "style").map((a) => ` ${a.name}=${a.value}`).sort().join("")).join("\n"));
-  test("INV-EL-OPEN-CLOSE-RESTORE holds for dialog, popover and menu (style attribute excluded)", async () => {
-    await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}${RT_TAG}</body>`);
-    for (const t of ["#dt", "#pt", "#mt"]) {
-      const before = await attrSnap();
-      await page.click(t); await page.keyboard.press("Escape");
-      expect(await attrSnap()).toBe(before);
+    const obs = await onBothPaths(`<p id="kiku-tab-0-1">author</p><kiku-tabs><div data-slot="list"><button data-slot="tab">a</button></div><div data-slot="panel">p</div></kiku-tabs>`,
+      () => page.evaluate(() => document.querySelectorAll('[id="kiku-tab-0-1"]').length));
+    expect(obs).toEqual(both(1)); // observed 2 on both paths
+  }, 60_000);
+  // INV-EL-OPEN-CLOSE-RESTORE: open then Escape returns every attribute to its post-mount value. Holds for dialog, popover
+  // and menu on both paths (checked here). Counterexample for select and combobox: close() leaves data-highlighted on the
+  // highlighted option; select, combobox and tooltip also keep the inline left/top their open() wrote.
+  test("INV-EL-OPEN-CLOSE-RESTORE holds for dialog, popover and menu on both paths (style attribute excluded)", async () => {
+    for (const path of EL_PATHS) {
+      await loadOn(path, WIDGETS);
+      for (const t of ["#dt", "#pt", "#mt"]) {
+        const before = await attrSnap();
+        await page.click(t); await page.keyboard.press("Escape");
+        expect({ path, t, after: await attrSnap() }).toEqual({ path, t, after: before });
+      }
     }
-  }, 30_000);
+  }, 60_000);
   failing("INV-EL-OPEN-CLOSE-RESTORE: select open then Escape restores attributes (style excluded)", async () => {
-    await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}${RT_TAG}</body>`);
-    const before = await attrSnap();
-    await page.click("#st"); await page.keyboard.press("Escape");
-    expect(await attrSnap()).toBe(before); // observed: first option keeps data-highlighted=""
-  }, 30_000);
+    const obs = await onBothPaths(WIDGETS, async () => { const before = (await attrSnap()).split("\n"); await page.click("#st"); await page.keyboard.press("Escape"); return (await attrSnap()).split("\n").filter((l) => !before.includes(l)); });
+    expect(obs).toEqual(both([])); // observed on both paths: the first option's line, now with data-highlighted=
+  }, 60_000);
   failing("INV-EL-OPEN-CLOSE-RESTORE: combobox open then Escape restores attributes (style excluded)", async () => {
-    await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}${RT_TAG}</body>`);
-    const before = await attrSnap();
-    await page.click("#ci"); await page.keyboard.press("Escape");
-    expect(await attrSnap()).toBe(before); // observed: first option keeps data-highlighted=""
-  }, 30_000);
+    const obs = await onBothPaths(WIDGETS, async () => { const before = (await attrSnap()).split("\n"); await page.click("#ci"); await page.keyboard.press("Escape"); return (await attrSnap()).split("\n").filter((l) => !before.includes(l)); });
+    expect(obs).toEqual(both([])); // observed on both paths: the first option's line, now with data-highlighted=
+  }, 60_000);
   failing("INV-EL-OPEN-CLOSE-RESTORE strict: tooltip, select and combobox leave no inline style after open then close", async () => {
-    await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}<kiku-tooltip><button data-slot="anchor" id="ta">tip</button><div data-slot="panel" id="tp">hello</div></kiku-tooltip>${RT_TAG}</body>`);
-    await page.focus("#ta"); await page.keyboard.press("Escape");
-    await page.click("#st"); await page.keyboard.press("Escape");
-    await page.click("#ci"); await page.keyboard.press("Escape");
-    expect(await page.evaluate(() => ["tp", "sp", "cp"].filter((id) => document.getElementById(id)!.hasAttribute("style")))).toEqual([]); // observed ["tp","sp","cp"]
-  }, 30_000);
-  // Counterexample: ArrowUp on a closed combobox highlights an option (elements.ts:1048-1050 has no open check) and sets
-  // aria-activedescendant while aria-expanded is "false".
+    const obs = await onBothPaths(`${WIDGETS}<kiku-tooltip><button data-slot="anchor" id="ta">tip</button><div data-slot="panel" id="tp">hello</div></kiku-tooltip>`, async () => {
+      await page.focus("#ta"); await page.keyboard.press("Escape");
+      await page.click("#st"); await page.keyboard.press("Escape");
+      await page.click("#ci"); await page.keyboard.press("Escape");
+      return page.evaluate(() => ["tp", "sp", "cp"].filter((id) => document.getElementById(id)!.hasAttribute("style")));
+    });
+    expect(obs).toEqual(both([])); // observed ["tp","sp","cp"] on both paths
+  }, 60_000);
+  // Counterexample: the combobox input's keydown handler highlights on ArrowUp without checking that the panel is open (the
+  // ArrowDown branch opens it first), and highlight sets aria-activedescendant while aria-expanded is "false".
   failing("INV-EL-COMBOBOX: aria-activedescendant is set only while the listbox is expanded", async () => {
-    await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}${RT_TAG}</body>`);
-    await page.focus("#ci"); await page.keyboard.press("ArrowUp");
-    expect(await page.evaluate(() => { const i = document.getElementById("ci")!; return i.getAttribute("aria-expanded") === "true" || !i.hasAttribute("aria-activedescendant"); })).toBe(true);
-  }, 30_000);
+    const obs = await onBothPaths(WIDGETS, async () => {
+      await page.focus("#ci"); await page.keyboard.press("ArrowUp");
+      return page.evaluate(() => { const i = document.getElementById("ci")!; return i.getAttribute("aria-expanded") === "true" || !i.hasAttribute("aria-activedescendant"); });
+    });
+    expect(obs).toEqual(both(true)); // observed false on both paths
+  }, 60_000);
 });
 
 // ===========================================================================
