@@ -838,12 +838,12 @@ bugTest("NAV-05", async () => {
   }
 }, { timeout: 60_000 });
 
-bugTest("NAV-06", async () => {
+async function checkTabSetup(minMs: number, maxMs: number) {
   // A navigation returns to the same markup before the script that wires ArrowRight is ready.
   const tabs = '<div role="tablist"><button id="first" role="tab" aria-selected="true">First</button><button id="second" role="tab" aria-selected="false">Second</button></div>';
   const link = triggerA("location.assign('/elsewhere')");
   for (const working of [true, false]) {
-    await forAll({ gen: rng => rng.int(200, 260) }, async delay => {
+    await forAll({ gen: rng => rng.int(minMs, maxMs) }, async delay => {
       const handler = `<script>fetch('/tab-setup?delay=${delay}').then(() => {
         if (${working}) document.querySelector('[role=tablist]').addEventListener('keydown', e => {
           if (e.key !== 'ArrowRight') return;
@@ -854,11 +854,14 @@ bugTest("NAV-06", async () => {
         });
       });</script>`;
       const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", link + tabs + handler));
-      const broken = report.violations.some(v => v.code === "KEYBOARD_NAV_BROKEN");
-      check(!report.partial && broken === !working, `working=${working}, keyboard finding=${broken}, partial=${report.partial}`);
+      const errors = report.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN").length;
+      check(!report.partial && errors === (working ? 0 : 2), `working=${working}, tab errors=${errors}, partial=${report.partial}`);
     }, { runs: 2, seed: 806 });
   }
-}, { timeout: 60_000 });
+}
+
+bugTest("NAV-06", () => checkTabSetup(200, 260), { timeout: 60_000 });
+bugTest("NAV-10", () => checkTabSetup(750, 820), { timeout: 60_000 });
 
 test("a pending background GET on the original page does not stand in for keyboard setup on return", async () => {
   const link = triggerA("location.assign('/elsewhere')");
@@ -911,14 +914,31 @@ bugTest("NAV-09", async () => {
   }, { runs: 1, seed: 809 });
 }, { timeout: 60_000 });
 
+test("a later disclosure cannot erase a real keyboard error when an unrelated GET finishes", async () => {
+  const tabs = '<div role="tablist"><button role="tab" aria-selected="true">One</button><button role="tab" aria-selected="false">Two</button></div>';
+  const bind = `document.querySelector("[role=tablist]").onkeydown = e => {
+    if(e.key === "ArrowRight") for(const tab of document.querySelectorAll("[role=tab]")) {
+      tab.setAttribute("aria-selected", String(tab.getAttribute("aria-selected") !== "true"));
+    }
+  }`;
+  for (const healthy of [false, true]) {
+    const setup = `<script>fetch('/tab-setup?delay=780').then(() => { ${healthy ? bind : ""} });</script>`;
+    const disclosure = `<details><summary onclick='${bind}'>Settings</summary></details>`;
+    const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}",
+      triggerA("location.assign('/away')") + tabs + setup + disclosure));
+    expect(report.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN")).toHaveLength(healthy ? 0 : 2);
+    expect(report.partial).toBe(false);
+  }
+}, 10_000);
+
 const anonymousDialog = '<button class="twin" aria-haspopup="dialog" onclick="const d=document.getElementById(\'bd\');d.hidden=false;d.setAttribute(\'data-open\',\'\')">Open</button>';
 const anonymousTwin = '<button class="twin" aria-haspopup="dialog">Open</button>';
 
-bugTest("NAV-07", async () => {
+async function checkLateAnonymousDialog(signalsBusy: boolean) {
   // Both buttons have the same visible label, structure and adapter. Neither identifies a panel.
   const link = triggerA("location.assign('/elsewhere')");
   await forAll({ gen: rng => rng.int(135, 175) }, async delay => {
-    const mount = `<div id="twins" aria-busy="true">${anonymousTwin}</div><template id="late">${anonymousDialog}</template>
+    const mount = `<div id="twins" ${signalsBusy ? 'aria-busy="true"' : ""}>${anonymousTwin}</div><template id="late">${anonymousDialog}</template>
       <script>setTimeout(() => {
         const twins = document.getElementById('twins');
         twins.prepend(document.getElementById('late').content.cloneNode(true));
@@ -929,7 +949,47 @@ bugTest("NAV-07", async () => {
       v.code === code && v.target.selector === "#bd" && ["1280x800", "375x812"].every(size => v.viewport.split(",").includes(size))
     )), `late anonymous dialog: partial=${report.partial}, findings=${codesOn(report.violations, "bd")}`);
   }, { runs: 2, seed: 807 });
-}, { timeout: 60_000 });
+}
+
+bugTest("NAV-07", () => checkLateAnonymousDialog(true), { timeout: 60_000 });
+bugTest("NAV-11", () => checkLateAnonymousDialog(false), { timeout: 60_000 });
+
+test("startup discovery can follow a slow GET without a timer or busy attribute", async () => {
+  const append = `<template id="late">${anonymousDialog}</template><script>
+    fetch("/tab-setup?delay=780").then(() => document.querySelector("main").append(late.content.cloneNode(true)));
+  </script>`;
+  const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", append + dialogPanel("bd", 240).replace("left:200px", "left:24px")));
+  expect(codesOn(report.violations, "bd")).toEqual(DIALOG_CODES);
+  expect(report.partial).toBe(false);
+});
+
+test("slow keyboard setup and a late dialog share the default budget with a long-poll", async () => {
+  const tabs = '<div role="tablist"><button role="tab" aria-selected="true">One</button><button role="tab" aria-selected="false">Two</button></div>';
+  const init = `<div id="mount">${anonymousTwin}</div><template id="late">${anonymousDialog}</template><script>
+    fetch("/pending-get");
+    setTimeout(() => mount.prepend(late.content.cloneNode(true)), 800);
+    fetch("/tab-setup?delay=800").then(() => { document.querySelector('[role=tablist]').onkeydown = e => {
+      if (e.key === 'ArrowRight') for (const tab of document.querySelectorAll('[role=tab]')) {
+        tab.setAttribute('aria-selected', String(tab.getAttribute('aria-selected') !== 'true'));
+      }
+    }; });
+  </script>`;
+  const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}",
+    triggerA("location.assign('/away')") + tabs + init + dialogPanel("bd", 240)));
+  expect(report.violations.some(v => v.code === "KEYBOARD_NAV_BROKEN")).toBe(false);
+  for (const code of DIALOG_CODES) {
+    const hit = report.violations.find(v => v.code === code && v.target.selector === "#bd");
+    expect(hit?.viewport.split(",").sort()).toEqual(["1280x800", "375x812"]);
+  }
+  expect(report.partial).toBe(false);
+});
+
+test("a late startup timer does not turn buttons created by a probe click into initial widgets", async () => {
+  const open = `<button id="early" aria-haspopup="dialog" onclick="this.after(late.content.cloneNode(true))">Open</button>`;
+  const body = open + `<template id="late">${anonymousDialog}</template><script>setTimeout(() => {}, 750)</script>` + dialogPanel("bd", 240);
+  const report = await reportForHtml(doc("", body));
+  expect(codesOn(report.violations, "bd")).toEqual([]);
+});
 
 test("a surviving anonymous trigger is still checked when its sibling never returns", async () => {
   const link = triggerA("location.assign('/elsewhere')");

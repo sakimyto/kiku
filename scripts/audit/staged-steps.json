@@ -24,5 +24,6 @@
   { "from": "c9352b2", "to": "b39f7e1", "intended": [], "what": "immediate rediscovery on busy pages changes no non-browser output" },
   { "from": "6409f8a", "to": "f541323", "intended": [], "what": "tab readiness and anonymous trigger recovery change no non-browser output" },
   { "from": "ee4abdd", "to": "44bfd3a", "intended": [], "what": "checking ready widgets before incomplete groups changes no non-browser output" },
-  { "from": "70f8ddc", "to": "6c64ee2", "intended": [], "what": "distinguishing newly pending tab setup from existing traffic changes no non-browser output" }
+  { "from": "70f8ddc", "to": "6c64ee2", "intended": [], "what": "distinguishing newly pending tab setup from existing traffic changes no non-browser output" },
+  { "from": "da253ee", "to": "6031296", "intended": [], "what": "late startup widget discovery and keyboard confirmation change no non-browser output" }
 ]
