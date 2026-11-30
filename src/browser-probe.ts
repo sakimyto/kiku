@@ -1082,9 +1082,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       st.strokeWidth,
     ];
     // Child focus indicator (e.g. SVG \`a:focus-visible .rx-box { stroke: var(--focus); stroke-width: 3 }\`)
+    // Every shape is read: the ring can follow any number of icon paths. The signature stays in the page.
     const childIndicators = el.querySelectorAll("rect, circle, ellipse, path, polygon, line, polyline, g, [data-focus-ring]");
-    const maxChildren = Math.min(childIndicators.length, 6);
-    for (let i = 0; i < maxChildren; i++) {
+    for (let i = 0; i < childIndicators.length; i++) {
       const cst = getComputedStyle(childIndicators[i]);
       parts.push("c" + i + ":" + [cst.outlineStyle, cst.outlineWidth, cst.outlineColor, cst.boxShadow, cst.borderColor, cst.stroke, cst.strokeWidth, cst.fill].join(","));
     }
@@ -1097,13 +1097,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return parts.join("|");
   }
 
+  const preFocusSigs = new Map();
+
   function captureActiveFocusVisual() {
     const el = document.activeElement;
     if (!el || el === document.body || el === document.documentElement) return null;
+    const selector = buildSelector(el);
+    const before = preFocusSigs.get(selector);
     return {
-      selector: buildSelector(el),
+      selector,
       meta: targetMeta(el),
-      sig: focusVisualSig(el),
+      unchanged: before !== undefined && before === focusVisualSig(el),
     };
   }
 
@@ -1114,12 +1118,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       .filter((el) => isVisible(el) && !el.closest("[data-kiku-ignore]"))
       .slice(0, 25);
 
-    const map = {};
-    for (const el of nodes) {
-      const sel = buildSelector(el);
-      map[sel] = focusVisualSig(el);
-    }
-    return map;
+    preFocusSigs.clear();
+    for (const el of nodes) preFocusSigs.set(buildSelector(el), focusVisualSig(el));
+    return preFocusSigs.size;
   }
 
   window.__kikuProbe = {
