@@ -48,6 +48,7 @@ This is a short cut across the three rankings. The area documents have the full 
 10. **Option ids collide for non-ASCII values**, so a screen reader announces the wrong option ([runtime](invariants/runtime.md): INV-PRIM-COMBO-ID).
 11. **A role name can run a script when the HTML report or the playground is opened**, through a `<style>` context. This needs control of the contract ([tooling](invariants/tooling.md): REPORT-XSS-STYLE, PLAYGROUND-XSS-STYLE).
 12. **`kiku diff` reports no difference for a `themeSwitchStrategy` change** ([core](invariants/core.md): D3).
+13. **The two ways to load the custom elements behave differently in 15 measured places.** `defineKikuElements()` and the script-tag runtime are separate implementations: the script ignores Home and End in a menu, returns the label where an option has `data-value=""`, and throws where the module returns on an element with missing slots ([runtime](invariants/runtime.md): INV-EL-SAME-PATHS). The list is what was found, not a proof that nothing else differs.
 
 ## Related evidence
 
