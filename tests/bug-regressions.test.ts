@@ -726,6 +726,21 @@ bugTest("NAV-02", async () => {
   );
 }, { timeout: 120_000 });
 
+bugTest("NAV-03", async () => {
+  const dialogA = `<button type="button" id="ta" aria-haspopup="dialog" aria-controls="ad" aria-expanded="false" onclick="${openDialog("ad")}">Open A</button>${dialogPanel("ad", 300)}`;
+  const onLoad = `<script>addEventListener("load", () => { location.href = "/attachment" })</script>`;
+  await forAll(
+    { gen: (rng) => ({ aFirst: rng.bool(), form: rng.pick(URL_FORMS) }) },
+    async ({ aFirst, form }) => {
+      const findings = await verifyHtml(page2(dialogA, aFirst, onLoad), {}, form);
+      for (const id of ["ad", "bd"]) {
+        check(codesOn(findings, id).join() === DIALOG_CODES.join(), `load-time download lost findings on #${id}`);
+      }
+    },
+    { runs: 3, seed: 803 }
+  );
+}, { timeout: 120_000 });
+
 // LIVE-05: navigating after changing the page must not hide the next dialog, including on fragment URLs.
 const SELF_NAV = {
   href: (fx: string) => `<button type="button" class="na" aria-haspopup="dialog" style="min-height:44px" onclick="${fx}location.href='/elsewhere'">A</button>`,

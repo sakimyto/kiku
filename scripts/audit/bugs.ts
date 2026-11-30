@@ -45,6 +45,7 @@ export const BUGS: BugEntry[] = [
   { ...R("LIVE-07", "81d4f02", "0623599", "KikuOracleEngine", "a page-started navigation that lands later (0, 30 or 150 ms on, or on the next click) leaves another widget the findings it has on the page without the navigating trigger, no more and no fewer"), live: "A delayed navigation after opening a veil can lose the following dialog or interrupt verification." },
   R("NAV-01", "857cd10", "783265f", "KikuOracleEngine", "a GET form submitted by script leaves no findings on the dismissed dialog and preserves the reachable dialog's findings"),
   R("NAV-02", "857cd10", "783265f", "KikuOracleEngine", "two successive destinations assigned in one click preserve the next dialog's findings within the default budget"),
+  R("NAV-03", "857cd10", "783265f", "KikuOracleEngine", "an attachment downloaded on page load preserves both reachable dialogs' findings within the default budget"),
   R("BUG-15", "1a849f4", "285086a", "KikuOracleEngine", "text overflowing a box whose overflow is visible is never TEXT_OVERFLOW_CLIP"),
   R("BUG-16", "1a849f4", "285086a", "KikuOracleEngine", "clipped text inside an aria-hidden subtree is never TEXT_OVERFLOW_CLIP"),
   R("BUG-17", "1a849f4", "285086a", "KikuOracleEngine", "a nested <summary> is contrast-checked iff every outer <details> is open"),
