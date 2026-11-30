@@ -508,6 +508,14 @@ export class KikuOracleEngine {
           ownNavigationUrl = null;
         }
       };
+      const reloadOwn = async () => {
+        ownNavigationUrl = withoutHash(page.url());
+        try {
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 5000 });
+        } finally {
+          ownNavigationUrl = null;
+        }
+      };
 
       // Track pending GET fetches, DOM mutations, and block outgoing WS sends during probe
       await page.addInitScript(() => {
@@ -784,9 +792,13 @@ export class KikuOracleEngine {
                 )) as { tabCount: number; selectedSig: string })
               : null;
 
-          const reloadUrlBefore = async () => {
+          // `fresh`: end on a newly loaded document. A goto to urlBefore is a same-document navigation when urlBefore
+          // has a fragment and the page is still on it (its own navigation was answered with 204), so it loads nothing.
+          const reloadUrlBefore = async (fresh = false) => {
             try {
+              if (fresh) await page.evaluate(() => { window.__kikuOldDocument = true; }).catch(() => {});
               await gotoOwn(urlBefore);
+              if (fresh && (await page.evaluate(() => window.__kikuOldDocument === true))) await reloadOwn();
               await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
               await page.evaluate(() => {
                 window.__kikuBlockWs = true;
@@ -844,7 +856,7 @@ export class KikuOracleEngine {
           // The click started a navigation that was answered with 204. Skip the trigger and reload, as if the
           // page had left: whatever the handler changed before navigating must not reach later widgets.
           if (await page.evaluate((sel) => window.__kikuTakeNavigation?.(sel) ?? false, w.triggerSelector)) {
-            await reloadUrlBefore();
+            await reloadUrlBefore(true);
             continue;
           }
 
@@ -1343,6 +1355,7 @@ declare global {
   interface Window {
     __kikuBlockWs?: boolean;
     __kikuBlockNav?: boolean;
+    __kikuOldDocument?: boolean;
     __kikuTakeNavigation?: (triggerSelector: string) => boolean;
     __kikuPendingGets?: number;
     __kikuLastMutationTs?: number;
