@@ -190,16 +190,21 @@ bugTest("BUG-04", async () => {
   );
 });
 
-// BUG-05: contrastRatio never reports more than the exact WCAG ratio (it may floor to 2 decimals).
+// BUG-05: contrastRatio floors to 2 decimals: it is at most the WCAG ratio and within 0.01 below it. "At most" allows
+// 1e-15, the size of one rounding step at a two-decimal grid point (docs/invariants/core.md C4d). Every fourth sample is
+// one of the three pairs whose exact ratio falls short of 3, 4.5 or 7 by less than 1e-12, which a `+ 1e-12` nudge before
+// flooring reports as meeting the threshold.
+const NEAREST_MISSES = [["#89bb09", "#8212db"], ["#898cb8", "#3e2217"], ["#63d2ad", "#013740"]] as const;
 bugTest("BUG-05", async () => {
   const ratio = fn("contrastRatio");
   const rgb = (rng: Rng) => ({ r: rng.int(0, 255), g: rng.int(0, 255), b: rng.int(0, 255), a: 1 });
+  const miss = (rng: Rng) => { const [l, d] = rng.pick(NEAREST_MISSES); return { fg: { ...hexRgb(l), a: 1 }, bg: { ...hexRgb(d), a: 1 } }; };
   await forAll(
-    { gen: (rng) => ({ fg: rgb(rng), bg: rgb(rng) }) },
+    { gen: (rng) => (rng.int(0, 3) === 0 ? miss(rng) : { fg: rgb(rng), bg: rgb(rng) }) },
     ({ fg, bg }) => {
       const reported = ratio(fg, bg);
       const exact = exactRatio(fg, bg);
-      check(reported <= exact + 1e-9 && reported > exact - 0.01 - 1e-9, `reported ${reported} vs exact ${exact}`);
+      check(reported <= exact + 1e-15 && reported > exact - 0.01 - 1e-9, `reported ${reported} vs exact ${exact}`);
     },
     { runs: 400, seed: 505 }
   );
@@ -479,28 +484,29 @@ function singles<T>(xs: readonly T[]): T[][] {
 }
 const BROWSER = { runs: 3, maxShrinks: 8 };
 
-// BUG-05B: the browser probe floors contrast too: text at an exact ratio in [4.495, 4.5) on white is reported.
+// BUG-05B: the browser probe floors contrast too: text whose exact ratio is in [4.495, 4.5) is reported. Each sample has
+// five colors on white and the nearest miss at 4.5 (#898cb8 on #3e2217, 3.5e-13 short), which a nudge before flooring hides.
 bugTest(
   "BUG-05B",
   async () => {
     await forAll(
       {
         gen: (rng) => {
-          const cases: string[] = [];
+          const cases: [string, string][] = [];
           while (cases.length < 5) {
             const c = { r: rng.int(0, 255), g: rng.int(0, 255), b: rng.int(0, 255) };
             const r = exactRatio(c, { r: 255, g: 255, b: 255 });
-            if (r >= 4.495 && r < 4.4999) cases.push(`#${[c.r, c.g, c.b].map((x) => x.toString(16).padStart(2, "0")).join("")}`);
+            if (r >= 4.495 && r < 4.5) cases.push([`#${[c.r, c.g, c.b].map((x) => x.toString(16).padStart(2, "0")).join("")}`, "#ffffff"]);
           }
-          return cases;
+          return [...cases, ["#898cb8", "#3e2217"]];
         },
         shrink: singles,
       },
-      async (colors) => {
-        const body = colors.map((c, i) => `<p id="c${i}" style="color:${c};font-size:16px">near threshold ${i}</p>`).join("") + `<p id="ctl" style="color:#999999;font-size:16px">control</p>`;
+      async (pairs) => {
+        const body = pairs.map(([c, bg], i) => `<p id="c${i}" style="color:${c};background:${bg};font-size:16px">near threshold ${i}</p>`).join("") + `<p id="ctl" style="color:#999999;font-size:16px">control</p>`;
         const vs = await verifyHtml(doc("", body));
         if (!hits(vs, "COMPUTED_CONTRAST_FAIL", "ctl")) throw new Error("control #999 on white not reported");
-        colors.forEach((c, i) => check(hits(vs, "COMPUTED_CONTRAST_FAIL", `c${i}`), `${c} on #ffffff (exact ${exactRatio(hexRgb(c), { r: 255, g: 255, b: 255 }).toFixed(4)}) not reported`));
+        pairs.forEach(([c, bg], i) => check(hits(vs, "COMPUTED_CONTRAST_FAIL", `c${i}`), `${c} on ${bg} (exact ${exactRatio(hexRgb(c), hexRgb(bg)).toPrecision(15)}) not reported`));
       },
       { ...BROWSER, seed: 5050 }
     );

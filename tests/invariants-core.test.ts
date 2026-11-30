@@ -178,9 +178,10 @@ describe("color.ts invariants", () => {
     (first.rgba as { r: number }).r = 200;
     expect(parseCssColor(aliasKey).rgba.r).toBe(7);
   });
-  // C4b: contrastRatio reports a ratio >= T only when the real ratio is >= T. The `+ 1e-12` before flooring (color.ts:35)
-  // lifts real ratios within 1e-12 below T to T. The full 2^48-pair search in the audit script finds such pairs at
-  // T = 3, 4.5 and 7; the minimal one at 4.5 is checked here with exact rational arithmetic, so float error cannot explain it.
+  // C4b: contrastRatio reports a ratio >= T only when the real ratio is >= T. contrastRatio floors with no nudge
+  // (color.ts:35); the all-pairs search in the audit script proves this for T = 3, 4.5, 7 and 21. The pairs below are the
+  // nearest misses, which an earlier `+ 1e-12` before flooring reported as meeting T; they are checked here with exact
+  // rational arithmetic, so float error cannot explain the result.
   const SCALE = 10n ** 40n;
   /** floor(WCAG linear(c) * SCALE), exact: x^2.4 is the integer 5th root of x^12 scaled by SCALE^5. */
   const linExact = (c: number): bigint => {
@@ -209,10 +210,13 @@ describe("color.ts invariants", () => {
   test("C4b exact oracle agrees with the float ratio wherever they are more than 1e-9 apart", () => forAll(nearGen, oracleAgrees(exactRatioVs), { runs: 300 }));
   test("C4b checker rejects an oracle with a wrong red coefficient", () =>
     expect(() => forAll(nearGen, oracleAgrees(exactRatioVsWith(lumExactWith(2200n))), { runs: 300 })).toThrow());
-  test.failing("C4b contrastRatio(#898cb8, #3e2217) reports 4.5 only if the real ratio is at least 4.5", () => {
-    const reported = contrastRatio(parseCssColor("#898cb8").rgba, parseCssColor("#3e2217").rgba);
-    expect(reported < 4.5 || exactRatioVs("#898cb8", "#3e2217", 45n) >= 0).toBe(true);
-  });
+  const C4B_NEAREST_MISSES = [["#89bb09", "#8212db", 30n], ["#898cb8", "#3e2217", 45n], ["#63d2ad", "#013740", 70n]] as const;
+  for (const [lighter, darker, tn] of C4B_NEAREST_MISSES) {
+    test(`C4b contrastRatio(${lighter}, ${darker}) reports ${Number(tn) / 10} only if the real ratio is at least ${Number(tn) / 10}`, () => {
+      const reported = contrastRatio(parseCssColor(lighter).rgba, parseCssColor(darker).rgba);
+      expect(reported < Number(tn) / 10 || exactRatioVs(lighter, darker, tn) >= 0).toBe(true);
+    });
+  }
   // C5/C6 deductive (color.ts:29-35): for opaque fg no composite runs, max/min selection makes the ratio symmetric,
   // and (Y+0.05)/(Y'+0.05) with Y,Y' in [0,1] lies in [1,21]; flooring keeps 1 and 21 exact.
   test("C5 contrastRatio symmetric and within [1,21] on opaque pairs", () =>

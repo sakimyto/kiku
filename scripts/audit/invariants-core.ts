@@ -36,7 +36,7 @@ const STEP = QUICK ? 5 : 1;
 
 type Verdict = "deductive" | "exhaustive" | "tested" | "counterexample";
 const KNOWN_COUNTEREXAMPLES = new Set([
-  "C4b-contrast-sound-all-pairs", "C8-oklch-hue-range", "C10-parse-finite", "F2-sort-order-unrestricted", "K3-hash-covers-css-inputs",
+  "C4d-contrast-grid-all-pairs", "C8-oklch-hue-range", "C10-parse-finite", "F2-sort-order-unrestricted", "K3-hash-covers-css-inputs",
   "R1-dtcg-roundtrip-motion", "R2-figma-roundtrip-space-keys", "R3-tailwind-roundtrip-media", "R4-cssvars-roundtrip-media",
   "D3-diff-compatible-complete", "R5-tailwind-import-roundtrip",
 ]);
@@ -115,7 +115,7 @@ function cubeCheck(impl: ColorImpl, step: number, opts: { hex: boolean }): CubeS
       const R = Y > Yb ? (Y + 0.05) / (Yb + 0.05) : (Yb + 0.05) / (Y + 0.05);
       if (R - F > s.maxErr) s.maxErr = R - F;
       if (F > R + 1e-12) s.overshoot++;
-      if (Math.floor(R * 100) !== Math.floor((R + 1e-12) * 100)) s.nudgeChanged++;
+      if (Math.floor(R * 100) !== Math.floor((R + 1e-12) * 100)) s.nudgeChanged++; // what the old `+ 1e-12` would change
       for (const T of THRESHOLDS) {
         if (F >= T && R < T) s.unsound++;
         if (R >= T && F < T) s.incomplete++;
@@ -196,59 +196,188 @@ function runColorFamily(): void {
   mustReject("hex-drops-low-nibble", cubeCheck(nibbleHex, coarse, { hex: true }).hexBad > 0);
 }
 
-// C4b/C4c: for every pair of opaque sRGB colors, the floored contrastRatio F meets a threshold T only if the real ratio
-// R does (C4b, soundness) and whenever it does (C4c, completeness). For a fixed darker luminance Yd the ratio
-// (Yl+0.05)/(Yd+0.05) increases with Yl, so only the two lighter luminances that bracket T*(Yd+0.05)-0.05 can be the
-// closest to T from below and from above. contrastRatio computes the same float expression (color.ts:30-35) and then
-// F = floor((R + 1e-12) * 100) / 100, so evaluating that formula on every bracketing pair covers all 2^48 pairs.
-// The float error of R is below 2e-14 here, far smaller than the gaps reported, and the test file re-checks the
-// minimal C4b pair with exact rational arithmetic.
-export function contrastThresholdSearch(lums: Float64Array, thresholds: readonly number[], floored: (r: number) => number) {
-  const ys = Float64Array.from(lums).sort();
-  const out: Record<string, { below: number; above: number; unsound: number; incomplete: number }> = {};
-  for (const T of thresholds) {
-    let below = Infinity, above = Infinity, unsound = 0, incomplete = 0;
-    for (let i = 0; i < ys.length; i++) {
-      const yd = ys[i]!;
-      const target = T * (yd + 0.05) - 0.05;
-      if (target > 1) break;
-      let lo = i, hi = ys.length;
-      while (lo < hi) { const mid = (lo + hi) >>> 1; if (ys[mid]! < target) lo = mid + 1; else hi = mid; }
-      for (const j of [lo - 1, lo]) {
-        if (j < i || j >= ys.length) continue;
-        const R = (ys[j]! + 0.05) / (yd + 0.05);
-        if (R < T) { below = Math.min(below, T - R); if (floored(R) >= T) unsound++; }
-        else { above = Math.min(above, R - T); if (floored(R) < T) incomplete++; }
+// C4b/C4c: for every pair of opaque sRGB colors, the floored contrastRatio F meets a threshold T only if the exact ratio
+// R does (C4b, soundness) and whenever it does (C4c, completeness). T is 3, 4.5, 7, and 21 (black on white).
+// The proof has three parts:
+//  1. Search. For a fixed darker luminance Yd the float ratio (Yl+0.05)/(Yd+0.05) increases with Yl, and so does F, so
+//     for each T only the lighter luminances that bracket T*(Yd+0.05)-0.05 decide whether some pair is misreported.
+//     A two-pointer sweep over the sorted luminances visits every bracketing pair, and also every pair whose float
+//     ratio lies within NEAR of T. contrastRatio computes the same float expression (color.ts:30-35).
+//  2. Error bound. The float ratio differs from the exact one by less than floatErrorBound(R), derived from the measured
+//     error of the 256 channel values plus the rounding of each operation. It is below NEAR, so outside NEAR the sign
+//     of float R - T is the sign of exact R - T, and the sweep's float comparison decides those pairs.
+//  3. Exact check. Every pair within NEAR of T is decided with integer arithmetic (EXACT_*), and F is compared with that.
+// C4d runs the same sweep for every two-decimal grid point in (1, 21].
+const NEAR = 1e-12;
+// Exact WCAG luminance, scaled. lin(c) = c / 255 / 12.92 = 100c / 329460 for c <= 10, and lin(255) = 1, are exact
+// integers at this scale; every other channel is ((c/255 + 0.055) / 1.055)^2.4, floored, with an error below one unit.
+const EXACT_SCALE = 329460n * 10n ** 40n;
+const EXACT_RATIONAL = (c: number) => c <= 10 || c === 255;
+const EXACT_LIN: bigint[] = Array.from({ length: 256 }, (_, c) => {
+  if (c <= 10) return (BigInt(c) * 100n * EXACT_SCALE) / 329460n;
+  if (c === 255) return EXACT_SCALE;
+  const p = BigInt(1000 * c + 14025), q = 269025n; // (c/255 + 0.055) / 1.055 = p / q
+  const n = (p ** 12n * EXACT_SCALE ** 5n) / q ** 12n; // x^2.4 = (x^12)^(1/5)
+  let x = 1n << BigInt(Math.ceil(n.toString(2).length / 5) + 1);
+  for (;;) { const y = (4n * x + n / x ** 4n) / 5n; if (y >= x) return x; x = y; }
+});
+type ExactOracle = (lighter: number, darker: number, k: number) => { sign: number; gap: number } | null;
+/** Sign and size of exact R - k/100 for two colors given as 0xRRGGBB, or null when the integer error could decide it. */
+export function exactOracleWith(kr: bigint): ExactOracle {
+  const y = (c: number) => kr * EXACT_LIN[c >> 16]! + 7152n * EXACT_LIN[(c >> 8) & 255]! + 722n * EXACT_LIN[c & 255]!; // Y * 10^4 * SCALE
+  const rational = (c: number) => EXACT_RATIONAL(c >> 16) && EXACT_RATIONAL((c >> 8) & 255) && EXACT_RATIONAL(c & 255);
+  return (l, d, k) => {
+    const den = 100n * (y(d) + 500n * EXACT_SCALE);
+    const diff = 100n * (y(l) + 500n * EXACT_SCALE) - BigInt(k) * (y(d) + 500n * EXACT_SCALE);
+    const abs = diff < 0n ? -diff : diff;
+    if (!(rational(l) && rational(d)) && abs <= BigInt(100 + k) * 10_000n) return null;
+    return { sign: diff > 0n ? 1 : diff < 0n ? -1 : 0, gap: Number((diff * 10n ** 30n) / den) / 1e30 };
+  };
+}
+const EXACT = exactOracleWith(2126n);
+/** Largest |float lin(c) - exact lin(c)| over the 256 channel values (REF_LIN equals color.ts, checked by C1 and below). */
+function linError(): number {
+  let worst = 0;
+  for (let c = 0; c < 256; c++) {
+    const x = REF_LIN[c]!;
+    if (x === 0) continue;
+    const e = Math.floor(Math.log2(x)) - 52, m = BigInt(x / 2 ** e); // x = m * 2^e exactly, m < 2^53
+    const scaled = e >= 0 ? m * EXACT_SCALE * 2n ** BigInt(e) : (m * EXACT_SCALE) / 2n ** BigInt(-e);
+    const units = scaled - EXACT_LIN[c]!;
+    worst = Math.max(worst, (Math.abs(Number(units)) + 2) / Number(EXACT_SCALE));
+  }
+  return worst;
+}
+/** |float ratio - exact ratio| < floatErrorBound(R) for every opaque pair. Y = sum of three rounded products and two
+ * rounded sums (each rounding <= 2^-53 for values <= 1, coefficient errors <= 2^-55 each: 2^-50 covers them); then
+ * Y + 0.05 (0.05 off by <= 2^-58, one rounding <= 2^-53); then one rounded division. */
+function floatErrorBoundWith(eLin: number): (R: number) => number {
+  const eN = eLin + 2 ** -50 + 2 ** -58 + 2 ** -53;
+  return (R) => (eN * (1 + R + 1e-9)) / (0.05 - eN) + (R + 1e-9) * 2 ** -53;
+}
+
+/** The luminances of `colors` in ascending order, and the color at each position (equal luminances keep both colors). */
+function sortedByLuminance(colors: Uint32Array): { ys: Float64Array; cs: Uint32Array } {
+  const lum = Float64Array.from(colors, (c) => relativeLuminance({ r: c >> 16, g: (c >> 8) & 255, b: c & 255, a: 1 }));
+  const ys = Float64Array.from(lum).sort();
+  const cs = new Uint32Array(ys.length), taken = new Uint8Array(ys.length);
+  for (let i = 0; i < lum.length; i++) {
+    let lo = 0, hi = ys.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (ys[mid]! < lum[i]!) lo = mid + 1; else hi = mid; }
+    while (taken[lo]) lo++;
+    taken[lo] = 1;
+    cs[lo] = colors[i]!;
+  }
+  return { ys, cs };
+}
+let SORTED_CACHE: { colors: Uint32Array; ys: Float64Array; cs: Uint32Array } | undefined;
+function sortedCached(colors: Uint32Array) {
+  if (SORTED_CACHE?.colors !== colors) SORTED_CACHE = { colors, ...sortedByLuminance(colors) };
+  return SORTED_CACHE;
+}
+interface SweepRow { below: number; above: number; unsound: number; incomplete: number; near: number; unresolved: number; maxDev: number; libMismatch: number; ex: string }
+/** The reported ratio of a pair, given its float ratio R and the two colors (0xRRGGBB, lighter first). */
+type Reported = (R: number, lighter: number, darker: number) => number;
+const rgbOf = (c: number): RgbaColor => ({ r: c >> 16, g: (c >> 8) & 255, b: c & 255, a: 1 });
+const REAL_REPORTED: Reported = (_R, l, d) => contrastRatio(rgbOf(l), rgbOf(d));
+const formula = (f: (R: number) => number): Reported => (R) => f(R);
+/** Sweep every grid ratio k/100 in ks over all pairs of `colors` (0xRRGGBB, any order). With `crossCheck`, every pair
+ * within NEAR also compares `reported` with it (libMismatch). */
+export function contrastSweep(colors: Uint32Array, ks: readonly number[], reported: Reported, oracle: ExactOracle, bound: (R: number) => number, crossCheck?: Reported) {
+  const { ys, cs } = sortedCached(colors);
+  const n = ys.length;
+  const out = new Map<number, SweepRow>();
+  for (const k of ks) {
+    const G = k / 100;
+    const row: SweepRow = { below: Infinity, above: Infinity, unsound: 0, incomplete: 0, near: 0, unresolved: 0, maxDev: 0, libMismatch: 0, ex: "" };
+    const judge = (j: number, i: number) => {
+      const R = (ys[j]! + 0.05) / (ys[i]! + 0.05);
+      let sign = Math.sign(R - G), gap = R - G;
+      const F = reported(R, cs[j]!, cs[i]!);
+      if (Math.abs(R - G) < NEAR) {
+        row.near++;
+        if (crossCheck && crossCheck(R, cs[j]!, cs[i]!) !== F) row.libMismatch++;
+        const e = oracle(cs[j]!, cs[i]!, k);
+        if (!e) { row.unresolved++; return; }
+        sign = e.sign; gap = e.gap;
+        row.maxDev = Math.max(row.maxDev, Math.abs((R - G) - e.gap) / bound(G));
       }
+      if (sign < 0) row.below = Math.min(row.below, -gap); else row.above = Math.min(row.above, gap);
+      if (F >= G !== sign >= 0) {
+        if (sign < 0) row.unsound++; else row.incomplete++;
+        if (!row.ex) row.ex = `#${cs[j]!.toString(16).padStart(6, "0")} on #${cs[i]!.toString(16).padStart(6, "0")} reports ${F}, exact R ${sign < 0 ? "<" : ">="} ${G}`;
+      }
+    };
+    let j = 0;
+    for (let i = 0; i < n; i++) {
+      const yd = ys[i]!;
+      if (G * (yd + 0.05) - 0.05 > 1 + 1e-9) break;
+      if (j < i) j = i;
+      while (j < n && (ys[j]! + 0.05) / (yd + 0.05) < G) j++;
+      // the bracketing pair on each side, then any further pair whose float ratio is still within NEAR
+      for (let m = j - 1; m >= i && (m === j - 1 || G - (ys[m]! + 0.05) / (yd + 0.05) < NEAR); m--) judge(m, i);
+      for (let m = j; m < n && (m === j || (ys[m]! + 0.05) / (yd + 0.05) - G < NEAR); m++) judge(m, i);
     }
-    out[String(T)] = { below, above, unsound, incomplete };
+    out.set(k, row);
   }
   return out;
 }
-const LIB_FLOOR = (R: number) => Math.floor((R + 1e-12) * 100) / 100; // color.ts:35
-// The minimal C4b pairs found by the full search, one per threshold (lighter, darker). QUICK mode adds them to its
-// lattice so the counterexample reproduces there too.
+const LIB_FLOOR = formula((R) => Math.floor(R * 100) / 100); // the rule at color.ts:35
+// The pairs that reported a threshold they miss under the old `+ 1e-12` rule, one per threshold (lighter, darker), found
+// by the full search. QUICK mode adds them to its lattice.
 export const C4B_PAIRS = [["#89bb09", "#8212db", 3], ["#898cb8", "#3e2217", 4.5], ["#63d2ad", "#013740", 7]] as const;
+function sweepColors(): Uint32Array {
+  const extra = QUICK ? C4B_PAIRS.flatMap(([l, d]) => [l, d]).map((h) => parseInt(h.slice(1), 16)) : [];
+  const out: number[] = [];
+  for (let r = 0; r < 256; r += STEP) for (let g = 0; g < 256; g += STEP) for (let b = 0; b < 256; b += STEP) out.push((r << 16) | (g << 8) | b);
+  // 0 and 255 on every channel (black, white) are on the lattice; the C4b colors are added once
+  return Uint32Array.from(new Set([...out, ...extra]));
+}
 function runContrastPairFamily(): void {
-  const extra = QUICK ? C4B_PAIRS.flatMap(([l, d]) => [l, d]) : [];
-  const lums = new Float64Array((QUICK ? 52 ** 3 : 2 ** 24) + extra.length);
-  let k = 0;
-  for (let r = 0; r < 256; r += STEP) for (let g = 0; g < 256; g += STEP) for (let b = 0; b < 256; b += STEP) lums[k++] = relativeLuminance({ r, g, b, a: 1 });
-  for (const h of extra) lums[k++] = parseCssColor(h).relativeLuminance;
-  for (const [l, d, T] of C4B_PAIRS) console.log(`    C4b minimal pair T=${T}: contrastRatio(${l}, ${d}) = ${contrastRatio(parseCssColor(l).rgba, parseCssColor(d).rgba)}, float R = ${(parseCssColor(l).relativeLuminance + 0.05) / (parseCssColor(d).relativeLuminance + 0.05)}`);
+  const colors = sweepColors();
+  let lumMismatch = 0;
+  for (const c of colors) if (relativeLuminance({ r: c >> 16, g: (c >> 8) & 255, b: c & 255, a: 1 }) !== refLum(c >> 16, (c >> 8) & 255, c & 255)) lumMismatch++;
+  const eLin = linError();
+  const bound = floatErrorBoundWith(eLin);
+  console.log(`    float error: max |lin(c) - exact| = ${eLin.toExponential(3)}, bound on |float R - exact R| at R = 3/4.5/7/21: ${[3, 4.5, 7, 21].map((R) => bound(R).toExponential(2)).join("/")}, NEAR = ${NEAR}, colors where relativeLuminance != reference: ${lumMismatch}`);
+  for (const [l, d, T] of C4B_PAIRS) console.log(`    C4b pair T=${T}: contrastRatio(${l}, ${d}) = ${contrastRatio(parseCssColor(l).rgba, parseCssColor(d).rgba)}, float R = ${(parseCssColor(l).relativeLuminance + 0.05) / (parseCssColor(d).relativeLuminance + 0.05)}, exact R - T = ${EXACT(parseInt(l.slice(1), 16), parseInt(d.slice(1), 16), Math.round(T * 100))!.gap.toExponential(3)}`);
+  const v: Verdict = QUICK ? "tested" : "exhaustive";
+  const dom = (secs: string) => `domain=all ${colors.length}*(${colors.length}+1)/2 unordered opaque pairs${QUICK ? " (QUICK lattice + 6 C4b colors)" : ""} in ${secs}s`;
+  const KS = [300, 450, 700, 2100];
   const t0 = performance.now();
-  const res = contrastThresholdSearch(lums.subarray(0, k), THRESHOLDS, LIB_FLOOR);
+  const res = contrastSweep(colors, KS, REAL_REPORTED, EXACT, bound);
   const secs = ((performance.now() - t0) / 1000).toFixed(1);
-  const dom = `domain=all ${k}*(${k}+1)/2 unordered opaque pairs${QUICK ? " (QUICK lattice + 6 known colors)" : ""} in ${secs}s`;
-  const row = (T: number) => res[String(T)]!;
-  report("C4b-contrast-sound-all-pairs", "counterexample", THRESHOLDS.every((T) => row(T).unsound === 0),
-    `${dom}; darker colors with a sub-threshold partner reported as meeting T: ${THRESHOLDS.map((T) => `T=${T}: ${row(T).unsound} (nearest R below T by ${row(T).below.toExponential(3)})`).join("; ")}`);
-  report("C4c-contrast-complete-all-pairs", QUICK ? "tested" : "exhaustive", THRESHOLDS.every((T) => row(T).incomplete === 0),
-    `${dom}; pairs with R >= T reported below T: ${THRESHOLDS.map((T) => `T=${T}: ${row(T).incomplete} (nearest R above T by ${row(T).above.toExponential(3)})`).join("; ")}`);
-  // Broken variants: rounding is unsound (some pair lies within 0.005 below T); flooring without the nudge must still be
-  // complete on this domain, so the completeness checker is exercised with a floor that subtracts 0.01.
-  mustReject("contrast-round-not-floor(all-pairs)", THRESHOLDS.some((T) => contrastThresholdSearch(lums.subarray(0, k), [T], (R) => Number(R.toFixed(2)))[String(T)]!.unsound > 0));
-  mustReject("contrast-floor-minus-0.01(all-pairs)", THRESHOLDS.some((T) => contrastThresholdSearch(lums.subarray(0, k), [T], (R) => Math.floor(R * 100) / 100 - 0.01)[String(T)]!.incomplete > 0));
+  const rows = KS.map((k) => res.get(k)!);
+  const exactOk = lumMismatch === 0 && bound(21) < NEAR && rows.every((r) => r.unresolved === 0 && r.maxDev <= 1);
+  const show = (k: number, r: SweepRow) => `T=${k / 100}: ${r.unsound}/${r.incomplete} (nearest exact R below by ${r.below.toExponential(3)}, above by ${r.above.toExponential(3)}, ${r.near} pairs within NEAR checked exactly)`;
+  report("C4b-contrast-sound-all-pairs", v, exactOk && rows.every((r) => r.unsound === 0),
+    `${dom(secs)}; pairs reported as meeting T whose exact R misses it: ${KS.map((k, i) => `T=${k / 100}: ${rows[i]!.unsound}`).join(", ")}`);
+  report("C4c-contrast-complete-all-pairs", v, exactOk && rows.every((r) => r.incomplete === 0),
+    `pairs with exact R >= T reported below T: ${KS.map((k, i) => `T=${k / 100}: ${rows[i]!.incomplete}`).join(", ")}; unsound/incomplete and margins: ${KS.map((k, i) => show(k, rows[i]!)).join("; ")}; unresolved=${rows.reduce((a, r) => a + r.unresolved, 0)}, max |float - exact| / bound = ${Math.max(...rows.map((r) => r.maxDev)).toFixed(4)}`);
+  // Broken variants: the old `+ 1e-12` nudge and rounding are unsound, flooring minus 0.01 is incomplete, and an exact
+  // oracle with a wrong red coefficient disagrees with the float ratio by more than the error bound.
+  const nudged = contrastSweep(colors, KS, formula((R) => Math.floor((R + 1e-12) * 100) / 100), EXACT, bound);
+  mustReject("contrast-floor-plus-1e-12(all-pairs)", KS.some((k) => nudged.get(k)!.unsound > 0));
+  mustReject("contrast-round-not-floor(all-pairs)", KS.some((k) => contrastSweep(colors, [k], formula((R) => Number(R.toFixed(2))), EXACT, bound).get(k)!.unsound > 0));
+  mustReject("contrast-floor-minus-0.01(all-pairs)", KS.some((k) => contrastSweep(colors, [k], formula((R) => Math.floor(R * 100) / 100 - 0.01), EXACT, bound).get(k)!.incomplete > 0));
+  mustReject("contrast-exact-oracle-wrong-coefficient", KS.some((k) => contrastSweep(colors, [k], LIB_FLOOR, exactOracleWith(2200n), bound).get(k)!.maxDev > 1));
+
+  // C4d: the same for every two-decimal grid point in (1, 21]. Ratio 1 is deductive: F >= 1 because R >= 1 in floats.
+  // Calling contrastRatio for 2000 grid points is too slow, so the sweep uses its rule and compares it with contrastRatio
+  // on every pair within NEAR of a grid point (libMismatch), where a difference could matter.
+  const GRID = Array.from({ length: 2000 }, (_, i) => 101 + i);
+  const t1 = performance.now();
+  const grid = contrastSweep(colors, GRID, LIB_FLOOR, EXACT, bound, REAL_REPORTED);
+  const gsecs = ((performance.now() - t1) / 1000).toFixed(1);
+  let unsound = 0, incomplete = 0, unresolved = 0, near = 0, libMismatch = 0, below = Infinity, belowAt = 0, ex = "";
+  for (const [k, r] of grid) {
+    unsound += r.unsound; incomplete += r.incomplete; unresolved += r.unresolved; near += r.near; libMismatch += r.libMismatch;
+    if (r.below < below) { below = r.below; belowAt = k; }
+    if (!ex && r.ex) ex = r.ex;
+  }
+  if (libMismatch > 0 || unresolved > 0) { console.log(`  C4d harness fault: rule != contrastRatio on ${libMismatch} near pairs, unresolved=${unresolved}`); exitCode = 1; }
+  report("C4d-contrast-grid-all-pairs", v, unsound + incomplete === 0,
+    `${dom(gsecs)}, 2000 grid points 1.01..21: unsound=${unsound} incomplete=${incomplete} (first: ${ex || "none"}), ${near} pairs within NEAR checked exactly (rule = contrastRatio on all), unresolved=${unresolved}; nearest exact R below a grid point by ${below.toExponential(3)} (at ${belowAt / 100}), against a float error bound of ${bound(21).toExponential(2)}`);
 }
 
 // ---------------------------------------------------------------------------
