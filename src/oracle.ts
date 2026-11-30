@@ -341,12 +341,20 @@ function buildFixHints(
   }
 }
 
-// Chromium's own text types that it downloads instead of showing (net/base/mime_util.cc kUnsupportedTextTypes).
+// Text types Chromium downloads instead of showing (its list of unsupported text types; text/csv, text/calendar,
+// text/vcard, text/rtf, text/tab-separated-values and text/x-vcard were checked against the bundled Chromium).
 const DOWNLOADED_TEXT_TYPES = new Set([
   "text/calendar", "text/x-calendar", "text/x-vcalendar", "text/vcalendar", "text/vcard", "text/x-vcard",
   "text/directory", "text/ldif", "text/qif", "text/x-qif", "text/x-csv", "text/x-vcf", "text/rtf",
   "text/comma-separated-values", "text/csv", "text/tab-separated-values", "text/tsv", "text/ofx",
   "text/vnd.sun.j2me.app-descriptor",
+]);
+
+// Image types Chromium shows as an image document; others, such as image/tiff and image/heic, download (checked
+// against the bundled Chromium).
+const SHOWN_IMAGE_TYPES = new Set([
+  "image/jpeg", "image/pjpeg", "image/jpg", "image/webp", "image/png", "image/apng", "image/gif", "image/bmp",
+  "image/vnd.microsoft.icon", "image/x-icon", "image/x-xbitmap", "image/x-png", "image/avif", "image/jxl", "image/svg+xml",
 ]);
 
 /** Whether Chromium would replace the document with this navigation response, rather than keep it (204, 205,
@@ -358,7 +366,8 @@ function navigationResponseReplacesDocument(status: number, headers: Record<stri
   if (type === "") return true;
   if (DOWNLOADED_TEXT_TYPES.has(type)) return false;
   return (
-    /^(text|image|audio|video)\//.test(type) ||
+    /^(text|audio|video)\//.test(type) ||
+    SHOWN_IMAGE_TYPES.has(type) ||
     /^application\/(xhtml\+xml|xml|json|javascript|x-javascript|ecmascript|[\w.-]+\+(xml|json))$/.test(type)
   );
 }
