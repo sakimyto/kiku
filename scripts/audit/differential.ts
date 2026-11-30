@@ -14,7 +14,7 @@ import {
 import { INTENDED_IDS, classify, setEnabledIntended, type IntendedId, type Verdict } from "./diff-intended.ts";
 import { valueSuites } from "./diff-suite-values.ts";
 import { behaviorSuites } from "./diff-suite-behavior.ts";
-import { browserSuites } from "./diff-suite-browser.ts";
+import { browserSuites, elementsSelfCheck } from "./diff-suite-browser.ts";
 
 const argv = process.argv.slice(2);
 const flag = (name: string) => argv.includes(`--${name}`);
@@ -90,6 +90,9 @@ const surfaceIssues: string[] = [];
     for (const name of Object.keys(mod)) if (mod[name] !== t.idx[name]) surfaceIssues.push(`${t.side}: ${entry}:${name} is not the "." binding`);
   }
 }
+
+/** Drops the menu's End key from src/elements.ts (the regression the review found on the module path). */
+const MENU_END_MUTANT = (src: string) => src.replace(/e\.key === "End" && this\.items\.length > 0/, 'e.key === "__no_End__" && this.items.length > 0');
 
 const KNOWN_REGRESSION_LABEL = "known regression: multi-line className";
 const KNOWN_REGRESSION_SRC = `export const A = () => <div className="p-4 flex\n  m-2 items-center" />;\n`;
@@ -307,6 +310,12 @@ if (SELF_CHECK) {
     ok &&= got === want;
     console.log(`  ${got === want ? "PASS" : "FAIL"}  classifier     ${name.padEnd(34)} ${got} (want ${want})`);
   }
+  // The element comparison in Chromium: the menu Home/End scenario on the module path, with End handling removed from the
+  // new tree's src/elements.ts before it is bundled. Clean must be identical to old, the mutant must differ.
+  const el = await elementsSelfCheck(oldT, newT, MENU_END_MUTANT);
+  const elPass = el.mutantApplied && el.clean === 0 && el.perturbed > 0;
+  ok &&= elPass;
+  console.log(`  ${elPass ? "PASS" : "FAIL"}  elements       ${"module menu without End".padEnd(34)} mutant applied=${el.mutantApplied} clean diffs=${el.clean} perturbed diffs=${el.perturbed}`);
   rmSync(RUN_DIR, { recursive: true, force: true });
   process.exit(ok ? 0 : 1);
 }
@@ -415,6 +424,23 @@ for (const r of traces) {
   console.log(`runtime trace ${r.c.label}: old ${m(r.o)} new ${m(r.n)} -> ${r.noisy ? "inconclusive" : r.v.kind}`);
 }
 
+// The element comparison proves nothing on a case that was inconclusive (old disagreed with itself) or on a bundle
+// that behaves differently from the per-file transpile of the same source, so both fail the run.
+const elementFailures: string[] = [];
+for (const r of results) {
+  if (r.c.tags?.kind === "elements" && r.noisy) elementFailures.push(`inconclusive: ${r.c.label}`);
+  if (r.c.tags?.kind === "elements-parity") for (const x of [r.o, r.n]) {
+    if (!x.ok) elementFailures.push(`bundle parity threw: ${x.error}`);
+    else for (const m of (x.value as any).mismatches ?? []) elementFailures.push(`bundle parity mismatch: ${m}`);
+  }
+}
+const elementCases = results.filter((r) => r.c.tags?.kind === "elements");
+if (elementCases.length) {
+  const by = (p: string) => elementCases.filter((r) => r.c.tags?.path === p);
+  for (const p of ["module", "script"]) console.log(`elements ${p} path: ${by(p).length} cases, ${by(p).filter((r) => r.v.kind === "same" && !r.noisy).length} identical, ${by(p).filter((r) => r.v.kind === "intended").length} intended, ${by(p).filter((r) => r.v.kind === "unexplained").length} unexplained, ${by(p).filter((r) => r.noisy).length} inconclusive`);
+}
+for (const f of elementFailures) console.log(`  ELEMENTS ${f}`);
+
 const zero = [...rows].filter(([, r]) => r.cases === 0).map(([n]) => n);
 console.log("");
 console.log(`exports with zero cases (${zero.length}): ${zero.length ? zero.join(", ") : "none"}`);
@@ -429,6 +455,6 @@ if (jsonOut) {
 }
 
 rmSync(RUN_DIR, { recursive: true, force: true });
-const unexplained = classes.size + surfaceIssues.length;
+const unexplained = classes.size + surfaceIssues.length + elementFailures.length;
 process.exit(unexplained > 0 ? 1 : 0);
 

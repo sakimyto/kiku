@@ -21,24 +21,49 @@ export interface DefineKikuElementsResult {
 }
 
 /**
- * Defines every tag in `tags` that `reg` does not have yet. `defineKikuElements()` calls it, and
- * `KIKU_ELEMENTS_RUNTIME_SCRIPT` embeds its source text, so the body must not read any binding
- * from module scope.
+ * Defines every tag in `tags` that `reg` does not have yet. `defineKikuElements()` calls it with `path` "module", and
+ * `scripts/gen-elements-script.ts` copies its text into `KIKU_ELEMENTS_RUNTIME_SCRIPT`, which calls it with "script".
+ * The body must not read any binding from module scope. `ids` is the generated-id counter, shared by every call on one
+ * path.
  */
 function kikuElementsBootstrap(
   HostBase: typeof HTMLElement,
   reg: CustomElementRegistry,
-  tags: readonly KikuElementTag[]
+  tags: readonly KikuElementTag[],
+  path: "module" | "script",
+  ids: { n: number }
 ): DefineKikuElementsResult {
+  // The two paths used to be separate implementations (up to d0333f1) that disagreed in the places below. Each switch keeps
+  // the old behavior of the path it names. Whether the paths should agree is an open decision, so none picks a winner.
+  const onModule = path === "module";
+  /** Mount: the module path skips only when `data-kiku-el-mounted` is exactly "1"; the script path on any non-empty value. */
+  const mountedOnlyIfOne = onModule;
+  /** Dialog: the module path gives the title an id even when the panel already has `aria-labelledby`; the script path does not. */
+  const dialogTitleIdAlways = onModule;
+  /** Tabs: the module path takes the first `[data-slot=list]`, else the first `[role=tablist]`; the script path the first of either. */
+  const tabsListSlotFirst = onModule;
+  /** Tabs: the module path reads `default-index="Infinity"` as 0; the script path clamps it to the last tab. */
+  const tabsInfiniteDefaultIsFirst = onModule;
+  /** Menu: the module path moves the highlight with Home and End; the script path ignores both keys. */
+  const menuHomeEnd = onModule;
+  /** Switch: with `aria-label=""`, the module path leaves the control it builds unlabeled; the script path uses the text. */
+  const switchKeepsEmptyLabel = onModule;
+  /** Select: `data-value=""` is a value on the module path (option, attributes, event, `value` getter); the script path uses the label. */
+  const selectKeepsEmptyValue = onModule;
+  /** Combobox: `data-value=""` is a value on the module path (initial `value` match, chosen value); the script path uses the label. */
+  const comboboxKeepsEmptyValue = onModule;
+  /** Combobox: ArrowUp with no visible option calls `preventDefault` on the module path only. */
+  const comboboxArrowUpAlwaysPrevents = onModule;
+  /** `keepEmpty` reads an empty attribute as set (`??`); otherwise an empty attribute falls back (`||`). */
+  const orElse = (keepEmpty: boolean, v: string | null, fallback: string): string => (keepEmpty ? v ?? fallback : v || fallback);
+
   const FOCUSABLE_SELECTOR =
     'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-  let uid = 0;
-
   function ensureId(el: Element, prefix: string): string {
     if (!el.id) {
-      uid++;
-      el.id = `${prefix}-${uid}`;
+      ids.n++;
+      el.id = `${prefix}-${ids.n}`;
     }
     return el.id;
   }
@@ -98,16 +123,17 @@ function kikuElementsBootstrap(
     }
   }
 
+  /** Marks `el` mounted and sets its primitive and role; false when it was mounted already. */
+  function mount(el: HTMLElement, kind: string, role = kind): boolean {
+    if (mountedOnlyIfOne ? el.dataset.kikuElMounted === "1" : el.dataset.kikuElMounted) return false;
+    el.dataset.kikuElMounted = "1";
+    el.setAttribute("data-kiku-primitive", kind);
+    el.setAttribute("data-role", role);
+    return true;
+  }
+
   abstract class KikuElementBase extends HostBase {
     protected cleanups: (() => void)[] = [];
-
-    protected mount(kind: string, role = kind): boolean {
-      if (this.dataset.kikuElMounted) return false;
-      this.dataset.kikuElMounted = "1";
-      this.setAttribute("data-kiku-primitive", kind);
-      this.setAttribute("data-role", role);
-      return true;
-    }
 
     protected listen(
       target: EventTarget,
@@ -131,7 +157,7 @@ function kikuElementsBootstrap(
     private panelEl: HTMLElement | null = null;
 
     connectedCallback(): void {
-      if (!this.mount("dialog")) return;
+      if (!mount(this, "dialog")) return;
 
       const trigger = this.querySelector<HTMLElement>('[data-slot="trigger"]');
       const backdrop = this.querySelector<HTMLElement>('[data-slot="backdrop"]');
@@ -155,8 +181,9 @@ function kikuElementsBootstrap(
       pn.setAttribute("role", "dialog");
       pn.setAttribute("aria-modal", "true");
       if (!pn.hasAttribute("tabindex")) pn.setAttribute("tabindex", "-1");
-      if (title && !pn.hasAttribute("aria-labelledby")) {
-        pn.setAttribute("aria-labelledby", ensureId(title, "kiku-dlg-title"));
+      if (title && (dialogTitleIdAlways || !pn.hasAttribute("aria-labelledby"))) {
+        const titleId = ensureId(title, "kiku-dlg-title");
+        if (!pn.hasAttribute("aria-labelledby")) pn.setAttribute("aria-labelledby", titleId);
       }
       if (closeBtn) {
         if (!closeBtn.hasAttribute("aria-label")) closeBtn.setAttribute("aria-label", "Close dialog");
@@ -206,7 +233,7 @@ function kikuElementsBootstrap(
     private panelEl: HTMLElement | null = null;
 
     connectedCallback(): void {
-      if (!this.mount("popover")) return;
+      if (!mount(this, "popover")) return;
 
       const trigger = this.querySelector<HTMLElement>('[data-slot="trigger"]');
       const positioner = this.querySelector<HTMLElement>('[data-slot="positioner"]');
@@ -271,9 +298,11 @@ function kikuElementsBootstrap(
     private tabs: HTMLElement[] = [];
 
     connectedCallback(): void {
-      if (!this.mount("tabs")) return;
+      if (!mount(this, "tabs")) return;
 
-      const list = this.querySelector<HTMLElement>('[data-slot="list"], [role="tablist"]');
+      const list = tabsListSlotFirst
+        ? this.querySelector<HTMLElement>('[data-slot="list"]') ?? this.querySelector<HTMLElement>('[role="tablist"]')
+        : this.querySelector<HTMLElement>('[data-slot="list"], [role="tablist"]');
       if (!list) return;
       list.setAttribute("role", "tablist");
       addMissingClasses(list, ["k-tablist"]);
@@ -323,7 +352,8 @@ function kikuElementsBootstrap(
         (t) => t.getAttribute("aria-selected") === "true" || t.hasAttribute("data-selected")
       );
       const defaultIdx = Number(this.getAttribute("default-index") || "0") || 0;
-      const initialIdx = explicitSelected >= 0 ? explicitSelected : Math.max(0, defaultIdx);
+      const fromAttr = tabsInfiniteDefaultIsFirst && !Number.isFinite(defaultIdx) ? 0 : Math.max(0, defaultIdx);
+      const initialIdx = explicitSelected >= 0 ? explicitSelected : fromAttr;
       if (this.tabs.length > 0) this.selectTab(Math.min(initialIdx, this.tabs.length - 1), false);
     }
 
@@ -353,7 +383,7 @@ function kikuElementsBootstrap(
     private activeIdx = 0;
 
     connectedCallback(): void {
-      if (!this.mount("menu")) return;
+      if (!mount(this, "menu")) return;
 
       const trigger = this.querySelector<HTMLElement>('[data-slot="trigger"]');
       const panel = this.querySelector<HTMLElement>('[data-slot="panel"]');
@@ -393,6 +423,12 @@ function kikuElementsBootstrap(
         } else if (e.key === "ArrowUp" && this.items.length > 0) {
           e.preventDefault();
           this.highlight((this.activeIdx - 1 + this.items.length) % this.items.length);
+        } else if (menuHomeEnd && e.key === "Home" && this.items.length > 0) {
+          e.preventDefault();
+          this.highlight(0);
+        } else if (menuHomeEnd && e.key === "End" && this.items.length > 0) {
+          e.preventDefault();
+          this.highlight(this.items.length - 1);
         }
       });
       this.listen(document, "click", (rawEvent) => {
@@ -443,7 +479,7 @@ function kikuElementsBootstrap(
     private triggers: HTMLElement[] = [];
 
     connectedCallback(): void {
-      if (!this.mount("accordion")) return;
+      if (!mount(this, "accordion")) return;
 
       this.triggers = Array.from(this.querySelectorAll<HTMLElement>('[data-slot="trigger"]'));
       const panels = Array.from(this.querySelectorAll<HTMLElement>('[data-slot="panel"]'));
@@ -520,7 +556,7 @@ function kikuElementsBootstrap(
     private itemEl: HTMLElement | null = null;
 
     connectedCallback(): void {
-      if (!this.mount("toast")) return;
+      if (!mount(this, "toast")) return;
 
       const viewport = this.querySelector<HTMLElement>('[data-slot="viewport"]');
       const item = this.querySelector<HTMLElement>('[data-slot="item"]');
@@ -575,14 +611,14 @@ function kikuElementsBootstrap(
     private controlEl: HTMLElement | null = null;
 
     connectedCallback(): void {
-      if (!this.mount("switch")) return;
+      if (!mount(this, "switch")) return;
 
       let control = this.querySelector<HTMLElement>('[data-slot="control"], [role="switch"]');
       if (!control) {
         control = document.createElement("button");
         control.setAttribute("type", "button");
         control.setAttribute("data-slot", "control");
-        const label = this.getAttribute("aria-label") || (this.textContent ?? "").trim();
+        const label = orElse(switchKeepsEmptyLabel, this.getAttribute("aria-label"), (this.textContent ?? "").trim());
         if (label) control.setAttribute("aria-label", label);
         this.textContent = "";
         this.appendChild(control);
@@ -662,7 +698,7 @@ function kikuElementsBootstrap(
     private panelEl: HTMLElement | null = null;
 
     connectedCallback(): void {
-      if (!this.mount("tooltip")) return;
+      if (!mount(this, "tooltip")) return;
 
       const anchor = this.querySelector<HTMLElement>('[data-slot="anchor"]');
       const panel = this.querySelector<HTMLElement>('[data-slot="panel"]');
@@ -714,7 +750,7 @@ function kikuElementsBootstrap(
     private panelEl: HTMLElement | null = null;
 
     connectedCallback(): void {
-      if (!this.mount("drawer", "dialog")) return;
+      if (!mount(this, "drawer", "dialog")) return;
 
       const trigger = this.querySelector<HTMLElement>('[data-slot="trigger"]');
       const backdrop = this.querySelector<HTMLElement>('[data-slot="backdrop"]');
@@ -789,7 +825,7 @@ function kikuElementsBootstrap(
     private highlightedIdx = 0;
 
     get value(): string {
-      return this.getAttribute("data-value") || this.getAttribute("value") || "";
+      return orElse(selectKeepsEmptyValue, this.getAttribute("data-value"), orElse(selectKeepsEmptyValue, this.getAttribute("value"), ""));
     }
 
     set value(next: string) {
@@ -797,7 +833,7 @@ function kikuElementsBootstrap(
     }
 
     connectedCallback(): void {
-      if (!this.mount("select")) return;
+      if (!mount(this, "select")) return;
 
       const trigger = this.querySelector<HTMLElement>('[data-slot="trigger"]');
       const panel = this.querySelector<HTMLElement>('[data-slot="panel"]');
@@ -884,7 +920,7 @@ function kikuElementsBootstrap(
     private selectIndex(idx: number, notify: boolean): void {
       const chosen = this.optionEls[idx];
       if (!chosen || !this.triggerEl) return;
-      const val = chosen.getAttribute("data-value") || (chosen.textContent ?? "").trim();
+      const val = orElse(selectKeepsEmptyValue, chosen.getAttribute("data-value"), (chosen.textContent ?? "").trim());
       const label = (chosen.textContent ?? "").trim();
       this.highlightedIdx = idx;
       this.optionEls.forEach((opt, i) => {
@@ -988,7 +1024,7 @@ function kikuElementsBootstrap(
         opt.setAttribute("role", "option");
         opt.setAttribute("data-slot", "option");
         addMissingClasses(opt, ["k-combobox-option"]);
-        const optVal = opt.getAttribute("data-value") || (opt.textContent ?? "").trim();
+        const optVal = orElse(comboboxKeepsEmptyValue, opt.getAttribute("data-value"), (opt.textContent ?? "").trim());
         const isSel = initialVal !== null ? optVal === initialVal : opt.getAttribute("aria-selected") === "true";
         opt.setAttribute("aria-selected", isSel ? "true" : "false");
         if (isSel) {
@@ -1009,9 +1045,9 @@ function kikuElementsBootstrap(
           e.preventDefault();
           if (!panel.hasAttribute("data-open")) this.open();
           else if (vis.length > 0) this.highlight((this.activeIdx + 1) % vis.length);
-        } else if (e.key === "ArrowUp" && vis.length > 0) {
+        } else if (e.key === "ArrowUp" && (comboboxArrowUpAlwaysPrevents || vis.length > 0)) {
           e.preventDefault();
-          this.highlight((this.activeIdx - 1 + vis.length) % vis.length);
+          if (vis.length > 0) this.highlight((this.activeIdx - 1 + vis.length) % vis.length);
         } else if (e.key === "Enter" && panel.hasAttribute("data-open") && this.activeIdx >= 0 && vis[this.activeIdx]) {
           e.preventDefault();
           this.chooseOption(vis[this.activeIdx]!, true);
@@ -1074,7 +1110,7 @@ function kikuElementsBootstrap(
 
     private chooseOption(opt: HTMLElement, notify: boolean): void {
       if (!this.inputEl) return;
-      const val = opt.getAttribute("data-value") || (opt.textContent ?? "").trim();
+      const val = orElse(comboboxKeepsEmptyValue, opt.getAttribute("data-value"), (opt.textContent ?? "").trim());
       const label = (opt.textContent ?? "").trim();
       this.optionEls.forEach((o) => {
         const act = o === opt;
@@ -1253,6 +1289,9 @@ function kikuElementsBootstrap(
   return { registered, skipped };
 }
 
+/** The generated-id counter of the module path, shared by every `defineKikuElements()` call. */
+const moduleIds = { n: 0 };
+
 /**
  * Register the twelve light-DOM `<kiku-*>` custom elements in the browser. Safe no-op in Node.js / SSR
  * environments where `HTMLElement` is unavailable.
@@ -1264,25 +1303,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
   if (typeof HostBase !== "function" || !reg) {
     return { registered: [], skipped: [...KIKU_ELEMENT_TAGS] };
   }
-  return kikuElementsBootstrap(HostBase, reg, KIKU_ELEMENT_TAGS);
+  return kikuElementsBootstrap(HostBase, reg, KIKU_ELEMENT_TAGS, "module", moduleIds);
 }
 
-/**
- * Browser runtime script that registers the same elements without a bundler: it embeds the source
- * text of `kikuElementsBootstrap`, the function `defineKikuElements()` runs.
- */
-export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
-(() => {
-  if (window.__kikuDefineElements) {
-    window.__kikuDefineElements();
-    return;
-  }
-  const bootstrap = ${kikuElementsBootstrap.toString()};
-  function defineAll() {
-    if (typeof HTMLElement !== 'function' || typeof customElements === 'undefined') return;
-    bootstrap(HTMLElement, customElements, ${JSON.stringify(KIKU_ELEMENT_TAGS)});
-  }
-  window.__kikuDefineElements = defineAll;
-  defineAll();
-})();
-`;
+export { KIKU_ELEMENTS_RUNTIME_SCRIPT } from "./elements-runtime-script.ts";

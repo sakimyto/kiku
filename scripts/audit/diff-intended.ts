@@ -18,9 +18,11 @@ export type IntendedId =
   | "hash-canonical"
   | "static-cwd"
   | "sort-order" // code-unit tie-break and `light:` rank
-  | "elements-script"; // the embedded custom-elements script is now generated from the one bootstrap function
+  | "elements-script" // the embedded custom-elements script is now generated from the one bootstrap function
+  | "elements-missing-slots" // script path: open/close/toggle on a widget with missing slots is a no-op, not a TypeError
+  | "elements-names"; // script path: internal method and field names on element instances follow the module's
 
-export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "static-cwd", "sort-order", "elements-script"];
+export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "static-cwd", "sort-order", "elements-script", "elements-missing-slots", "elements-names"];
 
 /** Predicates that may explain a difference in this run. Narrowed by --intended. */
 const ENABLED = new Set<IntendedId>(INTENDED_IDS);
@@ -345,6 +347,13 @@ function isSolverStep(o: string, n: string): boolean {
   return changed;
 }
 
+/** "<host>.<method>:<result>" items of the missing-slots scenario: old threw a TypeError, new returned, nothing else differs. */
+function missingSlotsLeaf(c: Case, d: LeafDiff): boolean {
+  if (c.tags?.exception !== "missing-slots" || c.tags?.path !== "script" || !/\.steps\[\d+\]\.note$/.test(d.path) || typeof d.old !== "string" || typeof d.new !== "string") return false;
+  const A = d.old.split(", "), B = d.new.split(", ");
+  return A.length === B.length && A.some((a, i) => a !== B[i]) && A.every((a, i) => a === B[i] || (/^[\w-]+\.(open|close|toggle):threw TypeError$/.test(a) && B[i] === a.replace(/:threw TypeError$/, ":ok")));
+}
+
 const LEAF_PREDS: [IntendedId, LeafPred][] = [
   // the case runs the check twice: without cwd, which used to throw, and with cwd = process.cwd(). The fix is
   // explained only when the new result without cwd is the new result with it.
@@ -353,6 +362,9 @@ const LEAF_PREDS: [IntendedId, LeafPred][] = [
     const ov = o.value as any, nv = n.value as any;
     return typeof ov?.noCwd?.threw === "string" && /path|argument|string/i.test(ov.noCwd.threw) && JSON.stringify(nv?.noCwd) === JSON.stringify(nv?.withCwd);
   }],
+  ["elements-missing-slots", (c, d) => missingSlotsLeaf(c, d)],
+  // only the names listing of the names scenario on the script path; every other leaf of that case must still match
+  ["elements-names", (c, d) => c.tags?.exception === "names" && c.tags?.path === "script" && /\.steps\[\d+\]\.note$/.test(d.path) && typeof d.old === "string" && typeof d.new === "string"],
   ["palette-aaa", (c, d, _all, _o, n) => paletteAaaLeaf(c, d, n)],
   ["hash-canonical", (_c, d) => typeof d.old === "string" && typeof d.new === "string" && d.old !== d.new && !HASH_CONFLICTS.has(d.old) && (substituteHashes(d.old) === d.new || (HASH_FIELD.test(d.path) && HASH_PAIRS.get(d.old) === d.new))],
   ["elements-script", (_c, d) => {

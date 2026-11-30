@@ -12,6 +12,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT } from "../src/browser-probe.ts";
 import { contrastRatio, parseCssColor, relativeLuminance } from "../src/color.ts";
 import { KIKU_ELEMENT_TAGS, KIKU_ELEMENTS_RUNTIME_SCRIPT } from "../src/elements.ts";
+import { generatedFileFor } from "../scripts/gen-elements-script.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import {
   accordionAttrs, alertDialogAttrs, buttonAttrs, comboboxAttrs, dialogAttrs, drawerAttrs, fieldAttrs, menuAttrs,
@@ -811,12 +812,15 @@ function unresolvedNames(script: string): string[] {
   // 2304 Cannot find name, 2552 ... Did you mean, 2662/2663 ... Did you mean the (static) member
   return program.getSemanticDiagnostics(program.getSourceFile(fileName)).filter((d) => [2304, 2552, 2662, 2663].includes(d.code)).map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "));
 }
-/** src/elements.ts emitted by tsc with tsconfig.build.json's target and module (what dist/ ships), without touching dist/. */
-let tscElementsJs = "";
-const tscElements = () => {
-  tscElementsJs ||= ts.transpileModule(readFileSync(join(ROOT, "src/elements.ts"), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
-  return tscElementsJs;
+/** src/elements.ts and the generated src/elements-runtime-script.ts it re-exports, each emitted by tsc with tsconfig.build.json's
+ *  target, module and import rewriting (what dist/ ships), without touching dist/. Served at /elements.js and /elements-runtime-script.js. */
+const tscElementsFiles = ["elements", "elements-runtime-script"] as const;
+const tscElementsJs = new Map<string, string>();
+const tscElement = (name: (typeof tscElementsFiles)[number]) => {
+  if (!tscElementsJs.has(name)) tscElementsJs.set(name, ts.transpileModule(readFileSync(join(ROOT, `src/${name}.ts`), "utf8"), { fileName: `${name}.ts`, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, rewriteRelativeImportExtensions: true } }).outputText);
+  return tscElementsJs.get(name)!;
 };
+const serveTscElements = () => { for (const f of tscElementsFiles) routes.set(`/${f}.js`, () => new Response(tscElement(f), { headers: { "content-type": "text/javascript" } })); };
 const OVERLAY_CSS = `<style>kiku-dialog [data-slot=panel]:not([data-open]),kiku-popover [data-slot=panel]:not([data-open]),kiku-menu [data-slot=panel]:not([data-open]),kiku-select [data-slot=panel]:not([data-open]),kiku-combobox [data-slot=panel]:not([data-open]),kiku-tooltip [data-slot=panel]:not([data-open]){display:none}</style>`;
 const RT_TAG = `<script>${noScriptClose(KIKU_ELEMENTS_RUNTIME_SCRIPT)}</script>`;
 const WIDGETS = `
@@ -854,31 +858,32 @@ const contractState = () => page.evaluate(() => {
 const TRIGGER_OF: Record<string, string> = { dp: "dt", pp: "pt", mp: "mt", sp: "st", cp: "ci" };
 
 describe("custom elements", () => {
-  // INV-EL-CLOSED, deductive by static check: the TypeScript checker resolves every identifier of the shipped runtime script
-  // against ES2022 + DOM globals and the script's own scopes. No unresolved name means the stringified bootstrap captures
-  // nothing from module scope. Checked for the bun-transpiled source (what tests import) and the tsc emit (what dist ships).
-  test("INV-EL-CLOSED: KIKU_ELEMENTS_RUNTIME_SCRIPT has no free name outside ES2022 + DOM (bun and tsc emits)", async () => {
+  // INV-EL-CLOSED, deductive by static check on the generated literal. KIKU_ELEMENTS_RUNTIME_SCRIPT is the string literal in
+  // src/elements-runtime-script.ts, which scripts/gen-elements-script.ts builds from kikuElementsBootstrap; the committed file
+  // must equal a regeneration in memory. The TypeScript checker then parses the literal and resolves every identifier against
+  // ES2022 + DOM globals and the script's own scopes: no unresolved name means the copied bootstrap reads nothing from module
+  // scope. Being a literal, the value is the same through bun (what tests import) and through the tsc emit (what dist ships).
+  test("INV-EL-CLOSED: KIKU_ELEMENTS_RUNTIME_SCRIPT is the up-to-date generated literal and has no free name outside ES2022 + DOM", async () => {
+    expect(readFileSync(join(ROOT, "src/elements-runtime-script.ts"), "utf8")).toBe(generatedFileFor(readFileSync(join(ROOT, "src/elements.ts"), "utf8")));
     expect(unresolvedNames(KIKU_ELEMENTS_RUNTIME_SCRIPT)).toEqual([]);
-    const file = join(scratch, "elements.tsc.mjs");
-    writeFileSync(file, tscElements());
-    const mod = (await import(file)) as { KIKU_ELEMENTS_RUNTIME_SCRIPT: string };
-    expect(unresolvedNames(mod.KIKU_ELEMENTS_RUNTIME_SCRIPT)).toEqual([]);
+    for (const f of tscElementsFiles) writeFileSync(join(scratch, `${f}.js`), tscElement(f));
+    const mod = (await import(join(scratch, "elements.js"))) as { KIKU_ELEMENTS_RUNTIME_SCRIPT: string };
+    expect(mod.KIKU_ELEMENTS_RUNTIME_SCRIPT).toBe(KIKU_ELEMENTS_RUNTIME_SCRIPT);
   }, 60_000);
   test("INV-EL-CLOSED checker rejects a bootstrap that reads a module-scope helper (mutant)", () => {
-    const mutant = KIKU_ELEMENTS_RUNTIME_SCRIPT.replace("let uid = 0;", "let uid = __moduleScopeCounter;");
+    const mutant = KIKU_ELEMENTS_RUNTIME_SCRIPT.replace(`"script", ids);`, `"script", __moduleScopeIds);`);
     expect(mutant).not.toBe(KIKU_ELEMENTS_RUNTIME_SCRIPT);
-    expect(unresolvedNames(mutant).join(" ")).toContain("__moduleScopeCounter");
+    expect(unresolvedNames(mutant).join(" ")).toContain("__moduleScopeIds");
   }, 60_000);
 
-  // INV-EL-IDEMPOTENT-DEFINE + INV-EL-SAME-PATHS. Deductive: both paths call the one function object kikuElementsBootstrap
-  // (elements.ts:1267 directly, :1280 via its own toString) with HTMLElement, customElements and the same tag list, and with no
-  // free names (INV-EL-CLOSED) the text computes the same thing in either place. elements.ts:1245 skips a tag when
-  // reg.get(tag) is set, so a second call registers nothing and binds no listener. Tested: module path twice, then the
-  // runtime script twice, one click toggles the accordion exactly once.
+  // INV-EL-IDEMPOTENT-DEFINE. Deductive: both paths run kikuElementsBootstrap (elements.ts:1306 directly, the generated
+  // literal through a copy of its text) with HTMLElement, customElements and the same tag list, and elements.ts:1281 skips a
+  // tag when reg.get(tag) is set, so a second call registers nothing and binds no listener. Tested: module path twice, then
+  // the runtime script twice, one click toggles the accordion exactly once.
   test("INV-EL-IDEMPOTENT-DEFINE: defineKikuElements twice, then the runtime script twice: one registration, one listener", async () => {
-    routes.set("/elements.mjs", () => new Response(tscElements(), { headers: { "content-type": "text/javascript" } }));
+    serveTscElements();
     await load(`<!doctype html><body>${WIDGETS}<script type="module">
-      import { defineKikuElements, KIKU_ELEMENTS_RUNTIME_SCRIPT as RT } from "/elements.mjs";
+      import { defineKikuElements, KIKU_ELEMENTS_RUNTIME_SCRIPT as RT } from "/elements.js";
       const r1 = defineKikuElements(), cls = customElements.get("kiku-accordion"), r2 = defineKikuElements();
       (0, eval)(RT); (0, eval)(RT);
       window.__res = { r1, r2, sameClass: customElements.get("kiku-accordion") === cls };
@@ -890,14 +895,25 @@ describe("custom elements", () => {
     expect(await page.getAttribute("#a0", "aria-expanded")).toBe("true");
   }, 30_000);
 
-  test("INV-EL-SAME-PATHS tested: module path and runtime-script path give identical DOM after 6 seeded 8-step sequences", async () => {
+  // Counterexample by design: the module path keeps the old defineKikuElements() behavior and the script path keeps the old
+  // runtime script's, and the two disagreed at d0333f1. The named switches at the top of kikuElementsBootstrap (elements.ts:36-58)
+  // list every place: mount flag exactly "1" vs any value; dialog title id even with aria-labelledby; tabs [data-slot=list]
+  // before [role=tablist] vs document order; tabs default-index="Infinity" first vs last tab; menu Home/End vs neither; switch
+  // aria-label="" unlabeled vs text; select and combobox data-value="" a value vs the label (and the select value getter);
+  // combobox ArrowUp with no visible option prevented vs not. Whether to unify them is the owner's decision. The body opens the
+  // menu and presses End on both paths, which the module path handles and the script path ignores; after that it runs the
+  // seeded sequences the invariant used to be tested on.
+  failing("INV-EL-SAME-PATHS: module path and runtime-script path give identical DOM (menu End, then 6 seeded 8-step sequences)", async () => {
     const pageB = await ctx.newPage();
     try {
-      await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}<script type="module">import { defineKikuElements } from "/elements.mjs"; defineKikuElements(); window.__ready = 1;</script></body>`);
+      serveTscElements();
+      await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}<script type="module">import { defineKikuElements } from "/elements.js"; defineKikuElements(); window.__ready = 1;</script></body>`);
       await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}${RT_TAG}<script>window.__ready = 1;</script></body>`, pageB);
       await page.waitForFunction(() => (window as { __ready?: number }).__ready);
       const dom = (p: Page) => p.evaluate(() => Array.from(document.querySelectorAll("body *")).filter((e) => e.tagName !== "SCRIPT").map((e) => e.tagName + Array.from(e.attributes).map((a) => ` ${a.name}=${a.value}`).sort().join("")).join("\n") + "\nactive=" + (document.activeElement?.id ?? ""));
       expect(await dom(page)).toBe(await dom(pageB));
+      for (const p of [page, pageB]) { await p.click("#mt"); await p.keyboard.press("End"); }
+      expect(await dom(page)).toBe(await dom(pageB)); // observed: module highlights m3, script keeps m1
       const rng = new Rng(0xe1e);
       for (let s = 0; s < 6; s++) {
         const start = rng.pick(FOCUS_START);
@@ -938,7 +954,7 @@ describe("custom elements", () => {
     expect((await contractState()).modalTrapped).toBe(false);
   }, 30_000);
 
-  // Counterexample: trapTab compares activeElement with the last match of FOCUSABLE_SELECTOR (elements.ts:33-34, 83-99), which matches
+  // Counterexample: trapTab compares activeElement with the last match of FOCUSABLE_SELECTOR (elements.ts:60-61, 108-124), which matches
   // input[type=hidden] and display:none buttons. A form ending in a hidden input lets Tab leave the open modal.
   failing("INV-EL-MODAL-TRAP: Tab from the last visible control of an open dialog stays inside (trailing hidden input)", async () => {
     await load(`<!doctype html><head>${OVERLAY_CSS}</head><body><kiku-dialog><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button id="da">A</button><button id="db">B</button><input type="hidden" name="csrf" value="1"></div></kiku-dialog><button id="after">after</button>${RT_TAG}</body>`);
@@ -947,7 +963,7 @@ describe("custom elements", () => {
     await page.keyboard.press("Tab");
     expect(await page.evaluate(() => [document.activeElement?.id, document.getElementById("dp")!.hasAttribute("data-open")])).toEqual(["da", true]); // observed ["after", true]
   }, 30_000);
-  // Counterexample: the panel itself is focusable (tabindex=-1, elements.ts:157) and receives focus on a click on its padding;
+  // Counterexample: the panel itself is focusable (tabindex=-1, elements.ts:183) and receives focus on a click on its padding;
   // Shift+Tab from the panel is not trapped because the panel is not items[0].
   failing("INV-EL-MODAL-TRAP: Shift+Tab with focus on the dialog panel itself stays inside", async () => {
     await load(`<!doctype html><head>${OVERLAY_CSS}</head><body><kiku-dialog><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button id="da">A</button></div></kiku-dialog>${RT_TAG}</body>`);
@@ -964,7 +980,7 @@ describe("custom elements", () => {
     expect(await page.evaluate(() => document.getElementById("pd-panel")!.contains(document.activeElement))).toBe(true); // observed: #after
   }, 30_000);
 
-  // Counterexample: mount() sets the mounted flag before looking for slots and never retries (elements.ts:103-109, 136-141, 580-589). With
+  // Counterexample: mount() sets the mounted flag before looking for slots and never retries (elements.ts:127-133, 162-167, 616-625). With
   // the runtime script in <head>, the parser runs connectedCallback before children exist: the dialog is inert forever and
   // the switch builds a second control next to the author's.
   failing("INV-EL-PARSE-ORDER: the runtime script in <head> gives working widgets", async () => {
@@ -973,25 +989,25 @@ describe("custom elements", () => {
     expect(await page.evaluate(() => ({ open: document.getElementById("dp")!.hasAttribute("data-open"), switches: document.querySelectorAll('kiku-switch [role="switch"]').length })))
       .toEqual({ open: true, switches: 1 }); // observed { open: false, switches: 2 }
   }, 30_000);
-  // Counterexample: KikuAccordion collects triggers with this.querySelectorAll (elements.ts:448-449), which includes a nested
+  // Counterexample: KikuAccordion collects triggers with this.querySelectorAll (elements.ts:484-485), which includes a nested
   // accordion's triggers; outer and inner both bind a click toggler to the inner trigger, so one click toggles twice.
   failing("INV-EL-NESTED-ACCORDION: one click on a nested accordion trigger opens its panel", async () => {
     await load(`<!doctype html><body><kiku-accordion><button data-slot="trigger" id="o0">O</button><div data-slot="panel"><kiku-accordion><button data-slot="trigger" id="i0">I</button><div data-slot="panel" id="ip">in</div></kiku-accordion></div></kiku-accordion>${RT_TAG}</body>`);
     await page.click("#o0"); await page.click("#i0");
     expect(await page.evaluate(() => [document.getElementById("i0")!.getAttribute("aria-expanded"), document.getElementById("ip")!.hasAttribute("hidden")])).toEqual(["true", false]); // observed ["false", true]
   }, 30_000);
-  // Counterexample: KikuTabs pairs tabs with this.querySelectorAll(panel) by index (elements.ts:282-284), which includes a nested
+  // Counterexample: KikuTabs pairs tabs with this.querySelectorAll(panel) by index (elements.ts:311-313), which includes a nested
   // tabs' panels; the outer second tab controls the inner first panel and the outer second panel is never hidden.
   failing("INV-EL-NESTED-TABS: each outer tab controls its own outer panel", async () => {
     await load(`<!doctype html><body><kiku-tabs><div data-slot="list"><button data-slot="tab" id="o0">A</button><button data-slot="tab" id="o1">B</button></div><div data-slot="panel" id="op0"><kiku-tabs><div data-slot="list"><button data-slot="tab">a</button><button data-slot="tab">b</button></div><div data-slot="panel" id="ip0">ia</div><div data-slot="panel" id="ip1">ib</div></kiku-tabs></div><div data-slot="panel" id="op1">B body</div></kiku-tabs>${RT_TAG}</body>`);
     expect(await page.evaluate(() => [document.getElementById("o1")!.getAttribute("aria-controls"), document.getElementById("op1")!.hasAttribute("hidden")])).toEqual(["op1", true]); // observed ["ip0", false]
   }, 30_000);
-  // Counterexample: default-index is clamped but not truncated (elements.ts:325-327); a non-integer index selects no tab.
+  // Counterexample: default-index is clamped but not truncated (elements.ts:354-357); a non-integer index selects no tab.
   failing("INV-EL-ROVING: kiku-tabs default-index=\"1.5\" still leaves exactly one tab stop", async () => {
     await load(`<!doctype html><body><kiku-tabs default-index="1.5"><div data-slot="list"><button data-slot="tab">a</button><button data-slot="tab">b</button><button data-slot="tab">c</button></div></kiku-tabs>${RT_TAG}</body>`);
     expect(await page.evaluate(() => document.querySelectorAll('[role="tab"][tabindex="0"]').length)).toBe(1); // observed 0
   }, 30_000);
-  // Counterexample: ensureId assigns prefix + "-" + counter without checking the document (elements.ts:38-44), so an author id of the same
+  // Counterexample: ensureId assigns prefix + "-" + counter without checking the document (elements.ts:63-69), so an author id of the same
   // shape is duplicated.
   failing("INV-EL-ID-UNIQUE: generated ids never duplicate an id already in the document", async () => {
     await load(`<!doctype html><body><p id="kiku-tab-0-1">author</p><kiku-tabs><div data-slot="list"><button data-slot="tab">a</button></div><div data-slot="panel">p</div></kiku-tabs>${RT_TAG}</body>`);
@@ -999,7 +1015,7 @@ describe("custom elements", () => {
   }, 30_000);
   // INV-EL-OPEN-CLOSE-RESTORE: open then Escape returns every attribute to its post-mount value. Holds for dialog and popover
   // (checked here). Counterexample for select and combobox: close() leaves data-highlighted on the highlighted option
-  // (elements.ts:929-936, 1114-1122); select, combobox and tooltip also keep the inline left/top their positioning wrote (elements.ts:699-700, 918-919, 1106-1107).
+  // (elements.ts:965-972, 1150-1158); select, combobox and tooltip also keep the inline left/top their positioning wrote (elements.ts:735-736, 954-955, 1142-1143).
   const attrSnap = () => page.evaluate(() => Array.from(document.querySelectorAll("body *")).filter((e) => e.tagName !== "SCRIPT").map((e) => e.tagName + Array.from(e.attributes).filter((a) => a.name !== "style").map((a) => ` ${a.name}=${a.value}`).sort().join("")).join("\n"));
   test("INV-EL-OPEN-CLOSE-RESTORE holds for dialog, popover and menu (style attribute excluded)", async () => {
     await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}${RT_TAG}</body>`);
@@ -1028,7 +1044,7 @@ describe("custom elements", () => {
     await page.click("#ci"); await page.keyboard.press("Escape");
     expect(await page.evaluate(() => ["tp", "sp", "cp"].filter((id) => document.getElementById(id)!.hasAttribute("style")))).toEqual([]); // observed ["tp","sp","cp"]
   }, 30_000);
-  // Counterexample: ArrowUp on a closed combobox highlights an option (elements.ts:1012-1014 has no open check) and sets
+  // Counterexample: ArrowUp on a closed combobox highlights an option (elements.ts:1048-1050 has no open check) and sets
   // aria-activedescendant while aria-expanded is "false".
   failing("INV-EL-COMBOBOX: aria-activedescendant is set only while the listbox is expanded", async () => {
     await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}${RT_TAG}</body>`);
