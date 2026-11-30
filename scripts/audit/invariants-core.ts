@@ -275,7 +275,7 @@ function sortedCached(colors: Uint32Array) {
   if (SORTED_CACHE?.colors !== colors) SORTED_CACHE = { colors, ...sortedByLuminance(colors) };
   return SORTED_CACHE;
 }
-interface SweepRow { below: number; above: number; unsound: number; incomplete: number; near: number; unresolved: number; maxDev: number; libMismatch: number; ex: string }
+interface SweepRow { below: number; above: number; unsound: number; incomplete: number; near: number; unresolved: number; maxDev: number; maxAbs: number; libMismatch: number; ex: string }
 /** The reported ratio of a pair, given its float ratio R and the two colors (0xRRGGBB, lighter first). */
 type Reported = (R: number, lighter: number, darker: number) => number;
 const rgbOf = (c: number): RgbaColor => ({ r: c >> 16, g: (c >> 8) & 255, b: c & 255, a: 1 });
@@ -289,7 +289,7 @@ export function contrastSweep(colors: Uint32Array, ks: readonly number[], report
   const out = new Map<number, SweepRow>();
   for (const k of ks) {
     const G = k / 100;
-    const row: SweepRow = { below: Infinity, above: Infinity, unsound: 0, incomplete: 0, near: 0, unresolved: 0, maxDev: 0, libMismatch: 0, ex: "" };
+    const row: SweepRow = { below: Infinity, above: Infinity, unsound: 0, incomplete: 0, near: 0, unresolved: 0, maxDev: 0, maxAbs: 0, libMismatch: 0, ex: "" };
     const judge = (j: number, i: number) => {
       const R = (ys[j]! + 0.05) / (ys[i]! + 0.05);
       let sign = Math.sign(R - G), gap = R - G;
@@ -301,6 +301,7 @@ export function contrastSweep(colors: Uint32Array, ks: readonly number[], report
         if (!e) { row.unresolved++; return; }
         sign = e.sign; gap = e.gap;
         row.maxDev = Math.max(row.maxDev, Math.abs((R - G) - e.gap) / bound(G));
+        row.maxAbs = Math.max(row.maxAbs, Math.abs((R - G) - e.gap));
       }
       if (sign < 0) row.below = Math.min(row.below, -gap); else row.above = Math.min(row.above, gap);
       if (F >= G !== sign >= 0) {
@@ -353,7 +354,7 @@ function runContrastPairFamily(): void {
   report("C4b-contrast-sound-all-pairs", v, exactOk && rows.every((r) => r.unsound === 0),
     `${dom(secs)}; pairs reported as meeting T whose exact R misses it: ${KS.map((k, i) => `T=${k / 100}: ${rows[i]!.unsound}`).join(", ")}`);
   report("C4c-contrast-complete-all-pairs", v, exactOk && rows.every((r) => r.incomplete === 0),
-    `pairs with exact R >= T reported below T: ${KS.map((k, i) => `T=${k / 100}: ${rows[i]!.incomplete}`).join(", ")}; unsound/incomplete and margins: ${KS.map((k, i) => show(k, rows[i]!)).join("; ")}; unresolved=${rows.reduce((a, r) => a + r.unresolved, 0)}, max |float - exact| / bound = ${Math.max(...rows.map((r) => r.maxDev)).toFixed(4)}`);
+    `pairs with exact R >= T reported below T: ${KS.map((k, i) => `T=${k / 100}: ${rows[i]!.incomplete}`).join(", ")}; unsound/incomplete and margins: ${KS.map((k, i) => show(k, rows[i]!)).join("; ")}; unresolved=${rows.reduce((a, r) => a + r.unresolved, 0)}, max |float R - exact R| on those pairs = ${Math.max(...rows.map((r) => r.maxAbs)).toExponential(2)} (${Math.max(...rows.map((r) => r.maxDev)).toFixed(4)} of the bound)`);
   // Broken variants: the old `+ 1e-12` nudge and rounding are unsound, flooring minus 0.01 is incomplete, and an exact
   // oracle with a wrong red coefficient disagrees with the float ratio by more than the error bound.
   const nudged = contrastSweep(colors, KS, formula((R) => Math.floor((R + 1e-12) * 100) / 100), EXACT, bound);
@@ -369,15 +370,15 @@ function runContrastPairFamily(): void {
   const t1 = performance.now();
   const grid = contrastSweep(colors, GRID, LIB_FLOOR, EXACT, bound, REAL_REPORTED);
   const gsecs = ((performance.now() - t1) / 1000).toFixed(1);
-  let unsound = 0, incomplete = 0, unresolved = 0, near = 0, libMismatch = 0, below = Infinity, belowAt = 0, ex = "";
+  let unsound = 0, incomplete = 0, unresolved = 0, near = 0, libMismatch = 0, maxAbs = 0, below = Infinity, belowAt = 0, ex = "";
   for (const [k, r] of grid) {
-    unsound += r.unsound; incomplete += r.incomplete; unresolved += r.unresolved; near += r.near; libMismatch += r.libMismatch;
+    unsound += r.unsound; incomplete += r.incomplete; unresolved += r.unresolved; near += r.near; libMismatch += r.libMismatch; maxAbs = Math.max(maxAbs, r.maxAbs);
     if (r.below < below) { below = r.below; belowAt = k; }
     if (!ex && r.ex) ex = r.ex;
   }
   if (libMismatch > 0 || unresolved > 0) { console.log(`  C4d harness fault: rule != contrastRatio on ${libMismatch} near pairs, unresolved=${unresolved}`); exitCode = 1; }
   report("C4d-contrast-grid-all-pairs", v, unsound + incomplete === 0,
-    `${dom(gsecs)}, 2000 grid points 1.01..21: unsound=${unsound} incomplete=${incomplete} (first: ${ex || "none"}), ${near} pairs within NEAR checked exactly (rule = contrastRatio on all), unresolved=${unresolved}; nearest exact R below a grid point by ${below.toExponential(3)} (at ${belowAt / 100}), against a float error bound of ${bound(21).toExponential(2)}`);
+    `${dom(gsecs)}, 2000 grid points 1.01..21: unsound=${unsound} incomplete=${incomplete} (first: ${ex || "none"}), ${near} pairs within NEAR checked exactly (rule = contrastRatio on all), unresolved=${unresolved}; nearest exact R below a grid point by ${below.toExponential(3)} (at ${belowAt / 100}), against a measured float error of up to ${maxAbs.toExponential(2)} (bound ${bound(21).toExponential(2)})`);
 }
 
 // ---------------------------------------------------------------------------
