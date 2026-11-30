@@ -69,7 +69,10 @@ async function engineFor(t: Tree): Promise<any> {
 
 /** Oracle verdict reduced to what should be stable across runs: codes, counts and targets. */
 function reduceReport(rep: any): unknown {
-  const v = (rep.violations ?? []).map((x: any) => `${x.severity} ${x.code} ${x.viewport} ${x.target?.selector ?? ""}`.replace(/kiku-panel-[a-z0-9]{6}/g, "kiku-panel-*")).sort();
+  // A finding seen in several viewports lists them in completion order, which varies run to run on the same tree
+  // (INV-ORACLE-ID-DETERMINISTIC in tests/invariants-runtime.test.ts). Sort the list so that race is not reported as old-vs-new.
+  const viewports = (x: any) => String(x.viewport ?? "").split(",").sort().join(",");
+  const v = (rep.violations ?? []).map((x: any) => `${x.severity} ${x.code} ${viewports(x)} ${x.target?.selector ?? ""}`.replace(/kiku-panel-[a-z0-9]{6}/g, "kiku-panel-*")).sort();
   return { passed: rep.summary?.passed, errorCount: rep.summary?.errorCount, warningCount: rep.summary?.warningCount, widgetsDiscovered: rep.summary?.widgetsDiscovered, codes: [...new Set((rep.violations ?? []).map((x: any) => x.code))].sort(), violations: v, partial: rep.partial };
 }
 
