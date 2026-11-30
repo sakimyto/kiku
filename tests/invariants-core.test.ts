@@ -337,7 +337,7 @@ describe("contract.ts invariants", () => {
   test("K5 checker rejects a hash over key-sorted JSON of the compiled contract", async () => {
     const sorted = (v: unknown): unknown =>
       Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted((v as Record<string, unknown>)[k])])) : v;
-    await expect(forAllAsync(k5Gen, k5Holds((c) => JSON.stringify(sorted([c.visual.themes.toSorted(), c.visual.surfaces, c.visual.inks, c.visual.borders]))), { runs: 60 })).rejects.toThrow();
+    await expect(forAllAsync(k5Gen, k5Holds((c) => JSON.stringify(sorted([[...c.visual.themes].sort(), c.visual.surfaces, c.visual.inks, c.visual.borders]))), { runs: 60 })).rejects.toThrow();
   });
   // K5b: without a "light" entry the missing light value is filled from the first-listed entry
   // (`entries["light"] ?? Object.values(entries)[0]`, contract.ts:852), so key order changes the compiled contract,

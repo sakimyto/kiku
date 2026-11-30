@@ -498,7 +498,7 @@ bugTest(
             const r = exactRatio(c, { r: 255, g: 255, b: 255 });
             if (r >= 4.495 && r < 4.5) cases.push([`#${[c.r, c.g, c.b].map((x) => x.toString(16).padStart(2, "0")).join("")}`, "#ffffff"]);
           }
-          return [...cases, ["#898cb8", "#3e2217"]];
+          return [...cases, ["#898cb8", "#3e2217"] as [string, string]];
         },
         shrink: singles,
       },
