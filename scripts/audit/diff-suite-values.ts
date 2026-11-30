@@ -325,7 +325,7 @@ async function contractSuite(env: Env, trees: { old: Tree; new: Tree }): Promise
     const pal = t.idx.generateAccessiblePalette({ brand, minNormalContrast: 7 });
     const c = await t.idx.parseContractBoundary({ contractInput: { ...pal.contractInput, contrast: { normalTextMin: 7, largeTextMin: 4.5 } } });
     const audit = t.idx.auditContractMatrix(c);
-    return { failingRoles: audit.failingRoles, secondary: pal.inks?.secondary, checks: pal.contrastChecks.filter((x: any) => /secondary|muted/.test(x.ink)).map((x: any) => [x.theme, x.surface, x.ink, x.ratio, x.passed]) };
+    return { failingRoles: audit.failingRoles, secondary: pal.inks?.secondary, checks: pal.contrastChecks.filter((x: any) => /secondary|muted/.test(x.ink)).map((x: any) => ({ theme: x.theme, surface: x.surface, ink: x.ink, ratio: x.ratio, passed: x.passed })) };
   } });
   cases.push({ exp: "createKiku", label: "createKiku no contract", input: null, run: (t) => { const k = t.idx.createKiku(); return [k("button"), k("button", { variant: "primary" }, "p-2")]; } });
   cases.push({ exp: "defineContract", label: "defineContract identity", input: null, run: (t) => { const x = { roles: { a: { base: ["p-2"] } } }; return { same: t.idx.defineContract(x) === x, v: t.idx.defineContract(x) }; } });

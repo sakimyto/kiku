@@ -248,7 +248,7 @@ export const HASH_PAIRS = new Map<string, string>();
 export const SCRIPT_PAIRS: [string, string][] = [];
 /** Functions of the new tree a predicate may call to check that a new value agrees with the new tree's own
  * output for a canonical spelling of the same input. differential.ts fills it in. */
-export const ORACLE: { parseNew?: (css: string) => unknown } = {};
+export const ORACLE: { parseNew?: (css: string) => unknown; sortOld?: (classes: string) => string; sortNew?: (classes: string) => string } = {};
 const CONTRACT_CACHE = new Map<string, Promise<any>>();
 const HASH_BY_SPEC = new Map<string, { old?: string; new?: string }>();
 

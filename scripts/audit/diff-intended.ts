@@ -7,6 +7,10 @@
 // suites. Run one fix at a time with --intended <ids> (scripts/audit/staged-differential.ts) so a
 // difference caused by one fix cannot be explained by another fix's predicate.
 //
+// Known to be loose: a solver result may move by 2 per colour channel or 0.02 per coordinate without the predicate
+// re-solving it, a palette ink is checked for direction and not for amount, and the sort predicate asks the two trees'
+// own sorters about each swapped pair, so it cannot see a fault inside the new sorter (BUG-10 and BUG-11 test that).
+//
 // `hash-canonical` (the key-sorted contractHash of af4260c) and `hash-canonical-revert` (its revert) are off unless
 // --intended names them. After the revert a contract hashes as it did on d0333f1, so a hash may differ from the
 // baseline only next to an explained change of the contract's content. The staged run names each one for its own step.
@@ -65,19 +69,23 @@ function isFloorOfRound(o: number, n: number): boolean {
   return d > 1e-9 && d <= 0.01 + 1e-9 && near(Math.round(n * 100), n * 100);
 }
 
-function numbersIn(s: string): string[] { return s.match(/\d+\.\d+|\d+/g) ?? []; }
+/** A number in `s` at `at` is a contrast ratio: written as "4.49:1", or named ratio or contrast just before it. */
+function inRatioContext(s: string, at: number, len: number): boolean {
+  return s.startsWith(":1", at + len) || /ratio|contrast/i.test(s.slice(Math.max(0, at - 24), at));
+}
 
-/** Two strings equal except for decimal numbers where each pair is a round->floor step. */
+/** Two strings equal except for decimal numbers, each a round->floor step of a number that is a contrast ratio. */
 function stringIsFloorStep(o: string, n: string): boolean {
   const re = /\d+\.\d+|\d+/g;
   if (o.replace(re, "#") !== n.replace(re, "#")) return false;
-  const a = numbersIn(o), b = numbersIn(n);
+  const a = [...o.matchAll(re)], b = [...n.matchAll(re)];
   let changed = 0;
   for (let i = 0; i < a.length; i++) {
-    if (a[i] === b[i]) continue;
-    const x = Number(a[i]), y = Number(b[i]);
-    if (a[i]!.includes(".") || b[i]!.includes(".")) { if (!isFloorOfRound(x, y)) return false; changed++; }
-    else return false;
+    const x = a[i]![0], y = b[i]![0];
+    if (x === y) continue;
+    if (!x.includes(".") && !y.includes(".")) return false;
+    if (!isFloorOfRound(Number(x), Number(y)) || !inRatioContext(n, b[i]!.index, y.length)) return false;
+    changed++;
   }
   return changed > 0;
 }
@@ -119,6 +127,13 @@ export function sortChangeExplainsPair(x: string, y: string): boolean {
   const sx = vx.join(":"), sy = vy.join(":");
   if (sx !== sy) return sx !== "" && sy !== "" && differs(sx, sy);
   return differs(x, y);
+}
+
+/** The two trees' own sorters, each given only these two tokens, order them as observed: old puts `x` first, new puts `y` first. */
+function sortersSwap(x: string, y: string): boolean {
+  if (!ORACLE.sortOld || !ORACLE.sortNew) return false;
+  const first = (sort: (classes: string) => string) => { try { return sort(`${x} ${y}`).trim().split(/\s+/)[0]; } catch { return undefined; } };
+  return first(ORACLE.sortOld) === x && first(ORACLE.sortNew) === y;
 }
 
 /** Split into class-ish tokens and separators (whitespace, and quote/brace characters outside [...]).
@@ -164,7 +179,7 @@ export function isSortReorder(o: string, n: string): boolean {
     if (wa.some((t) => /[<>=()]/.test(t.replace(/\[[^\]]*\]/g, "")))) return false;
     const posB = new Map(wb.map((t, k) => [t, k]));
     for (let p = 0; p < wa.length; p++) for (let q = p + 1; q < wa.length; q++) {
-      if (posB.get(wa[p]!)! > posB.get(wa[q]!)! && !sortChangeExplainsPair(wa[p]!, wa[q]!)) return false;
+      if (posB.get(wa[p]!)! > posB.get(wa[q]!)! && !(sortChangeExplainsPair(wa[p]!, wa[q]!) && sortersSwap(wa[p]!, wa[q]!))) return false;
     }
     changed = true;
     i = j;
@@ -353,20 +368,33 @@ function hexDelta(a: string, b: string): number {
   return Math.max(...x.map((v, i) => Math.abs(v - y[i]!)));
 }
 
-/** Strings equal except hex colours within 2 per channel and decimals within 0.02 (a contrast re-solve). */
+/** Strings equal except colours within 2 per channel (hex, or the numbers inside rgb()/hsl()/oklch()) and bare decimals
+ * within 0.02, which is what a contrast re-solve moves. A bare integer (a spacing step, a count) may not change. */
 function isSolverStep(o: string, n: string): boolean {
-  const re = /#[0-9a-fA-F]{6}\b|-?\d+\.\d+|-?\d+/g;
+  const re = /#[0-9a-fA-F]{6}\b|(?:rgba?|hsla?|oklch)\([^)]*\)|-?\d+\.\d+|-?\d+/g;
   if (o.replace(re, "#") !== n.replace(re, "#")) return false;
   const a = o.match(re) ?? [], b = n.match(re) ?? [];
+  const nums = (t: string) => t.match(/-?\d+\.\d+|-?\d+/g) ?? [];
   let changed = false;
   for (let i = 0; i < a.length; i++) {
-    if (a[i] === b[i]) continue;
+    const x = a[i]!, y = b[i]!;
+    if (x === y) continue;
     changed = true;
-    if (a[i]!.startsWith("#") && b[i]!.startsWith("#")) { if (hexDelta(a[i]!, b[i]!) > 2) return false; }
-    else if (Math.abs(Number(a[i]) - Number(b[i])) > (a[i]!.includes(".") ? 0.02 : 2)) return false;
+    if (x.startsWith("#") && y.startsWith("#")) { if (hexDelta(x, y) > 2) return false; continue; }
+    if (/^[a-z]+\(/.test(x) && /^[a-z]+\(/.test(y)) {
+      const p = nums(x), q = nums(y);
+      if (x.replace(/-?\d+\.\d+|-?\d+/g, "#") !== y.replace(/-?\d+\.\d+|-?\d+/g, "#")) return false;
+      if (p.some((v, k) => Math.abs(Number(v) - Number(q[k])) > (v.includes(".") || q[k]!.includes(".") ? 0.02 : 2))) return false;
+      continue;
+    }
+    if (!x.includes(".") && !y.includes(".")) return false;
+    if (Math.abs(Number(x) - Number(y)) > 0.02) return false;
   }
   return changed;
 }
+
+/** Number leaves a contrast re-solve can move: a colour channel, an OKLCH coordinate, a ratio. */
+const SOLVED_NUMBER = /(\.(r|g|b|l|c|h)|\.oklch\[\d\]|[rR]atio)$/;
 
 const LEAF_PREDS: [IntendedId, LeafPred][] = [
   // the case runs the check twice: without cwd, which used to throw, and with cwd = process.cwd(). The fix is
@@ -386,7 +414,8 @@ const LEAF_PREDS: [IntendedId, LeafPred][] = [
   }],
   ["sort-order", (_c, d) => typeof d.old === "string" && typeof d.new === "string" && isSortReorder(substituteHashes(d.old), d.new)],
   ["contrast-floor", (_c, d) => {
-    if (typeof d.old === "number" && typeof d.new === "number") return /ratio|contrast|actual|min/i.test(d.path) && isFloorOfRound(d.old, d.new);
+    // a reported ratio, not a threshold: a path that ends in a minimum or a required value is never one
+    if (typeof d.old === "number" && typeof d.new === "number") return /(ratio|actual|contrast)$/i.test(d.path) && isFloorOfRound(d.old, d.new);
     if (typeof d.old === "string" && typeof d.new === "string") return stringIsFloorStep(substituteHashes(d.old), d.new);
     return false;
   }],
@@ -398,7 +427,7 @@ const LEAF_PREDS: [IntendedId, LeafPred][] = [
   }],
   ["contrast-floor", (c, d) => {
     if (!SOLVERS.has(c.exp)) return false;
-    if (typeof d.old === "number" && typeof d.new === "number") return Math.abs(d.old - d.new) <= (/\.(r|g|b)$/.test(d.path) ? 2 : /ratio$/.test(d.path) ? 0.1 : 0.02);
+    if (typeof d.old === "number" && typeof d.new === "number") return SOLVED_NUMBER.test(d.path) && Math.abs(d.old - d.new) <= (/\.(r|g|b)$/.test(d.path) ? 2 : /[rR]atio$/.test(d.path) ? 0.1 : 0.02);
     return typeof d.old === "string" && typeof d.new === "string" && isSolverStep(substituteHashes(d.old), d.new);
   }],
 ];

@@ -66,6 +66,8 @@ const oldT = await loadTree(BASE, "old");
 const newT = await loadTree(ROOT, "new");
 
 ORACLE.parseNew = (css) => normalize(newT.idx.parseCssColor(css));
+ORACLE.sortOld = (classes) => oldT.idx.sortKikuClasses(classes);
+ORACLE.sortNew = (classes) => newT.idx.sortKikuClasses(classes);
 
 // When the two trees embed different custom-elements scripts (a staged step across a withdrawn refactor), the
 // elements-script class can swap one text for the other. On the current tree the scripts are equal.
@@ -305,6 +307,16 @@ if (SELF_CHECK) {
     ["a class jumping over another group", on("sortKikuClasses", "Pflex hover:flex", "Pflex hover:flex", "hover:flex Pflex"), "unexplained"],
     ["palette ink losing contrast", on("generateAccessiblePalette", { brand: "#3366ff", minNormalContrast: 7.5 }, { inks: { secondary: { light: "#111111" } } }, { inks: { secondary: { light: "#ffffff" } } }), "unexplained"],
     ["palette ink gaining contrast", on("generateAccessiblePalette", { brand: "#3366ff", minNormalContrast: 7.5 }, { inks: { secondary: { light: "#434a44" } } }, { inks: { secondary: { light: "#434944" } } }), "intended"],
+  );
+  // a third review's pairs
+  unit.push(
+    ["light: jumping over hover:", on("formatSourceClasses", "x", { out: "hover:text-sm light:bg-white" }, { out: "light:bg-white hover:text-sm" }), "unexplained"],
+    ["light: moving behind an unknown variant", on("formatSourceClasses", "x", { out: "light:bg-white zzz:text-sm" }, { out: "zzz:text-sm light:bg-white" }), "intended"],
+    ["a CSS length one step lower", on("emitContractCss", "x", { css: ".a{width:10.50px}" }, { css: ".a{width:10.49px}" }), "unexplained"],
+    ["a ratio in a message one step lower", on("runStaticCheck", "x", { message: "Contrast ratio 4.50:1 for text-ink on bg-card" }, { message: "Contrast ratio 4.49:1 for text-ink on bg-card" }), "intended"],
+    ["a threshold one step lower", on("auditContractMatrix", "x", { contrast: { normalTextMin: 4.5 } }, { contrast: { normalTextMin: 4.49 } }), "unexplained"],
+    ["a palette count moving", on("generateAccessiblePalette", { brand: "#3366ff" }, { count: 4 }, { count: 4.02 }), "unexplained"],
+    ["a spacing step moving in solver text", on("scaffoldProject", "x", { text: "px-4 gap-2 #336699" }, { text: "px-6 gap-4 #316799" }), "unexplained"],
   );
   {
     const c: Case = { exp: "parseCssColor", label: "self-check classifier", input: "rgb(-10, 128, 0)", run: () => null };
