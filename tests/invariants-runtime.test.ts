@@ -20,7 +20,7 @@ import {
 } from "../src/primitives.ts";
 import { createThemeController, getThemeInitScript } from "../src/theme.ts";
 import {
-  chromiumAlphaString, enumerateAlphaParse, enumerateCompositeContrast, enumerateLuminance, PROBE_COLOR_END, PROBE_COLOR_START, roundedProbeContrast,
+  chromiumAlphaString, enumerateAlphaParse, enumerateCompositeContrast, enumerateLuminance, probeColorSource, roundedProbeContrast,
   sliceProbeColorFns,
 } from "../scripts/audit/invariants-runtime.ts";
 
@@ -71,16 +71,19 @@ async function forAllAsync<T>(arb: Arb<T>, predicate: (val: T) => Promise<boolea
 describe("probe colour parity with color.ts", () => {
   const probe = sliceProbeColorFns();
 
-  // INV-PARITY-LUM, exhaustive: 2^24 colours, bit-identical luminance. chLum(v) and SRGB_LUT[v] evaluate the same expression on
-  // the same double v/255; lum() and relativeLuminance() sum the same three products in the same order. Bit-identical luminance
-  // then gives bit-identical ratios for opaque fg: (max+0.05)/(min+0.05) equals the l1>l2 ternary on both branches (equal
-  // inputs give 1 on both), and both floor with the same (r + 1e-12) * 100 rule (browser-probe.ts:55, color.ts:35).
+  // INV-PARITY-LUM, exhaustive: 2^24 colours, bit-identical luminance. The probe's luminance (browser-probe.ts:97-103) and
+  // srgbChannelToLinear + relativeLuminance (color.ts:7-26) evaluate the same expression on the same double v/255 (the clamp in
+  // color.ts is the identity on 0..255) and sum the same three products in the same order. Bit-identical luminance then gives
+  // bit-identical ratios for opaque fg: both take Math.max/Math.min of the two luminances and floor with the same
+  // (r + 1e-12) * 100 rule (browser-probe.ts:105-112, color.ts:28-36).
   test("INV-PARITY-LUM exhaustive over 16,777,216 sRGB colours", () => {
     expect(enumerateLuminance(probe)).toEqual({ domain: 16_777_216, mismatches: 0, first: null });
   }, 30_000);
 
   test("INV-PARITY-LUM checker rejects a probe with one wrong coefficient (mutant)", () => {
-    const mutant = sliceProbeColorFns(BROWSER_PROBE_SCRIPT.replace("0.7152 * chLum(c.g)", "0.7153 * chLum(c.g)"));
+    const src = BROWSER_PROBE_SCRIPT.replace("0.7152 * ch[1]", "0.7153 * ch[1]");
+    expect(src).not.toBe(BROWSER_PROBE_SCRIPT);
+    const mutant = sliceProbeColorFns(src);
     expect(enumerateLuminance(mutant).mismatches).toBeGreaterThan(0);
   }, 30_000);
 
@@ -98,11 +101,11 @@ describe("probe colour parity with color.ts", () => {
     }, { runs: 20_000, label: "parse-rgb" });
   });
 
-  // INV-PARITY-CONTRAST-ALPHA, counterexample. The probe composites without rounding (browser-probe.ts:45-50); color.ts rounds
-  // each composited channel (color.ts:51-53). Full enumeration (script, "composite"): 16,646,144 grey triples, 8,457,472 ratio
+  // INV-PARITY-CONTRAST-ALPHA, counterexample. The probe composites without rounding (browser-probe.ts:86-95); color.ts rounds
+  // each composited channel (color.ts:38-45). Full enumeration (script, "composite"): 16,646,144 grey triples, 8,457,472 ratio
   // mismatches, 8,675 verdict flips at 4.5 and 14,026 at 3.0. With color.ts rounding applied to the probe composite the
   // mismatch count is 0 ("compositeRounded"), so rounding is the only cause. Not covered: the probe's effective background is
-  // itself an unrounded composite of translucent layers (browser-probe.ts:118-119), so real backgrounds can be fractional.
+  // itself an unrounded composite of translucent layers (browser-probe.ts:179-202), so real backgrounds can be fractional.
   failing("INV-PARITY-CONTRAST-ALPHA: translucent text gets the same floored ratio from both copies", () => {
     const fg = { r: 254, g: 254, b: 254, a: 0.45 }, bg = { r: 16, g: 16, b: 16, a: 1 };
     // observed: probe 4.5 (passes AA), color.ts 4.49 (fails AA)
@@ -215,27 +218,29 @@ describe("theme controller and init script", () => {
 
   test("INV-THEME-INIT-EQ checker rejects an init script with the colour scheme inverted (mutant)", () => {
     const s = "class", base = "light";
-    const mutant = getThemeInitScript({ strategy: s, baseTheme: base }).replace('e.style.colorScheme=r==="dark"?"dark":"light"', 'e.style.colorScheme=r==="dark"?"light":"dark"');
+    const original = getThemeInitScript({ strategy: s, baseTheme: base });
+    const mutant = original.replace('e.style.colorScheme=r==="dark"?"dark":"light"', 'e.style.colorScheme=r==="dark"?"light":"dark"');
+    expect(mutant).not.toBe(original);
     const r = initVsController(null, "system", s, base, true, mutant);
     expect(r.init).not.toBe(r.controller);
   });
 
-  // Counterexample: theme.ts:85 uses `??` (keeps ""), the init script uses `||` (theme.ts:134, "" falls back to the default).
+  // Counterexample: theme.ts:135 uses `??` (keeps ""), the init script uses `||` (theme.ts:238/240, "" falls back to the default).
   failing("INV-THEME-INIT-EQ: a stored empty string gives the same state from both paths", () => {
     const r = initVsController("", "system", "class", "light", false);
     // observed: init {"cls":[],"dataTheme":null,"colorScheme":"light"}, controller {"cls":["theme-"],"dataTheme":"","colorScheme":"light"}
     expect(r.controller).toBe(r.init);
   });
 
-  // Counterexample (flash on load): when getItem throws, the init script's single try (theme.ts:134) applies nothing, while
-  // safeStorage (theme.ts:37-43) catches and the controller applies the default. With prefers-dark the page paints light first.
+  // Counterexample (flash on load): when getItem throws, the init script's single try (theme.ts:238/240) applies nothing, while
+  // readStoredTheme (theme.ts:42-49) catches and the controller applies the default. With prefers-dark the page paints light first.
   failing("INV-THEME-INIT-EQ: with getItem denied, init script and controller leave the same state", () => {
     const r = initVsController(null, "system", "class", "light", true, undefined, "getItem-throws");
     // observed: init {"cls":[],"dataTheme":null,"colorScheme":""}, controller {"cls":["dark"],"dataTheme":null,"colorScheme":"dark"}
     expect(r.init).toBe(r.controller);
   });
 
-  // Counterexample: theme.ts:38 evaluates `typeof localStorage` outside the try. In a sandboxed iframe or with storage blocked,
+  // Counterexample: theme.ts:43 (and :52) evaluates `typeof localStorage` outside the try. In a sandboxed iframe or with storage blocked,
   // reading the localStorage accessor throws SecurityError (measured in Chromium in the browser block below).
   failing("INV-THEME-NO-THROW: createThemeController never throws when storage access is denied", () => {
     const env = makeEnv(null, false, "accessor-throws");
@@ -280,7 +285,7 @@ describe("theme controller and init script", () => {
     expect(() => forAll(opArb, (x) => runOps(x, true), { runs: 400, label: "theme-history-mutant" })).toThrow(/minimal counterexample/);
   });
 
-  // Counterexample: theme.ts:101 drops storage events whose key is not storageKey, including key null from localStorage.clear().
+  // Counterexample: theme.ts:173 drops storage events whose key is not storageKey, including key null from localStorage.clear().
   failing("INV-THEME-STORAGE-SYNC: after another tab clears storage, getTheme() equals storage ?? default", () => {
     const env = makeEnv("dark", false);
     const theme = withThemeGlobals(env, () => {
@@ -401,13 +406,13 @@ describe("primitive attribute builders", () => {
     expect(ariaViolations(broken)).toContain("dialog.trigger: aria-controls -> d-pane not returned by the builder");
   });
 
-  // Counterexample: accordionAttrs().panel sets aria-labelledby but no role (primitives.ts:75-78), so as a <div> it is role
+  // Counterexample: accordionAttrs().panel sets aria-labelledby but no role (primitives.ts:174-180), so as a <div> it is role
   // generic, where ARIA 1.2 prohibits naming. tabsAttrs().panel sets role=tabpanel and passes. Holds unless the host is <section>.
   failing("INV-PRIM-ARIA: accordion panel carries only ARIA its role allows", () => {
     expect(ariaViolations(outs).filter(isAccordionPanelNaming)).toEqual([]);
   });
 
-  // Counterexample: comboboxAttrs option ids replace every char outside [a-zA-Z0-9_-] with "-" (primitives.ts:150), so distinct
+  // Counterexample: comboboxAttrs option ids replace every char outside [a-zA-Z0-9_-] with "-" (primitives.ts:381), so distinct
   // values can share an id and aria-activedescendant then names the wrong option. Generator: value pairs from ASCII + kana/kanji.
   failing("INV-PRIM-COMBO-ID: distinct option values get distinct ids", () => {
     const c = comboboxAttrs({ id: "c" });
@@ -435,7 +440,7 @@ describe("primitive attribute builders", () => {
     expect(outs.flatMap((o) => o.parts).some((p) => !adaptersAgree(p.attrs, toHtmlAttrs, dropHidden))).toBe(true);
   });
   // Counterexample outside the builders' own output: an aria state passed as boolean false is dropped by toHtmlAttrs
-  // (primitives.ts:174) but rendered as "false" by React (primitives.ts:183). aria-expanded absent means "not expandable",
+  // (primitives.ts:463) but rendered as "false" by React (primitives.ts:482). aria-expanded absent means "not expandable",
   // "false" means "collapsed".
   failing("INV-PRIM-ADAPTERS: caller props with boolean aria states render the same through both adapters", () => {
     expect(toHtmlAttrs({ "aria-expanded": false })).toEqual({ "aria-expanded": "false" }); // observed: {}
@@ -486,13 +491,13 @@ afterAll(async () => {
 // ===========================================================================
 // 4. Browser probe in Chromium
 // ===========================================================================
-interface SweepBox { id: string; x: number; y: number; w: number; h: number; lines: 1 | 2; parent: string | null; group: "base" | "L1" | "IG"; own: boolean; ariaHidden: boolean; noPointer: boolean }
-interface SweepCase { boxes: SweepBox[] }
+interface OverlapBox { id: string; x: number; y: number; w: number; h: number; lines: 1 | 2; parent: string | null; group: "base" | "L1" | "IG"; own: boolean; ariaHidden: boolean; noPointer: boolean }
+interface OverlapCase { boxes: OverlapBox[] }
 type MRect = { left: number; top: number; right: number; bottom: number; width: number; height: number };
 
-const sweepArb: Arb<SweepCase> = {
+const overlapArb: Arb<OverlapCase> = {
   gen: (r) => {
-    const boxes: SweepBox[] = [];
+    const boxes: OverlapBox[] = [];
     const n = r.int(4, 12);
     for (let i = 0; i < n; i++) {
       // integer grid, small extents: top ties, the `area <= 4` edge and the `<= 0.05` ratio edge all occur
@@ -506,9 +511,9 @@ const sweepArb: Arb<SweepCase> = {
     return { boxes };
   },
 };
-function sweepHtml(c: SweepCase): string {
+function overlapHtml(c: OverlapCase): string {
   const kids = (pid: string | null, group: string) => c.boxes.filter((b) => b.parent === pid && (pid !== null || b.group === group));
-  const box = (b: SweepBox): string => {
+  const box = (b: OverlapBox): string => {
     const p = b.parent ? c.boxes.find((x) => x.id === b.parent)! : null;
     const left = b.x - (p ? p.x : 0), top = b.y - (p ? p.y : 0), H = b.h * b.lines;
     const style = `left:${left}px;top:${top}px;width:${b.w}px;height:${H}px;font:40px/${b.h}px monospace;${b.own ? "z-index:2;" : ""}${b.noPointer ? "pointer-events:none;" : ""}`;
@@ -519,11 +524,11 @@ function sweepHtml(c: SweepCase): string {
     `<div id="L1" style="position:absolute;left:0;top:0;z-index:1">${kids(null, "L1").map(box).join("")}</div>` +
     `<div id="IG" data-kiku-ignore style="position:absolute;left:0;top:0">${kids(null, "IG").map(box).join("")}</div>`;
 }
-const ancestors = (c: SweepCase, id: string): SweepBox[] => { const out: SweepBox[] = []; for (let b = c.boxes.find((x) => x.id === id)!; b.parent; ) { b = c.boxes.find((x) => x.id === b.parent)!; out.push(b); } return out; };
-/** Model of layerBucket (browser-probe.ts:160): own z-index, then the nearest positioned-with-z-index ancestor, then "base". */
-const bucketOf = (c: SweepCase, b: SweepBox) => { for (const x of [b, ...ancestors(c, b.id)]) if (x.own) return "#" + x.id; return b.group === "L1" ? "#L1" : "base"; };
-/** d0333f1 overlap loop and rectIntersectionArea, ported verbatim apart from the element model. */
-function bruteForceOverlaps(c: SweepCase, measured: { id: string; rects: MRect[] }[], ratioMin = 0.05): [string, string][] {
+const ancestors = (c: OverlapCase, id: string): OverlapBox[] => { const out: OverlapBox[] = []; for (let b = c.boxes.find((x) => x.id === id)!; b.parent; ) { b = c.boxes.find((x) => x.id === b.parent)!; out.push(b); } return out; };
+/** Model of layerBucket (browser-probe.ts:245-260) for the generated boxes: own z-index > 0, then the nearest ancestor with one, then "base". */
+const bucketOf = (c: OverlapCase, b: OverlapBox) => { for (const x of [b, ...ancestors(c, b.id)]) if (x.own) return "#" + x.id; return b.group === "L1" ? "#L1" : "base"; };
+/** Reference for the overlap rule (browser-probe.ts:239-243, 595-623) over the generated box model. Returns [target, collidesWith]. */
+function bruteForceOverlaps(c: OverlapCase, measured: { id: string; rects: MRect[] }[], ratioMin = 0.05): [string, string][] {
   const tb: { id: string; rect: MRect; bucket: string }[] = [];
   for (const m of measured) {
     const b = c.boxes.find((x) => x.id === m.id)!, chain = [b, ...ancestors(c, b.id)];
@@ -548,12 +553,12 @@ function bruteForceOverlaps(c: SweepCase, measured: { id: string; rects: MRect[]
 const unordered = (ps: [string, string][]) => ps.map(([a, b]) => (a < b ? `${a}|${b}` : `${b}|${a}`)).sort();
 const ordered = (ps: [string, string][]) => ps.map(([a, b]) => `${a}<${b}`).sort();
 
-const SWEEP_SKELETON = `<!doctype html><html><head><style>body{margin:0}.b{position:absolute;overflow:hidden;white-space:nowrap;color:#000}</style></head><body></body></html>`;
-async function runSweepCase(c: SweepCase) {
+const OVERLAP_SKELETON = `<!doctype html><html><head><style>body{margin:0}.b{position:absolute;overflow:hidden;white-space:nowrap;color:#000}</style></head><body></body></html>`;
+async function runOverlapCase(c: OverlapCase) {
   return page.evaluate((markup) => {
     document.body.innerHTML = markup;
     const measured = Array.from(document.querySelectorAll<HTMLElement>(".b")).map((el) => {
-      // same rect rule as getDirectTextRects (browser-probe.ts:125-143) for an overflow:hidden box
+      // same rect rule as getDirectTextRects (browser-probe.ts:204-237) for an overflow:hidden box
       const box = el.getBoundingClientRect(), rects: { left: number; top: number; right: number; bottom: number; width: number; height: number }[] = [];
       for (const node of Array.from(el.childNodes)) {
         if (node.nodeType !== 3 || !node.textContent?.trim()) continue;
@@ -570,7 +575,7 @@ async function runSweepCase(c: SweepCase) {
     const r2 = window.__kikuProbe.scanGeometry({});
     const pairs = r1.findings.filter((f) => f.code === "ELEMENT_OVERLAP").map((f) => [f.target.selector.slice(1), String(f.measured["collidesWith"]).slice(1)]);
     return { measured, pairs: pairs as [string, string][], idempotent: JSON.stringify(r1) === JSON.stringify(r2), domUnchanged: document.body.innerHTML === before };
-  }, sweepHtml(c));
+  }, overlapHtml(c));
 }
 async function installProbe(script = BROWSER_PROBE_SCRIPT) {
   await page.evaluate(() => { delete (window as { __kikuProbe?: unknown }).__kikuProbe; });
@@ -578,65 +583,67 @@ async function installProbe(script = BROWSER_PROBE_SCRIPT) {
 }
 
 describe("browser probe", () => {
-  beforeAll(async () => { await load(SWEEP_SKELETON); await installProbe(); }, 30_000);
+  beforeAll(async () => { await load(OVERLAP_SKELETON); await installProbe(); }, 30_000);
 
-  // INV-SWEEPLINE-EQUIV. Deductive part (browser-probe.ts:328-348 vs d0333f1:596-621): textBoxes is sorted by rect.top, so for
-  // i < j, br.top >= ar.top. Text rects have height > 1 (line 138). If br.top < ar.bottom the vertical overlap is
-  // min(ar.bottom, br.bottom) - br.top > 0, so `area` equals the old rectIntersectionArea and the remaining filters (same el,
-  // bucket, contains, area <= 4, minArea, ratio <= 0.05) are the old ones, each symmetric in a and b. If br.top >= ar.bottom,
-  // every later box has top >= ar.bottom, so its old area is 0 and the old loop skipped it at `area <= 4`; breaking loses nothing.
-  // Each unordered pair is visited exactly once in both loops, so the pair multisets are equal. The 20% in
-  // docs/invariants-and-proofs.md is wrong: both loops use 5% (the mutant below shows 20% is rejected).
-  // Tested part: 60 seeded pages of absolutely positioned boxes with known rects, compared against the ported old loop.
-  // Generator covers: top ties, 4px-area and 5%-ratio edges, z-index layers, own stacking, pointer-events:none, aria-hidden,
-  // data-kiku-ignore, nesting, two-line boxes. Not covered: fractional coordinates, transforms, fixed/sticky, dialogs.
-  test("INV-SWEEPLINE-EQUIV tested: probe overlap pairs equal the d0333f1 brute force (60 pages), and INV-PROBE-SCAN-IDEMPOTENT", async () => {
+  // INV-OVERLAP-MODEL, tested. scanGeometry pairs every two collected text rects in document order (browser-probe.ts:595-622)
+  // and reports a pair when the elements differ, neither contains the other, both share a layerBucket (browser-probe.ts:245-260),
+  // the intersection is > 4 px^2 and its ratio to the smaller rect is > 0.05. The target is the later element in document order
+  // and collidesWith the earlier one. Rects come only from elements outside [data-kiku-ignore] and [aria-hidden="true"] whose
+  // computed pointer-events is not none (browser-probe.ts:371-383, 551-556). The reference below applies that rule to the
+  // generated box model, not to the DOM, and is compared with target/collidesWith order kept. 60 seeded pages (seed 0x5eed1).
+  // Generator covers: top ties, the 4 px^2 and 5% edges, z-index layers, own stacking, pointer-events:none, aria-hidden,
+  // data-kiku-ignore, nesting, two-line boxes. Not covered: fractional coordinates, transforms, fixed/sticky and the other
+  // layerBucket roots (dialog, popover, [data-slot=panel]), inputs. Threshold: docs/invariants-and-proofs.md:188 states
+  // `area >= 20%` of the smaller box; the code uses a ratio > 5% (browser-probe.ts:607), and a 20% reference is rejected below.
+  test("INV-OVERLAP-MODEL tested: probe overlap pairs, in order, equal the model of the overlap rule (60 pages), and INV-PROBE-SCAN-IDEMPOTENT", async () => {
     let pairsSeen = 0;
-    const runs = await forAllAsync(sweepArb, async (c) => {
-      const r = await runSweepCase(c);
+    const runs = await forAllAsync(overlapArb, async (c) => {
+      const r = await runOverlapCase(c);
       // precondition: the rects the reference uses are the boxes we placed (single-line boxes)
       for (const b of c.boxes) if (b.lines === 1) {
         const m = r.measured.find((x) => x.id === b.id)!;
         expect(m.rects).toEqual([{ left: b.x, top: b.y, right: b.x + b.w, bottom: b.y + b.h, width: b.w, height: b.h }]);
       }
       pairsSeen += r.pairs.length;
-      expect(unordered(r.pairs)).toEqual(unordered(bruteForceOverlaps(c, r.measured)));
+      expect(ordered(r.pairs)).toEqual(ordered(bruteForceOverlaps(c, r.measured)));
       expect(r.idempotent).toBe(true);
       expect(r.domUnchanged).toBe(true);
-    }, { runs: 60, seed: 0x5eed1, label: "sweep" });
+    }, { runs: 60, seed: 0x5eed1, label: "overlap" });
     expect(runs).toBe(60);
     expect(pairsSeen).toBeGreaterThan(30); // the generator actually produces overlaps
   }, 60_000);
 
-  test("INV-SWEEPLINE-EQUIV checker rejects a 20% reference (the documented threshold) and a probe with a wrong break (mutants)", async () => {
+  test("INV-OVERLAP-MODEL checker rejects a 20% reference (the documented threshold), a 20% probe and a probe with swapped orientation (mutants)", async () => {
+    const differs = (c: OverlapCase, r: Awaited<ReturnType<typeof runOverlapCase>>, ratio = 0.05) => JSON.stringify(ordered(r.pairs)) !== JSON.stringify(ordered(bruteForceOverlaps(c, r.measured, ratio)));
     let rejected20 = false;
-    for (let seed = 1; seed <= 40 && !rejected20; seed++) {
-      const c = sweepArb.gen(new Rng(seed)), r = await runSweepCase(c);
-      rejected20 = JSON.stringify(unordered(r.pairs)) !== JSON.stringify(unordered(bruteForceOverlaps(c, r.measured, 0.2)));
-    }
+    for (let seed = 1; seed <= 40 && !rejected20; seed++) { const c = overlapArb.gen(new Rng(seed)); rejected20 = differs(c, await runOverlapCase(c), 0.2); }
     expect(rejected20).toBe(true);
-    const broken = BROWSER_PROBE_SCRIPT.replace("if (br.top >= ar.bottom) break;", "if (br.top > ar.top) break;");
-    expect(broken).not.toBe(BROWSER_PROBE_SCRIPT);
-    await installProbe(broken);
-    let rejectedBreak = false;
-    try {
-      for (let seed = 1; seed <= 40 && !rejectedBreak; seed++) {
-        const c = sweepArb.gen(new Rng(seed)), r = await runSweepCase(c);
-        rejectedBreak = JSON.stringify(unordered(r.pairs)) !== JSON.stringify(unordered(bruteForceOverlaps(c, r.measured)));
-      }
-    } finally { await installProbe(); }
-    expect(rejectedBreak).toBe(true);
-  }, 60_000);
+    const mutants = [
+      BROWSER_PROBE_SCRIPT.replace("area / minArea <= 0.05) continue;", "area / minArea <= 0.2) continue;"),
+      BROWSER_PROBE_SCRIPT.replace("collidesWith: buildSelector(a.el),", "collidesWith: buildSelector(b.el),"),
+    ];
+    for (const broken of mutants) {
+      expect(broken).not.toBe(BROWSER_PROBE_SCRIPT);
+      await installProbe(broken);
+      let rejected = false;
+      try {
+        for (let seed = 1; seed <= 40 && !rejected; seed++) { const c = overlapArb.gen(new Rng(seed)); rejected = differs(c, await runOverlapCase(c)); }
+      } finally { await installProbe(); }
+      expect(rejected).toBe(true);
+    }
+  }, 90_000);
 
-  // Counterexample to "same findings as d0333f1": the old loop reported the later box in document order as target; the sweep
-  // reports the later box in top order. Same pairs, swapped target/collidesWith, so the violation id (code|selector|viewport) changes.
-  failing("INV-SWEEPLINE-ORIENTATION: target/collidesWith orientation matches d0333f1", async () => {
-    const c: SweepCase = { boxes: [
+  // INV-OVERLAP-ORIENTATION: the target is the later element in document order, whatever the vertical order. The violation id
+  // hashes code|target selector|viewport (oracle.ts:344-349), so a target chosen by layout order would change ids when only
+  // positions change. Minimal case: the first element in the document sits below the second.
+  test("INV-OVERLAP-ORIENTATION: target is the later element in document order", async () => {
+    const c: OverlapCase = { boxes: [
       { id: "b0", x: 0, y: 5, w: 10, h: 10, lines: 1, parent: null, group: "base", own: false, ariaHidden: false, noPointer: false },
       { id: "b1", x: 0, y: 0, w: 10, h: 10, lines: 1, parent: null, group: "base", own: false, ariaHidden: false, noPointer: false },
     ] };
-    const r = await runSweepCase(c);
-    expect(ordered(r.pairs)).toEqual(ordered(bruteForceOverlaps(c, r.measured))); // observed ["b0<b1"] vs old ["b1<b0"]
+    const r = await runOverlapCase(c);
+    expect(ordered(r.pairs)).toEqual(["b1<b0"]);
+    expect(ordered(r.pairs)).toEqual(ordered(bruteForceOverlaps(c, r.measured)));
   });
 
   // INV-PROBE-NO-THROW, tested on one page holding each hostile structure: open shadow root with text, SVG text, iframe,
@@ -675,8 +682,8 @@ describe("browser probe", () => {
     expect(res).toBeGreaterThan(0);
   }, 30_000);
 
-  // Counterexample: discoverWidgets numbers from rawWidgets.length (browser-probe.ts:403) per call. The oracle calls it again
-  // scoped to an open dialog panel (oracle.ts:308), so nested triggers reuse w-1..w-n and the nested trigger selector resolves
+  // Counterexample: discoverWidgets numbers from rawWidgets.length (browser-probe.ts:709) per call. The oracle calls it again
+  // scoped to an open dialog panel (oracle.ts:936), so nested triggers reuse w-1..w-n and the nested trigger selector resolves
   // to the outer trigger: the nested widget is never probed.
   failing("INV-PROBE-WID-UNIQUE: data-kiku-wid stays unique after scoped rediscovery, and each selector finds its own trigger", async () => {
     await load(`<!doctype html><body><div data-role="dialog"><button data-slot="trigger">d</button><div data-slot="panel" id="panel"><div data-role="popover"><button data-slot="trigger">p</button><div data-slot="panel">x</div></div></div></div></body>`);
@@ -690,11 +697,11 @@ describe("browser probe", () => {
   });
 
   // INV-PROBE-SELECTOR-ROUNDTRIP: document.querySelector(buildSelector(el)) === el. Deductive for elements with an id
-  // (browser-probe.ts:78, CSS.escape is exact and ids are unique by HTML rule). Counterexample otherwise: data-kiku-src and
-  // data-slot selectors (lines 79-82) are neither unique nor escaped. JSX instrumentation gives every tag on one source line the
+  // (browser-probe.ts:141, CSS.escape is exact and ids are unique by HTML rule). Counterexample otherwise: data-kiku-src and
+  // data-slot selectors (browser-probe.ts:142-145) are neither unique nor escaped. JSX instrumentation gives every tag on one source line the
   // same data-kiku-src, and Windows paths contain backslashes. The oracle feeds these selectors back into isFocusInside and
-  // dedupes violations by them (oracle.ts:304, 347).
-  const BS_START = "function buildSelector(el) {", BS_END = "const targetMeta = ";
+  // dedupes violations by them (isFocusInside at oracle.ts:904, the code|selector dedup key at oracle.ts:1109).
+  const BS_START = "function buildSelector(el) {", BS_END = "function targetMeta(el)";
   const bsSlice = () => { const s = BROWSER_PROBE_SCRIPT, i = s.indexOf(BS_START), j = s.indexOf(BS_END); if (i < 0 || j <= i) throw new Error("buildSelector markers missing"); return s.slice(i, j); };
   const treeArb: Arb<string> = {
     gen: (r) => {
@@ -726,6 +733,7 @@ describe("browser probe", () => {
     await forAllAsync({ gen: (r) => treeArb.gen(r).replace(/<(\w+) /g, (_m, t) => `<${t} id="u${k++}" `).replace(/ id="[^u][^"]*"/g, "") }, async (m) => (await roundTrip(m)) === null, { runs: 40, label: "selector-id" });
   }, 30_000);
   test("INV-PROBE-SELECTOR-ROUNDTRIP checker rejects a selector builder that drops the id branch (mutant)", async () => {
+    expect(bsSlice()).toContain('if (el.id) return "#" + CSS.escape(el.id);');
     const r = await page.evaluate(({ src }) => {
       const bs = new Function(src.replace('if (el.id) return "#" + CSS.escape(el.id);', "") + "\nreturn buildSelector;")() as (el: Element) => string;
       document.body.innerHTML = '<p id="a" data-slot="panel"></p><p id="b" data-slot="panel"></p>';
@@ -764,9 +772,9 @@ describe("browser probe", () => {
     "color(srgb 0.5 0.5 0.5)", "color(display-p3 1 0 0)", "color-mix(in srgb, red, blue)", "color-mix(in oklab, black 50%, transparent)"];
   /** [computed string, the probe's parse of it run in the page with the real canvas fallback]. */
   const computedColors = () => {
-    const s = BROWSER_PROBE_SCRIPT, body = "let _ctx = null;\n" + s.slice(s.indexOf(PROBE_COLOR_START), s.indexOf(PROBE_COLOR_END)) + "\nreturn parseRgba;";
+    const body = probeColorSource();
     return page.evaluate(({ xs, body }) => {
-      const parseRgba = new Function("document", body)(document) as (c: string) => unknown;
+      const { parseRgba } = new Function("document", body)(document) as { parseRgba: (c: string) => unknown };
       return xs.map((s) => { const el = document.getElementById("x")!; el.style.color = ""; el.style.color = s; const c = getComputedStyle(el).color; return [c, parseRgba(c)] as const; });
     }, { xs: COLOR_SYNTAX, body });
   };
@@ -777,8 +785,8 @@ describe("browser probe", () => {
     expect(legacy.length).toBe(9);
     for (const [c, p] of legacy) expect(p).toEqual(parses(c)!);
   });
-  // Counterexample: the probe accepts oklch with `none`, oklab, lab, lch and color() (regex or canvas fallback, browser-probe.ts:24-44);
-  // color.ts throws on all of them. buildFixHints re-parses measured.color with color.ts (oracle.ts:93) inside a try, so these
+  // Counterexample: the probe accepts oklch with `none`, oklab, lab, lch and color() (regex or canvas fallback, browser-probe.ts:9-84);
+  // color.ts throws on all of them. findRuntimeContrastSuggestions re-parses measured.color with color.ts (oracle.ts:161-163) inside a try, so these
   // colours silently lose the ranked ink suggestions. Tailwind v4 opacity modifiers compile to color-mix(in oklab ...).
   failing("INV-PARITY-PARSE-COMPUTED: color.ts parses every computed colour the probe accepts", async () => {
     await load(`<!doctype html><body><i id="x">t</i></body>`);
@@ -863,9 +871,9 @@ describe("custom elements", () => {
   }, 60_000);
 
   // INV-EL-IDEMPOTENT-DEFINE + INV-EL-SAME-PATHS. Deductive: both paths call the one function object kikuElementsBootstrap
-  // (elements.ts:517 directly, :525 via its own toString) with HTMLElement, customElements and the same tag list, and with no
-  // free names (INV-EL-CLOSED) the text computes the same thing in either place. elements.ts:508 defines a tag only when
-  // reg.get(tag) is empty, so a second call registers nothing and binds no listener. Tested: module path twice, then the
+  // (elements.ts:1267 directly, :1280 via its own toString) with HTMLElement, customElements and the same tag list, and with no
+  // free names (INV-EL-CLOSED) the text computes the same thing in either place. elements.ts:1245 skips a tag when
+  // reg.get(tag) is set, so a second call registers nothing and binds no listener. Tested: module path twice, then the
   // runtime script twice, one click toggles the accordion exactly once.
   test("INV-EL-IDEMPOTENT-DEFINE: defineKikuElements twice, then the runtime script twice: one registration, one listener", async () => {
     routes.set("/elements.mjs", () => new Response(tscElements(), { headers: { "content-type": "text/javascript" } }));
@@ -930,7 +938,7 @@ describe("custom elements", () => {
     expect((await contractState()).modalTrapped).toBe(false);
   }, 30_000);
 
-  // Counterexample: trapTab compares activeElement with the last match of FOCUSABLE (elements.ts:53-58), and FOCUSABLE matches
+  // Counterexample: trapTab compares activeElement with the last match of FOCUSABLE_SELECTOR (elements.ts:33-34, 83-99), which matches
   // input[type=hidden] and display:none buttons. A form ending in a hidden input lets Tab leave the open modal.
   failing("INV-EL-MODAL-TRAP: Tab from the last visible control of an open dialog stays inside (trailing hidden input)", async () => {
     await load(`<!doctype html><head>${OVERLAY_CSS}</head><body><kiku-dialog><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button id="da">A</button><button id="db">B</button><input type="hidden" name="csrf" value="1"></div></kiku-dialog><button id="after">after</button>${RT_TAG}</body>`);
@@ -939,16 +947,16 @@ describe("custom elements", () => {
     await page.keyboard.press("Tab");
     expect(await page.evaluate(() => [document.activeElement?.id, document.getElementById("dp")!.hasAttribute("data-open")])).toEqual(["da", true]); // observed ["after", true]
   }, 30_000);
-  // Counterexample: the panel itself is focusable (tabindex=-1, elements.ts:107) and receives focus on a click on its padding;
+  // Counterexample: the panel itself is focusable (tabindex=-1, elements.ts:157) and receives focus on a click on its padding;
   // Shift+Tab from the panel is not trapped because the panel is not items[0].
   failing("INV-EL-MODAL-TRAP: Shift+Tab with focus on the dialog panel itself stays inside", async () => {
     await load(`<!doctype html><head>${OVERLAY_CSS}</head><body><kiku-dialog><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button id="da">A</button></div></kiku-dialog>${RT_TAG}</body>`);
     await page.click("#dt");
     await page.evaluate(() => (document.getElementById("dp") as HTMLElement).focus());
     await page.keyboard.press("Shift+Tab");
-    expect(await page.evaluate(() => document.getElementById("dp")!.contains(document.activeElement))).toBe(true); // observed: focus on #dt
+    expect(await page.evaluate(() => document.getElementById("dp")!.contains(document.activeElement))).toBe(true); // observed false: focus leaves the panel
   }, 30_000);
-  // Same trap code is duplicated in KIKU_PRIMITIVES_RUNTIME_SCRIPT (primitives.ts:214-219), so markup from dialogAttrs has it too.
+  // Same trap code is duplicated in KIKU_PRIMITIVES_RUNTIME_SCRIPT (primitives.ts:539-554), so markup from dialogAttrs has it too.
   failing("INV-EL-MODAL-TRAP (primitives runtime): Tab from the last visible control stays inside", async () => {
     const a = dialogAttrs({ id: "pd" }), at = (o: Record<string, unknown>) => Object.entries(toHtmlAttrs(o)).map(([k, v]) => (v === true ? k : `${k}="${v}"`)).join(" ");
     await load(`<!doctype html><body><div ${at(a.root)}><button ${at(a.trigger)}>Open</button><div ${at(a.panel)}><h2 ${at(a.title)}>T</h2><button id="pa">A</button><button ${at(a.close)} id="pc">x</button><input type="hidden" name="t"></div></div><button id="after">after</button><script>${noScriptClose(KIKU_PRIMITIVES_RUNTIME_SCRIPT)}</script></body>`);
@@ -956,7 +964,7 @@ describe("custom elements", () => {
     expect(await page.evaluate(() => document.getElementById("pd-panel")!.contains(document.activeElement))).toBe(true); // observed: #after
   }, 30_000);
 
-  // Counterexample: mount() sets the mounted flag before looking for slots and never retries (elements.ts:72-77, 89-91). With
+  // Counterexample: mount() sets the mounted flag before looking for slots and never retries (elements.ts:103-109, 136-141, 580-589). With
   // the runtime script in <head>, the parser runs connectedCallback before children exist: the dialog is inert forever and
   // the switch builds a second control next to the author's.
   failing("INV-EL-PARSE-ORDER: the runtime script in <head> gives working widgets", async () => {
@@ -965,25 +973,25 @@ describe("custom elements", () => {
     expect(await page.evaluate(() => ({ open: document.getElementById("dp")!.hasAttribute("data-open"), switches: document.querySelectorAll('kiku-switch [role="switch"]').length })))
       .toEqual({ open: true, switches: 1 }); // observed { open: false, switches: 2 }
   }, 30_000);
-  // Counterexample: KikuAccordion collects triggers with this.querySelectorAll (elements.ts:262), which includes a nested
+  // Counterexample: KikuAccordion collects triggers with this.querySelectorAll (elements.ts:448-449), which includes a nested
   // accordion's triggers; outer and inner both bind a click toggler to the inner trigger, so one click toggles twice.
   failing("INV-EL-NESTED-ACCORDION: one click on a nested accordion trigger opens its panel", async () => {
     await load(`<!doctype html><body><kiku-accordion><button data-slot="trigger" id="o0">O</button><div data-slot="panel"><kiku-accordion><button data-slot="trigger" id="i0">I</button><div data-slot="panel" id="ip">in</div></kiku-accordion></div></kiku-accordion>${RT_TAG}</body>`);
     await page.click("#o0"); await page.click("#i0");
     expect(await page.evaluate(() => [document.getElementById("i0")!.getAttribute("aria-expanded"), document.getElementById("ip")!.hasAttribute("hidden")])).toEqual(["true", false]); // observed ["false", true]
   }, 30_000);
-  // Counterexample: KikuTabs pairs tabs with this.querySelectorAll(panel) by index (elements.ts:180-182), which includes a nested
+  // Counterexample: KikuTabs pairs tabs with this.querySelectorAll(panel) by index (elements.ts:282-284), which includes a nested
   // tabs' panels; the outer second tab controls the inner first panel and the outer second panel is never hidden.
   failing("INV-EL-NESTED-TABS: each outer tab controls its own outer panel", async () => {
     await load(`<!doctype html><body><kiku-tabs><div data-slot="list"><button data-slot="tab" id="o0">A</button><button data-slot="tab" id="o1">B</button></div><div data-slot="panel" id="op0"><kiku-tabs><div data-slot="list"><button data-slot="tab">a</button><button data-slot="tab">b</button></div><div data-slot="panel" id="ip0">ia</div><div data-slot="panel" id="ip1">ib</div></kiku-tabs></div><div data-slot="panel" id="op1">B body</div></kiku-tabs>${RT_TAG}</body>`);
     expect(await page.evaluate(() => [document.getElementById("o1")!.getAttribute("aria-controls"), document.getElementById("op1")!.hasAttribute("hidden")])).toEqual(["op1", true]); // observed ["ip0", false]
   }, 30_000);
-  // Counterexample: default-index is clamped but not truncated (elements.ts:198-199); a non-integer index selects no tab.
+  // Counterexample: default-index is clamped but not truncated (elements.ts:325-327); a non-integer index selects no tab.
   failing("INV-EL-ROVING: kiku-tabs default-index=\"1.5\" still leaves exactly one tab stop", async () => {
     await load(`<!doctype html><body><kiku-tabs default-index="1.5"><div data-slot="list"><button data-slot="tab">a</button><button data-slot="tab">b</button><button data-slot="tab">c</button></div></kiku-tabs>${RT_TAG}</body>`);
     expect(await page.evaluate(() => document.querySelectorAll('[role="tab"][tabindex="0"]').length)).toBe(1); // observed 0
   }, 30_000);
-  // Counterexample: eid assigns pref + "-" + counter without checking the document (elements.ts:22), so an author id of the same
+  // Counterexample: ensureId assigns prefix + "-" + counter without checking the document (elements.ts:38-44), so an author id of the same
   // shape is duplicated.
   failing("INV-EL-ID-UNIQUE: generated ids never duplicate an id already in the document", async () => {
     await load(`<!doctype html><body><p id="kiku-tab-0-1">author</p><kiku-tabs><div data-slot="list"><button data-slot="tab">a</button></div><div data-slot="panel">p</div></kiku-tabs>${RT_TAG}</body>`);
@@ -991,7 +999,7 @@ describe("custom elements", () => {
   }, 30_000);
   // INV-EL-OPEN-CLOSE-RESTORE: open then Escape returns every attribute to its post-mount value. Holds for dialog and popover
   // (checked here). Counterexample for select and combobox: close() leaves data-highlighted on the highlighted option
-  // (elements.ts:419-423, 495-499); select, combobox and tooltip also keep the inline left/top placeFloat wrote (elements.ts:47-48).
+  // (elements.ts:929-936, 1114-1122); select, combobox and tooltip also keep the inline left/top their positioning wrote (elements.ts:699-700, 918-919, 1106-1107).
   const attrSnap = () => page.evaluate(() => Array.from(document.querySelectorAll("body *")).filter((e) => e.tagName !== "SCRIPT").map((e) => e.tagName + Array.from(e.attributes).filter((a) => a.name !== "style").map((a) => ` ${a.name}=${a.value}`).sort().join("")).join("\n"));
   test("INV-EL-OPEN-CLOSE-RESTORE holds for dialog, popover and menu (style attribute excluded)", async () => {
     await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}${RT_TAG}</body>`);
@@ -1020,7 +1028,7 @@ describe("custom elements", () => {
     await page.click("#ci"); await page.keyboard.press("Escape");
     expect(await page.evaluate(() => ["tp", "sp", "cp"].filter((id) => document.getElementById(id)!.hasAttribute("style")))).toEqual([]); // observed ["tp","sp","cp"]
   }, 30_000);
-  // Counterexample: ArrowUp on a closed combobox highlights an option (elements.ts:458 has no open check) and sets
+  // Counterexample: ArrowUp on a closed combobox highlights an option (elements.ts:1012-1014 has no open check) and sets
   // aria-activedescendant while aria-expanded is "false".
   failing("INV-EL-COMBOBOX: aria-activedescendant is set only while the listbox is expanded", async () => {
     await load(`<!doctype html><head>${OVERLAY_CSS}</head><body>${WIDGETS}${RT_TAG}</body>`);
@@ -1044,7 +1052,7 @@ describe("theme controller in Chromium", () => {
 });
 
 // ===========================================================================
-// 7. Oracle engine: route pool, contexts, shared state
+// 7. Oracle engine: routes (sequential), viewports (concurrent in one context), contexts, shared state
 // ===========================================================================
 const ORACLE_PAGE = `<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>body{margin:0;font:16px sans-serif}</style></head><body><main><p id="low" style="color:#aaa;background:#fff">low contrast text</p><button id="b">Go</button></main></body></html>`;
 const otherContexts = () => browser.contexts().filter((c) => c !== ctx).length;
@@ -1061,43 +1069,43 @@ function holdRoute(path: string, body = ORACLE_PAGE) {
 }
 
 describe("oracle engine", () => {
-  // INV-ORACLE-CTX-CLOSED, deductive: verify creates the context at oracle.ts:152 and the only code between it and the
-  // try/finally at :334 is synchronous declarations, so every path that created a context closes it (pages close with it).
+  // INV-ORACLE-CTX-CLOSED, deductive: verify creates the context at oracle.ts:431-436 and the only code between it and the
+  // try/finally at :1037-1041 is literal declarations (438-447) and two function definitions (addFinding, runViewport), none of
+  // which can throw, so every path that created a context closes it (pages close with it).
   // Tested on the error path: an unreachable URL rejects verify and leaves no context open.
   test("INV-ORACLE-CTX-CLOSED: a rejected verify leaves no browser context open", async () => {
     await expect(engine.verify({ url: "http://127.0.0.1:1/" })).rejects.toThrow();
     expect(otherContexts()).toBe(0);
   }, 30_000);
 
-  // INV-ORACLE-ROUTE-ORDER, deductive: `const i = cursor++` (oracle.ts:400) runs without an await between read and increment,
-  // so the three workers take distinct indices, and entries[i] is written by index, not by completion order.
-  // INV-ORACLE-ROUTE-INDEPENDENT, tested: a route verified inside a pool of three gives the same report shape as alone
-  // (viewport order normalized: it is timing-dependent, see INV-ORACLE-ID-DETERMINISTIC). The first route is held by the server
-  // until the third has been served, so it finishes last.
-  test("INV-ORACLE-ROUTE-ORDER and INV-ORACLE-ROUTE-INDEPENDENT with a forced completion order", async () => {
-    const release = holdRoute("/pool-a");
-    routes.set("/pool-b", html(ORACLE_PAGE));
-    routes.set("/pool-c", () => { setTimeout(release, 50); return html(ORACLE_PAGE)(); });
+  // INV-ORACLE-ROUTE-ORDER, deductive: verifyRoutes visits the routes in a for...of loop that awaits each verify before the
+  // next starts and pushes the entry after that await (oracle.ts:1246-1265), so entries are in list order and route
+  // completion order is list order. INV-ORACLE-ROUTE-INDEPENDENT, tested: each route of a three-route run gives the same
+  // report shape as the same page verified alone (viewport order normalized: it is timing-dependent, see
+  // INV-ORACLE-ID-DETERMINISTIC). Not covered: routes whose pages differ, storageState, manifests.
+  test("INV-ORACLE-ROUTE-ORDER and INV-ORACLE-ROUTE-INDEPENDENT: entries in list order, each equal to the route verified alone", async () => {
+    for (const r of ["/pool-a", "/pool-b", "/pool-c", "/alone"]) routes.set(r, html(ORACLE_PAGE));
     const multi = await engine.verifyRoutes(base, ["/pool-a", "/pool-b", "/pool-c"]);
     expect(multi.routes.map((e) => e.route)).toEqual(["/pool-a", "/pool-b", "/pool-c"]);
-    routes.set("/alone", html(ORACLE_PAGE));
     const alone = shape(await engine.verify({ url: `${base}/alone` }));
-    for (const e of multi.routes) expect({ ...shape(e.report), summary: { ...shape(e.report).summary } }).toEqual(alone);
+    for (const e of multi.routes) expect(shape(e.report)).toEqual(alone);
     expect(alone.violations.some((v) => v.code === "COMPUTED_CONTRAST_FAIL")).toBe(true);
-  }, 60_000);
+  }, 90_000);
 
+  // The order checker can fail: a concurrent pool that stores entries in completion order (a model, not this tree's code)
+  // gives a different order when the server holds the first route until the third has been served.
   test("INV-ORACLE-ROUTE-ORDER checker rejects a pool that stores entries in completion order (mutant)", async () => {
     const release = holdRoute("/mut-a");
     routes.set("/mut-b", html(ORACLE_PAGE));
     routes.set("/mut-c", () => { setTimeout(release, 50); return html(ORACLE_PAGE)(); });
     const list = ["/mut-a", "/mut-b", "/mut-c"], entries: string[] = [];
-    let cursor = 0; // oracle.ts:398-401 with `entries[i] =` replaced by push
+    let cursor = 0;
     await Promise.all(Array.from({ length: 3 }, async () => { while (cursor < list.length) { const i = cursor++; await engine.verify({ url: base + list[i] }); entries.push(list[i]!); } }));
     expect(entries).not.toEqual(list);
-  }, 60_000);
+  }, 90_000);
 
-  // Counterexample: the violation id hashes code|selector|viewport but not the URL (oracle.ts:111), and lastViolationsById is
-  // shared by every route (oracle.ts:118, 368). Two routes with the same finding share one id, and getCachedViolation(id) returns
+  // Counterexample: the violation id hashes code|selector|viewport but not the URL (oracle.ts:344-349, 453), and
+  // lastViolationsById is shared by every route (oracle.ts:353, 1164-1166). Two routes with the same finding share one id, and getCachedViolation(id) returns
   // whichever route finished last.
   failing("INV-ORACLE-ID-PER-ROUTE: getCachedViolation(id) returns the violation of the route that reported that id", async () => {
     routes.set("/same-a", html(ORACLE_PAGE)); routes.set("/same-b", html(ORACLE_PAGE.replace("<main>", '<main data-route="b">')));
@@ -1106,23 +1114,28 @@ describe("oracle engine", () => {
     expect(a!.id).not.toBe(b!.id); // observed: equal ids, so one route's cached violation is shadowed by the other's
   }, 60_000);
 
-  // Counterexample: verifyRoutes is a bare Promise.all over the workers (oracle.ts:399-401). One unreachable route rejects the
-  // whole call, the other routes' reports are lost, and their workers keep running with open contexts after the rejection.
+  // Counterexample: verifyRoutes awaits each verify with no try around it (oracle.ts:1246-1265). One unreachable route rejects
+  // the whole call and the reports of the routes already verified are lost. Minimal input: one good route, then one unreachable.
+  // Contexts do not leak on this path (INV-ORACLE-CTX-CLOSED), so only the lost report breaks the invariant.
   failing("INV-ORACLE-ROUTE-ISOLATION: one unreachable route does not lose the other routes' reports", async () => {
-    const release = holdRoute("/held");
-    try {
-      const res = await engine.verifyRoutes(base, ["/held", "http://127.0.0.1:1/"]).then((r) => r, (e: unknown) => e);
-      const observed = { rejected: res instanceof Error, contextsOpenAtReturn: otherContexts() };
-      expect(observed).toEqual({ rejected: false, contextsOpenAtReturn: 0 }); // observed { rejected: true, contextsOpenAtReturn: 1 }
-    } finally {
-      release();
-      await waitFor(() => otherContexts() === 0, 15_000);
-    }
+    routes.set("/iso-ok", html(ORACLE_PAGE));
+    const res = await engine.verifyRoutes(base, ["/iso-ok", "http://127.0.0.1:1/"]).then((r) => r, (e: unknown) => e);
+    const observed = { rejected: res instanceof Error, contextsOpenAtReturn: otherContexts() };
+    expect(observed).toEqual({ rejected: false, contextsOpenAtReturn: 0 }); // observed { rejected: true, contextsOpenAtReturn: 0 }
+  }, 60_000);
+  // INV-ORACLE-ROUTE-CTX-CLOSED, deductive: routes run one at a time and each verify closes its own context
+  // (INV-ORACLE-CTX-CLOSED), so when the rejection reaches the caller no context is open. Tested on the input above, with the
+  // good route served 500 ms late so that an implementation running routes concurrently would still have it in flight.
+  test("INV-ORACLE-ROUTE-CTX-CLOSED: a rejected verifyRoutes leaves no browser context open", async () => {
+    routes.set("/iso-slow", async () => { await new Promise((r) => setTimeout(r, 500)); return html(ORACLE_PAGE)(); });
+    await expect(engine.verifyRoutes(base, ["/iso-slow", "http://127.0.0.1:1/"])).rejects.toThrow();
+    expect(otherContexts()).toBe(0);
   }, 60_000);
 
-  // Counterexample: every route writes the same <manifest dir>/last-oracle.json (oracle.ts:374-379), and a route only reads it
-  // when snap.url matches (oracle.ts:147). After a two-route run only the last finisher's ids survive, so in the next process
-  // one route gets a delta and the other does not. The in-memory map is cleared to model the next CLI process.
+  // Counterexample: every route writes the same <manifest dir>/last-oracle.json (oracle.ts:1205-1222), and a route only reads
+  // it when snap.url matches (oracle.ts:411-424). Routes run in list order, so the file always holds the route verified just
+  // before: in the next process the first route reads the previous run's last route, and every later route reads the route
+  // just before it in this run. No route of a run with two or more routes gets a delta from disk. The in-memory map is cleared to model the next CLI process.
   test("INV-ORACLE-DELTA control: a route verified alone gets a delta in the next process", async () => {
     const manifestPath = join(scratch, "solo", "kiku.manifest.json");
     routes.set("/solo", html(ORACLE_PAGE));
@@ -1136,10 +1149,10 @@ describe("oracle engine", () => {
     await engine.verifyRoutes(base, ["/lo-a", "/lo-b"], { manifestPath });
     (engine as unknown as { lastViolationIdsByUrl: Map<string, string[]> }).lastViolationIdsByUrl.clear();
     const second = await engine.verifyRoutes(base, ["/lo-a", "/lo-b"], { manifestPath });
-    expect(second.routes.filter((e) => e.report.delta !== undefined).length).toBe(2); // observed 1
+    expect(second.routes.filter((e) => e.report.delta !== undefined).length).toBe(2); // observed 0
   }, 60_000);
 
-  // Counterexample: ensureBrowser checks this.browser before an await and assigns after it (oracle.ts:121-127). Two verify()
+  // Counterexample: ensureBrowser checks this.browser before two awaits and assigns after them (oracle.ts:356-372). Two verify()
   // calls on a fresh engine both launch Chromium; the first instance is overwritten and close() never reaches it.
   failing("INV-ORACLE-ONE-BROWSER: concurrent verify() on a fresh engine launches one browser and close() closes it", async () => {
     const e2 = new KikuOracleEngine(), launched: Browser[] = [];
@@ -1155,8 +1168,8 @@ describe("oracle engine", () => {
     }
   }, 90_000);
 
-  // Counterexample: both viewports push into one rawViolations array concurrently and dedup keeps the first push
-  // (oracle.ts:334, 346-349), while the id hashes that first push's viewport (oracle.ts:111, 159). The same page and finding
+  // Counterexample: both viewports run concurrently (Promise.all, oracle.ts:1038) and push into one rawViolations array; dedup
+  // keeps the first push (oracle.ts:1107-1121), whose id hashes that push's viewport (oracle.ts:453). The same page and finding
   // get a different id depending on which viewport finished its scan first, so `delta` reports fixed + newlyIntroduced for an
   // unchanged page. The server forces the order: the slow viewport's parser-blocking script is held until the other viewport's
   // widget click sends a beacon.

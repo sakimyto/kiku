@@ -2,6 +2,7 @@
 //
 //   bun run scripts/audit/invariants-runtime.ts            # all enumerations, JSON summary on stdout
 //   bun run scripts/audit/invariants-runtime.ts lum         # one family: lum | rgb | alpha | composite | compositeRounded
+// Exits 1 when lum, rgb, alpha or compositeRounded has a mismatch; "composite" is a known counterexample and does not fail.
 //
 // The probe's colour functions cannot import src/color.ts, so this file slices them out of the shipped
 // BROWSER_PROBE_SCRIPT string and evaluates the slice. What runs here is the text that runs in the page.
@@ -13,19 +14,23 @@ export interface ProbeColorFns {
   parseRgba(s: string): RgbaColor | null;
   composite(fg: RgbaColor, bg: RgbaColor): RgbaColor;
   lum(c: RgbaColor): number;
-  chLum(v: number): number;
   contrast(fg: RgbaColor, bg: RgbaColor): number;
 }
 
-export const PROBE_COLOR_START = "const parseAlpha = ";
-export const PROBE_COLOR_END = "const rgbDiff = ";
+/** The probe's colour code runs from the canvas-context cache to just before isVisible (browser-probe.ts:8-112). */
+export const PROBE_COLOR_START = "let _colorCanvasCtx = null;";
+export const PROBE_COLOR_END = "function isVisible(el)";
 
-/** Slice [parseAlpha .. rgbDiff) out of a probe script and evaluate it. `document` is stubbed so the canvas fallback returns null. */
-export function sliceProbeColorFns(script: string = BROWSER_PROBE_SCRIPT): ProbeColorFns {
+/** Body of a `new Function("document", body)` that returns the probe's colour functions, sliced from a probe script. */
+export function probeColorSource(script: string = BROWSER_PROBE_SCRIPT): string {
   const start = script.indexOf(PROBE_COLOR_START), end = script.indexOf(PROBE_COLOR_END);
   if (start < 0 || end <= start) throw new Error("probe colour slice markers not found; the probe was restructured");
-  const body = "let _ctx = null;\n" + script.slice(start, end) + "\nreturn { parseRgba, composite, lum, chLum, contrast };";
-  return new Function("document", body)({ createElement: () => ({ getContext: () => null }) }) as ProbeColorFns;
+  return script.slice(start, end) + "\nreturn { parseRgba, composite, lum: luminance, contrast };";
+}
+
+/** Evaluate the sliced colour code. `document` is stubbed so the canvas fallback returns null. */
+export function sliceProbeColorFns(script: string = BROWSER_PROBE_SCRIPT): ProbeColorFns {
+  return new Function("document", probeColorSource(script))({ createElement: () => ({ getContext: () => null }) }) as ProbeColorFns;
 }
 
 export const ALPHA_DENOM = 255;
@@ -41,7 +46,7 @@ export function chromiumAlphaString(k: number): string {
 
 const fmt = (c: RgbaColor) => `rgba(${c.r}, ${c.g}, ${c.b}, ${c.a})`;
 
-/** INV-PARITY-LUM: probe chLum(v) and lum(c) are bit-identical to color.ts for every 8-bit sRGB colour (2^24 colours). */
+/** INV-PARITY-LUM: probe luminance(c) is bit-identical to color.ts for every 8-bit sRGB colour (2^24 colours). */
 export function enumerateLuminance(p = sliceProbeColorFns()): { domain: number; mismatches: number; first: string | null } {
   let mismatches = 0, first: string | null = null;
   for (let r = 0; r < 256; r++) for (let g = 0; g < 256; g++) for (let b = 0; b < 256; b++) {
@@ -128,4 +133,11 @@ if (import.meta.main) {
     note: "probe lum on a color.ts-rounded composite vs color.ts: 0 mismatches means per-channel rounding is the only difference",
   }));
   console.log(JSON.stringify(out, null, 2));
+  // Verdict: the exhaustive invariants (lum, rgb, alpha, compositeRounded) must have 0 mismatches. "composite" is the
+  // INV-PARITY-CONTRAST-ALPHA counterexample and is expected to have mismatches.
+  const bad = (["lum", "rgb", "alpha", "compositeRounded"] as const).filter((k) => {
+    const r = out[k] as { mismatches?: number; ratioMismatches?: number } | undefined;
+    return r !== undefined && (r.mismatches ?? r.ratioMismatches ?? 0) !== 0;
+  });
+  if (bad.length > 0) { console.error(`invariant broken: ${bad.join(", ")}`); process.exit(1); }
 }
