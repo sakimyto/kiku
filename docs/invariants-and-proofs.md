@@ -26,8 +26,8 @@ Every checker is also run against a deliberately broken variant of the code it c
 |---|---|---|---|---|
 | [core](invariants/core.md) | 60 | 21 | 14 | 25 |
 | [tooling](invariants/tooling.md) | 75 | 18 | 19 | 38 |
-| [runtime](invariants/runtime.md) | 55 | 15 | 9 | 31 |
-| all | 190 | 54 | 42 | 94 |
+| [runtime](invariants/runtime.md) | 55 | 15 | 10 | 30 |
+| all | 190 | 54 | 43 | 93 |
 <!-- summary:end -->
 
 The table counts rows of the three documents. `bun run scripts/audit/invariants-summary.ts --check` fails when it is out of date, and `tests/invariants-docs.test.ts` runs that check.
@@ -53,7 +53,7 @@ This is a short cut across the three rankings. The area documents have the full 
 ## Related evidence
 
 - **Fixed bugs.** Every bug fixed in this project's history has a property-based test in `tests/bug-regressions.test.ts`, listed in `scripts/audit/bugs.ts`. `scripts/audit/red-green.ts` checks each one both ways: the property fails on the tree before the fix, as a violation of the property and not as a crash, and passes on the current tree. The same file lists the claimed fixes whose bug could not be reproduced as described.
-  Three navigation properties remain open. LIVE-02 and LIVE-07 cover delayed navigation. LIVE-04 tracks intermittent loss of a later menu finding after synchronous navigation. The red/green command runs all three and exits nonzero when a property is violated. NAV-01 through NAV-03 compare form submission, successive destinations, and a download on page load against the withdrawn interception in `783265f`.
+  LIVE-02, LIVE-04 and LIVE-07 compare the findings on a reachable widget after synchronous and delayed navigation. Their regression tests run in headless Chromium. NAV-01 through NAV-03 compare form submission, successive destinations, and a download on page load against the withdrawn interception in `783265f`. NAV-04 covers a trigger whose label changes when the page reloads.
 - **Old versus new.** `scripts/audit/differential.ts` runs every public export on two trees and reports each difference that no listed change explains. `scripts/audit/staged-differential.ts` does it one change at a time. Its predicates check that a difference has the shape a change predicts. They do not prove the new value is right. That is what the property tests and the invariants here are for. The header of `scripts/audit/diff-intended.ts` says where the predicates are loose.
 
 ## Corrections to the previous version of this document

@@ -785,14 +785,21 @@ test("recovery finds the original trigger when the page changes widget order on 
   expect(codesOn(vs, "bd")).toEqual(DIALOG_CODES);
 });
 
-test("recovery still inspects a dialog when its anonymous trigger label changes on reload", async () => {
+bugTest("NAV-04", async () => {
   const link = triggerA("location.assign('/elsewhere')");
-  let loads = 0;
-  const vs = await verifyHtml(() =>
-    page2(link, true).replace('id="tb"', "").replace(">open bd<", `>Open (${++loads})<`)
+  await forAll(
+    { gen: rng => ({ count: rng.int(1, 200), reorder: rng.pick([false, true]) }) },
+    async ({ count, reorder }) => {
+      let loads = 0;
+      const vs = await verifyHtml(() => {
+        const aFirst = ++loads === 1 || !reorder;
+        return page2(link, aFirst).replace('id="tb"', "").replace(">open bd<", `>Open (${count + loads})<`);
+      });
+      check(codesOn(vs, "bd").join() === DIALOG_CODES.join(), "lost dialog findings after its trigger label changed");
+    },
+    { runs: 4, seed: 804 }
   );
-  expect(codesOn(vs, "bd")).toEqual(DIALOG_CODES);
-});
+}, { timeout: 120_000 });
 
 // LIVE-05: navigating after changing the page must not hide the next dialog, including on fragment URLs.
 const SELF_NAV = {

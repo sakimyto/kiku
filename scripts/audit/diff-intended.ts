@@ -15,6 +15,7 @@
 // --intended names them. After the revert a contract hashes as it did on d0333f1, so a hash may differ from the
 // baseline only next to an explained change of the contract's content. The staged run names each one for its own step.
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { gzipSync } from "node:zlib";
 import { HASH_PAIRS, ORACLE, SCRIPT_PAIRS, type Case, type LeafDiff, type Outcome } from "./diff-core.ts";
 
@@ -26,10 +27,11 @@ export type IntendedId =
   | "hash-canonical" // af4260c: key-sorted contractHash (off by default)
   | "hash-canonical-revert" // contractHash follows key order again (off by default)
   | "static-cwd"
+  | "oracle-navigation-recovery"
   | "sort-order" // code-unit tie-break and `light:` rank
   | "elements-script"; // history only: a withdrawn refactor changed the embedded custom-elements script's text (off by default)
 
-export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "hash-canonical-revert", "static-cwd", "sort-order", "elements-script"];
+export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "hash-canonical-revert", "static-cwd", "sort-order", "elements-script", "oracle-navigation-recovery"];
 const OFF_BY_DEFAULT: readonly IntendedId[] = ["hash-canonical", "hash-canonical-revert", "elements-script"];
 
 export const DEFAULT_INTENDED: readonly IntendedId[] = INTENDED_IDS.filter((id) => !OFF_BY_DEFAULT.includes(id));
@@ -247,7 +249,27 @@ export function colorChangeExplains(input: string, o: Outcome, n: Outcome): bool
   return false;
 }
 
+// Each of these fixtures has exactly one separately reachable dialog, #bd.
+const delayedNavigationCases = new Set([
+  "verify navigation later-timer-0", "verify navigation later-reload-30",
+  "verify navigation later-veil-30", "verify navigation later-armed-veil", "verify navigation later-meta-refresh",
+]);
+const dialogErrors = ["ESCAPE_NOT_CLOSED", "FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"];
+const emptyNavigationReport = {
+  passed: true, errorCount: 0, warningCount: 0, widgetsDiscovered: 2, codes: [], violations: [], partial: false,
+};
+const recoveredNavigationReport = {
+  ...emptyNavigationReport, passed: false, errorCount: 3, codes: dialogErrors,
+  violations: dialogErrors.map((code) => `error ${code} 1280x800 #bd`),
+};
+
 const CASE_PREDS: [IntendedId, CasePred][] = [
+  ["oracle-navigation-recovery", (c, o, n) => {
+    if (c.exp !== "KikuOracleEngine" || c.tags?.kind !== "oracle-navigation" || !delayedNavigationCases.has(c.label)) return false;
+    const missedDialog = o.ok ? isDeepStrictEqual(o.value, emptyNavigationReport)
+      : o.error === "evaluate: Execution context was destroyed, most likely because of a navigation";
+    return missedDialog && n.ok && isDeepStrictEqual(n.value, recoveredNavigationReport) && isDeepStrictEqual(o.logs, n.logs);
+  }],
   ["color-parse", (c, o, n) => c.exp === "parseCssColor" && typeof c.input === "string" && colorChangeExplains(c.input, o, n)],
   ["alpha-clamp", (c, o, n) => {
     if ((c.exp !== "alphaComposite" && c.exp !== "contrastRatio") || !o.ok || !n.ok) return false;

@@ -324,6 +324,22 @@ if (SELF_CHECK) {
     const made = out(parsedNew("rgb(255, 0, 0)"));
     unit.push(["a colour the fix does not accept", classify(c, threw, made, outcomeDiffs(threw, made)).kind, "unexplained"]);
   }
+  {
+    const c: Case = { exp: "KikuOracleEngine", label: "verify navigation later-timer-0", tags: { kind: "oracle-navigation" }, input: null, run: () => null };
+    const empty = { passed: true, errorCount: 0, warningCount: 0, widgetsDiscovered: 2, codes: [], violations: [], partial: false };
+    const codes = ["ESCAPE_NOT_CLOSED", "FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"];
+    const recovered = { ...empty, passed: false, errorCount: 3, codes, violations: codes.map(code => `error ${code} 1280x800 #bd`) };
+    const navigationVerdict = (before: unknown, after: unknown) => {
+      const o = out(before), n = out(after);
+      return classify(c, o, n, outcomeDiffs(o, n)).kind;
+    };
+    unit.push(
+      ["recovered reachable dialog", navigationVerdict(empty, recovered), "intended"],
+      ["lost reachable dialog", navigationVerdict(recovered, empty), "unexplained"],
+      ["partial recovery", navigationVerdict(empty, { ...recovered, partial: true }), "unexplained"],
+      ["findings on dismissed dialog", navigationVerdict(empty, { ...recovered, violations: codes.map(code => `error ${code} 1280x800 #ad`) }), "unexplained"],
+    );
+  }
   // contractHash classes, each with only its own id allowed (both are off by default): the key-sorted hash (af4260c)
   // and its revert must each explain only their own direction.
   const hashLeaf = (o: string, n: string) => verdict([leaf("$.contractHash", o, n)]);

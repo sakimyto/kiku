@@ -19,5 +19,6 @@
   { "from": "bebe6ce", "to": "33aab64", "intended": ["elements-script"], "what": "the elements assign fields in constructors so the script stays at ES2020 syntax" },
   { "from": "33aab64", "to": "5a8b89f", "intended": [], "what": "the oracle keeps the page in place when a trigger navigates and compares every child shape (no difference outside Chromium)" },
   { "from": "6d02e5d", "to": "0f46b31", "intended": ["elements-script"], "what": "the single-source elements refactor is withdrawn: src/elements.ts is the d0333f1 file again" },
-  { "from": "783265f", "to": "857cd10", "intended": [], "what": "withdrawing navigation interception changes no non-browser output" }
+  { "from": "783265f", "to": "857cd10", "intended": [], "what": "withdrawing navigation interception changes no non-browser output" },
+  { "from": "9411325", "to": "48b3e6a", "intended": [], "what": "recovering interrupted widget checks changes no non-browser output" }
 ]
