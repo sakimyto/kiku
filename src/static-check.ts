@@ -468,7 +468,7 @@ function hasStateCoverage(
 export interface StaticCheckOptions {
   readonly contract: CompiledContract;
   readonly files: readonly string[];
-  readonly cwd: string;
+  readonly cwd?: string;
   readonly manifestPath?: string;
   readonly acceptBaseline?: boolean;
   readonly inMemoryFiles?: ReadonlyMap<string, string>;
@@ -1233,7 +1233,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
 
 export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
   const start = performance.now();
-  const { contract, files, cwd } = options;
+  const { contract, files, cwd = process.cwd() } = options;
 
   const diagnostics: StaticDiagnostic[] = [];
   const interactiveTargets: InteractiveTargetEntry[] = [];
