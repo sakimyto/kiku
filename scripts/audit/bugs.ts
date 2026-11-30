@@ -35,10 +35,7 @@ export const BUGS: BugEntry[] = [
   R("BUG-11", "7b994a0", "d0333f1", "sortKikuClasses", "equal-rank tokens are ordered by code units, not by localeCompare"),
   R("BUG-05B", "7b994a0", "d0333f1", "KikuOracleEngine", "browser probe reports COMPUTED_CONTRAST_FAIL for text whose exact ratio on white is in [4.495, 4.5)"),
   R("BUG-12", "d0333f1", "1a849f4", "KikuOracleEngine", "an SVG link whose focus is drawn by a child shape's stroke/stroke-width (within its first 6 shape descendants) is never FOCUS_RING_INVISIBLE"),
-  {
-    ...R("LIVE-03", "d0333f1", "1a849f4", "KikuOracleEngine", "an SVG link whose focus ring shape follows 6+ icon paths is never FOCUS_RING_INVISIBLE"),
-    live: "focusVisualSig inspects only the first 6 rect/circle/path/g descendants",
-  },
+  R("LIVE-03", "d0333f1", "1a849f4", "KikuOracleEngine", "an SVG link whose focus ring shape follows any number of icon paths is never FOCUS_RING_INVISIBLE"),
   R("BUG-13", "d0333f1", "1a849f4", "KikuOracleEngine", "an input whose focus is drawn by its parent via :has(input:focus-visible) is never FOCUS_RING_INVISIBLE"),
   R("BUG-14", "1a849f4", "285086a", "KikuOracleEngine", "a trigger that reloads or navigates synchronously never makes verify() throw"),
   {

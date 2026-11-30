@@ -653,10 +653,8 @@ export class KikuOracleEngine {
 
       // Phase 0b: Focus-visible keyboard ring check (primary viewport only)
       if (isPrimary && !options.targetSelector) {
-        const preFocusMap = (await page.evaluate(() =>
-          window.__kikuProbe.listFocusablePreFocus()
-        )) as Record<string, string>;
-        const focusCount = Math.min(Object.keys(preFocusMap).length, 15);
+        const preFocusCount = await page.evaluate(() => window.__kikuProbe.listFocusablePreFocus());
+        const focusCount = Math.min(preFocusCount, 15);
         const checkedSelectors = new Set<string>();
         for (let i = 0; i < focusCount; i++) {
           if (performance.now() - probeStart > budgetMs) {
@@ -666,11 +664,10 @@ export class KikuOracleEngine {
           await page.keyboard.press("Tab");
           const after = (await page.evaluate(() =>
             window.__kikuProbe.captureActiveFocusVisual()
-          )) as { selector: string; meta: RawFinding["target"]; sig: string } | null;
+          )) as { selector: string; meta: RawFinding["target"]; unchanged: boolean } | null;
           if (!after || checkedSelectors.has(after.selector)) continue;
           checkedSelectors.add(after.selector);
-          const beforeSig = preFocusMap[after.selector];
-          if (beforeSig && beforeSig === after.sig) {
+          if (after.unchanged) {
             addFinding(
               {
                 code: "FOCUS_RING_INVISIBLE",
@@ -1334,9 +1331,9 @@ declare global {
       captureActiveFocusVisual: () => {
         selector: string;
         meta: RawFinding["target"];
-        sig: string;
+        unchanged: boolean;
       } | null;
-      listFocusablePreFocus: () => Record<string, string>;
+      listFocusablePreFocus: () => number;
     };
   }
 }

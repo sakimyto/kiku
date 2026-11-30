@@ -13,6 +13,7 @@
 - `createKikuUi` treats `Object.prototype` names (`toString`, `constructor`, ...) as unknown roles, variant keys and variant values instead of reading inherited members.
 - `sortKikuClasses` ranks `light:` next to `dark:`, so theme variants are never interleaved with unknown variants.
 - **Output-changing:** `sortKikuClasses` breaks ties by code-unit order instead of `localeCompare`, so `kiku fmt` writes the same order on every machine. Some class lists reorder, for example `[&_li>span]:text-sm` now sorts before `[&_li]:flex`.
+- `kiku verify` reads every child shape of a focused element, not only the first six, so an SVG link whose focus ring follows a long icon is no longer reported as `FOCUS_RING_INVISIBLE`. The pre-focus signatures stay in the page, which compares them.
 
 ## 1.1.0 (Phase 12 — Real-World Production Hardening)
 - Hardened static CSS/JSX analysis (`src/static-check.ts`, `src/compiler.ts`, `src/analyze.ts`) against a live 336-file React 19 + Vite 7 + Tailwind CSS v4 + TanStack Start + Cloudflare Workers production codebase:

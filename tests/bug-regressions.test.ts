@@ -517,11 +517,16 @@ async function svgFocusProperty(cases: SvgCase[]): Promise<void> {
 }
 // The indicator is among the first six shape/g descendants (decoys + wrappers + itself <= 6).
 bugTest("BUG-12", () => forAll({ gen: (rng) => Array.from({ length: 5 }, () => genSvgCase(rng, [0, 5])), shrink: singles }, svgFocusProperty, { ...BROWSER, seed: 1212 }), { timeout: 120_000 });
-// LIVE-03: focusVisualSig reads only the first 6 shape descendants, so a ring after a 6+ path icon is missed.
+// LIVE-03: the ring may follow any number of icon paths. Log-uniform in [0, 8190], so most cases exceed the old cap of 6.
 bugTest(
   "LIVE-03",
-  () => forAll({ gen: (rng) => Array.from({ length: 3 }, () => ({ ...genSvgCase(rng, [6, 9]), depth: 0 })), shrink: singles }, svgFocusProperty, { ...BROWSER, seed: 1213 }),
-  { timeout: 120_000, failing: "browser-probe focusVisualSig caps child indicators at 6 (Math.min(childIndicators.length, 6))" }
+  () =>
+    forAll(
+      { gen: (rng) => Array.from({ length: 3 }, () => ({ ...genSvgCase(rng, [0, 0]), decoys: Math.floor(2 ** rng.float(0, 13)) - 1, depth: rng.int(0, 2) })), shrink: singles },
+      svgFocusProperty,
+      { ...BROWSER, seed: 1213 }
+    ),
+  { timeout: 120_000 }
 );
 
 // BUG-13: a focus indicator drawn by the immediate parent via :has(:focus-visible) is not FOCUS_RING_INVISIBLE.
