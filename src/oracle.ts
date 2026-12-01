@@ -59,8 +59,7 @@ async function discoverLateWidgets({ original, target, maxMs, separateVisit }: {
   original: DiscoveredWidgetDto[]; target?: string; maxMs: number; separateVisit: boolean;
 }) {
   const probe = window.__kikuProbe;
-  const first = probe.discoverWidgets();
-  const known = new Set(separateVisit ? first.map(w => document.querySelector(w.triggerSelector)) : []);
+  const known = separateVisit ? window.__kikuInitialTriggers : undefined;
   const deadline = performance.now() + maxMs;
   // Sample clean startup, before any click can create or reveal a panel.
   let load = probe.readLoadState();
@@ -72,13 +71,16 @@ async function discoverLateWidgets({ original, target, maxMs, separateVisit }: {
     const next = probe.readLoadState();
     // A long-poll can remain while a different request or timer renders a widget.
     if (next.completed !== load.completed && next.nextTimerMs === null &&
-        probe.discoverWidgets().some(w => !known.has(document.querySelector(w.triggerSelector)))) break;
+        probe.discoverWidgets().some(w => {
+          const node = document.querySelector(w.triggerSelector);
+          return !!node && !known?.has(node);
+        })) break;
     load = next;
   }
   window.__kikuStartupDelays(true);
   return probe.discoverWidgets().filter(w => {
     const node = document.querySelector(w.triggerSelector);
-    if (!node || (target && !node.matches(target)) || known.has(node)) return false;
+    if (!node || (target && !node.matches(target)) || known?.has(node)) return false;
     const family = original.filter(v => v.kind === w.kind && v.adapter === w.adapter && v.sig === w.sig);
     return !family.length || w.groupSize > family[0]!.groupSize ||
       (w.elementId && !family.some(v => v.elementId === w.elementId));
@@ -106,7 +108,7 @@ async function pressTabArrow(page: Page, selector: string) {
 async function respondsWithoutOtherInput(page: Page, url: string, original: DiscoveredWidgetDto) {
   try {
     if (page.url() !== url) return false;
-    const widgets = await page.evaluate(() => window.__kikuProbe.discoverWidgets());
+    const widgets = await page.evaluate(() => window.__kikuProbe?.discoverWidgets() ?? []);
     const match = findRestoredWidget(original, widgets);
     if (!match?.complete || !match.target) return false;
     const selector = match.target.triggerSelector;
@@ -617,7 +619,7 @@ export class KikuOracleEngine {
           return Array.from(timers.values(), due => Math.max(0, due - now));
         };
         const OrigWS = window.WebSocket;
-        window.__kikuBlockWs = blockWs;
+        window.__kikuBlockWs ||= blockWs;
         const pendingGets = new Map<string, number>();
         window.__kikuPendingGets = pendingGets;
         window.__kikuCompletedTasks = 0;
@@ -669,7 +671,8 @@ export class KikuOracleEngine {
       return { page, blockWrites: () => { probeBlockingActive = true; } };
     };
 
-    const runViewport = async (vp: { width: number; height: number; label: string }, isPrimary: boolean) => {
+    type Viewport = { width: number; height: number; label: string };
+    const inspectViewport = async (vp: Viewport, isPrimary: boolean, prepareObserver: (url: string) => Promise<Page>) => {
       const remaining = () => probeStart + budgetMs - performance.now();
       // Passive startup observation shares the visit budget with real browser input.
       const inputReserveMs = Math.min(150, budgetMs / 10);
@@ -685,7 +688,22 @@ export class KikuOracleEngine {
 
       // Conditional DOM settled wait (0ms if already quiet, up to 600ms for active SPA loads)
       if (!options.targetSelector) {
-        await page.evaluate(() => window.__kikuProbe.waitUntilSettled(600));
+        const settling = performance.now();
+        const waitingForTabs = isPrimary && await page.evaluate(() =>
+          !!document.querySelector('[role="tablist"]') && !!window.__kikuPendingGets?.size);
+        if (waitingForTabs) {
+          const firstWait = Math.max(0, 300 - (settling - probeStart));
+          const settled = firstWait > 0 && (await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), firstWait)).settled;
+          if (!settled) {
+            // Start the existing read-only visit while this document finishes settling.
+            // Its keyboard response can qualify an interrupted check on a later document.
+            void prepareObserver(page.url()).catch(() => {});
+            const left = 600 - (performance.now() - settling);
+            if (left > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
+          }
+        } else {
+          await page.evaluate(() => window.__kikuProbe.waitUntilSettled(600));
+        }
       }
 
       const isMobile = vp.width <= 480;
@@ -846,7 +864,8 @@ export class KikuOracleEngine {
       const initial = await discover(false);
       const widgetUrl = initial.url;
       let widgets = initial.widgets;
-      const unfinished = initial.delays.some(ms => ms < remaining()) || Boolean(initial.loading?.gets.length);
+      const startupTimerDue = initial.delays.some(ms => ms < remaining());
+      const unfinished = startupTimerDue || Boolean(initial.loading?.gets.length);
       // Keep an untouched startup document while normal input probes run. If there
       // are no ready widgets, the current page already serves that purpose.
       if (unfinished && !widgets.length) {
@@ -1348,14 +1367,13 @@ export class KikuOracleEngine {
         await runPass("render", deferredGroups);
         deferredGroups.clear();
       };
-      let clean: typeof context | undefined;
       let observerPage: Page | undefined;
       let observedLate: DiscoveredWidgetDto[] | undefined;
       let observation: Promise<PromiseSettledResult<void>[]> | undefined;
 
       async function reserveInputTime(observer: Page) {
         try {
-          await observer.evaluate(ms => { window.__kikuInputReserveMs = ms; }, replayReserve() + (needCleanConfirmation.length ? inputReserveMs : 0));
+          await observer.evaluate(ms => { window.__kikuInputReserveMs = ms; }, replayReserve() + (needCleanConfirmation.length || lateTabs.size ? inputReserveMs : 0));
         } catch (error) {
           if (!(error instanceof Error) || !/navigation|Execution context was destroyed|frame was detached/i.test(error.message)) throw error;
         }
@@ -1366,14 +1384,11 @@ export class KikuOracleEngine {
         observation = Promise.allSettled([observeStartup()]);
       }
       async function observeStartup() {
-        clean = await browser.newContext(contextOptions);
-        const observer = (await createPage(clean, vp, true)).page;
         try {
-          await observer.goto(widgetUrl, { waitUntil: "domcontentloaded", timeout: Math.max(1, Math.ceil(remaining())) });
+          const observer = await prepareObserver(widgetUrl);
           if (observer.url() !== widgetUrl) return;
-          await observer.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
           observerPage = observer;
-          if (needCleanConfirmation.length || retry.size) await reserveInputTime(observer);
+          if (needCleanConfirmation.length || retry.size || lateTabs.size) await reserveInputTime(observer);
           observedLate = await observer.evaluate(discoverLateWidgets, {
             original: initial.widgets, target: options.targetSelector, maxMs: remaining(), separateVisit: true,
           });
@@ -1383,19 +1398,58 @@ export class KikuOracleEngine {
         }
       }
 
+      async function finishInterruptedTabs(pending: Array<[TabCheck, Parameters<typeof addFinding>]>) {
+        const observer = observerPage;
+        const gets = pending.flatMap(([check]) => check.load.gets);
+        const finished = observer && gets.length && await observer.evaluate(async ({ gets, maxMs }) => {
+          const deadline = performance.now() + maxMs;
+          const answers = () => gets.filter(([url, count]) => {
+            if ((window.__kikuPendingGets?.get(url) ?? 0) >= count) return false;
+            const resource = new URL(url, document.baseURI).href;
+            return performance.getEntriesByName(resource, "resource").some(
+              entry => (entry as PerformanceResourceTiming).initiatorType === "fetch");
+          }).map(([url]) => url);
+          let completed = answers();
+          while (!completed.length && performance.now() < deadline && window.__kikuPendingGets?.size) {
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            completed = answers();
+          }
+          return completed;
+        }, { gets, maxMs: remaining() - inputReserveMs }).catch((error: Error) => {
+          if (/navigation|Execution context was destroyed|frame was detached/i.test(error.message)) return [];
+          throw error;
+        });
+        for (const [check, args] of pending) {
+          const original = widgets.find(w => w.id === check.id);
+          // A successful key on another visit cannot certify this visit. When it
+          // had more time to initialize, the conflicting result is inconclusive.
+          if (observer && original && finished && check.load.gets.some(([url]) => finished.includes(url)) &&
+              (remaining() <= 0 || await respondsWithoutOtherInput(observer, widgetUrl, original))) {
+            partial = true;
+            continue;
+          }
+          addFinding(...args);
+        }
+      }
+
       if (unfinished) startCleanObservation();
       try {
         await inspectWidgets(widgets);
+        if (observation && startupTimerDue && !retry.size && !(await onWidgetDocument())) {
+          // Start the real return while the read-only visit watches its startup timer.
+          await page.addInitScript(() => { window.__kikuBlockWs = true; });
+          await restoreWidgetDocument(false);
+        }
         // Replaying a navigation replaces this document. Finish its startup work
         // first, reserving the observed load and interaction time for queued retries.
-        if (retry.size && observerPage) await reserveInputTime(observerPage);
+        if ((retry.size || lateTabs.size) && observerPage) await reserveInputTime(observerPage);
         await confirmTabs(true);
         if (observation) {
           const [result] = await observation;
           if (result?.status === "rejected") throw result.reason;
           const candidates = observedLate ?? [];
+          const unvisited = new Set(candidates);
           if (candidates.length && performance.now() < startupDeadline() && (await onWidgetDocument() || await restoreWidgetDocument(false))) {
-            const unvisited = new Set(candidates);
             try {
               while (unvisited.size && performance.now() < startupDeadline() && await onWidgetDocument()) {
                 const current = await discover(true);
@@ -1410,7 +1464,10 @@ export class KikuOracleEngine {
                   if (isPrimary) totalWidgets += ready.size;
                   await inspectWidgets([...ready]);
                 } else {
-                  if (!current.loading.gets.length && current.loading.nextTimerMs === null) break;
+                  if (!current.loading.gets.length && current.loading.nextTimerMs === null) {
+                    unvisited.clear(); // The actual document settled without these triggers.
+                    break;
+                  }
                   await page.waitForTimeout(Math.min(40, Math.max(0, remaining())));
                 }
               }
@@ -1418,10 +1475,16 @@ export class KikuOracleEngine {
               if (await onWidgetDocument()) throw error;
             }
           }
+          if (unvisited.size) partial = true;
         }
         await confirmTabs();
         if (retry.size) {
-          await runPass("replay", retry.keys());
+          // Replay unconditionally replaces the inspected document. Check unresolved
+          // startup against the untouched visit while replay uses the primary page.
+          const pending = Array.from(lateTabs);
+          lateTabs.clear();
+          const results = await Promise.allSettled([runPass("replay", retry.keys()), finishInterruptedTabs(pending)]);
+          for (const result of results) if (result.status === "rejected") throw result.reason;
           retry.clear();
           retryProbeMs = 0;
           await confirmTabs();
@@ -1436,6 +1499,28 @@ export class KikuOracleEngine {
         }
       } finally {
         await observation;
+      }
+    };
+
+    const runViewport = async (vp: Viewport, isPrimary: boolean) => {
+      let clean: typeof context | undefined;
+      let prepared: Promise<Page> | undefined;
+      const prepare = async (url: string) => {
+        clean = await browser.newContext(contextOptions);
+        const observer = (await createPage(clean, vp, true)).page;
+        const timeout = Math.max(1, Math.ceil(probeStart + budgetMs - performance.now()));
+        await observer.goto(url, { waitUntil: "domcontentloaded", timeout });
+        await observer.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        await observer.evaluate(() => {
+          const nodes = window.__kikuProbe.discoverWidgets().map(w => document.querySelector(w.triggerSelector));
+          window.__kikuInitialTriggers = new WeakSet(nodes.filter((node): node is Element => node !== null));
+        });
+        return observer;
+      };
+      try {
+        await inspectViewport(vp, isPrimary, url => prepared ??= prepare(url));
+      } finally {
+        await prepared?.catch(() => {});
         await clean?.close();
       }
     };

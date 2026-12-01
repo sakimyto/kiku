@@ -68,6 +68,13 @@ export function formatStaticSarif(result: StaticCheckResult, version = "0.2.0"):
   return JSON.stringify(sarif, null, 2);
 }
 
+function verificationStatus(passed: boolean, partial: boolean, short = false): string {
+  if (partial && passed) return "INCOMPLETE";
+  const failure = short ? "FAIL" : "FAILED";
+  if (!passed) return partial ? failure + " (partial)" : failure;
+  return short ? "PASS" : "PASSED";
+}
+
 export function formatOraclePretty(report: KikuOracleReport): string {
   const lines: string[] = [];
   for (const v of report.violations) {
@@ -80,7 +87,7 @@ export function formatOraclePretty(report: KikuOracleReport): string {
     }
   }
   lines.push(
-    `kiku verify: ${report.summary.passed ? "PASSED" : "FAILED"} (${report.summary.errorCount} errors, ${report.summary.warningCount} warnings, ${report.summary.widgetsDiscovered} widgets, ${report.durationMs}ms)`
+    `kiku verify: ${verificationStatus(report.summary.passed, report.partial)} (${report.summary.errorCount} errors, ${report.summary.warningCount} warnings, ${report.summary.widgetsDiscovered} widgets, ${report.durationMs}ms)`
   );
   return lines.join("\n");
 }
@@ -116,6 +123,7 @@ export function formatOracleSarif(report: KikuOracleReport, version = "0.2.0"): 
     version: "2.1.0",
     runs: [
       {
+        ...(report.partial && { properties: { partial: true } }),
         tool: {
           driver: {
             name: "kiku-oracle",
@@ -156,7 +164,7 @@ export function formatMultiRoutePretty(report: MultiRouteVerifyReport): string {
   const lines: string[] = [];
   for (const entry of report.routes) {
     lines.push(
-      `[${entry.report.summary.passed ? "PASS" : "FAIL"}] ${entry.route} (${entry.url}) — ${entry.report.summary.errorCount} errors, ${entry.report.summary.warningCount} warnings, ${entry.report.summary.widgetsDiscovered} widgets`
+      `[${verificationStatus(entry.report.summary.passed, entry.report.partial, true)}] ${entry.route} (${entry.url}) — ${entry.report.summary.errorCount} errors, ${entry.report.summary.warningCount} warnings, ${entry.report.summary.widgetsDiscovered} widgets`
     );
     for (const v of entry.report.violations) {
       const src = v.target.sourceHint ?? v.target.selector;
@@ -166,7 +174,7 @@ export function formatMultiRoutePretty(report: MultiRouteVerifyReport): string {
     }
   }
   lines.push(
-    `kiku verify --routes: ${report.summary.passed ? "PASSED" : "FAILED"} (${report.summary.routesChecked} routes, ${report.summary.routesFailed} failed, ${report.summary.totalErrors} errors, ${report.summary.totalWarnings} warnings, ${report.durationMs}ms)`
+    `kiku verify --routes: ${verificationStatus(report.summary.passed, report.routes.some(r => r.report.partial))} (${report.summary.routesChecked} routes, ${report.summary.routesFailed} failed, ${report.summary.totalErrors} errors, ${report.summary.totalWarnings} warnings, ${report.durationMs}ms)`
   );
   return lines.join("\n");
 }
@@ -213,11 +221,13 @@ export function formatMultiRouteSarif(
     }
   }
 
+  const partialRoutes = report.routes.filter(r => r.report.partial).map(r => r.route);
   const sarif = {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
     version: "2.1.0",
     runs: [
       {
+        ...(partialRoutes.length > 0 && { properties: { partial: true, partialRoutes } }),
         tool: {
           driver: {
             name: "kiku-oracle",
