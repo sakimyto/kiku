@@ -43,7 +43,12 @@ function hasPendingTimer(load: StartupTimers): boolean {
   return load.nextStartupTimerMs !== null || load.nextRecurringTimerMs !== null;
 }
 
-interface PageLoadState extends StartupTimers {
+interface StartupWork extends StartupTimers {
+  pendingStartupGet: boolean;
+  pendingTimerGet: boolean;
+}
+
+interface PageLoadState extends StartupWork {
   completed: number;
   gets: [string, number][];
   busy: boolean;
@@ -65,8 +70,8 @@ interface DiscoveredWidgetDto {
   textPreview: string | null;
 }
 
-async function discoverLateWidgets({ original, target, maxMs, lateInputReserveMs, separateVisit }: {
-  original: DiscoveredWidgetDto[]; target?: string; maxMs: number; lateInputReserveMs: number; separateVisit: boolean;
+async function discoverLateWidgets({ original, target, maxMs, inputMsPerWidget, separateVisit }: {
+  original: DiscoveredWidgetDto[]; target?: string; maxMs: number; inputMsPerWidget: number; separateVisit: boolean;
 }) {
   const probe = window.__kikuProbe;
   const known = separateVisit ? window.__kikuInitialTriggers : undefined;
@@ -80,29 +85,29 @@ async function discoverLateWidgets({ original, target, maxMs, lateInputReserveMs
   });
   // Sample clean startup, before any click can create or reveal a panel.
   let load = probe.readLoadState();
-  let foundWidgets = load.nextRecurringTimerMs !== null && collectWidgets().length > 0;
+  let widgets = collectWidgets();
   let cutOffActivePoll = false;
   while (true) {
     const remaining = deadline - performance.now();
     const timer = Math.min(load.nextStartupTimerMs ?? Infinity, load.nextRecurringTimerMs ?? Infinity);
-    const inputReserve = foundWidgets && load.nextRecurringTimerMs !== null ? lateInputReserveMs : 0;
-    const observingMs = remaining - (window.__kikuInputReserveMs ?? 0) - inputReserve;
-    if (observingMs <= 0 || (!load.gets.length && timer >= observingMs)) {
-      cutOffActivePoll = foundWidgets && load.nextRecurringTimerMs !== null && load.nextRecurringTimerMs < remaining;
+    const observingMs = remaining - (window.__kikuInputReserveMs ?? 0) - widgets.length * inputMsPerWidget;
+    // An unrelated long-poll must not delay probes after startup has produced widgets.
+    const awaitingGet = load.gets.length > 0 && (!widgets.length || load.pendingTimerGet);
+    if (observingMs <= 0 || (!awaitingGet && timer >= observingMs)) {
+      cutOffActivePoll = widgets.length > 0 && (
+        (load.nextRecurringTimerMs ?? Infinity) < remaining || load.pendingTimerGet
+      );
       break;
     }
     await new Promise(resolve => requestAnimationFrame(resolve));
     const next = probe.readLoadState();
-    // A long-poll can remain while a different request or timer renders a widget.
-    if (next.completed !== load.completed && (next.nextStartupTimerMs === null || next.nextRecurringTimerMs !== null)) {
-      foundWidgets ||= collectWidgets().length > 0;
-      if (foundWidgets && next.nextStartupTimerMs === null && next.nextRecurringTimerMs === null) break;
-    }
+    if (next.completed !== load.completed) widgets = collectWidgets();
     load = next;
   }
-  const widgets = collectWidgets();
-  const { nextStartupTimerMs, gets } = probe.readLoadState(true);
-  return { widgets, incomplete: cutOffActivePoll || nextStartupTimerMs !== null || (!original.length && !widgets.length && gets.length > 0) };
+  widgets = collectWidgets();
+  const { nextStartupTimerMs, pendingStartupGet } = probe.readLoadState(true);
+  return { widgets, incomplete: cutOffActivePoll || nextStartupTimerMs !== null ||
+    (!original.length && !widgets.length && pendingStartupGet) };
 }
 
 function matchLateWidget(hint: DiscoveredWidgetDto, actual: DiscoveredWidgetDto[]) {
@@ -608,7 +613,9 @@ export class KikuOracleEngine {
         const timers = new Map<number, Timer>();
         const lastTimerDelay = new WeakMap<object, number>();
         let discovering = true;
-        let runningStartupTimer = false;
+        let runningStartupTimer: Timer | undefined;
+        let pendingStartupGets = 0;
+        let pendingTimerGets = 0;
         // Preserve timer handles and callback arguments through startup, chained timers and rescheduled polls.
         window.setTimeout = new Proxy(window.setTimeout, {
           apply(target, receiver, args) {
@@ -618,18 +625,19 @@ export class KikuOracleEngine {
             }
             const recurring = lastTimerDelay.get(callback) === delay;
             if (!discovering && !runningStartupTimer && !recurring) return Reflect.apply(target, receiver, args);
+            const timer = { delay, due: performance.now() + delay, recurring };
             const id: number = Reflect.apply(target, receiver, [function(this: unknown, ...values: unknown[]) {
               timers.delete(id);
               lastTimerDelay.set(callback, delay);
               window.__kikuCompletedTasks++;
-              runningStartupTimer = true;
+              runningStartupTimer = timer;
               try {
                 return Reflect.apply(callback, this, values);
               } finally {
-                runningStartupTimer = false;
+                runningStartupTimer = undefined;
               }
             }, delay, ...rest]);
-            timers.set(id, { delay, due: performance.now() + delay, recurring });
+            timers.set(id, timer);
             return id;
           },
         });
@@ -641,7 +649,7 @@ export class KikuOracleEngine {
         });
         window.clearTimeout = cancel(window.clearTimeout);
         window.clearInterval = cancel(window.clearInterval);
-        window.__kikuStartupTimers = (seal, busy) => {
+        window.__kikuStartupWork = (seal, busy) => {
           if (seal) discovering = false;
           const now = performance.now();
           let nextStartupTimerMs = Infinity;
@@ -655,6 +663,8 @@ export class KikuOracleEngine {
           return {
             nextStartupTimerMs: Number.isFinite(nextStartupTimerMs) ? nextStartupTimerMs : null,
             nextRecurringTimerMs: Number.isFinite(nextRecurringTimerMs) ? nextRecurringTimerMs : null,
+            pendingStartupGet: pendingStartupGets > 0 || (busy && pendingGets.size > 0),
+            pendingTimerGet: pendingTimerGets > 0,
           };
         };
         const OrigWS = window.WebSocket;
@@ -671,27 +681,52 @@ export class KikuOracleEngine {
           }
         } as typeof WebSocket;
 
+        type GetOrigin = "independent" | "startup-timer" | "recurring-timer";
+        const beginGet = (url: string, origin: GetOrigin) => {
+          pendingGets.set(url, (pendingGets.get(url) ?? 0) + 1);
+          if (origin !== "recurring-timer") pendingStartupGets++;
+          if (origin !== "independent") pendingTimerGets++;
+          return () => {
+            window.__kikuCompletedTasks++;
+            if (origin !== "recurring-timer") pendingStartupGets--;
+            if (origin !== "independent") pendingTimerGets--;
+            const count = pendingGets.get(url)! - 1;
+            if (count) pendingGets.set(url, count);
+            else pendingGets.delete(url);
+          };
+        };
         const origFetch = window.fetch;
         if (origFetch) {
+          const responses = new WeakMap<Response, { url: string; origin: GetOrigin }>();
+          // Fetch resolves at headers. Keep the GET active if the app then reads its body.
+          for (const key of ["arrayBuffer", "blob", "bytes", "formData", "json", "text"] as const) {
+            const read = Response.prototype[key];
+            if (!read) continue;
+            Object.defineProperty(Response.prototype, key, { value: new Proxy(read, {
+              apply(target, receiver: Response, args) {
+                const request = responses.get(receiver);
+                const result = Reflect.apply(target, receiver, args) as Promise<unknown>;
+                return request ? result.finally(beginGet(request.url, request.origin)) : result;
+              },
+            }) });
+          }
           window.fetch = Object.assign(
             async (input: RequestInfo | URL, init?: RequestInit) => {
               const method = (
                 init?.method ??
                 (input instanceof Request ? input.method : "GET")
               ).toUpperCase();
-              if (method === "GET") {
-                const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
-                pendingGets.set(url, (pendingGets.get(url) ?? 0) + 1);
-                try {
-                  return await origFetch(input, init);
-                } finally {
-                  window.__kikuCompletedTasks++;
-                  const count = pendingGets.get(url)! - 1;
-                  if (count) pendingGets.set(url, count);
-                  else pendingGets.delete(url);
-                }
+              if (method !== "GET") return origFetch(input, init);
+              const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+              const origin = !runningStartupTimer ? "independent" : runningStartupTimer.recurring ? "recurring-timer" : "startup-timer";
+              const finish = beginGet(url, origin);
+              try {
+                const response = await origFetch(input, init);
+                responses.set(response, { url, origin });
+                return response;
+              } finally {
+                finish();
               }
-              return origFetch(input, init);
             },
             origFetch
           );
@@ -715,6 +750,7 @@ export class KikuOracleEngine {
       const remaining = () => probeStart + budgetMs - performance.now();
       // Passive startup observation shares the visit budget with real browser input.
       const inputReserveMs = Math.min(150, budgetMs / 10);
+      const inputMsPerWidget = Math.min(50, inputReserveMs);
       const { page, blockWrites } = await createPage(context, vp, false);
       await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: 10000 });
       if (!options.targetSelector) {
@@ -911,7 +947,7 @@ export class KikuOracleEngine {
       if (unfinished && !widgets.length) {
         try {
           const startup = await page.evaluate(discoverLateWidgets, {
-            original: [], target: options.targetSelector, maxMs: remaining(), lateInputReserveMs: 2 * inputReserveMs, separateVisit: false,
+            original: [], target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, separateVisit: false,
           });
           widgets = startup.widgets;
           partial ||= startup.incomplete;
@@ -1450,7 +1486,7 @@ export class KikuOracleEngine {
           observerPage = observer;
           if (needCleanConfirmation.length || retry.size || lateTabs.size) await reserveInputTime(observer);
           const startup = await observer.evaluate(discoverLateWidgets, {
-            original: initial.widgets, target: options.targetSelector, maxMs: remaining(), lateInputReserveMs: 2 * inputReserveMs, separateVisit: true,
+            original: initial.widgets, target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, separateVisit: true,
           });
           observedLate = startup.widgets;
           partial ||= startup.incomplete;
@@ -1842,7 +1878,7 @@ declare global {
     __kikuCompletedTasks: number;
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
-    __kikuStartupTimers: (seal: boolean, busy: boolean) => StartupTimers;
+    __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
     __kikuLastMutationTs?: number;
     __kikuProbe: {
       readLoadState: (seal?: boolean) => PageLoadState;

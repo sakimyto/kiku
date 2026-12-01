@@ -1142,21 +1142,35 @@ bugTest("NAV-21", async () => {
 }, { timeout: 30_000 });
 
 bugTest("NAV-22", async () => {
-  for (const [interval, render] of [[240, true], [300, true], [240, false], [300, false]] as const) {
-    const body = `<template id="late">${dialogB}</template><script>
+  const scenarios = [
+    { interval: 240, request: "/poll-body", render: true },
+    { interval: 300, request: "/poll-body", render: true },
+    { interval: 240, request: "/tab-setup?delay=80", render: true, staged: true },
+    { interval: 300, request: "/tab-setup?delay=80", render: true, staged: true },
+    { interval: 240, request: "/poll-body", render: false, slowThird: true },
+    { interval: 300, request: "/poll-body", render: false, slowThird: true },
+    { interval: 300, request: "/poll-body", render: true, slowThird: true, busy: true },
+  ];
+  for (const { interval, request, render, staged = false, slowThird = false, busy = false } of scenarios) {
+    const body = `<template id="early-dialog">${dialogB.replaceAll("bd", "early")}</template>
+      <template id="late">${dialogB}</template>${busy ? '<div aria-busy="true"></div>' : ""}<script>
       let ticks = 0;
       async function tick() {
-        const reply = await fetch("/poll-body");
+        const reply = await fetch(${slowThird} && ticks === 2 ? "/tab-setup?delay=2000" : ${JSON.stringify(request)});
         await reply.text();
-        if (++ticks === 3 && ${render}) document.querySelector("main").append(late.content.cloneNode(true));
+        ticks++;
+        if (ticks === 2 && ${staged}) document.querySelector("main").append(document.getElementById("early-dialog").content.cloneNode(true));
+        if (ticks === 3 && ${render}) document.querySelector("main").append(late.content.cloneNode(true));
         else setTimeout(tick, ${interval});
       }
       tick();
     </script>`;
     const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", body), { viewports: ["1280x800"] });
-    check(codesOn(report.violations, "bd").join() === (render ? DIALOG_CODES.join() : ""),
-      `interval=${interval}, render=${render}, partial=${report.partial}, findings=${codesOn(report.violations, "bd")}`);
-    check(!report.partial, `interval=${interval}, render=${render}: polling left verification incomplete`);
+    const label = `interval=${interval}, request=${request}, render=${render}, slowThird=${slowThird}`;
+    check(codesOn(report.violations, "bd").join() === (render && !slowThird ? DIALOG_CODES.join() : ""),
+      `${label}, partial=${report.partial}, findings=${codesOn(report.violations, "bd")}`);
+    check(codesOn(report.violations, "early").join() === (staged ? DIALOG_CODES.join() : ""), `${label}: lost earlier findings`);
+    check(report.partial === busy, `${label}: expected partial=${busy}, got ${report.partial}`);
   }
 }, { timeout: 30_000 });
 
