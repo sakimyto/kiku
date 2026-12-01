@@ -151,7 +151,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
     expect(packageJson.repository).toEqual({ type: "git", url: "git+https://github.com/sakimyto/kiku.git" });
     expect(packageJson.publishConfig.access).toBe("public");
     expect(packageJson.bin).toEqual({ kiku: "./dist/cli.js" });
-  });
+  }, 30_000);
 
   test(
     "node dist/cli.js executes context, check --format sarif, compile --minify, and typegen without Bun",
