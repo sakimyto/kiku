@@ -1022,6 +1022,39 @@ bugTest("NAV-16", async () => {
   }, { runs: 2, seed: 816 });
 }, { timeout: 60_000 });
 
+bugTest("NAV-17", async () => {
+  await forAll({ gen: rng => rng.int(3200, 4000) }, async lateDelay => {
+    for (const [readyWidget, late] of [[false, false], [false, true], [true, false], [true, true]] as const) {
+      const delay = late ? lateDelay : 160;
+      const startup = `<template id="late">${anonymousDialog}</template><script>
+        setTimeout(() => setTimeout(() => document.querySelector("main").append(late.content.cloneNode(true)), ${delay}), 350);
+      </script>`;
+      const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}",
+        (readyWidget ? triggerA("location.assign('/away')") : "") + startup + dialogPanel("bd", 240)),
+        { viewports: ["1280x800"] });
+      check(report.partial === late, `readyWidget=${readyWidget}, delay=${delay}, partial=${report.partial}`);
+      check(codesOn(report.violations, "bd").join() === (late ? "" : DIALOG_CODES.join()),
+        `readyWidget=${readyWidget}, delay=${delay}, findings=${codesOn(report.violations, "bd")}`);
+    }
+  }, { runs: 2, seed: 817 });
+}, { timeout: 30_000 });
+
+test("a cancelled startup timer leaves a complete empty inventory", async () => {
+  const report = await reportForHtml(doc("", `<script>
+    const id = setTimeout(() => document.querySelector("main").append(document.createElement("button")), 3500);
+    setTimeout(() => clearInterval(id), 350);
+  </script>`), { viewports: ["1280x800"] });
+  expect(report.partial).toBe(false);
+  expect(report.summary.widgetsDiscovered).toBe(0);
+});
+
+test("startup with no discoverable widgets and an unresolved GET is incomplete", async () => {
+  const report = await reportForHtml(doc("", `<script>fetch('/pending-get')</script>`), { viewports: ["1280x800"] });
+  expect(report.partial).toBe(true);
+  expect(report.summary.widgetsDiscovered).toBe(0);
+  expect(report.violations).toEqual([]);
+});
+
 test("startup discovery can follow a slow GET without a timer or busy attribute", async () => {
   const append = `<template id="late">${anonymousDialog}</template><script>
     fetch("/tab-setup?delay=780").then(() => document.querySelector("main").append(late.content.cloneNode(true)));

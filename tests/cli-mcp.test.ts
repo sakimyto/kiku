@@ -18,7 +18,7 @@ let engine: KikuOracleEngine;
 beforeAll(async () => {
   server = Bun.serve({
     port: 0,
-    fetch(req) {
+    async fetch(req) {
       const url = new URL(req.url);
       if (url.pathname === "/broken") {
         return new Response(readFileSync(join(FIXTURES, "broken-app", "index.html"), "utf8"), {
@@ -27,6 +27,13 @@ beforeAll(async () => {
       }
       if (url.pathname === "/clean") {
         return new Response(readFileSync(join(FIXTURES, "clean-app", "index.html"), "utf8"), {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      if (url.pathname === "/over-budget") {
+        await Bun.sleep(2200);
+        const label = url.searchParams.has("error") ? '<p style="color:#ccc;background:#fff">Faint</p>' : "";
+        return new Response(`<!doctype html><button type="button" style="min-width:44px;min-height:44px">Ready</button>${label}`, {
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
@@ -188,6 +195,45 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("CLI exit status distinguishes incomplete verification from pass and confirmed errors", async () => {
+    const invoke = async (args: string[]) => {
+      const child = Bun.spawn([process.execPath, join(ROOT, "src", "cli.ts"), ...args], { stdout: "pipe", stderr: "pipe" });
+      const [exitCode, stdout, stderr] = await Promise.all([
+        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      ]);
+      expect(stderr).toBe("");
+      return { exitCode, text: stdout };
+    };
+    const verify = ["verify", `${baseUrl}/over-budget`, "--viewports", "1280x800"];
+    const single = await invoke([...verify, "--format", "json"]);
+    expect(JSON.parse(single.text)).toMatchObject({ partial: true, summary: { errorCount: 0 } });
+    expect(single.exitCode).toBe(3);
+
+    const multi = await invoke(["verify", baseUrl, "--routes", "/,/over-budget", "--format", "sarif", "--viewports", "1280x800"]);
+    expect(JSON.parse(multi.text).runs[0].properties.partialRoutes).toEqual(["/over-budget"]);
+    expect(multi.exitCode).toBe(3);
+
+    const error = await invoke(["verify", `${baseUrl}/over-budget?error`, "--format", "pretty", "--viewports", "1280x800"]);
+    expect(error.text).toContain("FAILED (partial)");
+    expect(error.exitCode).toBe(1);
+
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-incomplete-audit-"));
+    try {
+      const reportPath = join(tmp, "audit.html");
+      const audit = await invoke([
+        "audit", join(FIXTURES, "clean-app", "CleanPage.tsx"), "--url", `${baseUrl}/over-budget`,
+        "--viewports", "1280x800", "--design", join(FIXTURES, "DESIGN.md"),
+        "--theme", join(FIXTURES, "theme.css"), "--contract", join(FIXTURES, "kiku.contract.ts"),
+        "--manifest", join(tmp, "manifest.json"), "--accept-baseline", "--report-html", reportPath,
+      ]);
+      expect(JSON.parse(audit.text)).toMatchObject({ passed: false, static: { passed: true }, runtime: { partial: true } });
+      expect(audit.exitCode).toBe(3);
+      expect(readFileSync(reportPath, "utf8")).toContain('badge-warn">INCOMPLETE</span>');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   test("createKikuUi resolves contract role classes cleanly", async () => {
     const contract = await parseContractBoundary({
