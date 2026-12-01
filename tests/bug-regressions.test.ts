@@ -1085,6 +1085,30 @@ bugTest("NAV-19", async () => {
   }, { runs: 2, seed: 819 });
 }, { timeout: 30_000 });
 
+bugTest("NAV-20", async () => {
+  await forAll({ gen: rng => rng.int(275, 300) }, async delay => {
+    for (const keepPolling of [false, true]) {
+      const tabs = `<div role="tablist" onkeydown="if(event.key==='ArrowRight')this.querySelectorAll('[role=tab]').forEach(tab=>tab.setAttribute('aria-selected', String(tab.getAttribute('aria-selected')!=='true')))">
+        <button role="tab" aria-selected="true">One</button><button role="tab" aria-selected="false">Two</button></div>`;
+      const startup = `<template id="first">${tabs}</template><template id="late">${anonymousDialog}</template><script>
+        let ticks = 0;
+        const mount = template => document.querySelector('main').append(template.content.cloneNode(true));
+        const tick = () => {
+          ticks++;
+          if (ticks === 2) mount(first);
+          if (ticks === 4) mount(late);
+          if (${keepPolling} || ticks < 4) setTimeout(tick, ${delay});
+        };
+        setTimeout(tick, ${delay});
+      </script>`;
+      const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", startup + dialogPanel("bd", 240)), { viewports: ["1280x800"] });
+      check(codesOn(report.violations, "bd").join() === DIALOG_CODES.join(),
+        `keepPolling=${keepPolling}, partial=${report.partial}, findings=${codesOn(report.violations, "bd")}`);
+      check(keepPolling || !report.partial, "a poll that finished should be complete");
+    }
+  }, { runs: 2, seed: 820 });
+}, { timeout: 30_000 });
+
 test("a long timer still leaves startup incomplete when the page advertises busy", async () => {
   const body = `<div aria-busy="true"></div><script>setTimeout(() => {}, 60000)</script>`;
   const report = await reportForHtml(doc("", body), { viewports: ["1280x800"] });
