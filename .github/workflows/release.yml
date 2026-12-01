@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   id-token: write
 
 jobs:
@@ -18,21 +18,50 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.3.x"
+          bun-version: "1.4.x"
 
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
 
+      - name: Verify tag matches the package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync } from "node:fs";
+            const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+            assert.equal(process.env.RELEASE_TAG, "v" + version);
+          '
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Install Playwright Chromium
-        run: bunx playwright install chromium
+        run: bunx playwright-core install chromium
 
       - name: Build, typecheck, test, and verify benchmarks
         run: bun run build && bun run typecheck && bun test && bun run bench && bun run bench:repair
+
+      - name: Verify Node.js CLI and all package exports
+        run: |
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { execFileSync } from "node:child_process";
+            import { readFileSync } from "node:fs";
+            const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+            assert.equal(execFileSync(process.execPath, ["dist/cli.js", "--version"], { encoding: "utf8" }), pkg.version + "\n");
+            assert.equal(Object.keys(pkg.exports).length, 10);
+            for (const subpath of Object.keys(pkg.exports)) {
+              await import(pkg.name + subpath.slice(1));
+            }
+          '
+
+      - name: Verify npm pack manifest
+        run: npm pack --dry-run --json > /dev/null
 
       - name: Publish to npm with provenance
         if: startsWith(github.ref, 'refs/tags/v')

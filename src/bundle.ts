@@ -8,6 +8,7 @@ import { KIKU_ELEMENTS_RUNTIME_SCRIPT } from "./elements.ts";
 import { KIKU_PRIMITIVES_RUNTIME_SCRIPT } from "./primitives.ts";
 import { getThemeInitScript } from "./theme.ts";
 import type { CompiledContract } from "./types.ts";
+import { KIKU_PACKAGE_NAME, KIKU_VERSION } from "./version.ts";
 
 export interface StandaloneBundleFile {
   readonly filename: string;
@@ -30,7 +31,7 @@ export interface StandaloneBundleOptions {
 
 export interface StandaloneBundleResult {
   readonly contractHash: string;
-  readonly version: "1.1.0";
+  readonly version: string;
   readonly files: readonly StandaloneBundleFile[];
   readonly manifestJson: string;
   readonly writtenFiles: readonly string[];
@@ -127,7 +128,7 @@ export function generateStandaloneBundle(
     }) + "\n";
 
   const runtimeJs = [
-    "/* kiku v1.0.0 zero-dependency browser runtime (Web Components + Primitives + Theme API) */",
+    `/* ${KIKU_PACKAGE_NAME} v${KIKU_VERSION} zero-dependency browser runtime (Web Components + Primitives + Theme API) */`,
     buildBrowserThemeRuntimeScript(contract),
     KIKU_ELEMENTS_RUNTIME_SCRIPT.trim(),
     KIKU_PRIMITIVES_RUNTIME_SCRIPT.trim(),
@@ -146,7 +147,7 @@ export function generateStandaloneBundle(
 
   const manifestPayload = {
     schema: "kiku.bundle.v1",
-    version: "1.1.0",
+    version: KIKU_VERSION,
     contractHash: contract.contractHash,
     themes: contract.visual.themes,
     themeSwitchStrategy: contract.visual.themeSwitchStrategy,
@@ -178,7 +179,7 @@ export function generateStandaloneBundle(
 
   return {
     contractHash: contract.contractHash,
-    version: "1.1.0",
+    version: KIKU_VERSION,
     files: allFiles,
     manifestJson,
     writtenFiles,

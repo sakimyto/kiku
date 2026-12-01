@@ -4,6 +4,7 @@ import { formatCompactContract, parseContractBoundary } from "./contract.ts";
 import { auditContractMatrix } from "./doctor.ts";
 import { KikuOracleEngine } from "./oracle.ts";
 import type { CompiledContract } from "./types.ts";
+import { KIKU_VERSION } from "./version.ts";
 
 export interface McpRequest {
   jsonrpc: "2.0";
@@ -97,7 +98,7 @@ export async function handleMcpRequest(
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "kiku-mcp", version: "1.1.0" },
+        serverInfo: { name: "kiku-mcp", version: KIKU_VERSION },
         capabilities: { tools: {}, resources: {} },
       },
     };

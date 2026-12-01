@@ -126,7 +126,7 @@ Crisp monochrome surfaces paired with a high-contrast cobalt primary accent.
   --color-border-default: #27272a;
 }
 `,
-    contractTs: `import { defineContract } from "kiku";
+    contractTs: `import { defineContract } from "@sakimyto/kiku";
 
 export default defineContract({
 ${SHARED_ROLES_BLOCK}
@@ -194,7 +194,7 @@ Warm unbleached paper surfaces with deep ink blacks and terracotta accents.
   --color-border-default: #332e28;
 }
 `,
-    contractTs: `import { defineContract } from "kiku";
+    contractTs: `import { defineContract } from "@sakimyto/kiku";
 
 export default defineContract({
 ${SHARED_ROLES_BLOCK}
@@ -262,7 +262,7 @@ Cool technical slate palette with high-clarity teal interactive accents.
   --color-border-default: #1e293b;
 }
 `,
-    contractTs: `import { defineContract } from "kiku";
+    contractTs: `import { defineContract } from "@sakimyto/kiku";
 
 export default defineContract({
 ${SHARED_ROLES_BLOCK}
@@ -291,13 +291,13 @@ jobs:
         with:
           node-version: "22"
       - run: npm ci
-      - run: npx kiku check src --format sarif > kiku.sarif
+      - run: npx @sakimyto/kiku check src --format sarif > kiku.sarif
         continue-on-error: true
       - uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:
           sarif_file: kiku.sarif
-      - run: npx kiku check src --format pretty
+      - run: npx @sakimyto/kiku check src --format pretty
 `;
 }
 
@@ -354,7 +354,7 @@ export function scaffoldProject(
     maybeWrite(
       contractPath,
       [
-        'import { defineContract } from "kiku";',
+        'import { defineContract } from "@sakimyto/kiku";',
         "",
         "export default defineContract({",
         '  layers: ["base", "sticky", "popover", "backdrop", "modal", "toast"],',

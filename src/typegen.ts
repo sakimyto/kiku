@@ -5,7 +5,7 @@ function formatUnion(items: readonly string[]): string {
   return items.map((i) => JSON.stringify(i)).join(" | ");
 }
 
-/** Generate deterministic TypeScript declarations, `kiku/ui` augmentation, and `<kiku-*>` JSX IntrinsicElements from a compiled contract. */
+/** Generate deterministic TypeScript declarations, `@sakimyto/kiku/ui` augmentation, and `<kiku-*>` JSX IntrinsicElements from a compiled contract. */
 export function generateContractDts(
   contract: CompiledContract,
   options?: { readonly includeCustomElements?: boolean }
@@ -45,7 +45,7 @@ export function generateContractDts(
     ...(roleLines.length > 0 ? roleLines : ["    // No roles defined"]),
     "}",
     "",
-    'declare module "kiku/ui" {',
+    'declare module "@sakimyto/kiku/ui" {',
     "  interface KikuContractRegistry {",
     "    roles: KikuRoleVariants;",
     "  }",

@@ -1,4 +1,5 @@
 import type { KikuOracleReport, MultiRouteVerifyReport, StaticCheckResult } from "./types.ts";
+import { KIKU_VERSION } from "./version.ts";
 
 export type OutputFormat = "json" | "pretty" | "sarif";
 
@@ -21,7 +22,7 @@ export function formatStaticPretty(result: StaticCheckResult): string {
   return lines.join("\n");
 }
 
-export function formatStaticSarif(result: StaticCheckResult, version = "0.2.0"): string {
+export function formatStaticSarif(result: StaticCheckResult, version = KIKU_VERSION): string {
   const rulesMap = new Map<string, { id: string; shortDescription: { text: string } }>();
   for (const d of result.diagnostics) {
     if (!rulesMap.has(d.code)) {
@@ -107,7 +108,7 @@ function parseSourceHint(
   return { uri: sourceHint, startLine: 1 };
 }
 
-export function formatOracleSarif(report: KikuOracleReport, version = "0.2.0"): string {
+export function formatOracleSarif(report: KikuOracleReport, version = KIKU_VERSION): string {
   const rulesMap = new Map<string, { id: string; shortDescription: { text: string } }>();
   for (const v of report.violations) {
     if (!rulesMap.has(v.code)) {
@@ -181,7 +182,7 @@ export function formatMultiRoutePretty(report: MultiRouteVerifyReport): string {
 
 export function formatMultiRouteSarif(
   report: MultiRouteVerifyReport,
-  version = "1.1.0"
+  version = KIKU_VERSION
 ): string {
   const rulesMap = new Map<string, { id: string; shortDescription: { text: string } }>();
   const results: Array<Record<string, unknown>> = [];

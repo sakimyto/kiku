@@ -266,7 +266,7 @@ export function liftSourceFiles(options: {
         edits.push({
           start: 0,
           end: 0,
-          text: 'import { kiku } from "kiku/ui";\n',
+          text: 'import { kiku } from "@sakimyto/kiku/ui";\n',
         });
       }
       edits.sort((a, b) => b.start - a.start || b.end - a.end);

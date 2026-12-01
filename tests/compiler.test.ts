@@ -62,7 +62,11 @@ export function Demo({ danger }: { danger: boolean }) {
     expect(prod.instrumentedElements).toBe(0);
     expect(prod.code).toContain('"k-button k-button--variant-primary k-button--size-md md:w-auto"');
     expect(prod.code).toContain('__kikuLookup("button"');
-    expect(prod.code).toContain("import { kiku, __kikuLookup }");
+    expect(prod.code).toContain('import { kiku, __kikuLookup } from "kiku/ui";');
+    const scoped = transformSource(source.replace('"kiku/ui"', '"@sakimyto/kiku/ui"'), join(ROOT, "Demo.tsx"), contract);
+    expect(scoped.code).toContain('import { kiku, __kikuLookup } from "@sakimyto/kiku/ui";');
+    const noImport = transformSource(source.slice(source.indexOf("\n") + 1), join(ROOT, "Demo.tsx"), contract);
+    expect(noImport.code).toContain('import { __kikuLookup } from "@sakimyto/kiku/ui";');
     expect(prod.code).not.toContain("data-kiku-src");
     expect(prod.usedUtilities).toContain("md:w-auto");
     expect(prod.usedUtilities).toContain("flex");

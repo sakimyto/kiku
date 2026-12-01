@@ -1,8 +1,33 @@
 {
-  "name": "kiku",
-  "version": "1.1.0",
+  "name": "@sakimyto/kiku",
+  "version": "2.0.0",
   "license": "MIT",
   "description": "Contract-driven UI compiler and live state oracle that eliminates Tailwind utility soup and broken interactive states.",
+  "author": "sakimyto",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sakimyto/kiku.git"
+  },
+  "homepage": "https://github.com/sakimyto/kiku#readme",
+  "bugs": {
+    "url": "https://github.com/sakimyto/kiku/issues"
+  },
+  "keywords": [
+    "css",
+    "design-system",
+    "design-tokens",
+    "wcag",
+    "accessibility",
+    "playwright",
+    "static-analysis",
+    "web-components",
+    "tailwind",
+    "mcp",
+    "lsp"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "sideEffects": false,
   "engines": {

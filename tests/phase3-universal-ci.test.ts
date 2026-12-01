@@ -65,7 +65,7 @@ describe("Phase 3: typed kiku(), universal templates, CSS minifier, SARIF, and d
       const dts = generateContractDts(contract);
       expect(dts).toContain("export type KikuSurfaceToken =");
       expect(dts).toContain("export interface KikuRoleVariants");
-      expect(dts).toContain('declare module "kiku/ui"');
+      expect(dts).toContain('declare module "@sakimyto/kiku/ui"');
       expect(dts).toContain('"primary" | "ghost"');
     } finally {
       rmSync(tmp, { recursive: true, force: true });

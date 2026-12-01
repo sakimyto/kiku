@@ -13,6 +13,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import packageJson from "../package.json";
+import { generateStandaloneBundle } from "../src/bundle.ts";
+import { parseContractBoundary } from "../src/contract.ts";
+import { formatMultiRouteSarif, formatOracleSarif, formatStaticSarif } from "../src/formatters.ts";
+import { handleLspMessage, KikuLspSession } from "../src/lsp.ts";
+import { handleMcpRequest } from "../src/mcp.ts";
+import { KikuOracleEngine } from "../src/oracle.ts";
+import { generateAccessiblePalette } from "../src/palette.ts";
+import { runStaticCheck } from "../src/static-check.ts";
+import type { KikuOracleReport, MultiRouteVerifyReport } from "../src/types.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const FIXTURES = join(ROOT, "fixtures");
@@ -30,6 +40,116 @@ describe("Node.js dist build and zero-browser core boundary", () => {
       }
     }
   }, 20000);
+
+  test("Node CLI prints the package version and emits scoped MCP config and contracts", () => {
+    const help = spawnSync("node", [DIST_CLI, "--help"], { cwd: ROOT, encoding: "utf8" });
+    expect(help.stdout).toContain("kiku --version");
+    for (const arg of ["--version", "-v", "version"]) {
+      const run = spawnSync("node", [DIST_CLI, arg], { cwd: ROOT, encoding: "utf8" });
+      expect(run.status).toBe(0);
+      expect(run.stdout).toBe(packageJson.version + "\n");
+      expect(run.stderr).toBe("");
+    }
+
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-scoped-init-"));
+    try {
+      const init = spawnSync("node", [DIST_CLI, "init", "--mcp"], { cwd: tmp, encoding: "utf8" });
+      expect(init.status).toBe(0);
+      expect(JSON.parse(init.stdout).mcpConfig).toEqual({
+        mcpServers: { kiku: { command: "npx", args: ["-p", "@sakimyto/kiku", "kiku", "mcp"] } },
+      });
+      const contractPath = join(tmp, "kiku.contract.ts");
+      const scopedContract = readFileSync(contractPath, "utf8");
+      expect(scopedContract).toContain('import { defineContract } from "@sakimyto/kiku";');
+      const scoped = spawnSync("node", [DIST_CLI, "context"], { cwd: tmp, encoding: "utf8" });
+      expect(scoped.status).toBe(0);
+      writeFileSync(contractPath, scopedContract.replace("@sakimyto/kiku", "kiku"));
+      const legacy = spawnSync("node", [DIST_CLI, "context"], { cwd: tmp, encoding: "utf8" });
+      expect(legacy.status).toBe(0);
+      expect(legacy.stdout).toBe(scoped.stdout);
+      expect(generateAccessiblePalette({ brand: "#2563eb" }).contractTs).toContain(
+        'import { defineContract } from "@sakimyto/kiku";'
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("SARIF drivers, bundle metadata and RPC serverInfo share the package version", async () => {
+    const contract = await parseContractBoundary({
+      designMdPath: join(FIXTURES, "DESIGN.md"),
+      themeCssPath: join(FIXTURES, "theme.css"),
+    });
+    const version = packageJson.version;
+    const report: KikuOracleReport = {
+      schemaVersion: "1.0",
+      url: "http://localhost/",
+      mode: "route",
+      durationMs: 0,
+      partial: false,
+      summary: {
+        passed: true,
+        errorCount: 0,
+        warningCount: 0,
+        widgetsDiscovered: 0,
+        manifestWidgetsExpected: null,
+        statesExplored: 0,
+        suppressedCount: 0,
+        skippedComplexBackgroundCount: 0,
+      },
+      violations: [],
+    };
+    const multiRoute: MultiRouteVerifyReport = {
+      schemaVersion: "1.0",
+      baseUrl: report.url,
+      durationMs: 0,
+      summary: { passed: true, routesChecked: 1, routesFailed: 0, totalErrors: 0, totalWarnings: 0, totalWidgetsDiscovered: 0 },
+      routes: [{ route: "/", url: report.url, report }],
+    };
+    for (const sarif of [
+      formatStaticSarif(runStaticCheck({ contract, files: [] })),
+      formatOracleSarif(report),
+      formatMultiRouteSarif(multiRoute),
+    ]) {
+      expect(JSON.parse(sarif).runs[0].tool.driver.version).toBe(version);
+    }
+
+    const bundle = generateStandaloneBundle({ contract });
+    expect(bundle.version).toBe(version);
+    expect(JSON.parse(bundle.manifestJson).version).toBe(version);
+    expect(bundle.files.find((file) => file.filename === "kiku-runtime.js")?.content).toStartWith(
+      `/* @sakimyto/kiku v${version} zero-dependency browser runtime`
+    );
+
+    const request = { jsonrpc: "2.0", id: 1, method: "initialize" } as const;
+    const mcp = await handleMcpRequest(new KikuOracleEngine(), request);
+    const [lsp] = await handleLspMessage(new KikuLspSession({ cwd: ROOT }), request);
+    expect(mcp.result).toMatchObject({ serverInfo: { name: "kiku-mcp", version } });
+    expect(lsp?.result).toMatchObject({ serverInfo: { name: "kiku-lsp", version } });
+  });
+
+  test("npm pack includes the scoped public package, executable CLI, and no declaration maps or local paths", () => {
+    const pack = spawnSync("npm", ["pack", "--dry-run", "--json"], { cwd: ROOT, encoding: "utf8" });
+    expect(pack.status).toBe(0);
+    const [manifest] = JSON.parse(pack.stdout) as [{
+      name: string;
+      version: string;
+      files: { path: string; mode: number }[];
+    }];
+    expect(manifest.name).toBe("@sakimyto/kiku");
+    expect(manifest.version).toBe(packageJson.version);
+    expect(manifest.files.find((file) => file.path === "dist/cli.js")?.mode).toBe(0o755);
+    expect(manifest.files.some((file) => file.path.endsWith(".d.ts.map"))).toBe(false);
+    expect(pack.stdout).not.toContain("/Users/");
+    const filesWithLocalPaths = manifest.files.filter(({ path }) =>
+      readFileSync(join(ROOT, path), "utf8").includes("/Users/")
+    );
+    expect(filesWithLocalPaths).toEqual([]);
+    expect(manifest.files.some((file) => file.path === "package.json")).toBe(true);
+    expect(packageJson.repository).toEqual({ type: "git", url: "git+https://github.com/sakimyto/kiku.git" });
+    expect(packageJson.publishConfig.access).toBe("public");
+    expect(packageJson.bin).toEqual({ kiku: "./dist/cli.js" });
+  });
 
   test(
     "node dist/cli.js executes context, check --format sarif, compile --minify, and typegen without Bun",
@@ -159,21 +279,27 @@ describe("Node.js dist build and zero-browser core boundary", () => {
       try {
         const nm = join(tmp, "node_modules");
         mkdirSync(nm, { recursive: true });
-        const pkgDir = join(nm, "kiku");
+        const pkgDir = join(nm, ...packageJson.name.split("/"));
         mkdirSync(pkgDir, { recursive: true });
         cpSync(join(ROOT, "dist"), join(pkgDir, "dist"), { recursive: true });
         copyFileSync(join(ROOT, "package.json"), join(pkgDir, "package.json"));
         symlinkSync(join(ROOT, "node_modules", "typescript"), join(nm, "typescript"));
 
+        expect(Object.keys(packageJson.exports)).toHaveLength(10);
+        const specifiers = Object.keys(packageJson.exports).map((subpath) => packageJson.name + subpath.slice(1));
         const script = [
-          'import { parseContractBoundary, emitContractCss, generateAccessiblePalette, sortKikuClasses, exportFigmaVariablesJson, parseFigmaVariablesJson, importDesignTokens, parseTailwindV3Config, generateStandaloneBundle, generateAuditReportHtml } from "kiku";',
-          'import { kiku as kikuUi } from "kiku/ui";',
-          'import { buttonAttrs, comboboxAttrs, alertDialogAttrs } from "kiku/primitives";',
-          'import { defineKikuElements, KIKU_ELEMENT_TAGS } from "kiku/elements";',
-          'import { createThemeController, getThemeInitScript } from "kiku/theme";',
-          'import { kikuVitePlugin } from "kiku/vite";',
-          'import { kikuEsbuildPlugin } from "kiku/esbuild";',
-          'import { KikuOracleEngine } from "kiku/oracle";',
+          'import assert from "node:assert/strict";',
+          `const specifiers = ${JSON.stringify(specifiers)};`,
+          'const [root] = await Promise.all(specifiers.map((specifier) => import(specifier)));',
+          'assert.ok(!("KIKU_VERSION" in root) && !("KIKU_PACKAGE_NAME" in root));',
+          'import { parseContractBoundary, emitContractCss, generateAccessiblePalette, sortKikuClasses, exportFigmaVariablesJson, parseFigmaVariablesJson, importDesignTokens, parseTailwindV3Config, generateStandaloneBundle, generateAuditReportHtml } from "@sakimyto/kiku";',
+          'import { kiku as kikuUi } from "@sakimyto/kiku/ui";',
+          'import { buttonAttrs, comboboxAttrs, alertDialogAttrs } from "@sakimyto/kiku/primitives";',
+          'import { defineKikuElements, KIKU_ELEMENT_TAGS } from "@sakimyto/kiku/elements";',
+          'import { createThemeController, getThemeInitScript } from "@sakimyto/kiku/theme";',
+          'import { kikuVitePlugin } from "@sakimyto/kiku/vite";',
+          'import { kikuEsbuildPlugin } from "@sakimyto/kiku/esbuild";',
+          'import { KikuOracleEngine } from "@sakimyto/kiku/oracle";',
           `const contract = await parseContractBoundary({ designMdPath: ${JSON.stringify(join(FIXTURES, "DESIGN.md"))}, themeCssPath: ${JSON.stringify(join(FIXTURES, "theme.css"))} });`,
           'const css = emitContractCss(contract, { backend: "kiku-native", minify: true, emitTypedProperties: true });',
           'const shaken = emitContractCss(contract, { backend: "kiku-native", minify: true, treeShake: true, usedUtilities: ["k-button", "flex"], usedElements: [] });',

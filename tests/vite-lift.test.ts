@@ -86,6 +86,17 @@ export function LegacyActions() {
         contractPath: join(FIXTURES, "kiku.contract.ts"),
       });
 
+      const original = readFileSync(targetFile, "utf8");
+      for (const name of ["kiku/ui", "@sakimyto/kiku/ui"]) {
+        const importLine = `import { kiku } from "${name}";`;
+        writeFileSync(targetFile, importLine + "\n" + original);
+        const existing = liftSourceFiles({ files: [targetFile], contract, cwd: tmp, write: true });
+        expect(existing.elementsPromoted).toBe(1);
+        const imports = readFileSync(targetFile, "utf8").match(/^import \{ kiku \} from .+;$/gm);
+        expect(imports).toEqual([importLine]);
+      }
+      writeFileSync(targetFile, original);
+
       const dry = liftSourceFiles({
         files: [targetFile],
         contract,
@@ -116,7 +127,7 @@ export function LegacyActions() {
       expect(exitCode).toBe(0);
 
       const rewritten = readFileSync(targetFile, "utf8");
-      expect(rewritten).toContain('import { kiku } from "kiku/ui";');
+      expect(rewritten).toContain('import { kiku } from "@sakimyto/kiku/ui";');
       expect(rewritten).toContain(
         'className={kiku("button", { variant: "primary", size: "md" }, "w-full md:w-auto")}'
       );

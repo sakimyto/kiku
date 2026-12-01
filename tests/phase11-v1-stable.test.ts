@@ -1,3 +1,4 @@
+import packageJson from "../package.json";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -137,7 +138,7 @@ describe("Phase 11 v1.0.0 Stable: Typed @property, Fluid clamp, CDN bundle + SRI
         files: Array<{ filename: string; bytes: number; gzipBytes: number; integrity: string }>;
       };
       expect(cliJson.bundled).toBe(true);
-      expect(cliJson.version).toBe("1.1.0");
+      expect(cliJson.version).toBe(packageJson.version);
       expect(cliJson.files.length).toBe(6);
 
       const manifest = JSON.parse(readFileSync(join(outDir, "kiku.manifest.json"), "utf8")) as {

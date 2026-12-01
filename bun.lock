@@ -3,14 +3,20 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "kiku",
+      "name": "@sakimyto/kiku",
       "dependencies": {
-        "playwright-core": "^1.59.0",
         "typescript": "^5.8.0",
       },
       "devDependencies": {
         "@types/bun": "latest",
+        "playwright-core": "^1.59.0",
       },
+      "peerDependencies": {
+        "playwright-core": "^1.59.0",
+      },
+      "optionalPeers": [
+        "playwright-core",
+      ],
     },
   },
   "packages": {

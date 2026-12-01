@@ -46,6 +46,7 @@ import { runStaticCheck } from "./static-check.ts";
 import { generateContractDts } from "./typegen.ts";
 import type { CompileBackend } from "./types.ts";
 import { watchKikuProject } from "./watch.ts";
+import { KIKU_PACKAGE_NAME, KIKU_VERSION } from "./version.ts";
 
 function getFlag(args: readonly string[], name: string): string | undefined {
   const idx = args.indexOf(name);
@@ -157,12 +158,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const cmd = argv[0];
   const rest = argv.slice(1);
 
+  if (cmd === "--version" || cmd === "-v" || cmd === "version") {
+    console.log(KIKU_VERSION);
+    return 0;
+  }
+
   if (!cmd || cmd === "--help" || cmd === "-h") {
     console.log(
       [
         "kiku (規矩) - Contract-driven UI CSS compiler & live state oracle",
         "",
         "Commands:",
+        "  kiku --version, -v, version               Print the installed version",
         "  kiku init [dir] [--preset] [--brand #hex] [--high-contrast] [--ci] [--mcp] [--ai] Generate contract, CI, MCP & AI rules",
         "  kiku palette <brandColor> [--high-contrast] [--format summary|css-vars|figma-variables|...] Generate AA/AAA OKLCH palette",
         "  kiku fmt [target] [--write] [--check]     Sort className & kiku() classes by 7-layer cascade order",
@@ -261,7 +268,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
               ? {
                   mcpConfig: {
                     mcpServers: {
-                      kiku: { command: "npx", args: ["kiku", "mcp"] },
+                      kiku: { command: "npx", args: ["-p", KIKU_PACKAGE_NAME, "kiku", "mcp"] },
                     },
                   },
                 }

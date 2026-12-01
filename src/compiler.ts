@@ -2024,7 +2024,7 @@ export function transformSource(
       edits.push({
         start: 0,
         end: 0,
-        text: 'import { __kikuLookup } from "kiku/ui";\n',
+        text: 'import { __kikuLookup } from "@sakimyto/kiku/ui";\n',
       });
     }
   }

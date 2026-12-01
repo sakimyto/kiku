@@ -387,7 +387,7 @@ export function generateAccessiblePalette(options: PaletteGeneratorOptions): Gen
   const themeCss = themeChunks.join("\n\n") + "\n";
 
   const contractTs = [
-    'import { defineContract } from "kiku";',
+    'import { defineContract } from "@sakimyto/kiku";',
     "",
     `export default defineContract(${JSON.stringify(
       {
