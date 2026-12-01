@@ -613,7 +613,12 @@ export class KikuOracleEngine {
         const timers = new Map<number, Timer>();
         const lastTimerDelay = new WeakMap<object, number>();
         let discovering = true;
-        let runningStartupTimer: Timer | undefined;
+        let runningStartupTimer = false;
+        let timerForGet: { id: number; recurring: boolean } | undefined;
+        const timerTaskBoundary = new MessageChannel();
+        timerTaskBoundary.port1.onmessage = ({ data }) => {
+          if (timerForGet?.id === data) timerForGet = undefined;
+        };
         let pendingStartupGets = 0;
         let pendingTimerGets = 0;
         // Preserve timer handles and callback arguments through startup, chained timers and rescheduled polls.
@@ -630,11 +635,15 @@ export class KikuOracleEngine {
               timers.delete(id);
               lastTimerDelay.set(callback, delay);
               window.__kikuCompletedTasks++;
-              runningStartupTimer = timer;
+              // Keep the fetch origin through the timer's microtasks (including native await),
+              // without retaining it until an async callback's promise settles in a later task.
+              timerForGet = { id, recurring };
+              timerTaskBoundary.port2.postMessage(id);
+              runningStartupTimer = true;
               try {
                 return Reflect.apply(callback, this, values);
               } finally {
-                runningStartupTimer = undefined;
+                runningStartupTimer = false;
               }
             }, delay, ...rest]);
             timers.set(id, timer);
@@ -698,6 +707,14 @@ export class KikuOracleEngine {
         const origFetch = window.fetch;
         if (origFetch) {
           const responses = new WeakMap<Response, { url: string; origin: GetOrigin }>();
+          Response.prototype.clone = new Proxy(Response.prototype.clone, {
+            apply(target, receiver: Response, args) {
+              const copy: Response = Reflect.apply(target, receiver, args);
+              const request = responses.get(receiver);
+              if (request) responses.set(copy, request);
+              return copy;
+            },
+          });
           // Fetch resolves at headers. Keep the GET active if the app then reads its body.
           for (const key of ["arrayBuffer", "blob", "bytes", "formData", "json", "text"] as const) {
             const read = Response.prototype[key];
@@ -718,7 +735,7 @@ export class KikuOracleEngine {
               ).toUpperCase();
               if (method !== "GET") return origFetch(input, init);
               const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
-              const origin = !runningStartupTimer ? "independent" : runningStartupTimer.recurring ? "recurring-timer" : "startup-timer";
+              const origin = !timerForGet ? "independent" : timerForGet.recurring ? "recurring-timer" : "startup-timer";
               const finish = beginGet(url, origin);
               try {
                 const response = await origFetch(input, init);
