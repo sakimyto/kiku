@@ -591,7 +591,7 @@ export class KikuOracleEngine {
         const timers = new Map<number, number>();
         let discovering = true;
         let runningStartupTimer = false;
-        // Track one-shot callbacks scheduled before the first widget inventory. Preserve
+        // Track timers scheduled before discovery and timers scheduled by those callbacks. Preserve
         // the browser handle, callback receiver, arguments and cancellation behavior.
         window.setTimeout = new Proxy(window.setTimeout, {
           apply(target, receiver, args) {
