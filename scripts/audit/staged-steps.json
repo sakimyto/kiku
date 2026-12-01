@@ -32,5 +32,6 @@
   { "from": "e8a3e96", "to": "6741ed7", "intended": ["partial-report-format"], "what": "incomplete runtime checks surface in pretty and SARIF reports" },
   { "from": "4230549", "to": "0daac7c", "intended": ["partial-report-html"], "what": "HTML reports label incomplete route and overall outcomes" },
   { "from": "c2bfeee", "to": "89d5b4d", "intended": [], "what": "timer classification and blocked input affect only live browser checks" },
-  { "from": "f80e198", "to": "91774f2", "intended": [], "what": "continued polling discovery affects only live browser checks" }
+  { "from": "f80e198", "to": "91774f2", "intended": [], "what": "continued polling discovery affects only live browser checks" },
+  { "from": "6d1f1f8", "to": "cbfded2", "intended": [], "what": "NAV-21 and NAV-22 change live browser discovery only" }
 ]

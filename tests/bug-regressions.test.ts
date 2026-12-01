@@ -1151,7 +1151,8 @@ bugTest("NAV-22", async () => {
     { interval: 300, request: "/poll-body", render: false, slowThird: true },
     { interval: 300, request: "/poll-body", render: true, slowThird: true, busy: true },
   ];
-  for (const { interval, request, render, staged = false, slowThird = false, busy = false } of scenarios) {
+  for (const scenario of scenarios) await forAll({ gen: () => scenario }, async sample => {
+    const { interval, request, render, staged = false, slowThird = false, busy = false } = sample;
     const body = `<template id="early-dialog">${dialogB.replaceAll("bd", "early")}</template>
       <template id="late">${dialogB}</template>${busy ? '<div aria-busy="true"></div>' : ""}<script>
       let ticks = 0;
@@ -1171,7 +1172,7 @@ bugTest("NAV-22", async () => {
       `${label}, partial=${report.partial}, findings=${codesOn(report.violations, "bd")}`);
     check(codesOn(report.violations, "early").join() === (staged ? DIALOG_CODES.join() : ""), `${label}: lost earlier findings`);
     check(report.partial === busy, `${label}: expected partial=${busy}, got ${report.partial}`);
-  }
+  }, { runs: 1, seed: 822 });
 }, { timeout: 30_000 });
 
 test("a long timer still leaves startup incomplete when the page advertises busy", async () => {
