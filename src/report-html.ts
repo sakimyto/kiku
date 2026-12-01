@@ -1,5 +1,6 @@
 import type { AnalyzeReport } from "./analyze.ts";
 import { emitContractCss } from "./compiler.ts";
+import { verificationStatus } from "./formatters.ts";
 import { getThemeInitScript } from "./theme.ts";
 import type {
   CompiledContract,
@@ -35,6 +36,10 @@ function escapeHtml(value: string): string {
 
 function renderBadge(label: string, tone: "pass" | "fail" | "warn" | "neutral"): string {
   return `<span class="badge badge-${tone}">${escapeHtml(label)}</span>`;
+}
+
+function renderVerificationBadge(passed: boolean, partial: boolean, short = false): string {
+  return renderBadge(verificationStatus(passed, partial, short), !passed ? "fail" : partial ? "warn" : "pass");
 }
 
 function renderViolationsList(violations: readonly OracleViolation[], routePrefix?: string): string {
@@ -104,6 +109,8 @@ export function generateAuditReportHtml(input: AuditReportHtmlInput): AuditRepor
     (multiRouteReport ? multiRouteReport.summary.passed : true) &&
     (runtimeReport ? runtimeReport.summary.passed : true) &&
     (analyzeReport?.budgets ? analyzeReport.budgets.passed : true);
+  const routesPartial = multiRouteReport?.routes.some(entry => entry.report.partial) ?? false;
+  const runtimePartial = routesPartial || runtimeReport?.partial === true;
 
   const title = input.title ?? "kiku Audit & Verification Report";
   const targetLabel =
@@ -222,7 +229,7 @@ export function generateAuditReportHtml(input: AuditReportHtmlInput): AuditRepor
         (entry) =>
           `<tr>
             <td><code>${escapeHtml(entry.route)}</code></td>
-            <td>${renderBadge(entry.report.summary.passed ? "PASS" : "FAIL", entry.report.summary.passed ? "pass" : "fail")}</td>
+            <td>${renderVerificationBadge(entry.report.summary.passed, entry.report.partial, true)}</td>
             <td>${entry.report.summary.errorCount}</td>
             <td>${entry.report.summary.warningCount}</td>
             <td>${entry.report.summary.widgetsDiscovered}</td>
@@ -243,7 +250,9 @@ export function generateAuditReportHtml(input: AuditReportHtmlInput): AuditRepor
     runtimeHtml = `<section class="report-section">
       <div class="section-head">
         <h2>Multi-Route Oracle Verification (${multiRouteReport.summary.routesChecked} routes)</h2>
-        ${renderBadge(multiRouteReport.summary.passed ? "PASSED" : `${multiRouteReport.summary.routesFailed} FAILED`, multiRouteReport.summary.passed ? "pass" : "fail")}
+        ${routesPartial
+          ? renderVerificationBadge(multiRouteReport.summary.passed, true)
+          : renderBadge(multiRouteReport.summary.passed ? "PASSED" : `${multiRouteReport.summary.routesFailed} FAILED`, multiRouteReport.summary.passed ? "pass" : "fail")}
       </div>
       <div class="table-wrap">
         <table>
@@ -259,7 +268,7 @@ export function generateAuditReportHtml(input: AuditReportHtmlInput): AuditRepor
     runtimeHtml = `<section class="report-section">
       <div class="section-head">
         <h2>Runtime State-Crawl Oracle</h2>
-        ${renderBadge(`${runtimeErrors} errors / ${runtimeWarnings} warnings`, runtimeReport.summary.passed ? "pass" : "fail")}
+        ${runtimeReport.partial ? renderVerificationBadge(runtimeReport.summary.passed, true) + " " : ""}${renderBadge(`${runtimeErrors} errors / ${runtimeWarnings} warnings`, runtimeReport.summary.passed ? "pass" : "fail")}
       </div>
       ${renderViolationsList(runtimeReport.violations)}
     </section>`;
@@ -519,7 +528,7 @@ ${emittedCss}
       <div>
         <h1>${escapeHtml(title)}</h1>
         <div class="header-meta">
-          ${renderBadge(overallPassed ? "PASSED" : "FAILED", overallPassed ? "pass" : "fail")}
+          ${renderVerificationBadge(overallPassed, runtimePartial)}
           <span>Target: <code>${escapeHtml(targetLabel)}</code></span>
           <span>Contract: <code>${escapeHtml(contractHash)}</code></span>
         </div>
@@ -578,6 +587,6 @@ ${emittedCss}
   return {
     html,
     bytes: Buffer.byteLength(html, "utf8"),
-    passed: overallPassed,
+    passed: overallPassed && !runtimePartial,
   };
 }

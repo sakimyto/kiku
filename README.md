@@ -111,6 +111,8 @@ node dist/cli.js mcp
 bun run examples/showcase-app/build-showcase.ts
 ```
 
+`kiku verify` (including `--routes`) and `kiku audit` return `0` for a complete check with no errors, `1` for confirmed errors, and `3` for an incomplete check with no confirmed errors. In the oracle JSON, check `partial` on each report alongside `summary.passed`.
+
 ## Measured Results (`v1.0.0`)
 
 Verified locally via `bun run build && bun run typecheck && bun test && bun run bench && bun run bench:repair && npm pack --dry-run --json` (`69 pass / 0 fail` across `18` test files, `0` TypeScript errors, `dist/` = `120` files / `40` JS + `40` `.d.ts` modules, `npm pack` = `125` files):

@@ -78,13 +78,15 @@ async function discoverLateWidgets({ original, target, maxMs, separateVisit }: {
     load = next;
   }
   window.__kikuStartupDelays(true);
-  return probe.discoverWidgets().filter(w => {
+  const widgets = probe.discoverWidgets().filter(w => {
     const node = document.querySelector(w.triggerSelector);
     if (!node || (target && !node.matches(target)) || known?.has(node)) return false;
     const family = original.filter(v => v.kind === w.kind && v.adapter === w.adapter && v.sig === w.sig);
     return !family.length || w.groupSize > family[0]!.groupSize ||
       (w.elementId && !family.some(v => v.elementId === w.elementId));
   });
+  const { nextTimerMs, gets } = probe.readLoadState();
+  return { widgets, incomplete: nextTimerMs !== null || (!original.length && !widgets.length && gets.length > 0) };
 }
 
 function matchLateWidget(hint: DiscoveredWidgetDto, actual: DiscoveredWidgetDto[]) {
@@ -588,18 +590,25 @@ export class KikuOracleEngine {
       await page.addInitScript((blockWs: boolean) => {
         const timers = new Map<number, number>();
         let discovering = true;
+        let runningStartupTimer = false;
         // Track one-shot callbacks scheduled before the first widget inventory. Preserve
         // the browser handle, callback receiver, arguments and cancellation behavior.
         window.setTimeout = new Proxy(window.setTimeout, {
           apply(target, receiver, args) {
             const [callback, delay, ...rest] = args;
-            if (!discovering || typeof callback !== "function" || typeof delay !== "number" || delay <= 0) {
+            if ((!discovering && !runningStartupTimer) || typeof callback !== "function" ||
+                typeof delay !== "number" || !Number.isFinite(delay) || delay <= 0) {
               return Reflect.apply(target, receiver, args);
             }
             const id: number = Reflect.apply(target, receiver, [function(this: unknown, ...values: unknown[]) {
               timers.delete(id);
               window.__kikuCompletedTasks++;
-              return Reflect.apply(callback, this, values);
+              runningStartupTimer = true;
+              try {
+                return Reflect.apply(callback, this, values);
+              } finally {
+                runningStartupTimer = false;
+              }
             }, delay, ...rest]);
             timers.set(id, performance.now() + delay);
             return id;
@@ -865,14 +874,17 @@ export class KikuOracleEngine {
       const widgetUrl = initial.url;
       let widgets = initial.widgets;
       const startupTimerDue = initial.delays.some(ms => ms < remaining());
-      const unfinished = startupTimerDue || Boolean(initial.loading?.gets.length);
+      const unfinished = initial.delays.length > 0 || initial.loading.gets.length > 0;
       // Keep an untouched startup document while normal input probes run. If there
       // are no ready widgets, the current page already serves that purpose.
       if (unfinished && !widgets.length) {
         try {
-          widgets = await page.evaluate(discoverLateWidgets, { original: [], target: options.targetSelector, maxMs: remaining(), separateVisit: false });
+          const startup = await page.evaluate(discoverLateWidgets, { original: [], target: options.targetSelector, maxMs: remaining(), separateVisit: false });
+          widgets = startup.widgets;
+          partial ||= startup.incomplete;
         } catch (error) {
           if (!(error instanceof Error) || !/navigation|Execution context was destroyed/i.test(error.message)) throw error;
+          partial = true;
           return;
         }
       }
@@ -1380,18 +1392,27 @@ export class KikuOracleEngine {
       }
 
       function startCleanObservation() {
-        if (observation || !initial.widgets.length || remaining() <= 0) return;
+        if (observation || !initial.widgets.length) return;
+        if (remaining() <= 0) {
+          partial = true;
+          return;
+        }
         observation = Promise.allSettled([observeStartup()]);
       }
       async function observeStartup() {
         try {
           const observer = await prepareObserver(widgetUrl);
-          if (observer.url() !== widgetUrl) return;
+          if (observer.url() !== widgetUrl) {
+            partial = true;
+            return;
+          }
           observerPage = observer;
           if (needCleanConfirmation.length || retry.size || lateTabs.size) await reserveInputTime(observer);
-          observedLate = await observer.evaluate(discoverLateWidgets, {
+          const startup = await observer.evaluate(discoverLateWidgets, {
             original: initial.widgets, target: options.targetSelector, maxMs: remaining(), separateVisit: true,
           });
+          observedLate = startup.widgets;
+          partial ||= startup.incomplete;
         } catch (error) {
           if (!(error instanceof Error) || !/Timeout|net::|navigation|Execution context was destroyed|frame was detached/i.test(error.message)) throw error;
           partial = true;

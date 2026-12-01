@@ -40,6 +40,8 @@ bun run bench
 bun run bench:repair
 ```
 
+`kiku verify`（`--routes` を含む）と `kiku audit` の終了コードは、検査が完了しエラーがなければ `0`、エラーが確定したら `1`、エラーが未確定で検査が未完了なら `3` です。オラクルのJSONでは、各レポートの `summary.passed` と `partial` をあわせて確認してください。
+
 ## 実測結果（`v1.0.0`）
 
 `bun run build && bun run typecheck && bun test && bun run bench && bun run bench:repair && npm pack --dry-run --json` によるローカル実測値（18 ファイル・`69 pass / 0 fail`、`tsc --noEmit` エラー 0 件、`dist/` 120 ファイル / JS 40 + `.d.ts` 40 生成、`npm pack` `125` ファイル）：

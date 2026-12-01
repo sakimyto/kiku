@@ -57,6 +57,11 @@ function hasFlag(args: readonly string[], name: string): boolean {
   return args.includes(name);
 }
 
+function verificationExitCode(passed: boolean, partial: boolean): number {
+  if (!passed) return 1;
+  return partial ? 3 : 0;
+}
+
 const VALUE_FLAGS = new Set([
   "--preset",
   "--design",
@@ -917,7 +922,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           } else {
             console.log(JSON.stringify(report, null, 2));
           }
-          return report.summary.passed ? 0 : 1;
+          return verificationExitCode(report.summary.passed, report.routes.some(entry => entry.report.partial));
         }
 
         const report = await engine.verify({
@@ -943,7 +948,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         } else {
           console.log(JSON.stringify(report, null, 2));
         }
-        return report.summary.passed ? 0 : 1;
+        return verificationExitCode(report.summary.passed, report.partial);
       } finally {
         await engine.close();
       }
@@ -997,7 +1002,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         console.log(
           JSON.stringify(
             {
-              passed,
+              passed: passed && !runtimeReport.partial,
               static: staticResult,
               runtime: runtimeReport,
             },
@@ -1005,7 +1010,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             2
           )
         );
-        return passed ? 0 : 1;
+        return verificationExitCode(passed, runtimeReport.partial);
       } finally {
         await engine.close();
       }

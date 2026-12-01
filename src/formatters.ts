@@ -68,7 +68,7 @@ export function formatStaticSarif(result: StaticCheckResult, version = "0.2.0"):
   return JSON.stringify(sarif, null, 2);
 }
 
-function verificationStatus(passed: boolean, partial: boolean, short = false): string {
+export function verificationStatus(passed: boolean, partial: boolean, short = false): string {
   if (partial && passed) return "INCOMPLETE";
   const failure = short ? "FAIL" : "FAILED";
   if (!passed) return partial ? failure + " (partial)" : failure;
