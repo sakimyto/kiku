@@ -1,6 +1,5 @@
 import type { AnalyzeReport } from "./analyze.ts";
 import { emitContractCss } from "./compiler.ts";
-import { verificationStatus } from "./formatters.ts";
 import { getThemeInitScript } from "./theme.ts";
 import type {
   CompiledContract,
@@ -39,7 +38,9 @@ function renderBadge(label: string, tone: "pass" | "fail" | "warn" | "neutral"):
 }
 
 function renderVerificationBadge(passed: boolean, partial: boolean, short = false): string {
-  return renderBadge(verificationStatus(passed, partial, short), !passed ? "fail" : partial ? "warn" : "pass");
+  if (!passed) return renderBadge((short ? "FAIL" : "FAILED") + (partial ? " (partial)" : ""), "fail");
+  if (partial) return renderBadge("INCOMPLETE", "warn");
+  return renderBadge(short ? "PASS" : "PASSED", "pass");
 }
 
 function renderViolationsList(violations: readonly OracleViolation[], routePrefix?: string): string {
