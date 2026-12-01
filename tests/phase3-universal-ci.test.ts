@@ -8,6 +8,8 @@ import { applyStaticFixes } from "../src/autofix.ts";
 import { emitContractCss, transformSource } from "../src/compiler.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 import {
+  formatMultiRoutePretty,
+  formatMultiRouteSarif,
   formatOraclePretty,
   formatOracleSarif,
   formatStaticPretty,
@@ -16,7 +18,7 @@ import {
 import { runStaticCheck } from "../src/static-check.ts";
 import { parseTemplateFile } from "../src/template-parser.ts";
 import { generateContractDts } from "../src/typegen.ts";
-import type { KikuOracleReport } from "../src/types.ts";
+import type { KikuOracleReport, MultiRouteVerifyReport } from "../src/types.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const FIXTURES = join(ROOT, "fixtures");
@@ -266,6 +268,19 @@ describe("Phase 3: typed kiku(), universal templates, CSS minifier, SARIF, and d
       };
       expect(oSarif.version).toBe("2.1.0");
       expect(oSarif.runs[0]!.results[0]!.locations[0]!.physicalLocation.region.startLine).toBe(12);
+
+      const unfinished = { ...mockOracle, partial: true, summary: { ...mockOracle.summary, passed: true, errorCount: 0 }, violations: [] };
+      expect(formatOraclePretty(unfinished)).toContain("kiku verify: INCOMPLETE");
+      expect(formatOraclePretty({ ...mockOracle, partial: true })).toContain("FAILED (partial)");
+      expect(JSON.parse(formatOracleSarif(unfinished)).runs[0].properties.partial).toBe(true);
+      const routes: MultiRouteVerifyReport = {
+        schemaVersion: "1.0", baseUrl: mockOracle.url, durationMs: 120,
+        routes: [{ route: "/slow", url: mockOracle.url + "/slow", report: unfinished }],
+        summary: { passed: true, routesChecked: 1, routesFailed: 0, totalErrors: 0, totalWarnings: 0, totalWidgetsDiscovered: 1 },
+      };
+      expect(formatMultiRoutePretty(routes)).toContain("[INCOMPLETE] /slow");
+      expect(formatMultiRoutePretty(routes)).toContain("kiku verify --routes: INCOMPLETE");
+      expect(JSON.parse(formatMultiRouteSarif(routes)).runs[0].properties.partialRoutes).toEqual(["/slow"]);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

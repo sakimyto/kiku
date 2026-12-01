@@ -15,6 +15,7 @@
 // --intended names them. After the revert a contract hashes as it did on d0333f1, so a hash may differ from the
 // baseline only next to an explained change of the contract's content. The staged run names each one for its own step.
 import { createHash } from "node:crypto";
+import type { KikuOracleReport, MultiRouteVerifyReport } from "../../src/types.ts";
 import { isDeepStrictEqual } from "node:util";
 import { gzipSync } from "node:zlib";
 import { HASH_PAIRS, ORACLE, SCRIPT_PAIRS, type Case, type LeafDiff, type Outcome } from "./diff-core.ts";
@@ -28,10 +29,11 @@ export type IntendedId =
   | "hash-canonical-revert" // contractHash follows key order again (off by default)
   | "static-cwd"
   | "oracle-navigation-recovery"
+  | "partial-report-format"
   | "sort-order" // code-unit tie-break and `light:` rank
   | "elements-script"; // history only: a withdrawn refactor changed the embedded custom-elements script's text (off by default)
 
-export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "hash-canonical-revert", "static-cwd", "sort-order", "elements-script", "oracle-navigation-recovery"];
+export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "hash-canonical-revert", "static-cwd", "sort-order", "elements-script", "oracle-navigation-recovery", "partial-report-format"];
 const OFF_BY_DEFAULT: readonly IntendedId[] = ["hash-canonical", "hash-canonical-revert", "elements-script"];
 
 export const DEFAULT_INTENDED: readonly IntendedId[] = INTENDED_IDS.filter((id) => !OFF_BY_DEFAULT.includes(id));
@@ -264,6 +266,34 @@ const recoveredNavigationReport = {
 };
 
 const CASE_PREDS: [IntendedId, CasePred][] = [
+  ["partial-report-format", (c, o, n) => {
+    if (!["formatOraclePretty", "formatOracleSarif", "formatMultiRoutePretty", "formatMultiRouteSarif"].includes(c.exp) ||
+        !o.ok || !n.ok || typeof o.value !== "string" || typeof n.value !== "string" || !isDeepStrictEqual(o.logs, n.logs)) return false;
+    const report = c.input as KikuOracleReport | MultiRouteVerifyReport;
+    if (!report || typeof report !== "object" || !("summary" in report)) return false;
+    const routes = "routes" in report ? report.routes.filter(r => r.report.partial) : [];
+    if ("partial" in report ? !report.partial : !routes.length) return false;
+    if (c.exp.endsWith("Sarif")) {
+      const before = JSON.parse(o.value), after = JSON.parse(n.value);
+      const props = "routes" in report ? { partial: true, partialRoutes: routes.map(r => r.route) } : { partial: true };
+      if (!isDeepStrictEqual(after.runs?.[0]?.properties, props)) return false;
+      delete after.runs[0].properties;
+      return isDeepStrictEqual(before, after);
+    }
+    const expected = o.value.split("\n").map(line => {
+      if (line.startsWith("kiku verify: ") || line.startsWith("kiku verify --routes: ")) {
+        return line.replace(/: (PASSED|FAILED) /, report.summary.passed ? ": INCOMPLETE " : ": FAILED (partial) ");
+      }
+      for (const r of routes) {
+        const status = r.report.summary.passed ? "PASS" : "FAIL";
+        if (line.startsWith(`[${status}] ${r.route} (${r.url})`)) {
+          return line.replace(`[${status}]`, r.report.summary.passed ? "[INCOMPLETE]" : "[FAIL (partial)]");
+        }
+      }
+      return line;
+    }).join("\n");
+    return n.value === expected;
+  }],
   ["oracle-navigation-recovery", (c, o, n) => {
     if (c.exp !== "KikuOracleEngine" || c.tags?.kind !== "oracle-navigation" || !delayedNavigationCases.has(c.label)) return false;
     const missedDialog = o.ok ? isDeepStrictEqual(o.value, emptyNavigationReport)

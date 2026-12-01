@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+- `kiku verify` can inspect a delayed dialog while the source page returns from navigation. If a discovered candidate cannot be checked within the visit budget, the report is partial. When navigation interrupts tab setup and a matching tab responds after the same GET finishes on the read-only visit, the keyboard result is inconclusive. Pretty output labels incomplete checks, and SARIF includes the partial status and affected routes. The CLI exit code still reflects confirmed errors.
 - `kiku verify` uses the remaining visit budget to check tabs that initialize after 600 ms and discover buttons rendered by startup timers or GETs. When ready widgets can already be exercised, the additional startup observation uses a separate browser context with mutation blocking.
 - After returning from a navigation, `kiku verify` rechecks unresponsive tabs once their page has had time to load. It also waits for late-rendered anonymous triggers when an identical sibling is already present.
 - `parseCssColor` throws on malformed hex digits and numbers (`#12g`, `1..2`, a lone `.`) instead of returning `NaN` channels. It also throws on a number so large that it overflows to `Infinity`, which used to be clamped into a valid color: `hsl(10, <400 nines>%, 50%)` returned `rgb(255, 42, 0)`.

@@ -868,6 +868,31 @@ bugTest("NAV-10", () => checkTabSetup(750, 820), { timeout: 60_000 });
 
 bugTest("NAV-14", () => checkTabSetup(750, 820, cleanDialog), { timeout: 60_000 });
 
+bugTest("NAV-15", async () => {
+  const escape = "document.addEventListener('keydown', e => { if(e.key === 'Escape') location.assign('/away') })";
+  const tabs = '<div role="tablist"><button role="tab" aria-selected="true">First</button><button role="tab" aria-selected="false">Second</button></div>';
+  const bind = `document.querySelector('[role=tablist]').onkeydown = e => {
+    if (e.key === 'ArrowRight') for (const tab of document.querySelectorAll('[role=tab]')) {
+      tab.setAttribute('aria-selected', String(tab.getAttribute('aria-selected') !== 'true'));
+    }
+  }`;
+  await forAll({ gen: rng => rng.int(235, 285) }, async latency => {
+    for (const working of [true, false]) {
+      const init = `<script>fetch('/pending-get');fetch('/tab-setup?delay=790').then(() => { ${working ? bind : ""} });</script>`;
+      const html = doc("button{min-height:44px;min-width:44px}", triggerA(openDialog("ad") + ";" + escape) +
+        dialogPanel("ad", 240).replace("left:200px", "left:24px") + tabs + init);
+      const report = await reportForHtml(async () => { await Bun.sleep(latency); return html; });
+      const errors = report.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN");
+      check(errors.length === (working ? 0 : 2), `working=${working}, tab errors=${errors.length}`);
+      check(working || !report.partial, "the broken control was fully observed");
+      for (const code of ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]) {
+        const hit = report.violations.find(v => v.code === code && v.target.selector === "#ad");
+        check(hit?.viewport.split(",").sort().join() === "1280x800,375x812", `lost ${code} on #ad`);
+      }
+    }
+  }, { runs: 2, seed: 815 });
+}, { timeout: 60_000 });
+
 test("waiting on a broken tab leaves time to replay visible dialog findings on a slow document", async () => {
   const onEscape = "document.addEventListener('keydown', e => { if(e.key === 'Escape') location.assign('/away') })";
   const tabs = '<div role="tablist"><button role="tab" aria-selected="true">First</button><button role="tab">Second</button></div>';
@@ -972,6 +997,30 @@ async function checkLateAnonymousDialog(signalsBusy: boolean) {
 
 bugTest("NAV-07", () => checkLateAnonymousDialog(true), { timeout: 60_000 });
 bugTest("NAV-11", () => checkLateAnonymousDialog(false), { timeout: 60_000 });
+
+bugTest("NAV-16", async () => {
+  await forAll({ gen: rng => rng.int(775, 820) }, async delay => {
+    for (const slowReturn of [false, true]) {
+      const startup = `<template id="late">${anonymousDialog}</template><script>
+        fetch('/pending-get');
+        const delay = sessionStorage.returning && ${slowReturn} ? 3500 : ${delay};
+        sessionStorage.returning = "1";
+        setTimeout(() => document.querySelector("main").append(late.content.cloneNode(true)), delay);
+      </script>`;
+      const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}",
+        triggerA("location.assign('/away')") + startup + dialogPanel("bd", 240).replace("left:200px", "left:24px")));
+      check(report.partial === slowReturn, `slowReturn=${slowReturn}, partial=${report.partial}`);
+      if (slowReturn) {
+        check(codesOn(report.violations, "bd").length === 0, "an unvisited panel contributed findings");
+      } else {
+        for (const code of DIALOG_CODES) {
+          const hit = report.violations.find(v => v.code === code && v.target.selector === "#bd");
+          check(hit?.viewport.split(",").sort().join() === "1280x800,375x812", `lost ${code} on #bd`);
+        }
+      }
+    }
+  }, { runs: 2, seed: 816 });
+}, { timeout: 60_000 });
 
 test("startup discovery can follow a slow GET without a timer or busy attribute", async () => {
   const append = `<template id="late">${anonymousDialog}</template><script>
