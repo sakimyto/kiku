@@ -298,9 +298,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function readLoadState() {
-    const delays = window.__kikuStartupDelays?.() || [];
-    return { completed: window.__kikuCompletedTasks || 0, nextTimerMs: delays.length ? Math.min(...delays) : null, gets: Array.from(window.__kikuPendingGets || []), busy: Boolean(document.querySelector('[aria-busy="true"]')) };
+  function readLoadState(seal = false) {
+    const busy = Boolean(document.querySelector('[aria-busy="true"]'));
+    const timers = window.__kikuStartupTimers?.(seal, busy) || { nextStartupTimerMs: null, nextRecurringTimerMs: null };
+    return { ...timers, completed: window.__kikuCompletedTasks || 0, gets: Array.from(window.__kikuPendingGets || []), busy };
   }
 
   function hasNewLoad(baseline) {

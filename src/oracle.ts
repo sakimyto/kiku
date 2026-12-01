@@ -32,9 +32,19 @@ interface RawFinding {
   cause: string;
 }
 
-interface PageLoadState {
+interface StartupTimers {
+  nextStartupTimerMs: number | null;
+  nextRecurringTimerMs: number | null;
+}
+
+const MIN_STARTUP_TIMER_HORIZON_MS = 5000;
+
+function hasPendingTimer(load: StartupTimers): boolean {
+  return load.nextStartupTimerMs !== null || load.nextRecurringTimerMs !== null;
+}
+
+interface PageLoadState extends StartupTimers {
   completed: number;
-  nextTimerMs: number | null;
   gets: [string, number][];
   busy: boolean;
 }
@@ -65,19 +75,18 @@ async function discoverLateWidgets({ original, target, maxMs, separateVisit }: {
   let load = probe.readLoadState();
   while (performance.now() + (window.__kikuInputReserveMs ?? 0) < deadline) {
     const remaining = deadline - performance.now();
-    const timer = load.nextTimerMs;
-    if (!load.gets.length && (timer === null || timer >= remaining)) break;
+    const timer = Math.min(load.nextStartupTimerMs ?? Infinity, load.nextRecurringTimerMs ?? Infinity);
+    if (!load.gets.length && timer >= remaining) break;
     await new Promise(resolve => requestAnimationFrame(resolve));
     const next = probe.readLoadState();
     // A long-poll can remain while a different request or timer renders a widget.
-    if (next.completed !== load.completed && next.nextTimerMs === null &&
+    if (next.completed !== load.completed && next.nextStartupTimerMs === null &&
         probe.discoverWidgets().some(w => {
           const node = document.querySelector(w.triggerSelector);
-          return !!node && !known?.has(node);
+          return !!node && (!target || node.matches(target)) && !known?.has(node);
         })) break;
     load = next;
   }
-  window.__kikuStartupDelays(true);
   const widgets = probe.discoverWidgets().filter(w => {
     const node = document.querySelector(w.triggerSelector);
     if (!node || (target && !node.matches(target)) || known?.has(node)) return false;
@@ -85,8 +94,8 @@ async function discoverLateWidgets({ original, target, maxMs, separateVisit }: {
     return !family.length || w.groupSize > family[0]!.groupSize ||
       (w.elementId && !family.some(v => v.elementId === w.elementId));
   });
-  const { nextTimerMs, gets } = probe.readLoadState();
-  return { widgets, incomplete: nextTimerMs !== null || (!original.length && !widgets.length && gets.length > 0) };
+  const { nextStartupTimerMs, gets } = probe.readLoadState(true);
+  return { widgets, incomplete: nextStartupTimerMs !== null || (!original.length && !widgets.length && gets.length > 0) };
 }
 
 function matchLateWidget(hint: DiscoveredWidgetDto, actual: DiscoveredWidgetDto[]) {
@@ -587,8 +596,10 @@ export class KikuOracleEngine {
       });
 
       // Track pending GET fetches, DOM mutations, and block outgoing WS sends during probe
-      await page.addInitScript((blockWs: boolean) => {
-        const timers = new Map<number, number>();
+      await page.addInitScript(({ blockWs, startupHorizonMs }) => {
+        type Timer = { delay: number; due: number; recurring: boolean };
+        const timers = new Map<number, Timer>();
+        const lastTimerDelay = new WeakMap<object, number>();
         let discovering = true;
         let runningStartupTimer = false;
         // Track timers scheduled before discovery and timers scheduled by those callbacks. Preserve
@@ -596,12 +607,14 @@ export class KikuOracleEngine {
         window.setTimeout = new Proxy(window.setTimeout, {
           apply(target, receiver, args) {
             const [callback, delay, ...rest] = args;
-            if ((!discovering && !runningStartupTimer) || typeof callback !== "function" ||
-                typeof delay !== "number" || !Number.isFinite(delay) || delay <= 0) {
+            if (typeof callback !== "function" || typeof delay !== "number" || !Number.isFinite(delay) || delay <= 0) {
               return Reflect.apply(target, receiver, args);
             }
+            const recurring = lastTimerDelay.get(callback) === delay;
+            if (!discovering && !runningStartupTimer && !recurring) return Reflect.apply(target, receiver, args);
             const id: number = Reflect.apply(target, receiver, [function(this: unknown, ...values: unknown[]) {
               timers.delete(id);
+              lastTimerDelay.set(callback, delay);
               window.__kikuCompletedTasks++;
               runningStartupTimer = true;
               try {
@@ -610,7 +623,7 @@ export class KikuOracleEngine {
                 runningStartupTimer = false;
               }
             }, delay, ...rest]);
-            timers.set(id, performance.now() + delay);
+            timers.set(id, { delay, due: performance.now() + delay, recurring });
             return id;
           },
         });
@@ -622,10 +635,21 @@ export class KikuOracleEngine {
         });
         window.clearTimeout = cancel(window.clearTimeout);
         window.clearInterval = cancel(window.clearInterval);
-        window.__kikuStartupDelays = (seal = false) => {
+        window.__kikuStartupTimers = (seal, busy) => {
           if (seal) discovering = false;
           const now = performance.now();
-          return Array.from(timers.values(), due => Math.max(0, due - now));
+          let nextStartupTimerMs = Infinity;
+          let nextRecurringTimerMs = Infinity;
+          for (const timer of timers.values()) {
+            if (!busy && timer.delay > startupHorizonMs) continue;
+            const delay = Math.max(0, timer.due - now);
+            if (!busy && timer.recurring) nextRecurringTimerMs = Math.min(nextRecurringTimerMs, delay);
+            else nextStartupTimerMs = Math.min(nextStartupTimerMs, delay);
+          }
+          return {
+            nextStartupTimerMs: Number.isFinite(nextStartupTimerMs) ? nextStartupTimerMs : null,
+            nextRecurringTimerMs: Number.isFinite(nextRecurringTimerMs) ? nextRecurringTimerMs : null,
+          };
         };
         const OrigWS = window.WebSocket;
         window.__kikuBlockWs ||= blockWs;
@@ -676,7 +700,7 @@ export class KikuOracleEngine {
             obs.observe(document.body, { childList: true, subtree: true, attributes: true });
           }
         });
-      }, observer);
+      }, { blockWs: observer, startupHorizonMs: Math.max(MIN_STARTUP_TIMER_HORIZON_MS, budgetMs) });
       return { page, blockWrites: () => { probeBlockingActive = true; } };
     };
 
@@ -866,15 +890,16 @@ export class KikuOracleEngine {
             const matched = document.querySelector(selector)?.getAttribute("data-kiku-wid");
             widgets = widgets.filter(w => w.id === matched);
           }
-          return { url: location.href, widgets, delays: window.__kikuStartupDelays(recovery || widgets.length > 0), loading: window.__kikuProbe.readLoadState() };
+          return { url: location.href, widgets, loading: window.__kikuProbe.readLoadState(recovery || widgets.length > 0) };
         },
         { recovery, selector: options.targetSelector }
       );
       const initial = await discover(false);
       const widgetUrl = initial.url;
       let widgets = initial.widgets;
-      const startupTimerDue = initial.delays.some(ms => ms < remaining());
-      const unfinished = initial.delays.length > 0 || initial.loading.gets.length > 0;
+      const nextTimer = Math.min(initial.loading.nextStartupTimerMs ?? Infinity, initial.loading.nextRecurringTimerMs ?? Infinity);
+      const startupTimerDue = nextTimer < remaining();
+      const unfinished = hasPendingTimer(initial.loading) || initial.loading.gets.length > 0;
       // Keep an untouched startup document while normal input probes run. If there
       // are no ready widgets, the current page already serves that purpose.
       if (unfinished && !widgets.length) {
@@ -984,6 +1009,14 @@ export class KikuOracleEngine {
         try {
           await page.locator(w.triggerSelector).first().click({ timeout: 500 });
         } catch {
+          if (w.kind === "dialog" && await onWidgetDocument()) {
+            const disabled = await page.evaluate(sel => {
+              const trigger = document.querySelector(sel);
+              return !!trigger?.closest(':disabled, [inert]') ||
+                trigger?.closest('[aria-disabled]')?.getAttribute('aria-disabled') === 'true';
+            }, w.triggerSelector);
+            partial ||= !disabled;
+          }
           return;
         }
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
@@ -1013,7 +1046,7 @@ export class KikuOracleEngine {
             responded = ready.selectedSig !== (await pressTabArrow(page, selector)).selectedSig;
           }
           if (!responded) {
-            const check = before.load.gets.length || before.load.busy || before.load.nextTimerMs !== null ? {
+            const check = before.load.gets.length || before.load.busy || hasPendingTimer(before.load) ? {
               id: observation.id, generation,
               node: await page.evaluateHandle(sel => document.querySelector(sel), selector),
               document: before.document,
@@ -1289,7 +1322,7 @@ export class KikuOracleEngine {
                 }
               }
               check.load = now.load;
-              if (selected === null || (!now.load.busy && !now.load.gets.length && now.load.nextTimerMs === null)) {
+              if (selected === null || (!now.load.busy && !now.load.gets.length && !hasPendingTimer(now.load))) {
                 addFinding(...args);
                 lateTabs.delete(check);
               }
@@ -1485,7 +1518,7 @@ export class KikuOracleEngine {
                   if (isPrimary) totalWidgets += ready.size;
                   await inspectWidgets([...ready]);
                 } else {
-                  if (!current.loading.gets.length && current.loading.nextTimerMs === null) {
+                  if (!current.loading.gets.length && !hasPendingTimer(current.loading)) {
                     unvisited.clear(); // The actual document settled without these triggers.
                     break;
                   }
@@ -1801,10 +1834,10 @@ declare global {
     __kikuCompletedTasks: number;
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
-    __kikuStartupDelays: (seal?: boolean) => number[];
+    __kikuStartupTimers: (seal: boolean, busy: boolean) => StartupTimers;
     __kikuLastMutationTs?: number;
     __kikuProbe: {
-      readLoadState: () => PageLoadState;
+      readLoadState: (seal?: boolean) => PageLoadState;
       hasNewLoad: (baseline: PageLoadState) => boolean;
       waitForNewLoad: (baseline: PageLoadState, maxMs: number) => Promise<void>;
       waitUntilSettled: (maxMs?: number) => Promise<{ settled: boolean; waitedMs: number }>;

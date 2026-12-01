@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A recurring timer alone no longer makes startup discovery partial. The oracle still observes recurring callbacks within the visit budget. On a page without `aria-busy="true"`, a timer with a delay longer than both five seconds and the visit budget does not count as startup work.
+- The oracle marks a report partial if an enabled dialog trigger was discovered but a browser click could not reach it. A click that navigates away still follows the navigation recovery rules.
 - `kiku verify` and `kiku audit` return exit code `3` when runtime verification is incomplete and no errors were confirmed. Confirmed errors return `1`, including on partial runs. HTML reports display incomplete status.
 - `kiku verify` marks startup observation partial if a tracked timer is still pending when observation stops, even before any late widget appears. It also reports incomplete startup when no widgets are discoverable and a tracked GET stays pending.
 - `kiku verify` can inspect a delayed dialog while the source page returns from navigation. If a discovered candidate cannot be checked within the visit budget, the report is partial. When navigation interrupts tab setup and a matching tab responds after the same GET finishes on the read-only visit, the keyboard result is inconclusive. Pretty output labels incomplete checks, and SARIF includes the partial status and affected routes.
