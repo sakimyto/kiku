@@ -615,9 +615,14 @@ export class KikuOracleEngine {
         let discovering = true;
         let runningStartupTimer = false;
         let timerForGet: { id: number; recurring: boolean } | undefined;
-        const timerTaskBoundary = new MessageChannel();
-        timerTaskBoundary.port1.onmessage = ({ data }) => {
-          if (timerForGet?.id === data) timerForGet = undefined;
+        // Drain strictly within the timer task's microtask checkpoint so sibling tasks
+        // (setInterval, string-delay setTimeout, rAF, network/input callbacks) never inherit the origin.
+        const clearAfterMicrotasks = (id: number, hops: number) => {
+          queueMicrotask(() => {
+            if (timerForGet?.id !== id) return;
+            if (hops > 1) clearAfterMicrotasks(id, hops - 1);
+            else timerForGet = undefined;
+          });
         };
         let pendingStartupGets = 0;
         let pendingTimerGets = 0;
@@ -635,15 +640,13 @@ export class KikuOracleEngine {
               timers.delete(id);
               lastTimerDelay.set(callback, delay);
               window.__kikuCompletedTasks++;
-              // Keep the fetch origin through the timer's microtasks (including native await),
-              // without retaining it until an async callback's promise settles in a later task.
               timerForGet = { id, recurring };
-              timerTaskBoundary.port2.postMessage(id);
               runningStartupTimer = true;
               try {
                 return Reflect.apply(callback, this, values);
               } finally {
                 runningStartupTimer = false;
+                clearAfterMicrotasks(id, 32);
               }
             }, delay, ...rest]);
             timers.set(id, timer);

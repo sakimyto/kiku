@@ -1234,6 +1234,30 @@ bugTest("NAV-24", async () => {
   }, { runs: 1, seed: 824 });
 }, { timeout: 30_000 });
 
+test("an independent GET in an untracked task due on the same tick does not inherit timer origin", async () => {
+  const emptyBody = `<script>
+    function tick() { setTimeout(tick, 300); }
+    setTimeout(tick, 300);
+    setTimeout(() => { void fetch("/pending-get"); }, "300");
+  </script>`;
+  const emptyReport = await reportForHtml(doc("", emptyBody), { viewports: ["1280x800"] });
+  expect(emptyReport.partial).toBe(true);
+
+  const dialogBody = `<template id="late">${dialogB}</template>
+    <script>
+      let n = 0;
+      function tick() {
+        if (++n === 3) document.querySelector("main").append(late.content.cloneNode(true));
+        else setTimeout(tick, 300);
+      }
+      setTimeout(tick, 300);
+      setTimeout(() => { void fetch("/pending-get"); }, "300");
+    </script>`;
+  const dialogReport = await reportForHtml(doc("button{min-height:44px;min-width:44px}", dialogBody), { viewports: ["1280x800"], timeoutBudgetMs: 3000 });
+  expect(codesOn(dialogReport.violations, "bd")).toEqual(DIALOG_CODES);
+  expect(dialogReport.partial).toBe(false);
+}, { timeout: 30_000 });
+
 test("a long timer still leaves startup incomplete when the page advertises busy", async () => {
   const body = `<div aria-busy="true"></div><script>setTimeout(() => {}, 60000)</script>`;
   const report = await reportForHtml(doc("", body), { viewports: ["1280x800"] });
