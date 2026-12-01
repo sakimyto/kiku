@@ -30,5 +30,5 @@
   { "from": "bc64303", "to": "6bdfd32", "intended": [], "what": "keeping the first widget inventory prompt changes no non-browser output" },
   { "from": "ed04ba2", "to": "56a55ed", "intended": [], "what": "confirming startup behavior before navigation replay changes no non-browser output" },
   { "from": "e8a3e96", "to": "6741ed7", "intended": ["partial-report-format"], "what": "incomplete runtime checks surface in pretty and SARIF reports" },
-  { "from": "4230549", "to": "a3a854a", "intended": ["partial-report-html"], "what": "HTML reports label incomplete route and overall outcomes" }
+  { "from": "4230549", "to": "0daac7c", "intended": ["partial-report-html"], "what": "HTML reports label incomplete route and overall outcomes" }
 ]
