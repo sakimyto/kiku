@@ -453,6 +453,7 @@ type TestPage = string | (() => string | Promise<string>);
 const pages = new Map<string, TestPage>();
 let server: ReturnType<typeof Bun.serve> | undefined;
 let engine: any;
+const testOracle = () => engine ??= new (need<any>(K, "KikuOracleEngine"))();
 let pageSeq = 0;
 afterAll(async () => {
   await engine?.close();
@@ -496,11 +497,10 @@ async function reportForHtml(html: TestPage, opts: Record<string, unknown> = {},
       return new Response(typeof body === "function" ? await body() : body, { headers: { "content-type": "text/html; charset=utf-8" } });
     },
   });
-  engine ??= new (need<any>(K, "KikuOracleEngine"))();
   const path = `/p/${++pageSeq}`;
   pages.set(path, html);
   const at = { plain: path, fragment: `${path}#top`, "query-fragment": `${path}?x=1#/route`, redirect: `/r${path}#top` }[form];
-  return engine.verify({ url: `http://127.0.0.1:${server.port}${at}`, ...opts });
+  return testOracle().verify({ url: `http://127.0.0.1:${server.port}${at}`, ...opts });
 }
 async function verifyHtml(html: TestPage, opts: Record<string, unknown> = {}, form: UrlForm = "plain"): Promise<any[]> {
   const report = await reportForHtml(html, { viewports: ["1280x800"], ...opts }, form);
@@ -1120,19 +1120,27 @@ bugTest("NAV-20", async () => {
 }, { timeout: 30_000 });
 
 bugTest("NAV-21", async () => {
-  await forAll({ gen: rng => rng.int(438, 442) }, async delay => {
+  // Model an existing replay reserve so the late tick still straddles the old
+  // and new discovery cutoffs, but real input has slack under browser load.
+  const timeoutBudgetMs = 3000;
+  await testOracle().ensureBrowser();
+  // After page setup, tick four (~1500 ms) is between the two observation
+  // cutoffs (1375 ms with the old reserve, 1625 ms with the current reserve).
+  await forAll({ gen: rng => rng.int(375, 376) }, async delay => {
+    const startedAt = Date.now();
     const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", `
-      <template id="first">${dialogB.replaceAll("bd", "early")}</template>
+      <template id="first">${dialogB.replaceAll("bd", "early").replace('id="tb"', 'id="trigger-early"')}</template>
       <template id="late">${dialogB}</template>
       <script>
+        window.__kikuInputReserveMs = Math.max(0, ${timeoutBudgetMs - 1675} - (Date.now() - ${startedAt}));
         let ticks = 0;
         function tick() {
-          if (++ticks === 2) document.querySelector("main").append(first.content.cloneNode(true));
+          if (++ticks === 3) document.querySelector("main").append(first.content.cloneNode(true));
           if (ticks === 4) document.querySelector("main").append(late.content.cloneNode(true));
           else setTimeout(tick, ${delay});
         }
         setTimeout(tick, ${delay});
-      </script>`), { viewports: ["1280x800"] });
+      </script>`), { viewports: ["1280x800"], timeoutBudgetMs });
     for (const id of ["early", "bd"]) {
       check(codesOn(report.violations, id).join() === DIALOG_CODES.join(),
         `#${id}: partial=${report.partial}, findings=${codesOn(report.violations, id)}`);
@@ -1153,7 +1161,7 @@ bugTest("NAV-22", async () => {
   ];
   for (const scenario of scenarios) await forAll({ gen: () => scenario }, async sample => {
     const { interval, request, render, staged = false, slowThird = false, busy = false } = sample;
-    const body = `<template id="early-dialog">${dialogB.replaceAll("bd", "early")}</template>
+    const body = `<template id="early-dialog">${dialogB.replaceAll("bd", "early").replace('id="tb"', 'id="trigger-early"')}</template>
       <template id="late">${dialogB}</template>${busy ? '<div aria-busy="true"></div>' : ""}<script>
       let ticks = 0;
       async function tick() {
@@ -1173,6 +1181,57 @@ bugTest("NAV-22", async () => {
     check(codesOn(report.violations, "early").join() === (staged ? DIALOG_CODES.join() : ""), `${label}: lost earlier findings`);
     check(report.partial === busy, `${label}: expected partial=${busy}, got ${report.partial}`);
   }, { runs: 1, seed: 822 });
+}, { timeout: 30_000 });
+
+bugTest("NAV-23", async () => {
+  for (const scenario of ["staged", "quiet", "busy"] as const) {
+    await forAll({ gen: () => scenario }, async mode => {
+      const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", `
+        <template id="first">${dialogB.replaceAll("bd", "early").replace('id="tb"', 'id="trigger-early"')}</template>
+        <template id="late">${dialogB}</template>
+        ${mode === "busy" ? '<div aria-busy="true"></div>' : ""}
+        <script>
+          const main = document.querySelector("main");
+          let ticks = 0;
+          async function tick() {
+            await null;
+            await Promise.resolve();
+            const reply = await fetch(${mode !== "staged"} && ticks === 2 ? "/pending-get" : "/poll-body");
+            await reply.text();
+            ticks++;
+            if (${mode === "staged"} && ticks === 2) main.append(first.content.cloneNode(true));
+            if (${mode === "staged"} && ticks === 3) main.append(late.content.cloneNode(true));
+            else setTimeout(tick, 240);
+          }
+          setTimeout(tick, 240);
+        </script>`), { viewports: ["1280x800"], timeoutBudgetMs: 3000 });
+      for (const id of ["early", "bd"]) {
+        const codes = codesOn(report.violations, id);
+        check(codes.join() === (mode === "staged" ? DIALOG_CODES.join() : ""),
+          `${mode} #${id}: partial=${report.partial}, findings=${codes}`);
+      }
+      check(report.partial === (mode === "busy"), `${mode}: partial=${report.partial}`);
+    }, { runs: 1, seed: 823 });
+  }
+}, { timeout: 30_000 });
+
+bugTest("NAV-24", async () => {
+  for (const count of [1, 2]) await forAll({ gen: () => count }, async clones => {
+    const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", `
+      <template id="late">${dialogB}</template>
+      <script>
+        setTimeout(async () => {
+          let reply = await fetch("/poll-body");
+          for (let i = 0; i < ${clones}; i++) reply = reply.clone();
+          await reply.text();
+          document.querySelector("main").append(late.content.cloneNode(true));
+        }, 420);
+      </script>`), { viewports: ["1280x800"] });
+    const codes = codesOn(report.violations, "bd");
+    check(codes.join() === DIALOG_CODES.join(),
+      `${clones} clone(s): partial=${report.partial}, findings=${codes}`);
+    check(!report.partial, "the clone read completed and the dialog was inspected");
+  }, { runs: 1, seed: 824 });
 }, { timeout: 30_000 });
 
 test("a long timer still leaves startup incomplete when the page advertises busy", async () => {

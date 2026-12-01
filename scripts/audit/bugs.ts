@@ -65,6 +65,8 @@ export const BUGS: BugEntry[] = [
   R("NAV-20", "91774f2", "f80e198", "KikuOracleEngine", "the first widget on a recurring timer does not hide later widgets within the visit budget"),
   R("NAV-21", "cbfded2", "5dedbf4", "KikuOracleEngine", "the input reserve does not hide a second dialog rendered near the visit deadline"),
   R("NAV-22", "cbfded2", "5dedbf4", "KikuOracleEngine", "GET-chained polling neither hides a later dialog nor makes quiet background polling incomplete"),
+  R("NAV-23", "5818831", "817b13d", "KikuOracleEngine", "a GET started after an already-ready await in a timer keeps a staged poll observable without making quiet polling incomplete"),
+  R("NAV-24", "5818831", "817b13d", "KikuOracleEngine", "a cloned response retains the GET origin while its body is read"),
   R("BUG-15", "1a849f4", "285086a", "KikuOracleEngine", "text overflowing a box whose overflow is visible is never TEXT_OVERFLOW_CLIP"),
   R("BUG-16", "1a849f4", "285086a", "KikuOracleEngine", "clipped text inside an aria-hidden subtree is never TEXT_OVERFLOW_CLIP"),
   R("BUG-17", "1a849f4", "285086a", "KikuOracleEngine", "a nested <summary> is contrast-checked iff every outer <details> is open"),
