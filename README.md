@@ -118,7 +118,7 @@ node dist/cli.js audit src --url http://localhost:3000/settings --report-html .k
 node dist/cli.js lsp
 node dist/cli.js mcp
 
-# Build the zero-Tailwind interactive showcase app using kiku-native + kiku/primitives
+# Build the zero-Tailwind interactive showcase app using kiku-native + @sakimyto/kiku/primitives
 bun run examples/showcase-app/build-showcase.ts
 ```
 

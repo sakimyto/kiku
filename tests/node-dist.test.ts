@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   cpSync,
@@ -389,4 +389,127 @@ describe("Node.js dist build and zero-browser core boundary", () => {
     },
     15000
   );
+
+  test("node dist/cli.js mcp stays alive over stdio, answers JSON-RPC requests, and exits cleanly on EOF", async () => {
+    const child = spawn("node", [DIST_CLI, "mcp"], {
+      cwd: ROOT,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const responses: Record<string, unknown>[] = [];
+    let stdoutBuf = "";
+    let stderrText = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrText += chunk.toString("utf8");
+    });
+
+    const waitForResponses = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for MCP responses. stderr=${stderrText}`)), 8000);
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdoutBuf += chunk.toString("utf8");
+        let idx: number;
+        while ((idx = stdoutBuf.indexOf("\n")) !== -1) {
+          const line = stdoutBuf.slice(0, idx).trim();
+          stdoutBuf = stdoutBuf.slice(idx + 1);
+          if (!line) continue;
+          responses.push(JSON.parse(line) as Record<string, unknown>);
+          if (responses.length === 2) {
+            clearTimeout(timer);
+            resolve();
+          }
+        }
+      });
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on("exit", (code) => {
+        if (responses.length < 2) {
+          clearTimeout(timer);
+          reject(new Error(`MCP server exited early with code ${code}; responses=${responses.length}; stderr=${stderrText}`));
+        }
+      });
+    });
+
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }) + "\n");
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) + "\n");
+
+    await waitForResponses;
+    child.stdin.end();
+    const exitCode = await new Promise<number | null>((resolve) => child.on("close", resolve));
+
+    expect(exitCode).toBe(0);
+    expect(responses.length).toBe(2);
+    expect(responses[0]).toMatchObject({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { serverInfo: { name: "kiku-mcp", version: packageJson.version } },
+    });
+    expect(responses[1]).toMatchObject({ jsonrpc: "2.0", id: 2 });
+    expect(Array.isArray((responses[1] as { result?: { tools?: unknown[] } }).result?.tools)).toBe(true);
+  }, 15000);
+
+  test("kiku typegen module augmentation enforces registered roles and variants on kiku()", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-typegen-augment-"));
+    try {
+      const pkgDir = join(tmp, "node_modules", "@sakimyto", "kiku");
+      mkdirSync(pkgDir, { recursive: true });
+      copyFileSync(join(ROOT, "package.json"), join(pkgDir, "package.json"));
+      cpSync(join(ROOT, "dist"), join(pkgDir, "dist"), { recursive: true });
+
+      const init = spawnSync("node", [DIST_CLI, "init", "--preset", "minimal"], { cwd: tmp, encoding: "utf8" });
+      expect(init.status).toBe(0);
+      const tg = spawnSync("node", [DIST_CLI, "typegen", "--out", join(tmp, ".kiku", "kiku.d.ts")], {
+        cwd: tmp,
+        encoding: "utf8",
+      });
+      expect(tg.status).toBe(0);
+
+      writeFileSync(
+        join(tmp, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+            noEmit: true,
+            skipLibCheck: true,
+          },
+          include: [".kiku/kiku.d.ts", "ok.ts"],
+        })
+      );
+      writeFileSync(
+        join(tmp, "ok.ts"),
+        'import { kiku } from "@sakimyto/kiku/ui";\nexport const a = kiku("button", { variant: "primary", size: "md" });\nexport const b = kiku("card");\n'
+      );
+      const tscBin = join(ROOT, "node_modules", ".bin", "tsc");
+      const okRes = spawnSync(tscBin, ["-p", join(tmp, "tsconfig.json")], { cwd: tmp, encoding: "utf8" });
+      expect(okRes.status).toBe(0);
+
+      writeFileSync(
+        join(tmp, "bad.ts"),
+        [
+          'import { kiku } from "@sakimyto/kiku/ui";',
+          'export const badRole = kiku("not-a-role");',
+          'export const badVariant = kiku("button", { variant: "nope" });',
+          'export const badCardVariant = kiku("card", { bogus: "x" });',
+        ].join("\n") + "\n"
+      );
+      writeFileSync(
+        join(tmp, "tsconfig.bad.json"),
+        JSON.stringify({
+          extends: "./tsconfig.json",
+          include: [".kiku/kiku.d.ts", "bad.ts"],
+        })
+      );
+      const badRes = spawnSync(tscBin, ["-p", join(tmp, "tsconfig.bad.json")], { cwd: tmp, encoding: "utf8" });
+      expect(badRes.status).not.toBe(0);
+      expect(badRes.stdout).toContain("bad.ts(2,");
+      expect(badRes.stdout).toContain("bad.ts(3,");
+      expect(badRes.stdout).toContain("bad.ts(4,");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 20000);
 });

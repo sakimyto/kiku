@@ -274,16 +274,16 @@ export async function startMcpStdioServer(): Promise<void> {
 
   const decoder = new TextDecoder();
   let buffer = "";
+  let queue: Promise<void> = Promise.resolve();
 
-  process.stdin.on("data", async (chunk: Buffer) => {
-    buffer += decoder.decode(chunk, { stream: true });
-    let nlIdx: number;
-    while ((nlIdx = buffer.indexOf("\n")) !== -1) {
-      const line = buffer.slice(0, nlIdx).trim();
-      buffer = buffer.slice(nlIdx + 1);
-      if (!line) continue;
+  const processLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    queue = queue.then(async () => {
       try {
         const req = JSON.parse(line) as McpRequest;
+        // JSON-RPC notifications (no id) must not emit a response
+        if (req.id === undefined) return;
         const res = await handleMcpRequest(engine, req, cachedContract);
         process.stdout.write(JSON.stringify(res) + "\n");
       } catch (err) {
@@ -294,11 +294,50 @@ export async function startMcpStdioServer(): Promise<void> {
         };
         process.stdout.write(JSON.stringify(errRes) + "\n");
       }
-    }
-  });
+    });
+  };
 
-  process.on("SIGINT", async () => {
-    await engine.close();
-    process.exit(0);
+  await new Promise<void>((resolve) => {
+    let closed = false;
+    const shutdown = () => {
+      if (closed) return;
+      closed = true;
+      process.stdin.off("data", onData);
+      process.stdin.off("end", onEnd);
+      process.stdin.off("close", onEnd);
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+      void queue.finally(async () => {
+        await engine.close();
+        resolve();
+      });
+    };
+
+    const onData = (chunk: Buffer) => {
+      buffer += decoder.decode(chunk, { stream: true });
+      let nlIdx: number;
+      while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+        processLine(buffer.slice(0, nlIdx));
+        buffer = buffer.slice(nlIdx + 1);
+      }
+    };
+
+    const onEnd = () => {
+      const tail = (buffer + decoder.decode()).trim();
+      buffer = "";
+      if (tail) processLine(tail);
+      shutdown();
+    };
+
+    const onSignal = () => {
+      shutdown();
+    };
+
+    process.stdin.on("data", onData);
+    process.stdin.on("end", onEnd);
+    process.stdin.on("close", onEnd);
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+    process.stdin.resume();
   });
 }

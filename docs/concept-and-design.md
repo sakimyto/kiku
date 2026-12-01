@@ -84,7 +84,7 @@ Phase 0 の静的 HTML 実証から実戦 SPA へ踏み出すため、5 つの�
 ## 6. 2 層インタラクション展開と 4 パッケージ分割
 
 - **層 1（アダプタ境界・現在完了）。** Base UI、Radix UI、Ark UI / Zag.js、ネイティブ `<dialog>`・`[popover]`・`[commandfor]` を DOM 属性境界で無改造検証する。
-- **層 2（`@kiku/primitives`・Phase 1.5〜2）。** React 向けは Base UI、非 React 向けはネイティブ HTML 要素を薄くラップし、`Button` / `Field` / `Dialog` / `Popover` / `Tabs` / `Menu` の 6 プリミティブへレイヤー・モーション・フォーカス規約を初期焼き込みする。
+- **層 2（`@sakimyto/kiku/primitives`・Phase 1.5〜2）。** React 向けは Base UI、非 React 向けはネイティブ HTML 要素を薄くラップし、`Button` / `Field` / `Dialog` / `Popover` / `Tabs` / `Menu` の 6 プリミティブへレイヤー・モーション・フォーカス規約を初期焼き込みする。
 
 ### 採用障壁を下げる公開エントリ境界と配布設計（Phase 3〜11 / `v1.0.0` 実装済み）
 

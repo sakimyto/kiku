@@ -15,6 +15,8 @@
 ### Fixes & Improvements
 
 - Use `kiku --version`, `-v`, or `version` to print the installed version. The CLI, MCP, LSP, standalone bundles, and all SARIF formats now share the package version, fixing the stale SARIF `0.2.0` default.
+- `kiku mcp` now stays alive over stdio until stdin closes (processing queued JSON-RPC requests in order and ignoring notifications without an `id`), instead of exiting immediately on startup.
+- `kiku typegen` module augmentation (`declare module "@sakimyto/kiku/ui"`) now properly narrows `kiku()` role names and variant keys/values on generated `interface KikuRoleVariants`.
 - Runtime discovery covers late dialogs and chained GET polling (NAV-21 through NAV-24). Startup timer attribution clears within the microtask checkpoint so it cannot leak into later tasks.
 - Stop shipping broken paths to unbundled source files by setting `declarationMap: false`. CI installs Chromium through the locked `playwright-core`. Release checks validate the tag, Node CLI, all 10 ESM entrypoints, and npm pack before publishing with provenance.
 - Startup discovery budgets input time for the late widgets it actually found. This leaves more time to observe a later polling tick without dropping the earlier widgets from inspection. If the time reserved for input cuts off a tick due within the visit budget, verification remains partial.

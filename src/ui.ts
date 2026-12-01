@@ -7,9 +7,9 @@ export type VariantMap = Readonly<Record<string, string | undefined>>;
 export interface KikuContractRegistry {}
 
 type RegisteredRoles = KikuContractRegistry extends { roles: infer R }
-  ? R extends Readonly<Record<string, unknown>>
-    ? R
-    : never
+  ? keyof R extends never
+    ? never
+    : R
   : never;
 
 export type RoleVariantsOf<R> = R extends {
@@ -47,9 +47,9 @@ export function kiku<
   variants?: [RegisteredRoles] extends [never]
     ? VariantMap
     : R extends keyof RegisteredRoles
-      ? RegisteredRoles[R] extends Readonly<Record<string, string>>
-        ? { [K in keyof RegisteredRoles[R]]?: RegisteredRoles[R][K] }
-        : VariantMap
+      ? keyof RegisteredRoles[R] extends never
+        ? Record<string, never>
+        : { [K in keyof RegisteredRoles[R]]?: RegisteredRoles[R][K] }
       : VariantMap,
   ...layoutClasses: (string | false | null | undefined)[]
 ): string {
