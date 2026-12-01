@@ -275,42 +275,105 @@ export async function startMcpStdioServer(): Promise<void> {
   const decoder = new TextDecoder();
   let buffer = "";
   let queue: Promise<void> = Promise.resolve();
+  let stdoutClosed = false;
+
+  const writeLine = (payload: McpResponse): Promise<void> => {
+    if (stdoutClosed || process.stdout.destroyed) return Promise.resolve();
+    const line = JSON.stringify(payload) + "\n";
+    if (process.stdout.write(line)) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        process.stdout.off("drain", done);
+        process.stdout.off("error", done);
+        process.stdout.off("close", done);
+        resolve();
+      };
+      process.stdout.once("drain", done);
+      process.stdout.once("error", done);
+      process.stdout.once("close", done);
+    });
+  };
 
   const processLine = (rawLine: string) => {
     const line = rawLine.trim();
     if (!line) return;
     queue = queue.then(async () => {
+      if (stdoutClosed) return;
+      let parsed: unknown;
       try {
-        const req = JSON.parse(line) as McpRequest;
-        // JSON-RPC notifications (no id) must not emit a response
-        if (req.id === undefined) return;
-        const res = await handleMcpRequest(engine, req, cachedContract);
-        process.stdout.write(JSON.stringify(res) + "\n");
+        parsed = JSON.parse(line);
       } catch (err) {
-        const errRes: McpResponse = {
+        await writeLine({
           jsonrpc: "2.0",
           id: null,
           error: { code: -32700, message: err instanceof Error ? err.message : "Parse error" },
-        };
-        process.stdout.write(JSON.stringify(errRes) + "\n");
+        });
+        return;
+      }
+      if (Array.isArray(parsed)) return;
+      if (!parsed || typeof parsed !== "object") {
+        await writeLine({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: "Invalid Request" },
+        });
+        return;
+      }
+      const req = parsed as McpRequest;
+      // JSON-RPC notifications (no id) must not emit a response
+      if (req.id === undefined) return;
+      try {
+        const res = await handleMcpRequest(engine, req, cachedContract);
+        await writeLine(res);
+      } catch (err) {
+        await writeLine({
+          jsonrpc: "2.0",
+          id: req.id ?? null,
+          error: { code: -32603, message: err instanceof Error ? err.message : "Internal error" },
+        });
       }
     });
   };
 
   await new Promise<void>((resolve) => {
     let closed = false;
-    const shutdown = () => {
+    const flushStdout = () =>
+      stdoutClosed || process.stdout.destroyed
+        ? Promise.resolve()
+        : new Promise<void>((done) => {
+            const finish = () => {
+              process.stdout.off("error", finish);
+              process.stdout.off("close", finish);
+              done();
+            };
+            process.stdout.once("error", finish);
+            process.stdout.once("close", finish);
+            process.stdout.write("", finish);
+          });
+
+    const shutdown = (immediate = false) => {
       if (closed) return;
       closed = true;
       process.stdin.off("data", onData);
       process.stdin.off("end", onEnd);
       process.stdin.off("close", onEnd);
+      process.stdin.off("error", onStreamError);
+      process.stdout.off("error", onStdoutError);
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
-      void queue.finally(async () => {
-        await engine.close();
+      const finish = async () => {
+        if (!immediate) {
+          await queue.catch(() => {});
+          await flushStdout();
+        }
+        try {
+          await engine.close();
+        } catch {
+          // ignore close errors during shutdown
+        }
         resolve();
-      });
+      };
+      void finish();
     };
 
     const onData = (chunk: Buffer) => {
@@ -326,16 +389,27 @@ export async function startMcpStdioServer(): Promise<void> {
       const tail = (buffer + decoder.decode()).trim();
       buffer = "";
       if (tail) processLine(tail);
-      shutdown();
+      shutdown(false);
+    };
+
+    const onStreamError = () => {
+      shutdown(true);
+    };
+
+    const onStdoutError = () => {
+      stdoutClosed = true;
+      shutdown(true);
     };
 
     const onSignal = () => {
-      shutdown();
+      shutdown(true);
     };
 
     process.stdin.on("data", onData);
     process.stdin.on("end", onEnd);
     process.stdin.on("close", onEnd);
+    process.stdin.on("error", onStreamError);
+    process.stdout.on("error", onStdoutError);
     process.on("SIGINT", onSignal);
     process.on("SIGTERM", onSignal);
     process.stdin.resume();

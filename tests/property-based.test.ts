@@ -449,7 +449,7 @@ describe("Property-based tests for all fixed bugs and implicit invariants", () =
     expect(outputChanged).toBeGreaterThanOrEqual(runs / 4);
   });
 
-  // PBT-8: Dark-default stylesheet import & unprefixed vars & cyclic var() resilience (sakimytocom + painting-history bugs)
+  // PBT-8: Dark-default stylesheet import & unprefixed vars & cyclic var() resilience
   test("PBT-8: importDesignTokens handles random dark-default unprefixed CSS themes and cyclic var() references without hanging or failing AA", async () => {
     await forAllAsync(
       {

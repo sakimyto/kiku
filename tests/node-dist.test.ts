@@ -449,6 +449,34 @@ describe("Node.js dist build and zero-browser core boundary", () => {
     expect(Array.isArray((responses[1] as { result?: { tools?: unknown[] } }).result?.tools)).toBe(true);
   }, 15000);
 
+  test("node dist/cli.js mcp flushes large (>64KB) piped output before exiting on stdin EOF", async () => {
+    const child = spawn("node", [DIST_CLI, "mcp"], {
+      cwd: ROOT,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const total = 500;
+    const payload =
+      Array.from({ length: total }, (_, i) => JSON.stringify({ jsonrpc: "2.0", id: i + 1, method: "tools/list" })).join(
+        "\n"
+      ) +
+      "\nnull\n";
+
+    let stdout = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+
+    child.stdin.end(payload);
+    const exitCode = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    const lines = stdout.trim().split("\n").filter(Boolean);
+
+    expect(exitCode).toBe(0);
+    expect(lines.length).toBe(total + 1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ id: 1 });
+    expect(JSON.parse(lines[total - 1]!)).toMatchObject({ id: total });
+    expect(JSON.parse(lines[total]!)).toMatchObject({ id: null, error: { code: -32600, message: "Invalid Request" } });
+  }, 15000);
+
   test("kiku typegen module augmentation enforces registered roles and variants on kiku()", () => {
     const tmp = mkdtempSync(join(tmpdir(), "kiku-typegen-augment-"));
     try {

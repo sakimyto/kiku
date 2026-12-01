@@ -443,7 +443,7 @@ export function ModernTw4({ style }: { style: Record<string, string> }) {
     }
   });
 
-  test("imports unprefixed semantic CSS variables (painting-history pattern), avoids false inert errors on custom .layer-chip/.gap classes, and survives full-page navigation during oracle probe", async () => {
+  test("imports unprefixed semantic CSS variables (vanilla CSS pattern), avoids false inert errors on custom .layer-chip/.gap classes, and survives full-page navigation during oracle probe", async () => {
     const vanillaCss = `
 :root {
   color-scheme: dark;
