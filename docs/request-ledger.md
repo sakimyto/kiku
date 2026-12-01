@@ -58,12 +58,13 @@
 | KIKU-R-07 | Codex | 未完了をCLIの終了コードで識別し、起動処理が時間内に終わらず初回探索から漏れた場合を未完了にする。 | 2026-12-01 10:28 | CLIとAPIの回帰検査、独立レビュー、ローカルmainへの統合と読戻し。 | なし | done | 2026-12-01 10:53 | `main` に統合した `7279ac6` | Codex／独立レビュー Claude Opus 5.5 |
 | KIKU-R-08 | Codex | バックグラウンドのタイマーによる不要な未完了と、検出済みダイアログの検査漏れを修正する。 | 2026-12-01 10:56 | 実際のCLIで2件と既存の対照を検証し、独立レビュー後にローカルmainに統合する。 | なし | done | 2026-12-01 12:35 | `main` に統合した `7ea15b2` | Codex／独立レビュー Claude Opus 5.5 |
 | KIKU-R-09 | Codex／Gemini 4 Neon | 予算終盤の後続ダイアログ（NAV-21）とGET連鎖ポーリングの誤完了（NAV-22〜24）を修正し、`clearAfterMicrotasks(id, 32)` で他マクロタスクへの由来漏れも解消。Claude Opus 5.5 独立再レビュー PASS+NOTES（`212a95c`）後にローカル `main` へ統合した。 | 2026-12-01 | 回帰・必須チェック・ビルド済みCLIの対照検証、独立再レビュー合格、ローカルmainへの統合。 | なし | done | 2026-12-01 16:56 | `main` に統合した `212a95c` | Codex → Gemini 4 Neon／独立レビュー Claude Opus 5.5 |
-| KIKU-R-10 | Codex／Gemini 4 Neon | 依頼元: 本人（「推奨で考えてプロダクションとしてリリースできるところまでかんがえぬいて」）。`@sakimyto/kiku@2.0.0` へのパッケージ改名・版一元参照化・`kiku --version`・CI/Release WF・`declarationMap`・README/CHANGELOG/SECURITY 整備を行い、最終独立ゲートレビュー合格後にローカル `main` へ統合する。Codex が `eb32f62` から `release/v2.0.0` を作成し、実装を受領した。リリース整備とローカル検証を実施した（下記参照）。次: Claude Opus 5.5 の最終独立リリースゲートレビュー。 | 2026-12-01 14:35 | `@sakimyto/kiku@2.0.0` の全テスト・型検査・ビルド・ベンチ・Node ESM・実CLI・`npm pack --dry-run`・独立リリースゲートレビュー合格、ローカル `main` 統合（外部 push/publish 手前まで）。 | bot | in-progress | 2026-12-01 17:14 | ブランチ `release/v2.0.0` | Gemini 4 Neon → Codex |
+| KIKU-R-10 | Codex／Gemini 4 Neon | 依頼元: 本人（「推奨で考えてプロダクションとしてリリースできるところまでかんがえぬいて」）。`@sakimyto/kiku@2.0.0` へのパッケージ改名・版一元参照化・`kiku --version`・CI/Release WF・`declarationMap`・README/CHANGELOG/SECURITY 整備を完了。初回リリースゲートレビューで検出した `kiku mcp` stdio 即終了と `kiku typegen` モジュール拡張無効を `20e61b2` で修正し、Claude Opus 5.5 独立再レビュー PASS+NOTES（実 `.tgz` 隔離インストール含む）後にローカル `main` へ統合した。 | 2026-12-01 14:35 | `@sakimyto/kiku@2.0.0` の全テスト・型検査・ビルド・ベンチ・Node ESM・実CLI・`npm pack --dry-run`・独立リリースゲートレビュー合格、ローカル `main` 統合（外部 push/publish 手前まで）。 | なし | done | 2026-12-01 18:25 | `main` に統合した `20e61b2` | Codex → Gemini 4 Neon／独立レビュー Claude Opus 5.5 |
 
 ## ユーザー待ちの判断
 
 | ID | 種別 | 内容 | 選択肢・補足 | 関連する依頼 | 期限（案） | 期限の出典 |
 | --- | --- | --- | --- | --- | --- | --- |
+| KIKU-U-01 | 承認 | `@sakimyto/kiku@2.0.0` の外部公開（GitHub 公開 repo `sakimyto/kiku` 作成・`NPM_TOKEN` 設定・`main` push・`v2.0.0` タグ push / `npm publish --provenance`）。公開前に旧タグ `v1.1.0`・一部過去コミット・`docs/request-ledger.md` に含まれる私的プロジェクト名の公開可否も判断要（npm tarball には 0 件）。回答後、承認された範囲で公開手順を実行する。 | 1) 履歴そのまま `sakimyto/kiku` へ push（`v1.1.0` は push せず `main` と `v2.0.0` のみ）して npm 公開 / 2) 履歴をクリーン化して公開 repo 作成 / 3) npm 公開のみローカルから実施 | 話題: KIKU-R-10 | なし | なし |
 
 ## 変更履歴
 
@@ -176,4 +177,10 @@
 - `bun run bench` は検出 13/13、正常対照のエラー・警告 0 件。静的検査 1.08 ms、全画面検査 308.72 ms、単一プローブ 154.98 ms は各中央値。`bun run bench:repair` は静的 18→14、ランタイム 9→0（1 回、回帰 0 件）で合格。
 - Node 20.9.0・22.22.0・24.13.1 で `dist/cli.js --version` が `2.0.0` を返し、既存の全10エクスポートが ESM で読み込めた。リリースのタグ照合は `v2.0.0` を許可し、`v1.1.0` を拒否した。
 - `npm pack --dry-run --json` の対象は `@sakimyto/kiku@2.0.0`、87 ファイル、229,063 バイト。実行ファイルは `0755`、宣言マップ・`/Users/` パス・監査で挙がった非公開プロジェクト名は配布内容に 0 件。差分に既知の認証情報パターンの一致なし。ホスト上の配信ワークフローや npm provenance の実発行は未実施。
-- 最終独立レビュー待ちのため状態は `in-progress`。この工程では `main` を変更せず、push・npm publish は行わない。
+
+### 独立リリースゲートレビューと 20e61b2 の統合
+
+- `3b65a0c` の独立リリースゲートレビュー（Claude Opus 5.5）は、実 `.tgz` からの隔離 `npm install` 検証で 2 件の実用バグを検出した（`kiku mcp` が stdin を待機せず即終了する Phase 0 来のブロッカー、および `kiku typegen` の `declare module "@sakimyto/kiku/ui"` が `interface KikuRoleVariants` により `kiku()` に効いていなかった不具合）。
+- `20e61b2` で `src/mcp.ts` の stdio 待機＆キュー直列化（通知無応答・EOF 終了・SIGINT/SIGTERM 対応）、`src/ui.ts` の `RegisteredRoles` 修正、残余ドキュメント 2 箇所修正、実 stdio スポーンテスト・`tsc --noEmit` 拡張正負テストを追加した。
+- Claude Opus 5.5 による再ゲートレビューは `20e61b2` に PASS+NOTES（実 `.tgz` 隔離インストールで `npx kiku mcp` の分割チャンク/UTF-8/通知/エラー継続/20連送/SIGINT・SIGTERM・EOF 終了、および `kiku typegen` による `kiku()` の正負型検査が NodeNext・bundler 両方で期待通り動作することを確認）。非ブロッカーの補足として、stdin 即 EOF で 64KB 超の大量応答をパイプ流しする場合の stdout フラッシュ（N1）等を記録。
+- ローカル `main` を `20e61b2` へ早送り統合し、再ビルドした `dist/`・型検査・CLI・`npm pack --dry-run` を確認した。外部への `git push`・タグ発行・`npm publish` は未実施（`KIKU-U-01`）。
