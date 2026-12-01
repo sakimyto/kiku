@@ -472,6 +472,15 @@ async function reportForHtml(html: TestPage, opts: Record<string, unknown> = {},
         const delay = Number(new URL(req.url).searchParams.get("delay"));
         return Bun.sleep(delay).then(() => new Response("ready"));
       }
+      if (path === "/poll-body") {
+        return new Response(new ReadableStream({
+          async start(controller) {
+            controller.enqueue(new Uint8Array([114]));
+            await Bun.sleep(95);
+            controller.close();
+          },
+        }));
+      }
       if (path === "/pending-get") {
         return new Promise<Response>(resolve => {
           const finish = () => resolve(new Response(null, { status: 204 }));
@@ -1108,6 +1117,47 @@ bugTest("NAV-20", async () => {
       check(keepPolling || !report.partial, "a poll that finished should be complete");
     }
   }, { runs: 2, seed: 820 });
+}, { timeout: 30_000 });
+
+bugTest("NAV-21", async () => {
+  await forAll({ gen: rng => rng.int(438, 442) }, async delay => {
+    const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", `
+      <template id="first">${dialogB.replaceAll("bd", "early")}</template>
+      <template id="late">${dialogB}</template>
+      <script>
+        let ticks = 0;
+        function tick() {
+          if (++ticks === 2) document.querySelector("main").append(first.content.cloneNode(true));
+          if (ticks === 4) document.querySelector("main").append(late.content.cloneNode(true));
+          else setTimeout(tick, ${delay});
+        }
+        setTimeout(tick, ${delay});
+      </script>`), { viewports: ["1280x800"] });
+    for (const id of ["early", "bd"]) {
+      check(codesOn(report.violations, id).join() === DIALOG_CODES.join(),
+        `#${id}: partial=${report.partial}, findings=${codesOn(report.violations, id)}`);
+    }
+    check(!report.partial, "both dialogs were inspected and the poll ended");
+  }, { runs: 2, seed: 821 });
+}, { timeout: 30_000 });
+
+bugTest("NAV-22", async () => {
+  for (const [interval, render] of [[240, true], [300, true], [240, false], [300, false]] as const) {
+    const body = `<template id="late">${dialogB}</template><script>
+      let ticks = 0;
+      async function tick() {
+        const reply = await fetch("/poll-body");
+        await reply.text();
+        if (++ticks === 3 && ${render}) document.querySelector("main").append(late.content.cloneNode(true));
+        else setTimeout(tick, ${interval});
+      }
+      tick();
+    </script>`;
+    const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", body), { viewports: ["1280x800"] });
+    check(codesOn(report.violations, "bd").join() === (render ? DIALOG_CODES.join() : ""),
+      `interval=${interval}, render=${render}, partial=${report.partial}, findings=${codesOn(report.violations, "bd")}`);
+    check(!report.partial, `interval=${interval}, render=${render}: polling left verification incomplete`);
+  }
 }, { timeout: 30_000 });
 
 test("a long timer still leaves startup incomplete when the page advertises busy", async () => {
