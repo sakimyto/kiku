@@ -30,10 +30,11 @@ export type IntendedId =
   | "static-cwd"
   | "oracle-navigation-recovery"
   | "partial-report-format"
+  | "partial-report-html"
   | "sort-order" // code-unit tie-break and `light:` rank
   | "elements-script"; // history only: a withdrawn refactor changed the embedded custom-elements script's text (off by default)
 
-export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "hash-canonical-revert", "static-cwd", "sort-order", "elements-script", "oracle-navigation-recovery", "partial-report-format"];
+export const INTENDED_IDS: readonly IntendedId[] = ["color-parse", "alpha-clamp", "contrast-floor", "palette-aaa", "hash-canonical", "hash-canonical-revert", "static-cwd", "sort-order", "elements-script", "oracle-navigation-recovery", "partial-report-format", "partial-report-html"];
 const OFF_BY_DEFAULT: readonly IntendedId[] = ["hash-canonical", "hash-canonical-revert", "elements-script"];
 
 export const DEFAULT_INTENDED: readonly IntendedId[] = INTENDED_IDS.filter((id) => !OFF_BY_DEFAULT.includes(id));
@@ -266,6 +267,26 @@ const recoveredNavigationReport = {
 };
 
 const CASE_PREDS: [IntendedId, CasePred][] = [
+  ["partial-report-html", (c, o, n) => {
+    if (c.exp !== "generateAuditReportHtml" || c.label !== "generateAuditReportHtml runtime" ||
+        !o.ok || !n.ok || !isDeepStrictEqual(o.logs, n.logs)) return false;
+    const { rep, multi } = c.input as { rep: KikuOracleReport; multi: MultiRouteVerifyReport };
+    const routeReports = multi.routes.map(entry => entry.report);
+    const routesPartial = routeReports.some(report => report.partial);
+    if (!rep.partial && !routesPartial) return false;
+    const before = o.value as { html: string; bytes: number; passed: boolean };
+    if (typeof before?.html !== "string") return false;
+    const partial = [true, routesPartial, ...routeReports.map(report => report.partial)];
+    let index = 0;
+    const html = before.html.replace(/<span class="badge badge-(pass|fail)">(?:PASSED|[0-9]+ FAILED|FAILED|PASS|FAIL)<\/span>/g,
+      (badge, tone: "pass" | "fail") => {
+        const position = index++;
+        if (!partial[position]) return badge;
+        if (tone === "pass") return '<span class="badge badge-warn">INCOMPLETE</span>';
+        return `<span class="badge badge-fail">${position < 2 ? "FAILED" : "FAIL"} (partial)</span>`;
+      });
+    return index === partial.length && isDeepStrictEqual(n.value, { html, bytes: Buffer.byteLength(html), passed: false });
+  }],
   ["partial-report-format", (c, o, n) => {
     if (!["formatOraclePretty", "formatOracleSarif", "formatMultiRoutePretty", "formatMultiRouteSarif"].includes(c.exp) ||
         !o.ok || !n.ok || typeof o.value !== "string" || typeof n.value !== "string" || !isDeepStrictEqual(o.logs, n.logs)) return false;
