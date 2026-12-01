@@ -62,7 +62,7 @@ export const BUGS: BugEntry[] = [
   R("NAV-17", "a3a854a", "4230549", "KikuOracleEngine", "startup timers that outlast observation make the report partial before their widgets exist"),
   R("NAV-18", "89d5b4d", "c2bfeee", "KikuOracleEngine", "quiet repeating timers leave discovery complete without hiding widgets rendered by a poll within the budget"),
   R("NAV-19", "89d5b4d", "c2bfeee", "KikuOracleEngine", "a discovered dialog whose trigger is blocked cannot count as a complete inspection"),
-  R("NAV-20", "f80e198", "f80e198", "KikuOracleEngine", "the first widget on a recurring timer does not hide later widgets within the visit budget"),
+  R("NAV-20", "91774f2", "f80e198", "KikuOracleEngine", "the first widget on a recurring timer does not hide later widgets within the visit budget"),
   R("BUG-15", "1a849f4", "285086a", "KikuOracleEngine", "text overflowing a box whose overflow is visible is never TEXT_OVERFLOW_CLIP"),
   R("BUG-16", "1a849f4", "285086a", "KikuOracleEngine", "clipped text inside an aria-hidden subtree is never TEXT_OVERFLOW_CLIP"),
   R("BUG-17", "1a849f4", "285086a", "KikuOracleEngine", "a nested <summary> is contrast-checked iff every outer <details> is open"),
