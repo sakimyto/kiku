@@ -4,7 +4,7 @@
 
 Keep your Tailwind classes and components. Use `kiku check` to catch source-level bugs and `kiku verify` to exercise the UI a browser actually renders. Add a design contract when you want project-specific rules for roles, tokens and interaction styles. No hand-written test cases are required for the built-in probes.
 
-[日本語](README.ja.md) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
+[日本語](README.ja.md) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
 
 ## Try it on an existing app
 

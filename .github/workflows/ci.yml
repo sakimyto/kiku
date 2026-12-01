@@ -40,6 +40,9 @@ jobs:
       - name: Run benchmarks and repair convergence checks
         run: bun run bench && bun run bench:repair
 
+      - name: Build and self-verify kiku.sakimyto.com site
+        run: bun run site:build
+
       - name: Verify Node.js ESM package surface
         run: node --input-type=module -e 'import { parseContractBoundary, emitContractCss, runStaticCheck } from "./dist/index.js"; if (!parseContractBoundary || !emitContractCss || !runStaticCheck) process.exit(1);'
 

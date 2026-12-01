@@ -8,7 +8,7 @@
     "type": "git",
     "url": "git+https://github.com/sakimyto/kiku.git"
   },
-  "homepage": "https://github.com/sakimyto/kiku#readme",
+  "homepage": "https://kiku.sakimyto.com",
   "bugs": {
     "url": "https://github.com/sakimyto/kiku/issues"
   },
@@ -67,6 +67,7 @@
     "test": "bun test",
     "bench": "bun run scripts/benchmark.ts",
     "bench:repair": "bun run scripts/repair-benchmark.ts",
+    "site:build": "bun run site/build.ts",
     "kiku": "bun run src/cli.ts"
   },
   "dependencies": {
