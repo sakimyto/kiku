@@ -65,37 +65,44 @@ interface DiscoveredWidgetDto {
   textPreview: string | null;
 }
 
-async function discoverLateWidgets({ original, target, maxMs, separateVisit }: {
-  original: DiscoveredWidgetDto[]; target?: string; maxMs: number; separateVisit: boolean;
+async function discoverLateWidgets({ original, target, maxMs, lateInputReserveMs, separateVisit }: {
+  original: DiscoveredWidgetDto[]; target?: string; maxMs: number; lateInputReserveMs: number; separateVisit: boolean;
 }) {
   const probe = window.__kikuProbe;
   const known = separateVisit ? window.__kikuInitialTriggers : undefined;
   const deadline = performance.now() + maxMs;
-  // Sample clean startup, before any click can create or reveal a panel.
-  let load = probe.readLoadState();
-  while (performance.now() + (window.__kikuInputReserveMs ?? 0) < deadline) {
-    const remaining = deadline - performance.now();
-    const timer = Math.min(load.nextStartupTimerMs ?? Infinity, load.nextRecurringTimerMs ?? Infinity);
-    if (!load.gets.length && timer >= remaining) break;
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    const next = probe.readLoadState();
-    // A long-poll can remain while a different request or timer renders a widget.
-    if (next.completed !== load.completed && next.nextStartupTimerMs === null &&
-        probe.discoverWidgets().some(w => {
-          const node = document.querySelector(w.triggerSelector);
-          return !!node && (!target || node.matches(target)) && !known?.has(node);
-        })) break;
-    load = next;
-  }
-  const widgets = probe.discoverWidgets().filter(w => {
+  const collectWidgets = () => probe.discoverWidgets().filter(w => {
     const node = document.querySelector(w.triggerSelector);
     if (!node || (target && !node.matches(target)) || known?.has(node)) return false;
     const family = original.filter(v => v.kind === w.kind && v.adapter === w.adapter && v.sig === w.sig);
     return !family.length || w.groupSize > family[0]!.groupSize ||
       (w.elementId && !family.some(v => v.elementId === w.elementId));
   });
+  // Sample clean startup, before any click can create or reveal a panel.
+  let load = probe.readLoadState();
+  let foundWidgets = load.nextRecurringTimerMs !== null && collectWidgets().length > 0;
+  let cutOffActivePoll = false;
+  while (true) {
+    const remaining = deadline - performance.now();
+    const timer = Math.min(load.nextStartupTimerMs ?? Infinity, load.nextRecurringTimerMs ?? Infinity);
+    const inputReserve = foundWidgets && load.nextRecurringTimerMs !== null ? lateInputReserveMs : 0;
+    const observingMs = remaining - (window.__kikuInputReserveMs ?? 0) - inputReserve;
+    if (observingMs <= 0 || (!load.gets.length && timer >= observingMs)) {
+      cutOffActivePoll = foundWidgets && load.nextRecurringTimerMs !== null && load.nextRecurringTimerMs < remaining;
+      break;
+    }
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    const next = probe.readLoadState();
+    // A long-poll can remain while a different request or timer renders a widget.
+    if (next.completed !== load.completed && (next.nextStartupTimerMs === null || next.nextRecurringTimerMs !== null)) {
+      foundWidgets ||= collectWidgets().length > 0;
+      if (foundWidgets && next.nextStartupTimerMs === null && next.nextRecurringTimerMs === null) break;
+    }
+    load = next;
+  }
+  const widgets = collectWidgets();
   const { nextStartupTimerMs, gets } = probe.readLoadState(true);
-  return { widgets, incomplete: nextStartupTimerMs !== null || (!original.length && !widgets.length && gets.length > 0) };
+  return { widgets, incomplete: cutOffActivePoll || nextStartupTimerMs !== null || (!original.length && !widgets.length && gets.length > 0) };
 }
 
 function matchLateWidget(hint: DiscoveredWidgetDto, actual: DiscoveredWidgetDto[]) {
@@ -602,8 +609,7 @@ export class KikuOracleEngine {
         const lastTimerDelay = new WeakMap<object, number>();
         let discovering = true;
         let runningStartupTimer = false;
-        // Track timers scheduled before discovery and timers scheduled by those callbacks. Preserve
-        // the browser handle, callback receiver, arguments and cancellation behavior.
+        // Preserve timer handles and callback arguments through startup, chained timers and rescheduled polls.
         window.setTimeout = new Proxy(window.setTimeout, {
           apply(target, receiver, args) {
             const [callback, delay, ...rest] = args;
@@ -904,7 +910,9 @@ export class KikuOracleEngine {
       // are no ready widgets, the current page already serves that purpose.
       if (unfinished && !widgets.length) {
         try {
-          const startup = await page.evaluate(discoverLateWidgets, { original: [], target: options.targetSelector, maxMs: remaining(), separateVisit: false });
+          const startup = await page.evaluate(discoverLateWidgets, {
+            original: [], target: options.targetSelector, maxMs: remaining(), lateInputReserveMs: 2 * inputReserveMs, separateVisit: false,
+          });
           widgets = startup.widgets;
           partial ||= startup.incomplete;
         } catch (error) {
@@ -1442,7 +1450,7 @@ export class KikuOracleEngine {
           observerPage = observer;
           if (needCleanConfirmation.length || retry.size || lateTabs.size) await reserveInputTime(observer);
           const startup = await observer.evaluate(discoverLateWidgets, {
-            original: initial.widgets, target: options.targetSelector, maxMs: remaining(), separateVisit: true,
+            original: initial.widgets, target: options.targetSelector, maxMs: remaining(), lateInputReserveMs: 2 * inputReserveMs, separateVisit: true,
           });
           observedLate = startup.widgets;
           partial ||= startup.incomplete;

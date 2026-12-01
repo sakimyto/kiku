@@ -1061,7 +1061,7 @@ bugTest("NAV-18", async () => {
         setTimeout(() => {}, 60000);
       </script>`;
       const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", body + dialogPanel("bd", 240)), { viewports: ["1280x800"] });
-      check(!report.partial, `render=${render}, partial=${report.partial}`);
+      check(render || !report.partial, "a poll that did not render a widget should be complete");
       check(codesOn(report.violations, "bd").join() === (render ? DIALOG_CODES.join() : ""),
         `render=${render}, findings=${codesOn(report.violations, "bd")}`);
     }
@@ -1104,6 +1104,7 @@ bugTest("NAV-20", async () => {
       const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", startup + dialogPanel("bd", 240)), { viewports: ["1280x800"] });
       check(codesOn(report.violations, "bd").join() === DIALOG_CODES.join(),
         `keepPolling=${keepPolling}, partial=${report.partial}, findings=${codesOn(report.violations, "bd")}`);
+      check(!report.violations.some(v => v.code === "KEYBOARD_NAV_BROKEN"), "the earlier tabs are healthy");
       check(keepPolling || !report.partial, "a poll that finished should be complete");
     }
   }, { runs: 2, seed: 820 });
