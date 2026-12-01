@@ -1,6 +1,6 @@
 # 依頼台帳（kiku）
 
-このリポジトリ（kiku。ローカルのみで、リモートは未設定）で受けた依頼を、受付から完了の確認まで追う。新しい行の接頭辞は `KIKU`（例 `KIKU-R-01`、`KIKU-U-01`）。
+このリポジトリ（[sakimyto/kiku](https://github.com/sakimyto/kiku)）で受けた依頼を、受付から完了の確認まで追う。新しい行の接頭辞は `KIKU`（例 `KIKU-R-01`、`KIKU-U-01`）。
 
 - 全リポジトリの台帳の一覧は、sakimyto/sakimemo の `docs/request-ledgers.md` にある。
 - 秘密値・キーの値・顧客情報・個人名・金額の実額・Slack ID・メールアドレスは書かない。台帳に載っていることは承認ではない。
@@ -59,6 +59,7 @@
 | KIKU-R-08 | Codex | バックグラウンドのタイマーによる不要な未完了と、検出済みダイアログの検査漏れを修正する。 | 2026-12-01 10:56 | 実際のCLIで2件と既存の対照を検証し、独立レビュー後にローカルmainに統合する。 | なし | done | 2026-12-01 12:35 | `main` に統合した `7ea15b2` | Codex／独立レビュー Claude Opus 5.5 |
 | KIKU-R-09 | Codex／Gemini 4 Neon | 予算終盤の後続ダイアログ（NAV-21）とGET連鎖ポーリングの誤完了（NAV-22〜24）を修正し、`clearAfterMicrotasks(id, 32)` で他マクロタスクへの由来漏れも解消。Claude Opus 5.5 独立再レビュー PASS+NOTES（`212a95c`）後にローカル `main` へ統合した。 | 2026-12-01 | 回帰・必須チェック・ビルド済みCLIの対照検証、独立再レビュー合格、ローカルmainへの統合。 | なし | done | 2026-12-01 16:56 | `main` に統合した `212a95c` | Codex → Gemini 4 Neon／独立レビュー Claude Opus 5.5 |
 | KIKU-R-10 | Codex／Gemini 4 Neon | 依頼元: 本人（「推奨で考えてプロダクションとしてリリースできるところまでかんがえぬいて」）。`@sakimyto/kiku@2.0.0` へのパッケージ改名・版一元参照化・`kiku --version`・CI/Release WF・`declarationMap`・README/CHANGELOG/SECURITY 整備を完了。初回リリースゲートレビューで検出した `kiku mcp` stdio 即終了と `kiku typegen` モジュール拡張無効を `20e61b2` で修正し、Claude Opus 5.5 独立再レビュー PASS+NOTES（実 `.tgz` 隔離インストール含む）後にローカル `main` へ統合した。 | 2026-12-01 14:35 | `@sakimyto/kiku@2.0.0` の全テスト・型検査・ビルド・ベンチ・Node ESM・実CLI・`npm pack --dry-run`・独立リリースゲートレビュー合格、ローカル `main` 統合（外部 push/publish 手前まで）。 | なし | done | 2026-12-01 18:25 | `main` に統合した `20e61b2` | Codex → Gemini 4 Neon／独立レビュー Claude Opus 5.5 |
+| KIKU-R-11 | Codex／Gemini 4 Neon／Claude Fable 5.2／GPT-6.2 Astra／Claude Opus 5.5 | 依頼元: 本人（「何をリプレイスしにいくのかだったり、設計系をfableもatrasも動員して戦略をたてましょうか」「やりきって」）。Fable＋Astra の戦略・実測監査（`sakimytocom` 336 TSX / `kiku verify` 本番実測含む）に基づき、公開面を核（`verify`・契約/`check`・`kiku()`・Vite/MCP/SARIF/HTML report、4 exports、`0.1.0`）へスリム化し、実戦ブロッカー（契約なし既定ノイズ解消・64KB stdout 切断・`verify --budget`・`scope` `:root` 漏れ・`X10/X10b/X9c`・`WALK-DANGLING/CYCLE`・オラクル 3 反例・`REPORT-XSS-STYLE`）を修正し、`kiku.sakimyto.com` 公式サイト（`site/`、ゼロ Tailwind `kiku-native`＋実 `kiku verify` レポート公開）を構築・独立レビューまで完了する。次: Codex が Phase 1 実装を進める。 | 2026-12-01 20:54 | 公開面スリム化・全実戦ブロッカー修正・`sakimytocom` 再実測改善・`kiku.sakimyto.com` 静的サイト構築と `kiku verify` 通過・全テスト/CI 緑・Claude Opus 5.5 独立レビュー合格・`main` 統合。 | bot | in-progress | 2026-12-01 20:56 | `https://github.com/sakimyto/kiku` | Codex／Gemini 4 Neon |
 
 ## ユーザー待ちの判断
 
