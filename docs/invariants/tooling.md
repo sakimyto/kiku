@@ -105,7 +105,7 @@ Every checker is also run once against a deliberately broken variant (a mutant),
 | MCP-NEVER-THROW-NULL | mcp · `handleMcpRequest` | A null request is answered, not thrown. | counterexample | Throws `null is not an object (evaluating 'req.id')` (mcp.ts:92). Over stdio the server's catch replies with id null (:288-294). |
 | MCP-NEVER-THROW-URI | mcp · `handleMcpRequest` | A `uri` whose `toString` is not callable keeps the request id. | counterexample | `params.uri = { toString: 1 }` throws `TypeError: No default value`; `String()` runs outside the try (mcp.ts:115, :180). |
 | MCP-NOTIFY | mcp · `handleMcpRequest` | A notification (no id) gets no response (JSON-RPC 2.0 §4.1). | counterexample | `notifications/initialized` is answered with `{"id":null,"error":{"code":-32601,...}}`. |
-| MCP-SERVE | cli · `mcp` | `kiku mcp` answers a request on stdin. | counterexample | Exits 0 with empty stdout. `startMcpStdioServer` resolves once the listener is attached (mcp.ts:265-302), `runCli` returns 0 (cli.ts:1029), and the direct-run block calls `process.exit(0)` (cli.ts:1053). `kiku lsp` waits correctly. The MCP server cannot be used from the CLI. |
+| MCP-SERVE | cli · `mcp` | `kiku mcp` answers a request on stdin. | tested (fixed in v2.0.0) | Previously exited 0 with empty stdout because `startMcpStdioServer` resolved on listener attach. Fixed in v2.0.0: waits for stdin EOF and flushes stdout before exiting. |
 | CLI-EXIT-PROTO | cli · `runCli` | Every `Object.prototype` name as a command returns 2. | exhaustive + deductive | 12 names. `runCli` dispatches with an if-chain of string compares (cli.ts:189-1031). |
 | CLI-EXIT-UNKNOWN | cli · `runCli` | Random unknown command names return 2. | tested | 50 names, seed `0xc11`. |
 

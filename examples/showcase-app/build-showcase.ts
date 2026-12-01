@@ -105,17 +105,17 @@ export function buildShowcaseHtml(contract: CompiledContract): {
     <span class="text-sm text-ink-secondary">7-layer contract CSS</span>
   </header>
 
-  <main class="max-w-screen-lg mx-auto p-6 flex flex-col gap-4">
+  <main class="max-w-screen-lg mx-auto p-4 flex flex-col gap-4">
     <section class="flex flex-col gap-2">
       <h1 class="text-2xl font-bold text-ink-primary">Contract-First Interactive Architecture</h1>
       <p class="text-base text-ink-secondary max-w-prose">
-        This page compiles its entire visual system, dark mode tokens, container queries, z-index layers, and reduced-motion rules directly from kiku.contract.ts with zero Tailwind CSS runtime or build dependency.
+        Compiles tokens, dark mode, container queries, layers, and motion directly from kiku.contract.ts with zero Tailwind CSS.
       </p>
     </section>
 
     <section class="@container">
       <div class="grid grid-cols-1 @md:grid-cols-2 gap-4">
-        <div class="bg-surface-card border border-border-default rounded-lg p-6 flex flex-col gap-4">
+        <div class="bg-surface-card border border-border-default rounded-lg p-4 flex flex-col gap-2">
           <label for="showcase-search" class="text-sm font-semibold text-ink-primary">Filter components</label>
           <input type="search" placeholder="Search contracts..." ${renderAttrs(field)} />
 
@@ -152,7 +152,7 @@ export function buildShowcaseHtml(contract: CompiledContract): {
           </div>
         </div>
 
-        <div class="bg-surface-card border border-border-default rounded-lg p-6 flex flex-col gap-4" ${renderAttrs(tabs.root)}>
+        <div class="bg-surface-card border border-border-default rounded-lg p-4 flex flex-col gap-2" ${renderAttrs(tabs.root)}>
           <div ${renderAttrs(tabs.list)}>
             <button type="button" ${renderAttrs(tabs.tab(0, true))}>Tokens</button>
             <button type="button" ${renderAttrs(tabs.tab(1, false))}>Layers</button>

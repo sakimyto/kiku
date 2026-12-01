@@ -38,7 +38,7 @@ This is a short cut across the three rankings. The area documents have the full 
 
 1. **`kiku check --fix` can write a file that no longer compiles**, and can change the element that passed while leaving the failing one ([tooling](invariants/tooling.md): AUTOFIX-REPARSE, AUTOFIX-MONO, AUTOFIX-IDEMP).
 2. **Keyboard users can Tab out of an open modal** when the panel ends in a hidden input, or with Shift+Tab from the panel itself ([runtime](invariants/runtime.md): INV-EL-MODAL-TRAP).
-3. **`kiku mcp` exits at once with no output**, so the MCP server cannot be started from the CLI ([tooling](invariants/tooling.md): MCP-SERVE).
+3. ~~**`kiku mcp` exits at once with no output**~~ *(fixed in v2.0.0)* ([tooling](invariants/tooling.md): MCP-SERVE).
 4. **Compiled and uncompiled `kiku()` calls disagree about default variants**, so a button can render without its default variant class ([core](invariants/core.md): X10, X10b, X9c).
 5. **The runtime script in `<head>` leaves dialogs that never open** ([runtime](invariants/runtime.md): INV-EL-PARSE-ORDER).
 6. **One broken or looping symlink makes `kiku check`, `doctor --strict` and `watch` fail** ([tooling](invariants/tooling.md): WALK-DANGLING, WALK-CYCLE).

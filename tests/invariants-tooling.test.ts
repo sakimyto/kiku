@@ -462,9 +462,8 @@ describe("mcp", () => {
     const res = await handleMcpRequest(fakeEngine, { jsonrpc: "2.0", method: "notifications/initialized" }, contract);
     expect(res).toBeUndefined();
   });
-  // startMcpStdioServer resolves once the stdin listener is attached (mcp.ts:265-302); runCli returns 0 (cli.ts:1029)
-  // and the direct-run block calls process.exit(0) (cli.ts:1053), so `kiku mcp` exits before reading stdin.
-  failing("MCP-SERVE: `kiku mcp` answers a request on stdin", () => {
+  // Fixed in v2.0.0: startMcpStdioServer keeps the stdio loop open until stdin closes and stdout flushes.
+  test("MCP-SERVE: `kiku mcp` answers a request on stdin", () => {
     withTmp((dir) => {
       const r = spawnSync(process.execPath, [CLI, "mcp"], { cwd: dir, input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`, encoding: "utf8", timeout: 20000 });
       expect(r.stdout).toContain(`"id":1`);
