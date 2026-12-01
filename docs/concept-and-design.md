@@ -92,16 +92,10 @@ Phase 0 の静的 HTML 実証から実戦 SPA へ踏み出すため、5 つの�
 
 | エントリ | 依存方針 | 責務 |
 |---|---|---|
-| `@sakimyto/kiku`（`.`） | ゼロブラウザ依存 | CLI（`init --preset --brand --ci --ai`, `palette`, `fmt --write|--check`, `import --from figma-variables\|dtcg\|css-vars\|tailwind-v4\|tailwind-config`, `bundle --typed-properties`, `context --format`, `doctor --strict`, `analyze --tree-shake --max-gzip-bytes`, `diff`, `schema`, `typegen`, `export`, `playground`, `check --report-html`, `compile --tree-shake --typed-properties --scope --watch`, `lift`, `lsp`）、`@property`・流体 `clamp()`・Layer-2 tree-shaking＋`gzipBytes`、SRI 付き CDN バンドル生成、AST 安全な Tailwind v3 取り込み、OKLCH AA/AAA パレット、Figma Variables 往復、オフライン HTML 監査レポート生成 |
-| `@sakimyto/kiku/ui` | ゼロ依存・ゼロランタイム | `kiku()`、`createKiku()`（`defaultVariants` / `compoundVariants` / 厳格型推論）、`__kikuLookup`、`KikuContractRegistry`（12 種 `<kiku-*>` JSX IntrinsicElements 含む） |
-| `@sakimyto/kiku/primitives` | ゼロ依存 | 契約焼き込み済み 14 プリミティブ（Button/Field/Dialog/AlertDialog/Popover/Tabs/Menu/Accordion/Toast/Switch/Tooltip/Drawer/Select/Combobox）＋ `toHtmlAttrs` / `toReactProps` |
-| `@sakimyto/kiku/elements` | ゼロ依存（SSR 安全） | Light-DOM 標準 Web Components 12 種（`<kiku-dialog>`, `<kiku-alert-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, `<kiku-tooltip>`, `<kiku-drawer>`, `<kiku-select>`, `<kiku-combobox>`）＋ `defineKikuElements()`・`KIKU_ELEMENTS_RUNTIME_SCRIPT` |
-| `@sakimyto/kiku/theme` | ゼロ依存（SSR 安全） | `createThemeController()`（`class` / `data-theme` / `media` / `prefers-color-scheme`・タブ間同期）＋ zero-FOUC インライン `getThemeInitScript()` |
+| `@sakimyto/kiku`（`.`） | ゼロブラウザ依存 | CLI（`init`, `check`, `verify`, `audit`, `compile`, `typegen`, `context`, `mcp`, `doctor`, `version`）、契約パーサー・コンパイラ（既定 `tailwind-v4` 共存、実験 `kiku-native`）・静的検査・HTML/SARIF レポート生成・MCP stdio サーバー |
+| `@sakimyto/kiku/ui` | ゼロ依存・ゼロランタイム | `kiku()`、`createKiku()`（`defaultVariants` / `compoundVariants` / `typegen` による厳格型推論）、`__kikuLookup` |
 | `@sakimyto/kiku/vite` | ゼロ外部プラグイン依存 | `virtual:kiku.css`、`treeShake`、`scope`、Dev 時 `data-kiku-src` 注入、Prod 静的畳み込み、HMR 無効化 |
-| `@sakimyto/kiku/esbuild` | ゼロ外部プラグイン依存 | `esbuild` / `Bun.build` / `tsup` 向け `kikuEsbuildPlugin`（`virtual:kiku.css`、`treeShake`、AST 畳み込み、`outCssPath`） |
-| `@sakimyto/kiku/postcss` | ゼロ外部依存 | `@kiku;` ディレクティブ展開・`kikuPostcssPlugin`・`treeShake`・`scope` |
-| `@sakimyto/kiku/next` | ゼロ外部依存 | Next.js / Webpack 向け `withKiku()` と自動 `.kiku/kiku.css`（`treeShake` 対応）・`.kiku/kiku.d.ts` 生成 |
-| `@sakimyto/kiku/oracle` | optional peer `playwright-core`（遅延ロード） | `KikuOracleEngine`（`verify`・複数ルート `verifyRoutes`）、MCP サーバー（3 ツール + `kiku://contract/compact`, `kiku://contract/matrix`, `kiku://contract/rules`） |
+| `@sakimyto/kiku/oracle` | optional peer `playwright-core`（遅延ロード） | `KikuOracleEngine`（`verify`・複数ルート `verifyRoutes`・`--budget`・終了コード `0/1/2/3`） |
 
 ---
 

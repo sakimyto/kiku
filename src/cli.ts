@@ -847,10 +847,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     if (cmd === "verify") {
       let timeoutBudgetMs: number | undefined;
       for (const flag of ["--budget", "--timeout-budget-ms"]) {
-        if (!hasFlag(rest, flag)) continue;
-        const raw = getFlag(rest, flag);
-        const value = Number(raw);
-        if (!raw?.trim() || !Number.isSafeInteger(value) || value <= 0) {
+        const inlineArg = rest.find((a) => a.startsWith(`${flag}=`));
+        if (!hasFlag(rest, flag) && inlineArg === undefined) continue;
+        const raw = inlineArg !== undefined ? inlineArg.slice(flag.length + 1) : getFlag(rest, flag);
+        const trimmed = raw?.trim() ?? "";
+        const value = /^[1-9]\d*$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+        if (!Number.isSafeInteger(value) || value <= 0) {
           throw new Error(`${flag} requires a positive integer in milliseconds`);
         }
         timeoutBudgetMs ??= value;
@@ -949,7 +951,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const acceptBaseline = hasFlag(rest, "--accept-baseline");
       const reportHtmlPath = getFlag(rest, "--report-html");
 
-      const contract = await loadContractFromFlags(rest, cwd);
+      const contractPath = findContractFile(rest, cwd);
+      const contract = await loadContractFromFlags(rest, cwd, contractPath);
       const files = collectSourceFiles(target);
       const staticResult = runStaticCheck({
         contract,
@@ -957,7 +960,21 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         cwd,
         manifestPath,
         acceptBaseline,
+        enforcePolicy: contractPath !== undefined || hasFlag(rest, "--strict-policy"),
       });
+
+      let timeoutBudgetMs: number | undefined;
+      for (const flag of ["--budget", "--timeout-budget-ms"]) {
+        const inlineArg = rest.find((a) => a.startsWith(`${flag}=`));
+        if (!hasFlag(rest, flag) && inlineArg === undefined) continue;
+        const raw = inlineArg !== undefined ? inlineArg.slice(flag.length + 1) : getFlag(rest, flag);
+        const trimmed = raw?.trim() ?? "";
+        const value = /^[1-9]\d*$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+        if (!Number.isSafeInteger(value) || value <= 0) {
+          throw new Error(`${flag} requires a positive integer in milliseconds`);
+        }
+        timeoutBudgetMs ??= value;
+      }
 
       const { KikuOracleEngine } = await import("./oracle.ts");
       const engine = new KikuOracleEngine();
@@ -969,6 +986,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           contract,
           storageStatePath,
           acceptBaseline,
+          timeoutBudgetMs,
         });
         if (reportHtmlPath) {
           const resolvedReport = resolve(reportHtmlPath);

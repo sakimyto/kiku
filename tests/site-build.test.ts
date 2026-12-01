@@ -38,9 +38,12 @@ describe("kiku.sakimyto.com official static site", () => {
       expect(kikuCss).toContain("--kiku-surface-canvas:");
 
       const reportJson = JSON.parse(readFileSync(join(result.distDir, "report", "verify.json"), "utf8"));
+      expect(reportJson.baseUrl).toBe("https://kiku.sakimyto.com");
       expect(reportJson.partial).toBe(false);
       expect(reportJson.summary.totalErrors).toBe(0);
       expect(reportJson.summary.totalWarnings).toBe(0);
+      const auditHtml = readFileSync(join(result.distDir, "report", "audit.html"), "utf8");
+      expect(auditHtml).not.toContain("127.0.0.1");
     },
     30_000,
   );

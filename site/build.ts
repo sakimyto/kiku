@@ -642,7 +642,7 @@ function renderCaseStudyBody(): string {
         初期版で契約なしの <code>kiku check src</code> を実行したところ、336 ファイルから 1,010 件のエラーが出て、うち 979 件（96.9%）が <code>MISSING_INTERACTION_STATE</code> という方針ノイズでした。一方、その中に本物のバグ（<code>Header.tsx</code> 178・203・290 行の <code>light:text-gray-600</code> / <code>light:text-gray-900</code> 競合によるライトモード hover 欠落）が 3 件含まれていました。
       </p>
       <p class="text-sm text-ink-secondary" style="margin:0;">
-        この実測を受け、v${esc(KIKU_VERSION)} では<strong>契約ファイルがない既定実行では方針系ルールを抑止し、実バグだけを出す</strong>設計へ変更。再実測で 1,010 件 → 4 件（<code>Header.tsx</code> 3 件＋<code>ClassicPrompt.tsx</code> のインライン <code>&lt;label&gt;</code> 余白 1 件）までノイズを削りました。同時に、542KB の JSON 出力がパイプ経由で 64KB で切断される CLI バグも発見・修正しました。
+        この実測を受け、v${esc(KIKU_VERSION)} では<strong>契約ファイルがない既定実行では方針系ルールを抑止し、実バグだけを出す</strong>設計へ変更。再実測で 1,010 件 → 4 件（<code>Header.tsx</code> 3 件＋<code>ClassicPrompt.tsx</code> のインライン <code>&lt;label&gt;</code> 余白 1 件）までノイズを削りました。同時に、約 540〜600KB の JSON 出力がパイプ経由で 64KB で切断される CLI バグも発見・修正しました。
       </p>
     </section>
 
@@ -940,10 +940,23 @@ export async function buildAndVerifySite(): Promise<SiteBuildResult> {
       throw new Error("Missing primary route report");
     }
 
+    const publicSiteReport: MultiRouteVerifyReport = {
+      ...siteReport,
+      baseUrl: ORIGIN,
+      routes: siteReport.routes.map((entry) => ({
+        ...entry,
+        url: entry.url.replace(baseUrl, ORIGIN),
+        report: {
+          ...entry.report,
+          url: entry.report.url.replace(baseUrl, ORIGIN),
+        },
+      })),
+    };
+
     const auditHtml = generateAuditReportHtml({
       title: "kiku.sakimyto.com Self-Audit Report",
       contract,
-      multiRouteReport: siteReport,
+      multiRouteReport: publicSiteReport,
     }).html;
     writeOut("report/audit.html", auditHtml);
     writeOut(
@@ -953,7 +966,7 @@ export async function buildAndVerifySite(): Promise<SiteBuildResult> {
           generatedFor: ORIGIN,
           kikuVersion: KIKU_VERSION,
           kikuCssBytes: emitted.bytes,
-          ...siteReport,
+          ...publicSiteReport,
         },
         null,
         2,
