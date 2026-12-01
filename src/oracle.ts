@@ -1415,7 +1415,7 @@ export class KikuOracleEngine {
             completed = answers();
           }
           return completed;
-        }, { gets, maxMs: remaining() - inputReserveMs }).catch((error: Error) => {
+        }, { gets, maxMs: remaining() - inputReserveMs }).catch((error: Error): string[] => {
           if (/navigation|Execution context was destroyed|frame was detached/i.test(error.message)) return [];
           throw error;
         });
