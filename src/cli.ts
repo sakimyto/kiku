@@ -1,11 +1,10 @@
 #!/usr/bin/env node
+import { collectSources } from "./source-walker.ts";
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   realpathSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -37,7 +36,6 @@ import {
   formatStaticSarif,
   type OutputFormat,
 } from "./formatters.ts";
-import { liftSourceFiles } from "./lift.ts";
 import { generatePlaygroundHtml } from "./playground.ts";
 import { type KikuPresetName, scaffoldProject } from "./presets.ts";
 import { generateAuditReportHtml } from "./report-html.ts";
@@ -84,6 +82,8 @@ const VALUE_FLAGS = new Set([
   "--kind",
   "--scope",
   "--routes",
+  "--budget",
+  "--timeout-budget-ms",
   "--max-css-bytes",
   "--max-minified-css-bytes",
   "--max-gzip-bytes",
@@ -119,32 +119,23 @@ function parseOutputFormat(args: readonly string[]): OutputFormat {
 }
 
 function collectSourceFiles(target: string): string[] {
-  const abs = resolve(target);
-  if (!existsSync(abs)) return [];
-  const st = statSync(abs);
-  if (st.isFile()) return [abs];
-  const results: string[] = [];
-  const walk = (dir: string) => {
-    for (const entry of readdirSync(dir)) {
-      if (entry === "node_modules" || entry.startsWith(".")) continue;
-      const full = join(dir, entry);
-      const est = statSync(full);
-      if (est.isDirectory()) walk(full);
-      else if (/\.(tsx|jsx|html|htm|astro|svelte|vue)$/i.test(entry)) results.push(full);
-    }
-  };
-  walk(abs);
-  return results;
+  return collectSources([target], { includeDist: true, allowAnyRootFile: true });
 }
 
-async function loadContractFromFlags(args: readonly string[], cwd: string) {
+function findContractFile(args: readonly string[], cwd: string): string | undefined {
+  const explicit = getFlag(args, "--contract");
+  if (hasFlag(args, "--contract") && (!explicit || explicit.startsWith("--") || !existsSync(explicit))) {
+    throw new Error("--contract requires the path to an existing contract file");
+  }
+  return explicit ?? ["kiku.contract.ts", "kiku.contract.json"]
+    .map(name => join(cwd, name)).find(path => existsSync(path));
+}
+
+async function loadContractFromFlags(
+  args: readonly string[], cwd: string, contractPath = findContractFile(args, cwd)
+) {
   const designMdPath = getFlag(args, "--design") ?? join(cwd, "DESIGN.md");
   const themeCssPath = getFlag(args, "--theme") ?? join(cwd, "theme.css");
-  const explicitContract = getFlag(args, "--contract");
-  const tsContract = join(cwd, "kiku.contract.ts");
-  const jsonContract = join(cwd, "kiku.contract.json");
-  const contractPath =
-    explicitContract ?? (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
   const tokensJsonPath = getFlag(args, "--tokens") ?? join(cwd, "tokens.json");
   return parseContractBoundary({
     designMdPath,
@@ -166,30 +157,19 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   if (!cmd || cmd === "--help" || cmd === "-h") {
     console.log(
       [
-        "kiku (規矩) - Contract-driven UI CSS compiler & live state oracle",
+        "kiku (規矩) - Zero-test live UI state oracle & design-contract checker",
         "",
         "Commands:",
-        "  kiku --version, -v, version               Print the installed version",
-        "  kiku init [dir] [--preset] [--brand #hex] [--high-contrast] [--ci] [--mcp] [--ai] Generate contract, CI, MCP & AI rules",
-        "  kiku palette <brandColor> [--high-contrast] [--format summary|css-vars|figma-variables|...] Generate AA/AAA OKLCH palette",
-        "  kiku fmt [target] [--write] [--check]     Sort className & kiku() classes by 7-layer cascade order",
-        "  kiku import <file> [--from auto|figma-variables|dtcg|css-vars|tailwind-v4|tailwind-config] [--out-dir dir] [--write] Import tokens to contract",
-        "  kiku bundle [target] [--out-dir .kiku/bundle] [--tree-shake] [--typed-properties] [--scope] Build CDN-ready CSS/JS/SRI asset bundle",
-        "  kiku context [--format compact|agents|claude|cursor|copilot] Print contract cheatsheet or AI rules",
-        "  kiku doctor [target] [--strict]           Audit runtime, contract AA matrix, typegen & oracle",
-        "  kiku analyze [target] [--format json|pretty] [--tree-shake] [--max-css-bytes N] [--max-gzip-bytes N] [--min-adoption N] [--max-unused-tokens N] Inspect adoption, coverage & CI budgets",
-        "  kiku diff <before> <after> [--fail-on-breaking] Compare two contracts & catch contrast regressions",
-        "  kiku typegen [--out .kiku/kiku.d.ts] [--no-jsx] Generate strict TS & JSX definitions from contract",
-        "  kiku schema [--kind contract|dtcg] [--out] Emit JSON Schema (Draft 2020-12) for contracts/tokens",
-        "  kiku export [--format dtcg|css|css-vars|figma-variables|json|tailwind-v4|ts] [--scope] [--typed-properties] Export tokens or CSS",
-        "  kiku playground [--out .kiku/playground.html] Generate zero-server interactive playground",
-        "  kiku check [target] [--fix] [--report-html path] Run static contextual/state contract checks",
-        "  kiku compile [target] [--minify] [--tree-shake] [--typed-properties] [--scope] [--watch] Fold kiku() & emit 7-layer CSS",
-        "  kiku lift [target] [--write]              Extract cva() and lift verbose classes to kiku()",
-        "  kiku verify <url> [--routes /,/settings] [--report-html path] Run zero-test state-crawl runtime oracle",
-        "  kiku audit [target] --url <url> [--report-html path] Run check + manifest handoff + verify end-to-end",
-        "  kiku lsp                                  Start Language Server Protocol (stdio) for live diagnostics",
-        "  kiku mcp                                  Start JSON-RPC stdio MCP server",
+        "  kiku init [dir] [--preset minimal|editorial|industrial]  Scaffold a project contract",
+        "  kiku check [target] [--contract path] [--strict-policy] [--format json|pretty|sarif]  Check source",
+        "  kiku verify <url> [--routes /,/settings] [--budget <ms>] [--report-html path]  Probe live UI states",
+        "  kiku audit [target] --url <url> [--report-html path]  Run static and live checks together",
+        "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties]  Emit contract CSS",
+        "  kiku typegen [--out path] [--no-jsx]  Generate TypeScript declarations",
+        "  kiku context [--format compact|agents|claude|cursor|copilot]  Print contract context",
+        "  kiku mcp  Start the JSON-RPC stdio MCP server",
+        "  kiku doctor [target] [--strict]  Check the environment and contract",
+        "  kiku version (also --version, -v)  Print the installed version",
       ].join("\n")
     );
     return 0;
@@ -805,58 +785,41 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "lift") {
-      const target = getPositionals(rest)[0] ?? ".";
-      const write = hasFlag(rest, "--write");
-      const contract = await loadContractFromFlags(rest, cwd);
-      const files = collectSourceFiles(target);
-      const result = liftSourceFiles({
-        files,
-        contract,
-        cwd,
-        write,
-      });
-      console.log(JSON.stringify(result, null, 2));
-      return 0;
+      console.error("The lift codemod is disabled in v0.1.0 to avoid unsafe TSX rewrites.");
+      return 2;
     }
 
     if (cmd === "check") {
+      if (hasFlag(rest, "--fix")) {
+        console.error("--fix is disabled in v0.1.0 to avoid unsafe TSX rewrites; run kiku check --format json and apply fixes explicitly");
+        return 2;
+      }
       const target = getPositionals(rest)[0] ?? ".";
       const manifestPath = getFlag(rest, "--manifest") ?? join(cwd, ".kiku", "manifest.json");
       const acceptBaseline = hasFlag(rest, "--accept-baseline");
       const format = parseOutputFormat(rest);
-      const fixWrite = hasFlag(rest, "--fix");
       const fixDryRun = hasFlag(rest, "--fix-dry-run");
       const reportHtmlPath = getFlag(rest, "--report-html");
 
-      const contract = await loadContractFromFlags(rest, cwd);
+      const contractPath = findContractFile(rest, cwd);
+      const contract = await loadContractFromFlags(rest, cwd, contractPath);
       const files = collectSourceFiles(target);
-      let result = runStaticCheck({
+      const result = runStaticCheck({
         contract,
         files,
         cwd,
         manifestPath,
         acceptBaseline,
+        enforcePolicy: contractPath !== undefined || hasFlag(rest, "--strict-policy"),
       });
 
-      let fixResult: ReturnType<typeof applyStaticFixes> | undefined;
-      if (fixWrite || fixDryRun) {
-        fixResult = applyStaticFixes({
-          files,
-          diagnostics: result.diagnostics,
-          contract,
-          cwd,
-          write: fixWrite,
-        });
-        if (fixWrite && fixResult.fixesApplied > 0) {
-          result = runStaticCheck({
-            contract,
-            files,
-            cwd,
-            manifestPath,
-            acceptBaseline,
-          });
-        }
-      }
+      const fixResult = fixDryRun ? applyStaticFixes({
+        files,
+        diagnostics: result.diagnostics,
+        contract,
+        cwd,
+        write: false,
+      }) : undefined;
 
       if (reportHtmlPath) {
         const resolvedReport = resolve(reportHtmlPath);
@@ -882,6 +845,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "verify") {
+      let timeoutBudgetMs: number | undefined;
+      for (const flag of ["--budget", "--timeout-budget-ms"]) {
+        if (!hasFlag(rest, flag)) continue;
+        const raw = getFlag(rest, flag);
+        const value = Number(raw);
+        if (!raw?.trim() || !Number.isSafeInteger(value) || value <= 0) {
+          throw new Error(`${flag} requires a positive integer in milliseconds`);
+        }
+        timeoutBudgetMs ??= value;
+      }
       const url = getPositionals(rest)[0];
       if (!url) {
         console.error("Missing required <url> argument");
@@ -915,6 +888,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             mode,
             blockMutations,
             acceptBaseline,
+            timeoutBudgetMs,
           });
           if (reportHtmlPath) {
             const resolvedReport = resolve(reportHtmlPath);
@@ -929,7 +903,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           } else {
             console.log(JSON.stringify(report, null, 2));
           }
-          return verificationExitCode(report.summary.passed, report.routes.some(entry => entry.report.partial));
+          return verificationExitCode(report.summary.passed, report.partial);
         }
 
         const report = await engine.verify({
@@ -941,6 +915,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           mode,
           blockMutations,
           acceptBaseline,
+          timeoutBudgetMs,
         });
         if (reportHtmlPath) {
           const resolvedReport = resolve(reportHtmlPath);
@@ -1061,6 +1036,6 @@ const isDirectRun = (() => {
 })();
 
 if (isDirectRun) {
-  const code = await runCli(process.argv.slice(2));
-  process.exit(code);
+  // Let Node drain piped stdout before exiting, including large JSON reports.
+  process.exitCode = await runCli(process.argv.slice(2));
 }

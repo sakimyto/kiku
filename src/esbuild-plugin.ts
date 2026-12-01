@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { collectSources } from "./source-walker.ts";
 import { dirname, join, resolve } from "node:path";
 import { emitContractCss, transformSource } from "./compiler.ts";
 import { parseContractBoundary } from "./contract.ts";
@@ -50,21 +51,7 @@ export interface EsbuildPluginLike {
 }
 
 function collectSourceFiles(roots: readonly string[]): string[] {
-  const out: string[] = [];
-  const walk = (p: string) => {
-    if (!existsSync(p)) return;
-    const st = statSync(p);
-    if (st.isFile()) {
-      if (/\.(tsx|jsx|html|htm|astro|svelte|vue)$/i.test(p)) out.push(p);
-      return;
-    }
-    for (const entry of readdirSync(p)) {
-      if (entry === "node_modules" || entry.startsWith(".") || entry === "dist") continue;
-      walk(join(p, entry));
-    }
-  };
-  for (const r of roots) walk(resolve(r));
-  return out;
+  return collectSources(roots);
 }
 
 /** Zero-dependency esbuild / Bun.build / tsup plugin for `kiku()` static folding and virtual CSS emission. */

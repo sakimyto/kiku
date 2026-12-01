@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import packageJson from "../package.json";
 import { generateStandaloneBundle } from "../src/bundle.ts";
 import { parseContractBoundary } from "../src/contract.ts";
@@ -43,7 +44,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
 
   test("Node CLI prints the package version and emits scoped MCP config and contracts", () => {
     const help = spawnSync("node", [DIST_CLI, "--help"], { cwd: ROOT, encoding: "utf8" });
-    expect(help.stdout).toContain("kiku --version");
+    expect(help.stdout).toContain("--version");
     for (const arg of ["--version", "-v", "version"]) {
       const run = spawnSync("node", [DIST_CLI, arg], { cwd: ROOT, encoding: "utf8" });
       expect(run.status).toBe(0);
@@ -103,7 +104,8 @@ describe("Node.js dist build and zero-browser core boundary", () => {
       schemaVersion: "1.0",
       baseUrl: report.url,
       durationMs: 0,
-      summary: { passed: true, routesChecked: 1, routesFailed: 0, totalErrors: 0, totalWarnings: 0, totalWidgetsDiscovered: 0 },
+      partial: false,
+      summary: { partial: false, passed: true, routesChecked: 1, routesFailed: 0, totalErrors: 0, totalWarnings: 0, totalWidgetsDiscovered: 0 },
       routes: [{ route: "/", url: report.url, report }],
     };
     for (const sarif of [
@@ -139,7 +141,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
     expect(manifest.name).toBe("@sakimyto/kiku");
     expect(manifest.version).toBe(packageJson.version);
     expect(manifest.files.find((file) => file.path === "dist/cli.js")?.mode).toBe(0o755);
-    expect(manifest.files.some((file) => file.path.endsWith(".d.ts.map"))).toBe(false);
+    expect(manifest.files.some((file) => file.path.endsWith(".map"))).toBe(false);
     expect(pack.stdout).not.toContain("/Users/");
     const filesWithLocalPaths = manifest.files.filter(({ path }) =>
       readFileSync(join(ROOT, path), "utf8").includes("/Users/")
@@ -158,19 +160,12 @@ describe("Node.js dist build and zero-browser core boundary", () => {
       try {
         const help = spawnSync("node", [DIST_CLI, "--help"], { cwd: ROOT, encoding: "utf8" });
         expect(help.status).toBe(0);
-        expect(help.stdout).toContain("kiku typegen");
-        expect(help.stdout).toContain("--minify");
-        expect(help.stdout).toContain("kiku lsp");
-        expect(help.stdout).toContain("--routes");
-        expect(help.stdout).toContain("kiku palette");
-        expect(help.stdout).toContain("kiku fmt");
-        expect(help.stdout).toContain("kiku import");
-        expect(help.stdout).toContain("kiku bundle");
-        expect(help.stdout).toContain("--typed-properties");
-        expect(help.stdout).toContain("--tree-shake");
-        expect(help.stdout).toContain("--report-html");
-        expect(help.stdout).toContain("--strict");
-        expect(help.stdout).toContain("--no-jsx");
+        const commands = [...help.stdout.matchAll(/^  kiku (\w+)/gm)].map(match => match[1]);
+        expect(commands).toEqual(["init", "check", "verify", "audit", "compile", "typegen", "context", "mcp", "doctor", "version"]);
+        for (const flag of ["--budget", "--minify", "--routes", "--typed-properties", "--tree-shake", "--report-html", "--strict-policy", "--no-jsx"]) {
+          expect(help.stdout).toContain(flag);
+        }
+        expect(help.stdout).not.toContain("--fix");
 
         const ctx = spawnSync(
           "node",
@@ -272,6 +267,90 @@ describe("Node.js dist build and zero-browser core boundary", () => {
     15000
   );
 
+  test("check drains more than 200 KB of JSON through a Node stdout pipe", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-node-large-json-"));
+    try {
+      const file = join(tmp, "many.html");
+      writeFileSync(file, '<div class="z-50"></div>\n'.repeat(2000));
+      const child = spawn("node", [DIST_CLI, "check", file, "--strict-policy", "--manifest", join(tmp, "m.json")], {
+        cwd: tmp,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const [stdout, stderr, status] = await Promise.all([
+        text(child.stdout),
+        text(child.stderr),
+        new Promise<number | null>((resolve, reject) => {
+          child.once("error", reject);
+          child.once("close", resolve);
+        }),
+      ]);
+      expect(status).toBe(1);
+      expect(stderr).toBe("");
+      expect(Buffer.byteLength(stdout)).toBeGreaterThan(200 * 1024);
+      const report = JSON.parse(stdout);
+      expect(report.filesScanned).toBe(1);
+      expect(report.diagnostics).toHaveLength(2000);
+      expect(report.diagnostics.at(-1)).toMatchObject({ line: 2000, code: "RAW_ZINDEX_FORBIDDEN" });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  test("check uses bug-only defaults and enables policy with --strict-policy or a loaded contract", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-node-policy-"));
+    try {
+      writeFileSync(join(tmp, "fixture.html"), '<button class="z-50 flex grid">Test</button>');
+      const run = (name: string, ...args: string[]) => spawnSync("node", [
+        DIST_CLI, "check", "fixture.html", "--manifest", join(tmp, name + ".json"), ...args,
+      ], { cwd: tmp, encoding: "utf8", timeout: 8000 });
+      const codes = (result: ReturnType<typeof run>) => {
+        expect(result.status).toBe(1);
+        expect(result.stderr).toBe("");
+        return new Set(JSON.parse(result.stdout).diagnostics.map((d: { code: string }) => d.code));
+      };
+
+      const bugOnly = codes(run("default"));
+      expect(bugOnly.has("CONFLICTING_UTILITY")).toBe(true);
+      expect(bugOnly.has("RAW_ZINDEX_FORBIDDEN")).toBe(false);
+      expect(bugOnly.has("MISSING_INTERACTION_STATE")).toBe(false);
+      expect(codes(run("strict", "--strict-policy"))).toEqual(new Set([...bugOnly, "RAW_ZINDEX_FORBIDDEN", "MISSING_INTERACTION_STATE"]));
+      writeFileSync(join(tmp, "explicit.json"), "{}");
+      expect(codes(run("explicit", "--contract", "explicit.json"))).toEqual(codes(run("strict-2", "--strict-policy")));
+      writeFileSync(join(tmp, "kiku.contract.json"), "{}");
+      expect(codes(run("discovered"))).toEqual(codes(run("strict-3", "--strict-policy")));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  test("unsafe check and lift requests exit 2 before creating or rewriting any files", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-unsafe-guard-"));
+    try {
+      const file = join(tmp, "App.tsx");
+      const original = 'const z = 1; export const App = <button className="z-50 flex grid">Save</button>;';
+      writeFileSync(file, original);
+      const manifest = join(tmp, "manifest.json");
+      const output = join(tmp, "report.html");
+      const cases = [
+        [["check", file, "--fix", "--strict-policy", "--manifest", manifest, "--report-html", output],
+          "--fix is disabled in v0.1.0 to avoid unsafe TSX rewrites; run kiku check --format json and apply fixes explicitly"],
+        [["lift", file], "The lift codemod is disabled in v0.1.0"],
+        [["lift", file, "--write"], "The lift codemod is disabled in v0.1.0"],
+      ] as const;
+      for (const [args, message] of cases) {
+        const result = spawnSync("node", [DIST_CLI, ...args], { cwd: tmp, encoding: "utf8", timeout: 8000 });
+        expect(result.status).toBe(2);
+        expect(result.stderr).toContain(message);
+        expect(result.stdout).toBe("");
+        expect(readFileSync(file, "utf8")).toBe(original);
+        expect(existsSync(manifest)).toBe(false);
+        expect(existsSync(output)).toBe(false);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 15000);
+
   test(
     "core dist entrypoints work in Node.js even when playwright-core is NOT installed",
     () => {
@@ -285,20 +364,23 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         copyFileSync(join(ROOT, "package.json"), join(pkgDir, "package.json"));
         symlinkSync(join(ROOT, "node_modules", "typescript"), join(nm, "typescript"));
 
-        expect(Object.keys(packageJson.exports)).toHaveLength(10);
+        expect(Object.keys(packageJson.exports)).toHaveLength(4);
+        expect(Object.keys(packageJson.exports).sort()).toEqual([".", "./oracle", "./ui", "./vite"]);
+        expect(packageJson.exports["./oracle"]).toEqual({ types: "./dist/oracle.d.ts", import: "./dist/oracle.js" });
         const specifiers = Object.keys(packageJson.exports).map((subpath) => packageJson.name + subpath.slice(1));
         const script = [
           'import assert from "node:assert/strict";',
           `const specifiers = ${JSON.stringify(specifiers)};`,
           'const [root] = await Promise.all(specifiers.map((specifier) => import(specifier)));',
+          'for (const removed of ["primitives", "elements", "theme", "esbuild", "postcss", "next"]) { await assert.rejects(import("@sakimyto/kiku/" + removed), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" }); }',
           'assert.ok(!("KIKU_VERSION" in root) && !("KIKU_PACKAGE_NAME" in root));',
           'import { parseContractBoundary, emitContractCss, generateAccessiblePalette, sortKikuClasses, exportFigmaVariablesJson, parseFigmaVariablesJson, importDesignTokens, parseTailwindV3Config, generateStandaloneBundle, generateAuditReportHtml } from "@sakimyto/kiku";',
           'import { kiku as kikuUi } from "@sakimyto/kiku/ui";',
-          'import { buttonAttrs, comboboxAttrs, alertDialogAttrs } from "@sakimyto/kiku/primitives";',
-          'import { defineKikuElements, KIKU_ELEMENT_TAGS } from "@sakimyto/kiku/elements";',
-          'import { createThemeController, getThemeInitScript } from "@sakimyto/kiku/theme";',
+          'import { buttonAttrs, comboboxAttrs, alertDialogAttrs } from "./node_modules/@sakimyto/kiku/dist/primitives.js";',
+          'import { defineKikuElements, KIKU_ELEMENT_TAGS } from "./node_modules/@sakimyto/kiku/dist/elements.js";',
+          'import { createThemeController, getThemeInitScript } from "./node_modules/@sakimyto/kiku/dist/theme.js";',
           'import { kikuVitePlugin } from "@sakimyto/kiku/vite";',
-          'import { kikuEsbuildPlugin } from "@sakimyto/kiku/esbuild";',
+          'import { kikuEsbuildPlugin } from "./node_modules/@sakimyto/kiku/dist/esbuild-plugin.js";',
           'import { KikuOracleEngine } from "@sakimyto/kiku/oracle";',
           `const contract = await parseContractBoundary({ designMdPath: ${JSON.stringify(join(FIXTURES, "DESIGN.md"))}, themeCssPath: ${JSON.stringify(join(FIXTURES, "theme.css"))} });`,
           'const css = emitContractCss(contract, { backend: "kiku-native", minify: true, emitTypedProperties: true });',

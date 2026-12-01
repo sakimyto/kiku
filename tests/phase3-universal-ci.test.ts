@@ -170,7 +170,7 @@ describe("Phase 3: typed kiku(), universal templates, CSS minifier, SARIF, and d
     }
   });
 
-  test("SARIF 2.1.0 and pretty formatters plus deterministic kiku check --fix autofix", async () => {
+  test("SARIF 2.1.0 and pretty formatters plus deterministic internal autofix", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "kiku-fix-sarif-"));
     try {
       const tsxPath = join(tmp, "SettingsPage.tsx");
@@ -276,7 +276,8 @@ describe("Phase 3: typed kiku(), universal templates, CSS minifier, SARIF, and d
       const routes: MultiRouteVerifyReport = {
         schemaVersion: "1.0", baseUrl: mockOracle.url, durationMs: 120,
         routes: [{ route: "/slow", url: mockOracle.url + "/slow", report: unfinished }],
-        summary: { passed: true, routesChecked: 1, routesFailed: 0, totalErrors: 0, totalWarnings: 0, totalWidgetsDiscovered: 1 },
+        partial: true,
+        summary: { partial: true, passed: true, routesChecked: 1, routesFailed: 0, totalErrors: 0, totalWarnings: 0, totalWidgetsDiscovered: 1 },
       };
       expect(formatMultiRoutePretty(routes)).toContain("[INCOMPLETE] /slow");
       expect(formatMultiRoutePretty(routes)).toContain("kiku verify --routes: INCOMPLETE");

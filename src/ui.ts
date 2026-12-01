@@ -1,3 +1,4 @@
+import { stockRoleDefaults } from "./role-defaults.ts";
 import type { CompiledContract, ContractInput, RoleRecipe } from "./types.ts";
 
 export type VariantMap = Readonly<Record<string, string | undefined>>;
@@ -24,18 +25,32 @@ export type ContractRoleMap<T extends ContractInput> = T["roles"] extends Readon
   ? T["roles"]
   : Record<string, RoleRecipe>;
 
-/** Zero-overhead closed-set lookup helper used when variants are dynamic. */
+type LayoutClass = string | false | null | undefined;
+type LookupDefaults = { readonly defaultVariants: VariantMap }
+  | { readonly defaultsByRole: Readonly<Record<string, VariantMap>> };
+
+/** Closed-set lookup helper also used by the compiler for dynamic calls. */
 export function __kikuLookup(
   role: string,
   variants: VariantMap = {},
-  ...layoutClasses: (string | false | null | undefined)[]
+  ...args: [LookupDefaults, ...LayoutClass[]] | LayoutClass[]
 ): string {
-  const out = [`k-${role}`];
-  for (const [k, v] of Object.entries(variants)) {
-    if (v) out.push(`k-${role}--${k}-${v}`);
+  const first = args[0];
+  const options = first && typeof first === "object" ? first : undefined;
+  const defaults = options && ("defaultVariants" in options
+    ? options.defaultVariants
+    : own(options.defaultsByRole, role) ?? stockRoleDefaults(role));
+  const merged = new Map(Object.entries(defaults ?? {}));
+  for (const [key, value] of Object.entries(variants)) {
+    if (value !== undefined) merged.set(key, value);
   }
-  for (const extra of layoutClasses) {
-    if (extra) out.push(extra);
+  const out = [`k-${role}`];
+  for (const [key, value] of merged) {
+    if (value) out.push(`k-${role}--${key}-${value}`);
+  }
+  for (let i = options ? 1 : 0; i < args.length; i++) {
+    const extra = args[i];
+    if (extra) out.push(extra as string);
   }
   return out.join(" ").trim();
 }
@@ -53,13 +68,31 @@ export function kiku<
       : VariantMap,
   ...layoutClasses: (string | false | null | undefined)[]
 ): string {
-  return __kikuLookup(role, variants as VariantMap, ...layoutClasses);
+  return __kikuLookup(role, variants as VariantMap, { defaultVariants: stockRoleDefaults(role) ?? {} }, ...layoutClasses);
 }
 
-/** Create a strictly typed zero-runtime `kiku()` helper scoped directly to a `defineContract()` value. */
-export function createKiku<const T extends ContractInput>(contract?: T) {
+/** Resolve browser-safe object inheritance with the compiler's parent-then-child role precedence. */
+function collectRoleDefaults(contract: ContractInput, roles: Map<string, VariantMap>, active: Set<ContractInput>) {
+  if (active.has(contract)) throw new Error("Cyclic contract extends detected");
+  active.add(contract);
+  const parents = Array.isArray(contract.extends) ? contract.extends : [contract.extends];
+  for (const parent of parents) {
+    if (typeof parent === "string") {
+      throw new Error("createKiku requires object extends. Pass a compiled contract or import the parent contract as an object.");
+    }
+    if (parent) collectRoleDefaults(parent, roles, active);
+  }
+  for (const [name, recipe] of Object.entries(contract.roles ?? {})) {
+    roles.set(name, recipe.defaultVariants ?? {});
+  }
+  active.delete(contract);
+}
+
+/** Create a typed helper using explicit contract defaults, without global registration. */
+export function createKiku<const T extends Pick<ContractInput, "roles" | "extends">>(contract?: T) {
   type Roles = T["roles"] extends Readonly<Record<string, RoleRecipe>> ? T["roles"] : never;
-  const roleDefs = contract?.roles;
+  const roleDefaults = new Map<string, VariantMap>();
+  if (contract) collectRoleDefaults(contract, roleDefaults, new Set());
   return function typedKiku<
     R extends [Roles] extends [never] ? string : keyof Roles & string
   >(
@@ -71,14 +104,9 @@ export function createKiku<const T extends ContractInput>(contract?: T) {
         : VariantMap,
     ...layoutClasses: (string | false | null | undefined)[]
   ): string {
-    const defaults = roleDefs?.[role]?.defaultVariants;
-    const merged: Record<string, string | undefined> = { ...(defaults ?? {}) };
-    if (variants) {
-      for (const [k, v] of Object.entries(variants as VariantMap)) {
-        if (v !== undefined) merged[k] = v;
-      }
-    }
-    return __kikuLookup(role, merged, ...layoutClasses);
+    return __kikuLookup(role, variants as VariantMap, {
+      defaultVariants: roleDefaults.get(role) ?? stockRoleDefaults(role) ?? {},
+    }, ...layoutClasses);
   };
 }
 

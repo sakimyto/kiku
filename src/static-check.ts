@@ -471,6 +471,8 @@ export interface StaticCheckOptions {
   readonly cwd?: string;
   readonly manifestPath?: string;
   readonly acceptBaseline?: boolean;
+  /** Defaults to full policy enforcement for direct library calls. */
+  readonly enforcePolicy?: boolean;
   readonly inMemoryFiles?: ReadonlyMap<string, string>;
 }
 
@@ -481,6 +483,7 @@ interface StaticCheckCounters {
 }
 
 interface ElementInspectionInput {
+  readonly enforcePolicy: boolean;
   readonly tagText: string;
   readonly line: number;
   readonly col: number;
@@ -536,6 +539,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     interactiveTargets,
     staticUnknownContrastNodes,
     counters,
+    enforcePolicy,
   } = input;
 
   if (hasAttr("data-kiku-ignore")) counters.kikuIgnoreCount++;
@@ -1066,7 +1070,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     }
 
     // Raw z-index forbidden
-    if (/^z-(\d+|\[.+\])$/.test(b)) {
+    if (enforcePolicy && /^z-(\d+|\[.+\])$/.test(b)) {
       diagnostics.push({
         code: "RAW_ZINDEX_FORBIDDEN",
         severity: "error",
@@ -1171,7 +1175,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
 
     const slotSpec = spec.slots[slot];
     if (slotSpec) {
-      if (!(parentCtx.insideKikuElement && Boolean(dataSlot))) {
+      if (enforcePolicy && !(parentCtx.insideKikuElement && Boolean(dataSlot))) {
         for (const reqState of slotSpec.requiredStyleStates) {
           if (!hasStateCoverage(tokens, reqState)) {
             diagnostics.push({
@@ -1321,6 +1325,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
           interactiveTargets,
           staticUnknownContrastNodes,
           counters,
+          enforcePolicy: options.enforcePolicy ?? true,
         });
         for (const child of node.children) {
           visitTemplateNode(child, nextCtx);
@@ -1467,6 +1472,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
           interactiveTargets,
           staticUnknownContrastNodes,
           counters,
+          enforcePolicy: options.enforcePolicy ?? true,
         });
 
         if (ts.isJsxElement(node)) {

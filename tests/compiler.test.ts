@@ -32,6 +32,24 @@ afterAll(async () => {
 });
 
 describe("kiku orthogonal @layer compiler & AST transform", () => {
+  test("scope contains token and color-scheme declarations in all theme modes", async () => {
+    for (const themeSwitchStrategy of ["media", "data-theme", "class"] as const) {
+      const contract = await parseContractBoundary({ contractInput: {
+        themeSwitchStrategy, surfaces: { card: { light: "#fff", dark: "#111", "high-contrast": "#000" } },
+      } });
+      const scoped = emitContractCss(contract, { scope: ".kiku-pilot" }).css;
+      const global = emitContractCss(contract).css;
+      expect(scoped).not.toContain(":root");
+      expect(scoped).toContain(".kiku-pilot");
+      expect(global).toContain(":root");
+      const tokenLayer = scoped.split("@layer kiku.tokens {")[1]!.split("@layer")[0]!;
+      const selectors = [...tokenLayer.matchAll(/^ *([^@\s].*?) \{\s*\n/gm)].map(match => match[1]);
+      expect(selectors.length).toBeGreaterThan(1);
+      expect(selectors.every(selector => selector!.includes(".kiku-pilot"))).toBe(true);
+      expect(tokenLayer).toContain("color-scheme: dark");
+    }
+  });
+
   test("folds static literal kiku() calls to 0-byte strings, rewrites dynamic variants to __kikuLookup, and injects dev-only data-kiku-src", async () => {
     const contract = await parseContractBoundary({
       designMdPath: join(FIXTURES, "DESIGN.md"),

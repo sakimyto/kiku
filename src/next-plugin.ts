@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { collectSources } from "./source-walker.ts";
 import { dirname, join, resolve } from "node:path";
 import { emitContractCss, transformSource } from "./compiler.ts";
 import { parseContractBoundary } from "./contract.ts";
@@ -28,19 +29,7 @@ export interface KikuNextPrepareResult {
 }
 
 function collectFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  const out: string[] = [];
-  const walk = (cur: string) => {
-    for (const entry of readdirSync(cur)) {
-      if (entry === "node_modules" || entry.startsWith(".") || entry === "dist") continue;
-      const full = join(cur, entry);
-      const st = statSync(full);
-      if (st.isDirectory()) walk(full);
-      else if (/\.(tsx|jsx|html|htm|astro|svelte|vue)$/i.test(entry)) out.push(full);
-    }
-  };
-  walk(dir);
-  return out;
+  return collectSources([dir]);
 }
 
 /** Generate `.kiku/kiku.css` and `.kiku/kiku.d.ts` for Next.js / Webpack builds. */

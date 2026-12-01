@@ -471,6 +471,12 @@ function stableViolationId(code: string, selector: string, viewport: string): st
     .slice(0, 10);
 }
 
+class RouteNavigationError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 export class KikuOracleEngine {
   private browser: Browser | null = null;
   private lastViolationsById = new Map<string, OracleViolation>();
@@ -772,7 +778,11 @@ export class KikuOracleEngine {
       const inputReserveMs = Math.min(150, budgetMs / 10);
       const inputMsPerWidget = Math.min(50, inputReserveMs);
       const { page, blockWrites } = await createPage(context, vp, false);
-      await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: 10000 });
+      try {
+        await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: 10000 });
+      } catch (cause) {
+        throw new RouteNavigationError(cause);
+      }
       if (!options.targetSelector) {
         await page.evaluate(async () => {
           if (document.fonts) await document.fonts.ready;
@@ -1863,22 +1873,48 @@ export class KikuOracleEngine {
       } else {
         url = new URL(route, normalizedBase).toString();
       }
-      const report = await this.verify({
-        ...options,
-        url,
-      });
-      entries.push({ route, url, report });
+      const routeStart = performance.now();
+      let report: KikuOracleReport;
+      try {
+        report = await this.verify({ ...options, url });
+        entries.push({ route, url, report });
+      } catch (error) {
+        // A failed visit is local to this route. Invalid configuration and internal errors still surface.
+        if (!(error instanceof RouteNavigationError)) throw error;
+        report = {
+          schemaVersion: "1.0",
+          url,
+          mode: options?.mode ?? "route",
+          durationMs: Number((performance.now() - routeStart).toFixed(2)),
+          partial: true,
+          summary: {
+            passed: false,
+            errorCount: 0,
+            warningCount: 0,
+            widgetsDiscovered: 0,
+            manifestWidgetsExpected: null,
+            statesExplored: 0,
+            suppressedCount: 0,
+            skippedComplexBackgroundCount: 0,
+          },
+          violations: [],
+        };
+        entries.push({ route, url, report, error: { message: error.message } });
+      }
       if (!report.summary.passed) routesFailed++;
       totalErrors += report.summary.errorCount;
       totalWarnings += report.summary.warningCount;
       totalWidgetsDiscovered += report.summary.widgetsDiscovered;
     }
 
+    const partial = entries.some(entry => entry.report.partial);
     return {
       schemaVersion: "1.0",
       baseUrl,
       durationMs: Number((performance.now() - start).toFixed(2)),
+      partial,
       summary: {
+        partial,
         passed: routesFailed === 0 && totalErrors === 0,
         routesChecked: entries.length,
         routesFailed,
@@ -1958,3 +1994,5 @@ declare global {
     };
   }
 }
+
+export type { MultiRouteVerifyEntry, MultiRouteVerifyReport } from "./types.ts";

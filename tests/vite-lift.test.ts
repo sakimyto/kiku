@@ -112,7 +112,7 @@ export function LegacyActions() {
       expect(dry.elementsPromoted).toBe(1);
       expect(dry.tokenReductionPct).toBeGreaterThan(50);
 
-      // CLI write mode
+      // CLI refuses writes; the internal codemod still works for development and invariant tests.
       const exitCode = await runCli([
         "lift",
         targetFile,
@@ -124,7 +124,9 @@ export function LegacyActions() {
         "--contract",
         join(FIXTURES, "kiku.contract.ts"),
       ]);
-      expect(exitCode).toBe(0);
+      expect(exitCode).toBe(2);
+      expect(readFileSync(targetFile, "utf8")).toBe(original);
+      expect(liftSourceFiles({ files: [targetFile], contract, cwd: tmp, write: true }).elementsPromoted).toBe(1);
 
       const rewritten = readFileSync(targetFile, "utf8");
       expect(rewritten).toContain('import { kiku } from "@sakimyto/kiku/ui";');

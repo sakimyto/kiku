@@ -491,9 +491,8 @@ describe("cli", () => {
       for (let i = 0; i < 50; i++) expect(await runCli([`zz${Array.from({ length: rng.int(1, 6) }, () => rng.pick(["a", "-", "_", "9"])).join("")}`])).toBe(2);
     } finally { console.error = err; }
   });
-  // collectSourceFiles (cli.ts:115-130) stats every entry with statSync, which throws ENOENT on a dangling symlink;
-  // runCli's catch turns it into exit 2 with the stat error on stderr.
-  failing("WALK-DANGLING: a dangling symlink in the target does not make `kiku check` exit 2", () => {
+  // A dangling entry must not hide the remaining files.
+  test("WALK-DANGLING: a dangling symlink in the target does not make `kiku check` exit 2", () => {
     withTmp((dir) => {
       mkdirSync(join(dir, "src"));
       writeFileSync(join(dir, "kiku.contract.json"), JSON.stringify({ extends: "minimal" }));
@@ -509,15 +508,12 @@ describe("cli", () => {
 // project-scan.ts, report-html.ts, lift.ts, typegen.ts, bundle.ts, plugins
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
-// File walkers: cli.ts, watch.ts, doctor.ts and next-plugin.ts each walk with statSync on every entry and no
-// try/catch; esbuild-plugin.ts and postcss-plugin.ts check existsSync first. None is exported, so the tests go
-// through `kiku check` and the Next helper; scripts/audit probes all entry points.
+// Source scanners share a filesystem walk. Vite receives source paths from its host.
 // ---------------------------------------------------------------------------
 const checkProject = (dir: string) => spawnSync(process.execPath, [CLI, "check", "src", "--manifest", join(dir, "m.json")], { cwd: dir, encoding: "utf8", timeout: 60000 });
 describe("file walkers", () => {
-  // statSync follows `a/loop -> ..` until the OS symlink limit, then throws ELOOP (cli.ts:125); runCli turns it into
-  // exit 2. watch and the Next helper throw the same error. A user with such a link under src/ cannot run kiku check.
-  failing("WALK-CYCLE: a symlink cycle under the target is listed once and `kiku check` succeeds", () => {
+  // A real directory and any link back to it are visited only once.
+  test("WALK-CYCLE: a symlink cycle under the target is listed once and `kiku check` succeeds", () => {
     withTmp((dir) => {
       A.makeWalkProject(dir, "cycle");
       const r = checkProject(dir);
@@ -565,7 +561,7 @@ describe("report-html", () => {
     const naive = (s: string) => `<p>${s}</p><script></script><script></script>`;
     expect(scripts(naive(hostile[0]!))).not.toBe(2);
   });
-  failing("REPORT-XSS-STYLE: a contract role name cannot close <style> and inject a script", async () => {
+  test("REPORT-XSS-STYLE: a contract role name cannot close <style> and inject a script", async () => {
     const c = await parseContractBoundary({ contractInput: { extends: "minimal", roles: { "x</style><script>alert(1)</script>": { base: ["p-4"] } } } as any });
     expect(scripts(generateAuditReportHtml({ contract: c }).html)).toBe(2);
   });
@@ -770,8 +766,8 @@ describe("prototype keys", () => {
 });
 
 describe("playground", () => {
-  // playground.ts:156 interpolates emitContractCss output into <style> unescaped, like report-html.ts:276.
-  failing("PLAYGROUND-XSS-STYLE: a contract role name cannot close <style> and inject a script", async () => {
+  // The playground and report use the same inline CSS encoder.
+  test("PLAYGROUND-XSS-STYLE: a contract role name cannot close <style> and inject a script", async () => {
     const base = scripts(generatePlaygroundHtml(contract).html);
     const c = await parseContractBoundary({ contractInput: { extends: "minimal", roles: { "x</style><script>alert(1)</script>": { base: ["p-4"] } } } as any });
     expect(scripts(generatePlaygroundHtml(c).html)).toBe(base);

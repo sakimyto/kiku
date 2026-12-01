@@ -495,16 +495,13 @@ describe("compiler.ts invariants", () => {
   test("X9 checker rejects a runtime that ignores defaultVariants", async () => {
     await expect(forAllAsync(foldGen, foldEq(() => __kikuLookup as never), { runs: 80 })).rejects.toThrow();
   });
-  // X9b: with an empty-string variant value the fold emits "k-button k-button--variant-" (compiler.ts:1948-1950) but
-  // the runtime skips falsy values (ui.ts:35) and returns "k-button".
-  test.failing("X9b fold of kiku(\"button\", { variant: \"\" }) equals createKiku", () => {
+  // An explicit empty variant suppresses the default class in both paths.
+  test("X9b fold of kiku(\"button\", { variant: \"\" }) equals createKiku", () => {
     const code = transformSource(`const x = kiku("button", { variant: "" });`, "f.ts", foldContract).code;
     expect(JSON.parse(code.match(/^const x = (".*");$/)![1]!)).toBe(createKiku({ roles: foldRoles })("button", { variant: "" } as never));
   });
   // X10: the same call yields the same classes whether its variant argument is a literal or a variable.
-  // The dynamic rewrite calls __kikuLookup (compiler.ts:1960-1966), which never applies defaultVariants (ui.ts:28-41).
-  // Observed: literal "k-button k-button--variant-primary", dynamic "k-button".
-  test.failing("X10 kiku(\"button\", {}) and kiku(\"button\", v) with v = {} give the same classes", () => {
+  test("X10 kiku(\"button\", {}) and kiku(\"button\", v) with v = {} give the same classes", () => {
     const lit = transformSource(`const x = kiku("button", {});`, "f.ts", foldContract).code;
     const dyn = transformSource(`const v = {};\nconst x = kiku("button", v);`, "f.ts", foldContract).code;
     const literal = JSON.parse(lit.match(/^const x = (".*");$/)![1]!) as string;
@@ -523,18 +520,24 @@ describe("compiler.ts invariants (argument identity, fold oracles)", () => {
     emitContractCss(x12, { treeShake: true, usedUtilities: ["k-button", "k-input"] });
     expect(emitContractCss(x12, { treeShake: true, usedUtilities: ["k-button k-input"] }).css).toBe(fresh);
   });
-  // X9c: with `extends`, the fold reads the merged roles (compiler.ts:1944) but createKiku reads only the input's own
-  // roles (ui.ts:62, 74). Observed: fold "k-btn k-btn--size-md", runtime "k-btn".
-  test.failing("X9c fold equals createKiku for a role whose defaultVariants come from extends", () => {
+  // The same object-inherited default is used by the compiler and explicit runtime helper.
+  test("X9c fold equals createKiku for a role whose defaultVariants come from extends", () => {
     const code = transformSource(`const x = kiku("btn", {});`, "f.ts", extendsContract).code;
     expect(JSON.parse(code.match(/^const x = (".*");$/)![1]!)).toBe(createKiku(extendsInput as never)("btn", {}));
   });
-  // X10b: with the stock `kiku` export as the runtime, folding a literal call adds defaultVariants that the
-  // untransformed program never applies (ui.ts:43-57 delegates to __kikuLookup). Observed: "k-button k-button--variant-primary"
-  // versus "k-button".
-  test.failing("X10b fold of kiku(\"button\", {}) equals the stock kiku export", () => {
+  test("X10 dynamic role and variants honor inherited defaults and explicit overrides", () => {
+    const code = transformSource(
+      'const x = kiku(role, vars, "w-full");', "f.ts", extendsContract,
+    ).code.replace(/^import[^\n]*\n/, "");
+    const run = new Function("__kikuLookup", "role", "vars", `${code}\nreturn x;`);
+    expect(run(__kikuLookup, "btn", { size: undefined })).toBe("k-btn k-btn--size-md w-full");
+    expect(run(__kikuLookup, "btn", { size: "lg" })).toBe("k-btn k-btn--size-lg w-full");
+  });
+  // The stock button default is also understood by the standalone helper.
+  test("X10b fold of kiku(\"button\", {}) equals the stock kiku export", () => {
     const code = transformSource(`const x = kiku("button", {});`, "f.ts", foldContract).code;
     expect(JSON.parse(code.match(/^const x = (".*");$/)![1]!)).toBe(kiku("button", {}));
+    expect(kiku("button", {})).toBe("k-button k-button--variant-primary");
   });
 });
 

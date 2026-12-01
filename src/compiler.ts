@@ -2,6 +2,8 @@ import { relative } from "node:path";
 import { gzipSync } from "node:zlib";
 import ts from "typescript";
 import { isTemplateFile, parseTemplateFile } from "./template-parser.ts";
+import { stockRoleDefaults } from "./role-defaults.ts";
+import { __kikuLookup } from "./ui.ts";
 import type {
   CompileBackend,
   CompiledContract,
@@ -1058,7 +1060,10 @@ function emitTokenVariables(contract: CompiledContract, scope?: string): string 
   }
 
   const chunks: string[] = [];
-  const rootSel = scope ? `:root, ${scope}` : ":root";
+  const rootSel = scope ?? ":root";
+  const themeSelector = (selector: string) => scope
+    ? `:is(${selector}) :is(${scope}), :is(${scope}):is(${selector})`
+    : selector;
   chunks.push(`${rootSel} {\n${rootVars.join("\n")}\n}`);
 
   for (const theme of contract.visual.themes) {
@@ -1079,19 +1084,19 @@ function emitTokenVariables(contract: CompiledContract, scope?: string): string 
       const schemeVars = [`  color-scheme: ${theme};`, ...themeVars];
       if (contract.visual.themeSwitchStrategy === "media") {
         chunks.push(
-          `@media (prefers-color-scheme: ${theme}) {\n  :root {\n${schemeVars.map((l) => "  " + l).join("\n")}\n  }\n}`
+          `@media (prefers-color-scheme: ${theme}) {\n  ${rootSel} {\n${schemeVars.map((l) => "  " + l).join("\n")}\n  }\n}`
         );
       } else if (contract.visual.themeSwitchStrategy === "data-theme") {
-        chunks.push(`[data-theme="${theme}"] {\n${schemeVars.join("\n")}\n}`);
+        chunks.push(`${themeSelector(`[data-theme="${theme}"]`)} {\n${schemeVars.join("\n")}\n}`);
       } else {
-        chunks.push(`.${theme} {\n${schemeVars.join("\n")}\n}`);
+        chunks.push(`${themeSelector(`.${theme}`)} {\n${schemeVars.join("\n")}\n}`);
       }
     } else if (theme === "high-contrast" && contract.visual.themeSwitchStrategy === "media") {
       chunks.push(
-        `@media (prefers-contrast: more) {\n  :root {\n${themeVars.map((l) => "  " + l).join("\n")}\n  }\n}`
+        `@media (prefers-contrast: more) {\n  ${rootSel} {\n${themeVars.map((l) => "  " + l).join("\n")}\n  }\n}`
       );
     } else {
-      chunks.push(`[data-theme="${theme}"], .theme-${theme} {\n${themeVars.join("\n")}\n}`);
+      chunks.push(`${themeSelector(`[data-theme="${theme}"], .theme-${theme}`)} {\n${themeVars.join("\n")}\n}`);
     }
   }
 
@@ -1900,7 +1905,12 @@ export function transformSource(
       const variantArg = node.arguments[1];
       const extraArgs = node.arguments.slice(2);
 
-      let canStaticFold = Boolean(roleArg && ts.isStringLiteral(roleArg));
+      // Do not change argument positions for tuple-spread calls.
+      if (!roleArg || node.arguments.some(ts.isSpreadElement)) {
+        ts.forEachChild(node, visit);
+        return;
+      }
+      let canStaticFold = ts.isStringLiteral(roleArg);
       const roleName = roleArg && ts.isStringLiteral(roleArg) ? roleArg.text : "";
       if (roleName) {
         usedUtilities.add(`k-${roleName}`);
@@ -1910,7 +1920,7 @@ export function transformSource(
         }
       }
 
-      const staticVariants: Record<string, string> = {};
+      const staticVariants: Record<string, string> = Object.create(null);
       if (variantArg) {
         if (ts.isIdentifier(variantArg) && variantArg.text === "undefined") {
           // treat explicit undefined same as omitted variants so defaultVariants still fold
@@ -1939,25 +1949,33 @@ export function transformSource(
         }
       }
 
+      const recipe = Object.hasOwn(contract.roles, roleName) ? contract.roles[roleName] : undefined;
+      const defaults = recipe ? recipe.defaultVariants ?? {} : stockRoleDefaults(roleName) ?? {};
       if (canStaticFold) {
-        const mergedVariants: Record<string, string> = {
-          ...(contract.roles[roleName]?.defaultVariants ?? {}),
-          ...staticVariants,
-        };
-        const classes = [`k-${roleName}`];
-        for (const [vk, vv] of Object.entries(mergedVariants)) {
-          const varCls = `k-${roleName}--${vk}-${vv}`;
-          classes.push(varCls);
-          usedUtilities.add(varCls);
-        }
-        classes.push(...staticExtras);
+        const roleClasses = __kikuLookup(roleName, staticVariants, { defaultVariants: defaults });
+        for (const cls of roleClasses.split(" ")) usedUtilities.add(cls);
+        const classes = [roleClasses, ...staticExtras];
         edits.push({
           start: node.getStart(sf),
           end: node.getEnd(),
           text: JSON.stringify(classes.join(" ").trim()),
         });
         staticFolds++;
+        return;
       } else {
+        // Computed names preserve ordinary own keys (including "__proto__") in the emitted object.
+        const variantObject = (variants: Readonly<Record<string, string | undefined>>) =>
+          `{${Object.entries(variants).map(([axis, value]) => `[${JSON.stringify(axis)}]:${JSON.stringify(value)}`).join(",")}}`;
+        const lookupDefaults = ts.isStringLiteral(roleArg)
+          ? `{defaultVariants:${variantObject(defaults)}}`
+          : `{defaultsByRole:{${Object.entries(contract.roles).map(([name, role]) =>
+              `[${JSON.stringify(name)}]:${variantObject(role.defaultVariants ?? {})}`).join(",")}}}`;
+        const at = (variantArg ?? roleArg).getEnd();
+        edits.push({
+          start: at,
+          end: at,
+          text: `${variantArg ? "" : ", undefined"}, ${lookupDefaults}`,
+        });
         edits.push({
           start: node.expression.getStart(sf),
           end: node.expression.getEnd(),

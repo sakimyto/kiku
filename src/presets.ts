@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { generateAccessiblePalette } from "./palette.ts";
+import { stockRoleDefaults } from "./role-defaults.ts";
 
 export type KikuPresetName = "minimal" | "editorial" | "industrial";
 
@@ -32,6 +33,7 @@ const SHARED_ROLES_BLOCK = `  layers: ["base", "sticky", "popover", "backdrop", 
           md: ["px-4", "py-2", "text-sm"],
         },
       },
+      defaultVariants: ${JSON.stringify(stockRoleDefaults("button"))},
       ownedProperties: ["background", "color", "border-radius", "layer", "motion"],
     },
     card: {

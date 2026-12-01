@@ -138,30 +138,33 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function buildSelector(el) {
     if (!el || !(el instanceof Element)) return "";
-    if (el.id) return "#" + CSS.escape(el.id);
-    const src = el.getAttribute("data-kiku-src");
-    if (src) return '[data-kiku-src="' + src + '"]';
-    const slot = el.getAttribute("data-slot");
-    if (slot) return el.tagName.toLowerCase() + '[data-slot="' + slot + '"]';
+    function unique(selector, target) {
+      const matches = document.querySelectorAll(selector);
+      return matches.length === 1 && matches[0] === target;
+    }
+    if (el.id && unique("#" + CSS.escape(el.id), el)) return "#" + CSS.escape(el.id);
+    for (const attr of ["data-kiku-src", "data-slot"]) {
+      const value = el.getAttribute(attr);
+      if (!value) continue;
+      const selector = "[" + attr + "=" + CSS.escape(value) + "]";
+      if (unique(selector, el)) return selector;
+    }
+
+    // Anchor the path to the root or a unique ancestor ID. An unanchored suffix can match a twin elsewhere.
     const parts = [];
-    let cur = el;
-    let depth = 0;
-    while (cur && cur.nodeType === 1 && depth < 4) {
-      let seg = cur.tagName.toLowerCase();
-      if (cur.id) {
+    for (let cur = el; cur; cur = cur.parentElement) {
+      const parent = cur.parentElement;
+      if (!parent) {
+        parts.unshift(":root");
+        break;
+      }
+      if (cur !== el && cur.id && unique("#" + CSS.escape(cur.id), cur)) {
         parts.unshift("#" + CSS.escape(cur.id));
         break;
       }
-      const parent = cur.parentElement;
-      if (parent) {
-        const siblings = Array.from(parent.children).filter((s) => s.tagName === cur.tagName);
-        if (siblings.length > 1) {
-          seg += ":nth-of-type(" + (siblings.indexOf(cur) + 1) + ")";
-        }
-      }
-      parts.unshift(seg);
-      cur = parent;
-      depth++;
+      const siblings = Array.from(parent.children).filter(s => s.localName === cur.localName && s.namespaceURI === cur.namespaceURI);
+      const tag = CSS.escape(cur.localName);
+      parts.unshift(siblings.length === 1 ? tag : tag + ":nth-of-type(" + (siblings.indexOf(cur) + 1) + ")");
     }
     return parts.join(" > ");
   }
@@ -707,6 +710,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return isVisible(panel);
   }
 
+  const widgetIds = new WeakMap();
+  let nextWidgetId = 0;
+
+  function identifyWidget(el) {
+    let id = widgetIds.get(el);
+    if (id) {
+      const matches = document.querySelectorAll('[data-kiku-wid="' + id + '"]');
+      if (Array.from(matches).some(other => other !== el)) id = undefined;
+    }
+    if (!id) {
+      do {
+        id = "w-" + ++nextWidgetId;
+      } while (document.querySelector('[data-kiku-wid="' + id + '"]'));
+      widgetIds.set(el, id);
+    }
+    if (el.getAttribute("data-kiku-wid") !== id) el.setAttribute("data-kiku-wid", id);
+    return id;
+  }
+
   function discoverWidgets(rootSelector) {
     const scope = rootSelector ? document.querySelector(rootSelector) : document;
     if (!scope) return [];
@@ -725,8 +747,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       if (el.getAttribute("type") === "submit") return;
       seen.add(el);
-      const id = "w-" + (rawWidgets.length + 1);
-      if (el.getAttribute("data-kiku-wid") !== id) el.setAttribute("data-kiku-wid", id);
+      const id = identifyWidget(el);
       const srcHint = el.getAttribute("data-kiku-src") || null;
       const clsStr = typeof el.className === "string" ? el.className : "";
       const sig = srcHint || (kind + "|" + el.tagName + "|" + clsStr + "|" + (el.parentElement?.tagName || "") + "|" + (el.getAttribute("aria-haspopup") || ""));

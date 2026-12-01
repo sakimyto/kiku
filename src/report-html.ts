@@ -1,3 +1,4 @@
+import { escapeStyleText } from "./html-style.ts";
 import type { AnalyzeReport } from "./analyze.ts";
 import { emitContractCss } from "./compiler.ts";
 import { getThemeInitScript } from "./theme.ts";
@@ -110,7 +111,7 @@ export function generateAuditReportHtml(input: AuditReportHtmlInput): AuditRepor
     (multiRouteReport ? multiRouteReport.summary.passed : true) &&
     (runtimeReport ? runtimeReport.summary.passed : true) &&
     (analyzeReport?.budgets ? analyzeReport.budgets.passed : true);
-  const routesPartial = multiRouteReport?.routes.some(entry => entry.report.partial) ?? false;
+  const routesPartial = multiRouteReport?.partial ?? false;
   const runtimePartial = routesPartial || runtimeReport?.partial === true;
 
   const title = input.title ?? "kiku Audit & Verification Report";
@@ -230,7 +231,7 @@ export function generateAuditReportHtml(input: AuditReportHtmlInput): AuditRepor
         (entry) =>
           `<tr>
             <td><code>${escapeHtml(entry.route)}</code></td>
-            <td>${renderVerificationBadge(entry.report.summary.passed, entry.report.partial, true)}</td>
+            <td>${renderVerificationBadge(entry.report.summary.passed, entry.report.partial, true)}${entry.error ? ` <span>${escapeHtml(entry.error.message)}</span>` : ""}</td>
             <td>${entry.report.summary.errorCount}</td>
             <td>${entry.report.summary.warningCount}</td>
             <td>${entry.report.summary.widgetsDiscovered}</td>
@@ -283,7 +284,7 @@ export function generateAuditReportHtml(input: AuditReportHtmlInput): AuditRepor
   <title>${escapeHtml(title)}</title>
   <script>${initScript}</script>
   <style>
-${emittedCss}
+${escapeStyleText(emittedCss)}
     :root {
       --report-canvas: var(--kiku-surface-canvas, #ffffff);
       --report-card: var(--kiku-surface-card, #f4f4f5);

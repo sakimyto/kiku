@@ -462,7 +462,9 @@ describe("Phase 10 v0.9.0 RC: Tree-shaking, kiku/esbuild, JSX typegen, Figma/tok
         schemaVersion: "1.0",
         baseUrl: "http://127.0.0.1:4100",
         durationMs: 240,
+        partial: false,
         summary: {
+          partial: false,
           passed: false,
           routesChecked: 2,
           routesFailed: 1,

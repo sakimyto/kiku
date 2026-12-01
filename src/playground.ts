@@ -1,3 +1,4 @@
+import { escapeStyleText } from "./html-style.ts";
 import { contrastRatio } from "./color.ts";
 import { emitContractCss } from "./compiler.ts";
 import {
@@ -153,7 +154,7 @@ export function generatePlaygroundHtml(
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; }
     table { width: 100%; border-collapse: collapse; }
     th, td { text-align: left; border-bottom: 1px solid var(--kiku-border-default, #e4e4e7); }
-    ${emitted.css}
+    ${escapeStyleText(emitted.css)}
   </style>
 </head>
 <body class="bg-surface-canvas text-ink-primary">

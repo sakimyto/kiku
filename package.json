@@ -1,8 +1,8 @@
 {
   "name": "@sakimyto/kiku",
-  "version": "2.0.0",
+  "version": "0.1.0",
   "license": "MIT",
-  "description": "Contract-driven UI compiler and live state oracle that eliminates Tailwind utility soup and broken interactive states.",
+  "description": "Zero-test live UI state oracle and design-contract checker for Tailwind CSS and AI-built interfaces.",
   "author": "sakimyto",
   "repository": {
     "type": "git",
@@ -52,37 +52,13 @@
       "types": "./dist/ui.d.ts",
       "import": "./dist/ui.js"
     },
-    "./primitives": {
-      "types": "./dist/primitives.d.ts",
-      "import": "./dist/primitives.js"
-    },
-    "./elements": {
-      "types": "./dist/elements.d.ts",
-      "import": "./dist/elements.js"
-    },
-    "./theme": {
-      "types": "./dist/theme.d.ts",
-      "import": "./dist/theme.js"
-    },
     "./vite": {
       "types": "./dist/vite-plugin.d.ts",
       "import": "./dist/vite-plugin.js"
     },
-    "./esbuild": {
-      "types": "./dist/esbuild-plugin.d.ts",
-      "import": "./dist/esbuild-plugin.js"
-    },
     "./oracle": {
-      "types": "./dist/oracle-entry.d.ts",
-      "import": "./dist/oracle-entry.js"
-    },
-    "./postcss": {
-      "types": "./dist/postcss-plugin.d.ts",
-      "import": "./dist/postcss-plugin.js"
-    },
-    "./next": {
-      "types": "./dist/next-plugin.d.ts",
-      "import": "./dist/next-plugin.js"
+      "types": "./dist/oracle.d.ts",
+      "import": "./dist/oracle.js"
     }
   },
   "scripts": {

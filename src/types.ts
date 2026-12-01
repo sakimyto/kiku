@@ -353,14 +353,18 @@ export interface MultiRouteVerifyEntry {
   readonly route: string;
   readonly url: string;
   readonly report: KikuOracleReport;
+  /** Present if the initial navigation failed before verification could run. */
+  readonly error?: { readonly message: string };
 }
 
 export interface MultiRouteVerifyReport {
   readonly schemaVersion: "1.0";
   readonly baseUrl: string;
   readonly durationMs: number;
+  readonly partial: boolean;
   readonly summary: {
     readonly passed: boolean;
+    readonly partial: boolean;
     readonly routesChecked: number;
     readonly routesFailed: number;
     readonly totalErrors: number;

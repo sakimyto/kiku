@@ -1,113 +1,53 @@
-# Getting Started with kiku (規矩)
+# Getting started with kiku
 
-`kiku` compiles a single design contract (`DESIGN.md`, W3C `tokens.json`, Tailwind v4 `@theme`, `kiku.contract.ts`, or `kiku.contract.json` with `extends`) into orthogonal 7-layer CSS and verifies real rendered state transitions in Chromium without handwritten E2E scripts.
+**Zero-test live UI state oracle & design-contract checker for Tailwind CSS and AI-built interfaces.**
 
-## Installation
+Start with an existing Tailwind v4 app. You can run a check before writing a contract or changing any components.
 
-```bash
-npm install @sakimyto/kiku
-npx @sakimyto/kiku --version
-# Optional peer dependency for live runtime browser verification (`kiku verify` / `kiku audit`):
+## 1. Check your source
+
+Install on Node.js 20 or newer and run this from your app root.
+
+```sh
+npm install -D @sakimyto/kiku
+npx kiku check src --format pretty
+```
+
+By default, contract-free `check` reports bugs such as conflicting utilities or properties that have no effect. It skips the policy-only "required style state" and "raw z-index" rules. Use `--strict-policy` to enable them without a contract. JSON is the default output, and SARIF is also available. The default manifest location is `.kiku/manifest.json`. Use `--manifest path` to choose another location.
+
+## 2. Check the UI a browser renders
+
+Install Chromium, start the app as usual and use a dev or staging URL you control. The verification exercises real interaction states.
+
+```sh
 npm install -D playwright-core
+npx playwright-core install chromium
+npx kiku verify http://localhost:5173 --routes /,/settings --budget 3000 --report-html .kiku/verify.html
 ```
 
-Note: Static linting, AST folding, Vite/PostCSS/Next.js plugins, `kiku typegen`, `kiku doctor`, and `@sakimyto/kiku/primitives` run on Node.js (`>=20`) and Bun with zero browser runtime dependencies.
+Leave out `--routes` to verify just the URL you pass. `--budget <ms>` (alias `--timeout-budget-ms <ms>`) accepts a positive integer and sets the probe budget per route. The default is 2000 ms. This is not a wall-clock deadline for launching Chromium or navigating. A route that fails to open has an `error` record in the JSON. Other routes still return their reports. Both `partial` and `summary.partial` explain incomplete multi-route runs.
 
-## 1. Scaffold a WCAG-AA Verified Contract & AI Rules
+| Exit | Meaning |
+| --- | --- |
+| `0` | Complete with no errors, or command succeeded. |
+| `1` | Confirmed findings, failed route, or failed check. Takes precedence over partial. |
+| `2` | Invalid arguments or command-level failure. |
+| `3` | Incomplete verification with no confirmed error or failed route. |
 
-Pick one of the built-in accessible presets (`minimal`, `editorial`, `industrial`) — or generate a custom WCAG AA/AAA contract directly from your brand color (`--brand "#7c3aed" --high-contrast`) — and optionally generate AI coding rules (`--ai`, writing `AGENTS.md` + `.cursor/rules/kiku.mdc`), an MCP snippet (`--mcp`), and a GitHub SARIF workflow (`--ci`):
+## 3. Add a contract when you need policy
 
-```bash
-npx @sakimyto/kiku init --preset minimal --ci --mcp --ai
-# Or generate a brand-driven accessible palette directly:
-npx @sakimyto/kiku init --brand "#2563eb" --high-contrast --ai
-npx @sakimyto/kiku palette "#2563eb" --high-contrast --format summary
-npx @sakimyto/kiku doctor
-# Or print editor/agent rules or Draft 2020-12 JSON Schema:
-npx @sakimyto/kiku context --format cursor
-npx @sakimyto/kiku schema --kind contract --out .kiku/contract.schema.json
+```sh
+npx kiku init --preset minimal
+npx kiku check src
+npx kiku audit src --url http://localhost:5173 --report-html .kiku/audit.html
 ```
 
-## 2. Generate Strict TypeScript Types
+The CLI discovers `kiku.contract.ts` or `kiku.contract.json` in the working directory. Alternatively pass `--contract path`. Any loaded contract enables policy checks. Tailwind v4 remains your utility compiler. `kiku compile --out .kiku/kiku.css` emits contract CSS. `--scope .kiku-pilot` confines emitted tokens and styling to a pilot area. `--backend kiku-native` is experimental and intended for greenfield static sites.
 
-Generate `.kiku/kiku.d.ts` so `kiku()` rejects unknown roles and invalid variants at compile time:
+The focused CLI consists of `init`, `check`, `verify`, `audit`, `compile`, `typegen`, `context`, `mcp`, `doctor`, and `version`. Use `typegen` for role and variant declarations, `context` for the contract summary, `mcp` for agent integration, and `doctor` to diagnose setup.
 
-```bash
-npx @sakimyto/kiku typegen --out .kiku/kiku.d.ts
-```
+The four public exports are `@sakimyto/kiku` (`.`), `@sakimyto/kiku/ui` (`./ui`), `@sakimyto/kiku/vite` (`./vite`), and `@sakimyto/kiku/oracle` (`./oracle`). Use `createKiku(contract)` if untransformed code needs custom defaults. Pass an object contract, including object inheritance, or a compiled contract if its inheritance uses paths or preset names.
 
-Or bind directly in TypeScript via `defineContract` + `createKiku`:
+kiku does not replace Tailwind, your framework, your business-logic tests or an accessibility audit. It does not rewrite your app. `check --fix` and `lift` are disabled in v0.1.0. Use JSON diagnostics to apply changes explicitly.
 
-```ts
-import { defineContract } from "@sakimyto/kiku";
-import { createKiku } from "@sakimyto/kiku/ui";
-
-const contract = defineContract({
-  roles: {
-    button: {
-      base: ["inline-flex", "items-center", "rounded-md"],
-      variants: {
-        variant: {
-          primary: ["bg-surface-accent", "text-ink-on-accent"],
-          ghost: ["bg-surface-canvas", "text-ink-primary"],
-        },
-      },
-      ownedProperties: ["background", "color", "border-radius"],
-    },
-  },
-});
-
-export const ui = createKiku(contract);
-// ui("button", { variant: "primary" }, "w-full") -> compiles
-// ui("button", { variant: "neon" })              -> TypeScript error
-```
-
-## 3. Framework & Bundler Setup
-
-- **Vite (`@sakimyto/kiku/vite`)**: Add `kikuVitePlugin({ backend: "kiku-native", treeShake: true, scope: ".kiku-app" })` (optional `scope` isolates `@layer` rules via `@scope`) and `import "virtual:kiku.css"`.
-- **esbuild / Bun / tsup (`@sakimyto/kiku/esbuild`)**: Add `kikuEsbuildPlugin({ backend: "kiku-native", treeShake: true, minify: true })` to resolve `virtual:kiku.css` and fold `kiku()` calls at bundle time.
-- **PostCSS (`@sakimyto/kiku/postcss`)**: Add `kikuPostcssPlugin({ content: ["src"], treeShake: true, minify: true })` and write `@kiku;` inside your stylesheet.
-- **Next.js (`@sakimyto/kiku/next`)**: Wrap config with `withKiku(nextConfig, { backend: "kiku-native", treeShake: true, minify: true })` and import `.kiku/kiku.css`.
-- **Custom Element JSX Types (`kiku typegen`)**: `.kiku/kiku.d.ts` automatically adds `JSX.IntrinsicElements` declarations for all 10 `<kiku-*>` tags alongside `kiku()` variant types (pass `--no-jsx` to omit global JSX augmentation).
-- **Zero-Framework Web Components (`@sakimyto/kiku/elements`) & CDN Bundle (`kiku bundle`)**: Call `defineKikuElements()` (SSR-safe), include `KIKU_ELEMENTS_RUNTIME_SCRIPT`, or run `npx @sakimyto/kiku bundle --typed-properties --out-dir dist/kiku` to emit SRI-hashed static CSS/JS assets with 12 accessible Light-DOM widgets (`<kiku-dialog>`, `<kiku-alert-dialog>`, `<kiku-popover>`, `<kiku-tabs>`, `<kiku-menu>`, `<kiku-accordion>`, `<kiku-toast>`, `<kiku-switch>`, `<kiku-tooltip>`, `<kiku-drawer>`, `<kiku-select>`, `<kiku-combobox>`) in plain HTML, Astro, Vue, Svelte, HTMX, or React.
-- **Zero-FOUC Theme Switching (`@sakimyto/kiku/theme`)**: Inject `getThemeInitScript({ strategy: "class" })` in `<head>` to apply `.dark` / `data-theme` + `color-scheme` before first paint, and bind UI toggles via `createThemeController()`.
-- **IDE Language Server (`kiku lsp`) & Class Formatter (`kiku fmt`)**: Configure your editor to launch `npx @sakimyto/kiku lsp` over stdio for live static diagnostics, contract role/variant completions, WCAG contrast hover tables, quick-fix code actions, and `textDocument/formatting`, or run `npx @sakimyto/kiku fmt src --write` / `--check` in CI.
-- **Standalone / Multi-Framework (`.html`, `.astro`, `.svelte`, `.vue`)**: Run `npx @sakimyto/kiku compile src --backend kiku-native --tree-shake --watch --minify --out .kiku/kiku.css` (add `--scope ".kiku-app"` for progressive legacy migration).
-
-## 4. Check, Analyze, Import, Report, Contract Diff & Runtime Oracle
-
-```bash
-# Import Figma Variables JSON, W3C DTCG, CSS variables, Tailwind v4 @theme, or Tailwind v3 tailwind.config.*
-npx @sakimyto/kiku import figma-variables.json --out-dir . --write
-npx @sakimyto/kiku import tailwind.config.ts --out-dir . --write
-
-# Build standalone CDN assets with SHA-256 SRI integrity hashes
-npx @sakimyto/kiku bundle --typed-properties --out-dir dist/kiku
-
-# Strict release readiness check (Node version, contrast matrix, fresh typegen, 0 static/anti-hack errors)
-npx @sakimyto/kiku doctor src --strict
-
-# Static multi-framework checks with pretty/SARIF output, autofix, or offline HTML report
-npx @sakimyto/kiku check src --format pretty --report-html .kiku/check-report.html
-npx @sakimyto/kiku check src --fix
-
-# Measure role adoption %, unused contract tokens, gzip CSS size, and enforce CI budgets
-npx @sakimyto/kiku analyze src --tree-shake --format pretty --max-gzip-bytes 8000 --min-adoption 70
-
-# Guard against breaking contract changes & dark/theme contrast regressions in PR CI
-npx @sakimyto/kiku diff ./contract-v1 ./contract-v2 --fail-on-breaking
-
-# Build an offline interactive playground documenting your contrast matrix & layers
-npx @sakimyto/kiku playground --out .kiku/playground.html
-
-# Export compiled contract to W3C DTCG, Figma Variables, Tailwind v4 @theme, TypeScript tokens, CSS variables, or scoped CSS
-npx @sakimyto/kiku export --format dtcg --out tokens.json
-npx @sakimyto/kiku export --format figma-variables --out figma-variables.json
-npx @sakimyto/kiku export --format css-vars --out .kiku/tokens.css
-npx @sakimyto/kiku export --format tailwind-v4 --out theme.css
-npx @sakimyto/kiku export --format ts --out src/tokens.ts
-npx @sakimyto/kiku export --format css --scope ".kiku-app" --out .kiku/scoped.css
-
-# Verify live DOM states across single or multiple routes and write an offline HTML report
-npx @sakimyto/kiku verify http://localhost:3000 --routes /,/settings,/pricing --viewports 1280x800,375x812 --report-html .kiku/verify-report.html
-```
+[Adopting kiku alongside Tailwind](migration-from-tailwind.md)

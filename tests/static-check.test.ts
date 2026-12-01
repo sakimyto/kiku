@@ -37,6 +37,15 @@ describe("kiku check (static contextual & state compiler)", () => {
       expect(codes.has("STATIC_CLIP_RISK")).toBe(true);
       expect(codes.has("ROLE_PROPERTY_OVERRIDE_FORBIDDEN")).toBe(true);
 
+      const bugOnly = runStaticCheck({
+        contract, files: [join(FIXTURES, "broken-app", "SettingsPage.tsx")], cwd: ROOT, enforcePolicy: false,
+      });
+      expect(bugOnly.passed).toBe(false);
+      expect(bugOnly.diagnostics).toEqual(res.diagnostics.filter(d =>
+        d.code !== "MISSING_INTERACTION_STATE" && d.code !== "RAW_ZINDEX_FORBIDDEN",
+      ));
+      expect(bugOnly.manifest.interactiveTargets).toEqual(res.manifest.interactiveTargets);
+
       // Contrast failure includes ranked OKLCH replacement suggestions
       const contrastDiag = res.diagnostics.find((d) => d.code === "TREE_CONTRAST_FAIL");
       expect(contrastDiag?.allowedReplacements?.length).toBeGreaterThan(0);

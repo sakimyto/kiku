@@ -682,10 +682,8 @@ describe("browser probe", () => {
     expect(res).toBeGreaterThan(0);
   }, 30_000);
 
-  // Counterexample: discoverWidgets numbers from rawWidgets.length (browser-probe.ts:709) per call. The oracle calls it again
-  // scoped to an open dialog panel (oracle.ts:936), so nested triggers reuse w-1..w-n and the nested trigger selector resolves
-  // to the outer trigger: the nested widget is never probed.
-  failing("INV-PROBE-WID-UNIQUE: data-kiku-wid stays unique after scoped rediscovery, and each selector finds its own trigger", async () => {
+  // Scoped discovery must not reuse the outer trigger’s identity for a nested trigger.
+  test("INV-PROBE-WID-UNIQUE: data-kiku-wid stays unique after scoped rediscovery, and each selector finds its own trigger", async () => {
     await load(`<!doctype html><body><div data-role="dialog"><button data-slot="trigger">d</button><div data-slot="panel" id="panel"><div data-role="popover"><button data-slot="trigger">p</button><div data-slot="panel">x</div></div></div></div></body>`);
     await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
     const r = await page.evaluate(() => {
@@ -693,14 +691,10 @@ describe("browser probe", () => {
       const nested = window.__kikuProbe.discoverWidgets("#panel");
       return { wids: Array.from(document.querySelectorAll("[data-kiku-wid]")).map((e) => e.getAttribute("data-kiku-wid")), nestedResolvesTo: document.querySelector(nested[0]!.triggerSelector)?.textContent };
     });
-    expect(r).toEqual({ wids: ["w-1", "w-2"], nestedResolvesTo: "p" }); // observed { wids: ["w-1","w-1"], nestedResolvesTo: "d" }
+    expect(r).toEqual({ wids: ["w-1", "w-2"], nestedResolvesTo: "p" });
   });
 
-  // INV-PROBE-SELECTOR-ROUNDTRIP: document.querySelector(buildSelector(el)) === el. Deductive for elements with an id
-  // (browser-probe.ts:141, CSS.escape is exact and ids are unique by HTML rule). Counterexample otherwise: data-kiku-src and
-  // data-slot selectors (browser-probe.ts:142-145) are neither unique nor escaped. JSX instrumentation gives every tag on one source line the
-  // same data-kiku-src, and Windows paths contain backslashes. The oracle feeds these selectors back into isFocusInside and
-  // dedupes violations by them (isFocusInside at oracle.ts:904, the code|selector dedup key at oracle.ts:1109).
+  // Short ID/attribute selectors must be unique and escaped. Structural fallbacks must be rooted.
   const BS_START = "function buildSelector(el) {", BS_END = "function targetMeta(el)";
   const bsSlice = () => { const s = BROWSER_PROBE_SCRIPT, i = s.indexOf(BS_START), j = s.indexOf(BS_END); if (i < 0 || j <= i) throw new Error("buildSelector markers missing"); return s.slice(i, j); };
   const treeArb: Arb<string> = {
@@ -733,24 +727,35 @@ describe("browser probe", () => {
     await forAllAsync({ gen: (r) => treeArb.gen(r).replace(/<(\w+) /g, (_m, t) => `<${t} id="u${k++}" `).replace(/ id="[^u][^"]*"/g, "") }, async (m) => (await roundTrip(m)) === null, { runs: 40, label: "selector-id" });
   }, 30_000);
   test("INV-PROBE-SELECTOR-ROUNDTRIP checker rejects a selector builder that drops the id branch (mutant)", async () => {
-    expect(bsSlice()).toContain('if (el.id) return "#" + CSS.escape(el.id);');
-    const r = await page.evaluate(({ src }) => {
-      const bs = new Function(src.replace('if (el.id) return "#" + CSS.escape(el.id);', "") + "\nreturn buildSelector;")() as (el: Element) => string;
+    const branch = 'if (el.id && unique("#" + CSS.escape(el.id), el)) return "#" + CSS.escape(el.id);';
+    expect(bsSlice()).toContain(branch);
+    const r = await page.evaluate(({ src, branch }) => {
+      const make = (value: string) => new Function(value + "\nreturn buildSelector;")() as (el: Element) => string;
       document.body.innerHTML = '<p id="a" data-slot="panel"></p><p id="b" data-slot="panel"></p>';
-      return document.querySelector(bs(document.getElementById("b")!)) === document.getElementById("b");
-    }, { src: bsSlice() });
+      const target = document.getElementById("b")!;
+      const stable = make(src)(target);
+      const mutated = make(src.replace(branch, ""))(target);
+      document.body.prepend(target);
+      if (document.querySelector(stable) !== target) throw new Error("ID selector was not stable on reorder");
+      return document.querySelector(mutated) === target;
+    }, { src: bsSlice(), branch });
     expect(r).toBe(false);
   });
-  failing("INV-PROBE-SELECTOR-ROUNDTRIP: every element round-trips (seeded random trees, 40 pages)", async () => {
+  test("INV-PROBE-SELECTOR-ROUNDTRIP: every element round-trips (seeded random trees, 40 pages)", async () => {
     await forAllAsync(treeArb, async (m) => (await roundTrip(m)) === null, { runs: 40, label: "selector" });
   }, 30_000);
-  failing("INV-PROBE-SELECTOR-ROUNDTRIP minimal: two data-slot twins", async () => {
+  test("INV-PROBE-SELECTOR-ROUNDTRIP minimal: two data-slot twins", async () => {
     expect(await roundTrip('<i data-slot="panel"></i><i data-slot="panel"></i>')).toBeNull(); // observed: sel i[data-slot="panel"] hits the 1st
   });
-  failing("INV-PROBE-SELECTOR-ROUNDTRIP minimal: a Windows-path data-kiku-src", async () => {
+  test("INV-PROBE-SELECTOR-ROUNDTRIP: duplicate IDs and deep structural twins resolve independently", async () => {
+    const deep = '<section><div><div><div><div><b id="duplicate" data-slot="shared">Twin</b></div></div></div></div></section>';
+    expect(await roundTrip(deep + deep)).toBeNull();
+  });
+
+  test("INV-PROBE-SELECTOR-ROUNDTRIP minimal: a Windows-path data-kiku-src", async () => {
     expect(await roundTrip('<b data-kiku-src="src\\App.tsx:3"></b>')).toBeNull(); // observed: hit null (\A is read as a CSS escape)
   });
-  failing("INV-PROBE-SELECTOR-ROUNDTRIP impact: isFocusInside(selector of an open panel) is true while focus is in that panel", async () => {
+  test("INV-PROBE-SELECTOR-ROUNDTRIP impact: isFocusInside(selector of an open panel) is true while focus is in that panel", async () => {
     await load(`<!doctype html><body><div data-slot="panel"><button>a</button></div><div data-slot="panel"><button id="x">b</button></div></body>`);
     await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
     const r = await page.evaluate((src) => {
@@ -1352,21 +1357,25 @@ describe("oracle engine", () => {
     expect(a!.id).not.toBe(b!.id); // observed: equal ids, so one route's cached violation is shadowed by the other's
   }, 60_000);
 
-  // Counterexample: verifyRoutes awaits each verify with no try around it (oracle.ts:1246-1265). One unreachable route rejects
-  // the whole call and the reports of the routes already verified are lost. Minimal input: one good route, then one unreachable.
-  // Contexts do not leak on this path (INV-ORACLE-CTX-CLOSED), so only the lost report breaks the invariant.
-  failing("INV-ORACLE-ROUTE-ISOLATION: one unreachable route does not lose the other routes' reports", async () => {
-    routes.set("/iso-ok", html(ORACLE_PAGE));
-    const res = await engine.verifyRoutes(base, ["/iso-ok", "http://127.0.0.1:1/"]).then((r) => r, (e: unknown) => e);
+  test("INV-ORACLE-ROUTE-ISOLATION: one unreachable route does not lose the other routes' reports", async () => {
+    routes.set("/iso-ok", html("<!doctype html><html><body><main>Reachable</main></body></html>"));
+    const offline = "http://127.0.0.1:1/";
+    const res = await engine.verifyRoutes(base, ["/iso-ok", offline, "/iso-ok"], { viewports: ["1280x800"] }).then((r) => r, (e: unknown) => e);
     const observed = { rejected: res instanceof Error, contextsOpenAtReturn: otherContexts() };
-    expect(observed).toEqual({ rejected: false, contextsOpenAtReturn: 0 }); // observed { rejected: true, contextsOpenAtReturn: 0 }
+    expect(observed).toEqual({ rejected: false, contextsOpenAtReturn: 0 });
+    const report = res as Awaited<ReturnType<KikuOracleEngine["verifyRoutes"]>>;
+    expect(report.routes.map(entry => entry.route)).toEqual(["/iso-ok", offline, "/iso-ok"]);
+    expect(report.routes.map(entry => Boolean(entry.error))).toEqual([false, true, false]);
+    expect(report.routes[1]?.error?.message).toContain("net::");
+    expect(report.routes[1]?.report.partial).toBe(true);
+    expect(report.partial).toBe(true);
+    expect(report.summary).toMatchObject({ partial: true, routesFailed: 1, passed: false });
   }, 60_000);
-  // INV-ORACLE-ROUTE-CTX-CLOSED, deductive: routes run one at a time and each verify closes its own context
-  // (INV-ORACLE-CTX-CLOSED), so when the rejection reaches the caller no context is open. Tested on the input above, with the
-  // good route served 500 ms late so that an implementation running routes concurrently would still have it in flight.
-  test("INV-ORACLE-ROUTE-CTX-CLOSED: a rejected verifyRoutes leaves no browser context open", async () => {
+
+  test("INV-ORACLE-ROUTE-CTX-CLOSED: an unreachable route does not leave browser contexts open", async () => {
     routes.set("/iso-slow", async () => { await new Promise((r) => setTimeout(r, 500)); return html(ORACLE_PAGE)(); });
-    await expect(engine.verifyRoutes(base, ["/iso-slow", "http://127.0.0.1:1/"])).rejects.toThrow();
+    const report = await engine.verifyRoutes(base, ["/iso-slow", "http://127.0.0.1:1/"]);
+    expect(report.routes[1]?.error?.message).toBeTruthy();
     expect(otherContexts()).toBe(0);
   }, 60_000);
 

@@ -167,6 +167,7 @@ export function formatMultiRoutePretty(report: MultiRouteVerifyReport): string {
     lines.push(
       `[${verificationStatus(entry.report.summary.passed, entry.report.partial, true)}] ${entry.route} (${entry.url}) — ${entry.report.summary.errorCount} errors, ${entry.report.summary.warningCount} warnings, ${entry.report.summary.widgetsDiscovered} widgets`
     );
+    if (entry.error) lines.push(`  Navigation failed: ${entry.error.message}`);
     for (const v of entry.report.violations) {
       const src = v.target.sourceHint ?? v.target.selector;
       lines.push(
@@ -175,7 +176,7 @@ export function formatMultiRoutePretty(report: MultiRouteVerifyReport): string {
     }
   }
   lines.push(
-    `kiku verify --routes: ${verificationStatus(report.summary.passed, report.routes.some(r => r.report.partial))} (${report.summary.routesChecked} routes, ${report.summary.routesFailed} failed, ${report.summary.totalErrors} errors, ${report.summary.totalWarnings} warnings, ${report.durationMs}ms)`
+    `kiku verify --routes: ${verificationStatus(report.summary.passed, report.partial)} (${report.summary.routesChecked} routes, ${report.summary.routesFailed} failed, ${report.summary.totalErrors} errors, ${report.summary.totalWarnings} warnings, ${report.durationMs}ms)`
   );
   return lines.join("\n");
 }
@@ -223,12 +224,13 @@ export function formatMultiRouteSarif(
   }
 
   const partialRoutes = report.routes.filter(r => r.report.partial).map(r => r.route);
+  const routeErrors = report.routes.flatMap(({ route, error }) => error ? [{ route, ...error }] : []);
   const sarif = {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
     version: "2.1.0",
     runs: [
       {
-        ...(partialRoutes.length > 0 && { properties: { partial: true, partialRoutes } }),
+        ...(report.partial && { properties: { partial: true, partialRoutes, ...(routeErrors.length > 0 && { routeErrors }) } }),
         tool: {
           driver: {
             name: "kiku-oracle",

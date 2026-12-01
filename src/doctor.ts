@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { collectSources } from "./source-walker.ts";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -63,22 +64,7 @@ export interface DoctorReport {
 }
 
 function collectDoctorSourceFiles(target: string): string[] {
-  const abs = resolve(target);
-  if (!existsSync(abs)) return [];
-  const st = statSync(abs);
-  if (st.isFile()) return [abs];
-  const results: string[] = [];
-  const walk = (dir: string) => {
-    for (const entry of readdirSync(dir)) {
-      if (entry === "node_modules" || entry.startsWith(".") || entry === "dist") continue;
-      const full = join(dir, entry);
-      const est = statSync(full);
-      if (est.isDirectory()) walk(full);
-      else if (/\.(tsx|jsx|html|htm|astro|svelte|vue)$/i.test(entry)) results.push(full);
-    }
-  };
-  walk(abs);
-  return results;
+  return collectSources([target], { allowAnyRootFile: true });
 }
 
 function findDoctorChromium(): string | null {

@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { collectSources } from "./source-walker.ts";
 import { join, resolve } from "node:path";
 import { emitContractCss, minifyCss, transformSource } from "./compiler.ts";
 import { parseContractBoundary } from "./contract.ts";
@@ -24,21 +25,7 @@ export interface KikuPostcssProcessResult {
 }
 
 function collectContentFiles(roots: readonly string[]): string[] {
-  const out: string[] = [];
-  const walk = (p: string) => {
-    if (!existsSync(p)) return;
-    const st = statSync(p);
-    if (st.isFile()) {
-      if (/\.(tsx|jsx|html|htm|astro|svelte|vue)$/i.test(p)) out.push(p);
-      return;
-    }
-    for (const entry of readdirSync(p)) {
-      if (entry === "node_modules" || entry.startsWith(".") || entry === "dist") continue;
-      walk(join(p, entry));
-    }
-  };
-  for (const r of roots) walk(resolve(r));
-  return out;
+  return collectSources(roots);
 }
 
 /** Process raw CSS text, expanding `@kiku;` (or prepending) using the compiled contract and scanned utilities. */

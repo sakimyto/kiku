@@ -214,6 +214,19 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
     expect(JSON.parse(multi.text).runs[0].properties.partialRoutes).toEqual(["/over-budget"]);
     expect(multi.exitCode).toBe(3);
 
+    const larger = await invoke([...verify, "--budget", "5000"]);
+    expect(JSON.parse(larger.text)).toMatchObject({ partial: false, summary: { errorCount: 0 } });
+    expect(larger.exitCode).toBe(0);
+
+    const jsonRoutes = await invoke(["verify", baseUrl, "--routes", "/,/over-budget",
+      "--timeout-budget-ms", "1500", "--viewports", "1280x800"]);
+    expect(JSON.parse(jsonRoutes.text)).toMatchObject({
+      partial: true,
+      summary: { partial: true, passed: true, routesChecked: 2 },
+      routes: [{ report: { partial: false } }, { report: { partial: true } }],
+    });
+    expect(jsonRoutes.exitCode).toBe(3);
+
     const error = await invoke(["verify", `${baseUrl}/over-budget?error`, "--format", "pretty", "--viewports", "1280x800"]);
     expect(error.text).toContain("FAILED (partial)");
     expect(error.exitCode).toBe(1);
@@ -234,6 +247,22 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("verify rejects missing, non-positive, fractional and non-finite budgets before navigation", async () => {
+    const original = console.error;
+    const errors: string[] = [];
+    console.error = (message: string) => errors.push(message);
+    try {
+      for (const flag of ["--budget", "--timeout-budget-ms"]) {
+        for (const value of ["", "0", "-1", "1.5", "Infinity", "NaN", "1e30"]) {
+          expect(await runCli(["verify", baseUrl, flag, ...(value ? [value] : [])])).toBe(2);
+          expect(errors.pop()).toBe(flag + " requires a positive integer in milliseconds");
+        }
+      }
+    } finally {
+      console.error = original;
+    }
+  });
 
   test("createKikuUi resolves contract role classes cleanly", async () => {
     const contract = await parseContractBoundary({

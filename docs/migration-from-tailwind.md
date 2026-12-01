@@ -1,28 +1,16 @@
-# Migrating from Tailwind CSS + cva + tailwind-merge
+# Adopt kiku alongside Tailwind
 
-`kiku` adopts incrementally across three non-breaking stages without halting product shipping.
+**Zero-test live UI state oracle & design-contract checker for Tailwind CSS and AI-built interfaces.**
 
-## Stage 1: Import Tailwind Config + Static Safety & Zero-Test State Oracle
+Keep Tailwind v4 as your utility compiler. kiku adds a source check, browser evidence and an optional design contract. Adding it does not require a Tailwind, framework or component migration.
 
-If you are migrating from Tailwind CSS v3 (`tailwind.config.js` / `tailwind.config.ts`), import your colors, spacing, border radius, and `darkMode` statically via AST (zero code execution) into a WCAG-audited kiku contract:
+1. Run `npx kiku check src --format json` before adding a contract. Without a contract it reports likely bugs and leaves raw z-index and required style states alone. Use `--strict-policy` to preview those rules.
+2. Identify the routes and UI states you want the oracle to probe. Start the app and run `npx kiku verify http://localhost:5173 --routes /,/settings --budget 3000`. The budget is in milliseconds per route. Exit `0` means success, `1` means findings or failed routes, `2` means invalid usage or a command failure, and `3` means incomplete without a confirmed error or failed route. Read `partial` alongside the findings.
+3. Add a contract with `kiku init` when you want common rules for colors, layers or styles. `check` discovers a root `kiku.contract.ts` or `kiku.contract.json`, and `--contract path` selects another file. To aggregate static and runtime evidence, use `kiku audit src --url http://localhost:5173`.
+4. Pilot contract classes in one area. Compile CSS with `kiku compile src --out .kiku/kiku.css --scope .kiku-pilot`, or use the Vite integration. Keep existing utilities for layout. `kiku typegen` gives you type declarations and `kiku context` gives your team and coding agents a summary.
 
-```bash
-npm install @sakimyto/kiku
-npx @sakimyto/kiku import tailwind.config.ts --out-dir . --write
-```
+The supported CLI is `init`, `check`, `verify`, `audit`, `compile`, `typegen`, `context`, `mcp`, `doctor`, and `version`. The supported package entry points are `@sakimyto/kiku` (`.`), `@sakimyto/kiku/ui` (`./ui`), `@sakimyto/kiku/vite` (`./vite`), and `@sakimyto/kiku/oracle` (`./oracle`).
 
-Or keep your existing Tailwind CSS v4 `@theme` and components unchanged. Add `kiku check` in CI (`--format sarif` / `--report-html`) and `kiku verify` against preview URLs to catch parent-child contrast errors, clipped popovers, trapped modal focus, and raw `z-[999]` leaks.
+`kiku-native` is an experimental CSS backend for greenfield static sites. It is not a drop-in replacement for Tailwind v4 or its ecosystem. kiku does not redesign or mechanically migrate your classes, replace tests for business behavior, or certify accessibility. `check --fix` and `lift` are disabled in v0.1.0. Review reported findings and edit source explicitly.
 
-## Stage 2: Extract `cva()` Recipes with `kiku lift`
-
-Run the AST codemod across TSX components to extract `cva()` definitions into `kiku.contract.ts` role recipes and promote verbose button/input utility strings into static-folded `kiku()` calls:
-
-```bash
-npx @sakimyto/kiku lift src --write
-```
-
-Because `kiku.role.*` and `kiku.layout` occupy disjoint CSS `@layer` buckets enforced at compile time (`ROLE_PROPERTY_OVERRIDE_FORBIDDEN`), you can remove runtime `tailwind-merge` and `cva` overhead.
-
-## Stage 3: Zero-Tailwind `kiku-native` + `@sakimyto/kiku/primitives` / `@sakimyto/kiku/elements`
-
-Switch `backend` from `"tailwind-v4"` to `"kiku-native"` (with optional `treeShake: true` and `scope: ".kiku-app"`) in Vite (`@sakimyto/kiku/vite`), esbuild/Bun (`@sakimyto/kiku/esbuild`), PostCSS (`@sakimyto/kiku/postcss`), or Next.js (`@sakimyto/kiku/next`) — or emit a zero-bundler CDN bundle with `npx @sakimyto/kiku bundle` — to ship standalone contract CSS (`@property`, fluid `clamp()`, `:root`, multi-theme overrides, `@container`, `@starting-style`, grid, spacing, 14 primitives, and 12 Light-DOM Web Components).
+[Full setup and command examples](getting-started.md)
