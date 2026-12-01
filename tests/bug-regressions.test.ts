@@ -1048,6 +1048,75 @@ test("a cancelled startup timer leaves a complete empty inventory", async () => 
   expect(report.summary.widgetsDiscovered).toBe(0);
 });
 
+bugTest("NAV-18", async () => {
+  await forAll({ gen: rng => rng.int(190, 230) }, async delay => {
+    for (const render of [true, false]) {
+      const body = `<template id="late">${anonymousDialog}</template><script>
+        let ticks = 0;
+        const tick = () => {
+          if (++ticks === 3 && ${render}) document.querySelector("main").append(late.content.cloneNode(true));
+          ${render ? `setTimeout(tick, ${delay})` : `Promise.resolve().then(() => setTimeout(tick, ${delay}))`};
+        };
+        setTimeout(tick, ${delay});
+        setTimeout(() => {}, 60000);
+      </script>`;
+      const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", body + dialogPanel("bd", 240)), { viewports: ["1280x800"] });
+      check(!report.partial, `render=${render}, partial=${report.partial}`);
+      check(codesOn(report.violations, "bd").join() === (render ? DIALOG_CODES.join() : ""),
+        `render=${render}, findings=${codesOn(report.violations, "bd")}`);
+    }
+  }, { runs: 2, seed: 818 });
+}, { timeout: 30_000 });
+
+bugTest("NAV-19", async () => {
+  await forAll({ gen: rng => rng.int(150, 180) }, async inner => {
+    for (const blocked of [false, true]) {
+      const cover = blocked ? '<div aria-hidden="true" style="position:fixed;inset:0;z-index:5"></div>' : "";
+      const startup = `<template id="late">${anonymousDialog}${cover}</template><script>
+        setTimeout(() => setTimeout(() => document.querySelector("main").append(late.content.cloneNode(true)), ${inner}), 350);
+      </script>`;
+      const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}",
+        triggerA("location.assign('/away')") + startup + dialogPanel("bd", 240)), { viewports: ["1280x800"] });
+      check(report.summary.widgetsDiscovered === 2, `expected both triggers, found ${report.summary.widgetsDiscovered}`);
+      check(report.partial === blocked, `blocked=${blocked}, partial=${report.partial}`);
+      check(codesOn(report.violations, "bd").join() === (blocked ? "" : DIALOG_CODES.join()),
+        `blocked=${blocked}, findings=${codesOn(report.violations, "bd")}`);
+    }
+  }, { runs: 2, seed: 819 });
+}, { timeout: 30_000 });
+
+test("a long timer still leaves startup incomplete when the page advertises busy", async () => {
+  const body = `<div aria-busy="true"></div><script>setTimeout(() => {}, 60000)</script>`;
+  const report = await reportForHtml(doc("", body), { viewports: ["1280x800"] });
+  expect(report.partial).toBe(true);
+});
+
+test("polling can finish tab setup within the observation budget", async () => {
+  const body = `<div id="tabs" role="tablist"><button role="tab" aria-selected="true">First</button><button role="tab" aria-selected="false">Second</button></div>
+    <script>
+      let ticks = 0;
+      const tick = () => {
+        if (++ticks === 3) tabs.onkeydown = event => {
+          if (event.key === 'ArrowRight') tabs.querySelectorAll('[role=tab]').forEach(tab => {
+            tab.setAttribute('aria-selected', String(tab.getAttribute('aria-selected') !== 'true'));
+          });
+        };
+        setTimeout(tick, 240);
+      };
+      setTimeout(tick, 240);
+    </script>`;
+  const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", body), { viewports: ["1280x800"] });
+  expect(report.partial).toBe(false);
+  expect(report.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN")).toEqual([]);
+});
+
+test("an intentionally disabled dialog trigger does not make verification incomplete", async () => {
+  const body = `<button disabled aria-haspopup="dialog" aria-controls="bd">Unavailable</button>${dialogPanel("bd", 240)}`;
+  const report = await reportForHtml(doc("", body), { viewports: ["1280x800"] });
+  expect(report.partial).toBe(false);
+  expect(codesOn(report.violations, "bd")).toEqual([]);
+});
+
 test("startup with no discoverable widgets and an unresolved GET is incomplete", async () => {
   const report = await reportForHtml(doc("", `<script>fetch('/pending-get')</script>`), { viewports: ["1280x800"] });
   expect(report.partial).toBe(true);
