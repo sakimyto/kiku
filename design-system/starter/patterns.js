@@ -42,6 +42,8 @@ for (const opener of document.querySelectorAll('button[aria-haspopup="dialog"][a
     (event.shiftKey ? focusable.at(-1) : focusable[0])?.focus();
   });
   dialog.addEventListener("close", () => {
-    if (!document.activeElement || document.activeElement === document.body) opener.focus();
+    if (!document.activeElement || document.activeElement === document.body || dialog.contains(document.activeElement)) {
+      opener.focus();
+    }
   });
 }
