@@ -51,6 +51,13 @@ const rules: Rule[] = [
   ["input", "placeholder", "inks.secondary", "surfaces.card", 4.5],
   ["tabs", "selected", "inks.on-accent", "surfaces.accent", 4.5],
   ["tabs", "selected underline", "inks.on-accent", "surfaces.accent", 3],
+  ...["segmented", "filter-chip", "css-tabs", "css-switch", "avatar"].map((role): Rule =>
+    [role, "selected or filled", "inks.on-accent", "surfaces.accent", 4.5]),
+  ...["popover", "tooltip", "option-popup", "toast"].map((role): Rule =>
+    [role, "panel content", "inks.primary", "surfaces.raised", 7]),
+  ...["carousel", "menuitem", "css-switch"].map((role): Rule =>
+    [role, "default or highlighted content", "inks.primary", "surfaces.sunken", 7]),
+  ["progress", "value against track", "surfaces.accent", "surfaces.sunken", 3],
 ];
 export const contrastPairs = rules.flatMap(([role, state, fgToken, bgToken, minRatio]) =>
   themes.map((theme) => ({ role, state, theme, fgToken, bgToken, minRatio })));

@@ -6,35 +6,175 @@
 <link rel="stylesheet" href="./kiku.css">
 <script src="./theme.js"></script><script src="./patterns.js" defer></script>
 </head><body><main id="patterns" class="pattern-shell stack"><h1>Kiku Reference</h1>
-<p>All eleven semantic roles. No Tailwind and no runtime dependencies.</p>
+<p>Native HTML and CSS first. Add the optional script for behaviors that need it.</p>
+<nav aria-label="Example layers" class="cluster"><a href="#zero-js">Zero-JS examples</a><a href="#js-extension">JS extensions</a></nav>
 
-  <div class="stack">
-    <div class="cluster"><a class="k-nav-link" href="#patterns" aria-current="page">Overview</a>
-      <a class="k-nav-link" href="#roles">Role examples</a></div>
-    <div class="cluster" id="roles"><button type="button" class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed">primary</button><button type="button" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed">secondary</button><button type="button" class="k-button k-button--variant-ghost k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed">ghost</button><button type="button" class="k-button k-button--variant-danger k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" disabled>Danger (disabled)</button></div>
-    <div class="cluster"><span class="k-badge k-badge--tone-neutral">Neutral</span><span class="k-badge k-badge--tone-accent">Accent</span><span class="k-badge k-badge--tone-info">Info</span><span class="k-badge k-badge--tone-success">Success</span><span class="k-badge k-badge--tone-warning">Warning</span><span class="k-badge k-badge--tone-danger">Danger</span></div>
-    <div class="grid"><article class="k-card k-card--variant-default"><strong>default</strong><p>Semantic surface and readable ink.</p></article><article class="k-card k-card--variant-sunken"><strong>sunken</strong><p>Semantic surface and readable ink.</p></article><article class="k-card k-card--variant-raised"><strong>raised</strong><p>Semantic surface and readable ink.</p></article></div>
-    <div class="grid"><aside class="k-callout k-callout--tone-info"><strong>Info</strong><p>Sync runs nightly.</p></aside><aside class="k-callout k-callout--tone-success"><strong>Success</strong><p>Settings saved.</p></aside><aside class="k-callout k-callout--tone-warning"><strong>Warning</strong><p>Review changes first.</p></aside><aside class="k-callout k-callout--tone-danger"><strong>Danger</strong><p>Check the connection.</p></aside></div>
-    <div><label for="reference-search">Search preview</label>
-      <input id="reference-search" type="search" class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" placeholder="Type to try the field" /></div>
-    <div class="k-table" tabindex="0" role="region" aria-label="Sample data table">
-<table><caption>Sample data table</caption><thead><tr><th scope="col">Part</th><th scope="col">Token</th></tr></thead>
-<tbody><tr><td>Header</td><td>surfaces.sunken</td></tr><tr><td>Cell</td><td>inks.primary</td></tr></tbody></table>
-</div>
-    <pre class="k-code-block"><code>bun run site:build</code></pre>
-    <div class="k-tabs" data-reference-tabs>
-  <div role="tablist" aria-label="Sample tabs">
-    <button type="button" id="specimen-tab-0" role="tab" class="hover:underline focus-visible:outline-2 disabled:border-dashed aria-selected:underline" aria-selected="true" aria-controls="specimen-panel-0" tabindex="0">Contract</button><button type="button" id="specimen-tab-1" role="tab" class="hover:underline focus-visible:outline-2 disabled:border-dashed aria-selected:underline" aria-selected="false" aria-controls="specimen-panel-1" tabindex="-1">Browser</button>
+<section id="zero-js" class="stack" aria-labelledby="zero-js-title">
+<h2 id="zero-js-title">Layer 0 · Native HTML and CSS</h2>
+<section class="k-specimen" id="example-buttons">
+<h3>Button</h3><p>Four variants, three sizes and native disabled behavior.</p><div class="cluster"><button type="button" class="k-button k-button--variant-primary k-button--size-lg hover:underline focus-visible:outline-2 disabled:border-dashed">Primary</button><button type="button" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed">Secondary</button><button type="button" class="k-button k-button--variant-ghost k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed">Ghost</button><button type="button" class="k-button k-button--variant-danger k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed">Delete</button><button type="button" class="k-button k-button--variant-danger k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" disabled>Unavailable</button></div></section>
+<section class="k-specimen" id="example-nav-link">
+<h3>Nav link</h3><p>Mark the current destination without changing link semantics.</p><a class="k-nav-link" href="#zero-js" aria-current="page">Native examples</a></section>
+<section class="k-specimen" id="example-breadcrumb">
+<h3>Breadcrumb</h3><p>Show where the current page sits in a hierarchy.</p><nav aria-label="Breadcrumb"><ol class="k-nav-list k-breadcrumb"><li><a class="k-nav-link" href="#patterns">Reference</a></li><li><a class="k-nav-link" href="#zero-js" aria-current="page">Patterns</a></li></ol></nav></section>
+<section class="k-specimen" id="example-pagination">
+<h3>Pagination</h3><p>Link to pages and identify the current one.</p><nav aria-label="Example pages"><ol class="k-nav-list k-pagination"><li><a class="k-nav-link" href="#zero-js" aria-current="page">1</a></li><li><a class="k-nav-link" href="#js-extension">2</a></li></ol></nav></section>
+<section class="k-specimen" id="example-stepper">
+<h3>Stepper</h3><p>Show the active step in an ordered process.</p><ol class="k-stepper" aria-label="Publishing steps"><li>Draft</li><li aria-current="step">Review</li><li>Publish</li></ol></section>
+<section class="k-specimen" id="example-badge-tag">
+<h3>Badge / tag</h3><p>Give status labels six tones without relying on color alone.</p><div class="cluster"><span class="k-badge k-badge--tone-neutral">Neutral</span><span class="k-badge k-badge--tone-accent">Accent</span><span class="k-badge k-badge--tone-info">Info</span><span class="k-badge k-badge--tone-success">Success</span><span class="k-badge k-badge--tone-warning">Warning</span><span class="k-badge k-badge--tone-danger">Danger</span></div></section>
+<section class="k-specimen" id="example-cards">
+<h3>Card</h3><p>Choose a default, sunken or raised surface.</p><div class="grid"><article class="k-card k-card--variant-default"><h3>default</h3><p>Semantic surface and ink.</p></article><article class="k-card k-card--variant-sunken"><h3>sunken</h3><p>Semantic surface and ink.</p></article><article class="k-card k-card--variant-raised"><h3>raised</h3><p>Semantic surface and ink.</p></article></div></section>
+<section class="k-specimen" id="example-callouts">
+<h3>Callout / banner alert</h3><p>Separate information, success, warnings and danger from the main content.</p><div class="grid"><aside class="k-callout k-callout--tone-info" aria-label="Info"><strong>Info</strong><p>Sync runs nightly.</p></aside><aside class="k-callout k-callout--tone-success" aria-label="Success"><strong>Success</strong><p>Settings saved.</p></aside><aside class="k-callout k-callout--tone-warning" aria-label="Warning"><strong>Warning</strong><p>Review changes.</p></aside><aside class="k-callout k-callout--tone-danger" aria-label="Danger"><strong>Danger</strong><p>Check the connection.</p></aside></div></section>
+<section class="k-specimen" id="example-fields">
+<h3>Input / textarea / fieldset</h3><p>Use native constraints and style invalid fields after interaction.</p><fieldset class="k-fieldset"><legend>Profile fields</legend>
+<label for="profile-email">Email</label><input id="profile-email" name="email" type="email" required class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger">
+<label for="profile-notes">Notes</label><textarea id="profile-notes" name="notes" class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger"></textarea>
+</fieldset></section>
+<section class="k-specimen" id="example-checks">
+<h3>Checkbox / radio group</h3><p>Keep form semantics and full-size label targets.</p><label class="k-choice"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="checkbox" name="digest">Send a digest</label><fieldset class="k-fieldset"><legend>Reading density</legend><div class="k-choice-list">
+<label class="k-choice"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="density" value="compact" checked>Compact</label><label class="k-choice"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="density" value="detailed">Detailed</label>
+</div></fieldset></section>
+<section class="k-specimen" id="example-switch">
+<h3>CSS switch</h3><p>Toggle a setting with a native checkbox.</p><label class="k-choice k-css-switch"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="checkbox" role="switch" name="offline"><span class="k-switch-track" aria-hidden="true"></span>Available offline</label></section>
+<section class="k-specimen" id="example-segmented">
+<h3>CSS segmented control</h3><p>Choose one segment with native arrow-key navigation.</p><fieldset class="k-fieldset"><legend>Reading layout</legend><div class="k-choice-list k-toggle-choices">
+<label class="k-choice"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="layout" value="compact" checked>Compact</label><label class="k-choice"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="layout" value="detailed">Detailed</label>
+</div></fieldset></section>
+<section class="k-specimen" id="example-chips">
+<h3>CSS filter chips</h3><p>Select independent filters and submit their values with a form.</p><fieldset class="k-fieldset"><legend>Topics</legend><div class="k-choice-list k-toggle-choices">
+<label class="k-choice"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="checkbox" name="topics" value="design">Design</label><label class="k-choice"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="checkbox" name="topics" value="code">Code</label>
+</div></fieldset></section>
+<section class="k-specimen" id="example-css-tabs">
+<h3>CSS tabs</h3><p>Switch visible panels with radios. Use ARIA tabs if true tab semantics are required.</p><fieldset class="k-fieldset k-css-tabs"><legend>Guide view</legend>
+<label class="k-choice"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="guide-view" value="0" checked>Overview</label>
+<div class="k-css-panel"><p>Start with the contract.</p></div><label class="k-choice"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="guide-view" value="1">Details</label>
+<div class="k-css-panel"><p>Check the rendered result.</p></div></fieldset></section>
+<section class="k-specimen" id="example-disclosure">
+<h3>Disclosure</h3><p>Reveal optional content with a native disclosure.</p><details class="k-disclosure"><summary>What is Kiku?</summary><div><p>A design contract and a browser oracle.</p></div></details></section>
+<section class="k-specimen" id="example-accordion">
+<h3>Exclusive accordion</h3><p>Opening one section closes the other sections in the group.</p><div class="k-accordion" role="group" aria-label="Native accordion">
+<details name="native-notes" class="k-disclosure"><summary>Overview</summary><div><p>Start with the contract.</p></div></details><details name="native-notes" class="k-disclosure"><summary>Details</summary><div><p>Check the rendered result.</p></div></details></div></section>
+<section class="k-specimen" id="example-popover">
+<h3>Popover</h3><p>Open a top-layer panel with Escape and light dismiss.</p><div><button type="button" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed k-popover-trigger aria-expanded:underline" popovertarget="preview-popover">Open popover</button>
+<div class="k-popover open:block" id="preview-popover" popover="auto"><p>Click outside or press Escape to close.</p></div></div></section>
+<section class="k-specimen" id="example-tooltip">
+<h3>Tooltip</h3><p>Show supplementary text on focus or hover, with a CSS fallback.</p><div class="k-tooltip"><button type="button" class="k-button k-button--variant-ghost k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" interestfor="token-tooltip" aria-describedby="token-tooltip">About token names</button>
+<span class="k-popover open:block" id="token-tooltip" role="tooltip" popover="hint">Token names describe how a value is used.</span>
+<span class="k-tooltip-fallback" aria-hidden="true">Token names describe how a value is used.</span></div></section>
+<section class="k-specimen" id="example-modal">
+<h3>Invoker modal</h3><p>Open with an HTML command and close with a dialog form.</p>
+<button type="button" class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" aria-haspopup="dialog" aria-controls="native-modal" commandfor="native-modal" command="show-modal">Open modal</button>
+<dialog id="native-modal" class="k-dialog open:block" aria-labelledby="native-modal-title">
+  <h2 id="native-modal-title">Open modal</h2>
+  <p>Focus stays within the modal.</p>
+  <form method="dialog"><button type="submit" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" autofocus>Close modal</button></form>
+</dialog></section>
+<section class="k-specimen" id="example-alert-dialog">
+<h3>Alert dialog</h3><p>Interrupt for an explicit confirmation and focus the safe choice first.</p>
+<button type="button" class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" aria-haspopup="dialog" aria-controls="confirm-archive" commandfor="confirm-archive" command="show-modal">Archive draft</button>
+<dialog id="confirm-archive" class="k-dialog open:block" aria-labelledby="confirm-archive-title" role="alertdialog" aria-describedby="confirm-archive-message">
+  <h2 id="confirm-archive-title">Archive this draft?</h2>
+  <div id="confirm-archive-message"><p>The draft will move out of the active list.</p><button type="button" class="k-button k-button--variant-danger k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" commandfor="confirm-archive" command="close" value="confirm">Confirm</button></div>
+  <form method="dialog"><button type="submit" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" autofocus>Cancel</button></form>
+</dialog></section>
+<section class="k-specimen" id="example-drawer">
+<h3>Side drawer / sheet</h3><p>Use a modal dialog positioned at the end edge.</p>
+<button type="button" class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" aria-haspopup="dialog" aria-controls="notes-drawer" commandfor="notes-drawer" command="show-modal">Open drawer</button>
+<dialog id="notes-drawer" class="k-dialog open:block k-drawer" aria-labelledby="notes-drawer-title">
+  <h2 id="notes-drawer-title">Open drawer</h2>
+  <p>Review notes stay in this sheet.</p>
+  <form method="dialog"><button type="submit" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" autofocus>Close drawer</button></form>
+</dialog></section>
+<section class="k-specimen" id="example-carousel">
+<h3>Scroll-snap carousel</h3><p>Browse slides by touch or keyboard without autoplay.</p><div class="k-carousel" role="region" aria-label="Project slides" tabindex="0">
+<article class="k-slide"><h3>First slide</h3><p>Draft the contract.</p></article><article class="k-slide"><h3>Second slide</h3><p>Verify the interface.</p></article><article class="k-slide"><h3>Third slide</h3><p>Publish the evidence.</p></article></div></section>
+<section class="k-specimen" id="example-data-table">
+<h3>Data table</h3><p>Keep caption and header associations in a scrollable region.</p>
+<div class="k-table" tabindex="0" role="region" aria-label="Project inventory">
+<table><caption>Project inventory</caption><thead><tr><th scope="col">Project</th><th scope="col">Items</th></tr></thead>
+<tbody><tr><td>Kiku</td><td>24</td></tr><tr><td>Mint</td><td>7</td></tr><tr><td>Pine</td><td>12</td></tr></tbody></table>
+</div></section>
+<section class="k-specimen" id="example-code-block">
+<h3>Code block</h3><p>Wrap long examples at narrow widths.</p><pre class="k-code-block"><code>bun run design-system/build.ts</code></pre></section>
+<section class="k-specimen" id="example-progress">
+<h3>Progress bar</h3><p>Expose a named progress value without a script.</p><div><label>Import progress <progress role="progressbar" class="k-progress" value="64" max="100">64 / 100</progress></label></div></section>
+<section class="k-specimen" id="example-skeleton">
+<h3>Skeleton loader</h3><p>Keep a visible loading label and respect reduced motion.</p><div class="k-skeleton" role="status"><span>Loading projects…</span></div></section>
+<section class="k-specimen" id="example-avatar">
+<h3>Avatar monogram</h3><p>Provide a monogram with the person's full accessible name.</p><span class="k-avatar" role="img" aria-label="Aki Sato">AS</span></section>
+<section class="k-specimen" id="example-responsive-card">
+<h3>Container-query card</h3><p>Adapt the content layout to its container, not the viewport.</p><div class="k-card-container"><article class="k-card k-card--variant-raised k-responsive-card">
+<h3>Release check</h3><p>This card changes layout with the space its container provides.</p></article></div></section>
+</section>
+
+<section id="js-extension" class="stack" aria-labelledby="js-extension-title">
+<h2 id="js-extension-title">Layer 1 · Optional JavaScript</h2>
+<section class="k-specimen" id="example-aria-tabs">
+<h3>ARIA tabs</h3><p>Move the active tab with roving focus and arrow keys.</p>
+<div class="k-tabs" data-reference-tabs>
+  <div role="tablist" aria-label="Reference tabs">
+    <button type="button" id="specimen-tab-0" role="tab" class="hover:underline focus-visible:outline-2 disabled:border-dashed aria-selected:underline" aria-selected="true" aria-controls="specimen-panel-0" tabindex="0">Overview</button><button type="button" id="specimen-tab-1" role="tab" class="hover:underline focus-visible:outline-2 disabled:border-dashed aria-selected:underline" aria-selected="false" aria-controls="specimen-panel-1" tabindex="-1">Details</button>
   </div>
-  <div id="specimen-panel-0" role="tabpanel" aria-labelledby="specimen-tab-0" tabindex="0">Declare roles once.</div><div id="specimen-panel-1" role="tabpanel" aria-labelledby="specimen-tab-1" tabindex="0" hidden>Check actual states.</div>
-</div>
-    <button type="button" class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" aria-haspopup="dialog" aria-controls="reference-dialog">Try dialog</button>
+  <div id="specimen-panel-0" role="tabpanel" aria-labelledby="specimen-tab-0" tabindex="0">Start with the contract.</div><div id="specimen-panel-1" role="tabpanel" aria-labelledby="specimen-tab-1" tabindex="0" hidden>Check the rendered result.</div>
+</div></section>
+<section class="k-specimen" id="example-dialog-enhancement">
+<h3>Dialog enhancement</h3><p>Extend native dialogs with a focus loop, focus restoration and invoker fallback.</p>
+<button type="button" class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" aria-haspopup="dialog" aria-controls="reference-dialog" commandfor="reference-dialog" command="show-modal">Try dialog</button>
 <dialog id="reference-dialog" class="k-dialog open:block" aria-labelledby="reference-dialog-title">
   <h2 id="reference-dialog-title">Try dialog</h2>
-  <p>Escape closes it. Focus returns to the opener.</p><a href="#patterns">Back to examples</a>
-  <form method="dialog"><button class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" autofocus>Close</button></form>
+  <a href="#patterns">Back to examples</a>
+  <form method="dialog"><button type="submit" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" autofocus>Close</button></form>
+</dialog></section>
+<section class="k-specimen" id="example-action-menu">
+<h3>Action menu</h3><p>Choose an action with arrows, Home, End or Enter.</p><div data-reference-menu data-menu-output="draft-menu-result"><button type="button" class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" aria-haspopup="menu" aria-controls="draft-menu" aria-expanded="false">Draft actions</button>
+<div class="k-menu open:block" id="draft-menu" role="menu" aria-label="Draft actions" hidden><button type="button" class="k-menuitem hover:underline focus-visible:outline-2 disabled:border-dashed" role="menuitem" tabindex="-1" data-result="Draft duplicated">Duplicate</button><button type="button" class="k-menuitem hover:underline focus-visible:outline-2 disabled:border-dashed" role="menuitem" tabindex="-1" data-result="Draft archived">Archive</button></div>
+<p id="draft-menu-result" role="status"></p></div></section>
+<section class="k-specimen" id="example-combobox">
+<h3>Combobox / autocomplete</h3><p>Filter suggestions and choose while focus stays in the input.</p><div data-reference-combobox><label for="project-input">Find a project</label>
+<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" id="project-input" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="project-list" autocomplete="off">
+<div class="k-menu k-choice-popup open:block" id="project-list" popover="manual" role="listbox" aria-label="Find a project" hidden><div class="k-menuitem" id="project-option-0" role="option" aria-selected="false" data-value="kiku">Kiku</div><div class="k-menuitem" id="project-option-1" role="option" aria-selected="false" data-value="mint">Mint</div><div class="k-menuitem" id="project-option-2" role="option" aria-selected="false" data-value="pine">Pine</div></div>
+<p data-choice-status role="status"></p></div></section>
+<section class="k-specimen" id="example-custom-select">
+<h3>Custom select</h3><p>Pick one option and submit its value in a form.</p><div data-reference-select><span id="priority-label">Priority</span>
+<button type="button" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" id="priority-trigger" aria-labelledby="priority-label priority-trigger" aria-haspopup="listbox" aria-controls="priority-list" aria-expanded="false">Choose an option</button>
+<div class="k-menu k-choice-popup open:block" id="priority-list" popover="manual" role="listbox" aria-labelledby="priority-label" tabindex="-1" hidden><div class="k-menuitem" id="priority-option-0" role="option" aria-selected="false" data-value="low">Low</div><div class="k-menuitem" id="priority-option-1" role="option" aria-selected="false" data-value="normal">Normal</div><div class="k-menuitem" id="priority-option-2" role="option" aria-selected="false" data-value="high">High</div></div>
+<input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="hidden" name="priority" data-choice-value></div></section>
+<section class="k-specimen" id="example-command-palette">
+<h3>Command palette</h3><p>Filter available actions and run one with Enter.</p><div data-reference-command>
+<button type="button" class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" aria-haspopup="dialog" aria-controls="command-search" commandfor="command-search" command="show-modal">Open command palette</button>
+<dialog id="command-search" class="k-dialog open:block" aria-labelledby="command-search-title">
+  <h2 id="command-search-title">Open command palette</h2>
+  <div data-reference-combobox><label for="command-search-search-input">Filter commands</label>
+<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" id="command-search-search-input" role="combobox" autofocus aria-expanded="false" aria-autocomplete="list" aria-controls="command-search-search-list" autocomplete="off">
+<div class="k-menu k-choice-popup open:block" id="command-search-search-list" popover="manual" role="listbox" aria-label="Filter commands" hidden><div class="k-menuitem" id="command-search-search-option-0" role="option" aria-selected="false" data-value="new">New draft</div><div class="k-menuitem" id="command-search-search-option-1" role="option" aria-selected="false" data-value="publish">Publish draft</div><div class="k-menuitem" id="command-search-search-option-2" role="option" aria-selected="false" data-value="settings">Open settings</div></div>
+<p data-choice-status role="status"></p></div>
+  <form method="dialog"><button type="submit" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed">Close command palette</button></form>
 </dialog>
-    <details class="k-disclosure"><summary>What does the starter include?</summary><div>A contract, tokens, CSS, and native HTML patterns.</div></details>
-    <details class="k-disclosure"><summary>How do I use dark mode?</summary><div>It follows your operating system preference.</div></details>
-  </div>
+<p id="command-search-result" data-command-result role="status"></p></div></section>
+<section class="k-specimen" id="example-accordion-keys">
+<h3>Accordion keys</h3><p>Move between headers without changing which section is open.</p><div class="k-accordion" role="group" aria-label="Keyboard accordion" data-reference-accordion>
+<details name="enhanced-notes" class="k-disclosure"><summary>Overview</summary><div><p>Start with the contract.</p></div></details><details name="enhanced-notes" class="k-disclosure"><summary>Details</summary><div><p>Check the rendered result.</p></div></details></div></section>
+<section class="k-specimen" id="example-toasts">
+<h3>Toast queue</h3><p>Queue dismissible notifications without interrupting focus.</p><div><button type="button" class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" data-toast-trigger="notice-queue" data-toast-message="Draft saved.">Show toast</button>
+<div id="notice-queue" data-toast-region role="status" aria-live="polite" aria-relevant="additions text"></div></div></section>
+<section class="k-specimen" id="example-sort-table">
+<h3>Sortable table</h3><p>Sort numbers as numbers and update the active header.</p><div class="k-table" tabindex="0" role="region" aria-label="Sortable projects"><table data-sortable-table>
+<caption>Sortable projects</caption><thead><tr><th scope="col"><button type="button" class="k-button k-button--variant-ghost k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" data-sort-type="text">Project</button></th><th scope="col"><button type="button" class="k-button k-button--variant-ghost k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" data-sort-type="number">Items</button></th></tr></thead>
+<tbody><tr><td>Kiku</td><td>24</td></tr><tr><td>Mint</td><td>7</td></tr><tr><td>Pine</td><td>12</td></tr></tbody></table></div></section>
+<section class="k-specimen" id="example-copy">
+<h3>Copy button</h3><p>Copy text and announce success or failure.</p><div><button type="button" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" data-copy-text="bun run design-system/build.ts" data-copy-status="copy-status">Copy build command</button>
+<p aria-live="polite" id="copy-status"></p></div></section>
+<section class="k-specimen" id="example-range">
+<h3>Live range slider</h3><p>Keep the visible numeric output in sync with the native input.</p><div class="k-range-field"><label for="density-range">Density</label>
+<input type="range" class="k-range focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" id="density-range" min="1" max="10" value="4" data-range-output="density-range-value">
+<output id="density-range-value" for="density-range">4</output></div></section>
+<section class="k-specimen" id="example-document-switch">
+<h3>Document switch</h3><p>Toggle a document attribute while keeping state in sync.</p><button type="button" class="k-toggle hover:underline focus-visible:outline-2 disabled:border-dashed" role="switch" aria-checked="false" data-html-attr="data-compact" data-status-target="compact-state">Compact mode</button><p role="status" id="compact-state"></p></section>
+<section class="k-specimen" id="example-live-lint">
+<h3>Live utility lint</h3><p>Report common utility conflicts as the user types.</p><label for="inspect-utilities">Utility classes</label><input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" id="inspect-utilities" data-live-lint="lint-result"><p id="lint-result" aria-live="polite"></p></section>
+<section class="k-specimen" id="example-theme-toggle">
+<h3>Theme toggle</h3><p>Switch the document between the light and dark token sets.</p><button type="button" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" data-theme-toggle aria-pressed="false">Dark theme</button></section>
+</section>
 </main></body></html>
