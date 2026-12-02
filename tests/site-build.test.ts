@@ -137,7 +137,7 @@ describe("Kiku Reference and bilingual website", () => {
       expect(read("llms.txt")).toBe(read(".well-known/llms.txt"));
       expect(read("llms-full.txt")).toContain(`${ORIGIN}/data/benchmarks.json`);
       expect(read("_headers")).toContain("X-Robots-Tag: noindex, nofollow");
-      expect(read("_headers")).toContain(`/${downloadDir}/kiku.contract.ts\n  Content-Type: text/plain; charset=utf-8`);
+      expect(read("_headers")).toContain(`/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8`);
       const verify = read("report/verify.json");
       const report = JSON.parse(verify);
       expect(report.baseUrl).toBe(ORIGIN);

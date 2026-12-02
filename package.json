@@ -16,14 +16,15 @@
     "css",
     "design-system",
     "design-tokens",
+    "design-contract",
     "wcag",
     "accessibility",
+    "a11y",
     "playwright",
     "static-analysis",
-    "web-components",
+    "ui-testing",
     "tailwind",
-    "mcp",
-    "lsp"
+    "mcp"
   ],
   "publishConfig": {
     "access": "public"
