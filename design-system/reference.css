@@ -237,6 +237,7 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
 
 /* Portable showcase layout, shared with the standalone starter. */
 .pattern-shell { max-inline-size: var(--ds-support-shell); margin-inline: auto; padding: var(--ds-spacing-6) var(--ds-spacing-4); }
+.pattern-shell p { max-inline-size: var(--ds-support-measure); }
 .pattern-shell .stack, .pattern-shell.stack { display: grid; gap: var(--ds-spacing-5); }
 .pattern-shell .cluster { display: flex; flex-wrap: wrap; gap: var(--ds-spacing-2); }
 .pattern-shell .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--ds-support-column)), 1fr)); gap: var(--ds-spacing-5); }

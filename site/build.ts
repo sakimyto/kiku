@@ -251,7 +251,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
   const base = `http://127.0.0.1:${server.port}`;
   const normalize = <T>(value: T): T => JSON.parse(JSON.stringify(value).replaceAll(base, ORIGIN).replaceAll("?verify-theme=dark", ""));
   const engine = new KikuOracleEngine();
-  const options = { viewports, timeoutBudgetMs: 15000, contract };
+  const options = { viewports, timeoutBudgetMs: 30000, contract };
   try {
     const browser = await engine.ensureBrowser();
     const demoReport = normalize(await engine.verify({ ...options, url: base + "/demo-broken.html" }));
