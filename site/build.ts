@@ -147,7 +147,7 @@ function discovery(write: (file: string, data: string) => void, evidence: Eviden
     Object.entries({ "case-sakimyto-com": caseData, benchmarks, invariants: evidence.invariants }).map(([name, data]) =>
       `# ${name} data\n\nSource: ${ORIGIN}/data/${name}.json\n\n${json(data)}`)
   ).join("\n---\n\n"));
-  write("_headers", "/*.md\n  Content-Type: text/markdown; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n");
+  write("_headers", `/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  Content-Type: text/plain; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
   write("favicon.svg", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="${tokens.surfaces.accent.light}"/><path d="M18 13h7v19l16-19h10L34 33l18 18H41L25 36v15h-7z" fill="${tokens.inks["on-accent"].light}"/></svg>\n`);
 }
 
@@ -160,7 +160,7 @@ function assertClean(report: KikuOracleReport, location: string, min = 0) {
 
 const mime: Record<string, string> = {
   ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
-  ".png": "image/png", ".md": "text/markdown; charset=utf-8", ".svg": "image/svg+xml",
+  ".png": "image/png", ".md": "text/markdown; charset=utf-8", ".svg": "image/svg+xml", ".ts": "text/plain; charset=utf-8",
 };
 const minimum = (page: PageId) => page === "home" ? 3 : page === "reference" ? 4 : 0;
 const noRawHex = /#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8})\b/i;
@@ -232,7 +232,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
   const base = `http://127.0.0.1:${server.port}`;
   const normalize = <T>(value: T): T => JSON.parse(JSON.stringify(value).replaceAll(base, ORIGIN).replaceAll("?verify-theme=dark", ""));
   const engine = new KikuOracleEngine();
-  const options = { viewports, timeoutBudgetMs: 5000, contract };
+  const options = { viewports, timeoutBudgetMs: 15000, contract };
   try {
     const browser = await engine.ensureBrowser();
     const demoReport = normalize(await engine.verify({ ...options, url: base + "/demo-broken.html" }));

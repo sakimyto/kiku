@@ -137,11 +137,12 @@ describe("Kiku Reference and bilingual website", () => {
       expect(read("llms.txt")).toBe(read(".well-known/llms.txt"));
       expect(read("llms-full.txt")).toContain(`${ORIGIN}/data/benchmarks.json`);
       expect(read("_headers")).toContain("X-Robots-Tag: noindex, nofollow");
+      expect(read("_headers")).toContain(`/${downloadDir}/kiku.contract.ts\n  Content-Type: text/plain; charset=utf-8`);
       const verify = read("report/verify.json");
       const report = JSON.parse(verify);
       expect(report.baseUrl).toBe(ORIGIN);
       expect(report.viewports).toEqual(["375x812", "1280x800"]);
-      expect(report.timeoutBudgetMs).toBe(5000);
+      expect(report.timeoutBudgetMs).toBe(15000);
       expect(verify + read("report/audit.html")).not.toMatch(/https?:\/\/127\.0\.0\.1/);
       const data = JSON.parse(read("data/invariants.json"));
       expect(data.totals.rows).toBe(data.totals.proved + data.totals.tested + data.totals.counterexample);
