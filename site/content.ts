@@ -174,7 +174,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             `.broken-modal {\n  position: fixed; left: 260px; width: 320px;\n  color: #9ca3af; background: #e5e7eb;\n}`,
             t("Screenshots never press buttons, so narrow-screen clipping, low contrast, and Tab leaks ship unnoticed.", "初期画面のスクショでは操作後の状態が映らず、モーダル崩れや Tab 迷子を見落とします。"),
             t("After · kiku verify", "After · kiku verify で自動操作"),
-            t("Real browser clicks and verifies every state", "テスト 0 行で実ブラウザが押して検証"),
+            t("Real browser clicks and verifies recognized states", "テスト 0 行で実ブラウザが押して検証"),
             `$ kiku verify http://localhost:5173 --routes /,/settings\nERROR VIEWPORT_CLIPPING (375x812)\nERROR COMPUTED_CONTRAST_FAIL\nERROR FOCUS_TRAP_ESCAPE`,
             t("Probes mobile and desktop automatically and prints exact selectors and measured violations.", "スマホ・PC 両幅で実際に開いて計測し、崩れた箇所と原因をそのまま報告します。"),
           ),
@@ -245,7 +245,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
               ${commandPalette("lp-cmd", t("Command Palette", "コマンドパレット"), [
                 [t("Run kiku check", "kiku check を実行"), "check"],
                 [t("Run kiku verify", "kiku verify を実行"), "verify"],
-                [t("Audit Tailwind parity", "Tailwind 互換率を監査"), "audit"],
+                [t("Audit native candidates", "ネイティブ候補を監査"), "audit"],
               ])}
             </div>
             ${accordion("lp-native-acc", t("Zero-JS exclusive accordion", "JS ゼロの排他アコーディオン"), [
@@ -274,8 +274,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           "v0.1",
           t("NOW · LIVE", "現在 · 公開中"),
           true,
-          t("42 Verified Widgets + 88% CLI Parity", "42 検証UI ＋ 互換 88% 実測"),
-          t(`Shipped ${zeroJsCount} Zero-JS + ${jsExtCount} JS-extension components, ${parity.cliTailwindPct}% CLI / ${parity.compilerTailwindPct}% compiler Tailwind v4 parity, and kiku compile --audit.`, `Zero-JS ${zeroJsCount} 種＋JS 拡張 ${jsExtCount} 種、Tailwind v4 互換 CLI ${parity.cliTailwindPct}%（直接 ${parity.compilerTailwindPct}%）、脱却監査 CLI まで実装済み。`),
+          t("42 Verified Widgets + 88% CLI Coverage", "42 検証UI ＋ 候補出力 88% 実測"),
+          t(`Shipped ${zeroJsCount} Zero-JS + ${jsExtCount} JS-extension components, ${parity.cliTailwindPct}% CLI / ${parity.compilerTailwindPct}% direct candidate emission for Tailwind 4.3 recognized classes, and kiku compile --audit.`, `Zero-JS ${zeroJsCount} 種＋JS 拡張 ${jsExtCount} 種、Tailwind 4.3 認識候補に対する CLI 出力 ${parity.cliTailwindPct}%（直接 ${parity.compilerTailwindPct}%）、候補監査 CLI まで実装済み。`),
         ],
         [
           "v0.3",
@@ -535,7 +535,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         [t("What is kiku in one sentence?", "kiku をひとことで言うと何ですか？"),
           t("A tool that catches CSS bugs in source and verifies opened UI states (dialogs, tabs, menus, contrast, focus) in a real browser—without writing E2E tests.", "既存の CSS / Tailwind を活かしたまま、コードの記述ミスと「開くと壊れる UI」をテストなしで自動チェックし、将来は脱 Tailwind の契約 UI 基盤にもなるツールです。")],
         [t("Can kiku replace Tailwind right now?", "今すぐ Tailwind を置き換えられますか？"),
-          t(`For new sites and design-system apps, yes—this entire site and all ${componentIndex.length} Kiku Reference components run with zero Tailwind. For existing Tailwind v4 apps, kiku-native now compiles ${latest.nativeParity.cliTailwindPct}% of real-world utilities via CLI (${latest.nativeParity.compilerTailwindPct}% direct compiler); run kiku compile --backend kiku-native --audit to check your repo before switching.`, `新規サイトやデザインシステム主体のアプリなら今すぐ Tailwind ゼロで組めます（このサイトと全 ${componentIndex.length} コンポーネントも Tailwind 不使用）。既存の Tailwind v4 アプリでも CLI で ${latest.nativeParity.cliTailwindPct}%（直接入力 ${latest.nativeParity.compilerTailwindPct}%）をネイティブ出力でき、kiku compile --backend kiku-native --audit で移行準備度を事前監査できます。`)],
+          t(`For new sites and design-system apps, yes—this entire site and all ${componentIndex.length} Kiku Reference components run with zero Tailwind. For existing Tailwind v4 apps, kiku-native currently emits CSS rules for ${latest.nativeParity.cliTailwindPct}% of Tailwind 4.3 recognized candidates via CLI (${latest.nativeParity.compilerTailwindPct}% direct compiler); run kiku compile --backend kiku-native --audit to inspect which CLI-extracted candidates kiku-native can emit before switching.`, `新規サイトやデザインシステム主体のアプリなら今すぐ Tailwind ゼロで組めます（このサイトと全 ${componentIndex.length} コンポーネントも Tailwind 不使用）。既存の Tailwind v4 アプリでも Tailwind 4.3 認識候補に対し CLI で ${latest.nativeParity.cliTailwindPct}%（直接入力 ${latest.nativeParity.compilerTailwindPct}%）のルールを出力でき、kiku compile --backend kiku-native --audit で抽出候補の出力可否を事前確認できます。`)],
         [t("Is a clean report an accessibility guarantee?", "エラー 0 件ならアクセシビリティは完璧と言えますか？"), limits],
         [t("What does a partial verify report mean?", "verify の結果にある partial とは何ですか？"),
           t("The run hit its time budget before finishing every recognized check. Inspect partialReasons and rerun with a larger --budget. Confirmed errors still exit with code 1.", "制限時間内にすべての操作を回りきれなかった印です。partialReasons で理由を確認し、必要なら --budget を増やして再実行してください。確定エラーがあれば終了コード 1 になります。")],

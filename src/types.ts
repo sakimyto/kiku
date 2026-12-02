@@ -45,6 +45,10 @@ export interface VisualContract {
       }
     >
   >;
+  /** Radius keys explicitly configured by the user (DESIGN.md, preset, DTCG, Figma, or theme CSS). */
+  readonly explicitRadiusKeys?: readonly string[];
+  /** Typography scale keys explicitly configured by the user. */
+  readonly explicitTypeKeys?: readonly string[];
   /** Font-size utility names without a statically known pixel size. */
   readonly unresolvedTextSizes?: readonly string[];
   readonly contrast: {

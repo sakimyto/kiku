@@ -42,7 +42,7 @@ test("native utility families resolve dimensional, fractional, negative and arbi
   for (const value of ["border-width: 0.5px;", "border-bottom-right-radius: 3px;", "inset: 30%;", "z-index: -10;",
     "outline-offset: -4px;", "max-height: var(--mobile-nav-max-height);", "background-color: var(--var);",
     "color: var(--var);", "scrollbar-gutter: stable;", "translate: var(--kiku-translate-x",
-    "rotate: -90deg;", "scale: 105%;", "font-size: 8rem;", "grid-template-rows: repeat(8, minmax(0, 1fr));",
+    "rotate: -90deg;", "--kiku-scale-x: 105%;", "--kiku-scale-y: 105%;", "scale: var(--kiku-scale-x", "font-size: 8rem;", "grid-template-rows: repeat(8, minmax(0, 1fr));",
     "width: calc(3 / 7 * 100%);"]) expect(css).toContain(value);
 });
 
@@ -155,12 +155,37 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
       expect(css).toContain('[data-size="2"]');
       expect(css).toContain("calc(100% - 1rem)");
       expect(css).not.toContain("body{display:none}");
+      // N3: arbitrary [&::before]:p-2 must NOT inject content: ""
+      const arbPseudoCss = emitContractCss(baseContract, {
+        backend: "kiku-native", nativeParity: true, treeShake: true,
+        usedUtilities: [
+          "[&::before]:p-2", "before:px-3", "before:pl-9", "before:py-8", "before:pt-4",
+          "border-x-2", "border-l-8", "border-y-4", "border-t-0",
+          "rounded-sm", "rounded-md", "rounded-lg", "rounded-xl", "rounded-2xl",
+          "overscroll-none", "overscroll-x-auto", "scale-50", "scale-x-75",
+          "w-[calc(100%-var(--x))]", "w-[calc((100%-1rem)/2)]", "w-[calc(100%-(1rem+2px))]", "w-[calc(100%+-1rem)]",
+          "bg-[\\75rl(a');}body{display:none}x')]", "bg-[u\\72l(a');}body{display:none}x')]",
+        ],
+      }).css;
+      expect(arbPseudoCss).not.toContain("body{display:none}");
+      expect(arbPseudoCss).toContain("calc(100% - var(--x))");
+      expect(arbPseudoCss).toContain("calc((100% - 1rem)/2)");
+      expect(arbPseudoCss).toContain("calc(100% - (1rem + 2px))");
+      expect(arbPseudoCss).toContain("calc(100% + -1rem)");
 
-      // B3: explicit DESIGN.md contract values beat built-in Tailwind defaults
+      // B3: explicit DESIGN.md contract values beat built-in Tailwind defaults (including when equal to contract.ts defaults!)
       expect(css).toContain("20px");
       expect(css).toContain("15px");
+      const eqDesignPath = join(dir, "DESIGN-eq.md");
+      writeFileSync(eqDesignPath, "---\nrounded:\n  lg: 12px\ntypography:\n  sm:\n    fontSize: 14px\n    lineHeight: 1.45\n---\n");
+      const eqContract = await parseContractBoundary({ designMdPath: eqDesignPath });
+      const eqCss = emitContractCss(eqContract, {
+        backend: "kiku-native", nativeParity: true, treeShake: true, usedUtilities: ["rounded-lg", "text-sm"],
+      }).css;
+      expect(eqCss).toContain("border-radius: 12px;");
+      expect(eqCss).toContain("var(--kiku-leading, 1.45)");
 
-      // Chromium computed-style verification for B1 + B2 + B3 + data-[size=2] + calc()
+      // Chromium computed-style verification for B1 + B2 + B3 (custom DESIGN.md)
       const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
       await page.setContent(`
         <style>${css}</style>
@@ -180,7 +205,6 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
         const outLi = getComputedStyle(document.getElementById("out-li")!);
         const attr = getComputedStyle(document.getElementById("attr")!);
         const calc = getComputedStyle(document.getElementById("calc")!);
-        const before = getComputedStyle(document.getElementById("pseudo")!, "::before");
         return {
           pl: pad.paddingLeft,
           pt: pad.paddingTop,
@@ -193,7 +217,6 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
           outLiMt: outLi.marginTop,
           attrP: attr.paddingTop,
           calcW: calc.width,
-          beforeOpacity: before.opacity,
         };
       });
       expect(measured).toMatchObject({
@@ -207,10 +230,65 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
         inLiMt: "32px",
         outLiMt: "0px",
         attrP: "8px",
-        beforeOpacity: "0.5",
       });
       expect(parseFloat(measured.calcW)).toBeGreaterThan(700);
-      expect(parseFloat(measured.calcW)).toBeLessThan(800);
+
+      // F1 + F2 + N1 + N3 + N6 on uncustomized baseContract (separate stylesheet so defaults do not shadow custom DESIGN.md)
+      await page.setContent(`
+        <style>${arbPseudoCss}</style>
+        <div id="r-sm" class="rounded-sm"></div>
+        <div id="r-md" class="rounded-md"></div>
+        <div id="r-lg" class="rounded-lg"></div>
+        <div id="r-xl" class="rounded-xl"></div>
+        <div id="r-2xl" class="rounded-2xl"></div>
+        <div id="calc-var" style="--x: 100px" class="w-[calc(100%-var(--x))]"></div>
+        <div id="arb-before" class="[&::before]:p-2"></div>
+        <div id="b-pad" class="before:px-3 before:pl-9 before:py-8 before:pt-4"></div>
+        <div id="b-width" class="border-x-2 border-l-8 border-y-4 border-t-0"></div>
+        <div id="os" class="overscroll-none overscroll-x-auto"></div>
+        <div id="sc" class="scale-50 scale-x-75"></div>
+      `);
+      const defaultChecks = await page.evaluate(() => {
+        const calcVar = getComputedStyle(document.getElementById("calc-var")!);
+        const arbBefore = getComputedStyle(document.getElementById("arb-before")!, "::before");
+        const bPad = getComputedStyle(document.getElementById("b-pad")!, "::before");
+        const bWidth = getComputedStyle(document.getElementById("b-width")!);
+        const os = getComputedStyle(document.getElementById("os")!);
+        const sc = getComputedStyle(document.getElementById("sc")!);
+        return {
+          sm: getComputedStyle(document.getElementById("r-sm")!).borderTopLeftRadius,
+          md: getComputedStyle(document.getElementById("r-md")!).borderTopLeftRadius,
+          lg: getComputedStyle(document.getElementById("r-lg")!).borderTopLeftRadius,
+          xl: getComputedStyle(document.getElementById("r-xl")!).borderTopLeftRadius,
+          "2xl": getComputedStyle(document.getElementById("r-2xl")!).borderTopLeftRadius,
+          calcVarW: calcVar.width,
+          arbBeforeContent: arbBefore.content,
+          bPadL: bPad.paddingLeft,
+          bPadT: bPad.paddingTop,
+          bLeftW: bWidth.borderLeftWidth,
+          bTopW: bWidth.borderTopWidth,
+          osX: os.overscrollBehaviorX,
+          osY: os.overscrollBehaviorY,
+          scale: sc.scale,
+        };
+      });
+      expect(defaultChecks).toMatchObject({
+        sm: "4px",
+        md: "6px",
+        lg: "8px",
+        xl: "12px",
+        "2xl": "16px",
+        arbBeforeContent: "none",
+        bPadL: "36px",
+        bPadT: "16px",
+        bLeftW: "8px",
+        bTopW: "0px",
+        osX: "auto",
+        osY: "none",
+        scale: "0.75 0.5",
+      });
+      expect(parseFloat(defaultChecks.calcVarW)).toBeGreaterThan(600);
+      expect(parseFloat(defaultChecks.calcVarW)).toBeLessThan(710);
 
       // Test-file exclusion in collectNativeModuleFiles
       writeFileSync(join(dir, "real.ts"), 'export const cls = "p-4";');

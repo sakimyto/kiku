@@ -888,6 +888,13 @@ export async function parseContractBoundary(
     ...themeCss.spacing,
   };
 
+  const explicitRadiusKeys = new Set<string>([
+    ...Object.keys(presetRadius),
+    ...Object.keys(design.radius),
+    ...Object.keys(dtcg?.radius ?? {}),
+    ...Object.keys(figma?.radius ?? {}),
+    ...Object.keys(themeCss.radius),
+  ]);
   const radius: Record<string, number> = {
     none: 0,
     sm: 4,
@@ -913,10 +920,12 @@ export async function parseContractBoundary(
     "2xl": { fontSizePx: 24, lineHeight: 1.3, isLargeText: true },
   };
 
+  const explicitTypeKeys = new Set<string>();
   const unresolvedTextSizes = new Set<string>();
   const addTypography = (typography: DesignMdTokens["typography"]) => {
     for (const [key, value] of Object.entries(typography)) {
       typeScale[key] = { ...value, isLargeText: value.fontSizePx >= 24 };
+      explicitTypeKeys.add(key);
       unresolvedTextSizes.delete(key);
     }
   };
@@ -925,6 +934,7 @@ export async function parseContractBoundary(
       const px = tokens.textSizes[key];
       if (px === undefined) {
         delete typeScale[key];
+        explicitTypeKeys.delete(key);
         unresolvedTextSizes.add(key);
       } else {
         typeScale[key] = {
@@ -932,6 +942,7 @@ export async function parseContractBoundary(
           lineHeight: tokens.textLineHeights[key] ?? 1.4,
           isLargeText: px >= 24,
         };
+        explicitTypeKeys.add(key);
         unresolvedTextSizes.delete(key);
       }
     }
@@ -1027,6 +1038,8 @@ export async function parseContractBoundary(
       space,
       radius,
       typeScale,
+      ...(explicitRadiusKeys.size ? { explicitRadiusKeys: [...explicitRadiusKeys] } : {}),
+      ...(explicitTypeKeys.size ? { explicitTypeKeys: [...explicitTypeKeys] } : {}),
       ...(unresolvedTextSizes.size ? { unresolvedTextSizes: [...unresolvedTextSizes] } : {}),
       contrast: {
         normalTextMin: contractInput.contrast?.normalTextMin ?? 4.5,

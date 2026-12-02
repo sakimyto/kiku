@@ -825,6 +825,12 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
   if (base === "overscroll-auto") return ["overscroll-behavior: auto;"];
   if (base === "overscroll-contain") return ["overscroll-behavior: contain;"];
   if (base === "overscroll-none") return ["overscroll-behavior: none;"];
+  if (base === "overscroll-x-auto") return ["overscroll-behavior-x: auto;"];
+  if (base === "overscroll-x-contain") return ["overscroll-behavior-x: contain;"];
+  if (base === "overscroll-x-none") return ["overscroll-behavior-x: none;"];
+  if (base === "overscroll-y-auto") return ["overscroll-behavior-y: auto;"];
+  if (base === "overscroll-y-contain") return ["overscroll-behavior-y: contain;"];
+  if (base === "overscroll-y-none") return ["overscroll-behavior-y: none;"];
   if (base === "touch-auto") return ["touch-action: auto;"];
   if (base === "touch-none") return ["touch-action: none;"];
   if (base === "touch-manipulation") return ["touch-action: manipulation;"];
@@ -984,32 +990,58 @@ const NATIVE_DEFAULTS = new Map(Object.entries({
   "shadow-inner": "inset 0 2px 4px 0 rgb(0 0 0 / 0.05)",
 }));
 
+function matchUnescapedUrlOpen(value: string, start: number): number {
+  let i = start;
+  let ident = "";
+  while (i < value.length && ident.length < 3) {
+    if (value[i] === "\\") {
+      const hex = /^\\([0-9a-f]{1,6})\s?/i.exec(value.slice(i));
+      if (hex) {
+        ident += String.fromCodePoint(parseInt(hex[1]!, 16));
+        i += hex[0].length;
+      } else if (i + 1 < value.length) {
+        ident += value[i + 1]!;
+        i += 2;
+      } else return -1;
+    } else {
+      ident += value[i]!;
+      i++;
+    }
+  }
+  return ident.toLowerCase() === "url" && value[i] === "(" ? i + 1 : -1;
+}
+
 function balancedCss(value: string): boolean {
   const delimiters: string[] = [];
   let quote = "";
   for (let i = 0; i < value.length; i++) {
     const ch = value[i]!;
+    if (!quote) {
+      const urlBody = matchUnescapedUrlOpen(value, i);
+      if (urlBody !== -1) {
+        let j = urlBody;
+        while (j < value.length && /\s/.test(value[j]!)) j++;
+        if (j < value.length && value[j] !== '"' && value[j] !== "'") {
+          let closed = false;
+          for (; j < value.length; j++) {
+            const u = value[j]!;
+            if (u === "\\") { if (++j === value.length) return false; continue; }
+            if (u === ")") { closed = true; break; }
+            if (/["'(){};\s]/.test(u)) return false;
+          }
+          if (!closed) return false;
+          i = j;
+          continue;
+        }
+        delimiters.push(")");
+        i = urlBody - 1;
+        continue;
+      }
+    }
     if (ch === "\\") {
       if (++i === value.length) return false;
     } else if (quote) {
       if (ch === quote) quote = "";
-    } else if (!quote && /^url\(/i.test(value.slice(i))) {
-      let j = i + 4;
-      while (j < value.length && /\s/.test(value[j]!)) j++;
-      if (j < value.length && value[j] !== '"' && value[j] !== "'") {
-        let closed = false;
-        for (; j < value.length; j++) {
-          const u = value[j]!;
-          if (u === "\\") { if (++j === value.length) return false; continue; }
-          if (u === ")") { closed = true; break; }
-          if (/["'(){};\s]/.test(u)) return false;
-        }
-        if (!closed) return false;
-        i = j;
-        continue;
-      }
-      delimiters.push(")");
-      i += 3;
     } else if (ch === '"' || ch === "'") quote = ch;
     else if (ch === "(" || ch === "[") delimiters.push(ch === "(" ? ")" : "]");
     else if ((ch === ")" || ch === "]") && delimiters.pop() !== ch) return false;
@@ -1019,14 +1051,54 @@ function balancedCss(value: string): boolean {
 }
 
 function spaceMathOperators(value: string): string {
-  return value.replace(/(calc|min|max|clamp)\(([^()]+)\)/gi, (_, fn: string, inner: string) => {
-    const spaced = inner.replace(/(?<=[0-9%a-z)])([+-])(?=[0-9.]|var\(|calc\()/gi, (op, _g, offset: number, str: string) => {
-      const prev = str.slice(0, offset);
-      if (/(?:^|[^a-zA-Z0-9_-])--[\w-]*$/.test(prev) || /\d[eE]$/.test(prev)) return op;
-      return ` ${op} `;
-    });
-    return `${fn}(${spaced})`;
-  });
+  const fnRe = /(?:^|[^a-zA-Z0-9_-])(calc|min|max|clamp)\(/gi;
+  let out = "";
+  let i = 0;
+  let mathDepth = 0;
+  const mathStack: boolean[] = [];
+  while (i < value.length) {
+    const rest = value.slice(i);
+    const fnMatch = /^(calc|min|max|clamp)\(/i.exec(rest);
+    if (fnMatch && (i === 0 || !/[a-zA-Z0-9_-]/.test(value[i - 1]!))) {
+      out += fnMatch[0];
+      i += fnMatch[0].length;
+      mathDepth++;
+      mathStack.push(true);
+      continue;
+    }
+    const ch = value[i]!;
+    if (ch === "(") {
+      out += ch;
+      i++;
+      mathStack.push(false);
+      continue;
+    }
+    if (ch === ")") {
+      out += ch;
+      i++;
+      if (mathStack.pop()) mathDepth--;
+      continue;
+    }
+    if (mathDepth > 0 && (ch === "+" || ch === "-")) {
+      const prev = out;
+      const next = value[i + 1] ?? "";
+      const isIdent = /(?:^|[^a-zA-Z0-9_-])--[\w-]*$/.test(prev) || /[a-zA-Z_]-?$/.test(prev) && /[a-zA-Z]/.test(next);
+      const isSci = /\d[eE]$/.test(prev);
+      const afterValue = /[0-9%a-zA-Z)]$/.test(prev.trimEnd());
+      const beforeOperand = /[0-9.(+-]|^(?:var|calc|min|max|clamp)\(/i.test(rest.slice(1).trimStart());
+      const alreadySpacedBefore = /\s$/.test(prev);
+      if (!isIdent && !isSci && afterValue && beforeOperand && !alreadySpacedBefore) {
+        out += ` ${ch} `;
+        i++;
+        while (i < value.length && value[i] === " ") i++;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  void fnRe;
+  return out;
 }
 
 function decodeArbitrary(value: string): string {
@@ -1055,18 +1127,6 @@ export function parseNativeTheme(path: string): NonNullable<CompiledContract["th
     .flatMap(match => match[2]!.trim().split(/\s+/)).filter(cls => cls && !/[{}]/.test(cls));
   return { tokens, variants, safelist };
 }
-
-const DEFAULT_CONTRACT_RADIUS: Record<string, number> = {
-  none: 0, sm: 4, md: 6, lg: 8, xl: 12, "2xl": 16, full: 9999,
-};
-const DEFAULT_CONTRACT_TYPE: Record<string, { fontSizePx: number; lineHeight: number }> = {
-  xs: { fontSizePx: 12, lineHeight: 1.4 },
-  sm: { fontSizePx: 14, lineHeight: 1.45 },
-  base: { fontSizePx: 16, lineHeight: 1.5 },
-  lg: { fontSizePx: 18, lineHeight: 1.5 },
-  xl: { fontSizePx: 20, lineHeight: 1.4 },
-  "2xl": { fontSizePx: 24, lineHeight: 1.3 },
-};
 
 function explicitThemeValue(contract: CompiledContract, key: string): string | null | undefined {
   const token = contract.theme?.tokens.get(key);
@@ -1329,12 +1389,9 @@ function nativeDeclarations(base: string, contract: CompiledContract): NativeDec
     const [side = "", key = "default"] = raw.match(/^(t[lr]?|b[lr]?|[lr]|[se][se]?)(?:-(.*))?$/)?.slice(1) ?? ["", raw || "default"];
     const map = CORNERS[side];
     const themeRadius = explicitThemeValue(contract, `radius-${key}`);
+    const hasExplicitContractRadius = Boolean(contract.visual.explicitRadiusKeys?.includes(key));
     const contractRadius = Object.hasOwn(contract.visual.radius, key) ? contract.visual.radius[key] : undefined;
-    const customContractRadius =
-      contractRadius !== undefined &&
-      (DEFAULT_CONTRACT_RADIUS[key] === undefined || contractRadius !== DEFAULT_CONTRACT_RADIUS[key])
-        ? `${contractRadius}px`
-        : undefined;
+    const customContractRadius = hasExplicitContractRadius && contractRadius !== undefined ? `${contractRadius}px` : undefined;
     const value = arbitraryValue(key)?.value ?? (themeRadius === null ? undefined : themeRadius) ??
       customContractRadius ??
       (key === "none" ? "0px" : key === "full" ? "9999px" :
@@ -1346,20 +1403,15 @@ function nativeDeclarations(base: string, contract: CompiledContract): NativeDec
     const [key, modifier] = splitModifier(raw);
     const value = arbitraryValue(key);
     const themeSize = explicitThemeValue(contract, `text-${key}`);
-    const contractType = Object.hasOwn(contract.visual.typeScale, key) ? contract.visual.typeScale[key] : undefined;
-    const defaultType = DEFAULT_CONTRACT_TYPE[key];
-    const customContractType =
-      contractType !== undefined &&
-      (!defaultType || contractType.fontSizePx !== defaultType.fontSizePx || contractType.lineHeight !== defaultType.lineHeight)
-        ? contractType
-        : undefined;
+    const hasExplicitContractType = Boolean(contract.visual.explicitTypeKeys?.includes(key));
+    const contractType = hasExplicitContractType && Object.hasOwn(contract.visual.typeScale, key) ? contract.visual.typeScale[key] : undefined;
     const fontSize = (value?.hint === "length" || (value && !value.hint && LENGTH.test(value.value)))
       ? value.value
-      : themeSize === null ? undefined : themeSize ?? (customContractType ? `${customContractType.fontSizePx}px` : NATIVE_DEFAULTS.get(`text-${key}`));
+      : themeSize === null ? undefined : themeSize ?? (contractType ? `${contractType.fontSizePx}px` : NATIVE_DEFAULTS.get(`text-${key}`));
     if (fontSize && !signed) {
       const lineHeight = modifier
         ? (arbitraryValue(modifier)?.value ?? themed("leading", modifier) ?? spacingValue(modifier, contract))
-        : (themeSize ? themed("text", `${key}--line-height`) : customContractType ? String(customContractType.lineHeight) : themed("text", `${key}--line-height`));
+        : (themeSize ? themed("text", `${key}--line-height`) : contractType ? String(contractType.lineHeight) : themed("text", `${key}--line-height`));
       if (modifier && !lineHeight) return result([]);
       return result([...properties("font-size", fontSize), ...(lineHeight ? properties("line-height", `var(--kiku-leading, ${lineHeight})`) : [])]);
     }
@@ -1447,7 +1499,7 @@ function nativeDeclarations(base: string, contract: CompiledContract): NativeDec
     if (raw === "none" && ["translate", "scale", "rotate"].includes(family)) return decl(family, raw);
     if (value === undefined) return result([]);
     const v = signed ? negativeValue(value) : value;
-    if (mode === "rotate" || (mode === "scale" && !axis)) return decl(mode, value, true);
+    if (mode === "rotate") return decl(mode, value, true);
     if (mode === "translate" && !axis && arb) return decl(mode, value, true);
     const vars = axis ? [`--kiku-${mode}-${axis}`] : [`--kiku-${mode}-x`, `--kiku-${mode}-y`];
     const vector = (def: string) => `var(--kiku-${mode}-x, ${def}) var(--kiku-${mode}-y, ${def})`;
@@ -1774,8 +1826,7 @@ function resolveNativeCandidate(raw: string, contract: CompiledContract, selecto
   if (!variant) return;
   let sels = variant.selectors;
   if (base.startsWith("placeholder-")) sels = sels.map((s) => `${s}::placeholder`);
-  const needsContent = variant.pseudoElements.some((el) => el === "::before" || el === "::after") ||
-    sels.some((s) => /::(?:before|after)\b/.test(s));
+  const needsContent = variant.pseudoElements.some((el) => el === "::before" || el === "::after");
   if (needsContent && !decls.some((d) => d.startsWith("content:"))) {
     decls.unshift('content: var(--kiku-content, "");');
   }
@@ -2602,22 +2653,36 @@ export function emitContractCss(
   const layoutRules: string[] = [];
   if (nativeParity && options?.usedUtilities) {
     const SHORTHAND_PROPS = new Set([
-      "padding", "margin", "inset", "gap", "overflow", "border", "border-width", "border-color",
-      "border-style", "border-radius", "background", "outline", "scroll-margin", "scroll-padding",
-      "place-content", "place-items", "place-self", "flex", "grid-area", "transition", "font",
+      "padding", "margin", "inset", "gap", "overflow", "overscroll-behavior", "border", "border-width",
+      "border-color", "border-style", "border-radius", "background", "outline", "scroll-margin",
+      "scroll-padding", "place-content", "place-items", "place-self", "flex", "grid-area", "transition", "font",
     ]);
     const AXIS_PROPS = new Set([
       "padding-inline", "padding-block", "margin-inline", "margin-block", "inset-inline", "inset-block",
       "border-inline", "border-block", "border-inline-width", "border-block-width",
       "border-inline-color", "border-block-color", "border-inline-style", "border-block-style",
       "scroll-margin-inline", "scroll-margin-block", "scroll-padding-inline", "scroll-padding-block",
-      "overflow-x", "overflow-y", "row-gap", "column-gap",
+      "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "row-gap", "column-gap",
     ]);
     const breadthRank = (decls: readonly string[]): number => {
-      const props = decls.map((d) => d.slice(0, d.indexOf(":")).trim()).filter((p) => !p.startsWith("--"));
+      const allProps = decls.map((d) => d.slice(0, d.indexOf(":")).trim());
+      const hasScaleX = allProps.includes("--kiku-scale-x");
+      const hasScaleY = allProps.includes("--kiku-scale-y");
+      if (hasScaleX && hasScaleY) return 0;
+      if (hasScaleX || hasScaleY) return 1;
+      const nonAux = allProps.filter((p) => p !== "content" && !p.startsWith("--"));
+      const hasBorderWidthOrColor = nonAux.some((p) => /^border-.*-(?:width|color)$/.test(p));
+      const props = hasBorderWidthOrColor ? nonAux.filter((p) => !/^border-.*-style$/.test(p)) : nonAux;
       if (props.length === 0) return 0;
       if (props.some((p) => SHORTHAND_PROPS.has(p))) return 0;
-      if (props.some((p) => AXIS_PROPS.has(p)) || props.length >= 2) return 1;
+      if (props.some((p) => AXIS_PROPS.has(p))) return 1;
+      const radiusCorners = props.filter((p) => /^border-(?:top|bottom|start|end)-.*-radius$/.test(p));
+      if (radiusCorners.length >= 2) return 1;
+      const distinctSides = new Set(
+        props.map((p) => /^(?:padding|margin|border|scroll-margin|scroll-padding)-(top|right|bottom|left|inline-start|inline-end|block-start|block-end)\b/.exec(p)?.[1] ??
+          (/^(top|right|bottom|left)$/.test(p) ? p : undefined)).filter(Boolean),
+      );
+      if (distinctSides.size >= 2) return 1;
       return 2;
     };
     const candidates = [...new Set(options.usedUtilities)].flatMap(raw => {

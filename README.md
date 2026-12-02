@@ -33,7 +33,7 @@ The oracle probes recognized UI states and measures outcomes such as keyboard fo
 | `check` | Check source and write the handoff manifest. Use `--include-tests` to scan tests too. |
 | `verify` | Probe a running page or route list. |
 | `audit` | Combine static findings with a live verification report. Supports `--include-tests`. |
-| `compile` | Emit contract CSS. Use `--out` to save it, `--scope` to isolate it, or `--backend kiku-native --audit` to measure Tailwind v4 exit readiness without writing files. |
+| `compile` | Emit contract CSS. Use `--out` to save it, `--scope` to isolate it, or `--backend kiku-native --audit` to audit CLI-extracted native candidate coverage without writing files. |
 | `typegen` | Generate TypeScript contract declarations. |
 | `context` | Print contract context for people and coding agents. |
 | `mcp` | Serve the kiku tools over JSON-RPC stdio. |
