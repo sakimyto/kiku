@@ -13,7 +13,7 @@ const href = (title: string, url: string) => `<a href="${esc(url)}">${esc(title)
 const noHexEsc = (s: unknown) => esc(s).replace(/(^|[^&])#(?=[\da-f]{3,8}\b)/gi, "$1&#35;");
 export const starterFiles = ["README.md", "LICENSE", "kiku.contract.ts", "tokens.ts", "tokens.json", "kiku.css", "patterns.html", "patterns.js", "theme.js", "sha256sums.txt"] as const;
 type Block = { html: string; md: string };
-type Section = { id?: string; kicker?: string; title: string; subtitle?: string; blocks: Block[] };
+type Section = { id?: string; title: string; subtitle?: string; blocks: Block[] };
 export type Content = {
   title: string;
   description: string;
@@ -28,8 +28,8 @@ const link = (title: string, url: string): Block => ({ html: `<p>${href(title, u
 const pre = (text: string, lang = "sh"): Block => ({ html: code(noHexEsc(text)), md: `\`\`\`${lang}\n${text}\n\`\`\`` });
 const custom = (html: string, md: string): Block => ({ html, md });
 const s = (title: string, ...blocks: Block[]): Section => ({ title, blocks });
-const lp = (id: string, kicker: string, title: string, subtitle: string, ...blocks: Block[]): Section =>
-  ({ id, kicker, title, subtitle, blocks });
+const lp = (id: string, title: string, subtitle: string, ...blocks: Block[]): Section =>
+  ({ id, title, subtitle, blocks });
 const grid = (title: string, heads: string[], rows: readonly (readonly (string | number)[])[]): Block =>
   ({ html: table(esc(title), heads.map(esc), rows.map((r) => r.map(noHexEsc))),
     md: [`**${title}**`, "", `| ${heads.map(pipe).join(" | ")} |`, `| ${heads.map(() => "---").join(" | ")} |`, ...rows.map((r) => `| ${r.map(pipe).join(" | ")} |`)].join("\n") });
@@ -39,20 +39,20 @@ const githubInstall = `git clone ${REPO}.git\ncd kiku\nbun install --frozen-lock
 const quickstart = 'bun run kiku check /path/to/your-app/src --format pretty\nbunx playwright-core install chromium\nbun run kiku verify http://localhost:5173 --routes /,/settings --budget 5000';
 
 const comparePair = (
-  beforeBadge: string, beforeTitle: string, beforeCode: string, beforeLead: string, beforeNote: string,
-  afterBadge: string, afterTitle: string, afterCode: string, afterLead: string, afterNote: string,
+  beforeLabel: string, beforeTitle: string, beforeCode: string, beforeNote: string,
+  afterLabel: string, afterTitle: string, afterCode: string, afterNote: string,
 ) => `<div class="compare-grid">
-  <div class="stack stack-tight">
-    <div class="card-head"><span class="k-badge k-badge--tone-danger">${esc(beforeBadge)}</span></div>
+  <div class="diff-col diff-before">
+    <span class="diff-label">${esc(beforeLabel)}</span>
     <h3>${esc(beforeTitle)}</h3>
     ${code(noHexEsc(beforeCode))}
-    <p><strong>${esc(beforeLead)}</strong> <span class="muted">${esc(beforeNote)}</span></p>
+    <p class="muted">${esc(beforeNote)}</p>
   </div>
-  <div class="stack stack-tight">
-    <div class="card-head"><span class="k-badge k-badge--tone-success">${esc(afterBadge)}</span></div>
+  <div class="diff-col diff-after">
+    <span class="diff-label">${esc(afterLabel)}</span>
     <h3>${esc(afterTitle)}</h3>
     ${code(noHexEsc(afterCode))}
-    <p><strong>${esc(afterLead)}</strong> <span class="muted">${esc(afterNote)}</span></p>
+    <p>${esc(afterNote)}</p>
   </div>
 </div>`;
 
@@ -61,12 +61,12 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
   const t = (en: string, jp: string) => ja ? jp : en;
   const { earlier, latest } = caseData;
   const limits = t(
-    "kiku does not replace Tailwind, component libraries, business-logic tests, or manual accessibility reviews. It checks the UI states it recognizes, reports incomplete runs clearly, and never rewrites your source code automatically.",
-    "kiku は Tailwind、コンポーネントライブラリ、業務ロジックのテスト、人手でのアクセシビリティ確認を置き換えるものではありません。検出できる範囲の状態を自動で検査し、回りきれなかった箇所は「未完了」としてそのまま報告します。ソースコードを勝手に書き換えることもありません。",
+    "kiku does not replace Tailwind, component libraries, business-logic tests, or manual accessibility reviews today. It checks recognized UI states, reports incomplete runs openly, and never rewrites source files automatically.",
+    "現時点の kiku は Tailwind・コンポーネントライブラリ・業務ロジックのテスト・手動アクセシビリティ確認を置き換えるものではありません。認識できる状態を検査し、時間切れの箇所は未完了としてそのまま報告します。ソースコードを勝手に書き換えることもありません。",
   );
   const install = t(
-    `Start from the public GitHub repository today. Use npm once @sakimyto/kiku@${KIKU_VERSION} is published to the registry (version strings in this repo or download paths do not mean npm is live yet).`,
-    `現在は GitHub リポジトリからビルドしてすぐ試せます。npm 版は @sakimyto/kiku@${KIKU_VERSION} が公開されたあとにご利用ください（サイト上のバージョン表記は npm 公開済みを意味しません）。`,
+    `Build directly from GitHub today. Use npm once @sakimyto/kiku@${KIKU_VERSION} is published to the registry (version paths here do not imply npm availability yet).`,
+    `現在は GitHub リポジトリからビルドしてすぐ使えます。npm 版は @sakimyto/kiku@${KIKU_VERSION} の公開後にご利用ください（サイト上のバージョン表記は npm 公開済みを意味しません）。`,
   );
   const summary = (title: string, description: string, eyebrow: string, ...sections: Section[]): Content =>
     ({ title, description, eyebrow, sections });
@@ -81,253 +81,269 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         ? `UI の崩れを、<span class="accent-text">テストなし</span>で防ぐ。`
         : `Catch broken UI—<span class="accent-text">without writing tests.</span>`;
       const description = t(
-        "kiku works alongside Tailwind CSS to catch broken classes in source and verify opened dialogs, tabs, contrast, and focus in a real browser.",
-        "kiku は、Tailwind などの既存 CSS をそのまま活かしながら、コードの記述ミスと「開くと壊れる UI」を実ブラウザで自動検出するツールです。",
+        "kiku checks CSS contracts in source, verifies opened dialogs, tabs, menus, and contrast in a real browser, and ships a zero-Tailwind MIT design system.",
+        "kiku（規矩）は、CSS の記述ミスと「開くと壊れる UI」を実ブラウザで自動検出するツールです。いまは Tailwind v4 と共存でき、将来は Tailwind を剥がして契約 CSS だけで組める世界を目指しています。",
       );
-      const eyebrow = t("kiku · UI checker & design system", "kiku（規矩） · CSS 検査 ＋ デザインシステム");
+      const eyebrow = t(`kiku v${KIKU_VERSION} · UI State Oracle & Zero-Tailwind System`, `規矩 · kiku v${KIKU_VERSION}`);
 
-      const inspectorRows = [
-        [t("Viewport overflow", "画面はみ出し"), t("0 px · Mobile & Desktop", "0 px · スマホ＆PC")],
-        [t("WCAG contrast", "明暗コントラスト"), `${data.contrast.length}/${data.contrast.length} PASS`],
-        [t("Dialog focus trap", "Tab / Esc フォーカス"), t("Contained & restored", "閉じ込め・復帰 OK")],
-        [t("Site self-audit", "全 14 ルート検証"), t("0 errors · 0 warnings", "エラー 0 · 警告 0")],
-      ] as const;
-
-      const heroHtml = `<header class="hero-band stack">
+      const heroHtml = `<header class="hero-open blueprint-target">
         <div class="hero-grid">
           <div class="hero-copy">
             <p class="eyebrow">${esc(eyebrow)}</p>
             <h1>${heroTitleHtml}</h1>
             <p class="lede">${esc(description)}</p>
             <div class="hero-actions">
-              <a class="${button("primary")} btn-link" href="#live-demo">${t("Try the live demo", "壊れるデモを触る")}</a>
-              <a class="${button("secondary")} btn-link" href="#compare">${t("Plain CSS vs. kiku", "既存 CSS と比べる")}</a>
-              <a class="${button("ghost")} btn-link" href="#quickstart">${t("Quickstart", "30 秒で試す")}</a>
+              <a class="${button("primary")} btn-link" href="#workbench">${t("Try zero-Tailwind UI", "Tailwind ゼロの UI を触る")}</a>
+              <a class="${button("secondary")} btn-link" href="#roadmap">${t("See Tailwind exit roadmap", "脱 Tailwind 計画を見る")}</a>
             </div>
-            <div class="hero-meta">
-              <span><strong>MIT</strong> ${t("Open Source", "オープンソース")}</span>
-              <span><strong>Tailwind v4</strong> ${t("Coexistence", "そのまま共存")}</span>
-              <span><strong>${data.contrast.length}/${data.contrast.length}</strong> WCAG</span>
+            <div class="hero-footnote">
+              <span>MIT License</span>
+              <span>Zero-Tailwind site (${data.contrast.length}/${data.contrast.length} WCAG)</span>
+              <span>${t("Self-verified on 14 routes", "全 14 ページ自己検証済み")}</span>
             </div>
           </div>
-          <aside class="${card("raised")} inspector-card" aria-label="${t("Live verification preview", "自動検証プレビュー")}">
-            <div class="inspector-bar">
-              <strong class="step-index">kiku verify · 規矩</strong>
-              <span class="k-badge k-badge--tone-success">${t("ALL PASS", "全件合格")}</span>
+
+          <aside class="console-frame blueprint-target" aria-label="${t("Interactive kiku playground", "その場で試せる kiku 検査盤")}">
+            <div class="console-head">
+              <strong class="mono-meta">${t("LIVE CHECK · TRY EDITING CLASSES", "ライブ検査 · クラスを書き換えて試す")}</strong>
+              <span class="k-badge k-badge--tone-success">0 Tailwind</span>
             </div>
-            <div class="inspector-cmd">$ kiku verify https://kiku.sakimyto.com</div>
-            <ul class="inspector-list">
-              ${inspectorRows.map(([k, v]) => `<li class="inspector-row"><strong>${esc(k)}</strong><span class="k-badge k-badge--tone-accent">${esc(v)}</span></li>`).join("")}
-            </ul>
-            <div class="inspector-foot">
-              <span>375×812 · 1280×800</span>
-              <span>${t("Light & Dark verified", "ライト / ダーク検証済")}</span>
+            <div class="stack stack-tight">
+              <label for="hero-lint-input" class="mono-meta">${t("Type Tailwind / CSS classes below:", "クラス名を入力（例: block flex gap-4 / z-[9999] / k-card）")}</label>
+              <input id="hero-lint-input" type="text" class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" value="block flex gap-4" data-live-lint="hero-lint-output" />
+              <output id="hero-lint-output" class="lint-out" aria-live="polite" data-state="fail">${t("ERROR conflict: competing display utilities (block / flex)", "ERROR 衝突: display 指定が重複 (block / flex)")}</output>
+            </div>
+            <div class="stack stack-tight" data-reference-menu data-menu-cmd="hero-cmd-out" data-menu-output="hero-preset-note">
+              <div class="card-head">
+                <button type="button" class="${button("secondary")}" aria-haspopup="menu" aria-expanded="false" aria-controls="hero-preset-menu">${t("Switch workflow preset ▾", "検証モードを切替 ▾")}</button>
+                <span id="hero-preset-note" class="mono-meta" aria-live="polite">${t("Coexist with Tailwind v4", "Tailwind v4 共存モード")}</span>
+              </div>
+              <div id="hero-preset-menu" role="menu" class="k-menu" hidden>
+                <button type="button" role="menuitem" class="k-menuitem hover:underline focus-visible:outline-2 disabled:border-dashed" tabindex="-1" data-cmd="$ kiku check src --format pretty" data-result="${t("Coexist with Tailwind v4", "Tailwind v4 共存モード")}"><span>${t("Static bug check (zero config)", "コードのバグ検査（設定なし）")}</span><span class="mono-meta">check</span></button>
+                <button type="button" role="menuitem" class="k-menuitem hover:underline focus-visible:outline-2 disabled:border-dashed" tabindex="-1" data-cmd="$ kiku verify http://localhost:5173 --routes /,/settings" data-result="${t("Live Chromium probe", "実ブラウザ自動操作")}"><span>${t("Real-browser UI probe", "開いた UI を実ブラウザ検査")}</span><span class="mono-meta">verify</span></button>
+                <button type="button" role="menuitem" class="k-menuitem hover:underline focus-visible:outline-2 disabled:border-dashed" tabindex="-1" data-cmd="$ kiku compile --backend kiku-native --out kiku.css" data-result="${t("Zero-Tailwind native CSS", "脱 Tailwind ネイティブ出力")}"><span>${t("Emit zero-Tailwind CSS", "Tailwind なしで CSS を生成")}</span><span class="mono-meta">compile</span></button>
+              </div>
+              <div id="hero-cmd-out" class="console-cmd">$ kiku check src --format pretty</div>
+            </div>
+            <div class="switch-row">
+              <button type="button" role="switch" aria-checked="false" class="k-toggle hover:underline focus-visible:outline-2 disabled:border-dashed" data-html-attr="data-blueprint" data-html-value="on" data-status-target="sw-bp-state" data-on-text="ON" data-off-text="OFF"><span>${t("Blueprint lines", "設計線を表示")}</span><span id="sw-bp-state" class="mono-meta">OFF</span></button>
+              <button type="button" role="switch" aria-checked="false" class="k-toggle hover:underline focus-visible:outline-2 disabled:border-dashed" data-html-attr="data-density" data-html-value="compact" data-status-target="sw-dn-state" data-on-text="ON" data-off-text="OFF"><span>${t("Compact density", "コンパクト密度")}</span><span id="sw-dn-state" class="mono-meta">OFF</span></button>
             </div>
           </aside>
         </div>
       </header>`;
 
-      const pillars = [
-        [
-          "01",
-          "kiku check",
-          t("Catch CSS bugs in source", "コードのバグを即発見"),
-          t("Zero config.", "設定ファイル不要。"),
-          t("Flags conflicting classes like block + flex and inert rules like gap on block before deploy.", "block と flex の衝突や、効かない gap などを保存時にピンポイント検出します。"),
-        ],
-        [
-          "02",
-          "kiku verify",
-          t("Probe opened UI in Chromium", "開いた UI を自動操作"),
-          t("Zero E2E scripts.", "テストコード不要。"),
-          t("Clicks dialogs, tabs, and disclosures to catch overflow, unreadable contrast, and focus leaks.", "モーダルやタブを実ブラウザでクリックし、はみ出し・文字の薄さ・Tab 迷子を検出します。"),
-        ],
-        [
-          "03",
-          "Kiku Reference",
-          t("MIT design system ready to copy", "そのまま使える MIT 基盤"),
-          t("Zero Tailwind required.", "Tailwind 不使用。"),
-          t("11 accessible roles and 382 light/dark contrast checks—the exact system powering this site.", "明暗 382 通りの配色を検査済みの 11 パーツ集。このサイト自身もこれで組まれています。"),
-        ],
+      const ledgerItems = [
+        ["kiku check", t("Source CSS inspector", "コードの記述ミスを即検出"), t("Finds conflicting display utilities and inert rules across existing Tailwind v4 code without requiring a contract file.", "block と flex の衝突や効かない gap を、既存の Tailwind v4 コードから設定ファイルなしで見つけます。")],
+        ["kiku verify", t("Live browser state oracle", "開いた瞬間の崩れを実測"), t("Opens dialogs, tabs, menus, and disclosures in Chromium at mobile and desktop widths—no hand-written E2E script.", "モーダル・タブ・メニューを実ブラウザで自動操作し、はみ出し・コントラスト不足・フォーカス迷子を検出します。")],
+        ["Kiku Reference", t("Zero-Tailwind MIT system", "Tailwind なしで組める参照基盤"), t("11 semantic roles, 382 audited light/dark contrast pairs, and native JS behaviors powering every interaction on this page.", "全 11 パーツと明暗 382 配色を検証済み。このページのメニュー・スイッチ・モーダルも Tailwind ゼロで動いています。")],
       ] as const;
 
-      const leadHtml = `<div class="grid">
-        ${pillars.map(([num, badgeText, heading, strongLead, body]) => `<article class="${card("default")} stack stack-tight">
-          <div class="card-head">
-            <span class="k-badge k-badge--tone-accent">${esc(badgeText)}</span>
-            <span class="step-index">${esc(num)}</span>
-          </div>
-          <h3>${esc(heading)}</h3>
-          <p><strong>${esc(strongLead)}</strong> <span class="muted">${esc(body)}</span></p>
-        </article>`).join("")}
+      const leadHtml = `<div class="ledger-grid blueprint-target">
+        ${ledgerItems.map(([k, h, body]) => `<div class="ledger-cell">
+          <span class="eyebrow">${esc(k)}</span>
+          <h3>${esc(h)}</h3>
+          <p class="muted">${esc(body)}</p>
+        </div>`).join("")}
       </div>`;
-      const leadMd = pillars.map(([, b, h, strongLead, body]) => `- **${b} (${h})**: **${strongLead}** ${body}`).join("\n");
+      const leadMd = ledgerItems.map(([k, h, body]) => `- **${k} (${h})**: ${body}`).join("\n");
 
       const compareEntries: readonly (readonly [string, string])[] = [
         [
-          t("Conflicting classes", "衝突・効かない CSS"),
+          t("Conflicting CSS", "衝突・効かない CSS"),
           comparePair(
-            t("Before · Plain Tailwind", "Before · 既存 Tailwind だけ"),
-            t("Silent CSS bugs slip past every check", "効かないクラスがあっても誰も止めない"),
-            `<nav class="block flex gap-4">\n  <a href="/blog">${t("All posts", "記事一覧")}</a>\n</nav>\n<!-- ${t("block & flex conflict; gap-4 silently does nothing", "block と flex が衝突し、gap-4 も無効のまま本番へ")} -->`,
-            t("Build & TypeScript both pass.", "ビルドも型検査も通過。"),
-            t("Layout rules quietly cancel each other out in production.", "目視で見落とした競合や無効指定がそのまま残ります。"),
-            t("After · kiku check", "After · kiku check を通すと"),
-            t("Pinpoints real bugs across 474 files", "本番コードの本当のバグだけ抽出"),
+            t("Before · Plain Tailwind", "Before · 既存 Tailwind のみ"),
+            t("Silent layout conflicts reach production", "効かないクラスがあってもビルドが通る"),
+            `<nav class="block flex gap-4">\n  <a href="/blog">${t("All posts", "記事一覧")}</a>\n</nav>\n<!-- ${t("block & flex conflict; gap-4 does nothing", "block と flex が衝突し gap-4 も効かない")} -->`,
+            t("Build, TypeScript, and static screenshots stay green while layout classes cancel each other out.", "ビルドも型検査もエラーを出さないため、レビューで見落とすとそのまま本番に残ります。"),
+            t("After · kiku check", "After · kiku check を通す"),
+            t("Isolated 2 real bugs across 474 files", "本番 474 ファイルから実バグ 2 件だけ抽出"),
             `$ kiku check src\nERROR conflicting-display: block / flex (LaserMaze.tsx:466)\nERROR inert-css: gap-4 on non-flex (blog.$slug.tsx:344)`,
-            t("269 noisy alerts → 2 real bugs → 0.", "269 件のノイズ → 実バグ 2 件 → 0 件。"),
-            t("Verified on production sakimyto.com (474 files).", "本番サイト sakimyto.com で隠れた 2 件を特定・解消しました。"),
+            t("Tested on production sakimyto.com: 269 noisy alerts narrowed to 2 real bugs, then fixed to 0.", "本番サイト sakimyto.com でノイズを取り除き、実際に隠れていた 2 件を特定・修正しました。"),
           ),
         ],
         [
           t("Opened UI breaks", "開くと壊れる UI"),
           comparePair(
-            t("Before · Screenshots only", "Before · 画面スクショ確認だけ"),
-            t("Closed UI looks spotless; opened modal breaks", "閉じた画面は綺麗。開いた瞬間に崩れる"),
-            `.broken-modal {\n  position: fixed; left: 260px; width: 320px;\n  color: #9ca3af; background: #e5e7eb;\n}\n/* ${t("Overflows 375px screen, low contrast, Tab escapes", "375px で右にはみ出し・文字が薄い・Tab が外へ抜ける")} */`,
-            t("Static screenshots never click.", "静止画ではボタンを押せない。"),
-            t("Mobile overflow and focus leaks stay invisible until users hit them.", "モーダルやタブの不具合は手動クリックか重い E2E テスト頼みでした。"),
-            t("After · kiku verify", "After · kiku verify で自動検査"),
-            t("Real browser clicks and measures every state", "テスト 0 行で実ブラウザが操作して検証"),
+            t("Before · Static screenshots", "Before · スクショ目視のみ"),
+            t("Closed UI looks fine; opened modal breaks", "閉じた状態は綺麗でも、開くとスマホで崩れる"),
+            `.broken-modal {\n  position: fixed; left: 260px; width: 320px;\n  color: #9ca3af; background: #e5e7eb;\n}`,
+            t("Screenshots never press buttons, so narrow-screen clipping, low contrast, and Tab leaks ship unnoticed.", "初期画面のスクショでは操作後の状態が映らず、モーダル崩れや Tab 迷子を見落とします。"),
+            t("After · kiku verify", "After · kiku verify で自動操作"),
+            t("Real browser clicks and verifies every state", "テスト 0 行で実ブラウザが押して検証"),
             `$ kiku verify http://localhost:5173 --routes /,/settings\nERROR VIEWPORT_CLIPPING (375x812)\nERROR COMPUTED_CONTRAST_FAIL\nERROR FOCUS_TRAP_ESCAPE`,
-            t("Mobile + Desktop in seconds.", "スマホ・PC 両方を数秒で自動測定。"),
-            t("Reports exact selectors, measurements, and fix causes.", "崩れた要素と原因を JSON / HTML でそのまま出力します。"),
+            t("Probes mobile and desktop automatically and prints exact selectors and measured violations.", "スマホ・PC 両幅で実際に開いて計測し、崩れた箇所と原因をそのまま報告します。"),
           ),
         ],
         [
-          t("Dark mode & contrast", "配色・ダークモード事故"),
+          t("Dark mode contrast", "明暗コントラスト事故"),
           comparePair(
-            t("Before · Ad-hoc colors", "Before · 色を都度ベタ書き"),
-            t("Unreadable text creeps in across themes", "薄いグレーやダーク切替で文字が消える"),
-            `<p class="text-gray-400 bg-gray-200">\n  ${t("Workspace settings", "ワークスペース設定")}\n</p>\n<!-- ${t("Contrast ratio ~2.1:1 (below WCAG 4.5:1)", "コントラスト比 約 2.1:1 で WCAG 基準未満")} -->`,
-            t("Manual color review never scales.", "目視の配色チェックは必ず漏れる。"),
-            t("Every new screen risks broken dark-mode contrast.", "ページや状態が増えるほど読めない組み合わせが混入します。"),
-            t("After · Audited tokens", "After · トークン契約 ＋ 全件検査"),
-            t("382 light & dark pairs checked at build time", "明暗 382 パターンをビルド時に全件保証"),
-            `.k-card {\n  background: var(--kiku-surface-card);\n  color: var(--kiku-ink-primary);\n}\n/* ${t("Normal >= 4.5:1, primary >= 7:1 in both themes", "通常文字 4.5:1 以上・本文 7:1 以上を明暗ともに保証")} */`,
-            t("Try the Dark button in the header now.", "右上の「ダーク」ボタンを今すぐ押してみてください。"),
-            t("Every card, badge, and link stays crisp in both themes.", "どのパーツも明暗両方でくっきり読める状態を保ちます。"),
+            t("Before · Ad-hoc palette classes", "Before · 都度カラー指定"),
+            t("Low-contrast combinations slip in over time", "ダーク切替や薄いグレーで読めない箇所が混入"),
+            `<p class="text-gray-400 bg-gray-200">\n  ${t("Workspace settings", "ワークスペース設定")}\n</p>\n<!-- ${t("Contrast ~2.1:1 (fails WCAG 4.5:1)", "コントラスト比 約 2.1:1 で基準未満")} -->`,
+            t("Checking light and dark contrast by eye breaks down as soon as a product grows past a few pages.", "画面や状態が増えるほど、ライト・ダーク両方の視認性を目視だけで守り切るのは困難です。"),
+            t("After · Semantic token contract", "After · 契約トークン ＋ 全件検査"),
+            t("382 light & dark combinations audited", "明暗 382 通りをビルド時に全件自動チェック"),
+            `.k-card {\n  background: var(--kiku-surface-card);\n  color: var(--kiku-ink-primary);\n}`,
+            t("Switch Dark/Light in the header right now—every surface, ink, and border stays readable.", "右上の「ダーク」ボタンで今すぐ切り替えられます。どのパーツも基準値を下回りません。"),
           ),
         ],
         [
-          t("AI CSS drift", "AI 実装のスタイル崩れ"),
+          t("AI CSS drift", "AI のスタイル逸脱"),
           comparePair(
-            t("Before · Unconstrained AI", "Before · AI にそのまま任せる"),
-            t("Arbitrary spacing, colors, and z-index pile up", "AI のたびに独自の色・余白・z-index が増殖"),
-            `<div class="z-[9999] bg-[#f7f7f7] p-[13px]">\n  ${t("Every prompt invents a new style", "プロンプトごとにバラバラな指定が増える")}\n</div>`,
-            t("Fast edits, drifting UI.", "生成は速いが、数日で統一感が崩れる。"),
-            t("Without a machine-checked contract, AI invents one-off utilities.", "ルールが機械検査できないとデザインシステムが形骸化します。"),
-            t("After · Contract + MCP", "After · 契約 ＋ MCP でガード"),
-            t("Coexist with Tailwind v4 and enforce via MCP", "既存 Tailwind と共存し、逸脱だけ自動ブロック"),
-            `// vite.config.ts\nkikuVitePlugin({ backend: "tailwind-v4", scope: ".kiku-pilot" })\n// ${t("Plus stdio MCP server so AI self-checks before finishing", "MCP 経由で AI 自身が修正前にチェックを実行")}`,
-            t("Zero rewrite, zero global CSS leak.", "書き直し不要・既存 CSS のハッシュ変化ゼロ。"),
-            t("Start in one scoped container and expand safely.", "試験エリアから段階導入できます。"),
+            t("Before · Unconstrained AI edits", "Before · ルールなしの AI 実装"),
+            t("One-off hex colors and z-[9999] pile up", "プロンプトのたびに独自値や z-[9999] が増殖"),
+            `<div class="z-[9999] bg-[#f7f7f7] p-[13px]">\n  ${t("New ad-hoc styles every turn", "毎回ちがう色・余白が混ざる")}\n</div>`,
+            t("AI writes UI quickly, but without a machine-checked contract your design system erodes within days.", "AI は速い反面、機械的に縛る契約がないと数日で全体の統一感が崩れてしまいます。"),
+            t("After · Contract + Vite + MCP", "After · 契約 ＋ Vite ＋ MCP"),
+            t("Guard Tailwind today, migrate off it over time", "今は Tailwind と共存、将来は完全移行へ"),
+            `kikuVitePlugin({ backend: "tailwind-v4", scope: ".kiku-pilot" })\n// ${t("Plus stdio MCP server so AI checks before finishing", "MCP 経由で AI 自身が変更前に契約チェック")}`,
+            t("Existing app.css stays byte-identical while new areas adopt contract-verified components.", "既存の app.css は 1 バイトも壊さず、新しい領域から段階的に契約 UI へ移行できます。"),
           ),
         ],
       ];
 
       const compareMd = [
-        t("- **Conflicting classes**: Plain Tailwind lets `block flex gap-4` pass silently; `kiku check` catches conflicting display and inert CSS.", "- **衝突・効かない CSS**: 既存 Tailwind では `block flex gap-4` が黙って通過。`kiku check` が衝突・無効 CSS を検出。"),
-        t("- **Opened UI breaks**: Screenshots miss opened modals; `kiku verify` clicks interactive controls in Chromium without hand-written tests.", "- **開くと壊れる UI**: スクショでは見えないモーダル崩れを `kiku verify` が実ブラウザ操作で自動検出。"),
-        t("- **Dark mode & contrast**: Ad-hoc hex/gray values fail contrast; Kiku Reference audits 382 light/dark pairs at build time.", "- **配色・ダークモード事故**: ベタ書き配色の読めない事故を、トークン契約と明暗 382 パターン検査で防止。"),
-        t("- **AI CSS drift**: Unconstrained AI adds arbitrary styles; kiku shares contracts over CLI & MCP while coexisting with Tailwind v4.", "- **AI 実装のスタイル崩れ**: 既存 Tailwind v4 と共存しながら、契約と MCP でルール逸脱を自動ガード。"),
+        t("- **Conflicting CSS**: Plain Tailwind lets `block flex gap-4` pass silently; `kiku check` catches conflicting display and inert CSS.", "- **衝突・効かない CSS**: 既存 Tailwind では `block flex gap-4` が通過。`kiku check` が衝突・無効指定を検出。"),
+        t("- **Opened UI breaks**: Screenshots miss opened modals; `kiku verify` clicks interactive controls in Chromium without hand-written tests.", "- **開くと壊れる UI**: スクショでは見えないモーダル崩れを `kiku verify` が実ブラウザ操作で検出。"),
+        t("- **Dark mode contrast**: Ad-hoc colors fail contrast; Kiku Reference audits 382 light/dark pairs at build time.", "- **明暗コントラスト事故**: ベタ書き配色の事故を、トークン契約と明暗 382 通り検査で防止。"),
+        t("- **AI CSS drift**: Unconstrained AI adds arbitrary styles; kiku shares contracts over CLI & MCP while coexisting with Tailwind v4.", "- **AI のスタイル逸脱**: 既存 Tailwind v4 と共存しながら、契約と MCP で逸脱を自動防止。"),
       ].join("\n");
 
-      const liveDemoHtml = `<div class="compare-grid">
-        <article class="${card("default")} stack stack-tight">
-          <div class="card-head">
-            <span class="k-badge k-badge--tone-danger">${t("Broken UI", "壊れた UI の例")}</span>
-            <span class="step-index">7 ERRORS</span>
-          </div>
-          <h3>${t("Clean screenshot. Broken modal.", "押す前は綺麗。開くと 3 箇所が壊れる")}</h3>
-          <p><strong>${t("Click the button inside.", "中のボタンを押してみてください。")}</strong> <span class="muted">${t("It clips off narrow screens, fails contrast, and lets Tab escape.", "狭い画面ではみ出し、文字が薄く、Tab キーが外へ抜けます。")}</span></p>
-          <iframe src="/demo-broken.html" loading="lazy" title="${t("Intentionally broken dialog demo", "意図的に壊したダイアログのデモ")}"></iframe>
-        </article>
-        <article class="${card("raised")} stack stack-tight">
-          <div class="card-head">
-            <span class="k-badge k-badge--tone-success">${t("Protected with kiku", "kiku で守った UI")}</span>
-            <span class="step-index">0 ERRORS</span>
-          </div>
-          <h3>${t("Same interaction. Built to hold.", "同じ操作を kiku で組むと")}</h3>
-          <p><strong>${t("Try click, Tab, and Escape.", "クリック・Tab・Esc で触ってみてください。")}</strong> <span class="muted">${t("Stays inside viewport, keeps crisp contrast, and returns focus cleanly.", "画面内に収まり、高コントラストで、閉じた後フォーカスも戻ります。")}</span></p>
-          <div>
-            ${dialog("fixed-demo", t("Open verified modal", "守られたモーダルを開く"), t("Close", "閉じる"),
-              `<p>${t("This native modal stays inside mobile and desktop viewports, passes light/dark contrast, traps Tab cleanly, and restores focus on Escape.", "このモーダルはスマホ・PC どちらでもはみ出さず、明暗コントラストを満たし、Tab を内部に留めて Esc で元のボタンへフォーカスを戻します。")}</p>
-               <p><a href="${routePath("reference", lang)}">${t("See all 11 verified components", "全 11 パーツを見る")}</a></p>`).trim()}
-          </div>
-          ${tabs("live-mini", t("What kiku verified here", "この UI で検証されていること"), [
-            [t("No overflow", "はみ出し防止"), t("Checked at 375px mobile and 1280px desktop. Zero horizontal clipping.", "スマホ (375px) と PC (1280px) の両方で、はみ出しゼロを実ブラウザ確認済み。")],
-            [t("WCAG contrast", "見やすい配色"), t("Every text, border, and button passes WCAG contrast in both light and dark modes.", "文字・枠線・ボタンのすべてがライト／ダーク両方で WCAG 基準をクリア。")],
-            [t("Keyboard ready", "キーボード対応"), t("Arrow keys switch tabs, Home/End jump to ends, Escape restores focus.", "左右キー・Home・End でタブ移動でき、モーダルも Esc で元の位置へ戻ります。")],
-          ]).trim()}
-        </article>
+      const workbenchHtml = `<div class="stage-band stack blueprint-target">
+        <div class="compare-grid">
+          <article class="${card("default")} stack stack-tight">
+            <div class="card-head">
+              <span class="diff-label">${t("PLAIN CSS FAILURE", "壊れた既存 CSS の例")}</span>
+              <span class="k-badge k-badge--tone-danger">7 ERRORS</span>
+            </div>
+            <h3>${t("Clean screenshot. Broken when opened.", "閉じた画面は綺麗。開くと 3 箇所が壊れる")}</h3>
+            <p class="muted">${t("Press the button inside: the opened modal clips on mobile, loses contrast, and lets Tab escape.", "中のボタンを押すと、狭い画面ではみ出し・低コントラスト・Tab 抜けが同時に起きます。")}</p>
+            <iframe src="/demo-broken.html" loading="lazy" title="${t("Intentionally broken dialog demo", "意図的に壊したダイアログのデモ")}"></iframe>
+          </article>
+
+          <article class="${card("raised")} stack stack-tight">
+            <div class="card-head">
+              <span class="diff-label">${t("ZERO-TAILWIND KIKU UI", "Tailwind ゼロの実動 UI")}</span>
+              <span class="k-badge k-badge--tone-success">0 ERRORS</span>
+            </div>
+            <h3>${t("Modal, keyboard tabs, and menu—zero framework", "モーダル・タブ・メニューがすべて素の契約 CSS で動く")}</h3>
+            <p class="muted">${t("Every control below runs on Kiku Reference tokens + 140 lines of vanilla JS. Try click, Arrow keys, Tab, and Escape.", "下のパーツはすべて Tailwind も React も使わず、トークン CSS と約 140 行の標準 JS だけで動作します。")}</p>
+            <div class="cluster">
+              ${dialog("fixed-demo", t("Open verified modal", "守られたモーダルを開く"), t("Close", "閉じる"),
+                `<p>${t("Stays inside 375px and 1280px viewports, passes light/dark contrast, traps Tab cleanly, and restores focus to its opener on Escape.", "スマホ・PC 両幅に収まり、明暗コントラストを満たし、Tab を内部に留めて Esc で元のボタンへフォーカスを戻します。")}</p>
+                 <p><a href="${routePath("reference", lang)}">${t("Inspect all 11 components", "全 11 パーツとトークンを見る")}</a></p>`).trim()}
+              <a class="k-nav-link" href="${routePath("reference", lang)}">${t("All 11 components (MIT) →", "全 11 パーツを見る →")}</a>
+            </div>
+            ${tabs("live-mini", t("Zero-Tailwind interaction guarantees", "この UI が満たしている検査項目"), [
+              [t("Layout & clipping", "はみ出し防止"), t("Verified at 375×812 mobile and 1280×800 desktop. Zero clipped dialogs or overlapping targets.", "375×812 と 1280×800 の両方で、はみ出し・要素の重なり・タップ領域不足ゼロを自動検証済み。")],
+              [t("Contrast 382/382", "明暗 382 配色"), t("Normal text >= 4.5:1, primary text >= 7:1, focus ring >= 3:1 across light and dark themes.", "通常文字 4.5:1・本文 7:1・フォーカス枠 3:1 以上をライト／ダーク両方でビルド時全件検査。")],
+              [t("Keyboard contract", "キーボード契約"), t("Arrow keys move tabs and menus, Home/End jump to edges, Escape closes overlays and restores focus.", "矢印キー・Home・End でタブやメニューを操作でき、Esc で閉じた後もフォーカスが迷子になりません。")],
+            ]).trim()}
+          </article>
+        </div>
+        ${disclosure(t("Inspect the build-time kiku verify JSON from the broken modal", "左の壊れたデモを kiku verify で検査した生 JSON を開く"), code(esc(demoJson)))}
+        <div class="cluster">${href(t("Download full demo report (JSON)", "デモの全検査結果 (JSON)"), "/report/demo.json")} ${href(t("Site self-audit report", "このサイトの自己検証レポート"), routePath("report", lang))}</div>
       </div>`;
 
-      const dsMiniHtml = `<div class="compare-grid">
-        <div class="stack">
-          <div class="cluster">
-            <button type="button" class="${button("primary")}">${t("Primary", "メイン操作")}</button>
-            <button type="button" class="${button("secondary")}">${t("Secondary", "サブ操作")}</button>
-            <button type="button" class="${button("ghost")}">${t("Ghost", "控えめ")}</button>
-            <button type="button" class="${button("danger")}" disabled>${t("Disabled", "無効")}</button>
+      const meters = [
+        [t("Static CSS bug detection & live Chromium oracle", "コード検査 ＆ 実ブラウザ自動検証"), "100%", "bar-fill--100", t("Shipped in v0.1", "v0.1 実装済み")],
+        [t("Zero-Tailwind semantic design system roles", "Tailwind 不使用の標準 UI ロール"), "11 / 20", "bar-fill--55", t("11 shipped (382 contrast pass) → 20 core roles by v1.0", "11 ロール公開済 → v1.0 で 20 ロールへ拡充")],
+        [t("Interactive WAI-ARIA state-machine primitives", "複合インタラクション状態機械"), "45%", "bar-fill--45", t("Tabs, Dialog, Menu, Switch, Disclosure → +Combobox/Popover/Toast/Drawer", "Tabs/Dialog/Menu/Switch 実装済 → Combobox/Drawer 等を順次追加")],
+        [t("Tailwind v4 utility coverage in kiku-native", "kiku-native の Tailwind v4 互換率"), `${earlier.native.ceiling}% (${earlier.native.supported}/${earlier.native.total})`, "bar-fill--28", t("Measured on sakimyto.com → Target 95%+ in v0.6", "sakimyto.com 実測値 → v0.6 で 95%+ 計画")],
+      ] as const;
+
+      const phases = [
+        [
+          "v0.1",
+          t("NOW · LIVE", "現在 · 公開中"),
+          true,
+          t("Coexist & Verify", "既存 Tailwind と共存・自動検証"),
+          t(`Zero-config static checker, Chromium state oracle, Vite scoped coexistence, and MIT Kiku Reference (11 roles; ${earlier.native.ceiling}% native Tailwind utility coverage measured).`, `設定なしの静的検査、実ブラウザ自動検証、Vite 隔離共存、MIT 参照システム 11 ロール（kiku-native 互換 ${earlier.native.ceiling}% 実測）。`),
+        ],
+        [
+          "v0.3",
+          t("PLANNED", "計画 · 次期"),
+          false,
+          t("Full Interaction Primitives", "実戦インタラクション標準同梱"),
+          t("Add Popover, Combobox, Toast, Drawer, and CSS @starting-style transitions with built-in keyboard contracts—removing hand-rolled UI state glue.", "Popover・Combobox・Toast・Drawer と @starting-style アニメーションを状態機械つきで標準化し、手書き状態 CSS を不要に。"),
+        ],
+        [
+          "v0.6",
+          t("PLANNED", "計画 · 中期"),
+          false,
+          t("95%+ Native Parity & Migration CLI", "ネイティブ互換 95%+ ＆ 脱却診断"),
+          t("Container queries, Subgrid, Anchor Positioning, and a deterministic migration audit showing which routes can drop Tailwind safely.", "Container Queries・Subgrid・Anchor Positioning を完全生成し、どの画面から Tailwind を外せるか示す移行診断を提供。"),
+        ],
+        [
+          "v1.0",
+          t("TARGET", "到達点"),
+          false,
+          t("Zero-Tailwind Contract UI", "Tailwind なしで完結する契約 UI"),
+          t("Replace utility CSS completely when desired: one kiku.contract.ts owns tokens, responsive layout, interactions, and live verification.", "望むなら Tailwind を完全に剥がせる状態へ。1 つの kiku.contract.ts がトークン・レイアウト・状態・検証を一貫管理。"),
+        ],
+      ] as const;
+
+      const roadmapHtml = `<div class="stack blueprint-target">
+        <div class="chart-frame">
+          <div class="card-head">
+            <h3>${t("Measured today (v0.1) vs. Zero-Tailwind target (v1.0)", "現在地 (v0.1 実測) と脱 Tailwind 到達点 (v1.0 計画)")}</h3>
+            <span class="mono-meta">${t("Honest baseline · Planned milestones", "実測値と計画値を明確に分離")}</span>
           </div>
-          <div class="cluster">
-            <span class="k-badge k-badge--tone-info">${t("Info", "情報")}</span>
-            <span class="k-badge k-badge--tone-success">${t("Passed", "合格")}</span>
-            <span class="k-badge k-badge--tone-warning">${t("Check", "注意")}</span>
-            <span class="k-badge k-badge--tone-danger">${t("Error", "エラー")}</span>
-          </div>
-          <div class="stack stack-tight">
-            <label for="lp-sample-input"><strong>${t("Token-styled input", "そのまま入力できるフォーム欄")}</strong></label>
-            <input id="lp-sample-input" type="search" class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" placeholder="${t("Search components or tokens…", "パーツやトークンを検索…")}" />
-          </div>
+          <ul class="meter-list">
+            ${meters.map(([name, pct, cls, note]) => `<li class="meter-row">
+              <div class="meter-head"><strong>${esc(name)}</strong><span class="mono-meta">${esc(pct)}</span></div>
+              <div class="bar-track" aria-hidden="true"><div class="bar-fill ${cls}"></div></div>
+              <span class="mono-meta">${esc(note)}</span>
+            </li>`).join("")}
+          </ul>
         </div>
-        <div class="stack">
-          <div class="swatch-grid">
-            <div class="swatch swatch-canvas"><strong>Canvas</strong><span>surface.canvas</span></div>
-            <div class="swatch swatch-card"><strong>Card</strong><span>surface.card</span></div>
-            <div class="swatch swatch-sunken"><strong>Sunken</strong><span>surface.sunken</span></div>
-            <div class="swatch swatch-accent"><strong>Accent</strong><span>surface.accent</span></div>
-          </div>
-          <aside class="k-callout k-callout--tone-success stack stack-tight">
-            <strong>${t("Self-verified before every deploy", "公開前に全 14 ページを自動検証")}</strong>
-            <p>${t("Zero raw hex colors, zero inline styles, 382/382 WCAG contrast checks passed.", "生カラーコード 0・インライン style 0・明暗 382 通りのコントラスト全合格。")}</p>
-          </aside>
-          <div class="hero-actions">
-            <a class="${button("primary")} btn-link" href="${routePath("reference", lang)}">${t("Explore all 11 components", "全 11 パーツと MIT スターター")}</a>
-            <a class="${button("secondary")} btn-link" href="${routePath("report", lang)}">${t("Self-audit report", "自己検証レポート")}</a>
-          </div>
+        <div class="roadmap-grid">
+          ${phases.map(([ver, state, now, heading, body]) => `<article class="roadmap-phase${now ? " roadmap-phase--now" : ""}">
+            <div class="card-head">
+              <strong class="eyebrow">${esc(ver)}</strong>
+              <span class="k-badge ${now ? "k-badge--tone-success" : "k-badge--tone-neutral"}">${esc(state)}</span>
+            </div>
+            <h3>${esc(heading)}</h3>
+            <p class="muted">${esc(body)}</p>
+          </article>`).join("")}
         </div>
       </div>`;
+
+      const roadmapMd = [
+        ...meters.map(([n, pct, , note]) => `- **${n}**: ${pct} (${note})`),
+        "",
+        ...phases.map(([ver, state, , h, b]) => `- **${ver} [${state}] ${h}**: ${b}`),
+      ].join("\n");
 
       const metrics = [
-        ["STATIC CHECK", `${latest.static.before} → ${latest.static.afterDiscovery}`, t("Real bugs isolated", "実バグ 2 件を特定"), t("Removed noise across 474 production files on sakimyto.com—then fixed both to reach 0.", "本番 474 ファイル（sakimyto.com）のノイズを除去し、修正後に指摘ゼロを達成。")],
-        ["LIVE BROWSER", `${latest.live.beforeRange} → ${latest.live.after}`, t(`${latest.live.routes} live routes probed`, `本番 ${latest.live.routes} ページを検証`), t("Drastically cut live errors across real pages (partial run reason reported transparently).", "実サイトのライブエラーを大幅削減（未完了理由も隠さず記録）。")],
-        ["BENCHMARK", `${benchmarks.detection.found} / ${benchmarks.detection.total}`, t(`${benchmarks.detection.falsePositives} false positives`, `誤検出 ${benchmarks.detection.falsePositives} 件`), t(`Detected all ${benchmarks.detection.total} seeded UI defects on the benchmark suite.`, `テスト用の UI 不具合 ${benchmarks.detection.total} 件をすべて正確に検出。`)],
+        [t("Static check (474 prod files)", "静的検査（本番 474 ファイル）"), `${latest.static.before} → ${latest.static.afterDiscovery}`, t("Removed noise on sakimyto.com to isolate 2 real bugs—then fixed both to reach 0.", "sakimyto.com のノイズを除去し、実バグ 2 件を特定・修正して 0 件へ。")],
+        [t(`Live verify (${latest.live.routes} routes)`, `実ブラウザ検証（本番 ${latest.live.routes} ページ）`), `${latest.live.beforeRange} → ${latest.live.after}`, t("Cut live errors dramatically on production routes (partial timeout reported openly).", "実サイトのライブエラーを大幅削減（未完了理由もそのまま公開）。")],
+        [t("Seeded defect benchmark", "ベンチマーク検出率"), `${benchmarks.detection.found} / ${benchmarks.detection.total}`, t(`Caught all ${benchmarks.detection.total} UI defects with ${benchmarks.detection.falsePositives} false positives on healthy controls.`, `既知の UI 不具合 ${benchmarks.detection.total} 件を誤検出 ${benchmarks.detection.falsePositives} 件で全検出。`)],
       ] as const;
 
       const quickSteps = [
-        ["01", t("Clone & build", "取得してビルド"), t("Grab the GitHub repo and build once with Bun.", "GitHub からクローンし、Bun で 1 回ビルド。")],
-        ["02", t("Check your source", "コードのバグを検査"), t("Run kiku check src to spot conflicting or inert CSS.", "kiku check src で衝突・無効クラスを即抽出。")],
-        ["03", t("Verify opened states", "実ブラウザで開いて検査"), t("Point kiku verify at localhost—no E2E test needed.", "ローカル URL を渡すだけで自動クリック検証。")],
+        ["01", t("Clone & build", "取得してビルド"), t("Clone from GitHub and build once with Bun.", "GitHub からクローンし、Bun で一度ビルドします。")],
+        ["02", t("Check your source", "コードのバグを検査"), t("Run kiku check src—no contract file needed.", "設定ファイルなしで kiku check src を実行。")],
+        ["03", t("Verify opened UI", "実ブラウザで開いて検査"), t("Point kiku verify at localhost to probe modals, tabs, and contrast.", "ローカル URL を渡すだけでモーダルや配色を自動検査。")],
       ] as const;
 
       const quickHtml = `<div class="compare-grid">
         <div class="stack">
           <ol class="step-list">
-            ${quickSteps.map(([n, h, b]) => `<li class="step-item"><span class="k-badge k-badge--tone-accent">${esc(n)}</span><div class="stack stack-tight"><strong>${esc(h)}</strong><span class="muted">${esc(b)}</span></div></li>`).join("")}
+            ${quickSteps.map(([n, h, b]) => `<li class="step-item"><span class="eyebrow">${esc(n)}</span><div class="stack stack-tight"><strong>${esc(h)}</strong><span class="muted">${esc(b)}</span></div></li>`).join("")}
           </ol>
           <p class="muted">${esc(install)}</p>
           <div class="hero-actions">
-            ${dialog("quickstart-dialog", t("Open setup notes", "導入メモを見る"), t("Close", "閉じる"),
+            ${dialog("quickstart-dialog", t("Open setup notes", "導入メモを開く"), t("Close", "閉じる"),
               `<p>${t("Clone and build the GitHub repo, run kiku check on your src folder, then point kiku verify at your local dev server.", "GitHub からビルドしたら、まず kiku check src でコードのバグを確認し、次にローカルサーバーへ kiku verify を当ててください。")}</p>
                <p><a href="${routePath("docs", lang)}">${t("Read the full practical guide", "詳しい使い方ガイドを開く")}</a></p>`).trim()}
             <a class="${button("secondary")} btn-link" href="${REPO}">GitHub</a>
-            <a class="${button("ghost")} btn-link" href="${routePath("docs", lang)}">${t("Full docs", "使い方ガイド")}</a>
+            <a class="${button("ghost")} btn-link" href="${routePath("docs", lang)}">${t("Docs", "使い方ガイド")}</a>
           </div>
         </div>
         <div class="stack stack-tight">
-          <div class="card-head"><span class="step-index">TERMINAL · QUICKSTART</span><span class="k-badge k-badge--tone-neutral">CLI</span></div>
+          <span class="mono-meta">TERMINAL · QUICKSTART</span>
           ${code(noHexEsc(githubInstall + "\n\n" + quickstart))}
         </div>
       </div>`;
@@ -339,34 +355,31 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         heroHtml,
         lead: custom(leadHtml, leadMd),
         sections: [
-          lp("compare", "01 / BEFORE → AFTER",
-            t("Plain CSS vs. kiku: fix 4 everyday UI traps", "既存 CSS の落とし穴を、kiku で塞ぐ。"),
-            t("Keep Tailwind and your components. Switch tabs below to compare plain CSS vs. kiku.", "Tailwind も既存コンポーネントもそのまま。タブで違いを比べてみてください。"),
+          lp("compare",
+            t("Plain CSS vs. kiku", "既存 CSS だけだとこう → kiku ならこう"),
+            t("Keep Tailwind today. Compare what slips past plain CSS with what kiku catches.", "既存 CSS が見落としやすい 4 つの罠を、タブで比較できます。"),
             custom(tabs("compare", t("Plain CSS vs. kiku comparisons", "既存 CSS と kiku の比較"), compareEntries), compareMd)),
-          lp("live-demo", "02 / LIVE DEMO",
-            t("Try it live: broken UI vs. kiku-verified UI", "触って比べる：壊れる UI vs 守られた UI"),
-            t("Open both modals side by side and test layout, contrast, Tab, and Escape yourself.", "左右のモーダルを開いて、はみ出し・配色・Tab・Esc の違いを体感できます。"),
-            custom(liveDemoHtml, `[${t("Open the deliberately broken demo", "壊れたデモを開く")}](/demo-broken.html)`),
-            custom(disclosure(t("Inspect the build-time kiku verify JSON from the broken demo", "左の壊れたデモを kiku verify で検査した JSON を見る"), code(esc(demoJson))), pre(demoJson, "json").md),
-            link(t("Download full demo verification JSON", "デモの全検査結果 (JSON)"), "/report/demo.json")),
-          lp("design-system", "03 / DESIGN SYSTEM",
-            t("Powered by its own MIT open-source design system", "このサイト自体が、MIT デザインシステム。"),
-            t("Kiku Reference ships 11 accessible components and 382 audited light/dark pairs—zero Tailwind, copy-ready without npm.", "Tailwind 不使用で全 11 パーツ・明暗 382 配色を検証済み。npm なしでもそのままコピーして使えます。"),
-            custom(dsMiniHtml, t("Includes 11 accessible roles (button, nav-link, badge, card, callout, input, table, code-block, tabs, dialog, disclosure) verified in light and dark themes.", "11 種類のアクセシブルなパーツ（button、nav-link、badge、card、callout、input、table、code-block、tabs、dialog、disclosure）を明暗両テーマで検証済み。"))),
-          lp("proof", "04 / REAL-WORLD PROOF",
-            t("Measured on a real production site", "本番サイトでの実測結果。"),
-            t("Not just synthetic demos—hardened directly against production Tailwind code on sakimyto.com.", "サンプルだけでなく、本番運用の Tailwind サイト sakimyto.com で検証・改善しました。"),
-            custom(`<div class="grid">${metrics.map(([kicker, val, heading, desc]) => `<article class="${card("default")} stack stack-tight">
-              <span class="section-kicker">${esc(kicker)}</span>
+          lp("workbench",
+            t("Zero-Tailwind interaction lab", "Tailwind ゼロでここまで動く：実動インタラクション"),
+            t("Compare a broken plain-CSS modal against components built strictly with Kiku Reference.", "壊れた既存 CSS モーダルと、Tailwind 不使用の kiku パーツを触り比べられます。"),
+            custom(workbenchHtml, `[${t("Open the deliberately broken demo", "壊れたデモを開く")}](/demo-broken.html)\n\n${pre(demoJson, "json").md}`)),
+          lp("roadmap",
+            t("Roadmap: from Tailwind coexistence to zero-Tailwind UI", "将来計画：Tailwind 共存から、完全に剥がせる UI 基盤へ"),
+            t(`Today kiku-native covers ${earlier.native.ceiling}% of measured Tailwind v4 utilities. Here is the staged plan toward full replacement.`, `いまは Tailwind v4 と共存（kiku-native 互換 ${earlier.native.ceiling}% 実測）。段階的に Tailwind を外せる計画を公開しています。`),
+            custom(roadmapHtml, roadmapMd)),
+          lp("proof",
+            t("Measured on production sakimyto.com", "本番サイトでの実測"),
+            t("Every figure below comes from real production scans and bounded benchmarks—no synthetic hype.", "サンプルだけでなく、本番運用の Tailwind サイト sakimyto.com で実測した数値です。"),
+            custom(`<div class="ledger-grid blueprint-target">${metrics.map(([labelText, val, desc]) => `<div class="ledger-cell">
+              <span class="mono-meta">${esc(labelText)}</span>
               <strong class="metric-value">${esc(val)}</strong>
-              <h3>${esc(heading)}</h3>
               <p class="muted">${esc(desc)}</p>
-            </article>`).join("")}</div>`,
-              metrics.map(([, n, h, l]) => `- **${n} (${h})** — ${l}`).join("\n")),
+            </div>`).join("")}</div>`,
+              metrics.map(([h, n, l]) => `- **${n} (${h})** — ${l}`).join("\n")),
             custom(`<div class="cluster">${href(t("Read the sakimyto.com case study", "sakimyto.com 導入事例を読む"), routePath("case", lang))} ${href(t("Benchmark data (JSON)", "ベンチマークデータ (JSON)"), "/data/benchmarks.json")}</div>`,
               `[${t("Read the sakimyto.com case study", "sakimyto.com 導入事例を読む")}](${ORIGIN}${routePath("case", lang)}) · [${t("Benchmark data (JSON)", "ベンチマークデータ (JSON)")}](${ORIGIN}/data/benchmarks.json)`)),
-          lp("quickstart", "05 / QUICKSTART",
-            t("Try kiku in 30 seconds", "30 秒で試す。"),
+          lp("quickstart",
+            t("Try kiku in 30 seconds", "30 秒で試す"),
             t("Run static checks on your repo right now—zero config file required.", "設定ファイルなし。手元のリポジトリで今すぐ試せます。"),
             custom(quickHtml, pre(githubInstall + "\n\n" + quickstart).md + "\n\n" + install),
             custom(disclosure(t("What kiku does NOT do (honest limits)", "kiku がやらないこと（前提と限界）"), `<p>${esc(limits)}</p>`), limits)),
@@ -491,9 +504,9 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
     case "faq": {
       const faq: [string, string][] = [
         [t("What is kiku in one sentence?", "kiku をひとことで言うと何ですか？"),
-          t("A tool that catches CSS bugs in source and verifies opened UI states (dialogs, tabs, contrast, focus) in a real browser—without writing E2E tests.", "既存の CSS / Tailwind を活かしたまま、コードの記述ミスと「開くと壊れる UI」をテストなしで自動チェックするツールです。")],
-        [t("Do I have to replace Tailwind?", "Tailwind を置き換える必要がありますか？"),
-          t("No. Keep Tailwind v4 and add kiku alongside it. You can scope contract CSS to a pilot area with the Vite plugin.", "いいえ。Tailwind v4 はそのまま使えます。Vite プラグインの scope 指定で、一部エリアから安全に併用できます。")],
+          t("A tool that catches CSS bugs in source and verifies opened UI states (dialogs, tabs, menus, contrast, focus) in a real browser—without writing E2E tests.", "既存の CSS / Tailwind を活かしたまま、コードの記述ミスと「開くと壊れる UI」をテストなしで自動チェックし、将来は脱 Tailwind の契約 UI 基盤にもなるツールです。")],
+        [t("Can kiku replace Tailwind right now?", "今すぐ Tailwind を完全に置き換えられますか？"),
+          t(`Not yet for existing complex apps (kiku-native currently covers ${earlier.native.ceiling}% of measured Tailwind v4 utilities). Keep Tailwind v4 alongside kiku in v0.1, or use Kiku Reference for zero-Tailwind static sites; full migration tooling is planned through v0.6–v1.0.`, `既存の複雑なアプリではまだ共存が前提です（現在の kiku-native 互換率は ${earlier.native.ceiling}% 実測）。新規の静的サイトなら Kiku Reference で Tailwind ゼロ構築が可能で、既存アプリからの脱却ツールは v0.6〜v1.0 で段階整備する計画です。`)],
         [t("Is a clean report an accessibility guarantee?", "エラー 0 件ならアクセシビリティは完璧と言えますか？"), limits],
         [t("What does a partial verify report mean?", "verify の結果にある partial とは何ですか？"),
           t("The run hit its time budget before finishing every recognized check. Inspect partialReasons and rerun with a larger --budget. Confirmed errors still exit with code 1.", "制限時間内にすべての操作を回りきれなかった印です。partialReasons で理由を確認し、必要なら --budget を増やして再実行してください。確定エラーがあれば終了コード 1 になります。")],
@@ -502,7 +515,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         [t("Where can I get kiku?", "どこから入手できますか？"), install],
       ];
       return { ...summary(t("FAQ", "よくある質問"),
-        t("Plain answers about what kiku is, Tailwind coexistence, limits, installation, and benchmarks.", "kiku でできること・Tailwind との併用・限界・入手方法・ベンチマークについてのよくある質問です。"), "kiku",
+        t("Plain answers about what kiku is, Tailwind coexistence and exit roadmap, limits, installation, and benchmarks.", "kiku でできること・Tailwind との共存と将来計画・限界・入手方法・ベンチマークについてのよくある質問です。"), "kiku",
         ...faq.map(([question, answer]) => s(question, p(answer))), s(t("Evidence", "関連データ"), link(t("Benchmarks and reproduction commands", "ベンチマークと再現コマンド"), "/data/benchmarks.json"),
           link(t("sakimyto.com case study", "sakimyto.com 導入事例"), routePath("case", lang)))), faq };
     }
@@ -514,8 +527,8 @@ export function renderBody(value: Content): string {
   const header = value.heroHtml
     ? `${value.heroHtml}${value.lead?.html ?? ""}`
     : `<header class="stack"><p class="eyebrow">${esc(value.eyebrow)}</p><h1>${esc(value.title)}</h1><p class="lede">${esc(value.description)}</p>${value.lead?.html ?? ""}</header>`;
-  return header + value.sections.map(({ id, kicker, title, subtitle, blocks }) =>
-    `<section${id ? ` id="${esc(id)}"` : ""} class="stack lp-section"><div class="section-head">${kicker ? `<span class="section-kicker">${esc(kicker)}</span>` : ""}<h2>${esc(title)}</h2>${subtitle ? `<p class="lede">${esc(subtitle)}</p>` : ""}</div>${blocks.map((b) => b.html).join("\n")}</section>`).join("\n");
+  return header + value.sections.map(({ id, title, subtitle, blocks }) =>
+    `<section${id ? ` id="${esc(id)}"` : ""} class="stack lp-section blueprint-target"><div class="section-head"><h2>${esc(title)}</h2>${subtitle ? `<p class="lede">${esc(subtitle)}</p>` : ""}</div>${blocks.map((b) => b.html).join("\n")}</section>`).join("\n");
 }
 export function renderMarkdown(value: Content, path: string): string {
   return [`# ${value.title}`, `Source: ${ORIGIN}${path}`, value.description, value.lead?.md,
