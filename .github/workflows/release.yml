@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 jobs:
@@ -22,20 +22,22 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
+
+      - name: Resolve release version
+        id: version
+        run: |
+          VERSION=$(node --input-type=module -e 'import { readFileSync } from "node:fs"; console.log(JSON.parse(readFileSync("package.json", "utf8")).version);')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Verify tag matches the package version
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          node --input-type=module -e '
-            import assert from "node:assert/strict";
-            import { readFileSync } from "node:fs";
-            const { version } = JSON.parse(readFileSync("package.json", "utf8"));
-            assert.equal(process.env.RELEASE_TAG, "v" + version);
-          '
+          EXPECTED_TAG: ${{ steps.version.outputs.tag }}
+        run: test "$RELEASE_TAG" = "$EXPECTED_TAG"
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -45,6 +47,9 @@ jobs:
 
       - name: Build, typecheck, test, and verify benchmarks
         run: bun run build && bun run typecheck && bun test && bun run bench && bun run bench:repair
+
+      - name: Build and self-verify kiku.sakimyto.com site
+        run: bun run site:build
 
       - name: Verify Node.js CLI and all package exports
         run: |
@@ -61,11 +66,36 @@ jobs:
             }
           '
 
-      - name: Verify npm pack manifest
-        run: npm pack --dry-run --json > /dev/null
+      - name: Verify npm pack manifest and package Kiku Reference starter
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          npm pack --dry-run --json > /dev/null
+          mkdir -p .release
+          tar -czf ".release/kiku-reference-${RELEASE_TAG}.tar.gz" -C design-system starter
+          (cd .release && sha256sum "kiku-reference-${RELEASE_TAG}.tar.gz" > "kiku-reference-${RELEASE_TAG}.sha256")
+          ls -lh .release
 
       - name: Publish to npm with provenance
         if: startsWith(github.ref, 'refs/tags/v')
         run: npm publish --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" ".release/kiku-reference-${RELEASE_TAG}.tar.gz" ".release/kiku-reference-${RELEASE_TAG}.sha256" --clobber
+            gh release edit "$RELEASE_TAG" --draft=false --latest
+          else
+            gh release create "$RELEASE_TAG" \
+              ".release/kiku-reference-${RELEASE_TAG}.tar.gz" \
+              ".release/kiku-reference-${RELEASE_TAG}.sha256" \
+              --title "@sakimyto/kiku ${RELEASE_TAG}" \
+              --notes-file CHANGELOG.md \
+              --latest
+          fi
