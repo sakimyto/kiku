@@ -997,7 +997,8 @@ function matchUnescapedUrlOpen(value: string, start: number): number {
     if (value[i] === "\\") {
       const hex = /^\\([0-9a-f]{1,6})\s?/i.exec(value.slice(i));
       if (hex) {
-        ident += String.fromCodePoint(parseInt(hex[1]!, 16));
+        const cp = parseInt(hex[1]!, 16);
+        ident += (cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) ? "\uFFFD" : String.fromCodePoint(cp);
         i += hex[0].length;
       } else if (i + 1 < value.length) {
         ident += value[i + 1]!;
@@ -1051,41 +1052,47 @@ function balancedCss(value: string): boolean {
 }
 
 function spaceMathOperators(value: string): string {
-  const fnRe = /(?:^|[^a-zA-Z0-9_-])(calc|min|max|clamp)\(/gi;
   let out = "";
   let i = 0;
-  let mathDepth = 0;
-  const mathStack: boolean[] = [];
+  const stack: ("math" | "group" | "other")[] = [];
+  const inMath = (): boolean => {
+    for (let k = stack.length - 1; k >= 0; k--) {
+      if (stack[k] !== "group") return stack[k] === "math";
+    }
+    return false;
+  };
   while (i < value.length) {
     const rest = value.slice(i);
+    const prevOut = out.length > 0 ? out[out.length - 1]! : "";
     const fnMatch = /^(calc|min|max|clamp)\(/i.exec(rest);
-    if (fnMatch && (i === 0 || !/[a-zA-Z0-9_-]/.test(value[i - 1]!))) {
+    if (fnMatch && (!prevOut || !/[a-zA-Z0-9_-]/.test(prevOut))) {
       out += fnMatch[0];
       i += fnMatch[0].length;
-      mathDepth++;
-      mathStack.push(true);
+      stack.push("math");
       continue;
     }
     const ch = value[i]!;
     if (ch === "(") {
+      const isNamedFn = /[a-zA-Z_][\w-]*$/.test(out);
       out += ch;
       i++;
-      mathStack.push(false);
+      stack.push(isNamedFn ? "other" : "group");
       continue;
     }
     if (ch === ")") {
       out += ch;
       i++;
-      if (mathStack.pop()) mathDepth--;
+      stack.pop();
       continue;
     }
-    if (mathDepth > 0 && (ch === "+" || ch === "-")) {
+    if (inMath() && (ch === "+" || ch === "-")) {
       const prev = out;
       const next = value[i + 1] ?? "";
-      const isIdent = /(?:^|[^a-zA-Z0-9_-])--[\w-]*$/.test(prev) || /[a-zA-Z_]-?$/.test(prev) && /[a-zA-Z]/.test(next);
-      const isSci = /\d[eE]$/.test(prev);
+      const isDimension = /(?:^|[^a-zA-Z0-9_-])(?:\d+\.?\d*|\.\d+)[a-zA-Z]+$/.test(prev);
+      const isSci = /(?:^|[^a-zA-Z0-9_-])(?:\d+\.?\d*|\.\d+)[eE]$/.test(prev) && /\d/.test(next);
+      const isIdent = !isDimension && (/(?:^|[^a-zA-Z0-9_-])--[\w-]*$/.test(prev) || (/[a-zA-Z_]-?$/.test(prev) && /[a-zA-Z]/.test(next)));
       const afterValue = /[0-9%a-zA-Z)]$/.test(prev.trimEnd());
-      const beforeOperand = /[0-9.(+-]|^(?:var|calc|min|max|clamp)\(/i.test(rest.slice(1).trimStart());
+      const beforeOperand = /[0-9.(+-]|^(?:var|calc|min|max|clamp|env)\(/i.test(rest.slice(1).trimStart());
       const alreadySpacedBefore = /\s$/.test(prev);
       if (!isIdent && !isSci && afterValue && beforeOperand && !alreadySpacedBefore) {
         out += ` ${ch} `;
@@ -1097,7 +1104,6 @@ function spaceMathOperators(value: string): string {
     out += ch;
     i++;
   }
-  void fnRe;
   return out;
 }
 
@@ -1500,7 +1506,7 @@ function nativeDeclarations(base: string, contract: CompiledContract): NativeDec
     if (value === undefined) return result([]);
     const v = signed ? negativeValue(value) : value;
     if (mode === "rotate") return decl(mode, value, true);
-    if (mode === "translate" && !axis && arb) return decl(mode, value, true);
+    if ((mode === "translate" || mode === "scale") && !axis && arb) return decl(mode, value, true);
     const vars = axis ? [`--kiku-${mode}-${axis}`] : [`--kiku-${mode}-x`, `--kiku-${mode}-y`];
     const vector = (def: string) => `var(--kiku-${mode}-x, ${def}) var(--kiku-${mode}-y, ${def})`;
     return result([...properties(vars, v), ...(mode === "skew" ?
@@ -1627,7 +1633,13 @@ function nativeDeclarations(base: string, contract: CompiledContract): NativeDec
   const enumSpec = NATIVE_ENUMS.get(family);
   if (enumSpec) {
     const [prop, choices] = enumSpec;
-    const mapped = ({ between: "space-between", around: "space-around", evenly: "space-evenly" } as Record<string, string>)[raw];
+    const flexAlign = family === "items" || family === "content" || family === "self" || family === "justify";
+    const mapped = ({
+      between: "space-between",
+      around: "space-around",
+      evenly: "space-evenly",
+      ...(flexAlign ? { start: "flex-start", end: "flex-end" } : {}),
+    } as Record<string, string>)[raw];
     if (prop && choices?.split(" ").includes(raw)) return decl(prop, mapped ?? raw);
     if (picked && family === "cursor") return decl("cursor", picked);
   }

@@ -54,4 +54,4 @@ Tailwind v4 との併用が既定です。Tailwind、フレームワーク、コ
 
 ## リファレンスデザインシステムと公式サイト
 
-[Kiku Reference](design-system/) は公式サイトが使う MIT・Tailwind 不使用のデザインシステムです。**全 42 検証済みコンポーネント**（**Zero-JS 標準 HTML/CSS 28 種** ＋ **オプトイン 0 依存 JS 拡張 14 種**）と **明暗 408 通りのコントラスト検査** を同梱しています。npm がなくても [スターター](design-system/starter/) をそのまま開け、AI 向けには全 42 種の検証済み HTML スニペットを [`https://kiku.sakimyto.com/data/components.json`](https://kiku.sakimyto.com/data/components.json) で公開しています。`kiku compile src --backend kiku-native --theme ... --audit` で Tailwind v4 脱却の互換率も監査できます。検査範囲は [自己検証レポート](https://kiku.sakimyto.com/ja/report/) を参照してください。
+[Kiku Reference](design-system/) は公式サイトが使う MIT・Tailwind 不使用のデザインシステムです。**全 42 検証済みコンポーネント**（**Zero-JS 標準 HTML/CSS 28 種** ＋ **オプトイン 0 依存 JS 拡張 14 種**）と **明暗 408 通りのコントラスト検査** を同梱しています。npm がなくても [スターター](design-system/starter/) をそのまま開け、AI 向けには全 42 種の検証済み HTML スニペットを [`https://kiku.sakimyto.com/data/components.json`](https://kiku.sakimyto.com/data/components.json) で公開しています。`kiku compile src --backend kiku-native --theme ... --audit` で抽出した候補クラスのルール出力可否も監査できます。検査範囲は [自己検証レポート](https://kiku.sakimyto.com/ja/report/) を参照してください。

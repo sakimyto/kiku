@@ -189,7 +189,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             t("After · Semantic token contract", "After · 契約トークン ＋ 全件検査"),
             t(`${data.contrast.length} light & dark contrast checks audited`, `明暗 ${data.contrast.length} 件のコントラストをビルド時に自動チェック`),
             `.k-card {\n  background: var(--kiku-surface-card);\n  color: var(--kiku-ink-primary);\n}`,
-            t("Switch Dark/Light in the header right now—every surface, ink, and border stays readable.", "右上の「ダーク」ボタンで今すぐ切り替えられます。どのパーツも基準値を下回りません。"),
+            t("Switch Dark/Light in the header right now—every audited token pair stays above WCAG contrast thresholds.", "右上の「ダーク」ボタンで今すぐ切り替えられます。監査済みの全トークン配色は基準値を満たします。"),
           ),
         ],
         [
@@ -535,7 +535,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         [t("What is kiku in one sentence?", "kiku をひとことで言うと何ですか？"),
           t("A tool that catches CSS bugs in source and verifies opened UI states (dialogs, tabs, menus, contrast, focus) in a real browser—without writing E2E tests.", "既存の CSS / Tailwind を活かしたまま、コードの記述ミスと「開くと壊れる UI」をテストなしで自動チェックし、将来は脱 Tailwind の契約 UI 基盤にもなるツールです。")],
         [t("Can kiku replace Tailwind right now?", "今すぐ Tailwind を置き換えられますか？"),
-          t(`For new sites and design-system apps, yes—this entire site and all ${componentIndex.length} Kiku Reference components run with zero Tailwind. For existing Tailwind v4 apps, kiku-native currently emits CSS rules for ${latest.nativeParity.cliTailwindPct}% of Tailwind 4.3 recognized candidates via CLI (${latest.nativeParity.compilerTailwindPct}% direct compiler); run kiku compile --backend kiku-native --audit to inspect which CLI-extracted candidates kiku-native can emit before switching.`, `新規サイトやデザインシステム主体のアプリなら今すぐ Tailwind ゼロで組めます（このサイトと全 ${componentIndex.length} コンポーネントも Tailwind 不使用）。既存の Tailwind v4 アプリでも Tailwind 4.3 認識候補に対し CLI で ${latest.nativeParity.cliTailwindPct}%（直接入力 ${latest.nativeParity.compilerTailwindPct}%）のルールを出力でき、kiku compile --backend kiku-native --audit で抽出候補の出力可否を事前確認できます。`)],
+          t(`Not as a drop-in replacement for existing Tailwind apps today—use kiku alongside Tailwind v4 first. For new static or design-system sites, this site and all ${componentIndex.length} Kiku Reference components run without Tailwind, and kiku-native currently emits CSS rules for ${latest.nativeParity.cliTailwindPct}% of Tailwind 4.3 recognized candidates via CLI (${latest.nativeParity.compilerTailwindPct}% direct compiler). Run kiku compile --backend kiku-native --audit to inspect which CLI-extracted candidates kiku-native can emit.`, `既存の Tailwind アプリを今すぐ一括置換するものではありません。まずは Tailwind v4 と併用してください。新規サイトやデザインシステム主体なら、このサイトと全 ${componentIndex.length} コンポーネントのように Tailwind なしでも組めます。kiku-native は Tailwind 4.3 認識候補に対し CLI で ${latest.nativeParity.cliTailwindPct}%（直接入力 ${latest.nativeParity.compilerTailwindPct}%）のルールを出力でき、kiku compile --backend kiku-native --audit で抽出候補の出力可否を事前確認できます。`)],
         [t("Is a clean report an accessibility guarantee?", "エラー 0 件ならアクセシビリティは完璧と言えますか？"), limits],
         [t("What does a partial verify report mean?", "verify の結果にある partial とは何ですか？"),
           t("The run hit its time budget before finishing every recognized check. Inspect partialReasons and rerun with a larger --budget. Confirmed errors still exit with code 1.", "制限時間内にすべての操作を回りきれなかった印です。partialReasons で理由を確認し、必要なら --budget を増やして再実行してください。確定エラーがあれば終了コード 1 になります。")],

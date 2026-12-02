@@ -162,9 +162,13 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
           "[&::before]:p-2", "before:px-3", "before:pl-9", "before:py-8", "before:pt-4",
           "border-x-2", "border-l-8", "border-y-4", "border-t-0",
           "rounded-sm", "rounded-md", "rounded-lg", "rounded-xl", "rounded-2xl",
-          "overscroll-none", "overscroll-x-auto", "scale-50", "scale-x-75",
+          "overscroll-none", "overscroll-x-auto", "scale-50", "scale-x-75", "scale-[1.1_0.9]", "scale-[1.7]",
+          "flex", "flex-row-reverse", "flex-wrap-reverse", "justify-start", "justify-end", "items-end",
+          "self-start", "self-end", "content-start", "content-end", "justify-items-start", "w-[500px]", "w-[20px]", "h-[20px]", "h-40",
           "w-[calc(100%-var(--x))]", "w-[calc((100%-1rem)/2)]", "w-[calc(100%-(1rem+2px))]", "w-[calc(100%+-1rem)]",
+          "h-[calc(100vh-var(--header-height))]", "w-[calc(10rem+var(--x))]", "w-[calc(100px-var(--x))]", "w-[calc(100vw-calc(1rem+2px))]",
           "bg-[\\75rl(a');}body{display:none}x')]", "bg-[u\\72l(a');}body{display:none}x')]",
+          "w-[\\ffffff]", "content-['\\ffffff']",
         ],
       }).css;
       expect(arbPseudoCss).not.toContain("body{display:none}");
@@ -172,6 +176,18 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
       expect(arbPseudoCss).toContain("calc((100% - 1rem)/2)");
       expect(arbPseudoCss).toContain("calc(100% - (1rem + 2px))");
       expect(arbPseudoCss).toContain("calc(100% + -1rem)");
+      expect(arbPseudoCss).toContain("calc(100vh - var(--header-height))");
+      expect(arbPseudoCss).toContain("calc(10rem + var(--x))");
+      expect(arbPseudoCss).toContain("calc(100px - var(--x))");
+      expect(arbPseudoCss).toContain("calc(100vw - calc(1rem + 2px))");
+      expect(arbPseudoCss).toContain("justify-content: flex-start;");
+      expect(arbPseudoCss).toContain("justify-content: flex-end;");
+      expect(arbPseudoCss).toContain("align-items: flex-end;");
+      expect(arbPseudoCss).toContain("align-self: flex-start;");
+      expect(arbPseudoCss).toContain("align-self: flex-end;");
+      expect(arbPseudoCss).toContain("align-content: flex-start;");
+      expect(arbPseudoCss).toContain("align-content: flex-end;");
+      expect(arbPseudoCss).toContain("justify-items: start;");
 
       // B3: explicit DESIGN.md contract values beat built-in Tailwind defaults (including when equal to contract.ts defaults!)
       expect(css).toContain("20px");
@@ -247,14 +263,25 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
         <div id="b-width" class="border-x-2 border-l-8 border-y-4 border-t-0"></div>
         <div id="os" class="overscroll-none overscroll-x-auto"></div>
         <div id="sc" class="scale-50 scale-x-75"></div>
+        <div id="sc-pair" class="scale-[1.1_0.9]"></div>
+        <div id="sc-arb" class="scale-[1.7] scale-x-75"></div>
+        <div id="calc-vh" style="--header-height: 60px" class="h-[calc(100vh-var(--header-height))]"></div>
+        <div id="rev-end" class="flex flex-row-reverse justify-end w-[500px]"><div id="rev-end-c" class="w-[20px] h-[20px]"></div></div>
+        <div id="rev-start" class="flex flex-row-reverse justify-start w-[500px]"><div id="rev-start-c" class="w-[20px] h-[20px]"></div></div>
+        <div id="wrap-end" class="flex flex-wrap-reverse items-end h-40 w-[500px]"><div id="wrap-end-c" class="w-[20px] h-[20px]"></div></div>
       `);
       const defaultChecks = await page.evaluate(() => {
         const calcVar = getComputedStyle(document.getElementById("calc-var")!);
+        const calcVh = getComputedStyle(document.getElementById("calc-vh")!);
         const arbBefore = getComputedStyle(document.getElementById("arb-before")!, "::before");
         const bPad = getComputedStyle(document.getElementById("b-pad")!, "::before");
         const bWidth = getComputedStyle(document.getElementById("b-width")!);
         const os = getComputedStyle(document.getElementById("os")!);
         const sc = getComputedStyle(document.getElementById("sc")!);
+        const scPair = getComputedStyle(document.getElementById("sc-pair")!);
+        const scArb = getComputedStyle(document.getElementById("sc-arb")!);
+        const relX = (pId: string, cId: string) => Math.round(document.getElementById(cId)!.getBoundingClientRect().left - document.getElementById(pId)!.getBoundingClientRect().left);
+        const relY = (pId: string, cId: string) => Math.round(document.getElementById(cId)!.getBoundingClientRect().top - document.getElementById(pId)!.getBoundingClientRect().top);
         return {
           sm: getComputedStyle(document.getElementById("r-sm")!).borderTopLeftRadius,
           md: getComputedStyle(document.getElementById("r-md")!).borderTopLeftRadius,
@@ -262,6 +289,7 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
           xl: getComputedStyle(document.getElementById("r-xl")!).borderTopLeftRadius,
           "2xl": getComputedStyle(document.getElementById("r-2xl")!).borderTopLeftRadius,
           calcVarW: calcVar.width,
+          calcVhH: calcVh.height,
           arbBeforeContent: arbBefore.content,
           bPadL: bPad.paddingLeft,
           bPadT: bPad.paddingTop,
@@ -270,6 +298,11 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
           osX: os.overscrollBehaviorX,
           osY: os.overscrollBehaviorY,
           scale: sc.scale,
+          scalePair: scPair.scale,
+          scaleArb: scArb.scale,
+          revEndX: relX("rev-end", "rev-end-c"),
+          revStartX: relX("rev-start", "rev-start-c"),
+          wrapEndY: relY("wrap-end", "wrap-end-c"),
         };
       });
       expect(defaultChecks).toMatchObject({
@@ -278,6 +311,7 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
         lg: "8px",
         xl: "12px",
         "2xl": "16px",
+        calcVhH: "540px",
         arbBeforeContent: "none",
         bPadL: "36px",
         bPadT: "16px",
@@ -286,9 +320,21 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
         osX: "auto",
         osY: "none",
         scale: "0.75 0.5",
+        scalePair: "1.1 0.9",
+        scaleArb: "1.7",
+        revEndX: 0,
+        revStartX: 480,
+        wrapEndY: 0,
       });
       expect(parseFloat(defaultChecks.calcVarW)).toBeGreaterThan(600);
       expect(parseFloat(defaultChecks.calcVarW)).toBeLessThan(710);
+
+      // Out-of-range CSS escape must never abort CLI compile or --audit
+      const badEscPath = join(dir, "bad-escape.tsx");
+      writeFileSync(badEscPath, '<div className="w-[\\ffffff] content-[\'\\ffffff\'] flex" />');
+      const cli = join(import.meta.dir, "../src/cli.ts");
+      expect(Bun.spawnSync([process.execPath, cli, "compile", badEscPath, "--backend", "kiku-native", "--audit"], { cwd: dir }).exitCode).toBe(0);
+      expect(Bun.spawnSync([process.execPath, cli, "compile", badEscPath, "--backend", "kiku-native", "--out", "esc.css"], { cwd: dir }).exitCode).toBe(0);
 
       // Test-file exclusion in collectNativeModuleFiles
       writeFileSync(join(dir, "real.ts"), 'export const cls = "p-4";');
