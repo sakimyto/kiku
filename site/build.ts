@@ -113,6 +113,7 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
   ${indexable.filter((r) => r.lang === route.lang && r.page !== "home").map((r) =>
     `<a class="k-nav-link" href="${r.path}"${r.page === route.page ? ' aria-current="page"' : ""}>${label(r.page, r.lang)}</a>`).join("\n")}
   <a class="k-nav-link" href="${ja ? route.alternates.en : route.alternates.ja}" hreflang="${ja ? "en" : "ja"}" lang="${ja ? "en" : "ja"}">${ja ? "English" : "日本語"}</a>
+  <button type="button" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed theme-toggle" data-theme-toggle data-dark-label="${ja ? "ダーク表示" : "Dark mode"}" data-light-label="${ja ? "ライト表示" : "Light mode"}" aria-pressed="false">${ja ? "ダーク表示" : "Dark mode"}</button>
 </nav></header>
 <main id="main" class="shell site-main stack stack-roomy">${renderBody(value)}</main>
 <footer class="site-footer"><div class="shell cluster">

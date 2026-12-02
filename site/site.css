@@ -7,15 +7,41 @@
 .site-header { border-block-end: var(--ds-support-borderWidth) solid var(--kiku-border-default); }
 .site-header > .shell, .cluster { display: flex; flex-wrap: wrap; gap: var(--ds-spacing-2) var(--ds-spacing-4); align-items: center; }
 .brand { font-weight: var(--ds-type-title-fontWeight); }
+.theme-toggle { margin-inline-start: auto; }
 .site-main, .site-footer { padding-block: var(--ds-spacing-8); }
 .site-footer { border-block-start: var(--ds-support-borderWidth) solid var(--kiku-border-default); }
+.hero { padding-block: var(--ds-spacing-4) var(--ds-spacing-2); }
+.hero-actions { display: flex; flex-wrap: wrap; gap: var(--ds-spacing-3); align-items: center; }
+.btn-link { text-decoration: none; }
+.btn-link.k-button--variant-primary { color: var(--kiku-ink-on-accent); }
+.btn-link.k-button--variant-secondary, .btn-link.k-button--variant-ghost { color: var(--kiku-ink-primary); }
+.lp-section {
+  border-block-start: var(--ds-support-borderWidth) solid var(--kiku-border-subtle);
+  padding-block-start: var(--ds-spacing-8);
+}
 .stack { display: grid; gap: var(--ds-spacing-4); min-inline-size: var(--ds-spacing-0); }
-.stack-roomy { gap: var(--ds-spacing-8); }
+.stack-tight { gap: var(--ds-spacing-2); }
+.stack-roomy { gap: var(--ds-spacing-10); }
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--ds-support-column)), 1fr));
   gap: var(--ds-spacing-4);
 }
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--ds-support-column)), 1fr));
+  gap: var(--ds-spacing-4);
+  align-items: start;
+}
+.card-head { display: flex; flex-wrap: wrap; gap: var(--ds-spacing-2); align-items: center; justify-content: space-between; }
+.metric-value {
+  font-size: var(--ds-type-title-size);
+  line-height: var(--ds-type-title-lineHeight);
+  letter-spacing: var(--ds-type-title-letterSpacing);
+  font-weight: var(--ds-type-display-fontWeight);
+  color: var(--kiku-surface-accent);
+}
+.muted { color: var(--kiku-ink-secondary); }
 .prose, .lede { max-inline-size: var(--ds-support-measure); }
 .lede, .spec-lead {
   font-size: var(--ds-type-lead-size);

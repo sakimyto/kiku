@@ -47,3 +47,17 @@ for (const opener of document.querySelectorAll('button[aria-haspopup="dialog"][a
     }
   });
 }
+for (const toggle of document.querySelectorAll("[data-theme-toggle]")) {
+  const sync = () => {
+    const dark = document.documentElement.dataset.theme === "dark";
+    toggle.setAttribute("aria-pressed", String(dark));
+    const label = dark ? toggle.dataset.lightLabel : toggle.dataset.darkLabel;
+    if (label) toggle.textContent = label;
+  };
+  sync();
+  toggle.addEventListener("click", () => {
+    document.documentElement.dataset.theme =
+      document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    sync();
+  });
+}
