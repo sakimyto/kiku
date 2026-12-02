@@ -3009,7 +3009,10 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
   }
 
   type Key = string | undefined; // undefined means any runtime key/index
-  const active = new Set<ts.Node>();
+  const MAX_PATH_DEPTH = 8;
+  const visited = new Map<ts.Node, Set<string>>();
+  const visitedSymbols = new Map<ts.Symbol, Set<string>>();
+  const pathKey = (path: readonly Key[]) => path.map(k => (k === undefined ? "*" : JSON.stringify(k))).join(".");
   const writes: ts.BinaryExpression[] = [];
   let writesBySymbol: Map<ts.Symbol, ts.Expression[]> | undefined;
   const sinks: (() => void)[] = [];
@@ -3020,14 +3023,17 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
   };
 
   function collect(expr: ts.Expression, path: readonly Key[] = []): void {
+    if (path.length > MAX_PATH_DEPTH) return;
     expr = unwrapClassExpression(expr);
-    if (active.has(expr)) return;
-    active.add(expr);
-    try {
-      follow(expr, path);
-    } finally {
-      active.delete(expr);
+    const key = pathKey(path);
+    let seen = visited.get(expr);
+    if (seen?.has(key)) return;
+    if (!seen) {
+      seen = new Set();
+      visited.set(expr, seen);
     }
+    seen.add(key);
+    follow(expr, path);
   }
 
   function visitReturns(fn: ts.FunctionLikeDeclaration, visitValue: (expr: ts.Expression) => void) {
@@ -3097,6 +3103,16 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
     const [key, ...rest] = path;
     if (ts.isIdentifier(expr)) {
       const ref = symbol(expr);
+      if (ref) {
+        const key = pathKey(path);
+        let seen = visitedSymbols.get(ref);
+        if (seen?.has(key)) return;
+        if (!seen) {
+          seen = new Set();
+          visitedSymbols.set(ref, seen);
+        }
+        seen.add(key);
+      }
       for (const decl of ref?.declarations ?? []) {
         if (ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl)) collectBinding(decl, path);
       }

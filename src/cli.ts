@@ -48,13 +48,18 @@ import { watchKikuProject } from "./watch.ts";
 import { KIKU_PACKAGE_NAME, KIKU_VERSION } from "./version.ts";
 
 function getFlag(args: readonly string[], name: string): string | undefined {
-  const idx = args.indexOf(name);
-  if (idx === -1) return undefined;
-  return args[idx + 1];
+  const prefix = `${name}=`;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === name) return args[i + 1];
+    if (arg.startsWith(prefix)) return arg.slice(prefix.length);
+  }
+  return undefined;
 }
 
 function hasFlag(args: readonly string[], name: string): boolean {
-  return args.includes(name);
+  const prefix = `${name}=`;
+  return args.some((arg) => arg === name || arg.startsWith(prefix));
 }
 
 function verificationExitCode(passed: boolean, partial: boolean): number {
@@ -733,8 +738,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const compare = compareFlags.some(flag => hasFlag(rest, flag));
       const compareArg = (flag: string) => {
         if (!compare || !hasFlag(rest, flag)) return undefined;
+        const prefix = `${flag}=`;
+        const matches = rest.filter((a) => a === flag || a.startsWith(prefix));
         const value = getFlag(rest, flag);
-        if (!value || value.startsWith("--") || rest.indexOf(flag) !== rest.lastIndexOf(flag)) {
+        if (!value || value.startsWith("--") || matches.length !== 1) {
           throw new Error(`compile ${flag} requires one value`);
         }
         return value;

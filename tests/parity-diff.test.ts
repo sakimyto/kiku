@@ -94,6 +94,14 @@ test("compile --compare-css emits JSON, distinguishes parity from errors, and on
     expect(report.diffs).toContainEqual({ viewport: "375x812", selector: "#card", property: "display", baseline: "flex", candidate: "grid" });
     expect(existsSync(join(dir, "candidate.css"))).toBe(true);
 
+    // --flag=value equals syntax must work identically to space-separated flags
+    writeFileSync(join(dir, "empty.css"), "");
+    const eqPass = Bun.spawnSync([...compile, "--compare-css=baseline.css", "--compare-html=fixture.html", "--viewports=375x812"], { cwd: dir });
+    expect(eqPass.exitCode).toBe(1);
+    const emptyCssRun = Bun.spawnSync([...compile, "--compare-css=empty.css", "--compare-html=fixture.html", "--viewports=375x812"], { cwd: dir });
+    expect(emptyCssRun.exitCode).toBe(1);
+    expect(emptyCssRun.stderr.toString()).toBe("");
+
     for (const invalid of [
       ["--compare-css", "baseline.css"],
       [...flags, "--compare-url", "http://localhost/"],
@@ -111,3 +119,54 @@ test("compile --compare-css emits JSON, distinguishes parity from errors, and on
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("B2 regression: CSS transitions sample settled final values, and 0 visible elements rejects vacuous pass", async () => {
+  // Different colors with transition must be detected (not frozen at pre-CSS t=0)
+  const diffWithTransition = await compareCssParity({
+    html: '<button id="btn">Save</button>',
+    baselineCss: "#btn { transition: color 200ms, background-color 200ms; background-color: red; color: white; }",
+    candidateCss: "#btn { transition: color 200ms, background-color 200ms; background-color: blue; color: white; }",
+    viewports: ["375x812"],
+  });
+  expect(diffWithTransition.mismatchedProperties).toBeGreaterThan(0);
+  expect(diffWithTransition.diffs).toContainEqual({
+    viewport: "375x812",
+    selector: "#btn",
+    property: "background-color",
+    baseline: "rgb(255, 0, 0)",
+    candidate: "rgb(0, 0, 255)",
+  });
+
+  // Baseline without prefers-reduced-motion vs kiku CSS with reduced-motion must still match on transition-colors
+  const reducedMotionParity = await compareCssParity({
+    html: '<button id="btn">Save</button>',
+    baselineCss: "#btn { transition: color 150ms, background-color 150ms; background-color: rgb(37, 99, 235); color: rgb(255, 255, 255); }",
+    candidateCss: "@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0ms !important; } } #btn { transition: color 150ms, background-color 150ms; background-color: rgb(37, 99, 235); color: rgb(255, 255, 255); }",
+    viewports: ["375x812"],
+  });
+  expect(reducedMotionParity.parityPct).toBe(100);
+  expect(reducedMotionParity.mismatchedProperties).toBe(0);
+
+  // Empty CSS string must not crash Playwright
+  const emptyVsStyled = await compareCssParity({
+    html: '<div id="box">Hi</div>',
+    baselineCss: "",
+    candidateCss: "#box { text-transform: uppercase; }",
+    viewports: ["375x812"],
+  });
+  expect(emptyVsStyled.diffs).toContainEqual({
+    viewport: "375x812",
+    selector: "#box",
+    property: "text-transform",
+    baseline: "none",
+    candidate: "uppercase",
+  });
+
+  // Zero visible elements must throw rather than return vacuous 100%
+  await expect(compareCssParity({
+    html: '<div id="hidden">Ghost</div>',
+    baselineCss: "html { opacity: 0; }",
+    candidateCss: "html { opacity: 0; }",
+    viewports: ["375x812"],
+  })).rejects.toThrow("0 visible elements");
+}, 20_000);

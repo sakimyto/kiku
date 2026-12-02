@@ -420,3 +420,31 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
     await engine.close();
   }
 });
+
+test("B1 regression: native class discovery stays linear on self-referencing writes, mutual writes, and DAG chains", async () => {
+  const contract = await parseContractBoundary({});
+  const selfWrites = Array.from({ length: 16 }, (_, i) => `if (p.f${i}) cls = cn(cls, "p-${i + 1}");`).join("\n");
+  const mutualWrites = Array.from({ length: 10 }, (_, i) => `if (p.m${i}) { a = b + " mt-${i + 1}"; b = a + " mb-${i + 1}"; }`).join("\n");
+  const dagLinks = Array.from({ length: 24 }, (_, i) => `const d${i + 1} = cn(d${i}, d${i}, "gap-${(i % 4) + 1}");`).join("\n");
+  const source = `
+    export function Card(p: Record<string, boolean>) {
+      let cls = "flex";
+      ${selfWrites}
+      let a = "grid", b = "block";
+      ${mutualWrites}
+      const d0 = "text-sm";
+      ${dagLinks}
+      return <div className={cn(cls, a, b, d24)} />;
+    }
+  `;
+  const start = performance.now();
+  const res = transformSource(source, "perf.tsx", contract, { discoverClassHelpers: true });
+  const elapsedMs = performance.now() - start;
+  expect(elapsedMs).toBeLessThan(1000);
+  expect(res.usedUtilities).toContain("flex");
+  expect(res.usedUtilities).toContain("p-16");
+  expect(res.usedUtilities).toContain("mt-10");
+  expect(res.usedUtilities).toContain("mb-10");
+  expect(res.usedUtilities).toContain("text-sm");
+  expect(res.usedUtilities).toContain("gap-4");
+});

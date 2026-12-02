@@ -85,8 +85,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         ? `UI の崩れを防ぎ、<span class="accent-text">Tailwind ゼロ</span>へ。`
         : `Catch broken UI—<span class="accent-text">drop Tailwind</span> when ready.`;
       const description = t(
-        `kiku pairs a real-browser UI verifier with ${totalComponents} verified components (${zeroJsCount} zero-JS native HTML/CSS in Chromium + ${jsExtCount} optional JS extensions) and a native compiler emitting rules for ${parity.cliTailwindPct}% of production Tailwind 4.3 recognized candidates via CLI (${parity.compilerTailwindPct}% direct compiler).`,
-        `kiku（規矩）は、実ブラウザ自動検証・${totalComponents} 種の検証済みコンポーネント（Chromium で JS 無効動作する ${zeroJsCount} 種＋オプトイン JS ${jsExtCount} 種）・ネイティブ CSS コンパイラ（Tailwind 4.3 認識候補の CLI 出力率 ${parity.cliTailwindPct}% / コンパイラ直接 ${parity.compilerTailwindPct}% 実測）を 1 つにした AI 時代の CSS 基盤です。`,
+        `kiku pairs a real-browser UI verifier with ${totalComponents} verified components (${zeroJsCount} zero-JS native HTML/CSS in Chromium + ${jsExtCount} optional JS extensions) and a native compiler emitting rules for ${parity.cliTailwindPct}% of production Tailwind 4.3 recognized candidates via CLI on sakimyto.com (${parity.targetCommit}).`,
+        `kiku（規矩）は、実ブラウザ自動検証・${totalComponents} 種の検証済みコンポーネント（Chromium で JS 無効動作する ${zeroJsCount} 種＋オプトイン JS ${jsExtCount} 種）・ネイティブ CSS コンパイラ（sakimyto.com ${parity.targetCommit} の Tailwind 4.3 認識候補に対する CLI 出力率 ${parity.cliTailwindPct}% 実測）を 1 つにした AI 時代の CSS 基盤です。`,
       );
       const eyebrow = t(`kiku v${KIKU_VERSION} · ${totalComponents} Verified Components · Zero-JS First`, `規矩 · kiku v${KIKU_VERSION} · ${totalComponents} 検証済みコンポーネント`);
 
@@ -266,27 +266,27 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         [t("Static CSS bug detection & live Chromium oracle", "コード検査 ＆ 実ブラウザ自動検証"), "100%", "bar-fill--100", t(`Shipped · 0 errors / 0 warnings on 14 routes + ${totalComponents}-widget starter (${data.contrast.length} contrast checks)`, `実装済み · 全 14 ページ＋${totalComponents} コンポーネント（${data.contrast.length} コントラスト検査）を Chromium 実測合格`)],
         [t("Zero-JS native HTML/CSS + Opt-in JS component catalog (HTTP + MCP)", "検証済みコンポーネントカタログ（Zero-JS ＋ JS 拡張 · HTTP ＆ MCP 配信）"), `${totalComponents} (${zeroJsCount} + ${jsExtCount})`, "bar-fill--100", t(`Shipped · ${zeroJsCount} verified with JS disabled + ${jsExtCount} zero-dep JS extensions served via /data/components.json & kiku mcp`, `実装済み · JS 無効で動く ${zeroJsCount} 種 ＋ 0 依存 JS 拡張 ${jsExtCount} 種を /data/components.json と kiku mcp でオフライン配信`)],
         [t("Single-command CLI candidate extraction & emission (kiku compile --audit)", "CLI 一発抽出＆出力率（kiku compile --audit）"), `${parity.cliTailwindPct}% (${parity.cliTailwindAfter}/${parity.cliTailwindTotal})`, "bar-fill--98", t(`Against Tailwind 4.3 recognized candidates on sakimyto.com ${parity.targetCommit} (up from ${parity.cliTailwindBeforePct}%; 100% direct compiler on 3a4bdf57)`, `sakimyto.com ${parity.targetCommit} の Tailwind 4.3 認識候補比（${parity.cliTailwindBeforePct}% から向上。直接入力は 3a4bdf57 で 100%）`)],
-        [t("Route-by-route computed-style parity diff (kiku compile --compare-css)", "ルート別 計算スタイル差分検証（kiku compile --compare-css）"), "100%", "bar-fill--100", t("Shipped · Chromium element-by-element computed-style diff against baseline Tailwind CSS", "実装済み · 既存 Tailwind CSS と kiku-native の計算済みスタイルを Chromium で要素単位比較")],
+        [t("Route-by-route computed-style parity diff (kiku compile --compare-css)", "ルート別 計算スタイル差分検証（kiku compile --compare-css）"), t("SHIPPED", "実装済み"), "bar-fill--100", t("Shipped in 0.1.0 · Chromium element-by-element computed-style diff against baseline Tailwind CSS", "0.1.0 実装済み · 既存 Tailwind CSS と kiku-native の計算済みスタイルを Chromium で要素単位比較")],
       ] as const;
 
       const phases = [
         [
-          "v0.1",
-          t("SHIPPED", "実装済み"),
+          "Stage 1",
+          t("IN 0.1.0", "0.1.0 実装済み"),
           true,
           t("Static Check + Live Chromium Oracle", "静的検査 ＋ 実ブラウザ自動検証"),
           t("Contract-free bug detection, WCAG contrast auditing, and zero-test Chromium state probing across desktop and mobile.", "契約なしの CSS バグ検出、WCAG コントラスト監査、PC/スマホ両幅でのテスト不要な状態自動検証。"),
         ],
         [
-          "v0.3",
-          t("SHIPPED", "実装済み"),
+          "Stage 2",
+          t("IN 0.1.0", "0.1.0 実装済み"),
           true,
           t(`${totalComponents} Widgets + ${parity.cliTailwindPct}% Extractor + MCP`, `${totalComponents} 検証UI ＋ ${parity.cliTailwindPct}% 抽出 ＋ MCP`),
-          t(`Shipped ${zeroJsCount} Zero-JS + ${jsExtCount} JS-extension components (${data.contrast.length} contrast checks), ${parity.cliTailwindPct}% CLI candidate extraction on production TSX, and offline kiku://components catalog over kiku mcp.`, `Zero-JS ${zeroJsCount} 種＋JS 拡張 ${jsExtCount} 種（${data.contrast.length} 件の配色監査）、本番 TSX の CLI 抽出 ${parity.cliTailwindPct}%、kiku mcp からのオフラインカタログ配信を実装済み。`),
+          t(`Shipped ${zeroJsCount} Zero-JS + ${jsExtCount} JS-extension components (${data.contrast.length} contrast checks), ${parity.cliTailwindPct}% CLI candidate extraction on production TSX (${parity.targetCommit}), and offline kiku://components catalog over kiku mcp.`, `Zero-JS ${zeroJsCount} 種＋JS 拡張 ${jsExtCount} 種（${data.contrast.length} 件の配色監査）、本番 TSX（${parity.targetCommit}）の CLI 抽出 ${parity.cliTailwindPct}%、kiku mcp からのオフラインカタログ配信を実装済み。`),
         ],
         [
-          "v0.6",
-          t("SHIPPED", "実装済み"),
+          "Stage 3",
+          t("IN 0.1.0", "0.1.0 実装済み"),
           true,
           t("Route-by-Route Computed-Style Diff", "ルート別 計算スタイル差分検証"),
           t("Compare baseline Tailwind CSS against kiku-native in Chromium via kiku compile --compare-css to verify computed-style parity before switching routes.", "kiku compile --compare-css で既存 Tailwind ビルドと kiku-native の計算済みスタイルを Chromium で比較し、ページ単位の移行根拠を取得できます。"),
@@ -381,7 +381,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             custom(workbenchHtml, `[${t("Open the deliberately broken demo", "壊れたデモを開く")}](/demo-broken.html)\n\n${pre(demoJson, "json").md}`)),
           lp("roadmap",
             t("Native candidate coverage & roadmap", "ネイティブ候補出力率の実測と将来計画"),
-            t(`kiku-native now emits CSS rules for ${parity.cliTailwindPct}% of production Tailwind 4.3 recognized candidates via CLI (${parity.compilerTailwindPct}% direct compiler) alongside ${totalComponents} verified zero-Tailwind components.`, `kiku-native は本番の Tailwind 4.3 認識候補に対し CLI で ${parity.cliTailwindPct}%（直接入力 ${parity.compilerTailwindPct}%）のルールを出力し、${totalComponents} 種の検証済み UI を標準装備しました。`),
+            t(`kiku-native now emits CSS rules for ${parity.cliTailwindPct}% of production Tailwind 4.3 recognized candidates via CLI on sakimyto.com (${parity.targetCommit}) alongside ${totalComponents} verified zero-Tailwind components.`, `kiku-native は本番 sakimyto.com（${parity.targetCommit}）の Tailwind 4.3 認識候補に対し CLI で ${parity.cliTailwindPct}% のルールを出力し、${totalComponents} 種の検証済み UI を標準装備しました。`),
             custom(roadmapHtml, roadmapMd)),
           lp("proof",
             t("Measured on production sakimyto.com", "本番サイトでの実測"),
@@ -414,7 +414,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           `Tailwind 不使用の MIT デザインシステム。全 ${componentIndex.length} コンポーネント（Zero-JS ${zeroJs.length} 種＋オプトイン JS 拡張 ${jsExt.length} 種）と明暗 ${contrast.length} 通りのコントラストを検証済みです。`),
         t(`Open-source design system · ${componentIndex.length} verified components`, `オープンソースデザインシステム · 全 ${componentIndex.length} コンポーネント`),
         s(t(`All ${componentIndex.length} components (Layer 0 Zero-JS + Layer 1 Opt-in JS)`, `全 ${componentIndex.length} コンポーネント一覧（Layer 0 Zero-JS ＋ Layer 1 拡張 JS）`),
-          p(t("Layer 0 patterns work with JavaScript disabled in Chromium. Layer 1 adds zero-dependency progressive JS only for WAI-ARIA widgets HTML cannot express alone.", "Layer 0 の 28 種は Chromium で JS を無効にしても動作します。Layer 1 の 14 種は、HTML だけでは表現できない WAI-ARIA 操作だけを 0 依存 JS 拡張として分離しています。")),
+          p(t("Layer 0 patterns work with JavaScript disabled in Chromium. Layer 1 adds zero-dependency progressive JS only for WAI-ARIA widgets HTML cannot express alone.", `Layer 0 の ${zeroJs.length} 種は Chromium で JS を無効にしても動作します。Layer 1 の ${jsExt.length} 種は、HTML だけでは表現できない WAI-ARIA 操作だけを 0 依存 JS 拡張として分離しています。`)),
           custom(`<div class="cluster"><a class="${button("primary")} btn-link" href="/${downloadDir}/patterns.html">${t(`Open live ${componentIndex.length}-component playground`, `全 ${componentIndex.length} 種のフル実動デモを開く`)}</a><a class="${button("secondary")} btn-link" href="/data/components.json">${t("Machine-readable catalog (JSON for AI)", "AI 向け全スニペット一覧 (JSON)")}</a></div>`,
             `[${t(`Open live ${componentIndex.length}-component playground`, `全 ${componentIndex.length} 種のフル実動デモを開く`)}](${ORIGIN}/${downloadDir}/patterns.html) · [components.json](${ORIGIN}/data/components.json)`),
           grid(t(`Layer 0 · Zero-JS Native HTML/CSS (${zeroJs.length})`, `Layer 0 · Zero-JS 標準 HTML/CSS（${zeroJs.length} 種）`),
@@ -541,7 +541,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         [t("What is kiku in one sentence?", "kiku をひとことで言うと何ですか？"),
           t("A tool that catches CSS bugs in source and verifies opened UI states (dialogs, tabs, menus, contrast, focus) in a real browser—without writing E2E tests.", "ソースコードの CSS バグを検出し、開いた UI の状態（モーダル・タブ・メニュー・コントラスト・フォーカス）を E2E テストなしで実ブラウザ検証するツールです。")],
         [t("Can kiku replace Tailwind right now?", "今すぐ Tailwind を置き換えられますか？"),
-          t(`Not as a drop-in replacement for existing Tailwind apps today—use kiku alongside Tailwind v4 first. For new static or design-system sites, this site and all ${componentIndex.length} Kiku Reference components run without Tailwind, and kiku-native currently emits CSS rules for ${latest.nativeParity.cliTailwindPct}% of Tailwind 4.3 recognized candidates via CLI (${latest.nativeParity.compilerTailwindPct}% direct compiler). Run kiku compile --backend kiku-native --audit to inspect which CLI-extracted candidates kiku-native can emit.`, `既存の Tailwind アプリを今すぐ一括置換するものではありません。まずは Tailwind v4 と併用してください。新規サイトやデザインシステム主体なら、このサイトと全 ${componentIndex.length} コンポーネントのように Tailwind なしでも組めます。kiku-native は Tailwind 4.3 認識候補に対し CLI で ${latest.nativeParity.cliTailwindPct}%（直接入力 ${latest.nativeParity.compilerTailwindPct}%）のルールを出力でき、kiku compile --backend kiku-native --audit で抽出候補の出力可否を事前確認できます。`)],
+          t(`Not as a drop-in replacement for existing Tailwind apps today—use kiku alongside Tailwind v4 first. For new static or design-system sites, this site and all ${componentIndex.length} Kiku Reference components run without Tailwind, and kiku-native currently emits CSS rules for ${latest.nativeParity.cliTailwindPct}% of Tailwind 4.3 recognized candidates via CLI on sakimyto.com (${latest.nativeParity.targetCommit}). Run kiku compile --backend kiku-native --audit to inspect which CLI-extracted candidates kiku-native can emit, or --compare-css to diff computed styles in Chromium.`, `既存の Tailwind アプリを今すぐ一括置換するものではありません。まずは Tailwind v4 と併用してください。新規サイトやデザインシステム主体なら、このサイトと全 ${componentIndex.length} コンポーネントのように Tailwind なしでも組めます。kiku-native は sakimyto.com（${latest.nativeParity.targetCommit}）の Tailwind 4.3 認識候補に対し CLI で ${latest.nativeParity.cliTailwindPct}% のルールを出力でき、kiku compile --backend kiku-native --audit で抽出候補の出力可否、--compare-css で計算済みスタイル差分を事前確認できます。`)],
         [t("Is a clean report an accessibility guarantee?", "エラー 0 件ならアクセシビリティは完璧と言えますか？"), limits],
         [t("What does a partial verify report mean?", "verify の結果にある partial とは何ですか？"),
           t("The run hit its time budget before finishing every recognized check. Inspect partialReasons and rerun with a larger --budget. Confirmed errors still exit with code 1.", "制限時間内にすべての操作を回りきれなかった印です。partialReasons で理由を確認し、必要なら --budget を増やして再実行してください。確定エラーがあれば終了コード 1 になります。")],

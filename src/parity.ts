@@ -44,7 +44,8 @@ const DEFAULT_PROPERTIES = [
   "grid-auto-flow", "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end",
   ...LAYOUT_LENGTHS,
   "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "line-height", "text-align",
-  "text-decoration-line", "white-space", "color", "background-color", "background-image", "box-shadow",
+  "text-decoration-line", "text-transform", "white-space", "color", "background-color", "background-image",
+  "background-size", "box-shadow", "outline-width", "outline-style", "outline-color", "filter", "fill", "stroke",
   ...SIDES.flatMap(side => [`border-${side}-width`, `border-${side}-style`, `border-${side}-color`]),
   ...["top-left", "top-right", "bottom-right", "bottom-left"].map(corner => `border-${corner}-radius`),
   "opacity", "transform", "translate", "scale", "rotate",
@@ -98,7 +99,11 @@ async function takeSnapshot(
     } else {
       await page.setContent(source.html, { waitUntil: "load" });
     }
-    await page.addStyleTag({ content: css });
+    // Disable transitions and CSS animations before injecting author CSS so we sample settled values, not t=0 pre-style frames.
+    await page.addStyleTag({
+      content: "*, *::before, *::after { transition: none !important; transition-duration: 0s !important; animation: none !important; animation-duration: 0s !important; }",
+    });
+    if (css.trim()) await page.addStyleTag({ content: css });
     return new Map(await page.evaluate(async (names): Promise<Array<[string, ElementSnapshot]>> => {
       await document.fonts.ready;
       const elements = [...document.querySelectorAll("*")].filter(el => !el.matches("head, head *, script, style, template, link, meta"));
@@ -122,11 +127,14 @@ async function takeSnapshot(
         return value;
       }
 
-      // Force the styles to settle, then sample transitions/animations at a common instant.
+      // Force styles to settle and fast-forward any remaining animations to their final state.
       document.documentElement.getBoundingClientRect();
       for (const animation of document.getAnimations()) {
-        animation.pause();
-        animation.currentTime = 0;
+        try {
+          animation.finish();
+        } catch {
+          animation.pause();
+        }
       }
       return elements.map(el => {
         const computed = getComputedStyle(el);
@@ -200,6 +208,9 @@ export async function compareCssParity(options: CssParityOptions): Promise<CssPa
   } finally {
     await engine.close();
   }
-  if (report.propertiesChecked) report.parityPct = report.matchedProperties / report.propertiesChecked * 100;
+  if (report.propertiesChecked === 0) {
+    throw new Error("CSS parity checked 0 visible elements; nothing to compare");
+  }
+  report.parityPct = report.matchedProperties / report.propertiesChecked * 100;
   return report;
 }
