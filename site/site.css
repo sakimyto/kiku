@@ -1,0 +1,64 @@
+/* The reference stylesheet owns component visuals. This file only arranges the site. */
+.shell {
+  max-inline-size: var(--ds-support-shell);
+  margin-inline: auto;
+  padding-inline: var(--ds-spacing-4);
+}
+.site-header { border-block-end: var(--ds-support-borderWidth) solid var(--kiku-border-default); }
+.site-header > .shell, .cluster { display: flex; flex-wrap: wrap; gap: var(--ds-spacing-2) var(--ds-spacing-4); align-items: center; }
+.brand { font-weight: var(--ds-type-title-fontWeight); }
+.site-main, .site-footer { padding-block: var(--ds-spacing-8); }
+.site-footer { border-block-start: var(--ds-support-borderWidth) solid var(--kiku-border-default); }
+.stack { display: grid; gap: var(--ds-spacing-4); min-inline-size: var(--ds-spacing-0); }
+.stack-roomy { gap: var(--ds-spacing-8); }
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--ds-support-column)), 1fr));
+  gap: var(--ds-spacing-4);
+}
+.prose, .lede { max-inline-size: var(--ds-support-measure); }
+.lede, .spec-lead {
+  font-size: var(--ds-type-lead-size);
+  line-height: var(--ds-type-lead-lineHeight);
+  letter-spacing: var(--ds-type-lead-letterSpacing);
+  font-weight: var(--ds-type-lead-fontWeight);
+}
+h1, .spec-display {
+  font-size: var(--ds-type-display-size);
+  line-height: var(--ds-type-display-lineHeight);
+  letter-spacing: var(--ds-type-display-letterSpacing);
+  font-weight: var(--ds-type-display-fontWeight);
+  overflow-wrap: anywhere;
+}
+h2, .spec-title {
+  font-size: var(--ds-type-title-size);
+  line-height: var(--ds-type-title-lineHeight);
+  letter-spacing: var(--ds-type-title-letterSpacing);
+  font-weight: var(--ds-type-title-fontWeight);
+  overflow-wrap: anywhere;
+}
+h3, .spec-heading {
+  font-size: var(--ds-type-heading-size);
+  line-height: var(--ds-type-heading-lineHeight);
+  letter-spacing: var(--ds-type-heading-letterSpacing);
+  font-weight: var(--ds-type-heading-fontWeight);
+}
+.eyebrow, .spec-caption {
+  font-size: var(--ds-type-caption-size);
+  line-height: var(--ds-type-caption-lineHeight);
+  letter-spacing: var(--ds-type-caption-letterSpacing);
+  font-weight: var(--ds-type-caption-fontWeight);
+}
+.eyebrow { text-transform: uppercase; }
+iframe {
+  display: block;
+  inline-size: 100%;
+  block-size: var(--ds-support-demoHeight);
+  border: var(--ds-support-borderWidth) solid var(--kiku-border-default);
+  border-radius: var(--ds-radii-lg);
+}
+main { overflow-wrap: anywhere; }
+.skip:not(:focus) { position: absolute; opacity: 0; pointer-events: none; }
+.skip { display: inline-flex; align-items: center; min-block-size: var(--ds-support-target); }
+.social-preview { min-block-size: 100vh; display: grid; align-content: center; }
+.social-preview h1 { max-inline-size: var(--ds-support-measure); }

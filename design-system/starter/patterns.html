@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, follow">
+<title>Kiku Reference starter patterns</title>
+<link rel="stylesheet" href="./kiku.css">
+<script src="./theme.js"></script><script src="./patterns.js" defer></script>
+</head><body><main id="patterns" class="pattern-shell stack"><h1>Kiku Reference</h1>
+<p>All eleven semantic roles. No Tailwind and no runtime dependencies.</p>
+
+  <div class="stack">
+    <div class="cluster"><a class="k-nav-link" href="#patterns" aria-current="page">Overview</a>
+      <a class="k-nav-link" href="#roles">Role examples</a></div>
+    <div class="cluster" id="roles"><button type="button" class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed">primary</button><button type="button" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed">secondary</button><button type="button" class="k-button k-button--variant-ghost k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed">ghost</button><button type="button" class="k-button k-button--variant-danger k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" disabled>Danger (disabled)</button></div>
+    <div class="cluster"><span class="k-badge k-badge--tone-neutral">Neutral</span><span class="k-badge k-badge--tone-accent">Accent</span><span class="k-badge k-badge--tone-info">Info</span><span class="k-badge k-badge--tone-success">Success</span><span class="k-badge k-badge--tone-warning">Warning</span><span class="k-badge k-badge--tone-danger">Danger</span></div>
+    <div class="grid"><article class="k-card k-card--variant-default"><strong>default</strong><p>Semantic surface and readable ink.</p></article><article class="k-card k-card--variant-sunken"><strong>sunken</strong><p>Semantic surface and readable ink.</p></article><article class="k-card k-card--variant-raised"><strong>raised</strong><p>Semantic surface and readable ink.</p></article></div>
+    <div class="grid"><aside class="k-callout k-callout--tone-info"><strong>Info</strong><p>Sync runs nightly.</p></aside><aside class="k-callout k-callout--tone-success"><strong>Success</strong><p>Settings saved.</p></aside><aside class="k-callout k-callout--tone-warning"><strong>Warning</strong><p>Review changes first.</p></aside><aside class="k-callout k-callout--tone-danger"><strong>Danger</strong><p>Check the connection.</p></aside></div>
+    <div><label for="reference-search">Search preview</label>
+      <input id="reference-search" type="search" class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" placeholder="Type to try the field" /></div>
+    <div class="k-table" tabindex="0" role="region" aria-label="Sample data table">
+<table><caption>Sample data table</caption><thead><tr><th scope="col">Part</th><th scope="col">Token</th></tr></thead>
+<tbody><tr><td>Header</td><td>surfaces.sunken</td></tr><tr><td>Cell</td><td>inks.primary</td></tr></tbody></table>
+</div>
+    <pre class="k-code-block"><code>bun run site:build</code></pre>
+    <div class="k-tabs" data-reference-tabs>
+  <div role="tablist" aria-label="Sample tabs">
+    <button type="button" id="specimen-tab-0" role="tab" class="hover:underline focus-visible:outline-2 disabled:border-dashed aria-selected:underline" aria-selected="true" aria-controls="specimen-panel-0" tabindex="0">Contract</button><button type="button" id="specimen-tab-1" role="tab" class="hover:underline focus-visible:outline-2 disabled:border-dashed aria-selected:underline" aria-selected="false" aria-controls="specimen-panel-1" tabindex="-1">Browser</button>
+  </div>
+  <div id="specimen-panel-0" role="tabpanel" aria-labelledby="specimen-tab-0" tabindex="0">Declare roles once.</div><div id="specimen-panel-1" role="tabpanel" aria-labelledby="specimen-tab-1" tabindex="0" hidden>Check actual states.</div>
+</div>
+    <button type="button" class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" aria-haspopup="dialog" aria-controls="reference-dialog">Try dialog</button>
+<dialog id="reference-dialog" class="k-dialog open:block" aria-labelledby="reference-dialog-title">
+  <h2 id="reference-dialog-title">Try dialog</h2>
+  <p>Escape closes it. Focus returns to the opener.</p><a href="#patterns">Back to examples</a>
+  <form method="dialog"><button class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" autofocus>Close</button></form>
+</dialog>
+    <details class="k-disclosure"><summary>What does the starter include?</summary><div>A contract, tokens, CSS, and native HTML patterns.</div></details>
+    <details class="k-disclosure"><summary>How do I use dark mode?</summary><div>It follows your operating system preference.</div></details>
+  </div>
+</main></body></html>

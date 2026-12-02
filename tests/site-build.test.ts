@@ -1,50 +1,149 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { join, relative } from "node:path";
+import { auditContrast, validateThemes } from "../design-system/contrast-pairs.ts";
+import reference from "../design-system/kiku.contract.ts";
+import { utilities } from "../design-system/build.ts";
 import { buildAndVerifySite } from "../site/build.ts";
+import { starterFiles } from "../site/content.ts";
+import { downloadDir, indexable, LAB, OG_NAMES, ORIGIN, registry, REPO } from "../site/routes.ts";
+import type { KikuOracleReport, RoleRecipe } from "../src/index.ts";
 
-describe("kiku.sakimyto.com official static site", () => {
-  test(
-    "builds zero-Tailwind site, captures real broken-demo errors, and passes kiku verify on all 4 routes with 0 errors and 0 warnings",
-    async () => {
-      const result = await buildAndVerifySite();
+function walk(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const path = join(dir, e.name);
+    return e.isDirectory() ? walk(path) : [path];
+  });
+}
+const clean = (r: KikuOracleReport) => {
+  expect(r.partial).toBe(false);
+  expect(r.summary).toMatchObject({ passed: true, errorCount: 0, warningCount: 0, skippedComplexBackgroundCount: 0 });
+};
+const HEX = /#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8})\b/i;
 
+describe("Kiku Reference and bilingual website", () => {
+  test("all eleven recipes have a contrast audit in both themes; missing themes are rejected", () => {
+    const rows = auditContrast();
+    expect(new Set(rows.map((row) => JSON.stringify(row))).size).toBe(rows.length);
+    const roles = Object.keys(reference.roles);
+    expect(roles).toHaveLength(11);
+    for (const theme of ["light", "dark"] as const) {
+      const sub = rows.filter((r) => r.theme === theme);
+      expect(sub).toHaveLength(rows.length / 2);
+      expect(sub.filter((r) => r.ratio < r.minRatio)).toEqual([]);
+      for (const role of roles) expect(sub.some((r) => r.role === role)).toBe(true);
+    }
+    expect(() => validateThemes({ synthetic: { omitted: { light: "value" } } })).toThrow("synthetic.omitted.dark");
+    expect(utilities(['<p class="k-card text-ink-primary">', '<p class="text-ink-primary k-disclosure">']))
+      .toEqual(["k-card", "k-disclosure", "text-ink-primary"]);
+  });
+
+  test("emits and verifies every localized, special, and distributable artifact", async () => {
+    const scratch = join(import.meta.dir, "../.kiku");
+    mkdirSync(scratch, { recursive: true });
+    const dist = mkdtempSync(join(scratch, "site-test-"));
+    try {
+      const result = await buildAndVerifySite(dist);
+      const read = (path: string) => readFileSync(join(result.distDir, path), "utf8");
+      const binary = (path: string) => readFileSync(join(result.distDir, path));
       expect(result.kikuCssBytes).toBeGreaterThan(500);
+      expect(result.demoReport.partial).toBe(false);
       expect(result.demoReport.summary.errorCount).toBeGreaterThanOrEqual(4);
-      const demoCodes = new Set(result.demoReport.violations.map((v) => v.code));
-      expect(demoCodes.has("VIEWPORT_CLIPPING")).toBe(true);
-      expect(demoCodes.has("COMPUTED_CONTRAST_FAIL")).toBe(true);
-      expect(demoCodes.has("FOCUS_TRAP_ESCAPE")).toBe(true);
-
+      const codes = result.demoReport.violations.map((v) => v.code);
+      for (const id of ["VIEWPORT_CLIPPING", "COMPUTED_CONTRAST_FAIL", "FOCUS_TRAP_ESCAPE"])
+        expect(codes).toContain(id as typeof codes[number]);
+      expect(JSON.parse(read("report/check.json"))).toMatchObject({ errors: 0, files: registry.length - 1 });
+      expect(result.siteReport.summary).toMatchObject({ passed: true, routesChecked: 14, totalErrors: 0, totalWarnings: 0 });
       expect(result.siteReport.partial).toBe(false);
-      expect(result.siteReport.summary.passed).toBe(true);
-      expect(result.siteReport.summary.totalErrors).toBe(0);
-      expect(result.siteReport.summary.totalWarnings).toBe(0);
-      expect(result.siteReport.routes[0]?.report.summary.widgetsDiscovered).toBeGreaterThanOrEqual(3);
-
-      expect(result.reportPageVerification.partial).toBe(false);
-      expect(result.reportPageVerification.summary.passed).toBe(true);
-      expect(result.reportPageVerification.summary.errorCount).toBe(0);
-      expect(result.reportPageVerification.summary.warningCount).toBe(0);
-
-      // Verify zero Tailwind runtime/stylesheet references and subdomain contract compliance
-      const indexHtml = readFileSync(join(result.distDir, "index.html"), "utf8");
-      const kikuCss = readFileSync(join(result.distDir, "kiku.css"), "utf8");
-      expect(indexHtml).toContain('<link rel="canonical" href="https://kiku.sakimyto.com/" />');
-      expect(indexHtml).toContain("https://sakimyto.com/#person");
-      expect(indexHtml).toContain("https://sakimyto.com/lab/kiku");
-      expect(indexHtml).not.toContain("tailwindcss");
-      expect(kikuCss).not.toContain("@import \"tailwindcss\"");
-      expect(kikuCss).toContain("--kiku-surface-canvas:");
-
-      const reportJson = JSON.parse(readFileSync(join(result.distDir, "report", "verify.json"), "utf8"));
-      expect(reportJson.baseUrl).toBe("https://kiku.sakimyto.com");
-      expect(reportJson.partial).toBe(false);
-      expect(reportJson.summary.totalErrors).toBe(0);
-      expect(reportJson.summary.totalWarnings).toBe(0);
-      const auditHtml = readFileSync(join(result.distDir, "report", "audit.html"), "utf8");
-      expect(auditHtml).not.toContain("127.0.0.1");
-    },
-    30_000,
-  );
+      expect(result.staticErrors).toBe(0);
+      expect(result.checks).toHaveLength(10);
+      for (const check of result.checks) {
+        clean(check.report);
+        if (check.path.includes("design-system") || check.path.endsWith("patterns.html"))
+          expect(check.report.summary.widgetsDiscovered).toBeGreaterThanOrEqual(4);
+      }
+      const prodHtml = walk(result.distDir).filter((p) => p.endsWith(".html")).map((p) => relative(result.distDir, p)).sort();
+      expect(prodHtml).toEqual(registry.map((r) => r.file).sort());
+      const packageJson = JSON.parse(readFileSync(join(import.meta.dir, "../package.json"), "utf8"));
+      expect(Object.keys(packageJson.exports)).toEqual([".", "./ui", "./vite", "./oracle"]);
+      for (const dep of [...Object.keys(packageJson.dependencies), ...Object.keys(packageJson.devDependencies)])
+        expect(dep).not.toContain("tailwindcss");
+      expect(read("site.css")).not.toMatch(HEX);
+      for (const stylesheet of ["site.css", "kiku.css", `${downloadDir}/kiku.css`])
+        expect(read(stylesheet)).not.toMatch(/tailwindcss|@tailwind\b|@apply\b/i);
+      const css = read("kiku.css");
+      expect(css).toContain("--kiku-surface-canvas:");
+      for (const [, name] of read("site.css").matchAll(/var\((--(?:kiku|ds)-[\w-]+)\)/g))
+        expect(css).toContain(`${name}:`);
+      for (const route of indexable) {
+        const r = result.siteReport.routes.find((r) => r.route === route.path)!;
+        clean(r.report);
+        if (route.page === "home" || route.page === "reference")
+          expect(r.report.summary.widgetsDiscovered).toBeGreaterThanOrEqual(route.page === "home" ? 3 : 4);
+        const html = read(route.file);
+        expect(html).toContain(`<html lang="${route.lang}">`);
+        expect(html).toContain(`<link rel="canonical" href="${ORIGIN}${route.path}" />`);
+        expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${ORIGIN}${route.markdown}" />`);
+        expect(read(route.markdown.slice(1))).toContain(`Source: ${ORIGIN}${route.path}`);
+        expect(html).not.toMatch(/<[a-z][^<>]*\s(?:style|data-kiku-ignore|data-allow-overflow)(?:\s*=|[\s>])/i);
+        expect(html).not.toMatch(HEX);
+        expect(html).toContain(LAB);
+        for (const [lang, path] of Object.entries(route.alternates)) {
+          expect(html).toContain(`<link rel="alternate" hreflang="${lang}" href="${ORIGIN}${path}" />`);
+          expect(indexable.some((r) => r.path === path && r.alternates[route.lang] === route.path)).toBe(true);
+        }
+        expect(html).toContain(`<meta property="og:image" content="${ORIGIN}${route.image}" />`);
+        expect(html).toContain(`<meta name="twitter:image" content="${ORIGIN}${route.image}" />`);
+        const ld = JSON.parse(/<script type="application\/ld\+json">(.*?)<\/script>/.exec(html)![1]!);
+        expect(ld["@context"]).toBe("https://schema.org");
+        const nodes = Object.fromEntries(ld["@graph"].map((n: Record<string, unknown>) => [n["@type"], n]));
+        if (route.page === "home") {
+          for (const type of ["SoftwareApplication", "SoftwareSourceCode", "WebSite", "Person"]) expect(nodes[type]).toBeDefined();
+          expect(nodes.Person).toMatchObject({ "@id": "https://sakimyto.com/#person", isPartOf: LAB, sameAs: [LAB, REPO] });
+        } else {
+          expect(nodes.TechArticle).toMatchObject({ url: ORIGIN + route.path, inLanguage: route.lang });
+          expect(nodes.BreadcrumbList.itemListElement).toHaveLength(2);
+          if (route.page === "faq") expect(nodes.FAQPage.mainEntity.length).toBeGreaterThan(0);
+        }
+      }
+      for (const name of OG_NAMES) {
+        const png = binary(`og/${name}.png`);
+        expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+        expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
+      }
+      const sitemap = read("sitemap.xml");
+      expect([...sitemap.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1])).toEqual(indexable.map((r) => ORIGIN + r.path));
+      expect(sitemap).not.toMatch(/404|demo-broken|patterns.html|audit.html/);
+      expect(sitemap.match(/<lastmod>\d{4}-\d\d-\d\d<\/lastmod>/g)).toHaveLength(indexable.length);
+      expect(sitemap.match(/<xhtml:link rel="alternate"/g)).toHaveLength(indexable.length * 3);
+      for (const path of ["404.html", "demo-broken.html"]) expect(read(path)).toContain('content="noindex, nofollow"');
+      expect(read("llms.txt")).toBe(read(".well-known/llms.txt"));
+      expect(read("llms-full.txt")).toContain(`${ORIGIN}/data/benchmarks.json`);
+      expect(read("_headers")).toContain("X-Robots-Tag: noindex, nofollow");
+      const verify = read("report/verify.json");
+      const report = JSON.parse(verify);
+      expect(report.baseUrl).toBe(ORIGIN);
+      expect(report.viewports).toEqual(["375x812", "1280x800"]);
+      expect(report.timeoutBudgetMs).toBe(5000);
+      expect(verify + read("report/audit.html")).not.toMatch(/https?:\/\/127\.0\.0\.1/);
+      const data = JSON.parse(read("data/invariants.json"));
+      expect(data.totals.rows).toBe(data.totals.proved + data.totals.tested + data.totals.counterexample);
+      expect(data.totals.rows).toBe(data.areas.reduce((n: number, a: { entries: unknown[] }) => n + a.entries.length, 0));
+      const starterContract = read(`${downloadDir}/kiku.contract.ts`);
+      expect(starterContract).toContain('from "@sakimyto/kiku"');
+      expect(starterContract).not.toContain("../src/");
+      const starterCss = read(`${downloadDir}/kiku.css`);
+      const recipes: Readonly<Record<string, RoleRecipe>> = reference.roles;
+      for (const [name, recipe] of Object.entries(recipes)) {
+        expect(starterCss).toContain(`.k-${name} `);
+        const variants = recipe.variants ?? {};
+        for (const [axis, values] of Object.entries(variants))
+          for (const value of Object.keys(values)) expect(starterCss).toContain(`.k-${name}--${axis}-${value} `);
+      }
+      const sums = read(`${downloadDir}/sha256sums.txt`);
+      for (const name of starterFiles.filter((f) => f !== "sha256sums.txt"))
+        expect(sums).toContain(`${createHash("sha256").update(binary(`${downloadDir}/${name}`)).digest("hex")}  ${name}\n`);
+    } finally { rmSync(dist, { recursive: true, force: true }); }
+  }, 120_000);
 });

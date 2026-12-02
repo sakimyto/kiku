@@ -62,3 +62,7 @@ Tailwind v4 coexistence is the default. The `kiku-native` compiler backend is ex
 - It does not automatically repair your source. `check --fix` and the `lift` codemod are disabled in v0.1.0. Review JSON diagnostics and apply fixes explicitly.
 
 [MIT license](LICENSE) · [Changelog](CHANGELOG.md)
+
+## Reference system and site
+
+[Kiku Reference](design-system/) is the MIT, zero-Tailwind system used on the official site. Open the [portable starter](design-system/starter/) without npm. Run `bun run site:build` to generate and check the English and Japanese routes, data and downloads with a local Chromium installation. The [build report](https://kiku.sakimyto.com/report/) describes what the probes cover.

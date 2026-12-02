@@ -51,3 +51,7 @@ npx kiku verify http://localhost:5173 --routes /,/settings --budget 3000 --repor
 Tailwind v4 との併用が既定です。Tailwind、フレームワーク、コンポーネントライブラリ、業務ロジックのテストを置き換えません。Tailwind を使わない新規静的サイト向けの `kiku-native` は実験的です。アクセシビリティや全状態の網羅も保証しません。v0.1.0 は `check --fix` と `lift` によるソース書き換えを無効にしています。
 
 [MIT ライセンス](LICENSE) · [変更履歴](CHANGELOG.md)
+
+## リファレンスデザインシステムと公式サイト
+
+[Kiku Reference](design-system/) は公式サイトが使う MIT のデザインシステムです。Tailwind や npm がなくても [スターター](design-system/starter/) を開けます。Chromium が入った環境で `bun run site:build` を実行すると、日英ページ、データ、配布物を生成して検査します。検査範囲は [自己検証レポート](https://kiku.sakimyto.com/ja/report/) を参照してください。
