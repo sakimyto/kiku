@@ -26,7 +26,7 @@ const grid = (title: string, heads: string[], rows: readonly (readonly (string |
 
 export type Evidence = { demo?: KikuOracleReport; report?: MultiRouteVerifyReport; contrast: ReturnType<typeof auditContrast>; invariants: ReturnType<typeof invariantData> };
 const githubInstall = `git clone ${REPO}.git\ncd kiku\nbun install --frozen-lockfile\nbun run build`;
-const quickstart = 'bun run kiku check src --format pretty\nbunx playwright-core install chromium\nbun run kiku verify http://localhost:5173 --routes /,/settings --budget 5000';
+const quickstart = 'bun run kiku check /path/to/your-app/src --format pretty\nbunx playwright-core install chromium\nbun run kiku verify http://localhost:5173 --routes /,/settings --budget 5000';
 
 export function content(page: PageId, lang: Locale, data: Evidence): Content {
   const ja = lang === "ja";
@@ -47,7 +47,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const description = t("kiku checks design contracts in source and probes opened UI states in a real browser, without hand-written test cases.", "kiku は設計契約をソースで点検し、手書きのテストケースなしに実ブラウザで開いた UI を検査します。");
       const metrics = [
         [`${latest.static.before} → ${latest.static.afterDiscovery}`, t("Static findings after discovery and test exclusion", "テーマ自動検出・テスト除外後の静的指摘")],
-        [`${latest.live.before} → ${latest.live.after}`, t(`Live errors on ${latest.live.routes} pilot routes (partial)`, `パイロット ${latest.live.routes} ルートのライブエラー（未完了）`)],
+        [`${latest.live.beforeRange} → ${latest.live.after}`, t(`Live errors on ${latest.live.routes} pilot routes (partial)`, `パイロット ${latest.live.routes} ルートのライブエラー（未完了）`)],
         [`${benchmarks.detection.found}/${benchmarks.detection.total}`, t("Seeded benchmark defects detected", "ベンチマークで検出した既知の欠陥")],
       ];
       return summary(title, description, t("kiku · Live UI state oracle", "kiku · ライブ UI 状態検査"),

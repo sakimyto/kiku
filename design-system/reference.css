@@ -51,6 +51,7 @@ body {
 .k-card { border-color: var(--kiku-border-subtle); box-shadow: var(--ds-elevation-flat); }
 .k-card--variant-raised { box-shadow: var(--ds-elevation-raised); }
 .k-callout { border-inline-start-width: var(--ds-spacing-2); border-color: currentColor; }
+.k-callout a { color: inherit; text-decoration: underline; }
 .k-callout--tone-info { border-inline-start-color: var(--kiku-border-info); }
 .k-callout--tone-success { border-inline-start-color: var(--kiku-border-success); }
 .k-callout--tone-warning { border-inline-start-color: var(--kiku-border-warning); }
@@ -83,6 +84,7 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
   max-inline-size: min(var(--ds-support-dialog), calc(100% - var(--ds-spacing-8)));
   box-shadow: var(--ds-elevation-overlay);
 }
+.k-dialog > * + * { margin-block-start: var(--ds-spacing-3); }
 .k-dialog::backdrop { background: var(--ds-support-backdrop); }
 .k-dialog form { margin-block-start: var(--ds-spacing-4); }
 .k-disclosure > summary { padding: var(--ds-spacing-2) var(--ds-spacing-4); }

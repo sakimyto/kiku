@@ -39,20 +39,32 @@ const printHtml = (body: string, title: string, extra = "") =>
 
 function graph(route: Route, value: Content, date: string) {
   const url = ORIGIN + route.path;
-  const author = { "@id": person };
+  const creator = { "@type": "Person", "@id": person, name: "sakimyto", url: "https://sakimyto.com/" };
   const website = { "@id": `${ORIGIN}/#website` };
+  const websiteNode = {
+    "@type": "WebSite",
+    ...website,
+    url: ORIGIN + "/",
+    name: "kiku",
+    inLanguage: ["en", "ja"],
+    isPartOf: LAB,
+    creator,
+    publisher: { "@id": person },
+  };
   const build = route.page === "home" ? [
-    { "@type": "WebSite", ...website, url: ORIGIN + "/", name: "kiku", inLanguage: ["en", "ja"], publisher: author },
+    websiteNode,
     { "@type": "SoftwareApplication", "@id": `${ORIGIN}/#application`, name: "kiku", url: ORIGIN + "/",
       softwareVersion: KIKU_VERSION, applicationCategory: "DeveloperApplication", operatingSystem: "Cross-platform",
-      author, isPartOf: website, description: value.description, isAccessibleForFree: true },
+      creator, author: creator, isPartOf: LAB, sameAs: [LAB, REPO], description: value.description, isAccessibleForFree: true },
     { "@type": "SoftwareSourceCode", "@id": `${ORIGIN}/#source`, name: "kiku source code", url: REPO, codeRepository: REPO,
-      programmingLanguage: "TypeScript", license: `${REPO}/blob/main/LICENSE`, version: KIKU_VERSION, author,
+      programmingLanguage: "TypeScript", license: `${REPO}/blob/main/LICENSE`, version: KIKU_VERSION, creator, author: creator,
       targetProduct: { "@id": `${ORIGIN}/#application` } },
-    { "@type": "Person", "@id": person, name: "sakimyto", url: "https://sakimyto.com/", isPartOf: LAB, sameAs: [LAB, REPO] },
+    creator,
   ] : [
+    websiteNode,
+    creator,
     { "@type": "TechArticle", "@id": url + "#article", headline: value.title, description: value.description,
-      url, inLanguage: route.lang, dateModified: date, author, isPartOf: website, image: ORIGIN + route.image },
+      url, inLanguage: route.lang, dateModified: date, creator, author: creator, isPartOf: website, image: ORIGIN + route.image },
     { "@type": "BreadcrumbList", "@id": url + "#breadcrumb", itemListElement: [
       { "@type": "ListItem", position: 1, name: label("home", route.lang), item: ORIGIN + routePath("home", route.lang) },
       { "@type": "ListItem", position: 2, name: label(route.page, route.lang), item: url },

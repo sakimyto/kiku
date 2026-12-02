@@ -79,10 +79,20 @@ export function starterArtifacts(contract: CompiledContract, contrast: ReturnTyp
     `k-${role}`, ...Object.entries(recipe.variants ?? {}).flatMap(([axis, choices]) =>
       Object.keys(choices).map((choice) => `k-${role}--${axis}-${choice}`)),
   ]);
+  const starterTokens = {
+    surfaces: tokens.surfaces,
+    inks: tokens.inks,
+    borders: tokens.borders,
+    layers: tokens.layers,
+    motion: tokens.motion,
+  };
+  const standaloneContract = source("kiku.contract.ts")
+    .replace('"../src/index.ts"', '"@sakimyto/kiku"')
+    .replace('import { tokens } from "./tokens.ts";', `const tokens = ${JSON.stringify(starterTokens, null, 2)} as const;`);
   const files = {
     "README.md": source("starter/README.md"),
     LICENSE: source("../LICENSE"),
-    "kiku.contract.ts": source("kiku.contract.ts").replace('"../src/index.ts"', '"@sakimyto/kiku"'),
+    "kiku.contract.ts": standaloneContract,
     "tokens.ts": source("tokens.ts"),
     "tokens.json": tokenJson(contrast),
     "kiku.css": referenceCss(contract, [...new Set([...allRoleClasses, ...utilities([patterns])])]),

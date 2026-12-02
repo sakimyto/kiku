@@ -34,11 +34,11 @@ export function collectSources(
     try {
       const stat = statSourcePath(path);
       if (stat.isFile()) {
-        if (options.excludeTests && /\.(test|spec)\.[^.]+$/i.test(basename(path))) return;
+        if (!root && options.excludeTests && /\.(test|spec)\.[^.]+$/i.test(basename(path))) return;
         if ((options.cssOnly ? /\.css$/i : SOURCE_FILE).test(path) || (root && options.allowAnyRootFile)) files.push(path);
         return;
       }
-      if (!stat.isDirectory() || (options.excludeTests && basename(path) === "__tests__")) return;
+      if (!stat.isDirectory() || (!root && options.excludeTests && basename(path) === "__tests__")) return;
       const canonical = realpathSync(path);
       if (visitedDirs.has(canonical)) return;
       const entries = readdirSync(path);

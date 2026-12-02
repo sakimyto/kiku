@@ -398,7 +398,7 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
       } else if (collectPrimitives && name.startsWith("radius-")) {
         const px = parsePxValue(value);
         if (px !== null) radius[name.slice("radius-".length)] = px;
-      } else if (collectPrimitives && name.startsWith("text-")) {
+      } else if (collectPrimitives && name.startsWith("text-") && !name.startsWith("text-shadow-")) {
         const [key, suffix] = name.slice("text-".length).split("--");
         if (!key) continue;
         if (suffix === undefined) {

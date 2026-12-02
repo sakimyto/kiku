@@ -27,13 +27,14 @@ export const caseData = {
     files: 585,
     productionFiles: 474,
     static: { before: 269, afterDiscovery: 2, afterFix: 0, fixLines: 2 },
-    live: { routes: 10, widgets: 30, before: 20, after: 2, warningsBefore: 58, warningsAfter: 78, partialBefore: true, partialAfter: true, partialAfterReasons: ["startup-incomplete (/about, /en)"], remaining: "/lab/odekake" },
-    coexistence: { hashAlgorithm: "SHA-256", sameAppCssHash: true, hash: null, globalStyleDiff: 0, ratchetViolations: 0 },
+    live: { routes: 10, widgets: 30, before: 20, beforeRange: "17–20", after: 2, warningsBefore: 58, warningsAfter: 78, partialBefore: true, partialAfter: true, partialAfterReasons: ["startup-incomplete (/about, /en)"], remaining: "/lab/odekake" },
+    coexistence: { hashAlgorithm: "SHA-256", sameAppCssHash: true, hash: "961ca24b4eb5cceb253a1812dab349a302a63825de3d66cfc805f909d469177c", globalStyleDiff: 0, ratchetViolations: 0 },
+    fixCommit: "898dabf0c",
     evidence: `${REPO}/blob/cff2e91/docs/request-ledger.md#依頼一覧`,
     provenance: {
       recordedInKiku: ["static.before", "static.afterDiscovery", "live"],
-      suppliedInStage2Handoff: ["targetCommit", "files", "productionFiles", "static.afterFix", "static.fixLines", "coexistence"],
-      unavailable: ["full live route list", "original command transcript", "bug sources after discovery", "raw app.css digest", "design-ratchet invocation"],
+      verifiedInSakimytocomPilot: ["targetCommit", "files", "productionFiles", "static.afterFix", "static.fixLines", "fixCommit", "coexistence"],
+      unavailable: ["public PR link (sakimytocom is a private repo)"],
     },
   },
 } as const;

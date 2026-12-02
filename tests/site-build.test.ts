@@ -98,11 +98,27 @@ describe("Kiku Reference and bilingual website", () => {
         const ld = JSON.parse(/<script type="application\/ld\+json">(.*?)<\/script>/.exec(html)![1]!);
         expect(ld["@context"]).toBe("https://schema.org");
         const nodes = Object.fromEntries(ld["@graph"].map((n: Record<string, unknown>) => [n["@type"], n]));
+        expect(nodes.Person).toMatchObject({ "@type": "Person", "@id": "https://sakimyto.com/#person", name: "sakimyto", url: "https://sakimyto.com/" });
+        expect(nodes.Person.isPartOf).toBeUndefined();
+        expect(nodes.Person.sameAs).toBeUndefined();
+        expect(nodes.WebSite).toMatchObject({ "@id": `${ORIGIN}/#website`, isPartOf: LAB });
         if (route.page === "home") {
           for (const type of ["SoftwareApplication", "SoftwareSourceCode", "WebSite", "Person"]) expect(nodes[type]).toBeDefined();
-          expect(nodes.Person).toMatchObject({ "@id": "https://sakimyto.com/#person", isPartOf: LAB, sameAs: [LAB, REPO] });
+          expect(nodes.SoftwareApplication).toMatchObject({
+            creator: { "@type": "Person", "@id": "https://sakimyto.com/#person" },
+            isPartOf: LAB,
+            sameAs: [LAB, REPO],
+          });
+          expect(nodes.SoftwareSourceCode).toMatchObject({
+            codeRepository: REPO,
+            creator: { "@type": "Person", "@id": "https://sakimyto.com/#person" },
+          });
         } else {
-          expect(nodes.TechArticle).toMatchObject({ url: ORIGIN + route.path, inLanguage: route.lang });
+          expect(nodes.TechArticle).toMatchObject({
+            url: ORIGIN + route.path,
+            inLanguage: route.lang,
+            creator: { "@type": "Person", "@id": "https://sakimyto.com/#person" },
+          });
           expect(nodes.BreadcrumbList.itemListElement).toHaveLength(2);
           if (route.page === "faq") expect(nodes.FAQPage.mainEntity.length).toBeGreaterThan(0);
         }
@@ -132,7 +148,7 @@ describe("Kiku Reference and bilingual website", () => {
       expect(data.totals.rows).toBe(data.areas.reduce((n: number, a: { entries: unknown[] }) => n + a.entries.length, 0));
       const starterContract = read(`${downloadDir}/kiku.contract.ts`);
       expect(starterContract).toContain('from "@sakimyto/kiku"');
-      expect(starterContract).not.toContain("../src/");
+      expect(starterContract).not.toMatch(/from\s+["']\.\.?\//);
       const starterCss = read(`${downloadDir}/kiku.css`);
       const recipes: Readonly<Record<string, RoleRecipe>> = reference.roles;
       for (const [name, recipe] of Object.entries(recipes)) {
