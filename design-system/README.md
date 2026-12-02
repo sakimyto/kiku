@@ -1,10 +1,28 @@
 # Kiku Reference
 
-Kiku Reference is an MIT-licensed, zero-Tailwind design system for ordinary HTML. The official site uses the same contract and reference CSS as the starter. The palette is semantic rather than a raw color palette, with explicit values for light and dark.
+Kiku Reference is an MIT-licensed design system for plain HTML. The public site and the portable starter share the same 11 semantic roles and the same light and dark tokens.
 
-- Edit `tokens.ts` for theme values and `kiku.contract.ts` for the 11 role recipes.
-- `contrast-pairs.ts` describes permitted color pairings by role, use, and theme. Evaluate any new foreground/surface combination before using it. Each measured pair must meet its declared threshold.
-- `reference.css` handles semantic selectors the role compiler does not express, including native backdrop, focus indicators, table cells, and layout for the portable showcase.
-- `patterns.ts`, `patterns.js` and `theme.js` are the shared source of the live patterns. Native details works without JavaScript. Tabs use the ARIA automatic-activation pattern, and the native dialog handles Escape plus explicit Tab containment and focus return.
+## Choose an interaction layer
 
-Run `bun run design-system/build.ts` to refresh the tracked MIT [starter](starter/). Run `bun run site:build` to detect starter drift, audit the palettes, build the public downloads, and verify the rendered pages. Both commands use the local kiku source. No release or deployment is implied by a local build.
+- **Layer 0 uses no JavaScript.** Start with [the native examples](starter/patterns.html#zero-js) and `kiku.css`. Prefer native controls, radio groups, disclosures, popovers, and dialog commands when their semantics fit.
+- **Layer 1 adds one dependency-free script.** Use [the extension examples](starter/patterns.html#js-extension) and load `patterns.js` with `defer`. Use true ARIA tabs when you need a tablist, and keep normal radio semantics for the CSS-only panels. Use a native `select` when you do not need a custom listbox.
+
+## Use the catalog
+
+Import `catalog` or `componentIndex` from `patterns.ts`. Each entry supplies a stable `id`, `name`, `layer`, `category`, `ariaPattern`, English and Japanese descriptions, and a runnable HTML `snippet`. Use `catalog("zero-js")` or `catalog("js-extension")` to filter by layer. `gallery()` renders the full starter. `showcase(ja)` remains the concise 11-role specimen for existing site consumers.
+
+The snippets have fixed example IDs and form control names. When repeating a specimen on a page, use a unique prefix for each instance. Change the IDs, ID references, and radio or accordion group names together. Pass trusted HTML to builders that accept markup, such as `dialog`, `disclosure`, and `tabs`.
+
+## Change the source
+
+Edit `tokens.ts` for theme values and `kiku.contract.ts` for the 11 role recipes. Use `reference.css` for token-driven layout and state selectors. Record new permitted color and surface pairings in `contrast-pairs.ts`.
+
+Run the following from the repository root:
+
+```sh
+bun run design-system/build.ts
+bun run typecheck
+bun test tests/design-system-interactions.test.ts tests/site-build.test.ts
+```
+
+The build refreshes the tracked [starter](starter/). The Chromium tests exercise the distributed HTML with scripts disabled and enabled. Kiku Oracle checks the same artifact in both themes at mobile and desktop widths.

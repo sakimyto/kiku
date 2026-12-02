@@ -34,7 +34,7 @@ export default defineContract({
           ghost: ["bg-surface-card", "text-ink-primary", "border-border-control"],
           danger: tones.danger,
         },
-        size: { md: ["inline-flex"] },
+        size: { sm: ["inline-flex"], md: ["inline-flex"], lg: ["inline-flex"] },
       },
       defaultVariants: { variant: "primary", size: "md" },
     },

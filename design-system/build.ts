@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { emitContractCss, parseContractBoundary, type CompiledContract } from "../src/index.ts";
 import { parseCssColor } from "../src/color.ts";
 import { auditContrast } from "./contrast-pairs.ts";
-import { showcase } from "./patterns.ts";
+import { gallery } from "./patterns.ts";
 import { themes, tokens, type Theme } from "./tokens.ts";
 
 const dir = import.meta.dir;
@@ -68,8 +68,9 @@ const patternsPage = () => `<!doctype html>
 <link rel="stylesheet" href="./kiku.css">
 <script src="./theme.js"></script><script src="./patterns.js" defer></script>
 </head><body><main id="patterns" class="pattern-shell stack"><h1>Kiku Reference</h1>
-<p>All eleven semantic roles. No Tailwind and no runtime dependencies.</p>
-${showcase(false)}
+<p>Native HTML and CSS first. Add the optional script for behaviors that need it.</p>
+<nav aria-label="Example layers" class="cluster"><a href="#zero-js">Zero-JS examples</a><a href="#js-extension">JS extensions</a></nav>
+${gallery()}
 </main></body></html>
 `;
 
