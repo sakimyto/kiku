@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectNativeModuleFiles, emitContractCss, parseNativeTheme } from "../src/compiler.ts";
+import { collectNativeModuleFiles, emitContractCss, parseNativeTheme, transformSource } from "../src/compiler.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 
 test("native compilation recognizes every Tailwind palette family and shade", async () => {
@@ -78,6 +78,8 @@ test("native compile discovers class arrays and CVA literal variants without tre
       compoundVariants: [{ glyph: "active", className: "border-b-2" }]
     });`);
     writeFileSync(join(dir, "page.tsx"), '<div className={["flex", active && "aria-pressed:opacity-25"].filter(Boolean).join(" ")} />');
+    writeFileSync(join(dir, "page.test.tsx"), '<div className="bg-fuchsia-950" />');
+    writeFileSync(join(dir, "helpers.spec.ts"), 'const wrapperClass = "bg-stone-950";');
     const cli = join(import.meta.dir, "../src/cli.ts");
     const audit = Bun.spawnSync([process.execPath, cli, "compile", ".", "--backend", "kiku-native", "--audit"], { cwd: dir });
     expect(audit.exitCode).toBe(0);
@@ -89,9 +91,77 @@ test("native compile discovers class arrays and CVA literal variants without tre
   }
 });
 
+test("native discovery follows class values and lexical bindings without scraping unrelated strings", async () => {
+  const contract = await parseContractBoundary({});
+  const source = `
+    import { clsx as joinClasses } from "clsx";
+    const chip = "shadow-sm";
+    const labels = { sm: "keep this copy out of CSS" };
+    const sizes: Record<string, string> = { sm: "px-2", lg: "px-8" };
+    const row = { title: "last chance to order", color: "text-red-800" };
+    const rows = [row, { title: "wide range of products", color: "text-blue-800" }] as const;
+    const flags = { "font-bold": enabled, truncate: short };
+    const pickClass = (mode: string) => {
+      switch (mode) {
+        case "disabled": return "opacity-50";
+        default: return active ? "p-3" : pickClass(mode);
+      }
+    };
+    const recipe = {
+      variants: { tone: { warning: "bg-yellow-100" } },
+      defaultVariants: { tone: "not-a-class" },
+      compoundVariants: [{ tone: "also-not-a-class", class: "underline" }],
+    } as const;
+    const badge = cva(["rounded-lg"], recipe);
+    export const FOCUS_CLASS = "focus-visible:ring-2";
+    export const WORDS: Record<string, string> = { a: "some prose here", b: "order now" };
+    export const SPACING: Record<"compact", string> = { compact: "gap-4" };
+    function cardVariants() { return wide ? "max-w-md" : "max-w-sm"; }
+    export { cardVariants };
+    let surface = "border-2";
+    if (active) surface = "border-red-500";
+    surface += \` ring-4 \${sizes[size]}\`;
+    const heading = "this headline should not be scanned";
+    const payload = { label: "do not collect this either", panelClassName: "flex-wrap" };
+    <Widget heading={heading} decorationClass="text-sm" classes={["flex", "items-center"]}
+      className={joinClasses(chip, flags, sizes[size], surface, pickClass(mode),
+        ["sr-only", ...(active ? ["text-lg"] : [])].filter(Boolean).join(" "),
+        \`inline-grid bg-\${color}-500 \${pickClass(mode)} justify-center\`,
+        kiku("button", undefined, "tracking-wide"))} />;
+    rows.map(({ color, title }) => <span className={color}>{title}</span>);
+    <div className={rows[0].color} />;
+    const { color: accent } = row;
+    <div className={accent} />;
+    function nested() {
+      const chip = "block";
+      return <p className={chip}>{labels.sm}</p>;
+    }
+    <p className={kiku(currentRole)} />;
+    const render = () => '<div title="this label stays prose" class="overflow-x-auto">Copy</div>';
+  `;
+  const plain = transformSource(source, "fixture.tsx", contract);
+  const native = transformSource(source, "fixture.tsx", contract, { discoverClassHelpers: true });
+  expect(native.code).toBe(plain.code);
+  expect(native.staticFolds).toBe(1);
+  expect(native.dynamicLookups).toBe(1);
+  for (const token of [
+    "shadow-sm", "px-2", "px-8", "text-red-800", "text-blue-800", "font-bold", "truncate",
+    "opacity-50", "p-3", "bg-yellow-100", "underline", "rounded-lg", "focus-visible:ring-2",
+    "gap-4", "max-w-md", "max-w-sm", "border-2", "border-red-500", "ring-4", "flex-wrap",
+    "text-sm", "flex", "items-center", "sr-only", "text-lg", "inline-grid", "justify-center",
+    "tracking-wide", "block", "overflow-x-auto",
+  ]) expect(native.usedUtilities).toContain(token);
+  for (const token of [
+    "keep", "last", "chance", "wide", "products", "warning", "not-a-class", "also-not-a-class",
+    "order", "now", "headline", "label", "this", "bg-", "-500",
+  ]) expect(native.usedUtilities).not.toContain(token);
+  expect(plain.usedUtilities).not.toContain("shadow-sm");
+});
+
 test("native CSS composes in Chromium without inheriting utility implementation variables", async () => {
-  const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const { KikuOracleEngine } = await import("../src/oracle.ts");
+  const engine = new KikuOracleEngine();
+  const browser = await engine.ensureBrowser();
   try {
     const contract = await parseContractBoundary({});
     const parent = "translate-x-4 translate-y-2 rotate-45 w-12 md:w-16 2xl:w-32 border-2 border-t-red-500";
@@ -112,14 +182,15 @@ test("native CSS composes in Chromium without inheriting utility implementation 
     expect(styles.shadow).toContain("0px 0px 0px 4px");
     expect(styles.shadow).toContain("0px 10px 15px -3px");
   } finally {
-    await browser.close();
+    await engine.close();
   }
 });
 
 test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract precedence, quoting, calc, url breakout, and test exclusion", async () => {
   // B1: shorthand -> axis -> side ordering in real Chromium
-  const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const { KikuOracleEngine } = await import("../src/oracle.ts");
+  const engine = new KikuOracleEngine();
+  const browser = await engine.ensureBrowser();
   try {
     const baseContract = await parseContractBoundary({});
     const themeCss = `@custom-variant hocus (&:hover, &:focus);`;
@@ -346,6 +417,6 @@ test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract 
       rmSync(dir, { force: true, recursive: true });
     }
   } finally {
-    await browser.close();
+    await engine.close();
   }
 });

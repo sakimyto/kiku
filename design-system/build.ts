@@ -36,7 +36,12 @@ function extensions(theme: Theme): string {
 
 export function referenceCss(contract: CompiledContract, usedUtilities: readonly string[]): string {
   const compiled = emitContractCss(contract, { backend: "kiku-native", treeShake: true, usedUtilities });
-  return compiled.css + "\n" + themes.map(extensions).join("\n") + source("reference.css");
+  const css = compiled.css + "\n" + themes.map(extensions).join("\n");
+  const normalizedColors = css.replace(/#[0-9a-f]{6}\b/gi, (hex) => {
+    const { r, g, b } = parseCssColor(hex).rgba;
+    return `rgb(${r} ${g} ${b})`;
+  });
+  return normalizedColors + source("reference.css");
 }
 
 function tokenJson(contrast: ReturnType<typeof auditContrast>) {

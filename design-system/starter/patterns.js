@@ -102,6 +102,18 @@ for (const menuRoot of document.querySelectorAll("[data-reference-menu]")) {
     if (menu.hidden) open(0);
     else close(false);
   });
+  if (menuRoot.hasAttribute("data-context-menu")) {
+    trigger.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      open();
+    });
+    trigger.addEventListener("keydown", (event) => {
+      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+        event.preventDefault();
+        open();
+      }
+    });
+  }
   trigger.addEventListener("keydown", (event) => {
     if (event.key === "ArrowDown") { event.preventDefault(); open(0); }
     else if (event.key === "ArrowUp") { event.preventDefault(); open(items.length - 1); }
@@ -477,4 +489,309 @@ for (const input of document.querySelectorAll('input[type="range"][data-range-ou
   input.addEventListener("input", sync);
   input.form?.addEventListener("reset", () => queueMicrotask(sync));
   sync();
+}
+
+for (const root of document.querySelectorAll("[data-otp-pin]")) {
+  const slots = [...root.querySelectorAll("input")];
+  const fillSlots = (index, value) => {
+    const digits = value.replace(/[^0-9]/g, "").slice(0, slots.length - index);
+    [...digits].forEach((digit, i) => { slots[index + i].value = digit; });
+    if (digits.length) {
+      const next = slots[Math.min(index + digits.length, slots.length - 1)];
+      next.focus();
+      next.select();
+    }
+  };
+  slots.forEach((slot, index) => {
+    slot.addEventListener("focus", () => slot.select());
+    slot.addEventListener("input", (event) => {
+      if (event.isComposing) return;
+      const value = slot.value;
+      slot.value = "";
+      fillSlots(index, value);
+    });
+    slot.addEventListener("paste", (event) => {
+      event.preventDefault();
+      const pasted = event.clipboardData?.getData("text") ?? "";
+      const start = pasted.replace(/[^0-9]/g, "").length === slots.length ? 0 : index;
+      fillSlots(start, pasted);
+    });
+    slot.addEventListener("keydown", (event) => {
+      if (event.key === "Backspace" && !slot.value && index > 0) {
+        event.preventDefault();
+        slots[index - 1].value = "";
+        slots[index - 1].focus();
+      }
+    });
+  });
+}
+
+function appendRemovable(list, label, remove) {
+  const item = document.createElement("li");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "k-button k-button--variant-secondary k-button--size-sm";
+  button.textContent = `${label} ×`;
+  button.setAttribute("aria-label", `Remove ${label}`);
+  button.addEventListener("click", remove);
+  item.append(button);
+  list.append(item);
+  return item;
+}
+
+for (const root of document.querySelectorAll("[data-tag-input]")) {
+  const field = root.querySelector("input");
+  const list = root.querySelector("ul");
+  const status = root.querySelector('[role="status"]');
+  if (!field || !list || !status) continue;
+  const tags = new Map();
+  function remove(key) {
+    const { label, item } = tags.get(key);
+    item.remove();
+    tags.delete(key);
+    status.textContent = `Removed ${label}.`;
+    field.focus();
+  }
+  field.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    if (event.key === "Backspace" && !field.value && tags.size) {
+      event.preventDefault();
+      remove([...tags.keys()].at(-1));
+    }
+    if (event.key !== "Enter" && event.key !== ",") return;
+    event.preventDefault();
+    const label = field.value.trim();
+    if (!label) return;
+    const key = label.toLowerCase();
+    if (tags.has(key)) {
+      status.textContent = `${label} is already added.`;
+      return;
+    }
+    tags.set(key, { label, item: appendRemovable(list, label, () => remove(key)) });
+    field.value = "";
+    status.textContent = `Added ${label}.`;
+  });
+}
+
+for (const root of document.querySelectorAll("[data-multi-chips]")) {
+  const trigger = root.querySelector("button[popovertarget]");
+  const popup = byId(trigger?.getAttribute("popovertarget"));
+  const filter = popup?.querySelector("input");
+  const list = root.querySelector("ul");
+  const listbox = popup?.querySelector('[role="listbox"]');
+  const empty = popup?.querySelector("[data-no-options]");
+  const status = root.querySelector('[role="status"]');
+  if (!trigger || !popup || !filter || !list || !listbox || !empty || !status) continue;
+  const options = [...listbox.querySelectorAll('[role="option"]')];
+  const selected = new Map();
+  const visible = () => options.filter((option) => !option.hidden);
+  function setEntryPoint(option) {
+    options.forEach((item) => { item.tabIndex = item === option ? 0 : -1; });
+  }
+  function updateMatches() {
+    const query = filter.value.trim().toLowerCase();
+    options.forEach((item) => { item.hidden = !item.textContent.toLowerCase().includes(query); });
+    const matches = visible();
+    empty.hidden = matches.length > 0;
+    setEntryPoint(matches.find((item) => selected.has(item)) ?? matches[0]);
+  }
+  function toggle(option, fromChip = false) {
+    const chip = selected.get(option);
+    if (chip) {
+      option.setAttribute("aria-selected", "false");
+      chip.remove();
+      selected.delete(option);
+      if (fromChip) trigger.focus();
+    } else {
+      option.setAttribute("aria-selected", "true");
+      selected.set(option, appendRemovable(list, option.textContent.trim(), () => toggle(option, true)));
+    }
+    status.textContent = `${selected.size} selected`;
+  }
+  popup.addEventListener("beforetoggle", (event) => {
+    const open = event.newState === "open";
+    trigger.setAttribute("aria-expanded", String(open));
+    if (open) {
+      filter.value = "";
+      updateMatches();
+    }
+  });
+  filter.addEventListener("input", updateMatches);
+  filter.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const matches = visible();
+    const next = event.key === "ArrowDown" ? matches[0] : matches.at(-1);
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+  });
+  options.forEach((option) => {
+    option.addEventListener("focus", () => setEntryPoint(option));
+    option.addEventListener("click", () => toggle(option));
+    option.addEventListener("keydown", (event) => {
+      if (event.key === " " || event.key === "Enter") {
+        event.preventDefault();
+        toggle(option);
+      } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        const matches = visible();
+        matches[moveIndex(event.key, matches.length, matches.indexOf(option))]?.focus();
+      }
+    });
+  });
+  updateMatches();
+}
+
+for (const root of document.querySelectorAll("[data-resizable-split]")) {
+  const handle = root.querySelector('[role="separator"]');
+  if (!handle) continue;
+  const min = Number(handle.getAttribute("aria-valuemin"));
+  const max = Number(handle.getAttribute("aria-valuemax"));
+  const rtl = () => getComputedStyle(root).direction === "rtl";
+  function resize(value) {
+    const next = Math.min(max, Math.max(min, Math.round(value)));
+    handle.setAttribute("aria-valuenow", String(next));
+    root.style.setProperty("--split-pos", String(next / 100));
+  }
+  handle.addEventListener("keydown", (event) => {
+    const current = Number(handle.getAttribute("aria-valuenow"));
+    const direction = rtl() ? -1 : 1;
+    if (event.key === "Home") resize(min);
+    else if (event.key === "End") resize(max);
+    else if (event.key === "ArrowLeft") resize(current - 5 * direction);
+    else if (event.key === "ArrowRight") resize(current + 5 * direction);
+    else return;
+    event.preventDefault();
+  });
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    handle.focus();
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (!handle.hasPointerCapture(event.pointerId)) return;
+    const bounds = root.getBoundingClientRect();
+    const width = handle.getBoundingClientRect().width;
+    const available = bounds.width - width;
+    const offset = rtl() ? bounds.right - event.clientX : event.clientX - bounds.left;
+    if (available > 0) resize((offset - width / 2) / available * 100);
+  });
+}
+
+for (const root of document.querySelectorAll("[data-inline-edit]")) {
+  const trigger = root.querySelector("button");
+  const text = trigger?.querySelector("span");
+  const label = root.querySelector("label");
+  const field = label?.querySelector("input");
+  const status = root.querySelector('[role="status"]');
+  if (!trigger || !text || !label || !field || !status) continue;
+  trigger.addEventListener("click", () => {
+    field.value = text.textContent;
+    trigger.hidden = true;
+    label.hidden = false;
+    field.focus();
+    field.select();
+  });
+  field.addEventListener("keydown", (event) => {
+    if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+    event.preventDefault();
+    if (event.key === "Enter") {
+      field.value = field.value.trim();
+      if (!field.reportValidity()) return;
+      text.textContent = field.value;
+      status.textContent = "Title updated.";
+    } else status.textContent = "Edit canceled.";
+    label.hidden = true;
+    trigger.hidden = false;
+    trigger.focus();
+  });
+}
+
+for (const root of document.querySelectorAll("[data-file-dropzone]")) {
+  const area = root.querySelector(".k-drop-area");
+  const field = area?.querySelector('input[type="file"]');
+  const list = root.querySelector("ul");
+  const status = root.querySelector('[role="status"]');
+  if (!area || !field || !list || !status) continue;
+  const attachments = new Map();
+  const renderCount = () => {
+    status.textContent = `${attachments.size} ${attachments.size === 1 ? "file" : "files"}`;
+    const data = new DataTransfer();
+    for (const file of attachments.values()) data.items.add(file);
+    field.files = data.files;
+  };
+  const add = (files) => {
+    for (const file of files) {
+      const key = JSON.stringify([file.name, file.size, file.lastModified]);
+      if (attachments.has(key)) continue;
+      const item = appendRemovable(list, file.name, () => {
+        item.remove();
+        attachments.delete(key);
+        renderCount();
+        field.focus();
+      });
+      attachments.set(key, file);
+    }
+    renderCount();
+  };
+  field.addEventListener("change", () => add(field.files));
+  let depth = 0;
+  area.addEventListener("dragenter", (event) => {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    depth++;
+    area.setAttribute("data-dragging", "");
+  });
+  area.addEventListener("dragover", (event) => {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  });
+  area.addEventListener("dragleave", () => {
+    depth = Math.max(0, depth - 1);
+    if (depth === 0) area.removeAttribute("data-dragging");
+  });
+  area.addEventListener("drop", (event) => {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    depth = 0;
+    area.removeAttribute("data-dragging");
+    add(event.dataTransfer.files);
+  });
+}
+
+for (const form of document.querySelectorAll("[data-stepper-wizard]")) {
+  const panels = [...form.querySelectorAll("[data-wizard-step]")];
+  const steps = [...form.querySelectorAll(".k-stepper li")];
+  const actions = form.querySelector("[data-wizard-actions]");
+  const back = actions?.querySelector("[data-wizard-back]");
+  const next = actions?.querySelector('button[type="submit"]');
+  const status = form.querySelector('[role="status"]');
+  if (!panels.length || steps.length !== panels.length || !back || !next || !status) continue;
+  let current = 0;
+  function show(index) {
+    current = index;
+    panels.forEach((panel, i) => { panel.hidden = i !== index; });
+    steps.forEach((step, i) => {
+      if (i === index) step.setAttribute("aria-current", "step");
+      else step.removeAttribute("aria-current");
+    });
+    back.hidden = index === 0;
+    next.textContent = index === panels.length - 1 ? "Finish" : "Next";
+    panels[index].querySelector("h4").focus();
+  }
+  back.addEventListener("click", () => show(current - 1));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (actions.hidden) return;
+    const fields = [...panels[current].querySelectorAll("input, select, textarea")];
+    if (!fields.every((field) => field.reportValidity())) return;
+    if (current < panels.length - 1) show(current + 1);
+    else {
+      panels[current].hidden = true;
+      actions.hidden = true;
+      status.textContent = "Setup complete.";
+      status.focus();
+    }
+  });
 }

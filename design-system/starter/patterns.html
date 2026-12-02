@@ -107,6 +107,59 @@
 <section class="k-specimen" id="example-responsive-card">
 <h3>Container-query card</h3><p>Adapt the content layout to its container, not the viewport.</p><div class="k-card-container"><article class="k-card k-card--variant-raised k-responsive-card">
 <h3>Release check</h3><p>This card changes layout with the space its container provides.</p></article></div></section>
+<section class="k-specimen" id="example-native-select">
+<h3>Native select</h3><p>Choose one option with the built-in picker.</p><label class="k-native-field">Release channel
+<select class="k-input k-native-select focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" name="channel"><option value="stable">Stable</option><option value="preview">Preview</option></select></label></section>
+<section class="k-specimen" id="example-date-time-input">
+<h3>Date and time input</h3><p>Enter a date and time with the built-in fields.</p><div class="k-date-time"><label class="k-native-field">Release date<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="date" name="release-date"></label>
+<label class="k-native-field">Release time<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="time" name="release-time"></label></div></section>
+<section class="k-specimen" id="example-color-swatch-picker">
+<h3>Color swatch picker</h3><p>Choose a semantic color by name or swatch.</p><fieldset class="k-fieldset"><legend>Label color</legend><div class="k-choice-list k-swatches">
+<label class="k-choice k-swatch k-swatch--accent"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="label-color" value="accent" checked>Accent</label><label class="k-choice k-swatch k-swatch--info"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="label-color" value="info">Info</label><label class="k-choice k-swatch k-swatch--warning"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="label-color" value="warning">Warning</label><label class="k-choice k-swatch k-swatch--danger"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="label-color" value="danger">Danger</label>
+</div></fieldset></section>
+<section class="k-specimen" id="example-star-rating">
+<h3>Star rating</h3><p>Use arrow keys or select a star to set the rating.</p><fieldset class="k-fieldset"><legend>Review rating</legend><div class="k-choice-list k-stars">
+<label class="k-choice k-star"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="review-rating" value="1" aria-label="1 star"><span aria-hidden="true"></span></label><label class="k-choice k-star"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="review-rating" value="2" aria-label="2 stars"><span aria-hidden="true"></span></label><label class="k-choice k-star"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="review-rating" value="3" aria-label="3 stars"><span aria-hidden="true"></span></label><label class="k-choice k-star"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="review-rating" value="4" aria-label="4 stars"><span aria-hidden="true"></span></label><label class="k-choice k-star"><input class="focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="radio" name="review-rating" value="5" aria-label="5 stars"><span aria-hidden="true"></span></label>
+</div></fieldset></section>
+<section class="k-specimen" id="example-meter-gauge">
+<h3>Meter gauge</h3><p>Show a scalar measurement within a known range.</p><div><label for="storage-meter">Storage used</label> <strong>72 GB of 100 GB</strong>
+<meter id="storage-meter" class="k-meter" min="0" max="100" value="72">72 GB of 100 GB</meter></div></section>
+<section class="k-specimen" id="example-split-button">
+<h3>Split button</h3><p>Run the main action or open a list of related destinations.</p><div><div class="k-split-button">
+<button class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" type="button" commandfor="split-draft-preview" command="show-modal" aria-haspopup="dialog">Preview draft</button>
+<button class="k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed k-popover-trigger aria-expanded:underline" type="button" popovertarget="draft-destinations" aria-label="More draft actions">▾</button>
+<div class="k-popover open:block" id="draft-destinations" popover="auto"><ul>
+<li><a href="#example-stepper">Publishing steps</a></li><li><a href="#example-fields">Draft fields</a></li></ul></div>
+</div><dialog class="k-dialog open:block" id="split-draft-preview" aria-labelledby="split-draft-title">
+<h2 id="split-draft-title">Draft preview</h2><p>The release notes are ready to review.</p>
+<button class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" type="button" commandfor="split-draft-preview" command="close" autofocus>Close preview</button></dialog></div></section>
+<section class="k-specimen" id="example-hover-card">
+<h3>Hover card</h3><p>Hover, focus or activate the trigger to preview a profile.</p><div><button class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed aria-expanded:underline" type="button" interestfor="editor-preview" popovertarget="editor-preview" popovertargetaction="show">About the editor</button>
+<div class="k-popover open:block" id="editor-preview" popover="hint"><strong>Rin Hayashi</strong><p>Editor for the Kiku release notes.</p></div></div></section>
+<section class="k-specimen" id="example-bottom-sheet">
+<h3>Bottom sheet</h3><p>Open a modal from the bottom edge and return focus on close.</p><button class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" type="button" commandfor="release-sheet" command="show-modal" aria-haspopup="dialog">Open bottom sheet</button>
+<dialog class="k-dialog k-bottom-sheet open:block" id="release-sheet" aria-labelledby="release-sheet-title">
+<h2 id="release-sheet-title">Release summary</h2><p>Two drafts are ready for review.</p>
+<button class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" type="button" commandfor="release-sheet" command="close" autofocus>Close bottom sheet</button></dialog></section>
+<section class="k-specimen" id="example-tree-view">
+<h3>Tree view</h3><p>Expand one branch at a time with native disclosures.</p><ul class="k-tree"><li><details class="k-disclosure"><summary>Workspace</summary>
+<ul><li>README</li><li><details class="k-disclosure"><summary>Release notes</summary><ul><li>December notes</li></ul></details></li></ul>
+</details></li></ul></section>
+<section class="k-specimen" id="example-timeline">
+<h3>Timeline</h3><p>Read dated changes in order.</p><ol class="k-timeline"><li><time datetime="2026-11-28">Nov 28</time><strong>Drafted</strong><p>The first release notes were written.</p></li>
+<li><time datetime="2026-12-01">Dec 1</time><strong>Reviewed</strong><p>The team approved the release notes.</p></li></ol></section>
+<section class="k-specimen" id="example-kpi-stat-card">
+<h3>KPI stat card</h3><p>Read a metric and its trend at a glance.</p><dl class="k-card k-card--variant-default k-kpi"><dt>Drafts reviewed</dt><dd class="k-kpi-value">128</dd><dd><span class="k-badge k-badge--tone-success">Up 12% this week</span></dd></dl></section>
+<section class="k-specimen" id="example-empty-state">
+<h3>Empty state</h3><p>Explain why a list is empty and offer useful next steps.</p><div class="k-card k-card--variant-raised k-empty-state"><span class="k-badge k-badge--tone-neutral">No drafts</span><h4>No drafts yet</h4><p>Start with a title or check the publishing steps.</p>
+<div class="cluster"><a class="k-empty-primary" href="#example-fields">Start a draft</a><a href="#example-stepper">View the steps</a></div></div></section>
+<section class="k-specimen" id="example-banner-strip">
+<h3>Banner strip</h3><p>Show a brief announcement with optional details.</p><div class="k-banner-strip"><details class="k-disclosure"><summary>Scheduled maintenance</summary><div><p>Draft review will be read-only during the next sync.</p></div></details></div></section>
+<section class="k-specimen" id="example-bento-grid">
+<h3>Bento grid</h3><p>Rearrange content tiles when their container has more room.</p><div class="k-card-container"><section class="k-bento" aria-label="Release overview">
+<article class="k-card k-card--variant-raised k-bento-feature"><h4>Release notes</h4><p>Read the changes queued for the next release.</p></article>
+<article class="k-card k-card--variant-default"><h4>Checklist</h4><p>Two items are ready.</p></article>
+<article class="k-card k-card--variant-sunken"><h4>Schedule</h4><p>The next review is Friday.</p></article></section></div></section>
 </section>
 
 <section id="js-extension" class="stack" aria-labelledby="js-extension-title">
@@ -176,5 +229,42 @@
 <h3>Live utility lint</h3><p>Report common utility conflicts as the user types.</p><label for="inspect-utilities">Utility classes</label><input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" id="inspect-utilities" data-live-lint="lint-result"><p id="lint-result" aria-live="polite"></p></section>
 <section class="k-specimen" id="example-theme-toggle">
 <h3>Theme toggle</h3><p>Switch the document between the light and dark token sets.</p><button type="button" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" data-theme-toggle aria-pressed="false">Dark theme</button></section>
+<section class="k-specimen" id="example-otp-pin-input">
+<h3>OTP / PIN input</h3><p>Type or paste a six-digit verification code.</p><fieldset class="k-fieldset" data-otp-pin><legend>Verification code</legend><div class="k-otp">
+<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="text" inputmode="numeric" autocomplete="one-time-code" aria-label="Digit 1"><input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="text" inputmode="numeric" autocomplete="off" aria-label="Digit 2"><input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="text" inputmode="numeric" autocomplete="off" aria-label="Digit 3"><input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="text" inputmode="numeric" autocomplete="off" aria-label="Digit 4"><input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="text" inputmode="numeric" autocomplete="off" aria-label="Digit 5"><input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="text" inputmode="numeric" autocomplete="off" aria-label="Digit 6">
+</div></fieldset></section>
+<section class="k-specimen" id="example-tag-input">
+<h3>Tag input</h3><p>Add a tag with Enter or a comma and remove it by keyboard.</p><div class="k-widget-stack" data-tag-input><ul class="k-widget-items" aria-label="Added tags"></ul>
+<label class="k-native-field">Add a tag<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="text" autocomplete="off" aria-describedby="tag-help"></label>
+<p id="tag-help">Press Enter or comma to add. Press Backspace in an empty field to remove the last tag.</p><p role="status"></p></div></section>
+<section class="k-specimen" id="example-multi-select-chips">
+<h3>Multi-select chips</h3><p>Filter a checklist of topics and remove selections from the chip list.</p><div class="k-widget-stack" data-multi-chips><ul class="k-widget-items" aria-label="Selected topics"></ul><p role="status">0 selected</p>
+<button class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed aria-expanded:underline" type="button" popovertarget="multi-topic-picker" aria-controls="multi-topic-picker" aria-expanded="false">Choose topics</button>
+<div class="k-popover open:block" id="multi-topic-picker" popover="auto"><label class="k-native-field">Filter topics<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="search" autofocus></label>
+<div class="k-widget-stack" role="listbox" aria-label="Available topics" aria-multiselectable="true">
+<div class="k-menuitem k-multi-option" role="option" tabindex="-1" aria-selected="false">Design</div><div class="k-menuitem k-multi-option" role="option" tabindex="-1" aria-selected="false">Documentation</div><div class="k-menuitem k-multi-option" role="option" tabindex="-1" aria-selected="false">Testing</div></div>
+<p data-no-options hidden>No matching topics.</p></div></div></section>
+<section class="k-specimen" id="example-resizable-split-pane">
+<h3>Resizable split pane</h3><p>Resize adjacent panes by dragging or pressing arrow keys.</p><div class="k-resizable-split" data-resizable-split><section class="k-split-panel" id="split-source"><h4 id="split-source-title">Source</h4><p>Draft text</p></section>
+<div class="k-split-handle" role="separator" tabindex="0" aria-labelledby="split-source-title" aria-controls="split-source" aria-orientation="vertical" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50"></div>
+<section class="k-split-panel"><h4>Preview</h4><p>Rendered text</p></section></div></section>
+<section class="k-specimen" id="example-context-menu">
+<h3>Context menu</h3><p>Right-click the trigger or press Shift+F10 for draft commands.</p><div data-reference-menu data-context-menu data-menu-output="item-context-menu-result"><button type="button" class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" aria-haspopup="menu" aria-controls="item-context-menu" aria-expanded="false">Release draft actions</button>
+<div class="k-menu open:block" id="item-context-menu" role="menu" aria-label="Release draft actions" hidden><button type="button" class="k-menuitem hover:underline focus-visible:outline-2 disabled:border-dashed" role="menuitem" tabindex="-1" data-result="Rename requested">Rename draft</button><button type="button" class="k-menuitem hover:underline focus-visible:outline-2 disabled:border-dashed" role="menuitem" tabindex="-1" data-result="Draft link copied">Copy draft link</button><button type="button" class="k-menuitem hover:underline focus-visible:outline-2 disabled:border-dashed" role="menuitem" tabindex="-1" data-result="Move requested">Move draft</button></div>
+<p id="item-context-menu-result" role="status"></p></div></section>
+<section class="k-specimen" id="example-inline-edit">
+<h3>Inline edit</h3><p>Edit a value in place, commit with Enter or cancel with Escape.</p><div class="k-widget-stack" data-inline-edit><button class="k-button k-button--variant-ghost k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" type="button">Edit title: <span>Release draft</span></button>
+<label class="k-native-field" hidden>New title<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="text" value="Release draft" required></label><p role="status"></p></div></section>
+<section class="k-specimen" id="example-file-dropzone">
+<h3>File dropzone</h3><p>Choose or drop files and remove them before submission.</p><div class="k-widget-stack" data-file-dropzone><label class="k-drop-area k-native-field">Choose or drop attachments<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" name="attachments" type="file" multiple></label>
+<ul class="k-widget-items" aria-label="Attachments"></ul><p role="status">0 files</p></div></section>
+<section class="k-specimen" id="example-stepper-wizard">
+<h3>Stepper wizard</h3><p>Validate each step before continuing to the next.</p><form class="k-widget-stack" data-stepper-wizard novalidate><ol class="k-stepper" aria-label="Setup progress"><li aria-current="step">Project</li><li>Contact</li><li>Review</li></ol>
+<section class="k-widget-stack" data-wizard-step><h4 tabindex="-1">Name the project</h4><label class="k-native-field">Project name<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" name="project" required></label></section>
+<section class="k-widget-stack" data-wizard-step hidden><h4 tabindex="-1">Add a contact</h4><label class="k-native-field">Contact email<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" name="contact" type="email" required></label></section>
+<section class="k-widget-stack" data-wizard-step hidden><h4 tabindex="-1">Review setup</h4><p>Finish when your project and contact are ready.</p></section>
+<div class="cluster" data-wizard-actions><button class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" type="button" data-wizard-back hidden>Back</button>
+<button class="k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" type="submit">Next</button></div>
+<p role="status" tabindex="-1"></p></form></section>
 </section>
 </main></body></html>

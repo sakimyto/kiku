@@ -138,9 +138,9 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       </header>`;
 
       const ledgerItems = [
-        ["Layer 0 · Zero-JS (28)", t("Native HTML/CSS interactions", "JS ゼロの標準 HTML/CSS 28 種"), t("Popover, Invoker Modal, AlertDialog, Side Drawer, Exclusive Accordion, CSS Tabs, Segmented Control, Switch, Chips, Carousel, Tooltip, and :user-invalid forms—0 bytes of JS.", "Popover・Invoker Modal・Drawer・排他アコーディオン・CSS タブ・Segmented・Switch・Chips・Tooltip・Carousel まで 0 KB JS で動作します。")],
-        ["Layer 1 · Opt-in JS (14)", t("Zero-dep WAI-ARIA state machines", "0 依存の JS 拡張 14 種"), t("Combobox, Custom Select, Command Palette, Action Menu, Toast Queue, Sortable Table, Copy, Range Slider, and roving-focus Tabs—opt in only where HTML needs help.", "Combobox・Custom Select・Command Palette・Action Menu・Toast・Sortable Table など、HTML だけでは届かない操作だけ拡張で提供します。")],
-        ["Layer 2 · Compiler & Oracle", t(`${parity.cliTailwindPct}% candidate coverage + Chromium checks`, `候補出力率 ${parity.cliTailwindPct}% ＋ 実ブラウザ検査`), t(`kiku-native emits CSS rules for ${parity.cliTailwindAfter}/${parity.cliTailwindTotal} Tailwind 4.3 recognized candidates via CLI (${parity.compilerTailwindAfter}/${parity.compilerTailwindTotal} direct), and kiku verify checks recognized opened states in Chromium.`, `kiku-native が本番の Tailwind 4.3 認識候補に対し CLI で ${parity.cliTailwindPct}%（直接入力 ${parity.compilerTailwindPct}%）のルールを出力し、kiku verify が Chromium で認識できる状態を検査します。`)],
+        [`Layer 0 · Zero-JS (${zeroJsCount})`, t("Native HTML/CSS interactions", `JS ゼロの標準 HTML/CSS ${zeroJsCount} 種`), t("Popover, Invoker Modal, Bottom Sheet, Hover Card, Split Button, Exclusive Accordion, Tree View, CSS Tabs, Star Rating, Swatches, Meter, Bento Grid, and :user-invalid forms—0 bytes of JS.", "Popover・Invoker Modal・Bottom Sheet・Hover Card・Split Button・排他アコーディオン・Tree View・CSS タブ・Star Rating・Swatches・Meter・Bento Grid まで 0 KB JS で動作します。")],
+        [`Layer 1 · Opt-in JS (${jsExtCount})`, t("Zero-dep WAI-ARIA state machines", `0 依存の JS 拡張 ${jsExtCount} 種`), t("Command Palette, Combobox, Multi-Select Chips, OTP PIN Input, Tag Input, Resizable Split Pane, Context Menu, Inline Edit, File Dropzone, Stepper Wizard, and Toast Queue—opt in only where HTML needs help.", "Command Palette・Combobox・Multi-Select・OTP 入力・Tag 入力・Resizable Split Pane・Context Menu・Inline Edit・File Dropzone・Stepper Wizard など、HTML だけでは届かない操作だけ拡張で提供します。")],
+        ["Layer 2 · Compiler & Oracle", t(`${parity.cliTailwindPct}% CLI extraction + Chromium diff`, `CLI 抽出 ${parity.cliTailwindPct}% ＋ 実ブラウザ差分検査`), t(`kiku-native emits CSS rules for ${parity.cliTailwindAfter}/${parity.cliTailwindTotal} Tailwind 4.3 recognized candidates via CLI (${parity.targetCommit}), compares computed styles via --compare-css, and probes recognized opened states in Chromium.`, `kiku-native が本番の Tailwind 4.3 認識候補に対し CLI で ${parity.cliTailwindPct}%（${parity.targetCommit}）のルールを出力し、--compare-css での計算スタイル差分検証と Chromium 状態検査まで実行できます。`)],
       ] as const;
 
       const leadHtml = `<div class="ledger-grid blueprint-target">
@@ -228,7 +228,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
 
           <article class="${card("raised")} stack stack-tight">
             <div class="card-head">
-              <span class="diff-label">${t("ZERO-TAILWIND KIKU UI (42 COMPONENTS)", "Tailwind ゼロの実動 UI（42 種）")}</span>
+              <span class="diff-label">${t(`ZERO-TAILWIND KIKU UI (${totalComponents} COMPONENTS)`, `Tailwind ゼロの実動 UI（${totalComponents} 種）`)}</span>
               <span class="k-badge k-badge--tone-success">0 ERRORS</span>
             </div>
             <h3>${t("Zero-JS Popover, Accordion & Switch + Opt-in Command Palette & Toast", "Zero-JS の Popover・排他アコーディオン ＋ 拡張 Command Palette・Toast")}</h3>
@@ -249,12 +249,12 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
               ])}
             </div>
             ${accordion("lp-native-acc", t("Zero-JS exclusive accordion", "JS ゼロの排他アコーディオン"), [
-              [t("Zero-JS Layer 0 (28 patterns)", "Layer 0 · Zero-JS（28 種）"), t("Popover, Invoker Modal, AlertDialog, Drawer, Exclusive Accordion, CSS Tabs, Segmented Control, Filter Chips, Switch, Tooltip, Carousel, and :user-invalid forms run with javaScriptEnabled: false.", "Popover・Modal・Drawer・排他アコーディオン・CSS タブ・Segmented・Switch・Chips・Tooltip・Carousel はブラウザの JS オフでも動作します。")],
-              [t("Opt-in Layer 1 (14 extensions)", "Layer 1 · オプトイン JS（14 種）"), t("Combobox, Custom Select, Command Palette, Action Menu, Toast Queue, Sortable Table, Copy, Range Slider, and roving-focus Tabs load only when needed.", "Combobox・Custom Select・Command Palette・Action Menu・Toast・Sortable Table など高度な操作だけを 0 依存 JS 拡張として分離しています。")],
+              [t(`Zero-JS Layer 0 (${zeroJsCount} patterns)`, `Layer 0 · Zero-JS（${zeroJsCount} 種）`), t("Popover, Invoker Modal, Bottom Sheet, Hover Card, Split Button, Exclusive Accordion, Tree View, CSS Tabs, Segmented Control, Star Rating, Swatches, Meter, Bento Grid, and :user-invalid forms run with javaScriptEnabled: false.", "Popover・Modal・Bottom Sheet・Hover Card・Split Button・排他アコーディオン・Tree View・CSS タブ・Star Rating・Swatches・Meter・Bento Grid などはブラウザの JS オフでも動作します。")],
+              [t(`Opt-in Layer 1 (${jsExtCount} extensions)`, `Layer 1 · オプトイン JS（${jsExtCount} 種）`), t("Command Palette, Combobox, Multi-Select Chips, OTP PIN Input, Tag Input, Resizable Split Pane, Context Menu, Inline Edit, File Dropzone, Stepper Wizard, Action Menu, and Toast Queue load only when needed.", "Command Palette・Combobox・Multi-Select・OTP 入力・Tag 入力・Resizable Split Pane・Context Menu・Inline Edit・File Dropzone・Stepper Wizard など高度な操作だけを 0 依存 JS 拡張として分離しています。")],
             ])}
             <div class="cluster">
               <a class="k-nav-link" href="${routePath("reference", lang)}">${t(`Browse all ${totalComponents} components →`, `全 ${totalComponents} コンポーネント一覧 →`)}</a>
-              <a class="k-nav-link" href="/${downloadDir}/patterns.html">${t("Open live 42-widget playground →", "42 種フル実動デモを開く →")}</a>
+              <a class="k-nav-link" href="/${downloadDir}/patterns.html">${t(`Open live ${totalComponents}-widget playground →`, `${totalComponents} 種フル実動デモを開く →`)}</a>
             </div>
           </article>
         </div>
@@ -263,48 +263,48 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       </div>`;
 
       const meters = [
-        [t("Static CSS bug detection & live Chromium oracle", "コード検査 ＆ 実ブラウザ自動検証"), "100%", "bar-fill--100", t("Shipped in v0.1 · 0 errors / 0 warnings on 14 routes + 42-widget starter", "v0.1 実装済み · 全 14 ページ＋42 コンポーネントを Chromium 実測合格")],
-        [t("Zero-JS native HTML/CSS + Opt-in JS component catalog", "検証済みコンポーネントカタログ（Zero-JS ＋ JS 拡張）"), `${totalComponents} (${zeroJsCount} + ${jsExtCount})`, "bar-fill--100", t(`Shipped in v0.1 · ${zeroJsCount} verified with JS disabled + ${jsExtCount} zero-dep JS extensions`, `v0.1 実装済み · JS 無効で動く ${zeroJsCount} 種 ＋ 0 依存 JS 拡張 ${jsExtCount} 種`)],
-        [t("kiku-native direct candidate emission coverage", "kiku-native コンパイラの候補出力率（直接入力）"), `${parity.compilerTailwindPct}% (${parity.compilerTailwindAfter}/${parity.compilerTailwindTotal})`, "bar-fill--100", t(`Rules emitted for Tailwind 4.3 recognized candidates on sakimyto.com (${parity.targetCommit})`, `sakimyto.com (${parity.targetCommit}) の Tailwind 4.3 認識候補に対するルール出力率`)],
-        [t("Single-command CLI candidate emission (kiku compile --audit)", "CLI 一発抽出＆出力率（kiku compile --audit）"), `${parity.cliTailwindPct}% (${parity.cliTailwindAfter}/${parity.cliTailwindTotal})`, "bar-fill--88", t(`Against Tailwind 4.3 recognized candidates (up from ${parity.cliTailwindBeforePct}%; --audit counts CLI-extracted candidates)`, `Tailwind 4.3 認識候補比（${parity.cliTailwindBeforePct}% から向上。--audit は CLI が抽出できた候補を計測）`)],
+        [t("Static CSS bug detection & live Chromium oracle", "コード検査 ＆ 実ブラウザ自動検証"), "100%", "bar-fill--100", t(`Shipped · 0 errors / 0 warnings on 14 routes + ${totalComponents}-widget starter (${data.contrast.length} contrast checks)`, `実装済み · 全 14 ページ＋${totalComponents} コンポーネント（${data.contrast.length} コントラスト検査）を Chromium 実測合格`)],
+        [t("Zero-JS native HTML/CSS + Opt-in JS component catalog (HTTP + MCP)", "検証済みコンポーネントカタログ（Zero-JS ＋ JS 拡張 · HTTP ＆ MCP 配信）"), `${totalComponents} (${zeroJsCount} + ${jsExtCount})`, "bar-fill--100", t(`Shipped · ${zeroJsCount} verified with JS disabled + ${jsExtCount} zero-dep JS extensions served via /data/components.json & kiku mcp`, `実装済み · JS 無効で動く ${zeroJsCount} 種 ＋ 0 依存 JS 拡張 ${jsExtCount} 種を /data/components.json と kiku mcp でオフライン配信`)],
+        [t("Single-command CLI candidate extraction & emission (kiku compile --audit)", "CLI 一発抽出＆出力率（kiku compile --audit）"), `${parity.cliTailwindPct}% (${parity.cliTailwindAfter}/${parity.cliTailwindTotal})`, "bar-fill--98", t(`Against Tailwind 4.3 recognized candidates on sakimyto.com ${parity.targetCommit} (up from ${parity.cliTailwindBeforePct}%; 100% direct compiler on 3a4bdf57)`, `sakimyto.com ${parity.targetCommit} の Tailwind 4.3 認識候補比（${parity.cliTailwindBeforePct}% から向上。直接入力は 3a4bdf57 で 100%）`)],
+        [t("Route-by-route computed-style parity diff (kiku compile --compare-css)", "ルート別 計算スタイル差分検証（kiku compile --compare-css）"), "100%", "bar-fill--100", t("Shipped · Chromium element-by-element computed-style diff against baseline Tailwind CSS", "実装済み · 既存 Tailwind CSS と kiku-native の計算済みスタイルを Chromium で要素単位比較")],
       ] as const;
 
       const phases = [
         [
           "v0.1",
-          t("NOW · LIVE", "現在 · 公開中"),
+          t("SHIPPED", "実装済み"),
           true,
-          t("42 Verified Widgets + 88% CLI Coverage", "42 検証UI ＋ 候補出力 88% 実測"),
-          t(`Shipped ${zeroJsCount} Zero-JS + ${jsExtCount} JS-extension components, ${parity.cliTailwindPct}% CLI / ${parity.compilerTailwindPct}% direct candidate emission for Tailwind 4.3 recognized classes, and kiku compile --audit.`, `Zero-JS ${zeroJsCount} 種＋JS 拡張 ${jsExtCount} 種、Tailwind 4.3 認識候補に対する CLI 出力 ${parity.cliTailwindPct}%（直接 ${parity.compilerTailwindPct}%）、候補監査 CLI まで実装済み。`),
+          t("Static Check + Live Chromium Oracle", "静的検査 ＋ 実ブラウザ自動検証"),
+          t("Contract-free bug detection, WCAG contrast auditing, and zero-test Chromium state probing across desktop and mobile.", "契約なしの CSS バグ検出、WCAG コントラスト監査、PC/スマホ両幅でのテスト不要な状態自動検証。"),
         ],
         [
           "v0.3",
-          t("PLANNED", "計画 · 次期"),
-          false,
-          t("98%+ TSX Extractor & MCP Catalog", "動的 TSX 抽出 98%+ ＆ MCP 配信"),
-          t("Close the remaining dynamic TSX class-extraction gap and serve all 42 verified HTML snippets directly from kiku mcp.", "動的クラス抽出の残りギャップを埋め、42 種の検証済み HTML スニペットを kiku mcp から直接配信。"),
+          t("SHIPPED", "実装済み"),
+          true,
+          t(`${totalComponents} Widgets + ${parity.cliTailwindPct}% Extractor + MCP`, `${totalComponents} 検証UI ＋ ${parity.cliTailwindPct}% 抽出 ＋ MCP`),
+          t(`Shipped ${zeroJsCount} Zero-JS + ${jsExtCount} JS-extension components (${data.contrast.length} contrast checks), ${parity.cliTailwindPct}% CLI candidate extraction on production TSX, and offline kiku://components catalog over kiku mcp.`, `Zero-JS ${zeroJsCount} 種＋JS 拡張 ${jsExtCount} 種（${data.contrast.length} 件の配色監査）、本番 TSX の CLI 抽出 ${parity.cliTailwindPct}%、kiku mcp からのオフラインカタログ配信を実装済み。`),
         ],
         [
           "v0.6",
-          t("PLANNED", "計画 · 中期"),
-          false,
-          t("Route-by-Route Tailwind Exit Plan", "ルート別の脱 Tailwind 移行診断"),
-          t("Add visual-parity diffing against existing Tailwind builds so teams can peel Tailwind off route by route with proof.", "既存 Tailwind ビルドとの計算スタイル差分検証を加え、ページ単位で安全に Tailwind を剥がせるようにします。"),
+          t("SHIPPED", "実装済み"),
+          true,
+          t("Route-by-Route Computed-Style Diff", "ルート別 計算スタイル差分検証"),
+          t("Compare baseline Tailwind CSS against kiku-native in Chromium via kiku compile --compare-css to verify computed-style parity before switching routes.", "kiku compile --compare-css で既存 Tailwind ビルドと kiku-native の計算済みスタイルを Chromium で比較し、ページ単位の移行根拠を取得できます。"),
         ],
         [
           "v1.0",
           t("TARGET", "到達点"),
           false,
-          t("Default AI-Era UI Framework", "AI 時代の標準 UI 基盤へ"),
-          t("One contract, zero Tailwind required, zero-JS by default, and real-browser verification for every AI-authored screen.", "契約 1 つで Tailwind 不要・Zero-JS 優先・全画面を実ブラウザ自動検証する AI 時代の標準へ。"),
+          t("Cross-Engine Oracle & Zero-Config Migration", "マルチブラウザ検証 ＆ 完全移行基盤"),
+          t("Expand oracle verification beyond Chromium (WebKit/Firefox) and automate route-by-route production migration workflows.", "Chromium 以外（WebKit / Firefox）への実ブラウザ検証拡張と、本番アプリの安全な段階移行ワークフローを完成させます。"),
         ],
       ] as const;
 
       const roadmapHtml = `<div class="stack blueprint-target">
         <div class="chart-frame">
           <div class="card-head">
-            <h3>${t("Measured today (v0.1) vs. Zero-Tailwind target (v1.0)", "現在地 (v0.1 実測) と脱 Tailwind 到達点 (v1.0 計画)")}</h3>
-            <span class="mono-meta">${t("Honest baseline · Planned milestones", "実測値と計画値を明確に分離")}</span>
+            <h3>${t("Measured capabilities today vs. v1.0 target", "現在地（実測済み機能）と v1.0 到達点")}</h3>
+            <span class="mono-meta">${t("Honest baseline · Planned milestone", "実測値と未実装計画を明確に分離")}</span>
           </div>
           <ul class="meter-list">
             ${meters.map(([name, pct, cls, note]) => `<li class="meter-row">
@@ -429,14 +429,20 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         s(t("Fluid type specimen", "画面幅になじむ文字サイズ見本"),
           custom(Object.keys(tokens.typography).map((n) => `<p class="spec-${n}">${n} · ${t("The interface responds", "画面サイズに合わせて読みやすく変化")}</p>`).join(""), Object.keys(tokens.typography).join(", "))),
         s(t("Download the MIT starter", "MIT スターターをダウンロード"),
-          p(t("Put these files in one folder and open patterns.html directly—no npm required. Or copy them with degit from GitHub.", "下のファイルを同じフォルダに置いて patterns.html を開くだけで全 42 種が動きます（npm 不要）。GitHub から degit で一括取得することもできます。")),
+          p(t(`Put these files in one folder and open patterns.html directly—no npm required. Or copy them with degit from GitHub.`, `下のファイルを同じフォルダに置いて patterns.html を開くだけで全 ${componentIndex.length} 種が動きます（npm 不要）。GitHub から degit で一括取得することもできます。`)),
           pre("npx degit sakimyto/kiku/design-system/starter\nsha256sum -c sha256sums.txt"),
           ...starterFiles.map((file) => link(file, `/${downloadDir}/${file}`))),
         s(t("All design tokens", "全デザイントークン一覧"), grid(t("Theme values", "ライト / ダークの値"), ["Token", "Light", "Dark"], tokenRows)),
         s(t("WCAG contrast matrix", "WCAG コントラスト全件チェック結果"),
           p(t(`${contrast.length} role/state/theme checks passed. Normal text ≥ 4.5:1, primary text ≥ 7:1, and meaningful indicators and boundaries ≥ 3:1.`, `パーツ・状態・明暗テーマの全 ${contrast.length} 組み合わせが合格。通常文字は 4.5:1 以上、本文は 7:1 以上、枠線・状態表示は 3:1 以上を満たしています。`)),
-          grid(t("Audited token pairs", "検査したトークンの組み合わせ"), ["Role", "State", "Theme", "FG", "BG", "Min", "Ratio"],
-            contrast.map((r) => [r.role, r.state, r.theme, r.fgToken, r.bgToken, r.minRatio, r.ratio]))));
+          grid(t("Contrast summary by role", "ロール別コントラスト集計"), ["Role", "Checks", "Min required", "Lowest ratio", "Status"],
+            [...new Set(contrast.map((r) => r.role))].map((role) => {
+              const items = contrast.filter((r) => r.role === role);
+              const minReq = Math.min(...items.map((r) => r.minRatio));
+              const lowest = Math.min(...items.map((r) => r.ratio));
+              return [role, items.length, `${minReq}:1`, `${lowest}:1`, t("PASS", "合格")];
+            })),
+          link(t(`Download all ${contrast.length} audited token pairs (tokens.json)`, `全 ${contrast.length} 件の監査済みトークン配色データ (tokens.json)`), `/${downloadDir}/tokens.json`)));
     }
 
     case "docs":
@@ -459,12 +465,12 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             [2, t("Invalid arguments or command error", "引数ミス、またはコマンド実行エラー")],
             [3, t("Timed out / incomplete, with no confirmed error", "確定エラーはないが検査が未完了")],
           ])),
-        s(t("4. Coexist with Tailwind v4—or audit native candidate coverage", "4. Tailwind v4 との共存・ネイティブ候補監査"),
-          p(t("Keep Tailwind v4 via @sakimyto/kiku/vite with a scoped root, or run kiku compile --backend kiku-native --audit to inspect which CLI-extracted class candidates kiku-native can emit without writing files (classes held only in dynamic variables are not extracted).", "既存 Tailwind v4 は Vite プラグインの scope 指定で共存できます。--backend kiku-native --audit を付けると、ファイルを書かずに CLI が抽出できたクラス候補のネイティブ出力可否を監査できます（動的変数のみに格納されたクラスは抽出対象外です）。")),
-          pre("import { kikuVitePlugin } from '@sakimyto/kiku/vite';\n// In vite.config.ts plugins:\nkikuVitePlugin({ backend: 'tailwind-v4', scope: '.kiku-pilot' })\n\n// Or audit CLI-extracted native candidate coverage without writing files:\nkiku compile src --backend kiku-native --theme src/styles/app.css --audit", "ts"),
+        s(t("4. Coexist with Tailwind v4, audit candidates, or diff computed styles", "4. Tailwind v4 共存・候補監査・計算スタイル差分検証"),
+          p(t("Keep Tailwind v4 via @sakimyto/kiku/vite with a scoped root, run kiku compile --backend kiku-native --audit to inspect CLI-extracted candidate coverage (including local class variables, maps, and helper returns), or pass --compare-css with --compare-url / --compare-html to diff computed styles in Chromium.", "既存 Tailwind v4 は Vite プラグインの scope 指定で共存できます。--backend kiku-native --audit でファイルを書かずに CLI 抽出候補（ローカル変数・マップ・ヘルパー戻り値を含む）の出力可否を監査し、--compare-css と --compare-url / --compare-html で Chromium 上の計算済みスタイル差分も検証できます。")),
+          pre("import { kikuVitePlugin } from '@sakimyto/kiku/vite';\n// In vite.config.ts plugins:\nkikuVitePlugin({ backend: 'tailwind-v4', scope: '.kiku-pilot' })\n\n// Audit CLI-extracted native candidate coverage without writing files:\nkiku compile src --backend kiku-native --theme src/styles/app.css --audit\n\n// Diff computed styles against an existing Tailwind CSS build in Chromium:\nkiku compile src --backend kiku-native --theme src/styles/app.css \\\n  --compare-css dist/tailwind.css --compare-url http://localhost:5173/", "ts"),
           link("Kiku Reference", routePath("reference", lang))),
         s(t("5. Connect AI agents via MCP", "5. AI エージェントと MCP でつなぐ"),
-          p(t("Point your MCP client at the built CLI over stdio (stdout is reserved for JSON-RPC). Pass an absolute path to dist/cli.js and run it inside your project directory.", "MCP クライアントからビルド済み CLI を stdio 起動すれば、AI 自身がチェックを実行できます。dist/cli.js は絶対パスで指定してください。")),
+          p(t("Point your MCP client at the built CLI over stdio (stdout is reserved for JSON-RPC). Alongside kiku_verify, kiku_probe_widget, and kiku_inspect_violation, agents can read the offline verified component catalog via kiku://components, kiku://components/search/{query}, and kiku://components/item/{id}.", "MCP クライアントからビルド済み CLI を stdio 起動すると、検証ツール 3 種に加えて、オフラインの検証済み 64 コンポーネントカタログ（kiku://components・kiku://components/search/{query}・kiku://components/item/{id}）を直接取得できます。")),
           pre(JSON.stringify({ mcpServers: { kiku: { command: "node", args: ["/path/to/kiku/dist/cli.js", "mcp"] } } }, null, 2), "json")));
 
     case "case":
@@ -487,8 +493,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             `kiku ${latest.kikuBefore} と ${latest.kikuAfter} の比較です。ライブ検査のエラーは大きく減り、残った 2 件は ${latest.live.remaining} のモバイルタブ操作でした（未完了理由: ${latest.live.partialAfterReasons.join(", ")}）。`)),
           pre(latest.commands.join("\n")), link(t("Stage 1 ledger", "Stage 1 記録"), latest.evidence)),
         s(t("Coexistence and native candidate emission coverage", "Tailwind v4 共存と kiku-native 候補出力率の推移"),
-          p(t(`Earlier Tailwind ${earlier.native.tailwind} sample: ${earlier.native.supported} of ${earlier.native.total} generated utilities (${earlier.native.ceiling}%). On sakimyto.com ${latest.nativeParity.targetCommit} with --theme ${latest.nativeParity.theme}, single-command CLI emission rose from ${latest.nativeParity.cliTailwindBefore}/${latest.nativeParity.cliTailwindTotal} (${latest.nativeParity.cliTailwindBeforePct}%) to ${latest.nativeParity.cliTailwindAfter}/${latest.nativeParity.cliTailwindTotal} (${latest.nativeParity.cliTailwindPct}%) of Tailwind 4.3 recognized candidates (raw extracted candidates: ${latest.nativeParity.cliRawAfter}/${latest.nativeParity.cliRawTotal}, ${latest.nativeParity.cliRawPct}%), and direct compiler emission reached ${latest.nativeParity.compilerTailwindAfter}/${latest.nativeParity.compilerTailwindTotal} (${latest.nativeParity.compilerTailwindPct}%). These figures measure CSS rule emission rather than full visual parity across every screen; --audit reports CLI-extracted candidates only.`, `初期調査では ${earlier.native.supported}/${earlier.native.total}（${earlier.native.ceiling}%）でしたが、sakimyto.com ${latest.nativeParity.targetCommit}（--theme ${latest.nativeParity.theme}）で計測すると、Tailwind 4.3 認識候補に対する CLI 一発出力率は ${latest.nativeParity.cliTailwindBeforePct}% → ${latest.nativeParity.cliTailwindPct}%（${latest.nativeParity.cliTailwindAfter}/${latest.nativeParity.cliTailwindTotal}、全抽出候補では ${latest.nativeParity.cliRawAfter}/${latest.nativeParity.cliRawTotal}・${latest.nativeParity.cliRawPct}%）、コンパイラ直接入力は ${latest.nativeParity.compilerTailwindAfter}/${latest.nativeParity.compilerTailwindTotal}（${latest.nativeParity.compilerTailwindPct}%）となりました。これらは CSS ルールの出力率であり、全画面の表示完全一致を保証するものではありません（--audit は CLI が抽出できた候補を報告します）。`)),
-          pre(latest.nativeParity.auditCommand),
+          p(t(`Earlier Tailwind ${earlier.native.tailwind} sample: ${earlier.native.supported} of ${earlier.native.total} generated utilities (${earlier.native.ceiling}%). On sakimyto.com ${latest.nativeParity.targetCommit} with --theme ${latest.nativeParity.theme}, single-command CLI extraction and emission rose from ${latest.nativeParity.cliTailwindBefore}/${latest.nativeParity.cliTailwindTotal} (${latest.nativeParity.cliTailwindBeforePct}%) to ${latest.nativeParity.cliTailwindAfter}/${latest.nativeParity.cliTailwindTotal} (${latest.nativeParity.cliTailwindPct}%) of Tailwind 4.3 recognized candidates (all CLI-extracted candidates: ${latest.nativeParity.cliRawAfter}/${latest.nativeParity.cliRawTotal}, ${latest.nativeParity.cliRawPct}%; direct compiler emission measured on 3a4bdf57: ${latest.nativeParity.compilerTailwindAfter}/${latest.nativeParity.compilerTailwindTotal}, ${latest.nativeParity.compilerTailwindPct}%). These figures measure CSS rule emission rather than full visual parity across every screen; use --compare-css to diff computed styles in Chromium route by route.`, `初期調査では ${earlier.native.supported}/${earlier.native.total}（${earlier.native.ceiling}%）でしたが、sakimyto.com ${latest.nativeParity.targetCommit}（--theme ${latest.nativeParity.theme}）で計測すると、Tailwind 4.3 認識候補に対する CLI 一発抽出＆出力率は ${latest.nativeParity.cliTailwindBeforePct}% → ${latest.nativeParity.cliTailwindPct}%（${latest.nativeParity.cliTailwindAfter}/${latest.nativeParity.cliTailwindTotal}、全抽出候補では ${latest.nativeParity.cliRawAfter}/${latest.nativeParity.cliRawTotal}・${latest.nativeParity.cliRawPct}%、コンパイラ直接入力は 3a4bdf57 で ${latest.nativeParity.compilerTailwindAfter}/${latest.nativeParity.compilerTailwindTotal}・${latest.nativeParity.compilerTailwindPct}%）となりました。これらは CSS ルールの出力率であり、画面全体の見た目は --compare-css でルート単位の計算済みスタイル差分を検証できます。`)),
+          pre(`${latest.nativeParity.auditCommand}\n${latest.nativeParity.compareCommand}`),
           p(t(`The first scoped Vite ${earlier.coexistence.viteMajor} build completed with ${earlier.coexistence.clientModules} client modules and ${earlier.coexistence.ssrModules} SSR modules, with identical app.css hashes.`,
             `初回の Vite ${earlier.coexistence.viteMajor} 隔離ビルドではクライアント ${earlier.coexistence.clientModules}・SSR ${earlier.coexistence.ssrModules} モジュールが成功し、既存の app.css はハッシュまで完全一致しました。`)),
           p(t(`The latest handoff reports identical ${latest.coexistence.hashAlgorithm} app.css output, global style diff ${latest.coexistence.globalStyleDiff}, and design-ratchet violations=${latest.coexistence.ratchetViolations}. The zero static result after the ${latest.static.fixLines}-line fix is also a handoff result, not a rerun on this site.`,
@@ -533,7 +539,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
     case "faq": {
       const faq: [string, string][] = [
         [t("What is kiku in one sentence?", "kiku をひとことで言うと何ですか？"),
-          t("A tool that catches CSS bugs in source and verifies opened UI states (dialogs, tabs, menus, contrast, focus) in a real browser—without writing E2E tests.", "既存の CSS / Tailwind を活かしたまま、コードの記述ミスと「開くと壊れる UI」をテストなしで自動チェックし、将来は脱 Tailwind の契約 UI 基盤にもなるツールです。")],
+          t("A tool that catches CSS bugs in source and verifies opened UI states (dialogs, tabs, menus, contrast, focus) in a real browser—without writing E2E tests.", "ソースコードの CSS バグを検出し、開いた UI の状態（モーダル・タブ・メニュー・コントラスト・フォーカス）を E2E テストなしで実ブラウザ検証するツールです。")],
         [t("Can kiku replace Tailwind right now?", "今すぐ Tailwind を置き換えられますか？"),
           t(`Not as a drop-in replacement for existing Tailwind apps today—use kiku alongside Tailwind v4 first. For new static or design-system sites, this site and all ${componentIndex.length} Kiku Reference components run without Tailwind, and kiku-native currently emits CSS rules for ${latest.nativeParity.cliTailwindPct}% of Tailwind 4.3 recognized candidates via CLI (${latest.nativeParity.compilerTailwindPct}% direct compiler). Run kiku compile --backend kiku-native --audit to inspect which CLI-extracted candidates kiku-native can emit.`, `既存の Tailwind アプリを今すぐ一括置換するものではありません。まずは Tailwind v4 と併用してください。新規サイトやデザインシステム主体なら、このサイトと全 ${componentIndex.length} コンポーネントのように Tailwind なしでも組めます。kiku-native は Tailwind 4.3 認識候補に対し CLI で ${latest.nativeParity.cliTailwindPct}%（直接入力 ${latest.nativeParity.compilerTailwindPct}%）のルールを出力でき、kiku compile --backend kiku-native --audit で抽出候補の出力可否を事前確認できます。`)],
         [t("Is a clean report an accessibility guarantee?", "エラー 0 件ならアクセシビリティは完璧と言えますか？"), limits],

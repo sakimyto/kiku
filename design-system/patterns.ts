@@ -134,8 +134,8 @@ export const responsiveCard = (title: string, text: string) =>
 
 const options = (id: string, items: readonly Choice[]) => items.map(([label, value], i) =>
   `<div class="k-menuitem" id="${id}-option-${i}" role="option" aria-selected="false" data-value="${escape(value)}">${escape(label)}</div>`).join("");
-export const actionMenu = (id: string, label: string, items: readonly Choice[]) =>
-  `<div data-reference-menu data-menu-output="${id}-result"><button type="button" class="${button()}" aria-haspopup="menu" aria-controls="${id}" aria-expanded="false">${escape(label)}</button>
+export const actionMenu = (id: string, label: string, items: readonly Choice[], context = false) =>
+  `<div data-reference-menu${context ? " data-context-menu" : ""} data-menu-output="${id}-result"><button type="button" class="${button()}" aria-haspopup="menu" aria-controls="${id}" aria-expanded="false">${escape(label)}</button>
 <div class="k-menu open:block" id="${id}" role="menu" aria-label="${escape(label)}" hidden>${items.map(([title, result]) =>
     `<button type="button" class="k-menuitem ${buttonStates}" role="menuitem" tabindex="-1" data-result="${escape(result)}">${escape(title)}</button>`).join("")}</div>
 <p id="${id}-result" role="status"></p></div>`;
@@ -221,6 +221,59 @@ export const componentIndex: readonly ComponentEntry[] = [
   native("skeleton", "Skeleton loader", "feedback", "Status / decorative placeholder", "Keep a visible loading label and respect reduced motion.", "読み込みラベルを表示し、動きを減らす設定に従います。", skeleton("Loading projects…")),
   native("avatar", "Avatar monogram", "data", "Named image", "Provide a monogram with the person's full accessible name.", "イニシャルを表示し、読み上げには氏名を使います。", avatar("Aki Sato", "AS")),
   native("responsive-card", "Container-query card", "surfaces", "Article / inline-size container", "Adapt the content layout to its container, not the viewport.", "画面幅ではなく、カードの親要素の幅に合わせて配置を変えます。", responsiveCard("Release check", "This card changes layout with the space its container provides.")),
+  native("native-select", "Native select", "controls", "Label / select", "Choose one option with the built-in picker.", "標準の選択欄で項目を 1 つ選びます。",
+    `<label class="k-native-field">Release channel
+<select class="k-input k-native-select ${inputStates}" name="channel"><option value="stable">Stable</option><option value="preview">Preview</option></select></label>`),
+  native("date-time-input", "Date and time input", "controls", "Label / native date and time inputs", "Enter a date and time with the built-in fields.", "標準の入力欄で日付と時刻を指定します。",
+    `<div class="k-date-time"><label class="k-native-field">Release date<input class="k-input ${inputStates}" type="date" name="release-date"></label>
+<label class="k-native-field">Release time<input class="k-input ${inputStates}" type="time" name="release-time"></label></div>`),
+  native("color-swatch-picker", "Color swatch picker", "controls", "Labelled radio group", "Choose a semantic color by name or swatch.", "名前と色見本でセマンティックカラーを選びます。",
+    `<fieldset class="k-fieldset"><legend>Label color</legend><div class="k-choice-list k-swatches">
+${(["Accent", "Info", "Warning", "Danger"] as const).map((label, i) => `<label class="k-choice k-swatch k-swatch--${label.toLowerCase()}"><input class="${inputStates}" type="radio" name="label-color" value="${label.toLowerCase()}"${i ? "" : " checked"}>${label}</label>`).join("")}
+</div></fieldset>`),
+  native("star-rating", "Star rating", "controls", "Labelled radio group", "Use arrow keys or select a star to set the rating.", "矢印キーまたは星を選んで評価を設定します。",
+    `<fieldset class="k-fieldset"><legend>Review rating</legend><div class="k-choice-list k-stars">
+${[1, 2, 3, 4, 5].map((stars) => `<label class="k-choice k-star"><input class="${inputStates}" type="radio" name="review-rating" value="${stars}" aria-label="${stars} ${stars === 1 ? "star" : "stars"}"><span aria-hidden="true"></span></label>`).join("")}
+</div></fieldset>`),
+  native("meter-gauge", "Meter gauge", "data", "Label / meter", "Show a scalar measurement within a known range.", "決まった範囲内の測定値を示します。",
+    `<div><label for="storage-meter">Storage used</label> <strong>72 GB of 100 GB</strong>
+<meter id="storage-meter" class="k-meter" min="0" max="100" value="72">72 GB of 100 GB</meter></div>`),
+  native("split-button", "Split button", "controls", "Button and native auto popover", "Run the main action or open a list of related destinations.", "主操作を実行するか、関連する行き先を開きます。",
+    `<div><div class="k-split-button">
+<button class="${button()}" type="button" commandfor="split-draft-preview" command="show-modal" aria-haspopup="dialog">Preview draft</button>
+<button class="${button("secondary", "sm")} k-popover-trigger aria-expanded:underline" type="button" popovertarget="draft-destinations" aria-label="More draft actions">▾</button>
+<div class="k-popover open:block" id="draft-destinations" popover="auto"><ul>
+<li><a href="#example-stepper">Publishing steps</a></li><li><a href="#example-fields">Draft fields</a></li></ul></div>
+</div><dialog class="k-dialog open:block" id="split-draft-preview" aria-labelledby="split-draft-title">
+<h2 id="split-draft-title">Draft preview</h2><p>The release notes are ready to review.</p>
+<button class="${button("secondary")}" type="button" commandfor="split-draft-preview" command="close" autofocus>Close preview</button></dialog></div>`),
+  native("hover-card", "Hover card", "overlays", "Interest invoker / hint popover", "Hover, focus or activate the trigger to preview a profile.", "ホバー、フォーカス、またはボタン操作でプロフィールを確認します。",
+    `<div><button class="${button("secondary")} aria-expanded:underline" type="button" interestfor="editor-preview" popovertarget="editor-preview" popovertargetaction="show">About the editor</button>
+<div class="k-popover open:block" id="editor-preview" popover="hint"><strong>Rin Hayashi</strong><p>Editor for the Kiku release notes.</p></div></div>`),
+  native("bottom-sheet", "Bottom sheet", "overlays", "Native modal dialog / invoker commands", "Open a modal from the bottom edge and return focus on close.", "画面下端のモーダルを開き、閉じると操作元にフォーカスが戻ります。",
+    `<button class="${button()}" type="button" commandfor="release-sheet" command="show-modal" aria-haspopup="dialog">Open bottom sheet</button>
+<dialog class="k-dialog k-bottom-sheet open:block" id="release-sheet" aria-labelledby="release-sheet-title">
+<h2 id="release-sheet-title">Release summary</h2><p>Two drafts are ready for review.</p>
+<button class="${button("secondary")}" type="button" commandfor="release-sheet" command="close" autofocus>Close bottom sheet</button></dialog>`),
+  native("tree-view", "Tree view", "navigation", "Nested details and lists", "Expand one branch at a time with native disclosures.", "標準の開閉要素で枝ごとに階層を表示します。",
+    `<ul class="k-tree"><li><details class="k-disclosure"><summary>Workspace</summary>
+<ul><li>README</li><li><details class="k-disclosure"><summary>Release notes</summary><ul><li>December notes</li></ul></details></li></ul>
+</details></li></ul>`),
+  native("timeline", "Timeline", "data", "Ordered list / time", "Read dated changes in order.", "日付の付いた変更を順に読みます。",
+    `<ol class="k-timeline"><li><time datetime="2026-11-28">Nov 28</time><strong>Drafted</strong><p>The first release notes were written.</p></li>
+<li><time datetime="2026-12-01">Dec 1</time><strong>Reviewed</strong><p>The team approved the release notes.</p></li></ol>`),
+  native("kpi-stat-card", "KPI stat card", "data", "Description list / trend text", "Read a metric and its trend at a glance.", "指標の値と増減をひと目で読み取れます。",
+    `<dl class="${card()} k-kpi"><dt>Drafts reviewed</dt><dd class="k-kpi-value">128</dd><dd>${badge("Up 12% this week", "success")}</dd></dl>`),
+  native("empty-state", "Empty state", "feedback", "Heading and action links", "Explain why a list is empty and offer useful next steps.", "一覧に項目がないことを説明し、次の操作を案内します。",
+    `<div class="${card("raised")} k-empty-state">${badge("No drafts")}<h4>No drafts yet</h4><p>Start with a title or check the publishing steps.</p>
+<div class="cluster"><a class="k-empty-primary" href="#example-fields">Start a draft</a><a href="#example-stepper">View the steps</a></div></div>`),
+  native("banner-strip", "Banner strip", "feedback", "Native details / summary", "Show a brief announcement with optional details.", "短いお知らせを表示し、必要なときだけ詳細を開けます。",
+    `<div class="k-banner-strip">${disclosure("Scheduled maintenance", "<p>Draft review will be read-only during the next sync.</p>")}</div>`),
+  native("bento-grid", "Bento grid", "surfaces", "Named section / container queries", "Rearrange content tiles when their container has more room.", "コンテナーの幅に合わせてタイルの配置を変えます。",
+    `<div class="k-card-container"><section class="k-bento" aria-label="Release overview">
+<article class="${card("raised")} k-bento-feature"><h4>Release notes</h4><p>Read the changes queued for the next release.</p></article>
+<article class="${card()}"><h4>Checklist</h4><p>Two items are ready.</p></article>
+<article class="${card("sunken")}"><h4>Schedule</h4><p>The next review is Friday.</p></article></section></div>`),
   extension("aria-tabs", "ARIA tabs", "navigation", "Tablist / tab / tabpanel", "Move the active tab with roving focus and arrow keys.", "矢印キーでフォーカスと選択を切り替えます。", tabs("specimen", "Reference tabs", sections)),
   extension("dialog-enhancement", "Dialog enhancement", "overlays", "Modal dialog", "Extend native dialogs with a focus loop, focus restoration and invoker fallback.", "標準のダイアログにフォーカス循環・復元と起動の代替処理を追加します。", dialog("reference-dialog", "Try dialog", "Close", '<a href="#patterns">Back to examples</a>')),
   extension("action-menu", "Action menu", "controls", "Menu button / menuitem", "Choose an action with arrows, Home, End or Enter.", "矢印、Home、End、Enter でアクションを選びます。", actionMenu("draft-menu", "Draft actions", [["Duplicate", "Draft duplicated"], ["Archive", "Draft archived"]])),
@@ -235,6 +288,41 @@ export const componentIndex: readonly ComponentEntry[] = [
   extension("document-switch", "Document switch", "controls", "Switch / aria-checked", "Toggle a document attribute while keeping state in sync.", "状態を同期しながら文書の属性を切り替えます。", `<button type="button" class="k-toggle ${buttonStates}" role="switch" aria-checked="false" data-html-attr="data-compact" data-status-target="compact-state">Compact mode</button><p role="status" id="compact-state"></p>`),
   extension("live-lint", "Live utility lint", "feedback", "Input / polite live region", "Report common utility conflicts as the user types.", "入力に合わせて代表的なユーティリティの衝突を報告します。", `<label for="inspect-utilities">Utility classes</label><input class="k-input ${inputStates}" id="inspect-utilities" data-live-lint="lint-result"><p id="lint-result" aria-live="polite"></p>`),
   extension("theme-toggle", "Theme toggle", "controls", "Toggle button / aria-pressed", "Switch the document between the light and dark token sets.", "文書の明色・暗色トークンを切り替えます。", `<button type="button" class="${button("secondary")}" data-theme-toggle aria-pressed="false">Dark theme</button>`),
+  extension("otp-pin-input", "OTP / PIN input", "controls", "Group of labelled text inputs", "Type or paste a six-digit verification code.", "6 桁の確認コードを入力または貼り付けます。",
+    `<fieldset class="k-fieldset" data-otp-pin><legend>Verification code</legend><div class="k-otp">
+${[1, 2, 3, 4, 5, 6].map((digit) => `<input class="k-input ${inputStates}" type="text" inputmode="numeric" autocomplete="${digit === 1 ? "one-time-code" : "off"}" aria-label="Digit ${digit}">`).join("")}
+</div></fieldset>`),
+  extension("tag-input", "Tag input", "controls", "Label / removable tags / status", "Add a tag with Enter or a comma and remove it by keyboard.", "Enter またはカンマでタグを追加し、キーボードで削除できます。",
+    `<div class="k-widget-stack" data-tag-input><ul class="k-widget-items" aria-label="Added tags"></ul>
+<label class="k-native-field">Add a tag<input class="k-input ${inputStates}" type="text" autocomplete="off" aria-describedby="tag-help"></label>
+<p id="tag-help">Press Enter or comma to add. Press Backspace in an empty field to remove the last tag.</p><p role="status"></p></div>`),
+  extension("multi-select-chips", "Multi-select chips", "controls", "Popover / multi-select listbox / status", "Filter a checklist of topics and remove selections from the chip list.", "トピックを検索して選択し、チップ一覧から削除できます。",
+    `<div class="k-widget-stack" data-multi-chips><ul class="k-widget-items" aria-label="Selected topics"></ul><p role="status">0 selected</p>
+<button class="${button("secondary")} aria-expanded:underline" type="button" popovertarget="multi-topic-picker" aria-controls="multi-topic-picker" aria-expanded="false">Choose topics</button>
+<div class="k-popover open:block" id="multi-topic-picker" popover="auto"><label class="k-native-field">Filter topics<input class="k-input ${inputStates}" type="search" autofocus></label>
+<div class="k-widget-stack" role="listbox" aria-label="Available topics" aria-multiselectable="true">
+${["Design", "Documentation", "Testing"].map((topic) => `<div class="k-menuitem k-multi-option" role="option" tabindex="-1" aria-selected="false">${topic}</div>`).join("")}</div>
+<p data-no-options hidden>No matching topics.</p></div></div>`),
+  extension("resizable-split-pane", "Resizable split pane", "surfaces", "Focusable vertical separator", "Resize adjacent panes by dragging or pressing arrow keys.", "ドラッグや矢印キーで隣り合うペインの幅を変えます。",
+    `<div class="k-resizable-split" data-resizable-split><section class="k-split-panel" id="split-source"><h4 id="split-source-title">Source</h4><p>Draft text</p></section>
+<div class="k-split-handle" role="separator" tabindex="0" aria-labelledby="split-source-title" aria-controls="split-source" aria-orientation="vertical" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50"></div>
+<section class="k-split-panel"><h4>Preview</h4><p>Rendered text</p></section></div>`),
+  extension("context-menu", "Context menu", "overlays", "Menu button / menu / status", "Right-click the trigger or press Shift+F10 for draft commands.", "ボタンを右クリックするか Shift+F10 を押して操作を開きます。",
+    actionMenu("item-context-menu", "Release draft actions", [["Rename draft", "Rename requested"], ["Copy draft link", "Draft link copied"], ["Move draft", "Move requested"]], true)),
+  extension("inline-edit", "Inline edit", "controls", "Edit button / labelled input", "Edit a value in place, commit with Enter or cancel with Escape.", "その場で値を編集し、Enter で確定、Escape で取り消します。",
+    `<div class="k-widget-stack" data-inline-edit><button class="${button("ghost")}" type="button">Edit title: <span>Release draft</span></button>
+<label class="k-native-field" hidden>New title<input class="k-input ${inputStates}" type="text" value="Release draft" required></label><p role="status"></p></div>`),
+  extension("file-dropzone", "File dropzone", "controls", "Native file input / removable file list", "Choose or drop files and remove them before submission.", "ファイルを選ぶかドロップし、送信前に削除できます。",
+    `<div class="k-widget-stack" data-file-dropzone><label class="k-drop-area k-native-field">Choose or drop attachments<input class="k-input ${inputStates}" name="attachments" type="file" multiple></label>
+<ul class="k-widget-items" aria-label="Attachments"></ul><p role="status">0 files</p></div>`),
+  extension("stepper-wizard", "Stepper wizard", "navigation", "Form / aria-current=step", "Validate each step before continuing to the next.", "入力を確認してから次の段階へ進みます。",
+    `<form class="k-widget-stack" data-stepper-wizard novalidate>${stepper("Setup progress", ["Project", "Contact", "Review"], 0)}
+<section class="k-widget-stack" data-wizard-step><h4 tabindex="-1">Name the project</h4><label class="k-native-field">Project name<input class="k-input ${inputStates}" name="project" required></label></section>
+<section class="k-widget-stack" data-wizard-step hidden><h4 tabindex="-1">Add a contact</h4><label class="k-native-field">Contact email<input class="k-input ${inputStates}" name="contact" type="email" required></label></section>
+<section class="k-widget-stack" data-wizard-step hidden><h4 tabindex="-1">Review setup</h4><p>Finish when your project and contact are ready.</p></section>
+<div class="cluster" data-wizard-actions><button class="${button("secondary")}" type="button" data-wizard-back hidden>Back</button>
+<button class="${button()}" type="submit">Next</button></div>
+<p role="status" tabindex="-1"></p></form>`),
 ];
 
 export const catalog = (layer?: ComponentEntry["layer"]) =>

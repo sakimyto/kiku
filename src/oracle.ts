@@ -2038,3 +2038,4 @@ declare global {
 }
 
 export type { MultiRouteVerifyEntry, MultiRouteVerifyReport } from "./types.ts";
+export { compareCssParity, type CssParityDiff, type CssParityOptions, type CssParityReport } from "./parity.ts";

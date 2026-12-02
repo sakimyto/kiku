@@ -1,5 +1,11 @@
 import { join } from "node:path";
 import { generateAiRules } from "./ai-rules.ts";
+import {
+  getCatalogComponentById,
+  getCatalogComponents,
+  getCatalogSummary,
+  type CatalogComponent,
+} from "./catalog.ts";
 import { formatCompactContract, parseContractBoundary } from "./contract.ts";
 import { auditContractMatrix } from "./doctor.ts";
 import { KikuOracleEngine } from "./oracle.ts";
@@ -76,6 +82,61 @@ export const KIKU_MCP_RESOURCES = [
   },
 ] as const;
 
+const CATALOG_URI = "kiku://components";
+const CATALOG_RESOURCE_TEMPLATES = [
+  {
+    uriTemplate: CATALOG_URI,
+    name: "Kiku Reference component catalog",
+    description: "Browse verified components and counts by layer.",
+  },
+  {
+    uriTemplate: `${CATALOG_URI}/{layer}`,
+    name: "Kiku Reference components by layer",
+    description: "Browse the zero-js or js-extension layer.",
+  },
+  {
+    uriTemplate: `${CATALOG_URI}/search/{query}`,
+    name: "Search Kiku Reference components",
+    description: "Search by keyword and get matching verified HTML snippets.",
+  },
+  {
+    uriTemplate: `${CATALOG_URI}/item/{id}`,
+    name: "Kiku Reference component",
+    description: "Get verified HTML, semantic classes, and behavior notes for a component ID.",
+  },
+].map((template) => ({ ...template, mimeType: "application/json" }));
+
+function getCatalogComponentIndex(layer?: CatalogComponent["layer"]) {
+  return getCatalogComponents({ layer }).map(({ html, ...entry }) => entry);
+}
+
+function readCatalogResource(uri: string) {
+  if (uri === CATALOG_URI) {
+    return { ...getCatalogSummary(), components: getCatalogComponentIndex() };
+  }
+  if (!uri.startsWith(`${CATALOG_URI}/`)) return undefined;
+
+  const match = /^(?:(search|item)\/)?([^/?#]+)$/.exec(uri.slice(CATALOG_URI.length + 1));
+  if (!match?.[2]) return undefined;
+  const [, route, encoded] = match;
+  let value: string;
+  try {
+    value = decodeURIComponent(encoded);
+  } catch {
+    return undefined;
+  }
+
+  if (route === "search") {
+    const components = getCatalogComponents({ query: value });
+    return { query: value, total: components.length, components };
+  }
+  if (route === undefined && (value === "zero-js" || value === "js-extension")) {
+    const components = getCatalogComponentIndex(value);
+    return { layer: value, total: components.length, components };
+  }
+  return getCatalogComponentById(value);
+}
+
 async function resolveDefaultContract(): Promise<CompiledContract> {
   const cwd = process.cwd();
   return parseContractBoundary({
@@ -109,6 +170,14 @@ export async function handleMcpRequest(
       jsonrpc: "2.0",
       id,
       result: { resources: KIKU_MCP_RESOURCES },
+    };
+  }
+
+  if (req.method === "resources/templates/list") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: { resourceTemplates: CATALOG_RESOURCE_TEMPLATES },
     };
   }
 
@@ -159,6 +228,16 @@ export async function handleMcpRequest(
               text: generateAiRules(resolved, "agents"),
             },
           ],
+        },
+      };
+    }
+    const catalogResource = readCatalogResource(uri);
+    if (catalogResource !== undefined) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          contents: [{ uri, mimeType: "application/json", text: JSON.stringify(catalogResource) }],
         },
       };
     }

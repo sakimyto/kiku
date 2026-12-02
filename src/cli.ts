@@ -26,6 +26,7 @@ import {
 } from "./exporters.ts";
 import { formatFiles } from "./format-classes.ts";
 import { importDesignTokens, type TokenImportFormat } from "./importer.ts";
+import { compareCssParity } from "./parity.ts";
 import { generateAccessiblePalette } from "./palette.ts";
 import {
   formatMultiRoutePretty,
@@ -70,6 +71,9 @@ const VALUE_FLAGS = new Set([
   "--format",
   "--out",
   "--backend",
+  "--compare-css",
+  "--compare-url",
+  "--compare-html",
   "--dts",
   "--manifest",
   "--viewports",
@@ -186,6 +190,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku verify <url> [--routes /,/settings] [--budget <ms>] [--report-html path]  Probe live UI states",
         "  kiku audit [target] --url <url> [--include-tests] [--report-html path]  Run static and live checks together",
         "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties] [--audit]  Emit contract CSS or audit native candidates",
+        "    compile --backend kiku-native --compare-css baseline.css (--compare-url url | --compare-html file) [--viewports 375x812,1280x800]",
         "  kiku typegen [target] [--out path] [--no-jsx]  Generate TypeScript declarations",
         "  kiku context [target] [--format compact|agents|claude|cursor|copilot]  Print contract context",
         "  kiku mcp  Start the JSON-RPC stdio MCP server",
@@ -724,6 +729,23 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       if (audit && (backend !== "kiku-native" || watchMode)) {
         throw new Error("compile --audit requires --backend kiku-native and cannot be used with --watch");
       }
+      const compareFlags = ["--compare-css", "--compare-url", "--compare-html"] as const;
+      const compare = compareFlags.some(flag => hasFlag(rest, flag));
+      const compareArg = (flag: string) => {
+        if (!compare || !hasFlag(rest, flag)) return undefined;
+        const value = getFlag(rest, flag);
+        if (!value || value.startsWith("--") || rest.indexOf(flag) !== rest.lastIndexOf(flag)) {
+          throw new Error(`compile ${flag} requires one value`);
+        }
+        return value;
+      };
+      const [baselinePath, compareUrl, compareHtml] = compareFlags.map(compareArg);
+      const compareViewports = compareArg("--viewports");
+      compareArg("--out");
+      if (compare && (!baselinePath || (compareUrl === undefined) === (compareHtml === undefined) ||
+          backend !== "kiku-native" || audit || watchMode)) {
+        throw new Error("compile --compare-css requires --backend kiku-native and exactly one of --compare-url or --compare-html, without --watch or --audit");
+      }
       const themePath = findThemeCss(rest, cwd, target);
 
       if (watchMode) {
@@ -759,7 +781,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const theme = backend === "kiku-native" && themePath ? parseNativeTheme(themePath) : undefined;
       const contract = theme ? { ...boundary, theme } : boundary;
       const discoverClassHelpers = backend === "kiku-native";
-      const files = collectSourceFiles(target);
+      const files = collectSourceFiles(target, { excludeTests: discoverClassHelpers });
       if (discoverClassHelpers && isSourceDirectory(target)) {
         files.push(...collectNativeModuleFiles(resolve(cwd, target)));
       }
@@ -786,9 +808,21 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         emitTypedProperties,
       });
 
+      const parity = baselinePath === undefined ? undefined : await compareCssParity({
+        baselineCss: readFileSync(resolve(baselinePath), "utf8"),
+        candidateCss: emitted.css,
+        viewports: compareViewports?.split(",").map(value => value.trim()),
+        ...(compareUrl !== undefined ? { url: compareUrl } : { html: readFileSync(resolve(compareHtml!), "utf8") }),
+      });
+
       if (outCssPath) {
         mkdirSync(dirname(resolve(outCssPath)), { recursive: true });
         writeFileSync(resolve(outCssPath), emitted.css);
+      }
+
+      if (parity) {
+        console.log(JSON.stringify({ nativeReadiness: analyzeNativeReadiness(candidates, contract), parity }, null, 2));
+        return parity.mismatchedProperties === 0 ? 0 : 1;
       }
 
       console.log(

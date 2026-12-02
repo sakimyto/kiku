@@ -5,6 +5,7 @@ export {
   formatCompactContract as generateCompactContext,
 } from "./contract.ts";
 export { compileSourceFiles, emitContractCss, transformSource } from "./compiler.ts";
+export type { CssParityDiff, CssParityOptions, CssParityReport } from "./parity.ts";
 export { auditContractMatrix, runDoctor } from "./doctor.ts";
 export { generateContractDts, generateContractDts as generateContractTypes } from "./typegen.ts";
 export { generateContractJsonSchema } from "./schema.ts";

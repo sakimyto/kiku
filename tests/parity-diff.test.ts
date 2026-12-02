@@ -1,0 +1,113 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { compareCssParity, type CssParityReport } from "../src/oracle.ts";
+
+test("CSS parity compares isolated HTML at the default viewports and tolerates layout noise", async () => {
+  const options = {
+    html: '<style>#card { display: block }</style><main id="card">Card</main><script>document.body.dataset.loaded = "true"</script>',
+    baselineCss: "#card { color: red; width: 100px }",
+    candidateCss: "#card { color: rgb(255 0 0); width: 100.25px }",
+    properties: ["display", "color", "width"],
+  };
+  const report = await compareCssParity(options);
+  expect(report).toEqual({
+    parityPct: 100, elementsChecked: 6, propertiesChecked: 18, matchedProperties: 18,
+    mismatchedProperties: 0, viewports: ["375x812", "1280x800"], diffs: [],
+  });
+}, 15_000);
+
+test("CSS parity reports exact differences by viewport and counts diffs beyond the cap", async () => {
+  const report = await compareCssParity({
+    html: '<main id="card">Card</main><div id="off" style="display:none">Hidden</div>',
+    baselineCss: "#card { background: red } #off { background: yellow }",
+    candidateCss: "#card { background: red } @media (min-width: 800px) { #card { background: blue; width: 25px } } #off { background: green }",
+    viewports: ["1280x800", "375x812"],
+    properties: ["background-color", "width"],
+    maxDiffs: 1,
+  });
+  expect(report).toMatchObject({
+    elementsChecked: 6, propertiesChecked: 12, matchedProperties: 10, mismatchedProperties: 2, parityPct: 100 * (10 / 12),
+  });
+  expect(report.diffs).toEqual([
+    { viewport: "1280x800", selector: "#card", property: "background-color", baseline: "rgb(255, 0, 0)", candidate: "rgb(0, 0, 255)" },
+  ]);
+}, 15_000);
+
+test("CSS parity replaces original route stylesheets, and reports disappearing elements", async () => {
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      if (new URL(req.url).pathname === "/route.css") {
+        return new Response("#card { display: none !important }", { headers: { "Content-Type": "text/css" } });
+      }
+      return new Response('<link rel="stylesheet" href="/route.css"><style>#card { display: none !important }</style><main id="card">Card</main>', {
+        headers: { "Content-Type": "text/html" },
+      });
+    },
+  });
+  try {
+    const report = await compareCssParity({
+      url: server.url.href,
+      baselineCss: "#card { display: block }",
+      candidateCss: "#card { display: none }",
+      properties: ["display"],
+      viewports: ["375x812"],
+    });
+    expect(report.mismatchedProperties).toBe(1);
+    expect(report.diffs).toEqual([
+      { viewport: "375x812", selector: "#card", property: "display", baseline: "block", candidate: "none" },
+    ]);
+  } finally {
+    await server.stop(true);
+  }
+}, 15_000);
+
+test("compile --compare-css emits JSON, distinguishes parity from errors, and only writes explicit output", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kiku-css-parity-"));
+  try {
+    writeFileSync(join(dir, "source.tsx"), '<main id="card" className="grid w-8 text-red-500">Card</main>');
+    writeFileSync(join(dir, "fixture.html"), '<!doctype html><main id="card" class="grid w-8 text-red-500">Card</main>');
+    const cli = join(import.meta.dir, "../src/cli.ts");
+    const compile = [process.execPath, cli, "compile", "source.tsx", "--backend", "kiku-native"];
+    const generated = Bun.spawnSync([...compile, "--out", "baseline.css"], { cwd: dir });
+    expect(generated.stderr.toString()).toBe("");
+    expect(generated.exitCode).toBe(0);
+    const flags = ["--compare-css", "baseline.css", "--compare-html", "fixture.html", "--viewports", "375x812"];
+    const pass = Bun.spawnSync([...compile, ...flags], { cwd: dir });
+    expect(pass.stderr.toString()).toBe("");
+    expect(pass.exitCode).toBe(0);
+    expect(JSON.parse(pass.stdout.toString())).toMatchObject({
+      nativeReadiness: { total: 3, supported: 3, unsupported: [] },
+      parity: { parityPct: 100, mismatchedProperties: 0, viewports: ["375x812"] },
+    });
+    expect(existsSync(join(dir, ".kiku"))).toBe(false);
+
+    writeFileSync(join(dir, "baseline.css"), "#card { display: flex }");
+    const fail = Bun.spawnSync([...compile, ...flags, "--out", "candidate.css"], { cwd: dir });
+    expect(fail.stderr.toString()).toBe("");
+    expect(fail.exitCode).toBe(1);
+    const report: CssParityReport = JSON.parse(fail.stdout.toString()).parity;
+    expect(report.mismatchedProperties).toBeGreaterThan(0);
+    expect(report.diffs).toContainEqual({ viewport: "375x812", selector: "#card", property: "display", baseline: "flex", candidate: "grid" });
+    expect(existsSync(join(dir, "candidate.css"))).toBe(true);
+
+    for (const invalid of [
+      ["--compare-css", "baseline.css"],
+      [...flags, "--compare-url", "http://localhost/"],
+      [...flags, "--watch"],
+      [...flags, "--audit"],
+      ["--compare-css", "baseline.css", "--compare-html"],
+      ["--compare-css", "baseline.css", "--compare-html", "fixture.html", "--viewports", "wrong"],
+      ["--compare-css", "baseline.css", "--compare-url", "file:///tmp/fixture.html"],
+    ]) {
+      const result = Bun.spawnSync([...compile, ...invalid], { cwd: dir });
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout.toString()).toBe("");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);

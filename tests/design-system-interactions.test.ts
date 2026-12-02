@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Browser, BrowserContextOptions, Page } from "playwright-core";
+import type { Browser, BrowserContextOptions, Locator, Page } from "playwright-core";
+import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { catalog } from "../design-system/patterns.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
@@ -13,6 +14,8 @@ const engine = new KikuOracleEngine();
 let browser: Browser;
 let server: ReturnType<typeof Bun.serve>;
 const url = (query = "") => new URL(`/patterns.html${query}`, server.url).href;
+const specimen = (page: Page, id: string) => page.locator(`#example-${id}`);
+const focused = (locator: Locator) => locator.evaluate((node) => node === document.activeElement);
 
 beforeAll(async () => {
   server = Bun.serve({
@@ -55,8 +58,9 @@ async function withPage(options: BrowserContextOptions, run: (page: Page) => Pro
 
 describe("Kiku Reference compiled starter", () => {
   test("catalog matches the two layers of real markup and preserves token-only HTML/CSS", () => {
-    expect(catalog("zero-js")).toHaveLength(28);
-    expect(catalog("js-extension")).toHaveLength(14);
+    expect(catalog()).toHaveLength(64);
+    expect(catalog("zero-js")).toHaveLength(42);
+    expect(catalog("js-extension")).toHaveLength(22);
     const ids = catalog().map((entry) => entry.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const { id, snippet } of catalog()) {
@@ -64,7 +68,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(html).toContain(snippet);
     }
     expect(html).not.toMatch(/<[a-z][^<>]*\s(?:style|data-kiku-ignore|data-allow-overflow)(?:\s*=|[\s>])/i);
-    expect(html + readFileSync(join(root, "reference.css"), "utf8")).not.toMatch(/#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8})\b/i);
+    for (const source of [html, built("kiku.css"), ...["patterns.ts", "reference.css"].map((name) => readFileSync(join(root, name), "utf8"))]) {
+      expect(source).not.toMatch(/#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8})\b/i);
+    }
   });
 
   test("native navigation, form controls, segmented options and radio panels do not need JavaScript", () =>
@@ -172,7 +178,7 @@ describe("Kiku Reference compiled starter", () => {
       expect(await page.locator("#specimen-panel-1").isVisible()).toBe(true);
       expect(await tab.getAttribute("tabindex")).toBe("-1");
 
-      const actionMenu = page.getByRole("button", { name: "Draft actions" });
+      const actionMenu = page.getByRole("button", { name: "Draft actions", exact: true });
       await actionMenu.press("ArrowDown");
       await page.keyboard.press("End");
       expect(await page.getByRole("menuitem", { name: "Archive" }).getAttribute("data-highlighted")).toBe("true");
@@ -187,7 +193,7 @@ describe("Kiku Reference compiled starter", () => {
 
       const combo = page.getByRole("combobox", { name: "Find a project" });
       await combo.fill("in");
-      expect(await page.getByRole("option").allTextContents()).toEqual(["Mint", "Pine"]);
+      expect(await page.getByRole("listbox", { name: "Find a project" }).getByRole("option").allTextContents()).toEqual(["Mint", "Pine"]);
       await combo.press("ArrowDown");
       await combo.press("ArrowDown");
       expect(await combo.getAttribute("aria-activedescendant")).toBe("project-option-2");
@@ -218,7 +224,7 @@ describe("Kiku Reference compiled starter", () => {
       const filter = page.getByRole("combobox", { name: "Filter commands" });
       expect(await filter.evaluate((node) => node === document.activeElement)).toBe(true);
       await filter.fill("publish");
-      expect(await page.getByRole("option").allTextContents()).toEqual(["Publish draft"]);
+      expect(await page.getByRole("listbox", { name: "Filter commands" }).getByRole("option").allTextContents()).toEqual(["Publish draft"]);
       await filter.press("Enter");
       expect(await page.locator("[data-command-result]").textContent()).toBe("Ran: Publish draft");
       await page.getByRole("button", { name: "Open command palette" }).press("Enter");
@@ -250,7 +256,7 @@ describe("Kiku Reference compiled starter", () => {
       await panel.waitFor({ state: "hidden" });
       expect(await trigger.evaluate((node) => node === document.activeElement)).toBe(true);
       await trigger.press("Enter");
-      const next = page.getByRole("button", { name: "Draft actions" });
+      const next = page.getByRole("button", { name: "Draft actions", exact: true });
       await page.evaluate(async () => {
         const dialog = document.querySelector<HTMLDialogElement>("#reference-dialog")!;
         const closed = new Promise<void>((resolve) => dialog.addEventListener("close", () => resolve(), { once: true }));
@@ -311,15 +317,402 @@ describe("Kiku Reference compiled starter", () => {
       expect(await page.locator("html").getAttribute("data-theme")).toBe("dark");
     }), 15_000);
 
-  for (const theme of ["light", "dark"] as const) {
-    test(`oracle verifies the built starter in ${theme} at mobile and desktop sizes`, async () => {
-      const contract = await parseContractBoundary({ contractPath: join(root, "kiku.contract.ts") });
-      const report = await engine.verify({
-        url: url(`?theme=${theme}`), contract, viewports: ["375x812", "1280x800"], timeoutBudgetMs: 15000,
+  test("all 22 new patterns have passing contrast pairs in both themes", () => {
+    const ids = [
+      "native-select", "date-time-input", "color-swatch-picker", "star-rating", "meter-gauge", "split-button",
+      "hover-card", "bottom-sheet", "tree-view", "timeline", "kpi-stat-card", "empty-state", "banner-strip", "bento-grid",
+      "otp-pin-input", "tag-input", "multi-select-chips", "resizable-split-pane", "context-menu", "inline-edit",
+      "file-dropzone", "stepper-wizard",
+    ];
+    const rows = auditContrast();
+    expect(new Set(rows.map((row) => JSON.stringify(row))).size).toBe(rows.length);
+    for (const id of ids) {
+      expect(catalog().some((entry) => entry.id === id)).toBe(true);
+      const themes = rows.filter((row) => row.role === id);
+      expect(new Set(themes.map((row) => row.theme))).toEqual(new Set(["light", "dark"]));
+      expect(themes.every((row) => row.ratio >= row.minRatio)).toBe(true);
+    }
+  });
+
+  test("native select, date and time, swatches, stars and meter work without scripts", () =>
+    withPage({ javaScriptEnabled: false }, async (page) => {
+      const select = page.getByRole("combobox", { name: "Release channel" });
+      await select.press("Space");
+      await page.keyboard.press("End");
+      await page.keyboard.press("Enter");
+      expect(await select.inputValue()).toBe("preview");
+      expect(await select.evaluate((node) => getComputedStyle(node).appearance)).toBe("base-select");
+      for (const [label, value] of [["Release date", "2026-12-03"], ["Release time", "14:35"]] as const) {
+        const input = page.getByLabel(label);
+        await input.fill(value);
+        expect(await input.inputValue()).toBe(value);
+        expect(await input.evaluate((node: HTMLInputElement) => node.validity.valid)).toBe(true);
+      }
+      const colors = page.getByRole("group", { name: "Label color" });
+      await colors.getByRole("radio", { name: "Accent" }).press("ArrowRight");
+      const info = colors.getByRole("radio", { name: "Info" });
+      expect(await info.isChecked()).toBe(true);
+      expect(await info.evaluate((node) => {
+        const label = node.parentElement!;
+        const swatch = getComputedStyle(label, "::before").backgroundColor;
+        const token = getComputedStyle(label).getPropertyValue("--kiku-surface-info");
+        const context = document.createElement("canvas").getContext("2d")!;
+        context.fillStyle = swatch;
+        const rendered = context.fillStyle;
+        context.fillStyle = token;
+        return [getComputedStyle(label).textDecorationLine, rendered === context.fillStyle];
+      })).toEqual(["underline", true]);
+      await colors.getByText("Warning").click();
+      expect(await colors.getByRole("radio", { name: "Warning" }).isChecked()).toBe(true);
+      const rating = page.getByRole("group", { name: "Review rating" });
+      const third = rating.getByRole("radio", { name: "3 stars" });
+      await rating.getByRole("radio", { name: "2 stars" }).press("Space");
+      await page.keyboard.press("ArrowRight");
+      expect(await third.isChecked()).toBe(true);
+      expect(await focused(third)).toBe(true);
+      const rendered = await rating.locator("label span").evaluateAll((nodes) =>
+        nodes.map((node) => getComputedStyle(node, "::before").content.replaceAll('"', "")));
+      expect(rendered).toEqual(["★", "★", "★", "☆", "☆"]);
+      const gauge = page.getByRole("meter", { name: "Storage used" });
+      expect(await gauge.evaluate((node: HTMLMeterElement) => [node.min, node.value, node.max])).toEqual([0, 72, 100]);
+      expect(await gauge.isVisible()).toBe(true);
+    }), 15_000);
+
+  test("split button, hover card and bottom sheet use native overlays without scripts", () =>
+    withPage({ javaScriptEnabled: false }, async (page) => {
+      const split = specimen(page, "split-button");
+      const dropdown = split.getByRole("button", { name: "More draft actions" });
+      await dropdown.press("Enter");
+      const destinations = split.getByRole("link", { name: "Publishing steps" });
+      expect(await destinations.isVisible()).toBe(true);
+      await page.keyboard.press("Tab");
+      expect(await focused(destinations)).toBe(true);
+      await page.keyboard.press("Escape");
+      await destinations.waitFor({ state: "hidden" });
+      expect(await focused(dropdown)).toBe(true);
+      const primary = split.getByRole("button", { name: "Preview draft" });
+      await primary.press("Enter");
+      const preview = split.getByRole("dialog", { name: "Draft preview" });
+      await preview.getByRole("button", { name: "Close preview" }).press("Enter");
+      await preview.waitFor({ state: "hidden" });
+      expect(await focused(primary)).toBe(true);
+
+      const hover = specimen(page, "hover-card");
+      const invoker = hover.getByRole("button", { name: "About the editor" });
+      const profile = hover.getByText("Rin Hayashi");
+      await invoker.hover();
+      await profile.waitFor();
+      await page.keyboard.press("Escape");
+      await profile.waitFor({ state: "hidden" });
+      await page.mouse.move(0, 0);
+      await invoker.press("Enter");
+      await profile.waitFor();
+      await page.keyboard.press("Escape");
+      await profile.waitFor({ state: "hidden" });
+
+      const sheet = specimen(page, "bottom-sheet");
+      const trigger = sheet.getByRole("button", { name: "Open bottom sheet" });
+      const panel = sheet.getByRole("dialog", { name: "Release summary" });
+      for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+        await page.setViewportSize(viewport);
+        await trigger.press("Enter");
+        expect(await panel.evaluate((node) => node.matches(":modal"))).toBe(true);
+        expect((await panel.boundingBox())!.width).toBe(Math.min(viewport.width, 480));
+        expect(await panel.evaluate((node) => node.getBoundingClientRect().bottom)).toBe(viewport.height);
+        const close = panel.getByRole("button", { name: "Close bottom sheet" });
+        expect(await focused(close)).toBe(true);
+        await close.press("Enter");
+        await panel.waitFor({ state: "hidden" });
+        expect(await focused(trigger)).toBe(true);
+      }
+    }), 15_000);
+
+  test("tree, timeline, KPI, empty state, banner and bento render and respond without scripts", () =>
+    withPage({ javaScriptEnabled: false }, async (page) => {
+      const tree = specimen(page, "tree-view");
+      const leaf = tree.getByText("December notes", { exact: true });
+      expect(await leaf.isVisible()).toBe(false);
+      await tree.getByText("Workspace", { exact: true }).press("Enter");
+      await tree.getByText("Release notes", { exact: true }).press("Space");
+      expect(await leaf.isVisible()).toBe(true);
+      await tree.getByText("Workspace", { exact: true }).press("Space");
+      expect(await leaf.isVisible()).toBe(false);
+      const timeline = specimen(page, "timeline").getByRole("listitem");
+      expect(await timeline.count()).toBe(2);
+      expect(await timeline.locator("time").allTextContents()).toEqual(["Nov 28", "Dec 1"]);
+      const kpi = specimen(page, "kpi-stat-card");
+      expect(await kpi.getByText("128", { exact: true }).evaluate((node) => getComputedStyle(node).fontVariantNumeric)).toBe("tabular-nums");
+      expect(await kpi.getByText("Up 12% this week").isVisible()).toBe(true);
+      const empty = specimen(page, "empty-state");
+      for (const [label, hash] of [["Start a draft", "#example-fields"], ["View the steps", "#example-stepper"]] as const) {
+        await empty.getByRole("link", { name: label }).press("Enter");
+        expect(new URL(page.url()).hash).toBe(hash);
+      }
+      const banner = specimen(page, "banner-strip");
+      const details = banner.getByText("Draft review will be read-only during the next sync.");
+      expect(await details.isVisible()).toBe(false);
+      await banner.getByText("Scheduled maintenance").press("Enter");
+      expect(await details.isVisible()).toBe(true);
+
+      const grid = page.getByRole("region", { name: "Release overview" });
+      const lead = grid.getByRole("article").first();
+      const side = grid.getByRole("article").nth(1);
+      expect((await side.boundingBox())!.y).toBeGreaterThan((await lead.boundingBox())!.y);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const feature = (await lead.boundingBox())!;
+      const checklist = (await side.boundingBox())!;
+      expect(checklist.y).toBe(feature.y);
+      expect(checklist.x).toBeGreaterThan(feature.x);
+      expect(feature.width).toBeGreaterThan(checklist.width * 2);
+    }), 15_000);
+
+  test("paragraphs remain within 75ch even in a wide layout with a DejaVu Sans font stack", () =>
+    withPage({ javaScriptEnabled: false, viewport: { width: 1920, height: 1080 } }, async (page) => {
+      const overlong = await page.locator(".k-specimen p").evaluateAll((paragraphs) => {
+        const stack = document.querySelector<HTMLElement>(".pattern-shell")!;
+        stack.style.fontFamily = '"DejaVu Sans", Arial, sans-serif';
+        const probe = document.createElement("span");
+        probe.style.cssText = "position:absolute;visibility:hidden;display:block;inline-size:75ch";
+        document.body.append(probe);
+        const overflowing = paragraphs.filter((p) => {
+          if (!p.getClientRects().length) return false;
+          const { fontFamily, fontSize, fontWeight, fontVariantNumeric } = getComputedStyle(p);
+          Object.assign(probe.style, { fontFamily, fontSize, fontWeight, fontVariantNumeric });
+          return p.getBoundingClientRect().width > probe.getBoundingClientRect().width + 0.5;
+        }).map((p) => p.textContent);
+        probe.remove();
+        return overflowing;
       });
-      expect(report.violations).toEqual([]);
-      expect(report.partial).toBe(false);
-      expect(report.summary).toMatchObject({ passed: true, errorCount: 0, warningCount: 0, skippedComplexBackgroundCount: 0 });
-    }, 20_000);
+      expect(overlong).toEqual([]);
+    }));
+
+  test("OTP accepts digits, moves focus, handles Backspace and pastes a full clipboard code", () =>
+    withPage({ permissions: ["clipboard-read", "clipboard-write"] }, async (page) => {
+      const slots = specimen(page, "otp-pin-input").getByRole("textbox");
+      expect(await slots.count()).toBe(6);
+      const first = slots.nth(0);
+      const second = slots.nth(1);
+      await first.press("x");
+      expect(await first.inputValue()).toBe("");
+      await first.press("1");
+      expect(await first.inputValue()).toBe("1");
+      expect(await focused(second)).toBe(true);
+      await second.press("Backspace");
+      expect(await focused(first)).toBe(true);
+      expect(await first.inputValue()).toBe("");
+      await page.evaluate(() => navigator.clipboard.writeText("123-456"));
+      await second.press(process.platform === "darwin" ? "Meta+v" : "Control+v");
+      expect(await slots.evaluateAll((nodes: HTMLInputElement[]) => nodes.map((node) => node.value))).toEqual(["1", "2", "3", "4", "5", "6"]);
+      expect(await focused(slots.last())).toBe(true);
+    }));
+
+  test("tag input adds by Enter and comma, guards duplicates and restores focus after removal", () =>
+    withPage({}, async (page) => {
+      const tags = specimen(page, "tag-input");
+      const input = tags.getByRole("textbox", { name: "Add a tag" });
+      await input.fill(" Design ");
+      await input.press("Enter");
+      await input.fill("Release");
+      await input.press(",");
+      const list = tags.getByRole("list", { name: "Added tags" });
+      expect(await list.getByRole("listitem").count()).toBe(2);
+      await input.fill("design");
+      await input.press("Enter");
+      expect(await list.getByRole("listitem").count()).toBe(2);
+      expect(await tags.getByRole("status").textContent()).toContain("already added");
+      await input.fill("");
+      await input.press("Backspace");
+      expect(await list.getByRole("button", { name: "Remove Release" }).count()).toBe(0);
+      await list.getByRole("button", { name: "Remove Design" }).press("Enter");
+      expect(await list.getByRole("listitem").count()).toBe(0);
+      expect(await focused(input)).toBe(true);
+    }));
+
+  test("multi-select filters and toggles choices, synchronizing chips and the live count", () =>
+    withPage({}, async (page) => {
+      const multi = specimen(page, "multi-select-chips");
+      const trigger = multi.getByRole("button", { name: "Choose topics" });
+      const search = multi.getByRole("searchbox", { name: "Filter topics" });
+      const options = multi.getByRole("option");
+      await trigger.press("Enter");
+      expect(await focused(search)).toBe(true);
+      await search.fill("no match");
+      expect(await options.count()).toBe(0);
+      expect(await multi.getByText("No matching topics.").isVisible()).toBe(true);
+      await search.fill("d");
+      expect(await options.allTextContents()).toEqual(["Design", "Documentation"]);
+      await search.press("ArrowDown");
+      expect(await focused(options.first())).toBe(true);
+      await page.keyboard.press("Space");
+      await page.keyboard.press("End");
+      expect(await focused(options.last())).toBe(true);
+      await page.keyboard.press("Enter");
+      expect(await multi.getByRole("option", { selected: true }).count()).toBe(2);
+      await page.keyboard.press("Escape");
+      await search.waitFor({ state: "hidden" });
+      expect(await focused(trigger)).toBe(true);
+      expect(await multi.getByRole("status").textContent()).toBe("2 selected");
+      await multi.getByRole("button", { name: "Remove Design" }).press("Enter");
+      expect(await focused(trigger)).toBe(true);
+      expect(await multi.getByRole("status").textContent()).toBe("1 selected");
+      await trigger.press("Enter");
+      expect(await multi.getByRole("option", { selected: true }).allTextContents()).toEqual(["Documentation"]);
+    }));
+
+  test("split pane applies keyboard limits and resizes both panes during a pointer drag", () =>
+    withPage({}, async (page) => {
+      const split = specimen(page, "resizable-split-pane");
+      const handle = split.getByRole("separator", { name: "Source" });
+      const source = split.locator("#split-source");
+      const width = async () => (await source.boundingBox())!.width;
+      const initial = await width();
+      expect(await handle.getAttribute("aria-valuenow")).toBe("50");
+      await handle.press("ArrowRight");
+      expect(await handle.getAttribute("aria-valuenow")).toBe("55");
+      expect(await width()).toBeGreaterThan(initial);
+      await handle.press("ArrowLeft");
+      expect(await width()).toBeCloseTo(initial);
+      await handle.press("Home");
+      expect(await handle.getAttribute("aria-valuenow")).toBe("25");
+      await handle.press("ArrowLeft");
+      expect(await handle.getAttribute("aria-valuenow")).toBe("25");
+      await handle.press("End");
+      expect(await handle.getAttribute("aria-valuenow")).toBe("75");
+      await handle.scrollIntoViewIfNeeded();
+      const box = (await handle.boundingBox())!;
+      const sourceBox = (await source.boundingBox())!;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(sourceBox.x + initial + box.width / 2, y, { steps: 5 });
+      await page.mouse.up();
+      expect(await handle.getAttribute("aria-valuenow")).toBe("50");
+      expect(await width()).toBeCloseTo(initial);
+      expect(await focused(handle)).toBe(true);
+    }));
+
+  test("context menu supports right-click and Shift+F10, navigation, Escape and focus restoration", () =>
+    withPage({}, async (page) => {
+      const section = specimen(page, "context-menu");
+      const trigger = section.getByRole("button", { name: "Release draft actions" });
+      const menu = section.getByRole("menu");
+      const items = menu.getByRole("menuitem");
+      await trigger.click({ button: "right" });
+      expect(await focused(items.first())).toBe(true);
+      await page.keyboard.press("ArrowUp");
+      expect(await focused(items.last())).toBe(true);
+      await page.keyboard.press("ArrowDown");
+      expect(await focused(items.first())).toBe(true);
+      await page.keyboard.press("End");
+      expect(await focused(items.last())).toBe(true);
+      await page.keyboard.press("Home");
+      expect(await focused(items.first())).toBe(true);
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      expect(await focused(trigger)).toBe(true);
+      await trigger.press("Shift+F10");
+      await page.keyboard.press("End");
+      await page.keyboard.press("Enter");
+      expect(await section.getByRole("status").textContent()).toBe("Move requested");
+      expect(await focused(trigger)).toBe(true);
+    }));
+
+  test("inline edit validates and commits on Enter and reverts on Escape", () =>
+    withPage({}, async (page) => {
+      const edit = specimen(page, "inline-edit");
+      const button = edit.getByRole("button");
+      const field = edit.getByRole("textbox", { name: "New title" });
+      await button.click();
+      expect(await focused(field)).toBe(true);
+      await field.fill(" ");
+      await field.press("Enter");
+      expect(await field.isVisible()).toBe(true);
+      await field.fill("Canceled title");
+      await field.press("Escape");
+      expect(await focused(button)).toBe(true);
+      expect(await button.textContent()).toBe("Edit title: Release draft");
+      await button.press("Enter");
+      await field.fill("December release");
+      await field.press("Enter");
+      expect(await button.textContent()).toBe("Edit title: December release");
+      expect(await focused(button)).toBe(true);
+    }));
+
+  test("file dropzone accepts files, reflects drag state and restores focus after removal", () =>
+    withPage({}, async (page) => {
+      const zone = specimen(page, "file-dropzone");
+      const field = zone.getByLabel("Choose or drop attachments");
+      const area = zone.locator("label");
+      const files = () => field.evaluate((node: HTMLInputElement) => [...node.files!].map((file) => file.name));
+      await field.setInputFiles({ name: "brief.txt", mimeType: "text/plain", buffer: Buffer.from("brief") });
+      expect(await files()).toEqual(["brief.txt"]);
+      const transfer = await page.evaluateHandle(() => {
+        const data = new DataTransfer();
+        data.items.add(new File(["notes"], "notes.txt", { type: "text/plain" }));
+        return data;
+      });
+      const idleBorder = await area.evaluate((node) => getComputedStyle(node).borderTopStyle);
+      await area.dispatchEvent("dragenter", { dataTransfer: transfer });
+      expect(await area.evaluate((node) => getComputedStyle(node).borderTopStyle)).toBe("solid");
+      await area.dispatchEvent("dragleave", { dataTransfer: transfer });
+      expect(await area.evaluate((node) => getComputedStyle(node).borderTopStyle)).toBe(idleBorder);
+      await area.dispatchEvent("dragenter", { dataTransfer: transfer });
+      await area.dispatchEvent("dragover", { dataTransfer: transfer });
+      await area.dispatchEvent("drop", { dataTransfer: transfer });
+      expect(await area.evaluate((node) => getComputedStyle(node).borderTopStyle)).toBe(idleBorder);
+      expect(await files()).toEqual(["brief.txt", "notes.txt"]);
+      expect(await zone.getByRole("status").textContent()).toBe("2 files");
+      await zone.getByRole("button", { name: "Remove notes.txt" }).press("Space");
+      expect(await files()).toEqual(["brief.txt"]);
+      expect(await zone.getByRole("status").textContent()).toBe("1 file");
+      expect(await focused(field)).toBe(true);
+      await transfer.dispose();
+    }));
+
+  test("wizard validates current fields, keeps entered values on Back and moves focus through completion", () =>
+    withPage({}, async (page) => {
+      const wizard = specimen(page, "stepper-wizard");
+      const next = wizard.getByRole("button", { name: "Next" });
+      const project = wizard.getByRole("textbox", { name: "Project name" });
+      const contact = wizard.getByRole("textbox", { name: "Contact email" });
+      const current = wizard.locator('[aria-current="step"]');
+      await next.press("Enter");
+      expect(await current.textContent()).toBe("Project");
+      expect(await focused(project)).toBe(true);
+      await project.fill("Kiku");
+      await project.press("Enter");
+      expect(await current.textContent()).toBe("Contact");
+      expect(await focused(wizard.getByRole("heading", { name: "Add a contact" }))).toBe(true);
+      await contact.fill("invalid");
+      await next.click();
+      expect(await current.textContent()).toBe("Contact");
+      expect(await focused(contact)).toBe(true);
+      await contact.fill("team@example.test");
+      await wizard.getByRole("button", { name: "Back" }).press("Enter");
+      expect(await project.inputValue()).toBe("Kiku");
+      expect(await focused(wizard.getByRole("heading", { name: "Name the project" }))).toBe(true);
+      await next.press("Enter");
+      expect(await contact.inputValue()).toBe("team@example.test");
+      await next.press("Enter");
+      expect(await current.textContent()).toBe("Review");
+      expect(await focused(wizard.getByRole("heading", { name: "Review setup" }))).toBe(true);
+      await wizard.getByRole("button", { name: "Finish" }).press("Enter");
+      const status = wizard.getByRole("status");
+      expect(await status.textContent()).toBe("Setup complete.");
+      expect(await focused(status)).toBe(true);
+    }));
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const viewport of ["375x812", "1280x800"] as const) {
+      test(`oracle verifies the built starter in ${theme} at ${viewport}`, async () => {
+        const contract = await parseContractBoundary({ contractPath: join(root, "kiku.contract.ts") });
+        const report = await engine.verify({
+          url: url(`?theme=${theme}`), contract, viewports: [viewport], timeoutBudgetMs: 15000,
+        });
+        expect(report.violations).toEqual([]);
+        expect(report.partial).toBe(false);
+        expect(report.summary).toMatchObject({ passed: true, errorCount: 0, warningCount: 0, skippedComplexBackgroundCount: 0 });
+      }, 20_000);
+    }
   }
 });

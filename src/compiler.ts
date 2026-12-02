@@ -2965,25 +2965,359 @@ function collectExplicitClassProps(expr: ts.Expression): string[] {
   });
 }
 
-function collectCvaClasses(call: ts.CallExpression): string[] {
-  const [base, config] = call.arguments;
-  const classes = base ? collectPossibleLiterals(base) : [];
-  if (!config || !ts.isObjectLiteralExpression(config)) return classes;
-  for (const prop of config.properties) {
-    if (!ts.isPropertyAssignment(prop) || (!ts.isIdentifier(prop.name) && !ts.isStringLiteral(prop.name))) continue;
-    if (prop.name.text === "variants" && ts.isObjectLiteralExpression(prop.initializer)) {
-      for (const axis of prop.initializer.properties) {
-        if (!ts.isPropertyAssignment(axis) || !ts.isObjectLiteralExpression(axis.initializer)) continue;
-        for (const variant of axis.initializer.properties) {
-          if (ts.isPropertyAssignment(variant)) classes.push(...collectPossibleLiterals(variant.initializer));
+function unwrapClassExpression(expr: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) ||
+      ts.isTypeAssertionExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr)) {
+    expr = expr.expression;
+  }
+  return expr;
+}
+
+function classProp(name: string): boolean {
+  return name === "class" || name === "className" || name === "classes" ||
+    /(?:Classes|ClassNames?|Class|_CLASSES|_CLASS_NAMES?|_CLASS)$/.test(name) ||
+    /^(?:CLASSES|CLASS_NAMES?|CLASS)$/.test(name);
+}
+
+function literalPropertyName(node: ts.Node | undefined): string | undefined {
+  if (node && (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isNumericLiteral(node))) return node.text;
+  return undefined;
+}
+
+// Track values only from class sinks, following property/index paths back through local bindings.
+function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, utilities: Set<string>): void {
+  const add = (value: string) => {
+    for (const token of value.split(/\s+/)) if (token) utilities.add(token);
+  };
+  let checker: ts.TypeChecker | undefined;
+  function symbol(node: ts.Identifier) {
+    checker ??= ts.createProgram([sf.fileName], { noResolve: true, noLib: true, types: [] }, {
+      getSourceFile: name => name === sf.fileName ? sf : undefined,
+      getDefaultLibFileName: () => "",
+      writeFile: () => {},
+      getCurrentDirectory: () => "",
+      getDirectories: () => [],
+      fileExists: name => name === sf.fileName,
+      readFile: () => undefined,
+      getCanonicalFileName: name => name,
+      useCaseSensitiveFileNames: () => true,
+      getNewLine: () => "\n",
+    }).getTypeChecker();
+    return ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+      ? checker.getShorthandAssignmentValueSymbol(node.parent)
+      : checker.getSymbolAtLocation(node);
+  }
+
+  type Key = string | undefined; // undefined means any runtime key/index
+  const active = new Set<ts.Node>();
+  const writes: ts.BinaryExpression[] = [];
+  let writesBySymbol: Map<ts.Symbol, ts.Expression[]> | undefined;
+  const sinks: (() => void)[] = [];
+  const helperAliases = new Map<string, string>();
+  const helper = (expr: ts.Expression): string | undefined => {
+    if (!ts.isIdentifier(expr)) return undefined;
+    return helperAliases.get(expr.text) ?? (CLASS_HELPERS.has(expr.text) || expr.text === "cva" ? expr.text : undefined);
+  };
+
+  function collect(expr: ts.Expression, path: readonly Key[] = []): void {
+    expr = unwrapClassExpression(expr);
+    if (active.has(expr)) return;
+    active.add(expr);
+    try {
+      follow(expr, path);
+    } finally {
+      active.delete(expr);
+    }
+  }
+
+  function visitReturns(fn: ts.FunctionLikeDeclaration, visitValue: (expr: ts.Expression) => void) {
+    if (!fn.body) return;
+    if (!ts.isBlock(fn.body)) {
+      visitValue(fn.body);
+      return;
+    }
+    const walk = (node: ts.Node) => {
+      if (ts.isReturnStatement(node)) {
+        if (node.expression) visitValue(node.expression);
+      } else if (!ts.isFunctionLike(node)) {
+        ts.forEachChild(node, walk);
+      }
+    };
+    walk(fn.body);
+  }
+
+  function collectReturns(fn: ts.FunctionLikeDeclaration, path: readonly Key[]) {
+    visitReturns(fn, value => collect(value, path));
+  }
+
+  function collectBinding(binding: ts.VariableDeclaration | ts.ParameterDeclaration | ts.BindingElement, path: readonly Key[]) {
+    if (binding.initializer) collect(binding.initializer, path);
+    if (ts.isBindingElement(binding)) {
+      if (binding.dotDotDotToken) return;
+      const pattern = binding.parent;
+      const key = ts.isArrayBindingPattern(pattern)
+        ? String(pattern.elements.indexOf(binding))
+        : literalPropertyName(binding.propertyName ?? binding.name);
+      collectBinding(pattern.parent, [key, ...path]);
+    } else if (ts.isParameter(binding)) {
+      // An inline array callback's item comes from the receiver, even when destructured.
+      const fn = binding.parent;
+      const call = fn.parent;
+      if (fn.parameters[0] === binding && ts.isCallExpression(call) && call.arguments[0] === fn &&
+          ts.isPropertyAccessExpression(call.expression) &&
+          /^(?:map|flatMap|filter|find|forEach|some|every)$/.test(call.expression.name.text)) {
+        collect(call.expression.expression, [undefined, ...path]);
+      }
+    }
+  }
+
+  function collectCva(call: ts.CallExpression) {
+    const [base, config] = call.arguments;
+    if (base) collect(base);
+    if (!config) return;
+    collect(config, ["variants", undefined, undefined]);
+    for (const key of ["class", "className"]) collect(config, ["compoundVariants", undefined, key]);
+  }
+
+  function startsWithClassSpace(expr: ts.Expression): boolean {
+    expr = unwrapClassExpression(expr);
+    if (ts.isStringLiteralLike(expr)) return /^\s/.test(expr.text);
+    if (ts.isTemplateExpression(expr)) return /^\s/.test(expr.head.text);
+    return ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken && startsWithClassSpace(expr.left);
+  }
+
+  function endsWithClassSpace(expr: ts.Expression): boolean {
+    expr = unwrapClassExpression(expr);
+    if (ts.isStringLiteralLike(expr)) return /\s$/.test(expr.text);
+    if (ts.isTemplateExpression(expr)) return /\s$/.test(expr.templateSpans.at(-1)?.literal.text ?? "");
+    return ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken && endsWithClassSpace(expr.right);
+  }
+
+  function follow(expr: ts.Expression, path: readonly Key[]): void {
+    const [key, ...rest] = path;
+    if (ts.isIdentifier(expr)) {
+      const ref = symbol(expr);
+      for (const decl of ref?.declarations ?? []) {
+        if (ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl)) collectBinding(decl, path);
+      }
+      if (ref && writes.length) {
+        if (!writesBySymbol) {
+          writesBySymbol = new Map();
+          for (const write of writes) {
+            if (!ts.isIdentifier(write.left)) continue;
+            const target = symbol(write.left);
+            if (target) {
+              const values = writesBySymbol.get(target) ?? [];
+              values.push(write.right);
+              writesBySymbol.set(target, values);
+            }
+          }
+        }
+        for (const value of writesBySymbol.get(ref) ?? []) collect(value, path);
+      }
+    } else if (ts.isStringLiteralLike(expr) && !path.length) {
+      add(expr.text);
+    } else if (ts.isTemplateExpression(expr) && !path.length) {
+      // Keep complete tokens; a dynamic fragment like bg-${color}-500 is not a literal class.
+      add(expr.head.text.replace(/\S+$/, ""));
+      let preceding = expr.head.text;
+      for (const span of expr.templateSpans) {
+        const following = span.literal.text;
+        if ((!preceding || /\s$/.test(preceding)) && (!following || /^\s/.test(following))) collect(span.expression);
+        const complete = following.replace(/^\S+/, "");
+        add(ts.isTemplateTail(span.literal) ? complete : complete.replace(/\S+$/, ""));
+        preceding = following;
+      }
+    } else if (ts.isConditionalExpression(expr)) {
+      collect(expr.whenTrue, path);
+      collect(expr.whenFalse, path);
+    } else if (ts.isBinaryExpression(expr)) {
+      const op = expr.operatorToken.kind;
+      if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
+        collect(expr.left, path);
+        collect(expr.right, path);
+      } else if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.EqualsToken) {
+        collect(expr.right, path);
+      } else if (!path.length && op === ts.SyntaxKind.PlusToken) {
+        const left = unwrapClassExpression(expr.left);
+        const right = unwrapClassExpression(expr.right);
+        if (ts.isStringLiteralLike(left) && ts.isStringLiteralLike(right)) add(left.text + right.text);
+        else if (endsWithClassSpace(left) || startsWithClassSpace(right)) {
+          collect(left);
+          collect(right);
+        }
+      }
+    } else if (ts.isPropertyAccessExpression(expr)) {
+      collect(expr.expression, [expr.name.text, ...path]);
+    } else if (ts.isElementAccessExpression(expr)) {
+      const index = unwrapClassExpression(expr.argumentExpression);
+      collect(expr.expression, [ts.isIdentifier(index) ? undefined : literalPropertyName(index), ...path]);
+    } else if (ts.isArrayLiteralExpression(expr)) {
+      for (const [i, el] of expr.elements.entries()) {
+        if (ts.isSpreadElement(el)) collect(el.expression, path.length ? [undefined, ...rest] : path);
+        else if (!path.length || key === undefined || key === String(i)) collect(el, rest);
+      }
+    } else if (ts.isObjectLiteralExpression(expr)) {
+      for (const prop of expr.properties) {
+        const name = literalPropertyName(prop.name);
+        if (ts.isSpreadAssignment(prop)) collect(prop.expression, path);
+        else if (path.length && (key === undefined || key === name)) {
+          if (ts.isPropertyAssignment(prop)) collect(prop.initializer, rest);
+          else if (ts.isShorthandPropertyAssignment(prop)) collect(prop.name, rest);
+        } else if (!path.length && (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) && name) {
+          // clsx object shorthand uses its keys, not its conditions or metadata values.
+          add(name);
+        }
+      }
+    } else if (ts.isCallExpression(expr)) {
+      const callee = unwrapClassExpression(expr.expression);
+      const kind = helper(callee);
+      if (kind === "cva") collectCva(expr);
+      else if (kind) {
+        for (const arg of expr.arguments) collect(ts.isSpreadElement(arg) ? arg.expression : arg, path);
+      } else if (ts.isIdentifier(callee)) {
+        for (const decl of symbol(callee)?.declarations ?? []) {
+          if (ts.isFunctionDeclaration(decl)) collectReturns(decl, path);
+          if (ts.isVariableDeclaration(decl) && decl.initializer) {
+            const init = unwrapClassExpression(decl.initializer);
+            if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) collectReturns(init, path);
+          }
+        }
+      } else if (ts.isPropertyAccessExpression(callee)) {
+        const method = callee.name.text;
+        if (method === "join" && expr.arguments[0] && ts.isStringLiteralLike(expr.arguments[0]) &&
+            /^\s+$/.test(expr.arguments[0].text)) collect(callee.expression, path);
+        else if (method === "trim" || method === "filter") collect(callee.expression, path);
+        else if (method === "find" || method === "at") collect(callee.expression, [undefined, ...path]);
+        else if ((method === "map" || method === "flatMap") && expr.arguments[0] &&
+            (ts.isArrowFunction(expr.arguments[0]) || ts.isFunctionExpression(expr.arguments[0]))) {
+          collectReturns(expr.arguments[0], path.length ? rest : path);
+        }
+      } else if (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) {
+        collectReturns(callee, path);
+      }
+    }
+  }
+
+  // Some modules export a style helper without calling it locally. Named variant
+  // providers must return utility literals, never variant labels or other data.
+  function exportedVariants(fn: ts.FunctionDeclaration) {
+    const name = fn.name?.text;
+    if (!name || !/(?:ClassNames?|Classes|Variants)$/.test(name)) return;
+    const values: string[][] = [];
+    const gather = (expr: ts.Expression) => {
+      const value = unwrapClassExpression(expr);
+      if (ts.isConditionalExpression(value)) {
+        gather(value.whenTrue);
+        gather(value.whenFalse);
+      } else {
+        values.push(ts.isStringLiteralLike(value) ? value.text.trim().split(/\s+/).filter(Boolean) : []);
+      }
+    };
+    visitReturns(fn, gather);
+    addValidatedUtilityLists(values);
+  }
+
+  function addValidatedUtilityLists(values: readonly string[][]) {
+    const tokens = values.flat();
+    if (tokens.length && values.every(value => value.length > 0) &&
+        tokens.some(token => /[-:[\]]/.test(token)) &&
+        tokens.every(token => resolveNativeCandidate(token, contract))) {
+      for (const token of tokens) utilities.add(token);
+    }
+  }
+
+  // Cross-module class maps may be consumed through aliases the file-local binder cannot
+  // resolve. Only accept exported, typed string maps whose complete values resolve as utilities.
+  function exportedUtilityMap(node: ts.VariableDeclaration): void {
+    if (!node.type || !ts.isTypeReferenceNode(node.type) || !ts.isIdentifier(node.type.typeName) ||
+        node.type.typeName.text !== "Record" || node.type.typeArguments?.[1]?.kind !== ts.SyntaxKind.StringKeyword ||
+        !ts.isVariableStatement(node.parent.parent) ||
+        !node.parent.parent.modifiers?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword) || !node.initializer) return;
+    const init = unwrapClassExpression(node.initializer);
+    if (!ts.isObjectLiteralExpression(init)) return;
+    const values = init.properties.map(prop => ts.isPropertyAssignment(prop) && ts.isStringLiteralLike(prop.initializer)
+      ? prop.initializer.text.trim().split(/\s+/).filter(Boolean) : []);
+    addValidatedUtilityLists(values);
+  }
+
+  function visit(node: ts.Node) {
+    if (ts.isImportDeclaration(node)) {
+      const bindings = node.importClause?.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const spec of bindings.elements) {
+          const name = spec.propertyName?.text;
+          if (name && (CLASS_HELPERS.has(name) || name === "cva")) helperAliases.set(spec.name.text, name);
+        }
+      }
+      const name = node.importClause?.name;
+      if (name && ts.isStringLiteral(node.moduleSpecifier) && CLASS_HELPERS.has(node.moduleSpecifier.text)) {
+        helperAliases.set(name.text, node.moduleSpecifier.text);
+      }
+    } else if (ts.isFunctionDeclaration(node) && node.modifiers?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword)) {
+      exportedVariants(node);
+    } else if (ts.isExportDeclaration(node) && !node.moduleSpecifier && node.exportClause && ts.isNamedExports(node.exportClause)) {
+      for (const spec of node.exportClause.elements) {
+        const name = spec.propertyName ?? spec.name;
+        if (!ts.isIdentifier(name) || !/(?:ClassNames?|Classes|Variants)$/.test(name.text)) continue;
+        sinks.push(() => {
+          symbol(name); // initialize the file-local binder
+          for (const decl of checker?.getExportSpecifierLocalTargetSymbol(spec)?.declarations ?? []) {
+            if (ts.isFunctionDeclaration(decl)) exportedVariants(decl);
+          }
+        });
+      }
+    } else if (ts.isCallExpression(node)) {
+      if (ts.isIdentifier(node.expression)) sinks.push(() => {
+        if (helper(node.expression)) collect(node);
+        else if (ts.isIdentifier(node.expression) && node.expression.text === "kiku") {
+          for (const extra of node.arguments.slice(2)) collect(extra);
+        }
+      });
+      else if (ts.isPropertyAccessExpression(node.expression)) {
+        const { expression: receiver, name } = node.expression;
+        if (ts.isPropertyAccessExpression(receiver) && receiver.name.text === "classList") {
+          const count = name.text === "toggle" ? 1 : name.text === "replace" ? 2 :
+            name.text === "add" || name.text === "remove" ? node.arguments.length : 0;
+          for (const arg of node.arguments.slice(0, count)) sinks.push(() => collect(arg));
+        }
+      }
+    } else if (ts.isJsxAttribute(node) && ts.isIdentifier(node.name) && classProp(node.name.text)) {
+      const init = node.initializer;
+      if (init && ts.isStringLiteral(init)) add(init.text);
+      else if (init && ts.isJsxExpression(init) && init.expression) {
+        const expr = init.expression;
+        sinks.push(() => collect(expr));
+      }
+    } else if (ts.isPropertyAssignment(node) && classProp(literalPropertyName(node.name) ?? "")) {
+      sinks.push(() => collect(node.initializer));
+    } else if (ts.isVariableDeclaration(node) && node.initializer) {
+      const init = node.initializer;
+      if (ts.isIdentifier(node.name) && classProp(node.name.text)) sinks.push(() => {
+        // Naming-based maps use their values; clsx's boolean tables use their keys.
+        const value = unwrapClassExpression(init);
+        collect(value, ts.isObjectLiteralExpression(value) && value.properties.some(prop =>
+          ts.isPropertyAssignment(prop) && ts.isStringLiteralLike(unwrapClassExpression(prop.initializer))) ? [undefined] : []);
+      });
+      exportedUtilityMap(node);
+    } else if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
+        (node.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken && startsWithClassSpace(node.right)))) {
+      if (ts.isIdentifier(node.left)) writes.push(node);
+      else if (ts.isPropertyAccessExpression(node.left) && classProp(node.left.name.text)) sinks.push(() => collect(node.right));
+    } else if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+      // HTML-returning renderers also carry explicit class attributes in markup literals.
+      for (const tag of node.text.matchAll(/<[a-z][\w-]*(\s+(?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi)) {
+        const attrs = /\s+([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|[^\s>]+))?/g;
+        for (const attr of tag[1]!.matchAll(attrs)) {
+          if (attr[1] === "class") add(attr[2] ?? attr[3] ?? "");
         }
       }
     }
-    if (prop.name.text === "compoundVariants" && ts.isArrayLiteralExpression(prop.initializer)) {
-      classes.push(...prop.initializer.elements.flatMap(collectExplicitClassProps));
-    }
+    ts.forEachChild(node, visit);
   }
-  return classes;
+
+  visit(sf);
+  for (const sink of sinks) sink();
 }
 
 export function collectNativeModuleFiles(dir: string): string[] {
@@ -3053,7 +3387,7 @@ export function transformSource(
     }
 
     // 1. Collect class utilities and transform kiku(...) calls
-    if (ts.isJsxAttribute(node) && ts.isIdentifier(node.name)) {
+    if (!options?.discoverClassHelpers && ts.isJsxAttribute(node) && ts.isIdentifier(node.name)) {
       const attrName = node.name.text;
       if ((attrName === "className" || attrName === "class") && node.initializer) {
         if (ts.isStringLiteral(node.initializer)) {
@@ -3068,20 +3402,6 @@ export function transformSource(
             }
           }
         }
-      }
-    }
-
-    if (options?.discoverClassHelpers) {
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
-        const helper = node.expression.text;
-        const discovered = helper === "cva" ? collectCvaClasses(node) :
-          CLASS_HELPERS.has(helper) ? collectPossibleLiterals(node) : [];
-        for (const cls of discovered) usedUtilities.add(cls);
-      } else if (ts.isObjectLiteralExpression(node)) {
-        for (const cls of collectExplicitClassProps(node)) usedUtilities.add(cls);
-      } else if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name) &&
-          /(?:^|[_a-z])(?:CLASSES|CLASS_NAMES|Classes|ClassNames|ClassName)$/.test(node.name.text)) {
-        for (const cls of collectPossibleLiterals(node.initializer)) usedUtilities.add(cls);
       }
     }
 
@@ -3208,6 +3528,7 @@ export function transformSource(
   };
 
   visit(sf);
+  if (options?.discoverClassHelpers) discoverNativeClasses(sf, contract, usedUtilities);
 
   // Inject __kikuLookup import only when dynamic lookups exist
   if (dynamicLookups > 0 && !hasLookupImport) {
