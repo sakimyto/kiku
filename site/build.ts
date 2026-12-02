@@ -108,19 +108,31 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
 </head>
 <body>
 <a class="skip" href="#main">${ja ? "本文へ移動" : "Skip to content"}</a>
-<header class="site-header"><nav class="shell" aria-label="${ja ? "主ナビゲーション" : "Main navigation"}">
-  <a class="k-nav-link brand" href="${routePath("home", route.lang)}"${route.page === "home" ? ' aria-current="page"' : ""}>kiku / 規矩</a>
-  ${indexable.filter((r) => r.lang === route.lang && r.page !== "home").map((r) =>
-    `<a class="k-nav-link" href="${r.path}"${r.page === route.page ? ' aria-current="page"' : ""}>${label(r.page, r.lang)}</a>`).join("\n")}
-  <a class="k-nav-link" href="${ja ? route.alternates.en : route.alternates.ja}" hreflang="${ja ? "en" : "ja"}" lang="${ja ? "en" : "ja"}">${ja ? "English" : "日本語"}</a>
-  <button type="button" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed theme-toggle" data-theme-toggle data-dark-label="${ja ? "ダーク表示" : "Dark mode"}" data-light-label="${ja ? "ライト表示" : "Light mode"}" aria-pressed="false">${ja ? "ダーク表示" : "Dark mode"}</button>
-</nav></header>
+<header class="site-header"><div class="shell header-bar">
+  <a class="k-nav-link brand" href="${routePath("home", route.lang)}"${route.page === "home" ? ' aria-current="page"' : ""}><svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="2"/><path d="M8 7v10h9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="15" cy="9" r="2" fill="currentColor"/></svg><span>kiku / 規矩</span></a>
+  <nav class="nav-scroll" aria-label="${ja ? "主ナビゲーション" : "Main navigation"}">
+    ${indexable.filter((r) => r.lang === route.lang && r.page !== "home").map((r) =>
+      `<a class="k-nav-link" href="${r.path}"${r.page === route.page ? ' aria-current="page"' : ""}>${label(r.page, r.lang)}</a>`).join("\n")}
+  </nav>
+  <div class="header-tools">
+    <a class="k-nav-link" href="${ja ? route.alternates.en : route.alternates.ja}" hreflang="${ja ? "en" : "ja"}" lang="${ja ? "en" : "ja"}">${ja ? "EN" : "日本語"}</a>
+    <button type="button" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" data-theme-toggle data-dark-label="${ja ? "ダーク" : "Dark"}" data-light-label="${ja ? "ライト" : "Light"}" aria-pressed="false">${ja ? "ダーク" : "Dark"}</button>
+  </div>
+</div></header>
 <main id="main" class="shell site-main stack stack-roomy">${renderBody(value)}</main>
-<footer class="site-footer"><div class="shell cluster">
-<a class="k-nav-link" href="${REPO}">GitHub</a>
-<a class="k-nav-link" href="${ja ? LAB : "https://sakimyto.com/en/lab/kiku"}">${ja ? "作者のラボ" : "Author’s lab (EN)"}</a>
-${ja ? "" : `<a class="k-nav-link" href="${LAB}" lang="ja">作者のラボ</a>`}
-<a class="k-nav-link" href="${route.markdown}">Markdown</a>
+<footer class="site-footer"><div class="shell footer-bar">
+  <div class="footer-brand">
+    <strong class="brand"><svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="2"/><path d="M8 7v10h9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="15" cy="9" r="2" fill="currentColor"/></svg><span>kiku / 規矩</span></strong>
+    <span class="muted">${ja ? "MIT オープンソース · CSS 検査 ＋ デザインシステム" : "MIT Open Source · UI State Oracle & Design System"}</span>
+  </div>
+  <div class="cluster">
+    <a class="k-nav-link" href="${REPO}">GitHub</a>
+    <a class="k-nav-link" href="${routePath("reference", route.lang)}">${label("reference", route.lang)}</a>
+    <a class="k-nav-link" href="${ja ? LAB : "https://sakimyto.com/en/lab/kiku"}">${ja ? "作者のラボ" : "Author’s lab (EN)"}</a>
+    ${ja ? "" : `<a class="k-nav-link" href="${LAB}" lang="ja">作者のラボ</a>`}
+    <a class="k-nav-link" href="${route.markdown}">Markdown</a>
+    <a class="k-nav-link" href="/llms.txt">llms.txt</a>
+  </div>
 </div></footer>
 </body></html>
 `;

@@ -10,29 +10,45 @@ export function buildBrokenDemoHtml(): string {
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 20px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-      background: #f8fafc;
-      color: #0f172a;
+      padding: 18px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", system-ui, sans-serif;
+      background: #f4f1e9;
+      color: #172720;
+      -webkit-font-smoothing: antialiased;
     }
     .card {
-      background: #ffffff;
-      border: 1px solid #cbd5e1;
-      border-radius: 10px;
-      padding: 16px;
-      max-width: 420px;
+      background: #fffcf5;
+      border: 1px solid #c9c3b6;
+      border-radius: 14px;
+      padding: 20px;
+      max-width: 460px;
+      box-shadow: 0 2px 12px rgba(16, 24, 21, 0.06);
     }
-    h1 { margin: 0 0 8px; font-size: 1rem; }
-    p { margin: 0 0 14px; font-size: 0.875rem; color: #334155; }
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 12px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: #424d45;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 999px; background: #185138; display: inline-block; }
+    h1 { margin: 0 0 8px; font-size: 1rem; font-weight: 700; }
+    p { margin: 0 0 16px; font-size: 0.875rem; line-height: 1.55; color: #424d45; }
     .trigger {
       min-height: 44px;
-      padding: 10px 14px;
+      padding: 10px 18px;
       border-radius: 8px;
-      border: 1px solid #1e3a8a;
-      background: #1e3a8a;
+      border: 1px solid #185044;
+      background: #185044;
       color: #ffffff;
       font-weight: 600;
+      font-size: 0.9rem;
       cursor: pointer;
+      box-shadow: 0 2px 8px rgba(24, 80, 68, 0.2);
     }
     /* Intentionally broken opened modal: clips past viewport right edge, poor contrast, no focus trap */
     .broken-dialog {
@@ -61,8 +77,9 @@ export function buildBrokenDemoHtml(): string {
 </head>
 <body>
   <main class="card">
+    <div class="bar"><span class="dot" aria-hidden="true"></span><span>Screenshot: OK</span></div>
     <h1>Static screenshot looks clean.</h1>
-    <p>Click the button to open the settings dialog — then inspect what happens to viewport bounds, contrast, and focus.</p>
+    <p>Click the button to open the settings modal — watch viewport clipping, contrast, and Tab focus break at once.</p>
     <button type="button" class="trigger" id="open-demo" aria-haspopup="dialog" aria-expanded="false" aria-controls="broken-dlg">
       Open Settings Modal
     </button>
