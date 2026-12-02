@@ -2,7 +2,7 @@ import type { KikuOracleReport, MultiRouteVerifyReport } from "../src/index.ts";
 import { KIKU_VERSION } from "../src/index.ts";
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
-import { button, card, code, dialog, disclosure, showcase, table, tabs } from "../design-system/patterns.ts";
+import { accordion, button, card, catalog, code, commandPalette, componentIndex, cssSwitch, dialog, disclosure, popover, showcase, table, tabs, toastQueue } from "../design-system/patterns.ts";
 import { benchmarks, caseData, invariantData } from "./data.ts";
 import { downloadDir, ORIGIN, REPO, routePath, type Locale, type PageId } from "./routes.ts";
 
@@ -76,15 +76,19 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const demo = data.demo ? { summary: data.demo.summary, partial: data.demo.partial,
         violations: data.demo.violations.map(({ code, severity, target, viewport }) => ({ code, severity, selector: target.selector, viewport })) } : undefined;
       const demoJson = demo ? JSON.stringify(demo, null, 2) : t("Verification pending.", "検証待ち。");
-      const title = t("Catch broken UI—without writing tests.", "UI の崩れを、テストなしで防ぐ。");
+      const zeroJsCount = catalog("zero-js").length;
+      const jsExtCount = catalog("js-extension").length;
+      const totalComponents = componentIndex.length;
+      const parity = latest.nativeParity;
+      const title = t("Catch broken UI—and drop Tailwind when ready.", "UI の崩れを自動検出し、Tailwind すら剥がせる。");
       const heroTitleHtml = ja
-        ? `UI の崩れを、<span class="accent-text">テストなし</span>で防ぐ。`
-        : `Catch broken UI—<span class="accent-text">without writing tests.</span>`;
+        ? `UI の崩れを防ぎ、<span class="accent-text">Tailwind ゼロ</span>へ。`
+        : `Catch broken UI—<span class="accent-text">drop Tailwind</span> when ready.`;
       const description = t(
-        "kiku checks CSS contracts in source, verifies opened dialogs, tabs, menus, and contrast in a real browser, and ships a zero-Tailwind MIT design system.",
-        "kiku（規矩）は、CSS の記述ミスと「開くと壊れる UI」を実ブラウザで自動検出するツールです。いまは Tailwind v4 と共存でき、将来は Tailwind を剥がして契約 CSS だけで組める世界を目指しています。",
+        `kiku pairs a real-browser UI verifier with ${totalComponents} verified components (${zeroJsCount} zero-JS native HTML/CSS + ${jsExtCount} optional JS extensions) and a native compiler covering ${parity.cliTailwindPct}% of production Tailwind v4 utilities via CLI (${parity.compilerTailwindPct}% direct compiler).`,
+        `kiku（規矩）は、実ブラウザ自動検証・${totalComponents} 種の検証済みコンポーネント（Zero-JS ${zeroJsCount} 種＋オプトイン JS ${jsExtCount} 種）・Tailwind v4 互換コンパイラ（CLI ${parity.cliTailwindPct}% / コンパイラ直接 ${parity.compilerTailwindPct}% 実測）を 1 つにした AI 時代の CSS 基盤です。`,
       );
-      const eyebrow = t(`kiku v${KIKU_VERSION} · UI State Oracle & Zero-Tailwind System`, `規矩 · kiku v${KIKU_VERSION}`);
+      const eyebrow = t(`kiku v${KIKU_VERSION} · ${totalComponents} Verified Components · Zero-JS First`, `規矩 · kiku v${KIKU_VERSION} · ${totalComponents} 検証済みコンポーネント`);
 
       const heroHtml = `<header class="hero-open blueprint-target">
         <div class="hero-grid">
@@ -98,8 +102,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             </div>
             <div class="hero-footnote">
               <span>MIT License</span>
-              <span>Zero-Tailwind site (${data.contrast.length}/${data.contrast.length} WCAG)</span>
-              <span>${t("Self-verified on 14 routes", "全 14 ページ自己検証済み")}</span>
+              <span>${t(`${zeroJsCount} Zero-JS + ${jsExtCount} Opt-in JS`, `Zero-JS ${zeroJsCount}種 ＋ JS拡張 ${jsExtCount}種`)}</span>
+              <span>${t(`Native Tailwind v4: ${parity.cliTailwindPct}% CLI`, `Tailwind v4 互換: CLI ${parity.cliTailwindPct}%`)}</span>
             </div>
           </div>
 
@@ -121,7 +125,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
               <div id="hero-preset-menu" role="menu" class="k-menu" hidden>
                 <button type="button" role="menuitem" class="k-menuitem hover:underline focus-visible:outline-2 disabled:border-dashed" tabindex="-1" data-cmd="$ kiku check src --format pretty" data-result="${t("Coexist with Tailwind v4", "Tailwind v4 共存モード")}"><span>${t("Static bug check (zero config)", "コードのバグ検査（設定なし）")}</span><span class="mono-meta">check</span></button>
                 <button type="button" role="menuitem" class="k-menuitem hover:underline focus-visible:outline-2 disabled:border-dashed" tabindex="-1" data-cmd="$ kiku verify http://localhost:5173 --routes /,/settings" data-result="${t("Live Chromium probe", "実ブラウザ自動操作")}"><span>${t("Real-browser UI probe", "開いた UI を実ブラウザ検査")}</span><span class="mono-meta">verify</span></button>
-                <button type="button" role="menuitem" class="k-menuitem hover:underline focus-visible:outline-2 disabled:border-dashed" tabindex="-1" data-cmd="$ kiku compile --backend kiku-native --out kiku.css" data-result="${t("Zero-Tailwind native CSS", "脱 Tailwind ネイティブ出力")}"><span>${t("Emit zero-Tailwind CSS", "Tailwind なしで CSS を生成")}</span><span class="mono-meta">compile</span></button>
+                <button type="button" role="menuitem" class="k-menuitem hover:underline focus-visible:outline-2 disabled:border-dashed" tabindex="-1" data-cmd="$ kiku compile src --backend kiku-native --theme src/styles/app.css --audit" data-result="${t(`Native parity audit (${parity.cliTailwindPct}% CLI)`, `脱 Tailwind 互換監査 (${parity.cliTailwindPct}%)`)}"><span>${t("Audit Tailwind exit readiness", "Tailwind 脱却の互換率を監査")}</span><span class="mono-meta">compile --audit</span></button>
               </div>
               <div id="hero-cmd-out" class="console-cmd">$ kiku check src --format pretty</div>
             </div>
@@ -134,9 +138,9 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       </header>`;
 
       const ledgerItems = [
-        ["kiku check", t("Source CSS inspector", "コードの記述ミスを即検出"), t("Finds conflicting display utilities and inert rules across existing Tailwind v4 code without requiring a contract file.", "block と flex の衝突や効かない gap を、既存の Tailwind v4 コードから設定ファイルなしで見つけます。")],
-        ["kiku verify", t("Live browser state oracle", "開いた瞬間の崩れを実測"), t("Opens dialogs, tabs, menus, and disclosures in Chromium at mobile and desktop widths—no hand-written E2E script.", "モーダル・タブ・メニューを実ブラウザで自動操作し、はみ出し・コントラスト不足・フォーカス迷子を検出します。")],
-        ["Kiku Reference", t("Zero-Tailwind MIT system", "Tailwind なしで組める参照基盤"), t("11 semantic roles, 382 audited light/dark contrast pairs, and native JS behaviors powering every interaction on this page.", "全 11 パーツと明暗 382 配色を検証済み。このページのメニュー・スイッチ・モーダルも Tailwind ゼロで動いています。")],
+        ["Layer 0 · Zero-JS (28)", t("Native HTML/CSS interactions", "JS ゼロの標準 HTML/CSS 28 種"), t("Popover, Invoker Modal, AlertDialog, Side Drawer, Exclusive Accordion, CSS Tabs, Segmented Control, Switch, Chips, Carousel, Tooltip, and :user-invalid forms—0 bytes of JS.", "Popover・Invoker Modal・Drawer・排他アコーディオン・CSS タブ・Segmented・Switch・Chips・Tooltip・Carousel まで 0 KB JS で動作します。")],
+        ["Layer 1 · Opt-in JS (14)", t("Zero-dep WAI-ARIA state machines", "0 依存の JS 拡張 14 種"), t("Combobox, Custom Select, Command Palette, Action Menu, Toast Queue, Sortable Table, Copy, Range Slider, and roving-focus Tabs—opt in only where HTML needs help.", "Combobox・Custom Select・Command Palette・Action Menu・Toast・Sortable Table など、HTML だけでは届かない操作だけ拡張で提供します。")],
+        ["Layer 2 · Compiler & Oracle", t(`${parity.cliTailwindPct}% Tailwind parity + Chromium proof`, `Tailwind 互換 ${parity.cliTailwindPct}% ＋ 自動検証`), t(`kiku-native compiles ${parity.cliTailwindAfter}/${parity.cliTailwindTotal} Tailwind v4 utilities via CLI (${parity.compilerTailwindAfter}/${parity.compilerTailwindTotal} direct), and kiku verify checks every opened state in Chromium.`, `kiku-native が本番アプリの Tailwind v4 クラスを CLI で ${parity.cliTailwindPct}%（直接入力 ${parity.compilerTailwindPct}%）出力し、kiku verify が実ブラウザで全状態を保証します。`)],
       ] as const;
 
       const leadHtml = `<div class="ledger-grid blueprint-target">
@@ -224,22 +228,34 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
 
           <article class="${card("raised")} stack stack-tight">
             <div class="card-head">
-              <span class="diff-label">${t("ZERO-TAILWIND KIKU UI", "Tailwind ゼロの実動 UI")}</span>
+              <span class="diff-label">${t("ZERO-TAILWIND KIKU UI (42 COMPONENTS)", "Tailwind ゼロの実動 UI（42 種）")}</span>
               <span class="k-badge k-badge--tone-success">0 ERRORS</span>
             </div>
-            <h3>${t("Modal, keyboard tabs, and menu—zero framework", "モーダル・タブ・メニューがすべて素の契約 CSS で動く")}</h3>
-            <p class="muted">${t("Every control below runs on Kiku Reference tokens + 140 lines of vanilla JS. Try click, Arrow keys, Tab, and Escape.", "下のパーツはすべて Tailwind も React も使わず、トークン CSS と約 140 行の標準 JS だけで動作します。")}</p>
+            <h3>${t("Zero-JS Popover, Accordion & Switch + Opt-in Command Palette & Toast", "Zero-JS の Popover・排他アコーディオン ＋ 拡張 Command Palette・Toast")}</h3>
+            <p class="muted">${t("Zero Tailwind, zero React. Native HTML handles Popover, Accordion, Switch, and Invoker Modal; opt-in JS powers Command Palette and Toasts.", "Tailwind も React もゼロ。Popover・排他アコーディオン・Switch は JS ゼロで動き、Command Palette や Toast は 0 依存 JS 拡張で動きます。")}</p>
             <div class="cluster">
-              ${dialog("fixed-demo", t("Open verified modal", "守られたモーダルを開く"), t("Close", "閉じる"),
+              ${dialog("fixed-demo", t("Open modal", "モーダルを開く"), t("Close", "閉じる"),
                 `<p>${t("Stays inside 375px and 1280px viewports, passes light/dark contrast, traps Tab cleanly, and restores focus to its opener on Escape.", "スマホ・PC 両幅に収まり、明暗コントラストを満たし、Tab を内部に留めて Esc で元のボタンへフォーカスを戻します。")}</p>
-                 <p><a href="${routePath("reference", lang)}">${t("Inspect all 11 components", "全 11 パーツとトークンを見る")}</a></p>`).trim()}
-              <a class="k-nav-link" href="${routePath("reference", lang)}">${t("All 11 components (MIT) →", "全 11 パーツを見る →")}</a>
+                 <p><a href="${routePath("reference", lang)}">${t(`Inspect all ${totalComponents} components`, `全 ${totalComponents} コンポーネントを見る`)}</a></p>`).trim()}
+              ${popover("lp-native-popover", t("Zero-JS Popover", "Zero-JS ポップオーバー"), t("Opened with native popover=\"auto\"—0 bytes of JS. Press Escape or click outside to dismiss.", "HTML 標準の popover=\"auto\" で 0 KB JS 動作。Esc か外側クリックで閉じます。"))}
+              ${toastQueue("lp-toast", t("Show Toast", "通知を出す"), t("Verified zero-Tailwind toast queued.", "Tailwind ゼロの通知を表示しました。"))}
             </div>
-            ${tabs("live-mini", t("Zero-Tailwind interaction guarantees", "この UI が満たしている検査項目"), [
-              [t("Layout & clipping", "はみ出し防止"), t("Verified at 375×812 mobile and 1280×800 desktop. Zero clipped dialogs or overlapping targets.", "375×812 と 1280×800 の両方で、はみ出し・要素の重なり・タップ領域不足ゼロを自動検証済み。")],
-              [t("Contrast 382/382", "明暗 382 配色"), t("Normal text >= 4.5:1, primary text >= 7:1, focus ring >= 3:1 across light and dark themes.", "通常文字 4.5:1・本文 7:1・フォーカス枠 3:1 以上をライト／ダーク両方でビルド時全件検査。")],
-              [t("Keyboard contract", "キーボード契約"), t("Arrow keys move tabs and menus, Home/End jump to edges, Escape closes overlays and restores focus.", "矢印キー・Home・End でタブやメニューを操作でき、Esc で閉じた後もフォーカスが迷子になりません。")],
-            ]).trim()}
+            <div class="cluster">
+              ${cssSwitch("lp-zero-js-switch", t("Zero-JS native switch", "JS ゼロの標準スイッチ"))}
+              ${commandPalette("lp-cmd", t("Command Palette", "コマンドパレット"), [
+                [t("Run kiku check", "kiku check を実行"), "check"],
+                [t("Run kiku verify", "kiku verify を実行"), "verify"],
+                [t("Audit Tailwind parity", "Tailwind 互換率を監査"), "audit"],
+              ])}
+            </div>
+            ${accordion("lp-native-acc", t("Zero-JS exclusive accordion", "JS ゼロの排他アコーディオン"), [
+              [t("Zero-JS Layer 0 (28 patterns)", "Layer 0 · Zero-JS（28 種）"), t("Popover, Invoker Modal, AlertDialog, Drawer, Exclusive Accordion, CSS Tabs, Segmented Control, Filter Chips, Switch, Tooltip, Carousel, and :user-invalid forms run with javaScriptEnabled: false.", "Popover・Modal・Drawer・排他アコーディオン・CSS タブ・Segmented・Switch・Chips・Tooltip・Carousel はブラウザの JS オフでも動作します。")],
+              [t("Opt-in Layer 1 (14 extensions)", "Layer 1 · オプトイン JS（14 種）"), t("Combobox, Custom Select, Command Palette, Action Menu, Toast Queue, Sortable Table, Copy, Range Slider, and roving-focus Tabs load only when needed.", "Combobox・Custom Select・Command Palette・Action Menu・Toast・Sortable Table など高度な操作だけを 0 依存 JS 拡張として分離しています。")],
+            ])}
+            <div class="cluster">
+              <a class="k-nav-link" href="${routePath("reference", lang)}">${t(`Browse all ${totalComponents} components →`, `全 ${totalComponents} コンポーネント一覧 →`)}</a>
+              <a class="k-nav-link" href="/${downloadDir}/patterns.html">${t("Open live 42-widget playground →", "42 種フル実動デモを開く →")}</a>
+            </div>
           </article>
         </div>
         ${disclosure(t("Inspect the build-time kiku verify JSON from the broken modal", "左の壊れたデモを kiku verify で検査した生 JSON を開く"), code(esc(demoJson)))}
@@ -247,10 +263,10 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       </div>`;
 
       const meters = [
-        [t("Static CSS bug detection & live Chromium oracle", "コード検査 ＆ 実ブラウザ自動検証"), "100%", "bar-fill--100", t("Shipped in v0.1", "v0.1 実装済み")],
-        [t("Zero-Tailwind semantic design system roles", "Tailwind 不使用の標準 UI ロール"), "11 / 20", "bar-fill--55", t("11 shipped (382 contrast pass) → 20 core roles by v1.0", "11 ロール公開済 → v1.0 で 20 ロールへ拡充")],
-        [t("Interactive WAI-ARIA state-machine primitives", "複合インタラクション状態機械"), "45%", "bar-fill--45", t("Tabs, Dialog, Menu, Switch, Disclosure → +Combobox/Popover/Toast/Drawer", "Tabs/Dialog/Menu/Switch 実装済 → Combobox/Drawer 等を順次追加")],
-        [t("Tailwind v4 utility coverage in kiku-native", "kiku-native の Tailwind v4 互換率"), `${earlier.native.ceiling}% (${earlier.native.supported}/${earlier.native.total})`, "bar-fill--28", t("Measured on sakimyto.com → Target 95%+ in v0.6", "sakimyto.com 実測値 → v0.6 で 95%+ 計画")],
+        [t("Static CSS bug detection & live Chromium oracle", "コード検査 ＆ 実ブラウザ自動検証"), "100%", "bar-fill--100", t("Shipped in v0.1 · 0 errors / 0 warnings on 14 routes + 42-widget starter", "v0.1 実装済み · 全 14 ページ＋42 コンポーネントを Chromium 実測合格")],
+        [t("Zero-JS native HTML/CSS + Opt-in JS component catalog", "検証済みコンポーネントカタログ（Zero-JS ＋ JS 拡張）"), `${totalComponents} (${zeroJsCount} + ${jsExtCount})`, "bar-fill--100", t(`Shipped in v0.1 · ${zeroJsCount} verified with JS disabled + ${jsExtCount} zero-dep JS extensions`, `v0.1 実装済み · JS 無効で動く ${zeroJsCount} 種 ＋ 0 依存 JS 拡張 ${jsExtCount} 種`)],
+        [t("kiku-native Tailwind v4 direct compiler coverage", "kiku-native コンパイラの Tailwind v4 直接出力率"), `${parity.compilerTailwindPct}% (${parity.compilerTailwindAfter}/${parity.compilerTailwindTotal})`, "bar-fill--100", t(`Measured on production sakimyto.com (${parity.targetCommit}) with --theme ${parity.theme}`, `本番 sakimyto.com (${parity.targetCommit}) の全 Tailwind 認識クラスで実測`)],
+        [t("Single-command CLI extraction & emit (kiku compile --audit)", "CLI 一発抽出＆出力率（kiku compile --audit）"), `${parity.cliTailwindPct}% (${parity.cliTailwindAfter}/${parity.cliTailwindTotal})`, "bar-fill--88", t(`Up from ${parity.cliTailwindBeforePct}% · Remaining gap is dynamic TSX template class extraction`, `${parity.cliTailwindBeforePct}% から大幅向上 · 残りは動的 TSX 文字列の抽出精度`)],
       ] as const;
 
       const phases = [
@@ -258,29 +274,29 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           "v0.1",
           t("NOW · LIVE", "現在 · 公開中"),
           true,
-          t("Coexist & Verify", "既存 Tailwind と共存・自動検証"),
-          t(`Zero-config static checker, Chromium state oracle, Vite scoped coexistence, and MIT Kiku Reference (11 roles; ${earlier.native.ceiling}% native Tailwind utility coverage measured).`, `設定なしの静的検査、実ブラウザ自動検証、Vite 隔離共存、MIT 参照システム 11 ロール（kiku-native 互換 ${earlier.native.ceiling}% 実測）。`),
+          t("42 Verified Widgets + 88% CLI Parity", "42 検証UI ＋ 互換 88% 実測"),
+          t(`Shipped ${zeroJsCount} Zero-JS + ${jsExtCount} JS-extension components, ${parity.cliTailwindPct}% CLI / ${parity.compilerTailwindPct}% compiler Tailwind v4 parity, and kiku compile --audit.`, `Zero-JS ${zeroJsCount} 種＋JS 拡張 ${jsExtCount} 種、Tailwind v4 互換 CLI ${parity.cliTailwindPct}%（直接 ${parity.compilerTailwindPct}%）、脱却監査 CLI まで実装済み。`),
         ],
         [
           "v0.3",
           t("PLANNED", "計画 · 次期"),
           false,
-          t("Full Interaction Primitives", "実戦インタラクション標準同梱"),
-          t("Add Popover, Combobox, Toast, Drawer, and CSS @starting-style transitions with built-in keyboard contracts—removing hand-rolled UI state glue.", "Popover・Combobox・Toast・Drawer と @starting-style アニメーションを状態機械つきで標準化し、手書き状態 CSS を不要に。"),
+          t("98%+ TSX Extractor & MCP Catalog", "動的 TSX 抽出 98%+ ＆ MCP 配信"),
+          t("Close the remaining dynamic TSX class-extraction gap and serve all 42 verified HTML snippets directly from kiku mcp.", "動的クラス抽出の残りギャップを埋め、42 種の検証済み HTML スニペットを kiku mcp から直接配信。"),
         ],
         [
           "v0.6",
           t("PLANNED", "計画 · 中期"),
           false,
-          t("95%+ Native Parity & Migration CLI", "ネイティブ互換 95%+ ＆ 脱却診断"),
-          t("Container queries, Subgrid, Anchor Positioning, and a deterministic migration audit showing which routes can drop Tailwind safely.", "Container Queries・Subgrid・Anchor Positioning を完全生成し、どの画面から Tailwind を外せるか示す移行診断を提供。"),
+          t("Route-by-Route Tailwind Exit Plan", "ルート別の脱 Tailwind 移行診断"),
+          t("Add visual-parity diffing against existing Tailwind builds so teams can peel Tailwind off route by route with proof.", "既存 Tailwind ビルドとの計算スタイル差分検証を加え、ページ単位で安全に Tailwind を剥がせるようにします。"),
         ],
         [
           "v1.0",
           t("TARGET", "到達点"),
           false,
-          t("Zero-Tailwind Contract UI", "Tailwind なしで完結する契約 UI"),
-          t("Replace utility CSS completely when desired: one kiku.contract.ts owns tokens, responsive layout, interactions, and live verification.", "望むなら Tailwind を完全に剥がせる状態へ。1 つの kiku.contract.ts がトークン・レイアウト・状態・検証を一貫管理。"),
+          t("Default AI-Era UI Framework", "AI 時代の標準 UI 基盤へ"),
+          t("One contract, zero Tailwind required, zero-JS by default, and real-browser verification for every AI-authored screen.", "契約 1 つで Tailwind 不要・Zero-JS 優先・全画面を実ブラウザ自動検証する AI 時代の標準へ。"),
         ],
       ] as const;
 
@@ -364,8 +380,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             t("Compare a broken plain-CSS modal against components built strictly with Kiku Reference.", "壊れた既存 CSS モーダルと、Tailwind 不使用の kiku パーツを触り比べられます。"),
             custom(workbenchHtml, `[${t("Open the deliberately broken demo", "壊れたデモを開く")}](/demo-broken.html)\n\n${pre(demoJson, "json").md}`)),
           lp("roadmap",
-            t("Roadmap: from Tailwind coexistence to zero-Tailwind UI", "将来計画：Tailwind 共存から、完全に剥がせる UI 基盤へ"),
-            t(`Today kiku-native covers ${earlier.native.ceiling}% of measured Tailwind v4 utilities. Here is the staged plan toward full replacement.`, `いまは Tailwind v4 と共存（kiku-native 互換 ${earlier.native.ceiling}% 実測）。段階的に Tailwind を外せる計画を公開しています。`),
+            t("Native Tailwind v4 parity & roadmap", "Tailwind 脱却の実測と将来計画"),
+            t(`kiku-native now emits ${parity.cliTailwindPct}% of production Tailwind v4 utilities via CLI (${parity.compilerTailwindPct}% direct compiler) alongside ${totalComponents} verified zero-Tailwind components.`, `kiku-native は本番 Tailwind v4 ユーティリティを CLI で ${parity.cliTailwindPct}%（直接入力 ${parity.compilerTailwindPct}%）出力し、${totalComponents} 種の検証済み UI を標準装備しました。`),
             custom(roadmapHtml, roadmapMd)),
           lp("proof",
             t("Measured on production sakimyto.com", "本番サイトでの実測"),
@@ -391,17 +407,29 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const tokenRows = Object.entries(tokens).flatMap(([group, members]) => Object.entries(members)
         .map(([name, entry]) => [`${group}.${name}`, show(entry.light), show(entry.dark)]));
       const contrast = data.contrast;
+      const zeroJs = catalog("zero-js");
+      const jsExt = catalog("js-extension");
       return summary("Kiku Reference",
-        t("An MIT-licensed, zero-Tailwind reference design system with semantic tokens, all eleven roles, and audited light and dark palettes.",
-          "Tailwind を使わず、セマンティックトークンと標準 HTML で組んだ MIT デザインシステム。全 11 パーツ・明暗 382 通りのコントラストを検証済みです。"),
-        t("Open-source design system", "オープンソースデザインシステム"),
-        s(t("Try the live patterns", "全 11 パーツを触って試す"),
-          custom(`<div id="patterns">${showcase(ja)}</div>`, t("Patterns demonstrate button, nav-link, badge, card, callout, input, table, code-block, tabs, dialog and disclosure.", "button、nav-link、badge、card、callout、input、table、code-block、tabs、dialog、disclosure の全 11 パーツを操作できます。")),
+        t(`An MIT-licensed, zero-Tailwind design system with ${componentIndex.length} verified components (${zeroJs.length} zero-JS native HTML/CSS + ${jsExt.length} optional JS extensions) and ${contrast.length} audited light/dark contrast checks.`,
+          `Tailwind 不使用の MIT デザインシステム。全 ${componentIndex.length} コンポーネント（Zero-JS ${zeroJs.length} 種＋オプトイン JS 拡張 ${jsExt.length} 種）と明暗 ${contrast.length} 通りのコントラストを検証済みです。`),
+        t(`Open-source design system · ${componentIndex.length} verified components`, `オープンソースデザインシステム · 全 ${componentIndex.length} コンポーネント`),
+        s(t(`All ${componentIndex.length} components (Layer 0 Zero-JS + Layer 1 Opt-in JS)`, `全 ${componentIndex.length} コンポーネント一覧（Layer 0 Zero-JS ＋ Layer 1 拡張 JS）`),
+          p(t("Layer 0 patterns work with JavaScript disabled in Chromium. Layer 1 adds zero-dependency progressive JS only for WAI-ARIA widgets HTML cannot express alone.", "Layer 0 の 28 種はブラウザで JS を無効にしても動作します。Layer 1 の 14 種は、HTML だけでは表現できない WAI-ARIA 操作だけを 0 依存 JS 拡張として分離しています。")),
+          custom(`<div class="cluster"><a class="${button("primary")} btn-link" href="/${downloadDir}/patterns.html">${t(`Open live ${componentIndex.length}-component playground`, `全 ${componentIndex.length} 種のフル実動デモを開く`)}</a><a class="${button("secondary")} btn-link" href="/data/components.json">${t("Machine-readable catalog (JSON for AI)", "AI 向け全スニペット一覧 (JSON)")}</a></div>`,
+            `[${t(`Open live ${componentIndex.length}-component playground`, `全 ${componentIndex.length} 種のフル実動デモを開く`)}](${ORIGIN}/${downloadDir}/patterns.html) · [components.json](${ORIGIN}/data/components.json)`),
+          grid(t(`Layer 0 · Zero-JS Native HTML/CSS (${zeroJs.length})`, `Layer 0 · Zero-JS 標準 HTML/CSS（${zeroJs.length} 種）`),
+            [t("Component", "コンポーネント"), t("Category", "分類"), t("WAI-ARIA / Platform", "標準仕様"), t("What it does", "概要")],
+            zeroJs.map((c) => [c.name, c.category, c.ariaPattern, ja ? c.descriptionJa : c.descriptionEn])),
+          grid(t(`Layer 1 · Opt-in Zero-Dep JS Extensions (${jsExt.length})`, `Layer 1 · オプトイン 0 依存 JS 拡張（${jsExt.length} 種）`),
+            [t("Component", "コンポーネント"), t("Category", "分類"), t("WAI-ARIA / Pattern", "パターン"), t("What it does", "概要")],
+            jsExt.map((c) => [c.name, c.category, c.ariaPattern, ja ? c.descriptionJa : c.descriptionEn]))),
+        s(t("Try the core live patterns", "コアパターンをこの場で試す"),
+          custom(`<div id="patterns">${showcase(ja)}</div>`, t("Patterns demonstrate button, nav-link, badge, card, callout, input, table, code-block, tabs, dialog and disclosure.", "button、nav-link、badge、card、callout、input、table、code-block、tabs、dialog、disclosure を操作できます。")),
           p(t("Tabs support Left, Right, Home and End with roving focus. A native dialog loops Tab and Shift+Tab, closes with Escape and returns focus to its opener.", "タブは左右キー・Home・End で移動できます。モーダルは Tab / Shift+Tab を内部に留め、Escape で閉じると元のボタンへフォーカスが戻ります。"))),
         s(t("Fluid type specimen", "画面幅になじむ文字サイズ見本"),
           custom(Object.keys(tokens.typography).map((n) => `<p class="spec-${n}">${n} · ${t("The interface responds", "画面サイズに合わせて読みやすく変化")}</p>`).join(""), Object.keys(tokens.typography).join(", "))),
         s(t("Download the MIT starter", "MIT スターターをダウンロード"),
-          p(t("Put these files in one folder and open patterns.html directly—no npm required. Or copy them with degit from GitHub.", "下のファイルを同じフォルダに置いて patterns.html を開くだけで動きます（npm 不要）。GitHub から degit で一括取得することもできます。")),
+          p(t("Put these files in one folder and open patterns.html directly—no npm required. Or copy them with degit from GitHub.", "下のファイルを同じフォルダに置いて patterns.html を開くだけで全 42 種が動きます（npm 不要）。GitHub から degit で一括取得することもできます。")),
           pre("npx degit sakimyto/kiku/design-system/starter\nsha256sum -c sha256sums.txt"),
           ...starterFiles.map((file) => link(file, `/${downloadDir}/${file}`))),
         s(t("All design tokens", "全デザイントークン一覧"), grid(t("Theme values", "ライト / ダークの値"), ["Token", "Light", "Dark"], tokenRows)),
@@ -431,9 +459,9 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             [2, t("Invalid arguments or command error", "引数ミス、またはコマンド実行エラー")],
             [3, t("Timed out / incomplete, with no confirmed error", "確定エラーはないが検査が未完了")],
           ])),
-        s(t("4. Coexist with Tailwind v4 via Vite", "4. Tailwind v4 と壊さず共存させる"),
-          p(t("Keep your existing Tailwind v4 setup as-is. Define semantic tokens and roles in kiku.contract.ts, then scope the emitted CSS to a pilot container with @sakimyto/kiku/vite.", "既存の Tailwind v4 を消す必要はありません。kiku.contract.ts にルールを定義し、Vite プラグインの scope オプションで一部エリアから安全に試せます。")),
-          pre("import { kikuVitePlugin } from '@sakimyto/kiku/vite';\n// In vite.config.ts plugins:\nkikuVitePlugin({ backend: 'tailwind-v4', scope: '.kiku-pilot' })", "ts"),
+        s(t("4. Coexist with Tailwind v4—or audit native exit readiness", "4. Tailwind v4 との共存・脱却監査"),
+          p(t("Keep Tailwind v4 via @sakimyto/kiku/vite with a scoped root, or run kiku compile --backend kiku-native --audit to measure exact Tailwind utility coverage without writing files.", "既存 Tailwind v4 は Vite プラグインの scope 指定で共存できます。Tailwind を剥がせるか測りたいときは --backend kiku-native --audit でファイルを書かずに互換率を監査できます。")),
+          pre("import { kikuVitePlugin } from '@sakimyto/kiku/vite';\n// In vite.config.ts plugins:\nkikuVitePlugin({ backend: 'tailwind-v4', scope: '.kiku-pilot' })\n\n// Or audit native Tailwind v4 coverage without writing files:\nkiku compile src --backend kiku-native --theme src/styles/app.css --audit", "ts"),
           link("Kiku Reference", routePath("reference", lang))),
         s(t("5. Connect AI agents via MCP", "5. AI エージェントと MCP でつなぐ"),
           p(t("Point your MCP client at the built CLI over stdio (stdout is reserved for JSON-RPC). Pass an absolute path to dist/cli.js and run it inside your project directory.", "MCP クライアントからビルド済み CLI を stdio 起動すれば、AI 自身がチェックを実行できます。dist/cli.js は絶対パスで指定してください。")),
@@ -458,8 +486,9 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           p(t(`Baseline kiku ${latest.kikuBefore} vs ${latest.kikuAfter}. Both live runs exited with confirmed errors and were partial. Remaining mobile tab-key errors: ${latest.live.remaining}. After-run partial reason: ${latest.live.partialAfterReasons.join(", ")}.`,
             `kiku ${latest.kikuBefore} と ${latest.kikuAfter} の比較です。ライブ検査のエラーは大きく減り、残った 2 件は ${latest.live.remaining} のモバイルタブ操作でした（未完了理由: ${latest.live.partialAfterReasons.join(", ")}）。`)),
           pre(latest.commands.join("\n")), link(t("Stage 1 ledger", "Stage 1 記録"), latest.evidence)),
-        s(t("Coexistence, not replacement", "置き換えではなく「共存」が基本"),
-          p(t(`Tailwind ${earlier.native.tailwind}: ${earlier.native.supported} of ${earlier.native.total} generated utilities were compatible with kiku-native in the earlier sample (ceiling ${earlier.native.ceiling}%). Keep Tailwind for an existing app.`, `Tailwind ${earlier.native.tailwind} の初回調査では、生成ユーティリティ ${earlier.native.total} 種中 ${earlier.native.supported} 種が kiku-native 互換（上限 ${earlier.native.ceiling}%）でした。既存アプリでは Tailwind をそのまま残して共存させるのが正解です。`)),
+        s(t("Coexistence and native Tailwind v4 parity", "Tailwind v4 共存と kiku-native 互換率の進化"),
+          p(t(`Earlier Tailwind ${earlier.native.tailwind} sample: ${earlier.native.supported} of ${earlier.native.total} generated utilities (${earlier.native.ceiling}%). After native parity expansion on sakimyto.com ${latest.nativeParity.targetCommit} with --theme ${latest.nativeParity.theme}, single-command CLI compile rose from ${latest.nativeParity.cliTailwindBefore}/${latest.nativeParity.cliTailwindTotal} (${latest.nativeParity.cliTailwindBeforePct}%) to ${latest.nativeParity.cliTailwindAfter}/${latest.nativeParity.cliTailwindTotal} (${latest.nativeParity.cliTailwindPct}%), and direct compiler parity reached ${latest.nativeParity.compilerTailwindAfter}/${latest.nativeParity.compilerTailwindTotal} (${latest.nativeParity.compilerTailwindPct}%).`, `初期調査では ${earlier.native.supported}/${earlier.native.total}（${earlier.native.ceiling}%）でしたが、sakimyto.com ${latest.nativeParity.targetCommit} へ --theme ${latest.nativeParity.theme} 付きでネイティブ互換を拡張した結果、CLI 一発出力は ${latest.nativeParity.cliTailwindBeforePct}% → ${latest.nativeParity.cliTailwindPct}%（${latest.nativeParity.cliTailwindAfter}/${latest.nativeParity.cliTailwindTotal}）、コンパイラ直接入力は ${latest.nativeParity.compilerTailwindAfter}/${latest.nativeParity.compilerTailwindTotal}（${latest.nativeParity.compilerTailwindPct}%）へ到達しました。`)),
+          pre(latest.nativeParity.auditCommand),
           p(t(`The first scoped Vite ${earlier.coexistence.viteMajor} build completed with ${earlier.coexistence.clientModules} client modules and ${earlier.coexistence.ssrModules} SSR modules, with identical app.css hashes.`,
             `初回の Vite ${earlier.coexistence.viteMajor} 隔離ビルドではクライアント ${earlier.coexistence.clientModules}・SSR ${earlier.coexistence.ssrModules} モジュールが成功し、既存の app.css はハッシュまで完全一致しました。`)),
           p(t(`The latest handoff reports identical ${latest.coexistence.hashAlgorithm} app.css output, global style diff ${latest.coexistence.globalStyleDiff}, and design-ratchet violations=${latest.coexistence.ratchetViolations}. The zero static result after the ${latest.static.fixLines}-line fix is also a handoff result, not a rerun on this site.`,
@@ -505,8 +534,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const faq: [string, string][] = [
         [t("What is kiku in one sentence?", "kiku をひとことで言うと何ですか？"),
           t("A tool that catches CSS bugs in source and verifies opened UI states (dialogs, tabs, menus, contrast, focus) in a real browser—without writing E2E tests.", "既存の CSS / Tailwind を活かしたまま、コードの記述ミスと「開くと壊れる UI」をテストなしで自動チェックし、将来は脱 Tailwind の契約 UI 基盤にもなるツールです。")],
-        [t("Can kiku replace Tailwind right now?", "今すぐ Tailwind を完全に置き換えられますか？"),
-          t(`Not yet for existing complex apps (kiku-native currently covers ${earlier.native.ceiling}% of measured Tailwind v4 utilities). Keep Tailwind v4 alongside kiku in v0.1, or use Kiku Reference for zero-Tailwind static sites; full migration tooling is planned through v0.6–v1.0.`, `既存の複雑なアプリではまだ共存が前提です（現在の kiku-native 互換率は ${earlier.native.ceiling}% 実測）。新規の静的サイトなら Kiku Reference で Tailwind ゼロ構築が可能で、既存アプリからの脱却ツールは v0.6〜v1.0 で段階整備する計画です。`)],
+        [t("Can kiku replace Tailwind right now?", "今すぐ Tailwind を置き換えられますか？"),
+          t(`For new sites and design-system apps, yes—this entire site and all ${componentIndex.length} Kiku Reference components run with zero Tailwind. For existing Tailwind v4 apps, kiku-native now compiles ${latest.nativeParity.cliTailwindPct}% of real-world utilities via CLI (${latest.nativeParity.compilerTailwindPct}% direct compiler); run kiku compile --backend kiku-native --audit to check your repo before switching.`, `新規サイトやデザインシステム主体のアプリなら今すぐ Tailwind ゼロで組めます（このサイトと全 ${componentIndex.length} コンポーネントも Tailwind 不使用）。既存の Tailwind v4 アプリでも CLI で ${latest.nativeParity.cliTailwindPct}%（直接入力 ${latest.nativeParity.compilerTailwindPct}%）をネイティブ出力でき、kiku compile --backend kiku-native --audit で移行準備度を事前監査できます。`)],
         [t("Is a clean report an accessibility guarantee?", "エラー 0 件ならアクセシビリティは完璧と言えますか？"), limits],
         [t("What does a partial verify report mean?", "verify の結果にある partial とは何ですか？"),
           t("The run hit its time budget before finishing every recognized check. Inspect partialReasons and rerun with a larger --budget. Confirmed errors still exit with code 1.", "制限時間内にすべての操作を回りきれなかった印です。partialReasons で理由を確認し、必要なら --budget を増やして再実行してください。確定エラーがあれば終了コード 1 になります。")],

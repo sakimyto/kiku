@@ -9,7 +9,7 @@ import { KikuOracleEngine } from "../src/oracle-entry.ts";
 import { referenceCss, starterArtifacts, utilities } from "../design-system/build.ts";
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
-import { table } from "../design-system/patterns.ts";
+import { componentIndex, table } from "../design-system/patterns.ts";
 import { verifyReferenceKeyboard } from "./keyboard.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
 import { content, esc, renderBody, renderMarkdown, type Content, type Evidence } from "./content.ts";
@@ -153,7 +153,7 @@ function discovery(write: (file: string, data: string) => void, evidence: Eviden
   const llms = "# kiku\n\n> Design-contract static checker and real-browser UI state oracle.\n\n"
     + ["en", "ja"].map((lang) => `## ${lang === "en" ? "English" : "日本語"}\n\n`
       + indexable.filter((r) => r.lang === lang).map((r) => `- [${label(r.page, r.lang)}](${ORIGIN}${r.markdown}): ${content(r.page, r.lang, evidence).description}`).join("\n")).join("\n\n")
-    + `\n\n## Evidence\n\n${["case-sakimyto-com", "invariants", "benchmarks"].map((name) => `- [${name}](${ORIGIN}/data/${name}.json)`).join("\n")}\n- [Complete English reference](${ORIGIN}/llms-full.txt)\n`;
+    + `\n\n## Evidence\n\n${["case-sakimyto-com", "invariants", "benchmarks", "components"].map((name) => `- [${name}](${ORIGIN}/data/${name}.json)`).join("\n")}\n- [Complete English reference](${ORIGIN}/llms-full.txt)\n`;
   write("llms.txt", llms);
   write(".well-known/llms.txt", llms);
   write("llms-full.txt", indexable.filter((r) => r.lang === "en").map((r) => renderMarkdown(content(r.page, r.lang, evidence), r.path)).concat(
@@ -205,6 +205,12 @@ export async function buildAndVerifySite(dist = defaultDist) {
   write("data/case-sakimyto-com.json", json(caseData));
   write("data/invariants.json", json(evidence.invariants));
   write("data/benchmarks.json", json(benchmarks));
+  write("data/components.json", json({
+    total: componentIndex.length,
+    zeroJs: componentIndex.filter((c) => c.layer === "zero-js").length,
+    jsExtension: componentIndex.filter((c) => c.layer === "js-extension").length,
+    components: componentIndex,
+  }));
   for (const [name, data] of Object.entries(starter)) write(join(downloadDir, name), data);
   write("theme.js", starter["theme.js"]!);
   write("patterns.js", starter["patterns.js"]!);

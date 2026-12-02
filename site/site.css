@@ -217,6 +217,7 @@
   background: var(--kiku-surface-accent);
 }
 .bar-fill--100 { inline-size: 100%; }
+.bar-fill--88 { inline-size: 88%; }
 .bar-fill--55 { inline-size: 55%; }
 .bar-fill--45 { inline-size: 45%; }
 .bar-fill--28 { inline-size: 28.2%; }
