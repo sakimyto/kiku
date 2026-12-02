@@ -993,6 +993,23 @@ function balancedCss(value: string): boolean {
       if (++i === value.length) return false;
     } else if (quote) {
       if (ch === quote) quote = "";
+    } else if (!quote && /^url\(/i.test(value.slice(i))) {
+      let j = i + 4;
+      while (j < value.length && /\s/.test(value[j]!)) j++;
+      if (j < value.length && value[j] !== '"' && value[j] !== "'") {
+        let closed = false;
+        for (; j < value.length; j++) {
+          const u = value[j]!;
+          if (u === "\\") { if (++j === value.length) return false; continue; }
+          if (u === ")") { closed = true; break; }
+          if (/["'(){};\s]/.test(u)) return false;
+        }
+        if (!closed) return false;
+        i = j;
+        continue;
+      }
+      delimiters.push(")");
+      i += 3;
     } else if (ch === '"' || ch === "'") quote = ch;
     else if (ch === "(" || ch === "[") delimiters.push(ch === "(" ? ")" : "]");
     else if ((ch === ")" || ch === "]") && delimiters.pop() !== ch) return false;
@@ -1001,9 +1018,21 @@ function balancedCss(value: string): boolean {
   return Boolean(value.trim()) && !quote && delimiters.length === 0;
 }
 
+function spaceMathOperators(value: string): string {
+  return value.replace(/(calc|min|max|clamp)\(([^()]+)\)/gi, (_, fn: string, inner: string) => {
+    const spaced = inner.replace(/(?<=[0-9%a-z)])([+-])(?=[0-9.]|var\(|calc\()/gi, (op, _g, offset: number, str: string) => {
+      const prev = str.slice(0, offset);
+      if (/(?:^|[^a-zA-Z0-9_-])--[\w-]*$/.test(prev) || /\d[eE]$/.test(prev)) return op;
+      return ` ${op} `;
+    });
+    return `${fn}(${spaced})`;
+  });
+}
+
 function decodeArbitrary(value: string): string {
-  return value.replace(/url\((?:\\.|[^)])*\)|(?:var\(\s*)?--[\w-]+|\\_|_/g, token =>
+  const decoded = value.replace(/url\((?:\\.|[^)])*\)|(?:var\(\s*)?--[\w-]+|\\_|_/g, token =>
     token === "_" ? " " : token === "\\_" ? "_" : token);
+  return /(?:calc|min|max|clamp)\(/i.test(decoded) ? spaceMathOperators(decoded) : decoded;
 }
 
 export function parseNativeTheme(path: string): NonNullable<CompiledContract["theme"]> {
@@ -1027,13 +1056,31 @@ export function parseNativeTheme(path: string): NonNullable<CompiledContract["th
   return { tokens, variants, safelist };
 }
 
-function nativeThemeValue(contract: CompiledContract, key: string): string | undefined {
+const DEFAULT_CONTRACT_RADIUS: Record<string, number> = {
+  none: 0, sm: 4, md: 6, lg: 8, xl: 12, "2xl": 16, full: 9999,
+};
+const DEFAULT_CONTRACT_TYPE: Record<string, { fontSizePx: number; lineHeight: number }> = {
+  xs: { fontSizePx: 12, lineHeight: 1.4 },
+  sm: { fontSizePx: 14, lineHeight: 1.45 },
+  base: { fontSizePx: 16, lineHeight: 1.5 },
+  lg: { fontSizePx: 18, lineHeight: 1.5 },
+  xl: { fontSizePx: 20, lineHeight: 1.4 },
+  "2xl": { fontSizePx: 24, lineHeight: 1.3 },
+};
+
+function explicitThemeValue(contract: CompiledContract, key: string): string | null | undefined {
   const token = contract.theme?.tokens.get(key);
-  if (token) return token.value === "initial" ? undefined : token.inline ? token.value : `var(--${key})`;
-  if (contract.theme?.tokens.get("*")?.value === "initial") return;
+  if (token) return token.value === "initial" ? null : token.inline ? token.value : `var(--${key})`;
+  if (contract.theme?.tokens.get("*")?.value === "initial") return null;
   for (let i = key.indexOf("-"); i !== -1; i = key.indexOf("-", i + 1)) {
-    if (contract.theme?.tokens.get(key.slice(0, i + 1) + "*")?.value === "initial") return;
+    if (contract.theme?.tokens.get(key.slice(0, i + 1) + "*")?.value === "initial") return null;
   }
+  return undefined;
+}
+
+function nativeThemeValue(contract: CompiledContract, key: string): string | undefined {
+  const explicit = explicitThemeValue(contract, key);
+  if (explicit !== undefined) return explicit ?? undefined;
   return NATIVE_DEFAULTS.get(key);
 }
 
@@ -1281,18 +1328,38 @@ function nativeDeclarations(base: string, contract: CompiledContract): NativeDec
   if (family === "rounded") {
     const [side = "", key = "default"] = raw.match(/^(t[lr]?|b[lr]?|[lr]|[se][se]?)(?:-(.*))?$/)?.slice(1) ?? ["", raw || "default"];
     const map = CORNERS[side];
+    const themeRadius = explicitThemeValue(contract, `radius-${key}`);
     const contractRadius = Object.hasOwn(contract.visual.radius, key) ? contract.visual.radius[key] : undefined;
-    const value = arbitraryValue(key)?.value ?? (key === "none" ? "0px" : key === "full" ? "9999px" :
-      key === "default" ? "0.25rem" : themed("radius", key) ?? (contractRadius === undefined ? undefined : `${contractRadius}px`));
+    const customContractRadius =
+      contractRadius !== undefined &&
+      (DEFAULT_CONTRACT_RADIUS[key] === undefined || contractRadius !== DEFAULT_CONTRACT_RADIUS[key])
+        ? `${contractRadius}px`
+        : undefined;
+    const value = arbitraryValue(key)?.value ?? (themeRadius === null ? undefined : themeRadius) ??
+      customContractRadius ??
+      (key === "none" ? "0px" : key === "full" ? "9999px" :
+        key === "default" ? "0.25rem" : NATIVE_DEFAULTS.get(`radius-${key}`) ??
+        (contractRadius === undefined ? undefined : `${contractRadius}px`));
     return map ? decl(map.map(corner => corner ? `border-${corner}-radius` : "border-radius"), value) : result([]);
   }
   if (family === "text") {
     const [key, modifier] = splitModifier(raw);
     const value = arbitraryValue(key);
-    const fontSize = (value?.hint === "length" || (value && !value.hint && LENGTH.test(value.value))) ? value.value : themed("text", key);
+    const themeSize = explicitThemeValue(contract, `text-${key}`);
+    const contractType = Object.hasOwn(contract.visual.typeScale, key) ? contract.visual.typeScale[key] : undefined;
+    const defaultType = DEFAULT_CONTRACT_TYPE[key];
+    const customContractType =
+      contractType !== undefined &&
+      (!defaultType || contractType.fontSizePx !== defaultType.fontSizePx || contractType.lineHeight !== defaultType.lineHeight)
+        ? contractType
+        : undefined;
+    const fontSize = (value?.hint === "length" || (value && !value.hint && LENGTH.test(value.value)))
+      ? value.value
+      : themeSize === null ? undefined : themeSize ?? (customContractType ? `${customContractType.fontSizePx}px` : NATIVE_DEFAULTS.get(`text-${key}`));
     if (fontSize && !signed) {
-      const lineHeight = modifier ? (arbitraryValue(modifier)?.value ?? themed("leading", modifier) ?? spacingValue(modifier, contract)) :
-        themed("text", `${key}--line-height`);
+      const lineHeight = modifier
+        ? (arbitraryValue(modifier)?.value ?? themed("leading", modifier) ?? spacingValue(modifier, contract))
+        : (themeSize ? themed("text", `${key}--line-height`) : customContractType ? String(customContractType.lineHeight) : themed("text", `${key}--line-height`));
       if (modifier && !lineHeight) return result([]);
       return result([...properties("font-size", fontSize), ...(lineHeight ? properties("line-height", `var(--kiku-leading, ${lineHeight})`) : [])]);
     }
@@ -1554,15 +1621,55 @@ function substituteSelector(template: string, selector: string): string {
   return template.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|&/g, token => token === "&" ? selector : token);
 }
 
+function applySelectorTemplate(selectors: readonly string[], template: string): string[] {
+  const branches = splitCssSegments(template, ",").map((b) => b.trim()).filter(Boolean);
+  const hasAmp = branches.some((b) => b.includes("&"));
+  const out: string[] = [];
+  for (const branch of branches) {
+    for (const sel of selectors) {
+      if (branch.includes("&")) {
+        out.push(substituteSelector(branch, sel));
+      } else if (hasAmp) {
+        out.push(`${sel} ${branch}`);
+      } else if (branch.startsWith("::") || branch.startsWith(":") || branch.startsWith("[")) {
+        out.push(`${sel}${branch}`);
+      } else if (/^[>+~]/.test(branch)) {
+        out.push(`${sel} ${branch}`);
+      } else if (branch.includes("::")) {
+        out.push(`${sel} ${branch}`);
+      } else {
+        out.push(`${sel}:is(${branch})`);
+      }
+    }
+  }
+  return out;
+}
+
+function quoteAttrSelector(type: string, value: string): string | undefined {
+  const eq = /^([a-zA-Z][\w-]*)(\s*[*^$~|]?=)(.+)$/.exec(value);
+  if (eq) {
+    const [, attr, op, rawVal] = eq;
+    const trimmed = rawVal!.trim();
+    if (/^(["']).*\1(?:\s+[is])?$/i.test(trimmed)) return `[${type}${attr}${op!.trim()}${trimmed}]`;
+    const flagMatch = /^(.*?)(\s+[is])$/i.exec(trimmed);
+    const core = (flagMatch ? flagMatch[1]! : trimmed).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const flag = flagMatch ? flagMatch[2]! : "";
+    return `[${type}${attr}${op!.trim()}"${core}"${flag}]`;
+  }
+  if (!/^[a-zA-Z][\w-]*$/.test(value)) return;
+  return `[${type}${value}]`;
+}
+
 function nativeVariantSelector(selector: string, variants: string[], contract: CompiledContract) {
   const atRules: string[] = [];
   const order: number[] = [];
   const pseudoElements: string[] = [];
+  let selectors = [selector];
   let state = false;
   for (const variant of variants) {
     const custom = contract.theme?.variants?.get(variant);
     if (custom) {
-      selector = substituteSelector(custom, selector);
+      selectors = applySelectorTemplate(selectors, custom);
       state = true;
       order.push(20000);
       continue;
@@ -1593,7 +1700,7 @@ function nativeVariantSelector(selector: string, variants: string[], contract: C
     }
     state = true;
     if (pseudo) {
-      selector += pseudo;
+      selectors = selectors.map((s) => `${s}${pseudo}`);
       if (variant === "hover") atRules.push("@media (hover: hover)");
       order.push(100 + STATE_ORDER.indexOf(variant));
     } else if (element) {
@@ -1605,15 +1712,16 @@ function nativeVariantSelector(selector: string, variants: string[], contract: C
     } else if (THEME_VARIANTS.includes(variant)) {
       const strategy = contract.visual.themeSwitchStrategy;
       if (strategy === "media") atRules.push(`@media (prefers-color-scheme: ${variant})`);
-      else if (strategy === "data-theme") selector += `:where([data-theme="${variant}"], [data-theme="${variant}"] *)`;
-      else selector = `.${variant} ${selector}`;
+      else if (strategy === "data-theme") selectors = selectors.map((s) => `${s}:where([data-theme="${variant}"], [data-theme="${variant}"] *)`);
+      else selectors = selectors.map((s) => `.${variant} ${s}`);
       order.push(20000 + THEME_VARIANTS.indexOf(variant));
     } else if (variant === "rtl" || variant === "ltr") {
-      selector = `[dir="${variant}"] ${selector}`;
+      selectors = selectors.map((s) => `[dir="${variant}"] ${s}`);
       order.push(250);
     } else if (relation && relationPseudo) {
       const marker = relation[3] ? `${relation[1]}/${relation[3]}` : relation[1]!;
-      selector = `.${escapeCssIdent(marker)}${relationPseudo} ${relation[1] === "peer" ? "~ " : ""}${selector}`;
+      const comb = relation[1] === "peer" ? "~ " : "";
+      selectors = selectors.map((s) => `.${escapeCssIdent(marker)}${relationPseudo} ${comb}${s}`);
       if (relation[2] === "hover") atRules.push("@media (hover: hover)");
       order.push(10 + STATE_ORDER.indexOf(relation[2]!));
     } else {
@@ -1622,34 +1730,38 @@ function nativeVariantSelector(selector: string, variants: string[], contract: C
       if (value && balancedCss(value)) {
         const type = arbitrary[1];
         if (type === "data-" || type === "aria-") {
-          if (!/^[a-zA-Z][\w-]*(?:\s*[*^$~|]?=.+)?$/.test(value)) return;
-          selector += `[${type}${value}]`;
+          const quoted = quoteAttrSelector(type, value);
+          if (!quoted) return;
+          selectors = selectors.map((s) => `${s}${quoted}`);
         } else if (type === "has-") {
-          selector += `:has(${value})`;
+          selectors = selectors.map((s) => `${s}:has(${value})`);
         } else if (type === "supports-") {
           atRules.push(`@supports ${value.startsWith("(") ? value : `(${value})`}`);
         } else if (value.startsWith("@") && /^@(media|supports|container)\b/.test(value)) {
           atRules.push(value);
         } else {
-          const target = value.includes("&") ? substituteSelector(value, selector) : `${selector} ${value}`;
-          selector = splitCssSegments(target, ",").length > 1 ? `:is(${target})` : target;
+          selectors = applySelectorTemplate(selectors, value);
         }
         order.push(1000);
       } else if (/^data-[a-zA-Z][\w-]*$/.test(variant)) {
-        selector += `[${variant}]`;
+        selectors = selectors.map((s) => `${s}[${variant}]`);
         order.push(1000);
       } else if (variant === "*" || variant === "**") {
-        selector += variant === "*" ? " > *" : " *";
+        const suffix = variant === "*" ? " > *" : " *";
+        selectors = selectors.map((s) => `${s}${suffix}`);
         order.push(1);
       } else if (variant.startsWith("not-") && NATIVE_STATES.has(variant.slice(4))) {
-        selector += `:not(${NATIVE_STATES.get(variant.slice(4))})`;
+        const notSel = `:not(${NATIVE_STATES.get(variant.slice(4))})`;
+        selectors = selectors.map((s) => `${s}${notSel}`);
         order.push(300);
       } else {
         return;
       }
     }
   }
-  return { selector: selector + pseudoElements.join(""), atRules, state, order: order.sort((a, b) => b - a), pseudoElements };
+  const suffix = pseudoElements.join("");
+  const finalSelectors = suffix ? selectors.map((s) => `${s}${suffix}`) : selectors;
+  return { selector: finalSelectors.join(", "), selectors: finalSelectors, atRules, state, order: order.sort((a, b) => b - a), pseudoElements };
 }
 
 function resolveNativeCandidate(raw: string, contract: CompiledContract, selector = `.${escapeCssIdent(raw)}`) {
@@ -1660,13 +1772,17 @@ function resolveNativeCandidate(raw: string, contract: CompiledContract, selecto
   if (decls.length === 0) return;
   const variant = nativeVariantSelector(selector, parts, contract);
   if (!variant) return;
-  if (base.startsWith("placeholder-")) variant.selector += "::placeholder";
-  if (variant.pseudoElements.some(el => el === "::before" || el === "::after") && !decls.some(d => d.startsWith("content:"))) {
+  let sels = variant.selectors;
+  if (base.startsWith("placeholder-")) sels = sels.map((s) => `${s}::placeholder`);
+  const needsContent = variant.pseudoElements.some((el) => el === "::before" || el === "::after") ||
+    sels.some((s) => /::(?:before|after)\b/.test(s));
+  if (needsContent && !decls.some((d) => d.startsWith("content:"))) {
     decls.unshift('content: var(--kiku-content, "");');
   }
+  if (children) sels = sels.map((s) => `${s} > ${CHILD_UTILITIES}`);
   return {
     ...variant,
-    selector: children ? `${variant.selector} > ${CHILD_UTILITIES}` : variant.selector,
+    selector: sels.join(", "),
     decls,
     base,
   };
@@ -2485,6 +2601,25 @@ export function emitContractCss(
 
   const layoutRules: string[] = [];
   if (nativeParity && options?.usedUtilities) {
+    const SHORTHAND_PROPS = new Set([
+      "padding", "margin", "inset", "gap", "overflow", "border", "border-width", "border-color",
+      "border-style", "border-radius", "background", "outline", "scroll-margin", "scroll-padding",
+      "place-content", "place-items", "place-self", "flex", "grid-area", "transition", "font",
+    ]);
+    const AXIS_PROPS = new Set([
+      "padding-inline", "padding-block", "margin-inline", "margin-block", "inset-inline", "inset-block",
+      "border-inline", "border-block", "border-inline-width", "border-block-width",
+      "border-inline-color", "border-block-color", "border-inline-style", "border-block-style",
+      "scroll-margin-inline", "scroll-margin-block", "scroll-padding-inline", "scroll-padding-block",
+      "overflow-x", "overflow-y", "row-gap", "column-gap",
+    ]);
+    const breadthRank = (decls: readonly string[]): number => {
+      const props = decls.map((d) => d.slice(0, d.indexOf(":")).trim()).filter((p) => !p.startsWith("--"));
+      if (props.length === 0) return 0;
+      if (props.some((p) => SHORTHAND_PROPS.has(p))) return 0;
+      if (props.some((p) => AXIS_PROPS.has(p)) || props.length >= 2) return 1;
+      return 2;
+    };
     const candidates = [...new Set(options.usedUtilities)].flatMap(raw => {
       const candidate = resolveNativeCandidate(raw, contract);
       return candidate ? [candidate] : [];
@@ -2494,7 +2629,10 @@ export function emitContractCss(
         const diff = (a.order[i] ?? 0) - (b.order[i] ?? 0);
         if (diff) return diff;
       }
-      return b.decls.length - a.decls.length || a.base.localeCompare(b.base) || a.selector.localeCompare(b.selector);
+      return breadthRank(a.decls) - breadthRank(b.decls) ||
+        b.decls.length - a.decls.length ||
+        a.base.localeCompare(b.base) ||
+        a.selector.localeCompare(b.selector);
     });
     for (const { selector, decls, atRules, state, base } of candidates) {
       const rule = `${selector} {\n${decls.map(d => `  ${d}`).join("\n")}\n}`;
@@ -2774,6 +2912,7 @@ function collectCvaClasses(call: ts.CallExpression): string[] {
 export function collectNativeModuleFiles(dir: string): string[] {
   return ts.sys.readDirectory(dir, [".ts", ".js", ".mts", ".mjs", ".cts", ".cjs"], [
     "**/.*", "**/node_modules/**", "**/*.d.ts", "**/*.d.mts", "**/*.d.cts",
+    "**/*.test.*", "**/*.spec.*", "**/__tests__/**",
   ]);
 }
 

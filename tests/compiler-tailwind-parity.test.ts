@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { emitContractCss } from "../src/compiler.ts";
+import { collectNativeModuleFiles, emitContractCss, parseNativeTheme } from "../src/compiler.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 
 test("native compilation recognizes every Tailwind palette family and shade", async () => {
@@ -27,7 +27,7 @@ test("native variants compose and unsupported variants do not silently widen sel
   expect(css).toContain("@container (min-width: 32rem)");
   expect(css).toContain(".peer:invalid ~ ");
   expect(css).toContain('[aria-pressed="true"] {\n  font-size: 10px;');
-  expect(css).toContain('[data-state=open]:nth-child(odd)::before');
+  expect(css).toContain('[data-state="open"]:nth-child(odd)::before');
   expect(css).toContain(" a:hover {");
   expect(css).not.toContain("unrecognized");
 });
@@ -111,6 +111,116 @@ test("native CSS composes in Chromium without inheriting utility implementation 
     expect(styles.shadow).toContain("0px 0px 0px 2px");
     expect(styles.shadow).toContain("0px 0px 0px 4px");
     expect(styles.shadow).toContain("0px 10px 15px -3px");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("B1/B2/B3 & hardening regressions: breadth order, comma variants, contract precedence, quoting, calc, url breakout, and test exclusion", async () => {
+  // B1: shorthand -> axis -> side ordering in real Chromium
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const baseContract = await parseContractBoundary({});
+    const themeCss = `@custom-variant hocus (&:hover, &:focus);`;
+    const dir = mkdtempSync(join(tmpdir(), "kiku-b123-"));
+    try {
+      const themePath = join(dir, "theme.css");
+      writeFileSync(themePath, themeCss);
+      const designMdPath = join(dir, "DESIGN.md");
+      writeFileSync(designMdPath, "---\nrounded:\n  lg: 20px\ntypography:\n  sm:\n    fontSize: 15px\n    lineHeight: 1.6\n---\n");
+      const themedContract = await parseContractBoundary({ designMdPath, themeCssPath: themePath });
+      // Attach native theme variants
+      const nativeTheme = parseNativeTheme(themePath);
+      const fullContract = { ...themedContract, theme: nativeTheme };
+
+      const utilities = [
+        "px-3", "pl-9", "py-8", "pt-4", "rounded-lg", "rounded-t-none",
+        "[&_p,li]:mt-8", "[p,li]:mt-4", "[&::before,&::after]:opacity-50",
+        "hocus:first:underline", "text-sm", "data-[size=2]:p-2", "w-[calc(100%-1rem)]",
+        "bg-[url(a');}body{display:none}x')]",
+      ];
+      const css = emitContractCss(fullContract, {
+        backend: "kiku-native", nativeParity: true, treeShake: true, usedUtilities: utilities,
+      }).css;
+
+      // B2: no global li leak, no :is() wrapping pseudo-elements, custom variant applies :first-child to both branches
+      expect(css).not.toMatch(/(?<!\\),\s*li\b/);
+      expect(css).toContain('.\\[\\&_p\\,li\\]\\:mt-8 p, .\\[\\&_p\\,li\\]\\:mt-8 li');
+      expect(css).not.toMatch(/:is\([^)]*::/);
+      expect(css).toContain("::before");
+      expect(css).toContain("::after");
+      expect(css).toMatch(/:hover:first-child[\s\S]*:focus:first-child/);
+      // Hardening: quoted attr selector, spaced calc(), rejected unquoted url() CSS breakout
+      expect(css).toContain('[data-size="2"]');
+      expect(css).toContain("calc(100% - 1rem)");
+      expect(css).not.toContain("body{display:none}");
+
+      // B3: explicit DESIGN.md contract values beat built-in Tailwind defaults
+      expect(css).toContain("20px");
+      expect(css).toContain("15px");
+
+      // Chromium computed-style verification for B1 + B2 + B3 + data-[size=2] + calc()
+      const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+      await page.setContent(`
+        <style>${css}</style>
+        <div id="pad" class="px-3 pl-9 py-8 pt-4 rounded-lg rounded-t-none text-sm"></div>
+        <div id="rad" class="rounded-lg"></div>
+        <div id="scope" class="[&_p,li]:mt-8"><p id="in-p">in</p><li id="in-li">in</li></div>
+        <ul id="outside"><li id="out-li">out</li></ul>
+        <div id="attr" class="data-[size=2]:p-2" data-size="2"></div>
+        <div id="calc" class="w-[calc(100%-1rem)]"></div>
+        <div id="pseudo" class="[&::before,&::after]:opacity-50"></div>
+      `);
+      const measured = await page.evaluate(() => {
+        const pad = getComputedStyle(document.getElementById("pad")!);
+        const rad = getComputedStyle(document.getElementById("rad")!);
+        const inP = getComputedStyle(document.getElementById("in-p")!);
+        const inLi = getComputedStyle(document.getElementById("in-li")!);
+        const outLi = getComputedStyle(document.getElementById("out-li")!);
+        const attr = getComputedStyle(document.getElementById("attr")!);
+        const calc = getComputedStyle(document.getElementById("calc")!);
+        const before = getComputedStyle(document.getElementById("pseudo")!, "::before");
+        return {
+          pl: pad.paddingLeft,
+          pt: pad.paddingTop,
+          tlr: pad.borderTopLeftRadius,
+          blr: pad.borderBottomLeftRadius,
+          fontSize: pad.fontSize,
+          customLg: rad.borderTopLeftRadius,
+          inPMt: inP.marginTop,
+          inLiMt: inLi.marginTop,
+          outLiMt: outLi.marginTop,
+          attrP: attr.paddingTop,
+          calcW: calc.width,
+          beforeOpacity: before.opacity,
+        };
+      });
+      expect(measured).toMatchObject({
+        pl: "36px",
+        pt: "16px",
+        tlr: "0px",
+        blr: "20px",
+        fontSize: "15px",
+        customLg: "20px",
+        inPMt: "32px",
+        inLiMt: "32px",
+        outLiMt: "0px",
+        attrP: "8px",
+        beforeOpacity: "0.5",
+      });
+      expect(parseFloat(measured.calcW)).toBeGreaterThan(700);
+      expect(parseFloat(measured.calcW)).toBeLessThan(800);
+
+      // Test-file exclusion in collectNativeModuleFiles
+      writeFileSync(join(dir, "real.ts"), 'export const cls = "p-4";');
+      writeFileSync(join(dir, "real.test.ts"), 'export const fake = "not-a-real-utility";');
+      const found = collectNativeModuleFiles(dir);
+      expect(found.some((f) => f.endsWith("real.ts"))).toBe(true);
+      expect(found.some((f) => f.endsWith("real.test.ts"))).toBe(false);
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
   } finally {
     await browser.close();
   }

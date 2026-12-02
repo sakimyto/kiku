@@ -393,7 +393,7 @@ for (const root of document.querySelectorAll("[data-reference-command]")) {
     if (!dialog.contains(event.target)) return;
     const { value, label } = event.detail;
     dialog.close(value);
-    if (result) result.textContent = `Ran: ${label}`;
+    if (result) result.textContent = `${document.documentElement.lang === "ja" ? "実行" : "Ran"}: ${label}`;
     root.dispatchEvent(new CustomEvent("kiku:command", { bubbles: true, detail: { value, label } }));
   });
 }
@@ -419,8 +419,9 @@ for (const trigger of document.querySelectorAll("[data-toast-trigger]")) {
     const dismiss = document.createElement("button");
     dismiss.type = "button";
     dismiss.className = "k-button k-button--variant-ghost k-button--size-sm";
-    dismiss.textContent = "Dismiss";
-    dismiss.setAttribute("aria-label", `Dismiss notification: ${text.textContent}`);
+    const ja = document.documentElement.lang === "ja";
+    dismiss.textContent = ja ? "閉じる" : "Dismiss";
+    dismiss.setAttribute("aria-label", `${ja ? "通知を閉じる" : "Dismiss notification"}: ${text.textContent}`);
     dismiss.addEventListener("click", () => {
       const next = toast.nextElementSibling ?? toast.previousElementSibling;
       if (document.activeElement === dismiss) (next?.querySelector("button") ?? trigger).focus();

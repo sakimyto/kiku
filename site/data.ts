@@ -50,7 +50,7 @@ export const caseData = {
     fixCommit: "898dabf0c",
     evidence: `${REPO}/blob/cff2e91/docs/request-ledger.md#依頼一覧`,
     provenance: {
-      recordedInKiku: ["static.before", "static.afterDiscovery", "live"],
+      recordedInKiku: ["static.before", "static.afterDiscovery", "live", "nativeParity"],
       verifiedInSakimytocomPilot: ["targetCommit", "files", "productionFiles", "static.afterFix", "static.fixLines", "fixCommit", "coexistence"],
       unavailable: ["public PR link (sakimytocom is a private repo)"],
     },
