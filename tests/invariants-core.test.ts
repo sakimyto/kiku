@@ -8,30 +8,18 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
-import {
-  alphaComposite,
-  auditContractMatrix,
-  contrastRatio,
-  createKiku,
-  diffContracts,
-  kiku,
-  emitContractCss,
-  formatSourceClasses,
-  generateContractDts,
-  generateStandaloneBundle,
-  generateContractJsonSchema,
-  importDesignTokens,
-  minifyCss,
-  oklchDistance,
-  parseContractBoundary,
-  parseCssColor,
-  relativeLuminance,
-  rgbaToOklch,
-  runDoctor,
-  solveOklchForContrast,
-  sortKikuClasses,
-  transformSource,
-} from "../src/index.ts";
+import { generateStandaloneBundle } from "../src/bundle.ts";
+import { alphaComposite, contrastRatio, oklchDistance, parseCssColor, relativeLuminance, rgbaToOklch } from "../src/color.ts";
+import { emitContractCss, minifyCss, transformSource } from "../src/compiler.ts";
+import { parseContractBoundary } from "../src/contract.ts";
+import { diffContracts } from "../src/contract-diff.ts";
+import { auditContractMatrix, runDoctor } from "../src/doctor.ts";
+import { formatSourceClasses, sortKikuClasses } from "../src/format-classes.ts";
+import { importDesignTokens } from "../src/importer.ts";
+import { solveOklchForContrast } from "../src/palette.ts";
+import { generateContractJsonSchema } from "../src/schema.ts";
+import { generateContractDts } from "../src/typegen.ts";
+import { createKiku, kiku } from "../src/ui.ts";
 import { __kikuLookup } from "../src/ui.ts";
 import type { CompiledContract, ContractInput, RgbaColor, RoleRecipe } from "../src/types.ts";
 

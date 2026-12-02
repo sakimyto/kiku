@@ -30,9 +30,9 @@ The oracle probes recognized UI states and measures outcomes such as keyboard fo
 | Command | What it does |
 | --- | --- |
 | `init` | Scaffold a contract, with optional CI, MCP and AI rules. |
-| `check` | Check source and write the handoff manifest. |
+| `check` | Check source and write the handoff manifest. Use `--include-tests` to scan tests too. |
 | `verify` | Probe a running page or route list. |
-| `audit` | Combine static findings with a live verification report. |
+| `audit` | Combine static findings with a live verification report. Supports `--include-tests`. |
 | `compile` | Emit contract CSS. Use `--out` to save it or `--scope` to keep it within a pilot selector. |
 | `typegen` | Generate TypeScript contract declarations. |
 | `context` | Print contract context for people and coding agents. |
@@ -40,7 +40,9 @@ The oracle probes recognized UI states and measures outcomes such as keyboard fo
 | `doctor` | Check the environment and contract. |
 | `version` | Print the installed version. |
 
-Exit codes are `0` for success, `1` for findings or a failed route in a multi-route run, `2` for invalid usage or a command-level failure, and `3` for incomplete verification without a confirmed error or failed route. A report can contain both errors and `partial: true` and exit `1`. Multi-route JSON exposes `partial` at the top level and under `summary`.
+Exit codes are `0` for success, `1` for findings or a failed route in a multi-route run, `2` for invalid usage or a command-level failure, and `3` for incomplete verification without a confirmed error or failed route. A report can contain both errors and `partial: true` and exit `1`. Multi-route JSON exposes `partial` at the top level and under `summary`. Partial JSON reports include `partialReasons` such as `budget-exhausted` or `disabled-trigger-timeout`.
+
+`check` and `audit` skip `*.test.*`, `*.spec.*` and `__tests__/` by default. For `check`, `audit`, `compile`, `context` and `typegen`, kiku uses `--theme <path>`, then `./theme.css`, then a unique CSS entry under the target (or `./src` for the default target) that imports `tailwindcss`. If several entries match, use `--theme` to select one.
 
 ## Four public imports
 

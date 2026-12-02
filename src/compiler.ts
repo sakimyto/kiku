@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import { gzipSync } from "node:zlib";
 import ts from "typescript";
@@ -2062,4 +2063,28 @@ export function transformSource(
     usedUtilities: Array.from(usedUtilities),
     usedElements: Array.from(usedElements),
   };
+}
+
+export type SourceCompilation = Omit<TransformResult, "code">;
+
+/** Transform files in memory and aggregate the metadata used to emit contract CSS. */
+export function compileSourceFiles(
+  files: readonly string[],
+  contract: CompiledContract,
+  options?: Parameters<typeof transformSource>[3],
+): SourceCompilation {
+  const usedUtilities = new Set<string>();
+  const usedElements = new Set<string>();
+  let staticFolds = 0;
+  let dynamicLookups = 0;
+  let instrumentedElements = 0;
+  for (const path of files) {
+    const result = transformSource(readFileSync(path, "utf8"), path, contract, options);
+    staticFolds += result.staticFolds;
+    dynamicLookups += result.dynamicLookups;
+    instrumentedElements += result.instrumentedElements;
+    for (const utility of result.usedUtilities) usedUtilities.add(utility);
+    for (const element of result.usedElements) usedElements.add(element);
+  }
+  return { usedUtilities: [...usedUtilities], usedElements: [...usedElements], staticFolds, dynamicLookups, instrumentedElements };
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { collectSources } from "./source-walker.ts";
+import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import {
   existsSync,
   mkdirSync,
@@ -13,7 +13,7 @@ import { generateAiRules, writeAiRulesFiles, type AiRulesTarget } from "./ai-rul
 import { analyzeProject, formatAnalyzePretty } from "./analyze.ts";
 import { applyStaticFixes } from "./autofix.ts";
 import { generateStandaloneBundle } from "./bundle.ts";
-import { emitContractCss, transformSource } from "./compiler.ts";
+import { compileSourceFiles, emitContractCss, transformSource } from "./compiler.ts";
 import { formatCompactContract, parseContractBoundary } from "./contract.ts";
 import { diffContracts, formatContractDiffPretty, loadContractFromPath } from "./contract-diff.ts";
 import { runDoctor } from "./doctor.ts";
@@ -118,8 +118,8 @@ function parseOutputFormat(args: readonly string[]): OutputFormat {
   return "json";
 }
 
-function collectSourceFiles(target: string): string[] {
-  return collectSources([target], { includeDist: true, allowAnyRootFile: true });
+function collectSourceFiles(target: string, options: { excludeTests?: boolean } = {}): string[] {
+  return collectSources([target], { includeDist: true, allowAnyRootFile: true, ...options });
 }
 
 function findContractFile(args: readonly string[], cwd: string): string | undefined {
@@ -131,11 +131,32 @@ function findContractFile(args: readonly string[], cwd: string): string | undefi
     .map(name => join(cwd, name)).find(path => existsSync(path));
 }
 
+function findThemeCss(args: readonly string[], cwd: string, target?: string): string | undefined {
+  const explicit = getFlag(args, "--theme");
+  if (hasFlag(args, "--theme")) {
+    if (!explicit || explicit.startsWith("--")) throw new Error("--theme requires a CSS file path");
+    return explicit;
+  }
+  const conventional = join(cwd, "theme.css");
+  if (existsSync(conventional) || target === undefined) return conventional;
+  const path = resolve(cwd, target);
+  const root = path === cwd ? join(cwd, "src") : isSourceDirectory(path) ? path : dirname(path);
+  const candidates = collectSources([root], { cssOnly: true }).filter(file =>
+    /(?:^|[;{}])\s*@import\s+(["'])tailwindcss\1(?=\s|;|$)/m.test(
+      readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "")
+    )
+  ).sort();
+  if (candidates.length > 1) {
+    console.error("Multiple Tailwind CSS entries found. Select one with --theme <path>:\n  " + candidates.join("\n  "));
+  }
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
 async function loadContractFromFlags(
-  args: readonly string[], cwd: string, contractPath = findContractFile(args, cwd)
+  args: readonly string[], cwd: string, contractPath = findContractFile(args, cwd), target?: string
 ) {
   const designMdPath = getFlag(args, "--design") ?? join(cwd, "DESIGN.md");
-  const themeCssPath = getFlag(args, "--theme") ?? join(cwd, "theme.css");
+  const themeCssPath = findThemeCss(args, cwd, target);
   const tokensJsonPath = getFlag(args, "--tokens") ?? join(cwd, "tokens.json");
   return parseContractBoundary({
     designMdPath,
@@ -161,12 +182,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "",
         "Commands:",
         "  kiku init [dir] [--preset minimal|editorial|industrial]  Scaffold a project contract",
-        "  kiku check [target] [--contract path] [--strict-policy] [--format json|pretty|sarif]  Check source",
+        "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif]  Check source",
         "  kiku verify <url> [--routes /,/settings] [--budget <ms>] [--report-html path]  Probe live UI states",
-        "  kiku audit [target] --url <url> [--report-html path]  Run static and live checks together",
+        "  kiku audit [target] --url <url> [--include-tests] [--report-html path]  Run static and live checks together",
         "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties]  Emit contract CSS",
-        "  kiku typegen [--out path] [--no-jsx]  Generate TypeScript declarations",
-        "  kiku context [--format compact|agents|claude|cursor|copilot]  Print contract context",
+        "  kiku typegen [target] [--out path] [--no-jsx]  Generate TypeScript declarations",
+        "  kiku context [target] [--format compact|agents|claude|cursor|copilot]  Print contract context",
         "  kiku mcp  Start the JSON-RPC stdio MCP server",
         "  kiku doctor [target] [--strict]  Check the environment and contract",
         "  kiku version (also --version, -v)  Print the installed version",
@@ -471,7 +492,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         console.error(`Unknown context format "${fmt}". Expected: compact, agents, claude, cursor, copilot`);
         return 2;
       }
-      const contract = await loadContractFromFlags(rest, cwd);
+      const contract = await loadContractFromFlags(rest, cwd, undefined, getPositionals(rest)[0] ?? ".");
       if (fmt === "compact") {
         console.log(formatCompactContract(contract));
       } else {
@@ -663,7 +684,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "typegen") {
-      const contract = await loadContractFromFlags(rest, cwd);
+      const contract = await loadContractFromFlags(rest, cwd, undefined, getPositionals(rest)[0] ?? ".");
       const outPath = resolve(getFlag(rest, "--out") ?? join(cwd, ".kiku", "kiku.d.ts"));
       const includeCustomElements = !hasFlag(rest, "--no-jsx");
       const dts = generateContractDts(contract, { includeCustomElements });
@@ -704,7 +725,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           targetDir: target,
           cwd,
           designMdPath: getFlag(rest, "--design"),
-          themeCssPath: getFlag(rest, "--theme"),
+          themeCssPath: findThemeCss(rest, cwd, target),
           contractPath: getFlag(rest, "--contract"),
           backend,
           outCssPath: outCssPath ?? join(cwd, ".kiku", "kiku.css"),
@@ -728,28 +749,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return 0;
       }
 
-      const contract = await loadContractFromFlags(rest, cwd);
+      const contract = await loadContractFromFlags(rest, cwd, undefined, target);
       const files = collectSourceFiles(target);
-      const usedSet = new Set<string>();
-      const usedElementSet = new Set<string>();
-      let staticFolds = 0;
-      let dynamicLookups = 0;
-      let instrumentedElements = 0;
-
-      for (const filePath of files) {
-        const src = readFileSync(filePath, "utf8");
-        const tr = transformSource(src, filePath, contract, { devInstrumentation, cwd });
-        staticFolds += tr.staticFolds;
-        dynamicLookups += tr.dynamicLookups;
-        instrumentedElements += tr.instrumentedElements;
-        for (const u of tr.usedUtilities) usedSet.add(u);
-        for (const el of tr.usedElements) usedElementSet.add(el);
-      }
+      const { usedUtilities, usedElements, staticFolds, dynamicLookups, instrumentedElements } =
+        compileSourceFiles(files, contract, { devInstrumentation, cwd });
 
       const emitted = emitContractCss(contract, {
         backend,
-        usedUtilities: Array.from(usedSet),
-        usedElements: Array.from(usedElementSet),
+        usedUtilities,
+        usedElements,
         minify,
         scope,
         treeShake,
@@ -802,8 +810,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const reportHtmlPath = getFlag(rest, "--report-html");
 
       const contractPath = findContractFile(rest, cwd);
-      const contract = await loadContractFromFlags(rest, cwd, contractPath);
-      const files = collectSourceFiles(target);
+      const contract = await loadContractFromFlags(rest, cwd, contractPath, target);
+      const files = collectSourceFiles(target, { excludeTests: !hasFlag(rest, "--include-tests") });
       const result = runStaticCheck({
         contract,
         files,
@@ -952,8 +960,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const reportHtmlPath = getFlag(rest, "--report-html");
 
       const contractPath = findContractFile(rest, cwd);
-      const contract = await loadContractFromFlags(rest, cwd, contractPath);
-      const files = collectSourceFiles(target);
+      const contract = await loadContractFromFlags(rest, cwd, contractPath, target);
+      const files = collectSourceFiles(target, { excludeTests: !hasFlag(rest, "--include-tests") });
       const staticResult = runStaticCheck({
         contract,
         files,

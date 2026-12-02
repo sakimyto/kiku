@@ -264,6 +264,15 @@ function parseStaticColorToken(
   return { key, alpha };
 }
 
+function contractTextSize(contract: CompiledContract | undefined, base: string): string | undefined {
+  if (!contract || !base.startsWith("text-")) return undefined;
+  const name = base.slice(5).split("/", 1)[0]!;
+  if (Object.hasOwn(contract.visual.typeScale, name) || contract.visual.unresolvedTextSizes?.includes(name)) {
+    return name;
+  }
+  return undefined;
+}
+
 function resolvePropertyGroup(base: string, contract?: CompiledContract): string | null {
   if (/^p-/.test(base)) return "padding";
   if (/^px-/.test(base)) return "padding-x";
@@ -290,7 +299,7 @@ function resolvePropertyGroup(base: string, contract?: CompiledContract): string
   if (
     /^text-(?:fluid-)?(xs|sm|base|lg|xl|[2-9]xl)$/.test(base) ||
     /^text-\[(?:length:|clamp\(|calc\(|min\(|max\(|\d)/.test(base) ||
-    (base.startsWith("text-") && Boolean(contract?.visual.typeScale[base.slice(5)]))
+    contractTextSize(contract, base) !== undefined
   ) {
     return "font-size";
   }
@@ -614,14 +623,16 @@ function checkElement(input: ElementInspectionInput): ElementContext {
           bSurfAlpha = surfParsed.alpha;
           continue;
         }
+        const size = contractTextSize(contract, cls);
+        if (size !== undefined) {
+          bScale = size;
+          continue;
+        }
         const inkParsed = parseStaticColorToken(cls, "text-ink-");
         if (inkParsed && contract.visual.inks[inkParsed.key]) {
           bInk = inkParsed.key;
           bInkAlpha = inkParsed.alpha;
           continue;
-        }
-        if (cls.startsWith("text-") && contract.visual.typeScale[cls.slice(5)]) {
-          bScale = cls.slice(5);
         }
       }
       if (bSurf && bSurfAlpha === 100 && bInk) {
@@ -852,16 +863,16 @@ function checkElement(input: ElementInspectionInput): ElementContext {
           }
         }
       }
-    } else if (b.startsWith("text-ink-")) {
-      const parsed = parseStaticColorToken(b, "text-ink-");
-      if (parsed && contract.visual.inks[parsed.key]) {
-        ownInk = parsed.key;
-        ownInkAlpha = parsed.alpha;
-      }
     } else if (b.startsWith("text-")) {
-      const scale = b.slice("text-".length);
-      if (contract.visual.typeScale[scale]) {
+      const scale = contractTextSize(contract, b);
+      if (scale !== undefined) {
         ownTextScale = scale;
+      } else {
+        const parsed = parseStaticColorToken(b, "text-ink-");
+        if (parsed && contract.visual.inks[parsed.key]) {
+          ownInk = parsed.key;
+          ownInkAlpha = parsed.alpha;
+        }
       }
     }
 

@@ -40,7 +40,9 @@ npx kiku verify http://localhost:5173 --routes /,/settings --budget 3000 --repor
 | `doctor` | 実行環境と契約を診断する |
 | `version` | インストール済みのバージョンを表示する |
 
-終了コードは、`0` が成功、`1` が指摘ありまたは複数ルート検査で到達失敗あり、`2` が引数・実行環境などのエラー、`3` がエラー未検出のまま検査未完了です。指摘ありかつ未完了なら `1` が優先されます。複数ルートの JSON では、最上位と `summary` の両方に `partial` が入ります。
+終了コードは、`0` が成功、`1` が指摘ありまたは複数ルート検査で到達失敗あり、`2` が引数・実行環境などのエラー、`3` がエラー未検出のまま検査未完了です。指摘ありかつ未完了なら `1` が優先されます。複数ルートの JSON では、最上位と `summary` の両方に `partial` が入ります。未完了の JSON には `budget-exhausted` や `disabled-trigger-timeout` などの理由が `partialReasons` に入ります。
+
+`check` と `audit` は既定で `*.test.*`、`*.spec.*`、`__tests__/` を除外します。含めるには `--include-tests` を指定します。`check`、`audit`、`compile`、`context`、`typegen` のテーマ探索は、`--theme <path>`、`./theme.css`、対象ディレクトリ（既定では `./src`）配下で `tailwindcss` をインポートする唯一の CSS の順です。候補が複数ある場合は `--theme` で指定してください。
 
 公開エクスポートは `@sakimyto/kiku`（`.`、契約・静的検査・コンパイル・レポート）、`@sakimyto/kiku/ui`（`./ui`、クラスヘルパー）、`@sakimyto/kiku/vite`（`./vite`、Vite 連携）、`@sakimyto/kiku/oracle`（`./oracle`、実行時検査）の 4 つです。
 

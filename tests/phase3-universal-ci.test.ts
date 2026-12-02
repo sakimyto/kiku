@@ -31,7 +31,8 @@ describe("Phase 3: typed kiku(), universal templates, CSS minifier, SARIF, and d
       writeFileSync(
         sampleTs,
         [
-          `import { defineContract, createKiku } from "${join(ROOT, "src", "index.ts")}";`,
+          `import { defineContract } from "${join(ROOT, "src", "types.ts")}";`,
+          `import { createKiku } from "${join(ROOT, "src", "ui.ts")}";`,
           `const contract = defineContract({`,
           `  roles: {`,
           `    button: {`,

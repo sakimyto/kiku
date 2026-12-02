@@ -2,34 +2,22 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  alphaComposite,
-  applyStaticFixes,
-  auditContractMatrix,
-  contrastRatio,
-  createKiku,
-  createKikuUi,
-  createLspStreamParser,
-  emitContractCss,
-  encodeLspMessage,
-  exportDtcgTokens,
-  exportFigmaVariablesJson,
-  generateAccessiblePalette,
-  generateAuditReportHtml,
-  generateContractDts,
-  importDesignTokens,
-  KIKU_PRESETS,
-  oklchToRgba,
-  parseContractBoundary,
-  parseCssColor,
-  relativeLuminance,
-  rgbaToHex,
-  rgbaToOklch,
-  runStaticCheck,
-  solveOklchForContrast,
-  sortKikuClasses,
-  transformSource,
-} from "../src/index.ts";
+import { applyStaticFixes } from "../src/autofix.ts";
+import { alphaComposite, contrastRatio, oklchToRgba, parseCssColor, relativeLuminance, rgbaToOklch } from "../src/color.ts";
+import { emitContractCss, transformSource } from "../src/compiler.ts";
+import { parseContractBoundary } from "../src/contract.ts";
+import { auditContractMatrix } from "../src/doctor.ts";
+import { exportDtcgTokens } from "../src/dtcg.ts";
+import { exportFigmaVariablesJson } from "../src/exporters.ts";
+import { sortKikuClasses } from "../src/format-classes.ts";
+import { importDesignTokens } from "../src/importer.ts";
+import { createLspStreamParser, encodeLspMessage } from "../src/lsp.ts";
+import { generateAccessiblePalette, rgbaToHex, solveOklchForContrast } from "../src/palette.ts";
+import { KIKU_PRESETS } from "../src/presets.ts";
+import { generateAuditReportHtml } from "../src/report-html.ts";
+import { runStaticCheck } from "../src/static-check.ts";
+import { generateContractDts } from "../src/typegen.ts";
+import { createKiku, createKikuUi } from "../src/ui.ts";
 import type { RgbaColor } from "../src/types.ts";
 
 // ---------------------------------------------------------------------------

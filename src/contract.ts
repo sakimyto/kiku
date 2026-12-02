@@ -307,6 +307,8 @@ export interface ThemeCssTokens {
   readonly spacing: Record<string, number>;
   readonly radius: Record<string, number>;
   readonly textSizes: Record<string, number>;
+  readonly textSizeNames: readonly string[];
+  readonly textLineHeights: Record<string, number>;
   readonly detectedDefaultTheme?: "light" | "dark";
 }
 
@@ -333,7 +335,9 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
   const extraThemeColors: Record<string, Record<string, string>> = {};
   const spacing: Record<string, number> = {};
   const radius: Record<string, number> = {};
-  const textSizes: Record<string, number> = {};
+  const textSizes: Record<string, number> = Object.create(null);
+  const textSizeNames = new Set<string>();
+  const textLineHeights: Record<string, number> = Object.create(null);
   const rawVarsByScope: Record<string, Record<string, string>> = {};
 
   const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -370,7 +374,7 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
     scope: string
   ) => {
     rawVarsByScope[scope] ??= {};
-    const varRegex = /--([a-zA-Z0-9_-]+)\s*:\s*([^;]+);/g;
+    const varRegex = /--([a-zA-Z0-9_-]+)\s*:\s*([^;]+)(?:;|$)/g;
     const entries: Array<[string, string]> = [];
     let m: RegExpExecArray | null;
     while ((m = varRegex.exec(block)) !== null) {
@@ -394,9 +398,19 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
       } else if (collectPrimitives && name.startsWith("radius-")) {
         const px = parsePxValue(value);
         if (px !== null) radius[name.slice("radius-".length)] = px;
-      } else if (collectPrimitives && name.startsWith("text-") && !name.includes("--")) {
-        const px = parsePxValue(value);
-        if (px !== null) textSizes[name.slice("text-".length)] = px;
+      } else if (collectPrimitives && name.startsWith("text-")) {
+        const [key, suffix] = name.slice("text-".length).split("--");
+        if (!key) continue;
+        if (suffix === undefined) {
+          textSizeNames.add(key);
+          const px = parsePxValue(value);
+          if (px !== null && Number.isFinite(px)) textSizes[key] = px;
+          else delete textSizes[key];
+        } else if (suffix === "line-height") {
+          const height = Number(value);
+          if (Number.isFinite(height) && height >= 0) textLineHeights[key] = height;
+          else delete textLineHeights[key];
+        }
       }
     }
   };
@@ -455,6 +469,8 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
       spacing,
       radius,
       textSizes,
+      textSizeNames: [...textSizeNames],
+      textLineHeights,
       detectedDefaultTheme: "dark",
     };
   }
@@ -467,6 +483,8 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
     spacing,
     radius,
     textSizes,
+    textSizeNames: [...textSizeNames],
+    textLineHeights,
     detectedDefaultTheme: "light",
   };
 }
@@ -895,39 +913,33 @@ export async function parseContractBoundary(
     "2xl": { fontSizePx: 24, lineHeight: 1.3, isLargeText: true },
   };
 
-  for (const pd of presetDesigns) {
-    for (const [k, v] of Object.entries(pd.typography)) {
-      typeScale[k] = {
-        fontSizePx: v.fontSizePx,
-        lineHeight: v.lineHeight,
-        isLargeText: v.fontSizePx >= 24,
-      };
+  const unresolvedTextSizes = new Set<string>();
+  const addTypography = (typography: DesignMdTokens["typography"]) => {
+    for (const [key, value] of Object.entries(typography)) {
+      typeScale[key] = { ...value, isLargeText: value.fontSizePx >= 24 };
+      unresolvedTextSizes.delete(key);
     }
-  }
-  for (const ptc of presetThemeCssList) {
-    for (const [k, px] of Object.entries(ptc.textSizes)) {
-      typeScale[k] = {
-        fontSizePx: px,
-        lineHeight: 1.4,
-        isLargeText: px >= 24,
-      };
+  };
+  const addThemeTypography = (tokens: ThemeCssTokens) => {
+    for (const key of tokens.textSizeNames) {
+      const px = tokens.textSizes[key];
+      if (px === undefined) {
+        delete typeScale[key];
+        unresolvedTextSizes.add(key);
+      } else {
+        typeScale[key] = {
+          fontSizePx: px,
+          lineHeight: tokens.textLineHeights[key] ?? 1.4,
+          isLargeText: px >= 24,
+        };
+        unresolvedTextSizes.delete(key);
+      }
     }
-  }
-
-  for (const [k, v] of Object.entries(design.typography)) {
-    typeScale[k] = {
-      fontSizePx: v.fontSizePx,
-      lineHeight: v.lineHeight,
-      isLargeText: v.fontSizePx >= 24,
-    };
-  }
-  for (const [k, px] of Object.entries(themeCss.textSizes)) {
-    typeScale[k] = {
-      fontSizePx: px,
-      lineHeight: 1.4,
-      isLargeText: px >= 24,
-    };
-  }
+  };
+  for (const preset of presetDesigns) addTypography(preset.typography);
+  for (const preset of presetThemeCssList) addThemeTypography(preset);
+  addTypography(design.typography);
+  addThemeTypography(themeCss);
 
   const layers: readonly LayerName[] =
     contractInput.layers && contractInput.layers.length > 0
@@ -1015,6 +1027,7 @@ export async function parseContractBoundary(
       space,
       radius,
       typeScale,
+      ...(unresolvedTextSizes.size ? { unresolvedTextSizes: [...unresolvedTextSizes] } : {}),
       contrast: {
         normalTextMin: contractInput.contrast?.normalTextMin ?? 4.5,
         largeTextMin: contractInput.contrast?.largeTextMin ?? 3.0,

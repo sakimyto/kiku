@@ -45,6 +45,8 @@ export interface VisualContract {
       }
     >
   >;
+  /** Font-size utility names without a statically known pixel size. */
+  readonly unresolvedTextSizes?: readonly string[];
   readonly contrast: {
     readonly normalTextMin: number;
     readonly largeTextMin: number;
@@ -331,6 +333,7 @@ export interface KikuOracleReport {
   readonly mode: "route" | "component";
   readonly durationMs: number;
   readonly partial: boolean;
+  readonly partialReasons?: readonly string[];
   readonly summary: {
     readonly passed: boolean;
     readonly errorCount: number;
@@ -362,6 +365,7 @@ export interface MultiRouteVerifyReport {
   readonly baseUrl: string;
   readonly durationMs: number;
   readonly partial: boolean;
+  readonly partialReasons?: readonly string[];
   readonly summary: {
     readonly passed: boolean;
     readonly partial: boolean;

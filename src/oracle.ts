@@ -570,7 +570,7 @@ export class KikuOracleEngine {
     let totalStatesExplored = 0;
     let totalSuppressed = 0;
     let totalSkippedComplexBg = 0;
-    let partial = false;
+    const partialReasons = new Set<string>();
     let observedIgnoreCount = 0;
     let observedAllowOverflowCount = 0;
     const blockedMutationsLog: string[] = [];
@@ -922,7 +922,7 @@ export class KikuOracleEngine {
         const checkedSelectors = new Set<string>();
         for (let i = 0; i < focusCount; i++) {
           if (performance.now() - probeStart > budgetMs) {
-            partial = true;
+            partialReasons.add("budget-exhausted");
             break;
           }
           await page.keyboard.press("Tab");
@@ -962,12 +962,18 @@ export class KikuOracleEngine {
             const matched = document.querySelector(selector)?.getAttribute("data-kiku-wid");
             widgets = widgets.filter(w => w.id === matched);
           }
-          return { url: location.href, widgets, loading: window.__kikuProbe.readLoadState(recovery || widgets.length > 0) };
+          return { url: location.href, documentTimeOrigin: performance.timeOrigin, widgets, loading: window.__kikuProbe.readLoadState(recovery || widgets.length > 0) };
         },
         { recovery, selector: options.targetSelector }
       );
       const initial = await discover(false);
       const widgetUrl = initial.url;
+      const { origin, pathname } = new URL(widgetUrl);
+      const widgetPath = (url: string) => {
+        const current = new URL(url);
+        return current.origin === origin && current.pathname === pathname;
+      };
+      let widgetDocumentTimeOrigin = initial.documentTimeOrigin;
       let widgets = initial.widgets;
       const nextTimer = Math.min(initial.loading.nextStartupTimerMs ?? Infinity, initial.loading.nextRecurringTimerMs ?? Infinity);
       const startupTimerDue = nextTimer < remaining();
@@ -980,10 +986,10 @@ export class KikuOracleEngine {
             original: [], target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, separateVisit: false,
           });
           widgets = startup.widgets;
-          partial ||= startup.incomplete;
+          if (startup.incomplete) partialReasons.add("startup-incomplete");
         } catch (error) {
           if (!(error instanceof Error) || !/navigation|Execution context was destroyed/i.test(error.message)) throw error;
-          partial = true;
+          partialReasons.add("navigation-aborted");
           return;
         }
       }
@@ -997,11 +1003,15 @@ export class KikuOracleEngine {
       await page.emulateMedia({ reducedMotion: "reduce" });
 
       const onWidgetDocument = async (): Promise<boolean> => {
-        if (page.url() !== widgetUrl) return false;
+        if (!widgetPath(page.url())) return false;
         try {
-          return await page.evaluate((url) => location.href === url && Boolean(window.__kikuProbe), widgetUrl);
+          return await page.evaluate(
+            ({ origin, pathname, stamp }) => location.origin === origin && location.pathname === pathname &&
+              performance.timeOrigin === stamp && Boolean(window.__kikuProbe),
+            { origin, pathname, stamp: widgetDocumentTimeOrigin }
+          );
         } catch (error) {
-          if (error instanceof Error && error.message.includes("Execution context was destroyed")) return false;
+          if (error instanceof Error && /navigation|Execution context was destroyed|frame was detached/i.test(error.message)) return false;
           throw error;
         }
       };
@@ -1017,10 +1027,11 @@ export class KikuOracleEngine {
           if (page.url() !== widgetUrl) await page.goto(widgetUrl, load);
           else if (fresh) await page.reload(load);
           else await page.waitForLoadState("domcontentloaded", { timeout });
-          if (page.url() !== widgetUrl) return false;
+          if (!widgetPath(page.url())) return false;
           await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
           restored = await discover(true);
-          if (restored.url !== widgetUrl) return false;
+          if (!widgetPath(restored.url)) return false;
+          widgetDocumentTimeOrigin = restored.documentTimeOrigin;
           restoreCostMs = Math.max(restoreCostMs, performance.now() - started);
           readyDeadline = options.targetSelector ? 0 : Math.min(performance.now() + 600, probeStart + budgetMs);
           return true;
@@ -1035,7 +1046,7 @@ export class KikuOracleEngine {
       const resolveWidget = async (widget: DiscoveredWidgetDto, pass: Pass) => {
         if (!restored) return { target: widget, complete: true };
         if (pass === "render") restored = await discover(true);
-        while (restored.url === widgetUrl) {
+        while (widgetPath(restored.url) && restored.documentTimeOrigin === widgetDocumentTimeOrigin) {
           const match = findRestoredWidget(widget, restored.widgets);
           const remainingMs = readyDeadline - performance.now();
           if (pass === "initial" || match?.complete || remainingMs <= 0) return match;
@@ -1062,7 +1073,7 @@ export class KikuOracleEngine {
       ) => {
         const { record, beforeAction } = observation;
         if (performance.now() - probeStart >= budgetMs) {
-          partial = true;
+          partialReasons.add("budget-exhausted");
           return;
         }
 
@@ -1080,22 +1091,65 @@ export class KikuOracleEngine {
         }
         previousTabGroup = preTabState?.group ?? 0;
 
+        const trigger = page.locator(w.triggerSelector).first();
+        const overlay = w.kind === "dialog" || w.kind === "popover" || w.kind === "menu";
+        const triggerState = () => page.evaluate(sel => {
+          const disabled = !!document.querySelector(sel)?.closest(':disabled, [inert], [aria-disabled="true"]');
+          return { disabled, load: disabled ? window.__kikuProbe.readLoadState() : undefined };
+        }, w.triggerSelector);
+        const hydrating = (load: PageLoadState | undefined) =>
+          !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
+        const before = overlay ? await triggerState() : undefined;
+        const click = () => trigger.click({ timeout: Math.max(1, Math.min(500, remaining())) });
         try {
-          await page.locator(w.triggerSelector).first().click({ timeout: 500 });
-        } catch {
-          if (w.kind === "dialog" && await onWidgetDocument()) {
-            const disabled = await page.evaluate(sel => {
-              const trigger = document.querySelector(sel);
-              return !!trigger?.closest(':disabled, [inert]') ||
-                trigger?.closest('[aria-disabled]')?.getAttribute('aria-disabled') === 'true';
-            }, w.triggerSelector);
-            partial ||= !disabled;
+          await click();
+        } catch (error) {
+          if (!overlay || !(await onWidgetDocument())) return;
+          const after = await triggerState();
+          const disabled = before?.disabled || after.disabled;
+          const pendingHydration = hydrating(before?.load) || hydrating(after.load);
+          if (disabled && error instanceof Error && error.name === "TimeoutError" && remaining() > 0) {
+            // Retry once on this document without consuming a fresh visit budget.
+            try {
+              await click();
+            } catch {
+              if (!(await onWidgetDocument())) return;
+              const latest = await triggerState();
+              if (!latest.disabled || pendingHydration || hydrating(latest.load)) {
+                partialReasons.add("disabled-trigger-timeout");
+              }
+              // A still-disabled control without a startup signal may be intentionally unavailable.
+              return;
+            }
+          } else {
+            if (!after.disabled || pendingHydration) {
+              partialReasons.add(disabled ? "disabled-trigger-timeout" : "trigger-click-failed");
+            }
+            return;
           }
-          return;
         }
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
         totalStatesExplored++;
         if (!(await onWidgetDocument())) return;
+
+        // Inspect the clicked tab's panel before ArrowRight can select a different one.
+        const inspection = (await page.evaluate(
+          ({ sel, adapter, kind, isMobile }) =>
+            window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile),
+          { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile }
+        )) as {
+          open: boolean;
+          findings: RawFinding[];
+          panelSelector: string | null;
+          focusInsidePanel: boolean;
+          focusableCount: number;
+        };
+
+        if (inspection.open) {
+          for (const f of inspection.findings) {
+            record(f, vp.label, statePath);
+          }
+        }
 
         // Tabs keyboard navigation probe
         if (w.kind === "tabs" && preTabState && preTabState.tabCount >= 2 && isPrimary) {
@@ -1116,7 +1170,7 @@ export class KikuOracleEngine {
               await window.__kikuProbe.waitForNewLoad(baseline, maxMs);
               return window.__kikuProbe.getTabSelectionState(selector);
             }, { selector, baseline, maxMs });
-            if (ready.tabCount < 2) { partial = true; return; }
+            if (ready.tabCount < 2) { partialReasons.add("widget-unavailable"); return; }
             responded = ready.selectedSig !== (await pressTabArrow(page, selector)).selectedSig;
           }
           if (!responded) {
@@ -1147,23 +1201,7 @@ export class KikuOracleEngine {
           }
         }
 
-        const inspection = (await page.evaluate(
-          ({ sel, adapter, kind, isMobile }) =>
-            window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile),
-          { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile }
-        )) as {
-          open: boolean;
-          findings: RawFinding[];
-          panelSelector: string | null;
-          focusInsidePanel: boolean;
-          focusableCount: number;
-        };
-
         if (inspection.open) {
-          for (const f of inspection.findings) {
-            record(f, vp.label, statePath);
-          }
-
           // Menu / combobox ArrowDown keyboard probe
           if (w.kind === "menu" && isPrimary) {
             const beforeHighlight = (await page.evaluate(
@@ -1413,12 +1451,12 @@ export class KikuOracleEngine {
         const replay = pass === "replay";
         for (const widget of work) {
           if (performance.now() - probeStart >= budgetMs) {
-            partial = true;
+            partialReasons.add("budget-exhausted");
             break;
           }
           if (replay || !(await onWidgetDocument())) {
             if (!(await restoreWidgetDocument(replay))) {
-              partial = true;
+              partialReasons.add("navigation-aborted");
               break;
             }
             earlierClick = false;
@@ -1446,10 +1484,10 @@ export class KikuOracleEngine {
             }
             if (!match?.target) {
               if (pass === "initial") queueReplay();
-              else partial = true;
+              else partialReasons.add("widget-unavailable");
               continue;
             }
-            if (!match.complete) partial = true;
+            if (!match.complete) partialReasons.add("widget-unavailable");
             await probeWidget(match.target, [], 1, {
               id: widget.id,
               record: (...args) => { pending.push(args); },
@@ -1477,7 +1515,7 @@ export class KikuOracleEngine {
           } else if (!replay && (earlierClick || (action && pending.length))) {
             queueReplay(action);
           } else if (pending.length > 0) {
-            partial = true;
+            partialReasons.add("navigation-aborted");
           }
         }
       };
@@ -1501,7 +1539,7 @@ export class KikuOracleEngine {
       function startCleanObservation() {
         if (observation || !initial.widgets.length) return;
         if (remaining() <= 0) {
-          partial = true;
+          partialReasons.add("budget-exhausted");
           return;
         }
         observation = Promise.allSettled([observeStartup()]);
@@ -1510,7 +1548,7 @@ export class KikuOracleEngine {
         try {
           const observer = await prepareObserver(widgetUrl);
           if (observer.url() !== widgetUrl) {
-            partial = true;
+            partialReasons.add("navigation-aborted");
             return;
           }
           observerPage = observer;
@@ -1519,10 +1557,10 @@ export class KikuOracleEngine {
             original: initial.widgets, target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, separateVisit: true,
           });
           observedLate = startup.widgets;
-          partial ||= startup.incomplete;
+          if (startup.incomplete) partialReasons.add("startup-incomplete");
         } catch (error) {
           if (!(error instanceof Error) || !/Timeout|net::|navigation|Execution context was destroyed|frame was detached/i.test(error.message)) throw error;
-          partial = true;
+          partialReasons.add("startup-incomplete");
         }
       }
 
@@ -1553,7 +1591,7 @@ export class KikuOracleEngine {
           // had more time to initialize, the conflicting result is inconclusive.
           if (observer && original && finished && check.load.gets.some(([url]) => finished.includes(url)) &&
               (remaining() <= 0 || await respondsWithoutOtherInput(observer, widgetUrl, original))) {
-            partial = true;
+            partialReasons.add("startup-incomplete");
             continue;
           }
           addFinding(...args);
@@ -1582,7 +1620,7 @@ export class KikuOracleEngine {
               while (unvisited.size && performance.now() < startupDeadline() && await onWidgetDocument()) {
                 const current = await discover(true);
                 restored = current;
-                if (current.url !== widgetUrl) break;
+                if (!widgetPath(current.url) || current.documentTimeOrigin !== widgetDocumentTimeOrigin) break;
                 const ready = new Set<DiscoveredWidgetDto>();
                 for (const hint of unvisited) {
                   const match = matchLateWidget(hint, current.widgets);
@@ -1603,7 +1641,7 @@ export class KikuOracleEngine {
               if (await onWidgetDocument()) throw error;
             }
           }
-          if (unvisited.size) partial = true;
+          if (unvisited.size) partialReasons.add(remaining() <= 0 ? "budget-exhausted" : "startup-incomplete");
         }
         await confirmTabs();
         if (retry.size) {
@@ -1807,7 +1845,8 @@ export class KikuOracleEngine {
       url: options.url,
       mode,
       durationMs: Number((performance.now() - start).toFixed(2)),
-      partial,
+      partial: partialReasons.size > 0,
+      ...(partialReasons.size ? { partialReasons: [...partialReasons].sort() } : {}),
       summary: {
         passed: errorCount === 0,
         errorCount,
@@ -1887,6 +1926,7 @@ export class KikuOracleEngine {
           mode: options?.mode ?? "route",
           durationMs: Number((performance.now() - routeStart).toFixed(2)),
           partial: true,
+          partialReasons: ["navigation-aborted"],
           summary: {
             passed: false,
             errorCount: 0,
@@ -1908,11 +1948,13 @@ export class KikuOracleEngine {
     }
 
     const partial = entries.some(entry => entry.report.partial);
+    const partialReasons = [...new Set(entries.flatMap(entry => entry.report.partialReasons ?? []))].sort();
     return {
       schemaVersion: "1.0",
       baseUrl,
       durationMs: Number((performance.now() - start).toFixed(2)),
       partial,
+      ...(partialReasons.length ? { partialReasons } : {}),
       summary: {
         partial,
         passed: routesFailed === 0 && totalErrors === 0,

@@ -2,14 +2,21 @@
 // KIKU_SRC points the imports at another tree's src/, so scripts/audit/red-green.ts can run the same
 // properties against the pre-fix tree (must fail) and the current tree (must pass).
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { KikuOracleReport } from "../src/types.ts";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { bugTest, check, control, forAll, mustNotThrow, need, shrinkArray, shrinkString, type Rng } from "../scripts/audit/pbt-harness.ts";
 
 const SRC = resolve(import.meta.dir, process.env.KIKU_SRC ?? "../src");
-const K = (await import(join(SRC, "index.ts"))) as Record<string, unknown>;
+const modules = [
+  "color", "compiler", "contract", "format-classes", "importer", "oracle",
+  "palette", "static-check", "typegen", "ui", "vite-plugin",
+];
+// Historical trees may predate individual internal modules. Leave those exports
+// absent so need() can still identify unsupported cases during red/green runs.
+const moduleFiles = modules.map(name => join(SRC, name + ".ts")).filter(existsSync);
+const K = Object.assign({}, ...await Promise.all(moduleFiles.map(path => import(path)))) as Record<string, unknown>;
 
 type Fn = (...args: any[]) => any;
 const fn = (name: string) => need<Fn>(K, name);

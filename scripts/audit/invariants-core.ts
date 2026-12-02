@@ -8,27 +8,18 @@
 // does not change the exit code.
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import {
-  auditContractMatrix,
-  contrastRatio,
-  diffContracts,
-  emitContractCss,
-  exportCssVariablesOnly,
-  exportDtcgTokens,
-  exportFigmaVariablesJson,
-  exportTailwindV4ThemeCss,
-  generateAccessiblePalette,
-  generateContractDts,
-  importDesignTokens,
-  KIKU_PRESETS,
-  oklchToRgba,
-  parseContractBoundary,
-  parseCssColor,
-  relativeLuminance,
-  rgbaToHex,
-  rgbaToOklch,
-  sortKikuClasses,
-} from "../../src/index.ts";
+import { contrastRatio, oklchToRgba, parseCssColor, relativeLuminance, rgbaToOklch } from "../../src/color.ts";
+import { emitContractCss } from "../../src/compiler.ts";
+import { parseContractBoundary } from "../../src/contract.ts";
+import { diffContracts } from "../../src/contract-diff.ts";
+import { auditContractMatrix } from "../../src/doctor.ts";
+import { exportDtcgTokens } from "../../src/dtcg.ts";
+import { exportCssVariablesOnly, exportFigmaVariablesJson, exportTailwindV4ThemeCss } from "../../src/exporters.ts";
+import { sortKikuClasses } from "../../src/format-classes.ts";
+import { importDesignTokens } from "../../src/importer.ts";
+import { generateAccessiblePalette, rgbaToHex } from "../../src/palette.ts";
+import { KIKU_PRESETS } from "../../src/presets.ts";
+import { generateContractDts } from "../../src/typegen.ts";
 import type { CompiledContract, ContractInput, RgbaColor } from "../../src/types.ts";
 
 const QUICK = process.argv.includes("--quick");

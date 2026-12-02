@@ -384,6 +384,33 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const allEls = opts?.rootSelector ? [root, ...root.querySelectorAll("*")] : Array.from(root.querySelectorAll("*"));
     const textBoxes = [];
     const interactiveSelectors = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="switch"]';
+    const tapTargets = new Map();
+    if (isMobile && !contrastOnly) {
+      const modal = Array.from(document.querySelectorAll('dialog:modal, [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'))
+        .filter(el => isVisible(el) && !el.closest('[inert], [aria-hidden="true"]')).at(-1);
+      // A component-scoped scan still has to account for neighboring targets outside its scope.
+      for (const el of document.querySelectorAll(interactiveSelectors)) {
+        if ((modal && !modal.contains(el)) || el.closest('[inert], :disabled, [aria-disabled="true"]') ||
+            getComputedStyle(el).pointerEvents === "none" || !isVisible(el)) continue;
+        tapTargets.set(el, el.getBoundingClientRect());
+      }
+    }
+    function hasTapClearance(el, rect) {
+      const x = (rect.left + rect.right) / 2;
+      const y = (rect.top + rect.bottom) / 2;
+      for (const [neighbor, box] of tapTargets) {
+        if (neighbor === el || el.contains(neighbor) || neighbor.contains(el)) continue;
+        const dx = Math.max(box.left - x, 0, x - box.right);
+        const dy = Math.max(box.top - y, 0, y - box.bottom);
+        if (dx * dx + dy * dy < 12 * 12) return false;
+        if (box.width < 24 || box.height < 24) {
+          const cx = (box.left + box.right) / 2 - x;
+          const cy = (box.top + box.bottom) / 2 - y;
+          if (cx * cx + cy * cy < 24 * 24) return false;
+        }
+      }
+      return true;
+    }
     const headingSizes = [];
     let maxHeadingEl = null;
     let maxHeadingPx = 0;
@@ -485,20 +512,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (contrastOnly) continue;
 
       // 4. Tap target size (mobile)
-      if (isMobile && el.matches(interactiveSelectors)) {
-        const isInlineProseLink =
-          el.tagName === "A" &&
-          st.display === "inline" &&
-          Boolean(el.closest("p, li, blockquote"));
+      if (tapTargets.has(el)) {
+        const prose = el.tagName === "A" && st.display === "inline" && el.closest("p, li, blockquote");
+        const isInlineProseLink = prose && Array.from(prose.childNodes).some(
+          node => node.nodeType === Node.TEXT_NODE && /[\\p{L}\\p{N}]/u.test(node.textContent ?? "")
+        );
         if (isInlineProseLink) {
           suppressedCount++;
-        } else if (rect.width < 24 || rect.height < 24) {
+        } else if ((rect.width < 24 || rect.height < 24) && !hasTapClearance(el, rect)) {
           findings.push({
             code: "TAP_TARGET_TOO_SMALL",
             severity: "error",
             target: targetMeta(el),
             measured: { width: Math.round(rect.width), height: Math.round(rect.height), minRequired: 24 },
-            cause: "Interactive tap target on mobile is smaller than 24x24px minimum",
+            cause: "Interactive tap target on mobile is smaller than 24x24px and too close to another target",
           });
         } else if (rect.width < 44 || rect.height < 44) {
           findings.push({
@@ -894,16 +921,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       });
     }
 
-    // 2. Viewport clipping (for floating overlays check all 4 edges; for in-flow accordions/<details>, vertical scroll is normal flow so check horizontal edges only)
-    let isTopLayerForClip = false;
-    try {
-      isTopLayerForClip = panel.matches(":popover-open") || panel.matches("dialog:modal");
-    } catch {}
-    const isInFlowDisclosure =
+    // In-flow disclosures and tab panels can extend vertically and scroll beneath a sticky header.
+    const isFloating = (el) => {
+      const position = getComputedStyle(el).position;
+      return position === "fixed" || position === "absolute" ||
+        el.matches(":popover-open, dialog:modal, [role=dialog][aria-modal=true], [role=alertdialog][aria-modal=true]");
+    };
+    let isInFlowDisclosure =
       (panel.tagName === "DETAILS" || kind === "accordion" || Boolean(panel.closest("kiku-accordion"))) &&
-      panelStyle.position !== "fixed" &&
-      panelStyle.position !== "absolute" &&
-      !isTopLayerForClip;
+      !isFloating(panel);
+    if (kind === "tabs" && panel.matches('[role="tabpanel"]')) {
+      isInFlowDisclosure = true;
+      for (let el = panel; el; el = el.parentElement) {
+        if (isFloating(el)) { isInFlowDisclosure = false; break; }
+      }
+    }
     const clippedRight = Math.round(panelRect.right - window.innerWidth);
     const clippedLeft = Math.round(-panelRect.left);
     const clippedBottom = isInFlowDisclosure ? 0 : Math.round(panelRect.bottom - window.innerHeight);
@@ -979,7 +1011,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
 
-    // 4. Overlay occlusion (floating overlays only; in-flow <details>/accordion scrolling beneath a sticky header or fixed banner is normal document flow)
+    // 4. Overlay occlusion (floating overlays only; in-flow panel scrolling beneath a sticky header or fixed banner is normal document flow)
     const inset = Math.min(8, panelRect.width / 4, panelRect.height / 4);
     const samplePoints = isInFlowDisclosure
       ? []

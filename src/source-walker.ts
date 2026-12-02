@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 const SOURCE_FILE = /\.(tsx|jsx|html|htm|astro|svelte|vue)$/i;
 
@@ -25,7 +25,7 @@ export function isSourceDirectory(path: string): boolean {
 /** Follow directory links once per canonical directory, including across content roots. */
 export function collectSources(
   roots: readonly string[],
-  options: { includeDist?: boolean; allowAnyRootFile?: boolean } = {},
+  options: { includeDist?: boolean; allowAnyRootFile?: boolean; excludeTests?: boolean; cssOnly?: boolean } = {},
 ): string[] {
   const files: string[] = [];
   const visitedDirs = new Set<string>();
@@ -34,10 +34,11 @@ export function collectSources(
     try {
       const stat = statSourcePath(path);
       if (stat.isFile()) {
-        if (SOURCE_FILE.test(path) || (root && options.allowAnyRootFile)) files.push(path);
+        if (options.excludeTests && /\.(test|spec)\.[^.]+$/i.test(basename(path))) return;
+        if ((options.cssOnly ? /\.css$/i : SOURCE_FILE).test(path) || (root && options.allowAnyRootFile)) files.push(path);
         return;
       }
-      if (!stat.isDirectory()) return;
+      if (!stat.isDirectory() || (options.excludeTests && basename(path) === "__tests__")) return;
       const canonical = realpathSync(path);
       if (visitedDirs.has(canonical)) return;
       const entries = readdirSync(path);

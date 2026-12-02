@@ -1,36 +1,74 @@
-export * from "./types.ts";
-export * from "./color.ts";
-export * from "./dtcg.ts";
-export * from "./schema.ts";
-export * from "./exporters.ts";
-export * from "./palette.ts";
-export * from "./format-classes.ts";
-export * from "./contract.ts";
-export * from "./template-parser.ts";
-export * from "./compiler.ts";
-export * from "./typegen.ts";
-export * from "./presets.ts";
-export * from "./doctor.ts";
-export * from "./watch.ts";
-export * from "./playground.ts";
-export * from "./vite-plugin.ts";
-export * from "./esbuild-plugin.ts";
-export * from "./postcss-plugin.ts";
-export * from "./next-plugin.ts";
-export * from "./importer.ts";
-export * from "./bundle.ts";
-export * from "./report-html.ts";
-export * from "./lift.ts";
-export * from "./primitives.ts";
-export * from "./elements.ts";
-export * from "./theme.ts";
-export * from "./lsp.ts";
-export * from "./contract-diff.ts";
-export * from "./analyze.ts";
-export * from "./ai-rules.ts";
-export * from "./static-check.ts";
-export * from "./autofix.ts";
-export * from "./formatters.ts";
-export * from "./oracle.ts";
-export * from "./mcp.ts";
-export * from "./ui.ts";
+export { defineContract, INVARIANT_TO_VIOLATIONS, VIOLATION_TO_INVARIANT } from "./types.ts";
+export {
+  parseContractBoundary,
+  formatCompactContract,
+  formatCompactContract as generateCompactContext,
+} from "./contract.ts";
+export { compileSourceFiles, emitContractCss, transformSource } from "./compiler.ts";
+export { auditContractMatrix, runDoctor } from "./doctor.ts";
+export { generateContractDts, generateContractDts as generateContractTypes } from "./typegen.ts";
+export { generateContractJsonSchema } from "./schema.ts";
+export {
+  KIKU_PRESETS,
+  KIKU_PRESETS as CONTRACT_PRESETS,
+  scaffoldProject,
+  scaffoldProject as initProject,
+} from "./presets.ts";
+export { runStaticCheck } from "./static-check.ts";
+export { generateAuditReportHtml } from "./report-html.ts";
+export {
+  formatStaticPretty,
+  formatStaticSarif,
+  formatOraclePretty,
+  formatOracleSarif,
+  formatMultiRoutePretty,
+  formatMultiRouteSarif,
+} from "./formatters.ts";
+export { handleMcpRequest, startMcpStdioServer } from "./mcp.ts";
+export { KIKU_VERSION, KIKU_PACKAGE_NAME } from "./version.ts";
+
+export type {
+  AestheticsContract,
+  AntiHackBaseline,
+  CanonicalState,
+  CompileBackend,
+  CompiledContract,
+  CompoundVariantRule,
+  ContractInput,
+  DomAdapterKind,
+  EmitCssResult,
+  InteractionRole,
+  InteractionSpec,
+  InteractiveTargetEntry,
+  InvariantId,
+  KikuManifest,
+  KikuOracleReport,
+  LayerContract,
+  MotionContract,
+  MotionSpec,
+  MultiRouteVerifyEntry,
+  MultiRouteVerifyReport,
+  NormalizedColor,
+  OracleViolation,
+  ReplacementHint,
+  RgbaColor,
+  RoleRecipe,
+  SafeAnimProp,
+  SlotContract,
+  StaticCheckResult,
+  StaticDiagnostic,
+  StaticDiagnosticCode,
+  ThemeSwitchStrategy,
+  TransformResult,
+  UnknownContrastEntry,
+  ViolationCode,
+  VisualContract,
+} from "./types.ts";
+export type { BoundarySources } from "./contract.ts";
+export type { SourceCompilation } from "./compiler.ts";
+export type { ContractMatrixAudit, DoctorReport, RoleContrastFailure } from "./doctor.ts";
+export type { KikuPresetBundle, KikuPresetName, ScaffoldResult } from "./presets.ts";
+export type { StaticCheckOptions } from "./static-check.ts";
+export type { AuditReportHtmlInput, AuditReportHtmlResult } from "./report-html.ts";
+export type { OutputFormat } from "./formatters.ts";
+export type { McpRequest, McpResponse } from "./mcp.ts";
