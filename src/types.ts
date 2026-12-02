@@ -218,7 +218,14 @@ export interface RoleRecipe {
   readonly ownedProperties: readonly string[];
 }
 
+export interface NativeTheme {
+  readonly tokens: ReadonlyMap<string, { readonly value: string; readonly inline?: boolean }>;
+  readonly variants?: ReadonlyMap<string, string>;
+  readonly safelist?: readonly string[];
+}
+
 export interface CompiledContract {
+  readonly theme?: NativeTheme;
   readonly version: 1;
   readonly contractHash: string;
   readonly visual: VisualContract;

@@ -48,6 +48,7 @@ export type {
   MotionSpec,
   MultiRouteVerifyEntry,
   MultiRouteVerifyReport,
+  NativeTheme,
   NormalizedColor,
   OracleViolation,
   ReplacementHint,

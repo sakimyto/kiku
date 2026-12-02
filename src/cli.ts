@@ -13,7 +13,7 @@ import { generateAiRules, writeAiRulesFiles, type AiRulesTarget } from "./ai-rul
 import { analyzeProject, formatAnalyzePretty } from "./analyze.ts";
 import { applyStaticFixes } from "./autofix.ts";
 import { generateStandaloneBundle } from "./bundle.ts";
-import { compileSourceFiles, emitContractCss, transformSource } from "./compiler.ts";
+import { analyzeNativeReadiness, collectNativeModuleFiles, compileSourceFiles, emitContractCss, parseNativeTheme, transformSource } from "./compiler.ts";
 import { formatCompactContract, parseContractBoundary } from "./contract.ts";
 import { diffContracts, formatContractDiffPretty, loadContractFromPath } from "./contract-diff.ts";
 import { runDoctor } from "./doctor.ts";
@@ -153,10 +153,10 @@ function findThemeCss(args: readonly string[], cwd: string, target?: string): st
 }
 
 async function loadContractFromFlags(
-  args: readonly string[], cwd: string, contractPath = findContractFile(args, cwd), target?: string
+  args: readonly string[], cwd: string, contractPath = findContractFile(args, cwd), target?: string,
+  themeCssPath = findThemeCss(args, cwd, target)
 ) {
   const designMdPath = getFlag(args, "--design") ?? join(cwd, "DESIGN.md");
-  const themeCssPath = findThemeCss(args, cwd, target);
   const tokensJsonPath = getFlag(args, "--tokens") ?? join(cwd, "tokens.json");
   return parseContractBoundary({
     designMdPath,
@@ -185,7 +185,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif]  Check source",
         "  kiku verify <url> [--routes /,/settings] [--budget <ms>] [--report-html path]  Probe live UI states",
         "  kiku audit [target] --url <url> [--include-tests] [--report-html path]  Run static and live checks together",
-        "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties]  Emit contract CSS",
+        "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties] [--audit]  Emit contract CSS or audit native candidates",
         "  kiku typegen [target] [--out path] [--no-jsx]  Generate TypeScript declarations",
         "  kiku context [target] [--format compact|agents|claude|cursor|copilot]  Print contract context",
         "  kiku mcp  Start the JSON-RPC stdio MCP server",
@@ -720,12 +720,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const scope = getFlag(rest, "--scope");
       const watchMode = hasFlag(rest, "--watch");
 
+      const audit = hasFlag(rest, "--audit");
+      if (audit && (backend !== "kiku-native" || watchMode)) {
+        throw new Error("compile --audit requires --backend kiku-native and cannot be used with --watch");
+      }
+      const themePath = findThemeCss(rest, cwd, target);
+
       if (watchMode) {
         const controller = await watchKikuProject({
           targetDir: target,
           cwd,
           designMdPath: getFlag(rest, "--design"),
-          themeCssPath: findThemeCss(rest, cwd, target),
+          themeCssPath: themePath,
           contractPath: getFlag(rest, "--contract"),
           backend,
           outCssPath: outCssPath ?? join(cwd, ".kiku", "kiku.css"),
@@ -749,14 +755,30 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return 0;
       }
 
-      const contract = await loadContractFromFlags(rest, cwd, undefined, target);
+      const boundary = await loadContractFromFlags(rest, cwd, undefined, target, themePath);
+      const theme = backend === "kiku-native" && themePath ? parseNativeTheme(themePath) : undefined;
+      const contract = theme ? { ...boundary, theme } : boundary;
+      const discoverClassHelpers = backend === "kiku-native";
       const files = collectSourceFiles(target);
+      if (discoverClassHelpers && isSourceDirectory(target)) {
+        files.push(...collectNativeModuleFiles(resolve(cwd, target)));
+      }
       const { usedUtilities, usedElements, staticFolds, dynamicLookups, instrumentedElements } =
-        compileSourceFiles(files, contract, { devInstrumentation, cwd });
+        compileSourceFiles(files, contract, { devInstrumentation, cwd, discoverClassHelpers });
+
+      const candidates = [...new Set([...usedUtilities, ...(theme?.safelist ?? [])])];
+      if (audit) {
+        console.log(JSON.stringify({
+          backend, filesTransformed: files.length,
+          nativeReadiness: analyzeNativeReadiness(candidates, contract),
+        }, null, 2));
+        return 0;
+      }
 
       const emitted = emitContractCss(contract, {
         backend,
-        usedUtilities,
+        nativeParity: backend === "kiku-native",
+        usedUtilities: candidates,
         usedElements,
         minify,
         scope,
