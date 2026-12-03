@@ -83,6 +83,11 @@ test("Node loads contracts using JSON imports, CJS, import.meta, createRequire, 
   put("tokens.x.json", '{"canvas":"#111111"}');
   put("tk.json", '{"canvas":"#222222"}');
   put("t.cjs", 'module.exports = { canvas: "#333333" };\n');
+  put("u.js", 'module.exports = { canvas: "#666666" };\n');
+  put("cjs-req-u-ext.cjs", 'module.exports = require("./u.js");\n');
+  put("cjs-req-u-bare.cjs", 'module.exports = require("./u");\n');
+  put("cjs-cycle-a.cjs", 'exports.canvas = "#777777"; require("./cjs-cycle-b.cjs");\n');
+  put("cjs-cycle-b.cjs", 'exports.other = require("./cjs-cycle-a.cjs").canvas;\n');
   mkdirSync(join(dir, "node_modules/esm-only"), { recursive: true });
   put("node_modules/esm-only/package.json", '{"name":"esm-only","type":"module","exports":{".":{"import":"./index.mjs"}}}');
   put("node_modules/esm-only/index.mjs", 'export const canvas = "#444444";\n');
@@ -90,15 +95,29 @@ test("Node loads contracts using JSON imports, CJS, import.meta, createRequire, 
   put("node_modules/dual-pkg/package.json", '{"name":"dual-pkg","exports":{".":{"import":"./esm.mjs","require":"./cjs.cjs"}}}');
   put("node_modules/dual-pkg/esm.mjs", 'export const canvas = "#555555";\n');
   put("node_modules/dual-pkg/cjs.cjs", 'module.exports = { canvas: { notAString: true } };\n');
+  mkdirSync(join(dir, "node_modules/module-field-pkg/esm"), { recursive: true });
+  put("node_modules/module-field-pkg/package.json", '{"name":"module-field-pkg","main":"./cjs.js","module":"./esm/index.js"}');
+  put("node_modules/module-field-pkg/cjs.js", 'exports.canvas = "#888888";\n');
+  put("node_modules/module-field-pkg/esm/index.js", 'export const canvas = "#badbad";\n');
+  mkdirSync(join(dir, "node_modules/dir-main-pkg/lib"), { recursive: true });
+  put("node_modules/dir-main-pkg/package.json", '{"name":"dir-main-pkg","main":"lib"}');
+  put("node_modules/dir-main-pkg/lib/index.js", 'exports.canvas = "#999999";\n');
 
   const cases: Array<[string, string, string]> = [
     ["json-import", 'import t from "./tokens.x.json" with { type: "json" }; export default { surfaces: { canvas: t.canvas } };', "#111111"],
     ["import-meta-url", 'import { readFileSync } from "node:fs"; const t = JSON.parse(readFileSync(new URL("./tk.json", import.meta.url), "utf8")); export default { surfaces: { canvas: t.canvas } };', "#222222"],
     ["import-meta-dirname", 'import { readFileSync } from "node:fs"; const t = JSON.parse(readFileSync(import.meta.dirname + "/tk.json", "utf8")); export default { surfaces: { canvas: t.canvas } };', "#222222"],
-    ["create-require", 'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); const t = req("./t.cjs"); export default { surfaces: { canvas: t.canvas } };', "#333333"],
+    ["create-require-cjs", 'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); const t = req("./t.cjs"); export default { surfaces: { canvas: t.canvas } };', "#333333"],
+    ["create-require-cjs-js", 'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); const t = req("./u.js"); export default { surfaces: { canvas: t.canvas } };', "#666666"],
     ["cjs-import", 'import t from "./t.cjs"; export default { surfaces: { canvas: t.canvas } };', "#333333"],
+    ["cjs-js-import", 'import t from "./u.js"; export default { surfaces: { canvas: t.canvas } };', "#666666"],
+    ["cjs-require-u-js", 'import t from "./cjs-req-u-ext.cjs"; export default { surfaces: { canvas: t.canvas } };', "#666666"],
+    ["cjs-require-u-bare", 'import t from "./cjs-req-u-bare.cjs"; export default { surfaces: { canvas: t.canvas } };', "#666666"],
+    ["cjs-mutual-cycle", 'import t from "./cjs-cycle-a.cjs"; export default { surfaces: { canvas: t.canvas } };', "#777777"],
     ["esm-only-pkg", 'import { canvas } from "esm-only"; export default { surfaces: { canvas } };', "#444444"],
     ["dual-pkg", 'import { canvas } from "dual-pkg"; export default { surfaces: { canvas } };', "#555555"],
+    ["module-field-pkg", 'import { canvas } from "module-field-pkg"; export default { surfaces: { canvas } };', "#888888"],
+    ["dir-main-pkg", 'import { canvas } from "dir-main-pkg"; export default { surfaces: { canvas } };', "#999999"],
   ];
 
   for (const [label, source, expectedHex] of cases) {
@@ -108,4 +127,4 @@ test("Node loads contracts using JSON imports, CJS, import.meta, createRequire, 
     expect(run.status, label).toBe(0);
     expect(run.stdout, label).toContain(expectedHex);
   }
-});
+}, 30_000);

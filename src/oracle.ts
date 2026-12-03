@@ -662,9 +662,12 @@ export class KikuOracleEngine {
     const createPage = async (viewContext: typeof context, vp: { width: number; height: number }, observer: boolean) => {
       const page: Page = await viewContext.newPage();
       let probeBlockingActive = observer || blockMutations === "always";
-      let syntheticWriteBlocked = false;
+      let lastSyntheticBlockTs = -Infinity;
       page.on("pageerror", error => {
-        if (!observer && !syntheticWriteBlocked) pageErrors.add(error.message);
+        if (observer) return;
+        const fromBlocked204 = performance.now() - lastSyntheticBlockTs < 1000
+          && /unexpected end of json input|json\.parse|end of data|unexpected token/i.test(error.message);
+        if (!fromBlocked204) pageErrors.add(error.message);
       });
       await page.setViewportSize({ width: vp.width, height: vp.height });
 
@@ -672,7 +675,7 @@ export class KikuOracleEngine {
         const req = route.request();
         const method = req.method().toUpperCase();
         if (probeBlockingActive && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
-          syntheticWriteBlocked = true;
+          lastSyntheticBlockTs = performance.now();
           blockedMutationsLog.push(`${method} ${req.url()}`);
           await route.fulfill({ status: 204, body: "" });
           return;

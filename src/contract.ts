@@ -656,12 +656,10 @@ function resolveBareSpecifierForDataLoader(spec: string, fromFile: string): stri
             if (subpath in ex) target = pickEsmExportTarget(ex[subpath]);
             else if (subpath === ".") target = pickEsmExportTarget(ex);
           }
-          if (target) return pathToFileURL(resolve(pkgDir, target)).href;
-        }
-        if (subpath === ".") {
-          const mainEntry = pkg.module ?? pkg.main ?? "index.js";
-          const full = resolve(pkgDir, mainEntry);
-          if (existsSync(full)) return pathToFileURL(full).href;
+          if (target) {
+            const full = resolve(pkgDir, target);
+            if (statSync(full, { throwIfNoEntry: false })?.isFile()) return pathToFileURL(full).href;
+          }
         }
       } catch {
         // fall through to createRequire
@@ -673,6 +671,11 @@ function resolveBareSpecifierForDataLoader(spec: string, fromFile: string): stri
   }
   const resolved = nodeModule.createRequire(fromFile).resolve(spec);
   return isAbsolute(resolved) ? pathToFileURL(resolved).href : "node:" + resolved;
+}
+
+function isEsmSource(filePath: string, sourceText: string): boolean {
+  const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.ES2022, false);
+  return ts.isExternalModule(sf);
 }
 
 function findCyclePath(edges: Map<string, Set<string>>, from: string, target: string): string[] | null {
@@ -707,8 +710,10 @@ async function loadContractWithNodeHooks(absPath: string, dependencies: Set<stri
 
   const hook = nodeModule.registerHooks({
     resolve(specifier, context, next) {
+      if (context.conditions?.includes("require")) return next(specifier, context);
       const parentBare = context.parentURL ? stripUrlQuery(context.parentURL) : undefined;
-      if (parentBare && local.has(parentBare) && (specifier.startsWith(".") || isAbsolute(specifier))) {
+      if (parentBare && !parentBare.toLowerCase().endsWith(".cjs") && local.has(parentBare)
+        && (specifier.startsWith(".") || isAbsolute(specifier))) {
         const parentFile = fileURLToPath(parentBare);
         const parentReal = existsSync(parentFile) ? realpathSync(parentFile) : parentFile;
         const dep = resolveLocalModule(resolve(dirname(parentReal), specifier));
@@ -722,28 +727,34 @@ async function loadContractWithNodeHooks(absPath: string, dependencies: Set<stri
         const sourcePath = existsSync(original) && realpathSync(original) === canonical ? original : dep;
         dependencies.add(sourcePath);
 
-        if (canonical === parentReal) {
-          throw new Error(`Cyclic contract import: ${parentReal} -> ${canonical}`);
+        const lowerDep = canonical.toLowerCase();
+        if (!lowerDep.endsWith(".cjs") && !lowerDep.endsWith(".json")) {
+          if (canonical === parentReal) {
+            throw new Error(`Cyclic contract import: ${parentReal} -> ${canonical}`);
+          }
+          const backPath = findCyclePath(edges, canonical, parentReal);
+          if (backPath) {
+            throw new Error(`Cyclic contract import: ${[parentReal, ...backPath].join(" -> ")}`);
+          }
+          let children = edges.get(parentReal);
+          if (!children) {
+            children = new Set();
+            edges.set(parentReal, children);
+          }
+          children.add(canonical);
         }
-        const backPath = findCyclePath(edges, canonical, parentReal);
-        if (backPath) {
-          throw new Error(`Cyclic contract import: ${[parentReal, ...backPath].join(" -> ")}`);
-        }
-        let children = edges.get(parentReal);
-        if (!children) {
-          children = new Set();
-          edges.set(parentReal, children);
-        }
-        children.add(canonical);
 
         const canonicalUrl = pathToFileURL(canonical).href;
-        local.add(canonicalUrl);
-        local.add(pathToFileURL(dep).href);
-        return { url: canonicalUrl + tag, shortCircuit: true };
+        if (!lowerDep.endsWith(".cjs") && !lowerDep.endsWith(".json")) {
+          local.add(canonicalUrl);
+          local.add(pathToFileURL(dep).href);
+        }
+        return { url: lowerDep.endsWith(".cjs") ? canonicalUrl : canonicalUrl + tag, shortCircuit: true };
       }
       return next(specifier, context);
     },
     load(id, context, next) {
+      if (context.format === "commonjs") return next(id, context);
       const bareId = stripUrlQuery(id);
       if (!local.has(bareId)) return next(id, context);
       const lower = bareId.toLowerCase();
@@ -751,6 +762,9 @@ async function loadContractWithNodeHooks(absPath: string, dependencies: Set<stri
       if (!/\.(ts|mts|js|mjs)$/.test(lower)) return next(id, context);
       const filePath = fileURLToPath(bareId);
       const sourceText = readFileSync(filePath, "utf8");
+      if (lower.endsWith(".js") && !isEsmSource(filePath, sourceText)) {
+        return next(id, context);
+      }
       const transpiled = transpileAndCheckContract(sourceText, filePath);
       const rewritten = rewriteDefineContractImports(transpiled, filePath);
       return { format: "module", shortCircuit: true, source: rewritten };
@@ -819,6 +833,8 @@ async function parseContractTsText(
               url = "data:text/javascript;base64," + Buffer.from(`export default ${JSON.stringify(parsed)};\n// ${generation} ${encodeURIComponent(canonical)}`).toString("base64");
               stripAttributes = true;
             } else if (lowerDep.endsWith(".cjs")) {
+              url = pathToFileURL(canonical).href;
+            } else if (lowerDep.endsWith(".js") && !isEsmSource(dep, readFileSync(dep, "utf8"))) {
               url = pathToFileURL(canonical).href;
             } else {
               url = urls.get(canonical) ?? moduleUrl(
