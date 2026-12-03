@@ -14,7 +14,7 @@ import { verifyReferenceKeyboard } from "./keyboard.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
 import { content, esc, renderBody, renderMarkdown, type Content, type Evidence } from "./content.ts";
 import { benchmarks, caseData, invariantData } from "./data.ts";
-import { downloadDir, indexable, label, LAB, OG_NAMES, ORIGIN, registry, REPO, routePath, type PageId, type Route } from "./routes.ts";
+import { downloadDir, headerPages, indexable, label, LAB, OG_NAMES, ORIGIN, registry, REPO, routePath, type PageId, type Route } from "./routes.ts";
 
 const site = import.meta.dir;
 const root = resolve(site, "..");
@@ -112,8 +112,8 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
 <header class="site-header"><div class="shell header-bar">
   <a class="k-nav-link brand" href="${routePath("home", route.lang)}"${route.page === "home" ? ' aria-current="page"' : ""}><svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="2"/><path d="M8 7v10h9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="15" cy="9" r="2" fill="currentColor"/></svg><span>kiku / 規矩</span></a>
   <nav class="nav-scroll" aria-label="${ja ? "主ナビゲーション" : "Main navigation"}">
-    ${indexable.filter((r) => r.lang === route.lang && r.page !== "home").map((r) =>
-      `<a class="k-nav-link" href="${r.path}"${r.page === route.page ? ' aria-current="page"' : ""}>${label(r.page, r.lang)}</a>`).join("\n")}
+    ${headerPages.map((page) =>
+      `<a class="k-nav-link" href="${routePath(page, route.lang)}"${page === route.page ? ' aria-current="page"' : ""}>${label(page, route.lang)}</a>`).join("\n")}
   </nav>
   <div class="header-tools">
     <a class="k-nav-link" href="${ja ? route.alternates.en : route.alternates.ja}" hreflang="${ja ? "en" : "ja"}" lang="${ja ? "en" : "ja"}">${ja ? "EN" : "日本語"}</a>
@@ -128,7 +128,8 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
   </div>
   <div class="cluster">
     <a class="k-nav-link" href="${REPO}">GitHub</a>
-    <a class="k-nav-link" href="${routePath("reference", route.lang)}">${label("reference", route.lang)}</a>
+    ${(["reference", "invariants", "faq"] as const).map((page) =>
+      `<a class="k-nav-link" href="${routePath(page, route.lang)}"${page === route.page ? ' aria-current="page"' : ""}>${label(page, route.lang)}</a>`).join("\n")}
     <a class="k-nav-link" href="${ja ? LAB : "https://sakimyto.com/en/lab/kiku"}">${ja ? "作者のラボ" : "Author’s lab (EN)"}</a>
     ${ja ? "" : `<a class="k-nav-link" href="${LAB}" lang="ja">作者のラボ</a>`}
     <a class="k-nav-link" href="${route.markdown}">Markdown</a>
@@ -301,9 +302,8 @@ export async function buildAndVerifySite(dist = defaultDist) {
     render(indexable.filter((r) => r.page === "report"));
     discovery(write, evidence, date);
     const checks: { theme: "light" | "dark"; path: string; report: KikuOracleReport }[] = [];
-    const targets = indexable.filter((r) => ["studio", "lab", "reference", "report"].includes(r.page));
     for (const theme of ["light", "dark"] as const) {
-      for (const route of [...targets, { page: "reference" as const, path: `/${downloadDir}/patterns.html` }]) {
+      for (const route of [...indexable, { page: "reference" as const, path: `/${downloadDir}/patterns.html` }]) {
         const report = normalize(await engine.verify({ ...options, url: base + route.path + (theme === "dark" ? "?verify-theme=dark" : "") }));
         assertClean(report, `${route.path} (${theme})`, minimum(route.page));
         if (route.page === "reference") await verifyReferenceKeyboard(browser, base + route.path, theme);

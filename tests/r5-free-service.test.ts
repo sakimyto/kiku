@@ -14,6 +14,7 @@ import {
   generateStudioPalette,
   STUDIO_SAMPLES as samples,
 } from "../site/studio-engine.ts";
+import { contrastRatio, parseCssColor } from "../src/color.ts";
 import { parseDtcgTokens } from "../src/dtcg.ts";
 import { parseFigmaVariablesJson } from "../src/exporters.ts";
 import { BUG_MUSEUM } from "../site/bug-museum-data.ts";
@@ -245,8 +246,28 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     const click = (id: string) => page.locator("#" + id).click();
     for (const prefix of ["", "/ja"]) {
       await page.goto(base + prefix + "/studio/");
-      expect(Number(await page.locator("#analysis").getAttribute("data-errors"))).toBeGreaterThan(0);
+      const snippet = page.locator("#snippet");
+      const preview = page.frameLocator("#studio-preview-frame");
+      const nav = page.locator(".nav-scroll");
+      await page.setViewportSize({ width: 1280, height: 800 });
+      for (const theme of ["light", "dark"]) {
+        await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
+        expect(await nav.evaluate(node => [...node.children].every(link => {
+          const bounds = node.getBoundingClientRect();
+          const rect = link.getBoundingClientRect();
+          return rect.left >= bounds.left && rect.right <= bounds.right;
+        }))).toBe(true);
+      }
+      await page.setViewportSize({ width: 375, height: 812 });
+      const panel = preview.locator("section");
+      const startColor = await panel.evaluate(el => getComputedStyle(el).backgroundColor);
+      expect(await panel.evaluate(el => getComputedStyle(el).zIndex)).toBe("50");
+      expect(await page.locator("#findings .finding-item").first().innerText()).toMatch(/ERROR\s+L1:1\s+[A-Z_]+/);
       await click("fix");
+      await preview.locator(".layer-modal").waitFor();
+      expect(await panel.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(startColor);
+      expect(await panel.evaluate(el => getComputedStyle(el).zIndex)).not.toBe("50");
+      expect(await page.locator("#changes output").innerText()).toMatch(prefix ? /エラー [1-9]\d* 件 → 0 件/ : /[1-9]\d* errors → 0 errors/);
       expect(await page.locator("#analysis").getAttribute("data-errors")).toBe("0");
       const code = await page.locator("#snippet").inputValue();
       await click("share");
@@ -254,9 +275,70 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(page.url());
       await page.reload();
       expect(await page.locator("#snippet").inputValue()).toBe(code);
+      const local = "<><nav className={'flex block'}><span>Local preview</span></nav><script>document.body.dataset.executed = 'yes'</script></>";
+      const [chooser] = await Promise.all([page.waitForEvent("filechooser"), click("load-file")]);
+      await chooser.setFiles({ name: "local.tsx", mimeType: "text/plain", buffer: Buffer.from(local) });
+      await preview.getByText("Local preview").waitFor();
+      expect(await snippet.inputValue()).toBe(local);
+      expect(await preview.locator("body").getAttribute("data-executed")).toBeNull();
+      expect(await preview.locator("nav").evaluate(el => getComputedStyle(el).display)).toBe("flex");
+      await click("fix");
+      await preview.locator('nav[class="block"]').waitFor();
+      expect(await preview.locator("nav").evaluate(el => getComputedStyle(el).display)).toBe("block");
+      const fixedLocal = await snippet.inputValue();
+      expect(await page.locator("#studio-preview-frame").getAttribute("sandbox")).toBe("");
+      await page.locator("#snippet-file").setInputFiles({ name: "large.txt", mimeType: "text/plain", buffer: Buffer.alloc(100_001, 65) });
+      expect(await page.locator("#snippet-file-status").innerText()).toContain("100 KB");
+      expect(await snippet.inputValue()).toBe(fixedLocal);
+      await page.locator("#snippet-file").setInputFiles({ name: "bin.png", mimeType: "application/octet-stream", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]) });
+      expect(await page.locator("#snippet-file-status").innerText()).toMatch(/UTF-8/);
+      expect(await snippet.inputValue()).toBe(fixedLocal);
+      await snippet.fill('<template><label htmlFor="name" className="flex">Name<br />Line</label><noscript><style></noscript><img src=x onerror="alert(1)"></template>');
+      await preview.locator('label[for="name"].flex').waitFor();
+      expect(await preview.locator('label[for="name"]').evaluate(el => getComputedStyle(el).display)).toBe("flex");
+      expect(await preview.locator("br").count()).toBe(1);
+      expect(await preview.locator("[onerror], noscript").count()).toBe(0);
+      expect(await preview.locator("style").count()).toBe(1);
+      await click("contrastZIndex");
+      const text = preview.getByText("Account settings");
+      await text.waitFor();
+      const start = await text.evaluate(el => ({ color: getComputedStyle(el).color, layer: getComputedStyle(el).zIndex }));
+      expect(start.layer).toBe("9999");
+      await click("fix");
+      await preview.locator("p.layer-toast").waitFor();
+      const repaired = await text.evaluate(el => ({ color: getComputedStyle(el).color, layer: getComputedStyle(el).zIndex }));
+      expect(repaired.layer).not.toBe(start.layer);
+      expect(repaired.color).not.toBe(start.color);
       await click("studio-tab-1");
       await page.locator("#hex").fill("#764322");
       expect(await page.locator("#palette-status").textContent()).toContain("AA ✓");
+      for (const siteTheme of ["light", "dark"]) {
+        await page.evaluate(theme => document.documentElement.dataset.theme = theme, siteTheme);
+        for (const theme of ["light", "dark"]) {
+          const card = page.locator('[data-palette-theme="' + theme + '"]');
+          const pairs = await card.locator("h3, h4, p, .palette-cta, .palette-accent").evaluateAll(nodes =>
+            nodes.map(node => {
+              const { color, backgroundColor } = getComputedStyle(node);
+              return { text: node.textContent!, color, backgroundColor };
+            }),
+          );
+          expect(pairs).toHaveLength(5);
+          for (const { text, color, backgroundColor } of pairs) {
+            const ratio = contrastRatio(parseCssColor(color).rgba, parseCssColor(backgroundColor).rgba);
+            expect(ratio).toBeGreaterThanOrEqual(4.5);
+            expect(text).toEndWith(ratio.toFixed(2) + ":1 · " + (ratio >= 7 ? "AAA" : "AA"));
+          }
+        }
+      }
+      await click("share-palette");
+      await page.waitForFunction(() => /Copied|コピーしました/.test(document.querySelector("#share-palette")!.textContent!));
+      const paletteUrl = await page.evaluate(() => navigator.clipboard.readText());
+      expect(paletteUrl).toBe(page.url());
+      expect(decodeShareState(new URL(paletteUrl).hash.slice(3))).toEqual({ tab: "palette", brand: "#764322" });
+      await page.reload();
+      expect(page.url()).toBe(paletteUrl);
+      expect(await page.locator("#hex").inputValue()).toBe("#764322");
+      expect(await page.locator("#studio-tab-1").getAttribute("aria-selected")).toBe("true");
       await page.locator("#palette-files select").selectOption("swiftUi");
       expect(await page.locator("#palette-files pre").textContent()).toContain("SwiftUI");
       await click("studio-tab-2");
@@ -270,7 +352,23 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
         expect(await page.locator("#convert-files pre").textContent()).toContain(marker);
       }
       await click("studio-tab-3");
-      expect(await page.locator("#live-bookmarklet").getAttribute("href")).toStartWith("javascript:");
+      await page.locator('#live-bookmarklet[href^="javascript:"]').waitFor();
+      const bookmarklet = page.locator("#live-bookmarklet");
+      expect(await bookmarklet.innerText()).toBe(prefix ? "⋮⋮ kiku ページ実測" : "⋮⋮ kiku Live Audit");
+      expect(await bookmarklet.evaluate(node => getComputedStyle(node).cursor)).toBe("grab");
+      expect(await bookmarklet.getAttribute("draggable")).toBe("true");
+      expect(await page.locator("#console-snippets .tool-row button").count()).toBe(2);
+      expect(await page.locator("#live-demo-frame").isVisible()).toBe(false);
+      await click("audit-sample");
+      const hud = page.frameLocator("#live-demo-frame").locator("#kiku-live-auditor-host");
+      await hud.locator(".ring span").first().waitFor();
+      expect(await hud.locator(".ring span").first().innerText()).toMatch(/^\d+$/);
+      expect(await hud.locator("ol").innerText()).toContain("COMPUTED_CONTRAST_FAIL");
+      await hud.getByRole("button", { name: "Copy AI Fix Prompt" }).click();
+      await hud.getByText(/Copied|Select and copy the text below/).waitFor();
+      const manualPrompt = hud.locator("textarea");
+      if (await manualPrompt.count())
+        expect(await manualPrompt.inputValue()).toContain("COMPUTED_CONTRAST_FAIL");
       expect(await page.locator("#kiku-live-auditor-host").count()).toBe(0);
       await click("live-bookmarklet");
       await page.locator("#kiku-live-auditor-host .card").waitFor({state: "visible"});
@@ -281,6 +379,15 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       await page.keyboard.press("Escape");
       expect(await page.locator("#kiku-live-auditor-host").count()).toBe(0);
       await page.goto(base + prefix + "/lab/");
+      expect(await page.locator("#exhibits button").allTextContents()).toEqual((prefix
+        ? ["はみ出し", "コントラスト", "フォーカス", "タップ領域", "ボタン被り", "横はみ出し", "文字切れ", "無反応", "モーション", "重なり順", "クラス競合", "無効CSS", "色ロール誤用"]
+        : ["Clipping", "Contrast", "Focus", "Tap size", "Overlap", "Overflow", "Text cut", "Dead click", "Motion", "Z-index", "Conflict", "Inert CSS", "Role swap"]
+      ).map((label, i) => String(i + 1).padStart(2, "0") + " " + label));
+      expect(await page.locator("#lab-prompt").evaluate(node =>
+        node.getBoundingClientRect().width < node.parentElement!.getBoundingClientRect().width,
+      )).toBe(true);
+      const studioLink = page.locator("#lab-studio");
+      expect(await studioLink.isVisible()).toBe(false);
       for (const i of [0, 1, 10]) {
         const b = BUG_MUSEUM[i]!;
         await page.locator("#exhibits button").nth(i).click();
@@ -295,6 +402,12 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("#setup-summary").textContent()).toContain("Astro");
       expect(await page.locator("#setup-files").textContent()).toContain(".github/workflows/kiku.yml");
       expect(await page.locator("#setup-files").textContent()).toContain("4321");
+      await studioLink.click();
+      expect(new URL(page.url()).pathname).toBe(prefix + "/studio/");
+      expect(await snippet.inputValue()).toBe(BUG_MUSEUM[10]!.diffBefore);
+      await click("fix");
+      expect(await page.locator("#analysis").getAttribute("data-errors")).toBe("0");
+      expect(await snippet.inputValue()).not.toBe(BUG_MUSEUM[10]!.diffBefore);
     }
     await page.goto(base + "/demo-broken.html");
     await click("open-demo");

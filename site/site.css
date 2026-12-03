@@ -423,7 +423,6 @@ main { overflow-wrap: anywhere; }
   outline: var(--ds-support-borderWidth) solid var(--kiku-ink-primary);
   text-decoration: underline;
 }
-.tool-color { padding: var(--ds-spacing-3); }
 .tool-workspace output { display: block; }
 .tool-workspace table { inline-size: 100%; }
 .setup-file {
@@ -434,3 +433,37 @@ main { overflow-wrap: anywhere; }
 .tool-workspace .tool-editor { min-block-size: var(--ds-support-demoHeight); }
 
 .tool-row :is(#brand, #hex) { inline-size: auto; }
+#snippet-file-status:empty { position: absolute; }
+#changes > output { inline-size: fit-content; }
+
+.finding-item, .palette-canvas {
+  padding: var(--ds-spacing-3);
+  border: var(--ds-support-borderWidth) solid var(--kiku-border-subtle);
+  border-radius: var(--ds-radii-md);
+}
+.finding-item p { color: var(--kiku-ink-secondary); }
+.palette-card {
+  padding: var(--ds-spacing-4);
+  border: var(--ds-support-borderWidth) solid var(--kiku-border-subtle);
+  border-radius: var(--ds-radii-md);
+}
+.palette-accent {
+  display: inline-block;
+  padding: var(--ds-spacing-1) var(--ds-spacing-2);
+  border-radius: var(--ds-radii-full);
+  font-size: var(--ds-type-caption-size);
+}
+.palette-cta {
+  display: inline-block;
+  border: var(--ds-support-borderWidth) solid var(--kiku-border-subtle);
+  font-family: var(--ds-support-sans);
+  padding: var(--ds-spacing-2) var(--ds-spacing-3);
+  border-radius: var(--ds-radii-sm);
+  font-weight: var(--ds-type-heading-fontWeight);
+}
+#live-bookmarklet {
+  cursor: grab;
+  box-shadow: var(--ds-elevation-button);
+}
+#live-bookmarklet:active { cursor: grabbing; }
+#live-demo-frame { block-size: calc(2 * var(--ds-support-demoHeight)); }

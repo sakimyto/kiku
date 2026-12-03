@@ -14,18 +14,24 @@ export function studioPage(t: Translate) {
   const check = `<div class="studio-split"><div class="stack stack-tight">
     ${row(action("brokenModal", t("Broken Modal", "壊れたモーダル")), action("contrastZIndex", t("Contrast & Z-Index", "色と重なり順")), action("conflictingFlex", t("Conflicting Flex", "競合する Flex")))}
     ${editor("snippet", t("HTML or JSX", "HTML または JSX"))}
-    ${row(action("fix", t("Fix all", "一括修正"), true), action("prompt", t("Copy AI prompt", "AI 指示をコピー")), action("share", t("Copy share URL", "共有 URL をコピー")))}
+    <input type="file" id="snippet-file" class="${inputClass}" accept=".html,.htm,.jsx,.tsx,.vue,.svelte,.astro,.txt" hidden>
+    ${row(action("fix", t("Fix all", "一括修正"), true), action("prompt", t("Copy AI prompt", "AI 指示をコピー")), action("share", t("Copy share URL", "共有 URL をコピー")), action("load-file", t("Load file", "ファイルを読み込む")))}
+    <p id="snippet-file-status" aria-live="polite"></p>
+    <h3>${t("Live Preview", "ライブプレビュー")}</h3>
+    <iframe id="studio-preview-frame" sandbox="" title="${t("Live snippet preview", "入力コードのプレビュー")}"></iframe>
     </div><div class="stack stack-tight">${status("analysis")}${slot("findings")}${slot("changes")}</div></div>`;
-  const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`)}
+  const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`, action("share-palette", t("Copy palette URL", "配色 URL をコピー")))}
     ${status("palette-status")}${slot("palette-preview")}${slot("palette-matrix")}${slot("palette-files")}`;
   const convert = `${row(action("cssVars", "CSS Variables"), action("dtcgJson", "W3C DTCG"), action("figmaJson", "Figma Variables"))}
     <label for="format">${t("Source format", "入力形式")}</label><select class="${inputClass}" id="format">${["auto", "css", "dtcg", "figma"].map((v) => `<option value="${v}">${v.toUpperCase()}</option>`).join("")}</select>
     ${editor("tokens", t("Design tokens", "デザイントークン"))}${status("convert-status")}${slot("convert-files")}`;
   const live = `${row(
     action("launch", t("Launch Live Auditor on this page", "このページで検査を起動"), true),
-    '<a class="k-nav-link" href="#live-bookmarklet" draggable="true" id="live-bookmarklet">kiku Live Audit</a>',
+    action("audit-sample", t("Audit broken sample", "壊れたサンプルで試す")),
+    `<a class="${button("secondary")} btn-link" href="#live-bookmarklet" draggable="true" id="live-bookmarklet">${t("⋮⋮ kiku Live Audit", "⋮⋮ kiku ページ実測")}</a>`,
   )}
     <p>${t("Drag kiku Live Audit to your bookmarks to inspect another page. Measurements run entirely in your browser. No page content or findings are sent to a server.", "別のページを調べるには kiku Live Audit をブックマークバーへドラッグしてください。測定はブラウザ内で完結し、ページ内容や結果をサーバーに送りません。")}</p>
+    <iframe id="live-demo-frame" sandbox="allow-scripts" title="${t("Broken modal with Live Auditor", "ページ実測付きの壊れたモーダル")}" hidden></iframe>
     ${slot("console-snippets")}`;
   const entries = [
     [t("Check & Fix", "検査・修正"), check],
@@ -56,7 +62,7 @@ export function labSections(t: Translate) {
     ${slot("exhibits")}<div class="studio-split"><article class="stack stack-tight"><h3 id="exhibit-title"></h3><p id="exhibit-code"></p><p id="why"></p>
     ${row(action("broken", t("Broken", "修正前")), action("fixed", t("Fixed", "修正後")))}
     ${status("metric")}<iframe id="lab-preview-frame" sandbox="allow-scripts" title="${t("Interactive exhibit", "操作できる展示例")}"></iframe></article>
-    <div class="stack stack-tight">${slot("diff")}${action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー"))}</div></div></div>`,
+    <div class="stack stack-tight">${slot("diff")}${row(action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー")), `<a id="lab-studio" class="${button("secondary")} btn-link" hidden>${t("Open in Studio", "スタジオで試す")}</a>`)}</div></div></div>`,
     ],
     [
       t("60-second setup", "60秒で導入設定"),
