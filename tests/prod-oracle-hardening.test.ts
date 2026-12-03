@@ -37,6 +37,13 @@ afterAll(async () => {
 
 const viewports = ["800x600"];
 const css = { viewports, baselineCss: "", candidateCss: "", properties: ["color"] };
+async function expectRejectMessage(promise: Promise<unknown>, expected: string | RegExp) {
+  const err = await promise.then(() => null, (cause: unknown) => cause);
+  expect(err).toBeInstanceOf(Error);
+  const message = (err as Error).message;
+  if (typeof expected === "string") expect(message).toContain(expected);
+  else expect(message).toMatch(expected);
+}
 for (const status of [404, 500]) {
   test(`main document HTTP ${status} blocks verification and parity`, async () => {
     const url = new URL(String(status), server.url).href;
@@ -45,7 +52,7 @@ for (const status of [404, 500]) {
     expect(report.violations[0]).toMatchObject({ severity: "error", code: "HTTP_STATUS_ERROR" });
     expect(formatOraclePretty(report)).toContain(`HTTP ${status}`);
     expect(JSON.parse(formatOracleSarif(report)).runs[0].properties).toMatchObject({ httpStatus: status, finalUrl: url });
-    await expect(compareCssParity({ url, ...css })).rejects.toThrow(`HTTP ${status}`);
+    await expectRejectMessage(compareCssParity({ url, ...css }), `HTTP ${status}`);
   }, 15000);
 }
 
@@ -56,7 +63,7 @@ test("unexpected route redirects are incomplete and CSS comparison requires opt-
   expect(batch.routes[0]?.report).toMatchObject({ httpStatus: 200, finalUrl, partial: true, partialReasons: ["redirected"] });
   expect(batch.routes[1]?.report.partial).toBe(false);
   expect(await engine.verify({ url, allowRedirects: true, viewports })).toMatchObject({ partial: false, finalUrl });
-  await expect(compareCssParity({ url, ...css })).rejects.toThrow(/redirected/);
+  await expectRejectMessage(compareCssParity({ url, ...css }), /redirected/);
   expect((await compareCssParity({ url, allowRedirects: true, ...css })).parityPct).toBe(100);
 }, 15000);
 
@@ -67,7 +74,7 @@ test("client-side SPA redirects (history.replaceState and location.replace) mark
     const report = await engine.verify({ url, viewports });
     expect(report).toMatchObject({ partial: true, finalUrl });
     expect(report.partialReasons).toContain("redirected");
-    await expect(compareCssParity({ url, ...css })).rejects.toThrow(/redirected/);
+    await expectRejectMessage(compareCssParity({ url, ...css }), /redirected/);
   }
 }, 30000);
 

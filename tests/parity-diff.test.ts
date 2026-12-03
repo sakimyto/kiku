@@ -231,10 +231,14 @@ test("B2 regression: CSS transitions sample settled final values, and 0 visible 
   });
 
   // Zero visible elements must throw rather than return vacuous 100%
-  await expect(compareCssParity({
+  // Avoid passing a live Playwright promise directly to expect().rejects in Bun,
+  // which stalls CDP round-trips by ~1s each; await rejection explicitly instead.
+  const zeroVisibleError = await compareCssParity({
     html: '<div id="hidden">Ghost</div>',
     baselineCss: "html { opacity: 0; }",
     candidateCss: "html { opacity: 0; }",
     viewports: ["375x812"],
-  })).rejects.toThrow("0 visible elements");
-}, 45_000);
+  }).then(() => null, (err: unknown) => err);
+  expect(zeroVisibleError).toBeInstanceOf(Error);
+  expect((zeroVisibleError as Error).message).toContain("0 visible elements");
+}, 30_000);
