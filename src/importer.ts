@@ -411,7 +411,7 @@ function parseCssCustomProperties(cssText: string): {
 
   // Read block boundaries outside strings and functions, including nested @media
   // and @keyframes. Only direct declarations belong to the selected theme.
-  type Block = { media?: string; theme?: string };
+  type Block = { media?: string; themes?: string[] };
   const stack: Block[] = [{}];
   let start = 0;
   let parens = 0;
@@ -424,29 +424,38 @@ function parseCssCustomProperties(cssText: string): {
     const statement = clean.slice(start, token.index).trim();
     start = token.index! + 1;
     if (symbol !== "{") {
-      if (current.theme) declaration(statement, current.theme);
+      if (current.themes?.length) {
+        for (const theme of current.themes) declaration(statement, theme);
+      }
       if (symbol === "}" && stack.length > 1) stack.pop();
       continue;
     }
 
     const media = statement.match(/^@media\s*\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$/i)?.[1];
     const block: Block = { media: media ?? current.media };
-    if (/^@theme(?:\s|$)/.test(statement)) block.theme = "__root";
+    if (/^@theme(?:\s|$)/.test(statement)) block.themes = ["__root"];
     else if (statement === ":root") {
-      block.theme = block.media ?? "__root";
+      block.themes = [block.media ?? "__root"];
       if (block.media) hasMediaSwitch = true;
     } else {
-      const data = statement.match(/(?:^|,\s*)(?:html|:root)?\[data-theme\s*=\s*["']?([\w-]+)["']?\](?=\s*(?:,|$))/);
-      const cls = statement.match(/(?:^|,\s*)(?:html|:root)?\.(?:theme-([\w-]+)|(light|dark))(?=\s*(?:,|$))/);
-      block.theme = data?.[1] ?? cls?.[1] ?? cls?.[2];
-      if (data) hasDataThemeSwitch = true;
-      else if (cls) hasClassSwitch = true;
+      const matched: string[] = [];
+      for (const selector of statement.split(",").map(s => s.trim()).filter(Boolean)) {
+        const data = selector.match(/^(?:[a-z][\w-]*|:root)?\[data-theme\s*=\s*["']?([\w-]+)["']?\]$/i);
+        const cls = selector.match(/^(?:[a-z][\w-]*|:root)?\.(?:theme-([\w-]+)|(light|dark))$/i);
+        const theme = data?.[1] ?? cls?.[1] ?? cls?.[2];
+        if (!theme) continue;
+        if (theme in Object.prototype) throw new Error("Invalid CSS theme: " + theme);
+        if (!matched.includes(theme)) matched.push(theme);
+        if (data) hasDataThemeSwitch = true;
+        else if (cls) hasClassSwitch = true;
+      }
+      if (matched.length) block.themes = matched;
     }
-    if (block.theme && block.theme !== "__root") {
-      if (block.theme in Object.prototype) throw new Error("Invalid CSS theme: " + block.theme);
-      themesSet.add(block.theme);
-      if (block.theme === "dark") hasExplicitDarkBlock = true;
-      if (block.theme === "light") hasExplicitLightBlock = true;
+    for (const theme of block.themes ?? []) {
+      if (theme === "__root") continue;
+      themesSet.add(theme);
+      if (theme === "dark") hasExplicitDarkBlock = true;
+      if (theme === "light") hasExplicitLightBlock = true;
     }
     stack.push(block);
   }

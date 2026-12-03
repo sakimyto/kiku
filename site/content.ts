@@ -35,8 +35,8 @@ const grid = (title: string, heads: string[], rows: readonly (readonly (string |
     md: [`**${title}**`, "", `| ${heads.map(pipe).join(" | ")} |`, `| ${heads.map(() => "---").join(" | ")} |`, ...rows.map((r) => `| ${r.map(pipe).join(" | ")} |`)].join("\n") });
 
 export type Evidence = { demo?: KikuOracleReport; report?: MultiRouteVerifyReport; contrast: ReturnType<typeof auditContrast>; invariants: ReturnType<typeof invariantData> };
-const githubInstall = `git clone ${REPO}.git\ncd kiku\nbun install --frozen-lockfile\nbun run build`;
-const quickstart = 'node dist/cli.js check /path/to/your-app/src --format pretty\nbunx playwright-core install chromium\nnode dist/cli.js verify http://localhost:5173 --routes /,/settings --budget 5000';
+const githubInstall = `git clone ${REPO}.git\ncd kiku\nbun install --frozen-lockfile\nbun run build\nKIKU_CLI="$PWD/dist/cli.js"`;
+const quickstart = 'cd /path/to/your-app\nnode "$KIKU_CLI" check src --format pretty\nbunx playwright-core install chromium\nnode "$KIKU_CLI" verify http://localhost:5173 --routes /,/settings --budget 5000';
 
 const comparePair = (
   beforeLabel: string, beforeTitle: string, beforeCode: string, beforeNote: string,

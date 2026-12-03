@@ -34,12 +34,13 @@ jobs:
       - run: bun run site:build
       - name: Verify generated pages and audit evidence
         run: |
-          test -s site/dist/index.html && test -s site/dist/report/audit.html
+          test -s site/dist/index.html && test -s site/dist/report/audit.html && test -s site/dist/.well-known/llms.txt
           node -e 'const assert = require("node:assert/strict"); assert.equal(require("./site/dist/report/check.json").errors, 0); assert.ok(require("./site/dist/report/verify.json").routes.length)'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: verified-site
           path: site/dist/
+          include-hidden-files: true
           if-no-files-found: error
 
   deploy:

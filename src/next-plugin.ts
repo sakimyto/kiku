@@ -35,9 +35,12 @@ export async function prepareKikuNextAssets(
   options: KikuNextOptions = {}
 ): Promise<KikuNextPrepareResult> {
   const rootDir = resolve(options.rootDir ?? process.cwd());
-  const contentDir = resolve(options.contentDir ?? rootDir);
-  const outCssPath = resolve(options.outCssPath ?? join(rootDir, ".kiku", "kiku.css"));
-  const outDtsPath = resolve(options.outDtsPath ?? join(rootDir, ".kiku", "kiku.d.ts"));
+  const contentDir = options.contentDir ? resolve(rootDir, options.contentDir) : rootDir;
+  if (options.contentDir && !existsSync(contentDir)) {
+    throw new Error(`kiku: contentDir does not exist: ${contentDir}`);
+  }
+  const outCssPath = resolve(rootDir, options.outCssPath ?? join(".kiku", "kiku.css"));
+  const outDtsPath = resolve(rootDir, options.outDtsPath ?? join(".kiku", "kiku.d.ts"));
   const native = (options.backend ?? "kiku-native") === "kiku-native";
   const sources = resolveProjectSources({ cwd: rootDir, explicit: options });
   const conventionalTheme = join(rootDir, "src", "theme.css");

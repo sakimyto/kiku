@@ -35,13 +35,24 @@ function npmCli() {
   throw new Error("Cannot locate npm-cli.js");
 }
 
+function matchesPackageVersion(cliPath) {
+  const pkgFile = join(dirname(dirname(cliPath)), "package.json");
+  if (!existsSync(pkgFile)) return false;
+  try {
+    const meta = JSON.parse(readFileSync(pkgFile, "utf8"));
+    return meta.name === pkg.name && meta.version === pkg.version;
+  } catch {
+    return false;
+  }
+}
+
 function resolveCli(needBrowser) {
   const localPkg = join(cwd, "package.json");
   const candidates = [join(root, "dist/cli.js"), join(cwd, "node_modules/@sakimyto/kiku/dist/cli.js")];
   if (existsSync(localPkg) && JSON.parse(readFileSync(localPkg, "utf8")).name === pkg.name) {
     candidates.unshift(join(cwd, "dist/cli.js"));
   }
-  const existing = candidates.find(cli => existsSync(cli) && (!needBrowser || playwright(cli)));
+  const existing = candidates.find(cli => existsSync(cli) && matchesPackageVersion(cli) && (!needBrowser || playwright(cli)));
   if (existing) return existing;
 
   // Ask npm exec to provision the tagged version. Only fixed commands and package

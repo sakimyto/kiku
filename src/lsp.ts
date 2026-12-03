@@ -3,6 +3,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { contrastRatio } from "./color.ts";
 import { resolveProjectSources } from "./project-sources.ts";
+import { canonicalPath } from "./source-walker.ts";
 import { getContractDependencies, parseContractBoundary, readCssWithLocalImports } from "./contract.ts";
 import { formatSourceClasses } from "./format-classes.ts";
 import { runStaticCheck } from "./static-check.ts";
@@ -259,7 +260,11 @@ export class KikuLspSession {
   private sourcesKey = "";
 
   isContractInput(path: string): boolean {
-    return CONTRACT_FILENAMES.has(basename(path)) || this.dependencies.has(path);
+    const resolved = resolve(path);
+    const canonical = canonicalPath(resolved);
+    return CONTRACT_FILENAMES.has(basename(resolved)) ||
+      this.dependencies.has(resolved) ||
+      this.dependencies.has(canonical);
   }
 
   async ensureContract(): Promise<CompiledContract> {
@@ -272,10 +277,15 @@ export class KikuLspSession {
         this.signature === dependencySignature(this.dependencies)) return this.cachedContract;
 
     const loaded = await parseContractBoundary(sources);
-    const dependencies = new Set(Object.values(sources).filter((p): p is string => !!p));
-    if (sources.themeCssPath) readCssWithLocalImports(sources.themeCssPath, undefined, dependencies);
+    const rawDeps = new Set(Object.values(sources).filter((p): p is string => !!p));
+    if (sources.themeCssPath) readCssWithLocalImports(sources.themeCssPath, undefined, rawDeps);
     if (sources.contractPath) {
-      for (const path of getContractDependencies(sources.contractPath)) dependencies.add(path);
+      for (const path of getContractDependencies(sources.contractPath)) rawDeps.add(path);
+    }
+    const dependencies = new Set<string>();
+    for (const dep of rawDeps) {
+      dependencies.add(dep);
+      dependencies.add(canonicalPath(dep));
     }
     this.dependencies = dependencies;
     this.sourcesKey = key;

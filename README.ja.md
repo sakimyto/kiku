@@ -8,14 +8,16 @@ Tailwind や既存のコンポーネントはそのまま。ソース上の不�
 
 ## 既存アプリで試す
 
-GitHub から kiku を取得して Bun でビルドします。kiku ディレクトリから、自分のアプリのソースを指定して実行してください。
+GitHub から kiku を取得して Bun でビルドし、対象アプリのルートディレクトリからビルド済み CLI を実行してください（アプリの `kiku.contract.*`・`theme.css`・`tsconfig.json` を自動で読み込みます）。
 
 ```sh
 git clone https://github.com/sakimyto/kiku.git
 cd kiku
 bun install --frozen-lockfile
 bun run build
-node dist/cli.js check /path/to/your-app/src --format pretty
+KIKU_CLI="$PWD/dist/cli.js"
+cd /path/to/your-app
+node "$KIKU_CLI" check src --format pretty
 ```
 
 契約がなければ、競合するユーティリティや効果のない CSS などに絞って報告します。作業ディレクトリに `kiku.contract.ts` または `kiku.contract.json` を置くか、`--contract` や `--strict-policy` を指定すると、状態スタイルや生の z-index も検査します。
@@ -24,7 +26,7 @@ node dist/cli.js check /path/to/your-app/src --format pretty
 
 ```sh
 bunx playwright-core install chromium
-node dist/cli.js verify http://localhost:5173 --routes /,/settings --budget 3000 --report-html .kiku/verify.html
+node "$KIKU_CLI" verify http://localhost:5173 --routes /,/settings --budget 3000 --report-html .kiku/verify.html
 ```
 
 `--budget <ms>` は 1 ルートあたりの検査予算です。出力は JSON が既定で、端末向けの `--format pretty` とコードスキャン向けの `--format sarif` も使えます。操作可能な要素を実際に動かし、フォーカス、はみ出し、コントラスト、タップ領域などを測ります。

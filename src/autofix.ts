@@ -86,6 +86,20 @@ export function applyStaticFixes(options: {
     const lines = original.split(/(\r?\n)/);
     let modifiedFile = false;
 
+    // Group CONFLICTING_UTILITY diagnostics on the same element & property so 3+ conflicting
+    // utilities (e.g. "flex block grid") converge in a single pass, keeping only the last winner.
+    const conflictDrops = new Map<string, string[]>();
+    for (const d of diags) {
+      if (d.code !== "CONFLICTING_UTILITY") continue;
+      const prop = typeof d.context?.["property"] === "string" ? d.context["property"] : "";
+      const key = `${d.line}:${d.col}:${prop}`;
+      const chain = conflictDrops.get(key) ?? [];
+      for (const tok of [d.context?.["first"], d.context?.["second"]]) {
+        if (typeof tok === "string" && !chain.includes(tok)) chain.push(tok);
+      }
+      conflictDrops.set(key, chain);
+    }
+
     const sortedDiags = [...diags].sort((a, b) => a.line - b.line || b.col - a.col);
     for (const d of sortedDiags) {
       const idx = (d.line - 1) * 2;
@@ -122,27 +136,31 @@ export function applyStaticFixes(options: {
         if (replacement) {
           if (currentInkToken && lineAfter.includes(currentInkToken)) {
             lineAfter = lineAfter.replace(
-              new RegExp(`(?<![\\w-])${escapeRegExp(currentInkToken)}(?![\\w-])`),
+              new RegExp(`(?<=["'\\s])${escapeRegExp(currentInkToken)}(?=["'\\s])`),
               replacement
             );
           } else if (!currentInkToken) {
-            lineAfter = lineAfter.replace(/(?<![\w-])text-ink-[a-z0-9-]+(?![\w-])/, replacement);
+            lineAfter = lineAfter.replace(/(?<=["'\s])text-ink-[a-z0-9-]+(?=["'\s])/, replacement);
           }
         }
       } else if (d.code === "RAW_ZINDEX_FORBIDDEN") {
         const m = d.message.match(/Raw z-index "([^"]+)"/);
         const rawTok = m?.[1];
-        if (rawTok && lineAfter.includes(rawTok)) {
+        if (rawTok) {
           const layerToken = mapRawZIndexToLayer(rawTok, options.contract.layers.order);
           lineAfter = lineAfter.replace(
-            new RegExp(`(?<![\\w-])${escapeRegExp(rawTok)}(?![\\w-])`),
+            new RegExp(`(?<=["'\\s])${escapeRegExp(rawTok)}(?=["'\\s])`),
             layerToken
           );
         }
       } else if (d.code === "CONFLICTING_UTILITY") {
-        const firstTok = d.context?.["first"];
-        if (typeof firstTok === "string") {
-          const escaped = escapeRegExp(firstTok);
+        const prop = typeof d.context?.["property"] === "string" ? d.context["property"] : "";
+        const chain = conflictDrops.get(`${d.line}:${d.col}:${prop}`);
+        const losers = chain && chain.length > 1
+          ? chain.slice(0, -1)
+          : typeof d.context?.["first"] === "string" ? [d.context["first"]] : [];
+        for (const toRemove of losers) {
+          const escaped = escapeRegExp(toRemove);
           const pat = new RegExp(`(?:(?<=["'\\s])${escaped}\\s+|\\s+${escaped}(?=["'\\s]))`);
           if (pat.test(lineAfter)) {
             lineAfter = lineAfter.replace(pat, "");

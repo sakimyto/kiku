@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { resolveProjectSources } from "./project-sources.ts";
 import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import { dirname, join, resolve } from "node:path";
 import { collectNativeModuleFiles, compileSourceFiles, emitContractCss, parseNativeTheme, transformSource } from "./compiler.ts";
-import { parseContractBoundary } from "./contract.ts";
+import { getContractDependencies, parseContractBoundary, readCssWithLocalImports } from "./contract.ts";
 import type { CompileBackend, CompiledContract } from "./types.ts";
 
 export const KIKU_ESBUILD_VIRTUAL_CSS_ID = "virtual:kiku.css";
@@ -57,15 +57,35 @@ export function kikuEsbuildPlugin(
 ): EsbuildPluginLike {
   const rootDir = resolve(options.rootDir ?? process.cwd());
   let cachedContract: CompiledContract | null = null;
+  let cachedSourcesKey = "";
+  let cachedDepSig = "";
+  let trackedDeps = new Set<string>();
   const native = (options.backend ?? "kiku-native") === "kiku-native";
   const loadedFiles = new Set<string>();
 
+  const depSignature = (deps: ReadonlySet<string>): string =>
+    [...deps].sort().map(p => {
+      const st = statSync(p, { throwIfNoEntry: false });
+      return `${p}:${st ? `${st.mtimeMs}:${st.size}` : "missing"}`;
+    }).join("|");
+
   const ensureContract = async (): Promise<CompiledContract> => {
-    if (cachedContract) return cachedContract;
     const sources = resolveProjectSources({ cwd: rootDir, explicit: options });
     const conventionalTheme = join(rootDir, "src", "theme.css");
     if (!sources.themeCssPath && existsSync(conventionalTheme)) sources.themeCssPath = conventionalTheme;
+    const sourcesKey = JSON.stringify(sources);
+    if (cachedContract && cachedSourcesKey === sourcesKey && cachedDepSig === depSignature(trackedDeps)) {
+      return cachedContract;
+    }
     const boundary = await parseContractBoundary(sources);
+    const deps = new Set(Object.values(sources).filter((p): p is string => !!p));
+    if (sources.themeCssPath) readCssWithLocalImports(sources.themeCssPath, undefined, deps);
+    if (sources.contractPath) {
+      for (const dep of getContractDependencies(sources.contractPath)) deps.add(dep);
+    }
+    trackedDeps = deps;
+    cachedSourcesKey = sourcesKey;
+    cachedDepSig = depSignature(deps);
     cachedContract = native && sources.themeCssPath
       ? { ...boundary, theme: parseNativeTheme(sources.themeCssPath) } : boundary;
     return cachedContract;
@@ -75,7 +95,13 @@ export function kikuEsbuildPlugin(
     const contract = await ensureContract();
     const files = new Set([...loadedFiles].filter(path => existsSync(path)));
     if (native || !files.size || options.content) {
-      const roots = options.content?.length ? options.content : [rootDir];
+      const roots = options.content?.length
+        ? options.content.map(entry => {
+            const resolved = resolve(rootDir, entry);
+            if (!existsSync(resolved)) throw new Error(`kiku: content path does not exist: ${resolved}`);
+            return resolved;
+          })
+        : [rootDir];
       const src = join(rootDir, "src");
       const moduleRoots = !options.content?.length && isSourceDirectory(src) ? [src] : roots;
       for (const file of collectSources(roots, { excludeTests: native, allowAnyRootFile: native })) files.add(file);

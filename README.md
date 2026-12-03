@@ -8,14 +8,16 @@ Keep your Tailwind classes and components. Use `kiku check` to catch source-leve
 
 ## Try it on an existing app
 
-Build kiku from its GitHub checkout with Bun. From the kiku directory, point the check at your app’s source.
+Build kiku from its GitHub checkout with Bun, then run the built CLI from your app's root directory so it automatically discovers your app's `kiku.contract.*`, `theme.css`, and `tsconfig.json`.
 
 ```sh
 git clone https://github.com/sakimyto/kiku.git
 cd kiku
 bun install --frozen-lockfile
 bun run build
-node dist/cli.js check /path/to/your-app/src --format pretty
+KIKU_CLI="$PWD/dist/cli.js"
+cd /path/to/your-app
+node "$KIKU_CLI" check src --format pretty
 ```
 
 Without a `kiku.contract.ts` or `kiku.contract.json`, `check` reports bugs such as conflicting utilities and inert CSS. It does not require style states or ban raw z-index values unless you load a contract or opt in with `--strict-policy`.
@@ -24,7 +26,7 @@ For live checks, install Chromium and point kiku at an already running app you c
 
 ```sh
 bunx playwright-core install chromium
-node dist/cli.js verify http://localhost:5173 --routes /,/settings --budget 3000 --report-html .kiku/verify.html
+node "$KIKU_CLI" verify http://localhost:5173 --routes /,/settings --budget 3000 --report-html .kiku/verify.html
 ```
 
 The oracle probes recognized UI states and measures outcomes such as keyboard focus, clipping, contrast and touch target size. The budget is in milliseconds per route. Use JSON (default) for automation, `--format pretty` for a terminal, or `--format sarif` for code scanning.

@@ -106,4 +106,6 @@ test("action and workflows pin dependencies and limit input and permission scope
   for (const key of Object.keys(action.inputs)) {
     expect(env["INPUT_" + key.toUpperCase().replaceAll("-", "_")]).toBe("${{ inputs." + key + " }}");
   }
+  const uploadStep = site.jobs["verify-site"]!.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")) as { with?: Record<string, unknown> } | undefined;
+  expect(uploadStep?.with?.["include-hidden-files"]).toBe(true);
 });

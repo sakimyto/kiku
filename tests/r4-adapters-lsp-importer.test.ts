@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyStaticFixes } from "../src/autofix.ts";
 import { parseContractBoundary } from "../src/contract.ts";
-import { kikuEsbuildPlugin, type EsbuildOnLoadArgsLike, type KikuEsbuildPluginOptions } from "../src/esbuild-plugin.ts";
+import { KIKU_ESBUILD_VIRTUAL_CSS_ID, kikuEsbuildPlugin, type EsbuildOnLoadArgsLike, type KikuEsbuildPluginOptions } from "../src/esbuild-plugin.ts";
 import { importDesignTokens } from "../src/importer.ts";
 import { createLspStreamParser, encodeLspMessage, filePathToLspUri, handleLspMessage, KikuLspSession, type LspMessage } from "../src/lsp.ts";
 import { prepareKikuNextAssets } from "../src/next-plugin.ts";
@@ -151,6 +151,20 @@ test("CSS imports preserve multiline declarations, ignore comments and resolve f
   expect(result.compiled.visual.space.wide).toBe(32);
   const selectorFirst = await importDesignTokens({ content: '[data-theme="dark"] { --color-surface-card: #345; }' });
   expect(selectorFirst.compiled.visual.surfaces.card?.dark?.raw).toBe("#345");
+  const multi = await importDesignTokens({
+    content: [
+      ':root { --color-surface-card: #ffffff; }',
+      'body[data-theme="dark"] { --color-surface-card: #000000; }',
+      '[data-theme="dark"], [data-theme="sepia"] { --color-surface-panel: #abcdef; }',
+      'html.dark, html.light { --color-ink-accent: #123456; }',
+    ].join("\n"),
+  });
+  expect(multi.compiled.visual.surfaces.card?.light?.raw).toBe("#ffffff");
+  expect(multi.compiled.visual.surfaces.card?.dark?.raw).toBe("#000000");
+  expect(multi.compiled.visual.surfaces.panel?.dark?.raw).toBe("#abcdef");
+  expect(multi.compiled.visual.surfaces.panel?.sepia?.raw).toBe("#abcdef");
+  expect(multi.compiled.visual.inks.accent?.dark?.raw).toBe("#123456");
+  expect(multi.compiled.visual.inks.accent?.light?.raw).toBe("#123456");
 });
 
 test("autofix scopes same-line fixes to the reported element and preserves CRLF and escaped targets", async () => {
@@ -158,16 +172,66 @@ test("autofix scopes same-line fixes to the reported element and preserves CRLF 
   mkdirSync(cwd);
   const outside = join(dir, "outside.html");
   const inside = join(cwd, "page.html");
-  const source = '<main>\r\n<div title="z-20"></div><b title="z-20" class="z-20"></b><i class="z-30"></i>\r\n</main>\r\n';
+  const source = '<main>\r\n<div title="z-20"></div><b title="z-20" class="[--stack:z-20] z-20"></b><i class="z-30"></i><span class="flex block grid"></span>\r\n</main>\r\n';
   writeFileSync(outside, source);
   writeFileSync(inside, source);
   symlinkSync(dir, join(cwd, "linked"), "junction");
   const files = [inside, join(cwd, "linked/outside.html")];
   const contract = await parseContractBoundary({});
-  const { diagnostics } = runStaticCheck({ cwd, contract, files });
-  const result = applyStaticFixes({ cwd, files, diagnostics, contract, write: true });
+  const firstCheck = runStaticCheck({ cwd, contract, files });
+  const result = applyStaticFixes({ cwd, files, diagnostics: firstCheck.diagnostics, contract, write: true });
   expect(result.filesModified).toBe(1);
-  expect(result.fixesApplied).toBe(2);
   expect(readFileSync(outside, "utf8")).toBe(source);
-  expect(readFileSync(inside, "utf8")).toBe(source.replace('class="z-20"', 'class="layer-sticky"').replace('class="z-30"', 'class="layer-popover"'));
+  const rewritten = readFileSync(inside, "utf8");
+  expect(rewritten).toContain('class="[--stack:z-20] layer-sticky"');
+  expect(rewritten).toContain('class="layer-popover"');
+  expect(rewritten).toContain('class="grid"');
+  // Second round must be a no-op (strict idempotence even for 3-way conflicts).
+  const secondCheck = runStaticCheck({ cwd, contract, files: [inside] });
+  const secondFix = applyStaticFixes({ cwd, files: [inside], diagnostics: secondCheck.diagnostics, contract, write: false });
+  expect(secondFix.fixesApplied).toBe(0);
+});
+
+test("adapters resolve relative content paths from rootDir, reject missing content paths, and esbuild refreshes edited themes", async () => {
+  const app = join(dir, "child-app");
+  mkdirSync(join(app, "src"), { recursive: true });
+  writeFileSync(join(app, "theme.css"), "@theme { --spacing-special: 3vw; }");
+  writeFileSync(join(app, "src/App.tsx"), 'export const App = () => <div className="mt-24 p-special" />;');
+
+  const esbuildPlugin = kikuEsbuildPlugin({ rootDir: app, content: ["src"], backend: "kiku-native" });
+  let virtualLoader: ((args: { path: string; namespace?: string }) => Promise<{ contents: string }>) | undefined;
+  await esbuildPlugin.setup({
+    onResolve() {},
+    onLoad(opts, cb) { if (opts.namespace === "kiku-css") virtualLoader = cb as typeof virtualLoader; },
+  });
+  const firstCss = (await virtualLoader!({ path: KIKU_ESBUILD_VIRTUAL_CSS_ID, namespace: "kiku-css" })).contents;
+  expect(firstCss).toContain(".mt-24 {");
+  expect(firstCss).toContain("3vw");
+
+  // Editing theme.css must invalidate the cached contract on the same plugin instance.
+  await Bun.sleep(15);
+  writeFileSync(join(app, "theme.css"), "@theme { --spacing-special: 5vw; }");
+  const secondCss = (await virtualLoader!({ path: KIKU_ESBUILD_VIRTUAL_CSS_ID, namespace: "kiku-css" })).contents;
+  expect(secondCss).toContain("5vw");
+  expect(secondCss).not.toContain("3vw");
+
+  const nextRes = await prepareKikuNextAssets({ rootDir: app, contentDir: "src", backend: "kiku-native" });
+  expect(readFileSync(nextRes.cssPath, "utf8")).toContain(".mt-24 {");
+  const postcssRes = await processCssWithKiku("@kiku;", { rootDir: app, content: ["src"], backend: "kiku-native" });
+  expect(postcssRes.css).toContain(".mt-24 {");
+
+  await expect(prepareKikuNextAssets({ rootDir: app, contentDir: "missing-src" })).rejects.toThrow("contentDir does not exist");
+  await expect(processCssWithKiku("@kiku;", { rootDir: app, content: ["missing-src"] })).rejects.toThrow("content path does not exist");
+});
+
+test("LSP matches symlinked transitive contract dependencies on save", async () => {
+  const realApp = join(dir, "real-lsp");
+  const aliasApp = join(dir, "alias-lsp");
+  mkdirSync(realApp, { recursive: true });
+  symlinkSync(realApp, aliasApp, "junction");
+  writeFileSync(join(realApp, "palette.ts"), 'export const ink = "#777777";');
+  writeFileSync(join(realApp, "kiku.contract.ts"), 'import { ink } from "./palette"; export default { surfaces: { canvas: "#ffffff" }, inks: { muted: ink } };');
+  const session = new KikuLspSession({ cwd: realApp });
+  await session.ensureContract();
+  expect(session.isContractInput(join(aliasApp, "palette.ts"))).toBe(true);
 });

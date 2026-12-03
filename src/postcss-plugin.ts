@@ -39,7 +39,13 @@ export async function processCssWithKiku(
   const boundary = await parseContractBoundary(sources);
   const contract = native && sources.themeCssPath
     ? { ...boundary, theme: parseNativeTheme(sources.themeCssPath) } : boundary;
-  const roots = options.content?.length ? options.content : [rootDir];
+  const roots = options.content?.length
+    ? options.content.map(entry => {
+        const resolved = resolve(rootDir, entry);
+        if (!existsSync(resolved)) throw new Error(`kiku: content path does not exist: ${resolved}`);
+        return resolved;
+      })
+    : [rootDir];
   const src = join(rootDir, "src");
   const moduleRoots = !options.content?.length && isSourceDirectory(src) ? [src] : roots;
   const files = collectSources(roots, { excludeTests: native, allowAnyRootFile: native });
