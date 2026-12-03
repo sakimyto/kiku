@@ -557,6 +557,9 @@ export class KikuOracleEngine {
     }
 
     const browser = await this.ensureBrowser(options.browser);
+    const activeBrowser = browser.browserType().name();
+    // macOS WebKit requires Alt+Tab to move keyboard focus across buttons and links.
+    const tabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
     const probeStart = performance.now();
     const contextOptions = {
       storageState:
@@ -926,7 +929,7 @@ export class KikuOracleEngine {
             partialReasons.add("budget-exhausted");
             break;
           }
-          await page.keyboard.press("Tab");
+          await page.keyboard.press(tabKey);
           const after = (await page.evaluate(() =>
             window.__kikuProbe.captureActiveFocusVisual()
           )) as { selector: string; meta: RawFinding["target"]; unchanged: boolean } | null;
@@ -1101,7 +1104,24 @@ export class KikuOracleEngine {
         const hydrating = (load: PageLoadState | undefined) =>
           !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
         const before = overlay ? await triggerState() : undefined;
-        const click = () => trigger.click({ timeout: Math.max(1, Math.min(500, remaining())) });
+        const click = async () => {
+          if (activeBrowser === "webkit" && overlay) {
+            // macOS WebKit blurs native buttons/links on mousedown, hiding Escape focus restoration; activate via keyboard instead.
+            const focusedTrigger = await page.evaluate(sel => {
+              const el = document.querySelector(sel);
+              if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return false;
+              const isNativeClickable = el.tagName === "BUTTON" || el.tagName === "A" || el.tagName === "SUMMARY" || el.tagName === "INPUT";
+              if (!isNativeClickable) return false;
+              el.focus();
+              return document.activeElement === el;
+            }, w.triggerSelector);
+            if (focusedTrigger) {
+              await page.keyboard.press("Enter");
+              return;
+            }
+          }
+          await trigger.click({ timeout: Math.max(1, Math.min(500, remaining())) });
+        };
         try {
           await click();
         } catch (error) {
@@ -1265,7 +1285,7 @@ export class KikuOracleEngine {
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               let escaped = false;
               for (let t = 0; t < tabs; t++) {
-                await page.keyboard.press("Tab");
+                await page.keyboard.press(tabKey);
                 const inside = await page.evaluate(
                   (ps) => window.__kikuProbe.isFocusInside(ps),
                   inspection.panelSelector

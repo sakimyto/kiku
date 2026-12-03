@@ -464,3 +464,28 @@ test("native class discovery bounds branching property paths from 12 self-writes
   expect(result.usedUtilities).toContain("flex");
   expect(result.usedUtilities).toContain("grid");
 });
+
+test("native class discovery never drops keys from large static or reassigned style maps (>32 keys)", async () => {
+  const contract = await parseContractBoundary({});
+  const entries = Array.from({ length: 60 }, (_, i) => `k${i}: "p-[${i + 1}px]"`).join(", ");
+  const uses = Array.from({ length: 60 }, (_, i) => `<i className={s.k${i}} />`).join("\n");
+  const cnUses = Array.from({ length: 40 }, (_, i) => `<b className={cn(m.k${i})} />`).join("\n");
+  const letEntries = Array.from({ length: 40 }, (_, i) => `k${i}: "m-[${i + 1}px]"`).join(", ");
+  const letUses = Array.from({ length: 40 }, (_, i) => `<u className={dyn.k${i}} />`).join("\n");
+  const source = `
+    const s = { ${entries} };
+    const m = { ${entries} };
+    let dyn = { ${letEntries} };
+    dyn = { ...dyn };
+    export function MapGrid() {
+      return <div>${uses}\n${cnUses}\n${letUses}</div>;
+    }
+  `;
+  const result = transformSource(source, "large-map.tsx", contract, { discoverClassHelpers: true });
+  for (let i = 0; i < 60; i++) {
+    expect(result.usedUtilities).toContain(`p-[${i + 1}px]`);
+  }
+  for (let i = 0; i < 40; i++) {
+    expect(result.usedUtilities).toContain(`m-[${i + 1}px]`);
+  }
+});

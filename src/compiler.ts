@@ -3013,6 +3013,8 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
   const MAX_PATHS_PER_SYMBOL = 32;
   const visited = new Map<ts.Node, Set<string>>();
   const visitedSymbols = new Map<ts.Symbol, Set<string>>();
+  const writePathsBySymbol = new Map<ts.Symbol, Set<string>>();
+  let inWriteExpansion = false;
   const pathKey = (path: readonly Key[]) => path.map(k => (k === undefined ? "*" : JSON.stringify(k))).join(".");
   const writes: ts.BinaryExpression[] = [];
   let writesBySymbol: Map<ts.Symbol, ts.Expression[]> | undefined;
@@ -3108,9 +3110,17 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
       if (ref) {
         const key = pathKey(path);
         let seen = visitedSymbols.get(ref);
-        // Reserve one slot for a direct class sink, even after exploring property paths.
-        const limit = MAX_PATHS_PER_SYMBOL - (key !== "" && !seen?.has("") ? 1 : 0);
-        if (seen && (seen.has(key) || seen.size >= limit)) return;
+        if (seen?.has(key)) return;
+        if (inWriteExpansion) {
+          let writeSeen = writePathsBySymbol.get(ref);
+          const limit = MAX_PATHS_PER_SYMBOL - (key !== "" && !writeSeen?.has("") ? 1 : 0);
+          if (writeSeen && writeSeen.size >= limit) return;
+          if (!writeSeen) {
+            writeSeen = new Set();
+            writePathsBySymbol.set(ref, writeSeen);
+          }
+          writeSeen.add(key);
+        }
         if (!seen) {
           seen = new Set();
           visitedSymbols.set(ref, seen);
@@ -3341,7 +3351,8 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
 
   visit(sf);
   for (const sink of sinks) sink();
-  // Follow shallow writes first so recursive paths cannot spend the entire budget.
+  // Charge the per-symbol path budget only during write-to-write expansion, never on direct sinks or static maps.
+  inWriteExpansion = true;
   for (const followWrite of pendingWrites) followWrite();
 }
 

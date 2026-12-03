@@ -29,7 +29,8 @@ body {
   color: var(--kiku-surface-accent);
   text-underline-offset: var(--ds-support-ringWidth);
 }
-:where(a, button, summary, input, select, textarea, [tabindex]):focus-visible {
+:where(a, button, summary, input, select, textarea, [tabindex]):focus-visible,
+input:is([type="date"], [type="time"]):is(:focus, :focus-within) {
   outline: var(--ds-support-ringWidth) solid var(--ds-focus-ring);
   outline-offset: var(--ds-support-ringWidth);
   box-shadow: 0 0 0 var(--ds-support-ringWidth) var(--ds-focus-offset);
@@ -232,7 +233,8 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
   .k-button:not(:disabled):active { transform: none; }
 }
 @media (forced-colors: active) {
-  :where(a, button, summary, input, select, textarea, [tabindex]):focus-visible { outline-color: Highlight; }
+  :where(a, button, summary, input, select, textarea, [tabindex]):focus-visible,
+  input:is([type="date"], [type="time"]):is(:focus, :focus-within) { outline-color: Highlight; }
 }
 
 /* Portable showcase layout, shared with the standalone starter. */

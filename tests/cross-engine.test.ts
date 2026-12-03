@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as playwright from "playwright-core";
+import { parseContractBoundary } from "../src/index.ts";
 import { compareCssParity, KikuOracleEngine, type BrowserEngine } from "../src/oracle.ts";
 
 const engines: BrowserEngine[] = ["chromium", "firefox", "webkit"];
+const starterDir = join(import.meta.dir, "../design-system/starter");
 const markup = '<!doctype html><html lang="en"><title>Cross-engine fixture</title><main id="card">Card</main></html>';
+const noFocusRingMarkup = '<!doctype html><html lang="en"><head><title>No ring</title><style>button{min-width:48px;min-height:48px;background:#111;color:#fff;border:1px solid #111}button:focus,button:focus-visible{outline:none !important;box-shadow:none !important}</style></head><body><main><button type="button">Save</button></main></body></html>';
 const parityFixture = {
   html: markup,
   baselineCss: "#card { color: red }",
@@ -21,7 +24,17 @@ for (const browser of engines) {
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: () => new Response(markup, { headers: { "Content-Type": "text/html" } }),
+      fetch(req) {
+        const pathname = new URL(req.url).pathname;
+        if (pathname === "/no-ring") return new Response(noFocusRingMarkup, { headers: { "Content-Type": "text/html" } });
+        if (pathname.startsWith("/starter/")) {
+          const file = join(starterDir, pathname.slice("/starter/".length));
+          const ext = file.split(".").pop();
+          const ct = ext === "html" ? "text/html" : ext === "css" ? "text/css" : "application/javascript";
+          return new Response(readFileSync(file), { headers: { "Content-Type": ct } });
+        }
+        return new Response(markup, { headers: { "Content-Type": "text/html" } });
+      },
     });
     try {
       const launched = await engine.ensureBrowser().catch((error: unknown) => {
@@ -38,6 +51,25 @@ for (const browser of engines) {
       expect(await engine.ensureBrowser(browser)).toBe(launched);
       const report = await engine.verify({ url: server.url.href, browser, viewports: parityFixture.viewports });
       expect(report).toMatchObject({ url: server.url.href, mode: "route", partial: false });
+
+      // Keyboard focus ring defect must be caught on every engine (including macOS WebKit via Alt+Tab)
+      const noRing = await engine.verify({ url: `${server.url.href}no-ring`, browser, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+      expect(noRing.partial).toBe(false);
+      expect(noRing.violations.map(v => v.code)).toContain("FOCUS_RING_INVISIBLE");
+
+      // Built 80-component Kiku Reference starter must verify cleanly with 0 errors and 0 warnings on every engine
+      const contract = await parseContractBoundary({ contractPath: join(import.meta.dir, "../design-system/kiku.contract.ts") });
+      const starter = await engine.verify({
+        url: `${server.url.href}starter/patterns.html`,
+        browser,
+        contract,
+        viewports: ["375x812", "1280x800"],
+        timeoutBudgetMs: 15_000,
+      });
+      expect(starter.partial).toBe(false);
+      expect(starter.summary).toMatchObject({ passed: true, errorCount: 0, warningCount: 0, skippedComplexBackgroundCount: 0 });
+      expect(starter.summary.widgetsDiscovered).toBeGreaterThanOrEqual(15);
+
       expect(await compareCssParity({ ...parityFixture, browser })).toMatchObject({
         browser, elementsChecked: 3, propertiesChecked: 3, mismatchedProperties: 1,
         diffs: [{ viewport: "375x812", selector: "#card", property: "color", baseline: "rgb(255, 0, 0)", candidate: "rgb(0, 0, 255)" }],
@@ -55,7 +87,7 @@ for (const browser of engines) {
       await engine.close();
       await server.stop(true);
     }
-  }, 30_000);
+  }, 45_000);
 }
 
 test("empty PLAYWRIGHT_BROWSERS_PATH gives an engine-specific install command", async () => {
