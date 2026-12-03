@@ -14,6 +14,8 @@ import {
   generateStudioPalette,
   STUDIO_SAMPLES as samples,
 } from "../site/studio-engine.ts";
+import { parseDtcgTokens } from "../src/dtcg.ts";
+import { parseFigmaVariablesJson } from "../src/exporters.ts";
 import { BUG_MUSEUM } from "../site/bug-museum-data.ts";
 import { generateSetupKit } from "../site/setup-generator.ts";
 
@@ -63,6 +65,115 @@ test("palette pairs meet AA and each input format exports five files", () => {
     }
   }
   expect(convertDesignTokens("{", "auto").ok).toBe(false);
+});
+
+function converted(input: string, hint?: Parameters<typeof convertDesignTokens>[1]) {
+  const result = convertDesignTokens(input, hint);
+  if (!result.ok) throw Error(result.error);
+  return result;
+}
+
+test("responsive containers and hidden elements retain their display semantics", () => {
+  for (const display of ["md:flex", "sm:grid", "lg:inline-flex", "md:inline-grid"]) {
+    const html = `<div class="hidden ${display} gap-4"></div>`;
+    expect(analyzeSnippet(html).diagnostics).toEqual([]);
+    expect(autofixSnippet(html).code).toBe(html);
+  }
+  const hidden = '<div class="hidden gap-4"></div>';
+  expect(analyzeSnippet(hidden).diagnostics.map(d => d.code)).toEqual(["INERT_CSS"]);
+  expect(autofixSnippet(hidden).code).toBe(hidden);
+});
+
+test("conditional JSX class expressions are opaque to literal analysis and fixes", () => {
+  const jsx = "<div className={'prefix ' + (on ? ' flex ' : ' grid ') + ' suffix'} />";
+  expect(analyzeSnippet(jsx).diagnostics).toEqual([]);
+  expect(autofixSnippet(jsx)).toMatchObject({ code: jsx, fixesApplied: 0 });
+  expect(autofixSnippet("<div className={ 'flex grid' } />").code).toBe("<div className={ 'grid' } />");
+});
+
+test("background utilities conflict only when they set the same property", () => {
+  for (const utilities of ["bg-white bg-left bg-no-repeat", "bg-red-500 bg-fixed", "bg-white bg-repeat-x",
+    "bg-white bg-none bg-cover bg-center bg-repeat-round bg-clip-text bg-origin-border bg-scroll bg-blend-screen"]) {
+    const html = `<div class="${utilities}"></div>`;
+    expect(analyzeSnippet(html).diagnostics).toEqual([]);
+    expect(autofixSnippet(html).code).toBe(html);
+  }
+  expect(autofixSnippet('<p class="bg-cover bg-auto"/>').code).toBe('<p class="bg-auto"/>');
+});
+
+test("inputs require a naming attribute or an associated label", () => {
+  for (const html of ['<input id="email">', '<label for="Email">Email</label><input id="email">'])
+    expect(analyzeSnippet(html).diagnostics.map(d => d.code)).toEqual(["MISSING_ACCESSIBLE_NAME"]);
+  for (const html of ['<input id="email"><label for="email">Email</label>', '<label>Email <span><input /></span></label>',
+    '<input aria-label="Email">', '<input title="Email">', '<input placeholder="Email">', '<input aria-labelledby="name">'])
+    expect(analyzeSnippet(html).diagnostics).toEqual([]);
+});
+
+test("Figma REST envelope maps collection mode IDs in direct and Studio imports", () => {
+  const rest = { status: 200, error: false, meta: {
+    variableCollections: { c: { modes: [{ modeId: "1:2", name: "Dark" }] } },
+    variables: { v: { name: "surface/card", resolvedType: "COLOR", valuesByMode: { "1:2": "#123456" } } },
+  } };
+  expect(parseFigmaVariablesJson(rest).surfaces.card).toEqual({ Dark: "#123456" });
+  for (const hint of ["auto", "figma"] as const) {
+    const result = converted(JSON.stringify(rest), hint);
+    expect(result.detectedFormat).toBe("figma");
+    expect(result.outputs.tailwindV4Css).toContain('[data-theme="dark"]');
+  }
+});
+
+test("token maps enforce reserved key boundaries on normalized keys and themes", () => {
+  for (const key of ["__proto__", "prototype", "constructor"]) {
+    const variables = ["surface/", "color/ink/", "border/", "spacing/", "radius/", "motion/"].map(
+      (prefix, i) => ({ name: prefix + key, valuesByMode: { light: i < 3 ? "#fff" : 8 } }));
+    const figma = { variables: [...variables, { name: "surface/toString", valuesByMode: { light: "#abc", [key]: "#def" } }] };
+    const parsed = parseFigmaVariablesJson(figma);
+    for (const bucket of [parsed.surfaces, parsed.inks, parsed.borders, parsed.spacing, parsed.radius, parsed.motionDurationsMs])
+      expect(Object.hasOwn(bucket, key)).toBe(false);
+    expect(parsed.surfaces["toString"]).toEqual({ light: "#abc" });
+    expect(converted(JSON.stringify(figma)).tokenCount).toBe(1);
+    for (const prefix of ["color-surface-", "spacing-", "radius-", "duration-"])
+      expect(convertDesignTokens(`:root { --${prefix}${key}: ${prefix.startsWith("color") ? "#fff" : prefix === "duration-" ? "1ms" : "1px"}; }`).ok).toBe(false);
+    expect(convertDesignTokens(`[data-mode="${key}"] { --color-surface-card: #fff; }`).ok).toBe(false);
+    const dtcg = { color: { surface: { [key]: { $value: "#fff" }, card: { $value: "#abc", $extensions: { "com.kiku": { modes: { [key]: "#def" } } } } } } };
+    expect(converted(JSON.stringify(dtcg)).tokenCount).toBe(1);
+    expect(Object.hasOwn(parseDtcgTokens(JSON.stringify(dtcg)).colorsByTheme, key)).toBe(false);
+    expect(Reflect.get({}, "polluted")).toBeUndefined();
+  }
+});
+
+test("named CSS themes preserve color and dimension overrides, including through DTCG", () => {
+  const result = converted(`:root { --spacing-card: 8px; --radius-box: 4px; --surface-card: #123456; }
+    [data-theme="dark"], [data-mode="sepia"] { --spacing-card: 16px; --radius-box: 2px; --surface-card: #abcdef; }
+    .theme-paper { --spacing-card: 12px; } .unrelated { --spacing-card: 99px; }`);
+  const css = result.outputs.tailwindV4Css;
+  expect(css.match(/@theme \{[^}]+/s)?.[0]).toContain("--spacing-card: 8px");
+  for (const theme of ["dark", "sepia"]) {
+    const block = css.split(`[data-theme="${theme}"] {`)[1]?.split("}")[0];
+    for (const prop of ["--spacing-card: 16px", "--radius-box: 2px", "--color-surface-card: #abcdef"])
+      expect(block).toContain(prop);
+  }
+  expect(css).toContain('[data-theme="paper"]');
+  expect(css).not.toContain("99px");
+  const round = converted(result.outputs.dtcgJson);
+  expect(round.outputs.dtcgJson).toBe(result.outputs.dtcgJson);
+  const native = converted(":root { --spacing-card: 8px; --radius-box: 4px; }").outputs;
+  expect(native.swiftUi).toContain("public static let spacingCard: CGFloat = 8");
+  expect(native.swiftUi).toContain("public static let radiusBox: CGFloat = 4");
+  expect(native.compose).toContain("val spacingCard = 8.dp");
+  expect(native.compose).toContain("val radiusBox = 4.dp");
+});
+
+test("structured DTCG preserves alpha and dimensions alongside legacy syntax", () => {
+  const outputs = converted(":root { --ink-test: rgba(51, 102, 170, 0.5); --radius-test: 1rem; }").outputs;
+  const json = JSON.parse(outputs.dtcgJson);
+  expect(json.color.ink.test.$value).toEqual({ colorSpace: "srgb", components: [0.2, 0.4, 0.6667], alpha: 0.5, hex: "#3366aa" });
+  expect(json.dimension.radius.test.$value).toEqual({ value: 16, unit: "px" });
+  expect(parseDtcgTokens(outputs.dtcgJson)).toMatchObject({ radius: { test: 16 }, colorsByTheme: { light: { "ink-test": "rgba(51, 102, 170, 0.5)" } } });
+  expect(converted(outputs.dtcgJson).outputs).toEqual(outputs);
+  json.color.ink.test.$value = "#fff";
+  json.dimension.radius.test.$value = "12px";
+  expect(parseDtcgTokens(JSON.stringify(json))).toMatchObject({ radius: { test: 12 }, colorsByTheme: { light: { "ink-test": "#fff" } } });
 });
 
 test("13 numbered bilingual exhibits and 40 localized setup combinations", () => {
@@ -176,6 +287,24 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     const list = await page.locator("#kiku-live-auditor-host ol").innerText();
     expect(list).toContain("COMPUTED_CONTRAST_FAIL");
     expect(list).toContain("VIEWPORT_CLIPPING");
+    await page.goto(base + '/demo-broken.html');
+    await page.setContent('<main id="shell"><span id="other-root">Outer label</span></main>');
+    await page.evaluate(() => {
+      const root = document.querySelector("#shell")!.attachShadow({ mode: "open" });
+      const inner = document.createElement("section");
+      inner.id = "inner";
+      root.append(inner);
+      inner.attachShadow({ mode: "open" }).innerHTML = `
+        <button id="small" aria-labelledby="other-root" style="width:18px;height:18px"></button>
+        <label for="email">Email</label><input id="email">
+        <span id="name">Save</span><button id="save" aria-labelledby="name"></button>`;
+    });
+    await page.addScriptTag({ url: base + "/kiku-auditor.js" });
+    const rows = await page.locator("#kiku-live-auditor-host li").allTextContents();
+    for (const code of ["TAP_TARGET_TOO_SMALL", "MISSING_ACCESSIBLE_NAME"])
+      expect(rows.some(row => row.includes(code) && row.includes("#shell >>> #inner >>> #small"))).toBe(true);
+    expect(rows.filter(row => row.includes("MISSING_ACCESSIBLE_NAME"))).toHaveLength(1);
+    expect(rows.some(row => row.includes("OCCLUDED_CONTROL"))).toBe(false);
     expect(errors).toEqual([]);
   } finally {
     await engine.close();

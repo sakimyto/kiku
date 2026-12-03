@@ -32,10 +32,14 @@ export interface LiveAuditReport {
   violations: LiveViolation[];
 }
 
-function selectorFor(el: Element) {
+function rootFor(el: Element) {
+  return el.getRootNode() as ShadowRoot | Document;
+}
+function selectorFor(el: Element): string {
+  const root = rootFor(el);
   const parts = [];
   for (let n: Element | null = el; n; n = n.parentElement) {
-    if (n.id && n.ownerDocument.getElementById(n.id) === n) {
+    if (n.id && root.getElementById(n.id) === n) {
       parts.unshift("#" + CSS.escape(n.id));
       break;
     }
@@ -43,7 +47,8 @@ function selectorFor(el: Element) {
     for (let s = n.previousElementSibling; s; s = s.previousElementSibling) i++;
     parts.unshift(CSS.escape(n.localName) + ":nth-child(" + i + ")");
   }
-  return parts.join(" > ");
+  const local = parts.join(" > ");
+  return "host" in root ? selectorFor(root.host) + " >>> " + local : local;
 }
 function hasName(el: Element) {
   const input = el.localName === "input";
@@ -54,7 +59,7 @@ function hasName(el: Element) {
     el
       .getAttribute("aria-labelledby")
       ?.split(/\s+/)
-      .some((id) => el.ownerDocument.getElementById(id)?.textContent?.trim())
+      .some((id) => rootFor(el).getElementById(id)?.textContent?.trim())
   )
     return true;
   if (
@@ -120,7 +125,8 @@ function measure(doc: Document) {
     if (bg && s.backgroundImage === "none") {
       if (bg.a === 1) result = bg;
       else {
-        const underneath = background(el.parentElement);
+        const root = rootFor(el);
+        const underneath = background(el.parentElement ?? ("host" in root ? root.host : null));
         if (underneath) result = alphaComposite(bg, underneath);
       }
     }
@@ -130,26 +136,19 @@ function measure(doc: Document) {
 
   const width = doc.documentElement.clientWidth,
     height = doc.documentElement.clientHeight;
-  const tree = doc.createTreeWalker(doc.body, 1, {
-    acceptNode(node) {
-      const el = node as Element;
-      if (
-        el.id === hostId ||
-        /^(?:script|style|template|noscript)$/.test(el.localName)
-      )
-        return 2;
-      const s = view.getComputedStyle(el);
-      if (
-        s.display === "none" ||
-        s.opacity === "0" ||
-        s.contentVisibility === "hidden"
-      )
-        return 2;
-      return s.visibility === "visible" ? 1 : 3;
-    },
-  });
-  while (tree.nextNode()) {
-    const el = tree.currentNode as HTMLElement;
+  function* visibleChildren(parent: ParentNode): Generator<Element> {
+    for (const el of parent.children) {
+      if (el.id === hostId || /^(?:script|style|template|noscript)$/.test(el.localName))
+        continue;
+      const style = view!.getComputedStyle(el);
+      if (style.display === "none" || style.opacity === "0" || style.contentVisibility === "hidden")
+        continue;
+      if (style.visibility === "visible") yield el;
+      if (el.shadowRoot) yield* visibleChildren(el.shadowRoot);
+      yield* visibleChildren(el);
+    }
+  }
+  for (const el of visibleChildren(doc.body)) {
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height) continue;
     report.elementsChecked++;
@@ -218,10 +217,11 @@ function measure(doc: Document) {
       const cx = rect.left + rect.width / 2,
         cy = rect.top + rect.height / 2;
       if (cx >= 0 && cx < width && cy >= 0 && cy < height) {
-        let hit = doc.elementFromPoint(cx, cy);
+        const root = rootFor(el);
+        let hit = root.elementFromPoint(cx, cy);
         if (hit?.id === hostId)
           hit =
-            doc
+            root
               .elementsFromPoint(cx, cy)
               .find((candidate) => candidate.id !== hostId) ?? null;
         if (hit && hit.id !== hostId && !el.contains(hit) && !hit.contains(el))

@@ -1,3 +1,4 @@
+import { safeTokenKey } from "../src/token-keys.ts";
 import { alphaComposite, contrastRatio, parseCssColor } from "../src/color.ts";
 import {
   generateAccessiblePalette,
@@ -93,13 +94,24 @@ function group(base: string) {
   if (/^text-(?:left|right|center|justify|start|end)$/.test(base))
     return "text-align";
   if (
-    /^bg-(?:\[(?:url\(|image:|(?:linear|radial|conic)-gradient\()|(?:gradient|linear|radial|conic)-|none$)/.test(
-      base,
-    )
-  )
+    /^bg-(?:gradient|linear|radial|conic)-/.test(base) ||
+    base === "bg-none" ||
+    /^bg-\[(?:image:|(?:url|linear-gradient|radial-gradient|conic-gradient)\()/i.test(base)
+  ) {
     return "background-image";
-  if (/^bg-(?!cover$|contain$|center$|no-repeat$|clip-|origin-)/.test(base))
-    return "background";
+  }
+  if (/^bg-(auto|cover|contain)$/.test(base)) return "background-size";
+  if (/^bg-(bottom|center|left|left-bottom|left-top|right|right-bottom|right-top|top)$/.test(base)) {
+    return "background-position";
+  }
+  if (/^bg-(repeat|no-repeat|repeat-x|repeat-y|repeat-round|repeat-space)$/.test(base)) {
+    return "background-repeat";
+  }
+  if (/^bg-clip-(border|padding|content|text)$/.test(base)) return "background-clip";
+  if (/^bg-origin-(border|padding|content)$/.test(base)) return "background-origin";
+  if (/^bg-(fixed|local|scroll)$/.test(base)) return "background-attachment";
+  if (/^bg-blend-/.test(base)) return "background-blend-mode";
+  if (/^bg-/.test(base)) return "background";
   return base.match(/^-?([pm][xytrblse]?)-/)?.[1];
 }
 
@@ -166,7 +178,9 @@ function attributeSpans(code: string, start: number) {
       }
     }
     const raw = code.slice(rawStart, i);
-    const match = /^(\{\s*)?(["'])([\s\S]*?)\2(?:\s*\})?$/.exec(raw);
+    const match = raw.startsWith("{")
+      ? /^(\{\s*)(["'])((?:\\[^\r\n]|(?!\2)[^\\\r\n])*)\2\s*\}$/.exec(raw)
+      : /^()(["'])([\s\S]*)\2$/.exec(raw);
     const valueStart = rawStart + (match?.[1]?.length ?? 0) + (match ? 1 : 0);
     spans.set(name, {
       start: begin,
@@ -196,7 +210,14 @@ function inspect(code: string, lang: "en" | "ja", fix: boolean) {
   const summary: string[] = [];
   let elementCount = 0,
     tokenCount = 0;
-  function visit(node: TemplateElementNode, parent: Context) {
+  const labels = new Set<string>();
+  function collectLabels(node: TemplateElementNode) {
+    const id = node.attrs.get("for") ?? node.attrs.get("htmlFor");
+    if (node.tag === "label" && typeof id === "string" && id) labels.add(id);
+    node.children.forEach(collectLabels);
+  }
+  roots.forEach(collectLabels);
+  function visit(node: TemplateElementNode, parent: Context, wrapped = false) {
     elementCount++;
     const offset = starts[node.line - 1]! + node.col - 1;
     const attrs = attributeSpans(code, offset + node.tag.length + 1);
@@ -205,7 +226,7 @@ function inspect(code: string, lang: "en" | "ja", fix: boolean) {
     const raw = attr && code.slice(attr.valueStart, attr.valueEnd);
     const tokens = attr?.literal
       ? (raw!.match(/\S+/g) ?? [])
-      : [...node.classes];
+      : attrs.has("className") ? [] : [...node.classes];
     tokenCount += tokens.length;
     const report = (rule: keyof typeof rules, token?: string, detail = "") => {
       const msg = rules[rule],
@@ -281,10 +302,9 @@ function inspect(code: string, lang: "en" | "ja", fix: boolean) {
         .map((c) => [c.prefix, c]),
     );
     for (const c of active.filter((c) => inert.test(c.base))) {
-      const d = displays.get(c.prefix) ?? displays.get("");
-      if (d && layout.test(d.base)) continue;
+      if (active.some((c) => layout.test(c.base))) continue;
       report("INERT_CSS", c.prefix + c.base);
-      if (editable) {
+      if (editable && !classes.some((c) => c.base === "hidden")) {
         const own = displays.get(c.prefix);
         if (own) own.base = "flex";
         else {
@@ -392,10 +412,11 @@ function inspect(code: string, lang: "en" | "ja", fix: boolean) {
     if (
       node.tag === "input" &&
       node.attrs.get("type") !== "hidden" &&
-      !named("aria-label", "id", "placeholder")
+      !wrapped && !labels.has(String(node.attrs.get("id") ?? "")) &&
+      !named("aria-label", "aria-labelledby", "title", "placeholder")
     )
       report("MISSING_ACCESSIBLE_NAME");
-    for (const child of node.children) visit(child, ctx);
+    for (const child of node.children) visit(child, ctx, wrapped || node.tag === "label");
   }
   for (const root of roots) visit(root, {});
   let updated = code;
@@ -504,6 +525,8 @@ type Model = {
   borders: Bucket;
   spacing: Record<string, number>;
   radius: Record<string, number>;
+  spacingByTheme: Record<string, Record<string, number>>;
+  radiusByTheme: Record<string, Record<string, number>>;
   motionDurationsMs: Record<string, number>;
 };
 function model(): Model {
@@ -513,8 +536,13 @@ function model(): Model {
     borders: Object.create(null),
     spacing: Object.create(null),
     radius: Object.create(null),
+    spacingByTheme: Object.create(null),
+    radiusByTheme: Object.create(null),
     motionDurationsMs: Object.create(null),
   };
+}
+function checkKey(key: string) {
+  if (!safeTokenKey(key) || !/^[\w-]+$/.test(key)) throw Error("Unsupported token or theme name");
 }
 function addColor(m: Model, name: string, theme: string, value: string) {
   const match = /^(surface|bg|ink|text|border)-(.+)$/.exec(name);
@@ -524,6 +552,8 @@ function addColor(m: Model, name: string, theme: string, value: string) {
     : /^(?:border|outline|divider)(?:-|$)/.test(name)
       ? m.borders
       : m.surfaces;
+  checkKey(key);
+  checkKey(theme);
   bucket[key] ??= Object.create(null);
   bucket[key]![theme] = value;
 }
@@ -535,9 +565,17 @@ function readCss(input: string) {
   for (const block of css.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
     if (css.slice(end, block.index).trim()) throw Error("Invalid CSS block");
     end = block.index! + block[0].length;
-    const dark = /(?:\.dark\b|data-theme\s*=\s*["']?dark\b)/.test(block[1]!);
-    const mode = dark ? "dark" : "light";
-    if (!byMode.has(mode)) byMode.set(mode, new Map());
+    const modes = new Set<string>();
+    for (const selector of block[1]!.split(",").map(s => s.trim())) {
+      const attr = /\[data-(?:theme|mode)\s*=\s*(?:"([\w-]+)"|'([\w-]+)'|([\w-]+))\s*\]/.exec(selector);
+      const named = attr?.[1] ?? attr?.[2] ?? attr?.[3] ??
+        selector.match(/\.theme-([\w-]+)/)?.[1] ?? selector.match(/\.(dark|light)(?![\w-])/)?.[1];
+      const mode = named ?? (/^(?::root|@theme|html|body)$/.test(selector) ? "light" : undefined);
+      if (!mode) continue;
+      checkKey(mode);
+      modes.add(mode);
+      if (!byMode.has(mode)) byMode.set(mode, new Map());
+    }
     for (const decl of block[2]!.split(";")) {
       if (!decl.trim() || /^\s*--color-\*\s*:\s*initial\s*$/.test(decl))
         continue;
@@ -548,7 +586,7 @@ function readCss(input: string) {
         continue;
       }
       const [, name, value] = match;
-      byMode.get(mode)!.set(name!, value!);
+      for (const mode of modes) byMode.get(mode)!.set(name!, value!);
     }
   }
   if (css.slice(end).trim()) throw Error("Invalid CSS block");
@@ -569,6 +607,8 @@ function readCss(input: string) {
       if (duration) {
         const n = /^(\d*\.?\d+)(ms|s)$/.exec(value);
         if (!n) throw Error("Invalid duration: " + value);
+        checkKey(duration[1]!);
+        if (mode !== "light" && byMode.get("light")?.has(name)) continue;
         m.motionDurationsMs[duration[1]!] =
           Number(n[1]) * (n[2] === "s" ? 1000 : 1);
         continue;
@@ -577,7 +617,11 @@ function readCss(input: string) {
       if (dim) {
         const n = /^(-?\d*\.?\d+)(px|rem)?$/.exec(value!);
         if (!n) throw Error("Unsupported dimension: " + value);
-        m[dim[1] === "radius" ? "radius" : "spacing"][dim[2]!] =
+        const kind = dim[1] === "radius" ? "radius" : "spacing";
+        const target = mode === "light" ? m[kind] :
+          (m[kind === "radius" ? "radiusByTheme" : "spacingByTheme"][mode] ??= Object.create(null));
+        checkKey(dim[2]!);
+        target[dim[2]!] =
           Number(n[1]) * (n[2] === "rem" ? 16 : 1);
       } else addColor(m, name!.replace(/^color-/, ""), mode, value);
     }
@@ -607,11 +651,19 @@ function outputs(m: Model) {
       const entries = Object.entries(modes);
       if (!entries.length) throw Error("Empty color token: " + key);
       const { light, ...other } = modes;
+      checkKey(key);
+      const baseMode = light === undefined ? entries[0]![0] : "light";
+      const rgba = parseCssColor(modes[baseMode]!).rgba;
       tokens[key] = {
         $type: "color",
-        $value: light ?? entries[0]![1],
+        $value: {
+          colorSpace: "srgb",
+          components: [rgba.r, rgba.g, rgba.b].map(v => Number((v / 255).toFixed(4))),
+          ...(rgba.a < 1 ? { alpha: rgba.a } : {}),
+          hex: rgbaToHex(rgba),
+        },
         ...(Object.keys(other).length
-          ? { $extensions: { "com.kiku": { modes: other } } }
+          ? { $extensions: { "com.kiku": { modes: other, ...(baseMode !== "light" ? { baseMode } : {}) } } }
           : {}),
       };
       for (const [mode, value] of entries) {
@@ -639,28 +691,42 @@ function outputs(m: Model) {
     }
   }
   dtcg.color = color;
-  function primitive(
-    values: Record<string, number>,
-    prefix: string,
-    type: string,
-    unit: string,
-  ) {
-    return Object.fromEntries(
-      Object.entries(values).map(([key, n]) => {
-        if (!/^[\w-]+$/.test(key) || !Number.isFinite(n))
-          throw Error("Invalid token: " + key);
-        emitCss("light", prefix + "-" + key, n + unit);
-        return [key, { $type: type, $value: n + unit }];
-      }),
-    );
+  const swiftDimensions: string[] = [];
+  const composeDimensions: string[] = [];
+  function dimensions(prefix: string, base: Record<string, number>, byTheme: Record<string, Record<string, number>>) {
+    const byKey = new Map<string, Map<string, number>>();
+    for (const [mode, values] of Object.entries({ light: base, ...byTheme })) {
+      checkKey(mode);
+      for (const [key, n] of Object.entries(values)) {
+        checkKey(key);
+        if (!byKey.has(key)) byKey.set(key, new Map());
+        byKey.get(key)!.set(mode, n);
+        emitCss(mode, prefix + "-" + key, n + "px");
+        const id = [prefix, key, ...(mode === "light" ? [] : [mode])].join("-")
+          .replace(/[-_]+(\w)/g, (_, c: string) => c.toUpperCase()).replace(/[-_]+$/, "");
+        if (names.has(id)) throw Error("Native token name collision: " + id);
+        names.add(id);
+        swiftDimensions.push(`    public static let ${id}: CGFloat = ${n}`);
+        composeDimensions.push(`val ${id} = ${n}.dp`);
+      }
+    }
+    return Object.fromEntries(Array.from(byKey, ([key, values]) => {
+      const [[baseMode, n], ...overrides] = [...values] as [[string, number], ...[string, number][]];
+      const extension = { ...(baseMode !== "light" ? { baseMode } : {}),
+        modes: Object.fromEntries(overrides.map(([mode, value]) => [mode, { value, unit: "px" }])) };
+      return [key, { $type: "dimension", $value: { value: n, unit: "px" },
+        ...(overrides.length || baseMode !== "light" ? { $extensions: { "com.kiku": extension } } : {}) }];
+    }));
   }
   dtcg.dimension = {
-    space: primitive(m.spacing, "spacing", "dimension", "px"),
-    radius: primitive(m.radius, "radius", "dimension", "px"),
+    space: dimensions("spacing", m.spacing, m.spacingByTheme),
+    radius: dimensions("radius", m.radius, m.radiusByTheme),
   };
-  dtcg.duration = {
-    motion: primitive(m.motionDurationsMs, "duration", "duration", "ms"),
-  };
+  dtcg.duration = { motion: Object.fromEntries(Object.entries(m.motionDurationsMs).map(([key, value]) => {
+    checkKey(key);
+    emitCss("light", "duration-" + key, value + "ms");
+    return [key, { $type: "duration", $value: { value, unit: "ms" } }];
+  })) };
   if (!css.size) throw Error("No supported design tokens found");
   const contract: ContractInput = {
     themeSwitchStrategy: "data-theme",
@@ -698,10 +764,12 @@ function outputs(m: Model) {
     ].join("\n\n"),
     dtcgJson: JSON.stringify(dtcg, null, 2),
     swiftUi:
-      "import SwiftUI\n\nextension Color {\n" + swift.join("\n") + "\n}\n",
+      "import SwiftUI\n\nextension Color {\n" + swift.join("\n") + "\n}\n" +
+      (swiftDimensions.length ? "\npublic enum KikuDimensions {\n" + swiftDimensions.join("\n") + "\n}\n" : ""),
     compose:
       "import androidx.compose.ui.graphics.Color\n\n" +
-      compose.join("\n") +
+      (composeDimensions.length ? "import androidx.compose.ui.unit.dp\n\n" : "") +
+      [...compose, ...composeDimensions].join("\n") +
       "\n",
   };
 }
@@ -774,74 +842,30 @@ export function convertDesignTokens(
     let detectedFormat: "css" | "dtcg" | "figma" = "css";
     const looksJson =
       /^\s*\{/.test(input) ||
-      (/^\s*\[/.test(input) && !/^\s*\[data-theme/.test(input));
+      (/^\s*\[/.test(input) && !/^\s*\[data-(?:theme|mode)/.test(input));
     if (formatHint === "css" || (formatHint === "auto" && !looksJson)) {
       m = readCss(input);
     } else {
-      // The shared importers use ordinary objects for their dictionaries.
-      const data = JSON.parse(input, (key, value: unknown) => {
-        const unsafe = (s: string) =>
-          s
-            .split(/[./-]/)
-            .some(
-              (p) => Object.hasOwn(Object.prototype, p) || p === "prototype",
-            );
-        if (unsafe(key) || (typeof value === "string" && unsafe(value)))
-          throw Error("Reserved token name");
-        if (key === "$value" && value && typeof value === "object") {
-          if (
-            "colorSpace" in value &&
-            value.colorSpace === "srgb" &&
-            "components" in value &&
-            Array.isArray(value.components)
-          ) {
-            if (
-              value.components.length !== 3 ||
-              !value.components.every(
-                (n) =>
-                  typeof n === "number" &&
-                  Number.isFinite(n) &&
-                  n >= 0 &&
-                  n <= 1,
-              )
-            )
-              throw Error("Invalid sRGB token");
-            const alpha = "alpha" in value ? value.alpha : 1;
-            if (
-              typeof alpha !== "number" ||
-              !Number.isFinite(alpha) ||
-              alpha < 0 ||
-              alpha > 1
-            )
-              throw Error("Invalid color alpha");
-            const [r, g, b] = value.components.map((n) => Math.round(n * 255));
-            return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-          }
-          if (
-            "unit" in value &&
-            "value" in value &&
-            typeof value.value === "number" &&
-            ["px", "rem", "ms", "s"].includes(String(value.unit))
-          )
-            return String(value.value) + value.unit;
-        }
-        return value;
-      });
+      const data = JSON.parse(input);
+      const figmaRoot = data?.meta && typeof data.meta === "object" &&
+        (Object.hasOwn(data.meta, "variables") || Object.hasOwn(data.meta, "variableCollections"))
+        ? data.meta : data;
       if (
         formatHint === "figma" ||
         (formatHint === "auto" &&
-          data &&
-          ("variables" in data || "collections" in data))
+          figmaRoot && typeof figmaRoot === "object" &&
+          ["variables", "collections", "variableCollections"].some(key => Object.hasOwn(figmaRoot, key)))
       ) {
         detectedFormat = "figma";
-        const parsed = parseFigmaVariablesJson(data);
-        m = { ...parsed };
+        const parsed = parseFigmaVariablesJson(figmaRoot);
+        m = { ...m, ...parsed };
         for (const bucket of [m.surfaces, m.inks, m.borders])
           for (const modes of Object.values(bucket)) {
             for (const [key, val] of Object.entries(modes)) {
               const normalized =
                 key === "default" ? "light" : key.toLowerCase();
               if (key !== normalized) {
+                checkKey(normalized);
                 modes[normalized] = val;
                 delete modes[key];
               }
@@ -855,6 +879,8 @@ export function convertDesignTokens(
         Object.assign(m, {
           spacing: parsed.spacing,
           radius: parsed.radius,
+          spacingByTheme: parsed.spacingByTheme,
+          radiusByTheme: parsed.radiusByTheme,
           motionDurationsMs: parsed.motionDurationsMs,
         });
         for (const [theme, values] of Object.entries(parsed.colorsByTheme))
@@ -892,7 +918,9 @@ export function convertDesignTokens(
     return {
       ok: true as const,
       detectedFormat,
-      tokenCount: [m.surfaces, m.inks, m.borders, m.spacing, m.radius, m.motionDurationsMs].reduce((n, bucket) => n + Object.keys(bucket).length, 0),
+      tokenCount: [m.surfaces, m.inks, m.borders, m.motionDurationsMs].reduce((n, bucket) => n + Object.keys(bucket).length, 0)
+        + new Set([m.spacing, ...Object.values(m.spacingByTheme)].flatMap(Object.keys)).size
+        + new Set([m.radius, ...Object.values(m.radiusByTheme)].flatMap(Object.keys)).size,
       outputs: files,
       contrast: {
         pairsChecked: pairs.length,

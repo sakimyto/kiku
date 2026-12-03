@@ -1,3 +1,4 @@
+import { safeTokenKey } from "./token-keys.ts";
 import type { CompiledContract } from "./types.ts";
 
 /** Export a compiled contract to Tailwind CSS v4 `@theme` + multi-theme stylesheet format. */
@@ -297,13 +298,13 @@ function formatRgbaObjectToCssColor(val: Record<string, unknown>): string | null
 /** Parse a Figma Variables JSON payload (`kiku.figma-variables.v1` or generic Figma Variables export) into kiku token maps. */
 export function parseFigmaVariablesJson(input: unknown): ParsedFigmaVariables {
   const parsed: unknown = typeof input === "string" ? JSON.parse(input) : input;
-  const surfaces: Record<string, Record<string, string>> = {};
-  const inks: Record<string, Record<string, string>> = {};
-  const borders: Record<string, Record<string, string>> = {};
-  const spacing: Record<string, number> = {};
-  const radius: Record<string, number> = {};
+  const surfaces: Record<string, Record<string, string>> = Object.create(null);
+  const inks: Record<string, Record<string, string>> = Object.create(null);
+  const borders: Record<string, Record<string, string>> = Object.create(null);
+  const spacing: Record<string, number> = Object.create(null);
+  const radius: Record<string, number> = Object.create(null);
   const layerOrderPairs: { name: string; order: number }[] = [];
-  const motionDurationsMs: Record<string, number> = {};
+  const motionDurationsMs: Record<string, number> = Object.create(null);
   const themesSet = new Set<string>();
 
   if (!parsed || typeof parsed !== "object") {
@@ -319,7 +320,11 @@ export function parseFigmaVariablesJson(input: unknown): ParsedFigmaVariables {
     };
   }
 
-  const root = parsed as Record<string, unknown>;
+  const envelope = parsed as Record<string, unknown>;
+  const meta = envelope["meta"];
+  const root = meta && typeof meta === "object" &&
+    (Object.hasOwn(meta, "variables") || Object.hasOwn(meta, "variableCollections"))
+    ? meta as Record<string, unknown> : envelope;
   const modeIdToName = new Map<string, string>();
   const registerModes = (modesRaw: unknown) => {
     if (Array.isArray(modesRaw)) {
@@ -371,9 +376,10 @@ export function parseFigmaVariablesJson(input: unknown): ParsedFigmaVariables {
       else target = surfaces;
     }
 
-    target[tokenKey] ??= {};
+    if (!safeTokenKey(tokenKey)) return;
     for (const [rawMode, rawVal] of Object.entries(valuesByMode)) {
       const modeName = modeIdToName.get(rawMode) ?? rawMode;
+      if (!safeTokenKey(modeName)) continue;
       if (modeName !== "default") themesSet.add(modeName);
       let cssColor: string | null = null;
       if (typeof rawVal === "string") cssColor = rawVal.trim();
@@ -381,6 +387,7 @@ export function parseFigmaVariablesJson(input: unknown): ParsedFigmaVariables {
         cssColor = formatRgbaObjectToCssColor(rawVal as Record<string, unknown>);
       }
       if (cssColor) {
+        target[tokenKey] ??= Object.create(null);
         target[tokenKey]![modeName] = cssColor;
       }
     }
@@ -394,13 +401,14 @@ export function parseFigmaVariablesJson(input: unknown): ParsedFigmaVariables {
     const segs = varName.trim().replace(/\./g, "/").split("/").filter(Boolean);
     const head = segs[0]?.toLowerCase() ?? "";
     const tail = segs.slice(1).join("-");
+    if (!safeTokenKey(tail)) return;
     if ((head === "space" || head === "spacing") && tail) {
       spacing[tail] = firstNumeric;
     } else if (head === "radius" && tail) {
       radius[tail] = firstNumeric;
     } else if (head === "layer" && tail) {
       layerOrderPairs.push({ name: tail, order: firstNumeric });
-    } else if (head === "motion" && segs[1]) {
+    } else if (head === "motion" && segs[1] && safeTokenKey(segs[1])) {
       motionDurationsMs[segs[1]] = firstNumeric;
     }
   };
@@ -450,7 +458,7 @@ export function parseFigmaVariablesJson(input: unknown): ParsedFigmaVariables {
   };
 
   registerModes(root["modes"]);
-  const cols = root["collections"];
+  const cols = root["variableCollections"] ?? root["collections"];
   if (Array.isArray(cols)) {
     for (const c of cols) visitCollection(c);
   } else if (cols && typeof cols === "object") {
@@ -465,7 +473,7 @@ export function parseFigmaVariablesJson(input: unknown): ParsedFigmaVariables {
   if (themesSet.size === 0) themesSet.add("light");
 
   return {
-    themes: Array.from(themesSet),
+    themes: Array.from(themesSet).filter(safeTokenKey),
     surfaces,
     inks,
     borders,
