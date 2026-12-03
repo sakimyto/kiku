@@ -1,5 +1,5 @@
 import { type FSWatcher, mkdirSync, readdirSync, statSync, watch, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import { compileProject, type CompileProjectOptions } from "./compile-project.ts";
 import { readCssWithLocalImports, getContractDependencies } from "./contract.ts";
 import { canonicalPath, isSourceDirectory } from "./source-walker.ts";
@@ -157,6 +157,8 @@ export async function watchKikuProject(options: CompileProjectOptions & {
     } else {
       for (const d of sourceDirs) dirs.add(d);
     }
+    const coveredByRecursive = (dir: string) =>
+      [...recursiveDirs].some(root => dir === root || dir.startsWith(root.endsWith(sep) ? root : root + sep));
     anchors = new Set<string>();
     // Watch the nearest existing parent as well, so a removed directory can return.
     for (const path of [sourceRoot, ...inputs, ...Array.from(inputs, path => dirname(path))]) {
@@ -166,7 +168,7 @@ export async function watchKikuProject(options: CompileProjectOptions & {
         child = parent;
         parent = dirname(child);
       }
-      dirs.add(parent);
+      if (!coveredByRecursive(parent)) dirs.add(parent);
       anchors.add(child);
     }
 

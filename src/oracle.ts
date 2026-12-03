@@ -2073,6 +2073,16 @@ export class KikuOracleEngine {
       if (JSON.stringify(report).length > MAX_REPORT_CHARS && boundedPageErrors.length) {
         boundedPageErrors = formatPageErrors(80, 3);
         report = makeReport(compact, boundedPageErrors);
+        while (boundedPageErrors.length > 1 && JSON.stringify(report).length > MAX_REPORT_CHARS) {
+          boundedPageErrors.pop();
+          report = makeReport(compact, boundedPageErrors);
+        }
+        if (JSON.stringify(report).length > MAX_REPORT_CHARS && boundedPageErrors.length === 1) {
+          const over = JSON.stringify(report).length - MAX_REPORT_CHARS;
+          const nextLen = boundedPageErrors[0]!.length - over - 4;
+          boundedPageErrors = nextLen >= 8 ? [truncateWords(boundedPageErrors[0]!, nextLen)] : [];
+          report = makeReport(compact, boundedPageErrors);
+        }
       }
     }
     const currentIds = report.violations.map(v => v.id);

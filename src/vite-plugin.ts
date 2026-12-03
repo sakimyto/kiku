@@ -71,6 +71,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
   let refreshCss: (() => Promise<void>) | undefined;
   const watchedPaths = new Set<string>();
   const usage = new Map<string, Usage>();
+  const knownFiles = new Set<string>();
 
   const aliases = new Map<string, string>();
   function fileKey(id: string, deleted = false): string {
@@ -81,6 +82,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
     aliases.set(logical, canonical);
     if (previous && previous !== canonical && ![...aliases.values()].includes(previous)) {
       usage.delete(previous);
+      knownFiles.delete(previous);
     }
     return canonical;
   }
@@ -124,10 +126,15 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
     if (!native || scanned) return;
     const src = join(rootDir, "src");
     const dir = resolve(rootDir, options.srcDir ?? (isSourceDirectory(src) ? src : rootDir));
-    const files = [
+    const files = new Set<string>([
       ...collectSources(options.srcDir ? [dir] : [rootDir], { excludeTests: true }),
       ...collectNativeModuleFiles(dir),
-    ];
+    ]);
+    // Preserve transformed modules outside srcDir (e.g. shared workspace components) across rescans.
+    for (const file of knownFiles) {
+      if (existsSync(file)) files.add(file);
+      else knownFiles.delete(file);
+    }
     for (const path of files) {
       const key = fileKey(path);
       if (!usage.has(key)) {
@@ -140,6 +147,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
   }
 
   function updateUsage(path: string, { usedUtilities, usedElements }: Usage) {
+    knownFiles.add(path);
     const previous = usage.get(path);
     usage.set(path, { usedUtilities, usedElements });
     return !sameMembers(previous?.usedUtilities ?? [], usedUtilities) ||
@@ -171,6 +179,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       }
       if (event === "delete") {
         for (const [alias, canonical] of aliases) if (canonical === key) aliases.delete(alias);
+        knownFiles.delete(key);
         if (native) {
           const had = usage.has(key);
           usage.clear();
@@ -189,6 +198,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
 
     async buildStart() {
       aliases.clear();
+      knownFiles.clear();
       if (native) {
         usage.clear();
         scanned = false;

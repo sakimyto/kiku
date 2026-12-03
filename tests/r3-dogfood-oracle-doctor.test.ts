@@ -99,7 +99,7 @@ test("browser discovery prefers the pinned browser or its shell and excludes non
   }
 });
 
-test("oversized pageErrors stay within MAX_REPORT_CHARS budget", async () => {
+test("oversized pageErrors stay within MAX_REPORT_CHARS budget even with long URLs", async () => {
   const huge = "boom ".repeat(2000);
   const server = Bun.serve({
     port: 0,
@@ -114,6 +114,11 @@ test("oversized pageErrors stay within MAX_REPORT_CHARS budget", async () => {
     expect(report.partialReasons).toContain("page-error");
     expect(report.summary.pageErrors?.length).toBeGreaterThan(0);
     expect(JSON.stringify(report).length).toBeLessThanOrEqual(7880);
+
+    const longUrl = `${server.url.href}?q=${"a".repeat(3700)}`;
+    const tightReport = await engine.verify({ url: longUrl, viewports: ["375x812"] });
+    expect(tightReport.partialReasons).toContain("page-error");
+    expect(JSON.stringify(tightReport).length).toBeLessThanOrEqual(7880);
   } finally {
     await engine.close();
     server.stop(true);

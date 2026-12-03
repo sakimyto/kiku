@@ -599,14 +599,6 @@ function collectLocalCjsGraph(entryPath: string, seen = new Set<string>()): Set<
   return seen;
 }
 
-const JS_IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-const JS_RESERVED = new Set([
-  "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete",
-  "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import",
-  "in", "instanceof", "let", "new", "null", "return", "static", "super", "switch", "this", "throw",
-  "true", "try", "typeof", "var", "void", "while", "with", "yield",
-]);
-
 function freshCjsUrl(path: string, tag: string, dependencies?: Set<string>, cjsEntries?: Set<string>): string {
   const canonical = existsSync(path) ? realpathSync(path) : path;
   for (const file of collectLocalCjsGraph(canonical)) {
@@ -621,14 +613,16 @@ function freshCjsUrl(path: string, tag: string, dependencies?: Set<string>, cjsE
     dependencies?.add(file);
   }
   cjsEntries?.add(canonical);
-  const named = loaded && (typeof loaded === "object" || typeof loaded === "function")
-    ? Object.keys(loaded).filter(k => JS_IDENT.test(k) && !JS_RESERVED.has(k))
+  // Use ES2022 string-literal export aliases so valid CJS keys like `interface`, `public`,
+  // or `default` never produce SyntaxError in ESM strict mode.
+  const keys = loaded && (typeof loaded === "object" || typeof loaded === "function")
+    ? Object.keys(loaded).filter(k => k !== "default" && k !== "__esModule")
     : [];
   const lines = [
     'import { createRequire as __kikuCr } from "node:module";',
     `const __kikuMod = __kikuCr(${JSON.stringify(pathToFileURL(canonical).href)})(${JSON.stringify(canonical)});`,
     "export default __kikuMod;",
-    ...named.map(k => `export const ${k} = __kikuMod[${JSON.stringify(k)}];`),
+    ...keys.map((k, i) => `const __kikuE${i} = __kikuMod[${JSON.stringify(k)}]; export { __kikuE${i} as ${JSON.stringify(k)} };`),
     `// ${tag} ${encodeURIComponent(canonical)}`,
   ];
   return "data:text/javascript;base64," + Buffer.from(lines.join("\n")).toString("base64");

@@ -116,7 +116,7 @@ for (const runtime of ["bun", "node"]) {
       'import { getContractDependencies, parseContractBoundary } from ' + JSON.stringify(loader) + ';',
       'import assert from "node:assert/strict"; import { realpathSync, writeFileSync } from "node:fs";',
       'for (const color of ["#778899", "#aabbcc"]) {',
-      'writeFileSync("nested.cjs", "module.exports = " + JSON.stringify({color}));',
+      'writeFileSync("nested.cjs", "module.exports = " + JSON.stringify({color, interface: "strict-ok", public: 1}));',
       'const {visual} = await parseContractBoundary({contractPath:"kiku.contract.ts"});',
       'assert.equal(visual.surfaces.token.light.raw, "#123456");',
       'assert.equal(visual.surfaces.other.light.raw, "#445566");',
@@ -127,18 +127,22 @@ for (const runtime of ["bun", "node"]) {
   });
 }
 
-test("Vite invalidates callers on helper edit and drops old target when a symlink retargets", async () => {
+test("Vite invalidates callers on helper edit, preserves external transformed modules, and drops old target when a symlink retargets", async () => {
   mkdirSync(path("src"), { recursive: true });
+  mkdirSync(path("shared"), { recursive: true });
   put("src/theme.ts", 'export const base = "mt-12";');
   put("src/page.tsx", 'import { base } from "./theme"; export const P = () => <div className={base} />;');
+  put("shared/Widget.tsx", 'export const W = () => <aside className="p-20" />;');
   put("old.html", '<div class="p-14"></div>');
   put("new.html", '<div class="p-24"></div>');
   if (process.platform !== "win32") symlinkSync(path("old.html"), path("src/alias.html"));
   const plugin = kikuVitePlugin({ backend: "kiku-native", srcDir: "src" });
   plugin.configResolved?.({ command: "serve", root: cwd } as never);
   await plugin.buildStart?.();
+  await plugin.transform?.('export const W = () => <aside className="p-20" />;', path("shared/Widget.tsx"));
   let css = await plugin.load?.(RESOLVED_VIRTUAL_CSS_ID) ?? "";
   expect(css).toContain(".mt-12 {");
+  expect(css).toContain(".p-20 {");
   if (process.platform !== "win32") expect(css).toContain(".p-14 {");
 
   put("src/theme.ts", 'export const base = "mt-24";');
@@ -146,6 +150,7 @@ test("Vite invalidates callers on helper edit and drops old target when a symlin
   await plugin.transform?.('export const base = "mt-24";', path("src/theme.ts"));
   css = await plugin.load?.(RESOLVED_VIRTUAL_CSS_ID) ?? "";
   expect(css).toContain(".mt-24 {");
+  expect(css).toContain(".p-20 {");
   expect(css).not.toContain(".mt-12 {");
 
   if (process.platform !== "win32") {
