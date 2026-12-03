@@ -4,7 +4,14 @@
 
 Tailwind や既存のコンポーネントはそのまま。ソース上の不具合は `kiku check`、ブラウザで実際に起きる UI の不具合は `kiku verify` で調べます。組み込みの検査に手書きのテストケースは不要です。配色や部品の役割、操作状態のスタイルをチームのルールにしたいときは、デザイン契約を追加できます。
 
-[English](README.md) · [公式サイト・実測レポート](https://kiku.sakimyto.com) · [はじめ方](docs/getting-started.md) · [Tailwind との併用](docs/migration-from-tailwind.md)
+[English](README.md) · [無料 Web スタジオ](https://kiku.sakimyto.com/ja/studio/) · [13種のバグ体験 & 導入](https://kiku.sakimyto.com/ja/lab/) · [公式サイト・実測レポート](https://kiku.sakimyto.com/ja/) · [はじめ方](docs/getting-started.md) · [Tailwind との併用](docs/migration-from-tailwind.md)
+
+## インストール不要でブラウザから無料で試す
+
+ログイン不要・サーバー送信ゼロの 100% ブラウザ完結ツールを公開しています。
+
+- **[無料 Web スタジオ（`kiku.sakimyto.com/ja/studio/`）](https://kiku.sakimyto.com/ja/studio/)** — HTML/JSX/Tailwind を貼って即診断＆1クリック修正（URL共有・AI修正プロンプトコピー対応）、ブランドカラー1色からの Light/Dark WCAG AA 保証パレット生成、CSS/DTCG/Figma トークン→`kiku.contract.ts`/Tailwind v4/DTCG/SwiftUI/Compose 変換、`localhost` やログイン後画面でも使える**実測ブックマークレット監査 HUD**。
+- **[13種の AI 製 UI バグ体験 & 60秒導入ジェネレーター（`kiku.sakimyto.com/ja/lab/`）](https://kiku.sakimyto.com/ja/lab/)** — AI がよく踏む 13 種の UI バグを壊れた状態 ↔ 修正後で触って比較し、Next.js / Vite / Astro / Vue / Svelte × Claude Code / Codex / Cursor / GitHub Actions 向け設定を 1 クリック生成。
 
 ## 既存アプリで試す
 

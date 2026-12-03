@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Bilingual zero-install free web service on `kiku.sakimyto.com`: **Web Studio** (`/studio/`, `/ja/studio/` — live HTML/JSX/Tailwind checker & idempotent 1-click autofix with shareable URL hash & AI fix prompt, single-color WCAG AA Light/Dark palette generator, CSS/DTCG/Figma token converter to 5 formats, and Shadow-DOM **Live Page Auditor** bookmarklet), plus **Bug Lab & 60-Second Setup** (`/lab/`, `/ja/lab/` — interactive Broken ↔ Fixed museum for 13 AI-generated UI bugs and stack × AI/CI config generator). All 18 localized routes pass light/dark real-browser verification with 0 errors and 0 warnings.
 - CI tests packed consumers on Ubuntu (Node 20/22/24), macOS (Node 20) and Windows (Node 22), with native regression jobs on macOS and Windows and Chromium, Firefox and WebKit on Ubuntu.
 - Project extraction resolves tsconfig path aliases, base URLs and inherited configuration. The native compiler emits `bg-clip-*`. The oracle finds viewport-specific widgets, waits for allowed redirects to settle and shortens dense repair hints at word boundaries. SARIF file locations use RFC 8089 URIs.
 - The internal esbuild, Next.js and PostCSS adapters share project discovery. The language server reloads contract dependencies, the token importer resolves Figma variable aliases, and internal autofix limits edits to the diagnosed element and files inside the project.

@@ -1,14 +1,19 @@
+import { safeTokenKey } from "./token-keys.ts";
 import type { CompiledContract } from "./types.ts";
 
 export interface ParsedDtcgTokens {
   readonly colorsByTheme: Record<string, Record<string, string>>;
   readonly spacing: Record<string, number>;
   readonly radius: Record<string, number>;
+  readonly spacingByTheme: Record<string, Record<string, number>>;
+  readonly radiusByTheme: Record<string, Record<string, number>>;
   readonly motionDurationsMs: Record<string, number>;
   readonly cyclesDetected: readonly string[];
 }
 
 function parseDtcgPx(raw: unknown): number | null {
+  if (isPlainObject(raw) && typeof raw.value === "number" && Number.isFinite(raw.value))
+    return raw.unit === "px" ? raw.value : raw.unit === "rem" ? raw.value * 16 : null;
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   if (typeof raw !== "string") return null;
   const s = raw.trim();
@@ -24,7 +29,23 @@ function parseDtcgPx(raw: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+function parseDtcgColor(raw: unknown): string | null {
+  if (typeof raw === "string") return raw;
+  if (!isPlainObject(raw) || raw.colorSpace !== "srgb") return null;
+  const { components, alpha = 1 } = raw;
+  if (!Array.isArray(components) || components.length !== 3 ||
+      !components.every(n => typeof n === "number" && n >= 0 && n <= 1) ||
+      typeof alpha !== "number" || !(alpha >= 0 && alpha <= 1))
+    throw Error("Invalid sRGB token");
+  const bytes = components.map(n => Math.round(n * 255));
+  return alpha === 1
+    ? "#" + bytes.map(n => n.toString(16).padStart(2, "0")).join("")
+    : `rgba(${bytes.join(", ")}, ${alpha})`;
+}
+
 function parseDtcgDurationMs(raw: unknown): number | null {
+  if (isPlainObject(raw) && typeof raw.value === "number" && Number.isFinite(raw.value))
+    return raw.unit === "ms" ? raw.value : raw.unit === "s" ? raw.value * 1000 : null;
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   if (typeof raw !== "string") return null;
   const s = raw.trim();
@@ -46,15 +67,18 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 /** Parse W3C Design Tokens Community Group (DTCG) JSON into multi-theme color, spacing, radius, and duration tokens. */
 export function parseDtcgTokens(jsonText: string): ParsedDtcgTokens {
-  const colorsByTheme: Record<string, Record<string, string>> = { light: {} };
-  const spacing: Record<string, number> = {};
-  const radius: Record<string, number> = {};
-  const motionDurationsMs: Record<string, number> = {};
+  const colorsByTheme: Record<string, Record<string, string>> = Object.create(null);
+  colorsByTheme.light = Object.create(null);
+  const spacingByTheme: ParsedDtcgTokens["spacingByTheme"] = Object.create(null);
+  const radiusByTheme: ParsedDtcgTokens["radiusByTheme"] = Object.create(null);
+  const spacing: Record<string, number> = Object.create(null);
+  const radius: Record<string, number> = Object.create(null);
+  const motionDurationsMs: Record<string, number> = Object.create(null);
   const cyclesDetected: string[] = [];
 
   const parsed = JSON.parse(jsonText) as unknown;
   if (!isPlainObject(parsed)) {
-    return { colorsByTheme, spacing, radius, motionDurationsMs, cyclesDetected };
+    return { colorsByTheme, spacing, radius, spacingByTheme, radiusByTheme, motionDurationsMs, cyclesDetected };
   }
 
   interface FlatEntry {
@@ -77,7 +101,7 @@ export function parseDtcgTokens(jsonText: string): ParsedDtcgTokens {
       return;
     }
     for (const [k, v] of Object.entries(node)) {
-      if (k.startsWith("$")) continue;
+      if (!safeTokenKey(k) || k.startsWith("$")) continue;
       if (isPlainObject(v)) {
         walk(v, [...path, k], groupType);
       }
@@ -120,35 +144,55 @@ export function parseDtcgTokens(jsonText: string): ParsedDtcgTokens {
             ? "dimension"
             : undefined);
 
-    if (inferredType === "color" && typeof resolved === "string") {
+    const kikuExt = entry.extensions?.["com.kiku"];
+    const modesObj = isPlainObject(kikuExt) && isPlainObject(kikuExt["modes"])
+      ? kikuExt["modes"]
+      : isPlainObject(entry.extensions?.["mode"])
+        ? entry.extensions!["mode"]
+        : undefined;
+    const baseMode = isPlainObject(kikuExt) && typeof kikuExt.baseMode === "string"
+      ? kikuExt.baseMode : "light";
+    if (!safeTokenKey(baseMode)) continue;
+    if (inferredType === "color") {
+      const color = parseDtcgColor(resolved);
+      if (color === null) continue;
       const roleParts = p[0] === "color" ? p.slice(1) : p;
       const tokenName = roleParts.join("-");
-      colorsByTheme["light"]![tokenName] = resolved;
+      if (!safeTokenKey(tokenName)) continue;
+      colorsByTheme[baseMode] ??= Object.create(null);
+      colorsByTheme[baseMode]![tokenName] = color;
 
-      const kikuExt = entry.extensions?.["com.kiku"];
-      const modesObj = isPlainObject(kikuExt) && isPlainObject(kikuExt["modes"])
-        ? kikuExt["modes"]
-        : isPlainObject(entry.extensions?.["mode"])
-          ? entry.extensions!["mode"]
-          : undefined;
       if (modesObj) {
         for (const [themeName, modeRaw] of Object.entries(modesObj)) {
           const modeResolved = resolveValue(modeRaw, new Set([`${dotPath}@${themeName}`]));
-          if (typeof modeResolved === "string") {
-            colorsByTheme[themeName] ??= {};
-            colorsByTheme[themeName]![tokenName] = modeResolved;
+          const color = parseDtcgColor(modeResolved);
+          if (color !== null && safeTokenKey(themeName)) {
+            colorsByTheme[themeName] ??= Object.create(null);
+            colorsByTheme[themeName]![tokenName] = color;
           }
         }
       }
     } else if (inferredType === "dimension") {
       const px = parseDtcgPx(resolved);
       if (px === null) continue;
-      if (p.includes("radius") || p.includes("rounded")) {
-        const key = p[p.length - 1]!;
-        radius[key] = px;
-      } else {
-        const key = p[p.length - 1]!;
-        spacing[key] = px;
+      const key = p[p.length - 1]!;
+      if (!key || !safeTokenKey(key)) continue;
+      const groups = p.slice(0, -1);
+      const rounded =
+        groups.includes("space") || groups.includes("spacing")
+          ? false
+          : groups.includes("radius") || groups.includes("rounded")
+            ? true
+            : key === "radius" || key === "rounded";
+      if (baseMode === "light") (rounded ? radius : spacing)[key] = px;
+      const byTheme = rounded ? radiusByTheme : spacingByTheme;
+      for (const [theme, value] of Object.entries({ ...modesObj, [baseMode]: resolved })) {
+        if (theme === "light" || !safeTokenKey(theme)) continue;
+        const n = parseDtcgPx(resolveValue(value, new Set([dotPath])));
+        if (n !== null) {
+          byTheme[theme] ??= Object.create(null);
+          byTheme[theme]![key] = n;
+        }
       }
     } else if (inferredType === "duration") {
       const ms = parseDtcgDurationMs(resolved);
@@ -159,7 +203,7 @@ export function parseDtcgTokens(jsonText: string): ParsedDtcgTokens {
     }
   }
 
-  return { colorsByTheme, spacing, radius, motionDurationsMs, cyclesDetected };
+  return { colorsByTheme, spacing, radius, spacingByTheme, radiusByTheme, motionDurationsMs, cyclesDetected };
 }
 
 /** Export a compiled kiku contract as W3C Design Tokens Community Group (DTCG) JSON. */
