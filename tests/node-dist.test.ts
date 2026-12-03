@@ -364,10 +364,12 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         copyFileSync(join(ROOT, "package.json"), join(pkgDir, "package.json"));
         symlinkSync(join(ROOT, "node_modules", "typescript"), join(nm, "typescript"));
 
-        expect(Object.keys(packageJson.exports)).toHaveLength(4);
-        expect(Object.keys(packageJson.exports).sort()).toEqual([".", "./oracle", "./ui", "./vite"]);
-        expect(packageJson.exports["./oracle"]).toEqual({ types: "./dist/oracle.d.ts", import: "./dist/oracle.js" });
-        const specifiers = Object.keys(packageJson.exports).map((subpath) => packageJson.name + subpath.slice(1));
+        expect(Object.keys(packageJson.exports)).toHaveLength(5);
+        expect(Object.keys(packageJson.exports).sort()).toEqual([".", "./oracle", "./package.json", "./ui", "./vite"]);
+        expect(packageJson.exports["./oracle"]).toEqual({ types: "./dist/oracle.d.ts", default: "./dist/oracle.js" });
+        const specifiers = Object.keys(packageJson.exports)
+          .filter((subpath) => subpath !== "./package.json")
+          .map((subpath) => packageJson.name + subpath.slice(1));
         const script = [
           'import assert from "node:assert/strict";',
           `const specifiers = ${JSON.stringify(specifiers)};`,

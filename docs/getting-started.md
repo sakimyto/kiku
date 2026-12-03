@@ -46,8 +46,25 @@ The CLI discovers `kiku.contract.ts` or `kiku.contract.json` in the working dire
 
 The focused CLI consists of `init`, `check`, `verify`, `audit`, `compile`, `typegen`, `context`, `mcp`, `doctor`, and `version`. Use `typegen` for role and variant declarations, `context` for the contract summary, `mcp` for agent integration, and `doctor` to diagnose setup.
 
-The four public exports are `@sakimyto/kiku` (`.`), `@sakimyto/kiku/ui` (`./ui`), `@sakimyto/kiku/vite` (`./vite`), and `@sakimyto/kiku/oracle` (`./oracle`). Use `createKiku(contract)` if untransformed code needs custom defaults. Pass an object contract, including object inheritance, or a compiled contract if its inheritance uses paths or preset names.
+The package exposes its metadata at `@sakimyto/kiku/package.json`. The four JavaScript entry points are `@sakimyto/kiku` (`.`), `@sakimyto/kiku/ui` (`./ui`), `@sakimyto/kiku/vite` (`./vite`), and `@sakimyto/kiku/oracle` (`./oracle`). Use `createKiku(contract)` if untransformed code needs custom defaults. Pass an object contract, including object inheritance, or a compiled contract if its inheritance uses paths or preset names.
 
 kiku does not replace Tailwind, your framework, your business-logic tests or an accessibility audit. It does not rewrite your app. `check --fix` and `lift` are disabled in v0.1.0. Use JSON diagnostics to apply changes explicitly.
 
 [Adopting kiku alongside Tailwind](migration-from-tailwind.md)
+
+## Native extraction and CLI diagnostics
+
+Run `kiku compile src --backend kiku-native --audit --strict` to check which class values the extractor can follow. It reads relative project imports reached from class expressions, including named and default exports. The audit reports each unresolved file and line, plus counts in `unresolvedByReason`.
+
+| Reason | What reached the class expression |
+| --- | --- |
+| `dynamic-fragment` | Part of a class token comes from an interpolation, concatenation or string transformation. |
+| `opaque-call` | The analyzer cannot follow the function that supplies the class. |
+| `external-import` | The class depends on a package outside the project. |
+| `unfollowed-import` | A project import, alias or export could not be followed. |
+| `depth-cap`, `cyclic-cap` | The property path or cyclic traversal exceeded the analysis limit. |
+| `dynamic-property-write` | A tracked property write has an unknown key or value. |
+
+Prefer complete literal alternatives for dynamic classes. When another source supplies the CSS, add `// kiku-dynamic-ok` on the reported line or the line immediately above it. That diagnostic moves to `acknowledged`. Strict mode exits `1` while any entries remain in `unresolved`. Ambient declarations and runtime data with no visible call can still be invisible to the extractor.
+
+Invalid invocations exit `2`. Check explicitly supplied input paths, extra positional arguments, repeated value flags, and conflicting budget flags. For `compile`, comparison options require `--compare-css`, `--dts` requires `--watch`, and `--audit` and `--strict` require `--backend kiku-native`.

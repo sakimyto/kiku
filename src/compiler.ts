@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import ts from "typescript";
 import { readCssWithLocalImports } from "./contract.ts";
@@ -1851,19 +1851,20 @@ function resolveNativeCandidate(raw: string, contract: CompiledContract, selecto
   };
 }
 
-interface UnresolvedClass {
+export interface UnresolvedClass {
   readonly file: string;
   readonly line: number;
-  readonly reason: "depth-cap" | "cyclic-cap" | "dynamic-property-write";
+  readonly reason: "depth-cap" | "cyclic-cap" | "dynamic-property-write" | "dynamic-fragment" | "external-import" | "unfollowed-import" | "opaque-call";
 }
 
 declare module "./types.ts" {
   interface TransformResult {
     readonly unresolved?: readonly UnresolvedClass[];
+    readonly acknowledged?: readonly UnresolvedClass[];
   }
 }
 
-export function analyzeNativeReadiness(utilities: readonly string[], contract: CompiledContract, unresolved: readonly UnresolvedClass[] = []) {
+export function analyzeNativeReadiness(utilities: readonly string[], contract: CompiledContract, unresolved: readonly UnresolvedClass[] = [], acknowledged: readonly UnresolvedClass[] = []) {
   const all = [...new Set(utilities)].sort();
   const markers: string[] = [];
   const unsupported: string[] = [];
@@ -1873,7 +1874,9 @@ export function analyzeNativeReadiness(utilities: readonly string[], contract: C
     else unsupported.push(raw);
   }
   const supported = all.length - unsupported.length;
-  return { total: all.length, supported, coverage: all.length ? supported / all.length : 1, markers, unsupported, unresolved, complete: unresolved.length === 0 };
+  const unresolvedByReason: Record<string, number> = {};
+  for (const { reason } of unresolved) unresolvedByReason[reason] = (unresolvedByReason[reason] ?? 0) + 1;
+  return { total: all.length, supported, coverage: all.length ? supported / all.length : 1, markers, unsupported, unresolved, acknowledged, unresolvedByReason, complete: unresolved.length === 0 };
 }
 
 function buildSelectorForState(
@@ -2997,18 +3000,91 @@ function literalPropertyName(node: ts.Node | undefined): string | undefined {
 }
 
 // Track values only from class sinks, following property/index paths back through local bindings.
-function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, utilities: Set<string>, file: string): UnresolvedClass[] {
+type ConsumerPath = readonly (string | undefined)[];
+type ModuleCollector = {
+  exported(name: string, path: ConsumerPath): boolean;
+  scan(): void;
+};
+
+function nativeModulePath(spec: string, importer: string, cwd: string): string | undefined {
+  const base = resolve(dirname(importer), spec);
+  if (relative(cwd, base).split(sep).includes("node_modules")) return;
+  const extensions = [".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
+  const candidates = [base, base.replace(/\.js$/, ".ts"), base.replace(/\.js$/, ".tsx"),
+    base.replace(/\.jsx$/, ".tsx"), base.replace(/\.mjs$/, ".mts"),
+    ...extensions.map(ext => base + ext), ...extensions.map(ext => resolve(base, "index" + ext))];
+  for (const candidate of new Set(candidates)) {
+    if (!/\.[cm]?[jt]sx?$/.test(candidate) || !ts.sys.fileExists(candidate)) continue;
+    const actual = realpathSync(candidate);
+    const rel = relative(realpathSync(cwd), actual);
+    if (!isAbsolute(rel) && rel.split(sep).every(part => part !== ".." && part !== "node_modules")) return actual;
+  }
+}
+
+// Match comment trivia only; an example directive inside a string is ordinary source text.
+function dynamicOkLines(sf: ts.SourceFile) {
+  const lines = new Set<number>();
+  if (!sf.text.includes("kiku-dynamic-ok")) return lines;
+  function visit(node: ts.Node) {
+    const check = (start: number, end: number) => {
+      if (/^\/\/\s*kiku-dynamic-ok\b/.test(sf.text.slice(start, end))) {
+        lines.add(sf.getLineAndCharacterOfPosition(start).line + 1);
+      }
+    };
+    ts.forEachLeadingCommentRange(sf.text, node.pos, check);
+    ts.forEachTrailingCommentRange(sf.text, node.end, check);
+    for (const child of node.getChildren(sf)) visit(child);
+  }
+  visit(sf);
+  return lines;
+}
+
+function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, utilities: Set<string>, file: string, cwd: string) {
   const unresolved = new Map<string, UnresolvedClass>();
+  const acknowledged = new Map<string, UnresolvedClass>();
+  const modules = new Map<string, ModuleCollector>();
+  const pending: (() => void)[] = [];
+  function moduleFor(path: string): ModuleCollector {
+    const cached = modules.get(path);
+    if (cached) return cached;
+    const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+    const mod = createCollector(source, relative(cwd, path), false, context);
+    modules.set(path, mod);
+    return mod;
+  }
+  const context = { moduleFor, contract, utilities, cwd, pending, unresolved, acknowledged };
+  const entry = createCollector(sf, file, true, context);
+  modules.set(resolve(cwd, sf.fileName), entry);
+  entry.scan();
+  for (let i = 0; i < pending.length; i++) pending[i]!();
+  const sorted = (items: Map<string, UnresolvedClass>) => [...items.values()].sort((a, b) =>
+    a.file.localeCompare(b.file) || a.line - b.line || a.reason.localeCompare(b.reason));
+  return { unresolved: sorted(unresolved), acknowledged: sorted(acknowledged) };
+}
+
+function createCollector(sf: ts.SourceFile, file: string, root: boolean, context: {
+  moduleFor(path: string): ModuleCollector;
+  contract: CompiledContract;
+  utilities: Set<string>;
+  cwd: string;
+  pending: (() => void)[];
+  unresolved: Map<string, UnresolvedClass>;
+  acknowledged: Map<string, UnresolvedClass>;
+}): ModuleCollector {
+  const { moduleFor, contract, utilities, cwd, pending, unresolved, acknowledged } = context;
+  let okLines: Set<number> | undefined;
   function record(node: ts.Node, reason: UnresolvedClass["reason"]) {
     const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-    unresolved.set(reason + ":" + line, { file, line, reason });
+    okLines ??= dynamicOkLines(sf);
+    const target = okLines.has(line) || okLines.has(line - 1) ? acknowledged : unresolved;
+    target.set(JSON.stringify([file, line, reason]), { file, line, reason });
   }
   const add = (value: string) => {
     for (const token of value.split(/\s+/)) if (token) utilities.add(token);
   };
   let checker: ts.TypeChecker | undefined;
   function symbol(node: ts.Identifier) {
-    checker ??= ts.createProgram([sf.fileName], { noResolve: true, noLib: true, types: [] }, {
+    checker ??= ts.createProgram([sf.fileName], { allowJs: true, noResolve: true, noLib: true, types: [] }, {
       getSourceFile: name => name === sf.fileName ? sf : undefined,
       getDefaultLibFileName: () => "",
       writeFile: () => {},
@@ -3032,7 +3108,8 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
   const visitedSymbols = new Map<ts.Symbol, Set<string>>();
   const activeSymbols = new Set<ts.Symbol>();
   const cyclicPathsBySymbol = new Map<ts.Symbol, Set<string>>();
-  const cyclicQueue: Array<() => void> = [];
+  const mutations = new Map<ts.Symbol, ts.CallExpression[]>();
+  const diagnosedWrites = new Set<ts.Expression>();
   const pathKey = (path: readonly Key[]) => path.map(k => (k === undefined ? "*" : JSON.stringify(k))).join(".");
   const writes: ts.BinaryExpression[] = [];
   type Write = { node: ts.BinaryExpression; keys: Key[] };
@@ -3163,11 +3240,30 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
     return ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken && endsWithClassSpace(expr.right);
   }
 
+  function followImport(decl: ts.ImportSpecifier | ts.ImportClause | ts.NamespaceImport, use: ts.Expression, path: ConsumerPath) {
+    const clause = ts.isImportClause(decl) ? decl : ts.isNamespaceImport(decl) ? decl.parent : decl.parent.parent;
+    const specifier = clause.parent.moduleSpecifier;
+    if (clause.isTypeOnly || (ts.isImportSpecifier(decl) && decl.isTypeOnly) || !ts.isStringLiteral(specifier)) return;
+    const spec = specifier.text;
+    if (/\.(?:css|scss|sass|less|styl)(?:[?#].*)?$/i.test(spec)) return;
+    if (!spec.startsWith(".")) return record(use, /^(?:@\/|~\/|#|\/)/.test(spec) ? "unfollowed-import" : "external-import");
+    const resolved = nativeModulePath(spec, resolve(cwd, sf.fileName), cwd);
+    const namespace = ts.isNamespaceImport(decl);
+    const name = namespace ? path[0] : ts.isImportSpecifier(decl) ? (decl.propertyName ?? decl.name).text : "default";
+    if (!resolved || !name || !moduleFor(resolved).exported(name, namespace ? path.slice(1) : path)) record(use, "unfollowed-import");
+  }
+
   function follow(expr: ts.Expression, path: readonly Key[]): void {
     const [key, ...rest] = path;
     if (ts.isIdentifier(expr)) {
       const ref = symbol(expr);
       if (!ref) return;
+      for (const decl of ref.declarations ?? []) {
+        if (ts.isImportClause(decl) || ts.isImportSpecifier(decl) || ts.isNamespaceImport(decl)) {
+          followImport(decl, expr, path);
+          return;
+        }
+      }
       const key = pathKey(path);
       let seen = visitedSymbols.get(ref);
       if (seen?.has(key)) return;
@@ -3192,7 +3288,11 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
         activeSymbols.add(ref);
         try {
           for (const decl of ref.declarations ?? []) {
-            if (ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl)) collectBinding(decl, path);
+            if (ts.isFunctionDeclaration(decl)) collectReturns(decl, path);
+            else if (ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl)) collectBinding(decl, path);
+          }
+          for (const call of mutations.get(ref) ?? []) {
+            for (const arg of call.arguments) collect(ts.isSpreadElement(arg) ? arg.expression : arg, ts.isSpreadElement(arg) ? path : path.slice(1));
           }
           if (writes.length) {
             writesBySymbol ??= indexWrites();
@@ -3205,6 +3305,7 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
               if (keys.includes(undefined) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken ||
                   (path.length >= keys.length && !staticValue(node.right))) {
                 record(node, "dynamic-property-write");
+                diagnosedWrites.add(unwrapClassExpression(node.right));
               }
               if (keys.length <= path.length) collect(node.right, path.slice(keys.length));
               else if (keys.length === path.length + 1 && keys.at(-1) !== undefined) add(keys.at(-1)!);
@@ -3217,19 +3318,24 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
 
       if (isCyclic) {
         // Defer recursive back-edges in BFS order so all shallow keys (depth 1) run before deeper cyclic paths.
-        cyclicQueue.push(expand);
+        pending.push(expand);
       } else {
         expand();
       }
     } else if (ts.isStringLiteralLike(expr) && !path.length) {
       add(expr.text);
+    } else if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+      collectReturns(expr, path);
+    } else if (ts.isTaggedTemplateExpression(expr)) {
+      collect(expr.template, path);
     } else if (ts.isTemplateExpression(expr) && !path.length) {
       // Keep complete tokens; a dynamic fragment like bg-${color}-500 is not a literal class.
       add(expr.head.text.replace(/\S+$/, ""));
       let preceding = expr.head.text;
-      for (const span of expr.templateSpans) {
+      for (const [i, span] of expr.templateSpans.entries()) {
         const following = span.literal.text;
-        if ((!preceding || /\s$/.test(preceding)) && (!following || /^\s/.test(following))) collect(span.expression);
+        if ((i === 0 && !preceding || /\s$/.test(preceding)) && (ts.isTemplateTail(span.literal) && !following || /^\s/.test(following))) collect(span.expression);
+        else record(expr, "dynamic-fragment");
         const complete = following.replace(/^\S+/, "");
         add(ts.isTemplateTail(span.literal) ? complete : complete.replace(/\S+$/, ""));
         preceding = following;
@@ -3251,7 +3357,7 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
         else if (endsWithClassSpace(left) || startsWithClassSpace(right)) {
           collect(left);
           collect(right);
-        }
+        } else record(expr, "dynamic-fragment");
       }
     } else if (ts.isPropertyAccessExpression(expr)) {
       collect(expr.expression, [expr.name.text, ...path]);
@@ -3278,19 +3384,34 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
     } else if (ts.isCallExpression(expr)) {
       const callee = unwrapClassExpression(expr.expression);
       const kind = helper(callee);
-      if (kind === "cva") collectCva(expr);
+      if (ts.isIdentifier(callee) && callee.text === "kiku") {
+        for (const arg of expr.arguments.slice(2)) collect(arg);
+      } else if (kind === "cva") collectCva(expr);
       else if (kind) {
         for (const arg of expr.arguments) collect(ts.isSpreadElement(arg) ? arg.expression : arg, path);
+      } else if ((ts.isIdentifier(callee) || ts.isPropertyAccessExpression(callee)) &&
+          ["useMemo", "useCallback"].includes(ts.isIdentifier(callee) ? callee.text : callee.name.text) &&
+          expr.arguments[0] && (ts.isFunctionExpression(expr.arguments[0]) || ts.isArrowFunction(expr.arguments[0]))) {
+        collectReturns(expr.arguments[0], path);
       } else if (ts.isIdentifier(callee)) {
-        for (const decl of symbol(callee)?.declarations ?? []) {
-          if (ts.isFunctionDeclaration(decl)) collectReturns(decl, path);
-          if (ts.isVariableDeclaration(decl) && decl.initializer) {
-            const init = unwrapClassExpression(decl.initializer);
-            if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) collectReturns(init, path);
-          }
+        const declarations = symbol(callee)?.declarations ?? [];
+        let handled = false;
+        for (const decl of declarations) {
+          if (ts.isImportClause(decl) || ts.isImportSpecifier(decl)) followImport(decl, expr, path);
+          else if (ts.isFunctionDeclaration(decl) && decl.body) collectReturns(decl, path);
+          else if (ts.isVariableDeclaration(decl) && decl.initializer &&
+              (ts.isFunctionExpression(decl.initializer) || ts.isArrowFunction(decl.initializer) ||
+              (ts.isCallExpression(decl.initializer) && ["cva", "useCallback"].includes(decl.initializer.expression.getText(sf))))) collect(decl.initializer, path);
+          else if (!ts.isParameter(decl) && !ts.isBindingElement(decl)) continue;
+          handled = true;
         }
+        if (!handled && !diagnosedWrites.has(expr)) record(expr, "opaque-call");
       } else if (ts.isPropertyAccessExpression(callee)) {
         const method = callee.name.text;
+        if (method === "assign" && ts.isIdentifier(callee.expression) && callee.expression.text === "Object") {
+          for (const arg of expr.arguments) collect(arg, path);
+          return;
+        }
         if (method === "join" && expr.arguments[0] && ts.isStringLiteralLike(expr.arguments[0]) &&
             /^\s+$/.test(expr.arguments[0].text)) collect(callee.expression, path);
         else if (method === "trim" || method === "filter") collect(callee.expression, path);
@@ -3298,10 +3419,14 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
         else if ((method === "map" || method === "flatMap") && expr.arguments[0] &&
             (ts.isArrowFunction(expr.arguments[0]) || ts.isFunctionExpression(expr.arguments[0]))) {
           collectReturns(expr.arguments[0], path.length ? rest : path);
-        }
+        } else if (/^(?:replace(?:All)?|slice|concat|pad(?:Start|End)|substring|substr|to(?:Locale)?(?:Lower|Upper)Case|repeat|split|trim(?:Start|End)|normalize|charAt|join)$/.test(method)) {
+          record(expr, "dynamic-fragment");
+        } else if (ts.isIdentifier(callee.expression) && symbol(callee.expression)?.declarations?.some(ts.isNamespaceImport)) {
+          collect(callee, path);
+        } else if (!diagnosedWrites.has(expr)) record(expr, "opaque-call");
       } else if (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) {
         collectReturns(callee, path);
-      }
+      } else if (!diagnosedWrites.has(expr)) record(expr, "opaque-call");
     }
   }
 
@@ -3361,7 +3486,7 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
         helperAliases.set(name.text, node.moduleSpecifier.text);
       }
     } else if (ts.isFunctionDeclaration(node) && node.modifiers?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword)) {
-      exportedVariants(node);
+      if (root) exportedVariants(node);
     } else if (ts.isExportDeclaration(node) && !node.moduleSpecifier && node.exportClause && ts.isNamedExports(node.exportClause)) {
       for (const spec of node.exportClause.elements) {
         const name = spec.propertyName ?? spec.name;
@@ -3382,6 +3507,14 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
       });
       else if (ts.isPropertyAccessExpression(node.expression)) {
         const { expression: receiver, name } = node.expression;
+        if (ts.isIdentifier(receiver) && (name.text === "push" || name.text === "unshift")) {
+          const ref = symbol(receiver);
+          if (ref) {
+            const calls = mutations.get(ref) ?? [];
+            calls.push(node);
+            mutations.set(ref, calls);
+          }
+        }
         if (ts.isPropertyAccessExpression(receiver) && receiver.name.text === "classList") {
           const count = name.text === "toggle" ? 1 : name.text === "replace" ? 2 :
             name.text === "add" || name.text === "remove" ? node.arguments.length : 0;
@@ -3390,7 +3523,7 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
       }
     } else if (ts.isJsxAttribute(node) && ts.isIdentifier(node.name) && classProp(node.name.text)) {
       const init = node.initializer;
-      if (init && ts.isStringLiteral(init)) add(init.text);
+      if (init && ts.isStringLiteral(init)) { if (root) add(init.text); }
       else if (init && ts.isJsxExpression(init) && init.expression) {
         const expr = init.expression;
         sinks.push(() => collect(expr));
@@ -3407,7 +3540,7 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
           value.properties.some(prop => ts.isPropertyAssignment(prop) && ts.isStringLiteralLike(unwrapClassExpression(prop.initializer))));
         collect(name, valueMap ? [undefined] : []);
       });
-      exportedUtilityMap(node);
+      if (root) exportedUtilityMap(node);
     } else if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
         (node.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken && startsWithClassSpace(node.right)))) {
       writes.push(node);
@@ -3420,7 +3553,7 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
       for (const tag of node.text.matchAll(/<[a-z][\w-]*(\s+(?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi)) {
         const attrs = /\s+([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|[^\s>]+))?/g;
         for (const attr of tag[1]!.matchAll(attrs)) {
-          if (attr[1] === "class") add(attr[2] ?? attr[3] ?? "");
+          if (root && attr[1] === "class") add(attr[2] ?? attr[3] ?? "");
         }
       }
     }
@@ -3428,10 +3561,36 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
   }
 
   visit(sf);
-  for (const sink of sinks) sink();
-  // Drain deferred cyclic back-edges breadth-first so shallow cyclic keys always resolve before deep branches.
-  for (let i = 0; i < cyclicQueue.length; i++) cyclicQueue[i]!();
-  return [...unresolved.values()].sort((a, b) => a.line - b.line || a.reason.localeCompare(b.reason));
+  return {
+    scan() { for (const sink of sinks) sink(); },
+    exported(name, path) {
+      for (const stmt of sf.statements) {
+        if (ts.isExportDeclaration(stmt) && !stmt.moduleSpecifier && !stmt.isTypeOnly &&
+            stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+          const spec = stmt.exportClause.elements.find(spec => !spec.isTypeOnly && spec.name.text === name);
+          if (spec) {
+            const local = spec.propertyName ?? spec.name;
+            if (!ts.isIdentifier(local)) continue;
+            symbol(local);
+            for (const decl of checker?.getExportSpecifierLocalTargetSymbol(spec)?.declarations ?? []) {
+              if (ts.isFunctionDeclaration(decl)) { collectReturns(decl, path); return true; }
+              if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) { collect(decl.name, path); return true; }
+            }
+          }
+        }
+        if (name === "default" && ts.isExportAssignment(stmt)) { collect(stmt.expression, path); return true; }
+        if (!ts.canHaveModifiers(stmt) || !ts.getModifiers(stmt)?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword)) continue;
+        if (ts.isFunctionDeclaration(stmt) && (stmt.modifiers?.some(mod => mod.kind === ts.SyntaxKind.DefaultKeyword) ? name === "default" : stmt.name?.text === name)) {
+          collectReturns(stmt, path);
+          return true;
+        }
+        if (ts.isVariableStatement(stmt)) for (const decl of stmt.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name) && decl.name.text === name) { collect(decl.name, path); return true; }
+        }
+      }
+      return false;
+    },
+  };
 }
 
 export function collectNativeModuleFiles(dir: string): string[] {
@@ -3642,7 +3801,7 @@ export function transformSource(
   };
 
   visit(sf);
-  const unresolved = options?.discoverClassHelpers ? discoverNativeClasses(sf, contract, usedUtilities, relFile) : undefined;
+  const diagnostics = options?.discoverClassHelpers ? discoverNativeClasses(sf, contract, usedUtilities, relFile, options.cwd ?? process.cwd()) : undefined;
 
   // Inject __kikuLookup import only when dynamic lookups exist
   if (dynamicLookups > 0 && !hasLookupImport) {
@@ -3677,7 +3836,8 @@ export function transformSource(
 
   return {
     code: output,
-    ...(unresolved?.length ? { unresolved } : {}),
+    ...(diagnostics?.unresolved.length ? { unresolved: diagnostics.unresolved } : {}),
+    ...(diagnostics?.acknowledged.length ? { acknowledged: diagnostics.acknowledged } : {}),
     staticFolds,
     dynamicLookups,
     instrumentedElements,
@@ -3699,15 +3859,18 @@ export function compileSourceFiles(
   let staticFolds = 0;
   let dynamicLookups = 0;
   let instrumentedElements = 0;
-  const unresolved: UnresolvedClass[] = [];
+  const unresolved = new Map<string, UnresolvedClass>();
+  const acknowledged = new Map<string, UnresolvedClass>();
   for (const path of files) {
     const result = transformSource(readFileSync(path, "utf8"), path, contract, options);
-    if (result.unresolved) unresolved.push(...result.unresolved);
+    for (const issue of result.unresolved ?? []) unresolved.set(JSON.stringify(issue), issue);
+    for (const issue of result.acknowledged ?? []) acknowledged.set(JSON.stringify(issue), issue);
     staticFolds += result.staticFolds;
     dynamicLookups += result.dynamicLookups;
     instrumentedElements += result.instrumentedElements;
     for (const utility of result.usedUtilities) usedUtilities.add(utility);
     for (const element of result.usedElements) usedElements.add(element);
   }
-  return { ...(unresolved.length ? { unresolved } : {}), usedUtilities: [...usedUtilities], usedElements: [...usedElements], staticFolds, dynamicLookups, instrumentedElements };
+  return { ...(unresolved.size ? { unresolved: [...unresolved.values()] } : {}),
+    ...(acknowledged.size ? { acknowledged: [...acknowledged.values()] } : {}), usedUtilities: [...usedUtilities], usedElements: [...usedElements], staticFolds, dynamicLookups, instrumentedElements };
 }

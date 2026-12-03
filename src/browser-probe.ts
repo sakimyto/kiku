@@ -1,3 +1,11 @@
+import type { Browser, Page, Response as BrowserResponse } from "playwright-core";
+
+// The internal runtime compiles with the full peer API. A declaration consumer
+// can use the basic browser handle without installing the browser package.
+declare global {
+  interface KikuBrowserTypes { browser: Browser }
+}
+
 // Single self-contained browser evaluation script (<22KB) injected once per page.
 // Uses native DOM APIs (Range.getClientRects, elementsFromPoint, getComputedStyle).
 
@@ -1217,3 +1225,122 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   };
 })();
 `;
+
+export function differentRoute(requested: string, landed: string): boolean {
+  const before = new URL(requested);
+  const after = new URL(landed);
+  const path = (url: URL) => url.pathname.replace(/\/(?:index\.html)?$/, "");
+  return before.origin !== after.origin || path(before) !== path(after);
+}
+
+export class RouteNavigationError extends Error {
+  constructor(url: string, cause: unknown) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    const reason = (cause instanceof Error && cause.name === "TimeoutError") || /Timeout \d+ms exceeded/i.test(message) ? "no response within 10s"
+      : message.match(/(?:net::)?ERR_[A-Z_]+|NS_ERROR_[A-Z_]+/)?.[0] ?? "navigation failed";
+    super(`Could not open ${url}: ${reason}`, { cause });
+  }
+}
+
+export function interruptedDocument(error: unknown): boolean {
+  return error instanceof Error && /execution context was destroyed|frame was detached|cannot find context|interrupted by another navigation|net::ERR_ABORTED|unable to adopt element handle/i.test(error.message);
+}
+
+export class DocumentChange extends Error {
+  constructor(readonly reason: "redirected" | "redirect-loop" | "redirect-pending" | "navigation-aborted" | "restart") {
+    super(reason);
+  }
+}
+
+/** Track main documents separately from subresources and preserve the history of fast redirects. */
+export class RouteVisit {
+  private history: string[];
+  private commits: string[] = [];
+  response?: BrowserResponse;
+
+  constructor(private page: Page, readonly requested: string, private allow: boolean, private remaining: () => number) {
+    this.history = [requested];
+    page.on("response", response => {
+      const request = response.request();
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        if (response.status() >= 300 && response.status() < 400 && response.headers()["location"]) this.commits.push(request.url());
+        this.response = response;
+      }
+    });
+    page.on("framenavigated", frame => {
+      if (frame === page.mainFrame()) this.commits.push(frame.url());
+    });
+  }
+
+  async open() {
+    try {
+      await this.page.goto(this.requested, { waitUntil: "domcontentloaded", timeout: 10000 });
+    } catch (error) {
+      if (/ERR_TOO_MANY_REDIRECTS/.test(String(error))) throw new DocumentChange("redirect-loop");
+      if (!interruptedDocument(error)) throw new RouteNavigationError(this.requested, error);
+      await this.settle(true);
+    }
+  }
+
+  hasChanged() {
+    return this.commits.some(url => differentRoute(this.history.at(-1)!, url)) ||
+      differentRoute(this.history.at(-1)!, this.page.url());
+  }
+
+  async classify(error: unknown): Promise<DocumentChange> {
+    if (error instanceof DocumentChange) return error;
+    if (!(error instanceof RouteNavigationError) && (interruptedDocument(error) || this.hasChanged())) {
+      try {
+        await this.settle(true);
+      } catch (change) {
+        if (change instanceof DocumentChange) return change;
+        throw change;
+      }
+    }
+    if (error instanceof Error && /^page\.[\w$]+:/.test(error.message)) {
+      throw new Error(`Could not inspect ${this.page.url()}: browser operation failed`, { cause: error });
+    }
+    throw error;
+  }
+
+  async settle(interrupted = false) {
+    const page = this.page;
+    const expected = this.history.at(-1)!;
+    if (interrupted && !this.hasChanged()) {
+      await page.waitForURL(url => differentRoute(expected, url.href), {
+        waitUntil: "commit", timeout: Math.max(1, Math.min(300, this.remaining())),
+      }).catch(() => {});
+    }
+    await page.waitForLoadState("domcontentloaded", { timeout: Math.max(1, Math.ceil(this.remaining())) }).catch(() => {});
+    const chain = this.commits.splice(0);
+    chain.push(page.url());
+    for (const landed of chain) {
+      if (!differentRoute(this.history.at(-1)!, landed)) continue;
+      if (!this.allow) throw new DocumentChange("redirected");
+      if (this.history.length >= 3 || this.history.some(url => !differentRoute(url, landed))) {
+        throw new DocumentChange("redirect-loop");
+      }
+      this.history.push(landed);
+    }
+    if (expected !== this.history.at(-1)) throw new DocumentChange("restart");
+    if (interrupted) throw new DocumentChange("navigation-aborted");
+  }
+
+  async waitForRefresh() {
+    const delay = await this.page.evaluate(() => {
+      for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[http-equiv="refresh" i]')) {
+        const match = /^\s*(\d+(?:\.\d+)?)\s*[;,]\s*url\s*=\s*\S/i.exec(meta.content);
+        if (match) return Number(match[1]) * 1000;
+      }
+      return null;
+    });
+    if (delay === null) return;
+    const budget = this.remaining();
+    const navigation = await this.page.waitForEvent("framenavigated", {
+      predicate: frame => frame === this.page.mainFrame(),
+      timeout: Math.max(1, Math.ceil(Math.min(budget, delay + 300))),
+    }).catch(() => {});
+    await this.settle();
+    if (!navigation) throw new DocumentChange("redirect-pending");
+  }
+}

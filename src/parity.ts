@@ -1,5 +1,6 @@
 import type { Browser } from "playwright-core";
-import { KikuOracleEngine, requireHttpUrl, routeChanged, validateStorageState } from "./oracle.ts";
+import { KikuOracleEngine, requireHttpUrl, validateStorageState } from "./oracle.ts";
+import { RouteVisit } from "./browser-probe.ts";
 import type { BrowserEngine } from "./types.ts";
 
 type CssParityPage = { url: string; html?: never } | { html: string; url?: never };
@@ -90,99 +91,109 @@ async function takeSnapshot(
   properties: string[],
   includePseudoElements: boolean,
   comparePseudoContent: boolean,
-): Promise<Map<string, ElementSnapshot>> {
+) {
   // Each snapshot gets independent cookies, caches, local storage and stylesheets.
   const context = await browser.newContext({ viewport, storageState: source.storageStatePath, bypassCSP: true, serviceWorkers: "block", reducedMotion: "reduce" });
   try {
     const page = await context.newPage();
-    const assertNotRedirected = () => {
-      if (source.url !== undefined && !source.allowRedirects && routeChanged(source.url, page.url())) {
-        throw new Error(`CSS parity route redirected from ${source.url} to ${page.url()}`);
-      }
-    };
-    if (source.url !== undefined) {
-      const response = await page.goto(source.url, { waitUntil: "load" });
-      if (response && response.status() >= 400) {
-        throw new Error(`CSS parity route returned HTTP ${response.status()}`);
-      }
-      assertNotRedirected();
-      await page.waitForLoadState("networkidle", { timeout: 1000 }).catch(() => {});
-      assertNotRedirected();
-    } else {
-      await page.setContent(source.html, { waitUntil: "load" });
-    }
-    try {
-      if (source.url !== undefined) {
-        // Replace the live route's author sheets, preserving style attributes and DOM.
-        await page.evaluate(() => {
-          for (const sheet of [...document.styleSheets, ...document.adoptedStyleSheets]) sheet.disabled = true;
+    const deadline = performance.now() + 10000;
+    const visit = source.url === undefined ? undefined : new RouteVisit(page, source.url, !!source.allowRedirects, () => deadline - performance.now());
+    let opened = false;
+    while (true) {
+      try {
+        if (visit) {
+          if (!opened) {
+            opened = true;
+            await visit.open();
+          }
+          await visit.settle();
+          const status = visit.response?.status();
+          if (status && status >= 400) throw new Error(`CSS parity route returned HTTP ${status}`);
+          await visit.waitForRefresh();
+          const startUrl = page.url();
+          const hasScripts = await page.evaluate(() => document.scripts.length > 0);
+          // A startup timer can navigate after network idle. For scripted pages
+          // observe the first second as well, ending immediately on a new route.
+          await Promise.all([
+            page.waitForLoadState("networkidle", { timeout: 1000 }).catch(() => {}),
+            hasScripts && page.waitForURL(url => url.href !== startUrl, {
+              waitUntil: "commit", timeout: Math.max(1, Math.min(1000, deadline - performance.now())),
+            }).catch(() => {}),
+          ]);
+          await visit.settle();
+        } else if (source.html !== undefined) {
+          await page.setContent(source.html, { waitUntil: "load" });
+        }
+        if (source.url !== undefined) {
+          // Replace the live route's author sheets, preserving style attributes and DOM.
+          await page.evaluate(() => {
+            for (const sheet of [...document.styleSheets, ...document.adoptedStyleSheets]) sheet.disabled = true;
+          });
+        }
+        // Disable transitions and CSS animations before injecting author CSS so we sample settled values, not t=0 pre-style frames.
+        await page.addStyleTag({
+          content: "*, *::before, *::after { transition: none !important; transition-duration: 0s !important; animation: none !important; animation-duration: 0s !important; }",
         });
-      }
-      // Disable transitions and CSS animations before injecting author CSS so we sample settled values, not t=0 pre-style frames.
-      await page.addStyleTag({
-        content: "*, *::before, *::after { transition: none !important; transition-duration: 0s !important; animation: none !important; animation-duration: 0s !important; }",
-      });
-      if (css.trim()) await page.addStyleTag({ content: css });
-      const snapshot = new Map(await page.evaluate(async ({ names, includePseudoElements, comparePseudoContent }) => {
-        await document.fonts.ready;
-        const elements = [...document.querySelectorAll("*")].filter(el => !el.matches("head, head *, script, style, template, link, meta"));
-        const idCounts = new Map<string, number>();
-        for (const el of document.querySelectorAll("[id]")) idCounts.set(el.id, (idCounts.get(el.id) ?? 0) + 1);
-        const selectors = new Map<Element, string>();
-        function selector(el: Element): string {
-          const cached = selectors.get(el);
-          if (cached) return cached;
-          let value: string;
-          if (el.id && idCounts.get(el.id) === 1) value = "#" + CSS.escape(el.id);
-          else {
-            const tag = CSS.escape(el.localName);
-            let n = 1;
-            for (let sibling = el.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
-              if (sibling.localName === el.localName && sibling.namespaceURI === el.namespaceURI) n++;
+        if (css.trim()) await page.addStyleTag({ content: css });
+        const { values, finalUrl } = await page.evaluate(async ({ names, includePseudoElements, comparePseudoContent }) => {
+          await document.fonts.ready;
+          const elements = [...document.querySelectorAll("*")].filter(el => !el.matches("head, head *, script, style, template, link, meta"));
+          const idCounts = new Map<string, number>();
+          for (const el of document.querySelectorAll("[id]")) idCounts.set(el.id, (idCounts.get(el.id) ?? 0) + 1);
+          const selectors = new Map<Element, string>();
+          function selector(el: Element): string {
+            const cached = selectors.get(el);
+            if (cached) return cached;
+            let value: string;
+            if (el.id && idCounts.get(el.id) === 1) value = "#" + CSS.escape(el.id);
+            else {
+              const tag = CSS.escape(el.localName);
+              let n = 1;
+              for (let sibling = el.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+                if (sibling.localName === el.localName && sibling.namespaceURI === el.namespaceURI) n++;
+              }
+              value = el.parentElement ? `${selector(el.parentElement)} > ${tag}:nth-of-type(${n})` : tag;
             }
-            value = el.parentElement ? `${selector(el.parentElement)} > ${tag}:nth-of-type(${n})` : tag;
+            selectors.set(el, value);
+            return value;
           }
-          selectors.set(el, value);
-          return value;
-        }
 
-        // Force styles to settle and fast-forward any remaining animations to their final state.
-        document.documentElement.getBoundingClientRect();
-        for (const animation of document.getAnimations()) {
-          try {
-            animation.finish();
-          } catch {
-            animation.pause();
+          // Force styles to settle and fast-forward any remaining animations to their final state.
+          document.documentElement.getBoundingClientRect();
+          for (const animation of document.getAnimations()) {
+            try {
+              animation.finish();
+            } catch {
+              animation.pause();
+            }
           }
-        }
-        const snapshots: Array<[string, ElementSnapshot]> = [];
-        for (const el of elements) {
-          const computed = getComputedStyle(el);
-          const visible = el.getClientRects().length > 0 &&
-            el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-          const label = selector(el);
-          snapshots.push([label, { visible, values: names.map(name => computed.getPropertyValue(name).trim()) }]);
-          if (!visible || !includePseudoElements) continue;
-          for (const pseudo of ["::before", "::after"]) {
-            const style = getComputedStyle(el, pseudo);
-            if (!style.content || style.content === "none" || style.content === "normal") continue;
-            const values = names.map(name => style.getPropertyValue(name).trim());
-            if (comparePseudoContent) values.push(style.content);
-            snapshots.push([label + pseudo, { visible: true, values }]);
+          const snapshots: Array<[string, ElementSnapshot]> = [];
+          for (const el of elements) {
+            const computed = getComputedStyle(el);
+            const visible = el.getClientRects().length > 0 &&
+              el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+            const label = selector(el);
+            snapshots.push([label, { visible, values: names.map(name => computed.getPropertyValue(name).trim()) }]);
+            if (!visible || !includePseudoElements) continue;
+            for (const pseudo of ["::before", "::after"]) {
+              const style = getComputedStyle(el, pseudo);
+              if (!style.content || style.content === "none" || style.content === "normal") continue;
+              const values = names.map(name => style.getPropertyValue(name).trim());
+              if (comparePseudoContent) values.push(style.content);
+              snapshots.push([label + pseudo, { visible: true, values }]);
+            }
           }
-        }
-        return snapshots;
-      }, { names: properties, includePseudoElements, comparePseudoContent }));
-      assertNotRedirected();
-      return snapshot;
-    } catch (err) {
-      if (source.url !== undefined && !source.allowRedirects && err instanceof Error && /Execution context was destroyed|navigation|frame was detached/i.test(err.message)) {
-        const requested = source.url;
-        await page.waitForURL(u => u.href !== requested, { timeout: 2000 }).catch(() => {});
-        await page.waitForLoadState("domcontentloaded", { timeout: 2000 }).catch(() => {});
-        assertNotRedirected();
+          return { values: snapshots, finalUrl: location.href };
+        }, { names: properties, includePseudoElements, comparePseudoContent });
+        await visit?.settle();
+        return { snapshot: new Map(values), finalUrl };
+      } catch (cause) {
+        if (!visit) throw cause;
+        const change = await visit.classify(cause);
+        if (change.reason === "restart") continue;
+        if (change.reason === "redirected") throw new Error(`CSS parity route redirected from ${source.url} to ${page.url()}`);
+        throw new Error(`CSS parity route could not settle at ${page.url()}: ${change.reason}`);
       }
-      throw err;
     }
   } finally {
     await context.close();
@@ -219,8 +230,9 @@ export async function compareCssParity(options: CssParityOptions): Promise<CssPa
   };
   try {
     for (const { label, viewport } of viewports) {
-      const baseline = await takeSnapshot(browser, viewport, options, options.baselineCss, properties, includePseudoElements, comparePseudoContent);
-      const candidate = await takeSnapshot(browser, viewport, options, options.candidateCss, properties, includePseudoElements, comparePseudoContent);
+      const { snapshot: baseline, finalUrl: beforeUrl } = await takeSnapshot(browser, viewport, options, options.baselineCss, properties, includePseudoElements, comparePseudoContent);
+      const { snapshot: candidate, finalUrl: afterUrl } = await takeSnapshot(browser, viewport, options, options.candidateCss, properties, includePseudoElements, comparePseudoContent);
+      if (beforeUrl !== afterUrl) throw new Error(`CSS parity route is unstable (baseline at ${beforeUrl}, candidate at ${afterUrl})`);
       const compare = (selector: string, property: string, before: string, after: string) => {
         report.propertiesChecked++;
         if (matches(property, before, after)) {

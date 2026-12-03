@@ -1,17 +1,9 @@
-import {
-  existsSync,
-  type FSWatcher,
-  mkdirSync,
-  readFileSync,
-  watch,
-  writeFileSync,
-} from "node:fs";
-import { collectSources, isSourceDirectory } from "./source-walker.ts";
-import { dirname, join, resolve } from "node:path";
-import { emitContractCss, transformSource } from "./compiler.ts";
-import { parseContractBoundary } from "./contract.ts";
+import { type FSWatcher, mkdirSync, readdirSync, watch, writeFileSync } from "node:fs";
+import { dirname, relative, resolve, sep } from "node:path";
+import { compileProject, type CompileProjectOptions } from "./compile-project.ts";
+import { getContractDependencies } from "./contract.ts";
+import { isSourceDirectory } from "./source-walker.ts";
 import { generateContractDts } from "./typegen.ts";
-import type { CompileBackend } from "./types.ts";
 
 export interface WatchBuildResult {
   readonly filesScanned: number;
@@ -30,159 +22,140 @@ export interface WatchController {
   readonly stop: () => void;
 }
 
-function collectWatchSources(target: string): string[] {
-  return collectSources([target], { allowAnyRootFile: true });
+const sourceExtension = /\.(tsx?|jsx?|[cm][jt]s|html?|astro|svelte|vue|css)$/i;
+
+function excluded(name: string) {
+  return name.startsWith(".") || name === "node_modules";
 }
 
-/** Watch project source and contract files, rebuilding contract CSS (and optional `.d.ts`) incrementally. */
-export async function watchKikuProject(options: {
-  readonly targetDir: string;
-  readonly cwd?: string;
-  readonly designMdPath?: string;
-  readonly themeCssPath?: string;
-  readonly contractPath?: string;
-  readonly backend?: CompileBackend;
+function sourceDirectories(root: string): string[] {
+  const dirs = [root];
+  for (const dir of dirs) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory() && !excluded(entry.name)) dirs.push(resolve(dir, entry.name));
+    }
+  }
+  return dirs;
+}
+
+export async function watchKikuProject(options: CompileProjectOptions & {
   readonly outCssPath: string;
   readonly outDtsPath?: string;
-  readonly minify?: boolean;
-  readonly scope?: string;
-  readonly treeShake?: boolean;
   readonly debounceMs?: number;
   readonly onRebuild?: (res: WatchBuildResult) => void;
 }): Promise<WatchController> {
   const cwd = resolve(options.cwd ?? process.cwd());
-  const absTarget = resolve(cwd, options.targetDir);
+  const target = resolve(cwd, options.targetDir);
+  const sourceRoot = isSourceDirectory(target) ? target : dirname(target);
   const absOutCss = resolve(cwd, options.outCssPath);
   const absOutDts = options.outDtsPath ? resolve(cwd, options.outDtsPath) : undefined;
-  const designMdPath = options.designMdPath ?? join(cwd, "DESIGN.md");
-  const themeCssPath = options.themeCssPath ?? join(cwd, "theme.css");
-  const tsContract = join(cwd, "kiku.contract.ts");
-  const jsonContract = join(cwd, "kiku.contract.json");
-  const contractPath =
-    options.contractPath ??
-    (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
+  const watchers = new Map<string, FSWatcher>();
+  let inputs = new Set<string>();
+  let recursive = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  let building = false;
+  let pending = false;
 
-  const rebuild = async (): Promise<WatchBuildResult> => {
-    const start = performance.now();
-    const contract = await parseContractBoundary({
-      designMdPath: existsSync(designMdPath) ? designMdPath : undefined,
-      themeCssPath: existsSync(themeCssPath) ? themeCssPath : undefined,
-      contractPath: existsSync(contractPath) ? contractPath : undefined,
+  function reportError(err: unknown) {
+    console.error(JSON.stringify({ event: "error", message: err instanceof Error ? err.message : String(err) }));
+  }
+
+  function schedule() {
+    if (stopped) return;
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      if (building) {
+        pending = true;
+        return;
+      }
+      building = true;
+      try {
+        const result = await rebuild();
+        if (!stopped) options.onRebuild?.(result);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        building = false;
+        if (pending) {
+          pending = false;
+          schedule();
+        }
+      }
+    }, options.debounceMs ?? 60);
+  }
+
+  function addWatcher(dir: string, deep: boolean) {
+    if (watchers.has(dir)) return;
+    const watcher = watch(dir, { recursive: deep }, (event, filename) => {
+      if (!filename) return schedule();
+      const path = resolve(dir, filename);
+      if (path === absOutCss || path === absOutDts) return;
+      if (inputs.has(path)) return schedule();
+      const parts = relative(sourceRoot, path).split(sep);
+      if (parts.some(excluded) || (target !== sourceRoot && path !== target)) return;
+      if (sourceExtension.test(path) || (event === "rename" && isSourceDirectory(path))) schedule();
     });
+    watcher.on("error", reportError);
+    watchers.set(dir, watcher);
+  }
 
-    const files = collectWatchSources(absTarget);
-    const used = new Set<string>();
-    const usedElements = new Set<string>();
-    for (const f of files) {
-      const src = readFileSync(f, "utf8");
-      const tr = transformSource(src, f, contract, { devInstrumentation: false, cwd });
-      for (const u of tr.usedUtilities) used.add(u);
-      for (const el of tr.usedElements) usedElements.add(el);
+  function syncWatchers() {
+    if (stopped) return;
+    if (recursive) {
+      try {
+        addWatcher(sourceRoot, true);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM") throw err;
+        recursive = false;
+      }
     }
+    const dirs = new Set(recursive ? [sourceRoot] : sourceDirectories(sourceRoot));
+    for (const path of inputs) dirs.add(dirname(path));
+    for (const dir of dirs) addWatcher(dir, false);
+    for (const [dir, watcher] of watchers) {
+      if (!dirs.has(dir)) {
+        watcher.close();
+        watchers.delete(dir);
+      }
+    }
+  }
 
-    const emitted = emitContractCss(contract, {
-      backend: options.backend ?? "kiku-native",
-      usedUtilities: Array.from(used),
-      usedElements: Array.from(usedElements),
-      minify: options.minify,
-      scope: options.scope,
-      treeShake: options.treeShake,
-    });
-
+  async function rebuild(): Promise<WatchBuildResult> {
+    const start = performance.now();
+    const project = await compileProject(options);
+    const emitted = project.emitCss();
+    inputs = new Set([...project.inputs, ...(project.contractPath ? getContractDependencies(project.contractPath) : [])]);
+    syncWatchers();
     mkdirSync(dirname(absOutCss), { recursive: true });
     writeFileSync(absOutCss, emitted.css);
-
     if (absOutDts) {
       mkdirSync(dirname(absOutDts), { recursive: true });
-      writeFileSync(absOutDts, generateContractDts(contract));
+      writeFileSync(absOutDts, generateContractDts(project.contract));
     }
-
     return {
-      filesScanned: files.length,
-      usedUtilitiesCount: used.size,
+      filesScanned: project.files.length,
+      usedUtilitiesCount: project.usedUtilities.length,
       cssBytes: emitted.bytes,
       cssGzipBytes: emitted.gzipBytes,
       outCssPath: absOutCss,
       ...(absOutDts ? { outDtsPath: absOutDts } : {}),
-      contractHash: contract.contractHash,
+      contractHash: project.contract.contractHash,
       durationMs: Number((performance.now() - start).toFixed(2)),
     };
-  };
-
-  const initial = await rebuild();
-
-  const watchers: FSWatcher[] = [];
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let stopped = false;
-
-  const scheduleRebuild = () => {
-    if (stopped) return;
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(async () => {
-      if (stopped) return;
-      try {
-        const res = await rebuild();
-        if (!stopped) options.onRebuild?.(res);
-      } catch {
-        // Ignore transient partial file writes during watch
-      }
-    }, options.debounceMs ?? 60);
-  };
-
-  const watchDirs = new Set<string>();
-  const targetDirToWatch = existsSync(absTarget)
-    ? isSourceDirectory(absTarget)
-      ? absTarget
-      : dirname(absTarget)
-    : cwd;
-  watchDirs.add(targetDirToWatch);
-  watchDirs.add(dirname(resolve(contractPath)));
-
-  for (const dir of watchDirs) {
-    if (!existsSync(dir)) continue;
-    try {
-      const w = watch(dir, { recursive: process.platform === "darwin" || process.platform === "win32" }, (_evt, filename) => {
-        if (!filename) {
-          scheduleRebuild();
-          return;
-        }
-        const fStr = String(filename);
-        if (
-          fStr.startsWith(".kiku") ||
-          fStr.startsWith("dist") ||
-          fStr === absOutCss.split("/").pop()
-        ) {
-          return;
-        }
-        if (
-          /\.(tsx|jsx|html|htm|astro|svelte|vue|css|md|ts|json)$/i.test(fStr)
-        ) {
-          scheduleRebuild();
-        }
-      });
-      watchers.push(w);
-    } catch {
-      // Ignore platforms without watch support on deleted dirs
-    }
   }
 
-  return {
-    initial,
-    rebuild,
-    stop: () => {
-      stopped = true;
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      for (const w of watchers) {
-        try {
-          w.close();
-        } catch {
-          // ignore
-        }
-      }
-      watchers.length = 0;
-    },
-  };
+  function stop() {
+    stopped = true;
+    clearTimeout(timer);
+    for (const watcher of watchers.values()) watcher.close();
+    watchers.clear();
+  }
+
+  try {
+    return { initial: await rebuild(), rebuild, stop };
+  } catch (err) {
+    stop();
+    throw err;
+  }
 }

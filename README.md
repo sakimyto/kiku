@@ -8,6 +8,8 @@ Keep your Tailwind classes and components. Use `kiku check` to catch source-leve
 
 ## Try it on an existing app
 
+Requires Node.js 20 or newer.
+
 ```sh
 npm install -D @sakimyto/kiku
 npx kiku check src --format pretty
@@ -42,7 +44,9 @@ The oracle probes recognized UI states and measures outcomes such as keyboard fo
 
 Exit codes are `0` for success, `1` for findings or a failed route in a multi-route run, `2` for invalid usage or a command-level failure, and `3` for incomplete verification without a confirmed error or failed route. A report can contain both errors and `partial: true` and exit `1`. Multi-route JSON exposes `partial` at the top level and under `summary`. Partial JSON reports include `partialReasons` such as `budget-exhausted` or `disabled-trigger-timeout`.
 
-`check` and `audit` skip `*.test.*`, `*.spec.*` and `__tests__/` by default. For `check`, `audit`, `compile`, `context` and `typegen`, kiku uses `--theme <path>`, then `./theme.css`, then a unique CSS entry under the target (or `./src` for the default target) that imports `tailwindcss`. If several entries match, use `--theme` to select one.
+`check` and `audit` skip `*.test.*`, `*.spec.*` and `__tests__/` by default. For `check`, `audit`, `compile`, `context`, `typegen`, `doctor`, MCP and Vite, theme discovery uses an explicit theme path when available (`--theme <path>` in the CLI or `themeCssPath` in Vite), then `./theme.css`, then a unique CSS entry under the target (or `./src` for the default target) that imports `tailwindcss`. If several entries match, use `--theme` to select one.
+
+Native `compile --backend kiku-native --audit --strict` exits `1` for unresolved class paths. The audit groups them by reason. A `// kiku-dynamic-ok` comment on the diagnostic line or immediately above it acknowledges that location. See [native extraction and CLI diagnostics](docs/getting-started.md#native-extraction-and-cli-diagnostics).
 
 ## Four public imports
 

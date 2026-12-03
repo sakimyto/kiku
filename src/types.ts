@@ -357,6 +357,7 @@ export interface KikuOracleReport {
     readonly passed: boolean;
     readonly errorCount: number;
     readonly warningCount: number;
+    readonly pageErrors?: readonly string[];
     readonly widgetsDiscovered: number;
     readonly manifestWidgetsExpected: number | null;
     readonly statesExplored: number;

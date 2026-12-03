@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Native class extraction follows relative project imports, array writes and inline memo callbacks. Strict audits report unresolved fragments, calls and imports by reason and accept line-level `// kiku-dynamic-ok` acknowledgments.
+- The package exports its metadata and supports CommonJS consumers on Node versions with synchronous ESM loading. Packed-package CI exercises Node 20, 22 and 24, and release publishing waits for cross-engine verification.
+- CLI argument validation now exits `2` for missing explicit inputs, extra arguments and incompatible flags.
+
 ## 0.1.0 — Initial public release
 
 **Zero-test live UI state oracle & design-contract checker for Tailwind CSS and AI-built interfaces.**

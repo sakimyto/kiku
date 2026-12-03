@@ -5,6 +5,7 @@ import {
   type SourceCompilation,
 } from "./compiler.ts";
 import { getContractDependencies, parseContractBoundary } from "./contract.ts";
+import { resolveProjectSources } from "./project-sources.ts";
 import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import type { CompileBackend, CompiledContract } from "./types.ts";
 
@@ -12,6 +13,7 @@ export interface KikuVitePluginOptions {
   readonly designMdPath?: string;
   readonly themeCssPath?: string;
   readonly contractPath?: string;
+  readonly tokensJsonPath?: string;
   readonly backend?: CompileBackend;
   readonly srcDir?: string;
   readonly scope?: string;
@@ -27,6 +29,7 @@ function sameMembers(before: readonly string[], after: readonly string[]): boole
 }
 
 interface DevServer<Module> {
+  watcher?: { add(paths: string[]): unknown };
   moduleGraph: {
     getModuleById(id: string): Module | undefined;
     invalidateModule(mod: Module): void;
@@ -63,51 +66,24 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
   const native = options.backend === "kiku-native";
   let cachedContract: Promise<CompiledContract> | undefined;
   let scanned = false;
-  let themeCssPath: string | undefined;
+  let watcher: DevServer<unknown>["watcher"];
   let refreshCss: (() => Promise<void>) | undefined;
-  const contractDeps = new Set<string>();
+  const watchedPaths = new Set<string>();
   const usage = new Map<string, Usage>();
 
-
-  function findTheme(): string | undefined {
-    const conventional = resolve(rootDir, options.themeCssPath ?? "theme.css");
-    if (existsSync(conventional)) return conventional;
-    if (!native || options.themeCssPath) return undefined;
-    const entries = collectSources([rootDir], { cssOnly: true }).filter(path =>
-      /(?:^|[;{}])\s*@import\s+(["'])tailwindcss\1(?=\s|;|$)/m.test(
-        readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "")
-      )
-    );
-    if (entries.length > 1) throw new Error("Multiple Tailwind CSS entries found. Set themeCssPath to select one.");
-    return entries[0];
-  }
-
   async function loadContract(): Promise<CompiledContract> {
-    const designMdPath = resolve(rootDir, options.designMdPath ?? "DESIGN.md");
-    themeCssPath = findTheme();
-    const tsContract = join(rootDir, "kiku.contract.ts");
-    const jsonContract = join(rootDir, "kiku.contract.json");
-    const contractPath =
-      (options.contractPath && resolve(rootDir, options.contractPath)) ??
-      (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
-    const boundary = await parseContractBoundary({
-      designMdPath: existsSync(designMdPath) ? designMdPath : undefined,
-      themeCssPath,
-      tokensJsonPath: native ? join(rootDir, "tokens.json") : undefined,
-      contractPath: existsSync(contractPath) ? contractPath : undefined,
-    });
-    contractDeps.clear();
-    if (existsSync(contractPath)) {
-      contractDeps.add(contractPath);
-      try {
-        contractDeps.add(realpathSync(contractPath));
-      } catch {
-        // ignore
-      }
-      for (const dep of getContractDependencies(contractPath)) {
-        contractDeps.add(dep);
+    const sources = resolveProjectSources({ cwd: rootDir, target: options.srcDir, explicit: options });
+    const boundary = await parseContractBoundary(sources);
+    const dependencies = sources.contractPath ? getContractDependencies(sources.contractPath) : [];
+    watchedPaths.clear();
+    for (const path of [...Object.values(sources), ...dependencies]) {
+      if (path) {
+        watchedPaths.add(path);
+        watchedPaths.add(realpathSync(path));
       }
     }
+    watcher?.add([...watchedPaths]);
+    const { themeCssPath } = sources;
     return native && themeCssPath ? { ...boundary, theme: parseNativeTheme(themeCssPath) } : boundary;
   }
 
@@ -149,12 +125,14 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       if (native) {
         usage.clear();
         scanned = false;
-        cachedContract = undefined;
-        scan(await ensureContract());
       }
+      cachedContract = undefined;
+      scan(await ensureContract());
     },
 
     configureServer(server) {
+      watcher = server.watcher;
+      watcher?.add([...watchedPaths]);
       refreshCss = async () => {
         const mod = server.moduleGraph.getModuleById(RESOLVED_VIRTUAL_CSS_ID);
         if (mod) {
@@ -227,14 +205,9 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
         // ignore missing file
       }
       if (
-        f === themeCssPath ||
-        canonical === themeCssPath ||
-        contractDeps.has(f) ||
-        contractDeps.has(canonical) ||
-        f.endsWith("DESIGN.md") ||
-        f.endsWith("theme.css") ||
-        f.endsWith("kiku.contract.ts") ||
-        f.endsWith("kiku.contract.json")
+        watchedPaths.has(f) || watchedPaths.has(canonical) ||
+        ["DESIGN.md", "theme.css", "tokens.json", "kiku.contract.ts", "kiku.contract.json"]
+          .some(name => resolve(rootDir, name) === f || resolve(rootDir, name) === canonical)
       ) {
         cachedContract = undefined;
         if (native) {

@@ -8,6 +8,8 @@ Tailwind や既存のコンポーネントはそのまま。ソース上の不�
 
 ## 既存アプリで試す
 
+Node.js 20 以上が必要です。
+
 ```sh
 npm install -D @sakimyto/kiku
 npx kiku check src --format pretty
@@ -42,9 +44,11 @@ npx kiku verify http://localhost:5173 --routes /,/settings --budget 3000 --repor
 
 終了コードは、`0` が成功、`1` が指摘ありまたは複数ルート検査で到達失敗あり、`2` が引数・実行環境などのエラー、`3` がエラー未検出のまま検査未完了です。指摘ありかつ未完了なら `1` が優先されます。複数ルートの JSON では、最上位と `summary` の両方に `partial` が入ります。未完了の JSON には `budget-exhausted` や `disabled-trigger-timeout` などの理由が `partialReasons` に入ります。
 
-`check` と `audit` は既定で `*.test.*`、`*.spec.*`、`__tests__/` を除外します。含めるには `--include-tests` を指定します。`check`、`audit`、`compile`、`context`、`typegen` のテーマ探索は、`--theme <path>`、`./theme.css`、対象ディレクトリ（既定では `./src`）配下で `tailwindcss` をインポートする唯一の CSS の順です。候補が複数ある場合は `--theme` で指定してください。
+`check` と `audit` は既定で `*.test.*`、`*.spec.*`、`__tests__/` を除外します。含めるには `--include-tests` を指定します。`check`、`audit`、`compile`、`context`、`typegen`、`doctor`、MCP、Vite のテーマ探索は、明示したパス（CLI は `--theme <path>`、Vite は `themeCssPath`）、`./theme.css`、対象ディレクトリ（既定では `./src`）配下で `tailwindcss` をインポートする唯一の CSS の順です。候補が複数ある場合は `--theme` で指定してください。
 
 公開エクスポートは `@sakimyto/kiku`（`.`、契約・静的検査・コンパイル・レポート）、`@sakimyto/kiku/ui`（`./ui`、クラスヘルパー）、`@sakimyto/kiku/vite`（`./vite`、Vite 連携）、`@sakimyto/kiku/oracle`（`./oracle`、実行時検査）の 4 つです。
+
+ネイティブ CSS の `compile --backend kiku-native --audit --strict` は、クラスを特定できない箇所があれば理由を表示し、終了コード `1` を返します。診断行か直前の行に `// kiku-dynamic-ok` を書くと、その箇所を確認済みにできます。[診断の読み方](docs/getting-started.md#native-extraction-and-cli-diagnostics)
 
 ## kiku がしないこと
 

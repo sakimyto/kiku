@@ -90,6 +90,8 @@ Phase 0 の静的 HTML 実証から実戦 SPA へ踏み出すため、5 つの�
 
 `npm install @sakimyto/kiku` で導入する。単一パッケージの複数 ESM エントリポイント（`package.json` `exports`）として境界を分離し、Node.js（`>=20`）と Bun の双方で `dist/*.js` + `dist/*.d.ts` が動作する。
 
+ネイティブ CSS 抽出は、クラスの使用箇所からプロジェクト内の相対 import を追い、関数の戻り値・定数・参照されたプロパティを調べる。特定できない経路は `unresolved` にファイル・行・理由を記録し、`--strict` で終了コード `1` を返す。診断行または直前行の `// kiku-dynamic-ok` は、その箇所を `acknowledged` に移す。CSS の追加は利用者が行う。
+
 | エントリ | 依存方針 | 責務 |
 |---|---|---|
 | `@sakimyto/kiku`（`.`） | ゼロブラウザ依存 | CLI（`init`, `check`, `verify`, `audit`, `compile`, `typegen`, `context`, `mcp`, `doctor`, `version`）、契約パーサー・コンパイラ（既定 `tailwind-v4` 共存、実験 `kiku-native`）・静的検査・HTML/SARIF レポート生成・MCP stdio サーバー |

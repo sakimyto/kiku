@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import * as nodeModule from "node:module";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { parseCssColor } from "./color.ts";
@@ -529,146 +529,110 @@ function classifyColorRole(
   return { bucket: "inks", key: tokenName };
 }
 
-function transpileContractModule(source: ts.SourceFile, standalone: boolean): string {
-  let code = source.text;
-  // Scaffolded contracts can load before the consumer installs kiku. Only the identity helper is inlined.
-  for (const stmt of [...source.statements].reverse()) {
-    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-    const module = stmt.moduleSpecifier;
-    if (!standalone && module.text !== "@sakimyto/kiku" && module.text !== "kiku") continue;
-    const bindings = stmt.importClause?.namedBindings;
-    if (stmt.importClause?.name || !bindings || !ts.isNamedImports(bindings) || bindings.elements.length !== 1) continue;
-    const helper = bindings.elements[0]!;
-    if ((helper.propertyName ?? helper.name).text !== "defineContract") continue;
-    const replacement = JSON.stringify("data:text/javascript,export const defineContract = x => x");
-    code = code.slice(0, module.getStart(source)) + replacement + code.slice(module.end);
-  }
-  return ts.transpileModule(code, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-}
-
-let contractReloadSeq = 0;
 const contractDepsByPath = new Map<string, Set<string>>();
-
-function stripUrlQuery(url: string): string {
-  const idx = url.indexOf("?");
-  return idx === -1 ? url : url.slice(0, idx);
-}
-
-function recordContractDeps(absPath: string, realPath: string, fileUrls: Iterable<string>): void {
-  const deps = new Set<string>([absPath, realPath]);
-  for (const raw of fileUrls) {
-    if (!raw.startsWith("file:")) continue;
-    try {
-      const p = fileURLToPath(stripUrlQuery(raw));
-      deps.add(p);
-      if (existsSync(p)) deps.add(realpathSync(p));
-    } catch {
-      // ignore invalid URL
-    }
-  }
-  contractDepsByPath.set(absPath, deps);
-  contractDepsByPath.set(realPath, deps);
-}
+let reloadId = 0;
+const KIKU_SELF_DIR = dirname(fileURLToPath(import.meta.url));
+const KIKU_SELF_ENTRYPOINTS = new Set(
+  ["index.ts", "index.js", "contract.ts", "contract.js"]
+    .map(name => resolve(KIKU_SELF_DIR, name))
+    .flatMap(p => existsSync(p) ? [p, realpathSync(p)] : [p]),
+);
 
 export function getContractDependencies(contractPath: string): readonly string[] {
-  const found = new Set<string>();
-  const direct = contractDepsByPath.get(contractPath);
-  if (direct) for (const p of direct) found.add(p);
-  try {
-    const real = realpathSync(contractPath);
-    const byReal = contractDepsByPath.get(real);
-    if (byReal) for (const p of byReal) found.add(p);
-  } catch {
-    // ignore missing path
-  }
-  return [...found];
+  const path = resolve(contractPath);
+  const deps = contractDepsByPath.get(path) ?? (existsSync(path) ? contractDepsByPath.get(realpathSync(path)) : undefined);
+  return deps ? [...deps] : [];
 }
 
-async function parseContractTsText(tsText: string, absPath?: string): Promise<ContractInput> {
-  const source = ts.createSourceFile(absPath ?? "contract.ts", tsText, ts.ScriptTarget.Latest);
-  let output = transpileContractModule(source, true);
-  const localUrls: string[] = [];
-  if (absPath) {
-    // A data URL has no directory. Resolve the emitted module specifiers against the original file.
-    const require = nodeModule.createRequire(absPath);
-    for (const ref of ts.preProcessFile(output, true, true).importedFiles.reverse()) {
-      const spec = ref.fileName;
-      const resolved = spec.startsWith(".") ? new URL(spec, pathToFileURL(absPath)).href :
-        spec.includes(":") ? spec : require.resolve(spec);
-      const url = isAbsolute(resolved) ? pathToFileURL(resolved).href : resolved;
-      if (spec.startsWith(".") && url.startsWith("file:")) localUrls.push(url);
-      output = output.slice(0, ref.pos) + JSON.stringify(url) + output.slice(ref.end + 2);
+function resolveLocalModule(path: string): string {
+  const candidates = [
+    path, path + ".ts", path + ".mts",
+    ...(path.endsWith(".js") ? [path.slice(0, -3) + ".ts", path.slice(0, -3) + ".mts"] : []),
+    path + ".mjs", resolve(path, "index.ts"), resolve(path, "index.mts"), resolve(path, "index.mjs"),
+  ];
+  const file = candidates.find(candidate => statSync(candidate, { throwIfNoEntry: false })?.isFile());
+  if (!file) throw new Error(`Contract import does not exist: ${path}`);
+  return file;
+}
+
+async function parseContractTsText(
+  text: string, path = resolve("preset.ts"), dependencies = new Set<string>()
+): Promise<ContractInput> {
+  const urls = new Map<string, string>();
+  const generation = ++reloadId;
+
+  function moduleUrl(source: string, file: string, real: string, stack: readonly string[]): string {
+    const emitted = ts.transpileModule(source, {
+      fileName: file, reportDiagnostics: true,
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    });
+    const error = emitted.diagnostics?.[0];
+    if (error) {
+      const pos = error.file?.getLineAndCharacterOfPosition(error.start ?? 0);
+      const message = ts.flattenDiagnosticMessageText(error.messageText, "\n");
+      throw new Error(`Contract syntax error at ${file}:${(pos?.line ?? 0) + 1}:${(pos?.character ?? 0) + 1}: ${message}`);
     }
-    const realPath = existsSync(absPath) ? realpathSync(absPath) : absPath;
-    recordContractDeps(absPath, realPath, localUrls);
+    const js = ts.createSourceFile("contract.js", emitted.outputText, ts.ScriptTarget.ES2022, true);
+    const replacements: { start: number; end: number; url: string }[] = [];
+    function visit(node: ts.Node) {
+      const ref = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier
+        : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
+      if (ref && ts.isStringLiteralLike(ref)) {
+        const spec = ref.text;
+        let url = spec;
+        const bindings = ts.isImportDeclaration(node) ? node.importClause?.namedBindings : undefined;
+        const isDefineContractOnly = Boolean(
+          bindings && ts.isNamedImports(bindings) && bindings.elements.length > 0
+          && bindings.elements.every(e => (e.propertyName ?? e.name).text === "defineContract")
+          && ts.isImportDeclaration(node) && !node.importClause?.name
+        );
+        if (isDefineContractOnly && (spec === "@sakimyto/kiku" || spec === "kiku")) {
+          url = "data:text/javascript,export const defineContract = x => x";
+        } else if (spec.startsWith(".") || isAbsolute(spec)) {
+          const dep = resolveLocalModule(resolve(dirname(real), spec));
+          const canonical = realpathSync(dep);
+          if (isDefineContractOnly && KIKU_SELF_ENTRYPOINTS.has(canonical)) {
+            url = "data:text/javascript,export const defineContract = x => x";
+          } else {
+            dependencies.add(dep);
+            dependencies.add(canonical);
+            const original = resolve(dirname(file), relative(dirname(real), dep));
+            const sourcePath = existsSync(original) && realpathSync(original) === canonical ? original : dep;
+            dependencies.add(sourcePath);
+            if (stack.includes(canonical)) {
+              throw new Error(`Cyclic contract import: ${[...stack, canonical].join(" -> ")}`);
+            }
+            url = urls.get(canonical) ?? moduleUrl(
+              readFileSync(dep, "utf8"), sourcePath, canonical, [...stack, canonical],
+            );
+            urls.set(canonical, url);
+          }
+        } else if (!spec.includes(":")) {
+          const resolved = createRequire(real).resolve(spec);
+          url = isAbsolute(resolved) ? pathToFileURL(resolved).href : "node:" + resolved;
+        }
+        replacements.push({ start: ref.getStart(js), end: ref.end, url });
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(js);
+    let code = emitted.outputText;
+    for (const { start, end, url } of replacements.reverse()) {
+      code = code.slice(0, start) + JSON.stringify(url) + code.slice(end);
+    }
+    return "data:text/javascript;base64," + Buffer.from(code + "\n// " + generation + " " + encodeURIComponent(real)).toString("base64");
   }
-  const dataUrl = "data:text/javascript;base64," + Buffer.from(output, "utf8").toString("base64");
-  const mod = await import(dataUrl);
+
+  const real = existsSync(path) ? realpathSync(path) : path;
+  const mod = await import(moduleUrl(text, path, real, [real]));
   return (mod.default ?? mod.contract ?? {}) as ContractInput;
 }
 
-async function loadSingleContractInput(absPath: string): Promise<ContractInput> {
-  const lower = absPath.toLowerCase();
-  const realPath = existsSync(absPath) ? realpathSync(absPath) : absPath;
-  if (lower.endsWith(".json")) {
-    recordContractDeps(absPath, realPath, []);
-    return JSON.parse(readFileSync(absPath, "utf8")) as ContractInput;
-  }
-  const bareUrl = pathToFileURL(realPath).href;
-  const origUrl = pathToFileURL(absPath).href;
-  if (lower.endsWith(".ts") && !process.versions.bun && typeof nodeModule.registerHooks === "function") {
-    // Seed both original and canonical file URLs (symlinks like /tmp -> /private/tmp on macOS)
-    // and version local specifiers so edits to the contract or its relative imports reload fresh.
-    const tag = `?kiku_v=${++contractReloadSeq}`;
-    const local = new Set([bareUrl, origUrl]);
-    const hook = nodeModule.registerHooks({
-      resolve(specifier, context, next) {
-        const result = next(specifier, context);
-        const parentBare = context.parentURL ? stripUrlQuery(context.parentURL) : undefined;
-        if (parentBare && local.has(parentBare) && specifier.startsWith(".") && result.url.startsWith("file:")) {
-          const rBare = stripUrlQuery(result.url);
-          local.add(rBare);
-          try {
-            local.add(pathToFileURL(realpathSync(fileURLToPath(rBare))).href);
-          } catch {
-            // ignore unresolvable realpath
-          }
-          return { ...result, url: rBare + tag };
-        }
-        return result;
-      },
-      load(id, context, next) {
-        const bareId = stripUrlQuery(id);
-        if (!local.has(bareId) || !/\.[jt]s$/.test(bareId)) return next(id, context);
-        const source = ts.createSourceFile(bareId, readFileSync(new URL(bareId), "utf8"), ts.ScriptTarget.Latest);
-        if (!ts.isExternalModule(source)) return next(id, context);
-        return { format: "module", shortCircuit: true, source: transpileContractModule(source, false) };
-      },
-    });
-    try {
-      const mod = await import(bareUrl + tag);
-      return (mod.default ?? mod.contract ?? {}) as ContractInput;
-    } finally {
-      hook.deregister();
-      recordContractDeps(absPath, realPath, local);
-    }
-  }
-  if (lower.endsWith(".ts")) {
-    try {
-      return await parseContractTsText(readFileSync(realPath, "utf8"), realPath);
-    } catch {
-      const mod = await import(bareUrl);
-      return (mod.default ?? mod.contract ?? {}) as ContractInput;
-    }
-  }
-  try {
-    const mod = await import(bareUrl);
-    return (mod.default ?? mod.contract ?? {}) as ContractInput;
-  } catch {
-    return parseContractTsText(readFileSync(realPath, "utf8"), realPath);
-  }
+async function loadSingleContractInput(path: string, deps: Set<string>): Promise<ContractInput> {
+  deps.add(path);
+  deps.add(realpathSync(path));
+  const source = readFileSync(path, "utf8");
+  return path.toLowerCase().endsWith(".json") ? JSON.parse(source) : parseContractTsText(source, path, deps);
 }
 
 function mergeColorRoleInputs(
@@ -745,7 +709,8 @@ async function resolveContractExtends(
   input: ContractInput,
   baseDir: string,
   visited: Set<string>,
-  presetAssets: PresetInheritedAssets
+  presetAssets: PresetInheritedAssets,
+  deps: Set<string>
 ): Promise<ContractInput> {
   if (!input.extends) return input;
   const entries = Array.isArray(input.extends) ? input.extends : [input.extends];
@@ -767,23 +732,16 @@ async function resolveContractExtends(
       if (!existsSync(absPath)) {
         throw new Error(`Extended contract file not found: ${absPath}`);
       }
-      if (visited.has(absPath)) {
-        throw new Error(`Cyclic contract extends detected: ${absPath}`);
-      }
-      visited.add(absPath);
-      try {
-        const loaded = await loadSingleContractInput(absPath);
-        const resolved = await resolveContractExtends(loaded, dirname(absPath), visited, presetAssets);
-        acc = mergeContractInputs(acc, resolved);
-      } finally {
-        visited.delete(absPath);
-      }
+      const parent = await loadExtendedContract(absPath, visited, presetAssets);
+      for (const path of parent.deps) deps.add(path);
+      acc = mergeContractInputs(acc, parent.input);
     } else if (entry && typeof entry === "object") {
       const resolved = await resolveContractExtends(
         entry as ContractInput,
         baseDir,
         visited,
-        presetAssets
+        presetAssets,
+        deps
       );
       acc = mergeContractInputs(acc, resolved);
     }
@@ -791,6 +749,22 @@ async function resolveContractExtends(
 
   const { extends: _ignoredExtends, $schema: _ignoredSchema, ...own } = input;
   return mergeContractInputs(acc, own);
+}
+
+async function loadExtendedContract(path: string, visited: Set<string>, assets: PresetInheritedAssets) {
+  const real = realpathSync(path);
+  if (visited.has(real)) throw new Error(`Cyclic contract extends detected: ${path}`);
+  visited.add(real);
+  try {
+    const deps = new Set<string>();
+    const raw = await loadSingleContractInput(path, deps);
+    const input = await resolveContractExtends(raw, dirname(path), visited, assets, deps);
+    contractDepsByPath.set(path, deps);
+    contractDepsByPath.set(real, deps);
+    return { input, deps };
+  } finally {
+    visited.delete(real);
+  }
 }
 
 export interface BoundarySources {
@@ -823,22 +797,9 @@ export async function parseContractBoundary(
 
   const presetAssets: PresetInheritedAssets = { designMds: [], themeCssList: [] };
   const visited = new Set<string>();
-  let baseDir = process.cwd();
-  let rawContractInput: ContractInput = sources.contractInput ?? {};
-
-  if (!sources.contractInput && sources.contractPath && existsSync(sources.contractPath)) {
-    const absContractPath = resolve(sources.contractPath);
-    baseDir = dirname(absContractPath);
-    visited.add(absContractPath);
-    rawContractInput = await loadSingleContractInput(absContractPath);
-  }
-
-  const contractInput = await resolveContractExtends(
-    rawContractInput,
-    baseDir,
-    visited,
-    presetAssets
-  );
+  const contractInput = !sources.contractInput && sources.contractPath && existsSync(sources.contractPath)
+    ? (await loadExtendedContract(resolve(sources.contractPath), visited, presetAssets)).input
+    : await resolveContractExtends(sources.contractInput ?? {}, process.cwd(), visited, presetAssets, new Set());
 
   const design = parseDesignMd(designMdText);
   const presetDesigns = presetAssets.designMds.map(parseDesignMd);

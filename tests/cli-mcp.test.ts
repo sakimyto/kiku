@@ -37,7 +37,9 @@ beforeAll(async () => {
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
-      return new Response("ok");
+      return new Response("<!doctype html><main>ok</main>", {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
     },
   });
   baseUrl = `http://127.0.0.1:${server.port}`;
@@ -152,12 +154,12 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
     }
     for (const path of ["../escape", "/etc/hosts"]) {
       for (const [name, args] of [
-        ["kiku_verify", { manifestPath: path }],
-        ["kiku_verify", { storageStatePath: path }],
-        ["kiku_probe_widget", { storageStatePath: path }],
+        ["kiku_verify", { url: baseUrl, manifestPath: path }],
+        ["kiku_verify", { url: baseUrl, storageStatePath: path }],
+        ["kiku_probe_widget", { url: baseUrl, triggerSelector: "button", storageStatePath: path }],
         ["kiku_check", { target: path }],
       ] as const) {
-        expect(await call(name, { url: baseUrl, triggerSelector: "button", ...args })).toMatchObject({
+        expect(await call(name, args)).toMatchObject({
           result: { isError: true, content: [{ type: "text", text: expect.stringContaining("outside") }] },
         });
       }

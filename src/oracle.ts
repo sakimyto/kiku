@@ -3,7 +3,7 @@ import { accessSync, constants, existsSync, statSync, mkdirSync, readdirSync, re
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Browser, JSHandle, Page } from "playwright-core";
-import { BROWSER_PROBE_SCRIPT } from "./browser-probe.ts";
+import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import {
   VIOLATION_TO_INVARIANT,
@@ -71,8 +71,8 @@ interface DiscoveredWidgetDto {
   textPreview: string | null;
 }
 
-async function discoverLateWidgets({ original, target, maxMs, inputMsPerWidget, separateVisit }: {
-  original: DiscoveredWidgetDto[]; target?: string; maxMs: number; inputMsPerWidget: number; separateVisit: boolean;
+async function discoverLateWidgets({ original, target, maxMs, inputMsPerWidget, inputReserveMs = 0, separateVisit }: {
+  original: DiscoveredWidgetDto[]; target?: string; maxMs: number; inputMsPerWidget: number; inputReserveMs?: number; separateVisit: boolean;
 }) {
   const probe = window.__kikuProbe;
   const known = separateVisit ? window.__kikuInitialTriggers : undefined;
@@ -91,7 +91,10 @@ async function discoverLateWidgets({ original, target, maxMs, inputMsPerWidget, 
   while (true) {
     const remaining = deadline - performance.now();
     const timer = Math.min(load.nextStartupTimerMs ?? Infinity, load.nextRecurringTimerMs ?? Infinity);
-    const observingMs = remaining - (window.__kikuInputReserveMs ?? 0) - widgets.length * inputMsPerWidget;
+    // Once a trigger appears on the primary visit, reserve time to move from
+    // passive discovery to browser input before the next recurring tick.
+    const reserve = window.__kikuInputReserveMs ?? (widgets.length ? inputReserveMs : 0);
+    const observingMs = remaining - reserve - widgets.length * inputMsPerWidget;
     // An unrelated long-poll must not delay probes after startup has produced widgets.
     const awaitingGet = load.gets.length > 0 && (!widgets.length || load.pendingTimerGet);
     if (observingMs <= 0 || (!awaitingGet && timer >= observingMs)) {
@@ -251,9 +254,7 @@ export function validateStorageState(path?: string): void {
 }
 
 export function routeChanged(requested: string, final: string): boolean {
-  const before = new URL(requested);
-  const after = new URL(final);
-  return before.origin !== after.origin || before.pathname !== after.pathname;
+  return differentRoute(requested, final);
 }
 
 function parseViewport(spec: string): { width: number; height: number; label: string } {
@@ -469,11 +470,31 @@ function stableViolationId(code: string, selector: string, viewport: string): st
     .slice(0, 10);
 }
 
-class RouteNavigationError extends Error {
-  constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
-  }
+interface OraclePage {
+  url(): string;
+  goto(url: string): Promise<unknown>;
+  evaluate<R>(evaluate: () => R): Promise<Awaited<R>>;
+  close(): Promise<void>;
 }
+
+interface OracleContext {
+  newPage(): Promise<OraclePage>;
+  close(): Promise<void>;
+}
+
+/** Basic browser API available without installing the optional peer's declarations. */
+export interface OracleBrowser {
+  newPage(): Promise<OraclePage>;
+  newContext(): Promise<OracleContext>;
+  isConnected(): boolean;
+  browserType(): { name(): string };
+  close(): Promise<void>;
+}
+
+declare global {
+  interface KikuBrowserTypes {}
+}
+type BrowserHandle<T> = T extends { browser: infer B extends OracleBrowser } ? B : OracleBrowser;
 
 export class KikuOracleEngine {
   private browser: Browser | null = null;
@@ -486,7 +507,8 @@ export class KikuOracleEngine {
     this.defaultEngine = options?.browser ?? "chromium";
   }
 
-  async ensureBrowser(engine: BrowserEngine = this.defaultEngine): Promise<Browser> {
+  async ensureBrowser<T extends OracleBrowser = BrowserHandle<KikuBrowserTypes>>(engine?: BrowserEngine): Promise<T>;
+  async ensureBrowser(engine: BrowserEngine = this.defaultEngine): Promise<OracleBrowser> {
     if (this.browser?.isConnected() && this.browser.browserType().name() === engine) return this.browser;
     await this.close();
 
@@ -605,9 +627,11 @@ export class KikuOracleEngine {
     const partialReasons = new Set<string>();
     let observedIgnoreCount = 0;
     let observedAllowOverflowCount = 0;
+    const pageErrors = new Set<string>();
     const blockedMutationsLog: string[] = [];
 
-    const addFinding = (
+    const recordFinding = (
+      destination: OracleViolation[],
       f: RawFinding,
       viewport: string,
       statePath: readonly string[]
@@ -625,11 +649,19 @@ export class KikuOracleEngine {
         occurrences: 1,
         fixHint: buildFixHints(f.code, f.cause, options.contract, f.measured, statePath),
       };
-      rawViolations.push(v);
+      destination.push(v);
     };
+
+    const addFinding = recordFinding.bind(null, rawViolations);
+    const newSample = () => ({
+      findings: [] as OracleViolation[], partialReasons: new Set<string>(),
+      totalWidgets: 0, totalStatesExplored: 0, totalSuppressed: 0, totalSkippedComplexBg: 0,
+      observedIgnoreCount: 0, observedAllowOverflowCount: 0,
+    });
 
     const createPage = async (viewContext: typeof context, vp: { width: number; height: number }, observer: boolean) => {
       const page: Page = await viewContext.newPage();
+      page.on("pageerror", error => pageErrors.add(error.message));
       await page.setViewportSize({ width: vp.width, height: vp.height });
 
       let probeBlockingActive = observer || blockMutations === "always";
@@ -805,79 +837,72 @@ export class KikuOracleEngine {
 
     type Viewport = { width: number; height: number; label: string };
     type CreatedPage = Awaited<ReturnType<typeof createPage>>;
-    const inspectViewport = async (vp: Viewport, isPrimary: boolean, created: CreatedPage, prepareObserver: (url: string) => Promise<Page>) => {
+    const inspectViewport = async (vp: Viewport, isPrimary: boolean, created: CreatedPage, visit: RouteVisit, sample: ReturnType<typeof newSample>, prepareObserver: (url: string) => Promise<Page>) => {
+      const { partialReasons } = sample;
+      const addFinding = recordFinding.bind(null, sample.findings);
       const remaining = () => probeStart + budgetMs - performance.now();
       // Passive startup observation shares the visit budget with real browser input.
       const inputReserveMs = Math.min(150, budgetMs / 10);
       const inputMsPerWidget = Math.min(50, inputReserveMs);
       const { page, blockWrites } = created;
-      const checkRouteUrl = (currentUrl: string) => {
-        if (isPrimary) finalUrl = currentUrl;
-        if (!options.allowRedirects && routeChanged(options.url, currentUrl)) {
-          partialReasons.add("redirected");
-        }
-      };
-      try {
-        const response = await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: 10000 });
-        const status = response?.status();
-        const landed = page.url();
-        if (isPrimary) httpStatus = status;
-        checkRouteUrl(landed);
-        if (status !== undefined && status >= 400) {
-          addFinding({
-            code: "HTTP_STATUS_ERROR", severity: "error",
-            target: { selector: "html", role: "document", textPreview: null, sourceHint: null, classes: [] },
-            measured: { httpStatus: status, finalUrl: landed },
-            cause: `Main document returned HTTP ${status} at ${landed}`,
-          }, vp.label, ["navigation"]);
-          return;
-        }
-      } catch (cause) {
-        throw new RouteNavigationError(cause);
+      const { response } = visit;
+      const status = response?.status();
+      const landed = page.url();
+      const mime = response?.headers()["content-type"]?.split(";")[0]?.trim().toLowerCase();
+      const nonHtml = mime && mime !== "text/html" && mime !== "application/xhtml+xml";
+      if (nonHtml) partialReasons.add("non-html-document");
+      if (status !== undefined && status >= 400) {
+        addFinding({
+          code: "HTTP_STATUS_ERROR", severity: "error",
+          target: { selector: "html", role: "document", textPreview: null, sourceHint: null, classes: [] },
+          measured: { httpStatus: status, finalUrl: landed },
+          cause: `Main document returned HTTP ${status} at ${landed}`,
+        }, vp.label, ["navigation"]);
+        return;
       }
-      try {
-        if (!options.targetSelector) {
-          await page.evaluate(async () => {
-            if (document.fonts) await document.fonts.ready;
-            await new Promise((r) => requestAnimationFrame(() => r(null)));
-          });
-        }
-        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      if (nonHtml) return;
+      await visit.waitForRefresh();
+      if (options.targetSelector !== undefined) {
+        const selector = options.targetSelector;
+        const result = await page.evaluate(sel => {
+          try { return document.querySelector(sel) ? "found" : "missing"; }
+          catch { return "invalid"; }
+        }, selector);
+        if (result === "invalid") throw new Error(`Invalid target selector: ${selector}`);
+        if (result === "missing") throw new Error(`Target selector matched no element: ${selector}`);
+      }
+      if (!options.targetSelector) {
+        await page.evaluate(async () => {
+          if (document.fonts) await document.fonts.ready;
+          await new Promise((r) => requestAnimationFrame(() => r(null)));
+        });
+      }
+      await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
 
-        // Conditional DOM settled wait (0ms if already quiet, up to 600ms for active SPA loads)
-        if (!options.targetSelector) {
-          const settling = performance.now();
-          const { pendingTabs, pendingTabTimer } = await page.evaluate(() => {
-            const pendingTabs = Boolean(document.querySelector('[role="tablist"]') && window.__kikuPendingGets?.size);
-            return { pendingTabs, pendingTabTimer: pendingTabs && window.__kikuProbe.readLoadState().nextStartupTimerMs !== null };
-          });
-          if (pendingTabTimer || (isPrimary && pendingTabs)) {
-            const firstWait = Math.max(0, 300 - (settling - probeStart));
-            const settled = firstWait > 0 && (await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), firstWait)).settled;
-            if (!settled) {
-              // The observer follows asynchronous tab setup while the active
-              // document probes ready controls. With a startup timer pending,
-              // spending another 300 ms waiting on a long-poll leaves too little
-              // time to navigate back and inspect the controls that timer adds.
-              void prepareObserver(page.url()).catch(() => {});
-              const left = 600 - (performance.now() - settling);
-              if (!pendingTabTimer && left > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
-            }
-          } else {
-            await page.evaluate(() => window.__kikuProbe.waitUntilSettled(600));
+      // Conditional DOM settled wait (0ms if already quiet, up to 600ms for active SPA loads)
+      if (!options.targetSelector) {
+        const settling = performance.now();
+        const { pendingTabs, pendingTabTimer } = await page.evaluate(() => {
+          const pendingTabs = Boolean(document.querySelector('[role="tablist"]') && window.__kikuPendingGets?.size);
+          return { pendingTabs, pendingTabTimer: pendingTabs && window.__kikuProbe.readLoadState().nextStartupTimerMs !== null };
+        });
+        if (pendingTabTimer || (isPrimary && pendingTabs)) {
+          const firstWait = Math.max(0, 300 - (settling - probeStart));
+          const settled = firstWait > 0 && (await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), firstWait)).settled;
+          if (!settled) {
+            // The observer follows asynchronous tab setup while the active
+            // document probes ready controls. With a startup timer pending,
+            // spending another 300 ms waiting on a long-poll leaves too little
+            // time to navigate back and inspect the controls that timer adds.
+            void prepareObserver(page.url()).catch(() => {});
+            const left = 600 - (performance.now() - settling);
+            if (!pendingTabTimer && left > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
           }
+        } else {
+          await page.evaluate(() => window.__kikuProbe.waitUntilSettled(600));
         }
-      } catch (err) {
-        if (err instanceof Error && /Execution context was destroyed|navigation|frame was detached/i.test(err.message)) {
-          const waitBudget = Math.min(2000, Math.max(200, remaining()));
-          await page.waitForURL(u => u.href !== options.url, { timeout: waitBudget }).catch(() => {});
-          await page.waitForLoadState("domcontentloaded", { timeout: waitBudget }).catch(() => {});
-          checkRouteUrl(page.url());
-          if (partialReasons.has("redirected")) return;
-        }
-        throw err;
       }
-      checkRouteUrl(page.url());
+      await visit.settle();
 
       const isMobile = vp.width <= 480;
 
@@ -902,12 +927,12 @@ export class KikuOracleEngine {
           }
         );
 
-        totalStatesExplored++;
-        totalSuppressed += baseline.suppressedCount;
-        totalSkippedComplexBg += baseline.skippedComplexBackgroundCount;
+        sample.totalStatesExplored++;
+        sample.totalSuppressed += baseline.suppressedCount;
+        sample.totalSkippedComplexBg += baseline.skippedComplexBackgroundCount;
         if (isPrimary) {
-          observedIgnoreCount = baseline.antiHackCounts.ignore;
-          observedAllowOverflowCount = baseline.antiHackCounts.allowOverflow;
+          sample.observedIgnoreCount = baseline.antiHackCounts.ignore;
+          sample.observedAllowOverflowCount = baseline.antiHackCounts.allowOverflow;
         }
 
         for (const f of baseline.findings as RawFinding[]) {
@@ -1051,17 +1076,23 @@ export class KikuOracleEngine {
       if (unfinished && !widgets.length) {
         try {
           const startup = await page.evaluate(discoverLateWidgets, {
-            original: [], target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, separateVisit: false,
+            original: [], target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, inputReserveMs, separateVisit: false,
           });
           widgets = startup.widgets;
           if (startup.incomplete) partialReasons.add("startup-incomplete");
         } catch (error) {
           if (!(error instanceof Error) || !/navigation|Execution context was destroyed/i.test(error.message)) throw error;
-          partialReasons.add("navigation-aborted");
+          await visit.settle(true);
           return;
         }
       }
-      if (isPrimary) totalWidgets += widgets.length;
+      if (options.targetSelector !== undefined && !widgets.length) partialReasons.add("widget-unavailable");
+      if (!widgets.length && !unfinished && !initial.loading.busy && await page.evaluate(() => {
+        const body = document.body;
+        return !body || (!body.innerText.trim() && !Array.from(body.querySelectorAll("*")).some(el =>
+          el.getClientRects().length && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })));
+      })) partialReasons.add("empty-document");
+      if (isPrimary) sample.totalWidgets += widgets.length;
 
       // Phase 2: Enable probe-only mutation blocking + reducedMotion: "reduce"
       blockWrites();
@@ -1218,7 +1249,7 @@ export class KikuOracleEngine {
           }
         }
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-        totalStatesExplored++;
+        sample.totalStatesExplored++;
         if (!(await onWidgetDocument())) return;
 
         // Inspect the clicked tab's panel before ArrowRight can select a different one.
@@ -1545,7 +1576,7 @@ export class KikuOracleEngine {
           }
           if (replay || !(await onWidgetDocument())) {
             if (!(await restoreWidgetDocument(replay))) {
-              partialReasons.add("navigation-aborted");
+              await visit.settle(true);
               break;
             }
             earlierClick = false;
@@ -1604,7 +1635,7 @@ export class KikuOracleEngine {
           } else if (!replay && (earlierClick || (action && pending.length))) {
             queueReplay(action);
           } else if (pending.length > 0) {
-            partialReasons.add("navigation-aborted");
+            await visit.settle(true);
           }
         }
       };
@@ -1637,7 +1668,7 @@ export class KikuOracleEngine {
         try {
           const observer = await prepareObserver(widgetUrl);
           if (observer.url() !== widgetUrl) {
-            partialReasons.add("navigation-aborted");
+            await visit.settle(true);
             return;
           }
           observerPage = observer;
@@ -1646,10 +1677,12 @@ export class KikuOracleEngine {
             original: initial.widgets, target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, separateVisit: true,
           });
           observedLate = startup.widgets;
-          checkRouteUrl(observer.url());
+          if (differentRoute(widgetUrl, observer.url())) await visit.settle(true);
           if (startup.incomplete) partialReasons.add("startup-incomplete");
         } catch (error) {
+          if (error instanceof DocumentChange) throw error;
           if (!(error instanceof Error) || !/Timeout|net::|navigation|Execution context was destroyed|frame was detached/i.test(error.message)) throw error;
+          if (observerPage && differentRoute(widgetUrl, observerPage.url())) await visit.settle(true);
           partialReasons.add("startup-incomplete");
         }
       }
@@ -1717,7 +1750,7 @@ export class KikuOracleEngine {
                   if (match) { ready.add(match); unvisited.delete(hint); }
                 }
                 if (ready.size) {
-                  if (isPrimary) totalWidgets += ready.size;
+                  if (isPrimary) sample.totalWidgets += ready.size;
                   await inspectWidgets([...ready]);
                 } else {
                   if (!current.loading.gets.length && !hasPendingTimer(current.loading)) {
@@ -1753,7 +1786,7 @@ export class KikuOracleEngine {
           if (!original || !observerPage || remaining() <= 0 ||
               !await respondsWithoutOtherInput(observerPage, widgetUrl, original)) addFinding(...args);
         }
-        if (widgets.length === 0) checkRouteUrl(page.url());
+        if (widgets.length === 0) await visit.settle();
       } finally {
         await observation;
       }
@@ -1774,9 +1807,45 @@ export class KikuOracleEngine {
         });
         return observer;
       };
+      const visit = new RouteVisit(created.page, options.url, !!options.allowRedirects, () => probeStart + budgetMs - performance.now());
+      let opened = false;
+      let sample = newSample();
       try {
-        await inspectViewport(vp, isPrimary, created, url => prepared ??= prepare(url));
+        while (true) {
+          try {
+            if (!opened) {
+              opened = true;
+              await visit.open();
+            }
+            await visit.settle();
+            await inspectViewport(vp, isPrimary, created, visit, sample, url => prepared ??= prepare(url));
+            break;
+          } catch (cause) {
+            const change = await visit.classify(cause);
+            if (change.reason !== "restart") {
+              partialReasons.add(change.reason);
+              break;
+            }
+            await prepared?.catch(() => {});
+            await clean?.close();
+            sample = newSample();
+            prepared = undefined;
+            clean = undefined;
+          }
+        }
       } finally {
+        rawViolations.push(...sample.findings);
+        for (const reason of sample.partialReasons) partialReasons.add(reason);
+        totalStatesExplored += sample.totalStatesExplored;
+        totalSuppressed += sample.totalSuppressed;
+        totalSkippedComplexBg += sample.totalSkippedComplexBg;
+        if (isPrimary) {
+          totalWidgets = sample.totalWidgets;
+          observedIgnoreCount = sample.observedIgnoreCount;
+          observedAllowOverflowCount = sample.observedAllowOverflowCount;
+          finalUrl = created.page.url();
+          httpStatus = visit.response?.status();
+        }
         await prepared?.catch(() => {});
         await clean?.close();
       }
@@ -1933,6 +2002,7 @@ export class KikuOracleEngine {
     const errorCount = sortedViolations.filter((v) => v.severity === "error").length;
     const warningCount = sortedViolations.filter((v) => v.severity === "warn").length;
 
+    if (pageErrors.size) partialReasons.add("page-error");
     const report: KikuOracleReport = {
       schemaVersion: "1.0",
       url: options.url,
@@ -1944,6 +2014,7 @@ export class KikuOracleEngine {
       ...(partialReasons.size ? { partialReasons: [...partialReasons].sort() } : {}),
       summary: {
         passed: errorCount === 0,
+        ...(pageErrors.size ? { pageErrors: [...pageErrors] } : {}),
         errorCount,
         warningCount,
         widgetsDiscovered: totalWidgets,
@@ -1988,7 +2059,7 @@ export class KikuOracleEngine {
     options?: Omit<VerifyOptions, "url">
   ): Promise<MultiRouteVerifyReport> {
     const start = performance.now();
-    requireHttpUrl(baseUrl);
+    const origin = requireHttpUrl(baseUrl).origin;
     const list = routes.length > 0 ? routes : ["/"];
     const normalizedBase = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
     const entries: MultiRouteVerifyEntry[] = [];
@@ -2000,6 +2071,7 @@ export class KikuOracleEngine {
     const targets = list.map(rawRoute => {
       const route = rawRoute.trim() || "/";
       const url = requireHttpUrl(route, route.startsWith("/") ? baseUrl : normalizedBase).href;
+      if (new URL(url).origin !== origin) throw new Error(`Route must stay on ${origin}: ${route}`);
       return { route, url };
     });
     for (const { route, url } of targets) {

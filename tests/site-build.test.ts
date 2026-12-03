@@ -66,7 +66,7 @@ describe("Kiku Reference and bilingual website", () => {
       const prodHtml = walk(result.distDir).filter((p) => p.endsWith(".html")).map((p) => relative(result.distDir, p)).sort();
       expect(prodHtml).toEqual(registry.map((r) => r.file).sort());
       const packageJson = JSON.parse(readFileSync(join(import.meta.dir, "../package.json"), "utf8"));
-      expect(Object.keys(packageJson.exports)).toEqual([".", "./ui", "./vite", "./oracle"]);
+      expect(Object.keys(packageJson.exports)).toEqual([".", "./ui", "./vite", "./oracle", "./package.json"]);
       for (const dep of [...Object.keys(packageJson.dependencies), ...Object.keys(packageJson.devDependencies)])
         expect(dep).not.toContain("tailwindcss");
       expect(read("site.css")).not.toMatch(HEX);

@@ -1,8 +1,9 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { resolveProjectSources } from "./project-sources.ts";
 import { collectSources } from "./source-walker.ts";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { contrastRatio } from "./color.ts";
 import { parseContractBoundary } from "./contract.ts";
 import { runStaticCheck } from "./static-check.ts";
@@ -45,6 +46,8 @@ export interface DoctorReport {
     readonly failingRoles: readonly RoleContrastFailure[];
   };
   readonly oracle: {
+    readonly ready: boolean;
+    readonly hint: string;
     readonly playwrightInstalled: boolean;
     readonly chromiumExecutablePath: string | null;
   };
@@ -67,24 +70,39 @@ function collectDoctorSourceFiles(target: string): string[] {
   return collectSources([target], { allowAnyRootFile: true });
 }
 
-function findDoctorChromium(): string | null {
-  const customDir = process.env["PLAYWRIGHT_BROWSERS_PATH"];
-  const defaultCacheDir =
-    process.platform === "darwin"
-      ? join(homedir(), "Library", "Caches", "ms-playwright")
-      : process.platform === "win32"
-        ? join(process.env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local"), "ms-playwright")
-        : join(homedir(), ".cache", "ms-playwright");
-  const cacheDir = customDir || defaultCacheDir;
-  if (existsSync(cacheDir)) {
-    const entries = readdirSync(cacheDir).sort().reverse();
-    for (const e of entries) {
-      if (e.startsWith("chromium_headless_shell-") || e.startsWith("chromium-")) {
-        return join(cacheDir, e);
-      }
+function isExecutable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function findDoctorChromium(pinned: string): string | null {
+  const custom = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  if (custom === "0") return isExecutable(pinned) ? pinned : null;
+  const cache = custom ? resolve(process.env.INIT_CWD || process.cwd(), custom)
+    : process.platform === "darwin" ? join(homedir(), "Library", "Caches", "ms-playwright")
+    : process.platform === "win32" ? join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "ms-playwright")
+    : join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "ms-playwright");
+  if ((!custom || pinned.startsWith(cache + sep)) && isExecutable(pinned)) return pinned;
+
+  const binaries = process.platform === "darwin"
+    ? ["arm64", "x64"].flatMap(arch => [
+        `chrome-headless-shell-mac-${arch}/chrome-headless-shell`,
+        `chrome-mac-${arch}/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing`,
+      ])
+    : process.platform === "win32" ? ["chrome-headless-shell-win64/chrome-headless-shell.exe", "chrome-win64/chrome.exe", "chrome-win/chrome.exe"]
+    : ["chrome-headless-shell-linux64/chrome-headless-shell", "chrome-headless-shell-linux-arm64/chrome-headless-shell", "chrome-linux64/chrome", "chrome-linux-arm64/chrome", "chrome-linux/chrome"];
+  if (statSync(cache, { throwIfNoEntry: false })?.isDirectory()) {
+    for (const entry of readdirSync(cache)) {
+      if (!/^chromium(?:_headless_shell)?-/.test(entry)) continue;
+      const executable = binaries.map(file => join(cache, entry, file)).find(isExecutable);
+      if (executable) return executable;
     }
   }
-  return null;
+  return !custom && process.platform === "linux" ? ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find(isExecutable) ?? null : null;
 }
 
 /** Compute contrast pass coverage across all surface × ink × theme tuples and role variant combinations. */
@@ -207,38 +225,27 @@ export async function runDoctor(
     readonly contractPath?: string;
     readonly strict?: boolean;
     readonly targetDir?: string;
+    readonly tokensJsonPath?: string;
   } = {}
 ): Promise<DoctorReport> {
   const cwd = resolve(options.cwd ?? process.cwd());
-  const designMdPath = options.designMdPath ?? join(cwd, "DESIGN.md");
-  const themeCssPath = options.themeCssPath ?? join(cwd, "theme.css");
-  const tsContract = join(cwd, "kiku.contract.ts");
-  const jsonContract = join(cwd, "kiku.contract.json");
-  const contractPath =
-    options.contractPath ?? (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
-  const tokensJsonPath = join(cwd, "tokens.json");
-
-  const filesFound = [designMdPath, themeCssPath, contractPath, tokensJsonPath].filter((p) =>
-    existsSync(p)
-  );
-  const contract = await parseContractBoundary({
-    designMdPath: existsSync(designMdPath) ? designMdPath : undefined,
-    themeCssPath: existsSync(themeCssPath) ? themeCssPath : undefined,
-    contractPath: existsSync(contractPath) ? contractPath : undefined,
-    tokensJsonPath: existsSync(tokensJsonPath) ? tokensJsonPath : undefined,
-  });
+  const sources = resolveProjectSources({ cwd, target: options.targetDir, explicit: options });
+  const filesFound = Object.values(sources).filter((path): path is string => !!path);
+  const contract = await parseContractBoundary(sources);
 
   const matrix = auditContractMatrix(contract);
   const major = Number(process.versions.node.split(".")[0] ?? 0);
   const supported = Number.isFinite(major) && major >= 20;
 
   let playwrightInstalled = false;
+  let chromiumExecutablePath: string | null = null;
   try {
     const req = createRequire(import.meta.url);
-    req.resolve("playwright-core");
+    const { chromium } = req("playwright-core") as typeof import("playwright-core");
     playwrightInstalled = true;
+    chromiumExecutablePath = findDoctorChromium(chromium.executablePath());
   } catch {
-    playwrightInstalled = false;
+    // The oracle is optional for static checks.
   }
 
   const dtsPath = join(cwd, ".kiku", "kiku.d.ts");
@@ -316,7 +323,9 @@ export async function runDoctor(
     },
     oracle: {
       playwrightInstalled,
-      chromiumExecutablePath: findDoctorChromium(),
+      chromiumExecutablePath,
+      ready: chromiumExecutablePath !== null,
+      hint: chromiumExecutablePath ? "Chromium is available." : "npm i -D playwright-core && npx playwright-core install chromium",
     },
     typegen: {
       dtsPath,

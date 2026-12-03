@@ -6,26 +6,30 @@ on:
       - "v*.*.*"
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
-  publish:
+  verify:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Verify release commit is on main
         run: git fetch origin main && git merge-base --is-ancestor HEAD origin/main
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -64,19 +68,16 @@ jobs:
             import { readFileSync } from "node:fs";
             const pkg = JSON.parse(readFileSync("package.json", "utf8"));
             assert.equal(execFileSync(process.execPath, ["dist/cli.js", "--version"], { encoding: "utf8" }), pkg.version + "\n");
-            assert.equal(Object.keys(pkg.exports).length, 4);
-            assert.deepEqual(Object.keys(pkg.exports).sort(), [".", "./oracle", "./ui", "./vite"]);
-            for (const subpath of Object.keys(pkg.exports)) {
-              await import(pkg.name + subpath.slice(1));
-            }
+            assert.deepEqual(Object.keys(pkg.exports).sort(), [".", "./oracle", "./package.json", "./ui", "./vite"]);
+            for (const subpath of [".", "./oracle", "./ui", "./vite"]) await import(pkg.name + subpath.slice(1));
           '
 
       - name: Verify npm pack manifest and package Kiku Reference starter
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
-          npm pack --dry-run --json > /dev/null
           mkdir -p .release
+          npm pack --pack-destination .release
           tar -czf ".release/kiku-reference-${RELEASE_TAG}.tar.gz" -C design-system starter
           (cd .release && sha256sum "kiku-reference-${RELEASE_TAG}.tar.gz" > "kiku-reference-${RELEASE_TAG}.sha256")
           ls -lh .release
@@ -84,14 +85,62 @@ jobs:
       - name: Exercise packed package in a clean consumer
         run: node scripts/consumer-smoke.mjs
 
-      - name: Publish to npm with provenance
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: startsWith(github.ref, 'refs/tags/v')
-        run: npm publish --provenance --access public
+        with:
+          name: release-files
+          include-hidden-files: true
+          path: .release/*
+          if-no-files-found: error
+
+  cross-engine:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - run: bunx playwright-core install --with-deps chromium firefox webkit
+      - run: CI_ALL_ENGINES=1 bun test tests/cross-engine.test.ts
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify, cross-engine]
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-files
+          path: .release
+
+      - name: Publish to npm with provenance
+        run: npm publish .release/*.tgz --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}

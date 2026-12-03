@@ -47,20 +47,21 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
     },
     "./ui": {
       "types": "./dist/ui.d.ts",
-      "import": "./dist/ui.js"
+      "default": "./dist/ui.js"
     },
     "./vite": {
       "types": "./dist/vite-plugin.d.ts",
-      "import": "./dist/vite-plugin.js"
+      "default": "./dist/vite-plugin.js"
     },
     "./oracle": {
       "types": "./dist/oracle.d.ts",
-      "import": "./dist/oracle.js"
-    }
+      "default": "./dist/oracle.js"
+    },
+    "./package.json": "./package.json"
   },
   "scripts": {
     "build": "bun run scripts/build.ts",

@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { Worker, parentPort, workerData } from "node:worker_threads";
+import { resolveProjectSources } from "./project-sources.ts";
 import { runStaticCheck } from "./static-check.ts";
 import { generateAiRules } from "./ai-rules.ts";
 import {
@@ -9,7 +9,7 @@ import {
   getCatalogSummary,
   type CatalogComponent,
 } from "./catalog.ts";
-import { formatCompactContract, parseContractBoundary, type BoundarySources } from "./contract.ts";
+import { formatCompactContract, parseContractBoundary, getContractDependencies } from "./contract.ts";
 import { auditContractMatrix } from "./doctor.ts";
 import { KikuOracleEngine } from "./oracle.ts";
 import type { CompiledContract } from "./types.ts";
@@ -36,6 +36,7 @@ export const KIKU_MCP_TOOLS = [
       "Run deterministic zero-test state-crawl UI verification against a URL and return KikuOracleReport JSON.",
     inputSchema: {
       type: "object",
+      additionalProperties: false,
       properties: {
         url: { type: "string" },
         viewports: { type: "array", items: { type: "string" } },
@@ -53,6 +54,7 @@ export const KIKU_MCP_TOOLS = [
       "Re-verify a single interactive widget by trigger selector for fast (<500ms) self-repair loops.",
     inputSchema: {
       type: "object",
+      additionalProperties: false,
       properties: {
         url: { type: "string" },
         triggerSelector: { type: "string" },
@@ -67,6 +69,7 @@ export const KIKU_MCP_TOOLS = [
     description: "Inspect detailed diagnostics and fix hints for a cached violationId.",
     inputSchema: {
       type: "object",
+      additionalProperties: false,
       properties: {
         violationId: { type: "string" },
       },
@@ -78,6 +81,7 @@ export const KIKU_MCP_TOOLS = [
     description: "Check source files against the project contract without a browser.",
     inputSchema: {
       type: "object",
+      additionalProperties: false,
       properties: {
         target: { type: "string" },
         strictPolicy: { type: "boolean" },
@@ -170,22 +174,41 @@ function workspacePath(value: unknown): string {
   assertInside(cwd, path);
   const root = realpathSync(cwd);
   let current = root;
-  for (const part of relative(cwd, path).split(sep)) {
-    current = join(current, part);
-    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      current = realpathSync(current);
-      assertInside(root, current);
+  try {
+    for (const part of relative(cwd, path).split(sep)) {
+      current = join(current, part);
+      if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        current = realpathSync(current);
+        assertInside(root, current);
+      }
     }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw missingPath(path);
+    throw error;
   }
   return current;
+}
+
+function missingPath(path: string) {
+  return Object.assign(new Error(`Path does not exist: ${relative(process.cwd(), path)}`), { code: "ENOENT" });
 }
 
 function checkFiles(target: string, includeTests: boolean): string[] {
   const files: string[] = [];
   const seen = new Set<string>();
   function visit(path: string, root: boolean) {
-    const canonical = workspacePath(path);
-    const stat = statSync(canonical);
+    let canonical: string;
+    try {
+      canonical = workspacePath(path);
+    } catch (error) {
+      if (!root && (error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    const stat = statSync(canonical, { throwIfNoEntry: false });
+    if (!stat) {
+      if (root) throw missingPath(path);
+      return;
+    }
     if (stat.isFile() && (root || /\.(tsx|jsx|html?|astro|svelte|vue)$/i.test(path))) {
       files.push(canonical);
     } else if (stat.isDirectory() && !seen.has(canonical)) {
@@ -203,41 +226,42 @@ function checkFiles(target: string, includeTests: boolean): string[] {
 
 let cachedContract: { key: string; value: CompiledContract } | undefined;
 
-// A fresh module cache is needed for TS contracts and their imports. Some loaders
-// cache even a file URL with a changed query. Reuse the normal contract parser.
-const contractWorker = "kiku.mcp.parse-contract";
-if (parentPort && workerData?.task === contractWorker) {
-  const port = parentPort;
-  parseContractBoundary(workerData.sources).then(
-    value => port.postMessage({ value }),
-    err => port.postMessage({ error: err instanceof Error ? err.message : String(err) }),
-  );
-}
-
-function parseFreshTsContract(sources: BoundarySources): Promise<CompiledContract> {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { task: contractWorker, sources } });
-    worker.once("message", (reply: { value: CompiledContract } | { error: string }) => {
-      if ("error" in reply) reject(new Error(reply.error));
-      else resolve(reply.value);
-      void worker.terminate();
-    });
-    worker.once("error", reject);
-    worker.once("exit", code => reject(new Error(`Contract loader exited without a result (code ${code})`)));
-  });
-}
-
-async function resolveDefaultContract(): Promise<CompiledContract> {
+async function resolveDefaultContract(target?: string): Promise<CompiledContract> {
   const cwd = process.cwd();
-  const paths = ["DESIGN.md", "theme.css", "kiku.contract.ts", "kiku.contract.json"] as const;
-  const times = paths.map(name => statSync(join(cwd, name), { bigint: true, throwIfNoEntry: false })?.mtimeNs.toString());
-  const key = JSON.stringify([cwd, ...times]);
+  const sources = resolveProjectSources({ cwd, target });
+  function cacheKey() {
+    const deps = sources.contractPath ? getContractDependencies(sources.contractPath) : [];
+    const paths = [...new Set([...Object.values(sources), ...deps].filter((p): p is string => !!p))];
+    return JSON.stringify([cwd, paths.map(path => [path,
+      statSync(path, { bigint: true, throwIfNoEntry: false })?.mtimeNs.toString()])]);
+  }
+  const key = cacheKey();
   if (cachedContract?.key === key) return cachedContract.value;
-  const contractPath = join(cwd, times[2] === undefined ? paths[3] : paths[2]);
-  const sources = { designMdPath: join(cwd, paths[0]), themeCssPath: join(cwd, paths[1]), contractPath };
-  const value = times[2] === undefined ? await parseContractBoundary(sources) : await parseFreshTsContract(sources);
-  cachedContract = { key, value };
+  const value = await parseContractBoundary(sources);
+  // A new dependency or concurrent edit needs a stable read before caching.
+  if (cacheKey() === key) cachedContract = { key, value };
   return value;
+}
+
+function validateArgs(toolName: string, args: Record<string, unknown>) {
+  const schema = KIKU_MCP_TOOLS.find(tool => tool.name === toolName)!.inputSchema;
+  if ("required" in schema) {
+    for (const key of schema.required) if (!Object.hasOwn(args, key)) throw new Error(`${key} is required`);
+  }
+  const properties: Record<string, { type: string; items?: { type: string }; enum?: readonly string[] }> = schema.properties;
+  for (const [key, value] of Object.entries(args)) {
+    if (!Object.hasOwn(properties, key)) throw new Error(`Unknown argument: ${key}`);
+    const rule = properties[key]!;
+    if (rule.type === "array") {
+      if (!Array.isArray(value)) throw new Error(`${key} must be an array`);
+      if (value.some(item => typeof item !== rule.items?.type)) throw new Error(`${key} items must be ${rule.items?.type}`);
+    } else if (typeof value !== rule.type) {
+      throw new Error(`${key} must be ${rule.type}`);
+    }
+    if (rule.enum && !rule.enum.includes(value as string)) {
+      throw new Error(`${key} must be one of ${rule.enum.join(", ")}`);
+    }
+  }
 }
 
 function requiredString(value: unknown, name: string): string {
@@ -382,6 +406,7 @@ export async function handleMcpRequest(
         throw new Error("Tool arguments must be an object");
       }
       const args = (raw ?? {}) as Record<string, unknown>;
+      validateArgs(name, args);
       if (name === "kiku_verify") {
         const manifestPath = args.manifestPath === undefined ? undefined : workspacePath(args.manifestPath);
         if (manifestPath) workspacePath(join(dirname(manifestPath), "last-oracle.json"));
@@ -413,12 +438,9 @@ export async function handleMcpRequest(
 
       if (name === "kiku_check") {
         const target = workspacePath(args.target === undefined ? "." : args.target);
-        for (const option of ["includeTests", "strictPolicy"]) {
-          if (args[option] !== undefined && typeof args[option] !== "boolean") throw new Error(`${option} must be boolean`);
-        }
         const report = runStaticCheck({
           files: checkFiles(target, args.includeTests === true),
-          contract: contract ?? (await resolveDefaultContract()),
+          contract: contract ?? (await resolveDefaultContract(target)),
           enforcePolicy: args.strictPolicy === true || ["kiku.contract.ts", "kiku.contract.json"].some(
             name => statSync(name, { throwIfNoEntry: false })?.isFile()
           ),

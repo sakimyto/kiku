@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,12 +34,51 @@ try {
     }
   `]);
 
+  const major = Number(process.versions.node.split(".")[0]);
+  run(process.execPath, ["-e", `
+    const assert = require("node:assert/strict");
+    assert.equal(require("@sakimyto/kiku/package.json").version, ${JSON.stringify(pkg.version)});
+    if (process.features.require_module || ${major} >= 22) {
+      assert.equal(typeof require("@sakimyto/kiku/vite").kikuVitePlugin, "function");
+    } else {
+      assert.throws(() => require("@sakimyto/kiku/vite"), { code: "ERR_REQUIRE_ESM" });
+    }
+  `]);
+  if (major === 20 && process.features.require_module) {
+    run(process.execPath, ["--no-experimental-require-module", "-e",
+      'require("node:assert/strict").throws(() => require("@sakimyto/kiku/vite"), { code: "ERR_REQUIRE_ESM" })']);
+  }
+
   assert.equal(cli("--version").trim(), pkg.version);
   cli("init");
   writeFileSync(join(consumer, "index.html"), "<main>Hello Kiku</main>\n");
   cli("check");
   cli("compile", "--backend", "kiku-native", "--audit");
   cli("doctor");
+
+  writeFileSync(join(consumer, "tokens.ts"), 'export const layer = "consumer-token";\n');
+  writeFileSync(join(consumer, "parent.contract.json"), JSON.stringify({ roles: { consumerParent: { base: ["block"] } } }));
+  writeFileSync(join(consumer, "kiku.contract.ts"), `
+    import { layer } from "./tokens.ts";
+    export default { extends: "./parent.contract.json", layers: [layer] };
+  `);
+  const context = cli("context");
+  assert.match(context, /layer-consumer-token/);
+  assert.match(context, /consumerParent/);
+
+  if (major >= 22) {
+    run("npm", ["install", "--no-audit", "--no-fund", "--save-dev", "vite@7"]);
+    writeFileSync(join(consumer, "vite.config.mjs"), `
+      import { kikuVitePlugin } from "@sakimyto/kiku/vite";
+      export default { plugins: [kikuVitePlugin({ backend: "kiku-native" })] };
+    `);
+    writeFileSync(join(consumer, "index.html"), '<main class="mt-9">Kiku</main><script type="module" src="/main.js"></script>');
+    writeFileSync(join(consumer, "main.js"), 'import "virtual:kiku.css";');
+    run("npx", ["--offline", "vite", "build"]);
+    const assets = join(consumer, "dist/assets");
+    const css = readdirSync(assets).filter(f => f.endsWith(".css")).map(f => readFileSync(join(assets, f), "utf8")).join("\n");
+    assert.match(css, /\.mt-9\s*\{/);
+  }
 
   const uri = "kiku://components/item/popover";
   const requests = [

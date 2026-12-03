@@ -36,9 +36,15 @@ test("pilot: Tailwind entry discovery, numeric and fluid sizes, and CSS preceden
       return { count: JSON.parse(run.stdout).diagnostics.length, stderr: run.stderr };
     }
     expect(check().count).toBe(1);
-    expect(check("--theme", "missing.css").count).toBe(3);
+    const missingTheme = spawnSync(process.execPath, [cli, "check", ".", "--manifest", "manifest.json", "--theme", "missing.css"], { cwd, encoding: "utf8" });
+    expect(missingTheme.status).toBe(2);
+    expect(missingTheme.stderr).toContain("--theme path does not exist: missing.css");
+    writeFileSync(join(cwd, "empty.css"), "");
+    expect(check("--theme", "empty.css").count).toBe(3);
     writeFileSync(join(cwd, "src/styles/other.css"), "@import 'tailwindcss';");
-    expect(check().stderr).toMatch(/--theme[\s\S]*app\.css[\s\S]*other\.css/);
+    const ambiguous = spawnSync(process.execPath, [cli, "check", ".", "--manifest", "manifest.json"], { cwd, encoding: "utf8" });
+    expect(ambiguous.status).toBe(2);
+    expect(ambiguous.stderr).toMatch(/--theme[\s\S]*app\.css[\s\S]*other\.css/);
     writeFileSync(join(cwd, "theme.css"), tokens);
     expect(check()).toEqual({ count: 1, stderr: "" });
   } finally {

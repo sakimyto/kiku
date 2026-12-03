@@ -82,7 +82,7 @@ function navigationLine(report: KikuOracleReport): string[] {
     report.finalUrl,
     report.partialReasons?.join(", "),
   ].filter(Boolean);
-  return fields.length ? [fields.join(" · ")] : [];
+  return [...(fields.length ? [fields.join(" · ")] : []), ...(report.summary.pageErrors ?? []).map(message => `Page error: ${message}`)];
 }
 
 export function formatOraclePretty(report: KikuOracleReport): string {
@@ -134,7 +134,7 @@ export function formatOracleSarif(report: KikuOracleReport, version = KIKU_VERSI
     runs: [
       {
         ...((report.partial || report.httpStatus !== undefined || report.finalUrl) && {
-          properties: { partial: report.partial, partialReasons: report.partialReasons, httpStatus: report.httpStatus, finalUrl: report.finalUrl },
+          properties: { pageErrors: report.summary.pageErrors, partial: report.partial, partialReasons: report.partialReasons, httpStatus: report.httpStatus, finalUrl: report.finalUrl },
         }),
         tool: {
           driver: {
@@ -237,7 +237,7 @@ export function formatMultiRouteSarif(
 
   const partialRoutes = report.routes.filter(r => r.report.partial).map(r => r.route);
   const documents = report.routes.filter(({ report }) => report.httpStatus !== undefined || report.finalUrl)
-    .map(({ route, report }) => ({ route, httpStatus: report.httpStatus, finalUrl: report.finalUrl, partialReasons: report.partialReasons }));
+    .map(({ route, report }) => ({ route, pageErrors: report.summary.pageErrors, httpStatus: report.httpStatus, finalUrl: report.finalUrl, partialReasons: report.partialReasons }));
   const routeErrors = report.routes.flatMap(({ route, error }) => error ? [{ route, ...error }] : []);
   const sarif = {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
