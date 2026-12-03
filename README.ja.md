@@ -29,7 +29,7 @@ npx kiku verify http://localhost:5173 --routes /,/settings --budget 3000 --repor
 
 | コマンド | 用途 |
 | --- | --- |
-| `init` | デザイン契約のひな形を作る（`--ci`・`--mcp` で `.mcp.json` 生成・`--agents` 対応） |
+| `init` | デザイン契約のひな形を作る（`--ci`・`--mcp` で `.mcp.json` 生成・`--ai` 対応） |
 | `check` | ソースを検査し、実行時検査への引き継ぎファイルを出す |
 | `verify` | 起動済みの画面をブラウザで検査する（`--browser chromium\|firefox\|webkit`・`--allow-redirects`、HTTP 4xx/5xx は失敗） |
 | `audit` | 静的検査と実行時検査をまとめる（`--browser`・`--format`・`--allow-redirects`・`--include-tests` 対応） |

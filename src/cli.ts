@@ -226,20 +226,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const cmd = argv[0];
   const rest = argv.slice(1);
 
-  let positionals: string[] = [];
-  try {
-    if (cmd && Object.hasOwn(commands, cmd)) positionals = validateArguments(cmd, rest);
-  } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
-    return 2;
-  }
-
-  if (cmd === "--version" || cmd === "-v" || cmd === "version") {
-    console.log(KIKU_VERSION);
-    return 0;
-  }
-
-  if (!cmd || cmd === "--help" || cmd === "-h") {
+  if (!cmd || cmd === "--help" || cmd === "-h" || (Object.hasOwn(commands, cmd) && (rest.includes("--help") || rest.includes("-h")))) {
     console.log(
       [
         "kiku (規矩) - Zero-test live UI state oracle & design-contract checker",
@@ -258,6 +245,19 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku version (also --version, -v)  Print the installed version",
       ].join("\n")
     );
+    return 0;
+  }
+
+  let positionals: string[] = [];
+  try {
+    if (cmd && Object.hasOwn(commands, cmd)) positionals = validateArguments(cmd, rest);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    return 2;
+  }
+
+  if (cmd === "--version" || cmd === "-v" || cmd === "version") {
+    console.log(KIKU_VERSION);
     return 0;
   }
 

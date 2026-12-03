@@ -11,6 +11,19 @@ beforeAll(() => {
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
     const path = new URL(req.url).pathname;
     if (path === "/private") return Response.redirect(new URL("/login", req.url));
+    if (path === "/api") return new Response('{"ok":false}', { headers: { "Content-Type": "application/json" } });
+    if (path === "/spa-guard") {
+      return new Response(
+        '<!doctype html><html lang=en><title>App</title><main>App</main><script>fetch("/api").then(() => history.replaceState(null, "", "/login"));</script></html>',
+        { headers: { "Content-Type": "text/html" } },
+      );
+    }
+    if (path === "/js-replace") {
+      return new Response(
+        '<!doctype html><html lang=en><title>App</title><main>App</main><script>fetch("/api").then(() => location.replace("/login"));</script></html>',
+        { headers: { "Content-Type": "text/html" } },
+      );
+    }
     const status = path === "/404" ? 404 : path === "/500" ? 500 : 200;
     return new Response("<!doctype html><html lang=en><title>Fixture</title><main>Page</main></html>", {
       status, headers: { "Content-Type": "text/html" },
@@ -46,6 +59,17 @@ test("unexpected route redirects are incomplete and CSS comparison requires opt-
   await expect(compareCssParity({ url, ...css })).rejects.toThrow(/redirected/);
   expect((await compareCssParity({ url, allowRedirects: true, ...css })).parityPct).toBe(100);
 }, 15000);
+
+test("client-side SPA redirects (history.replaceState and location.replace) mark redirected and update finalUrl", async () => {
+  const finalUrl = new URL("login", server.url).href;
+  for (const path of ["spa-guard", "js-replace"]) {
+    const url = new URL(path, server.url).href;
+    const report = await engine.verify({ url, viewports });
+    expect(report).toMatchObject({ partial: true, finalUrl });
+    expect(report.partialReasons).toContain("redirected");
+    await expect(compareCssParity({ url, ...css })).rejects.toThrow(/redirected/);
+  }
+}, 30000);
 
 test("redirect policy compares origin and pathname", () => {
   expect(routeChanged("https://example.com", "https://example.com/")).toBe(false);

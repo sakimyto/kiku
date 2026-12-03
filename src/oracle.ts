@@ -811,15 +811,18 @@ export class KikuOracleEngine {
       const inputReserveMs = Math.min(150, budgetMs / 10);
       const inputMsPerWidget = Math.min(50, inputReserveMs);
       const { page, blockWrites } = created;
+      const checkRouteUrl = (currentUrl: string) => {
+        if (isPrimary) finalUrl = currentUrl;
+        if (!options.allowRedirects && routeChanged(options.url, currentUrl)) {
+          partialReasons.add("redirected");
+        }
+      };
       try {
         const response = await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: 10000 });
         const status = response?.status();
         const landed = page.url();
-        if (isPrimary) {
-          httpStatus = status;
-          finalUrl = landed;
-        }
-        if (!options.allowRedirects && routeChanged(options.url, landed)) partialReasons.add("redirected");
+        if (isPrimary) httpStatus = status;
+        checkRouteUrl(landed);
         if (status !== undefined && status >= 400) {
           addFinding({
             code: "HTTP_STATUS_ERROR", severity: "error",
@@ -832,37 +835,49 @@ export class KikuOracleEngine {
       } catch (cause) {
         throw new RouteNavigationError(cause);
       }
-      if (!options.targetSelector) {
-        await page.evaluate(async () => {
-          if (document.fonts) await document.fonts.ready;
-          await new Promise((r) => requestAnimationFrame(() => r(null)));
-        });
-      }
-      await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-
-      // Conditional DOM settled wait (0ms if already quiet, up to 600ms for active SPA loads)
-      if (!options.targetSelector) {
-        const settling = performance.now();
-        const { pendingTabs, pendingTabTimer } = await page.evaluate(() => {
-          const pendingTabs = Boolean(document.querySelector('[role="tablist"]') && window.__kikuPendingGets?.size);
-          return { pendingTabs, pendingTabTimer: pendingTabs && window.__kikuProbe.readLoadState().nextStartupTimerMs !== null };
-        });
-        if (pendingTabTimer || (isPrimary && pendingTabs)) {
-          const firstWait = Math.max(0, 300 - (settling - probeStart));
-          const settled = firstWait > 0 && (await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), firstWait)).settled;
-          if (!settled) {
-            // The observer follows asynchronous tab setup while the active
-            // document probes ready controls. With a startup timer pending,
-            // spending another 300 ms waiting on a long-poll leaves too little
-            // time to navigate back and inspect the controls that timer adds.
-            void prepareObserver(page.url()).catch(() => {});
-            const left = 600 - (performance.now() - settling);
-            if (!pendingTabTimer && left > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
-          }
-        } else {
-          await page.evaluate(() => window.__kikuProbe.waitUntilSettled(600));
+      try {
+        if (!options.targetSelector) {
+          await page.evaluate(async () => {
+            if (document.fonts) await document.fonts.ready;
+            await new Promise((r) => requestAnimationFrame(() => r(null)));
+          });
         }
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+
+        // Conditional DOM settled wait (0ms if already quiet, up to 600ms for active SPA loads)
+        if (!options.targetSelector) {
+          const settling = performance.now();
+          const { pendingTabs, pendingTabTimer } = await page.evaluate(() => {
+            const pendingTabs = Boolean(document.querySelector('[role="tablist"]') && window.__kikuPendingGets?.size);
+            return { pendingTabs, pendingTabTimer: pendingTabs && window.__kikuProbe.readLoadState().nextStartupTimerMs !== null };
+          });
+          if (pendingTabTimer || (isPrimary && pendingTabs)) {
+            const firstWait = Math.max(0, 300 - (settling - probeStart));
+            const settled = firstWait > 0 && (await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), firstWait)).settled;
+            if (!settled) {
+              // The observer follows asynchronous tab setup while the active
+              // document probes ready controls. With a startup timer pending,
+              // spending another 300 ms waiting on a long-poll leaves too little
+              // time to navigate back and inspect the controls that timer adds.
+              void prepareObserver(page.url()).catch(() => {});
+              const left = 600 - (performance.now() - settling);
+              if (!pendingTabTimer && left > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
+            }
+          } else {
+            await page.evaluate(() => window.__kikuProbe.waitUntilSettled(600));
+          }
+        }
+      } catch (err) {
+        if (err instanceof Error && /Execution context was destroyed|navigation|frame was detached/i.test(err.message)) {
+          const waitBudget = Math.min(2000, Math.max(200, remaining()));
+          await page.waitForURL(u => u.href !== options.url, { timeout: waitBudget }).catch(() => {});
+          await page.waitForLoadState("domcontentloaded", { timeout: waitBudget }).catch(() => {});
+          checkRouteUrl(page.url());
+          if (partialReasons.has("redirected")) return;
+        }
+        throw err;
       }
+      checkRouteUrl(page.url());
 
       const isMobile = vp.width <= 480;
 
@@ -1631,6 +1646,7 @@ export class KikuOracleEngine {
             original: initial.widgets, target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, separateVisit: true,
           });
           observedLate = startup.widgets;
+          checkRouteUrl(observer.url());
           if (startup.incomplete) partialReasons.add("startup-incomplete");
         } catch (error) {
           if (!(error instanceof Error) || !/Timeout|net::|navigation|Execution context was destroyed|frame was detached/i.test(error.message)) throw error;
@@ -1737,6 +1753,7 @@ export class KikuOracleEngine {
           if (!original || !observerPage || remaining() <= 0 ||
               !await respondsWithoutOtherInput(observerPage, widgetUrl, original)) addFinding(...args);
         }
+        if (widgets.length === 0) checkRouteUrl(page.url());
       } finally {
         await observation;
       }

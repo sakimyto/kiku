@@ -63,6 +63,30 @@ test("dev replaces one file's classes and refreshes virtual CSS only on a usage 
   expect(invalidateModule).toHaveBeenCalledTimes(1);
 });
 
+test("dev reloads edited kiku.contract.ts and serves updated CSS tokens", async () => {
+  const root = project();
+  const contractFile = join(root, "kiku.contract.ts");
+  writeFileSync(contractFile, 'export default { surfaces: { canvas: "#010203" } };\n');
+  writeFileSync(join(root, "src/app.tsx"), 'export const App = () => <div className="bg-surface-canvas p-2" />;\n');
+  const plugin = kikuVitePlugin({ backend: "kiku-native" });
+  plugin.configResolved({ command: "serve", root });
+  await plugin.buildStart();
+  const css1 = await plugin.load(RESOLVED_VIRTUAL_CSS_ID);
+  expect(css1).toContain("#010203");
+  writeFileSync(contractFile, 'export default { surfaces: { canvas: "#0a0b0c" } };\n');
+  const mod = { id: RESOLVED_VIRTUAL_CSS_ID };
+  const invalidateModule = mock((_node: typeof mod) => {});
+  plugin.handleHotUpdate({
+    file: contractFile,
+    modules: [],
+    server: { moduleGraph: { getModuleById: id => id === mod.id ? mod : undefined, invalidateModule } },
+  });
+  expect(invalidateModule).toHaveBeenCalledWith(mod);
+  const css2 = await plugin.load(RESOLVED_VIRTUAL_CSS_ID);
+  expect(css2).toContain("#0a0b0c");
+  expect(css2).not.toContain("#010203");
+});
+
 test("Vite hooks accept the plugin under node16 and bundler resolution", () => {
   const root = project();
   const file = join(root, "consumer.mts");

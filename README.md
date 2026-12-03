@@ -29,7 +29,7 @@ The oracle probes recognized UI states and measures outcomes such as keyboard fo
 
 | Command | What it does |
 | --- | --- |
-| `init` | Scaffold a contract, with optional `--ci`, `--mcp` (writes `.mcp.json`), and `--agents` rules. |
+| `init` | Scaffold a contract, with optional `--ci`, `--mcp` (writes `.mcp.json`), and `--ai` rules. |
 | `check` | Check source and write the handoff manifest. Use `--include-tests` to scan tests too. |
 | `verify` | Probe a running page or route list (`--browser chromium\|firefox\|webkit`, `--allow-redirects`). Fails on HTTP 4xx/5xx main documents. |
 | `audit` | Combine static findings with a live verification report (`--browser`, `--format`, `--allow-redirects`, `--include-tests`). |

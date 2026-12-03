@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../src/cli.ts";
@@ -77,8 +77,37 @@ test("Node loads a typeless TypeScript contract and its relative helper without 
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("(data-theme)");
+
+    // Symlinked directory path (like macOS /tmp -> /private/tmp) must also load cleanly with empty stderr.
+    const realSub = join(cwd, "real-sub");
+    const symSub = join(cwd, "sym-sub");
+    mkdirSync(realSub);
+    symlinkSync(realSub, symSub);
+    writeFileSync(join(realSub, "package.json"), '{"name":"sym-consumer","version":"1.0.0"}');
+    writeFileSync(join(realSub, "kiku.contract.ts"), [
+      'import { defineContract } from "@sakimyto/kiku";',
+      'export default defineContract({ themeSwitchStrategy: "data-theme" });',
+    ].join("\n"));
+    const symCtx = spawnSync("node", [join(import.meta.dir, "../dist/cli.js"), "context", "--contract", join(symSub, "kiku.contract.ts")], { cwd: symSub, encoding: "utf8" });
+    expect(symCtx.stderr).toBe("");
+    expect(symCtx.status).toBe(0);
+    expect(symCtx.stdout).toContain("(data-theme)");
+
+    const symInit = spawnSync("node", [join(import.meta.dir, "../dist/cli.js"), "init", join(symSub, "scaffold"), "--ai", "all"], { cwd, encoding: "utf8" });
+    expect(symInit.stderr).toBe("");
+    expect(symInit.status).toBe(0);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("subcommand --help exits 0", async () => {
+  const stdout = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    expect(await runCli(["check", "--help"])).toBe(0);
+    expect(await runCli(["init", "-h"])).toBe(0);
+  } finally {
+    stdout.mockRestore();
   }
 });
 

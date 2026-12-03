@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { parseCssColor } from "./color.ts";
 import { parseDtcgTokens } from "./dtcg.ts";
@@ -567,44 +567,70 @@ async function parseContractTsText(tsText: string, absPath?: string): Promise<Co
   return (mod.default ?? mod.contract ?? {}) as ContractInput;
 }
 
+let contractReloadSeq = 0;
+
+function stripUrlQuery(url: string): string {
+  const idx = url.indexOf("?");
+  return idx === -1 ? url : url.slice(0, idx);
+}
+
 async function loadSingleContractInput(absPath: string): Promise<ContractInput> {
   const lower = absPath.toLowerCase();
   if (lower.endsWith(".json")) {
     return JSON.parse(readFileSync(absPath, "utf8")) as ContractInput;
   }
-  const url = pathToFileURL(absPath).href;
+  const realPath = existsSync(absPath) ? realpathSync(absPath) : absPath;
+  const bareUrl = pathToFileURL(realPath).href;
+  const origUrl = pathToFileURL(absPath).href;
   if (lower.endsWith(".ts") && !process.versions.bun && typeof nodeModule.registerHooks === "function") {
-    // Keep original file URLs for package resolution, relative imports, cycles and import.meta.url.
-    const local = new Set([url]);
+    // Seed both original and canonical file URLs (symlinks like /tmp -> /private/tmp on macOS)
+    // and version local specifiers so edits to the contract or its relative imports reload fresh.
+    const tag = `?kiku_v=${++contractReloadSeq}`;
+    const local = new Set([bareUrl, origUrl]);
     const hook = nodeModule.registerHooks({
       resolve(specifier, context, next) {
         const result = next(specifier, context);
-        if (context.parentURL && local.has(context.parentURL) && specifier.startsWith(".") &&
-            result.url.startsWith("file:")) local.add(result.url);
+        const parentBare = context.parentURL ? stripUrlQuery(context.parentURL) : undefined;
+        if (parentBare && local.has(parentBare) && specifier.startsWith(".") && result.url.startsWith("file:")) {
+          const rBare = stripUrlQuery(result.url);
+          local.add(rBare);
+          try {
+            local.add(pathToFileURL(realpathSync(fileURLToPath(rBare))).href);
+          } catch {
+            // ignore unresolvable realpath
+          }
+          return { ...result, url: rBare + tag };
+        }
         return result;
       },
       load(id, context, next) {
-        if (!local.has(id) || !/\.[jt]s$/.test(id)) return next(id, context);
-        const source = ts.createSourceFile(id, readFileSync(new URL(id), "utf8"), ts.ScriptTarget.Latest);
+        const bareId = stripUrlQuery(id);
+        if (!local.has(bareId) || !/\.[jt]s$/.test(bareId)) return next(id, context);
+        const source = ts.createSourceFile(bareId, readFileSync(new URL(bareId), "utf8"), ts.ScriptTarget.Latest);
         if (!ts.isExternalModule(source)) return next(id, context);
         return { format: "module", shortCircuit: true, source: transpileContractModule(source, false) };
       },
     });
     try {
-      const mod = await import(url);
+      const mod = await import(bareUrl + tag);
       return (mod.default ?? mod.contract ?? {}) as ContractInput;
     } finally {
       hook.deregister();
     }
   }
-  if (lower.endsWith(".ts") && !process.versions.bun) {
-    return parseContractTsText(readFileSync(absPath, "utf8"), absPath);
+  if (lower.endsWith(".ts")) {
+    try {
+      return await parseContractTsText(readFileSync(realPath, "utf8"), realPath);
+    } catch {
+      const mod = await import(bareUrl);
+      return (mod.default ?? mod.contract ?? {}) as ContractInput;
+    }
   }
   try {
-    const mod = await import(url);
+    const mod = await import(bareUrl);
     return (mod.default ?? mod.contract ?? {}) as ContractInput;
   } catch {
-    return parseContractTsText(readFileSync(absPath, "utf8"), absPath);
+    return parseContractTsText(readFileSync(realPath, "utf8"), realPath);
   }
 }
 
