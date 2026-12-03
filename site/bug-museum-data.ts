@@ -10,6 +10,7 @@ export interface BugExhibit {
   /** UNRESPONSIVE_TRIGGER is a museum identifier only. */
   code: Diagnostic | "UNRESPONSIVE_TRIGGER";
   diagnosticCode: Diagnostic | null;
+  readonly shortLabel: { readonly en: string; readonly ja: string };
   title: Copy;
   whyMissed: Copy;
   measuredBefore: Copy;
@@ -52,6 +53,7 @@ const closeButton = '<button id="closeBtn" aria-label="Close drawing">×</button
 export const BUG_MUSEUM: readonly BugExhibit[] = [
   exhibit({
     id: "viewport-clipping", number: 1, category: "runtime", code: "VIEWPORT_CLIPPING",
+    shortLabel: pair("01 Clipping", "01 はみ出し"),
     title: pair("A menu beyond the edge", "画面からはみ出すメニュー"),
     whyMissed: pair("A closed menu in a desktop snapshot hides its mobile bounds.", "PCでメニューを閉じた画像には、スマホで開いたときの右端が写らない。"),
     measuredBefore: pair("Right edge at 447 px in 375 px", "幅375pxの画面で右端が447px"),
@@ -62,6 +64,7 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
   }),
   exhibit({
     id: "computed-contrast", number: 2, category: "runtime", code: "COMPUTED_CONTRAST_FAIL",
+    shortLabel: pair("02 Contrast", "02 コントラスト"),
     title: pair("The vanishing caption", "薄すぎるキャプション"),
     whyMissed: pair("The label exists in the DOM even when its pixels barely differ from the card.", "文字がカードに溶け込んでも、DOMにはラベルが残る。"),
     measuredBefore: pair("Caption 2.10:1 < 4.5:1", "文字の対比 2.10:1（基準4.5:1）"),
@@ -72,6 +75,7 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
   }),
   exhibit({
     id: "focus-escape", number: 3, category: "runtime", code: "FOCUS_TRAP_ESCAPE",
+    shortLabel: pair("03 Focus", "03 フォーカス"),
     title: pair("Tab slips behind the dialog", "Tabがダイアログの裏へ抜ける"),
     whyMissed: pair("A backdrop can look modal while the keyboard still reaches the page.", "背景が暗くても、Tabキーが裏のボタンに届くかは画像では分からない。"),
     measuredBefore: pair("1 background button reachable", "裏のボタン1個にTabが届く"),
@@ -82,6 +86,7 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
   }),
   exhibit({
     id: "tap-target", number: 4, category: "runtime", code: "TAP_TARGET_TOO_SMALL",
+    shortLabel: pair("04 Tap size", "04 タップ領域"),
     title: pair("A close button for fingertips", "指で押しにくい閉じるボタン"),
     whyMissed: pair("A unit test can click the center of even the smallest target.", "クリックテストは、どれほど小さいボタンでも中心を押せる。"),
     measuredBefore: pair("Target 24 × 24 px", "タップ領域 24 × 24px"),
@@ -92,6 +97,7 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
   }),
   exhibit({
     id: "occluded-cta", number: 5, category: "runtime", code: "OVERLAY_OCCLUDED",
+    shortLabel: pair("05 Overlap", "05 ボタン被り"),
     title: pair("The submit button under glass", "送信ボタンに重なるバー"),
     whyMissed: pair("A DOM assertion finds Submit even when another layer receives the tap.", "DOMで送信ボタンを見つけても、タップを受け取るのは手前のバーかもしれない。"),
     measuredBefore: pair("Submit center: 0 of 1 taps received", "送信ボタン中心へのタップ成功 0/1回"),
@@ -102,6 +108,7 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
   }),
   exhibit({
     id: "horizontal-overflow", number: 6, category: "runtime", code: "HORIZONTAL_SCROLL",
+    shortLabel: pair("06 Overflow", "06 横はみ出し"),
     title: pair("One line widens the page", "コード1行で横に伸びる画面"),
     whyMissed: pair("A wide snapshot fits the drawing register without exercising mobile scroll.", "広い画面では図面台帳が収まり、スマホの横スクロールを見逃す。"),
     measuredBefore: pair("At 375 px: page width 618 px", "幅375pxでページ幅618px"),
@@ -112,6 +119,7 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
   }),
   exhibit({
     id: "text-truncation", number: 7, category: "runtime", code: "TEXT_OVERFLOW_CLIP",
+    shortLabel: pair("07 Text cut", "07 文字切れ"),
     title: pair("Half a line is missing", "最終行が半分しか見えない"),
     whyMissed: pair("The text assertion reads both lines even when the card paints only part of one.", "テキスト検査では、枠の外で切れた行も全文を取得できる。"),
     measuredBefore: pair("40 px of text in 30 px: 10 px clipped", "本文40pxのうち10pxが欠ける"),
@@ -122,6 +130,7 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
   }),
   exhibit({
     id: "unresponsive-trigger", number: 8, category: "runtime", code: "UNRESPONSIVE_TRIGGER",
+    shortLabel: pair("08 Dead click", "08 無反応"),
     title: pair("Click with no reply", "押しても開かない図面一覧"),
     whyMissed: pair("A click spy records the press even if the panel stays shut (no dedicated kiku code).", "クリック記録にはパネルの開閉が残らない（kikuの専用診断コードなし）。"),
     measuredBefore: pair("1 click → 0 open panels", "1クリックで開くパネルは0個"),
@@ -132,6 +141,7 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
   }),
   exhibit({
     id: "reduced-motion", number: 9, category: "runtime", code: "REDUCED_MOTION_IGNORED",
+    shortLabel: pair("09 Motion", "09 モーション"),
     title: pair("The wheel that never rests", "止まらない進捗リング"),
     whyMissed: pair("A still frame captures neither rotation nor the system motion preference.", "静止画には回転の速さも、動きを減らす設定も写らない。"),
     measuredBefore: pair("Reduced motion: 1 turn/s", "視差効果を減らす設定で毎秒1回転"),
@@ -142,6 +152,7 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
   }),
   exhibit({
     id: "zindex-arms-race", number: 10, category: "static", code: "RAW_ZINDEX_FORBIDDEN",
+    shortLabel: pair("10 Z-index", "10 重なり順"),
     title: pair("A tooltip above the backdrop", "幕の前に残るツールチップ"),
     whyMissed: pair("Tests that open each layer alone never compare their stacking order.", "レイヤーを一枚ずつ開くテストでは、重なったときの順序が分からない。"),
     measuredBefore: pair("Popover 9999 > backdrop 20", "ポップオーバー9999 > 背景幕20"),
@@ -152,6 +163,7 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
   }),
   exhibit({
     id: "conflicting-utilities", number: 11, category: "static", code: "CONFLICTING_UTILITY",
+    shortLabel: pair("11 Conflict", "11 クラス競合"),
     title: pair("Two layouts, one winner", "同時に指定した二つのレイアウト"),
     whyMissed: pair("Both utility names survive a class assertion while the cascade chooses one.", "クラス名の検査には両方残るが、ブラウザが採用するレイアウトは一つだけ。"),
     measuredBefore: pair("2 display utilities per state", "各状態にdisplay指定が2個"),
@@ -162,6 +174,7 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
   }),
   exhibit({
     id: "inert-css", number: 12, category: "static", code: "INVALID_CSS_INERT_PROP",
+    shortLabel: pair("12 Inert CSS", "12 無効CSS"),
     title: pair("A gap that measures zero", "余白を指定しても0px"),
     whyMissed: pair("A class snapshot preserves gap-4 even when block layout ignores the gap.", "クラスの記録にgap-4が残っても、ブロック配置では余白が付かない。"),
     measuredBefore: pair("Gap between swatches: 0 px", "見本の間隔 0px"),
@@ -172,6 +185,7 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
   }),
   exhibit({
     id: "color-role-misuse", number: 13, category: "static", code: "COLOR_ROLE_MISUSE",
+    shortLabel: pair("13 Role swap", "13 色ロール誤用"),
     title: pair("Dark mode turns the card white", "ダークモードで白くなるカード"),
     whyMissed: pair("A light-theme snapshot never exercises the dark surface and ink tokens.", "ライトテーマだけの画像には、ダーク用の面色と文字色が現れない。"),
     measuredBefore: pair("2 swapped color roles", "面色と文字色の誤用が2件"),

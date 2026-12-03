@@ -200,7 +200,14 @@ interface Context {
   size?: string;
   bold?: boolean;
 }
-function inspect(code: string, lang: "en" | "ja", fix: boolean) {
+const classSnippet = /^\s*class(?:Name)?\s*=\s*(?:"[^"]*"|'[^']*'|\{\s*(?:"[^"]*"|'[^']*')\s*\})\s*$/;
+const classPrefix = "<div ";
+const classSuffix = "></div>";
+export const wrapClassSnippet = (code: string) =>
+  classSnippet.test(code) ? classPrefix + code + classSuffix : code;
+
+function inspect(source: string, lang: "en" | "ja", fix: boolean) {
+  const code = wrapClassSnippet(source);
   const roots = parseTemplateFile(code, "snippet.html").roots;
   const starts = [0];
   for (let i = 0; i < code.length; i++)
@@ -437,7 +444,7 @@ function inspect(code: string, lang: "en" | "ja", fix: boolean) {
     warnings: diagnostics.length - errors,
     tokenCount,
     elementCount,
-    updated,
+    updated: source === code ? updated : updated.slice(classPrefix.length, -classSuffix.length),
     summary,
   };
 }
@@ -945,9 +952,9 @@ export const STUDIO_SAMPLES = {
   brokenModal:
     '<section class="fixed absolute z-50 bg-ink-primary gap-4"><button>Close</button></section>',
   contrastZIndex:
-    '<div class="bg-[#ffffff]"><p class="text-[#aaaaaa] z-[9999]">Account settings</p></div>',
+    '<div class="relative bg-[#ffffff] p-4"><p class="text-[#aaaaaa] z-[9999]">Account settings</p><span class="layer-toast preview-overlay">Saved</span></div>',
   conflictingFlex:
-    "<nav className={'flex block hover:flex hover:grid'}>Projects</nav>",
+    "<nav className={'flex block hover:flex hover:grid'}><span>Projects</span><span>Archive</span></nav>",
   palette: [
     { name: "Forest", hex: "#185044" },
     { name: "Cobalt", hex: "#1d4ed8" },

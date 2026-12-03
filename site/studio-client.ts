@@ -9,6 +9,8 @@ import {
   STUDIO_SAMPLES as samples,
 } from "./studio-engine.ts";
 import { mountKikuLiveAuditor } from "./live-auditor.ts";
+import { buildBrokenDemoHtml } from "./negative-demo.ts";
+import { snippetPreview } from "./studio-preview.ts";
 import { bindCopy, byId, codeBlock, control, el, fileActions, lang, t } from "./service-ui.ts";
 
 const fileInfo = {
@@ -55,11 +57,18 @@ document.addEventListener("DOMContentLoaded", () => {
   const tokens = byId<HTMLTextAreaElement>("tokens");
   const format = byId<HTMLSelectElement>("format");
   const fix = byId<HTMLButtonElement>("fix");
+  const previewFrame = byId<HTMLIFrameElement>("studio-preview-frame");
+  const fileInput = byId<HTMLInputElement>("snippet-file");
+  const fileStatus = byId("snippet-file-status");
+  const fileReader = new FileReader();
+  let errorCount = 0;
   function check() {
+    previewFrame.srcdoc = snippetPreview(snippet.value);
     const result = analyzeSnippet(snippet.value, lang);
     byId("changes").replaceChildren();
     const status = byId("analysis");
-    status.dataset.errors = String(result.errors);
+    errorCount = result.errors;
+    status.dataset.errors = String(errorCount);
     status.className =
       "k-badge k-badge--tone-" + (result.errors ? "danger" : result.warnings ? "warning" : "success");
     status.textContent = result.diagnostics.length
@@ -71,10 +80,17 @@ document.addEventListener("DOMContentLoaded", () => {
     fix.disabled = !result.diagnostics.length;
     byId("findings").replaceChildren(
       ...result.diagnostics.map((d) => {
-        const item = el("div", "", "stack stack-tight");
+        const item = el("article", "", "finding-item stack stack-tight");
+        const meta = el("div", "", "tool-row");
+        meta.append(
+          el("span", d.severity === "error" ? "ERROR" : "WARN",
+            "k-badge k-badge--tone-" + (d.severity === "error" ? "danger" : "warning")),
+          el("span", `L${d.line}:${d.col}`, "mono-meta"),
+          el("code", d.code),
+        );
         item.append(
-          el("span", d.code, "k-badge"),
-          el("strong", `L${d.line}:${d.col} · ${d.message}`),
+          meta,
+          el("strong", d.message),
           el("p", d.fixHint),
         );
         return item;
@@ -87,12 +103,38 @@ document.addEventListener("DOMContentLoaded", () => {
       check();
     };
   snippet.oninput = check;
+  byId("load-file").onclick = () => fileInput.click();
+  fileInput.onchange = () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    fileInput.value = "";
+    if (fileReader.readyState === FileReader.LOADING) fileReader.abort();
+    if (file.size > 100_000) {
+      fileStatus.textContent = t("Choose a file up to 100 KB.", "100 KB 以下のファイルを選んでください。");
+      return;
+    }
+    fileStatus.textContent = "";
+    fileReader.readAsText(file);
+  };
+  fileReader.onload = () => {
+    snippet.value = String(fileReader.result);
+    check();
+    snippet.focus();
+  };
+  fileReader.onerror = () => {
+    fileStatus.textContent = t("Could not read the file.", "ファイルを読み込めませんでした。");
+  };
   fix.onclick = () => {
     const before = snippet.value;
+    const beforeErrors = errorCount;
     const result = autofixSnippet(before);
     snippet.value = result.code;
     check();
     byId("changes").append(
+      el("output", t(
+        `${beforeErrors} errors → ${errorCount} errors`,
+        `エラー ${beforeErrors} 件 → ${errorCount} 件`,
+      ), "k-badge k-badge--tone-" + (errorCount ? "danger" : "success")),
       result.code === before
         ? el("p", t("Use the AI prompt for these findings.", "残った指摘には AI 指示を使えます。"))
         : codeBlock(`− ${before}\n+ ${result.code}`),
@@ -114,12 +156,20 @@ document.addEventListener("DOMContentLoaded", () => {
     return location.href;
   });
 
+  const sharePalette = byId<HTMLButtonElement>("share-palette");
+  bindCopy(sharePalette, () => {
+    const encoded = encodeShareState({ tab: "palette", brand: color.value });
+    history.replaceState(null, "", "#s=" + encoded);
+    return location.href;
+  });
+
   function palette() {
     const p = generateStudioPalette(hex.value);
     const preview = byId("palette-preview"),
       matrix = byId("palette-matrix");
     preview.replaceChildren();
     matrix.replaceChildren();
+    sharePalette.disabled = !p.ok;
     if (!p.ok) {
       byId("palette-status").textContent = t("Enter a valid color.", "色を正しく入力してください。");
       byId("palette-files").replaceChildren();
@@ -129,17 +179,39 @@ document.addEventListener("DOMContentLoaded", () => {
     byId("palette-status").textContent =
       `${p.allPassed ? "AA ✓" : "AA ×"} · ${p.minRatio}:1 ${t("minimum", "最低比")}`;
     preview.className = "studio-split";
-    for (const theme of ["light", "dark"]) {
-      const block = el("section", "", "stack stack-tight");
-      block.append(el("h3", theme === "light" ? t("Light", "ライト") : t("Dark", "ダーク")));
-      for (const surface of ["canvas", "card", "accent"]) {
-        const bg = p.surfaces[surface]![theme]!,
-          ink = p.inks[surface === "accent" ? "on-accent" : "primary"]![theme]!;
-        const cell = el("div", `${surface} · ${bg}`, "tool-color");
-        cell.style.backgroundColor = bg;
-        cell.style.color = ink;
-        block.append(cell);
-      }
+    for (const theme of ["light", "dark"] as const) {
+      const block = el("section", "", "palette-canvas stack stack-tight");
+      block.dataset.paletteTheme = theme;
+      const card = el("div", "", "palette-card stack stack-tight");
+      const actions = el("div", "", "tool-row");
+      const ratioLabel = (surface: string, ink: string) => {
+        const { ratio, passed } = p.checks.find(c => c.theme === theme && c.surface === surface && c.ink === ink)!;
+        return `${ratio.toFixed(2)}:1 · ${ratio >= 7 ? "AAA" : passed ? "AA" : "×"}`;
+      };
+      const pair = <K extends keyof HTMLElementTagNameMap>(tag: K, label: string, surface: string, ink: string, cls = "") => {
+        const node = el(tag, label + " · " + ratioLabel(surface, ink), cls);
+        node.style.backgroundColor = p.surfaces[surface]![theme]!;
+        node.style.color = p.inks[ink]![theme]!;
+        return node;
+      };
+      const border = p.borders.default![theme]!;
+      block.style.backgroundColor = p.surfaces.canvas![theme]!;
+      block.style.borderColor = card.style.borderColor = border;
+      card.style.backgroundColor = p.surfaces.card![theme]!;
+      const cta = pair("button", t("Save changes", "変更を保存"), "accent", "on-accent", "palette-cta");
+      cta.type = "button";
+      cta.disabled = true;
+      cta.style.borderColor = border;
+      actions.append(
+        cta,
+        pair("span", t("Active", "有効"), "accent", "on-accent", "palette-accent"),
+      );
+      card.append(
+        pair("h4", t("Workspace settings", "ワークスペース設定"), "card", "primary"),
+        pair("p", t("Manage your team’s preferences.", "チームの設定を管理します。"), "card", "secondary"),
+        actions,
+      );
+      block.append(pair("h3", theme === "light" ? t("Light", "ライト") : t("Dark", "ダーク"), "canvas", "primary"), card);
       preview.append(block);
     }
     const details = el("details"),
@@ -225,8 +297,8 @@ document.addEventListener("DOMContentLoaded", () => {
   window.addEventListener("hashchange", restore);
   new MutationObserver(() => {
     const i = tabButtons.findIndex((b) => b.getAttribute("aria-selected") === "true");
-    if (i >= 0 && !(i === 0 && location.hash.startsWith("#s=")))
-      history.replaceState(null, "", "#tab=" + tabNames[i]);
+    const state = decodeShareState(new URLSearchParams(location.hash.slice(1)).get("s") ?? "");
+    if (i >= 0 && state?.tab !== tabNames[i]) history.replaceState(null, "", "#tab=" + tabNames[i]);
   }).observe(tabButtons[0]!.parentElement!, {
     subtree: true,
     attributes: true,
@@ -234,12 +306,20 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   byId("launch").onclick = () => mountKikuLiveAuditor();
+  const demo = byId<HTMLIFrameElement>("live-demo-frame");
+  byId("audit-sample").onclick = () => {
+    demo.hidden = false;
+    demo.srcdoc = buildBrokenDemoHtml(new URL("/kiku-auditor.js", location.href).href, lang);
+    demo.scrollIntoView({ block: "center" });
+  };
   const snippets = byId("console-snippets");
+  const consoleActions = el("div", "", "tool-row");
   const loader =
     "fetch('https://kiku.sakimyto.com/kiku-auditor.js').then(r=>r.text()).then(js=>(0,eval)(js))";
   const copyLoader = control(t("Copy console loader", "コンソール用ローダーをコピー"), () => {});
   bindCopy(copyLoader, () => loader);
-  snippets.append(codeBlock(loader), copyLoader);
+  consoleActions.append(copyLoader);
+  snippets.append(codeBlock(loader), consoleActions);
   void fetch("/kiku-auditor.bookmarklet.txt")
     .then(async (response) => {
       if (!response.ok) throw Error();
@@ -247,9 +327,9 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!url.startsWith("javascript:")) throw Error();
       byId<HTMLAnchorElement>("live-bookmarklet").href = url;
       const js = `location.assign(${JSON.stringify(url)})`;
-      const clip = control(t("Copy self-contained script", "単体で動くスクリプトをコピー"), () => {});
+      const clip = control(t("Copy standalone script", "単体で動くスクリプトをコピー"), () => {});
       bindCopy(clip, () => js);
-      snippets.append(clip);
+      consoleActions.append(clip);
     })
     .catch(() =>
       snippets.append(

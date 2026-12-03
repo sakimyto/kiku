@@ -7,7 +7,7 @@ import reference from "../design-system/kiku.contract.ts";
 import { utilities } from "../design-system/build.ts";
 import { buildAndVerifySite } from "../site/build.ts";
 import { starterFiles } from "../site/content.ts";
-import { downloadDir, indexable, LAB, OG_NAMES, ORIGIN, registry, REPO } from "../site/routes.ts";
+import { downloadDir, indexable, LAB, OG_NAMES, ORIGIN, registry, REPO, routePath } from "../site/routes.ts";
 import type { KikuOracleReport, RoleRecipe } from "../src/index.ts";
 
 function walk(dir: string): string[] {
@@ -57,7 +57,10 @@ describe("Kiku Reference and bilingual website", () => {
       expect(result.siteReport.summary).toMatchObject({ passed: true, routesChecked: 18, totalErrors: 0, totalWarnings: 0 });
       expect(result.siteReport.partial).toBe(false);
       expect(result.staticErrors).toBe(0);
-      expect(result.checks).toHaveLength(18);
+      expect(result.checks).toHaveLength(38);
+      for (const theme of ["light", "dark"] as const)
+        expect(result.checks.filter(check => check.theme === theme).map(check => check.path))
+          .toEqual([...indexable.map(route => route.path), "/" + downloadDir + "/patterns.html"]);
       for (const check of result.checks) {
         clean(check.report);
         if (check.path.includes("design-system") || check.path.endsWith("patterns.html"))
@@ -82,6 +85,12 @@ describe("Kiku Reference and bilingual website", () => {
         if (route.page === "home" || route.page === "reference")
           expect(r.report.summary.widgetsDiscovered).toBeGreaterThanOrEqual(route.page === "home" ? 3 : 4);
         const html = read(route.file);
+        const nav = /<nav class="nav-scroll"[^>]*>([\s\S]*?)<\/nav>/.exec(html)![1]!;
+        expect([...nav.matchAll(/href="([^"]+)"/g)].map(match => match[1]))
+          .toEqual((["studio", "lab", "reference", "docs", "case", "report"] as const).map(page => routePath(page, route.lang)));
+        const footer = /<footer class="site-footer">([\s\S]*?)<\/footer>/.exec(html)![1]!;
+        for (const page of ["invariants", "faq"] as const)
+          expect(footer).toContain(`href="${routePath(page, route.lang)}"`);
         for (const page of ["studio", "lab"]) {
           expect(html.includes(`<script src="/${page}.js" defer></script>`)).toBe(route.page === page);
         }
@@ -106,6 +115,8 @@ describe("Kiku Reference and bilingual website", () => {
         expect(nodes.Person.sameAs).toBeUndefined();
         expect(nodes.WebSite).toMatchObject({ "@id": `${ORIGIN}/#website`, isPartOf: LAB });
         if (route.page === "home") {
+          expect(html.match(/<div class="hero-footnote">([\s\S]*?)<\/div>/)?.[1]).toContain("ec781648");
+          expect(nodes.SoftwareApplication.description).toContain("ec781648");
           for (const type of ["SoftwareApplication", "SoftwareSourceCode", "WebSite", "Person"]) expect(nodes[type]).toBeDefined();
           expect(nodes.SoftwareApplication).toMatchObject({
             creator: { "@type": "Person", "@id": "https://sakimyto.com/#person" },

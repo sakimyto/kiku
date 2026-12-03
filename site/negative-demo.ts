@@ -1,6 +1,7 @@
-export function buildBrokenDemoHtml(): string {
+export function buildBrokenDemoHtml(auditorUrl?: string, lang: "en" | "ja" = "en"): string {
+  const t = (en: string, ja: string) => lang === "ja" ? ja : en;
   return `<!doctype html>
-<html lang="en">
+<html lang="${lang}">
 <head>
   <meta charset="utf-8" />
   <meta name="robots" content="noindex, nofollow" />
@@ -73,20 +74,25 @@ export function buildBrokenDemoHtml(): string {
       border-radius: 6px;
       cursor: pointer;
     }
+    ${auditorUrl ? `
+    :root { --kiku-live-hud-top: auto; --kiku-live-hud-bottom: 12px; --kiku-live-hud-height: min(360px, calc(100vh - 24px)); --kiku-live-findings-height: 112px; }
+    .broken-dialog { left: min(260px, 40vw); }` : ""}
   </style>
 </head>
 <body>
   <main class="card">
-    <div class="bar"><span class="dot" aria-hidden="true"></span><span>Screenshot: OK</span></div>
-    <h1>Static screenshot looks clean.</h1>
-    <p>Click the button to open the settings modal — watch viewport clipping, contrast, and Tab focus break at once.</p>
-    <button type="button" class="trigger" id="open-demo" aria-haspopup="dialog" aria-expanded="false" aria-controls="broken-dlg">
-      Open Settings Modal
+    <div class="bar"><span class="dot" aria-hidden="true"></span><span>${t("Screenshot: OK", "スクリーンショットは正常")}</span></div>
+    <h1>${t("Static screenshot looks clean.", "止まった画面では崩れて見えません。")}</h1>
+    <p>${auditorUrl
+      ? t("The settings modal is open. The auditor marks what broke.", "設定モーダルを開いた状態です。実測で崩れた箇所に印が付きます。")
+      : "Click the button to open the settings modal — watch viewport clipping, contrast, and Tab focus break at once."}</p>
+    <button type="button" class="trigger" id="open-demo" aria-haspopup="dialog" aria-expanded="${Boolean(auditorUrl)}" aria-controls="broken-dlg">
+      ${t("Open Settings Modal", "設定を開く")}
     </button>
-    <div id="broken-dlg" role="dialog" aria-modal="true" aria-label="Settings" class="broken-dialog" hidden>
-      <div><strong>Workspace settings</strong></div>
-      <div>This opened dialog overflows narrow viewports, fails WCAG contrast, and lets Tab escape.</div>
-      <button type="button" id="close-demo" class="close-btn">Close</button>
+    <div id="broken-dlg" role="dialog" aria-modal="true" aria-label="${t("Settings", "設定")}" class="broken-dialog"${auditorUrl ? "" : " hidden"}>
+      <div><strong>${t("Workspace settings", "ワークスペース設定")}</strong></div>
+      <div>${t("This opened dialog overflows narrow viewports, fails WCAG contrast, and lets Tab escape.", "狭い画面ではみ出し、文字が読みにくく、Tab のフォーカスが外へ移ります。")}</div>
+      <button type="button" id="close-demo" class="close-btn">${t("Close", "閉じる")}</button>
     </div>
   </main>
   <script>
@@ -108,6 +114,7 @@ export function buildBrokenDemoHtml(): string {
       trigger.setAttribute("aria-expanded", "false");
     });
   </script>
+  ${auditorUrl ? `<script src="${auditorUrl}"></script>` : ""}
 </body>
 </html>`;
 }

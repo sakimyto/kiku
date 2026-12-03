@@ -15,6 +15,7 @@ export const pages = {
   faq: { suffix: "faq/", label: ["FAQ", "よくある質問"], image: null },
 } as const;
 export type PageId = keyof typeof pages;
+export const headerPages: readonly PageId[] = ["studio", "lab", "reference", "docs", "case", "report"] as const;
 const pageIds = Object.keys(pages) as PageId[];
 export const routePath = (page: PageId, lang: Locale) => `/${lang === "ja" ? "ja/" : ""}${pages[page].suffix}`;
 export const label = (page: PageId, lang: Locale) => pages[page].label[lang === "ja" ? 1 : 0];

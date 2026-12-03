@@ -95,6 +95,10 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         `kiku pairs a real-browser UI verifier with ${totalComponents} verified components (${zeroJsCount} zero-JS native HTML/CSS in Chromium + ${jsExtCount} optional JS extensions) and a native compiler emitting rules for ${parity.cliTailwindPct}% of production Tailwind 4.3 recognized candidates via CLI on sakimyto.com (${parity.targetCommit}).`,
         `kiku（規矩）は、実ブラウザ自動検証・${totalComponents} 種の検証済みコンポーネント（Chromium で JS 無効動作する ${zeroJsCount} 種＋オプトイン JS ${jsExtCount} 種）・ネイティブ CSS コンパイラ（sakimyto.com ${parity.targetCommit} の Tailwind 4.3 認識候補に対する CLI 出力率 ${parity.cliTailwindPct}% 実測）を 1 つにした AI 時代の CSS 基盤です。`,
       );
+      const lede = t(
+        "Find UI bugs in a real browser. Use verified components and compile your utilities without Tailwind.",
+        "実ブラウザで UI の崩れを見つけます。検証済みの部品を使い、Tailwind なしで CSS を生成できます。",
+      );
       const eyebrow = t(`kiku v${KIKU_VERSION} · ${totalComponents} Verified Components · Zero-JS First`, `規矩 · kiku v${KIKU_VERSION} · ${totalComponents} 検証済みコンポーネント`);
 
       const heroHtml = `<header class="hero-open blueprint-target">
@@ -102,7 +106,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           <div class="hero-copy">
             <p class="eyebrow">${esc(eyebrow)}</p>
             <h1>${heroTitleHtml}</h1>
-            <p class="lede">${esc(description)}</p>
+            <p class="lede">${esc(lede)}</p>
             <div class="hero-actions">
               <a class="${button("primary")} btn-link" href="${routePath("studio", lang)}">${t("Try Free Studio", "無料スタジオを開く")}</a>
               <a class="${button("secondary")} btn-link" href="${routePath("lab", lang)}">${t("13 AI Bugs & Setup", "13種のバグ体験・導入")}</a>
@@ -110,7 +114,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             <div class="hero-footnote">
               <span>MIT License</span>
               <span>${t(`${zeroJsCount} Zero-JS + ${jsExtCount} Opt-in JS`, `Zero-JS ${zeroJsCount}種 ＋ JS拡張 ${jsExtCount}種`)}</span>
-              <span>${t(`Native candidate emit: ${parity.cliTailwindPct}% CLI`, `ネイティブ候補出力率: CLI ${parity.cliTailwindPct}%`)}</span>
+              <span>${t(`Native candidate emit: ${parity.cliTailwindPct}% CLI`, `ネイティブ候補出力率: CLI ${parity.cliTailwindPct}%`)} · <code>${esc(parity.targetCommit)}</code></span>
             </div>
           </div>
 
