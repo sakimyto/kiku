@@ -1265,7 +1265,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
     const inMem = options.inMemoryFiles?.get(filePath);
     if (inMem === undefined && !existsSync(filePath)) continue;
     const sourceText = inMem !== undefined ? inMem : readFileSync(filePath, "utf8");
-    const relFile = relative(cwd, filePath) || filePath;
+    const relFile = (relative(cwd, filePath) || filePath).replaceAll("\\", "/");
 
     const rootContext: ElementContext = {
       surface: contract.visual.surfaces["canvas"] ? "canvas" : "unknown",

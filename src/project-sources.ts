@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { collectSources, isSourceDirectory } from "./source-walker.ts";
+import { canonicalPath, collectSources, isSourceDirectory } from "./source-walker.ts";
 
 interface ProjectSources {
   designMdPath?: string;
@@ -29,7 +29,7 @@ export function resolveProjectSources({ cwd, target = ".", explicit = {} }: {
   let themeCssPath = locate("themeCssPath", "theme.css");
   if (!themeCssPath) {
     const path = resolve(cwd, target);
-    const root = path === resolve(cwd) ? join(path, "src") : isSourceDirectory(path) ? path : dirname(path);
+    const root = canonicalPath(path) === canonicalPath(cwd) ? join(path, "src") : isSourceDirectory(path) ? path : dirname(path);
     const entries = collectSources([root], { cssOnly: true }).filter(file =>
       /(?:^|[;{}])\s*@import\s+(["'])tailwindcss\1(?=\s|;|$)/m.test(
         readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "")

@@ -1328,6 +1328,8 @@ const NATIVE_STATIC = new Map(Object.entries({
   "table-auto": "table-layout: auto;", "table-fixed": "table-layout: fixed;",
   "flex-auto": "flex: auto;", "flex-none": "flex: none;", "flex-initial": "flex: 0 auto;",
   "flex-wrap-reverse": "flex-wrap: wrap-reverse;", "list-outside": "list-style-position: outside;",
+  "bg-clip-border": "background-clip: border-box;", "bg-clip-padding": "background-clip: padding-box;",
+  "bg-clip-content": "background-clip: content-box;", "bg-clip-text": "background-clip: text;",
   "bg-cover": "background-size: cover;", "bg-contain": "background-size: contain;",
   "bg-repeat": "background-repeat: repeat;", "bg-repeat-x": "background-repeat: repeat-x;",
   "bg-repeat-y": "background-repeat: repeat-y;", "bg-no-repeat": "background-repeat: no-repeat;",
@@ -1861,6 +1863,7 @@ declare module "./types.ts" {
   interface TransformResult {
     readonly unresolved?: readonly UnresolvedClass[];
     readonly acknowledged?: readonly UnresolvedClass[];
+    readonly configFiles?: readonly string[];
   }
 }
 
@@ -3006,19 +3009,92 @@ type ModuleCollector = {
   scan(): void;
 };
 
-function nativeModulePath(spec: string, importer: string, cwd: string): string | undefined {
-  const base = resolve(dirname(importer), spec);
-  if (relative(cwd, base).split(sep).includes("node_modules")) return;
+type CachedTsConfig = {
+  readonly options?: ts.CompilerOptions;
+  readonly files: readonly string[];
+};
+type ConfigCache = Map<string, CachedTsConfig>;
+
+function nearestCompilerOptions(dir: string, cache: ConfigCache): CachedTsConfig {
+  const cached = cache.get(dir);
+  if (cached) return cached;
+  const config = resolve(dir, "tsconfig.json");
+  let entry: CachedTsConfig = { files: [] };
+  if (ts.sys.fileExists(config)) {
+    const files = new Set<string>([config]);
+    const readFile = (path: string, encoding?: string) => {
+      files.add(resolve(path));
+      return ts.sys.readFile(path, encoding);
+    };
+    const read = ts.readConfigFile(config, readFile);
+    let options: ts.CompilerOptions | undefined;
+    if (!read.error && read.config && typeof read.config === "object") {
+      // Only options are needed. Avoid enumerating every source file in each project.
+      try {
+        const parsed = ts.parseJsonConfigFileContent(read.config, { ...ts.sys, readFile, readDirectory: () => [] }, dir, {}, config);
+        if (parsed.errors.every(error => error.code === 18003 || error.code === 18002)) options = parsed.options;
+      } catch {
+        // TypeScript can throw for invalid config shapes such as references: [null].
+      }
+    }
+    entry = { options, files: [...files] };
+  } else if (dirname(dir) !== dir) {
+    entry = nearestCompilerOptions(dirname(dir), cache);
+  }
+  cache.set(dir, entry);
+  return entry;
+}
+
+function nativeModulePath(base: string, cwd: string): string | undefined {
   const extensions = [".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
   const candidates = [base, base.replace(/\.js$/, ".ts"), base.replace(/\.js$/, ".tsx"),
-    base.replace(/\.jsx$/, ".tsx"), base.replace(/\.mjs$/, ".mts"),
+    base.replace(/\.jsx$/, ".tsx"), base.replace(/\.mjs$/, ".mts"), base.replace(/\.cjs$/, ".cts"),
     ...extensions.map(ext => base + ext), ...extensions.map(ext => resolve(base, "index" + ext))];
   for (const candidate of new Set(candidates)) {
     if (!/\.[cm]?[jt]sx?$/.test(candidate) || !ts.sys.fileExists(candidate)) continue;
     const actual = realpathSync(candidate);
     const rel = relative(realpathSync(cwd), actual);
+    if (base.split(sep).includes("node_modules") || actual.split(sep).includes("node_modules")) return "external-import";
     if (!isAbsolute(rel) && rel.split(sep).every(part => part !== ".." && part !== "node_modules")) return actual;
   }
+}
+
+function resolveNativeImport(spec: string, importer: string, cwd: string, configs: ConfigCache): string {
+  if (spec.startsWith(".")) return nativeModulePath(resolve(dirname(importer), spec), cwd) ?? "unfollowed-import";
+  const { options } = nearestCompilerOptions(dirname(importer), configs);
+  const paths = options?.paths ?? {};
+  // TypeScript prefers exact matches, then the wildcard with the longest matching prefix.
+  let pattern = Object.hasOwn(paths, spec) ? spec : undefined;
+  let capture = "";
+  if (!pattern) {
+    let longest = -1;
+    for (const key of Object.keys(paths)) {
+      const star = key.indexOf("*");
+      if (star <= longest || spec.length < key.length - 1 ||
+          !spec.startsWith(key.slice(0, star)) || !spec.endsWith(key.slice(star + 1))) continue;
+      longest = star;
+      pattern = key;
+      capture = spec.slice(star, spec.length - (key.length - star - 1));
+    }
+  }
+  if (pattern) {
+    // The config parser records where inherited paths were declared, even without baseUrl.
+    const base = options?.baseUrl ?? options?.pathsBasePath;
+    const targets = paths[pattern];
+    if (typeof base === "string" && Array.isArray(targets)) {
+      for (const target of targets) {
+        if (typeof target !== "string") continue;
+        const file = nativeModulePath(resolve(base, target.replace("*", () => capture)), cwd);
+        if (file) return file;
+      }
+    }
+    return "unfollowed-import";
+  }
+  if (options?.baseUrl && !isAbsolute(spec)) {
+    const file = nativeModulePath(resolve(options.baseUrl, spec), cwd);
+    if (file) return file;
+  }
+  return /^(?:@\/|~\/|#|\/)/.test(spec) ? "unfollowed-import" : "external-import";
 }
 
 // Match comment trivia only; an example directive inside a string is ordinary source text.
@@ -3039,7 +3115,7 @@ function dynamicOkLines(sf: ts.SourceFile) {
   return lines;
 }
 
-function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, utilities: Set<string>, file: string, cwd: string) {
+function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, utilities: Set<string>, file: string, cwd: string, configs: ConfigCache) {
   const unresolved = new Map<string, UnresolvedClass>();
   const acknowledged = new Map<string, UnresolvedClass>();
   const modules = new Map<string, ModuleCollector>();
@@ -3048,11 +3124,11 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
     const cached = modules.get(path);
     if (cached) return cached;
     const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
-    const mod = createCollector(source, relative(cwd, path), false, context);
+    const mod = createCollector(source, relative(cwd, path).split(sep).join("/"), false, context);
     modules.set(path, mod);
     return mod;
   }
-  const context = { moduleFor, contract, utilities, cwd, pending, unresolved, acknowledged };
+  const context = { moduleFor, contract, utilities, cwd, configs, pending, unresolved, acknowledged };
   const entry = createCollector(sf, file, true, context);
   modules.set(resolve(cwd, sf.fileName), entry);
   entry.scan();
@@ -3067,11 +3143,12 @@ function createCollector(sf: ts.SourceFile, file: string, root: boolean, context
   contract: CompiledContract;
   utilities: Set<string>;
   cwd: string;
+  configs: ConfigCache;
   pending: (() => void)[];
   unresolved: Map<string, UnresolvedClass>;
   acknowledged: Map<string, UnresolvedClass>;
 }): ModuleCollector {
-  const { moduleFor, contract, utilities, cwd, pending, unresolved, acknowledged } = context;
+  const { moduleFor, contract, utilities, cwd, configs, pending, unresolved, acknowledged } = context;
   let okLines: Set<number> | undefined;
   function record(node: ts.Node, reason: UnresolvedClass["reason"]) {
     const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
@@ -3246,11 +3323,11 @@ function createCollector(sf: ts.SourceFile, file: string, root: boolean, context
     if (clause.isTypeOnly || (ts.isImportSpecifier(decl) && decl.isTypeOnly) || !ts.isStringLiteral(specifier)) return;
     const spec = specifier.text;
     if (/\.(?:css|scss|sass|less|styl)(?:[?#].*)?$/i.test(spec)) return;
-    if (!spec.startsWith(".")) return record(use, /^(?:@\/|~\/|#|\/)/.test(spec) ? "unfollowed-import" : "external-import");
-    const resolved = nativeModulePath(spec, resolve(cwd, sf.fileName), cwd);
+    const resolved = resolveNativeImport(spec, resolve(cwd, sf.fileName), cwd, configs);
+    if (resolved === "external-import" || resolved === "unfollowed-import") return record(use, resolved);
     const namespace = ts.isNamespaceImport(decl);
     const name = namespace ? path[0] : ts.isImportSpecifier(decl) ? (decl.propertyName ?? decl.name).text : "default";
-    if (!resolved || !name || !moduleFor(resolved).exported(name, namespace ? path.slice(1) : path)) record(use, "unfollowed-import");
+    if (!name || !moduleFor(resolved).exported(name, namespace ? path.slice(1) : path)) record(use, "unfollowed-import");
   }
 
   function follow(expr: ts.Expression, path: readonly Key[]): void {
@@ -3612,6 +3689,13 @@ export function transformSource(
   contract: CompiledContract,
   options?: { devInstrumentation?: boolean; cwd?: string; discoverClassHelpers?: boolean }
 ): TransformResult {
+  return transformWithConfigs(code, filePath, contract, options, new Map());
+}
+
+function transformWithConfigs(
+  code: string, filePath: string, contract: CompiledContract,
+  options: Parameters<typeof transformSource>[3], configs: ConfigCache,
+): TransformResult {
   if (isTemplateFile(filePath)) {
     const parsed = parseTemplateFile(code, filePath);
     return {
@@ -3632,7 +3716,7 @@ export function transformSource(
     filePath.endsWith(".tsx") || filePath.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   );
 
-  const relFile = options?.cwd ? relative(options.cwd, filePath) || filePath : filePath;
+  const relFile = (options?.cwd ? relative(options.cwd, filePath) || filePath : filePath).replaceAll("\\", "/");
   const devInstrumentation = Boolean(options?.devInstrumentation);
 
   const edits: TextEdit[] = [];
@@ -3801,7 +3885,7 @@ export function transformSource(
   };
 
   visit(sf);
-  const diagnostics = options?.discoverClassHelpers ? discoverNativeClasses(sf, contract, usedUtilities, relFile, options.cwd ?? process.cwd()) : undefined;
+  const diagnostics = options?.discoverClassHelpers ? discoverNativeClasses(sf, contract, usedUtilities, relFile, options.cwd ?? process.cwd(), configs) : undefined;
 
   // Inject __kikuLookup import only when dynamic lookups exist
   if (dynamicLookups > 0 && !hasLookupImport) {
@@ -3822,7 +3906,7 @@ export function transformSource(
       edits.push({
         start: 0,
         end: 0,
-        text: 'import { __kikuLookup } from "@sakimyto/kiku/ui";\n',
+        text: 'import { __kikuLookup } from "@sakimyto/kiku/ui";' + (code.includes("\r\n") ? "\r\n" : "\n"),
       });
     }
   }
@@ -3834,10 +3918,16 @@ export function transformSource(
     output = output.slice(0, edit.start) + edit.text + output.slice(edit.end);
   }
 
+  const configFiles = new Set<string>();
+  for (const entry of configs.values()) {
+    for (const file of entry.files) configFiles.add(file);
+  }
+
   return {
     code: output,
     ...(diagnostics?.unresolved.length ? { unresolved: diagnostics.unresolved } : {}),
     ...(diagnostics?.acknowledged.length ? { acknowledged: diagnostics.acknowledged } : {}),
+    ...(configFiles.size ? { configFiles: [...configFiles] } : {}),
     staticFolds,
     dynamicLookups,
     instrumentedElements,
@@ -3861,8 +3951,9 @@ export function compileSourceFiles(
   let instrumentedElements = 0;
   const unresolved = new Map<string, UnresolvedClass>();
   const acknowledged = new Map<string, UnresolvedClass>();
+  const configs: ConfigCache = new Map();
   for (const path of files) {
-    const result = transformSource(readFileSync(path, "utf8"), path, contract, options);
+    const result = transformWithConfigs(readFileSync(path, "utf8"), path, contract, options, configs);
     for (const issue of result.unresolved ?? []) unresolved.set(JSON.stringify(issue), issue);
     for (const issue of result.acknowledged ?? []) acknowledged.set(JSON.stringify(issue), issue);
     staticFolds += result.staticFolds;
@@ -3871,6 +3962,14 @@ export function compileSourceFiles(
     for (const utility of result.usedUtilities) usedUtilities.add(utility);
     for (const element of result.usedElements) usedElements.add(element);
   }
-  return { ...(unresolved.size ? { unresolved: [...unresolved.values()] } : {}),
-    ...(acknowledged.size ? { acknowledged: [...acknowledged.values()] } : {}), usedUtilities: [...usedUtilities], usedElements: [...usedElements], staticFolds, dynamicLookups, instrumentedElements };
+  const configFiles = new Set<string>();
+  for (const entry of configs.values()) {
+    for (const file of entry.files) configFiles.add(file);
+  }
+  return {
+    ...(unresolved.size ? { unresolved: [...unresolved.values()] } : {}),
+    ...(acknowledged.size ? { acknowledged: [...acknowledged.values()] } : {}),
+    ...(configFiles.size ? { configFiles: [...configFiles] } : {}),
+    usedUtilities: [...usedUtilities], usedElements: [...usedElements], staticFolds, dynamicLookups, instrumentedElements,
+  };
 }

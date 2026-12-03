@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const SOURCE_FILE = /\.(tsx|jsx|html|htm|astro|svelte|vue)$/i;
 
@@ -20,6 +20,30 @@ export function isSourceDirectory(path: string): boolean {
     skipMissing(error);
     return false;
   }
+}
+
+/** Keep a deleted leaf comparable with paths reached through an existing directory alias. */
+export function canonicalPath(path: string): string {
+  const absolute = resolve(path);
+  try {
+    return realpathSync.native(absolute);
+  } catch (error) {
+    skipMissing(error);
+    const parent = dirname(absolute);
+    return parent === absolute ? absolute : join(canonicalPath(parent), basename(absolute));
+  }
+}
+
+export function isWithin(root: string, file: string): boolean {
+  const rel = relative(root, file);
+  return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
+}
+
+// The CLI passes the collected list through to formatFiles. Retain its explicit
+// roots so a nested junction cannot expand the scope of a write.
+const collectionRoots = new WeakMap<readonly string[], readonly string[]>();
+export function sourceRoots(files: readonly string[]): readonly string[] | undefined {
+  return collectionRoots.get(files);
 }
 
 /** Follow directory links once per canonical directory, including across content roots. */
@@ -53,5 +77,6 @@ export function collectSources(
   };
 
   for (const root of roots) walk(resolve(root), true);
+  collectionRoots.set(files, roots.map(root => resolve(root)));
   return files;
 }

@@ -1,29 +1,50 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const temp = mkdtempSync(join(tmpdir(), "kiku-smoke-"));
+const nodeDir = dirname(process.execPath);
+const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === "PATH") ?? "PATH";
+const pathDirs = (process.env[pathKey] ?? "").split(delimiter).filter(Boolean);
+const prefix = process.env.npm_config_prefix;
+const npmCli = [
+  join(nodeDir, "node_modules/npm/bin/npm-cli.js"),
+  join(nodeDir, "../lib/node_modules/npm/bin/npm-cli.js"),
+  ...(prefix ? [join(prefix, "node_modules/npm/bin/npm-cli.js"), join(prefix, "lib/node_modules/npm/bin/npm-cli.js")] : []),
+  ...[nodeDir, ...pathDirs].map(dir => join(dir, "npm")).filter(existsSync).map(path => realpathSync(path)),
+].find(path => path.endsWith("npm-cli.js") && existsSync(path));
+assert.ok(npmCli, "Could not locate npm-cli.js");
+const bunFreeDirs = pathDirs.filter(dir => !["bun", "bun.exe"].some(name => existsSync(join(dir, name))));
+const env = { ...process.env, [pathKey]: [...new Set([nodeDir, ...bunFreeDirs])].join(delimiter) };
+const temp = mkdtempSync(join(tmpdir(), "kiku smoke "));
 const consumer = join(temp, "consumer");
 
 function run(command, args, options = {}) {
-  return execFileSync(command, args, { cwd: consumer, timeout: 120_000, encoding: "utf8", ...options });
+  return execFileSync(command, args, { cwd: consumer, env, timeout: 120_000, encoding: "utf8", ...options });
 }
 
+function npm(args, options) {
+  return run(process.execPath, [npmCli, ...args], options);
+}
+
+const cliFile = join(consumer, "node_modules/@sakimyto/kiku/dist/cli.js");
 function cli(...args) {
-  return run("npx", ["--offline", "kiku", ...args]);
+  return run(process.execPath, [cliFile, ...args]);
 }
 
+let failed = false;
 try {
   mkdirSync(consumer);
-  const [pack] = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", temp], { cwd: root }));
-  run("npm", ["init", "-y"]);
-  run("npm", ["install", "--no-audit", "--no-fund", join(temp, pack.filename)]);
+  const probe = spawnSync("bun", ["--version"], { cwd: consumer, env });
+  assert.equal(probe.error?.code, "ENOENT", "Bun must be unavailable in the consumer environment");
+  const [pack] = JSON.parse(npm(["pack", "--json", "--pack-destination", temp], { cwd: root }));
+  npm(["init", "-y"]);
+  npm(["install", "--no-audit", "--no-fund", join(temp, pack.filename)]);
   run(process.execPath, ["--input-type=module", "-e", `
     import assert from "node:assert/strict";
     import { createRequire } from "node:module";
@@ -38,7 +59,7 @@ try {
   run(process.execPath, ["-e", `
     const assert = require("node:assert/strict");
     assert.equal(require("@sakimyto/kiku/package.json").version, ${JSON.stringify(pkg.version)});
-    if (process.features.require_module || ${major} >= 22) {
+    if (process.features.require_module) {
       assert.equal(typeof require("@sakimyto/kiku/vite").kikuVitePlugin, "function");
     } else {
       assert.throws(() => require("@sakimyto/kiku/vite"), { code: "ERR_REQUIRE_ESM" });
@@ -49,6 +70,7 @@ try {
       'require("node:assert/strict").throws(() => require("@sakimyto/kiku/vite"), { code: "ERR_REQUIRE_ESM" })']);
   }
 
+  assert.equal(npm(["exec", "--offline", "--", "kiku", "--version"]).trim(), pkg.version);
   assert.equal(cli("--version").trim(), pkg.version);
   cli("init");
   writeFileSync(join(consumer, "index.html"), "<main>Hello Kiku</main>\n");
@@ -67,14 +89,14 @@ try {
   assert.match(context, /consumerParent/);
 
   if (major >= 22) {
-    run("npm", ["install", "--no-audit", "--no-fund", "--save-dev", "vite@7"]);
+    npm(["install", "--no-audit", "--no-fund", "--save-dev", "vite@7"]);
     writeFileSync(join(consumer, "vite.config.mjs"), `
       import { kikuVitePlugin } from "@sakimyto/kiku/vite";
       export default { plugins: [kikuVitePlugin({ backend: "kiku-native" })] };
     `);
     writeFileSync(join(consumer, "index.html"), '<main class="mt-9">Kiku</main><script type="module" src="/main.js"></script>');
     writeFileSync(join(consumer, "main.js"), 'import "virtual:kiku.css";');
-    run("npx", ["--offline", "vite", "build"]);
+    npm(["exec", "--offline", "--", "vite", "build"]);
     const assets = join(consumer, "dist/assets");
     const css = readdirSync(assets).filter(f => f.endsWith(".css")).map(f => readFileSync(join(assets, f), "utf8")).join("\n");
     assert.match(css, /\.mt-9\s*\{/);
@@ -90,8 +112,10 @@ try {
     { method: "resources/read", params: { uri } },
     { method: "tools/call", params: { name: "kiku_check", arguments: { target: "index.html" } } },
   ];
-  const input = requests.map((request, id) => JSON.stringify({ jsonrpc: "2.0", id, ...request })).join("\n") + "\n";
-  const lines = run("npx", ["--offline", "kiku", "mcp"], { input, timeout: 30_000 }).trim().split("\n");
+  const input = requests.map((request, id) =>
+    JSON.stringify({ jsonrpc: "2.0", id, ...request }) + (id % 2 ? "\r\n" : "\n")
+  ).join("");
+  const lines = run(process.execPath, [cliFile, "mcp"], { input, timeout: 30_000 }).trim().split("\n");
   assert.equal(lines.length, requests.length);
   const [init, ping, tools, resources, templates, read, check] = lines.map((line, id) => {
     const reply = JSON.parse(line);
@@ -111,6 +135,14 @@ try {
   assert.equal(check.structuredContent.filesScanned, 1);
   assert.deepEqual(JSON.parse(check.content[0].text), check.structuredContent);
   console.log(`Consumer smoke passed for ${pkg.name}@${pkg.version} on Node ${process.version}`);
+} catch (error) {
+  failed = true;
+  throw error;
 } finally {
-  rmSync(temp, { recursive: true, force: true });
+  try {
+    rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (error) {
+    if (!failed) throw error;
+    console.error("Consumer smoke cleanup failed", error);
+  }
 }

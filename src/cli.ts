@@ -335,6 +335,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             ...(brand ? { brand } : {}),
             ...(aiTarget ? { ai: aiTarget } : {}),
             ...(includeMcp ? { mcpConfig } : {}),
+            ...(includeMcp && process.platform === "win32" ? {
+              mcpLaunchHint: "If your MCP client cannot launch npx on Windows, set command to cmd.exe and prepend /d, /c, npx to args.",
+            } : {}),
           },
           null,
           2
@@ -802,7 +805,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       const { contract, files, candidates, unresolved = [], acknowledged = [], staticFolds, dynamicLookups, instrumentedElements, emitCss } =
         await compileProject(project);
-      if (unresolved.length) console.error(`Native class extraction is incomplete at ${unresolved.length} location(s). Run compile --backend kiku-native --audit for details.`);
+      if (unresolved.length) {
+        const hint = audit ? "" : " Run compile --backend kiku-native --audit for details.";
+        console.error(`Native class extraction is incomplete at ${unresolved.length} location(s).${hint}`);
+      }
       const nativeExit = unresolved.length && hasFlag(rest, "--strict") ? 1 : 0;
       if (audit) {
         console.log(JSON.stringify({

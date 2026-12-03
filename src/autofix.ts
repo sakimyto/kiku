@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
+import { isWithin } from "./source-walker.ts";
 import type { CompiledContract, StaticDiagnostic } from "./types.ts";
 
 export interface AppliedFixPatch {
@@ -53,10 +54,7 @@ export function applyStaticFixes(options: {
   for (const abs of options.files) {
     const resolvedAbs = resolve(abs);
     fileByRelOrAbs.set(resolvedAbs, resolvedAbs);
-    const rel = resolvedAbs.startsWith(resolve(options.cwd) + "/")
-      ? resolvedAbs.slice(resolve(options.cwd).length + 1)
-      : abs;
-    fileByRelOrAbs.set(rel, resolvedAbs);
+    if (isWithin(options.cwd, resolvedAbs)) fileByRelOrAbs.set(relative(options.cwd, resolvedAbs), resolvedAbs);
   }
 
   const diagsByAbsFile = new Map<string, StaticDiagnostic[]>();
@@ -81,12 +79,12 @@ export function applyStaticFixes(options: {
 
   for (const [absFile, diags] of diagsByAbsFile.entries()) {
     const original = readFileSync(absFile, "utf8");
-    const lines = original.split("\n");
+    const lines = original.split(/(\r?\n)/);
     let modifiedFile = false;
 
     const sortedDiags = [...diags].sort((a, b) => a.line - b.line);
     for (const d of sortedDiags) {
-      const idx = d.line - 1;
+      const idx = (d.line - 1) * 2;
       if (idx < 0 || idx >= lines.length) continue;
       const lineBefore = lines[idx]!;
       let lineAfter = lineBefore;
@@ -145,7 +143,7 @@ export function applyStaticFixes(options: {
     if (modifiedFile) {
       filesModified++;
       if (options.write) {
-        writeFileSync(absFile, lines.join("\n"));
+        writeFileSync(absFile, lines.join(""));
       }
     }
   }

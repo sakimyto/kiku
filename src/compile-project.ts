@@ -48,7 +48,7 @@ export async function compileProject(options: CompileProjectOptions) {
   const candidates = [...new Set([...usage.usedUtilities, ...(theme?.safelist ?? [])])];
   return {
     ...usage, files, contract, contractPath, candidates,
-    inputs: [themeCssPath, designMdPath, tokensJsonPath, ...(options.contractPath ? [contractPath!] : defaults)],
+    inputs: [themeCssPath, designMdPath, tokensJsonPath, ...(options.contractPath ? [contractPath!] : defaults), ...(usage.configFiles ?? [])],
     emitCss: () => emitContractCss(contract, {
       backend, nativeParity: native, usedUtilities: candidates, usedElements: usage.usedElements,
       minify: options.minify, treeShake: options.treeShake, scope: options.scope, emitTypedProperties: options.emitTypedProperties,
