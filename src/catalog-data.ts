@@ -671,6 +671,133 @@ export const catalogData: readonly CatalogComponent[] = [
     "html": "<div class=\"k-card-container\"><section class=\"k-bento\" aria-label=\"Release overview\">\n<article class=\"k-card k-card--variant-raised k-bento-feature\"><h4>Release notes</h4><p>Read the changes queued for the next release.</p></article>\n<article class=\"k-card k-card--variant-default\"><h4>Checklist</h4><p>Two items are ready.</p></article>\n<article class=\"k-card k-card--variant-sunken\"><h4>Schedule</h4><p>The next review is Friday.</p></article></section></div>"
   },
   {
+    "id": "kbd-shortcut",
+    "name": "Keyboard shortcut",
+    "layer": "zero-js",
+    "category": "controls",
+    "summary": "Show the keys in a keyboard chord.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-example-list",
+      "k-chord"
+    ],
+    "html": "<ul class=\"k-example-list\" aria-label=\"Example shortcuts\"><li>Search <kbd class=\"k-chord\"><kbd>Cmd</kbd> + <kbd>K</kbd></kbd></li>\n<li>Previous control <kbd class=\"k-chord\"><kbd>Shift</kbd> + <kbd>Tab</kbd></kbd></li></ul>"
+  },
+  {
+    "id": "description-list",
+    "name": "Description list",
+    "layer": "zero-js",
+    "category": "data",
+    "summary": "Pair service settings with their values.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-metadata"
+    ],
+    "html": "<dl class=\"k-metadata\"><dt>Environment</dt><dd>Production</dd><dt>API version</dt><dd>2026-12</dd><dt>Region</dt><dd>Tokyo</dd></dl>"
+  },
+  {
+    "id": "diff-view",
+    "name": "Unified diff",
+    "layer": "zero-js",
+    "category": "data",
+    "summary": "Mark added and removed lines in a configuration change.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-diff"
+    ],
+    "html": "<pre class=\"k-diff\"><code><span>  service: search</span>\n<del>- retries: 1</del>\n<ins>+ retries: 3</ins></code></pre>"
+  },
+  {
+    "id": "status-dot",
+    "name": "Status dots",
+    "layer": "zero-js",
+    "category": "feedback",
+    "summary": "Tell service states apart by shape and text.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "cluster",
+      "k-example-list",
+      "k-badge",
+      "k-badge--tone-success",
+      "k-badge--tone-warning",
+      "k-badge--tone-danger",
+      "k-badge--tone-info"
+    ],
+    "html": "<ul class=\"cluster k-example-list\" aria-label=\"Service states\"><li class=\"k-badge k-badge--tone-success\"><span aria-hidden=\"true\">●</span> Online</li><li class=\"k-badge k-badge--tone-warning\"><span aria-hidden=\"true\">▲</span> Degraded</li><li class=\"k-badge k-badge--tone-danger\"><span aria-hidden=\"true\">■</span> Offline</li><li class=\"k-badge k-badge--tone-info\"><span aria-hidden=\"true\">◆</span> Maintenance</li></ul>"
+  },
+  {
+    "id": "sticky-action-bar",
+    "name": "Sticky action bar",
+    "layer": "zero-js",
+    "category": "controls",
+    "summary": "Keep Discard and Save at the bottom while settings scroll.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-settings-scroll",
+      "k-settings-content",
+      "stack",
+      "k-native-field",
+      "k-input",
+      "cluster",
+      "k-sticky-actions",
+      "k-button",
+      "k-button--variant-secondary",
+      "k-button--size-md",
+      "k-button--variant-primary"
+    ],
+    "html": "<form action=\"#example-sticky-action-bar\" class=\"k-settings-scroll\" tabindex=\"0\" aria-label=\"Workspace settings\">\n<div class=\"k-settings-content stack\"><label class=\"k-native-field\">Workspace name<input class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" name=\"workspace\" value=\"Kiku\"></label>\n<label class=\"k-native-field\">Workspace description<textarea class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" name=\"description\" rows=\"4\">Design system releases and reviews.</textarea></label></div>\n<div class=\"cluster k-sticky-actions\"><button type=\"reset\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\">Discard</button>\n<button type=\"submit\" class=\"k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\">Save settings</button></div></form>"
+  },
+  {
+    "id": "aspect-media-card",
+    "name": "Aspect-ratio media card",
+    "layer": "zero-js",
+    "category": "surfaces",
+    "summary": "Reserve media space with a fixed aspect ratio.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-card",
+      "k-card--variant-default",
+      "k-media-card"
+    ],
+    "html": "<figure class=\"k-card k-card--variant-default k-media-card\"><svg viewBox=\"0 0 160 90\" role=\"img\" aria-label=\"Sun above hills\" xmlns=\"http://www.w3.org/2000/svg\">\n<rect width=\"160\" height=\"90\" fill=\"var(--kiku-surface-sunken)\"/><circle cx=\"116\" cy=\"27\" r=\"11\" fill=\"var(--kiku-surface-warning)\"/>\n<path d=\"M0 85 47 34 78 64 103 52 160 81V90H0Z\" fill=\"var(--kiku-surface-accent)\"/></svg><figcaption>Morning over the hills</figcaption></figure>"
+  },
+  {
+    "id": "floating-label-input",
+    "name": "Floating label input",
+    "layer": "zero-js",
+    "category": "controls",
+    "summary": "Keep the label visible while entering or reviewing a value.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-floating-field",
+      "k-input"
+    ],
+    "html": "<div class=\"k-floating-field\"><input class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" id=\"floating-project-name\" name=\"project-name\" placeholder=\" \">\n<label for=\"floating-project-name\">Project display name</label></div>"
+  },
+  {
+    "id": "masonry-columns",
+    "name": "Masonry columns",
+    "layer": "zero-js",
+    "category": "surfaces",
+    "summary": "Fit cards of different heights into responsive columns.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-masonry",
+      "k-card",
+      "k-card--variant-default",
+      "stack"
+    ],
+    "html": "<div class=\"k-masonry\"><article class=\"k-card k-card--variant-default stack\"><h4>Drafts</h4><p>Two drafts are ready.</p></article><article class=\"k-card k-card--variant-default stack\"><h4>Review</h4><p>Check permissions before inviting people to a shared workspace.</p></article><article class=\"k-card k-card--variant-default stack\"><h4>Release</h4><p>Publish on Friday.</p></article><article class=\"k-card k-card--variant-default stack\"><h4>Follow-up</h4><p>Collect feedback and bring unresolved questions to the next review.</p></article><article class=\"k-card k-card--variant-default stack\"><h4>Archive</h4><p>Keep the release notes.</p></article><article class=\"k-card k-card--variant-default stack\"><h4>Ownership</h4><p>Confirm who maintains the workspace.</p></article></div>"
+  },
+  {
     "id": "aria-tabs",
     "name": "ARIA tabs",
     "layer": "js-extension",
@@ -1027,5 +1154,151 @@ export const catalogData: readonly CatalogComponent[] = [
       "k-button--variant-primary"
     ],
     "html": "<form class=\"k-widget-stack\" data-stepper-wizard novalidate><ol class=\"k-stepper\" aria-label=\"Setup progress\"><li aria-current=\"step\">Project</li><li>Contact</li><li>Review</li></ol>\n<section class=\"k-widget-stack\" data-wizard-step><h4 tabindex=\"-1\">Name the project</h4><label class=\"k-native-field\">Project name<input class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" name=\"project\" required></label></section>\n<section class=\"k-widget-stack\" data-wizard-step hidden><h4 tabindex=\"-1\">Add a contact</h4><label class=\"k-native-field\">Contact email<input class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" name=\"contact\" type=\"email\" required></label></section>\n<section class=\"k-widget-stack\" data-wizard-step hidden><h4 tabindex=\"-1\">Review setup</h4><p>Finish when your project and contact are ready.</p></section>\n<div class=\"cluster\" data-wizard-actions><button class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" type=\"button\" data-wizard-back hidden>Back</button>\n<button class=\"k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" type=\"submit\">Next</button></div>\n<p role=\"status\" tabindex=\"-1\"></p></form>"
+  },
+  {
+    "id": "data-table-filter",
+    "name": "Data table filter",
+    "layer": "js-extension",
+    "category": "data",
+    "summary": "Filter services by name and status.",
+    "zeroJs": false,
+    "jsBehavior": "Search / select / table / status. Filter services by name and status.",
+    "classes": [
+      "stack",
+      "k-date-time",
+      "k-native-field",
+      "k-input",
+      "k-native-select",
+      "k-table"
+    ],
+    "html": "<div class=\"stack\" data-table-filter><div class=\"k-date-time\"><label class=\"k-native-field\">Search services<input class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" type=\"search\"></label>\n<label class=\"k-native-field\">Service status<select class=\"k-input k-native-select focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\"><option value=\"\">All statuses</option><option>Online</option><option>Degraded</option></select></label></div>\n<p role=\"status\">3 services</p><div class=\"k-table\"><table><caption>Services</caption><thead><tr><th scope=\"col\">Service</th><th scope=\"col\">Status</th></tr></thead>\n<tbody><tr data-status=\"Online\"><th scope=\"row\">Kiku Search</th><td>Online</td></tr><tr data-status=\"Degraded\"><th scope=\"row\">Kiku Sync</th><td>Degraded</td></tr>\n<tr data-status=\"Online\"><th scope=\"row\">Mint API</th><td>Online</td></tr><tr data-empty-row hidden><td colspan=\"2\">No services match.</td></tr></tbody></table></div></div>"
+  },
+  {
+    "id": "confirm-dialog",
+    "name": "Typed confirmation dialog",
+    "layer": "js-extension",
+    "category": "overlays",
+    "summary": "Require an exact phrase before confirming deletion.",
+    "zeroJs": false,
+    "jsBehavior": "Modal / confirmation field / status. Require an exact phrase before confirming deletion.",
+    "classes": [
+      "k-button",
+      "k-button--variant-danger",
+      "k-button--size-md",
+      "k-dialog",
+      "stack",
+      "k-native-field",
+      "k-input",
+      "cluster",
+      "k-button--variant-secondary"
+    ],
+    "html": "<div data-confirm-dialog><button type=\"button\" class=\"k-button k-button--variant-danger k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" aria-haspopup=\"dialog\" aria-controls=\"delete-workspace\" commandfor=\"delete-workspace\" command=\"show-modal\">Delete workspace</button>\n<dialog id=\"delete-workspace\" class=\"k-dialog open:block\" aria-labelledby=\"delete-workspace-title\"><h2 id=\"delete-workspace-title\">Confirm workspace deletion</h2>\n<p id=\"delete-workspace-help\">Type <strong>DELETE</strong> to confirm. This example does not delete any data.</p>\n<form method=\"dialog\" class=\"stack\" data-confirm-phrase=\"DELETE\"><label class=\"k-native-field\">Confirmation phrase<input class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" autocomplete=\"off\" aria-describedby=\"delete-workspace-help\"></label>\n<div class=\"cluster\"><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" command=\"close\" commandfor=\"delete-workspace\" autofocus>Cancel deletion</button>\n<button type=\"submit\" class=\"k-button k-button--variant-danger k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" value=\"confirmed\" disabled>Confirm deletion</button></div></form></dialog>\n<p role=\"status\"></p></div>"
+  },
+  {
+    "id": "date-range-presets",
+    "name": "Date range presets",
+    "layer": "js-extension",
+    "category": "controls",
+    "summary": "Choose dates or apply a preset to set both ends.",
+    "zeroJs": false,
+    "jsBehavior": "Constrained date inputs / status. Choose dates or apply a preset to set both ends.",
+    "classes": [
+      "stack",
+      "k-date-time",
+      "k-native-field",
+      "k-input",
+      "cluster",
+      "k-button",
+      "k-button--variant-secondary",
+      "k-button--size-md"
+    ],
+    "html": "<div class=\"stack\" data-date-range><div class=\"k-date-time\"><label class=\"k-native-field\">Start date<input class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" type=\"date\" data-start-date></label>\n<label class=\"k-native-field\">End date<input class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" type=\"date\" data-end-date></label></div>\n<div class=\"cluster\"><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" data-date-preset=\"7\">Last 7 days</button><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" data-date-preset=\"30\">Last 30 days</button><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" data-date-preset=\"quarter\">Quarter</button></div>\n<p role=\"status\">Choose a start and end date.</p></div>"
+  },
+  {
+    "id": "password-toggle",
+    "name": "Password visibility toggle",
+    "layer": "js-extension",
+    "category": "controls",
+    "summary": "Show or hide a password without moving focus.",
+    "zeroJs": false,
+    "jsBehavior": "Password field / toggle button. Show or hide a password without moving focus.",
+    "classes": [
+      "k-widget-stack",
+      "k-native-field",
+      "k-input",
+      "k-button",
+      "k-button--variant-secondary",
+      "k-button--size-md"
+    ],
+    "html": "<div class=\"k-widget-stack\" data-password-toggle><label class=\"k-native-field\">Workspace password<input id=\"workspace-password\" class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" type=\"password\" autocomplete=\"new-password\"></label>\n<button class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" type=\"button\" aria-pressed=\"false\" aria-controls=\"workspace-password\">Show password</button></div>"
+  },
+  {
+    "id": "character-counter",
+    "name": "Character counter",
+    "layer": "js-extension",
+    "category": "feedback",
+    "summary": "Count remaining characters and warn near the limit.",
+    "zeroJs": false,
+    "jsBehavior": "Limited textarea / polite live region. Count remaining characters and warn near the limit.",
+    "classes": [
+      "stack",
+      "k-native-field",
+      "k-input",
+      "k-count"
+    ],
+    "html": "<div class=\"stack\" data-character-counter><label class=\"k-native-field\">Release summary<textarea class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" maxlength=\"140\" rows=\"3\" aria-describedby=\"summary-count\"></textarea></label>\n<p class=\"k-count\" id=\"summary-count\" aria-live=\"polite\">140 characters remaining</p></div>"
+  },
+  {
+    "id": "hotkey-help-dialog",
+    "name": "Keyboard shortcut help",
+    "layer": "js-extension",
+    "category": "overlays",
+    "summary": "Open shortcut help with a button or the question mark key.",
+    "zeroJs": false,
+    "jsBehavior": "Modal dialog / keyboard shortcut. Open shortcut help with a button or the question mark key.",
+    "classes": [
+      "k-button",
+      "k-button--variant-primary",
+      "k-button--size-md",
+      "k-dialog",
+      "k-metadata",
+      "k-chord",
+      "k-button--variant-secondary"
+    ],
+    "html": "<div data-hotkey-help>\n<button type=\"button\" class=\"k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" aria-haspopup=\"dialog\" aria-controls=\"keyboard-help\" commandfor=\"keyboard-help\" command=\"show-modal\">Open shortcut help</button>\n<dialog id=\"keyboard-help\" class=\"k-dialog open:block\" aria-labelledby=\"keyboard-help-title\">\n  <h2 id=\"keyboard-help-title\">Keyboard shortcuts</h2>\n  <dl class=\"k-metadata\"><dt><kbd class=\"k-chord\"><kbd>?</kbd></kbd></dt><dd>Open shortcut help</dd>\n<dt><kbd class=\"k-chord\"><kbd>Esc</kbd></kbd></dt><dd>Close this dialog</dd></dl>\n  <form method=\"dialog\"><button type=\"submit\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" autofocus>Close shortcut help</button></form>\n</dialog></div>"
+  },
+  {
+    "id": "tree-keyboard",
+    "name": "Keyboard tree",
+    "layer": "js-extension",
+    "category": "navigation",
+    "summary": "Navigate nested folders with arrows and select with Enter or Space.",
+    "zeroJs": false,
+    "jsBehavior": "Tree / treeitem / group. Navigate nested folders with arrows and select with Enter or Space.",
+    "classes": [
+      "stack",
+      "k-keyboard-tree"
+    ],
+    "html": "<div class=\"stack\"><ul class=\"k-keyboard-tree\" role=\"tree\" aria-label=\"Workspace folders\" data-keyboard-tree>\n<li role=\"treeitem\" aria-labelledby=\"tree-projects\" aria-expanded=\"false\" aria-selected=\"false\" tabindex=\"0\"><span id=\"tree-projects\">Projects</span>\n<ul role=\"group\" hidden><li role=\"treeitem\" aria-selected=\"false\" tabindex=\"-1\"><span>Kiku</span></li>\n<li role=\"treeitem\" aria-selected=\"false\" tabindex=\"-1\"><span>Mint</span></li></ul></li>\n<li role=\"treeitem\" aria-selected=\"false\" tabindex=\"-1\"><span>Archive</span></li></ul><p role=\"status\">No folder selected.</p></div>"
+  },
+  {
+    "id": "master-detail-list",
+    "name": "Master-detail list",
+    "layer": "js-extension",
+    "category": "navigation",
+    "summary": "Move between items and open their details without losing list focus.",
+    "zeroJs": false,
+    "jsBehavior": "Roving buttons / current item / live detail. Move between items and open their details without losing list focus.",
+    "classes": [
+      "k-master-detail",
+      "stack",
+      "k-example-list",
+      "k-button",
+      "k-button--variant-secondary",
+      "k-button--size-md",
+      "k-card",
+      "k-card--variant-default"
+    ],
+    "html": "<div class=\"k-master-detail\" data-master-detail><ul class=\"stack k-example-list\" aria-label=\"Release sections\"><li><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" tabindex=\"0\" aria-current=\"true\" aria-controls=\"release-detail\" data-detail=\"Read the release summary.\">Overview</button></li><li><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" tabindex=\"-1\" aria-controls=\"release-detail\" data-detail=\"Check the outstanding feedback.\">Review</button></li><li><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" tabindex=\"-1\" aria-controls=\"release-detail\" data-detail=\"Publish on Friday.\">Schedule</button></li></ul>\n<section class=\"k-card k-card--variant-default stack\" id=\"release-detail\" aria-labelledby=\"release-detail-title\"><h4 id=\"release-detail-title\" aria-live=\"polite\">Overview</h4><p>Read the release summary.</p></section></div>"
   }
 ];

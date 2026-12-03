@@ -274,6 +274,39 @@ ${[1, 2, 3, 4, 5].map((stars) => `<label class="k-choice k-star"><input class="$
 <article class="${card("raised")} k-bento-feature"><h4>Release notes</h4><p>Read the changes queued for the next release.</p></article>
 <article class="${card()}"><h4>Checklist</h4><p>Two items are ready.</p></article>
 <article class="${card("sunken")}"><h4>Schedule</h4><p>The next review is Friday.</p></article></section></div>`),
+  native("kbd-shortcut", "Keyboard shortcut", "controls", "Keyboard input / key chord", "Show the keys in a keyboard chord.", "ショートカットのキーを表示します。",
+    `<ul class="k-example-list" aria-label="Example shortcuts"><li>Search <kbd class="k-chord"><kbd>Cmd</kbd> + <kbd>K</kbd></kbd></li>
+<li>Previous control <kbd class="k-chord"><kbd>Shift</kbd> + <kbd>Tab</kbd></kbd></li></ul>`),
+  native("description-list", "Description list", "data", "Description list / term and value", "Pair service settings with their values.", "サービスの設定名と値を並べます。",
+    `<dl class="k-metadata"><dt>Environment</dt><dd>Production</dd><dt>API version</dt><dd>2026-12</dd><dt>Region</dt><dd>Tokyo</dd></dl>`),
+  native("diff-view", "Unified diff", "data", "Insertion / deletion", "Mark added and removed lines in a configuration change.", "設定の追加行と削除行を区別します。",
+    `<pre class="k-diff"><code><span>  service: search</span>
+<del>- retries: 1</del>
+<ins>+ retries: 3</ins></code></pre>`),
+  native("status-dot", "Status dots", "feedback", "Text / decorative shape", "Tell service states apart by shape and text.", "形とテキストでサービス状態を区別します。",
+    `<ul class="cluster k-example-list" aria-label="Service states">${([
+      ["Online", "●", "success"], ["Degraded", "▲", "warning"],
+      ["Offline", "■", "danger"], ["Maintenance", "◆", "info"],
+    ] as const).map(([label, shape, tone]) => `<li class="k-badge k-badge--tone-${tone}"><span aria-hidden="true">${shape}</span> ${label}</li>`).join("")}</ul>`),
+  native("sticky-action-bar", "Sticky action bar", "controls", "Scrollable region / form actions", "Keep Discard and Save at the bottom while settings scroll.", "設定をスクロールしても破棄と保存を下端に表示します。",
+    `<form action="#example-sticky-action-bar" class="k-settings-scroll" tabindex="0" aria-label="Workspace settings">
+<div class="k-settings-content stack"><label class="k-native-field">Workspace name<input class="k-input ${inputStates}" name="workspace" value="Kiku"></label>
+<label class="k-native-field">Workspace description<textarea class="k-input ${inputStates}" name="description" rows="4">Design system releases and reviews.</textarea></label></div>
+<div class="cluster k-sticky-actions"><button type="reset" class="${button("secondary")}">Discard</button>
+<button type="submit" class="${button()}">Save settings</button></div></form>`),
+  native("aspect-media-card", "Aspect-ratio media card", "surfaces", "Figure / caption", "Reserve media space with a fixed aspect ratio.", "縦横比を指定し、メディアの表示領域を確保します。",
+    `<figure class="${card()} k-media-card"><svg viewBox="0 0 160 90" role="img" aria-label="Sun above hills" xmlns="http://www.w3.org/2000/svg">
+<rect width="160" height="90" fill="var(--kiku-surface-sunken)"/><circle cx="116" cy="27" r="11" fill="var(--kiku-surface-warning)"/>
+<path d="M0 85 47 34 78 64 103 52 160 81V90H0Z" fill="var(--kiku-surface-accent)"/></svg><figcaption>Morning over the hills</figcaption></figure>`),
+  native("floating-label-input", "Floating label input", "controls", "Label / text field", "Keep the label visible while entering or reviewing a value.", "入力中も入力後もラベルを表示します。",
+    `<div class="k-floating-field"><input class="k-input ${inputStates}" id="floating-project-name" name="project-name" placeholder=" ">
+<label for="floating-project-name">Project display name</label></div>`),
+  native("masonry-columns", "Masonry columns", "surfaces", "Articles / CSS multi-column", "Fit cards of different heights into responsive columns.", "高さの異なるカードを画面幅に応じて複数列に並べます。",
+    `<div class="k-masonry">${([
+      ["Drafts", "Two drafts are ready."], ["Review", "Check permissions before inviting people to a shared workspace."],
+      ["Release", "Publish on Friday."], ["Follow-up", "Collect feedback and bring unresolved questions to the next review."],
+      ["Archive", "Keep the release notes."], ["Ownership", "Confirm who maintains the workspace."],
+    ] as const).map(([title, body]) => `<article class="${card()} stack"><h4>${title}</h4><p>${body}</p></article>`).join("")}</div>`),
   extension("aria-tabs", "ARIA tabs", "navigation", "Tablist / tab / tabpanel", "Move the active tab with roving focus and arrow keys.", "矢印キーでフォーカスと選択を切り替えます。", tabs("specimen", "Reference tabs", sections)),
   extension("dialog-enhancement", "Dialog enhancement", "overlays", "Modal dialog", "Extend native dialogs with a focus loop, focus restoration and invoker fallback.", "標準のダイアログにフォーカス循環・復元と起動の代替処理を追加します。", dialog("reference-dialog", "Try dialog", "Close", '<a href="#patterns">Back to examples</a>')),
   extension("action-menu", "Action menu", "controls", "Menu button / menuitem", "Choose an action with arrows, Home, End or Enter.", "矢印、Home、End、Enter でアクションを選びます。", actionMenu("draft-menu", "Draft actions", [["Duplicate", "Draft duplicated"], ["Archive", "Draft archived"]])),
@@ -323,6 +356,45 @@ ${["Design", "Documentation", "Testing"].map((topic) => `<div class="k-menuitem 
 <div class="cluster" data-wizard-actions><button class="${button("secondary")}" type="button" data-wizard-back hidden>Back</button>
 <button class="${button()}" type="submit">Next</button></div>
 <p role="status" tabindex="-1"></p></form>`),
+  extension("data-table-filter", "Data table filter", "data", "Search / select / table / status", "Filter services by name and status.", "サービスを名前と状態で絞り込みます。",
+    `<div class="stack" data-table-filter><div class="k-date-time"><label class="k-native-field">Search services<input class="k-input ${inputStates}" type="search"></label>
+<label class="k-native-field">Service status<select class="k-input k-native-select ${inputStates}"><option value="">All statuses</option><option>Online</option><option>Degraded</option></select></label></div>
+<p role="status">3 services</p><div class="k-table"><table><caption>Services</caption><thead><tr><th scope="col">Service</th><th scope="col">Status</th></tr></thead>
+<tbody><tr data-status="Online"><th scope="row">Kiku Search</th><td>Online</td></tr><tr data-status="Degraded"><th scope="row">Kiku Sync</th><td>Degraded</td></tr>
+<tr data-status="Online"><th scope="row">Mint API</th><td>Online</td></tr><tr data-empty-row hidden><td colspan="2">No services match.</td></tr></tbody></table></div></div>`),
+  extension("confirm-dialog", "Typed confirmation dialog", "overlays", "Modal / confirmation field / status", "Require an exact phrase before confirming deletion.", "指定された語句が入力されるまで削除を確定できないようにします。",
+    `<div data-confirm-dialog><button type="button" class="${button("danger")}" aria-haspopup="dialog" aria-controls="delete-workspace" commandfor="delete-workspace" command="show-modal">Delete workspace</button>
+<dialog id="delete-workspace" class="k-dialog open:block" aria-labelledby="delete-workspace-title"><h2 id="delete-workspace-title">Confirm workspace deletion</h2>
+<p id="delete-workspace-help">Type <strong>DELETE</strong> to confirm. This example does not delete any data.</p>
+<form method="dialog" class="stack" data-confirm-phrase="DELETE"><label class="k-native-field">Confirmation phrase<input class="k-input ${inputStates}" autocomplete="off" aria-describedby="delete-workspace-help"></label>
+<div class="cluster"><button type="button" class="${button("secondary")}" command="close" commandfor="delete-workspace" autofocus>Cancel deletion</button>
+<button type="submit" class="${button("danger")}" value="confirmed" disabled>Confirm deletion</button></div></form></dialog>
+<p role="status"></p></div>`),
+  extension("date-range-presets", "Date range presets", "controls", "Constrained date inputs / status", "Choose dates or apply a preset to set both ends.", "開始日と終了日を入力するか、期間をまとめて設定します。",
+    `<div class="stack" data-date-range><div class="k-date-time"><label class="k-native-field">Start date<input class="k-input ${inputStates}" type="date" data-start-date></label>
+<label class="k-native-field">End date<input class="k-input ${inputStates}" type="date" data-end-date></label></div>
+<div class="cluster">${([["7", "Last 7 days"], ["30", "Last 30 days"], ["quarter", "Quarter"]] as const).map(([value, label]) => `<button type="button" class="${button("secondary")}" data-date-preset="${value}">${label}</button>`).join("")}</div>
+<p role="status">Choose a start and end date.</p></div>`),
+  extension("password-toggle", "Password visibility toggle", "controls", "Password field / toggle button", "Show or hide a password without moving focus.", "フォーカスを移さず、パスワードの表示を切り替えます。",
+    `<div class="k-widget-stack" data-password-toggle><label class="k-native-field">Workspace password<input id="workspace-password" class="k-input ${inputStates}" type="password" autocomplete="new-password"></label>
+<button class="${button("secondary")}" type="button" aria-pressed="false" aria-controls="workspace-password">Show password</button></div>`),
+  extension("character-counter", "Character counter", "feedback", "Limited textarea / polite live region", "Count remaining characters and warn near the limit.", "残り文字数を示し、上限が近づいたら知らせます。",
+    `<div class="stack" data-character-counter><label class="k-native-field">Release summary<textarea class="k-input ${inputStates}" maxlength="140" rows="3" aria-describedby="summary-count"></textarea></label>
+<p class="k-count" id="summary-count" aria-live="polite">140 characters remaining</p></div>`),
+  extension("hotkey-help-dialog", "Keyboard shortcut help", "overlays", "Modal dialog / keyboard shortcut", "Open shortcut help with a button or the question mark key.", "ボタンまたは疑問符キーでショートカット一覧を開きます。",
+    `<div data-hotkey-help>${dialog("keyboard-help", "Open shortcut help", "Close shortcut help", `<dl class="k-metadata"><dt><kbd class="k-chord"><kbd>?</kbd></kbd></dt><dd>Open shortcut help</dd>
+<dt><kbd class="k-chord"><kbd>Esc</kbd></kbd></dt><dd>Close this dialog</dd></dl>`, "dialog", "Keyboard shortcuts")}</div>`),
+  extension("tree-keyboard", "Keyboard tree", "navigation", "Tree / treeitem / group", "Navigate nested folders with arrows and select with Enter or Space.", "矢印キーで階層を移動し、Enter または Space で選びます。",
+    `<div class="stack"><ul class="k-keyboard-tree" role="tree" aria-label="Workspace folders" data-keyboard-tree>
+<li role="treeitem" aria-labelledby="tree-projects" aria-expanded="false" aria-selected="false" tabindex="0"><span id="tree-projects">Projects</span>
+<ul role="group" hidden><li role="treeitem" aria-selected="false" tabindex="-1"><span>Kiku</span></li>
+<li role="treeitem" aria-selected="false" tabindex="-1"><span>Mint</span></li></ul></li>
+<li role="treeitem" aria-selected="false" tabindex="-1"><span>Archive</span></li></ul><p role="status">No folder selected.</p></div>`),
+  extension("master-detail-list", "Master-detail list", "navigation", "Roving buttons / current item / live detail", "Move between items and open their details without losing list focus.", "一覧のフォーカスを保ちながら、選んだ項目の詳細を表示します。",
+    `<div class="k-master-detail" data-master-detail><ul class="stack k-example-list" aria-label="Release sections">${([
+      ["Overview", "Read the release summary."], ["Review", "Check the outstanding feedback."], ["Schedule", "Publish on Friday."],
+    ] as const).map(([name, detail], i) => `<li><button type="button" class="${button("secondary")}" tabindex="${i ? -1 : 0}"${i ? "" : ' aria-current="true"'} aria-controls="release-detail" data-detail="${detail}">${name}</button></li>`).join("")}</ul>
+<section class="${card()} stack" id="release-detail" aria-labelledby="release-detail-title"><h4 id="release-detail-title" aria-live="polite">Overview</h4><p>Read the release summary.</p></section></div>`),
 ];
 
 export const catalog = (layer?: ComponentEntry["layer"]) =>

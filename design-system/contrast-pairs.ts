@@ -17,7 +17,8 @@ const buttonStates = (variant: string, fg: ColorRef, bg: ColorRef, minRatio: Rul
 // Each row records an allowed use. Hover and disabled preserve the same opaque colors.
 const patternControls = [
   "native-select", "date-time-input", "otp-pin-input", "tag-input", "multi-select-chips",
-  "inline-edit", "file-dropzone", "stepper-wizard",
+  "inline-edit", "file-dropzone", "stepper-wizard", "sticky-action-bar", "floating-label-input",
+  "data-table-filter", "confirm-dialog", "date-range-presets", "password-toggle", "character-counter",
 ] as const;
 const morePatterns: Rule[] = [
   ...patternControls.flatMap((role): Rule[] => [
@@ -122,7 +123,64 @@ const morePatterns: Rule[] = [
   ["stepper-wizard", "back action", "inks.primary", "surfaces.sunken", 7],
   ["stepper-wizard", "back action boundary", "borders.control", "surfaces.sunken", 3],
 ];
+const expandedPatterns: Rule[] = [
+  ...["kbd-shortcut", "hotkey-help-dialog"].flatMap((role): Rule[] => [
+    [role, "keycap text", "inks.primary", "surfaces.sunken", 7],
+    [role, "keycap border", "borders.subtle", "surfaces.sunken", 3],
+    [role, "keycap border against container", "borders.subtle",
+      role === "kbd-shortcut" ? "surfaces.canvas" : "surfaces.card", 3],
+  ]),
+  ["kbd-shortcut", "shortcut label and joiner", "inks.primary", "surfaces.canvas", 7],
+  ["description-list", "terms and values", "inks.primary", "surfaces.canvas", 7],
+  ["diff-view", "unchanged line", "inks.primary", "surfaces.canvas", 7],
+  ["diff-view", "frame against page", "borders.subtle", "surfaces.canvas", 3],
+  ["diff-view", "added line", "inks.on-success", "surfaces.success", 4.5],
+  ["diff-view", "removed line", "inks.on-danger", "surfaces.danger", 4.5],
+  ...tones.map((tone): Rule => ["status-dot", `${tone} text and symbol`, `inks.on-${tone}`, `surfaces.${tone}`, 4.5]),
+  ["sticky-action-bar", "settings text", "inks.primary", "surfaces.canvas", 7],
+  ["sticky-action-bar", "edge against scroll area", "borders.subtle", "surfaces.canvas", 3],
+  ["sticky-action-bar", "toolbar edge against toolbar", "borders.subtle", "surfaces.card", 3],
+  ["aspect-media-card", "hills against sky", "surfaces.accent", "surfaces.sunken", 3],
+  ["aspect-media-card", "sun against sky", "surfaces.warning", "surfaces.sunken", 3],
+  ...["aspect-media-card", "masonry-columns", "master-detail-list"].flatMap((role): Rule[] => [
+    [role, "card content", "inks.primary", "surfaces.card", 7],
+    [role, "card border inside", "borders.subtle", "surfaces.card", 3],
+    [role, "card border outside", "borders.subtle", "surfaces.canvas", 3],
+  ]),
+  ["floating-label-input", "label, resting and floated", "inks.secondary", "surfaces.card", 4.5],
+  ["data-table-filter", "search hint and icon", "inks.secondary", "surfaces.card", 4.5],
+  ["data-table-filter", "caption, rows, and empty state", "inks.primary", "surfaces.card", 7],
+  ["data-table-filter", "column headers", "inks.primary", "surfaces.sunken", 7],
+  ...(["canvas", "card", "sunken"] as const).map((bg): Rule =>
+    ["data-table-filter", "table and row boundaries", "borders.subtle", `surfaces.${bg}`, 3]),
+  ["data-table-filter", "selected or highlighted option", "inks.on-accent", "surfaces.accent", 4.5],
+  ...["confirm-dialog", "hotkey-help-dialog"].flatMap((role): Rule[] => [
+    [role, "dialog text", "inks.primary", "surfaces.card", 7],
+    [role, "dialog border", "borders.default", "surfaces.card", 3],
+  ]),
+  ["date-range-presets", "invalid field inside", "borders.danger", "surfaces.card", 3],
+  ["date-range-presets", "invalid field against page", "borders.danger", "surfaces.canvas", 3],
+  ["character-counter", "near the limit", "inks.on-warning", "surfaces.warning", 4.5],
+  ["tree-keyboard", "item and expansion arrow", "inks.primary", "surfaces.canvas", 7],
+  ["tree-keyboard", "selected item and expansion arrow", "inks.primary", "surfaces.sunken", 7],
+  ...ring("tree-keyboard"),
+  ...["data-table-filter", "confirm-dialog", "date-range-presets", "character-counter", "tree-keyboard"].map((role): Rule =>
+    [role, "status text", "inks.primary", "surfaces.canvas", 7]),
+  ...["sticky-action-bar", "confirm-dialog", "date-range-presets", "password-toggle", "hotkey-help-dialog", "master-detail-list"].flatMap((role): Rule[] => [
+    [role, "secondary action text", "inks.primary", "surfaces.sunken", 7],
+    [role, "secondary action border", "borders.control", "surfaces.sunken", 3],
+    ...ring(role).filter(() => !patternControls.some((control) => control === role)),
+  ]),
+  ...["sticky-action-bar", "hotkey-help-dialog"].map((role): Rule =>
+    [role, "primary action text", "inks.on-accent", "surfaces.accent", 4.5]),
+  ["sticky-action-bar", "primary action edge", "surfaces.accent", "surfaces.card", 3],
+  ["hotkey-help-dialog", "primary action edge", "surfaces.accent", "surfaces.canvas", 3],
+  ["confirm-dialog", "destructive action text", "inks.on-danger", "surfaces.danger", 4.5],
+  ["confirm-dialog", "destructive trigger edge", "surfaces.danger", "surfaces.canvas", 3],
+  ["confirm-dialog", "destructive submit edge", "surfaces.danger", "surfaces.card", 3],
+];
 const rules: Rule[] = [
+  ...expandedPatterns,
   ...morePatterns,
   ...neutral.flatMap((bg): Rule[] => [
     ["prose", "primary", "inks.primary", `surfaces.${bg}`, 7],

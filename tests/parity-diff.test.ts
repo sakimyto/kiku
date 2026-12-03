@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compareCssParity, type CssParityReport } from "../src/oracle.ts";
+import { compareCssParity, generateParityReportHtml, type CssParityReport } from "../src/oracle.ts";
 
 test("CSS parity compares isolated HTML at the default viewports and tolerates layout noise", async () => {
   const options = {
@@ -13,10 +13,48 @@ test("CSS parity compares isolated HTML at the default viewports and tolerates l
   };
   const report = await compareCssParity(options);
   expect(report).toEqual({
-    parityPct: 100, elementsChecked: 6, propertiesChecked: 18, matchedProperties: 18,
+    browser: "chromium", parityPct: 100, elementsChecked: 6, propertiesChecked: 18, matchedProperties: 18,
     mismatchedProperties: 0, viewports: ["375x812", "1280x800"], diffs: [],
   });
 }, 15_000);
+
+test("CSS parity compares active pseudo-elements and can opt out", async () => {
+  const options = {
+    html: '<main id="card">Card</main><div id="hidden" style="display:none"></div>',
+    baselineCss: '#card::before { content: "old" } #card::after { content: ""; color: red } #hidden::before { content: "hidden" }',
+    candidateCss: '#card::before { content: "new" } #card::after { content: none }',
+    viewports: ["375x812"],
+  };
+  const report = await compareCssParity(options);
+  expect(report.elementsChecked).toBe(5);
+  expect(report.diffs).toContainEqual({
+    viewport: "375x812", selector: "#card::before", property: "content", baseline: '"old"', candidate: '"new"',
+  });
+  expect(report.diffs).toContainEqual({
+    viewport: "375x812", selector: "#card::after", property: "color", baseline: "rgb(255, 0, 0)", candidate: "<absent>",
+  });
+  expect(report.diffs.some(diff => diff.selector.startsWith("#hidden"))).toBe(false);
+  expect(await compareCssParity({ ...options, includePseudoElements: false })).toMatchObject({
+    elementsChecked: 3, parityPct: 100, diffs: [],
+  });
+}, 15_000);
+
+test("CSS parity HTML report escapes every field that can contain markup", () => {
+  const hostile = '</style></title><script>alert("x\'&")</script><img src=x onerror=alert(1)>';
+  const escaped = "&lt;/style&gt;&lt;/title&gt;&lt;script&gt;alert(&quot;x&#39;&amp;&quot;)&lt;/script&gt;&lt;img src=x onerror=alert(1)&gt;";
+  const html = generateParityReportHtml({
+    browser: "webkit", parityPct: 75, viewports: [hostile], elementsChecked: 2,
+    propertiesChecked: 4, matchedProperties: 3, mismatchedProperties: 1,
+    diffs: [{ viewport: hostile, selector: hostile, property: hostile, baseline: hostile, candidate: hostile }],
+  }, { title: hostile });
+  expect(html).toContain("<dd>75.00%</dd>");
+  expect(html).toContain("<dd>webkit</dd>");
+  expect(html).toContain("Showing 1 of 1 differences.");
+  expect(html).toContain(`<title>${escaped}</title>`);
+  expect(html.split(escaped)).toHaveLength(9);
+  expect(html).not.toMatch(/<script\b|<img\b/);
+  expect(html.match(/<\/style>/g)).toHaveLength(1);
+});
 
 test("CSS parity reports exact differences by viewport and counts diffs beyond the cap", async () => {
   const report = await compareCssParity({
@@ -76,28 +114,35 @@ test("compile --compare-css emits JSON, distinguishes parity from errors, and on
     expect(generated.stderr.toString()).toBe("");
     expect(generated.exitCode).toBe(0);
     const flags = ["--compare-css", "baseline.css", "--compare-html", "fixture.html", "--viewports", "375x812"];
-    const pass = Bun.spawnSync([...compile, ...flags], { cwd: dir });
+    const pass = Bun.spawnSync([...compile, ...flags, "--browser", "chromium", "--minify=false", "--watch=false", "--audit=false"], { cwd: dir, timeout: 15_000 });
     expect(pass.stderr.toString()).toBe("");
     expect(pass.exitCode).toBe(0);
     expect(JSON.parse(pass.stdout.toString())).toMatchObject({
       nativeReadiness: { total: 3, supported: 3, unsupported: [] },
-      parity: { parityPct: 100, mismatchedProperties: 0, viewports: ["375x812"] },
+      parity: { browser: "chromium", parityPct: 100, mismatchedProperties: 0, viewports: ["375x812"] },
     });
     expect(existsSync(join(dir, ".kiku"))).toBe(false);
 
     writeFileSync(join(dir, "baseline.css"), "#card { display: flex }");
-    const fail = Bun.spawnSync([...compile, ...flags, "--out", "candidate.css"], { cwd: dir });
+    const fail = Bun.spawnSync([
+      ...compile, ...flags, "--out", "candidate.css", "--compare-report-html", "reports/migration.html",
+    ], { cwd: dir });
     expect(fail.stderr.toString()).toBe("");
     expect(fail.exitCode).toBe(1);
     const report: CssParityReport = JSON.parse(fail.stdout.toString()).parity;
     expect(report.mismatchedProperties).toBeGreaterThan(0);
     expect(report.diffs).toContainEqual({ viewport: "375x812", selector: "#card", property: "display", baseline: "flex", candidate: "grid" });
     expect(existsSync(join(dir, "candidate.css"))).toBe(true);
+    expect(readFileSync(join(dir, "reports/migration.html"), "utf8")).toBe(generateParityReportHtml(report));
 
     // --flag=value equals syntax must work identically to space-separated flags
     writeFileSync(join(dir, "empty.css"), "");
-    const eqPass = Bun.spawnSync([...compile, "--compare-css=baseline.css", "--compare-html=fixture.html", "--viewports=375x812"], { cwd: dir });
+    const eqPass = Bun.spawnSync([
+      ...compile, "--compare-css=baseline.css", "--compare-html=fixture.html", "--viewports=375x812",
+      "--compare-report-html=reports/equals.html",
+    ], { cwd: dir });
     expect(eqPass.exitCode).toBe(1);
+    expect(existsSync(join(dir, "reports/equals.html"))).toBe(true);
     const emptyCssRun = Bun.spawnSync([...compile, "--compare-css=empty.css", "--compare-html=fixture.html", "--viewports=375x812"], { cwd: dir });
     expect(emptyCssRun.exitCode).toBe(1);
     expect(emptyCssRun.stderr.toString()).toBe("");
@@ -110,6 +155,10 @@ test("compile --compare-css emits JSON, distinguishes parity from errors, and on
       ["--compare-css", "baseline.css", "--compare-html"],
       ["--compare-css", "baseline.css", "--compare-html", "fixture.html", "--viewports", "wrong"],
       ["--compare-css", "baseline.css", "--compare-url", "file:///tmp/fixture.html"],
+      ["--compare-report-html", "reports/invalid.html"],
+      [...flags, "--compare-report-html"],
+      [...flags, "--compare-report-html= "],
+      [...flags, "--compare-report-html=first.html", "--compare-report-html", "second.html"],
     ]) {
       const result = Bun.spawnSync([...compile, ...invalid], { cwd: dir });
       expect(result.exitCode).toBe(2);
@@ -119,6 +168,25 @@ test("compile --compare-css emits JSON, distinguishes parity from errors, and on
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("compile boolean flags honor explicit true and false", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kiku-compile-flags-"));
+  try {
+    writeFileSync(join(dir, "source.tsx"), '<main className="grid">Card</main>');
+    for (const enabled of [false, true]) {
+      const result = Bun.spawnSync([
+        process.execPath, join(import.meta.dir, "../src/cli.ts"), "compile", "source.tsx", "--backend=kiku-native",
+        `--minify=${enabled}`, `--tree-shake=${enabled}`, `--out=${enabled}.css`,
+      ], { cwd: dir });
+      expect(result.stderr.toString()).toBe("");
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout.toString())).toMatchObject({ minify: enabled, treeShaken: enabled });
+      expect(readFileSync(join(dir, `${enabled}.css`), "utf8").includes("\n  ")).toBe(!enabled);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("B2 regression: CSS transitions sample settled final values, and 0 visible elements rejects vacuous pass", async () => {
   // Different colors with transition must be detected (not frozen at pre-CSS t=0)

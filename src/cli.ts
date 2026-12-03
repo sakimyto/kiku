@@ -26,7 +26,7 @@ import {
 } from "./exporters.ts";
 import { formatFiles } from "./format-classes.ts";
 import { importDesignTokens, type TokenImportFormat } from "./importer.ts";
-import { compareCssParity } from "./parity.ts";
+import { compareCssParity, generateParityReportHtml } from "./parity.ts";
 import { generateAccessiblePalette } from "./palette.ts";
 import {
   formatMultiRoutePretty,
@@ -43,7 +43,7 @@ import { generateAuditReportHtml } from "./report-html.ts";
 import { generateContractJsonSchema, generateDtcgJsonSchema } from "./schema.ts";
 import { runStaticCheck } from "./static-check.ts";
 import { generateContractDts } from "./typegen.ts";
-import type { CompileBackend } from "./types.ts";
+import type { BrowserEngine, CompileBackend } from "./types.ts";
 import { watchKikuProject } from "./watch.ts";
 import { KIKU_PACKAGE_NAME, KIKU_VERSION } from "./version.ts";
 
@@ -58,8 +58,19 @@ function getFlag(args: readonly string[], name: string): string | undefined {
 }
 
 function hasFlag(args: readonly string[], name: string): boolean {
-  const prefix = `${name}=`;
-  return args.some((arg) => arg === name || arg.startsWith(prefix));
+  return args.some(arg => arg === name || arg === `${name}=true`);
+}
+
+function valueFlagMatches(args: readonly string[], name: string): string[] {
+  return args.filter(arg => arg === name || arg.startsWith(`${name}=`));
+}
+
+function getBrowserFlag(args: readonly string[]): BrowserEngine | undefined {
+  const matches = valueFlagMatches(args, "--browser");
+  if (matches.length === 0) return undefined;
+  const value = getFlag(args, "--browser");
+  if (matches.length === 1 && (value === "chromium" || value === "firefox" || value === "webkit")) return value;
+  throw new Error("--browser requires one engine: chromium, firefox, or webkit");
 }
 
 function verificationExitCode(passed: boolean, partial: boolean): number {
@@ -79,6 +90,8 @@ const VALUE_FLAGS = new Set([
   "--compare-css",
   "--compare-url",
   "--compare-html",
+  "--compare-report-html",
+  "--browser",
   "--dts",
   "--manifest",
   "--viewports",
@@ -133,7 +146,7 @@ function collectSourceFiles(target: string, options: { excludeTests?: boolean } 
 
 function findContractFile(args: readonly string[], cwd: string): string | undefined {
   const explicit = getFlag(args, "--contract");
-  if (hasFlag(args, "--contract") && (!explicit || explicit.startsWith("--") || !existsSync(explicit))) {
+  if (valueFlagMatches(args, "--contract").length && (!explicit || explicit.startsWith("--") || !existsSync(explicit))) {
     throw new Error("--contract requires the path to an existing contract file");
   }
   return explicit ?? ["kiku.contract.ts", "kiku.contract.json"]
@@ -142,7 +155,7 @@ function findContractFile(args: readonly string[], cwd: string): string | undefi
 
 function findThemeCss(args: readonly string[], cwd: string, target?: string): string | undefined {
   const explicit = getFlag(args, "--theme");
-  if (hasFlag(args, "--theme")) {
+  if (valueFlagMatches(args, "--theme").length) {
     if (!explicit || explicit.startsWith("--")) throw new Error("--theme requires a CSS file path");
     return explicit;
   }
@@ -192,10 +205,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "Commands:",
         "  kiku init [dir] [--preset minimal|editorial|industrial]  Scaffold a project contract",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif]  Check source",
-        "  kiku verify <url> [--routes /,/settings] [--budget <ms>] [--report-html path]  Probe live UI states",
+        "  kiku verify <url> [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--report-html path]  Probe live UI states",
         "  kiku audit [target] --url <url> [--include-tests] [--report-html path]  Run static and live checks together",
         "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties] [--audit]  Emit contract CSS or audit native candidates",
-        "    compile --backend kiku-native --compare-css baseline.css (--compare-url url | --compare-html file) [--viewports 375x812,1280x800]",
+        "    compile --backend kiku-native --compare-css baseline.css (--compare-url url | --compare-html file) [--viewports 375x812,1280x800] [--browser chromium|firefox|webkit] [--compare-report-html path]",
         "  kiku typegen [target] [--out path] [--no-jsx]  Generate TypeScript declarations",
         "  kiku context [target] [--format compact|agents|claude|cursor|copilot]  Print contract context",
         "  kiku mcp  Start the JSON-RPC stdio MCP server",
@@ -233,8 +246,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const force = hasFlag(rest, "--force");
 
       let aiTarget: AiRulesTarget | "all" | undefined;
-      if (hasFlag(rest, "--ai")) {
-        const nextAfterAi = getFlag(rest, "--ai");
+      const nextAfterAi = getFlag(rest, "--ai");
+      if (hasFlag(rest, "--ai") || (nextAfterAi && rest.includes(`--ai=${nextAfterAi}`) && AI_RULE_TARGETS.has(nextAfterAi))) {
         if (nextAfterAi && AI_RULE_TARGETS.has(nextAfterAi)) {
           aiTarget = nextAfterAi as AiRulesTarget | "all";
         } else {
@@ -734,19 +747,22 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       if (audit && (backend !== "kiku-native" || watchMode)) {
         throw new Error("compile --audit requires --backend kiku-native and cannot be used with --watch");
       }
-      const compareFlags = ["--compare-css", "--compare-url", "--compare-html"] as const;
-      const compare = compareFlags.some(flag => hasFlag(rest, flag));
+      const compareFlags = ["--compare-css", "--compare-url", "--compare-html", "--compare-report-html"] as const;
+      const compare = compareFlags.some(flag => valueFlagMatches(rest, flag).length > 0);
+      const browser = getBrowserFlag(rest);
+      if (valueFlagMatches(rest, "--compare-report-html").length && !valueFlagMatches(rest, "--compare-css").length) {
+        throw new Error("compile --compare-report-html requires --compare-css");
+      }
       const compareArg = (flag: string) => {
-        if (!compare || !hasFlag(rest, flag)) return undefined;
-        const prefix = `${flag}=`;
-        const matches = rest.filter((a) => a === flag || a.startsWith(prefix));
+        const matches = valueFlagMatches(rest, flag);
+        if (!compare || matches.length === 0) return undefined;
         const value = getFlag(rest, flag);
-        if (!value || value.startsWith("--") || matches.length !== 1) {
+        if (!value?.trim() || value.startsWith("--") || matches.length !== 1) {
           throw new Error(`compile ${flag} requires one value`);
         }
         return value;
       };
-      const [baselinePath, compareUrl, compareHtml] = compareFlags.map(compareArg);
+      const [baselinePath, compareUrl, compareHtml, compareReportHtml] = compareFlags.map(compareArg);
       const compareViewports = compareArg("--viewports");
       compareArg("--out");
       if (compare && (!baselinePath || (compareUrl === undefined) === (compareHtml === undefined) ||
@@ -818,6 +834,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const parity = baselinePath === undefined ? undefined : await compareCssParity({
         baselineCss: readFileSync(resolve(baselinePath), "utf8"),
         candidateCss: emitted.css,
+        browser,
         viewports: compareViewports?.split(",").map(value => value.trim()),
         ...(compareUrl !== undefined ? { url: compareUrl } : { html: readFileSync(resolve(compareHtml!), "utf8") }),
       });
@@ -828,6 +845,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
 
       if (parity) {
+        if (compareReportHtml) {
+          const path = resolve(compareReportHtml);
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, generateParityReportHtml(parity));
+        }
         console.log(JSON.stringify({ nativeReadiness: analyzeNativeReadiness(candidates, contract), parity }, null, 2));
         return parity.mismatchedProperties === 0 ? 0 : 1;
       }
@@ -916,10 +938,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "verify") {
+      const browser = getBrowserFlag(rest);
       let timeoutBudgetMs: number | undefined;
       for (const flag of ["--budget", "--timeout-budget-ms"]) {
-        const inlineArg = rest.find((a) => a.startsWith(`${flag}=`));
-        if (!hasFlag(rest, flag) && inlineArg === undefined) continue;
+        if (!valueFlagMatches(rest, flag).length) continue;
+        const inlineArg = rest.find(arg => arg.startsWith(`${flag}=`));
         const raw = inlineArg !== undefined ? inlineArg.slice(flag.length + 1) : getFlag(rest, flag);
         const trimmed = raw?.trim() ?? "";
         const value = /^[1-9]\d*$/.test(trimmed) ? Number(trimmed) : Number.NaN;
@@ -946,7 +969,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const format = parseOutputFormat(rest);
 
       const { KikuOracleEngine } = await import("./oracle.ts");
-      const engine = new KikuOracleEngine();
+      const engine = new KikuOracleEngine({ browser });
       try {
         if (routesArg !== undefined) {
           const routes = routesArg
@@ -1036,8 +1059,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       let timeoutBudgetMs: number | undefined;
       for (const flag of ["--budget", "--timeout-budget-ms"]) {
-        const inlineArg = rest.find((a) => a.startsWith(`${flag}=`));
-        if (!hasFlag(rest, flag) && inlineArg === undefined) continue;
+        if (!valueFlagMatches(rest, flag).length) continue;
+        const inlineArg = rest.find(arg => arg.startsWith(`${flag}=`));
         const raw = inlineArg !== undefined ? inlineArg.slice(flag.length + 1) : getFlag(rest, flag);
         const trimmed = raw?.trim() ?? "";
         const value = /^[1-9]\d*$/.test(trimmed) ? Number(trimmed) : Number.NaN;

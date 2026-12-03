@@ -448,3 +448,19 @@ test("B1 regression: native class discovery stays linear on self-referencing wri
   expect(res.usedUtilities).toContain("text-sm");
   expect(res.usedUtilities).toContain("gap-4");
 });
+
+test("native class discovery bounds branching property paths from 12 self-writes", async () => {
+  const contract = await parseContractBoundary({});
+  const selfWrites = Array.from({ length: 12 }, (_, i) => `x = x.k${i + 1};`).join("\n");
+  const source = `
+    let x = { k12: "flex" };
+    ${selfWrites}
+    const other = { card: "grid" };
+    export const card = <div className={cn(x, other.card)} />;
+  `;
+  const start = performance.now();
+  const result = transformSource(source, "branching.tsx", contract, { discoverClassHelpers: true });
+  expect(performance.now() - start).toBeLessThan(100);
+  expect(result.usedUtilities).toContain("flex");
+  expect(result.usedUtilities).toContain("grid");
+});

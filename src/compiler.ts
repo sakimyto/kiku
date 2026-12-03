@@ -3010,11 +3010,13 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
 
   type Key = string | undefined; // undefined means any runtime key/index
   const MAX_PATH_DEPTH = 8;
+  const MAX_PATHS_PER_SYMBOL = 32;
   const visited = new Map<ts.Node, Set<string>>();
   const visitedSymbols = new Map<ts.Symbol, Set<string>>();
   const pathKey = (path: readonly Key[]) => path.map(k => (k === undefined ? "*" : JSON.stringify(k))).join(".");
   const writes: ts.BinaryExpression[] = [];
   let writesBySymbol: Map<ts.Symbol, ts.Expression[]> | undefined;
+  const pendingWrites: Array<() => void> = [];
   const sinks: (() => void)[] = [];
   const helperAliases = new Map<string, string>();
   const helper = (expr: ts.Expression): string | undefined => {
@@ -3106,7 +3108,9 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
       if (ref) {
         const key = pathKey(path);
         let seen = visitedSymbols.get(ref);
-        if (seen?.has(key)) return;
+        // Reserve one slot for a direct class sink, even after exploring property paths.
+        const limit = MAX_PATHS_PER_SYMBOL - (key !== "" && !seen?.has("") ? 1 : 0);
+        if (seen && (seen.has(key) || seen.size >= limit)) return;
         if (!seen) {
           seen = new Set();
           visitedSymbols.set(ref, seen);
@@ -3129,7 +3133,10 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
             }
           }
         }
-        for (const value of writesBySymbol.get(ref) ?? []) collect(value, path);
+        const values = writesBySymbol.get(ref);
+        if (values) pendingWrites.push(() => {
+          for (const value of values) collect(value, path);
+        });
       }
     } else if (ts.isStringLiteralLike(expr) && !path.length) {
       add(expr.text);
@@ -3334,6 +3341,8 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
 
   visit(sf);
   for (const sink of sinks) sink();
+  // Follow shallow writes first so recursive paths cannot spend the entire budget.
+  for (const followWrite of pendingWrites) followWrite();
 }
 
 export function collectNativeModuleFiles(dir: string): string[] {

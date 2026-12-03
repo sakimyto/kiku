@@ -6,6 +6,7 @@ import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { catalog } from "../design-system/patterns.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
+import { runStaticCheck } from "../src/static-check.ts";
 
 const root = join(import.meta.dir, "../design-system");
 const built = (name: string) => readFileSync(join(root, "starter", name), "utf8");
@@ -58,9 +59,9 @@ async function withPage(options: BrowserContextOptions, run: (page: Page) => Pro
 
 describe("Kiku Reference compiled starter", () => {
   test("catalog matches the two layers of real markup and preserves token-only HTML/CSS", () => {
-    expect(catalog()).toHaveLength(64);
-    expect(catalog("zero-js")).toHaveLength(42);
-    expect(catalog("js-extension")).toHaveLength(22);
+    expect(catalog()).toHaveLength(80);
+    expect(catalog("zero-js")).toHaveLength(50);
+    expect(catalog("js-extension")).toHaveLength(30);
     const ids = catalog().map((entry) => entry.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const { id, snippet } of catalog()) {
@@ -69,6 +70,7 @@ describe("Kiku Reference compiled starter", () => {
     }
     expect(html).not.toMatch(/<[a-z][^<>]*\s(?:style|data-kiku-ignore|data-allow-overflow)(?:\s*=|[\s>])/i);
     for (const source of [html, built("kiku.css"), ...["patterns.ts", "reference.css"].map((name) => readFileSync(join(root, name), "utf8"))]) {
+      expect(source).not.toMatch(/<[a-z][^<>]*\sstyle\s*=/i);
       expect(source).not.toMatch(/#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8})\b/i);
     }
   });
@@ -317,12 +319,15 @@ describe("Kiku Reference compiled starter", () => {
       expect(await page.locator("html").getAttribute("data-theme")).toBe("dark");
     }), 15_000);
 
-  test("all 22 new patterns have passing contrast pairs in both themes", () => {
+  test("all 38 added patterns have passing contrast pairs in both themes", () => {
     const ids = [
       "native-select", "date-time-input", "color-swatch-picker", "star-rating", "meter-gauge", "split-button",
       "hover-card", "bottom-sheet", "tree-view", "timeline", "kpi-stat-card", "empty-state", "banner-strip", "bento-grid",
       "otp-pin-input", "tag-input", "multi-select-chips", "resizable-split-pane", "context-menu", "inline-edit",
       "file-dropzone", "stepper-wizard",
+      "kbd-shortcut", "description-list", "diff-view", "status-dot", "sticky-action-bar", "aspect-media-card",
+      "floating-label-input", "masonry-columns", "data-table-filter", "confirm-dialog", "date-range-presets",
+      "password-toggle", "character-counter", "hotkey-help-dialog", "tree-keyboard", "master-detail-list",
     ];
     const rows = auditContrast();
     expect(new Set(rows.map((row) => JSON.stringify(row))).size).toBe(rows.length);
@@ -468,7 +473,7 @@ describe("Kiku Reference compiled starter", () => {
 
   test("paragraphs remain within 75ch even in a wide layout with a DejaVu Sans font stack", () =>
     withPage({ javaScriptEnabled: false, viewport: { width: 1920, height: 1080 } }, async (page) => {
-      const overlong = await page.locator(".k-specimen p").evaluateAll((paragraphs) => {
+      const overlong = await page.locator(".pattern-shell p").evaluateAll((paragraphs) => {
         const stack = document.querySelector<HTMLElement>(".pattern-shell")!;
         stack.style.fontFamily = '"DejaVu Sans", Arial, sans-serif';
         const probe = document.createElement("span");
@@ -700,6 +705,352 @@ describe("Kiku Reference compiled starter", () => {
       const status = wizard.getByRole("status");
       expect(await status.textContent()).toBe("Setup complete.");
       expect(await focused(status)).toBe(true);
+    }));
+
+  test("the built starter has no static errors and all required native state classes", async () => {
+    const contract = await parseContractBoundary({ contractPath: join(root, "kiku.contract.ts") });
+    const result = runStaticCheck({
+      contract, files: [join(root, "starter/patterns.html")], cwd: join(root, ".."), enforcePolicy: true,
+    });
+    expect(result.filesScanned).toBe(1);
+    expect(result.diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
+    for (const [tag] of html.matchAll(/<(?:input|select|textarea)\b[^<>]*>/g)) {
+      expect(tag.match(/class="([^"]*)"/)?.[1]?.split(/\s+/)).toEqual(expect.arrayContaining([
+        "focus-visible:outline-2", "disabled:border-dashed", "invalid:border-border-danger",
+      ]));
+    }
+    for (const [tag] of html.matchAll(/<button\b[^<>]*\spopovertarget="[^"]+"[^<>]*>/g)) {
+      expect(tag.match(/class="([^"]*)"/)?.[1]?.split(/\s+/)).toContain("aria-expanded:underline");
+    }
+  });
+
+  test("shortcut chords, metadata, a diff and shaped statuses render without scripts", () =>
+    withPage({ javaScriptEnabled: false }, async (page) => {
+      const shortcuts = specimen(page, "kbd-shortcut");
+      expect(await shortcuts.locator("kbd > kbd:visible").allTextContents()).toEqual(["Cmd", "K", "Shift", "Tab"]);
+      expect(await shortcuts.getByText("Cmd + K").isVisible()).toBe(true);
+
+      const metadata = specimen(page, "description-list").locator("dl");
+      expect(await metadata.locator("dt + dd").allTextContents()).toEqual(["Production", "2026-12", "Tokyo"]);
+      const [term, value] = await Promise.all([metadata.locator("dt").first().boundingBox(), metadata.locator("dd").first().boundingBox()]);
+      expect(value!.x).toBeGreaterThan(term!.x);
+      expect(value!.y).toBe(term!.y);
+
+      const diff = specimen(page, "diff-view");
+      const removed = diff.locator("del:visible");
+      const added = diff.locator("ins:visible");
+      expect(await removed.textContent()).toBe("- retries: 1");
+      expect(await added.textContent()).toBe("+ retries: 3");
+      const background = (node: Element) => getComputedStyle(node).backgroundColor;
+      expect(await removed.evaluate(background)).not.toBe(await added.evaluate(background));
+
+      const states = specimen(page, "status-dot");
+      expect(await states.getByRole("listitem").count()).toBe(4);
+      for (const label of ["Online", "Degraded", "Offline", "Maintenance"]) {
+        expect(await states.getByText(label).isVisible()).toBe(true);
+      }
+      const shapes = await states.locator('li > [aria-hidden="true"]').allTextContents();
+      expect(new Set(shapes).size).toBe(4);
+    }));
+
+  test("sticky actions stay visible inside a keyboard-scrollable form and Discard resets the field without scripts", () =>
+    withPage({ javaScriptEnabled: false }, async (page) => {
+      const settings = specimen(page, "sticky-action-bar").getByRole("form", { name: "Workspace settings" });
+      const save = settings.getByRole("button", { name: "Save settings" });
+      const name = settings.getByRole("textbox", { name: "Workspace name" });
+      await settings.scrollIntoViewIfNeeded();
+      await settings.focus();
+      const before = await save.boundingBox();
+      expect(await focused(settings)).toBe(true);
+      const scrollTop = () => settings.evaluate((node) => node.scrollTop);
+      expect(await scrollTop()).toBe(0);
+      await page.keyboard.press("PageDown");
+      const deadline = performance.now() + 1500;
+      let offset = await scrollTop();
+      while (offset === 0 && performance.now() < deadline) {
+        await Bun.sleep(25);
+        offset = await scrollTop();
+      }
+      expect(offset).toBeGreaterThan(0);
+      const after = await save.boundingBox();
+      const scrollport = await settings.boundingBox();
+      expect(Math.abs(after!.y - before!.y)).toBeLessThan(2);
+      expect(after!.y + after!.height).toBeLessThanOrEqual(scrollport!.y + scrollport!.height);
+      await name.fill("Mint");
+      await settings.getByRole("button", { name: "Discard" }).press("Enter");
+      expect(await name.inputValue()).toBe("Kiku");
+      await name.fill("Mint");
+      await Promise.all([
+        page.waitForURL((url) => url.searchParams.get("workspace") === "Mint" && url.hash === "#example-sticky-action-bar"),
+        save.press("Enter"),
+      ]);
+    }));
+
+  test("aspect-ratio artwork and responsive masonry fit mobile and desktop without scripts", () =>
+    withPage({ javaScriptEnabled: false, viewport: { width: 375, height: 812 } }, async (page) => {
+      const media = specimen(page, "aspect-media-card");
+      const artwork = media.getByRole("img", { name: "Sun above hills" });
+      const verifyArtwork = async () => {
+        const box = (await artwork.boundingBox())!;
+        expect(box.width / box.height).toBeCloseTo(16 / 9, 2);
+        expect(await media.locator("figcaption").textContent()).toBe("Morning over the hills");
+        return box.width;
+      };
+      const cards = specimen(page, "masonry-columns").getByRole("article");
+      const columns = () => cards.evaluateAll((nodes) => new Set(nodes.map((card) => Math.round(card.getBoundingClientRect().x))).size);
+      const narrow = await verifyArtwork();
+      expect(await cards.count()).toBe(6);
+      expect(await columns()).toBe(1);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      expect(await verifyArtwork()).toBeGreaterThan(narrow);
+      expect(await columns()).toBe(3);
+      expect(await cards.evaluateAll((nodes) => nodes.every((card) => getComputedStyle(card).breakInside === "avoid"))).toBe(true);
+    }));
+
+  test("floating label responds to focus and retains its elevated position only with a value, without scripts", () =>
+    withPage({ javaScriptEnabled: false }, async (page) => {
+      const widget = specimen(page, "floating-label-input");
+      const input = widget.getByRole("textbox", { name: "Project display name" });
+      await input.scrollIntoViewIfNeeded();
+      const labelOffset = async () => (await widget.locator("label").boundingBox())!.y - (await input.boundingBox())!.y;
+      const resting = await labelOffset();
+      await widget.getByText("Project display name").click();
+      expect(await focused(input)).toBe(true);
+      const elevated = await labelOffset();
+      expect(elevated).toBeLessThan(resting);
+      await input.pressSequentially("Kiku");
+      await input.press("Tab");
+      expect(await labelOffset()).toBeCloseTo(elevated, 1);
+      await input.fill("");
+      await input.press("Tab");
+      expect(await labelOffset()).toBeCloseTo(resting, 1);
+    }));
+
+  test("data table combines keyboard search with a status filter and announces the empty state", () =>
+    withPage({}, async (page) => {
+      const widget = specimen(page, "data-table-filter");
+      const search = widget.getByRole("searchbox", { name: "Search services" });
+      const status = widget.getByRole("status");
+      await search.pressSequentially("kiku");
+      expect(await status.textContent()).toBe("2 services");
+      expect(await widget.getByRole("rowheader").allTextContents()).toEqual(["Kiku Search", "Kiku Sync"]);
+      await search.press("Tab");
+      const select = widget.getByRole("combobox", { name: "Service status" });
+      expect(await focused(select)).toBe(true);
+      await select.selectOption("Degraded");
+      expect(await status.textContent()).toBe("1 service");
+      expect(await widget.getByRole("rowheader").allTextContents()).toEqual(["Kiku Sync"]);
+      await search.fill("mint");
+      expect(await status.textContent()).toBe("0 services");
+      expect(await widget.getByRole("cell", { name: "No services match." }).isVisible()).toBe(true);
+      await select.selectOption("");
+      expect(await widget.getByRole("rowheader").allTextContents()).toEqual(["Mint API"]);
+    }));
+
+  test("destructive confirmation requires the exact phrase, resets on Escape and restores focus", () =>
+    withPage({}, async (page) => {
+      const widget = specimen(page, "confirm-dialog");
+      const trigger = widget.getByRole("button", { name: "Delete workspace" });
+      const dialog = widget.getByRole("dialog", { name: "Confirm workspace deletion" });
+      await trigger.click();
+      const cancel = dialog.getByRole("button", { name: "Cancel deletion" });
+      expect(await focused(cancel)).toBe(true);
+      const field = dialog.getByRole("textbox", { name: "Confirmation phrase" });
+      const confirm = dialog.getByRole("button", { name: "Confirm deletion" });
+      await field.pressSequentially("delete");
+      expect(await confirm.isDisabled()).toBe(true);
+      await field.press("Enter");
+      expect(await dialog.isVisible()).toBe(true);
+      await field.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      expect(await focused(trigger)).toBe(true);
+      await trigger.press("Enter");
+      expect(await field.inputValue()).toBe("");
+      await field.fill("DELETE");
+      expect(await confirm.isEnabled()).toBe(true);
+      await field.fill("DELETE ");
+      expect(await confirm.isDisabled()).toBe(true);
+      await field.fill("DELETE");
+      await confirm.press("Space");
+      await dialog.waitFor({ state: "hidden" });
+      await widget.getByText("Deletion confirmed in this example.").waitFor();
+      expect(await focused(trigger)).toBe(true);
+    }));
+
+  test("date presets use the local calendar and manual dates constrain one another", () =>
+    withPage({ timezoneId: "Asia/Tokyo" }, async (page) => {
+      await page.clock.setFixedTime(new Date("2026-04-03T22:00:00Z"));
+      const widget = specimen(page, "date-range-presets");
+      const start = widget.getByLabel("Start date");
+      const end = widget.getByLabel("End date");
+      const status = widget.getByRole("status");
+      for (const [name, first, last] of [
+        ["Last 7 days", "2026-03-29", "2026-04-04"],
+        ["Last 30 days", "2026-03-06", "2026-04-04"],
+        ["Quarter", "2026-04-01", "2026-06-30"],
+      ] as const) {
+        const preset = widget.getByRole("button", { name, exact: true });
+        await preset.press("Enter");
+        expect(await focused(preset)).toBe(true);
+        expect(await start.inputValue()).toBe(first);
+        expect(await end.inputValue()).toBe(last);
+        expect(await start.getAttribute("max")).toBe(last);
+        expect(await end.getAttribute("min")).toBe(first);
+        expect(await status.textContent()).toBe(`${first} to ${last}`);
+      }
+      await end.fill("2026-03-31");
+      expect(await end.evaluate((input: HTMLInputElement) => input.validity.rangeUnderflow)).toBe(true);
+      expect(await status.textContent()).toBe("Start date must be on or before end date.");
+      await start.fill("2026-03-30");
+      expect(await end.evaluate((input: HTMLInputElement) => input.validity.valid)).toBe(true);
+      expect(await status.textContent()).toBe("2026-03-30 to 2026-03-31");
+      await start.fill("");
+      expect(await end.getAttribute("min")).toBe("");
+      expect(await status.textContent()).toBe("Choose a start and end date.");
+    }));
+
+  test("password visibility preserves the value and the toggle retains keyboard focus", () =>
+    withPage({}, async (page) => {
+      const widget = specimen(page, "password-toggle");
+      const input = widget.getByLabel("Workspace password");
+      const toggle = widget.getByRole("button", { name: "Show password" });
+      await input.fill("demo-password");
+      await input.press("Tab");
+      expect(await focused(toggle)).toBe(true);
+      await page.keyboard.press("Space");
+      expect(await input.getAttribute("type")).toBe("text");
+      expect(await toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(await focused(toggle)).toBe(true);
+      await toggle.click();
+      expect(await input.getAttribute("type")).toBe("password");
+      expect(await input.inputValue()).toBe("demo-password");
+      expect(await toggle.getAttribute("aria-pressed")).toBe("false");
+    }));
+
+  test("character counter updates politely, warns at 20 remaining and respects maxlength during typing", () =>
+    withPage({}, async (page) => {
+      const widget = specimen(page, "character-counter");
+      const input = widget.getByRole("textbox", { name: "Release summary" });
+      const status = widget.locator('[aria-live="polite"]');
+      const background = () => status.evaluate((node) => getComputedStyle(node).backgroundColor);
+      const normal = await background();
+      expect(await status.textContent()).toBe("140 characters remaining");
+      await input.fill("x".repeat(119));
+      expect(await background()).toBe(normal);
+      await input.press("End");
+      await input.pressSequentially("y");
+      expect(await status.textContent()).toBe("20 characters remaining");
+      expect(await background()).not.toBe(normal);
+      await input.pressSequentially("z".repeat(21));
+      expect((await input.inputValue()).length).toBe(140);
+      expect(await status.textContent()).toBe("0 characters remaining");
+      expect(await focused(input)).toBe(true);
+      await input.fill("");
+      expect(await background()).toBe(normal);
+    }));
+
+  test("question mark opens keyboard help outside editable controls and Escape restores the invoker", () =>
+    withPage({}, async (page) => {
+      const help = specimen(page, "hotkey-help-dialog");
+      const dialog = help.getByRole("dialog", { name: "Keyboard shortcuts" });
+      const search = specimen(page, "data-table-filter").getByRole("searchbox");
+      const summary = specimen(page, "character-counter").getByRole("textbox");
+      const select = specimen(page, "data-table-filter").getByRole("combobox");
+      const editable = page.locator("[data-test-editable]");
+      await page.evaluate(() => {
+        const field = document.createElement("div");
+        field.contentEditable = "true";
+        field.setAttribute("data-test-editable", "");
+        document.querySelector("#example-hotkey-help-dialog")!.append(field);
+      });
+      for (const field of [search, summary, select, editable]) {
+        await field.press("?");
+        expect(await dialog.isVisible()).toBe(false);
+        expect(await focused(field)).toBe(true);
+      }
+      expect(await search.inputValue()).toBe("?");
+      expect(await summary.inputValue()).toBe("?");
+      expect(await editable.textContent()).toBe("?");
+      const otherButton = specimen(page, "password-toggle").getByRole("button");
+      await otherButton.press("?");
+      expect(await dialog.isVisible()).toBe(true);
+      expect(await focused(dialog.getByRole("button", { name: "Close shortcut help" }))).toBe(true);
+      await page.keyboard.press("Escape");
+      expect(await dialog.isVisible()).toBe(false);
+      expect(await focused(otherButton)).toBe(true);
+      const trigger = help.getByRole("button", { name: "Open shortcut help" });
+      await trigger.click();
+      await dialog.getByRole("button", { name: "Close shortcut help" }).click();
+      expect(await dialog.isVisible()).toBe(false);
+      expect(await focused(trigger)).toBe(true);
+    }));
+
+  test("tree uses visible items for roving focus, supports nested arrows and selects by keyboard and pointer", () =>
+    withPage({}, async (page) => {
+      const widget = specimen(page, "tree-keyboard");
+      const tree = widget.getByRole("tree", { name: "Workspace folders" });
+      const projects = tree.getByRole("treeitem", { name: "Projects" });
+      const kiku = tree.getByRole("treeitem", { name: "Kiku" });
+      const mint = tree.getByRole("treeitem", { name: "Mint" });
+      const archive = tree.getByRole("treeitem", { name: "Archive" });
+      await projects.press("ArrowDown");
+      expect(await focused(archive)).toBe(true);
+      await page.keyboard.press("Home");
+      expect(await focused(projects)).toBe(true);
+      await page.keyboard.press("ArrowRight");
+      expect(await projects.getAttribute("aria-expanded")).toBe("true");
+      expect(await focused(projects)).toBe(true);
+      await page.keyboard.press("ArrowRight");
+      expect(await focused(kiku)).toBe(true);
+      await page.keyboard.press("ArrowDown");
+      expect(await focused(mint)).toBe(true);
+      await page.keyboard.press("Space");
+      expect(await mint.getAttribute("aria-selected")).toBe("true");
+      expect(await widget.getByRole("status").textContent()).toBe("Selected: Mint");
+      await page.keyboard.press("ArrowLeft");
+      expect(await focused(projects)).toBe(true);
+      await page.keyboard.press("ArrowLeft");
+      expect(await projects.getAttribute("aria-expanded")).toBe("false");
+      expect(await mint.count()).toBe(0);
+      await page.keyboard.press("End");
+      await page.keyboard.press("Enter");
+      expect(await focused(archive)).toBe(true);
+      expect(await archive.getAttribute("aria-selected")).toBe("true");
+      expect(await tree.locator('[tabindex="0"]').count()).toBe(1);
+      await page.keyboard.press("ArrowUp");
+      expect(await focused(projects)).toBe(true);
+      await projects.getByText("Projects", { exact: true }).click();
+      expect(await projects.getAttribute("aria-expanded")).toBe("true");
+      expect(await projects.getAttribute("aria-selected")).toBe("true");
+      expect(await archive.getAttribute("aria-selected")).toBe("false");
+    }));
+
+  test("master-detail roves focus independently of selection and announces the active detail heading", () =>
+    withPage({}, async (page) => {
+      const widget = specimen(page, "master-detail-list");
+      const overview = widget.getByRole("button", { name: "Overview" });
+      const review = widget.getByRole("button", { name: "Review" });
+      const schedule = widget.getByRole("button", { name: "Schedule" });
+      const heading = widget.locator('h4[aria-live="polite"]');
+      await overview.press("End");
+      expect(await focused(schedule)).toBe(true);
+      expect(await overview.getAttribute("aria-current")).toBe("true");
+      expect(await heading.textContent()).toBe("Overview");
+      await page.keyboard.press("Space");
+      expect(await schedule.getAttribute("aria-current")).toBe("true");
+      expect(await overview.getAttribute("aria-current")).toBeNull();
+      expect(await heading.textContent()).toBe("Schedule");
+      expect(await widget.getByText("Publish on Friday.").isVisible()).toBe(true);
+      expect(await focused(schedule)).toBe(true);
+      await page.keyboard.press("ArrowUp");
+      expect(await focused(review)).toBe(true);
+      await page.keyboard.press("Home");
+      await page.keyboard.press("ArrowDown");
+      expect(await focused(review)).toBe(true);
+      await review.click();
+      expect(await review.getAttribute("aria-current")).toBe("true");
+      expect(await heading.textContent()).toBe("Review");
+      expect(await widget.locator('button[tabindex="0"]').count()).toBe(1);
     }));
 
   for (const theme of ["light", "dark"] as const) {

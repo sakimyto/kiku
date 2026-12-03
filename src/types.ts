@@ -11,6 +11,7 @@ export type LayerName = Brand<string, "LayerName">;
 export type MotionTokenId = Brand<string, "MotionTokenId">;
 
 export type ThemeSwitchStrategy = "media" | "class" | "data-theme";
+export type BrowserEngine = "chromium" | "firefox" | "webkit";
 
 export interface RgbaColor {
   readonly r: number; // 0..255

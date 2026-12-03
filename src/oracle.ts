@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Browser, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import {
   VIOLATION_TO_INVARIANT,
   type AestheticsContract,
+  type BrowserEngine,
   type CompiledContract,
   type KikuManifest,
   type KikuOracleReport,
@@ -167,6 +168,7 @@ function findRestoredWidget(original: DiscoveredWidgetDto, widgets: DiscoveredWi
 
 export interface VerifyOptions {
   readonly url: string;
+  readonly browser?: BrowserEngine;
   readonly viewports?: readonly string[];
   readonly mode?: "route" | "component";
   readonly manifestPath?: string;
@@ -187,77 +189,42 @@ const DEFAULT_AESTHETICS: AestheticsContract = {
   maxProseLineWidthCh: 75,
 };
 
-function findCachedChromiumExecutable(): string | undefined {
-  const customDir = process.env["PLAYWRIGHT_BROWSERS_PATH"];
-  const defaultCacheDir =
-    process.platform === "darwin"
-      ? join(homedir(), "Library", "Caches", "ms-playwright")
-      : process.platform === "win32"
-        ? join(process.env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local"), "ms-playwright")
-        : join(homedir(), ".cache", "ms-playwright");
-  const cacheDir = customDir || defaultCacheDir;
-
-  if (existsSync(cacheDir)) {
-    const entries = readdirSync(cacheDir).sort().reverse();
-    const headlessRelPaths =
-      process.platform === "darwin"
-        ? [
-            ["chrome-headless-shell-mac-arm64", "chrome-headless-shell"],
-            ["chrome-headless-shell-mac-x64", "chrome-headless-shell"],
-          ]
-        : process.platform === "win32"
-          ? [["chrome-headless-shell-win64", "chrome-headless-shell.exe"]]
-          : [
-              ["chrome-headless-shell-linux64", "chrome-headless-shell"],
-              ["chrome-headless-shell-linux-arm64", "chrome-headless-shell"],
-            ];
-
+function findCachedExecutable(engine: BrowserEngine, cacheDir: string): string | undefined {
+  if (!existsSync(cacheDir)) return undefined;
+  const mac = process.platform === "darwin";
+  const windows = process.platform === "win32";
+  const arches = process.arch === "arm64" ? ["arm64", "x64"] : ["x64", "arm64"];
+  const chromeExe = "Google Chrome for Testing";
+  const paths: Array<[string, string[]]> =
+    engine === "firefox" ? [["firefox", [mac
+      ? join("firefox", "Nightly.app", "Contents", "MacOS", "firefox")
+      : join("firefox", windows ? "firefox.exe" : "firefox")]]]
+    : engine === "webkit" ? [["webkit", [windows ? "Playwright.exe" : "pw_run.sh"]]]
+    : [
+        ["chromium_headless_shell", mac
+          ? arches.map(arch => join(`chrome-headless-shell-mac-${arch}`, "chrome-headless-shell"))
+          : windows ? [join("chrome-headless-shell-win64", "chrome-headless-shell.exe")]
+          : arches.map(arch => join(arch === "x64" ? "chrome-headless-shell-linux64" : "chrome-headless-shell-linux-arm64", "chrome-headless-shell"))],
+        ["chromium", mac
+          ? arches.map(arch => join(`chrome-mac-${arch}`, `${chromeExe}.app`, "Contents", "MacOS", chromeExe))
+          : windows ? [join("chrome-win64", "chrome.exe"), join("chrome-win", "chrome.exe")]
+          : [...arches.map(arch => join(arch === "x64" ? "chrome-linux64" : "chrome-linux-arm64", "chrome")), join("chrome-linux", "chrome")]],
+      ];
+  const entries = readdirSync(cacheDir).sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  for (const [prefix, candidates] of paths) {
     for (const entry of entries) {
-      if (!entry.startsWith("chromium_headless_shell-")) continue;
-      for (const parts of headlessRelPaths) {
-        const candidate = join(cacheDir, entry, ...parts);
-        if (existsSync(candidate)) return candidate;
-      }
-    }
-
-    const fullRelPaths =
-      process.platform === "darwin"
-        ? [
-            [
-              "chrome-mac-arm64",
-              "Google Chrome for Testing.app",
-              "Contents",
-              "MacOS",
-              "Google Chrome for Testing",
-            ],
-            [
-              "chrome-mac-x64",
-              "Google Chrome for Testing.app",
-              "Contents",
-              "MacOS",
-              "Google Chrome for Testing",
-            ],
-          ]
-        : process.platform === "win32"
-          ? [["chrome-win", "chrome.exe"]]
-          : [["chrome-linux", "chrome"]];
-
-    for (const entry of entries) {
-      if (!entry.startsWith("chromium-")) continue;
-      for (const parts of fullRelPaths) {
-        const candidate = join(cacheDir, entry, ...parts);
+      if (!entry.startsWith(`${prefix}-`)) continue;
+      for (const filename of candidates) {
+        const candidate = join(cacheDir, entry, filename);
         if (existsSync(candidate)) return candidate;
       }
     }
   }
-
-  if (process.platform === "linux") {
-    for (const sysBin of ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"]) {
-      if (existsSync(sysBin)) return sysBin;
-    }
-  }
-
   return undefined;
+}
+
+function browserInstallError(engine: BrowserEngine, cause?: unknown): Error {
+  return new Error(`kiku could not find the Playwright ${engine} executable. Install it with: bunx playwright-core install ${engine}`, { cause });
 }
 
 function parseViewport(spec: string): { width: number; height: number; label: string } {
@@ -482,22 +449,56 @@ export class KikuOracleEngine {
   private lastViolationsById = new Map<string, OracleViolation>();
   private lastViolationIdsByUrl = new Map<string, string[]>();
 
-  async ensureBrowser(): Promise<Browser> {
-    if (this.browser && this.browser.isConnected()) return this.browser;
-    let chromium: typeof import("playwright-core").chromium;
+  private readonly defaultEngine: BrowserEngine;
+
+  constructor(options?: { browser?: BrowserEngine }) {
+    this.defaultEngine = options?.browser ?? "chromium";
+  }
+
+  async ensureBrowser(engine: BrowserEngine = this.defaultEngine): Promise<Browser> {
+    if (this.browser?.isConnected() && this.browser.browserType().name() === engine) return this.browser;
+    await this.close();
+
+    let playwright: typeof import("playwright-core");
     try {
-      ({ chromium } = await import("playwright-core"));
+      playwright = await import("playwright-core");
     } catch (err) {
       throw new Error(
         `kiku runtime oracle requires optional peer dependency "playwright-core". Install it with: npm i -D playwright-core (${err instanceof Error ? err.message : String(err)})`
       );
     }
-    const executablePath = findCachedChromiumExecutable();
-    this.browser = await chromium.launch({
-      headless: true,
-      executablePath,
-      args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
-    });
+    const browserType = playwright[engine];
+    const browsersPath = process.env["PLAYWRIGHT_BROWSERS_PATH"];
+    const customCache = browsersPath && browsersPath !== "0"
+      ? resolve(process.env["INIT_CWD"] || process.cwd(), browsersPath)
+      : undefined;
+    const defaultCache = process.platform === "darwin" ? join(homedir(), "Library", "Caches")
+      : process.platform === "win32" ? process.env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local")
+      : process.env["XDG_CACHE_HOME"] ?? join(homedir(), ".cache");
+    const cacheDir = customCache ?? join(defaultCache, "ms-playwright");
+    const defaultExecutable = browserType.executablePath();
+    const fromCache = relative(cacheDir, defaultExecutable);
+    const defaultInCache = fromCache !== ".." && !fromCache.startsWith(`..${sep}`) && !isAbsolute(fromCache);
+    // Prefer the pinned Firefox/WebKit revision when it is installed in the configured cache.
+    let executablePath = browsersPath !== "0" && !(engine !== "chromium" && defaultInCache && existsSync(defaultExecutable))
+      ? findCachedExecutable(engine, cacheDir)
+      : undefined;
+    if (!executablePath && customCache && !defaultInCache) throw browserInstallError(engine);
+    if (!executablePath && engine === "chromium" && process.platform === "linux" && !browsersPath && !existsSync(defaultExecutable)) {
+      executablePath = ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find(path => existsSync(path));
+    }
+    try {
+      this.browser = await browserType.launch({
+        headless: true,
+        executablePath,
+        ...(engine === "chromium" ? { args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"] } : {}),
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("Executable doesn't exist")) {
+        throw browserInstallError(engine, err);
+      }
+      throw err;
+    }
     return this.browser;
   }
 
@@ -555,7 +556,7 @@ export class KikuOracleEngine {
       }
     }
 
-    const browser = await this.ensureBrowser();
+    const browser = await this.ensureBrowser(options.browser);
     const probeStart = performance.now();
     const contextOptions = {
       storageState:
@@ -1893,7 +1894,7 @@ export class KikuOracleEngine {
     options?: Omit<VerifyOptions, "url">
   ): Promise<MultiRouteVerifyReport> {
     const start = performance.now();
-    await this.ensureBrowser();
+    await this.ensureBrowser(options?.browser);
     const list = routes.length > 0 ? routes : ["/"];
     const normalizedBase = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
     const entries: MultiRouteVerifyEntry[] = [];
@@ -2037,5 +2038,5 @@ declare global {
   }
 }
 
-export type { MultiRouteVerifyEntry, MultiRouteVerifyReport } from "./types.ts";
-export { compareCssParity, type CssParityDiff, type CssParityOptions, type CssParityReport } from "./parity.ts";
+export type { BrowserEngine, MultiRouteVerifyEntry, MultiRouteVerifyReport } from "./types.ts";
+export { compareCssParity, generateParityReportHtml, type CssParityDiff, type CssParityOptions, type CssParityReport } from "./parity.ts";

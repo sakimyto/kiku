@@ -31,9 +31,9 @@ The oracle probes recognized UI states and measures outcomes such as keyboard fo
 | --- | --- |
 | `init` | Scaffold a contract, with optional CI, MCP and AI rules. |
 | `check` | Check source and write the handoff manifest. Use `--include-tests` to scan tests too. |
-| `verify` | Probe a running page or route list. |
+| `verify` | Probe a running page or route list (`--browser chromium\|firefox\|webkit`). |
 | `audit` | Combine static findings with a live verification report. Supports `--include-tests`. |
-| `compile` | Emit contract CSS. Use `--out` to save it, `--scope` to isolate it, `--backend kiku-native --audit` to audit CLI-extracted candidate coverage without writing files, or `--compare-css <baseline.css> --compare-url <url>` to diff computed styles in Chromium. |
+| `compile` | Emit contract CSS. Use `--out` to save it, `--scope` to isolate it, `--backend kiku-native --audit` to audit CLI-extracted candidate coverage without writing files, or `--compare-css <baseline.css> --compare-url <url>` (with optional `--browser` and `--compare-report-html`) to diff computed styles including `::before`/`::after`. |
 | `typegen` | Generate TypeScript contract declarations. |
 | `context` | Print contract context for people and coding agents. |
 | `mcp` | Serve the kiku tools, compact contract, and offline verified component catalog (`kiku://components`) over JSON-RPC stdio. |
@@ -65,4 +65,4 @@ Tailwind v4 coexistence is the default. The `kiku-native` compiler backend is ex
 
 ## Reference system and site
 
-[Kiku Reference](design-system/) is the MIT, zero-Tailwind design system used on the official site: **64 verified components** (**42 Zero-JS native HTML/CSS** + **22 opt-in zero-dependency JS extensions**) and **858 audited light/dark contrast checks**. Open the [portable starter](design-system/starter/) without npm, query all 64 verified HTML snippets offline through `kiku mcp` (`kiku://components`), or fetch them at [`https://kiku.sakimyto.com/data/components.json`](https://kiku.sakimyto.com/data/components.json). Run `bun run site:build` to generate and check all English and Japanese routes in Chromium. The [build report](https://kiku.sakimyto.com/report/) describes what the probes cover.
+[Kiku Reference](design-system/) is the MIT, zero-Tailwind design system used on the official site: **80 verified components** (**50 Zero-JS native HTML/CSS** + **30 opt-in zero-dependency JS extensions**) and **1,142 audited light/dark contrast checks** (114 distinct theme/token pairs). Open the [portable starter](design-system/starter/) without npm, query all 80 verified HTML snippets offline through `kiku mcp` (`kiku://components`), or fetch them at [`https://kiku.sakimyto.com/data/components.json`](https://kiku.sakimyto.com/data/components.json). Run `bun run site:build` to generate and check all English and Japanese routes in Chromium. The [build report](https://kiku.sakimyto.com/report/) describes what the probes cover.

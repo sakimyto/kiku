@@ -62,6 +62,7 @@ for (const dialog of dialogOpeners.keys()) {
     (event.shiftKey ? focusable.at(-1) : focusable[0])?.focus();
   });
   dialog.addEventListener("close", () => {
+    if (dialog.open) return;
     if (!document.activeElement || document.activeElement === document.body || dialog.contains(document.activeElement)) {
       dialogOpeners.get(dialog)?.focus();
     }
@@ -794,4 +795,192 @@ for (const form of document.querySelectorAll("[data-stepper-wizard]")) {
       status.focus();
     }
   });
+}
+
+for (const widget of document.querySelectorAll("[data-table-filter]")) {
+  const search = widget.querySelector('input[type="search"]');
+  const filter = widget.querySelector("select");
+  const rows = [...widget.querySelectorAll("tbody tr[data-status]")];
+  const empty = widget.querySelector("[data-empty-row]");
+  const status = widget.querySelector('[role="status"]');
+  const update = () => {
+    const query = search.value.trim().toLowerCase();
+    let count = 0;
+    for (const row of rows) {
+      row.hidden = !row.cells[0].textContent.toLowerCase().includes(query)
+        || (filter.value !== "" && row.dataset.status !== filter.value);
+      if (!row.hidden) count++;
+    }
+    empty.hidden = count !== 0;
+    status.textContent = `${count} ${count === 1 ? "service" : "services"}`;
+  };
+  search.addEventListener("input", update);
+  filter.addEventListener("change", update);
+  update();
+}
+
+for (const widget of document.querySelectorAll("[data-confirm-dialog]")) {
+  const trigger = widget.querySelector('[aria-haspopup="dialog"]');
+  const dialog = widget.querySelector("dialog");
+  const form = dialog.querySelector("form");
+  const field = form.querySelector("input");
+  const confirm = form.querySelector('button[type="submit"]');
+  const status = widget.querySelector('[role="status"]');
+  const matches = () => field.value === form.dataset.confirmPhrase;
+  trigger.addEventListener("click", () => {
+    form.reset();
+    confirm.disabled = true;
+    status.textContent = "";
+  }, { capture: true });
+  field.addEventListener("input", () => { confirm.disabled = !matches(); });
+  form.addEventListener("submit", (event) => {
+    if (matches()) status.textContent = "Deletion confirmed in this example.";
+    else event.preventDefault();
+  });
+}
+
+const dateValue = (date) => [
+  date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0"),
+].join("-");
+
+for (const widget of document.querySelectorAll("[data-date-range]")) {
+  const start = widget.querySelector("[data-start-date]");
+  const end = widget.querySelector("[data-end-date]");
+  const status = widget.querySelector('[role="status"]');
+  const sync = () => {
+    start.max = end.value;
+    end.min = start.value;
+    status.textContent = !start.value || !end.value ? "Choose a start and end date."
+      : !start.validity.valid || !end.validity.valid ? "Start date must be on or before end date."
+      : `${start.value} to ${end.value}`;
+  };
+  widget.addEventListener("input", sync);
+  for (const button of widget.querySelectorAll("[data-date-preset]")) {
+    button.addEventListener("click", () => {
+      const today = new Date();
+      const year = today.getFullYear();
+      const month = today.getMonth();
+      const preset = button.dataset.datePreset;
+      const quarterStart = month - (month % 3);
+      start.value = dateValue(preset === "quarter"
+        ? new Date(year, quarterStart, 1)
+        : new Date(year, month, today.getDate() - Number(preset) + 1));
+      end.value = dateValue(preset === "quarter" ? new Date(year, quarterStart + 3, 0) : today);
+      sync();
+    });
+  }
+  sync();
+}
+
+for (const widget of document.querySelectorAll("[data-password-toggle]")) {
+  const field = widget.querySelector("input");
+  const toggle = widget.querySelector("button");
+  toggle.addEventListener("click", () => {
+    const show = field.type === "password";
+    const { selectionStart, selectionEnd, selectionDirection } = field;
+    field.type = show ? "text" : "password";
+    field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    toggle.setAttribute("aria-pressed", String(show));
+  });
+}
+
+for (const widget of document.querySelectorAll("[data-character-counter]")) {
+  const field = widget.querySelector("textarea");
+  const status = widget.querySelector("[aria-live]");
+  const count = () => {
+    const remaining = Math.max(0, field.maxLength - field.value.length);
+    status.textContent = `${remaining} ${remaining === 1 ? "character" : "characters"} remaining`;
+    status.toggleAttribute("data-near-limit", remaining <= 20);
+  };
+  field.addEventListener("input", count);
+  count();
+}
+
+const help = document.querySelector("[data-hotkey-help] dialog");
+if (help) {
+  document.addEventListener("keydown", (event) => {
+    const target = event.target;
+    if (event.key !== "?" || event.defaultPrevented || event.isComposing || event.repeat
+      || event.altKey || event.ctrlKey || event.metaKey
+      || (target instanceof HTMLElement && (target.matches("input, textarea, select") || target.isContentEditable))
+      || document.querySelector("dialog:modal")) return;
+    event.preventDefault();
+    dialogOpeners.set(help, document.activeElement);
+    help.showModal();
+  });
+}
+
+for (const tree of document.querySelectorAll("[data-keyboard-tree]")) {
+  const items = [...tree.querySelectorAll('[role="treeitem"]')];
+  const status = tree.parentElement.querySelector('[role="status"]');
+  const expand = (item, expanded) => {
+    item.setAttribute("aria-expanded", String(expanded));
+    item.querySelector(':scope > [role="group"]').hidden = !expanded;
+  };
+  const select = (item) => {
+    for (const choice of items) choice.setAttribute("aria-selected", String(choice === item));
+    status.textContent = `Selected: ${item.firstElementChild.textContent}`;
+  };
+  tree.addEventListener("focusin", (event) => {
+    if (!items.includes(event.target)) return;
+    for (const item of items) item.tabIndex = item === event.target ? 0 : -1;
+  });
+  tree.addEventListener("click", (event) => {
+    const label = event.target.closest('[role="treeitem"] > span');
+    if (!label) return;
+    const item = label.parentElement;
+    item.focus();
+    if (item.hasAttribute("aria-expanded")) expand(item, item.getAttribute("aria-expanded") === "false");
+    select(item);
+  });
+  tree.addEventListener("keydown", (event) => {
+    const item = event.target;
+    if (!items.includes(item)) return;
+    const visible = items.filter((candidate) => !candidate.closest("[hidden]"));
+    const index = visible.indexOf(item);
+    const expanded = item.getAttribute("aria-expanded");
+    let next;
+    switch (event.key) {
+      case "ArrowUp": next = visible[index - 1]; break;
+      case "ArrowDown": next = visible[index + 1]; break;
+      case "Home": next = visible[0]; break;
+      case "End": next = visible.at(-1); break;
+      case "ArrowRight":
+        if (expanded === "false") expand(item, true);
+        if (expanded === "true") next = item.querySelector('[role="treeitem"]');
+        break;
+      case "ArrowLeft":
+        if (expanded === "true") expand(item, false);
+        else next = item.parentElement.closest('[role="treeitem"]');
+        break;
+      case "Enter":
+      case " ": select(item); break;
+      default: return;
+    }
+    event.preventDefault();
+    next?.focus();
+  });
+}
+
+for (const widget of document.querySelectorAll("[data-master-detail]")) {
+  const items = [...widget.querySelectorAll("button[data-detail]")];
+  const heading = widget.querySelector("h4");
+  const body = widget.querySelector("p");
+  for (const [i, item] of items.entries()) {
+    item.addEventListener("focus", () => {
+      for (const choice of items) choice.tabIndex = choice === item ? 0 : -1;
+    });
+    item.addEventListener("click", () => {
+      for (const choice of items) choice.removeAttribute("aria-current");
+      item.setAttribute("aria-current", "true");
+      heading.textContent = item.textContent;
+      body.textContent = item.dataset.detail;
+    });
+    item.addEventListener("keydown", (event) => {
+      const index = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: items.length - 1 }[event.key];
+      if (index === undefined) return;
+      event.preventDefault();
+      items[index]?.focus();
+    });
+  }
 }

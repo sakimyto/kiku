@@ -266,7 +266,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         [t("Static CSS bug detection & live Chromium oracle", "コード検査 ＆ 実ブラウザ自動検証"), "100%", "bar-fill--100", t(`Shipped · 0 errors / 0 warnings on 14 routes + ${totalComponents}-widget starter (${data.contrast.length} contrast checks)`, `実装済み · 全 14 ページ＋${totalComponents} コンポーネント（${data.contrast.length} コントラスト検査）を Chromium 実測合格`)],
         [t("Zero-JS native HTML/CSS + Opt-in JS component catalog (HTTP + MCP)", "検証済みコンポーネントカタログ（Zero-JS ＋ JS 拡張 · HTTP ＆ MCP 配信）"), `${totalComponents} (${zeroJsCount} + ${jsExtCount})`, "bar-fill--100", t(`Shipped · ${zeroJsCount} verified with JS disabled + ${jsExtCount} zero-dep JS extensions served via /data/components.json & kiku mcp`, `実装済み · JS 無効で動く ${zeroJsCount} 種 ＋ 0 依存 JS 拡張 ${jsExtCount} 種を /data/components.json と kiku mcp でオフライン配信`)],
         [t("Single-command CLI candidate extraction & emission (kiku compile --audit)", "CLI 一発抽出＆出力率（kiku compile --audit）"), `${parity.cliTailwindPct}% (${parity.cliTailwindAfter}/${parity.cliTailwindTotal})`, "bar-fill--98", t(`Against Tailwind 4.3 recognized candidates on sakimyto.com ${parity.targetCommit} (up from ${parity.cliTailwindBeforePct}%; 100% direct compiler on 3a4bdf57)`, `sakimyto.com ${parity.targetCommit} の Tailwind 4.3 認識候補比（${parity.cliTailwindBeforePct}% から向上。直接入力は 3a4bdf57 で 100%）`)],
-        [t("Route-by-route computed-style parity diff (kiku compile --compare-css)", "ルート別 計算スタイル差分検証（kiku compile --compare-css）"), t("SHIPPED", "実装済み"), "bar-fill--100", t("Shipped in 0.1.0 · Chromium element-by-element computed-style diff against baseline Tailwind CSS", "0.1.0 実装済み · 既存 Tailwind CSS と kiku-native の計算済みスタイルを Chromium で要素単位比較")],
+        [t("Route-by-route computed-style parity diff & cross-engine oracle", "ルート別 計算スタイル差分 ＋ マルチブラウザ検証"), t("SHIPPED", "実装済み"), "bar-fill--100", t("Shipped in 0.1.0 · --browser chromium|firefox|webkit, ::before/::after diff, and --compare-report-html", "0.1.0 実装済み · --browser chromium|firefox|webkit・擬似要素差分・--compare-report-html 出力")],
       ] as const;
 
       const phases = [
@@ -274,8 +274,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           "Stage 1",
           t("IN 0.1.0", "0.1.0 実装済み"),
           true,
-          t("Static Check + Live Chromium Oracle", "静的検査 ＋ 実ブラウザ自動検証"),
-          t("Contract-free bug detection, WCAG contrast auditing, and zero-test Chromium state probing across desktop and mobile.", "契約なしの CSS バグ検出、WCAG コントラスト監査、PC/スマホ両幅でのテスト不要な状態自動検証。"),
+          t("Static Check + Cross-Engine Oracle", "静的検査 ＋ 3 エンジン自動検証"),
+          t("Contract-free bug detection, WCAG contrast auditing, and zero-test state probing via --browser chromium|firefox|webkit.", "契約なしの CSS バグ検出、WCAG コントラスト監査、--browser chromium|firefox|webkit によるテスト不要な状態自動検証。"),
         ],
         [
           "Stage 2",
@@ -288,15 +288,15 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           "Stage 3",
           t("IN 0.1.0", "0.1.0 実装済み"),
           true,
-          t("Route-by-Route Computed-Style Diff", "ルート別 計算スタイル差分検証"),
-          t("Compare baseline Tailwind CSS against kiku-native in Chromium via kiku compile --compare-css to verify computed-style parity before switching routes.", "kiku compile --compare-css で既存 Tailwind ビルドと kiku-native の計算済みスタイルを Chromium で比較し、ページ単位の移行根拠を取得できます。"),
+          t("Parity Diff + Pseudo-Elements + HTML Report", "計算スタイル差分 ＋ 擬似要素 ＋ 移行レポート"),
+          t("Compare baseline Tailwind CSS against kiku-native across elements and ::before/::after via --compare-css and export an escaped HTML report via --compare-report-html.", "kiku compile --compare-css で要素と ::before/::after の計算済みスタイルを比較し、--compare-report-html で移行判断用の HTML レポートを出力できます。"),
         ],
         [
           "v1.0",
           t("TARGET", "到達点"),
           false,
-          t("Cross-Engine Oracle & Zero-Config Migration", "マルチブラウザ検証 ＆ 完全移行基盤"),
-          t("Expand oracle verification beyond Chromium (WebKit/Firefox) and automate route-by-route production migration workflows.", "Chromium 以外（WebKit / Firefox）への実ブラウザ検証拡張と、本番アプリの安全な段階移行ワークフローを完成させます。"),
+          t("npm Publish & Guided Route Migration", "npm 正式公開 ＆ 自動段階移行"),
+          t("Publish @sakimyto/kiku to npm, run cross-engine CI matrices by default, and automate guided route-by-route Tailwind removal.", "npm 正式公開、CI での常時マルチブラウザ検証マトリクス、既存アプリ向けの対話的な段階移行ワークフローを完成させます。"),
         ],
       ] as const;
 
@@ -457,8 +457,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           p(t("Without a contract, check focuses on real source bugs instead of noisy style rules. It auto-discovers Tailwind v4 @theme tokens and skips test files by default. Pass --include-tests, --strict-policy, or --contract when needed.", "契約ファイルなしでも動き、まずは明らかな CSS バグだけに絞って報告します。Tailwind v4 の @theme を自動で読み込み、テストファイルは既定で除外します。必要なら --include-tests・--strict-policy・--contract を指定できます。")),
           pre("kiku check src --format json\nkiku check src --strict-policy --include-tests")),
         s(t("3. Live browser check (kiku verify)", "3. 実ブラウザ検査 (kiku verify)"),
-          p(t("Start your app first. Pass comma-separated paths in --routes and per-route milliseconds in --budget. Check partial and partialReasons if a heavy route hits the time budget; confirmed errors always take priority.", "アプリを起動した状態で実行します。--routes で対象ページ、--budget で 1 ページあたりの上限ミリ秒を指定できます。時間切れで回りきれなかった場合は partial と partialReasons に理由が出ます。")),
-          pre("kiku verify http://localhost:5173 --routes /,/settings --budget 5000 --report-html audit.html"),
+          p(t("Start your app first. Pass comma-separated paths in --routes, per-route milliseconds in --budget, and optionally --browser chromium|firefox|webkit. Check partial and partialReasons if a heavy route hits the time budget; confirmed errors always take priority.", "アプリを起動した状態で実行します。--routes で対象ページ、--budget で 1 ページあたりの上限ミリ秒、必要に応じて --browser chromium|firefox|webkit を指定できます。時間切れで回りきれなかった場合は partial と partialReasons に理由が出ます。")),
+          pre("kiku verify http://localhost:5173 --routes /,/settings --budget 5000 --browser chromium --report-html audit.html"),
           grid(t("Exit codes", "終了コード一覧"), [t("Code", "コード"), t("Meaning", "意味")], [
             [0, t("Clean pass", "問題なし（合格）")],
             [1, t("Confirmed error or route failed to open", "不具合を検出、またはページ表示に失敗")],
@@ -466,11 +466,11 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             [3, t("Timed out / incomplete, with no confirmed error", "確定エラーはないが検査が未完了")],
           ])),
         s(t("4. Coexist with Tailwind v4, audit candidates, or diff computed styles", "4. Tailwind v4 共存・候補監査・計算スタイル差分検証"),
-          p(t("Keep Tailwind v4 via @sakimyto/kiku/vite with a scoped root, run kiku compile --backend kiku-native --audit to inspect CLI-extracted candidate coverage (including local class variables, maps, and helper returns), or pass --compare-css with --compare-url / --compare-html to diff computed styles in Chromium.", "既存 Tailwind v4 は Vite プラグインの scope 指定で共存できます。--backend kiku-native --audit でファイルを書かずに CLI 抽出候補（ローカル変数・マップ・ヘルパー戻り値を含む）の出力可否を監査し、--compare-css と --compare-url / --compare-html で Chromium 上の計算済みスタイル差分も検証できます。")),
-          pre("import { kikuVitePlugin } from '@sakimyto/kiku/vite';\n// In vite.config.ts plugins:\nkikuVitePlugin({ backend: 'tailwind-v4', scope: '.kiku-pilot' })\n\n// Audit CLI-extracted native candidate coverage without writing files:\nkiku compile src --backend kiku-native --theme src/styles/app.css --audit\n\n// Diff computed styles against an existing Tailwind CSS build in Chromium:\nkiku compile src --backend kiku-native --theme src/styles/app.css \\\n  --compare-css dist/tailwind.css --compare-url http://localhost:5173/", "ts"),
+          p(t("Keep Tailwind v4 via @sakimyto/kiku/vite with a scoped root, run kiku compile --backend kiku-native --audit to inspect CLI-extracted candidate coverage (including local class variables, maps, and helper returns), or pass --compare-css with --compare-url / --compare-html (plus optional --browser and --compare-report-html) to diff computed styles including ::before/::after.", "既存 Tailwind v4 は Vite プラグインの scope 指定で共存できます。--backend kiku-native --audit でファイルを書かずに CLI 抽出候補（ローカル変数・マップ・ヘルパー戻り値を含む）の出力可否を監査し、--compare-css と --compare-url / --compare-html（さらに --browser・--compare-report-html）で ::before/::after を含む計算済みスタイル差分も検証できます。")),
+          pre("import { kikuVitePlugin } from '@sakimyto/kiku/vite';\n// In vite.config.ts plugins:\nkikuVitePlugin({ backend: 'tailwind-v4', scope: '.kiku-pilot' })\n\n// Audit CLI-extracted native candidate coverage without writing files:\nkiku compile src --backend kiku-native --theme src/styles/app.css --audit\n\n// Diff computed styles (including ::before/::after) and write an HTML migration report:\nkiku compile src --backend kiku-native --theme src/styles/app.css \\\n  --compare-css dist/tailwind.css --compare-url http://localhost:5173/ \\\n  --browser chromium --compare-report-html parity-report.html", "ts"),
           link("Kiku Reference", routePath("reference", lang))),
         s(t("5. Connect AI agents via MCP", "5. AI エージェントと MCP でつなぐ"),
-          p(t("Point your MCP client at the built CLI over stdio (stdout is reserved for JSON-RPC). Alongside kiku_verify, kiku_probe_widget, and kiku_inspect_violation, agents can read the offline verified component catalog via kiku://components, kiku://components/search/{query}, and kiku://components/item/{id}.", "MCP クライアントからビルド済み CLI を stdio 起動すると、検証ツール 3 種に加えて、オフラインの検証済み 64 コンポーネントカタログ（kiku://components・kiku://components/search/{query}・kiku://components/item/{id}）を直接取得できます。")),
+          p(t(`Point your MCP client at the built CLI over stdio (stdout is reserved for JSON-RPC). Alongside kiku_verify, kiku_probe_widget, and kiku_inspect_violation, agents can read all ${componentIndex.length} verified offline components via kiku://components, kiku://components/search/{query}, and kiku://components/item/{id}.`, `MCP クライアントからビルド済み CLI を stdio 起動すると、検証ツール 3 種に加えて、オフラインの検証済み ${componentIndex.length} コンポーネントカタログ（kiku://components・kiku://components/search/{query}・kiku://components/item/{id}）を直接取得できます。`)),
           pre(JSON.stringify({ mcpServers: { kiku: { command: "node", args: ["/path/to/kiku/dist/cli.js", "mcp"] } } }, null, 2), "json")));
 
     case "case":

@@ -1,11 +1,14 @@
 import type { Browser } from "playwright-core";
 import { KikuOracleEngine } from "./oracle.ts";
+import type { BrowserEngine } from "./types.ts";
 
 type CssParityPage = { url: string; html?: never } | { html: string; url?: never };
 
 export type CssParityOptions = CssParityPage & {
   baselineCss: string;
   candidateCss: string;
+  browser?: BrowserEngine;
+  includePseudoElements?: boolean;
   viewports?: readonly string[];
   properties?: readonly string[];
   /** Limit the details returned, without limiting any of the counters. */
@@ -21,6 +24,7 @@ export interface CssParityDiff {
 }
 
 export interface CssParityReport {
+  browser: BrowserEngine;
   parityPct: number;
   elementsChecked: number;
   /** Number of element/property comparisons, summed across viewports. */
@@ -82,6 +86,8 @@ async function takeSnapshot(
   source: CssParityPage,
   css: string,
   properties: string[],
+  includePseudoElements: boolean,
+  comparePseudoContent: boolean,
 ): Promise<Map<string, ElementSnapshot>> {
   // Each snapshot gets independent cookies, caches, local storage and stylesheets.
   const context = await browser.newContext({ viewport, bypassCSP: true, serviceWorkers: "block", reducedMotion: "reduce" });
@@ -104,7 +110,7 @@ async function takeSnapshot(
       content: "*, *::before, *::after { transition: none !important; transition-duration: 0s !important; animation: none !important; animation-duration: 0s !important; }",
     });
     if (css.trim()) await page.addStyleTag({ content: css });
-    return new Map(await page.evaluate(async (names): Promise<Array<[string, ElementSnapshot]>> => {
+    return new Map(await page.evaluate(async ({ names, includePseudoElements, comparePseudoContent }) => {
       await document.fonts.ready;
       const elements = [...document.querySelectorAll("*")].filter(el => !el.matches("head, head *, script, style, template, link, meta"));
       const idCounts = new Map<string, number>();
@@ -136,13 +142,24 @@ async function takeSnapshot(
           animation.pause();
         }
       }
-      return elements.map(el => {
+      const snapshots: Array<[string, ElementSnapshot]> = [];
+      for (const el of elements) {
         const computed = getComputedStyle(el);
         const visible = el.getClientRects().length > 0 &&
           el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-        return [selector(el), { visible, values: names.map(name => computed.getPropertyValue(name).trim()) }];
-      });
-    }, properties));
+        const label = selector(el);
+        snapshots.push([label, { visible, values: names.map(name => computed.getPropertyValue(name).trim()) }]);
+        if (!visible || !includePseudoElements) continue;
+        for (const pseudo of ["::before", "::after"]) {
+          const style = getComputedStyle(el, pseudo);
+          if (!style.content || style.content === "none" || style.content === "normal") continue;
+          const values = names.map(name => style.getPropertyValue(name).trim());
+          if (comparePseudoContent) values.push(style.content);
+          snapshots.push([label + pseudo, { visible: true, values }]);
+        }
+      }
+      return snapshots;
+    }, { names: properties, includePseudoElements, comparePseudoContent }));
   } finally {
     await context.close();
   }
@@ -169,16 +186,20 @@ export async function compareCssParity(options: CssParityOptions): Promise<CssPa
   const maxDiffs = options.maxDiffs ?? 100;
   if (!Number.isSafeInteger(maxDiffs) || maxDiffs < 0) throw new Error("CSS parity maxDiffs must be a non-negative integer");
 
-  const engine = new KikuOracleEngine();
+  const browserName = options.browser ?? "chromium";
+  const includePseudoElements = options.includePseudoElements ?? true;
+  const comparePseudoContent = includePseudoElements && options.properties === undefined;
+  const pseudoProperties = comparePseudoContent ? [...properties, "content"] : properties;
+  const engine = new KikuOracleEngine({ browser: browserName });
   const browser = await engine.ensureBrowser();
   const report: CssParityReport = {
-    parityPct: 100, elementsChecked: 0, propertiesChecked: 0, matchedProperties: 0,
+    browser: browserName, parityPct: 100, elementsChecked: 0, propertiesChecked: 0, matchedProperties: 0,
     mismatchedProperties: 0, viewports: viewports.map(({ label }) => label), diffs: [],
   };
   try {
     for (const { label, viewport } of viewports) {
-      const baseline = await takeSnapshot(browser, viewport, options, options.baselineCss, properties);
-      const candidate = await takeSnapshot(browser, viewport, options, options.candidateCss, properties);
+      const baseline = await takeSnapshot(browser, viewport, options, options.baselineCss, properties, includePseudoElements, comparePseudoContent);
+      const candidate = await takeSnapshot(browser, viewport, options, options.candidateCss, properties, includePseudoElements, comparePseudoContent);
       const compare = (selector: string, property: string, before: string, after: string) => {
         report.propertiesChecked++;
         if (matches(property, before, after)) {
@@ -196,7 +217,8 @@ export async function compareCssParity(options: CssParityOptions): Promise<CssPa
         if (!before?.visible && !after?.visible) continue;
         report.elementsChecked++;
         const previousMismatches = report.mismatchedProperties;
-        for (const [i, property] of properties.entries()) {
+        const names = selector.endsWith("::before") || selector.endsWith("::after") ? pseudoProperties : properties;
+        for (const [i, property] of names.entries()) {
           compare(selector, property, before?.values[i] ?? "<absent>", after?.values[i] ?? "<absent>");
         }
         if (report.mismatchedProperties === previousMismatches && before?.visible !== after?.visible) {
@@ -213,4 +235,56 @@ export async function compareCssParity(options: CssParityOptions): Promise<CssPa
   }
   report.parityPct = report.matchedProperties / report.propertiesChecked * 100;
   return report;
+}
+
+export function generateParityReportHtml(report: CssParityReport, options?: { title?: string }): string {
+  const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  const escape = (value: string | number) => String(value).replace(/[&<>"']/g, char => entities[char]!);
+  const title = escape(options?.title ?? "CSS parity migration report");
+  const rows = report.diffs.map(diff => `<tr><td>${escape(diff.viewport)}</td>${
+    [diff.selector, diff.property, diff.baseline, diff.candidate]
+      .map(value => `<td><code>${escape(value)}</code></td>`).join("")
+  }</tr>`).join("\n");
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title>
+<style>
+  :root { color-scheme: light dark; font: 100%/1.5 system-ui, sans-serif; }
+  body { max-width: 80rem; margin: 2rem auto; padding: 0 1rem; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .table-scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid GrayText; padding: .5rem .75rem; text-align: left; vertical-align: top; }
+  code { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <h1>${title}</h1>
+  <dl>
+    <dt>Parity</dt><dd>${escape(report.parityPct.toFixed(2))}%</dd>
+    <dt>Browser engine</dt><dd>${escape(report.browser)}</dd>
+    <dt>Viewports</dt><dd>${escape(report.viewports.join(", "))}</dd>
+    <dt>Elements checked</dt><dd>${escape(report.elementsChecked)}</dd>
+    <dt>Properties checked</dt><dd>${escape(report.propertiesChecked)}</dd>
+    <dt>Matched properties</dt><dd>${escape(report.matchedProperties)}</dd>
+    <dt>Mismatched properties</dt><dd>${escape(report.mismatchedProperties)}</dd>
+  </dl>
+  <h2>Computed style differences</h2>
+  <p>Showing ${escape(report.diffs.length)} of ${escape(report.mismatchedProperties)} differences.</p>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th scope="col">Viewport</th><th scope="col">Selector</th><th scope="col">Property</th><th scope="col">Baseline</th><th scope="col">Candidate</th></tr></thead>
+      <tbody>
+${rows}
+      </tbody>
+    </table>
+  </div>
+</main>
+</body>
+</html>`;
 }
