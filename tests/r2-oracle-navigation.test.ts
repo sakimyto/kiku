@@ -36,6 +36,9 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 20, fetc
     case "/redirect-target": return html('<main>Loading</main><script>setTimeout(() => location.replace("/target-landed"), 400)</script>');
     case "/target-landed": return html('<button id="b" type="button" aria-haspopup="dialog" aria-controls="dlg" style="min-width:48px;min-height:48px" onclick="dlg.showModal();closeBtn.focus()">Open</button><dialog id="dlg"><button id="closeBtn" type="button" style="min-width:48px;min-height:48px" onclick="dlg.close()">Close</button></dialog>');
     case "/post-popover": return html('<button id="pop" type="button" aria-haspopup="dialog" aria-controls="dlg" style="min-width:48px;min-height:48px" onclick="dlg.showModal();closeBtn.focus();fetch(\'/save\',{method:\'POST\'}).then(r=>r.json()).then(d=>{window.__saved=d.x})">Open</button><dialog id="dlg"><button id="closeBtn" type="button" style="min-width:48px;min-height:48px" onclick="dlg.close()">Close</button></dialog>');
+    case "/post-load-json": return html('<main>Loaded</main><script>fetch("/save",{method:"POST"}).then(r=>r.json()).then(d=>{window.__saved=d.x});</script>');
+    case "/post-load-text-parse": return html('<main>Loaded</main><script>fetch("/save",{method:"POST"}).then(r=>r.text()).then(t=>JSON.parse(t));</script>');
+    case "/post-then-throw": return html('<main>Loaded</main><script>fetch("/save",{method:"POST"}).then(()=>{ throw new Error("real post-boot crash"); });</script>');
     case "/save": return Response.json({ x: 1 });
     case "/timeout": return new Promise<Response>(() => {});
     default: return html("<main>Page</main>");
@@ -86,6 +89,26 @@ test("ordinary redirects, cookie bounces, self-refresh, client-rendered --target
   });
   expect(await verify("/post-popover")).toMatchObject({ partial: false });
 }, 30000);
+test("blocked POST 204 JSON errors are suppressed while real throws remain page-error across engines", async () => {
+  const browsers = process.env["CI_ALL_ENGINES"] === "1" ? (["chromium", "firefox", "webkit"] as const) : (["chromium"] as const);
+  for (const browser of browsers) {
+    const eng = new KikuOracleEngine({ browser });
+    try {
+      const run = (path: string, extra: Record<string, unknown> = {}) =>
+        eng.verify({ url: url(path), browser, viewports: ["800x600"], timeoutBudgetMs: 10_000, ...extra });
+      expect(await run("/post-load-json", { blockMutations: "always" })).toMatchObject({ partial: false });
+      expect(await run("/post-load-text-parse", { blockMutations: "always" })).toMatchObject({ partial: false });
+      expect(await run("/post-popover")).toMatchObject({ partial: false });
+      expect(await run("/post-then-throw", { blockMutations: "always" })).toMatchObject({
+        partial: true,
+        partialReasons: ["page-error"],
+        summary: { pageErrors: [expect.stringContaining("real post-boot crash")] },
+      });
+    } finally {
+      await eng.close();
+    }
+  }
+}, 45000);
 test("all route origins are checked before verification", async () => {
   for (const route of ["//other.host/x", "https://evil.example/"]) {
     await expect(engine.verifyRoutes(server.url.href, ["/timeout", route])).rejects.toThrow(`Route must stay on ${server.url.origin}: ${route}`);

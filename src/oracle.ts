@@ -666,7 +666,7 @@ export class KikuOracleEngine {
       page.on("pageerror", error => {
         if (observer) return;
         const fromBlocked204 = performance.now() - lastSyntheticBlockTs < 1000
-          && /unexpected end of json input|json\.parse|end of data|unexpected token/i.test(error.message);
+          && /unexpected end of json input|json\.parse|json parse error|end of data|unexpected token|did not match the expected pattern/i.test(error.message);
         if (!fromBlocked204) pageErrors.add(error.message);
       });
       await page.setViewportSize({ width: vp.width, height: vp.height });
