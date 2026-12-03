@@ -35,8 +35,8 @@ const grid = (title: string, heads: string[], rows: readonly (readonly (string |
     md: [`**${title}**`, "", `| ${heads.map(pipe).join(" | ")} |`, `| ${heads.map(() => "---").join(" | ")} |`, ...rows.map((r) => `| ${r.map(pipe).join(" | ")} |`)].join("\n") });
 
 export type Evidence = { demo?: KikuOracleReport; report?: MultiRouteVerifyReport; contrast: ReturnType<typeof auditContrast>; invariants: ReturnType<typeof invariantData> };
-const githubInstall = `git clone ${REPO}.git\ncd kiku\nbun install --frozen-lockfile\nbun run build`;
-const quickstart = 'bun run kiku check /path/to/your-app/src --format pretty\nbunx playwright-core install chromium\nbun run kiku verify http://localhost:5173 --routes /,/settings --budget 5000';
+const githubInstall = `git clone ${REPO}.git\ncd kiku\nbun install --frozen-lockfile\nbun run build\nKIKU_CLI="$PWD/dist/cli.js"`;
+const quickstart = 'cd /path/to/your-app\nnode "$KIKU_CLI" check src --format pretty\nbunx playwright-core install chromium\nnode "$KIKU_CLI" verify http://localhost:5173 --routes /,/settings --budget 5000';
 
 const comparePair = (
   beforeLabel: string, beforeTitle: string, beforeCode: string, beforeNote: string,
@@ -296,7 +296,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           t("TARGET", "到達点"),
           false,
           t("npm Publish & Guided Route Migration", "npm 正式公開 ＆ 自動段階移行"),
-          t("Publish @sakimyto/kiku to npm, run cross-engine CI matrices by default, and automate guided route-by-route Tailwind removal.", "npm 正式公開、CI での常時マルチブラウザ検証マトリクス、既存アプリ向けの対話的な段階移行ワークフローを完成させます。"),
+          t("Publish @sakimyto/kiku to npm, and automate guided route-by-route Tailwind removal.", "npm 正式公開、既存アプリ向けの対話的な段階移行ワークフローを完成させます。"),
         ],
       ] as const;
 
@@ -392,8 +392,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
               <p class="muted">${esc(desc)}</p>
             </div>`).join("")}</div>`,
               metrics.map(([h, n, l]) => `- **${n} (${h})** — ${l}`).join("\n")),
-            custom(`<div class="cluster">${href(t("Read the sakimyto.com case study", "sakimyto.com 導入事例を読む"), routePath("case", lang))} ${href(t("Benchmark data (JSON)", "ベンチマークデータ (JSON)"), "/data/benchmarks.json")}</div>`,
-              `[${t("Read the sakimyto.com case study", "sakimyto.com 導入事例を読む")}](${ORIGIN}${routePath("case", lang)}) · [${t("Benchmark data (JSON)", "ベンチマークデータ (JSON)")}](${ORIGIN}/data/benchmarks.json)`)),
+            custom(`<div class="cluster">${href(t("Read the sakimyto.com case study", "sakimyto.com 導入事例を読む"), routePath("case", lang))} ${href(t("Historical benchmark (JSON)", "過去のベンチマーク (JSON)"), "/data/benchmarks.json")}</div>`,
+              `[${t("Read the sakimyto.com case study", "sakimyto.com 導入事例を読む")}](${ORIGIN}${routePath("case", lang)}) · [${t("Historical benchmark (JSON)", "過去のベンチマーク (JSON)")}](${ORIGIN}/data/benchmarks.json)`)),
           lp("quickstart",
             t("Try kiku in 30 seconds", "30 秒で試す"),
             t("Run static checks on your repo right now—zero config file required.", "設定ファイルなし。手元のリポジトリで今すぐ試せます。"),
@@ -471,7 +471,21 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           link("Kiku Reference", routePath("reference", lang))),
         s(t("5. Connect AI agents via MCP", "5. AI エージェントと MCP でつなぐ"),
           p(t(`Run kiku init --mcp to write .mcp.json, or point your MCP client at kiku mcp over stdio (stdout is reserved for JSON-RPC). Alongside browser-free kiku_check plus kiku_verify, kiku_probe_widget, and kiku_inspect_violation, agents can read contract resources and all ${componentIndex.length} verified offline components via kiku://components, kiku://components/search/{query}, and kiku://components/item/{id}.`, `kiku init --mcp で .mcp.json を生成するか、MCP クライアントから kiku mcp を stdio 起動できます。ブラウザ不要の kiku_check を含む検証ツール 4 種に加えて、契約リソースとオフラインの検証済み ${componentIndex.length} コンポーネントカタログ（kiku://components・kiku://components/search/{query}・kiku://components/item/{id}）を直接取得できます。`)),
-          pre(JSON.stringify({ mcpServers: { kiku: { command: "npx", args: ["-p", "@sakimyto/kiku", "kiku", "mcp"] } } }, null, 2), "json")));
+          pre(JSON.stringify({ mcpServers: { kiku: { command: "node", args: ["/absolute/path/to/kiku/dist/cli.js", "mcp"] } } }, null, 2), "json")),
+        s(t("Supported environments and CI", "動作環境と CI"),
+          p(t("The packed CLI runs on Node.js 20 or newer. CI tests the package on Ubuntu Linux with Node 20, 22 and 24, macOS with Node 20, and Windows with Node 22. Bun 1.4.5 runs the test suite on Ubuntu and native regression tests on macOS and Windows. Ubuntu also runs browser tests in Chromium, Firefox and WebKit.", "配布パッケージは Node.js 20 以上で動作します。CI では Ubuntu Linux で Node 20・22・24、macOS で Node 20、Windows で Node 22 を使ってパッケージを検査します。Bun 1.4.5 で Ubuntu の全テストと macOS・Windows 固有の回帰テストを実行し、Ubuntu では Chromium・Firefox・WebKit の3エンジンも検証します。"))),
+        s(t("Project imports and responsive UI", "プロジェクトのインポートと画面幅別の検査"),
+          p(t("Native class extraction resolves imports through paths, baseUrl and extends in tsconfig.json. The native compiler emits bg-clip-* utilities. Vite, MCP and compile --watch reload contracts when a transitive CJS, ESM or TypeScript dependency changes.", "ネイティブのクラス抽出は tsconfig.json の paths・baseUrl・extends をたどってインポートを解決し、コンパイラは bg-clip-* の CSS を出力します。Vite・MCP・compile --watch は、契約が間接的に参照する CJS・ESM・TypeScript ファイルの変更も読み直します。")),
+          p(t("The oracle discovers widgets across viewport sizes, including mobile-only drawers. With --allow-redirects it waits for navigation to settle before probing the destination. Dense reports shorten fixHint at word boundaries to fit the estimated 2,000-token budget. SARIF uses RFC 8089 file URIs.", "Oracle は画面幅ごとにウィジェットを探索し、モバイルでのみ表示されるドロワーも検査します。--allow-redirects を指定すると、遷移が落ち着いてから転送先を検査します。指摘が多いときは fixHint を単語の境界で短縮し、レポートを推定2,000トークン以内に収めます。SARIF のファイル URI は RFC 8089 に準拠します。")),
+          p(t("bun run bench detected 13/13 seeded runtime bug classes. The clean fixture produced zero errors and zero warnings (0% false positives). The broken fixture’s report used an estimated 1,964 tokens. In bun run bench:repair, one repair iteration reduced runtime errors from 8 to 0, with no new runtime findings.", "bun run bench では、仕込んだ実行時不具合13種類をすべて検出しました。正常なフィクスチャはエラー・警告ともに0件（誤検出率0%）、不具合を含むフィクスチャのレポートは推定1,964トークンでした。bun run bench:repair では1回の修復で実行時エラーが8件から0件になり、新たな実行時の指摘は0件でした。"))),
+        s(t("Official GitHub Action", "公式 GitHub Action"),
+          p(t("After the v0.1.0 tag and matching npm package are published, add this step after checkout. It writes kiku-results.sarif and a GitHub Step Summary. For a combined static and live check, start the app first and set mode: audit and url to its running address.", "v0.1.0 タグと同じバージョンの npm パッケージの公開後、チェックアウトの後に次のステップを追加できます。結果は kiku-results.sarif と GitHub の Step Summary に出力されます。静的検査とブラウザ検査をまとめるには、先にアプリを起動し、mode: audit と url に起動先の URL を指定します。")),
+          pre("- uses: sakimyto/kiku@v0.1.0\n  with:\n    mode: check", "yaml")),
+        s(t("Examples", "サンプル"),
+          link(t("Zero-Tailwind showcase", "Tailwind を使わないショーケース"), `${REPO}/tree/main/examples/showcase-app`),
+          link(t("Vite + React", "Vite + React"), `${REPO}/tree/main/examples/vite-react`),
+          link(t("Next.js", "Next.js"), `${REPO}/tree/main/examples/nextjs-app`),
+          link(t("Tailwind migration and computed-style comparison", "Tailwind 移行時の計算スタイル比較"), `${REPO}/tree/main/examples/tailwind-migration-parity`)));
 
     case "case":
       return summary(

@@ -291,20 +291,17 @@ describe("autofix", () => {
     };
     expect((await A.runFixRound(contract, { "a.tsx": `const a = <div className="z-10" />;\n` }, broken)).touchedOk).toBe(false);
   });
-  // AUTOFIX-MONO, counterexample from the exhaustive domain (10/144 configurations): the TREE_CONTRAST_FAIL fix
-  // replaces the first `text-ink-primary` on the line (autofix.ts:102-106), which belongs to the element that passed.
-  // Only TREE_CONTRAST_FAIL, RAW_ZINDEX_FORBIDDEN and CONFLICTING_UTILITY are fixable (autofix.ts:65-71).
-  failing("AUTOFIX-MONO: a fix round never increases the diagnostic count", async () => {
+  // AUTOFIX-MONO / AUTOFIX-IDEMP / AUTOFIX-REPARSE: fixed in Round 4 so class-level replacements stay
+  // scoped to the failing element's class attribute and never touch non-class identifiers.
+  test("AUTOFIX-MONO: a fix round never increases the diagnostic count", async () => {
     const r = await A.runFixRound(contract, { "a.tsx": `export const A = () => <div><div className="bg-surface-canvas"><p className="text-ink-primary">a</p></div><div className="bg-surface-accent"><p className="text-ink-primary">b</p></div></div>;\n` });
     expect(r.after).toBeLessThanOrEqual(r.before);
   });
-  failing("AUTOFIX-IDEMP: after one fix round nothing fixable remains", async () => {
+  test("AUTOFIX-IDEMP: after one fix round nothing fixable remains", async () => {
     const r = await A.runFixRound(contract, { "a.tsx": `export const A = () => <div><div className="bg-surface-canvas"><p className="text-ink-primary">a</p></div><div className="bg-surface-accent"><p className="text-ink-primary">b</p></div></div>;\n` });
     expect(r.secondPatches).toBe(0);
   });
-  // The CONFLICTING_UTILITY regex (autofix.ts:124-127) removes the first whitespace-delimited `flex` on the line, here
-  // the variable name, so `kiku check --fix` writes `const = <div ...` and the file no longer parses.
-  failing("AUTOFIX-REPARSE: fixed output re-parses", async () => {
+  test("AUTOFIX-REPARSE: fixed output re-parses", async () => {
     const r = await A.runFixRound(contract, { "a.tsx": `const flex = <div className="flex block" />;\n` });
     expect(r.reparses).toBe(true);
   });
@@ -421,7 +418,7 @@ describe("lsp", () => {
     await lspAnswersIds(handleLspMessage);
     await expect(lspAnswersIds(async (se, m) => (await handleLspMessage(se, m)).map((r) => ({ ...r, id: null })))).rejects.toThrow(/no reply/);
   });
-  failing("LSP-NEVER-THROW: handleLspMessage resolves for a malformed codeAction range", async () => {
+  test("LSP-NEVER-THROW: handleLspMessage resolves for a malformed codeAction range", async () => {
     const session = new KikuLspSession({ contract, cwd: tmpdir() });
     await handleLspMessage(session, { jsonrpc: "2.0", method: "textDocument/didOpen", params: { textDocument: { uri: "file:///v/r.tsx", text: `const a = <div className="z-10" />;` } } });
     await handleLspMessage(session, { jsonrpc: "2.0", id: 1, method: "textDocument/codeAction", params: { textDocument: { uri: "file:///v/r.tsx" }, range: 5 as any } });
@@ -726,8 +723,8 @@ describe("prototype keys", () => {
   test("STATIC-PROTO-TAG: runStaticCheck does not throw on a lowercase prototype-named tag", () => {
     expect(throwers((n) => staticOf(`const a = <${n.toLowerCase()} />;`))).toEqual([]);
   });
-  // lsp.ts:515 `contract.roles[roleKey]`, then :519 reads recipe.base.join: hovering the word `constructor` throws.
-  failing("LSP-PROTO-HOVER: hover on a prototype name resolves", async () => {
+  // Fixed in Round 4: contract.roles lookup uses Object.hasOwn so prototype names never resolve as roles.
+  test("LSP-PROTO-HOVER: hover on a prototype name resolves", async () => {
     const session = new KikuLspSession({ contract, cwd: tmpdir() });
     const text = PROTO.join(" ");
     await handleLspMessage(session, { jsonrpc: "2.0", method: "textDocument/didOpen", params: { textDocument: { uri: "file:///v/h.tsx", text } } });

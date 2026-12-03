@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { collectSources } from "./source-walker.ts";
+import { resolveProjectSources } from "./project-sources.ts";
+import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import { dirname, join, resolve } from "node:path";
-import { emitContractCss, transformSource } from "./compiler.ts";
-import { parseContractBoundary } from "./contract.ts";
+import { collectNativeModuleFiles, compileSourceFiles, emitContractCss, parseNativeTheme, transformSource } from "./compiler.ts";
+import { getContractDependencies, parseContractBoundary, readCssWithLocalImports } from "./contract.ts";
 import type { CompileBackend, CompiledContract } from "./types.ts";
 
 export const KIKU_ESBUILD_VIRTUAL_CSS_ID = "virtual:kiku.css";
@@ -50,69 +52,75 @@ export interface EsbuildPluginLike {
   setup: (build: EsbuildPluginBuildLike) => void | Promise<void>;
 }
 
-function collectSourceFiles(roots: readonly string[]): string[] {
-  return collectSources(roots);
-}
-
 /** Zero-dependency esbuild / Bun.build / tsup plugin for `kiku()` static folding and virtual CSS emission. */
 export function kikuEsbuildPlugin(
   options: KikuEsbuildPluginOptions = {}
 ): EsbuildPluginLike {
   const rootDir = resolve(options.rootDir ?? process.cwd());
   let cachedContract: CompiledContract | null = null;
-  const usedByFile = new Map<string, Set<string>>();
-  const elementsByFile = new Map<string, Set<string>>();
+  let cachedSourcesKey = "";
+  let cachedDepSig = "";
+  let trackedDeps = new Set<string>();
+  const native = (options.backend ?? "kiku-native") === "kiku-native";
+  const loadedFiles = new Set<string>();
+
+  const depSignature = (deps: ReadonlySet<string>): string =>
+    [...deps].sort().map(p => {
+      try {
+        return `${p}:${createHash("sha256").update(readFileSync(p)).digest("hex")}`;
+      } catch {
+        return `${p}:missing`;
+      }
+    }).join("|");
 
   const ensureContract = async (): Promise<CompiledContract> => {
-    if (cachedContract) return cachedContract;
-    const designMdPath = options.designMdPath ?? join(rootDir, "DESIGN.md");
-    const themeCssPath = options.themeCssPath ?? join(rootDir, "theme.css");
-    const tsContract = join(rootDir, "kiku.contract.ts");
-    const jsonContract = join(rootDir, "kiku.contract.json");
-    const contractPath =
-      options.contractPath ??
-      (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
-    const tokensJsonPath = options.tokensJsonPath ?? join(rootDir, "tokens.json");
-
-    cachedContract = await parseContractBoundary({
-      designMdPath: existsSync(designMdPath) ? designMdPath : undefined,
-      themeCssPath: existsSync(themeCssPath) ? themeCssPath : undefined,
-      contractPath: existsSync(contractPath) ? contractPath : undefined,
-      tokensJsonPath: existsSync(tokensJsonPath) ? tokensJsonPath : undefined,
-    });
-    return cachedContract;
-  };
-
-  const scanFallbackIfNeeded = (contract: CompiledContract) => {
-    if (usedByFile.size > 0 && !options.content) return;
-    const scanRoots = options.content && options.content.length > 0 ? options.content : [rootDir];
-    for (const filePath of collectSourceFiles(scanRoots)) {
-      if (usedByFile.has(filePath)) continue;
-      const src = readFileSync(filePath, "utf8");
-      const tr = transformSource(src, filePath, contract, {
-        devInstrumentation: Boolean(options.dev),
-        cwd: rootDir,
-      });
-      usedByFile.set(filePath, new Set(tr.usedUtilities));
-      elementsByFile.set(filePath, new Set(tr.usedElements));
+    const sources = resolveProjectSources({ cwd: rootDir, explicit: options });
+    const conventionalTheme = join(rootDir, "src", "theme.css");
+    if (!sources.themeCssPath && existsSync(conventionalTheme)) sources.themeCssPath = conventionalTheme;
+    const sourcesKey = JSON.stringify(sources);
+    if (cachedContract && cachedSourcesKey === sourcesKey && cachedDepSig === depSignature(trackedDeps)) {
+      return cachedContract;
     }
+    const boundary = await parseContractBoundary(sources);
+    const deps = new Set(Object.values(sources).filter((p): p is string => !!p));
+    if (sources.themeCssPath) readCssWithLocalImports(sources.themeCssPath, undefined, deps);
+    if (sources.contractPath) {
+      for (const dep of getContractDependencies(sources.contractPath)) deps.add(dep);
+    }
+    trackedDeps = deps;
+    cachedSourcesKey = sourcesKey;
+    cachedDepSig = depSignature(deps);
+    cachedContract = native && sources.themeCssPath
+      ? { ...boundary, theme: parseNativeTheme(sources.themeCssPath) } : boundary;
+    return cachedContract;
   };
 
   const emitVirtualCss = async (): Promise<string> => {
     const contract = await ensureContract();
-    scanFallbackIfNeeded(contract);
-    const allUtilities = new Set<string>();
-    for (const set of usedByFile.values()) {
-      for (const u of set) allUtilities.add(u);
+    const files = new Set([...loadedFiles].filter(path => existsSync(path)));
+    if (native || !files.size || options.content) {
+      const roots = options.content?.length
+        ? options.content.map(entry => {
+            const resolved = resolve(rootDir, entry);
+            if (!existsSync(resolved)) throw new Error(`kiku: content path does not exist: ${resolved}`);
+            return resolved;
+          })
+        : [rootDir];
+      const src = join(rootDir, "src");
+      const moduleRoots = !options.content?.length && isSourceDirectory(src) ? [src] : roots;
+      for (const file of collectSources(roots, { excludeTests: native, allowAnyRootFile: native })) files.add(file);
+      if (native) {
+        for (const root of moduleRoots.filter(isSourceDirectory)) {
+          for (const file of collectNativeModuleFiles(root)) files.add(file);
+        }
+      }
     }
-    const allElements = new Set<string>();
-    for (const set of elementsByFile.values()) {
-      for (const el of set) allElements.add(el);
-    }
+    const usage = compileSourceFiles([...files], contract, { cwd: rootDir, discoverClassHelpers: native });
     const emitted = emitContractCss(contract, {
       backend: options.backend ?? "kiku-native",
-      usedUtilities: Array.from(allUtilities),
-      usedElements: Array.from(allElements),
+      nativeParity: native,
+      usedUtilities: usage.usedUtilities,
+      usedElements: usage.usedElements,
       minify: options.minify,
       scope: options.scope,
       treeShake: options.treeShake,
@@ -142,10 +150,10 @@ export function kikuEsbuildPlugin(
           const code = readFileSync(args.path, "utf8");
           const tr = transformSource(code, args.path, contract, {
             devInstrumentation: Boolean(options.dev),
+            discoverClassHelpers: native,
             cwd: rootDir,
           });
-          usedByFile.set(args.path, new Set(tr.usedUtilities));
-          elementsByFile.set(args.path, new Set(tr.usedElements));
+          loadedFiles.add(args.path);
 
           const loader = args.path.toLowerCase().endsWith(".tsx")
             ? "tsx"

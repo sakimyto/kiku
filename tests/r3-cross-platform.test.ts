@@ -215,8 +215,11 @@ test("watch tracks transitive external CSS and directory deletion and recreation
     await waitFor(css => css.includes(".p-24 {"));
     put("src/nested/app.html", '<main class="p-8"></main>');
     await waitFor(css => css.includes(".p-8 {") && !css.includes(".p-24 {"));
+    // Let any trailing coalesced OS watcher pulse from the final edit settle, then confirm
+    // writing to the symlinked output file does not trigger a self-rebuild loop.
+    await Bun.sleep(100);
     const count = builds;
-    await Bun.sleep(200);
+    await Bun.sleep(250);
     expect(builds).toBe(count);
   } finally { ctl.stop(); }
 }, 20000);

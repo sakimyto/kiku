@@ -278,7 +278,11 @@ function resolvePropertyGroup(base: string, contract?: CompiledContract): string
   if (/^px-/.test(base)) return "padding-x";
   if (/^py-/.test(base)) return "padding-y";
   if (/^m-/.test(base)) return "margin";
-  if (/^bg-(?:gradient|linear|radial|conic)-/.test(base) || base === "bg-none") {
+  if (
+    /^bg-(?:gradient|linear|radial|conic)-/.test(base) ||
+    base === "bg-none" ||
+    /^bg-\[(?:image:|(?:url|linear-gradient|radial-gradient|conic-gradient)\()/i.test(base)
+  ) {
     return "background-image";
   }
   if (/^bg-(auto|cover|contain)$/.test(base)) return "background-size";

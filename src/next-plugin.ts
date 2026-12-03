@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { collectSources } from "./source-walker.ts";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { resolveProjectSources } from "./project-sources.ts";
+import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import { dirname, join, resolve } from "node:path";
-import { emitContractCss, transformSource } from "./compiler.ts";
+import { collectNativeModuleFiles, compileSourceFiles, emitContractCss, parseNativeTheme } from "./compiler.ts";
 import { parseContractBoundary } from "./contract.ts";
 import { generateContractDts } from "./typegen.ts";
 import type { CompileBackend } from "./types.ts";
@@ -12,6 +13,7 @@ export interface KikuNextOptions {
   readonly designMdPath?: string;
   readonly themeCssPath?: string;
   readonly contractPath?: string;
+  readonly tokensJsonPath?: string;
   readonly backend?: CompileBackend;
   readonly outCssPath?: string;
   readonly outDtsPath?: string;
@@ -28,46 +30,38 @@ export interface KikuNextPrepareResult {
   readonly filesScanned: number;
 }
 
-function collectFiles(dir: string): string[] {
-  return collectSources([dir]);
-}
-
 /** Generate `.kiku/kiku.css` and `.kiku/kiku.d.ts` for Next.js / Webpack builds. */
 export async function prepareKikuNextAssets(
   options: KikuNextOptions = {}
 ): Promise<KikuNextPrepareResult> {
   const rootDir = resolve(options.rootDir ?? process.cwd());
-  const contentDir = resolve(options.contentDir ?? rootDir);
-  const designMdPath = options.designMdPath ?? join(rootDir, "DESIGN.md");
-  const themeCssPath = options.themeCssPath ?? join(rootDir, "theme.css");
-  const tsContract = join(rootDir, "kiku.contract.ts");
-  const jsonContract = join(rootDir, "kiku.contract.json");
-  const contractPath =
-    options.contractPath ??
-    (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
-  const outCssPath = resolve(options.outCssPath ?? join(rootDir, ".kiku", "kiku.css"));
-  const outDtsPath = resolve(options.outDtsPath ?? join(rootDir, ".kiku", "kiku.d.ts"));
-
-  const contract = await parseContractBoundary({
-    designMdPath: existsSync(designMdPath) ? designMdPath : undefined,
-    themeCssPath: existsSync(themeCssPath) ? themeCssPath : undefined,
-    contractPath: existsSync(contractPath) ? contractPath : undefined,
-  });
-
-  const files = collectFiles(contentDir);
-  const used = new Set<string>();
-  const usedElements = new Set<string>();
-  for (const f of files) {
-    const src = readFileSync(f, "utf8");
-    const tr = transformSource(src, f, contract, { devInstrumentation: false, cwd: rootDir });
-    for (const u of tr.usedUtilities) used.add(u);
-    for (const el of tr.usedElements) usedElements.add(el);
+  const contentDir = options.contentDir ? resolve(rootDir, options.contentDir) : rootDir;
+  if (options.contentDir && !existsSync(contentDir)) {
+    throw new Error(`kiku: contentDir does not exist: ${contentDir}`);
   }
+  const outCssPath = resolve(rootDir, options.outCssPath ?? join(".kiku", "kiku.css"));
+  const outDtsPath = resolve(rootDir, options.outDtsPath ?? join(".kiku", "kiku.d.ts"));
+  const native = (options.backend ?? "kiku-native") === "kiku-native";
+  const sources = resolveProjectSources({ cwd: rootDir, explicit: options });
+  const conventionalTheme = join(rootDir, "src", "theme.css");
+  if (!sources.themeCssPath && existsSync(conventionalTheme)) sources.themeCssPath = conventionalTheme;
+  const boundary = await parseContractBoundary(sources);
+  const contract = native && sources.themeCssPath
+    ? { ...boundary, theme: parseNativeTheme(sources.themeCssPath) } : boundary;
+  const roots = [contentDir];
+  const src = join(rootDir, "src");
+  const moduleRoots = !options.contentDir && isSourceDirectory(src) ? [src] : roots;
+  const files = collectSources(roots, { excludeTests: native, allowAnyRootFile: native });
+  if (native) {
+    for (const root of moduleRoots.filter(isSourceDirectory)) files.push(...collectNativeModuleFiles(root));
+  }
+  const usage = compileSourceFiles(files, contract, { cwd: rootDir, discoverClassHelpers: native });
 
   const emitted = emitContractCss(contract, {
     backend: options.backend ?? "kiku-native",
-    usedUtilities: Array.from(used),
-    usedElements: Array.from(usedElements),
+    nativeParity: native,
+    usedUtilities: usage.usedUtilities,
+    usedElements: usage.usedElements,
     minify: options.minify,
     scope: options.scope,
     treeShake: options.treeShake,

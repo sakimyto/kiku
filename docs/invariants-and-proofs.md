@@ -25,9 +25,9 @@ Every checker is also run against a deliberately broken variant of the code it c
 | Area | Invariants | Holds on the whole domain (deductive or exhaustive) | Holds on a sample (tested) | Does not hold (counterexample) |
 |---|---|---|---|---|
 | [core](invariants/core.md) | 60 | 21 | 18 | 21 |
-| [tooling](invariants/tooling.md) | 78 | 18 | 27 | 33 |
+| [tooling](invariants/tooling.md) | 78 | 18 | 32 | 28 |
 | [runtime](invariants/runtime.md) | 61 | 15 | 19 | 27 |
-| all | 199 | 54 | 64 | 81 |
+| all | 199 | 54 | 69 | 76 |
 <!-- summary:end -->
 
 The table counts rows of the three documents. `bun run scripts/audit/invariants-summary.ts --check` fails when it is out of date, and `tests/invariants-docs.test.ts` runs that check.
@@ -36,7 +36,7 @@ The table counts rows of the three documents. `bun run scripts/audit/invariants-
 
 This is a short cut across the three rankings. The area documents have the full lists with inputs and outputs.
 
-1. **`kiku check --fix` can write a file that no longer compiles**, and can change the element that passed while leaving the failing one ([tooling](invariants/tooling.md): AUTOFIX-REPARSE, AUTOFIX-MONO, AUTOFIX-IDEMP). The CLI flag is disabled in v0.1.0. The counterexamples still apply to the internal implementation.
+1. ~~**`kiku check --fix` can write a file that no longer compiles**, and can change the element that passed while leaving the failing one ([tooling](invariants/tooling.md): AUTOFIX-REPARSE, AUTOFIX-MONO, AUTOFIX-IDEMP).~~ Fixed internally in Round 4 (the CLI flag stays disabled in v0.1.0).
 2. **Keyboard users can Tab out of an open modal** when the panel ends in a hidden input, or with Shift+Tab from the panel itself ([runtime](invariants/runtime.md): INV-EL-MODAL-TRAP).
 3. ~~**`kiku mcp` exits at once with no output**~~ *(fixed before the initial v0.1.0 release)* ([tooling](invariants/tooling.md): MCP-SERVE).
 4. ~~**Compiled and uncompiled `kiku()` calls disagree about default variants**, so a button can render without its default variant class ([core](invariants/core.md): X10, X10b, X9c).~~ Fixed in v0.1.0.

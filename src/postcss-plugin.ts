@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
-import { collectSources } from "./source-walker.ts";
+import { existsSync } from "node:fs";
+import { resolveProjectSources } from "./project-sources.ts";
+import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import { join, resolve } from "node:path";
-import { emitContractCss, minifyCss, transformSource } from "./compiler.ts";
+import { collectNativeModuleFiles, compileSourceFiles, emitContractCss, parseNativeTheme, minifyCss } from "./compiler.ts";
 import { parseContractBoundary } from "./contract.ts";
 import type { CompileBackend } from "./types.ts";
 
@@ -11,6 +12,7 @@ export interface KikuPostcssOptions {
   readonly designMdPath?: string;
   readonly themeCssPath?: string;
   readonly contractPath?: string;
+  readonly tokensJsonPath?: string;
   readonly backend?: CompileBackend;
   readonly minify?: boolean;
   readonly scope?: string;
@@ -24,46 +26,39 @@ export interface KikuPostcssProcessResult {
   readonly usedUtilitiesCount: number;
 }
 
-function collectContentFiles(roots: readonly string[]): string[] {
-  return collectSources(roots);
-}
-
 /** Process raw CSS text, expanding `@kiku;` (or prepending) using the compiled contract and scanned utilities. */
 export async function processCssWithKiku(
   inputCss: string,
   options: KikuPostcssOptions = {}
 ): Promise<KikuPostcssProcessResult> {
   const rootDir = resolve(options.rootDir ?? process.cwd());
-  const designMdPath = options.designMdPath ?? join(rootDir, "DESIGN.md");
-  const themeCssPath = options.themeCssPath ?? join(rootDir, "theme.css");
-  const tsContract = join(rootDir, "kiku.contract.ts");
-  const jsonContract = join(rootDir, "kiku.contract.json");
-  const contractPath =
-    options.contractPath ??
-    (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
-
-  const contract = await parseContractBoundary({
-    designMdPath: existsSync(designMdPath) ? designMdPath : undefined,
-    themeCssPath: existsSync(themeCssPath) ? themeCssPath : undefined,
-    contractPath: existsSync(contractPath) ? contractPath : undefined,
-  });
-
-  const scanRoots = options.content && options.content.length > 0 ? options.content : [rootDir];
-  const files = collectContentFiles(scanRoots);
-  const used = new Set<string>();
-  const usedElements = new Set<string>();
-
-  for (const f of files) {
-    const src = readFileSync(f, "utf8");
-    const tr = transformSource(src, f, contract, { devInstrumentation: false, cwd: rootDir });
-    for (const u of tr.usedUtilities) used.add(u);
-    for (const el of tr.usedElements) usedElements.add(el);
+  const native = (options.backend ?? "kiku-native") === "kiku-native";
+  const sources = resolveProjectSources({ cwd: rootDir, explicit: options });
+  const conventionalTheme = join(rootDir, "src", "theme.css");
+  if (!sources.themeCssPath && existsSync(conventionalTheme)) sources.themeCssPath = conventionalTheme;
+  const boundary = await parseContractBoundary(sources);
+  const contract = native && sources.themeCssPath
+    ? { ...boundary, theme: parseNativeTheme(sources.themeCssPath) } : boundary;
+  const roots = options.content?.length
+    ? options.content.map(entry => {
+        const resolved = resolve(rootDir, entry);
+        if (!existsSync(resolved)) throw new Error(`kiku: content path does not exist: ${resolved}`);
+        return resolved;
+      })
+    : [rootDir];
+  const src = join(rootDir, "src");
+  const moduleRoots = !options.content?.length && isSourceDirectory(src) ? [src] : roots;
+  const files = collectSources(roots, { excludeTests: native, allowAnyRootFile: native });
+  if (native) {
+    for (const root of moduleRoots.filter(isSourceDirectory)) files.push(...collectNativeModuleFiles(root));
   }
+  const usage = compileSourceFiles(files, contract, { cwd: rootDir, discoverClassHelpers: native });
 
   const emitted = emitContractCss(contract, {
     backend: options.backend ?? "kiku-native",
-    usedUtilities: Array.from(used),
-    usedElements: Array.from(usedElements),
+    nativeParity: native,
+    usedUtilities: usage.usedUtilities,
+    usedElements: usage.usedElements,
     minify: options.minify,
     scope: options.scope,
     treeShake: options.treeShake,
@@ -71,7 +66,7 @@ export async function processCssWithKiku(
 
   const hasDirective = /@kiku\s*;/i.test(inputCss);
   const rawCombined = hasDirective
-    ? inputCss.replace(/@kiku\s*;/gi, emitted.css)
+    ? inputCss.replace(/@kiku\s*;/gi, () => emitted.css)
     : `${emitted.css}\n${inputCss}`;
   const css = options.minify ? minifyCss(rawCombined) + "\n" : rawCombined;
 
@@ -79,7 +74,7 @@ export async function processCssWithKiku(
     css,
     bytes: Buffer.byteLength(css, "utf8"),
     contractHash: contract.contractHash,
-    usedUtilitiesCount: used.size,
+    usedUtilitiesCount: usage.usedUtilities.length,
   };
 }
 

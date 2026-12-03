@@ -77,7 +77,7 @@ export function invariantData(root: string) {
   const areas = files.map((name) => {
     const area = name.slice(0, -3);
     const markdown = readFileSync(join(dir, name), "utf8");
-    const source = `${REPO}/blob/cff2e91/docs/invariants/${name}`;
+    const source = `${REPO}/blob/main/docs/invariants/${name}`;
     const rows = markdown.split("\n").flatMap((line) => {
       const match = /^\| ([^|]+) \| ([^|]+) \| ([^|]+) \| ([^|]*\b(?:deductive|exhaustive|tested|counterexample)\b[^|]*) \|(.*)\|$/i.exec(line);
       if (!match) return [];
@@ -94,7 +94,7 @@ export function invariantData(root: string) {
   const totals = areas.reduce((t, a) => ({ rows: t.rows + a.rows, proved: t.proved + a.proved,
     tested: t.tested + a.tested, counterexample: t.counterexample + a.counterexample }), { rows: 0, proved: 0, tested: 0, counterexample: 0 });
   return {
-    source: `${REPO}/blob/cff2e91/docs/invariants-and-proofs.md`,
+    source: `${REPO}/blob/main/docs/invariants-and-proofs.md`,
     publicSubpaths: [".", "./ui", "./vite", "./oracle"],
     nonPublic: { modules: [...internalModules], disabledCli: ["check --fix", "lift"] },
     totals, areas,

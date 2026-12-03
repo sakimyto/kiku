@@ -8,11 +8,16 @@ Keep your Tailwind classes and components. Use `kiku check` to catch source-leve
 
 ## Try it on an existing app
 
-Requires Node.js 20 or newer.
+Build kiku from its GitHub checkout with Bun, then run the built CLI from your app's root directory so it automatically discovers your app's `kiku.contract.*`, `theme.css`, and `tsconfig.json`.
 
 ```sh
-npm install -D @sakimyto/kiku
-npx kiku check src --format pretty
+git clone https://github.com/sakimyto/kiku.git
+cd kiku
+bun install --frozen-lockfile
+bun run build
+KIKU_CLI="$PWD/dist/cli.js"
+cd /path/to/your-app
+node "$KIKU_CLI" check src --format pretty
 ```
 
 Without a `kiku.contract.ts` or `kiku.contract.json`, `check` reports bugs such as conflicting utilities and inert CSS. It does not require style states or ban raw z-index values unless you load a contract or opt in with `--strict-policy`.
@@ -20,12 +25,40 @@ Without a `kiku.contract.ts` or `kiku.contract.json`, `check` reports bugs such 
 For live checks, install Chromium and point kiku at an already running app you control.
 
 ```sh
-npm install -D playwright-core
-npx playwright-core install chromium
-npx kiku verify http://localhost:5173 --routes /,/settings --budget 3000 --report-html .kiku/verify.html
+bunx playwright-core install chromium
+node "$KIKU_CLI" verify http://localhost:5173 --routes /,/settings --budget 3000 --report-html .kiku/verify.html
 ```
 
 The oracle probes recognized UI states and measures outcomes such as keyboard focus, clipping, contrast and touch target size. The budget is in milliseconds per route. Use JSON (default) for automation, `--format pretty` for a terminal, or `--format sarif` for code scanning.
+
+## Supported environments and CI
+
+The packed CLI runs on Node.js 20 or newer. CI tests the package on Ubuntu Linux with Node 20, 22 and 24, macOS with Node 20, and Windows with Node 22. Bun 1.4.5 runs the test suite on Ubuntu and native regression tests on macOS and Windows. Ubuntu also runs browser tests in Chromium, Firefox and WebKit.
+
+## Checking a real app
+
+Native class extraction resolves imports through `paths`, `baseUrl` and `extends` in `tsconfig.json`. The native compiler emits `bg-clip-*` utilities. Vite, MCP and `compile --watch` reload contracts when a transitive CJS, ESM or TypeScript dependency changes.
+
+The oracle discovers widgets across viewport sizes, including mobile-only drawers. With `--allow-redirects` it waits for navigation to settle before probing the destination. Dense reports shorten `fixHint` at word boundaries to fit the estimated 2,000-token budget. SARIF uses RFC 8089 file URIs.
+
+`bun run bench` detected 13/13 seeded runtime bug classes. The clean fixture produced zero errors and zero warnings (0% false positives). The broken fixture’s report used an estimated 1,964 tokens. In `bun run bench:repair`, one repair iteration reduced runtime errors from 8 to 0, with no new runtime findings.
+
+## Official GitHub Action
+
+After the `v0.1.0` tag and matching npm package are published, add this step after checkout. It writes `kiku-results.sarif` and a GitHub Step Summary. For a combined static and live check, start the app first and set `mode: audit` and `url` to its running address.
+
+```yaml
+- uses: sakimyto/kiku@v0.1.0
+  with:
+    mode: check
+```
+
+## Examples
+
+- [Zero-Tailwind showcase](examples/showcase-app)
+- [Vite + React](examples/vite-react)
+- [Next.js](examples/nextjs-app)
+- [Tailwind migration and computed-style comparison](examples/tailwind-migration-parity)
 
 ## CLI
 

@@ -195,3 +195,13 @@
 - ベンチの検出 13/13、正常対照のエラー・警告 0 件。中央値は静的検査 0.53 ms、全画面検査 289.42 ms、単一プローブ 122.52 ms。修復ベンチは静的 18 → 14 件、実行時 9 → 0 件（1 回、新規の実行時指摘 0 件）。
 - `npm pack --dry-run --json` は `@sakimyto/kiku@0.1.0`、93 ファイル。マップと配布コード内のローカル絶対パスは 0 件、CLI は `0755`。対象サイトは読み取り専用で 336 ファイルを検査し、1,010 → 4 件（`Header.tsx` のユーティリティ競合 3 件と、効果のない CSS 指定 1 件）、異常終了 0 件。
 - Phase 1 はローカルのみ。push、タグ作成、npm 公開、main への統合、独立レビュー、公式サイト構築はこの工程の範囲外。
+
+## v0.1.0 の Round 1〜4
+
+| 工程 | 状態 | 実施内容と根拠 |
+| --- | --- | --- |
+| Round 1（Wave 4） | reported | `050b47e` まで。Oracle・CLI・Vite・MCP の実運用対応と、配布パッケージ・ブラウザの CI 検証。 |
+| Round 2（Wave 5） | reported | `1981a21` まで。契約の依存グラフと再読込、CLI/watch、遷移・パリティ検査、Node 20/22/24 互換を改善。 |
+| Round 3 | reported | [PR #1](https://github.com/sakimyto/kiku/pull/1) で Windows・macOS の CI と実運用で見つかった問題への修正を統合。[PR の CI](https://github.com/sakimyto/kiku/actions/runs/47085169378) は 9/9 成功。[マージ後の `bf66cf6` の CI](https://github.com/sakimyto/kiku/actions/runs/47086437821) は macOS の xplat-native が失敗し、8/9 成功。 |
+| Round 4（文書同期） | reported | Adapters・LSP・Importer・Autofix、公式 GitHub Action、リリース OIDC・サイト配備 CI、追加テンプレート3種、英日 README・サイト・変更履歴の同期。Codex が実装・設定・サンプルと記述を照合。サイトは14ルート・64成果物、静的エラー0件、配色検査1,142件、内部参照372件の不達0。サイトテストは2件成功（703アサーション）。ベンチは実行時13/13種類・正常対照の誤検出0%、推定1,964トークン、1回の修復で8→0件。 |
+| KIKU-U-01 | waiting-user | npm 公開と `v0.1.0` タグの push は崎前さんの判断待ち。 |

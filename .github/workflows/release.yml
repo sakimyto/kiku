@@ -113,9 +113,36 @@ jobs:
       - run: bunx playwright-core install --with-deps chromium firefox webkit
       - run: CI_ALL_ENGINES=1 bun test tests/cross-engine.test.ts
 
+  consumer-smoke:
+    timeout-minutes: 30
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, node: 22 }
+          - { os: macos-latest, node: 20 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - run: bun run build
+      - name: Exercise the packed package with Node alone
+        run: node scripts/consumer-smoke.mjs
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [verify, cross-engine]
+    needs: [verify, cross-engine, consumer-smoke]
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
@@ -128,7 +155,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -136,9 +162,15 @@ jobs:
           path: .release
 
       - name: Publish to npm with provenance
-        run: npm publish .release/*.tgz --provenance --access public
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [[ -n "$NPM_TOKEN" ]]; then
+            export NODE_AUTH_TOKEN="$NPM_TOKEN"
+            export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/kiku-publish.npmrc"
+            echo '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$NPM_CONFIG_USERCONFIG"
+          fi
+          npm publish .release/*.tgz --provenance --access public
 
       - name: Publish GitHub Release
         env:
