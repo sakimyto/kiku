@@ -177,7 +177,13 @@ export function parseDtcgTokens(jsonText: string): ParsedDtcgTokens {
       if (px === null) continue;
       const key = p[p.length - 1]!;
       if (!key || !safeTokenKey(key)) continue;
-      const rounded = p.includes("radius") || p.includes("rounded");
+      const groups = p.slice(0, -1);
+      const rounded =
+        groups.includes("space") || groups.includes("spacing")
+          ? false
+          : groups.includes("radius") || groups.includes("rounded")
+            ? true
+            : key === "radius" || key === "rounded";
       if (baseMode === "light") (rounded ? radius : spacing)[key] = px;
       const byTheme = rounded ? radiusByTheme : spacingByTheme;
       for (const [theme, value] of Object.entries({ ...modesObj, [baseMode]: resolved })) {

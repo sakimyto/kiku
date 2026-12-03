@@ -302,10 +302,18 @@ function inspect(code: string, lang: "en" | "ja", fix: boolean) {
         .map((c) => [c.prefix, c]),
     );
     for (const c of active.filter((c) => inert.test(c.base))) {
-      if (active.some((c) => layout.test(c.base))) continue;
+      const own = displays.get(c.prefix);
+      const isLayout = own
+        ? layout.test(own.base) ||
+          (!c.prefix &&
+            own.base === "hidden" &&
+            active.some((x) => x.prefix !== "" && layout.test(x.base)))
+        : !c.prefix
+          ? active.some((x) => layout.test(x.base))
+          : layout.test(displays.get("")?.base ?? "");
+      if (isLayout) continue;
       report("INERT_CSS", c.prefix + c.base);
-      if (editable && !classes.some((c) => c.base === "hidden")) {
-        const own = displays.get(c.prefix);
+      if (editable && !(own ? own.base === "hidden" : classes.some((x) => x.base === "hidden"))) {
         if (own) own.base = "flex";
         else {
           const container = { prefix: c.prefix, base: "flex", removed: false };

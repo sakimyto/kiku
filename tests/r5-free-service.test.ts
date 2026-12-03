@@ -82,6 +82,14 @@ test("responsive containers and hidden elements retain their display semantics",
   const hidden = '<div class="hidden gap-4"></div>';
   expect(analyzeSnippet(hidden).diagnostics.map(d => d.code)).toEqual(["INERT_CSS"]);
   expect(autofixSnippet(hidden).code).toBe(hidden);
+  const brokenMd = '<div class="flex md:block md:gap-4"></div>';
+  expect(analyzeSnippet(brokenMd).diagnostics.map(d => d.code)).toEqual(["INERT_CSS"]);
+  const fixedMd = autofixSnippet(brokenMd);
+  expect(fixedMd.code).toBe('<div class="flex md:flex md:gap-4"></div>');
+  expect(autofixSnippet(fixedMd.code).fixesApplied).toBe(0);
+  const hiddenMd = '<div class="flex md:hidden md:gap-4"></div>';
+  expect(analyzeSnippet(hiddenMd).diagnostics.map(d => d.code)).toEqual(["INERT_CSS"]);
+  expect(autofixSnippet(hiddenMd).code).toBe(hiddenMd);
 });
 
 test("conditional JSX class expressions are opaque to literal analysis and fixes", () => {
@@ -174,6 +182,13 @@ test("structured DTCG preserves alpha and dimensions alongside legacy syntax", (
   json.color.ink.test.$value = "#fff";
   json.dimension.radius.test.$value = "12px";
   expect(parseDtcgTokens(JSON.stringify(json))).toMatchObject({ radius: { test: 12 }, colorsByTheme: { light: { "ink-test": "#fff" } } });
+  const spaceRadius = converted(':root { --spacing-radius: 8px; } [data-theme="dark"] { --spacing-radius: 16px; }');
+  expect(spaceRadius.outputs.tailwindV4Css).toContain("--spacing-radius: 8px");
+  expect(spaceRadius.outputs.tailwindV4Css).toContain("--spacing-radius: 16px");
+  const roundSpaceRadius = converted(spaceRadius.outputs.dtcgJson);
+  expect(roundSpaceRadius.outputs.tailwindV4Css).toContain("--spacing-radius: 8px");
+  expect(roundSpaceRadius.outputs.tailwindV4Css).toContain("--spacing-radius: 16px");
+  expect(roundSpaceRadius.outputs.tailwindV4Css).not.toContain("--radius-radius");
 });
 
 test("13 numbered bilingual exhibits and 40 localized setup combinations", () => {
