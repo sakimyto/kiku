@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, statSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join, resolve, sep } from "node:path";
 import type { Browser, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
@@ -193,8 +193,34 @@ const DEFAULT_AESTHETICS: AestheticsContract = {
   maxProseLineWidthCh: 75,
 };
 
-function findCachedExecutable(engine: BrowserEngine, cacheDir: string): string | undefined {
-  if (!existsSync(cacheDir)) return undefined;
+function isExecutableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    if (process.platform !== "win32") accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// executablePath() identifies Playwright's pinned revision even in a shell-only install.
+export function resolveBrowserExecutable(engine: BrowserEngine, pinned: string): string | undefined {
+  const parts = pinned.split(sep);
+  const revisionPattern = new RegExp(`^${engine}(?:_.*_special)?-\\d+$`);
+  let revisionIndex = parts.length - 1;
+  while (revisionIndex >= 0 && !revisionPattern.test(parts[revisionIndex]!)) revisionIndex--;
+  const configured = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  if (revisionIndex < 0) return !configured && isExecutableFile(pinned) ? pinned : undefined;
+  const revisionDir = parts[revisionIndex]!;
+  let cacheDir = dirname(parts.slice(0, revisionIndex + 1).join(sep));
+  if (configured === "0") {
+    const packageFile = createRequire(import.meta.url).resolve("playwright-core/package.json");
+    cacheDir = join(dirname(packageFile), ".local-browsers");
+  } else if (configured) {
+    cacheDir = resolve(process.env.INIT_CWD || process.cwd(), configured);
+  }
+  const pinnedExecutable = join(cacheDir, ...parts.slice(revisionIndex));
+  if (isExecutableFile(pinnedExecutable)) return pinnedExecutable;
   const mac = process.platform === "darwin";
   const windows = process.platform === "win32";
   const arches = process.arch === "arm64" ? ["arm64", "x64"] : ["x64", "arm64"];
@@ -214,17 +240,41 @@ function findCachedExecutable(engine: BrowserEngine, cacheDir: string): string |
           : windows ? [join("chrome-win64", "chrome.exe"), join("chrome-win", "chrome.exe")]
           : [...arches.map(arch => join(arch === "x64" ? "chrome-linux64" : "chrome-linux-arm64", "chrome")), join("chrome-linux", "chrome")]],
       ];
-  const entries = readdirSync(cacheDir).sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  if (engine === "chromium") {
+    const [prefix, candidates] = paths[0]!;
+    const shellDir = revisionDir.replace(/^chromium/, prefix);
+    const shell = candidates.map(file => join(cacheDir, shellDir, file)).find(isExecutableFile);
+    if (shell) return shell;
+  }
+  let entries: string[] = [];
+  try {
+    entries = readdirSync(cacheDir);
+  } catch {
+    // Empty, missing or inaccessible cache.
+  }
+  entries.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
   for (const [prefix, candidates] of paths) {
     for (const entry of entries) {
       if (!entry.startsWith(`${prefix}-`)) continue;
       for (const filename of candidates) {
         const candidate = join(cacheDir, entry, filename);
-        if (existsSync(candidate)) return candidate;
+        if (isExecutableFile(candidate)) return candidate;
       }
     }
   }
+  if (!configured && engine === "chromium" && process.platform === "linux") {
+    return ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find(isExecutableFile);
+  }
   return undefined;
+}
+
+function truncateWords(text: string, limit: number): string {
+  const trimmed = text.trimEnd();
+  if (trimmed.length <= limit) return trimmed;
+  const end = limit - 3;
+  const prefix = trimmed.slice(0, end);
+  const words = /\s/.test(trimmed[end]!) ? prefix : prefix.replace(/\S+$/, "");
+  return words.trimEnd() + "...";
 }
 
 function browserInstallError(engine: BrowserEngine, cause?: unknown): Error {
@@ -521,25 +571,8 @@ export class KikuOracleEngine {
       );
     }
     const browserType = playwright[engine];
-    const browsersPath = process.env["PLAYWRIGHT_BROWSERS_PATH"];
-    const customCache = browsersPath && browsersPath !== "0"
-      ? resolve(process.env["INIT_CWD"] || process.cwd(), browsersPath)
-      : undefined;
-    const defaultCache = process.platform === "darwin" ? join(homedir(), "Library", "Caches")
-      : process.platform === "win32" ? process.env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local")
-      : process.env["XDG_CACHE_HOME"] ?? join(homedir(), ".cache");
-    const cacheDir = customCache ?? join(defaultCache, "ms-playwright");
-    const defaultExecutable = browserType.executablePath();
-    const fromCache = relative(cacheDir, defaultExecutable);
-    const defaultInCache = fromCache !== ".." && !fromCache.startsWith(`..${sep}`) && !isAbsolute(fromCache);
-    // Prefer the pinned Firefox/WebKit revision when it is installed in the configured cache.
-    let executablePath = browsersPath !== "0" && !(engine !== "chromium" && defaultInCache && existsSync(defaultExecutable))
-      ? findCachedExecutable(engine, cacheDir)
-      : undefined;
-    if (!executablePath && customCache && !defaultInCache) throw browserInstallError(engine);
-    if (!executablePath && engine === "chromium" && process.platform === "linux" && !browsersPath && !existsSync(defaultExecutable)) {
-      executablePath = ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find(path => existsSync(path));
-    }
+    const executablePath = resolveBrowserExecutable(engine, browserType.executablePath());
+    if (!executablePath) throw browserInstallError(engine);
     try {
       this.browser = await browserType.launch({
         headless: true,
@@ -1104,7 +1137,7 @@ export class KikuOracleEngine {
           return rect.width > 0 && rect.height > 0 && el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
         }));
       })) partialReasons.add("empty-document");
-      if (isPrimary) sample.totalWidgets += widgets.length;
+      sample.totalWidgets += widgets.length;
 
       // Phase 2: Enable probe-only mutation blocking + reducedMotion: "reduce"
       blockWrites();
@@ -1762,7 +1795,7 @@ export class KikuOracleEngine {
                   if (match) { ready.add(match); unvisited.delete(hint); }
                 }
                 if (ready.size) {
-                  if (isPrimary) sample.totalWidgets += ready.size;
+                  sample.totalWidgets += ready.size;
                   await inspectWidgets([...ready]);
                 } else {
                   if (!current.loading.gets.length && !hasPendingTimer(current.loading)) {
@@ -1851,8 +1884,8 @@ export class KikuOracleEngine {
         totalStatesExplored += sample.totalStatesExplored;
         totalSuppressed += sample.totalSuppressed;
         totalSkippedComplexBg += sample.totalSkippedComplexBg;
+        totalWidgets = Math.max(totalWidgets, sample.totalWidgets);
         if (isPrimary) {
-          totalWidgets = sample.totalWidgets;
           observedIgnoreCount = sample.observedIgnoreCount;
           observedAllowOverflowCount = sample.observedAllowOverflowCount;
           finalUrl = created.page.url();
@@ -1970,74 +2003,73 @@ export class KikuOracleEngine {
     }
     const orderedCandidates = [...firstPerCode, ...overflowPool].slice(0, 20);
     const MAX_REPORT_CHARS = 7880;
-    const sortedViolations: OracleViolation[] = [];
-    let approxChars = this.lastViolationIdsByUrl.has(options.url) ? 400 : 250;
-    for (const v of orderedCandidates) {
-      const compactViolation: OracleViolation = {
-        ...v,
-        target: {
-          ...v.target,
-          textPreview: v.target.textPreview ? v.target.textPreview.slice(0, 16) : null,
-          classes: v.target.classes.slice(0, 3),
-        },
-        fixHint: {
-          cause: v.fixHint.cause.slice(0, 42),
-          suggestedActions: v.fixHint.suggestedActions.slice(0, 1).map((a) => a.slice(0, 56)),
-        },
-      };
-      const size = JSON.stringify(compactViolation).length + 1;
-      if (sortedViolations.length > 0 && approxChars + size > MAX_REPORT_CHARS) {
-        break;
-      }
-      approxChars += size;
-      sortedViolations.push(compactViolation);
-    }
-
-    for (const v of sortedViolations) {
-      this.lastViolationsById.set(v.id, v);
-    }
-
-    const currentIds = sortedViolations.map((v) => v.id);
-    this.lastViolationIdsByUrl.set(options.url, currentIds);
-
-    let delta: KikuOracleReport["delta"];
-    if (previousIds) {
-      const prevSet = new Set(previousIds);
-      const currSet = new Set(currentIds);
-      delta = {
-        fixed: previousIds.filter((id) => !currSet.has(id)),
-        remaining: currentIds.filter((id) => prevSet.has(id)),
-        newlyIntroduced: currentIds.filter((id) => !prevSet.has(id)),
-      };
-    }
-
-    const errorCount = sortedViolations.filter((v) => v.severity === "error").length;
-    const warningCount = sortedViolations.filter((v) => v.severity === "warn").length;
+    const selectViolations = (causeLimit: number, actionLimit: number) => orderedCandidates.map(v => ({
+      ...v,
+      target: {
+        ...v.target,
+        textPreview: v.target.textPreview?.slice(0, 16) || null,
+        classes: v.target.classes.slice(0, 3),
+      },
+      fixHint: {
+        cause: truncateWords(v.fixHint.cause, causeLimit),
+        suggestedActions: v.fixHint.suggestedActions.slice(0, 1).map(action => truncateWords(action, actionLimit)),
+      },
+    }));
 
     if (pageErrors.size) partialReasons.add("page-error");
-    const report: KikuOracleReport = {
-      schemaVersion: "1.0",
-      url: options.url,
-      httpStatus,
-      finalUrl,
-      mode,
-      durationMs: Number((performance.now() - start).toFixed(2)),
-      partial: partialReasons.size > 0,
-      ...(partialReasons.size ? { partialReasons: [...partialReasons].sort() } : {}),
-      summary: {
-        passed: errorCount === 0,
-        ...(pageErrors.size ? { pageErrors: [...pageErrors] } : {}),
-        errorCount,
-        warningCount,
-        widgetsDiscovered: totalWidgets,
-        manifestWidgetsExpected,
-        statesExplored: totalStatesExplored,
-        suppressedCount: totalSuppressed,
-        skippedComplexBackgroundCount: totalSkippedComplexBg,
-      },
-      violations: sortedViolations,
-      ...(delta ? { delta } : {}),
+    const makeReport = (sortedViolations: OracleViolation[]): KikuOracleReport => {
+      const currentIds = sortedViolations.map(v => v.id);
+      let delta: KikuOracleReport["delta"];
+      if (previousIds) {
+        const prevSet = new Set(previousIds);
+        const currSet = new Set(currentIds);
+        delta = {
+          fixed: previousIds.filter((id) => !currSet.has(id)),
+          remaining: currentIds.filter((id) => prevSet.has(id)),
+          newlyIntroduced: currentIds.filter((id) => !prevSet.has(id)),
+        };
+      }
+
+      const errorCount = sortedViolations.filter((v) => v.severity === "error").length;
+      const warningCount = sortedViolations.filter((v) => v.severity === "warn").length;
+
+      return {
+        schemaVersion: "1.0",
+        url: options.url,
+        httpStatus,
+        finalUrl,
+        mode,
+        durationMs: Number((performance.now() - start).toFixed(2)),
+        partial: partialReasons.size > 0,
+        ...(partialReasons.size ? { partialReasons: [...partialReasons].sort() } : {}),
+        summary: {
+          passed: errorCount === 0,
+          ...(pageErrors.size ? { pageErrors: [...pageErrors] } : {}),
+          errorCount,
+          warningCount,
+          widgetsDiscovered: totalWidgets,
+          manifestWidgetsExpected,
+          statesExplored: totalStatesExplored,
+          suppressedCount: totalSuppressed,
+          skippedComplexBackgroundCount: totalSkippedComplexBg,
+        },
+        violations: sortedViolations,
+        ...(delta ? { delta } : {}),
+      };
     };
+
+    let report = makeReport(selectViolations(160, 180));
+    if (JSON.stringify(report).length > MAX_REPORT_CHARS) {
+      const compact = selectViolations(42, 56);
+      report = makeReport(compact);
+      while (compact.length > 1 && JSON.stringify(report).length > MAX_REPORT_CHARS) {
+        compact.pop();
+        report = makeReport(compact);
+      }
+    }
+    const currentIds = report.violations.map(v => v.id);
+    for (const v of report.violations) this.lastViolationsById.set(v.id, v);
+    this.lastViolationIdsByUrl.set(options.url, currentIds);
 
     if (options.manifestPath) {
       try {
@@ -2050,7 +2082,7 @@ export class KikuOracleEngine {
               url: options.url,
               widgetsDiscovered: totalWidgets,
               blockedMutationsCount: blockedMutationsLog.length,
-              errorCount,
+              errorCount: report.summary.errorCount,
               violationIds: currentIds,
             },
             null,

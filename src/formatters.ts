@@ -1,7 +1,15 @@
+import { pathToFileURL } from "node:url";
 import type { KikuOracleReport, MultiRouteVerifyReport, StaticCheckResult } from "./types.ts";
 import { KIKU_VERSION } from "./version.ts";
 
 export type OutputFormat = "json" | "pretty" | "sarif";
+
+function artifactUri(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  if (/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i.test(path)) return pathToFileURL(path, { windows: true }).href;
+  if (path.startsWith("/")) return pathToFileURL(path, { windows: false }).href;
+  return path.replaceAll("\\", "/").split("/").map(encodeURIComponent).join("/");
+}
 
 export function formatStaticPretty(result: StaticCheckResult): string {
   const lines: string[] = [];
@@ -53,7 +61,7 @@ export function formatStaticSarif(result: StaticCheckResult, version = KIKU_VERS
           locations: [
             {
               physicalLocation: {
-                artifactLocation: { uri: d.file },
+                artifactLocation: { uri: artifactUri(d.file) },
                 region: {
                   startLine: Math.max(1, d.line),
                   startColumn: Math.max(1, d.col),
@@ -155,7 +163,7 @@ export function formatOracleSarif(report: KikuOracleReport, version = KIKU_VERSI
             locations: [
               {
                 physicalLocation: {
-                  artifactLocation: { uri: loc.uri },
+                  artifactLocation: { uri: artifactUri(loc.uri) },
                   region: {
                     startLine: loc.startLine,
                     startColumn: 1,
@@ -218,7 +226,7 @@ export function formatMultiRouteSarif(
         locations: [
           {
             physicalLocation: {
-              artifactLocation: { uri: loc.uri },
+              artifactLocation: { uri: artifactUri(loc.uri) },
               region: {
                 startLine: loc.startLine,
                 startColumn: 1,

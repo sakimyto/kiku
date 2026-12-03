@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
@@ -602,8 +603,9 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         join(tmp, "ok.ts"),
         'import { kiku } from "@sakimyto/kiku/ui";\nexport const a = kiku("button", { variant: "primary", size: "md" });\nexport const b = kiku("card");\n'
       );
-      const tscBin = join(ROOT, "node_modules", ".bin", "tsc");
-      const okRes = spawnSync(tscBin, ["-p", join(tmp, "tsconfig.json")], { cwd: tmp, encoding: "utf8" });
+      const tscBin = createRequire(import.meta.url).resolve("typescript/bin/tsc");
+      const okRes = spawnSync(process.execPath, [tscBin, "-p", join(tmp, "tsconfig.json")], { cwd: tmp, encoding: "utf8" });
+      if (okRes.error) throw okRes.error;
       expect(okRes.status).toBe(0);
 
       writeFileSync(
@@ -622,7 +624,8 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           include: [".kiku/kiku.d.ts", "bad.ts"],
         })
       );
-      const badRes = spawnSync(tscBin, ["-p", join(tmp, "tsconfig.bad.json")], { cwd: tmp, encoding: "utf8" });
+      const badRes = spawnSync(process.execPath, [tscBin, "-p", join(tmp, "tsconfig.bad.json")], { cwd: tmp, encoding: "utf8" });
+      if (badRes.error) throw badRes.error;
       expect(badRes.status).not.toBe(0);
       expect(badRes.stdout).toContain("bad.ts(2,");
       expect(badRes.stdout).toContain("bad.ts(3,");

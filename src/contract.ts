@@ -313,18 +313,22 @@ export interface ThemeCssTokens {
   readonly detectedDefaultTheme?: "light" | "dark";
 }
 
-export function readCssWithLocalImports(absPath: string, visited = new Set<string>()): string {
+export function readCssWithLocalImports(absPath: string, visited = new Set<string>(), dependencies?: Set<string>): string {
   const resolved = resolve(absPath);
-  if (visited.has(resolved) || !existsSync(resolved)) return "";
-  visited.add(resolved);
+  dependencies?.add(resolved);
+  if (!existsSync(resolved)) return "";
+  const canonical = realpathSync(resolved);
+  if (visited.has(canonical)) return "";
+  visited.add(canonical);
   const raw = readFileSync(resolved, "utf8");
   const dir = dirname(resolved);
   return raw.replace(
     /@import\s+(?:url\(\s*)?["'](\.[^"']+)["']\s*\)?[^;]*;/g,
     (full, relTarget: string) => {
       const targetPath = resolve(dir, relTarget);
+      dependencies?.add(targetPath);
       if (!existsSync(targetPath)) return full;
-      return `\n${readCssWithLocalImports(targetPath, visited)}\n`;
+      return `\n${readCssWithLocalImports(targetPath, visited, dependencies)}\n`;
     }
   );
 }
@@ -544,6 +548,20 @@ export function getContractDependencies(contractPath: string): readonly string[]
   return deps ? [...deps] : [];
 }
 
+function isLocalSpecifier(spec: string): boolean {
+  return spec.startsWith(".") || spec.startsWith("file:") || isAbsolute(spec);
+}
+
+function localModulePath(spec: string, parent: string): string {
+  return isAbsolute(spec) ? spec : fileURLToPath(new URL(spec, pathToFileURL(parent)));
+}
+
+const cjsRequire = nodeModule.createRequire(import.meta.url);
+function freshCjsUrl(path: string, tag: string): string {
+  delete cjsRequire.cache[path];
+  return pathToFileURL(path).href + (process.versions.bun ? "" : tag);
+}
+
 function resolveLocalModule(path: string): string {
   const candidates = [
     path, path + ".ts", path + ".mts",
@@ -591,12 +609,12 @@ function rewriteDefineContractImports(code: string, real: string): string {
     if (isDefineContractOnlyImport(node) && ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
       const spec = node.moduleSpecifier.text;
       let isKiku = spec === "@sakimyto/kiku" || spec === "kiku";
-      if (!isKiku && (spec.startsWith(".") || isAbsolute(spec))) {
+      if (!isKiku && isLocalSpecifier(spec)) {
         try {
-          const resolved = resolveLocalModule(resolve(dirname(real), spec));
+          const resolved = resolveLocalModule(localModulePath(spec, real));
           isKiku = KIKU_SELF_ENTRYPOINTS.has(realpathSync(resolved));
         } catch {
-          isKiku = /(?:^|\/)src\/(?:index|types|contract)\.ts$/.test(spec);
+          isKiku = /(?:^|[\\/])src[\\/](?:index|types|contract)\.ts$/.test(spec);
         }
       }
       if (isKiku) {
@@ -713,10 +731,10 @@ async function loadContractWithNodeHooks(absPath: string, dependencies: Set<stri
       if (context.conditions?.includes("require")) return next(specifier, context);
       const parentBare = context.parentURL ? stripUrlQuery(context.parentURL) : undefined;
       if (parentBare && !parentBare.toLowerCase().endsWith(".cjs") && local.has(parentBare)
-        && (specifier.startsWith(".") || isAbsolute(specifier))) {
+        && isLocalSpecifier(specifier)) {
         const parentFile = fileURLToPath(parentBare);
         const parentReal = existsSync(parentFile) ? realpathSync(parentFile) : parentFile;
-        const dep = resolveLocalModule(resolve(dirname(parentReal), specifier));
+        const dep = resolveLocalModule(localModulePath(specifier, parentReal));
         const canonical = realpathSync(dep);
         if (KIKU_SELF_ENTRYPOINTS.has(canonical)) {
           return next(specifier, context);
@@ -749,7 +767,7 @@ async function loadContractWithNodeHooks(absPath: string, dependencies: Set<stri
           local.add(canonicalUrl);
           local.add(pathToFileURL(dep).href);
         }
-        return { url: lowerDep.endsWith(".cjs") ? canonicalUrl : canonicalUrl + tag, shortCircuit: true };
+        return { url: lowerDep.endsWith(".cjs") ? freshCjsUrl(canonical, tag) : canonicalUrl + tag, shortCircuit: true };
       }
       return next(specifier, context);
     },
@@ -813,12 +831,12 @@ async function parseContractTsText(
         const isDefineContractOnly = isDefineContractOnlyImport(node);
         if (isDefineContractOnly && (spec === "@sakimyto/kiku" || spec === "kiku")) {
           url = "data:text/javascript,export const defineContract = x => x";
-        } else if (spec.startsWith(".") || isAbsolute(spec)) {
+        } else if (isLocalSpecifier(spec)) {
           let dep: string;
           try {
-            dep = resolveLocalModule(resolve(dirname(real), spec));
+            dep = resolveLocalModule(localModulePath(spec, real));
           } catch (err) {
-            if (isDefineContractOnly && /(?:^|\/)src\/(?:index|types|contract)\.ts$/.test(spec)) {
+            if (isDefineContractOnly && /(?:^|[\\/])src[\\/](?:index|types|contract)\.ts$/.test(spec)) {
               url = "data:text/javascript,export const defineContract = x => x";
               edits.push({ start: ref.getStart(js), end: ref.end, text: JSON.stringify(url) });
               return;
@@ -843,7 +861,7 @@ async function parseContractTsText(
               url = "data:text/javascript;base64," + Buffer.from(`export default ${JSON.stringify(parsed)};\n// ${generation} ${encodeURIComponent(canonical)}`).toString("base64");
               stripAttributes = true;
             } else if (lowerDep.endsWith(".cjs")) {
-              url = pathToFileURL(canonical).href;
+              url = freshCjsUrl(canonical, "?kiku_v=" + generation);
             } else if (lowerDep.endsWith(".js") && !isEsmSource(dep, readFileSync(dep, "utf8"))) {
               url = pathToFileURL(canonical).href;
             } else {

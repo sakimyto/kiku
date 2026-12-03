@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { relative } from "node:path";
+import { isWithin, sourceRoots } from "./source-walker.ts";
 import ts from "typescript";
 import { isTemplateFile } from "./template-parser.ts";
 
@@ -322,15 +323,26 @@ export function formatFiles(options: {
   const changedFiles: string[] = [];
   let formattedAttributes = 0;
 
+  const targets = new Map<string, string>();
+  if (options.write) {
+    const roots = (sourceRoots(options.files) ?? [options.cwd]).filter(existsSync).map(path => realpathSync.native(path));
+    for (const file of options.files) {
+      if (!existsSync(file)) continue;
+      const target = realpathSync.native(file);
+      if (!roots.some(root => isWithin(root, target))) throw new Error("Refusing to format outside target: " + file);
+      targets.set(file, target);
+    }
+  }
   for (const filePath of options.files) {
-    if (!existsSync(filePath)) continue;
-    const src = readFileSync(filePath, "utf8");
+    const target = options.write ? targets.get(filePath) : filePath;
+    if (!target || !existsSync(target)) continue;
+    const src = readFileSync(target, "utf8");
     const res = formatSourceClasses(src, filePath);
     if (res.changed) {
       changedFiles.push(relative(options.cwd, filePath) || filePath);
       formattedAttributes += res.formattedAttributes;
       if (options.write) {
-        writeFileSync(filePath, res.code);
+        writeFileSync(target, res.code);
       }
     }
   }

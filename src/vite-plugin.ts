@@ -1,12 +1,12 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   collectNativeModuleFiles, compileSourceFiles, emitContractCss, parseNativeTheme, transformSource,
   type SourceCompilation,
 } from "./compiler.ts";
-import { getContractDependencies, parseContractBoundary } from "./contract.ts";
+import { readCssWithLocalImports, getContractDependencies, parseContractBoundary } from "./contract.ts";
 import { resolveProjectSources } from "./project-sources.ts";
-import { collectSources, isSourceDirectory } from "./source-walker.ts";
+import { canonicalPath, collectSources, isSourceDirectory } from "./source-walker.ts";
 import type { CompileBackend, CompiledContract } from "./types.ts";
 
 export interface KikuVitePluginOptions {
@@ -41,6 +41,7 @@ export interface KikuVitePlugin {
   readonly name: string;
   readonly enforce: "pre";
   configResolved: (config: { command: "serve" | "build"; root?: string }) => void;
+  watchChange: (id: string, change: { event: "create" | "update" | "delete" }) => Promise<void>;
   buildStart: () => Promise<void>;
   configureServer: <Module>(server: DevServer<Module>) => void;
   resolveId: (id: string) => string | null;
@@ -71,15 +72,26 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
   const watchedPaths = new Set<string>();
   const usage = new Map<string, Usage>();
 
+  const aliases = new Map<string, string>();
+  function fileKey(id: string, deleted = false): string {
+    const logical = resolve(rootDir, id);
+    if (deleted) return aliases.get(logical) ?? canonicalPath(logical);
+    const canonical = canonicalPath(logical);
+    aliases.set(logical, canonical);
+    return canonical;
+  }
+
   async function loadContract(): Promise<CompiledContract> {
     const sources = resolveProjectSources({ cwd: rootDir, target: options.srcDir, explicit: options });
     const boundary = await parseContractBoundary(sources);
     const dependencies = sources.contractPath ? getContractDependencies(sources.contractPath) : [];
     watchedPaths.clear();
-    for (const path of [...Object.values(sources), ...dependencies]) {
+    const cssInputs = new Set<string>();
+    if (sources.themeCssPath) readCssWithLocalImports(sources.themeCssPath, undefined, cssInputs);
+    for (const path of [...Object.values(sources), ...dependencies, ...cssInputs]) {
       if (path) {
         watchedPaths.add(path);
-        watchedPaths.add(realpathSync(path));
+        watchedPaths.add(fileKey(path));
       }
     }
     watcher?.add([...watchedPaths]);
@@ -98,8 +110,9 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       ...collectNativeModuleFiles(dir),
     ];
     for (const path of files) {
-      if (!usage.has(path)) {
-        usage.set(path, compileSourceFiles([path], contract, { cwd: rootDir, discoverClassHelpers: true }));
+      const key = fileKey(path);
+      if (!usage.has(key)) {
+        usage.set(key, compileSourceFiles([path], contract, { cwd: rootDir, discoverClassHelpers: true }));
       }
     }
     scanned = true;
@@ -121,7 +134,23 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       if (config.root) rootDir = config.root;
     },
 
+    async watchChange(id, { event }) {
+      if (id.startsWith("\0")) return;
+      const path = id.split("?")[0] ?? id;
+      const key = fileKey(path, event === "delete");
+      if (watchedPaths.has(key)) cachedContract = undefined;
+      if (event === "delete") {
+        for (const [alias, canonical] of aliases) if (canonical === key) aliases.delete(alias);
+        if (usage.delete(key) && native && isDev) await refreshCss?.();
+      } else if (native && (usage.has(key) || event === "create" && /\.(?:[cm]?[jt]sx?|html?|astro|svelte|vue)$/i.test(path))) {
+        usage.delete(key);
+        scanned = false;
+        if (isDev) await refreshCss?.();
+      }
+    },
+
     async buildStart() {
+      aliases.clear();
       if (native) {
         usage.clear();
         scanned = false;
@@ -188,7 +217,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
         cwd: rootDir,
         discoverClassHelpers: native,
       });
-      if (updateUsage(cleanId, res) && native && isDev) await refreshCss?.();
+      if (updateUsage(fileKey(cleanId), res) && native && isDev) await refreshCss?.();
 
       if (res.staticFolds === 0 && res.dynamicLookups === 0 && res.instrumentedElements === 0) {
         return null;
@@ -198,27 +227,28 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
 
     handleHotUpdate(ctx) {
       const f = ctx.file;
-      let canonical = f;
-      try {
-        canonical = realpathSync(f);
-      } catch {
-        // ignore missing file
-      }
+      const canonical = fileKey(f, !existsSync(f));
       if (
         watchedPaths.has(f) || watchedPaths.has(canonical) ||
         ["DESIGN.md", "theme.css", "tokens.json", "kiku.contract.ts", "kiku.contract.json"]
-          .some(name => resolve(rootDir, name) === f || resolve(rootDir, name) === canonical)
+          .some(name => canonicalPath(resolve(rootDir, name)) === canonical)
       ) {
         cachedContract = undefined;
         if (native) {
           scanned = false;
           usage.clear();
         }
-        const mod = ctx.server?.moduleGraph?.getModuleById(RESOLVED_VIRTUAL_CSS_ID);
-        if (mod) {
-          ctx.server?.moduleGraph.invalidateModule(mod);
-          return [...new Set([...(ctx.modules ?? []), mod])];
-        }
+      } else if (native && usage.has(canonical)) {
+        // HTML and aliased modules can receive HMR without a new transform.
+        usage.delete(canonical);
+        scanned = false;
+      } else {
+        return;
+      }
+      const mod = ctx.server?.moduleGraph?.getModuleById(RESOLVED_VIRTUAL_CSS_ID);
+      if (mod) {
+        ctx.server?.moduleGraph.invalidateModule(mod);
+        return [...new Set([...(ctx.modules ?? []), mod])];
       }
     },
   };

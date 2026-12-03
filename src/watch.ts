@@ -1,8 +1,8 @@
-import { type FSWatcher, mkdirSync, readdirSync, watch, writeFileSync } from "node:fs";
-import { dirname, relative, resolve, sep } from "node:path";
+import { type FSWatcher, mkdirSync, readdirSync, statSync, watch, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { compileProject, type CompileProjectOptions } from "./compile-project.ts";
-import { getContractDependencies } from "./contract.ts";
-import { isSourceDirectory } from "./source-walker.ts";
+import { readCssWithLocalImports, getContractDependencies } from "./contract.ts";
+import { canonicalPath, isSourceDirectory } from "./source-walker.ts";
 import { generateContractDts } from "./typegen.ts";
 
 export interface WatchBuildResult {
@@ -29,13 +29,17 @@ function excluded(name: string) {
 }
 
 function sourceDirectories(root: string): string[] {
-  const dirs = [root];
+  const dirs = new Set<string>();
+  if (isSourceDirectory(root)) dirs.add(canonicalPath(root));
   for (const dir of dirs) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory() && !excluded(entry.name)) dirs.push(resolve(dir, entry.name));
+      const path = resolve(dir, entry.name);
+      if (!excluded(entry.name) && (entry.isDirectory() || entry.isSymbolicLink() && isSourceDirectory(path))) {
+        dirs.add(canonicalPath(path));
+      }
     }
   }
-  return dirs;
+  return [...dirs];
 }
 
 export async function watchKikuProject(options: CompileProjectOptions & {
@@ -46,12 +50,14 @@ export async function watchKikuProject(options: CompileProjectOptions & {
 }): Promise<WatchController> {
   const cwd = resolve(options.cwd ?? process.cwd());
   const target = resolve(cwd, options.targetDir);
-  const sourceRoot = isSourceDirectory(target) ? target : dirname(target);
+  const directoryTarget = isSourceDirectory(target);
+  const sourceRoot = directoryTarget ? target : dirname(target);
   const absOutCss = resolve(cwd, options.outCssPath);
   const absOutDts = options.outDtsPath ? resolve(cwd, options.outDtsPath) : undefined;
-  const watchers = new Map<string, FSWatcher>();
+  const watchers = new Map<string, { watcher: FSWatcher; ino: bigint }>();
   let inputs = new Set<string>();
-  let recursive = true;
+  let sourceDirs = new Set<string>();
+  let anchors = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   let building = false;
@@ -75,6 +81,7 @@ export async function watchKikuProject(options: CompileProjectOptions & {
         if (!stopped) options.onRebuild?.(result);
       } catch (err) {
         reportError(err);
+        try { syncWatchers(); } catch (watchError) { reportError(watchError); }
       } finally {
         building = false;
         if (pending) {
@@ -85,39 +92,48 @@ export async function watchKikuProject(options: CompileProjectOptions & {
     }, options.debounceMs ?? 60);
   }
 
-  function addWatcher(dir: string, deep: boolean) {
-    if (watchers.has(dir)) return;
-    const watcher = watch(dir, { recursive: deep }, (event, filename) => {
-      if (!filename) return schedule();
-      const path = resolve(dir, filename);
-      if (path === absOutCss || path === absOutDts) return;
-      if (inputs.has(path)) return schedule();
-      const parts = relative(sourceRoot, path).split(sep);
-      if (parts.some(excluded) || (target !== sourceRoot && path !== target)) return;
-      if (sourceExtension.test(path) || (event === "rename" && isSourceDirectory(path))) schedule();
-    });
-    watcher.on("error", reportError);
-    watchers.set(dir, watcher);
-  }
-
   function syncWatchers() {
     if (stopped) return;
-    if (recursive) {
-      try {
-        addWatcher(sourceRoot, true);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM") throw err;
-        recursive = false;
+    sourceDirs = new Set(directoryTarget ? sourceDirectories(sourceRoot) : [canonicalPath(sourceRoot), dirname(canonicalPath(target))]);
+    const dirs = new Set(sourceDirs);
+    anchors = new Set<string>();
+    // Watch the nearest existing parent as well, so a removed directory can return.
+    for (const path of [sourceRoot, ...inputs, ...Array.from(inputs, path => dirname(path))]) {
+      let child = canonicalPath(path);
+      let parent = dirname(child);
+      while (!isSourceDirectory(parent) && dirname(parent) !== parent) {
+        child = parent;
+        parent = dirname(child);
       }
+      dirs.add(parent);
+      anchors.add(child);
     }
-    const dirs = new Set(recursive ? [sourceRoot] : sourceDirectories(sourceRoot));
-    for (const path of inputs) dirs.add(dirname(path));
-    for (const dir of dirs) addWatcher(dir, false);
-    for (const [dir, watcher] of watchers) {
-      if (!dirs.has(dir)) {
+
+    for (const [dir, { watcher, ino }] of watchers) {
+      if (!dirs.has(dir) || statSync(dir, { bigint: true, throwIfNoEntry: false })?.ino !== ino) {
         watcher.close();
         watchers.delete(dir);
       }
+    }
+    for (const dir of dirs) {
+      if (watchers.has(dir)) continue;
+      const stat = statSync(dir, { bigint: true, throwIfNoEntry: false });
+      if (!stat?.isDirectory()) continue;
+      const watcher = watch(dir, (event, filename) => {
+        if (!filename) return schedule();
+        const path = canonicalPath(resolve(dir, filename));
+        if (path === canonicalPath(absOutCss) || (absOutDts && path === canonicalPath(absOutDts))) return;
+        if (inputs.has(path) || anchors.has(path)) return schedule();
+        if (!sourceDirs.has(dir) || excluded(filename) || (!directoryTarget && path !== canonicalPath(target))) return;
+        if (sourceExtension.test(path) || (event === "rename" && (sourceDirs.has(path) || isSourceDirectory(path)))) schedule();
+      });
+      watcher.on("error", err => {
+        watcher.close();
+        if (watchers.get(dir)?.watcher === watcher) watchers.delete(dir);
+        reportError(err);
+        schedule();
+      });
+      watchers.set(dir, { watcher, ino: stat.ino });
     }
   }
 
@@ -126,6 +142,8 @@ export async function watchKikuProject(options: CompileProjectOptions & {
     const project = await compileProject(options);
     const emitted = project.emitCss();
     inputs = new Set([...project.inputs, ...(project.contractPath ? getContractDependencies(project.contractPath) : [])]);
+    readCssWithLocalImports(resolve(cwd, options.themeCssPath ?? "theme.css"), undefined, inputs);
+    inputs = new Set([...inputs].flatMap(path => [path, canonicalPath(path)]));
     syncWatchers();
     mkdirSync(dirname(absOutCss), { recursive: true });
     writeFileSync(absOutCss, emitted.css);
@@ -148,7 +166,7 @@ export async function watchKikuProject(options: CompileProjectOptions & {
   function stop() {
     stopped = true;
     clearTimeout(timer);
-    for (const watcher of watchers.values()) watcher.close();
+    for (const { watcher } of watchers.values()) watcher.close();
     watchers.clear();
   }
 

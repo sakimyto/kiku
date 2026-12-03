@@ -1,19 +1,21 @@
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const DIST_DIR = join(ROOT, "dist");
-const TSC_BIN = join(ROOT, "node_modules", ".bin", "tsc");
+const TSC_BIN = createRequire(import.meta.url).resolve("typescript/bin/tsc");
 
 if (existsSync(DIST_DIR)) {
-  rmSync(DIST_DIR, { recursive: true, force: true });
+  rmSync(DIST_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
-const tscRes = spawnSync(TSC_BIN, ["-p", join(ROOT, "tsconfig.build.json")], {
+const tscRes = spawnSync(process.execPath, [TSC_BIN, "-p", join(ROOT, "tsconfig.build.json")], {
   cwd: ROOT,
   stdio: "inherit",
 });
+if (tscRes.error) throw tscRes.error;
 if (tscRes.status !== 0) {
   process.exit(tscRes.status ?? 1);
 }
