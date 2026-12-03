@@ -82,11 +82,29 @@ test("dynamic lookup import preserves CRLF and source hints use forward slashes"
   expect(result.code).toContain('data-kiku-src="src/view.tsx:1"');
 });
 
+test("tsconfig paths resolve .cjs specifiers to .cts modules and return configFiles", () => {
+  const cwd = project({
+    "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "#/*": ["./src/*"] } } }),
+    "src/colors.cts": 'export const base = "mt-16";',
+    "src/view.tsx": 'import { base } from "#/colors.cjs"; export const V = () => <div className={base} />;',
+  });
+  const res = transformSource(
+    'import { base } from "#/colors.cjs"; export const V = () => <div className={base} />;',
+    join(cwd, "src/view.tsx"),
+    contract,
+    { cwd, discoverClassHelpers: true },
+  );
+  expect(res.usedUtilities).toContain("mt-16");
+  expect(res.unresolved ?? []).toHaveLength(0);
+  expect(res.configFiles).toContain(join(cwd, "tsconfig.json"));
+});
+
 test("SARIF encodes relative, absolute and UNC paths while preserving HTTP URLs", () => {
   const cases = [
     ["src\\a b/#v.tsx", "src/a%20b/%23v.tsx"],
     ["/src/a #.tsx", "file:///src/a%20%23.tsx"],
     ["C:\\src\\a #.tsx", "file:///C:/src/a%20%23.tsx"],
+    ["C:/src/a.ts", "file:///C:/src/a.ts"],
     ["\\\\server\\share\\a #.tsx", "file://server/share/a%20%23.tsx"],
     ["https://example.com/a%20b#c", "https://example.com/a%20b#c"],
   ] as const;

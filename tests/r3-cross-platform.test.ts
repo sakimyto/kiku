@@ -100,8 +100,9 @@ test("autofix resolves nested relative diagnostics and preserves CRLF", async ()
 });
 
 for (const runtime of ["bun", "node"]) {
-  test(runtime + " reloads CJS and resolves file URLs and encoded relative imports", () => {
-    put("value.cjs", "module.exports = {};");
+  test(runtime + " reloads transitive CJS and resolves file URLs and encoded relative imports", () => {
+    put("nested.cjs", "module.exports = { color: '#112233' };");
+    put("value.cjs", "module.exports = require('./nested.cjs');");
     put("my tokens.mjs", 'export default "#123456";');
     put("file helper.mjs", 'export default "#445566";');
     put("kiku.contract.ts", [
@@ -112,18 +113,72 @@ for (const runtime of ["bun", "node"]) {
     ].join("\n"));
     const loader = pathToFileURL(join(import.meta.dir, "../dist/contract.js")).href;
     const script = [
-      'import { parseContractBoundary } from ' + JSON.stringify(loader) + ';',
-      'import assert from "node:assert/strict"; import { writeFileSync } from "node:fs";',
+      'import { getContractDependencies, parseContractBoundary } from ' + JSON.stringify(loader) + ';',
+      'import assert from "node:assert/strict"; import { realpathSync, writeFileSync } from "node:fs";',
       'for (const color of ["#778899", "#aabbcc"]) {',
-      'writeFileSync("value.cjs", "module.exports = " + JSON.stringify({color}));',
+      'writeFileSync("nested.cjs", "module.exports = " + JSON.stringify({color}));',
       'const {visual} = await parseContractBoundary({contractPath:"kiku.contract.ts"});',
       'assert.equal(visual.surfaces.token.light.raw, "#123456");',
       'assert.equal(visual.surfaces.other.light.raw, "#445566");',
-      'assert.equal(visual.surfaces.canvas.light.raw, color); }',
+      'assert.equal(visual.surfaces.canvas.light.raw, color);',
+      'assert.ok(getContractDependencies("kiku.contract.ts").includes(realpathSync("nested.cjs"))); }',
     ].join("\n");
     execFileSync(runtime === "bun" ? process.execPath : "node", ["--input-type=module", "-e", script], { cwd });
   });
 }
+
+test("Vite invalidates callers on helper edit and drops old target when a symlink retargets", async () => {
+  mkdirSync(path("src"), { recursive: true });
+  put("src/theme.ts", 'export const base = "mt-12";');
+  put("src/page.tsx", 'import { base } from "./theme"; export const P = () => <div className={base} />;');
+  put("old.html", '<div class="p-14"></div>');
+  put("new.html", '<div class="p-24"></div>');
+  if (process.platform !== "win32") symlinkSync(path("old.html"), path("src/alias.html"));
+  const plugin = kikuVitePlugin({ backend: "kiku-native", srcDir: "src" });
+  plugin.configResolved?.({ command: "serve", root: cwd } as never);
+  await plugin.buildStart?.();
+  let css = await plugin.load?.(RESOLVED_VIRTUAL_CSS_ID) ?? "";
+  expect(css).toContain(".mt-12 {");
+  if (process.platform !== "win32") expect(css).toContain(".p-14 {");
+
+  put("src/theme.ts", 'export const base = "mt-24";');
+  await plugin.watchChange?.(path("src/theme.ts"), { event: "update" });
+  await plugin.transform?.('export const base = "mt-24";', path("src/theme.ts"));
+  css = await plugin.load?.(RESOLVED_VIRTUAL_CSS_ID) ?? "";
+  expect(css).toContain(".mt-24 {");
+  expect(css).not.toContain(".mt-12 {");
+
+  if (process.platform !== "win32") {
+    rmSync(path("src/alias.html"));
+    symlinkSync(path("new.html"), path("src/alias.html"));
+    plugin.handleHotUpdate?.({ file: path("src/alias.html"), modules: [], server: { moduleGraph: { getModuleById: () => undefined, invalidateModule() {} } } } as never);
+    await plugin.transform?.('<div class="p-24"></div>', path("src/alias.html"));
+    css = await plugin.load?.(RESOLVED_VIRTUAL_CSS_ID) ?? "";
+    expect(css).toContain(".p-24 {");
+    expect(css).not.toContain(".p-14 {");
+  }
+});
+
+test("watch rebuilds when tsconfig paths change", async () => {
+  mkdirSync(path("src"), { recursive: true });
+  put("src/a.ts", 'export const box = "mt-12";');
+  put("src/b.ts", 'export const box = "mt-24";');
+  put("src/view.tsx", 'import { box } from "#theme"; export const View = () => <div className={box} />;');
+  put("tsconfig.json", JSON.stringify({ compilerOptions: { paths: { "#theme": ["./src/a.ts"] } } }));
+  const ctl = await watchKikuProject({ cwd, targetDir: "src", outCssPath: "out.css", debounceMs: 20 });
+  async function waitFor(assertion: (css: string) => boolean) {
+    const deadline = Date.now() + 4000;
+    while (!assertion(readFileSync(path("out.css"), "utf8"))) {
+      if (Date.now() > deadline) throw new Error("Timed out waiting for tsconfig watch rebuild");
+      await Bun.sleep(25);
+    }
+  }
+  try {
+    await waitFor(css => css.includes(".mt-12 {"));
+    put("tsconfig.json", JSON.stringify({ compilerOptions: { paths: { "#theme": ["./src/b.ts"] } } }));
+    await waitFor(css => css.includes(".mt-24 {") && !css.includes(".mt-12 {"));
+  } finally { ctl.stop(); }
+}, 15000);
 
 test("watch tracks transitive external CSS and directory deletion and recreation", async () => {
   mkdirSync(path("src/nested"), { recursive: true });

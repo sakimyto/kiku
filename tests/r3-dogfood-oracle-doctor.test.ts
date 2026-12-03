@@ -81,7 +81,7 @@ test("browser discovery prefers the pinned browser or its shell and excludes non
     mkdirSync(shell(revision), { recursive: true });
     expect(resolveBrowserExecutable("chromium", pinned)).toBeUndefined();
     expect((await runDoctor({ cwd: tmp })).oracle.ready).toBe(false);
-    for (const file of [shell(revision + 1), shell(revision), pinned]) {
+    for (const file of [shell(revision + 1), pinned, shell(revision)]) {
       rmSync(file, { recursive: true, force: true });
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, "", { mode: 0o755 });
@@ -89,8 +89,8 @@ test("browser discovery prefers the pinned browser or its shell and excludes non
       expect((await runDoctor({ cwd: tmp })).oracle).toMatchObject({ ready: true, chromiumExecutablePath: file });
     }
     if (process.platform !== "win32") {
-      chmodSync(pinned, 0o644);
-      expect(resolveBrowserExecutable("chromium", pinned)).toBe(shell(revision));
+      chmodSync(shell(revision), 0o644);
+      expect(resolveBrowserExecutable("chromium", pinned)).toBe(pinned);
     }
   } finally {
     if (saved === undefined) delete process.env.PLAYWRIGHT_BROWSERS_PATH;
@@ -98,3 +98,24 @@ test("browser discovery prefers the pinned browser or its shell and excludes non
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("oversized pageErrors stay within MAX_REPORT_CHARS budget", async () => {
+  const huge = "boom ".repeat(2000);
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => new Response(`<!doctype html><html><body><main><h1>Err</h1></main><script>throw new Error(${JSON.stringify(huge)});</script></body></html>`, {
+      headers: { "content-type": "text/html" },
+    }),
+  });
+  const engine = new KikuOracleEngine();
+  try {
+    const report = await engine.verify({ url: server.url.href, viewports: ["375x812"] });
+    expect(report.partialReasons).toContain("page-error");
+    expect(report.summary.pageErrors?.length).toBeGreaterThan(0);
+    expect(JSON.stringify(report).length).toBeLessThanOrEqual(7880);
+  } finally {
+    await engine.close();
+    server.stop(true);
+  }
+}, 20000);

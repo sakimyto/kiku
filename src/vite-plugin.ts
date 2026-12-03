@@ -76,9 +76,28 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
   function fileKey(id: string, deleted = false): string {
     const logical = resolve(rootDir, id);
     if (deleted) return aliases.get(logical) ?? canonicalPath(logical);
+    const previous = aliases.get(logical);
     const canonical = canonicalPath(logical);
     aliases.set(logical, canonical);
+    if (previous && previous !== canonical && ![...aliases.values()].includes(previous)) {
+      usage.delete(previous);
+    }
     return canonical;
+  }
+
+  function watchConfigFiles(configFiles?: readonly string[]) {
+    if (!configFiles?.length) return;
+    const added: string[] = [];
+    for (const file of configFiles) {
+      const canonical = canonicalPath(file);
+      for (const entry of [file, canonical]) {
+        if (!watchedPaths.has(entry)) {
+          watchedPaths.add(entry);
+          added.push(entry);
+        }
+      }
+    }
+    if (added.length) watcher?.add(added);
   }
 
   async function loadContract(): Promise<CompiledContract> {
@@ -112,7 +131,9 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
     for (const path of files) {
       const key = fileKey(path);
       if (!usage.has(key)) {
-        usage.set(key, compileSourceFiles([path], contract, { cwd: rootDir, discoverClassHelpers: true }));
+        const compiled = compileSourceFiles([path], contract, { cwd: rootDir, discoverClassHelpers: true });
+        watchConfigFiles(compiled.configFiles);
+        usage.set(key, compiled);
       }
     }
     scanned = true;
@@ -138,12 +159,29 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       if (id.startsWith("\0")) return;
       const path = id.split("?")[0] ?? id;
       const key = fileKey(path, event === "delete");
-      if (watchedPaths.has(key)) cachedContract = undefined;
+      const watchedInput = watchedPaths.has(path) || watchedPaths.has(key);
+      if (watchedInput) {
+        cachedContract = undefined;
+        if (native) {
+          usage.clear();
+          scanned = false;
+        }
+        if (isDev) await refreshCss?.();
+        return;
+      }
       if (event === "delete") {
         for (const [alias, canonical] of aliases) if (canonical === key) aliases.delete(alias);
-        if (usage.delete(key) && native && isDev) await refreshCss?.();
-      } else if (native && (usage.has(key) || event === "create" && /\.(?:[cm]?[jt]sx?|html?|astro|svelte|vue)$/i.test(path))) {
-        usage.delete(key);
+        if (native) {
+          const had = usage.has(key);
+          usage.clear();
+          scanned = false;
+          if (had && isDev) await refreshCss?.();
+        } else if (usage.delete(key) && isDev) {
+          await refreshCss?.();
+        }
+      } else if (native && (usage.has(key) || /\.(?:[cm]?[jt]sx?|html?|astro|svelte|vue)$/i.test(path))) {
+        // Clear cached importer extractions too so helper module edits invalidate callers.
+        usage.clear();
         scanned = false;
         if (isDev) await refreshCss?.();
       }
@@ -217,6 +255,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
         cwd: rootDir,
         discoverClassHelpers: native,
       });
+      watchConfigFiles(res.configFiles);
       if (updateUsage(fileKey(cleanId), res) && native && isDev) await refreshCss?.();
 
       if (res.staticFolds === 0 && res.dynamicLookups === 0 && res.instrumentedElements === 0) {
@@ -238,9 +277,9 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
           scanned = false;
           usage.clear();
         }
-      } else if (native && usage.has(canonical)) {
-        // HTML and aliased modules can receive HMR without a new transform.
-        usage.delete(canonical);
+      } else if (native && (usage.has(canonical) || /\.(?:[cm]?[jt]sx?|html?|astro|svelte|vue)$/i.test(f))) {
+        // HTML, helper modules, and aliased files can receive HMR and invalidate callers.
+        usage.clear();
         scanned = false;
       } else {
         return;

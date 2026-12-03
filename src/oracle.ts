@@ -220,7 +220,6 @@ export function resolveBrowserExecutable(engine: BrowserEngine, pinned: string):
     cacheDir = resolve(process.env.INIT_CWD || process.cwd(), configured);
   }
   const pinnedExecutable = join(cacheDir, ...parts.slice(revisionIndex));
-  if (isExecutableFile(pinnedExecutable)) return pinnedExecutable;
   const mac = process.platform === "darwin";
   const windows = process.platform === "win32";
   const arches = process.arch === "arm64" ? ["arm64", "x64"] : ["x64", "arm64"];
@@ -246,6 +245,7 @@ export function resolveBrowserExecutable(engine: BrowserEngine, pinned: string):
     const shell = candidates.map(file => join(cacheDir, shellDir, file)).find(isExecutableFile);
     if (shell) return shell;
   }
+  if (isExecutableFile(pinnedExecutable)) return pinnedExecutable;
   let entries: string[] = [];
   try {
     entries = readdirSync(cacheDir);
@@ -2017,7 +2017,9 @@ export class KikuOracleEngine {
     }));
 
     if (pageErrors.size) partialReasons.add("page-error");
-    const makeReport = (sortedViolations: OracleViolation[]): KikuOracleReport => {
+    const formatPageErrors = (limit: number, maxItems: number) =>
+      [...pageErrors].slice(0, maxItems).map(err => truncateWords(err, limit));
+    const makeReport = (sortedViolations: OracleViolation[], pageErrorList: string[]): KikuOracleReport => {
       const currentIds = sortedViolations.map(v => v.id);
       let delta: KikuOracleReport["delta"];
       if (previousIds) {
@@ -2044,7 +2046,7 @@ export class KikuOracleEngine {
         ...(partialReasons.size ? { partialReasons: [...partialReasons].sort() } : {}),
         summary: {
           passed: errorCount === 0,
-          ...(pageErrors.size ? { pageErrors: [...pageErrors] } : {}),
+          ...(pageErrorList.length ? { pageErrors: pageErrorList } : {}),
           errorCount,
           warningCount,
           widgetsDiscovered: totalWidgets,
@@ -2058,13 +2060,19 @@ export class KikuOracleEngine {
       };
     };
 
-    let report = makeReport(selectViolations(160, 180));
+    let boundedPageErrors = formatPageErrors(400, 10);
+    let report = makeReport(selectViolations(160, 180), boundedPageErrors);
     if (JSON.stringify(report).length > MAX_REPORT_CHARS) {
+      boundedPageErrors = formatPageErrors(160, 5);
       const compact = selectViolations(42, 56);
-      report = makeReport(compact);
+      report = makeReport(compact, boundedPageErrors);
       while (compact.length > 1 && JSON.stringify(report).length > MAX_REPORT_CHARS) {
         compact.pop();
-        report = makeReport(compact);
+        report = makeReport(compact, boundedPageErrors);
+      }
+      if (JSON.stringify(report).length > MAX_REPORT_CHARS && boundedPageErrors.length) {
+        boundedPageErrors = formatPageErrors(80, 3);
+        report = makeReport(compact, boundedPageErrors);
       }
     }
     const currentIds = report.violations.map(v => v.id);

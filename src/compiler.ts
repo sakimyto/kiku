@@ -1863,6 +1863,7 @@ declare module "./types.ts" {
   interface TransformResult {
     readonly unresolved?: readonly UnresolvedClass[];
     readonly acknowledged?: readonly UnresolvedClass[];
+    readonly configFiles?: readonly string[];
   }
 }
 
@@ -3008,34 +3009,46 @@ type ModuleCollector = {
   scan(): void;
 };
 
-type ConfigCache = Map<string, ts.CompilerOptions | undefined>;
+type CachedTsConfig = {
+  readonly options?: ts.CompilerOptions;
+  readonly files: readonly string[];
+};
+type ConfigCache = Map<string, CachedTsConfig>;
 
-function nearestCompilerOptions(dir: string, cache: ConfigCache): ts.CompilerOptions | undefined {
-  if (cache.has(dir)) return cache.get(dir);
+function nearestCompilerOptions(dir: string, cache: ConfigCache): CachedTsConfig {
+  const cached = cache.get(dir);
+  if (cached) return cached;
   const config = resolve(dir, "tsconfig.json");
-  let options: ts.CompilerOptions | undefined;
+  let entry: CachedTsConfig = { files: [] };
   if (ts.sys.fileExists(config)) {
-    const read = ts.readConfigFile(config, ts.sys.readFile);
+    const files = new Set<string>([config]);
+    const readFile = (path: string, encoding?: string) => {
+      files.add(resolve(path));
+      return ts.sys.readFile(path, encoding);
+    };
+    const read = ts.readConfigFile(config, readFile);
+    let options: ts.CompilerOptions | undefined;
     if (!read.error && read.config && typeof read.config === "object") {
       // Only options are needed. Avoid enumerating every source file in each project.
       try {
-        const parsed = ts.parseJsonConfigFileContent(read.config, { ...ts.sys, readDirectory: () => [] }, dir, {}, config);
+        const parsed = ts.parseJsonConfigFileContent(read.config, { ...ts.sys, readFile, readDirectory: () => [] }, dir, {}, config);
         if (parsed.errors.every(error => error.code === 18003 || error.code === 18002)) options = parsed.options;
       } catch {
         // TypeScript can throw for invalid config shapes such as references: [null].
       }
     }
+    entry = { options, files: [...files] };
   } else if (dirname(dir) !== dir) {
-    options = nearestCompilerOptions(dirname(dir), cache);
+    entry = nearestCompilerOptions(dirname(dir), cache);
   }
-  cache.set(dir, options);
-  return options;
+  cache.set(dir, entry);
+  return entry;
 }
 
 function nativeModulePath(base: string, cwd: string): string | undefined {
   const extensions = [".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
   const candidates = [base, base.replace(/\.js$/, ".ts"), base.replace(/\.js$/, ".tsx"),
-    base.replace(/\.jsx$/, ".tsx"), base.replace(/\.mjs$/, ".mts"),
+    base.replace(/\.jsx$/, ".tsx"), base.replace(/\.mjs$/, ".mts"), base.replace(/\.cjs$/, ".cts"),
     ...extensions.map(ext => base + ext), ...extensions.map(ext => resolve(base, "index" + ext))];
   for (const candidate of new Set(candidates)) {
     if (!/\.[cm]?[jt]sx?$/.test(candidate) || !ts.sys.fileExists(candidate)) continue;
@@ -3048,7 +3061,7 @@ function nativeModulePath(base: string, cwd: string): string | undefined {
 
 function resolveNativeImport(spec: string, importer: string, cwd: string, configs: ConfigCache): string {
   if (spec.startsWith(".")) return nativeModulePath(resolve(dirname(importer), spec), cwd) ?? "unfollowed-import";
-  const options = nearestCompilerOptions(dirname(importer), configs);
+  const { options } = nearestCompilerOptions(dirname(importer), configs);
   const paths = options?.paths ?? {};
   // TypeScript prefers exact matches, then the wildcard with the longest matching prefix.
   let pattern = Object.hasOwn(paths, spec) ? spec : undefined;
@@ -3905,10 +3918,16 @@ function transformWithConfigs(
     output = output.slice(0, edit.start) + edit.text + output.slice(edit.end);
   }
 
+  const configFiles = new Set<string>();
+  for (const entry of configs.values()) {
+    for (const file of entry.files) configFiles.add(file);
+  }
+
   return {
     code: output,
     ...(diagnostics?.unresolved.length ? { unresolved: diagnostics.unresolved } : {}),
     ...(diagnostics?.acknowledged.length ? { acknowledged: diagnostics.acknowledged } : {}),
+    ...(configFiles.size ? { configFiles: [...configFiles] } : {}),
     staticFolds,
     dynamicLookups,
     instrumentedElements,
@@ -3943,6 +3962,14 @@ export function compileSourceFiles(
     for (const utility of result.usedUtilities) usedUtilities.add(utility);
     for (const element of result.usedElements) usedElements.add(element);
   }
-  return { ...(unresolved.size ? { unresolved: [...unresolved.values()] } : {}),
-    ...(acknowledged.size ? { acknowledged: [...acknowledged.values()] } : {}), usedUtilities: [...usedUtilities], usedElements: [...usedElements], staticFolds, dynamicLookups, instrumentedElements };
+  const configFiles = new Set<string>();
+  for (const entry of configs.values()) {
+    for (const file of entry.files) configFiles.add(file);
+  }
+  return {
+    ...(unresolved.size ? { unresolved: [...unresolved.values()] } : {}),
+    ...(acknowledged.size ? { acknowledged: [...acknowledged.values()] } : {}),
+    ...(configFiles.size ? { configFiles: [...configFiles] } : {}),
+    usedUtilities: [...usedUtilities], usedElements: [...usedElements], staticFolds, dynamicLookups, instrumentedElements,
+  };
 }

@@ -28,11 +28,54 @@ function excluded(name: string) {
   return name.startsWith(".") || name === "node_modules";
 }
 
+function safeStat(path: string) {
+  try {
+    return statSync(path, { bigint: true, throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
+
+function symlinkedSubdirectories(root: string): string[] {
+  const dirs = new Set<string>();
+  const visited = new Set<string>();
+  const walk = (dir: string) => {
+    const canonical = canonicalPath(dir);
+    if (visited.has(canonical)) return;
+    visited.add(canonical);
+    let entries;
+    try {
+      entries = readdirSync(canonical, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (excluded(entry.name)) continue;
+      const child = resolve(canonical, entry.name);
+      if (entry.isSymbolicLink() && isSourceDirectory(child)) {
+        const target = canonicalPath(child);
+        dirs.add(target);
+        walk(target);
+      } else if (entry.isDirectory()) {
+        walk(child);
+      }
+    }
+  };
+  if (isSourceDirectory(root)) walk(root);
+  return [...dirs];
+}
+
 function sourceDirectories(root: string): string[] {
   const dirs = new Set<string>();
   if (isSourceDirectory(root)) dirs.add(canonicalPath(root));
   for (const dir of dirs) {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
       const path = resolve(dir, entry.name);
       if (!excluded(entry.name) && (entry.isDirectory() || entry.isSymbolicLink() && isSourceDirectory(path))) {
         dirs.add(canonicalPath(path));
@@ -52,11 +95,13 @@ export async function watchKikuProject(options: CompileProjectOptions & {
   const target = resolve(cwd, options.targetDir);
   const directoryTarget = isSourceDirectory(target);
   const sourceRoot = directoryTarget ? target : dirname(target);
+  const nativeRecursive = process.platform === "win32" || process.platform === "darwin";
   const absOutCss = resolve(cwd, options.outCssPath);
   const absOutDts = options.outDtsPath ? resolve(cwd, options.outDtsPath) : undefined;
-  const watchers = new Map<string, { watcher: FSWatcher; ino: bigint }>();
+  const watchers = new Map<string, { watcher: FSWatcher; ino: bigint; recursive: boolean }>();
   let inputs = new Set<string>();
   let sourceDirs = new Set<string>();
+  let recursiveDirs = new Set<string>();
   let anchors = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
@@ -95,7 +140,23 @@ export async function watchKikuProject(options: CompileProjectOptions & {
   function syncWatchers() {
     if (stopped) return;
     sourceDirs = new Set(directoryTarget ? sourceDirectories(sourceRoot) : [canonicalPath(sourceRoot), dirname(canonicalPath(target))]);
-    const dirs = new Set(sourceDirs);
+    // On Windows/macOS, watch sourceRoot recursively instead of opening handles on every nested subdirectory,
+    // avoiding Windows delete-pending EPERM locks when nested directories are removed and recreated.
+    recursiveDirs = new Set<string>();
+    const dirs = new Set<string>();
+    if (directoryTarget && nativeRecursive) {
+      if (isSourceDirectory(sourceRoot)) {
+        const rootCanonical = canonicalPath(sourceRoot);
+        recursiveDirs.add(rootCanonical);
+        dirs.add(rootCanonical);
+      }
+      for (const linked of symlinkedSubdirectories(sourceRoot)) {
+        recursiveDirs.add(linked);
+        dirs.add(linked);
+      }
+    } else {
+      for (const d of sourceDirs) dirs.add(d);
+    }
     anchors = new Set<string>();
     // Watch the nearest existing parent as well, so a removed directory can return.
     for (const path of [sourceRoot, ...inputs, ...Array.from(inputs, path => dirname(path))]) {
@@ -109,23 +170,25 @@ export async function watchKikuProject(options: CompileProjectOptions & {
       anchors.add(child);
     }
 
-    for (const [dir, { watcher, ino }] of watchers) {
-      if (!dirs.has(dir) || statSync(dir, { bigint: true, throwIfNoEntry: false })?.ino !== ino) {
+    for (const [dir, { watcher, ino, recursive }] of watchers) {
+      const wantRecursive = recursiveDirs.has(dir);
+      if (!dirs.has(dir) || recursive !== wantRecursive || safeStat(dir)?.ino !== ino) {
         watcher.close();
         watchers.delete(dir);
       }
     }
     for (const dir of dirs) {
       if (watchers.has(dir)) continue;
-      const stat = statSync(dir, { bigint: true, throwIfNoEntry: false });
+      const stat = safeStat(dir);
       if (!stat?.isDirectory()) continue;
-      const watcher = watch(dir, (event, filename) => {
+      const recursive = recursiveDirs.has(dir);
+      const watcher = watch(dir, { recursive }, (event, filename) => {
         if (!filename) return schedule();
         const path = canonicalPath(resolve(dir, filename));
         if (path === canonicalPath(absOutCss) || (absOutDts && path === canonicalPath(absOutDts))) return;
         if (inputs.has(path) || anchors.has(path)) return schedule();
-        if (!sourceDirs.has(dir) || excluded(filename) || (!directoryTarget && path !== canonicalPath(target))) return;
-        if (sourceExtension.test(path) || (event === "rename" && (sourceDirs.has(path) || isSourceDirectory(path)))) schedule();
+        if ((!recursive && !sourceDirs.has(dir)) || filename.split(/[\\/]/).some(excluded) || (!directoryTarget && path !== canonicalPath(target))) return;
+        if (sourceExtension.test(path) || (event === "rename" && (recursive || sourceDirs.has(path) || isSourceDirectory(path)))) schedule();
       });
       watcher.on("error", err => {
         watcher.close();
@@ -133,7 +196,7 @@ export async function watchKikuProject(options: CompileProjectOptions & {
         reportError(err);
         schedule();
       });
-      watchers.set(dir, { watcher, ino: stat.ino });
+      watchers.set(dir, { watcher, ino: stat.ino, recursive });
     }
   }
 

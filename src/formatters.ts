@@ -1,14 +1,31 @@
-import { pathToFileURL } from "node:url";
 import type { KikuOracleReport, MultiRouteVerifyReport, StaticCheckResult } from "./types.ts";
 import { KIKU_VERSION } from "./version.ts";
 
 export type OutputFormat = "json" | "pretty" | "sarif";
 
+function encodeSegments(segments: readonly string[]): string {
+  return segments.map(encodeURIComponent).join("/");
+}
+
 function artifactUri(path: string): string {
   if (/^https?:\/\//i.test(path)) return path;
-  if (/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i.test(path)) return pathToFileURL(path, { windows: true }).href;
-  if (path.startsWith("/")) return pathToFileURL(path, { windows: false }).href;
-  return path.replaceAll("\\", "/").split("/").map(encodeURIComponent).join("/");
+  // Build RFC 8089 file:// URIs explicitly so Node 20 (which lacks pathToFileURL's
+  // `{ windows }` option) produces identical URIs for Windows drive/UNC paths on every OS.
+  if (/^[a-z]:[\\/]/i.test(path)) {
+    const drive = path.slice(0, 2);
+    const rest = path.slice(3).replaceAll("\\", "/").split("/");
+    return `file:///${drive}/${encodeSegments(rest)}`;
+  }
+  if (/^[\\/]{2}[^\\/]/.test(path)) {
+    const parts = path.replace(/^[\\/]{2}/, "").replaceAll("\\", "/").split("/");
+    const host = parts[0] ?? "";
+    const rest = parts.slice(1);
+    return `file://${host.toLowerCase()}/${encodeSegments(rest)}`;
+  }
+  if (path.startsWith("/")) {
+    return `file:///${encodeSegments(path.slice(1).split("/"))}`;
+  }
+  return encodeSegments(path.replaceAll("\\", "/").split("/"));
 }
 
 export function formatStaticPretty(result: StaticCheckResult): string {
