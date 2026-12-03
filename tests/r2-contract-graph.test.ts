@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,3 +76,36 @@ for (const option of ["themeCssPath", "designMdPath", "contractPath"] as const) 
     await expect(plugin.buildStart()).rejects.toThrow("kiku: " + option + " does not exist: " + join(dir, "missing"));
   });
 }
+
+test("Node loads contracts using JSON imports, CJS, import.meta, createRequire, and ESM/dual packages", () => {
+  const cli = join(import.meta.dir, "../dist/cli.js");
+  put("package.json", '{"name":"contract-compat"}');
+  put("tokens.x.json", '{"canvas":"#111111"}');
+  put("tk.json", '{"canvas":"#222222"}');
+  put("t.cjs", 'module.exports = { canvas: "#333333" };\n');
+  mkdirSync(join(dir, "node_modules/esm-only"), { recursive: true });
+  put("node_modules/esm-only/package.json", '{"name":"esm-only","type":"module","exports":{".":{"import":"./index.mjs"}}}');
+  put("node_modules/esm-only/index.mjs", 'export const canvas = "#444444";\n');
+  mkdirSync(join(dir, "node_modules/dual-pkg"), { recursive: true });
+  put("node_modules/dual-pkg/package.json", '{"name":"dual-pkg","exports":{".":{"import":"./esm.mjs","require":"./cjs.cjs"}}}');
+  put("node_modules/dual-pkg/esm.mjs", 'export const canvas = "#555555";\n');
+  put("node_modules/dual-pkg/cjs.cjs", 'module.exports = { canvas: { notAString: true } };\n');
+
+  const cases: Array<[string, string, string]> = [
+    ["json-import", 'import t from "./tokens.x.json" with { type: "json" }; export default { surfaces: { canvas: t.canvas } };', "#111111"],
+    ["import-meta-url", 'import { readFileSync } from "node:fs"; const t = JSON.parse(readFileSync(new URL("./tk.json", import.meta.url), "utf8")); export default { surfaces: { canvas: t.canvas } };', "#222222"],
+    ["import-meta-dirname", 'import { readFileSync } from "node:fs"; const t = JSON.parse(readFileSync(import.meta.dirname + "/tk.json", "utf8")); export default { surfaces: { canvas: t.canvas } };', "#222222"],
+    ["create-require", 'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); const t = req("./t.cjs"); export default { surfaces: { canvas: t.canvas } };', "#333333"],
+    ["cjs-import", 'import t from "./t.cjs"; export default { surfaces: { canvas: t.canvas } };', "#333333"],
+    ["esm-only-pkg", 'import { canvas } from "esm-only"; export default { surfaces: { canvas } };', "#444444"],
+    ["dual-pkg", 'import { canvas } from "dual-pkg"; export default { surfaces: { canvas } };', "#555555"],
+  ];
+
+  for (const [label, source, expectedHex] of cases) {
+    put("kiku.contract.ts", source + "\n");
+    const run = spawnSync("node", [cli, "export", "--format", "css-vars"], { cwd: dir, encoding: "utf8" });
+    expect(run.stderr, label).toBe("");
+    expect(run.status, label).toBe(0);
+    expect(run.stdout, label).toContain(expectedHex);
+  }
+});

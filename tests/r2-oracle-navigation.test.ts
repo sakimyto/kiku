@@ -13,7 +13,30 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 20, fetc
     case "/docs": return Response.redirect(new URL("/docs/", req.url));
     case "/json": return Response.json({});
     case "/empty": return html("<body><div hidden>Hidden</div></body>");
+    case "/blank-spa": return html('<body><div id="root"></div></body>');
     case "/error": return html('<main>Page</main><script>throw new Error("fixture failed")</script>');
+    case "/self-refresh": return html('<meta http-equiv="refresh" content="300;url=/self-refresh"><main>Dashboard</main>');
+    case "/hop1": return Response.redirect(new URL("/hop2", req.url));
+    case "/hop2": return Response.redirect(new URL("/hop3", req.url));
+    case "/hop3": return Response.redirect(new URL("/end", req.url));
+    case "/js-hop1": return html('<script>location.replace("/js-hop2")</script>');
+    case "/js-hop2": return html('<script>location.replace("/js-hop3")</script>');
+    case "/js-hop3": return html('<script>location.replace("/end")</script>');
+    case "/cookie-bounce": {
+      if (req.headers.get("cookie")?.includes("ok=1")) return html("<main>Authenticated</main>");
+      return Response.redirect(new URL("/setcookie", req.url));
+    }
+    case "/setcookie": return new Response(null, {
+      status: 302,
+      headers: { "Set-Cookie": "ok=1; Path=/", Location: new URL("/cookie-bounce", req.url).href },
+    });
+    case "/late-target-timer": return html('<div id="root"></div><script>setTimeout(() => { document.getElementById("root").innerHTML = \'<button id="pop" type="button" aria-haspopup="dialog" aria-controls="dlg" style="min-width:48px;min-height:48px" onclick="dlg.showModal();closeBtn.focus()">Open</button><dialog id="dlg"><button id="closeBtn" type="button" style="min-width:48px;min-height:48px" onclick="dlg.close()">Close</button></dialog>\'; }, 300);</script>');
+    case "/late-target-fetch": return html('<div id="root"></div><script>fetch("/slow-api").then(() => { document.getElementById("root").innerHTML = \'<button id="pop" type="button" aria-haspopup="dialog" aria-controls="dlg" style="min-width:48px;min-height:48px" onclick="dlg.showModal();closeBtn.focus()">Open</button><dialog id="dlg"><button id="closeBtn" type="button" style="min-width:48px;min-height:48px" onclick="dlg.close()">Close</button></dialog>\'; });</script>');
+    case "/slow-api": return new Promise<Response>(r => setTimeout(() => r(Response.json({ ok: true })), 200));
+    case "/redirect-target": return html('<main>Loading</main><script>setTimeout(() => location.replace("/target-landed"), 400)</script>');
+    case "/target-landed": return html('<button id="b" type="button" aria-haspopup="dialog" aria-controls="dlg" style="min-width:48px;min-height:48px" onclick="dlg.showModal();closeBtn.focus()">Open</button><dialog id="dlg"><button id="closeBtn" type="button" style="min-width:48px;min-height:48px" onclick="dlg.close()">Close</button></dialog>');
+    case "/post-popover": return html('<button id="pop" type="button" aria-haspopup="dialog" aria-controls="dlg" style="min-width:48px;min-height:48px" onclick="dlg.showModal();closeBtn.focus();fetch(\'/save\',{method:\'POST\'}).then(r=>r.json()).then(d=>{window.__saved=d.x})">Open</button><dialog id="dlg"><button id="closeBtn" type="button" style="min-width:48px;min-height:48px" onclick="dlg.close()">Close</button></dialog>');
+    case "/save": return Response.json({ x: 1 });
     case "/timeout": return new Promise<Response>(() => {});
     default: return html("<main>Page</main>");
   }
@@ -44,8 +67,25 @@ test("canonical path and actual landing", async () => {
 test("document diagnostics", async () => {
   expect((await verify("/json")).partialReasons).toEqual(["non-html-document"]);
   expect((await verify("/empty")).partialReasons).toEqual(["empty-document"]);
+  expect((await verify("/blank-spa")).partialReasons).toEqual(["empty-document"]);
   expect(await verify("/error")).toMatchObject({ partialReasons: ["page-error"], summary: { pageErrors: ["fixture failed"] } });
 });
+test("ordinary redirects, cookie bounces, self-refresh, client-rendered --target, and blocked POSTs stay clean", async () => {
+  expect(await verify("/hop1", { allowRedirects: true })).toMatchObject({ finalUrl: url("/end"), partial: false });
+  expect(await verify("/js-hop1", { allowRedirects: true })).toMatchObject({ finalUrl: url("/end"), partial: false });
+  expect(await verify("/cookie-bounce")).toMatchObject({ finalUrl: url("/cookie-bounce"), partial: false });
+  expect(await verify("/cookie-bounce", { allowRedirects: true })).toMatchObject({ finalUrl: url("/cookie-bounce"), partial: false });
+  expect(await verify("/self-refresh")).toMatchObject({ finalUrl: url("/self-refresh"), partial: false });
+  for (const path of ["/late-target-timer", "/late-target-fetch"]) {
+    expect(await verify(path, { targetSelector: "#pop" })).toMatchObject({
+      partial: false, summary: { widgetsDiscovered: 1, statesExplored: 1 },
+    });
+  }
+  expect(await verify("/redirect-target", { allowRedirects: true, targetSelector: "#b" })).toMatchObject({
+    finalUrl: url("/target-landed"), partial: false, summary: { widgetsDiscovered: 1, statesExplored: 1 },
+  });
+  expect(await verify("/post-popover")).toMatchObject({ partial: false });
+}, 30000);
 test("all route origins are checked before verification", async () => {
   for (const route of ["//other.host/x", "https://evil.example/"]) {
     await expect(engine.verifyRoutes(server.url.href, ["/timeout", route])).rejects.toThrow(`Route must stay on ${server.url.origin}: ${route}`);

@@ -183,7 +183,8 @@ function workspacePath(value: unknown): string {
       }
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw missingPath(path);
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") throw missingPath(path);
     throw error;
   }
   return current;

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import * as nodeModule from "node:module";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { parseCssColor } from "./color.ts";
@@ -548,11 +548,220 @@ function resolveLocalModule(path: string): string {
   const candidates = [
     path, path + ".ts", path + ".mts",
     ...(path.endsWith(".js") ? [path.slice(0, -3) + ".ts", path.slice(0, -3) + ".mts"] : []),
-    path + ".mjs", resolve(path, "index.ts"), resolve(path, "index.mts"), resolve(path, "index.mjs"),
+    path + ".mjs", path + ".cjs", path + ".json",
+    resolve(path, "index.ts"), resolve(path, "index.mts"), resolve(path, "index.mjs"), resolve(path, "index.js"),
   ];
   const file = candidates.find(candidate => statSync(candidate, { throwIfNoEntry: false })?.isFile());
   if (!file) throw new Error(`Contract import does not exist: ${path}`);
   return file;
+}
+
+function stripUrlQuery(url: string): string {
+  const idx = url.indexOf("?");
+  return idx === -1 ? url : url.slice(0, idx);
+}
+
+function isDefineContractOnlyImport(node: ts.Node): boolean {
+  if (!ts.isImportDeclaration(node) || node.importClause?.name) return false;
+  const bindings = node.importClause?.namedBindings;
+  return Boolean(
+    bindings && ts.isNamedImports(bindings) && bindings.elements.length > 0
+    && bindings.elements.every(e => (e.propertyName ?? e.name).text === "defineContract")
+  );
+}
+
+function transpileAndCheckContract(source: string, file: string): string {
+  const emitted = ts.transpileModule(source, {
+    fileName: file, reportDiagnostics: true,
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  });
+  const error = emitted.diagnostics?.[0];
+  if (error) {
+    const pos = error.file?.getLineAndCharacterOfPosition(error.start ?? 0);
+    const message = ts.flattenDiagnosticMessageText(error.messageText, "\n");
+    throw new Error(`Contract syntax error at ${file}:${(pos?.line ?? 0) + 1}:${(pos?.character ?? 0) + 1}: ${message}`);
+  }
+  return emitted.outputText;
+}
+
+function rewriteDefineContractImports(code: string, real: string): string {
+  const js = ts.createSourceFile("contract.js", code, ts.ScriptTarget.ES2022, true);
+  const edits: { start: number; end: number; text: string }[] = [];
+  function visit(node: ts.Node) {
+    if (isDefineContractOnlyImport(node) && ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      const spec = node.moduleSpecifier.text;
+      let isKiku = spec === "@sakimyto/kiku" || spec === "kiku";
+      if (!isKiku && (spec.startsWith(".") || isAbsolute(spec))) {
+        try {
+          const resolved = resolveLocalModule(resolve(dirname(real), spec));
+          isKiku = KIKU_SELF_ENTRYPOINTS.has(realpathSync(resolved));
+        } catch {
+          isKiku = false;
+        }
+      }
+      if (isKiku) {
+        edits.push({
+          start: node.moduleSpecifier.getStart(js),
+          end: node.moduleSpecifier.end,
+          text: JSON.stringify("data:text/javascript,export const defineContract = x => x"),
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(js);
+  let out = code;
+  for (const edit of edits.reverse()) {
+    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
+  }
+  return out;
+}
+
+function pickEsmExportTarget(entry: unknown): string | undefined {
+  if (typeof entry === "string") return entry;
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
+  const obj = entry as Record<string, unknown>;
+  for (const key of ["import", "node", "default"]) {
+    if (key in obj) {
+      const found = pickEsmExportTarget(obj[key]);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+function resolveBareSpecifierForDataLoader(spec: string, fromFile: string): string {
+  if (nodeModule.isBuiltin(spec)) return spec.startsWith("node:") ? spec : "node:" + spec;
+  // Walk up node_modules to honor ESM-only and dual "exports" ("import" before "require").
+  const parts = spec.startsWith("@") ? spec.split("/").slice(0, 2) : [spec.split("/")[0]!];
+  const pkgName = parts.join("/");
+  const subpath = spec.length > pkgName.length ? "." + spec.slice(pkgName.length) : ".";
+  let dir = dirname(fromFile);
+  while (true) {
+    const pkgDir = join(dir, "node_modules", pkgName);
+    const pkgJsonPath = join(pkgDir, "package.json");
+    if (existsSync(pkgJsonPath)) {
+      try {
+        const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as {
+          exports?: unknown;
+          module?: string;
+          main?: string;
+        };
+        if (pkg.exports !== undefined) {
+          let target: string | undefined;
+          if (typeof pkg.exports === "string") {
+            target = subpath === "." ? pkg.exports : undefined;
+          } else if (pkg.exports && typeof pkg.exports === "object") {
+            const ex = pkg.exports as Record<string, unknown>;
+            if (subpath in ex) target = pickEsmExportTarget(ex[subpath]);
+            else if (subpath === ".") target = pickEsmExportTarget(ex);
+          }
+          if (target) return pathToFileURL(resolve(pkgDir, target)).href;
+        }
+        if (subpath === ".") {
+          const mainEntry = pkg.module ?? pkg.main ?? "index.js";
+          const full = resolve(pkgDir, mainEntry);
+          if (existsSync(full)) return pathToFileURL(full).href;
+        }
+      } catch {
+        // fall through to createRequire
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  const resolved = nodeModule.createRequire(fromFile).resolve(spec);
+  return isAbsolute(resolved) ? pathToFileURL(resolved).href : "node:" + resolved;
+}
+
+function findCyclePath(edges: Map<string, Set<string>>, from: string, target: string): string[] | null {
+  const visited = new Set<string>();
+  const path: string[] = [];
+  function dfs(node: string): boolean {
+    if (node === target) {
+      path.push(node);
+      return true;
+    }
+    if (visited.has(node)) return false;
+    visited.add(node);
+    path.push(node);
+    for (const next of edges.get(node) ?? []) {
+      if (dfs(next)) return true;
+    }
+    path.pop();
+    return false;
+  }
+  return dfs(from) ? path : null;
+}
+
+async function loadContractWithNodeHooks(absPath: string, dependencies: Set<string>): Promise<ContractInput> {
+  const realPath = existsSync(absPath) ? realpathSync(absPath) : absPath;
+  const bareRoot = pathToFileURL(realPath).href;
+  const origRoot = pathToFileURL(absPath).href;
+  const tag = `?kiku_v=${++reloadId}`;
+  const local = new Set<string>([bareRoot, origRoot]);
+  const edges = new Map<string, Set<string>>();
+  dependencies.add(absPath);
+  dependencies.add(realPath);
+
+  const hook = nodeModule.registerHooks({
+    resolve(specifier, context, next) {
+      const parentBare = context.parentURL ? stripUrlQuery(context.parentURL) : undefined;
+      if (parentBare && local.has(parentBare) && (specifier.startsWith(".") || isAbsolute(specifier))) {
+        const parentFile = fileURLToPath(parentBare);
+        const parentReal = existsSync(parentFile) ? realpathSync(parentFile) : parentFile;
+        const dep = resolveLocalModule(resolve(dirname(parentReal), specifier));
+        const canonical = realpathSync(dep);
+        if (KIKU_SELF_ENTRYPOINTS.has(canonical)) {
+          return next(specifier, context);
+        }
+        dependencies.add(dep);
+        dependencies.add(canonical);
+        const original = resolve(dirname(parentFile), relative(dirname(parentReal), dep));
+        const sourcePath = existsSync(original) && realpathSync(original) === canonical ? original : dep;
+        dependencies.add(sourcePath);
+
+        if (canonical === parentReal) {
+          throw new Error(`Cyclic contract import: ${parentReal} -> ${canonical}`);
+        }
+        const backPath = findCyclePath(edges, canonical, parentReal);
+        if (backPath) {
+          throw new Error(`Cyclic contract import: ${[parentReal, ...backPath].join(" -> ")}`);
+        }
+        let children = edges.get(parentReal);
+        if (!children) {
+          children = new Set();
+          edges.set(parentReal, children);
+        }
+        children.add(canonical);
+
+        const canonicalUrl = pathToFileURL(canonical).href;
+        local.add(canonicalUrl);
+        local.add(pathToFileURL(dep).href);
+        return { url: canonicalUrl + tag, shortCircuit: true };
+      }
+      return next(specifier, context);
+    },
+    load(id, context, next) {
+      const bareId = stripUrlQuery(id);
+      if (!local.has(bareId)) return next(id, context);
+      const lower = bareId.toLowerCase();
+      if (lower.endsWith(".json") || lower.endsWith(".cjs")) return next(id, context);
+      if (!/\.(ts|mts|js|mjs)$/.test(lower)) return next(id, context);
+      const filePath = fileURLToPath(bareId);
+      const sourceText = readFileSync(filePath, "utf8");
+      const transpiled = transpileAndCheckContract(sourceText, filePath);
+      const rewritten = rewriteDefineContractImports(transpiled, filePath);
+      return { format: "module", shortCircuit: true, source: rewritten };
+    },
+  });
+  try {
+    const mod = await import(bareRoot + tag);
+    return (mod.default ?? mod.contract ?? {}) as ContractInput;
+  } finally {
+    hook.deregister();
+  }
 }
 
 async function parseContractTsText(
@@ -562,30 +771,32 @@ async function parseContractTsText(
   const generation = ++reloadId;
 
   function moduleUrl(source: string, file: string, real: string, stack: readonly string[]): string {
-    const emitted = ts.transpileModule(source, {
-      fileName: file, reportDiagnostics: true,
-      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-    });
-    const error = emitted.diagnostics?.[0];
-    if (error) {
-      const pos = error.file?.getLineAndCharacterOfPosition(error.start ?? 0);
-      const message = ts.flattenDiagnosticMessageText(error.messageText, "\n");
-      throw new Error(`Contract syntax error at ${file}:${(pos?.line ?? 0) + 1}:${(pos?.character ?? 0) + 1}: ${message}`);
-    }
-    const js = ts.createSourceFile("contract.js", emitted.outputText, ts.ScriptTarget.ES2022, true);
-    const replacements: { start: number; end: number; url: string }[] = [];
+    const emittedText = transpileAndCheckContract(source, file);
+    const js = ts.createSourceFile("contract.js", emittedText, ts.ScriptTarget.ES2022, true);
+    const edits: { start: number; end: number; text: string }[] = [];
+    let needsMetaShim = false;
     function visit(node: ts.Node) {
+      if (ts.isPropertyAccessExpression(node) && ts.isMetaProperty(node.expression)
+        && node.expression.keywordToken === ts.SyntaxKind.ImportKeyword
+        && node.expression.name.text === "meta") {
+        if (node.name.text === "url") {
+          needsMetaShim = true;
+          edits.push({ start: node.getStart(js), end: node.end, text: "__kiku_meta_url" });
+          return;
+        }
+        if (node.name.text === "dirname") {
+          needsMetaShim = true;
+          edits.push({ start: node.getStart(js), end: node.end, text: "__kiku_meta_dirname" });
+          return;
+        }
+      }
       const ref = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier
         : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
       if (ref && ts.isStringLiteralLike(ref)) {
         const spec = ref.text;
         let url = spec;
-        const bindings = ts.isImportDeclaration(node) ? node.importClause?.namedBindings : undefined;
-        const isDefineContractOnly = Boolean(
-          bindings && ts.isNamedImports(bindings) && bindings.elements.length > 0
-          && bindings.elements.every(e => (e.propertyName ?? e.name).text === "defineContract")
-          && ts.isImportDeclaration(node) && !node.importClause?.name
-        );
+        let stripAttributes = false;
+        const isDefineContractOnly = isDefineContractOnlyImport(node);
         if (isDefineContractOnly && (spec === "@sakimyto/kiku" || spec === "kiku")) {
           url = "data:text/javascript,export const defineContract = x => x";
         } else if (spec.startsWith(".") || isAbsolute(spec)) {
@@ -602,25 +813,41 @@ async function parseContractTsText(
             if (stack.includes(canonical)) {
               throw new Error(`Cyclic contract import: ${[...stack, canonical].join(" -> ")}`);
             }
-            url = urls.get(canonical) ?? moduleUrl(
-              readFileSync(dep, "utf8"), sourcePath, canonical, [...stack, canonical],
-            );
-            urls.set(canonical, url);
+            const lowerDep = canonical.toLowerCase();
+            if (lowerDep.endsWith(".json")) {
+              const parsed = JSON.parse(readFileSync(dep, "utf8"));
+              url = "data:text/javascript;base64," + Buffer.from(`export default ${JSON.stringify(parsed)};\n// ${generation} ${encodeURIComponent(canonical)}`).toString("base64");
+              stripAttributes = true;
+            } else if (lowerDep.endsWith(".cjs")) {
+              url = pathToFileURL(canonical).href;
+            } else {
+              url = urls.get(canonical) ?? moduleUrl(
+                readFileSync(dep, "utf8"), sourcePath, canonical, [...stack, canonical],
+              );
+              urls.set(canonical, url);
+            }
           }
         } else if (!spec.includes(":")) {
-          const resolved = createRequire(real).resolve(spec);
-          url = isAbsolute(resolved) ? pathToFileURL(resolved).href : "node:" + resolved;
+          url = resolveBareSpecifierForDataLoader(spec, real);
         }
-        replacements.push({ start: ref.getStart(js), end: ref.end, url });
+        if (stripAttributes && ts.isImportDeclaration(node) && node.attributes) {
+          edits.push({ start: ref.getStart(js), end: node.attributes.end, text: JSON.stringify(url) });
+        } else {
+          edits.push({ start: ref.getStart(js), end: ref.end, text: JSON.stringify(url) });
+        }
       }
       ts.forEachChild(node, visit);
     }
     visit(js);
-    let code = emitted.outputText;
-    for (const { start, end, url } of replacements.reverse()) {
-      code = code.slice(0, start) + JSON.stringify(url) + code.slice(end);
+    edits.sort((a, b) => b.start - a.start);
+    let code = emittedText;
+    for (const edit of edits) {
+      code = code.slice(0, edit.start) + edit.text + code.slice(edit.end);
     }
-    return "data:text/javascript;base64," + Buffer.from(code + "\n// " + generation + " " + encodeURIComponent(real)).toString("base64");
+    const header = needsMetaShim
+      ? `const __kiku_meta_url = ${JSON.stringify(pathToFileURL(real).href)};\nconst __kiku_meta_dirname = ${JSON.stringify(dirname(real))};\n`
+      : "";
+    return "data:text/javascript;base64," + Buffer.from(header + code + "\n// " + generation + " " + encodeURIComponent(real)).toString("base64");
   }
 
   const real = existsSync(path) ? realpathSync(path) : path;
@@ -631,8 +858,15 @@ async function parseContractTsText(
 async function loadSingleContractInput(path: string, deps: Set<string>): Promise<ContractInput> {
   deps.add(path);
   deps.add(realpathSync(path));
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".json")) {
+    return JSON.parse(readFileSync(path, "utf8"));
+  }
+  if (!process.versions.bun && typeof nodeModule.registerHooks === "function") {
+    return loadContractWithNodeHooks(path, deps);
+  }
   const source = readFileSync(path, "utf8");
-  return path.toLowerCase().endsWith(".json") ? JSON.parse(source) : parseContractTsText(source, path, deps);
+  return parseContractTsText(source, path, deps);
 }
 
 function mergeColorRoleInputs(

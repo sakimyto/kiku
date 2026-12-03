@@ -661,15 +661,18 @@ export class KikuOracleEngine {
 
     const createPage = async (viewContext: typeof context, vp: { width: number; height: number }, observer: boolean) => {
       const page: Page = await viewContext.newPage();
-      page.on("pageerror", error => pageErrors.add(error.message));
-      await page.setViewportSize({ width: vp.width, height: vp.height });
-
       let probeBlockingActive = observer || blockMutations === "always";
+      let syntheticWriteBlocked = false;
+      page.on("pageerror", error => {
+        if (!observer && !syntheticWriteBlocked) pageErrors.add(error.message);
+      });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
 
       await page.route("**/*", async (route) => {
         const req = route.request();
         const method = req.method().toUpperCase();
         if (probeBlockingActive && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+          syntheticWriteBlocked = true;
           blockedMutationsLog.push(`${method} ${req.url()}`);
           await route.fulfill({ status: 204, body: "" });
           return;
@@ -864,12 +867,11 @@ export class KikuOracleEngine {
       await visit.waitForRefresh();
       if (options.targetSelector !== undefined) {
         const selector = options.targetSelector;
-        const result = await page.evaluate(sel => {
-          try { return document.querySelector(sel) ? "found" : "missing"; }
-          catch { return "invalid"; }
+        const valid = await page.evaluate(sel => {
+          try { document.querySelector(sel); return true; }
+          catch { return false; }
         }, selector);
-        if (result === "invalid") throw new Error(`Invalid target selector: ${selector}`);
-        if (result === "missing") throw new Error(`Target selector matched no element: ${selector}`);
+        if (!valid) throw new Error(`Invalid target selector: ${selector}`);
       }
       if (!options.targetSelector) {
         await page.evaluate(async () => {
@@ -1086,11 +1088,18 @@ export class KikuOracleEngine {
           return;
         }
       }
-      if (options.targetSelector !== undefined && !widgets.length) partialReasons.add("widget-unavailable");
+      if (options.targetSelector !== undefined && !widgets.length) {
+        await visit.settle();
+        const exists = await page.evaluate(sel => Boolean(document.querySelector(sel)), options.targetSelector);
+        if (!exists) throw new Error(`Target selector matched no element: ${options.targetSelector}`);
+        partialReasons.add("widget-unavailable");
+      }
       if (!widgets.length && !unfinished && !initial.loading.busy && await page.evaluate(() => {
         const body = document.body;
-        return !body || (!body.innerText.trim() && !Array.from(body.querySelectorAll("*")).some(el =>
-          el.getClientRects().length && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })));
+        return !body || (!body.innerText.trim() && !Array.from(body.querySelectorAll("*")).some(el => {
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0 && el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+        }));
       })) partialReasons.add("empty-document");
       if (isPrimary) sample.totalWidgets += widgets.length;
 

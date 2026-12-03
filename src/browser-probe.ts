@@ -1263,7 +1263,6 @@ export class RouteVisit {
     page.on("response", response => {
       const request = response.request();
       if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
-        if (response.status() >= 300 && response.status() < 400 && response.headers()["location"]) this.commits.push(request.url());
         this.response = response;
       }
     });
@@ -1275,6 +1274,9 @@ export class RouteVisit {
   async open() {
     try {
       await this.page.goto(this.requested, { waitUntil: "domcontentloaded", timeout: 10000 });
+      // Ignore intermediate HTTP 3xx bounce URLs (e.g. /x -> /setcookie -> /x or 3-hop 302 chains);
+      // Playwright already detects real HTTP redirect loops via ERR_TOO_MANY_REDIRECTS.
+      this.commits.length = 0;
     } catch (error) {
       if (/ERR_TOO_MANY_REDIRECTS/.test(String(error))) throw new DocumentChange("redirect-loop");
       if (!interruptedDocument(error)) throw new RouteNavigationError(this.requested, error);
@@ -1317,7 +1319,7 @@ export class RouteVisit {
     for (const landed of chain) {
       if (!differentRoute(this.history.at(-1)!, landed)) continue;
       if (!this.allow) throw new DocumentChange("redirected");
-      if (this.history.length >= 3 || this.history.some(url => !differentRoute(url, landed))) {
+      if (this.history.length >= 6 || this.history.some(url => !differentRoute(url, landed))) {
         throw new DocumentChange("redirect-loop");
       }
       this.history.push(landed);
@@ -1327,18 +1329,24 @@ export class RouteVisit {
   }
 
   async waitForRefresh() {
-    const delay = await this.page.evaluate(() => {
+    const refresh = await this.page.evaluate(() => {
       for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[http-equiv="refresh" i]')) {
-        const match = /^\s*(\d+(?:\.\d+)?)\s*[;,]\s*url\s*=\s*\S/i.exec(meta.content);
-        if (match) return Number(match[1]) * 1000;
+        const match = /^\s*(\d+(?:\.\d+)?)\s*[;,]\s*url\s*=\s*(['"]?)(.*?)\2\s*$/i.exec(meta.content);
+        if (match && match[3]?.trim()) {
+          try {
+            return { delay: Number(match[1]) * 1000, target: new URL(match[3].trim(), location.href).href };
+          } catch {
+            return null;
+          }
+        }
       }
       return null;
     });
-    if (delay === null) return;
+    if (!refresh || !differentRoute(this.page.url(), refresh.target)) return;
     const budget = this.remaining();
     const navigation = await this.page.waitForEvent("framenavigated", {
       predicate: frame => frame === this.page.mainFrame(),
-      timeout: Math.max(1, Math.ceil(Math.min(budget, delay + 300))),
+      timeout: Math.max(1, Math.ceil(Math.min(budget, refresh.delay + 300))),
     }).catch(() => {});
     await this.settle();
     if (!navigation) throw new DocumentChange("redirect-pending");
