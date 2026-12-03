@@ -86,25 +86,37 @@ export function applyStaticFixes(options: {
     const lines = original.split(/(\r?\n)/);
     let modifiedFile = false;
 
-    // Group CONFLICTING_UTILITY diagnostics on the same element, CSS property, and variant prefix
-    // so 3+ conflicting utilities (e.g. "flex block grid") converge in one pass without merging
-    // unrelated variant states (e.g. "flex block" vs "hover:flex hover:grid").
-    const conflictKey = (d: StaticDiagnostic): string => {
-      const prop = d.message.match(/Conflicting utilities for "([^"]+)"/)?.[1] ?? "";
-      const first = typeof d.context?.["first"] === "string" ? d.context["first"] : "";
-      const colon = first.lastIndexOf(":");
-      const variant = colon >= 0 ? first.slice(0, colon + 1) : "";
-      return `${d.line}:${d.col}:${prop}:${variant}`;
+    // Group CONFLICTING_UTILITY diagnostics on the same element, CSS property group, and variant
+    // prefix so 3+ or repeated conflicting utilities converge to the last winner in one pass
+    // without merging unrelated variant states or splitting colons inside arbitrary values.
+    const extractVariantPrefix = (tok: string): string => {
+      let depth = 0;
+      let lastColon = -1;
+      for (let i = 0; i < tok.length; i++) {
+        const ch = tok[i];
+        if (ch === "[") depth++;
+        else if (ch === "]" && depth > 0) depth--;
+        else if (ch === ":" && depth === 0) lastColon = i;
+      }
+      return lastColon >= 0 ? tok.slice(0, lastColon + 1) : "";
     };
-    const conflictDrops = new Map<string, string[]>();
+    const conflictKey = (d: StaticDiagnostic): string => {
+      const prop =
+        typeof d.context?.["group"] === "string"
+          ? d.context["group"]
+          : (d.message.match(/Conflicting utilities for "([^"]+)"/)?.[1] ?? "");
+      const first = typeof d.context?.["first"] === "string" ? d.context["first"] : "";
+      return `${d.line}:${d.col}:${prop}:${extractVariantPrefix(first)}`;
+    };
+    const conflictSets = new Map<string, Set<string>>();
     for (const d of diags) {
       if (d.code !== "CONFLICTING_UTILITY") continue;
       const key = conflictKey(d);
-      const chain = conflictDrops.get(key) ?? [];
+      const set = conflictSets.get(key) ?? new Set<string>();
       for (const tok of [d.context?.["first"], d.context?.["second"]]) {
-        if (typeof tok === "string" && !chain.includes(tok)) chain.push(tok);
+        if (typeof tok === "string") set.add(tok);
       }
-      conflictDrops.set(key, chain);
+      conflictSets.set(key, set);
     }
 
     const sortedDiags = [...diags].sort((a, b) => a.line - b.line || b.col - a.col);
@@ -161,15 +173,30 @@ export function applyStaticFixes(options: {
           );
         }
       } else if (d.code === "CONFLICTING_UTILITY") {
-        const chain = conflictDrops.get(conflictKey(d));
-        const losers = chain && chain.length > 1
-          ? chain.slice(0, -1)
-          : typeof d.context?.["first"] === "string" ? [d.context["first"]] : [];
-        for (const toRemove of losers) {
-          const escaped = escapeRegExp(toRemove);
-          const pat = new RegExp(`(?:(?<=["'\\s])${escaped}\\s+|\\s+${escaped}(?=["'\\s]))`);
-          if (pat.test(lineAfter)) {
-            lineAfter = lineAfter.replace(pat, "");
+        const groupSet = conflictSets.get(conflictKey(d));
+        const targetSet =
+          groupSet && groupSet.size > 1
+            ? groupSet
+            : new Set(
+                [d.context?.["first"], d.context?.["second"]].filter(
+                  (t): t is string => typeof t === "string"
+                )
+              );
+        if (targetSet.size > 1) {
+          const quote = lineAfter[0]!;
+          const inner = lineAfter.slice(1, -1);
+          const classTokens = inner.trim() ? inner.trim().split(/\s+/) : [];
+          let lastWinnerIdx = -1;
+          for (let i = 0; i < classTokens.length; i++) {
+            if (targetSet.has(classTokens[i]!)) lastWinnerIdx = i;
+          }
+          if (lastWinnerIdx >= 0) {
+            const leading = inner.match(/^\s*/)?.[0] ?? "";
+            const trailing = inner.match(/\s*$/)?.[0] ?? "";
+            const kept = classTokens.filter((tok, i) => !targetSet.has(tok) || i === lastWinnerIdx);
+            if (kept.length !== classTokens.length) {
+              lineAfter = `${quote}${leading}${kept.join(" ")}${trailing}${quote}`;
+            }
           }
         }
       }

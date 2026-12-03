@@ -172,7 +172,14 @@ test("autofix scopes same-line fixes to the reported element and preserves CRLF 
   mkdirSync(cwd);
   const outside = join(dir, "outside.html");
   const inside = join(cwd, "page.html");
-  const source = '<main>\r\n<div title="z-20"></div><b title="z-20" class="[--stack:z-20] z-20"></b><i class="z-30"></i><span class="flex block grid"></span><em class="flex block hover:flex hover:grid"></em>\r\n</main>\r\n';
+  const source = [
+    "<main>",
+    '<div title="z-20"></div><b title="z-20" class="[--stack:z-20] z-20"></b><i class="z-30"></i><span class="flex block grid"></span><em class="flex block hover:flex hover:grid"></em>',
+    '<p class="flex block flex"></p><u class="flex block grid block"></u><s class="p-2 p-4 m-2 m-4"></s>',
+    '<a class="md:hover:flex md:hover:grid bg-[url(https://a.test/x.png)] bg-[#fff]"></a><q class="bg-[url(https://a.test/1.png)] bg-[url(https://a.test/2.png)]"></q>',
+    "</main>",
+    "",
+  ].join("\r\n");
   writeFileSync(outside, source);
   writeFileSync(inside, source);
   symlinkSync(dir, join(cwd, "linked"), "junction");
@@ -187,7 +194,12 @@ test("autofix scopes same-line fixes to the reported element and preserves CRLF 
   expect(rewritten).toContain('class="layer-popover"');
   expect(rewritten).toContain('class="grid"');
   expect(rewritten).toContain('class="block hover:grid"');
-  // Second round must be a no-op (strict idempotence even for 3-way conflicts).
+  expect(rewritten).toContain('<p class="flex"></p>');
+  expect(rewritten).toContain('<u class="block"></u>');
+  expect(rewritten).toContain('<s class="p-4 m-4"></s>');
+  expect(rewritten).toContain('<a class="md:hover:grid bg-[url(https://a.test/x.png)] bg-[#fff]"></a>');
+  expect(rewritten).toContain('<q class="bg-[url(https://a.test/2.png)]"></q>');
+  // Second round must be a no-op (strict idempotence even for 3-way & repeated conflicts).
   const secondCheck = runStaticCheck({ cwd, contract, files: [inside] });
   const secondFix = applyStaticFixes({ cwd, files: [inside], diagnostics: secondCheck.diagnostics, contract, write: false });
   expect(secondFix.fixesApplied).toBe(0);

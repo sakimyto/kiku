@@ -1,4 +1,5 @@
-import { existsSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { contrastRatio } from "./color.ts";
@@ -103,8 +104,11 @@ function validPosition(pos: LspPosition | undefined): pos is LspPosition {
 
 function dependencySignature(paths: Iterable<string>): string {
   return JSON.stringify(Array.from(paths, path => {
-    const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
-    return [path, stat?.mtimeNs.toString(), stat?.ctimeNs.toString(), stat?.ino.toString()];
+    try {
+      return [path, createHash("sha256").update(readFileSync(path)).digest("hex")];
+    } catch {
+      return [path, "missing"];
+    }
   }));
 }
 

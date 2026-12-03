@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolveProjectSources } from "./project-sources.ts";
 import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import { dirname, join, resolve } from "node:path";
@@ -65,8 +66,11 @@ export function kikuEsbuildPlugin(
 
   const depSignature = (deps: ReadonlySet<string>): string =>
     [...deps].sort().map(p => {
-      const st = statSync(p, { throwIfNoEntry: false });
-      return `${p}:${st ? `${st.mtimeMs}:${st.size}` : "missing"}`;
+      try {
+        return `${p}:${createHash("sha256").update(readFileSync(p)).digest("hex")}`;
+      } catch {
+        return `${p}:missing`;
+      }
     }).join("|");
 
   const ensureContract = async (): Promise<CompiledContract> => {
