@@ -5,6 +5,8 @@ export const locales = ["en", "ja"] as const;
 export type Locale = typeof locales[number];
 export const pages = {
   home: { suffix: "", label: ["Home", "ホーム"], image: null },
+  studio: { suffix: "studio/", label: ["Studio", "スタジオ"], image: "studio" },
+  lab: { suffix: "lab/", label: ["Bug Lab", "バグ体験"], image: "lab" },
   reference: { suffix: "design-system/", label: ["Design system", "デザインシステム"], image: "design-system" },
   docs: { suffix: "docs/", label: ["Docs", "使い方"], image: null },
   case: { suffix: "case/sakimyto-com/", label: ["Case study", "導入事例"], image: "case-sakimyto-com" },
@@ -16,7 +18,7 @@ export type PageId = keyof typeof pages;
 const pageIds = Object.keys(pages) as PageId[];
 export const routePath = (page: PageId, lang: Locale) => `/${lang === "ja" ? "ja/" : ""}${pages[page].suffix}`;
 export const label = (page: PageId, lang: Locale) => pages[page].label[lang === "ja" ? 1 : 0];
-export const OG_NAMES = ["home-en", "home-ja", "design-system", "case-sakimyto-com"] as const;
+export const OG_NAMES = ["home-en", "home-ja", "studio", "lab", "design-system", "case-sakimyto-com"] as const;
 export const indexable = pageIds.flatMap((page) => locales.map((lang) => {
   const path = routePath(page, lang);
   return { kind: "indexable" as const, page, lang, path,

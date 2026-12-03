@@ -1,0 +1,66 @@
+import { button, tabs } from "../design-system/patterns.ts";
+
+const inputClass = "k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger";
+type Translate = (en: string, ja: string) => string;
+const action = (id: string, label: string, primary = false) =>
+  `<button type="button" class="${button(primary ? "primary" : "secondary")}" id="${id}">${label}</button>`;
+const row = (...items: string[]) => `<div class="tool-row">${items.join("")}</div>`;
+const slot = (id: string) => `<div id="${id}" class="stack stack-tight"></div>`;
+const editor = (id: string, label: string) =>
+  `<label for="${id}">${label}</label><textarea id="${id}" spellcheck="false" class="${inputClass} tool-editor"></textarea>`;
+const status = (id: string) => `<output id="${id}" aria-live="polite"></output>`;
+
+export function studioPage(t: Translate) {
+  const check = `<div class="studio-split"><div class="stack stack-tight">
+    ${row(action("brokenModal", t("Broken Modal", "壊れたモーダル")), action("contrastZIndex", t("Contrast & Z-Index", "色と重なり順")), action("conflictingFlex", t("Conflicting Flex", "競合する Flex")))}
+    ${editor("snippet", t("HTML or JSX", "HTML または JSX"))}
+    ${row(action("fix", t("Fix all", "一括修正"), true), action("prompt", t("Copy AI prompt", "AI 指示をコピー")), action("share", t("Copy share URL", "共有 URL をコピー")))}
+    </div><div class="stack stack-tight">${status("analysis")}${slot("findings")}${slot("changes")}</div></div>`;
+  const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`)}
+    ${status("palette-status")}${slot("palette-preview")}${slot("palette-matrix")}${slot("palette-files")}`;
+  const convert = `${row(action("cssVars", "CSS Variables"), action("dtcgJson", "W3C DTCG"), action("figmaJson", "Figma Variables"))}
+    <label for="format">${t("Source format", "入力形式")}</label><select class="${inputClass}" id="format">${["auto", "css", "dtcg", "figma"].map((v) => `<option value="${v}">${v.toUpperCase()}</option>`).join("")}</select>
+    ${editor("tokens", t("Design tokens", "デザイントークン"))}${status("convert-status")}${slot("convert-files")}`;
+  const live = `${row(
+    action("launch", t("Launch Live Auditor on this page", "このページで検査を起動"), true),
+    '<a class="k-nav-link" href="#live-bookmarklet" draggable="true" id="live-bookmarklet">kiku Live Audit</a>',
+  )}
+    <p>${t("Drag kiku Live Audit to your bookmarks to inspect another page. Measurements run entirely in your browser. No page content or findings are sent to a server.", "別のページを調べるには kiku Live Audit をブックマークバーへドラッグしてください。測定はブラウザ内で完結し、ページ内容や結果をサーバーに送りません。")}</p>
+    ${slot("console-snippets")}`;
+  const entries = [
+    [t("Check & Fix", "検査・修正"), check],
+    [t("AA Palette", "AA 配色"), palette],
+    [t("Token Converter", "トークン変換"), convert],
+    [t("Live Auditor", "ページ実測"), live],
+  ] as const;
+  return [
+    t("Studio", "スタジオ"),
+    t(
+      "Repair a snippet, build a palette or inspect a page in your browser.",
+      "ブラウザ内でコードを直し、配色を作り、ページを検査できます。",
+    ),
+    `<div class="tool-workspace">${tabs(
+      "studio",
+      t("Free tools", "無料ツール"),
+      entries.map(([name, panel]) => [name, `<div class="stack">${panel}</div>`]),
+    )}</div>`,
+    entries.map(([name], i) => `- [${name}](#tab=${["check", "palette", "convert", "live"][i]})`).join("\n"),
+  ] as const;
+}
+
+export function labSections(t: Translate) {
+  return [
+    [
+      t("13 AI UI bugs", "AI が見落とす13の UI バグ"),
+      `<div class="tool-workspace stack">
+    ${slot("exhibits")}<div class="studio-split"><article class="stack stack-tight"><h3 id="exhibit-title"></h3><p id="exhibit-code"></p><p id="why"></p>
+    ${row(action("broken", t("Broken", "修正前")), action("fixed", t("Fixed", "修正後")))}
+    ${status("metric")}<iframe id="lab-preview-frame" sandbox="allow-scripts" title="${t("Interactive exhibit", "操作できる展示例")}"></iframe></article>
+    <div class="stack stack-tight">${slot("diff")}${action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー"))}</div></div></div>`,
+    ],
+    [
+      t("60-second setup", "60秒で導入設定"),
+      `<div class="tool-workspace stack"><h3>${t("Stack", "開発環境")}</h3>${slot("stacks")}<h3>${t("Tool", "検査ツール")}</h3>${slot("tools")}${status("setup-summary")}${slot("setup-files")}</div>`,
+    ],
+  ] as const;
+}

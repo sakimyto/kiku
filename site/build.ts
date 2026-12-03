@@ -84,6 +84,7 @@ function layout(route: Route, value: Content, date: string): string {
 <html lang="${route.lang}">
 <head>
 ${head}
+${route.page === "studio" || route.page === "lab" ? `<script src="/${route.page}.js" defer></script>` : ""}
 <title>${title}</title>
 <meta name="description" content="${esc(value.description)}" />
 <link rel="canonical" href="${url}" />
@@ -160,13 +161,13 @@ function discovery(write: (file: string, data: string) => void, evidence: Eviden
     Object.entries({ "case-sakimyto-com": caseData, benchmarks, invariants: evidence.invariants }).map(([name, data]) =>
       `# ${name} data\n\nSource: ${ORIGIN}/data/${name}.json\n\n${json(data)}`)
   ).join("\n---\n\n"));
-  write("_headers", `/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
+  write("_headers", `/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
   write("favicon.svg", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="${tokens.surfaces.accent.light}"/><path d="M18 13h7v19l16-19h10L34 33l18 18H41L25 36v15h-7z" fill="${tokens.inks["on-accent"].light}"/></svg>\n`);
 }
 
 function assertClean(report: KikuOracleReport, location: string, min = 0) {
   const { errorCount, warningCount, widgetsDiscovered } = report.summary;
-  if (errorCount || warningCount || report.partial || !report.summary.passed || widgetsDiscovered < min)
+  if (errorCount || warningCount || report.summary.skippedComplexBackgroundCount || report.partial || !report.summary.passed || widgetsDiscovered < min)
     throw Error(`verify ${location}: ${JSON.stringify({ summary: report.summary, partial: report.partialReasons,
       violations: report.violations.map((v) => [v.code, v.viewport, v.target.selector, v.measured]) })}`);
 }
@@ -212,6 +213,14 @@ export async function buildAndVerifySite(dist = defaultDist) {
     components: componentIndex,
   }));
   for (const [name, data] of Object.entries(starter)) write(join(downloadDir, name), data);
+  for (const [entry, name] of [["studio-client", "studio"], ["lab-client", "lab"], ["live-auditor", "kiku-auditor"]] as const) {
+    const bundle = await Bun.build({ entrypoints: [join(site, entry + ".ts")], target: "browser", format: "iife", minify: true,
+      define: { KIKU_AUDITOR_STANDALONE: String(entry === "live-auditor") } });
+    if (!bundle.success) throw new Error(bundle.logs.join("\n"));
+    const js = await bundle.outputs[0]!.text();
+    write(name + ".js", js);
+    if (entry === "live-auditor") write(name + ".bookmarklet.txt", "javascript:" + encodeURIComponent(js));
+  }
   write("theme.js", starter["theme.js"]!);
   write("patterns.js", starter["patterns.js"]!);
   write("404.html", printHtml('<h1>Page not found</h1><p><a href="/">Home</a> · <a href="/ja/" lang="ja">日本語</a></p>', "Page not found — kiku"));
@@ -268,7 +277,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
       await social.goto(base);
       mkdirSync(join(dist, "og"), { recursive: true });
       for (const name of OG_NAMES) {
-        const value = content(name === "design-system" ? "reference" : name === "case-sakimyto-com" ? "case" : "home",
+        const value = content(name === "studio" || name === "lab" ? name : name === "design-system" ? "reference" : name === "case-sakimyto-com" ? "case" : "home",
           name === "home-ja" ? "ja" : "en", evidence);
         await social.setContent(`<!doctype html><html lang="${name === "home-ja" ? "ja" : "en"}"><head>
           <meta charset="utf-8"><link rel="stylesheet" href="${base}/kiku.css"><link rel="stylesheet" href="${base}/site.css"></head>
@@ -292,7 +301,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
     render(indexable.filter((r) => r.page === "report"));
     discovery(write, evidence, date);
     const checks: { theme: "light" | "dark"; path: string; report: KikuOracleReport }[] = [];
-    const targets = indexable.filter((r) => r.page === "report" || r.page === "reference");
+    const targets = indexable.filter((r) => ["studio", "lab", "reference", "report"].includes(r.page));
     for (const theme of ["light", "dark"] as const) {
       for (const route of [...targets, { page: "reference" as const, path: `/${downloadDir}/patterns.html` }]) {
         const report = normalize(await engine.verify({ ...options, url: base + route.path + (theme === "dark" ? "?verify-theme=dark" : "") }));

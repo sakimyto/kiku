@@ -4,7 +4,14 @@
 
 Keep your Tailwind classes and components. Use `kiku check` to catch source-level bugs and `kiku verify` to exercise the UI a browser actually renders. Add a design contract when you want project-specific rules for roles, tokens and interaction styles. No hand-written test cases are required for the built-in probes.
 
-[日本語](README.ja.md) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
+[日本語](README.ja.md) · [Free Web Studio](https://kiku.sakimyto.com/studio/) · [13 AI Bugs & Setup](https://kiku.sakimyto.com/lab/) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
+
+## Try it free in your browser (zero install)
+
+Everything runs locally in your browser with zero login and zero server requests:
+
+- **[Free Web Studio (`kiku.sakimyto.com/studio/`)](https://kiku.sakimyto.com/studio/)** — Paste HTML/JSX/Tailwind to check & 1-click autofix (with shareable URL hash & AI fix prompt), generate mathematically WCAG AA-verified Light/Dark palettes from a single brand color, convert CSS/DTCG/Figma tokens to `kiku.contract.ts`/Tailwind v4/DTCG/SwiftUI/Compose, or grab the **Live Page Auditor Bookmarklet** to highlight real DOM bugs on any page (including `localhost` and logged-in dashboards).
+- **[13 AI UI Bugs Lab & 60-Second Setup (`kiku.sakimyto.com/lab/`)](https://kiku.sakimyto.com/lab/)** — Toggle Broken ↔ Fixed across 13 real UI bugs AI models repeatedly ship, and generate tailored configs for Next.js / Vite / Astro / Vue / Svelte × Claude Code / Codex / Cursor / GitHub Actions.
 
 ## Try it on an existing app
 

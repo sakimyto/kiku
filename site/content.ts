@@ -3,6 +3,7 @@ import { KIKU_VERSION } from "../src/index.ts";
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
 import { accordion, button, card, catalog, code, commandPalette, componentIndex, cssSwitch, dialog, disclosure, popover, showcase, table, tabs, toastQueue } from "../design-system/patterns.ts";
+import { studioPage, labSections } from "./service-pages.ts";
 import { benchmarks, caseData, invariantData } from "./data.ts";
 import { downloadDir, ORIGIN, REPO, routePath, type Locale, type PageId } from "./routes.ts";
 
@@ -72,6 +73,12 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
     ({ title, description, eyebrow, sections });
 
   switch (page) {
+    case "studio": {
+      const [title, description, html, markdown] = studioPage(t);
+      return { ...summary(title, description, "kiku"), lead: custom(html, markdown) };
+    }
+    case "lab": return summary(t("Bug Lab", "バグ体験"), t("Try the failure, inspect the fix, then set up your project.", "崩れた画面と修正結果を見比べて、自分のプロジェクトにも検査を導入できます。"), "kiku",
+      ...labSections(t).map(([title, html]) => s(title, custom(html, ""))));
     case "home": {
       const demo = data.demo ? { summary: data.demo.summary, partial: data.demo.partial,
         violations: data.demo.violations.map(({ code, severity, target, viewport }) => ({ code, severity, selector: target.selector, viewport })) } : undefined;
@@ -97,8 +104,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             <h1>${heroTitleHtml}</h1>
             <p class="lede">${esc(description)}</p>
             <div class="hero-actions">
-              <a class="${button("primary")} btn-link" href="#workbench">${t("Try zero-Tailwind UI", "Tailwind ゼロの UI を触る")}</a>
-              <a class="${button("secondary")} btn-link" href="#roadmap">${t("See Tailwind exit roadmap", "脱 Tailwind 計画を見る")}</a>
+              <a class="${button("primary")} btn-link" href="${routePath("studio", lang)}">${t("Try Free Studio", "無料スタジオを開く")}</a>
+              <a class="${button("secondary")} btn-link" href="${routePath("lab", lang)}">${t("13 AI Bugs & Setup", "13種のバグ体験・導入")}</a>
             </div>
             <div class="hero-footnote">
               <span>MIT License</span>
@@ -263,7 +270,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       </div>`;
 
       const meters = [
-        [t("Static CSS bug detection & live Chromium oracle", "コード検査 ＆ 実ブラウザ自動検証"), "100%", "bar-fill--100", t(`Shipped · 0 errors / 0 warnings on 14 routes + ${totalComponents}-widget starter (${data.contrast.length} contrast checks)`, `実装済み · 全 14 ページ＋${totalComponents} コンポーネント（${data.contrast.length} コントラスト検査）を Chromium 実測合格`)],
+        [t("Static CSS bug detection & live Chromium oracle", "コード検査 ＆ 実ブラウザ自動検証"), "100%", "bar-fill--100", t(`Shipped · 0 errors / 0 warnings on 18 routes + ${totalComponents}-widget starter (${data.contrast.length} contrast checks)`, `実装済み · 全 18 ページ＋${totalComponents} コンポーネント（${data.contrast.length} コントラスト検査）を Chromium 実測合格`)],
         [t("Zero-JS native HTML/CSS + Opt-in JS component catalog (HTTP + MCP)", "検証済みコンポーネントカタログ（Zero-JS ＋ JS 拡張 · HTTP ＆ MCP 配信）"), `${totalComponents} (${zeroJsCount} + ${jsExtCount})`, "bar-fill--100", t(`Shipped · ${zeroJsCount} verified with JS disabled + ${jsExtCount} zero-dep JS extensions served via /data/components.json & kiku mcp`, `実装済み · JS 無効で動く ${zeroJsCount} 種 ＋ 0 依存 JS 拡張 ${jsExtCount} 種を /data/components.json と kiku mcp でオフライン配信`)],
         [t("Single-command CLI candidate extraction & emission (kiku compile --audit)", "CLI 一発抽出＆出力率（kiku compile --audit）"), `${parity.cliTailwindPct}% (${parity.cliTailwindAfter}/${parity.cliTailwindTotal})`, "bar-fill--98", t(`Against Tailwind 4.3 recognized candidates on sakimyto.com ${parity.targetCommit} (up from ${parity.cliTailwindBeforePct}%; 100% direct compiler on 3a4bdf57)`, `sakimyto.com ${parity.targetCommit} の Tailwind 4.3 認識候補比（${parity.cliTailwindBeforePct}% から向上。直接入力は 3a4bdf57 で 100%）`)],
         [t("Route-by-route computed-style parity diff & cross-engine oracle", "ルート別 計算スタイル差分 ＋ マルチブラウザ検証"), t("SHIPPED", "実装済み"), "bar-fill--100", t("Shipped in 0.1.0 · --browser chromium|firefox|webkit, ::before/::after diff, and --compare-report-html", "0.1.0 実装済み · --browser chromium|firefox|webkit・擬似要素差分・--compare-report-html 出力")],
@@ -371,6 +378,12 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         heroHtml,
         lead: custom(leadHtml, leadMd),
         sections: [
+          s(t("Free tools", "無料ツール"), custom(`<div class="ledger-grid">${[
+            ["check", t("Check & fix a snippet", "コードを検査・修正")],
+            ["palette", t("Generate an AA palette", "AA 配色を作成")],
+            ["live", t("Audit a live page", "ページを実測")],
+          ].map(([tab, name]) => `<a class="ledger-cell" href="${routePath("studio", lang)}#tab=${tab}">${name}</a>`).join("")}</div>`, routePath("studio", lang)),
+            link(t("Explore the Bug Lab", "バグ体験と導入設定へ"), routePath("lab", lang))),
           lp("compare",
             t("Plain CSS vs. kiku", "既存 CSS だけだとこう → kiku ならこう"),
             t("Keep Tailwind today. Compare what slips past plain CSS with what kiku catches.", "既存 CSS が見落としやすい 4 つの罠を、タブで比較できます。"),
@@ -543,7 +556,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           "このサイト自身もビルドのたびに全ページを Chromium で自動検査し、その結果をそのまま公開しています。"),
         "kiku verify",
         s(t("Two-pass verification", "2 段階の自動検査"),
-          p(t("Pass 1 checks all 14 indexable routes. After rendering these tables, Pass 2 re-verifies the report pages, design-system pages, and standalone starter in both light and dark themes.", "1 回目で全 14 ページを検査し、この結果表を反映したあとに 2 回目でレポート・デザインシステム・単体スターターをライト／ダーク両方で再検査しています。")),
+          p(t("Pass 1 checks all 18 indexable routes. After rendering these tables, Pass 2 re-verifies Studio, Bug Lab, report pages, design-system pages, and the standalone starter in both light and dark themes.", "1 回目で全 18 ページを検査し、この結果表を反映したあとに 2 回目でスタジオ・バグ体験・レポート・デザインシステム・単体スターターをライト／ダーク両方で再検査しています。")),
           ...(report ? [grid(t("First pass by route", "ページ別の検査結果"), ["Route", "Widgets", "Errors", "Warnings", "Partial"],
             report.routes.map((r) => [r.route, r.report?.summary.widgetsDiscovered ?? "—", r.report?.summary.errorCount ?? "—", r.report?.summary.warningCount ?? "—", String(r.report?.partial)]))] : []),
           link(t("Raw verification JSON", "全検査結果の生 JSON"), "/report/verify.json"), link(t("Standalone audit HTML", "単体で読める監査 HTML"), "/report/audit.html")),
@@ -575,7 +588,7 @@ const show = (value: unknown) => typeof value === "string" ? value : JSON.string
 export function renderBody(value: Content): string {
   const header = value.heroHtml
     ? `${value.heroHtml}${value.lead?.html ?? ""}`
-    : `<header class="stack"><p class="eyebrow">${esc(value.eyebrow)}</p><h1>${esc(value.title)}</h1><p class="lede">${esc(value.description)}</p>${value.lead?.html ?? ""}</header>`;
+    : `<header class="stack"><p class="eyebrow">${esc(value.eyebrow)}</p><h1>${esc(value.title)}</h1><p class="lede">${esc(value.description)}</p></header>${value.lead?.html ?? ""}`;
   return header + value.sections.map(({ id, title, subtitle, blocks }) =>
     `<section${id ? ` id="${esc(id)}"` : ""} class="stack lp-section blueprint-target"><div class="section-head"><h2>${esc(title)}</h2>${subtitle ? `<p class="lede">${esc(subtitle)}</p>` : ""}</div>${blocks.map((b) => b.html).join("\n")}</section>`).join("\n");
 }

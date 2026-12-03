@@ -54,10 +54,10 @@ describe("Kiku Reference and bilingual website", () => {
       for (const id of ["VIEWPORT_CLIPPING", "COMPUTED_CONTRAST_FAIL", "FOCUS_TRAP_ESCAPE"])
         expect(codes).toContain(id as typeof codes[number]);
       expect(JSON.parse(read("report/check.json"))).toMatchObject({ errors: 0, files: registry.length - 1 });
-      expect(result.siteReport.summary).toMatchObject({ passed: true, routesChecked: 14, totalErrors: 0, totalWarnings: 0 });
+      expect(result.siteReport.summary).toMatchObject({ passed: true, routesChecked: 18, totalErrors: 0, totalWarnings: 0 });
       expect(result.siteReport.partial).toBe(false);
       expect(result.staticErrors).toBe(0);
-      expect(result.checks).toHaveLength(10);
+      expect(result.checks).toHaveLength(18);
       for (const check of result.checks) {
         clean(check.report);
         if (check.path.includes("design-system") || check.path.endsWith("patterns.html"))
@@ -82,6 +82,9 @@ describe("Kiku Reference and bilingual website", () => {
         if (route.page === "home" || route.page === "reference")
           expect(r.report.summary.widgetsDiscovered).toBeGreaterThanOrEqual(route.page === "home" ? 3 : 4);
         const html = read(route.file);
+        for (const page of ["studio", "lab"]) {
+          expect(html.includes(`<script src="/${page}.js" defer></script>`)).toBe(route.page === page);
+        }
         expect(html).toContain(`<html lang="${route.lang}">`);
         expect(html).toContain(`<link rel="canonical" href="${ORIGIN}${route.path}" />`);
         expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${ORIGIN}${route.markdown}" />`);
@@ -122,6 +125,10 @@ describe("Kiku Reference and bilingual website", () => {
           expect(nodes.BreadcrumbList.itemListElement).toHaveLength(2);
           if (route.page === "faq") expect(nodes.FAQPage.mainEntity.length).toBeGreaterThan(0);
         }
+      }
+      for (const asset of ["studio.js", "lab.js", "kiku-auditor.js", "kiku-auditor.bookmarklet.txt"]) {
+        expect(read(asset).length).toBeGreaterThan(100);
+        expect(read(asset)).not.toMatch(/(?:from|import|require)\s*[(]?["']node:/);
       }
       for (const name of OG_NAMES) {
         const png = binary(`og/${name}.png`);

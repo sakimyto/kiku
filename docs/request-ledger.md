@@ -203,5 +203,6 @@
 | Round 1（Wave 4） | reported | `050b47e` まで。Oracle・CLI・Vite・MCP の実運用対応と、配布パッケージ・ブラウザの CI 検証。 |
 | Round 2（Wave 5） | reported | `1981a21` まで。契約の依存グラフと再読込、CLI/watch、遷移・パリティ検査、Node 20/22/24 互換を改善。 |
 | Round 3 | reported | [PR #1](https://github.com/sakimyto/kiku/pull/1) で Windows・macOS の CI と実運用で見つかった問題への修正を統合。[PR の CI](https://github.com/sakimyto/kiku/actions/runs/47085169378) は 9/9 成功。[マージ後の `bf66cf6` の CI](https://github.com/sakimyto/kiku/actions/runs/47086437821) は macOS の xplat-native が失敗し、8/9 成功。 |
-| Round 4（文書同期） | reported | Adapters・LSP・Importer・Autofix、公式 GitHub Action、リリース OIDC・サイト配備 CI、追加テンプレート3種、英日 README・サイト・変更履歴の同期。Codex が実装・設定・サンプルと記述を照合。サイトは14ルート・64成果物、静的エラー0件、配色検査1,142件、内部参照372件の不達0。サイトテストは2件成功（703アサーション）。ベンチは実行時13/13種類・正常対照の誤検出0%、推定1,964トークン、1回の修復で8→0件。 |
-| KIKU-U-01 | waiting-user | npm 公開と `v0.1.0` タグの push は崎前さんの判断待ち。 |
+| Round 4 | reported | [PR #2](https://github.com/sakimyto/kiku/pull/2) を `cd0b63b` へ統合完了。Adapters・LSP（SHA-256依存ハッシュ）・Importer・Autofix（最終勝者1パス収束）・不変条件5件昇格、公式 GitHub Action、リリース OIDC・サイト配備 CI、追加テンプレート3種、英日 README・サイト・変更履歴の同期。最終 CI ([47111195922](https://github.com/sakimyto/kiku/actions/runs/47111195922)) 9/9 成功（アノテーション0件）、別セッション独立レビュー PASS。 |
+| Round 5（無料 Web サービス化） | in-progress | `feat/free-web-service` で日英18ルートの無料 Web Studio（コード検査・1クリック修正・共有URL・AA保証パレット・トークン変換・Shadow DOM実測ブックマークレット）および Bug Lab（13種AI製UIバグ体験＋60秒導入ジェネレーター）を実装。独立レビュー・PR・CI 確認後に `reported` へ更新予定。 |
+| KIKU-U-01 | waiting-user | npm 公開（Trusted Publishing / `NPM_TOKEN`）と `v0.1.0` タグ push、および `kiku.sakimyto.com` への本番 `wrangler deploy`（または `CLOUDFLARE_API_TOKEN` 設定）は崎前さんの確認・操作待ち。 |

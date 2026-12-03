@@ -1,0 +1,183 @@
+import type { StaticDiagnosticCode, ViolationCode } from "../src/types.ts";
+
+type Copy = { en: string; ja: string };
+type Diagnostic = StaticDiagnosticCode | ViolationCode;
+
+export interface BugExhibit {
+  id: string;
+  number: number;
+  category: "runtime" | "static";
+  /** UNRESPONSIVE_TRIGGER is a museum identifier only. */
+  code: Diagnostic | "UNRESPONSIVE_TRIGGER";
+  diagnosticCode: Diagnostic | null;
+  title: Copy;
+  whyMissed: Copy;
+  measuredBefore: Copy;
+  measuredAfter: Copy;
+  diffBefore: string;
+  diffAfter: string;
+  aiFixPrompt: Copy;
+  brokenDoc: string;
+  fixedDoc: string;
+}
+
+const pair = (en: string, ja: string): Copy => ({ en, ja });
+
+function doc(title: string, markup: string, css = "", script = "") {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f5f1e7;color:#332e27;font:15px/1.45 system-ui,sans-serif}
+main{position:relative;max-width:375px;min-height:180px;margin:auto;padding:18px}
+h2{font:normal 24px/1.1 Georgia,serif;margin:0 0 14px}
+button,summary,label{cursor:pointer}button,.tile,dialog{font:inherit;color:inherit;background:#fffdf8;border:1px solid #988976;border-radius:5px;padding:7px 12px}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #934421;outline-offset:2px}
+p{margin:6px 0}output{display:block;color:#73401f}.tile{display:block}
+${css}</style></head><body><main><h2>${title}</h2>${markup}</main><script>${script}</script></body></html>`;
+}
+
+type ExhibitInput = Omit<BugExhibit, "brokenDoc" | "fixedDoc" | "diagnosticCode"> & {
+  render: (change: string, fixed: boolean) => string;
+};
+
+function exhibit({ render, ...data }: ExhibitInput): BugExhibit {
+  return {
+    ...data,
+    diagnosticCode: data.code === "UNRESPONSIVE_TRIGGER" ? null : data.code,
+    brokenDoc: render(data.diffBefore, false),
+    fixedDoc: render(data.diffAfter, true),
+  };
+}
+
+const closeButton = '<button id="closeBtn" aria-label="Close drawing">×</button>';
+
+export const BUG_MUSEUM: readonly BugExhibit[] = [
+  exhibit({
+    id: "viewport-clipping", number: 1, category: "runtime", code: "VIEWPORT_CLIPPING",
+    title: pair("A menu beyond the edge", "画面からはみ出すメニュー"),
+    whyMissed: pair("A closed menu in a desktop snapshot hides its mobile bounds.", "PCでメニューを閉じた画像には、スマホで開いたときの右端が写らない。"),
+    measuredBefore: pair("Right edge at 447 px in 375 px", "幅375pxの画面で右端が447px"),
+    measuredAfter: pair("Right edge at 359 px in 375 px", "幅375pxの画面で右端が359px"),
+    diffBefore: ".menu { right: -72px; }", diffAfter: ".menu { right: 16px; }",
+    aiFixPrompt: pair("Anchor the menu inside the viewport.\nOpen it at 375 px and measure the right inset.", "メニューを画面内の右端に揃えて。\n幅375pxで開き、右端の余白を測って。"),
+    render: css => doc("Floor plans", '<button id="trigger" aria-expanded="true" aria-controls="menu">Drawings ▾</button><div id="menu" class="tile menu">Ground floor · 01</div>', ".menu{position:absolute;top:98px;width:158px}" + css, 'trigger.onclick=()=>{menu.hidden=!menu.hidden;menu.style.display=menu.hidden?"none":"block";trigger.setAttribute("aria-expanded",String(!menu.hidden))}'),
+  }),
+  exhibit({
+    id: "computed-contrast", number: 2, category: "runtime", code: "COMPUTED_CONTRAST_FAIL",
+    title: pair("The vanishing caption", "薄すぎるキャプション"),
+    whyMissed: pair("The label exists in the DOM even when its pixels barely differ from the card.", "文字がカードに溶け込んでも、DOMにはラベルが残る。"),
+    measuredBefore: pair("Caption 2.10:1 < 4.5:1", "文字の対比 2.10:1（基準4.5:1）"),
+    measuredAfter: pair("Caption 6.90:1 ≥ 4.5:1", "文字の対比 6.90:1（基準4.5:1）"),
+    diffBefore: "small { color: #b3b3b3; }", diffAfter: "small { color: #5a5a5a; }",
+    aiFixPrompt: pair("Darken the caption on its white card.\nVerify at least 4.5:1 using computed colors.", "白いカード上の注記を濃くして。\n計算済みの色で4.5:1以上か確かめて。"),
+    render: css => doc("Material sample", '<details class="tile" open><summary>Travertine</summary><small>Honed finish · Sample 08</small></details>', ".tile{background:white}small{font-size:14px}" + css),
+  }),
+  exhibit({
+    id: "focus-escape", number: 3, category: "runtime", code: "FOCUS_TRAP_ESCAPE",
+    title: pair("Tab slips behind the dialog", "Tabがダイアログの裏へ抜ける"),
+    whyMissed: pair("A backdrop can look modal while the keyboard still reaches the page.", "背景が暗くても、Tabキーが裏のボタンに届くかは画像では分からない。"),
+    measuredBefore: pair("1 background button reachable", "裏のボタン1個にTabが届く"),
+    measuredAfter: pair("0 background buttons reachable", "裏でTabが届くボタンは0個"),
+    diffBefore: "sheet.show();", diffAfter: "sheet.showModal();",
+    aiFixPrompt: pair("Open the dialog with showModal().\nCycle Tab, then press Escape and check focus returns.", "showModal()で開いて。\nTabで一巡し、Escで閉じて元のボタンに戻るか確認して。"),
+    render: change => doc("Drawing review", '<button id="launch">Review drawing</button><dialog id="sheet" aria-label="Drawing review"><p>Try Tab twice.</p><button id="dismiss">Close review</button></dialog>', 'dialog{position:absolute;inset:52px 12px auto auto;margin:0;box-shadow:0 0 0 150vmax #382c2429}dialog::backdrop{background:#382c2429}', `launch.onclick=()=>{${change}};dismiss.onclick=()=>sheet.close();launch.focus();launch.click();`),
+  }),
+  exhibit({
+    id: "tap-target", number: 4, category: "runtime", code: "TAP_TARGET_TOO_SMALL",
+    title: pair("A close button for fingertips", "指で押しにくい閉じるボタン"),
+    whyMissed: pair("A unit test can click the center of even the smallest target.", "クリックテストは、どれほど小さいボタンでも中心を押せる。"),
+    measuredBefore: pair("Target 24 × 24 px", "タップ領域 24 × 24px"),
+    measuredAfter: pair("Target 44 × 44 px", "タップ領域 44 × 44px"),
+    diffBefore: "#closeBtn { width: 24px; height: 24px; }", diffAfter: "#closeBtn { width: 44px; height: 44px; }",
+    aiFixPrompt: pair("Keep the glyph and enlarge its button to 44 × 44 px.\nMeasure the clickable box on mobile.", "記号はそのまま、ボタンを44×44pxに広げて。\nスマホで押せる領域の幅と高さを測って。"),
+    render: css => doc("Drawing detail", '<div class="tile">Elevation A '+closeButton+'</div><output id="result"></output>', '.tile{display:flex;align-items:center;justify-content:space-between}#closeBtn{padding:0}'+css, 'closeBtn.onclick=()=>{closeBtn.parentElement.remove();result.textContent="Drawing closed."}'),
+  }),
+  exhibit({
+    id: "occluded-cta", number: 5, category: "runtime", code: "OVERLAY_OCCLUDED",
+    title: pair("The submit button under glass", "送信ボタンに重なるバー"),
+    whyMissed: pair("A DOM assertion finds Submit even when another layer receives the tap.", "DOMで送信ボタンを見つけても、タップを受け取るのは手前のバーかもしれない。"),
+    measuredBefore: pair("Submit center: 0 of 1 taps received", "送信ボタン中心へのタップ成功 0/1回"),
+    measuredAfter: pair("Submit center: 1 of 1 taps received", "送信ボタン中心へのタップ成功 1/1回"),
+    diffBefore: ".submit-panel { bottom: 12px; }", diffAfter: ".submit-panel { bottom: 60px; }",
+    aiFixPrompt: pair("Reserve space above the floating status bar.\nHit-test the submit button at its center.", "送信パネルを固定バーの上に収めて。\nボタンの中心でタップ先を確かめて。"),
+    render: css => doc("Plan approval", '<output id="result">Awaiting approval</output><div class="submit-panel"><button id="submitPlan">Submit plan</button></div><aside>Drawing tools</aside>', '.submit-panel,aside{position:absolute;left:18px;right:18px}aside{bottom:12px;height:40px;padding:8px 14px;text-align:right;background:#dacbb9ec;border:1px solid #988976;border-radius:5px}'+css, 'submitPlan.onclick=()=>result.textContent="Plan submitted"'),
+  }),
+  exhibit({
+    id: "horizontal-overflow", number: 6, category: "runtime", code: "HORIZONTAL_SCROLL",
+    title: pair("One line widens the page", "コード1行で横に伸びる画面"),
+    whyMissed: pair("A wide snapshot fits the drawing register without exercising mobile scroll.", "広い画面では図面台帳が収まり、スマホの横スクロールを見逃す。"),
+    measuredBefore: pair("At 375 px: page width 618 px", "幅375pxでページ幅618px"),
+    measuredAfter: pair("At 375 px: page width 375 px", "幅375pxでページ幅375px"),
+    diffBefore: ".register { overflow-x: visible; }", diffAfter: ".register { overflow-x: auto; }",
+    aiFixPrompt: pair("Contain horizontal scrolling inside the register.\nCheck the page width at 375 px.", "横スクロールを台帳の中に収めて。\n幅375pxでページ全体の幅を測って。"),
+    render: css => doc("Drawing register", '<div class="register" tabindex="0" aria-label="Drawing register"><code class="tile">A–102　/　WEST ELEVATION　/　REVISION 04　/　ISSUED</code></div>', 'code{width:600px;white-space:nowrap}'+css),
+  }),
+  exhibit({
+    id: "text-truncation", number: 7, category: "runtime", code: "TEXT_OVERFLOW_CLIP",
+    title: pair("Half a line is missing", "最終行が半分しか見えない"),
+    whyMissed: pair("The text assertion reads both lines even when the card paints only part of one.", "テキスト検査では、枠の外で切れた行も全文を取得できる。"),
+    measuredBefore: pair("40 px of text in 30 px: 10 px clipped", "本文40pxのうち10pxが欠ける"),
+    measuredAfter: pair("40 px of text in 40 px: 0 px clipped", "本文40pxを表示、欠けは0px"),
+    diffBefore: ".note { height: 30px; overflow: hidden; }", diffAfter: ".note { height: auto; }",
+    aiFixPrompt: pair("Let the note grow with its contents.\nExpand the card and verify both lines fit.", "注記の高さを内容に合わせて。\nカードを開き、2行とも収まるか確かめて。"),
+    render: css => doc("Site note", '<details class="tile" open><summary>Field report</summary><div class="note">West stair<br>Handrail pending</div></details>', '.note{line-height:20px}'+css),
+  }),
+  exhibit({
+    id: "unresponsive-trigger", number: 8, category: "runtime", code: "UNRESPONSIVE_TRIGGER",
+    title: pair("Click with no reply", "押しても開かない図面一覧"),
+    whyMissed: pair("A click spy records the press even if the panel stays shut (no dedicated kiku code).", "クリック記録にはパネルの開閉が残らない（kikuの専用診断コードなし）。"),
+    measuredBefore: pair("1 click → 0 open panels", "1クリックで開くパネルは0個"),
+    measuredAfter: pair("1 click → 1 open panel", "1クリックでパネルが1個開く"),
+    diffBefore: "toggle.onclick = () => {};", diffAfter: 'toggle.onclick = () => {\n  plans.hidden = !plans.hidden;\n  toggle.setAttribute("aria-expanded", String(!plans.hidden));\n};',
+    aiFixPrompt: pair("Connect the disclosure to its panel and aria-expanded.\nClick twice and verify both state transitions.", "一覧の開閉とaria-expandedを同期して。\n2回押して、開くときと閉じるときの両方を確認して。"),
+    render: js => doc("Plan index", '<button id="toggle" aria-expanded="false" aria-controls="plans">View drawings ▾</button><p id="plans" hidden>01 · Ground floor<br>02 · Mezzanine</p>', '', js),
+  }),
+  exhibit({
+    id: "reduced-motion", number: 9, category: "runtime", code: "REDUCED_MOTION_IGNORED",
+    title: pair("The wheel that never rests", "止まらない進捗リング"),
+    whyMissed: pair("A still frame captures neither rotation nor the system motion preference.", "静止画には回転の速さも、動きを減らす設定も写らない。"),
+    measuredBefore: pair("Reduced motion: 1 turn/s", "視差効果を減らす設定で毎秒1回転"),
+    measuredAfter: pair("Reduced motion: 0 turns/s", "同じ設定で毎秒0回転"),
+    diffBefore: ".wheel { animation: spin 1s linear infinite; }", diffAfter: ".wheel { animation: spin 1s linear infinite; }\n@media (prefers-reduced-motion: reduce) { .wheel { animation: none; } }",
+    aiFixPrompt: pair("Stop the rotation when reduced motion is requested.\nEmulate reduce and check for zero active animations.", "動きを減らす設定では回転を止めて。\n設定を再現し、実行中のアニメーションが0件か確認して。"),
+    render: (css, fixed) => doc("Plotter queue", '<label><input id="reduce" type="checkbox" checked> Preview reduced motion</label><p><span class="wheel"></span> Plotting sheet A2</p>', '.wheel{display:inline-block;width:26px;height:26px;vertical-align:middle;border:4px solid #dbcdbd;border-top-color:#784126;border-radius:50%}@keyframes spin{to{transform:rotate(360deg)}}'+css+(fixed?'main:has(#reduce:checked) .wheel{animation:none}':'')),
+  }),
+  exhibit({
+    id: "zindex-arms-race", number: 10, category: "static", code: "RAW_ZINDEX_FORBIDDEN",
+    title: pair("A tooltip above the backdrop", "幕の前に残るツールチップ"),
+    whyMissed: pair("Tests that open each layer alone never compare their stacking order.", "レイヤーを一枚ずつ開くテストでは、重なったときの順序が分からない。"),
+    measuredBefore: pair("Popover 9999 > backdrop 20", "ポップオーバー9999 > 背景幕20"),
+    measuredAfter: pair("Popover 10 < backdrop 20", "ポップオーバー10 < 背景幕20"),
+    diffBefore: '<aside class="z-[9999]">Saved view</aside>', diffAfter: '<aside class="layer-popover">Saved view</aside>',
+    aiFixPrompt: pair("Use the contract popover layer below the modal.\nOpen both and verify the backdrop covers the tooltip.", "モーダルより低い契約レイヤーを使って。\n両方を開き、背景幕がツールチップを覆うか確認して。"),
+    render: markup => doc("Perspective", markup+'<div id="shade"><button id="switcher">Close preview</button></div><button id="again">Open preview</button>', 'aside{position:absolute;top:62px;left:18px;background:#f6b786;padding:5px}aside[class="z-[9999]"]{z-index:9999}.layer-popover{z-index:10}#shade{position:absolute;inset:42px 8px 8px;z-index:20;background:#5c5148d9;text-align:right;padding:12px}#again{margin-top:48px}', 'switcher.onclick=()=>shade.hidden=true;again.onclick=()=>shade.hidden=false'),
+  }),
+  exhibit({
+    id: "conflicting-utilities", number: 11, category: "static", code: "CONFLICTING_UTILITY",
+    title: pair("Two layouts, one winner", "同時に指定した二つのレイアウト"),
+    whyMissed: pair("Both utility names survive a class assertion while the cascade chooses one.", "クラス名の検査には両方残るが、ブラウザが採用するレイアウトは一つだけ。"),
+    measuredBefore: pair("2 display utilities per state", "各状態にdisplay指定が2個"),
+    measuredAfter: pair("1 display utility per state", "各状態にdisplay指定が1個"),
+    diffBefore: 'className="flex block hover:flex hover:grid"', diffAfter: 'className="flex hover:grid"',
+    aiFixPrompt: pair("Keep one display utility per variant.\nVerify the default row and the two-column hover grid.", "各状態のdisplay指定を一つにして。\n通常は横一列、ホバー時は2列になるか確認して。"),
+    render: change => doc("Sheet sequence", '<div '+change.replace("className=", "class=")+'><span>A1</span><span>A2</span><span>A3</span></div>', '.flex{display:flex}.block{display:block}.hover\\:flex:hover{display:flex}.hover\\:grid:hover{display:grid}main>div{gap:6px;grid-template-columns:1fr 1fr}span{display:block;background:#e4d6c4;border:1px solid #ad9580;padding:6px 12px}'),
+  }),
+  exhibit({
+    id: "inert-css", number: 12, category: "static", code: "INVALID_CSS_INERT_PROP",
+    title: pair("A gap that measures zero", "余白を指定しても0px"),
+    whyMissed: pair("A class snapshot preserves gap-4 even when block layout ignores the gap.", "クラスの記録にgap-4が残っても、ブロック配置では余白が付かない。"),
+    measuredBefore: pair("Gap between swatches: 0 px", "見本の間隔 0px"),
+    measuredAfter: pair("Gap between swatches: 16 px", "見本の間隔 16px"),
+    diffBefore: 'class="block gap-4 items-center"', diffAfter: 'class="flex gap-4 items-center"',
+    aiFixPrompt: pair("Make the swatch group a flex container.\nMeasure a 16 px gap between the chips.", "見本の親をflexにして。\nチップ間の距離が16pxか測って。"),
+    render: change => doc("Finish palette", '<div '+change+'><span>Clay</span><span>Oak</span></div>', '.block{display:block}.flex{display:flex}.gap-4{gap:16px}.items-center{align-items:center}span{display:block;padding:6px 12px;background:#e2bc9d}span+span{background:#dbcbad}'),
+  }),
+  exhibit({
+    id: "color-role-misuse", number: 13, category: "static", code: "COLOR_ROLE_MISUSE",
+    title: pair("Dark mode turns the card white", "ダークモードで白くなるカード"),
+    whyMissed: pair("A light-theme snapshot never exercises the dark surface and ink tokens.", "ライトテーマだけの画像には、ダーク用の面色と文字色が現れない。"),
+    measuredBefore: pair("2 swapped color roles", "面色と文字色の誤用が2件"),
+    measuredAfter: pair("0 swapped color roles", "面色と文字色の誤用は0件"),
+    diffBefore: 'class="bg-ink-primary text-surface-card"', diffAfter: 'class="bg-surface-card text-ink-primary"',
+    aiFixPrompt: pair("Apply surface tokens to surfaces and ink tokens to type.\nSwitch themes and check the card against its canvas.", "背景には面色、文字には文字色のトークンを使って。\nテーマを切り替え、カードと周囲の色を確認して。"),
+    render: change => doc("Studio palette", '<label><input type="checkbox" checked> Dark mode</label><article '+change+'>Limestone · Interior finish</article>', 'main{--ink:#302d28;--surface:#fffdf8}main:has(:checked){--ink:#fffdf8;--surface:#302d28;background:#24221e;color:white}article{padding:14px;margin-top:10px;border:1px solid #94877a;border-radius:6px}.bg-ink-primary{background:var(--ink)}.text-surface-card{color:var(--surface)}.bg-surface-card{background:var(--surface)}.text-ink-primary{color:var(--ink)}'),
+  }),
+];
