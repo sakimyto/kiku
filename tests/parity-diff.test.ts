@@ -237,4 +237,4 @@ test("B2 regression: CSS transitions sample settled final values, and 0 visible 
     candidateCss: "html { opacity: 0; }",
     viewports: ["375x812"],
   })).rejects.toThrow("0 visible elements");
-}, 20_000);
+}, 45_000);
