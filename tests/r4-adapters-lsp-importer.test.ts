@@ -172,7 +172,7 @@ test("autofix scopes same-line fixes to the reported element and preserves CRLF 
   mkdirSync(cwd);
   const outside = join(dir, "outside.html");
   const inside = join(cwd, "page.html");
-  const source = '<main>\r\n<div title="z-20"></div><b title="z-20" class="[--stack:z-20] z-20"></b><i class="z-30"></i><span class="flex block grid"></span>\r\n</main>\r\n';
+  const source = '<main>\r\n<div title="z-20"></div><b title="z-20" class="[--stack:z-20] z-20"></b><i class="z-30"></i><span class="flex block grid"></span><em class="flex block hover:flex hover:grid"></em>\r\n</main>\r\n';
   writeFileSync(outside, source);
   writeFileSync(inside, source);
   symlinkSync(dir, join(cwd, "linked"), "junction");
@@ -186,6 +186,7 @@ test("autofix scopes same-line fixes to the reported element and preserves CRLF 
   expect(rewritten).toContain('class="[--stack:z-20] layer-sticky"');
   expect(rewritten).toContain('class="layer-popover"');
   expect(rewritten).toContain('class="grid"');
+  expect(rewritten).toContain('class="block hover:grid"');
   // Second round must be a no-op (strict idempotence even for 3-way conflicts).
   const secondCheck = runStaticCheck({ cwd, contract, files: [inside] });
   const secondFix = applyStaticFixes({ cwd, files: [inside], diagnostics: secondCheck.diagnostics, contract, write: false });

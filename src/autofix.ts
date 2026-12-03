@@ -86,13 +86,20 @@ export function applyStaticFixes(options: {
     const lines = original.split(/(\r?\n)/);
     let modifiedFile = false;
 
-    // Group CONFLICTING_UTILITY diagnostics on the same element & property so 3+ conflicting
-    // utilities (e.g. "flex block grid") converge in a single pass, keeping only the last winner.
+    // Group CONFLICTING_UTILITY diagnostics on the same element, CSS property, and variant prefix
+    // so 3+ conflicting utilities (e.g. "flex block grid") converge in one pass without merging
+    // unrelated variant states (e.g. "flex block" vs "hover:flex hover:grid").
+    const conflictKey = (d: StaticDiagnostic): string => {
+      const prop = d.message.match(/Conflicting utilities for "([^"]+)"/)?.[1] ?? "";
+      const first = typeof d.context?.["first"] === "string" ? d.context["first"] : "";
+      const colon = first.lastIndexOf(":");
+      const variant = colon >= 0 ? first.slice(0, colon + 1) : "";
+      return `${d.line}:${d.col}:${prop}:${variant}`;
+    };
     const conflictDrops = new Map<string, string[]>();
     for (const d of diags) {
       if (d.code !== "CONFLICTING_UTILITY") continue;
-      const prop = typeof d.context?.["property"] === "string" ? d.context["property"] : "";
-      const key = `${d.line}:${d.col}:${prop}`;
+      const key = conflictKey(d);
       const chain = conflictDrops.get(key) ?? [];
       for (const tok of [d.context?.["first"], d.context?.["second"]]) {
         if (typeof tok === "string" && !chain.includes(tok)) chain.push(tok);
@@ -154,8 +161,7 @@ export function applyStaticFixes(options: {
           );
         }
       } else if (d.code === "CONFLICTING_UTILITY") {
-        const prop = typeof d.context?.["property"] === "string" ? d.context["property"] : "";
-        const chain = conflictDrops.get(`${d.line}:${d.col}:${prop}`);
+        const chain = conflictDrops.get(conflictKey(d));
         const losers = chain && chain.length > 1
           ? chain.slice(0, -1)
           : typeof d.context?.["first"] === "string" ? [d.context["first"]] : [];
