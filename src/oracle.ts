@@ -1110,7 +1110,11 @@ export class KikuOracleEngine {
             const focusedTrigger = await page.evaluate(sel => {
               const el = document.querySelector(sel);
               if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return false;
-              const isNativeClickable = el.tagName === "BUTTON" || el.tagName === "A" || el.tagName === "SUMMARY" || el.tagName === "INPUT";
+              const isNativeClickable =
+                el.tagName === "BUTTON" ||
+                el.tagName === "A" ||
+                el.tagName === "SUMMARY" ||
+                (el.tagName === "INPUT" && /^(?:button|submit|reset|image)$/i.test((el as HTMLInputElement).type));
               if (!isNativeClickable) return false;
               el.focus();
               return document.activeElement === el;

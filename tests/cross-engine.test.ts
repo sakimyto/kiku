@@ -10,6 +10,7 @@ const engines: BrowserEngine[] = ["chromium", "firefox", "webkit"];
 const starterDir = join(import.meta.dir, "../design-system/starter");
 const markup = '<!doctype html><html lang="en"><title>Cross-engine fixture</title><main id="card">Card</main></html>';
 const noFocusRingMarkup = '<!doctype html><html lang="en"><head><title>No ring</title><style>button{min-width:48px;min-height:48px;background:#111;color:#fff;border:1px solid #111}button:focus,button:focus-visible{outline:none !important;box-shadow:none !important}</style></head><body><main><button type="button">Save</button></main></body></html>';
+const inputTriggerBrokenModalMarkup = '<!doctype html><html lang="en"><head><title>Input modal</title><style>input{min-width:120px;min-height:48px;border:1px solid #111}input:focus,input:focus-visible{outline:2px solid #005fcc;outline-offset:2px}#dlg{display:none;position:fixed;inset:20px;background:#fff;color:#111;border:1px solid #111}#dlg.open{display:block}</style></head><body><main><input type="text" readonly value="Open" aria-label="Open picker" aria-haspopup="dialog" aria-controls="dlg" onclick="document.getElementById(\'dlg\').classList.add(\'open\')"><div id="dlg" role="dialog" aria-modal="true"><p>Broken modal</p><button type="button">OK</button></div></main></body></html>';
 const parityFixture = {
   html: markup,
   baselineCss: "#card { color: red }",
@@ -27,6 +28,7 @@ for (const browser of engines) {
       fetch(req) {
         const pathname = new URL(req.url).pathname;
         if (pathname === "/no-ring") return new Response(noFocusRingMarkup, { headers: { "Content-Type": "text/html" } });
+        if (pathname === "/input-modal") return new Response(inputTriggerBrokenModalMarkup, { headers: { "Content-Type": "text/html" } });
         if (pathname.startsWith("/starter/")) {
           const file = join(starterDir, pathname.slice("/starter/".length));
           const ext = file.split(".").pop();
@@ -56,6 +58,12 @@ for (const browser of engines) {
       const noRing = await engine.verify({ url: `${server.url.href}no-ring`, browser, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
       expect(noRing.partial).toBe(false);
       expect(noRing.violations.map(v => v.code)).toContain("FOCUS_RING_INVISIBLE");
+
+      // Text-input overlay triggers must still click open on WebKit and catch broken modal defects
+      const inputModal = await engine.verify({ url: `${server.url.href}input-modal`, browser, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+      expect(inputModal.partial).toBe(false);
+      expect(inputModal.summary.errorCount).toBeGreaterThanOrEqual(2);
+      expect(inputModal.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
 
       // Built 80-component Kiku Reference starter must verify cleanly with 0 errors and 0 warnings on every engine
       const contract = await parseContractBoundary({ contractPath: join(import.meta.dir, "../design-system/kiku.contract.ts") });

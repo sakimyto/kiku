@@ -467,25 +467,36 @@ test("native class discovery bounds branching property paths from 12 self-writes
 
 test("native class discovery never drops keys from large static or reassigned style maps (>32 keys)", async () => {
   const contract = await parseContractBoundary({});
-  const entries = Array.from({ length: 60 }, (_, i) => `k${i}: "p-[${i + 1}px]"`).join(", ");
+  const padEntries = Array.from({ length: 60 }, (_, i) => `k${i}: "p-[${i + 1}px]"`).join(", ");
+  const marEntries = Array.from({ length: 60 }, (_, i) => `k${i}: "m-[${i + 1}px]"`).join(", ");
+  const topEntries = Array.from({ length: 45 }, (_, i) => `k${i}: "top-[${i + 1}px]"`).join(", ");
   const uses = Array.from({ length: 60 }, (_, i) => `<i className={s.k${i}} />`).join("\n");
-  const cnUses = Array.from({ length: 40 }, (_, i) => `<b className={cn(m.k${i})} />`).join("\n");
-  const letEntries = Array.from({ length: 40 }, (_, i) => `k${i}: "m-[${i + 1}px]"`).join(", ");
-  const letUses = Array.from({ length: 40 }, (_, i) => `<u className={dyn.k${i}} />`).join("\n");
+  const branchWrites = Array.from({ length: 45 }, (_, i) => `if (p.b${i}) cls = topMap.k${i};`).join("\n");
   const source = `
-    const s = { ${entries} };
-    const m = { ${entries} };
-    let dyn = { ${letEntries} };
-    dyn = { ...dyn };
-    export function MapGrid() {
-      return <div>${uses}\n${cnUses}\n${letUses}</div>;
+    const light = { ${padEntries} };
+    const dark = { ${marEntries} };
+    const topMap = { ${topEntries} };
+    const selfInit = () => {
+      var x: any = x.k0 || x.k1 || x.k2 || x.k3 || x.k4 || x.k5 || "flex";
+      return <span className={x} />;
+    };
+    export function MapGrid(p: Record<string, boolean>) {
+      let s = light;
+      if (p.isDark) s = dark;
+      let cls = "";
+      ${branchWrites}
+      return <div className={cls}>${uses}</div>;
     }
   `;
+  const start = performance.now();
   const result = transformSource(source, "large-map.tsx", contract, { discoverClassHelpers: true });
+  expect(performance.now() - start).toBeLessThan(200);
   for (let i = 0; i < 60; i++) {
     expect(result.usedUtilities).toContain(`p-[${i + 1}px]`);
-  }
-  for (let i = 0; i < 40; i++) {
     expect(result.usedUtilities).toContain(`m-[${i + 1}px]`);
   }
+  for (let i = 0; i < 45; i++) {
+    expect(result.usedUtilities).toContain(`top-[${i + 1}px]`);
+  }
+  expect(result.usedUtilities).toContain("flex");
 });

@@ -3013,12 +3013,12 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
   const MAX_PATHS_PER_SYMBOL = 32;
   const visited = new Map<ts.Node, Set<string>>();
   const visitedSymbols = new Map<ts.Symbol, Set<string>>();
-  const writePathsBySymbol = new Map<ts.Symbol, Set<string>>();
-  let inWriteExpansion = false;
+  const activeSymbols = new Set<ts.Symbol>();
+  const cyclicPathsBySymbol = new Map<ts.Symbol, Set<string>>();
+  const cyclicQueue: Array<() => void> = [];
   const pathKey = (path: readonly Key[]) => path.map(k => (k === undefined ? "*" : JSON.stringify(k))).join(".");
   const writes: ts.BinaryExpression[] = [];
   let writesBySymbol: Map<ts.Symbol, ts.Expression[]> | undefined;
-  const pendingWrites: Array<() => void> = [];
   const sinks: (() => void)[] = [];
   const helperAliases = new Map<string, string>();
   const helper = (expr: ts.Expression): string | undefined => {
@@ -3107,46 +3107,58 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
     const [key, ...rest] = path;
     if (ts.isIdentifier(expr)) {
       const ref = symbol(expr);
-      if (ref) {
-        const key = pathKey(path);
-        let seen = visitedSymbols.get(ref);
-        if (seen?.has(key)) return;
-        if (inWriteExpansion) {
-          let writeSeen = writePathsBySymbol.get(ref);
-          const limit = MAX_PATHS_PER_SYMBOL - (key !== "" && !writeSeen?.has("") ? 1 : 0);
-          if (writeSeen && writeSeen.size >= limit) return;
-          if (!writeSeen) {
-            writeSeen = new Set();
-            writePathsBySymbol.set(ref, writeSeen);
+      if (!ref) return;
+      const key = pathKey(path);
+      let seen = visitedSymbols.get(ref);
+      if (seen?.has(key)) return;
+      const isCyclic = activeSymbols.has(ref);
+      if (isCyclic) {
+        let cyclicSeen = cyclicPathsBySymbol.get(ref);
+        const limit = MAX_PATHS_PER_SYMBOL - (key !== "" && !cyclicSeen?.has("") ? 1 : 0);
+        if (cyclicSeen && cyclicSeen.size >= limit) return;
+        if (!cyclicSeen) {
+          cyclicSeen = new Set();
+          cyclicPathsBySymbol.set(ref, cyclicSeen);
+        }
+        cyclicSeen.add(key);
+      }
+      if (!seen) {
+        seen = new Set();
+        visitedSymbols.set(ref, seen);
+      }
+      seen.add(key);
+
+      const expand = () => {
+        activeSymbols.add(ref);
+        try {
+          for (const decl of ref.declarations ?? []) {
+            if (ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl)) collectBinding(decl, path);
           }
-          writeSeen.add(key);
-        }
-        if (!seen) {
-          seen = new Set();
-          visitedSymbols.set(ref, seen);
-        }
-        seen.add(key);
-      }
-      for (const decl of ref?.declarations ?? []) {
-        if (ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl)) collectBinding(decl, path);
-      }
-      if (ref && writes.length) {
-        if (!writesBySymbol) {
-          writesBySymbol = new Map();
-          for (const write of writes) {
-            if (!ts.isIdentifier(write.left)) continue;
-            const target = symbol(write.left);
-            if (target) {
-              const values = writesBySymbol.get(target) ?? [];
-              values.push(write.right);
-              writesBySymbol.set(target, values);
+          if (writes.length) {
+            if (!writesBySymbol) {
+              writesBySymbol = new Map();
+              for (const write of writes) {
+                if (!ts.isIdentifier(write.left)) continue;
+                const target = symbol(write.left);
+                if (target) {
+                  const values = writesBySymbol.get(target) ?? [];
+                  values.push(write.right);
+                  writesBySymbol.set(target, values);
+                }
+              }
             }
+            for (const value of writesBySymbol.get(ref) ?? []) collect(value, path);
           }
+        } finally {
+          activeSymbols.delete(ref);
         }
-        const values = writesBySymbol.get(ref);
-        if (values) pendingWrites.push(() => {
-          for (const value of values) collect(value, path);
-        });
+      };
+
+      if (isCyclic) {
+        // Defer recursive back-edges in BFS order so all shallow keys (depth 1) run before deeper cyclic paths.
+        cyclicQueue.push(expand);
+      } else {
+        expand();
       }
     } else if (ts.isStringLiteralLike(expr) && !path.length) {
       add(expr.text);
@@ -3351,9 +3363,8 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
 
   visit(sf);
   for (const sink of sinks) sink();
-  // Charge the per-symbol path budget only during write-to-write expansion, never on direct sinks or static maps.
-  inWriteExpansion = true;
-  for (const followWrite of pendingWrites) followWrite();
+  // Drain deferred cyclic back-edges breadth-first so shallow cyclic keys always resolve before deep branches.
+  for (let i = 0; i < cyclicQueue.length; i++) cyclicQueue[i]!();
 }
 
 export function collectNativeModuleFiles(dir: string): string[] {
