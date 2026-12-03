@@ -1,7 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { emitContractCss, transformSource } from "./compiler.ts";
+import { join, resolve } from "node:path";
+import {
+  collectNativeModuleFiles, compileSourceFiles, emitContractCss, parseNativeTheme, transformSource,
+  type SourceCompilation,
+} from "./compiler.ts";
 import { parseContractBoundary } from "./contract.ts";
+import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import type { CompileBackend, CompiledContract } from "./types.ts";
 
 export interface KikuVitePluginOptions {
@@ -9,30 +13,44 @@ export interface KikuVitePluginOptions {
   readonly themeCssPath?: string;
   readonly contractPath?: string;
   readonly backend?: CompileBackend;
+  readonly srcDir?: string;
   readonly scope?: string;
   readonly treeShake?: boolean;
   readonly devInstrumentation?: boolean;
+}
+
+type Usage = Pick<SourceCompilation, "usedUtilities" | "usedElements">;
+
+function sameMembers(before: readonly string[], after: readonly string[]): boolean {
+  const seen = new Set(before);
+  return seen.size === new Set(after).size && after.every(item => seen.has(item));
+}
+
+interface DevServer<Module> {
+  moduleGraph: {
+    getModuleById(id: string): Module | undefined;
+    invalidateModule(mod: Module): void;
+  };
+  reloadModule?(mod: Module): Promise<void>;
 }
 
 export interface KikuVitePlugin {
   readonly name: string;
   readonly enforce: "pre";
   configResolved: (config: { command: "serve" | "build"; root?: string }) => void;
+  buildStart: () => Promise<void>;
+  configureServer: <Module>(server: DevServer<Module>) => void;
   resolveId: (id: string) => string | null;
   load: (id: string) => Promise<string | null>;
   transform: (
     code: string,
     id: string
   ) => Promise<{ code: string; map: null } | null>;
-  handleHotUpdate: (ctx: {
+  handleHotUpdate: <Module>(ctx: {
     file: string;
-    server?: {
-      moduleGraph?: {
-        getModuleById: (id: string) => unknown;
-        invalidateModule: (mod: unknown) => void;
-      };
-    };
-  }) => unknown[] | void;
+    server?: DevServer<Module>;
+    modules?: Module[];
+  }) => Module[] | void;
 }
 
 export const VIRTUAL_CSS_ID = "virtual:kiku.css";
@@ -42,26 +60,68 @@ export const RESOLVED_VIRTUAL_CSS_ID = "\0virtual:kiku.css";
 export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlugin {
   let isDev = false;
   let rootDir = process.cwd();
-  let cachedContract: CompiledContract | null = null;
-  const usedByFile = new Map<string, Set<string>>();
-  const elementsByFile = new Map<string, Set<string>>();
+  const native = options.backend === "kiku-native";
+  let cachedContract: Promise<CompiledContract> | undefined;
+  let scanned = false;
+  let themeCssPath: string | undefined;
+  let refreshCss: (() => Promise<void>) | undefined;
+  const usage = new Map<string, Usage>();
 
-  const ensureContract = async (): Promise<CompiledContract> => {
-    if (cachedContract) return cachedContract;
-    const designMdPath = options.designMdPath ?? join(rootDir, "DESIGN.md");
-    const themeCssPath = options.themeCssPath ?? join(rootDir, "theme.css");
+
+  function findTheme(): string | undefined {
+    const conventional = resolve(rootDir, options.themeCssPath ?? "theme.css");
+    if (existsSync(conventional)) return conventional;
+    if (!native || options.themeCssPath) return undefined;
+    const entries = collectSources([rootDir], { cssOnly: true }).filter(path =>
+      /(?:^|[;{}])\s*@import\s+(["'])tailwindcss\1(?=\s|;|$)/m.test(
+        readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "")
+      )
+    );
+    if (entries.length > 1) throw new Error("Multiple Tailwind CSS entries found. Set themeCssPath to select one.");
+    return entries[0];
+  }
+
+  async function loadContract(): Promise<CompiledContract> {
+    const designMdPath = resolve(rootDir, options.designMdPath ?? "DESIGN.md");
+    themeCssPath = findTheme();
     const tsContract = join(rootDir, "kiku.contract.ts");
     const jsonContract = join(rootDir, "kiku.contract.json");
     const contractPath =
-      options.contractPath ??
+      (options.contractPath && resolve(rootDir, options.contractPath)) ??
       (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
-    cachedContract = await parseContractBoundary({
+    const boundary = await parseContractBoundary({
       designMdPath: existsSync(designMdPath) ? designMdPath : undefined,
-      themeCssPath: existsSync(themeCssPath) ? themeCssPath : undefined,
+      themeCssPath,
+      tokensJsonPath: native ? join(rootDir, "tokens.json") : undefined,
       contractPath: existsSync(contractPath) ? contractPath : undefined,
     });
-    return cachedContract;
-  };
+    return native && themeCssPath ? { ...boundary, theme: parseNativeTheme(themeCssPath) } : boundary;
+  }
+
+  const ensureContract = () => cachedContract ??= loadContract();
+
+  function scan(contract: CompiledContract) {
+    if (!native || scanned) return;
+    const src = join(rootDir, "src");
+    const dir = resolve(rootDir, options.srcDir ?? (isSourceDirectory(src) ? src : rootDir));
+    const files = [
+      ...collectSources(options.srcDir ? [dir] : [rootDir], { excludeTests: true }),
+      ...collectNativeModuleFiles(dir),
+    ];
+    for (const path of files) {
+      if (!usage.has(path)) {
+        usage.set(path, compileSourceFiles([path], contract, { cwd: rootDir, discoverClassHelpers: true }));
+      }
+    }
+    scanned = true;
+  }
+
+  function updateUsage(path: string, { usedUtilities, usedElements }: Usage) {
+    const previous = usage.get(path);
+    usage.set(path, { usedUtilities, usedElements });
+    return !sameMembers(previous?.usedUtilities ?? [], usedUtilities) ||
+      !sameMembers(previous?.usedElements ?? [], usedElements);
+  }
 
   return {
     name: "kiku",
@@ -70,6 +130,25 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
     configResolved(config) {
       isDev = config.command === "serve";
       if (config.root) rootDir = config.root;
+    },
+
+    async buildStart() {
+      if (native) {
+        usage.clear();
+        scanned = false;
+        cachedContract = undefined;
+        scan(await ensureContract());
+      }
+    },
+
+    configureServer(server) {
+      refreshCss = async () => {
+        const mod = server.moduleGraph.getModuleById(RESOLVED_VIRTUAL_CSS_ID);
+        if (mod) {
+          server.moduleGraph.invalidateModule(mod);
+          await server.reloadModule?.(mod);
+        }
+      };
     },
 
     resolveId(id) {
@@ -84,15 +163,16 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
         return null;
       }
       const contract = await ensureContract();
+      scan(contract);
       const allUtilities = new Set<string>();
-      for (const set of usedByFile.values()) {
-        for (const cls of set) allUtilities.add(cls);
-      }
       const allElements = new Set<string>();
-      for (const set of elementsByFile.values()) {
-        for (const el of set) allElements.add(el);
+      for (const { usedUtilities, usedElements } of usage.values()) {
+        for (const cls of usedUtilities) allUtilities.add(cls);
+        for (const el of usedElements) allElements.add(el);
       }
+      for (const cls of contract.theme?.safelist ?? []) allUtilities.add(cls);
       const emitted = emitContractCss(contract, {
+        nativeParity: native,
         backend: options.backend ?? "tailwind-v4",
         usedUtilities: Array.from(allUtilities),
         usedElements: Array.from(allElements),
@@ -106,7 +186,8 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       const cleanId = id.split("?")[0] ?? id;
       if (
         cleanId.includes("node_modules") ||
-        !/\.(tsx|jsx|html|htm|astro|svelte|vue)$/i.test(cleanId)
+        cleanId.startsWith("\0") ||
+        (!/\.(tsx|jsx|html|htm|astro|svelte|vue)$/i.test(cleanId) && !(native && /\.[cm]?[jt]s$/i.test(cleanId)))
       ) {
         return null;
       }
@@ -114,9 +195,9 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       const res = transformSource(code, cleanId, contract, {
         devInstrumentation: options.devInstrumentation ?? isDev,
         cwd: rootDir,
+        discoverClassHelpers: native,
       });
-      usedByFile.set(cleanId, new Set(res.usedUtilities));
-      elementsByFile.set(cleanId, new Set(res.usedElements));
+      if (updateUsage(cleanId, res) && native && isDev) await refreshCss?.();
 
       if (res.staticFolds === 0 && res.dynamicLookups === 0 && res.instrumentedElements === 0) {
         return null;
@@ -127,16 +208,21 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
     handleHotUpdate(ctx) {
       const f = ctx.file;
       if (
+        f === themeCssPath ||
         f.endsWith("DESIGN.md") ||
         f.endsWith("theme.css") ||
         f.endsWith("kiku.contract.ts") ||
         f.endsWith("kiku.contract.json")
       ) {
-        cachedContract = null;
+        cachedContract = undefined;
+        if (native) {
+          scanned = false;
+          usage.clear();
+        }
         const mod = ctx.server?.moduleGraph?.getModuleById(RESOLVED_VIRTUAL_CSS_ID);
         if (mod) {
-          ctx.server?.moduleGraph?.invalidateModule(mod);
-          return [mod];
+          ctx.server?.moduleGraph.invalidateModule(mod);
+          return [...new Set([...(ctx.modules ?? []), mod])];
         }
       }
     },

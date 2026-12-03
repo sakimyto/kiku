@@ -90,6 +90,7 @@ export interface AestheticsContract {
 }
 
 export type InvariantId =
+  | "document-loads-successfully"
   | "panel-within-viewport"
   | "panel-not-clipped-by-ancestor-overflow"
   | "panel-above-backdrop-layer"
@@ -110,6 +111,7 @@ export type InvariantId =
   | "keyboard-navigation-works";
 
 export type ViolationCode =
+  | "HTTP_STATUS_ERROR"
   | "VIEWPORT_CLIPPING"
   | "ANCESTOR_CLIPPING"
   | "OVERLAY_OCCLUDED"
@@ -132,6 +134,7 @@ export type ViolationCode =
   | "KEYBOARD_NAV_BROKEN";
 
 export const INVARIANT_TO_VIOLATIONS = {
+  "document-loads-successfully": ["HTTP_STATUS_ERROR"],
   "panel-within-viewport": ["VIEWPORT_CLIPPING"],
   "panel-not-clipped-by-ancestor-overflow": ["ANCESTOR_CLIPPING"],
   "panel-above-backdrop-layer": ["OVERLAY_OCCLUDED"],
@@ -153,6 +156,7 @@ export const INVARIANT_TO_VIOLATIONS = {
 } as const satisfies Record<InvariantId, readonly ViolationCode[]>;
 
 export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>> = {
+  HTTP_STATUS_ERROR: "document-loads-successfully",
   VIEWPORT_CLIPPING: "panel-within-viewport",
   ANCESTOR_CLIPPING: "panel-not-clipped-by-ancestor-overflow",
   OVERLAY_OCCLUDED: "panel-above-backdrop-layer",
@@ -340,6 +344,9 @@ export interface OracleViolation {
 }
 
 export interface KikuOracleReport {
+  /** Main-document navigation for the first requested viewport. */
+  readonly httpStatus?: number;
+  readonly finalUrl?: string;
   readonly schemaVersion: "1.0";
   readonly url: string;
   readonly mode: "route" | "component";

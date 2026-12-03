@@ -1,5 +1,5 @@
 import type { Browser } from "playwright-core";
-import { KikuOracleEngine } from "./oracle.ts";
+import { KikuOracleEngine, requireHttpUrl, routeChanged, validateStorageState } from "./oracle.ts";
 import type { BrowserEngine } from "./types.ts";
 
 type CssParityPage = { url: string; html?: never } | { html: string; url?: never };
@@ -8,6 +8,8 @@ export type CssParityOptions = CssParityPage & {
   baselineCss: string;
   candidateCss: string;
   browser?: BrowserEngine;
+  allowRedirects?: boolean;
+  storageStatePath?: string;
   includePseudoElements?: boolean;
   viewports?: readonly string[];
   properties?: readonly string[];
@@ -83,20 +85,23 @@ interface ElementSnapshot {
 async function takeSnapshot(
   browser: Browser,
   viewport: { width: number; height: number },
-  source: CssParityPage,
+  source: CssParityOptions,
   css: string,
   properties: string[],
   includePseudoElements: boolean,
   comparePseudoContent: boolean,
 ): Promise<Map<string, ElementSnapshot>> {
   // Each snapshot gets independent cookies, caches, local storage and stylesheets.
-  const context = await browser.newContext({ viewport, bypassCSP: true, serviceWorkers: "block", reducedMotion: "reduce" });
+  const context = await browser.newContext({ viewport, storageState: source.storageStatePath, bypassCSP: true, serviceWorkers: "block", reducedMotion: "reduce" });
   try {
     const page = await context.newPage();
     if (source.url !== undefined) {
       const response = await page.goto(source.url, { waitUntil: "load" });
       if (response && response.status() >= 400) {
         throw new Error(`CSS parity route returned HTTP ${response.status()}`);
+      }
+      if (!source.allowRedirects && routeChanged(source.url, page.url())) {
+        throw new Error(`CSS parity route redirected from ${source.url} to ${page.url()}`);
       }
       // Replace the live route's author sheets, preserving style attributes and DOM.
       await page.evaluate(() => {
@@ -173,11 +178,8 @@ export async function compareCssParity(options: CssParityOptions): Promise<CssPa
   if ((options.url === undefined) === (options.html === undefined)) {
     throw new Error("CSS parity requires exactly one of url or html");
   }
-  if (options.url !== undefined) {
-    if (!URL.canParse(options.url) || !["http:", "https:"].includes(new URL(options.url).protocol)) {
-      throw new Error("CSS parity URL must be HTTP or HTTPS");
-    }
-  }
+  if (options.url !== undefined) requireHttpUrl(options.url);
+  validateStorageState(options.storageStatePath);
   const viewports = parseViewports(options.viewports);
   const properties = [...new Set(options.properties ?? DEFAULT_PROPERTIES)];
   if (!properties.length || properties.some(p => !/^(?:--[\w-]+|[a-z][a-z0-9-]*)$/.test(p))) {

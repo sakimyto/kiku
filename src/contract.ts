@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import * as nodeModule from "node:module";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { parseCssColor } from "./color.ts";
@@ -528,19 +529,40 @@ function classifyColorRole(
   return { bucket: "inks", key: tokenName };
 }
 
-async function parseContractTsText(tsText: string): Promise<ContractInput> {
-  const stripped = tsText.replace(
-    /^\s*import\s+[^;]*\bdefineContract\b[^;]*from\s+["'][^"']+["'];?\s*$/gm,
-    ""
-  );
-  const transpiled = ts.transpileModule(stripped, {
-    compilerOptions: {
-      module: ts.ModuleKind.ESNext,
-      target: ts.ScriptTarget.ES2022,
-    },
-  });
-  const jsCode = `const defineContract = (x) => x;\n${transpiled.outputText}`;
-  const dataUrl = `data:text/javascript;base64,${Buffer.from(jsCode, "utf8").toString("base64")}`;
+function transpileContractModule(source: ts.SourceFile, standalone: boolean): string {
+  let code = source.text;
+  // Scaffolded contracts can load before the consumer installs kiku. Only the identity helper is inlined.
+  for (const stmt of [...source.statements].reverse()) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const module = stmt.moduleSpecifier;
+    if (!standalone && module.text !== "@sakimyto/kiku" && module.text !== "kiku") continue;
+    const bindings = stmt.importClause?.namedBindings;
+    if (stmt.importClause?.name || !bindings || !ts.isNamedImports(bindings) || bindings.elements.length !== 1) continue;
+    const helper = bindings.elements[0]!;
+    if ((helper.propertyName ?? helper.name).text !== "defineContract") continue;
+    const replacement = JSON.stringify("data:text/javascript,export const defineContract = x => x");
+    code = code.slice(0, module.getStart(source)) + replacement + code.slice(module.end);
+  }
+  return ts.transpileModule(code, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+}
+
+async function parseContractTsText(tsText: string, absPath?: string): Promise<ContractInput> {
+  const source = ts.createSourceFile(absPath ?? "contract.ts", tsText, ts.ScriptTarget.Latest);
+  let output = transpileContractModule(source, true);
+  if (absPath) {
+    // A data URL has no directory. Resolve the emitted module specifiers against the original file.
+    const require = nodeModule.createRequire(absPath);
+    for (const ref of ts.preProcessFile(output, true, true).importedFiles.reverse()) {
+      const spec = ref.fileName;
+      const resolved = spec.startsWith(".") ? new URL(spec, pathToFileURL(absPath)).href :
+        spec.includes(":") ? spec : require.resolve(spec);
+      const url = isAbsolute(resolved) ? pathToFileURL(resolved).href : resolved;
+      output = output.slice(0, ref.pos) + JSON.stringify(url) + output.slice(ref.end + 2);
+    }
+  }
+  const dataUrl = "data:text/javascript;base64," + Buffer.from(output, "utf8").toString("base64");
   const mod = await import(dataUrl);
   return (mod.default ?? mod.contract ?? {}) as ContractInput;
 }
@@ -550,11 +572,39 @@ async function loadSingleContractInput(absPath: string): Promise<ContractInput> 
   if (lower.endsWith(".json")) {
     return JSON.parse(readFileSync(absPath, "utf8")) as ContractInput;
   }
+  const url = pathToFileURL(absPath).href;
+  if (lower.endsWith(".ts") && !process.versions.bun && typeof nodeModule.registerHooks === "function") {
+    // Keep original file URLs for package resolution, relative imports, cycles and import.meta.url.
+    const local = new Set([url]);
+    const hook = nodeModule.registerHooks({
+      resolve(specifier, context, next) {
+        const result = next(specifier, context);
+        if (context.parentURL && local.has(context.parentURL) && specifier.startsWith(".") &&
+            result.url.startsWith("file:")) local.add(result.url);
+        return result;
+      },
+      load(id, context, next) {
+        if (!local.has(id) || !/\.[jt]s$/.test(id)) return next(id, context);
+        const source = ts.createSourceFile(id, readFileSync(new URL(id), "utf8"), ts.ScriptTarget.Latest);
+        if (!ts.isExternalModule(source)) return next(id, context);
+        return { format: "module", shortCircuit: true, source: transpileContractModule(source, false) };
+      },
+    });
+    try {
+      const mod = await import(url);
+      return (mod.default ?? mod.contract ?? {}) as ContractInput;
+    } finally {
+      hook.deregister();
+    }
+  }
+  if (lower.endsWith(".ts") && !process.versions.bun) {
+    return parseContractTsText(readFileSync(absPath, "utf8"), absPath);
+  }
   try {
-    const mod = await import(pathToFileURL(absPath).href);
+    const mod = await import(url);
     return (mod.default ?? mod.contract ?? {}) as ContractInput;
   } catch {
-    return parseContractTsText(readFileSync(absPath, "utf8"));
+    return parseContractTsText(readFileSync(absPath, "utf8"), absPath);
   }
 }
 

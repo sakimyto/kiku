@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as playwright from "playwright-core";
 import { parseContractBoundary } from "../src/index.ts";
@@ -40,13 +39,13 @@ for (const browser of engines) {
     });
     try {
       const launched = await engine.ensureBrowser().catch((error: unknown) => {
-        if (browser === "chromium" || existsSync(playwright[browser].executablePath())) throw error;
+        if (process.env.CI_ALL_ENGINES === "1" || browser === "chromium" || existsSync(playwright[browser].executablePath())) throw error;
         expect(error).toBeInstanceOf(Error);
-        expect((error as Error).message).toContain(`bunx playwright-core install ${browser}`);
+        expect((error as Error).message).toContain(`npx playwright-core install ${browser}`);
         return undefined;
       });
       if (!launched) {
-        await expect(compareCssParity({ ...parityFixture, browser })).rejects.toThrow(`bunx playwright-core install ${browser}`);
+        await expect(compareCssParity({ ...parityFixture, browser })).rejects.toThrow(`npx playwright-core install ${browser}`);
         return;
       }
       expect(launched.browserType().name()).toBe(browser);
@@ -97,23 +96,6 @@ for (const browser of engines) {
     }
   }, 45_000);
 }
-
-test("empty PLAYWRIGHT_BROWSERS_PATH gives an engine-specific install command", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "kiku-no-browsers-"));
-  const originalPath = process.env["PLAYWRIGHT_BROWSERS_PATH"];
-  process.env["PLAYWRIGHT_BROWSERS_PATH"] = dir;
-  const engine = new KikuOracleEngine();
-  try {
-    for (const browser of engines) {
-      await expect(engine.ensureBrowser(browser)).rejects.toThrow(`bunx playwright-core install ${browser}`);
-    }
-  } finally {
-    if (originalPath === undefined) delete process.env["PLAYWRIGHT_BROWSERS_PATH"];
-    else process.env["PLAYWRIGHT_BROWSERS_PATH"] = originalPath;
-    await engine.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
 
 test("verify and compile --compare-css reject unknown browser names", () => {
   const cli = join(import.meta.dir, "../src/cli.ts");

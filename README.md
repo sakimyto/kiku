@@ -29,14 +29,14 @@ The oracle probes recognized UI states and measures outcomes such as keyboard fo
 
 | Command | What it does |
 | --- | --- |
-| `init` | Scaffold a contract, with optional CI, MCP and AI rules. |
+| `init` | Scaffold a contract, with optional `--ci`, `--mcp` (writes `.mcp.json`), and `--agents` rules. |
 | `check` | Check source and write the handoff manifest. Use `--include-tests` to scan tests too. |
-| `verify` | Probe a running page or route list (`--browser chromium\|firefox\|webkit`). |
-| `audit` | Combine static findings with a live verification report. Supports `--include-tests`. |
-| `compile` | Emit contract CSS. Use `--out` to save it, `--scope` to isolate it, `--backend kiku-native --audit` to audit CLI-extracted candidate coverage without writing files, or `--compare-css <baseline.css> --compare-url <url>` (with optional `--browser` and `--compare-report-html`) to diff computed styles including `::before`/`::after`. |
+| `verify` | Probe a running page or route list (`--browser chromium\|firefox\|webkit`, `--allow-redirects`). Fails on HTTP 4xx/5xx main documents. |
+| `audit` | Combine static findings with a live verification report (`--browser`, `--format`, `--allow-redirects`, `--include-tests`). |
+| `compile` | Emit contract CSS. Use `--out` to save it, `--scope` to isolate it, `--backend kiku-native --audit [--strict]` to audit CLI-extracted candidate coverage and unresolved dynamic paths without writing files, or `--compare-css <baseline.css> --compare-url <url>` (with optional `--browser`, `--allow-redirects`, and `--compare-report-html`) to diff computed styles including `::before`/`::after`. |
 | `typegen` | Generate TypeScript contract declarations. |
 | `context` | Print contract context for people and coding agents. |
-| `mcp` | Serve the kiku tools, compact contract, and offline verified component catalog (`kiku://components`) over JSON-RPC stdio. |
+| `mcp` | Serve `kiku_check`, `kiku_verify`, `kiku_probe_widget`, `kiku_inspect_violation`, contract resources, and the offline verified component catalog (`kiku://components`) over JSON-RPC stdio. |
 | `doctor` | Check the environment and contract. |
 | `version` | Print the installed version. |
 

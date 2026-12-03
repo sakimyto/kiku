@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Browser, JSHandle, Page } from "playwright-core";
@@ -174,6 +174,7 @@ export interface VerifyOptions {
   readonly manifestPath?: string;
   readonly contract?: CompiledContract;
   readonly aesthetics?: Partial<AestheticsContract>;
+  readonly allowRedirects?: boolean;
   readonly storageStatePath?: string;
   readonly blockMutations?: "probe-only" | "always";
   readonly targetSelector?: string;
@@ -224,17 +225,45 @@ function findCachedExecutable(engine: BrowserEngine, cacheDir: string): string |
 }
 
 function browserInstallError(engine: BrowserEngine, cause?: unknown): Error {
-  return new Error(`kiku could not find the Playwright ${engine} executable. Install it with: bunx playwright-core install ${engine}`, { cause });
+  return new Error(`kiku could not find the Playwright ${engine} executable. Install it with: npx playwright-core install ${engine}`, { cause });
+}
+
+export function chromiumSandboxOptions(uid: number | undefined, ci: string | undefined) {
+  // Playwright adds --no-sandbox itself when chromiumSandbox is false.
+  return { chromiumSandbox: !(uid === 0 || ci === "true" || ci === "1") };
+}
+
+export function requireHttpUrl(value: string, base?: string): URL {
+  if (!URL.canParse(value, base)) throw new Error("Target URL must be HTTP or HTTPS");
+  const url = new URL(value, base);
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("Target URL must be HTTP or HTTPS");
+  return url;
+}
+
+export function validateStorageState(path?: string): void {
+  if (path === undefined) return;
+  try {
+    accessSync(path, constants.R_OK);
+    if (!statSync(path).isFile()) throw new Error("Not a file");
+  } catch (cause) {
+    throw new Error(`Cannot read storageStatePath: ${path}`, { cause });
+  }
+}
+
+export function routeChanged(requested: string, final: string): boolean {
+  const before = new URL(requested);
+  const after = new URL(final);
+  return before.origin !== after.origin || before.pathname !== after.pathname;
 }
 
 function parseViewport(spec: string): { width: number; height: number; label: string } {
-  if (spec.includes("x")) {
-    const [w, h] = spec.split("x").map(Number);
-    return { width: w || 1280, height: h || 800, label: `${w || 1280}x${h || 800}` };
+  const match = /^([1-9]\d*)(?:x([1-9]\d*))?$/.exec(spec);
+  const width = Number(match?.[1]);
+  const height = match?.[2] ? Number(match[2]) : width <= 480 ? 812 : 800;
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width > 16384 || height > 16384) {
+    throw new Error(`Invalid viewport "${spec}"; expected WIDTH or WIDTHxHEIGHT (1–16384)`);
   }
-  const w = Number(spec);
-  if (w <= 480) return { width: w || 375, height: 812, label: `${w || 375}x812` };
-  return { width: w || 1280, height: 800, label: `${w || 1280}x800` };
+  return { width, height, label: `${width}x${height}` };
 }
 
 function findRuntimeContrastSuggestions(
@@ -287,6 +316,8 @@ function buildFixHints(
     : "Use contract layer tokens instead of raw z-index";
 
   switch (code) {
+    case "HTTP_STATUS_ERROR":
+      return { cause, suggestedActions: ["Verify the route and restore a successful document response"] };
     case "VIEWPORT_CLIPPING":
       return {
         cause,
@@ -491,7 +522,7 @@ export class KikuOracleEngine {
       this.browser = await browserType.launch({
         headless: true,
         executablePath,
-        ...(engine === "chromium" ? { args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"] } : {}),
+        ...(engine === "chromium" ? { ...chromiumSandboxOptions(process.getuid?.(), process.env.CI), args: ["--disable-gpu", "--disable-dev-shm-usage"] } : {}),
       });
     } catch (err) {
       if (err instanceof Error && err.message.includes("Executable doesn't exist")) {
@@ -523,10 +554,10 @@ export class KikuOracleEngine {
       ...(options.contract?.aesthetics ?? {}),
       ...(options.aesthetics ?? {}),
     };
-    const viewports = (options.viewports && options.viewports.length > 0
-      ? options.viewports
-      : ["1280x800", "375x812"]
-    ).map(parseViewport);
+    requireHttpUrl(options.url);
+    if (options.viewports?.length === 0) throw new Error("Verification requires at least one viewport");
+    const viewports = (options.viewports ?? ["1280x800", "375x812"]).map(parseViewport);
+    validateStorageState(options.storageStatePath);
 
     let manifest: KikuManifest | null = null;
     if (options.manifestPath && existsSync(options.manifestPath)) {
@@ -560,13 +591,10 @@ export class KikuOracleEngine {
     const activeBrowser = browser.browserType().name();
     // macOS WebKit requires Alt+Tab to move keyboard focus across buttons and links.
     const tabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
-    const probeStart = performance.now();
-    const contextOptions = {
-      storageState:
-        options.storageStatePath && existsSync(options.storageStatePath)
-          ? options.storageStatePath
-          : undefined,
-    };
+    let probeStart = performance.now();
+    let httpStatus: number | undefined;
+    let finalUrl: string | undefined;
+    const contextOptions = { storageState: options.storageStatePath };
     const context = await browser.newContext(contextOptions);
 
     const rawViolations: OracleViolation[] = [];
@@ -776,14 +804,31 @@ export class KikuOracleEngine {
     };
 
     type Viewport = { width: number; height: number; label: string };
-    const inspectViewport = async (vp: Viewport, isPrimary: boolean, prepareObserver: (url: string) => Promise<Page>) => {
+    type CreatedPage = Awaited<ReturnType<typeof createPage>>;
+    const inspectViewport = async (vp: Viewport, isPrimary: boolean, created: CreatedPage, prepareObserver: (url: string) => Promise<Page>) => {
       const remaining = () => probeStart + budgetMs - performance.now();
       // Passive startup observation shares the visit budget with real browser input.
       const inputReserveMs = Math.min(150, budgetMs / 10);
       const inputMsPerWidget = Math.min(50, inputReserveMs);
-      const { page, blockWrites } = await createPage(context, vp, false);
+      const { page, blockWrites } = created;
       try {
-        await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: 10000 });
+        const response = await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: 10000 });
+        const status = response?.status();
+        const landed = page.url();
+        if (isPrimary) {
+          httpStatus = status;
+          finalUrl = landed;
+        }
+        if (!options.allowRedirects && routeChanged(options.url, landed)) partialReasons.add("redirected");
+        if (status !== undefined && status >= 400) {
+          addFinding({
+            code: "HTTP_STATUS_ERROR", severity: "error",
+            target: { selector: "html", role: "document", textPreview: null, sourceHint: null, classes: [] },
+            measured: { httpStatus: status, finalUrl: landed },
+            cause: `Main document returned HTTP ${status} at ${landed}`,
+          }, vp.label, ["navigation"]);
+          return;
+        }
       } catch (cause) {
         throw new RouteNavigationError(cause);
       }
@@ -798,17 +843,21 @@ export class KikuOracleEngine {
       // Conditional DOM settled wait (0ms if already quiet, up to 600ms for active SPA loads)
       if (!options.targetSelector) {
         const settling = performance.now();
-        const waitingForTabs = isPrimary && await page.evaluate(() =>
-          !!document.querySelector('[role="tablist"]') && !!window.__kikuPendingGets?.size);
-        if (waitingForTabs) {
+        const { pendingTabs, pendingTabTimer } = await page.evaluate(() => {
+          const pendingTabs = Boolean(document.querySelector('[role="tablist"]') && window.__kikuPendingGets?.size);
+          return { pendingTabs, pendingTabTimer: pendingTabs && window.__kikuProbe.readLoadState().nextStartupTimerMs !== null };
+        });
+        if (pendingTabTimer || (isPrimary && pendingTabs)) {
           const firstWait = Math.max(0, 300 - (settling - probeStart));
           const settled = firstWait > 0 && (await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), firstWait)).settled;
           if (!settled) {
-            // Start the existing read-only visit while this document finishes settling.
-            // Its keyboard response can qualify an interrupted check on a later document.
+            // The observer follows asynchronous tab setup while the active
+            // document probes ready controls. With a startup timer pending,
+            // spending another 300 ms waiting on a long-poll leaves too little
+            // time to navigate back and inspect the controls that timer adds.
             void prepareObserver(page.url()).catch(() => {});
             const left = 600 - (performance.now() - settling);
-            if (left > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
+            if (!pendingTabTimer && left > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
           }
         } else {
           await page.evaluate(() => window.__kikuProbe.waitUntilSettled(600));
@@ -1028,7 +1077,7 @@ export class KikuOracleEngine {
         const timeout = Math.max(1, Math.ceil(budgetMs - (started - probeStart)));
         const load = { waitUntil: "domcontentloaded" as const, timeout };
         try {
-          if (page.url() !== widgetUrl) await page.goto(widgetUrl, load);
+          if (page.url() !== widgetUrl) await page.goto(requireHttpUrl(widgetUrl).href, load);
           else if (fresh) await page.reload(load);
           else await page.waitForLoadState("domcontentloaded", { timeout });
           if (!widgetPath(page.url())) return false;
@@ -1693,14 +1742,14 @@ export class KikuOracleEngine {
       }
     };
 
-    const runViewport = async (vp: Viewport, isPrimary: boolean) => {
+    const runViewport = async (vp: Viewport, isPrimary: boolean, created: CreatedPage) => {
       let clean: typeof context | undefined;
       let prepared: Promise<Page> | undefined;
       const prepare = async (url: string) => {
         clean = await browser.newContext(contextOptions);
         const observer = (await createPage(clean, vp, true)).page;
         const timeout = Math.max(1, Math.ceil(probeStart + budgetMs - performance.now()));
-        await observer.goto(url, { waitUntil: "domcontentloaded", timeout });
+        await observer.goto(requireHttpUrl(url).href, { waitUntil: "domcontentloaded", timeout });
         await observer.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
         await observer.evaluate(() => {
           const nodes = window.__kikuProbe.discoverWidgets().map(w => document.querySelector(w.triggerSelector));
@@ -1709,7 +1758,7 @@ export class KikuOracleEngine {
         return observer;
       };
       try {
-        await inspectViewport(vp, isPrimary, url => prepared ??= prepare(url));
+        await inspectViewport(vp, isPrimary, created, url => prepared ??= prepare(url));
       } finally {
         await prepared?.catch(() => {});
         await clean?.close();
@@ -1717,7 +1766,9 @@ export class KikuOracleEngine {
     };
 
     try {
-      const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx === 0)));
+      const createdPages = await Promise.all(viewports.map(vp => createPage(context, vp, false)));
+      probeStart = performance.now();
+      const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx === 0, createdPages[idx]!)));
       for (const result of results) if (result.status === "rejected") throw result.reason;
     } finally {
       await context.close();
@@ -1868,6 +1919,8 @@ export class KikuOracleEngine {
     const report: KikuOracleReport = {
       schemaVersion: "1.0",
       url: options.url,
+      httpStatus,
+      finalUrl,
       mode,
       durationMs: Number((performance.now() - start).toFixed(2)),
       partial: partialReasons.size > 0,
@@ -1918,7 +1971,7 @@ export class KikuOracleEngine {
     options?: Omit<VerifyOptions, "url">
   ): Promise<MultiRouteVerifyReport> {
     const start = performance.now();
-    await this.ensureBrowser(options?.browser);
+    requireHttpUrl(baseUrl);
     const list = routes.length > 0 ? routes : ["/"];
     const normalizedBase = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
     const entries: MultiRouteVerifyEntry[] = [];
@@ -1927,16 +1980,12 @@ export class KikuOracleEngine {
     let totalWarnings = 0;
     let totalWidgetsDiscovered = 0;
 
-    for (const rawRoute of list) {
+    const targets = list.map(rawRoute => {
       const route = rawRoute.trim() || "/";
-      let url: string;
-      if (/^https?:\/\//i.test(route)) {
-        url = route;
-      } else if (route.startsWith("/")) {
-        url = new URL(route, baseUrl).toString();
-      } else {
-        url = new URL(route, normalizedBase).toString();
-      }
+      const url = requireHttpUrl(route, route.startsWith("/") ? baseUrl : normalizedBase).href;
+      return { route, url };
+    });
+    for (const { route, url } of targets) {
       const routeStart = performance.now();
       let report: KikuOracleReport;
       try {

@@ -663,9 +663,8 @@ describe("build plugins", () => {
     for (const f of files) await v.transform(readFileSync(f, "utf8"), f);
     return (await v.load("\0virtual:kiku.css"))!;
   };
-  // Layout rules follow usedUtilities order, which is transform order in Vite and readdir order elsewhere; equal-
-  // specificity utilities (flex vs grid) then cascade differently.
-  failing("PLUGIN-SAME-CSS: Vite emits the same CSS whatever order modules are transformed in", async () => {
+  // Deterministic source scanning ensures Vite emits the same CSS regardless of module transform order.
+  test("PLUGIN-SAME-CSS: Vite emits the same CSS whatever order modules are transformed in", async () => {
     const dir = mkdtempSync(join(tmpdir(), "kiku-inv-plug-"));
     try {
       const files = project(dir), o = { backend: "kiku-native" as const, treeShake: true };

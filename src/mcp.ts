@@ -1,4 +1,7 @@
-import { join } from "node:path";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { Worker, parentPort, workerData } from "node:worker_threads";
+import { runStaticCheck } from "./static-check.ts";
 import { generateAiRules } from "./ai-rules.ts";
 import {
   getCatalogComponentById,
@@ -6,7 +9,7 @@ import {
   getCatalogSummary,
   type CatalogComponent,
 } from "./catalog.ts";
-import { formatCompactContract, parseContractBoundary } from "./contract.ts";
+import { formatCompactContract, parseContractBoundary, type BoundarySources } from "./contract.ts";
 import { auditContractMatrix } from "./doctor.ts";
 import { KikuOracleEngine } from "./oracle.ts";
 import type { CompiledContract } from "./types.ts";
@@ -70,6 +73,18 @@ export const KIKU_MCP_TOOLS = [
       required: ["violationId"],
     },
   },
+  {
+    name: "kiku_check",
+    description: "Check source files against the project contract without a browser.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: { type: "string" },
+        strictPolicy: { type: "boolean" },
+        includeTests: { type: "boolean" },
+      },
+    },
+  },
 ] as const;
 
 export const KIKU_MCP_RESOURCES = [
@@ -80,6 +95,9 @@ export const KIKU_MCP_RESOURCES = [
       "Compact <=300-token summary of design tokens, layers, motion, roles, and aesthetics budgets.",
     mimeType: "text/plain",
   },
+  { uri: "kiku://contract/matrix", name: "Contract audit matrix", mimeType: "application/json" },
+  { uri: "kiku://contract/rules", name: "Contract rules", mimeType: "text/markdown" },
+  { uri: "kiku://components", name: "Kiku Reference component catalog", mimeType: "application/json" },
 ] as const;
 
 const CATALOG_URI = "kiku://components";
@@ -137,13 +155,108 @@ function readCatalogResource(uri: string) {
   return getCatalogComponentById(value);
 }
 
+function assertInside(root: string, path: string) {
+  const rel = relative(root, path);
+  if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) {
+    throw new Error("Path is outside the working directory");
+  }
+}
+
+// Validate each existing ancestor, including links, even if the leaf does not exist yet.
+function workspacePath(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) throw new Error("Expected a nonempty path");
+  const cwd = process.cwd();
+  const path = resolve(cwd, value);
+  assertInside(cwd, path);
+  const root = realpathSync(cwd);
+  let current = root;
+  for (const part of relative(cwd, path).split(sep)) {
+    current = join(current, part);
+    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      current = realpathSync(current);
+      assertInside(root, current);
+    }
+  }
+  return current;
+}
+
+function checkFiles(target: string, includeTests: boolean): string[] {
+  const files: string[] = [];
+  const seen = new Set<string>();
+  function visit(path: string, root: boolean) {
+    const canonical = workspacePath(path);
+    const stat = statSync(canonical);
+    if (stat.isFile() && (root || /\.(tsx|jsx|html?|astro|svelte|vue)$/i.test(path))) {
+      files.push(canonical);
+    } else if (stat.isDirectory() && !seen.has(canonical)) {
+      seen.add(canonical);
+      for (const name of readdirSync(canonical)) {
+        if (name.startsWith(".") || name === "node_modules") continue;
+        if (!includeTests && (name === "__tests__" || /\.(test|spec)\.[^.]+$/i.test(name))) continue;
+        visit(join(canonical, name), false);
+      }
+    }
+  }
+  visit(target, true);
+  return files;
+}
+
+let cachedContract: { key: string; value: CompiledContract } | undefined;
+
+// A fresh module cache is needed for TS contracts and their imports. Some loaders
+// cache even a file URL with a changed query. Reuse the normal contract parser.
+const contractWorker = "kiku.mcp.parse-contract";
+if (parentPort && workerData?.task === contractWorker) {
+  const port = parentPort;
+  parseContractBoundary(workerData.sources).then(
+    value => port.postMessage({ value }),
+    err => port.postMessage({ error: err instanceof Error ? err.message : String(err) }),
+  );
+}
+
+function parseFreshTsContract(sources: BoundarySources): Promise<CompiledContract> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL(import.meta.url), { workerData: { task: contractWorker, sources } });
+    worker.once("message", (reply: { value: CompiledContract } | { error: string }) => {
+      if ("error" in reply) reject(new Error(reply.error));
+      else resolve(reply.value);
+      void worker.terminate();
+    });
+    worker.once("error", reject);
+    worker.once("exit", code => reject(new Error(`Contract loader exited without a result (code ${code})`)));
+  });
+}
+
 async function resolveDefaultContract(): Promise<CompiledContract> {
   const cwd = process.cwd();
-  return parseContractBoundary({
-    designMdPath: join(cwd, "DESIGN.md"),
-    themeCssPath: join(cwd, "theme.css"),
-    contractPath: join(cwd, "kiku.contract.ts"),
-  });
+  const paths = ["DESIGN.md", "theme.css", "kiku.contract.ts", "kiku.contract.json"] as const;
+  const times = paths.map(name => statSync(join(cwd, name), { bigint: true, throwIfNoEntry: false })?.mtimeNs.toString());
+  const key = JSON.stringify([cwd, ...times]);
+  if (cachedContract?.key === key) return cachedContract.value;
+  const contractPath = join(cwd, times[2] === undefined ? paths[3] : paths[2]);
+  const sources = { designMdPath: join(cwd, paths[0]), themeCssPath: join(cwd, paths[1]), contractPath };
+  const value = times[2] === undefined ? await parseContractBoundary(sources) : await parseFreshTsContract(sources);
+  cachedContract = { key, value };
+  return value;
+}
+
+function requiredString(value: unknown, name: string): string {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${name} must be a nonempty string`);
+  return value;
+}
+
+function toolUrl(value: unknown): string {
+  const url = requiredString(value, "url");
+  if (!["http:", "https:"].includes(new URL(url).protocol)) throw new Error("Expected an HTTP(S) URL");
+  return url;
+}
+
+function toolResult(id: McpResponse["id"], value: unknown): McpResponse {
+  return {
+    jsonrpc: "2.0",
+    id,
+    result: { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value },
+  };
 }
 
 export async function handleMcpRequest(
@@ -152,6 +265,8 @@ export async function handleMcpRequest(
   contract?: CompiledContract
 ): Promise<McpResponse> {
   const id = req.id ?? null;
+
+  if (req.method === "ping") return { jsonrpc: "2.0", id, result: {} };
 
   if (req.method === "initialize") {
     return {
@@ -258,79 +373,68 @@ export async function handleMcpRequest(
 
   if (req.method === "tools/call") {
     const name = String(req.params?.["name"] ?? "");
-    const args = (req.params?.["arguments"] ?? {}) as Record<string, unknown>;
-
+    if (!KIKU_MCP_TOOLS.some(tool => tool.name === name)) {
+      return { jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${name}` } };
+    }
     try {
+      const raw = req.params?.["arguments"];
+      if (raw !== undefined && (!raw || typeof raw !== "object" || Array.isArray(raw))) {
+        throw new Error("Tool arguments must be an object");
+      }
+      const args = (raw ?? {}) as Record<string, unknown>;
       if (name === "kiku_verify") {
+        const manifestPath = args.manifestPath === undefined ? undefined : workspacePath(args.manifestPath);
+        if (manifestPath) workspacePath(join(dirname(manifestPath), "last-oracle.json"));
         const report = await engine.verify({
-          url: String(args["url"]),
+          url: toolUrl(args["url"]),
           viewports: Array.isArray(args["viewports"])
             ? args["viewports"].map(String)
             : undefined,
-          manifestPath: args["manifestPath"] ? String(args["manifestPath"]) : undefined,
-          storageStatePath: args["storageStatePath"] ? String(args["storageStatePath"]) : undefined,
+          manifestPath,
+          storageStatePath: args.storageStatePath === undefined ? undefined : workspacePath(args.storageStatePath),
           mode: args["mode"] === "component" ? "component" : "route",
           blockMutations: args["blockMutations"] === "always" ? "always" : "probe-only",
-          contract,
+          contract: contract ?? (await resolveDefaultContract()),
         });
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(report) }],
-            structuredContent: report,
-          },
-        };
+        return toolResult(id, report);
       }
 
       if (name === "kiku_probe_widget") {
         const report = await engine.verify({
-          url: String(args["url"]),
+          url: toolUrl(args["url"]),
           viewports: args["viewport"] ? [String(args["viewport"])] : ["1280x800"],
-          targetSelector: String(args["triggerSelector"]),
-          storageStatePath: args["storageStatePath"] ? String(args["storageStatePath"]) : undefined,
-          contract,
+          targetSelector: requiredString(args.triggerSelector, "triggerSelector"),
+          storageStatePath: args.storageStatePath === undefined ? undefined : workspacePath(args.storageStatePath),
+          contract: contract ?? (await resolveDefaultContract()),
           timeoutBudgetMs: 1000,
         });
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(report) }],
-            structuredContent: report,
-          },
-        };
+        return toolResult(id, report);
       }
 
-      if (name === "kiku_inspect_violation") {
-        const v = engine.getCachedViolation(String(args["violationId"]));
-        if (!v) {
-          return {
-            jsonrpc: "2.0",
-            id,
-            error: { code: -32602, message: `Unknown violationId: ${String(args["violationId"])}` },
-          };
+      if (name === "kiku_check") {
+        const target = workspacePath(args.target === undefined ? "." : args.target);
+        for (const option of ["includeTests", "strictPolicy"]) {
+          if (args[option] !== undefined && typeof args[option] !== "boolean") throw new Error(`${option} must be boolean`);
         }
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(v) }],
-            structuredContent: v,
-          },
-        };
+        const report = runStaticCheck({
+          files: checkFiles(target, args.includeTests === true),
+          contract: contract ?? (await resolveDefaultContract()),
+          enforcePolicy: args.strictPolicy === true || ["kiku.contract.ts", "kiku.contract.json"].some(
+            name => statSync(name, { throwIfNoEntry: false })?.isFile()
+          ),
+        });
+        return toolResult(id, report);
       }
 
-      return {
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32601, message: `Unknown tool: ${name}` },
-      };
+      const violationId = requiredString(args.violationId, "violationId");
+      const violation = engine.getCachedViolation(violationId);
+      if (!violation) throw new Error(`Unknown violationId: ${violationId}`);
+      return toolResult(id, violation);
     } catch (err) {
       return {
         jsonrpc: "2.0",
         id,
-        error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
+        result: { content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }], isError: true },
       };
     }
   }
@@ -344,13 +448,6 @@ export async function handleMcpRequest(
 
 export async function startMcpStdioServer(): Promise<void> {
   const engine = new KikuOracleEngine();
-  let cachedContract: CompiledContract | undefined;
-  try {
-    cachedContract = await resolveDefaultContract();
-  } catch {
-    cachedContract = undefined;
-  }
-
   const decoder = new TextDecoder();
   let buffer = "";
   let queue: Promise<void> = Promise.resolve();
@@ -402,7 +499,7 @@ export async function startMcpStdioServer(): Promise<void> {
       // JSON-RPC notifications (no id) must not emit a response
       if (req.id === undefined) return;
       try {
-        const res = await handleMcpRequest(engine, req, cachedContract);
+        const res = await handleMcpRequest(engine, req);
         await writeLine(res);
       } catch (err) {
         await writeLine({

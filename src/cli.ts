@@ -78,60 +78,94 @@ function verificationExitCode(passed: boolean, partial: boolean): number {
   return partial ? 3 : 0;
 }
 
-const VALUE_FLAGS = new Set([
-  "--preset",
-  "--design",
-  "--theme",
-  "--contract",
-  "--tokens",
-  "--format",
-  "--out",
-  "--backend",
-  "--compare-css",
-  "--compare-url",
-  "--compare-html",
-  "--compare-report-html",
-  "--browser",
-  "--dts",
-  "--manifest",
-  "--viewports",
-  "--storage-state",
-  "--target",
-  "--mode",
-  "--block-mutations",
-  "--url",
-  "--title",
-  "--kind",
-  "--scope",
-  "--routes",
-  "--budget",
-  "--timeout-budget-ms",
-  "--max-css-bytes",
-  "--max-minified-css-bytes",
-  "--max-gzip-bytes",
-  "--min-adoption",
-  "--max-unused-tokens",
-  "--brand",
-  "--name",
-  "--from",
-  "--out-dir",
-  "--report-html",
-]);
+type FlagSpec = "boolean" | "value" | readonly string[];
+type CommandFlags = Readonly<Record<string, FlagSpec>>;
+const bool = "boolean";
+const value = "value";
+const contractFlags = { design: value, theme: value, contract: value, tokens: value } as const;
+const reportFlags = { manifest: value, "accept-baseline": bool, "report-html": value, format: ["json", "pretty", "sarif"] } as const;
+const liveFlags = {
+  browser: ["chromium", "firefox", "webkit"], "allow-redirects": bool,
+  viewports: value, "storage-state": value, budget: value, "timeout-budget-ms": value,
+} as const;
+const staticFlags = { ...contractFlags, "include-tests": bool, "strict-policy": bool } as const;
+const cssFlags = { scope: value, "typed-properties": bool, "tree-shake": bool } as const;
+const aiTargets = ["agents", "claude", "cursor", "copilot"] as const;
+const commands: Readonly<Record<string, CommandFlags>> = {
+  version: {}, "-v": {}, "--version": {}, "-h": {}, "--help": {},
+  init: { preset: ["minimal", "editorial", "industrial"], brand: value, "high-contrast": bool, mcp: bool, ci: bool, force: bool, ai: [...aiTargets, "all"] },
+  palette: { brand: value, name: value, "high-contrast": bool, out: value,
+    format: ["summary", "contract-json", "contract-ts", "design-md", "dtcg", "css", "css-vars", "figma-variables", "tailwind-v4", "ts"] },
+  fmt: { check: bool, write: bool },
+  import: { from: ["auto", "figma-variables", "dtcg", "css-vars", "tailwind-v4", "tailwind-config"], "out-dir": value, write: bool },
+  bundle: { ...contractFlags, ...cssFlags, "out-dir": value },
+  doctor: { design: value, theme: value, contract: value, strict: bool, target: value },
+  context: { ...contractFlags, format: ["compact", ...aiTargets] },
+  diff: { format: ["json", "pretty"], "fail-on-breaking": bool },
+  analyze: { ...contractFlags, format: ["json", "pretty"], "tree-shake": bool, "max-css-bytes": value,
+    "max-minified-css-bytes": value, "max-gzip-bytes": value, "min-adoption": value, "max-unused-tokens": value },
+  schema: { kind: ["contract", "dtcg"], out: value },
+  export: { ...contractFlags, format: ["dtcg", "css", "css-vars", "figma-variables", "json", "tailwind-v4", "ts"],
+    scope: value, "typed-properties": bool, minify: bool, out: value },
+  playground: { ...contractFlags, title: value, out: value },
+  typegen: { ...contractFlags, out: value, "no-jsx": bool },
+  compile: { ...contractFlags, ...cssFlags, backend: ["tailwind-v4", "kiku-native"], out: value, dev: bool,
+    minify: bool, watch: bool, audit: bool, strict: bool, dts: value, "compare-css": value,
+    "compare-url": value, "compare-html": value, "compare-report-html": value, viewports: value,
+    browser: liveFlags.browser, "allow-redirects": bool },
+  lift: { write: bool }, check: { ...staticFlags, ...reportFlags, fix: bool, "fix-dry-run": bool },
+  verify: { ...reportFlags, ...liveFlags, target: value, mode: ["route", "component"],
+    "block-mutations": ["probe-only", "always"], routes: value },
+  audit: { ...staticFlags, ...reportFlags, ...liveFlags, url: value },
+  lsp: contractFlags, mcp: {},
+};
 
-const AI_RULE_TARGETS = new Set(["agents", "claude", "cursor", "copilot", "all"]);
-
-function getPositionals(args: readonly string[]): string[] {
-  const out: string[] = [];
+function validateArguments(cmd: string, args: readonly string[]): string[] {
+  const positionals: string[] = [];
+  const flags = commands[cmd]!;
   for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a.startsWith("-")) {
-      if (VALUE_FLAGS.has(a)) i++;
-      else if (a === "--ai" && args[i + 1] && AI_RULE_TARGETS.has(args[i + 1]!)) i++;
+    const arg = args[i]!;
+    if (!arg.startsWith("-")) {
+      positionals.push(arg);
       continue;
     }
-    out.push(a);
+    const equals = arg.indexOf("=");
+    const flag = equals < 0 ? arg : arg.slice(0, equals);
+    const name = flag.slice(2);
+    if (!flag.startsWith("--") || !Object.hasOwn(flags, name)) throw new Error(`Unknown flag for ${cmd}: ${flag}`);
+    const spec = flags[name];
+    let raw = equals < 0 ? undefined : arg.slice(equals + 1);
+    if (spec === "boolean") {
+      if (raw !== undefined && raw !== "true" && raw !== "false") throw new Error(`${flag} expects true or false`);
+      continue;
+    }
+    if (raw === undefined) {
+      const next = args[i + 1];
+      if (name === "ai" && (!next || next.startsWith("-"))) continue;
+      if (next !== undefined && !next.startsWith("-")) raw = args[++i];
+    }
+    if (!raw?.trim()) {
+      if (name === "budget" || name === "timeout-budget-ms") throw new Error(`${flag} requires a positive integer in milliseconds`);
+      throw new Error(`${flag} requires a value`);
+    }
+    if (Array.isArray(spec) && !spec.includes(raw)) {
+      if (name === "browser") throw new Error("--browser requires one engine: chromium, firefox, or webkit");
+      throw new Error(`Invalid ${flag}: ${raw}. Expected ${spec.join(", ")}`);
+    }
   }
-  return out;
+  if (cmd === "compile" && !valueFlagMatches(args, "--compare-css").length) {
+    for (const flag of ["--browser", "--allow-redirects"]) {
+      if (valueFlagMatches(args, flag).length) throw new Error(`compile ${flag} requires --compare-css`);
+    }
+  }
+  const pathCommands = ["check", "compile", "audit", "fmt", "import", "bundle", "context", "typegen", "doctor", "analyze", "diff"];
+  if (pathCommands.includes(cmd)) {
+    const targets = cmd === "diff" ? positionals.slice(0, 2) : [positionals[0] ?? (cmd === "doctor" ? getFlag(args, "--target") : undefined)];
+    for (const target of targets) {
+      if (target !== undefined && !existsSync(target)) throw new Error(`Target does not exist: ${target}`);
+    }
+  }
+  return positionals;
 }
 
 function parseOutputFormat(args: readonly string[]): OutputFormat {
@@ -192,6 +226,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const cmd = argv[0];
   const rest = argv.slice(1);
 
+  let positionals: string[] = [];
+  try {
+    if (cmd && Object.hasOwn(commands, cmd)) positionals = validateArguments(cmd, rest);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    return 2;
+  }
+
   if (cmd === "--version" || cmd === "-v" || cmd === "version") {
     console.log(KIKU_VERSION);
     return 0;
@@ -205,10 +247,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "Commands:",
         "  kiku init [dir] [--preset minimal|editorial|industrial]  Scaffold a project contract",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif]  Check source",
-        "  kiku verify <url> [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--report-html path]  Probe live UI states",
-        "  kiku audit [target] --url <url> [--include-tests] [--report-html path]  Run static and live checks together",
-        "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties] [--audit]  Emit contract CSS or audit native candidates",
-        "    compile --backend kiku-native --compare-css baseline.css (--compare-url url | --compare-html file) [--viewports 375x812,1280x800] [--browser chromium|firefox|webkit] [--compare-report-html path]",
+        "  kiku verify <url> [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--report-html path]  Probe live UI states",
+        "  kiku audit [target] --url <url> [--include-tests] [--browser chromium|firefox|webkit] [--allow-redirects] [--format json|pretty|sarif] [--report-html path]  Run static and live checks together",
+        "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties] [--audit] [--strict]  Emit contract CSS or audit native candidates",
+        "    compile --backend kiku-native --compare-css baseline.css (--compare-url url | --compare-html file) [--viewports 375x812,1280x800] [--browser chromium|firefox|webkit] [--allow-redirects] [--compare-report-html path]",
         "  kiku typegen [target] [--out path] [--no-jsx]  Generate TypeScript declarations",
         "  kiku context [target] [--format compact|agents|claude|cursor|copilot]  Print contract context",
         "  kiku mcp  Start the JSON-RPC stdio MCP server",
@@ -223,21 +265,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const cwd = process.cwd();
 
     if (cmd === "init") {
-      const positionals = getPositionals(rest);
       const targetDirArg = positionals[0] ?? ".";
       const dir = resolve(targetDirArg);
       const presetArg = getFlag(rest, "--preset");
-      if (
-        presetArg &&
-        presetArg !== "minimal" &&
-        presetArg !== "editorial" &&
-        presetArg !== "industrial"
-      ) {
-        console.error(
-          `Unknown preset "${presetArg}". Expected one of: minimal, editorial, industrial`
-        );
-        return 2;
-      }
       const preset = presetArg as KikuPresetName | undefined;
       const brand = getFlag(rest, "--brand");
       const highContrast = hasFlag(rest, "--high-contrast");
@@ -245,15 +275,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const includeCi = hasFlag(rest, "--ci");
       const force = hasFlag(rest, "--force");
 
-      let aiTarget: AiRulesTarget | "all" | undefined;
-      const nextAfterAi = getFlag(rest, "--ai");
-      if (hasFlag(rest, "--ai") || (nextAfterAi && rest.includes(`--ai=${nextAfterAi}`) && AI_RULE_TARGETS.has(nextAfterAi))) {
-        if (nextAfterAi && AI_RULE_TARGETS.has(nextAfterAi)) {
-          aiTarget = nextAfterAi as AiRulesTarget | "all";
-        } else {
-          aiTarget = "all";
-        }
-      }
+      const aiValue = getFlag(rest, "--ai");
+      const aiTarget = valueFlagMatches(rest, "--ai").length
+        ? (!aiValue || aiValue.startsWith("-") ? "all" : aiValue as AiRulesTarget | "all")
+        : undefined;
 
       const scaffolded = scaffoldProject(dir, {
         preset,
@@ -266,6 +291,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       const createdFiles = [...scaffolded.createdFiles];
       const skippedFiles = [...scaffolded.skippedFiles];
+
+      const mcpConfig = { mcpServers: { kiku: { command: "npx", args: ["-p", KIKU_PACKAGE_NAME, "kiku", "mcp"] } } };
+      if (includeMcp) {
+        const file = join(dir, ".mcp.json");
+        try {
+          writeFileSync(file, JSON.stringify(mcpConfig, null, 2) + "\n", { flag: "wx" });
+          createdFiles.push(file);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+          skippedFiles.push(file);
+        }
+      }
 
       if (aiTarget) {
         const loadedContract = await parseContractBoundary({
@@ -288,15 +325,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             ...(preset ? { preset } : {}),
             ...(brand ? { brand } : {}),
             ...(aiTarget ? { ai: aiTarget } : {}),
-            ...(includeMcp
-              ? {
-                  mcpConfig: {
-                    mcpServers: {
-                      kiku: { command: "npx", args: ["-p", KIKU_PACKAGE_NAME, "kiku", "mcp"] },
-                    },
-                  },
-                }
-              : {}),
+            ...(includeMcp ? { mcpConfig } : {}),
           },
           null,
           2
@@ -306,7 +335,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "palette") {
-      const brand = getPositionals(rest)[0] ?? getFlag(rest, "--brand");
+      const brand = positionals[0] ?? getFlag(rest, "--brand");
       if (!brand) {
         console.error("Usage: kiku palette <brandColor> [--name Brand] [--high-contrast] [--format summary|contract-json|contract-ts|design-md|dtcg|css|css-vars|figma-variables|tailwind-v4|ts] [--out path]");
         return 2;
@@ -383,7 +412,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "fmt") {
-      const target = getPositionals(rest)[0] ?? ".";
+      const target = positionals[0] ?? ".";
       const checkOnly = hasFlag(rest, "--check");
       const write = hasFlag(rest, "--write") && !checkOnly;
       const files = collectSourceFiles(target);
@@ -394,7 +423,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "import") {
-      const inputPath = getPositionals(rest)[0];
+      const inputPath = positionals[0];
       if (!inputPath) {
         console.error(
           "Usage: kiku import <file> [--from auto|figma-variables|dtcg|css-vars|tailwind-v4] [--out-dir <dir>] [--write]"
@@ -402,19 +431,6 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return 2;
       }
       const fromArg = (getFlag(rest, "--from") ?? "auto") as TokenImportFormat;
-      if (
-        fromArg !== "auto" &&
-        fromArg !== "figma-variables" &&
-        fromArg !== "dtcg" &&
-        fromArg !== "css-vars" &&
-        fromArg !== "tailwind-v4" &&
-        fromArg !== "tailwind-config"
-      ) {
-        console.error(
-          `Unknown import format "${fromArg}". Expected: auto, figma-variables, dtcg, css-vars, tailwind-v4, tailwind-config`
-        );
-        return 2;
-      }
       const outDir = getFlag(rest, "--out-dir") ?? ".";
       const write = hasFlag(rest, "--write");
       const imported = await importDesignTokens({
@@ -444,7 +460,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "bundle") {
-      const targetArg = getPositionals(rest)[0];
+      const targetArg = positionals[0];
       const outDir = resolve(getFlag(rest, "--out-dir") ?? join(cwd, ".kiku", "bundle"));
       const treeShake = hasFlag(rest, "--tree-shake");
       const emitTypedProperties = hasFlag(rest, "--typed-properties");
@@ -496,7 +512,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
     if (cmd === "doctor") {
       const strict = hasFlag(rest, "--strict");
-      const targetDir = getPositionals(rest)[0] ?? getFlag(rest, "--target");
+      const targetDir = positionals[0] ?? getFlag(rest, "--target");
       const report = await runDoctor({
         cwd,
         designMdPath: getFlag(rest, "--design"),
@@ -511,21 +527,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
     if (cmd === "context") {
       const fmt = getFlag(rest, "--format") ?? "compact";
-      if (fmt !== "compact" && fmt !== "agents" && fmt !== "claude" && fmt !== "cursor" && fmt !== "copilot") {
-        console.error(`Unknown context format "${fmt}". Expected: compact, agents, claude, cursor, copilot`);
-        return 2;
-      }
-      const contract = await loadContractFromFlags(rest, cwd, undefined, getPositionals(rest)[0] ?? ".");
+      const contract = await loadContractFromFlags(rest, cwd, undefined, positionals[0] ?? ".");
       if (fmt === "compact") {
         console.log(formatCompactContract(contract));
       } else {
-        console.log(generateAiRules(contract, fmt));
+        console.log(generateAiRules(contract, fmt as AiRulesTarget));
       }
       return 0;
     }
 
     if (cmd === "diff") {
-      const positionals = getPositionals(rest);
       const beforePath = positionals[0];
       const afterPath = positionals[1];
       if (!beforePath || !afterPath) {
@@ -548,7 +559,6 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "analyze") {
-      const positionals = getPositionals(rest);
       const target = positionals[0] ?? ".";
       const parseBudgetFlag = (flag: string): number | undefined => {
         const raw = getFlag(rest, flag);
@@ -602,10 +612,6 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
     if (cmd === "schema") {
       const kind = getFlag(rest, "--kind") ?? "contract";
-      if (kind !== "contract" && kind !== "dtcg") {
-        console.error(`Unknown schema kind "${kind}". Expected: contract, dtcg`);
-        return 2;
-      }
       const schemaObj =
         kind === "dtcg" ? generateDtcgJsonSchema() : generateContractJsonSchema();
       const content = JSON.stringify(schemaObj, null, 2);
@@ -707,7 +713,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "typegen") {
-      const contract = await loadContractFromFlags(rest, cwd, undefined, getPositionals(rest)[0] ?? ".");
+      const contract = await loadContractFromFlags(rest, cwd, undefined, positionals[0] ?? ".");
       const outPath = resolve(getFlag(rest, "--out") ?? join(cwd, ".kiku", "kiku.d.ts"));
       const includeCustomElements = !hasFlag(rest, "--no-jsx");
       const dts = generateContractDts(contract, { includeCustomElements });
@@ -731,7 +737,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "compile") {
-      const target = getPositionals(rest)[0] ?? ".";
+      const target = positionals[0] ?? ".";
       const backendArg = getFlag(rest, "--backend");
       const backend: CompileBackend =
         backendArg === "kiku-native" ? "kiku-native" : "tailwind-v4";
@@ -808,16 +814,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       if (discoverClassHelpers && isSourceDirectory(target)) {
         files.push(...collectNativeModuleFiles(resolve(cwd, target)));
       }
-      const { usedUtilities, usedElements, staticFolds, dynamicLookups, instrumentedElements } =
+      const { usedUtilities, usedElements, unresolved = [], staticFolds, dynamicLookups, instrumentedElements } =
         compileSourceFiles(files, contract, { devInstrumentation, cwd, discoverClassHelpers });
 
       const candidates = [...new Set([...usedUtilities, ...(theme?.safelist ?? [])])];
+      if (unresolved.length) console.error(`Native class extraction is incomplete at ${unresolved.length} location(s). Run compile --backend kiku-native --audit for details.`);
+      const nativeExit = unresolved.length && hasFlag(rest, "--strict") ? 1 : 0;
       if (audit) {
         console.log(JSON.stringify({
           backend, filesTransformed: files.length,
-          nativeReadiness: analyzeNativeReadiness(candidates, contract),
+          nativeReadiness: analyzeNativeReadiness(candidates, contract, unresolved),
         }, null, 2));
-        return 0;
+        return nativeExit;
       }
 
       const emitted = emitContractCss(contract, {
@@ -835,6 +843,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         baselineCss: readFileSync(resolve(baselinePath), "utf8"),
         candidateCss: emitted.css,
         browser,
+        allowRedirects: hasFlag(rest, "--allow-redirects"),
         viewports: compareViewports?.split(",").map(value => value.trim()),
         ...(compareUrl !== undefined ? { url: compareUrl } : { html: readFileSync(resolve(compareHtml!), "utf8") }),
       });
@@ -850,8 +859,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           mkdirSync(dirname(path), { recursive: true });
           writeFileSync(path, generateParityReportHtml(parity));
         }
-        console.log(JSON.stringify({ nativeReadiness: analyzeNativeReadiness(candidates, contract), parity }, null, 2));
-        return parity.mismatchedProperties === 0 ? 0 : 1;
+        console.log(JSON.stringify({ nativeReadiness: analyzeNativeReadiness(candidates, contract, unresolved), parity }, null, 2));
+        return parity.mismatchedProperties === 0 ? nativeExit : 1;
       }
 
       console.log(
@@ -874,7 +883,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           2
         )
       );
-      return 0;
+      return nativeExit;
     }
 
     if (cmd === "lift") {
@@ -887,7 +896,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         console.error("--fix is disabled in v0.1.0 to avoid unsafe TSX rewrites; run kiku check --format json and apply fixes explicitly");
         return 2;
       }
-      const target = getPositionals(rest)[0] ?? ".";
+      const target = positionals[0] ?? ".";
       const manifestPath = getFlag(rest, "--manifest") ?? join(cwd, ".kiku", "manifest.json");
       const acceptBaseline = hasFlag(rest, "--accept-baseline");
       const format = parseOutputFormat(rest);
@@ -951,7 +960,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         }
         timeoutBudgetMs ??= value;
       }
-      const url = getPositionals(rest)[0];
+      const url = positionals[0];
       if (!url) {
         console.error("Missing required <url> argument");
         return 2;
@@ -984,6 +993,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             mode,
             blockMutations,
             acceptBaseline,
+            allowRedirects: hasFlag(rest, "--allow-redirects"),
             timeoutBudgetMs,
           });
           if (reportHtmlPath) {
@@ -1011,6 +1021,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           mode,
           blockMutations,
           acceptBaseline,
+          allowRedirects: hasFlag(rest, "--allow-redirects"),
           timeoutBudgetMs,
         });
         if (reportHtmlPath) {
@@ -1033,7 +1044,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "audit") {
-      const target = getPositionals(rest)[0] ?? ".";
+      const target = positionals[0] ?? ".";
       const url = getFlag(rest, "--url");
       if (!url) {
         console.error("Missing required --url <url> flag for audit");
@@ -1071,7 +1082,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
 
       const { KikuOracleEngine } = await import("./oracle.ts");
-      const engine = new KikuOracleEngine();
+      const engine = new KikuOracleEngine({ browser: getBrowserFlag(rest) });
       try {
         const runtimeReport = await engine.verify({
           url,
@@ -1080,6 +1091,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           contract,
           storageStatePath,
           acceptBaseline,
+          allowRedirects: hasFlag(rest, "--allow-redirects"),
           timeoutBudgetMs,
         });
         if (reportHtmlPath) {
@@ -1093,17 +1105,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           writeFileSync(resolvedReport, rendered.html);
         }
         const passed = staticResult.passed && runtimeReport.summary.passed;
-        console.log(
-          JSON.stringify(
-            {
-              passed: passed && !runtimeReport.partial,
-              static: staticResult,
-              runtime: runtimeReport,
-            },
-            null,
-            2
-          )
-        );
+        const format = parseOutputFormat(rest);
+        if (format === "pretty") {
+          console.log(formatStaticPretty(staticResult) + "\n" + formatOraclePretty(runtimeReport));
+        } else if (format === "sarif") {
+          const sarif = JSON.parse(formatStaticSarif(staticResult));
+          sarif.runs.push(...JSON.parse(formatOracleSarif(runtimeReport)).runs);
+          console.log(JSON.stringify(sarif, null, 2));
+        } else {
+          console.log(JSON.stringify({ passed: passed && !runtimeReport.partial, static: staticResult, runtime: runtimeReport }, null, 2));
+        }
         return verificationExitCode(passed, runtimeReport.partial);
       } finally {
         await engine.close();

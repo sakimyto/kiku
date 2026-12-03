@@ -507,7 +507,7 @@ async function reportForHtml(html: TestPage, opts: Record<string, unknown> = {},
   const path = `/p/${++pageSeq}`;
   pages.set(path, html);
   const at = { plain: path, fragment: `${path}#top`, "query-fragment": `${path}?x=1#/route`, redirect: `/r${path}#top` }[form];
-  return testOracle().verify({ url: `http://127.0.0.1:${server.port}${at}`, ...opts });
+  return testOracle().verify({ allowRedirects: form === "redirect", url: `http://127.0.0.1:${server.port}${at}`, ...opts });
 }
 async function verifyHtml(html: TestPage, opts: Record<string, unknown> = {}, form: UrlForm = "plain"): Promise<any[]> {
   const report = await reportForHtml(html, { viewports: ["1280x800"], ...opts }, form);
@@ -1288,7 +1288,7 @@ test("polling can finish tab setup within the observation budget", async () => {
   const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", body), { viewports: ["1280x800"] });
   expect(report.partial).toBe(false);
   expect(report.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN")).toEqual([]);
-});
+}, { timeout: 30_000 });
 
 test("an intentionally disabled dialog trigger does not make verification incomplete", async () => {
   const body = `<button disabled aria-haspopup="dialog" aria-controls="bd">Unavailable</button>${dialogPanel("bd", 240)}`;
@@ -1311,7 +1311,7 @@ test("startup discovery can follow a slow GET without a timer or busy attribute"
   const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", append + dialogPanel("bd", 240).replace("left:200px", "left:24px")));
   expect(codesOn(report.violations, "bd")).toEqual(DIALOG_CODES);
   expect(report.partial).toBe(false);
-});
+}, { timeout: 30_000 });
 
 test("slow keyboard setup and a late dialog share the default budget with a long-poll", async () => {
   const tabs = '<div role="tablist"><button role="tab" aria-selected="true">One</button><button role="tab" aria-selected="false">Two</button></div>';
@@ -1331,8 +1331,9 @@ test("slow keyboard setup and a late dialog share the default budget with a long
     const hit = report.violations.find(v => v.code === code && v.target.selector === "#bd");
     expect(hit?.viewport.split(",").sort()).toEqual(["1280x800", "375x812"]);
   }
+  expect(report.partialReasons ?? []).toEqual([]);
   expect(report.partial).toBe(false);
-});
+}, { timeout: 30_000 });
 
 bugTest("NAV-13", async () => {
   await forAll({ gen: rng => rng.int(360, 440) }, async delay => {

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../src/cli.ts";
@@ -51,7 +51,7 @@ afterAll(async () => {
 });
 
 describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () => {
-  test("MCP exposes 3 tools + compact contract resource and executes verify -> inspect -> probe", async () => {
+  test("MCP exposes four tools and four resources and executes verify -> inspect -> probe", async () => {
     const contract = await parseContractBoundary({
       designMdPath: join(FIXTURES, "DESIGN.md"),
       themeCssPath: join(FIXTURES, "theme.css"),
@@ -67,6 +67,7 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
       "kiku_verify",
       "kiku_probe_widget",
       "kiku_inspect_violation",
+      "kiku_check",
     ]);
 
     const resList = await handleMcpRequest(
@@ -76,7 +77,7 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
     );
     expect(
       (resList.result as { resources: typeof KIKU_MCP_RESOURCES }).resources.map((r) => r.uri)
-    ).toEqual(["kiku://contract/compact"]);
+    ).toEqual(["kiku://contract/compact", "kiku://contract/matrix", "kiku://contract/rules", "kiku://components"]);
 
     const resRead = await handleMcpRequest(
       engine,
@@ -130,6 +131,86 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
       contract
     );
     expect(probeRes.error).toBeUndefined();
+  });
+
+  test("ping, browser-free check, and tool errors use MCP result envelopes", async () => {
+    const call = (name: string, args: Record<string, unknown>) => handleMcpRequest(engine, {
+      jsonrpc: "2.0", id: 12, method: "tools/call", params: { name, arguments: args },
+    });
+    expect(await handleMcpRequest(engine, { jsonrpc: "2.0", id: "p", method: "ping" }))
+      .toEqual({ jsonrpc: "2.0", id: "p", result: {} });
+    const response = await call("kiku_check", { target: "fixtures/clean-app/index.html" });
+    expect(response.result).toMatchObject({ structuredContent: { filesScanned: 1 } });
+    for (const [name, args] of [
+      ["kiku_verify", { url: "invalid" }],
+      ["kiku_inspect_violation", {}],
+      ["kiku_inspect_violation", { violationId: "missing" }],
+    ] as const) {
+      expect(await call(name, args)).toMatchObject({
+        id: 12, result: { isError: true, content: [{ type: "text", text: expect.any(String) }] },
+      });
+    }
+    for (const path of ["../escape", "/etc/hosts"]) {
+      for (const [name, args] of [
+        ["kiku_verify", { manifestPath: path }],
+        ["kiku_verify", { storageStatePath: path }],
+        ["kiku_probe_widget", { storageStatePath: path }],
+        ["kiku_check", { target: path }],
+      ] as const) {
+        expect(await call(name, { url: baseUrl, triggerSelector: "button", ...args })).toMatchObject({
+          result: { isError: true, content: [{ type: "text", text: expect.stringContaining("outside") }] },
+        });
+      }
+    }
+    expect((await call("missing", {})).error?.code).toBe(-32601);
+  });
+
+  test("check rejects links outside cwd and honors includeTests", async () => {
+    const cwd = process.cwd();
+    const temp = mkdtempSync(join(tmpdir(), "kiku-check-"));
+    try {
+      process.chdir(temp);
+      writeFileSync("example.test.tsx", "export const UI = () => <main />;");
+      const check = (args: Record<string, unknown>) => handleMcpRequest(engine, {
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "kiku_check", arguments: args },
+      });
+      expect((await check({})).result).toMatchObject({ structuredContent: { filesScanned: 0 } });
+      expect((await check({ includeTests: true })).result).toMatchObject({ structuredContent: { filesScanned: 1 } });
+      symlinkSync(cwd, "linked", "dir");
+      expect((await check({ target: "linked" })).result).toMatchObject({ isError: true });
+      expect((await check({})).result).toMatchObject({ isError: true });
+    } finally {
+      process.chdir(cwd);
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  test("contract updates follow JSON edits, TS precedence and in-place TS edits", async () => {
+    const cwd = process.cwd();
+    const temp = mkdtempSync(join(tmpdir(), "kiku-contract-"));
+    const compact = async () => {
+      const reply = await handleMcpRequest(engine, { jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: "kiku://contract/compact" } });
+      return (reply.result as { contents: { text: string }[] }).contents[0]!.text;
+    };
+    try {
+      process.chdir(temp);
+      for (const [index, layer] of ["json-one", "json-two", "ts-one", "ts-two"].entries()) {
+        const ts = layer.startsWith("ts");
+        const path = ts ? "kiku.contract.ts" : "kiku.contract.json";
+        writeFileSync(path, (ts ? "export default " : "") + JSON.stringify({ layers: [layer] }));
+        utimesSync(path, 100 + index, 100 + index);
+        expect(await compact()).toContain("layer-" + layer);
+      }
+      writeFileSync("DESIGN.md", '---\ncolors:\n  surface-ledger: "#123456"\n---\n');
+      expect(await compact()).toContain("bg-surface-ledger");
+      writeFileSync("theme.css", "@theme { --color-surface-preview: #987654; }");
+      expect(await compact()).toContain("bg-surface-preview");
+      rmSync("kiku.contract.ts");
+      expect(await compact()).toContain("layer-json-two");
+    } finally {
+      process.chdir(cwd);
+      rmSync(temp, { recursive: true, force: true });
+    }
   });
 
   test("CLI runs init --mcp, context, compile --backend kiku-native, audit, and error exit codes", async () => {

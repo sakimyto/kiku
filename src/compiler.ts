@@ -1851,7 +1851,19 @@ function resolveNativeCandidate(raw: string, contract: CompiledContract, selecto
   };
 }
 
-export function analyzeNativeReadiness(utilities: readonly string[], contract: CompiledContract) {
+interface UnresolvedClass {
+  readonly file: string;
+  readonly line: number;
+  readonly reason: "depth-cap" | "cyclic-cap" | "dynamic-property-write";
+}
+
+declare module "./types.ts" {
+  interface TransformResult {
+    readonly unresolved?: readonly UnresolvedClass[];
+  }
+}
+
+export function analyzeNativeReadiness(utilities: readonly string[], contract: CompiledContract, unresolved: readonly UnresolvedClass[] = []) {
   const all = [...new Set(utilities)].sort();
   const markers: string[] = [];
   const unsupported: string[] = [];
@@ -1861,7 +1873,7 @@ export function analyzeNativeReadiness(utilities: readonly string[], contract: C
     else unsupported.push(raw);
   }
   const supported = all.length - unsupported.length;
-  return { total: all.length, supported, coverage: all.length ? supported / all.length : 1, markers, unsupported };
+  return { total: all.length, supported, coverage: all.length ? supported / all.length : 1, markers, unsupported, unresolved, complete: unresolved.length === 0 };
 }
 
 function buildSelectorForState(
@@ -2985,7 +2997,12 @@ function literalPropertyName(node: ts.Node | undefined): string | undefined {
 }
 
 // Track values only from class sinks, following property/index paths back through local bindings.
-function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, utilities: Set<string>): void {
+function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, utilities: Set<string>, file: string): UnresolvedClass[] {
+  const unresolved = new Map<string, UnresolvedClass>();
+  function record(node: ts.Node, reason: UnresolvedClass["reason"]) {
+    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+    unresolved.set(reason + ":" + line, { file, line, reason });
+  }
   const add = (value: string) => {
     for (const token of value.split(/\s+/)) if (token) utilities.add(token);
   };
@@ -3018,7 +3035,50 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
   const cyclicQueue: Array<() => void> = [];
   const pathKey = (path: readonly Key[]) => path.map(k => (k === undefined ? "*" : JSON.stringify(k))).join(".");
   const writes: ts.BinaryExpression[] = [];
-  let writesBySymbol: Map<ts.Symbol, ts.Expression[]> | undefined;
+  type Write = { node: ts.BinaryExpression; keys: Key[] };
+  let writesBySymbol: Map<ts.Symbol, Write[]> | undefined;
+  function indexWrites() {
+    const index = new Map<ts.Symbol, Write[]>();
+    for (const node of writes) {
+      const keys: Key[] = [];
+      let target = unwrapClassExpression(node.left);
+      while (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) {
+        if (ts.isPropertyAccessExpression(target)) keys.unshift(target.name.text);
+        else {
+          const key = unwrapClassExpression(target.argumentExpression);
+          keys.unshift(ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) ? key.text : undefined);
+        }
+        target = unwrapClassExpression(target.expression);
+      }
+      if (!ts.isIdentifier(target)) continue;
+      const ref = symbol(target);
+      if (!ref) continue;
+      const entries = index.get(ref) ?? [];
+      entries.push({ node, keys });
+      index.set(ref, entries);
+    }
+    return index;
+  }
+
+  // Only certify literal data and immutable local aliases on the right of a property write.
+  function staticValue(expr: ts.Expression, active = new Set<ts.Symbol>()): boolean {
+    expr = unwrapClassExpression(expr);
+    if (ts.isLiteralExpression(expr) || expr.kind === ts.SyntaxKind.TrueKeyword ||
+        expr.kind === ts.SyntaxKind.FalseKeyword || expr.kind === ts.SyntaxKind.NullKeyword) return true;
+    if (ts.isConditionalExpression(expr)) return staticValue(expr.whenTrue, active) && staticValue(expr.whenFalse, active);
+    if (ts.isArrayLiteralExpression(expr)) return expr.elements.every(el => staticValue(el, active));
+    if (ts.isObjectLiteralExpression(expr)) return expr.properties.every(prop =>
+      ts.isPropertyAssignment(prop) && literalPropertyName(prop.name) !== undefined && staticValue(prop.initializer, active));
+    if (!ts.isIdentifier(expr)) return false;
+    const ref = symbol(expr);
+    const decl = ref?.valueDeclaration;
+    if (!ref || active.has(ref) || !decl || !ts.isVariableDeclaration(decl) || !decl.initializer ||
+        !(decl.parent.flags & ts.NodeFlags.Const)) return false;
+    active.add(ref);
+    const result = staticValue(decl.initializer, active);
+    active.delete(ref);
+    return result;
+  }
   const sinks: (() => void)[] = [];
   const helperAliases = new Map<string, string>();
   const helper = (expr: ts.Expression): string | undefined => {
@@ -3027,7 +3087,7 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
   };
 
   function collect(expr: ts.Expression, path: readonly Key[] = []): void {
-    if (path.length > MAX_PATH_DEPTH) return;
+    if (path.length > MAX_PATH_DEPTH) return record(expr, "depth-cap");
     expr = unwrapClassExpression(expr);
     const key = pathKey(path);
     let seen = visited.get(expr);
@@ -3115,7 +3175,7 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
       if (isCyclic) {
         let cyclicSeen = cyclicPathsBySymbol.get(ref);
         const limit = MAX_PATHS_PER_SYMBOL - (key !== "" && !cyclicSeen?.has("") ? 1 : 0);
-        if (cyclicSeen && cyclicSeen.size >= limit) return;
+        if (cyclicSeen && cyclicSeen.size >= limit) return record(expr, "cyclic-cap");
         if (!cyclicSeen) {
           cyclicSeen = new Set();
           cyclicPathsBySymbol.set(ref, cyclicSeen);
@@ -3135,19 +3195,20 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
             if (ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl)) collectBinding(decl, path);
           }
           if (writes.length) {
-            if (!writesBySymbol) {
-              writesBySymbol = new Map();
-              for (const write of writes) {
-                if (!ts.isIdentifier(write.left)) continue;
-                const target = symbol(write.left);
-                if (target) {
-                  const values = writesBySymbol.get(target) ?? [];
-                  values.push(write.right);
-                  writesBySymbol.set(target, values);
-                }
+            writesBySymbol ??= indexWrites();
+            for (const { node, keys } of writesBySymbol.get(ref) ?? []) {
+              if (!keys.length) {
+                collect(node.right, path);
+                continue;
               }
+              if (keys.some((k, i) => i < path.length && k !== undefined && path[i] !== undefined && k !== path[i])) continue;
+              if (keys.includes(undefined) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken ||
+                  (path.length >= keys.length && !staticValue(node.right))) {
+                record(node, "dynamic-property-write");
+              }
+              if (keys.length <= path.length) collect(node.right, path.slice(keys.length));
+              else if (keys.length === path.length + 1 && keys.at(-1) !== undefined) add(keys.at(-1)!);
             }
-            for (const value of writesBySymbol.get(ref) ?? []) collect(value, path);
           }
         } finally {
           activeSymbols.delete(ref);
@@ -3338,17 +3399,22 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
       sinks.push(() => collect(node.initializer));
     } else if (ts.isVariableDeclaration(node) && node.initializer) {
       const init = node.initializer;
-      if (ts.isIdentifier(node.name) && classProp(node.name.text)) sinks.push(() => {
+      const name = node.name;
+      if (ts.isIdentifier(name) && classProp(name.text)) sinks.push(() => {
         // Naming-based maps use their values; clsx's boolean tables use their keys.
         const value = unwrapClassExpression(init);
-        collect(value, ts.isObjectLiteralExpression(value) && value.properties.some(prop =>
-          ts.isPropertyAssignment(prop) && ts.isStringLiteralLike(unwrapClassExpression(prop.initializer))) ? [undefined] : []);
+        const valueMap = ts.isObjectLiteralExpression(value) && (!value.properties.length ||
+          value.properties.some(prop => ts.isPropertyAssignment(prop) && ts.isStringLiteralLike(unwrapClassExpression(prop.initializer))));
+        collect(name, valueMap ? [undefined] : []);
       });
       exportedUtilityMap(node);
     } else if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
         (node.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken && startsWithClassSpace(node.right)))) {
-      if (ts.isIdentifier(node.left)) writes.push(node);
-      else if (ts.isPropertyAccessExpression(node.left) && classProp(node.left.name.text)) sinks.push(() => collect(node.right));
+      writes.push(node);
+      if (ts.isPropertyAccessExpression(node.left) && classProp(node.left.name.text)) sinks.push(() => collect(node.right));
+    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment && !ts.isIdentifier(node.left)) {
+      writes.push(node);
     } else if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
       // HTML-returning renderers also carry explicit class attributes in markup literals.
       for (const tag of node.text.matchAll(/<[a-z][\w-]*(\s+(?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi)) {
@@ -3365,6 +3431,7 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
   for (const sink of sinks) sink();
   // Drain deferred cyclic back-edges breadth-first so shallow cyclic keys always resolve before deep branches.
   for (let i = 0; i < cyclicQueue.length; i++) cyclicQueue[i]!();
+  return [...unresolved.values()].sort((a, b) => a.line - b.line || a.reason.localeCompare(b.reason));
 }
 
 export function collectNativeModuleFiles(dir: string): string[] {
@@ -3575,7 +3642,7 @@ export function transformSource(
   };
 
   visit(sf);
-  if (options?.discoverClassHelpers) discoverNativeClasses(sf, contract, usedUtilities);
+  const unresolved = options?.discoverClassHelpers ? discoverNativeClasses(sf, contract, usedUtilities, relFile) : undefined;
 
   // Inject __kikuLookup import only when dynamic lookups exist
   if (dynamicLookups > 0 && !hasLookupImport) {
@@ -3610,6 +3677,7 @@ export function transformSource(
 
   return {
     code: output,
+    ...(unresolved?.length ? { unresolved } : {}),
     staticFolds,
     dynamicLookups,
     instrumentedElements,
@@ -3631,13 +3699,15 @@ export function compileSourceFiles(
   let staticFolds = 0;
   let dynamicLookups = 0;
   let instrumentedElements = 0;
+  const unresolved: UnresolvedClass[] = [];
   for (const path of files) {
     const result = transformSource(readFileSync(path, "utf8"), path, contract, options);
+    if (result.unresolved) unresolved.push(...result.unresolved);
     staticFolds += result.staticFolds;
     dynamicLookups += result.dynamicLookups;
     instrumentedElements += result.instrumentedElements;
     for (const utility of result.usedUtilities) usedUtilities.add(utility);
     for (const element of result.usedElements) usedElements.add(element);
   }
-  return { usedUtilities: [...usedUtilities], usedElements: [...usedElements], staticFolds, dynamicLookups, instrumentedElements };
+  return { ...(unresolved.length ? { unresolved } : {}), usedUtilities: [...usedUtilities], usedElements: [...usedElements], staticFolds, dynamicLookups, instrumentedElements };
 }

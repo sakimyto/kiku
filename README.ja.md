@@ -29,14 +29,14 @@ npx kiku verify http://localhost:5173 --routes /,/settings --budget 3000 --repor
 
 | コマンド | 用途 |
 | --- | --- |
-| `init` | デザイン契約のひな形を作る |
+| `init` | デザイン契約のひな形を作る（`--ci`・`--mcp` で `.mcp.json` 生成・`--agents` 対応） |
 | `check` | ソースを検査し、実行時検査への引き継ぎファイルを出す |
-| `verify` | 起動済みの画面をブラウザで検査する |
-| `audit` | 静的検査と実行時検査をまとめる |
-| `compile` | 契約から CSS を生成する |
+| `verify` | 起動済みの画面をブラウザで検査する（`--browser chromium\|firefox\|webkit`・`--allow-redirects`、HTTP 4xx/5xx は失敗） |
+| `audit` | 静的検査と実行時検査をまとめる（`--browser`・`--format`・`--allow-redirects`・`--include-tests` 対応） |
+| `compile` | 契約から CSS を生成する（`--backend kiku-native --audit [--strict]` で未解決経路を含め監査、`--compare-css` で計算スタイル差分検証） |
 | `typegen` | 契約から TypeScript の型宣言を生成する |
 | `context` | 人やコーディングエージェント向けに契約の要点を出す |
-| `mcp` | JSON-RPC の標準入出力で検査ツールを提供する |
+| `mcp` | `kiku_check`・`kiku_verify`・`kiku_probe_widget`・`kiku_inspect_violation`、契約リソース、オフライン検証済みコンポーネントカタログ（`kiku://components`）を JSON-RPC 標準入出力で提供する |
 | `doctor` | 実行環境と契約を診断する |
 | `version` | インストール済みのバージョンを表示する |
 

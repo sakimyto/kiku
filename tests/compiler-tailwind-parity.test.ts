@@ -500,3 +500,49 @@ test("native class discovery never drops keys from large static or reassigned st
   }
   expect(result.usedUtilities).toContain("flex");
 });
+
+test("native readiness identifies truncated paths and property writes at their source lines", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "kiku-unresolved-"));
+  try {
+    const source = [
+      "const deep = {};",
+      "cn(deep.a.b.c.d.e.f.g.h.i);",
+      "let loop = {};",
+      Array.from({ length: 36 }, (_, i) => `loop = loop.k${i};`).join(" "),
+      "cn(loop);",
+      "const map = {};",
+      'map.a = "p-4";',
+      "map[k] = loadClass();",
+      "map.b = fromServer();",
+      "cn(map[selected]);",
+      'const metadata = {}; metadata[k] = "unrelated";',
+    ].join("\n");
+    writeFileSync(join(cwd, "page.tsx"), source);
+    const base = [process.execPath, join(import.meta.dir, "../src/cli.ts"), "compile", "page.tsx", "--backend=kiku-native"];
+    const audit = Bun.spawnSync([...base, "--audit"], { cwd });
+    expect(audit.exitCode).toBe(0);
+    expect(audit.stderr.toString()).toContain("extraction is incomplete");
+    expect(JSON.parse(audit.stdout.toString()).nativeReadiness).toMatchObject({
+      total: 1, supported: 1, complete: false, unresolved: [
+        { file: "page.tsx", line: 2, reason: "depth-cap" },
+        { file: "page.tsx", line: 4, reason: "cyclic-cap" },
+        { file: "page.tsx", line: 8, reason: "dynamic-property-write" },
+        { file: "page.tsx", line: 9, reason: "dynamic-property-write" },
+      ],
+    });
+    for (const flags of [["--strict", "--audit"], ["--strict", "--out=app.css"]]) {
+      const result = Bun.spawnSync([...base, ...flags], { cwd });
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr.toString()).toContain("extraction is incomplete");
+      expect(JSON.parse(result.stdout.toString()).backend).toBe("kiku-native");
+    }
+    expect(readFileSync(join(cwd, "app.css"), "utf8")).toContain(".p-4");
+    writeFileSync(join(cwd, "page.tsx"), 'const map = {}; map.a = "p-4"; map.b = loadClass(); cn(map.a);');
+    const complete = Bun.spawnSync([...base, "--strict", "--audit"], { cwd });
+    expect(complete.stderr.toString()).toBe("");
+    expect(complete.exitCode).toBe(0);
+    expect(JSON.parse(complete.stdout.toString()).nativeReadiness).toMatchObject({ complete: true, unresolved: [], total: 1 });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

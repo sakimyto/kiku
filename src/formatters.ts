@@ -76,8 +76,17 @@ function verificationStatus(passed: boolean, partial: boolean, short = false): s
   return short ? "PASS" : "PASSED";
 }
 
+function navigationLine(report: KikuOracleReport): string[] {
+  const fields = [
+    report.httpStatus !== undefined && `HTTP ${report.httpStatus}`,
+    report.finalUrl,
+    report.partialReasons?.join(", "),
+  ].filter(Boolean);
+  return fields.length ? [fields.join(" · ")] : [];
+}
+
 export function formatOraclePretty(report: KikuOracleReport): string {
-  const lines: string[] = [];
+  const lines = navigationLine(report);
   for (const v of report.violations) {
     const src = v.target.sourceHint ?? v.target.selector;
     lines.push(
@@ -124,7 +133,9 @@ export function formatOracleSarif(report: KikuOracleReport, version = KIKU_VERSI
     version: "2.1.0",
     runs: [
       {
-        ...(report.partial && { properties: { partial: true } }),
+        ...((report.partial || report.httpStatus !== undefined || report.finalUrl) && {
+          properties: { partial: report.partial, partialReasons: report.partialReasons, httpStatus: report.httpStatus, finalUrl: report.finalUrl },
+        }),
         tool: {
           driver: {
             name: "kiku-oracle",
@@ -167,6 +178,7 @@ export function formatMultiRoutePretty(report: MultiRouteVerifyReport): string {
     lines.push(
       `[${verificationStatus(entry.report.summary.passed, entry.report.partial, true)}] ${entry.route} (${entry.url}) — ${entry.report.summary.errorCount} errors, ${entry.report.summary.warningCount} warnings, ${entry.report.summary.widgetsDiscovered} widgets`
     );
+    for (const line of navigationLine(entry.report)) lines.push(`  ${line}`);
     if (entry.error) lines.push(`  Navigation failed: ${entry.error.message}`);
     for (const v of entry.report.violations) {
       const src = v.target.sourceHint ?? v.target.selector;
@@ -224,13 +236,15 @@ export function formatMultiRouteSarif(
   }
 
   const partialRoutes = report.routes.filter(r => r.report.partial).map(r => r.route);
+  const documents = report.routes.filter(({ report }) => report.httpStatus !== undefined || report.finalUrl)
+    .map(({ route, report }) => ({ route, httpStatus: report.httpStatus, finalUrl: report.finalUrl, partialReasons: report.partialReasons }));
   const routeErrors = report.routes.flatMap(({ route, error }) => error ? [{ route, ...error }] : []);
   const sarif = {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
     version: "2.1.0",
     runs: [
       {
-        ...(report.partial && { properties: { partial: true, partialRoutes, ...(routeErrors.length > 0 && { routeErrors }) } }),
+        ...((report.partial || documents.length) ? { properties: { ...(report.partial && { partial: true, partialRoutes }), ...(documents.length && { documents }), ...(routeErrors.length && { routeErrors }) } } : {}),
         tool: {
           driver: {
             name: "kiku-oracle",

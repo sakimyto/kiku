@@ -19,13 +19,17 @@ export function getCatalogComponents(filter?: {
   query?: string;
 }): CatalogComponent[] {
   const category = filter?.category?.toLowerCase();
-  const query = filter?.query?.trim().toLowerCase();
-  return catalogData.filter((entry) =>
-    (filter?.layer === undefined || entry.layer === filter.layer) &&
-    (category === undefined || entry.category.toLowerCase() === category) &&
-    (!query || [entry.id, entry.name, entry.category, entry.summary, String(entry.zeroJs), entry.jsBehavior]
-      .some((field) => field?.toLowerCase().includes(query))),
-  );
+  const tokens = filter?.query?.trim().toLowerCase().split(/\s+/) ?? [];
+  return catalogData.filter(entry => {
+    if (filter?.layer !== undefined && entry.layer !== filter.layer) return false;
+    if (category !== undefined && entry.category.toLowerCase() !== category) return false;
+    if (!tokens[0]) return true;
+    const fields = [entry.id, entry.name, entry.category, entry.summary, entry.zeroJs, entry.jsBehavior, ...entry.classes];
+    // Native date inputs expose the platform date picker.
+    if (entry.classes.some(name => name === "k-date-time")) fields.push("picker");
+    const text = fields.join(" ").toLowerCase();
+    return tokens.every(token => text.includes(token));
+  });
 }
 
 export function getCatalogComponentById(id: string): CatalogComponent | undefined {

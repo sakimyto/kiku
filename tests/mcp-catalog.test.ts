@@ -13,6 +13,7 @@ const uris = [
   `${base}/zero-js`,
   `${base}/js-extension`,
   `${base}/search/dialog`,
+  `${base}/search/date%20picker`,
   `${base}/search/TOP%2DLayer%20PANEL`,
   `${base}/search/no-match-000`,
   `${base}/item/popover`,
@@ -84,6 +85,9 @@ describe("MCP component catalog", () => {
     }
 
     type SearchResult = { query: string; total: number; components: CatalogComponent[] };
+    const dates = read<SearchResult>(`${base}/search/date%20picker`);
+    expect(dates.components.map(entry => entry.id)).toEqual(expect.arrayContaining(["date-time-input", "date-range-presets"]));
+    expect(dates.components.map(entry => entry.id)).not.toContain("color-swatch-picker");
     const dialog = read<SearchResult>(`${base}/search/dialog`);
     expect(dialog.total).toBe(dialog.components.length);
     const dialogExtension = dialog.components.find(({ id }) => id === "dialog-enhancement");
