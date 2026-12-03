@@ -18,7 +18,7 @@ export function studioPage(t: Translate) {
     ${row(action("fix", t("Fix all", "一括修正"), true), action("prompt", t("Copy AI prompt", "AI 指示をコピー")), action("share", t("Copy share URL", "共有 URL をコピー")), action("load-file", t("Load file", "ファイルを読み込む")))}
     <p id="snippet-file-status" aria-live="polite"></p>
     <h3>${t("Live Preview", "ライブプレビュー")}</h3>
-    <iframe id="studio-preview-frame" sandbox="allow-scripts" title="${t("Live snippet preview", "入力コードのプレビュー")}"></iframe>
+    <iframe id="studio-preview-frame" sandbox="" title="${t("Live snippet preview", "入力コードのプレビュー")}"></iframe>
     </div><div class="stack stack-tight">${status("analysis")}${slot("findings")}${slot("changes")}</div></div>`;
   const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`, action("share-palette", t("Copy palette URL", "配色 URL をコピー")))}
     ${status("palette-status")}${slot("palette-preview")}${slot("palette-matrix")}${slot("palette-files")}`;

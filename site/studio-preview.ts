@@ -25,28 +25,39 @@ const previewCss = `
   .layer-sticky { z-index:1; } .layer-popover { z-index:2; } .layer-modal { z-index:4; } .layer-toast { z-index:5; }
 `;
 
+const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+
 export function snippetPreview(code: string) {
   const template = document.createElement("template");
   const wrapped = wrapClassSnippet(code);
   template.innerHTML = wrapped
-    .replace(/(<[\w:-]+(?:[^"'<>]|"[^"]*"|'[^']*')*?)(\s)(className|htmlFor)(\s*=\s*)(?:\{\s*(["'])(.*?)\5\s*\}|(["'])(.*?)\7)/gis,
-      (_, tag, space, name, equal, jsxQuote, jsxValue, htmlQuote, htmlValue) => {
-        const attr = name.toLowerCase() === "classname" ? "class" : "for";
-        return tag + space + attr + equal + (jsxQuote ?? htmlQuote) + (jsxValue ?? htmlValue) + (jsxQuote ?? htmlQuote);
-      })
+    .replace(/<[\w:-]+(?:[^"'<>]|"[^"]*"|'[^']*')*>/g, (opening) =>
+      opening.replace(
+        /(\s)(className|htmlFor)(\s*=\s*)(?:\{\s*(["'])(.*?)\4\s*\}|(["'])(.*?)\6)/gis,
+        (_, space, name, equal, jsxQuote, jsxValue, htmlQuote, htmlValue) => {
+          const attr = name.toLowerCase() === "classname" ? "class" : "for";
+          const quote = jsxQuote ?? htmlQuote;
+          return space + attr + equal + quote + (jsxValue ?? htmlValue) + quote;
+        },
+      ),
+    )
     .replace(/<>\s*|\s*<\/>/g, "")
-    .replace(/<([\w-]+)((?:[^"'<>]|"[^"]*"|'[^']*')*?)\s*\/>/g, "<$1$2></$1>");
+    .replace(/<([\w-]+)((?:[^"'<>]|"[^"]*"|'[^']*')*?)\s*\/>/g, (_, tag: string, attrs: string) =>
+      voidTags.has(tag.toLowerCase()) ? `<${tag}${attrs}>` : `<${tag}${attrs}></${tag}>`,
+    );
   if (wrapped !== code) {
     const demo = template.content.firstElementChild!;
     demo.setAttribute("data-preview-fragment", "");
     demo.innerHTML = "<span>01</span><span>02</span>";
   }
-  for (const node of template.content.querySelectorAll("script, meta, link, base, iframe, object, embed, template"))
+  for (const child of Array.from(template.content.children))
+    if (child.tagName === "TEMPLATE") child.replaceWith((child as HTMLTemplateElement).content);
+  for (const node of template.content.querySelectorAll("script, noscript, style, meta, link, base, iframe, object, embed, template"))
     node.remove();
   const rules = new Set<string>();
   for (const node of template.content.querySelectorAll("*")) {
     for (const attr of node.getAttributeNames())
-      if (/^(?:on|(?:.*:)?href$)/i.test(attr)) node.removeAttribute(attr);
+      if (/^(?:on|formaction$|(?:.*:)?href$)/i.test(attr)) node.removeAttribute(attr);
     for (const token of node.classList) {
       const color = /^(bg|text)-\[(#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8}))\]$/i.exec(token);
       const layer = /^z-(\d+|\[-?\d+\])$/.exec(token);

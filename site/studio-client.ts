@@ -114,10 +114,20 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     fileStatus.textContent = "";
-    fileReader.readAsText(file);
+    fileReader.readAsArrayBuffer(file);
   };
   fileReader.onload = () => {
-    snippet.value = String(fileReader.result);
+    const bytes = new Uint8Array(fileReader.result as ArrayBuffer);
+    if (bytes.includes(0)) {
+      fileStatus.textContent = t("Choose a UTF-8 text file.", "UTF-8 のテキストファイルを選んでください。");
+      return;
+    }
+    try {
+      snippet.value = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      fileStatus.textContent = t("Choose a UTF-8 text file.", "UTF-8 のテキストファイルを選んでください。");
+      return;
+    }
     check();
     snippet.focus();
   };
