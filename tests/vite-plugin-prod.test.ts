@@ -87,6 +87,52 @@ test("dev reloads edited kiku.contract.ts and serves updated CSS tokens", async 
   expect(css2).not.toContain("#010203");
 });
 
+test("Node dev reloads CSS when only a relative .ts file imported by kiku.contract.ts changes", () => {
+  const root = project();
+  const tokensFile = join(root, "tokens.ts");
+  const contractFile = join(root, "kiku.contract.ts");
+  writeFileSync(join(root, "package.json"), '{"name":"vite-dep-hmr"}');
+  writeFileSync(tokensFile, 'export const canvas: string = "#010203";\n');
+  writeFileSync(contractFile, 'import { canvas } from "./tokens.ts";\nexport default { surfaces: { canvas } };\n');
+  writeFileSync(join(root, "src/app.tsx"), 'export const App = () => <div className="bg-surface-canvas p-2" />;\n');
+  const script = `
+    import { writeFileSync } from "node:fs";
+    import { kikuVitePlugin, RESOLVED_VIRTUAL_CSS_ID } from ${JSON.stringify(join(repo, "dist/vite-plugin.js"))};
+    const root = ${JSON.stringify(root)};
+    const tokensFile = ${JSON.stringify(tokensFile)};
+    for (const backend of ["tailwind-v4", "kiku-native"]) {
+      writeFileSync(tokensFile, 'export const canvas: string = "#010203";\\n');
+      const plugin = kikuVitePlugin({ backend });
+      plugin.configResolved({ command: "serve", root });
+      await plugin.buildStart();
+      const css1 = await plugin.load(RESOLVED_VIRTUAL_CSS_ID);
+      if (!css1?.includes("#010203")) throw new Error(backend + " missing initial token");
+      writeFileSync(tokensFile, 'export const canvas: string = "#0a0b0c";\\n');
+      let invalidated = false;
+      const mod = { id: RESOLVED_VIRTUAL_CSS_ID };
+      const returned = plugin.handleHotUpdate({
+        file: tokensFile,
+        modules: [],
+        server: {
+          moduleGraph: {
+            getModuleById: id => id === mod.id ? mod : undefined,
+            invalidateModule: () => { invalidated = true; },
+          },
+        },
+      });
+      if (!invalidated || !Array.isArray(returned) || !returned.includes(mod)) {
+        throw new Error(backend + " handleHotUpdate did not invalidate virtual CSS for relative import");
+      }
+      const css2 = await plugin.load(RESOLVED_VIRTUAL_CSS_ID);
+      if (!css2?.includes("#0a0b0c") || css2.includes("#010203")) {
+        throw new Error(backend + " served stale CSS after relative import edit");
+      }
+    }
+  `;
+  const out = execFileSync("node", ["--input-type=module", "-e", script], { cwd: root, encoding: "utf8" });
+  expect(out).toBe("");
+});
+
 test("Vite hooks accept the plugin under node16 and bundler resolution", () => {
   const root = project();
   const file = join(root, "consumer.mts");

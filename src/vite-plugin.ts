@@ -1,10 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   collectNativeModuleFiles, compileSourceFiles, emitContractCss, parseNativeTheme, transformSource,
   type SourceCompilation,
 } from "./compiler.ts";
-import { parseContractBoundary } from "./contract.ts";
+import { getContractDependencies, parseContractBoundary } from "./contract.ts";
 import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import type { CompileBackend, CompiledContract } from "./types.ts";
 
@@ -65,6 +65,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
   let scanned = false;
   let themeCssPath: string | undefined;
   let refreshCss: (() => Promise<void>) | undefined;
+  const contractDeps = new Set<string>();
   const usage = new Map<string, Usage>();
 
 
@@ -95,6 +96,18 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       tokensJsonPath: native ? join(rootDir, "tokens.json") : undefined,
       contractPath: existsSync(contractPath) ? contractPath : undefined,
     });
+    contractDeps.clear();
+    if (existsSync(contractPath)) {
+      contractDeps.add(contractPath);
+      try {
+        contractDeps.add(realpathSync(contractPath));
+      } catch {
+        // ignore
+      }
+      for (const dep of getContractDependencies(contractPath)) {
+        contractDeps.add(dep);
+      }
+    }
     return native && themeCssPath ? { ...boundary, theme: parseNativeTheme(themeCssPath) } : boundary;
   }
 
@@ -207,8 +220,17 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
 
     handleHotUpdate(ctx) {
       const f = ctx.file;
+      let canonical = f;
+      try {
+        canonical = realpathSync(f);
+      } catch {
+        // ignore missing file
+      }
       if (
         f === themeCssPath ||
+        canonical === themeCssPath ||
+        contractDeps.has(f) ||
+        contractDeps.has(canonical) ||
         f.endsWith("DESIGN.md") ||
         f.endsWith("theme.css") ||
         f.endsWith("kiku.contract.ts") ||

@@ -548,9 +548,48 @@ function transpileContractModule(source: ts.SourceFile, standalone: boolean): st
   }).outputText;
 }
 
+let contractReloadSeq = 0;
+const contractDepsByPath = new Map<string, Set<string>>();
+
+function stripUrlQuery(url: string): string {
+  const idx = url.indexOf("?");
+  return idx === -1 ? url : url.slice(0, idx);
+}
+
+function recordContractDeps(absPath: string, realPath: string, fileUrls: Iterable<string>): void {
+  const deps = new Set<string>([absPath, realPath]);
+  for (const raw of fileUrls) {
+    if (!raw.startsWith("file:")) continue;
+    try {
+      const p = fileURLToPath(stripUrlQuery(raw));
+      deps.add(p);
+      if (existsSync(p)) deps.add(realpathSync(p));
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  contractDepsByPath.set(absPath, deps);
+  contractDepsByPath.set(realPath, deps);
+}
+
+export function getContractDependencies(contractPath: string): readonly string[] {
+  const found = new Set<string>();
+  const direct = contractDepsByPath.get(contractPath);
+  if (direct) for (const p of direct) found.add(p);
+  try {
+    const real = realpathSync(contractPath);
+    const byReal = contractDepsByPath.get(real);
+    if (byReal) for (const p of byReal) found.add(p);
+  } catch {
+    // ignore missing path
+  }
+  return [...found];
+}
+
 async function parseContractTsText(tsText: string, absPath?: string): Promise<ContractInput> {
   const source = ts.createSourceFile(absPath ?? "contract.ts", tsText, ts.ScriptTarget.Latest);
   let output = transpileContractModule(source, true);
+  const localUrls: string[] = [];
   if (absPath) {
     // A data URL has no directory. Resolve the emitted module specifiers against the original file.
     const require = nodeModule.createRequire(absPath);
@@ -559,27 +598,24 @@ async function parseContractTsText(tsText: string, absPath?: string): Promise<Co
       const resolved = spec.startsWith(".") ? new URL(spec, pathToFileURL(absPath)).href :
         spec.includes(":") ? spec : require.resolve(spec);
       const url = isAbsolute(resolved) ? pathToFileURL(resolved).href : resolved;
+      if (spec.startsWith(".") && url.startsWith("file:")) localUrls.push(url);
       output = output.slice(0, ref.pos) + JSON.stringify(url) + output.slice(ref.end + 2);
     }
+    const realPath = existsSync(absPath) ? realpathSync(absPath) : absPath;
+    recordContractDeps(absPath, realPath, localUrls);
   }
   const dataUrl = "data:text/javascript;base64," + Buffer.from(output, "utf8").toString("base64");
   const mod = await import(dataUrl);
   return (mod.default ?? mod.contract ?? {}) as ContractInput;
 }
 
-let contractReloadSeq = 0;
-
-function stripUrlQuery(url: string): string {
-  const idx = url.indexOf("?");
-  return idx === -1 ? url : url.slice(0, idx);
-}
-
 async function loadSingleContractInput(absPath: string): Promise<ContractInput> {
   const lower = absPath.toLowerCase();
+  const realPath = existsSync(absPath) ? realpathSync(absPath) : absPath;
   if (lower.endsWith(".json")) {
+    recordContractDeps(absPath, realPath, []);
     return JSON.parse(readFileSync(absPath, "utf8")) as ContractInput;
   }
-  const realPath = existsSync(absPath) ? realpathSync(absPath) : absPath;
   const bareUrl = pathToFileURL(realPath).href;
   const origUrl = pathToFileURL(absPath).href;
   if (lower.endsWith(".ts") && !process.versions.bun && typeof nodeModule.registerHooks === "function") {
@@ -616,6 +652,7 @@ async function loadSingleContractInput(absPath: string): Promise<ContractInput> 
       return (mod.default ?? mod.contract ?? {}) as ContractInput;
     } finally {
       hook.deregister();
+      recordContractDeps(absPath, realPath, local);
     }
   }
   if (lower.endsWith(".ts")) {
