@@ -8,11 +8,14 @@ Tailwind や既存のコンポーネントはそのまま。ソース上の不�
 
 ## 既存アプリで試す
 
-Node.js 20 以上が必要です。
+GitHub から kiku を取得して Bun でビルドします。kiku ディレクトリから、自分のアプリのソースを指定して実行してください。
 
 ```sh
-npm install -D @sakimyto/kiku
-npx kiku check src --format pretty
+git clone https://github.com/sakimyto/kiku.git
+cd kiku
+bun install --frozen-lockfile
+bun run build
+node dist/cli.js check /path/to/your-app/src --format pretty
 ```
 
 契約がなければ、競合するユーティリティや効果のない CSS などに絞って報告します。作業ディレクトリに `kiku.contract.ts` または `kiku.contract.json` を置くか、`--contract` や `--strict-policy` を指定すると、状態スタイルや生の z-index も検査します。
@@ -20,12 +23,40 @@ npx kiku check src --format pretty
 実行時検査では、起動済みの開発・検証環境を指定します。
 
 ```sh
-npm install -D playwright-core
-npx playwright-core install chromium
-npx kiku verify http://localhost:5173 --routes /,/settings --budget 3000 --report-html .kiku/verify.html
+bunx playwright-core install chromium
+node dist/cli.js verify http://localhost:5173 --routes /,/settings --budget 3000 --report-html .kiku/verify.html
 ```
 
 `--budget <ms>` は 1 ルートあたりの検査予算です。出力は JSON が既定で、端末向けの `--format pretty` とコードスキャン向けの `--format sarif` も使えます。操作可能な要素を実際に動かし、フォーカス、はみ出し、コントラスト、タップ領域などを測ります。
+
+## 動作環境と CI
+
+配布パッケージは Node.js 20 以上で動作します。CI では Ubuntu Linux で Node 20・22・24、macOS で Node 20、Windows で Node 22 を使ってパッケージを検査します。Bun 1.4.5 で Ubuntu の全テストと macOS・Windows 固有の回帰テストを実行し、Ubuntu では Chromium・Firefox・WebKit の3エンジンも検証します。
+
+## 実際のアプリでの検査
+
+ネイティブのクラス抽出は `tsconfig.json` の `paths`・`baseUrl`・`extends` をたどってインポートを解決し、コンパイラは `bg-clip-*` の CSS を出力します。Vite・MCP・`compile --watch` は、契約が間接的に参照する CJS・ESM・TypeScript ファイルの変更も読み直します。
+
+Oracle は画面幅ごとにウィジェットを探索し、モバイルでのみ表示されるドロワーも検査します。`--allow-redirects` を指定すると、遷移が落ち着いてから転送先を検査します。指摘が多いときは `fixHint` を単語の境界で短縮し、レポートを推定2,000トークン以内に収めます。SARIF のファイル URI は RFC 8089 に準拠します。
+
+`bun run bench` では、仕込んだ実行時不具合13種類をすべて検出しました。正常なフィクスチャはエラー・警告ともに0件（誤検出率0%）、不具合を含むフィクスチャのレポートは推定1,964トークンでした。`bun run bench:repair` では1回の修復で実行時エラーが8件から0件になり、新たな実行時の指摘は0件でした。
+
+## 公式 GitHub Action
+
+`v0.1.0` タグと同じバージョンの npm パッケージの公開後、チェックアウトの後に次のステップを追加できます。結果は `kiku-results.sarif` と GitHub の Step Summary に出力されます。静的検査とブラウザ検査をまとめるには、先にアプリを起動し、`mode: audit` と `url` に起動先の URL を指定します。
+
+```yaml
+- uses: sakimyto/kiku@v0.1.0
+  with:
+    mode: check
+```
+
+## サンプル
+
+- [Tailwind を使わないショーケース](examples/showcase-app)
+- [Vite + React](examples/vite-react)
+- [Next.js](examples/nextjs-app)
+- [Tailwind 移行時の計算スタイル比較](examples/tailwind-migration-parity)
 
 ## CLI と公開 API
 

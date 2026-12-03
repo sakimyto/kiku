@@ -1,0 +1,82 @@
+name: Kiku design contract check
+description: Run static checks, live verification, or a combined audit and save SARIF results.
+inputs:
+  mode:
+    description: Operation (check, verify, or audit).
+    default: "check"
+  target:
+    description: Source path for check/audit, or optional selector for verify.
+    default: "."
+  url:
+    description: Live URL for verify and audit.
+    default: ""
+  routes:
+    description: Comma-separated routes for verify.
+    default: ""
+  browser:
+    description: Browser engine for live checks.
+    default: "chromium"
+  budget:
+    description: Live check budget in milliseconds.
+    default: "5000"
+  allow-redirects:
+    description: Allow redirects during live checks.
+    default: "false"
+  strict-policy:
+    description: Enforce policy during static checks.
+    default: "false"
+  sarif-file:
+    description: Destination relative to working-directory.
+    default: "kiku-results.sarif"
+  report-html:
+    description: Optional HTML report destination.
+    default: ""
+  working-directory:
+    description: Consumer project directory.
+    default: "."
+  node-version:
+    description: Node.js version.
+    default: "22"
+  install-browser:
+    description: Install the selected engine (auto for live modes, true, or false).
+    default: "auto"
+outputs:
+  passed:
+    description: Whether kiku passed.
+    value: ${{ steps.kiku.outputs.passed }}
+  errors:
+    description: Error findings.
+    value: ${{ steps.kiku.outputs.errors }}
+  warnings:
+    description: Warning findings.
+    value: ${{ steps.kiku.outputs.warnings }}
+  sarif-file:
+    description: Absolute SARIF report path.
+    value: ${{ steps.kiku.outputs.sarif-file }}
+  report-html:
+    description: Absolute HTML report path when requested.
+    value: ${{ steps.kiku.outputs.report-html }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        package-manager-cache: false
+    - id: kiku
+      shell: bash
+      env:
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_ROUTES: ${{ inputs.routes }}
+        INPUT_BROWSER: ${{ inputs.browser }}
+        INPUT_BUDGET: ${{ inputs.budget }}
+        INPUT_ALLOW_REDIRECTS: ${{ inputs.allow-redirects }}
+        INPUT_STRICT_POLICY: ${{ inputs.strict-policy }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_REPORT_HTML: ${{ inputs.report-html }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_NODE_VERSION: ${{ inputs.node-version }}
+        INPUT_INSTALL_BROWSER: ${{ inputs.install-browser }}
+      run: node "$GITHUB_ACTION_PATH/scripts/action-run.mjs"

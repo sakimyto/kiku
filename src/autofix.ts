@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { isWithin } from "./source-walker.ts";
 import type { CompiledContract, StaticDiagnostic } from "./types.ts";
@@ -51,10 +51,14 @@ export function applyStaticFixes(options: {
   readonly write: boolean;
 }): StaticFixResult {
   const fileByRelOrAbs = new Map<string, string>();
+  const root = realpathSync(options.cwd);
   for (const abs of options.files) {
-    const resolvedAbs = resolve(abs);
-    fileByRelOrAbs.set(resolvedAbs, resolvedAbs);
-    if (isWithin(options.cwd, resolvedAbs)) fileByRelOrAbs.set(relative(options.cwd, resolvedAbs), resolvedAbs);
+    const resolvedAbs = resolve(options.cwd, abs);
+    if (!existsSync(resolvedAbs)) continue;
+    const target = realpathSync(resolvedAbs);
+    if (!isWithin(root, target)) continue;
+    fileByRelOrAbs.set(resolvedAbs, target);
+    if (isWithin(options.cwd, resolvedAbs)) fileByRelOrAbs.set(relative(options.cwd, resolvedAbs), target);
   }
 
   const diagsByAbsFile = new Map<string, StaticDiagnostic[]>();
@@ -82,12 +86,31 @@ export function applyStaticFixes(options: {
     const lines = original.split(/(\r?\n)/);
     let modifiedFile = false;
 
-    const sortedDiags = [...diags].sort((a, b) => a.line - b.line);
+    const sortedDiags = [...diags].sort((a, b) => a.line - b.line || b.col - a.col);
     for (const d of sortedDiags) {
       const idx = (d.line - 1) * 2;
       if (idx < 0 || idx >= lines.length) continue;
       const lineBefore = lines[idx]!;
-      let lineAfter = lineBefore;
+      // Diagnostics identify an element. Preserve offsets to its left and never
+      // consume a matching utility from a different element on the same line.
+      const elementStart = Math.max(0, d.col - 1);
+      const element = lineBefore.slice(elementStart);
+      // Skip quoted values of preceding attributes, even if they contain
+      // text resembling markup. Never rewrite an expression or element text.
+      const tokens = /(?:\sclass(?:Name)?\s*=\s*(?:\{\s*)?)(["'])(.*?)\1|"(?:[^"]*)"|'(?:[^']*)'|[<>]/g;
+      let start = -1;
+      let end = -1;
+      for (const match of element.matchAll(tokens)) {
+        if (match[1]) {
+          end = elementStart + match.index! + match[0].length;
+          start = end - match[2]!.length - 2;
+          break;
+        }
+        if (match[0] === ">" || (match[0] === "<" && match.index !== 0)) break;
+      }
+      if (start < 0) continue;
+      const segment = lineBefore.slice(start, end);
+      let lineAfter = segment;
 
       if (d.code === "TREE_CONTRAST_FAIL") {
         const replacement = d.allowedReplacements?.[0]?.token;
@@ -102,7 +125,7 @@ export function applyStaticFixes(options: {
               new RegExp(`(?<![\\w-])${escapeRegExp(currentInkToken)}(?![\\w-])`),
               replacement
             );
-          } else {
+          } else if (!currentInkToken) {
             lineAfter = lineAfter.replace(/(?<![\w-])text-ink-[a-z0-9-]+(?![\w-])/, replacement);
           }
         }
@@ -127,7 +150,8 @@ export function applyStaticFixes(options: {
         }
       }
 
-      if (lineAfter !== lineBefore) {
+      if (lineAfter !== segment) {
+        lineAfter = lineBefore.slice(0, start) + lineAfter + lineBefore.slice(end);
         lines[idx] = lineAfter;
         modifiedFile = true;
         patches.push({

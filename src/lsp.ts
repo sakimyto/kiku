@@ -1,8 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { contrastRatio } from "./color.ts";
-import { parseContractBoundary } from "./contract.ts";
+import { resolveProjectSources } from "./project-sources.ts";
+import { getContractDependencies, parseContractBoundary, readCssWithLocalImports } from "./contract.ts";
 import { formatSourceClasses } from "./format-classes.ts";
 import { runStaticCheck } from "./static-check.ts";
 import type { CompiledContract, ReplacementHint, StaticDiagnostic } from "./types.ts";
@@ -81,16 +82,29 @@ const CONTRACT_FILENAMES = new Set([
   "tokens.json",
 ]);
 
-function uriToFilePath(uri: string, fallbackCwd: string): string {
-  if (uri.startsWith("file://")) {
-    try {
-      return fileURLToPath(uri);
-    } catch {
-      return resolve(fallbackCwd, uri.slice("file://".length));
-    }
+function uriToFilePath(uri: unknown): string | undefined {
+  if (typeof uri !== "string") return undefined;
+  try {
+    const url = new URL(uri);
+    // Bun accepts malformed percent escapes that Node rejects.
+    decodeURIComponent(url.pathname);
+    const path = fileURLToPath(url);
+    return path.includes("\0") ? undefined : path;
+  } catch {
+    return undefined;
   }
-  const clean = uri.replace(/^[a-zA-Z0-9+.-]+:/, "").replace(/^\/+/, "");
-  return resolve(fallbackCwd, clean || "untitled.tsx");
+}
+
+function validPosition(pos: LspPosition | undefined): pos is LspPosition {
+  return !!pos && Number.isSafeInteger(pos.line) && pos.line >= 0 &&
+    Number.isSafeInteger(pos.character) && pos.character >= 0;
+}
+
+function dependencySignature(paths: Iterable<string>): string {
+  return JSON.stringify(Array.from(paths, path => {
+    const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
+    return [path, stat?.mtimeNs.toString(), stat?.ctimeNs.toString(), stat?.ino.toString()];
+  }));
 }
 
 function splitVariantPrefix(raw: string): { prefix: string; base: string } {
@@ -240,20 +254,32 @@ export class KikuLspSession {
     }
   }
 
-  async ensureContract(): Promise<CompiledContract> {
-    if (this.cachedContract) return this.cachedContract;
-    const tsContract = join(this.cwd, "kiku.contract.ts");
-    const jsonContract = join(this.cwd, "kiku.contract.json");
-    const contractPath =
-      this.options.contractPath ??
-      (existsSync(tsContract) ? tsContract : existsSync(jsonContract) ? jsonContract : tsContract);
+  private dependencies = new Set<string>();
+  private signature = "";
+  private sourcesKey = "";
 
-    const loaded = await parseContractBoundary({
-      designMdPath: this.options.designMdPath ?? join(this.cwd, "DESIGN.md"),
-      themeCssPath: this.options.themeCssPath ?? join(this.cwd, "theme.css"),
-      contractPath,
-      tokensJsonPath: this.options.tokensJsonPath ?? join(this.cwd, "tokens.json"),
-    });
+  isContractInput(path: string): boolean {
+    return CONTRACT_FILENAMES.has(basename(path)) || this.dependencies.has(path);
+  }
+
+  async ensureContract(): Promise<CompiledContract> {
+    if (this.pinnedContract) return this.pinnedContract;
+    const sources = resolveProjectSources({ cwd: this.cwd, explicit: this.options });
+    const conventionalTheme = join(this.cwd, "src", "theme.css");
+    if (!sources.themeCssPath && existsSync(conventionalTheme)) sources.themeCssPath = conventionalTheme;
+    const key = JSON.stringify(sources);
+    if (this.cachedContract && this.sourcesKey === key &&
+        this.signature === dependencySignature(this.dependencies)) return this.cachedContract;
+
+    const loaded = await parseContractBoundary(sources);
+    const dependencies = new Set(Object.values(sources).filter((p): p is string => !!p));
+    if (sources.themeCssPath) readCssWithLocalImports(sources.themeCssPath, undefined, dependencies);
+    if (sources.contractPath) {
+      for (const path of getContractDependencies(sources.contractPath)) dependencies.add(path);
+    }
+    this.dependencies = dependencies;
+    this.sourcesKey = key;
+    this.signature = dependencySignature(dependencies);
     this.cachedContract = loaded;
     return loaded;
   }
@@ -310,8 +336,8 @@ function buildCompletionItems(
     const roleName = variantValMatch[1]!;
     const varKey = variantValMatch[2]!;
     const prefix = variantValMatch[3] ?? "";
-    const recipe = contract.roles[roleName];
-    const valMap = recipe?.variants?.[varKey];
+    const recipe = Object.hasOwn(contract.roles, roleName) ? contract.roles[roleName] : undefined;
+    const valMap = recipe?.variants && Object.hasOwn(recipe.variants, varKey) ? recipe.variants[varKey] : undefined;
     if (valMap) {
       return Object.entries(valMap)
         .filter(([v]) => v.startsWith(prefix))
@@ -332,7 +358,7 @@ function buildCompletionItems(
     const bodyBefore = variantKeyMatch[2] ?? "";
     const partialMatch = bodyBefore.match(/([a-zA-Z0-9_-]*)$/);
     const prefix = partialMatch?.[1] ?? "";
-    const recipe = contract.roles[roleName];
+    const recipe = Object.hasOwn(contract.roles, roleName) ? contract.roles[roleName] : undefined;
     if (recipe?.variants) {
       return Object.entries(recipe.variants)
         .filter(([vk]) => vk.startsWith(prefix))
@@ -439,7 +465,7 @@ function buildHoverMarkdown(
   const minNormal = contract.visual.contrast.normalTextMin;
 
   const surf = parseColorAlphaSuffix(base, "bg-surface-");
-  if (surf && contract.visual.surfaces[surf.key]) {
+  if (surf && Object.hasOwn(contract.visual.surfaces, surf.key)) {
     const themeMap = contract.visual.surfaces[surf.key]!;
     const lines = [`**kiku surface: \`${surf.key}\`${surf.alpha < 100 ? ` (${surf.alpha}% alpha)` : ""}**`];
     for (const [theme, col] of Object.entries(themeMap)) {
@@ -460,7 +486,7 @@ function buildHoverMarkdown(
   }
 
   const ink = parseColorAlphaSuffix(base, "text-ink-");
-  if (ink && contract.visual.inks[ink.key]) {
+  if (ink && Object.hasOwn(contract.visual.inks, ink.key)) {
     const themeMap = contract.visual.inks[ink.key]!;
     const lines = [`**kiku ink: \`${ink.key}\`${ink.alpha < 100 ? ` (${ink.alpha}% alpha)` : ""}**`];
     for (const [theme, col] of Object.entries(themeMap)) {
@@ -487,7 +513,7 @@ function buildHoverMarkdown(
     parseColorAlphaSuffix(base, "ring-border-") ??
     parseColorAlphaSuffix(base, "divide-border-") ??
     parseColorAlphaSuffix(base, "outline-border-");
-  if (border && contract.visual.borders[border.key]) {
+  if (border && Object.hasOwn(contract.visual.borders, border.key)) {
     const themeMap = contract.visual.borders[border.key]!;
     const lines = [`**kiku border: \`${border.key}\`**`];
     for (const [theme, col] of Object.entries(themeMap)) {
@@ -506,14 +532,14 @@ function buildHoverMarkdown(
 
   if (base.startsWith("motion-")) {
     const key = base.slice("motion-".length);
-    const m = contract.motion.tokens[key];
+    const m = Object.hasOwn(contract.motion.tokens, key) ? contract.motion.tokens[key] : undefined;
     if (m) {
       return `**kiku motion: \`${key}\`**\n- Duration: \`${m.durationMs}ms\`\n- Easing: \`cubic-bezier(${m.easing.join(", ")})\`\n- Properties: \`${m.properties.join(", ")}\``;
     }
   }
 
   const roleKey = base.startsWith("k-") ? base.slice(2) : base;
-  const recipe = contract.roles[roleKey];
+  const recipe = Object.hasOwn(contract.roles, roleKey) ? contract.roles[roleKey] : undefined;
   if (recipe) {
     const lines = [
       `**kiku role: \`${roleKey}\`**`,
@@ -601,6 +627,19 @@ export async function handleLspMessage(
   session: KikuLspSession,
   msg: LspMessage
 ): Promise<LspMessage[]> {
+  if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string" ||
+      (msg.id != null && typeof msg.id !== "string" && typeof msg.id !== "number")) {
+    return [{ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }];
+  }
+  try {
+    return await dispatchLspMessage(session, msg);
+  } catch (error) {
+    return msg.id == null ? [] : [{ jsonrpc: "2.0", id: msg.id,
+      error: { code: -32603, message: error instanceof Error ? error.message : "Internal error" } }];
+  }
+}
+
+async function dispatchLspMessage(session: KikuLspSession, msg: LspMessage): Promise<LspMessage[]> {
   const id = msg.id ?? null;
   const method = msg.method ?? "";
   const params = msg.params ?? {};
@@ -608,8 +647,9 @@ export async function handleLspMessage(
   if (method === "initialize") {
     const rootUri = typeof params["rootUri"] === "string" ? params["rootUri"] : undefined;
     const rootPath = typeof params["rootPath"] === "string" ? params["rootPath"] : undefined;
-    if (rootUri && rootUri.startsWith("file://")) {
-      session.cwd = uriToFilePath(rootUri, session.cwd);
+    const root = uriToFilePath(rootUri);
+    if (root) {
+      session.cwd = root;
     } else if (rootPath) {
       session.cwd = resolve(rootPath);
     }
@@ -651,10 +691,11 @@ export async function handleLspMessage(
 
   if (method === "textDocument/didOpen") {
     const td = params["textDocument"] as { uri?: string; text?: string; version?: number } | undefined;
-    if (!td?.uri || typeof td.text !== "string") return [];
+    const filePath = uriToFilePath(td?.uri);
+    if (!td?.uri || !filePath || typeof td.text !== "string") return [];
     const doc: OpenDocument = {
       uri: td.uri,
-      filePath: uriToFilePath(td.uri, session.cwd),
+      filePath,
       text: td.text,
       version: td.version ?? 1,
     };
@@ -672,7 +713,8 @@ export async function handleLspMessage(
   if (method === "textDocument/didChange") {
     const td = params["textDocument"] as { uri?: string; version?: number } | undefined;
     const changes = params["contentChanges"] as ReadonlyArray<{ text?: string }> | undefined;
-    if (!td?.uri || !changes || changes.length === 0) return [];
+    const filePath = uriToFilePath(td?.uri);
+    if (!td?.uri || !filePath || !Array.isArray(changes) || changes.length === 0) return [];
     const latestText = changes[changes.length - 1]?.text;
     if (typeof latestText !== "string") return [];
     const existing = session.documents.get(td.uri);
@@ -680,7 +722,7 @@ export async function handleLspMessage(
       ? { ...existing, text: latestText, version: td.version ?? existing.version + 1 }
       : {
           uri: td.uri,
-          filePath: uriToFilePath(td.uri, session.cwd),
+          filePath,
           text: latestText,
           version: td.version ?? 1,
         };
@@ -698,11 +740,12 @@ export async function handleLspMessage(
   if (method === "textDocument/didSave") {
     const td = params["textDocument"] as { uri?: string } | undefined;
     if (!td?.uri) return [];
-    const filePath = uriToFilePath(td.uri, session.cwd);
+    const filePath = uriToFilePath(td.uri);
+    if (!filePath) return [];
     const savedText = typeof params["text"] === "string" ? params["text"] : undefined;
     const out: LspMessage[] = [];
 
-    if (CONTRACT_FILENAMES.has(basename(filePath))) {
+    if (session.isContractInput(filePath)) {
       session.invalidateContract();
       for (const doc of session.documents.values()) {
         const diagnostics = await session.diagnoseDocument(doc);
@@ -745,7 +788,7 @@ export async function handleLspMessage(
   if (method === "textDocument/completion") {
     const td = params["textDocument"] as { uri?: string } | undefined;
     const position = params["position"] as LspPosition | undefined;
-    if (!td?.uri || !position) {
+    if (!td?.uri || !validPosition(position)) {
       return [{ jsonrpc: "2.0", id, result: [] }];
     }
     const doc = session.documents.get(td.uri);
@@ -758,7 +801,7 @@ export async function handleLspMessage(
   if (method === "textDocument/hover") {
     const td = params["textDocument"] as { uri?: string } | undefined;
     const position = params["position"] as LspPosition | undefined;
-    if (!td?.uri || !position) {
+    if (!td?.uri || !validPosition(position)) {
       return [{ jsonrpc: "2.0", id, result: null }];
     }
     const doc = session.documents.get(td.uri);
@@ -783,7 +826,7 @@ export async function handleLspMessage(
   if (method === "textDocument/codeAction") {
     const td = params["textDocument"] as { uri?: string } | undefined;
     const range = params["range"] as LspRange | undefined;
-    if (!td?.uri || !range) return [{ jsonrpc: "2.0", id, result: [] }];
+    if (!td?.uri || !validPosition(range?.start) || !validPosition(range?.end)) return [{ jsonrpc: "2.0", id, result: [] }];
     const doc = session.documents.get(td.uri);
     const diags = session.diagnosticsByUri.get(td.uri) ?? [];
     if (!doc || diags.length === 0) return [{ jsonrpc: "2.0", id, result: [] }];
@@ -883,7 +926,7 @@ export async function startLspStdioServer(options: KikuLspSessionOptions = {}): 
 
     const feed = createLspStreamParser((msg) => {
       queue = queue.then(async () => {
-        if (msg.method === "exit") {
+        if (msg?.jsonrpc === "2.0" && msg.method === "exit") {
           finish();
           return;
         }

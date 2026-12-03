@@ -2,13 +2,18 @@
 
 ## Unreleased
 
+- CI tests packed consumers on Ubuntu (Node 20/22/24), macOS (Node 20) and Windows (Node 22), with native regression jobs on macOS and Windows and Chromium, Firefox and WebKit on Ubuntu.
+- Project extraction resolves tsconfig path aliases, base URLs and inherited configuration. The native compiler emits `bg-clip-*`. The oracle finds viewport-specific widgets, waits for allowed redirects to settle and shortens dense repair hints at word boundaries. SARIF file locations use RFC 8089 URIs.
+- The internal esbuild, Next.js and PostCSS adapters share project discovery. The language server reloads contract dependencies, the token importer resolves Figma variable aliases, and internal autofix limits edits to the diagnosed element and files inside the project.
+- The official GitHub Action writes SARIF and a Step Summary. Vite + React, Next.js and Tailwind migration examples accompany the showcase. Release CI supports npm trusted publishing via OIDC, and site deployment verifies the generated pages before the Cloudflare step.
+
 - Native class extraction follows relative project imports, array writes and inline memo callbacks. Strict audits report unresolved fragments, calls and imports by reason and accept line-level `// kiku-dynamic-ok` acknowledgments.
 - Contract loading supports relative `.ts`, extensionless, `.js`→`.ts`, `.cjs`, `.json`, `import.meta.url`/`import.meta.dirname`, and ESM/dual package imports across Node 20/22/24, rejects import cycles and syntax errors cleanly, tracks transitive `extends` dependencies for Vite dev HMR, MCP, and `compile --watch`, and unifies project source discovery across CLI, `doctor`, MCP, and Vite.
 - Oracle & parity navigation hardening: `--allow-redirects` cleanly restarts verification on redirected documents (including delayed JS/meta redirects, 3-hop chains, and cookie bounces) while flagging loops (`redirect-loop`) and long redirects (`redirect-pending`), normalizes trailing-slash host redirects (`/docs` ↔ `/docs/`), validates `--target` (including client-rendered widgets and `widget-unavailable`), enforces same-origin `--routes`, reports `non-html-document` / `page-error` / `empty-document` as exit `3` partial reasons, keeps `dist/oracle.d.ts` free of `playwright-core` type dependencies, and validates MCP tool arguments against their schemas.
 - The package exports its metadata and supports CommonJS consumers on Node versions with synchronous ESM loading. Packed-package CI exercises Node 20, 22 and 24, and release publishing waits for cross-engine verification.
 - CLI argument validation now exits `2` for missing explicit inputs, extra arguments, repeated value flags, and incompatible flags; `compile --watch` shares the exact same compilation pipeline as one-shot `compile` and emits structured JSON error events.
 
-## 0.1.0 — Initial public release
+## [0.1.0]
 
 **Zero-test live UI state oracle & design-contract checker for Tailwind CSS and AI-built interfaces.**
 

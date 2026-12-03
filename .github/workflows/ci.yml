@@ -114,7 +114,7 @@ jobs:
 
       - run: bunx playwright-core install chromium
       - run: bun run build
-      - run: bun test tests/r3-cross-platform.test.ts tests/r2-contract-graph.test.ts tests/r2-watch.test.ts tests/parity-diff.test.ts
+      - run: bun test tests/r3-cross-platform.test.ts tests/r2-contract-graph.test.ts tests/r2-watch.test.ts tests/parity-diff.test.ts tests/r4-adapters-lsp-importer.test.ts tests/r4-action-examples-workflows.test.ts
 
   cross-engine:
     timeout-minutes: 30

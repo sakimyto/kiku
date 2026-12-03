@@ -1,0 +1,4 @@
+*, ::before, ::after { box-sizing: border-box; }
+.grid { display: grid; }
+.gap-4 { gap: 1rem; }
+.p-4 { padding: 1rem; }

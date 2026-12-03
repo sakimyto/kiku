@@ -53,26 +53,119 @@ function detectFormat(
   }
   const isJsonLike =
     trimmed.startsWith("{") ||
-    trimmed.startsWith("[") ||
+    /^\[\s*(?:[\[{"\]\d-]|true\b|false\b|null\b)/.test(trimmed) ||
     lowerPath.endsWith(".json");
   if (isJsonLike) {
-    try {
-      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-      if (
-        parsed["schema"] === "kiku.figma-variables.v1" ||
-        "collections" in parsed ||
-        "variables" in parsed ||
-        trimmed.includes('"valuesByMode"')
-      ) {
-        return "figma-variables";
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!isRecord(parsed)) throw new Error("Expected a JSON token object");
+    if (parsed.schema === "kiku.figma-variables.v1" || "collections" in parsed ||
+        "variables" in parsed || (isRecord(parsed.meta) && "variables" in parsed.meta)) {
+      return "figma-variables";
+    }
+    return "dtcg";
+  }
+  const css = trimmed.replace(/\/\*[\s\S]*?\*\//g, " ");
+  if (/@theme\b|@import\s+["']tailwindcss["']/i.test(css)) return "tailwind-v4";
+  return "css-vars";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+// Resolve aliases before handing the normalized variables to the shared Figma decoder.
+function importFigmaVariables(content: string) {
+  const payload: unknown = JSON.parse(content);
+  if (!isRecord(payload)) throw new Error("Expected a Figma Variables object");
+  const root = isRecord(payload.meta) ? payload.meta : payload;
+  interface Variable {
+    name: string;
+    type: unknown;
+    values: Record<string, unknown>;
+    defaultMode?: string;
+  }
+  const variables: Variable[] = [];
+  const byId = new Map<string, Variable>();
+  const modes = new Map<string, string>();
+  const defaults = new Map<string, string>();
+  function addModes(raw: unknown) {
+    if (Array.isArray(raw)) {
+      for (const mode of raw) {
+        if (isRecord(mode) && typeof mode.name === "string") {
+          modes.set(String(mode.modeId ?? mode.id ?? mode.name), mode.name);
+        }
       }
-      return "dtcg";
-    } catch {
-      // fall through to CSS heuristics
+    } else if (isRecord(raw)) {
+      for (const [id, name] of Object.entries(raw)) if (typeof name === "string") modes.set(id, name);
     }
   }
-  if (/@theme\b/i.test(trimmed)) return "tailwind-v4";
-  return "css-vars";
+  function addVariables(raw: unknown, defaultMode?: string) {
+    if (!isRecord(raw) && !Array.isArray(raw)) return;
+    for (const [key, entry] of Object.entries(raw)) {
+      if (!isRecord(entry)) throw new Error("Invalid Figma variable: " + key);
+      const name = typeof entry.name === "string" ? entry.name : key;
+      const values = entry.valuesByMode ?? entry.values;
+      if (!isRecord(values) || !Object.keys(values).length) throw new Error("Missing Figma modes for " + name);
+      const id = typeof entry.id === "string" ? entry.id : Array.isArray(raw) ? name : key;
+      const variable = { name, type: entry.resolvedType, values,
+        defaultMode: defaults.get(String(entry.variableCollectionId)) ?? defaultMode };
+      variables.push(variable);
+      byId.set(id, variable);
+    }
+  }
+  addModes(root.modes);
+  const collections = root.collections ?? root.variableCollections;
+  if (isRecord(collections) || Array.isArray(collections)) {
+    for (const [key, collection] of Object.entries(collections)) {
+      if (!isRecord(collection)) continue;
+      addModes(collection.modes);
+      const mode = typeof collection.defaultModeId === "string" ? collection.defaultModeId : undefined;
+      if (mode) defaults.set(String(collection.id ?? key), mode);
+      addVariables(collection.variables, mode);
+    }
+  }
+  addVariables(root.variables);
+  if (!variables.length) throw new Error("No Figma variables found");
+
+  function resolveValue(value: unknown, mode: string): unknown {
+    const seen = new Set<string>();
+    while (isRecord(value) && value.type === "VARIABLE_ALIAS") {
+      const id = value.id;
+      const target = typeof id === "string" ? byId.get(id) : undefined;
+      if (!target) throw new Error("Unknown Figma variable alias: " + String(id));
+      const keys = Object.keys(target.values);
+      const theme = modes.get(mode) ?? mode;
+      mode = keys.find(k => k === mode) ?? keys.find(k => (modes.get(k) ?? k) === theme)
+        ?? target.defaultMode ?? (keys.includes("default") ? "default" : keys[0]!);
+      const key = JSON.stringify([id, mode]);
+      if (seen.has(key)) throw new Error("Cyclic Figma variable alias: " + id);
+      seen.add(key);
+      value = target.values[mode];
+    }
+    return value;
+  }
+
+  const entries = [];
+  for (const { name, type, values } of variables) {
+    const valuesByMode: Record<string, unknown> = Object.create(null);
+    for (const [mode, raw] of Object.entries(values)) {
+      const theme = modes.get(mode) ?? mode;
+      // The shared decoder builds plain records indexed by token and mode names.
+      if (theme in Object.prototype || name.split(/[/.]/).some(part => part in Object.prototype)) {
+        throw new Error("Invalid Figma token or mode name: " + name);
+      }
+      const value = resolveValue(raw, mode);
+      if (type === "COLOR") {
+        if (typeof value === "string") parseCssColor(value);
+        else if (isRecord(value) && typeof value.hex === "string") parseCssColor(value.hex);
+        else if (!isRecord(value) || !["r", "g", "b"].every(k => Number.isFinite(value[k])) ||
+            (value.a !== undefined && !Number.isFinite(value.a))) throw new Error("Invalid Figma color: " + name);
+      } else if (type === "FLOAT" && !Number.isFinite(value)) throw new Error("Invalid Figma float: " + name);
+      valuesByMode[theme] = value;
+    }
+    entries.push({ name, resolvedType: type, valuesByMode });
+  }
+  return parseFigmaVariablesJson({ variables: entries });
 }
 
 const SEMANTIC_UNPREFIXED_COLOR_VARS = new Set([
@@ -193,33 +286,33 @@ function parseCssCustomProperties(cssText: string): {
   layers: string[];
   motionDurationsMs: Record<string, number>;
 } {
-  const clean = cssText.replace(/\/\*[\s\S]*?\*\//g, "");
-  const surfaces: Record<string, Record<string, string>> = {};
-  const inks: Record<string, Record<string, string>> = {};
-  const borders: Record<string, Record<string, string>> = {};
-  const spacing: Record<string, number> = {};
-  const radius: Record<string, number> = {};
+  const clean = cssText.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\//gs,
+    token => token.startsWith("/*") ? " " : token);
+  const surfaces: Record<string, Record<string, string>> = Object.create(null);
+  const inks: Record<string, Record<string, string>> = Object.create(null);
+  const borders: Record<string, Record<string, string>> = Object.create(null);
+  const spacing: Record<string, number> = Object.create(null);
+  const radius: Record<string, number> = Object.create(null);
   const layerPairs: { name: string; order: number }[] = [];
-  const motionDurationsMs: Record<string, number> = {};
+  const motionDurationsMs: Record<string, number> = Object.create(null);
   const themesSet = new Set<string>(["light"]);
 
-  const rawByTheme: Record<string, Record<string, string>> = {};
+  const rawByTheme: Record<string, Record<string, string>> = Object.create(null);
   const recordRaw = (theme: string, name: string, value: string) => {
-    rawByTheme[theme] ??= {};
+    rawByTheme[theme] ??= Object.create(null);
     rawByTheme[theme]![name] = value;
   };
-  const resolveVarRef = (theme: string, value: string, depth = 0): string => {
-    if (depth > 4) return value;
-    const m = value.match(/^var\(\s*--([a-zA-Z0-9_-]+)(?:\s*,\s*([^)]+))?\s*\)$/);
-    if (!m) return value;
-    const refName = m[1]!;
-    const fallback = m[2]?.trim();
-    const resolved =
-      rawByTheme[theme]?.[refName] ??
-      rawByTheme["__root"]?.[refName] ??
-      rawByTheme["light"]?.[refName] ??
-      fallback;
-    return resolved ? resolveVarRef(theme, resolved, depth + 1) : value;
+  const resolveVarRef = (theme: string, value: string): string => {
+    const seen = new Set<string>();
+    while (true) {
+      const match = value.match(/^var\(\s*--([\w-]+)\s*(?:,\s*([\s\S]+))?\)$/);
+      if (!match || seen.has(match[1]!)) return value;
+      const name = match[1]!;
+      seen.add(name);
+      const resolved = rawByTheme[theme]?.[name] ?? rawByTheme["__root"]?.[name] ?? match[2]?.trim();
+      if (!resolved) return value;
+      value = resolved;
+    }
   };
 
   const isParseableColorValue = (v: string): boolean => {
@@ -234,20 +327,19 @@ function parseCssCustomProperties(cssText: string): {
     );
   };
 
-  const scanDeclBlock = (block: string, theme: string, collectPrimitives: boolean) => {
-    if (theme !== "__root") themesSet.add(theme);
-    const varRegex = /--([a-zA-Z0-9_-]+)\s*:\s*([^;]+);/g;
-    const entries: Array<[string, string]> = [];
-    let m: RegExpExecArray | null;
-    while ((m = varRegex.exec(block)) !== null) {
-      const name = m[1]!;
-      const value = m[2]!.trim();
-      if (!value || value === "initial") continue;
-      recordRaw(theme, name, value);
-      entries.push([name, value]);
-    }
+  const pending: Array<{ theme: string; name: string; rawVal: string; collectPrimitives: boolean }> = [];
+  function declaration(text: string, theme: string) {
+    const match = text.trim().match(/^--([\w-]+)\s*:\s*([\s\S]+)$/);
+    if (!match) return;
+    const name = match[1]!;
+    const rawVal = match[2]!.trim().replace(/\s+/g, " ");
+    if (!rawVal || rawVal === "initial") return;
+    recordRaw(theme, name, rawVal);
+    pending.push({ theme, name, rawVal, collectPrimitives: theme === "__root" });
+  }
 
-    for (const [name, rawVal] of entries) {
+  const assignDeclarations = () => {
+    for (const { theme, name, rawVal, collectPrimitives } of pending) {
       const value = resolveVarRef(theme, rawVal);
 
       if (name.startsWith("kiku-surface-")) {
@@ -317,57 +409,49 @@ function parseCssCustomProperties(cssText: string): {
   let hasExplicitLightBlock = false;
   let hasExplicitDarkBlock = false;
 
-  for (const m of clean.matchAll(
-    /@theme(?:\s+(?:inline|static|reference|default))*\s*\{([\s\S]*?)\}/g
-  )) {
-    scanDeclBlock(m[1]!, "__root", true);
-  }
-  for (const m of clean.matchAll(/:root\s*\{([\s\S]*?)\}/g)) {
-    scanDeclBlock(m[1]!, "__root", true);
-  }
-  for (const m of clean.matchAll(
-    /@media\s*\(\s*prefers-color-scheme\s*:\s*light\s*\)\s*\{\s*:root\s*\{([\s\S]*?)\}\s*\}/g
-  )) {
-    hasMediaSwitch = true;
-    hasExplicitLightBlock = true;
-    scanDeclBlock(m[1]!, "light", false);
-  }
-  for (const m of clean.matchAll(
-    /(?:(?:html)?\.light|\[data-theme=["']light["']\])\s*\{([\s\S]*?)\}/g
-  )) {
-    if (m[0].includes("data-theme")) hasDataThemeSwitch = true;
-    else hasClassSwitch = true;
-    hasExplicitLightBlock = true;
-    scanDeclBlock(m[1]!, "light", false);
-  }
-  for (const m of clean.matchAll(
-    /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{\s*:root\s*\{([\s\S]*?)\}\s*\}/g
-  )) {
-    hasMediaSwitch = true;
-    hasExplicitDarkBlock = true;
-    scanDeclBlock(m[1]!, "dark", false);
-  }
-  for (const m of clean.matchAll(
-    /(?:(?:html)?\.dark|\[data-theme=["']dark["']\])\s*\{([\s\S]*?)\}/g
-  )) {
-    if (m[0].includes("data-theme")) hasDataThemeSwitch = true;
-    else hasClassSwitch = true;
-    hasExplicitDarkBlock = true;
-    scanDeclBlock(m[1]!, "dark", false);
-  }
-  for (const m of clean.matchAll(/\[data-theme=["']([^"']+)["']\]\s*\{([\s\S]*?)\}/g)) {
-    const tName = m[1]!;
-    if (tName === "light" || tName === "dark") continue;
-    hasDataThemeSwitch = true;
-    scanDeclBlock(m[2]!, tName, false);
-  }
-  for (const m of clean.matchAll(/\.theme-([a-zA-Z0-9_-]+)\s*\{([\s\S]*?)\}/g)) {
-    const tName = m[1]!;
-    if (tName === "light" || tName === "dark") continue;
-    hasClassSwitch = true;
-    scanDeclBlock(m[2]!, tName, false);
+  // Read block boundaries outside strings and functions, including nested @media
+  // and @keyframes. Only direct declarations belong to the selected theme.
+  type Block = { media?: string; theme?: string };
+  const stack: Block[] = [{}];
+  let start = 0;
+  let parens = 0;
+  for (const token of clean.matchAll(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|[(){};]/gs)) {
+    const symbol = token[0];
+    if (symbol === "(") { parens++; continue; }
+    if (symbol === ")") { parens = Math.max(0, parens - 1); continue; }
+    if (parens || !["{", ";", "}"].includes(symbol)) continue;
+    const current = stack[stack.length - 1]!;
+    const statement = clean.slice(start, token.index).trim();
+    start = token.index! + 1;
+    if (symbol !== "{") {
+      if (current.theme) declaration(statement, current.theme);
+      if (symbol === "}" && stack.length > 1) stack.pop();
+      continue;
+    }
+
+    const media = statement.match(/^@media\s*\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$/i)?.[1];
+    const block: Block = { media: media ?? current.media };
+    if (/^@theme(?:\s|$)/.test(statement)) block.theme = "__root";
+    else if (statement === ":root") {
+      block.theme = block.media ?? "__root";
+      if (block.media) hasMediaSwitch = true;
+    } else {
+      const data = statement.match(/(?:^|,\s*)(?:html|:root)?\[data-theme\s*=\s*["']?([\w-]+)["']?\](?=\s*(?:,|$))/);
+      const cls = statement.match(/(?:^|,\s*)(?:html|:root)?\.(?:theme-([\w-]+)|(light|dark))(?=\s*(?:,|$))/);
+      block.theme = data?.[1] ?? cls?.[1] ?? cls?.[2];
+      if (data) hasDataThemeSwitch = true;
+      else if (cls) hasClassSwitch = true;
+    }
+    if (block.theme && block.theme !== "__root") {
+      if (block.theme in Object.prototype) throw new Error("Invalid CSS theme: " + block.theme);
+      themesSet.add(block.theme);
+      if (block.theme === "dark") hasExplicitDarkBlock = true;
+      if (block.theme === "light") hasExplicitLightBlock = true;
+    }
+    stack.push(block);
   }
 
+  assignDeclarations();
   const isDarkDefault = hasExplicitLightBlock && !hasExplicitDarkBlock;
   const rootThemeTarget = isDarkDefault ? "dark" : "light";
   if (isDarkDefault) themesSet.add("dark");
@@ -797,7 +881,7 @@ export async function importDesignTokens(
   let detectedDefaultTheme: "light" | "dark" = "light";
 
   if (detectedFormat === "figma-variables") {
-    const parsed = parseFigmaVariablesJson(rawContent);
+    const parsed = importFigmaVariables(rawContent);
     surfaces = parsed.surfaces;
     inks = parsed.inks;
     borders = parsed.borders;
