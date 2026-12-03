@@ -1359,7 +1359,8 @@ describe("oracle engine", () => {
 
   test("INV-ORACLE-ROUTE-ISOLATION: one unreachable route does not lose the other routes' reports", async () => {
     routes.set("/iso-ok", html("<!doctype html><html><body><main>Reachable</main></body></html>"));
-    const offline = "http://127.0.0.1:1/";
+    routes.set("/iso-offline", () => Response.redirect("http://127.0.0.1:1/"));
+    const offline = "/iso-offline";
     const res = await engine.verifyRoutes(base, ["/iso-ok", offline, "/iso-ok"], { viewports: ["1280x800"] }).then((r) => r, (e: unknown) => e);
     const observed = { rejected: res instanceof Error, contextsOpenAtReturn: otherContexts() };
     expect(observed).toEqual({ rejected: false, contextsOpenAtReturn: 0 });
@@ -1374,7 +1375,8 @@ describe("oracle engine", () => {
 
   test("INV-ORACLE-ROUTE-CTX-CLOSED: an unreachable route does not leave browser contexts open", async () => {
     routes.set("/iso-slow", async () => { await new Promise((r) => setTimeout(r, 500)); return html(ORACLE_PAGE)(); });
-    const report = await engine.verifyRoutes(base, ["/iso-slow", "http://127.0.0.1:1/"]);
+    routes.set("/iso-offline", () => Response.redirect("http://127.0.0.1:1/"));
+    const report = await engine.verifyRoutes(base, ["/iso-slow", "/iso-offline"]);
     expect(report.routes[1]?.error?.message).toBeTruthy();
     expect(otherContexts()).toBe(0);
   }, 60_000);

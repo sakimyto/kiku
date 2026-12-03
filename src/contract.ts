@@ -533,7 +533,7 @@ const contractDepsByPath = new Map<string, Set<string>>();
 let reloadId = 0;
 const KIKU_SELF_DIR = dirname(fileURLToPath(import.meta.url));
 const KIKU_SELF_ENTRYPOINTS = new Set(
-  ["index.ts", "index.js", "contract.ts", "contract.js"]
+  ["index.ts", "index.js", "contract.ts", "contract.js", "types.ts", "types.js"]
     .map(name => resolve(KIKU_SELF_DIR, name))
     .flatMap(p => existsSync(p) ? [p, realpathSync(p)] : [p]),
 );
@@ -596,7 +596,7 @@ function rewriteDefineContractImports(code: string, real: string): string {
           const resolved = resolveLocalModule(resolve(dirname(real), spec));
           isKiku = KIKU_SELF_ENTRYPOINTS.has(realpathSync(resolved));
         } catch {
-          isKiku = false;
+          isKiku = /(?:^|\/)src\/(?:index|types|contract)\.ts$/.test(spec);
         }
       }
       if (isKiku) {
@@ -814,7 +814,17 @@ async function parseContractTsText(
         if (isDefineContractOnly && (spec === "@sakimyto/kiku" || spec === "kiku")) {
           url = "data:text/javascript,export const defineContract = x => x";
         } else if (spec.startsWith(".") || isAbsolute(spec)) {
-          const dep = resolveLocalModule(resolve(dirname(real), spec));
+          let dep: string;
+          try {
+            dep = resolveLocalModule(resolve(dirname(real), spec));
+          } catch (err) {
+            if (isDefineContractOnly && /(?:^|\/)src\/(?:index|types|contract)\.ts$/.test(spec)) {
+              url = "data:text/javascript,export const defineContract = x => x";
+              edits.push({ start: ref.getStart(js), end: ref.end, text: JSON.stringify(url) });
+              return;
+            }
+            throw err;
+          }
           const canonical = realpathSync(dep);
           if (isDefineContractOnly && KIKU_SELF_ENTRYPOINTS.has(canonical)) {
             url = "data:text/javascript,export const defineContract = x => x";
