@@ -26,8 +26,8 @@ Every checker is also run against a deliberately broken variant of the code it c
 |---|---|---|---|---|
 | [core](invariants/core.md) | 60 | 21 | 18 | 21 |
 | [tooling](invariants/tooling.md) | 78 | 18 | 32 | 28 |
-| [runtime](invariants/runtime.md) | 61 | 15 | 19 | 27 |
-| all | 199 | 54 | 69 | 76 |
+| [runtime](invariants/runtime.md) | 61 | 18 | 42 | 1 |
+| all | 199 | 57 | 92 | 50 |
 <!-- summary:end -->
 
 The table counts rows of the three documents. `bun run scripts/audit/invariants-summary.ts --check` fails when it is out of date, and `tests/invariants-docs.test.ts` runs that check.
@@ -37,18 +37,18 @@ The table counts rows of the three documents. `bun run scripts/audit/invariants-
 This is a short cut across the three rankings. The area documents have the full lists with inputs and outputs.
 
 1. ~~**`kiku check --fix` can write a file that no longer compiles**, and can change the element that passed while leaving the failing one ([tooling](invariants/tooling.md): AUTOFIX-REPARSE, AUTOFIX-MONO, AUTOFIX-IDEMP).~~ Fixed internally in Round 4 (the CLI flag stays disabled in v0.1.0).
-2. **Keyboard users can Tab out of an open modal** when the panel ends in a hidden input, or with Shift+Tab from the panel itself ([runtime](invariants/runtime.md): INV-EL-MODAL-TRAP).
+2. ~~**Keyboard users can Tab out of an open modal** when the panel ends in a hidden input, or with Shift+Tab from the panel itself ([runtime](invariants/runtime.md): INV-EL-MODAL-TRAP).~~ Fixed (visible-focusable filter + panel Shift+Tab trap across elements and primitives runtime).
 3. ~~**`kiku mcp` exits at once with no output**~~ *(fixed before the initial v0.1.0 release)* ([tooling](invariants/tooling.md): MCP-SERVE).
 4. ~~**Compiled and uncompiled `kiku()` calls disagree about default variants**, so a button can render without its default variant class ([core](invariants/core.md): X10, X10b, X9c).~~ Fixed in v0.1.0.
-5. **The runtime script in `<head>` leaves dialogs that never open** ([runtime](invariants/runtime.md): INV-EL-PARSE-ORDER).
+5. ~~**The runtime script in `<head>` leaves dialogs that never open** ([runtime](invariants/runtime.md): INV-EL-PARSE-ORDER).~~ Fixed (MutationObserver + DOMContentLoaded deferred mount).
 6. ~~**One broken or looping symlink makes `kiku check`, `doctor --strict` and `watch` fail** ([tooling](invariants/tooling.md): WALK-DANGLING, WALK-CYCLE).~~ Fixed in v0.1.0.
 7. **`kiku lift --write` can write unparsable code or move `"use client"` off the first line** ([tooling](invariants/tooling.md): LIFT-REPARSE, LIFT-DIRECTIVE, LIFT-CLASSSET). The CLI command is disabled in v0.1.0. The internal counterexamples remain.
 8. **Key order picks the light color of a token that has no `light` entry** ([core](invariants/core.md): K5b).
 9. ~~**The oracle reports a focus-trap failure for a dialog that traps correctly**, and merges the findings of twin elements ([runtime](invariants/runtime.md): INV-PROBE-SELECTOR-ROUNDTRIP).~~ Fixed in v0.1.0.
-10. **Option ids collide for non-ASCII values**, so a screen reader announces the wrong option ([runtime](invariants/runtime.md): INV-PRIM-COMBO-ID).
+10. ~~**Option ids collide for non-ASCII values**, so a screen reader announces the wrong option ([runtime](invariants/runtime.md): INV-PRIM-COMBO-ID).~~ Fixed (bijective Unicode codepoint encoding).
 11. ~~**A role name can run a script when the HTML report or the playground is opened**, through a `<style>` context. This needs control of the contract ([tooling](invariants/tooling.md): REPORT-XSS-STYLE, PLAYGROUND-XSS-STYLE).~~ Fixed in v0.1.0.
 12. **`kiku diff` reports no difference for a `themeSwitchStrategy` change** ([core](invariants/core.md): D3).
-13. **The two ways to load the custom elements behave differently in 15 measured places.** `defineKikuElements()` and the script-tag runtime are separate implementations: the script ignores Home and End in a menu, returns the label where an option has `data-value=""`, and throws where the module returns on an element with missing slots ([runtime](invariants/runtime.md): INV-EL-SAME-PATHS). The list is what was found, not a proof that nothing else differs.
+13. **The two ways to load the custom elements now agree on all 14 behavioral scenarios** ([runtime](invariants/runtime.md): INV-EL-SAME-PATHS). Only internal class/member names and the runtime script's `window.__kikuDefineElements` global remain distinct by design.
 14. ~~**Scoped rediscovery can give two widget triggers the same ID, and one unreachable route can discard the whole batch.**~~ Fixed in v0.1.0 ([runtime](invariants/runtime.md): INV-PROBE-WID-UNIQUE, INV-ORACLE-ROUTE-ISOLATION).
 
 ## Related evidence

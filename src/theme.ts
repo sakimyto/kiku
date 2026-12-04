@@ -40,17 +40,18 @@ export interface ThemeController {
 }
 
 function readStoredTheme(storageKey: string): string | null {
-  if (typeof localStorage === "undefined") return null;
   try {
-    return localStorage.getItem(storageKey);
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(storageKey);
+    return raw ? raw : null;
   } catch {
     return null;
   }
 }
 
 function writeStoredTheme(storageKey: string, value: string): void {
-  if (typeof localStorage === "undefined") return;
   try {
+    if (typeof localStorage === "undefined") return;
     localStorage.setItem(storageKey, value);
   } catch {
     // ignore storage quota or privacy-mode errors
@@ -170,8 +171,9 @@ export function createThemeController(options: ThemeControllerOptions = {}): The
   };
 
   const onStorage = (ev: StorageEvent) => {
-    if (destroyed || ev.key !== storageKey) return;
-    const next = (ev.newValue as ThemeMode | null) ?? defaultTheme;
+    if (destroyed || (ev.key !== null && ev.key !== storageKey)) return;
+    const raw = ev.key === null ? readStoredTheme(storageKey) : (ev.newValue ? ev.newValue : null);
+    const next = (raw as ThemeMode | null) ?? defaultTheme;
     if (next === currentTheme) return;
     currentTheme = next;
     syncDom();
@@ -235,7 +237,7 @@ export function getThemeInitScript(options?: {
   const defaultTheme = options?.defaultTheme ?? "system";
   const lit = (s: string) => JSON.stringify(s).replace(/</g, "\\u003c");
   if (baseTheme === "dark") {
-    return `(function(){try{var k=${lit(storageKey)},d=${lit(defaultTheme)},s=${lit(strategy)},t=localStorage.getItem(k)||d,r=t==="system"?(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"):t,e=document.documentElement;e.classList.remove("dark","light");if(s==="data-theme")e.setAttribute("data-theme",r);else{if(s==="class"&&r==="light")e.classList.add("light");if(r!=="light"&&r!=="dark"){e.classList.add("theme-"+r);e.setAttribute("data-theme",r)}else e.removeAttribute("data-theme")}e.style.colorScheme=r==="dark"?"dark":"light"}catch(_){}})();`;
+    return `(function(){try{var k=${lit(storageKey)},d=${lit(defaultTheme)},s=${lit(strategy)},v=null;try{v=localStorage.getItem(k)}catch(_){}var t=v||d,r=t==="system"?(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"):t,e=document.documentElement;e.classList.remove("dark","light");if(s==="data-theme")e.setAttribute("data-theme",r);else{if(s==="class"&&r==="light")e.classList.add("light");if(r!=="light"&&r!=="dark"){e.classList.add("theme-"+r);e.setAttribute("data-theme",r)}else e.removeAttribute("data-theme")}e.style.colorScheme=r==="dark"?"dark":"light"}catch(_){}})();`;
   }
-  return `(function(){try{var k=${lit(storageKey)},d=${lit(defaultTheme)},s=${lit(strategy)},t=localStorage.getItem(k)||d,r=t==="system"?(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"):t,e=document.documentElement;e.classList.remove("dark");if(s==="data-theme")e.setAttribute("data-theme",r);else{if(s==="class"&&r==="dark")e.classList.add("dark");if(r!=="light"&&r!=="dark"){e.classList.add("theme-"+r);e.setAttribute("data-theme",r)}else e.removeAttribute("data-theme")}e.style.colorScheme=r==="dark"?"dark":"light"}catch(_){}})();`;
+  return `(function(){try{var k=${lit(storageKey)},d=${lit(defaultTheme)},s=${lit(strategy)},v=null;try{v=localStorage.getItem(k)}catch(_){}var t=v||d,r=t==="system"?(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"):t,e=document.documentElement;e.classList.remove("dark");if(s==="data-theme")e.setAttribute("data-theme",r);else{if(s==="class"&&r==="dark")e.classList.add("dark");if(r!=="light"&&r!=="dark"){e.classList.add("theme-"+r);e.setAttribute("data-theme",r)}else e.removeAttribute("data-theme")}e.style.colorScheme=r==="dark"?"dark":"light"}catch(_){}})();`;
 }

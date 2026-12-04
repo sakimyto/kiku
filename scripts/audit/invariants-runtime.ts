@@ -133,9 +133,8 @@ if (import.meta.main) {
     note: "probe lum on a color.ts-rounded composite vs color.ts: 0 mismatches means per-channel rounding is the only difference",
   }));
   console.log(JSON.stringify(out, null, 2));
-  // Verdict: the exhaustive invariants (lum, rgb, alpha, compositeRounded) must have 0 mismatches. "composite" is the
-  // INV-PARITY-CONTRAST-ALPHA counterexample and is expected to have mismatches.
-  const bad = (["lum", "rgb", "alpha", "compositeRounded"] as const).filter((k) => {
+  // Verdict: all exhaustive invariants (lum, rgb, alpha, composite, compositeRounded) must have 0 mismatches.
+  const bad = (["lum", "rgb", "alpha", "composite", "compositeRounded"] as const).filter((k) => {
     const r = out[k] as { mismatches?: number; ratioMismatches?: number } | undefined;
     return r !== undefined && (r.mismatches ?? r.ratioMismatches ?? 0) !== 0;
   });

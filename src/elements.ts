@@ -21,14 +21,37 @@ export interface DefineKikuElementsResult {
 }
 
 const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getVisibleFocusables(panel: Element): HTMLElement[] {
+  return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
+    if (el.hasAttribute("hidden") || el.hasAttribute("inert")) return false;
+    if (typeof getComputedStyle === "function") {
+      const st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden") return false;
+    }
+    return el.getClientRects().length > 0;
+  });
+}
+
+function clearPosStyle(el: HTMLElement | null): void {
+  if (!el) return;
+  el.style.removeProperty("left");
+  el.style.removeProperty("top");
+  if (!el.getAttribute("style")?.trim()) {
+    el.removeAttribute("style");
+  }
+}
 
 let nextUid = 0;
 
 function ensureId(el: Element, prefix: string): string {
   if (!el.id) {
-    nextUid++;
-    el.id = `${prefix}-${nextUid}`;
+    let candidate = `${prefix}-${++nextUid}`;
+    while (typeof document !== "undefined" && document.getElementById(candidate)) {
+      candidate = `${prefix}-${++nextUid}`;
+    }
+    el.id = candidate;
   }
   return el.id;
 }
@@ -88,6 +111,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
 
   abstract class KikuElementBase extends HostBase {
     protected cleanups: (() => void)[] = [];
+    protected pendingObserver: MutationObserver | null = null;
 
     protected listen(
       target: EventTarget,
@@ -98,7 +122,40 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
       this.cleanups.push(() => target.removeEventListener(event, handler));
     }
 
+    protected stopWaiting(): void {
+      if (this.pendingObserver) {
+        this.pendingObserver.disconnect();
+        this.pendingObserver = null;
+      }
+    }
+
+    protected waitForMount(tryMount: () => boolean): void {
+      if (this.dataset.kikuElMounted === "1") return;
+      if (tryMount()) {
+        this.stopWaiting();
+        return;
+      }
+      if (this.pendingObserver || typeof MutationObserver !== "function") return;
+      const obs = new MutationObserver(() => {
+        if (this.dataset.kikuElMounted === "1" || tryMount()) {
+          this.stopWaiting();
+        }
+      });
+      this.pendingObserver = obs;
+      obs.observe(this, { childList: true, subtree: true });
+      if (typeof document !== "undefined" && document.readyState === "loading") {
+        const onReady = () => {
+          if (this.isConnected && this.dataset.kikuElMounted !== "1" && tryMount()) {
+            this.stopWaiting();
+          }
+        };
+        document.addEventListener("DOMContentLoaded", onReady, { once: true });
+        this.cleanups.push(() => document.removeEventListener("DOMContentLoaded", onReady));
+      }
+    }
+
     disconnectedCallback(): void {
+      this.stopWaiting();
       for (const fn of this.cleanups) fn();
       this.cleanups = [];
       delete this.dataset.kikuElMounted;
@@ -111,17 +168,20 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     private panelEl: HTMLElement | null = null;
 
     connectedCallback(): void {
-      if (this.dataset.kikuElMounted === "1") return;
-      this.dataset.kikuElMounted = "1";
       this.setAttribute("data-kiku-primitive", "dialog");
       this.setAttribute("data-role", "dialog");
+      this.waitForMount(() => this.mount());
+    }
 
+    private mount(): boolean {
+      if (this.dataset.kikuElMounted === "1") return true;
       const trigger = this.querySelector<HTMLElement>('[data-slot="trigger"]');
       const backdrop = this.querySelector<HTMLElement>('[data-slot="backdrop"]');
       const panel = this.querySelector<HTMLElement>('[data-slot="panel"]');
       const title = this.querySelector<HTMLElement>('[data-slot="title"]');
       const closeBtn = this.querySelector<HTMLElement>('[data-slot="close"]');
-      if (!trigger || !panel) return;
+      if (!trigger || !panel) return false;
+      this.dataset.kikuElMounted = "1";
 
       this.triggerEl = trigger;
       this.backdropEl = backdrop;
@@ -138,9 +198,8 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
       panel.setAttribute("role", "dialog");
       panel.setAttribute("aria-modal", "true");
       if (!panel.hasAttribute("tabindex")) panel.setAttribute("tabindex", "-1");
-      if (title) {
-        const titleId = ensureId(title, "kiku-dlg-title");
-        if (!panel.hasAttribute("aria-labelledby")) panel.setAttribute("aria-labelledby", titleId);
+      if (title && !panel.hasAttribute("aria-labelledby")) {
+        panel.setAttribute("aria-labelledby", ensureId(title, "kiku-dlg-title"));
       }
       if (closeBtn) {
         if (!closeBtn.hasAttribute("aria-label")) closeBtn.setAttribute("aria-label", "Close dialog");
@@ -158,7 +217,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
           return;
         }
         if (e.key === "Tab") {
-          const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+          const items = getVisibleFocusables(panel);
           if (items.length === 0) {
             e.preventDefault();
             panel.focus();
@@ -166,15 +225,17 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
           }
           const first = items[0]!;
           const last = items[items.length - 1]!;
-          if (e.shiftKey && document.activeElement === first) {
+          const active = document.activeElement;
+          if (e.shiftKey && (active === first || active === panel || !panel.contains(active))) {
             e.preventDefault();
             last.focus();
-          } else if (!e.shiftKey && document.activeElement === last) {
+          } else if (!e.shiftKey && (active === last || !panel.contains(active))) {
             e.preventDefault();
             first.focus();
           }
         }
       });
+      return true;
     }
 
     open(): void {
@@ -182,7 +243,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
       this.backdropEl?.setAttribute("data-open", "");
       this.panelEl.setAttribute("data-open", "");
       this.triggerEl.setAttribute("aria-expanded", "true");
-      const first = this.panelEl.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ?? this.panelEl;
+      const first = getVisibleFocusables(this.panelEl)[0] ?? this.panelEl;
       first.focus();
       emitChange(this, { role: "dialog", open: true });
     }
@@ -208,15 +269,18 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     private panelEl: HTMLElement | null = null;
 
     connectedCallback(): void {
-      if (this.dataset.kikuElMounted === "1") return;
-      this.dataset.kikuElMounted = "1";
       this.setAttribute("data-kiku-primitive", "popover");
       this.setAttribute("data-role", "popover");
+      this.waitForMount(() => this.mount());
+    }
 
+    private mount(): boolean {
+      if (this.dataset.kikuElMounted === "1") return true;
       const trigger = this.querySelector<HTMLElement>('[data-slot="trigger"]');
       const positioner = this.querySelector<HTMLElement>('[data-slot="positioner"]');
       const panel = this.querySelector<HTMLElement>('[data-slot="panel"]');
-      if (!trigger || !panel) return;
+      if (!trigger || !panel) return false;
+      this.dataset.kikuElMounted = "1";
 
       this.triggerEl = trigger;
       this.positionerEl = positioner ?? panel;
@@ -245,6 +309,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
           this.close(false);
         }
       });
+      return true;
     }
 
     open(): void {
@@ -277,22 +342,26 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     private tabs: HTMLElement[] = [];
 
     connectedCallback(): void {
-      if (this.dataset.kikuElMounted === "1") return;
-      this.dataset.kikuElMounted = "1";
       this.setAttribute("data-kiku-primitive", "tabs");
       this.setAttribute("data-role", "tabs");
+      this.waitForMount(() => this.mount());
+    }
 
+    private mount(): boolean {
+      if (this.dataset.kikuElMounted === "1") return true;
       const list =
-        this.querySelector<HTMLElement>('[data-slot="list"]') ??
-        this.querySelector<HTMLElement>('[role="tablist"]');
-      if (!list) return;
+        Array.from(this.querySelectorAll<HTMLElement>('[data-slot="list"]')).find((el) => el.closest("kiku-tabs") === this) ??
+        Array.from(this.querySelectorAll<HTMLElement>('[role="tablist"]')).find((el) => el.closest("kiku-tabs") === this);
+      if (!list) return false;
+      this.dataset.kikuElMounted = "1";
       list.setAttribute("role", "tablist");
       addMissingClasses(list, ["k-tablist"]);
 
-      this.tabs = Array.from(list.querySelectorAll<HTMLElement>('[data-slot="tab"], [role="tab"]'));
+      this.tabs = Array.from(list.querySelectorAll<HTMLElement>('[data-slot="tab"], [role="tab"]'))
+        .filter((el) => el.closest("kiku-tabs") === this);
       const panels = Array.from(
         this.querySelectorAll<HTMLElement>('[data-slot="panel"], [role="tabpanel"]')
-      );
+      ).filter((el) => el.closest("kiku-tabs") === this);
 
       this.tabs.forEach((tab, idx) => {
         const panel = panels[idx];
@@ -335,8 +404,9 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
       );
       const attrIdx = Number(this.getAttribute("default-index") ?? "0");
       const initialIdx =
-        explicitSelected >= 0 ? explicitSelected : Number.isFinite(attrIdx) ? Math.max(0, attrIdx) : 0;
+        explicitSelected >= 0 ? explicitSelected : Number.isFinite(attrIdx) ? Math.max(0, Math.trunc(attrIdx)) : 0;
       if (this.tabs.length > 0) this.selectTab(Math.min(initialIdx, this.tabs.length - 1), false);
+      return true;
     }
 
     selectTab(idx: number, focusTab = false): void {
@@ -464,13 +534,21 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     private triggers: HTMLElement[] = [];
 
     connectedCallback(): void {
-      if (this.dataset.kikuElMounted === "1") return;
-      this.dataset.kikuElMounted = "1";
       this.setAttribute("data-kiku-primitive", "accordion");
       this.setAttribute("data-role", "accordion");
+      this.waitForMount(() => this.mount());
+    }
 
-      this.triggers = Array.from(this.querySelectorAll<HTMLElement>('[data-slot="trigger"]'));
-      const panels = Array.from(this.querySelectorAll<HTMLElement>('[data-slot="panel"]'));
+    private mount(): boolean {
+      if (this.dataset.kikuElMounted === "1") return true;
+      const triggers = Array.from(this.querySelectorAll<HTMLElement>('[data-slot="trigger"]'))
+        .filter((el) => el.closest("kiku-accordion") === this);
+      if (triggers.length === 0) return false;
+      this.dataset.kikuElMounted = "1";
+
+      this.triggers = triggers;
+      const panels = Array.from(this.querySelectorAll<HTMLElement>('[data-slot="panel"]'))
+        .filter((el) => el.closest("kiku-accordion") === this);
       const openIdxAttr = this.getAttribute("open-index");
       const openIdx = openIdxAttr !== null ? Number(openIdxAttr) : -1;
 
@@ -518,6 +596,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
           }
         });
       });
+      return true;
     }
 
     toggleItem(idx: number): void {
@@ -600,65 +679,106 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
 
   class KikuSwitchElement extends KikuElementBase {
     private controlEl: HTMLElement | null = null;
+    private autoControlEl: HTMLElement | null = null;
 
     connectedCallback(): void {
       if (this.dataset.kikuElMounted === "1") return;
-      this.dataset.kikuElMounted = "1";
       this.setAttribute("data-kiku-primitive", "switch");
       this.setAttribute("data-role", "switch");
 
-      let control = this.querySelector<HTMLElement>('[data-slot="control"], [role="switch"]');
-      if (!control) {
-        control = document.createElement("button");
-        control.setAttribute("type", "button");
-        control.setAttribute("data-slot", "control");
-        const label = this.getAttribute("aria-label") ?? this.textContent?.trim();
-        if (label) control.setAttribute("aria-label", label);
-        this.textContent = "";
-        this.appendChild(control);
-      } else {
-        if (control.tagName === "BUTTON" && !control.hasAttribute("type")) {
+      const findAuthorControl = (): HTMLElement | null =>
+        Array.from(this.querySelectorAll<HTMLElement>('[data-slot="control"], [role="switch"]'))
+          .find((el) => el !== this.autoControlEl) ?? null;
+
+      const mountControl = (allowSynthesize: boolean): boolean => {
+        let control = findAuthorControl();
+        if (!control) {
+          if (!allowSynthesize) return false;
+          control = document.createElement("button");
           control.setAttribute("type", "button");
+          control.setAttribute("data-slot", "control");
+          const label = this.getAttribute("aria-label") ?? this.textContent?.trim();
+          if (label) control.setAttribute("aria-label", label);
+          this.textContent = "";
+          this.appendChild(control);
+          this.autoControlEl = control;
+        } else {
+          if (this.autoControlEl && this.autoControlEl.parentNode === this) {
+            this.autoControlEl.remove();
+            this.autoControlEl = null;
+          }
+          if (control.tagName === "BUTTON" && !control.hasAttribute("type")) {
+            control.setAttribute("type", "button");
+          }
+          if (!control.hasAttribute("data-slot")) control.setAttribute("data-slot", "control");
+          if (!control.hasAttribute("aria-label") && this.hasAttribute("aria-label")) {
+            control.setAttribute("aria-label", this.getAttribute("aria-label")!);
+          }
         }
-        if (!control.hasAttribute("data-slot")) control.setAttribute("data-slot", "control");
-        if (!control.hasAttribute("aria-label") && this.hasAttribute("aria-label")) {
-          control.setAttribute("aria-label", this.getAttribute("aria-label")!);
+
+        if (!control.querySelector('[data-slot="thumb"]')) {
+          const thumb = document.createElement("span");
+          thumb.setAttribute("data-slot", "thumb");
+          thumb.setAttribute("aria-hidden", "true");
+          addMissingClasses(thumb, ["k-switch-thumb"]);
+          control.appendChild(thumb);
         }
-      }
 
-      if (!control.querySelector('[data-slot="thumb"]')) {
-        const thumb = document.createElement("span");
-        thumb.setAttribute("data-slot", "thumb");
-        thumb.setAttribute("aria-hidden", "true");
-        addMissingClasses(thumb, ["k-switch-thumb"]);
-        control.appendChild(thumb);
-      }
+        for (const fn of this.cleanups) fn();
+        this.cleanups = [];
+        this.dataset.kikuElMounted = "1";
+        this.controlEl = control;
+        ensureId(control, "kiku-switch");
+        control.setAttribute("role", "switch");
+        addMissingClasses(control, ["k-switch"]);
+        if (this.hasAttribute("disabled")) {
+          control.setAttribute("disabled", "");
+          control.setAttribute("aria-disabled", "true");
+        }
 
-      this.controlEl = control;
-      ensureId(control, "kiku-switch");
-      control.setAttribute("role", "switch");
-      addMissingClasses(control, ["k-switch"]);
-      if (this.hasAttribute("disabled")) {
-        control.setAttribute("disabled", "");
-        control.setAttribute("aria-disabled", "true");
-      }
+        const initialChecked =
+          this.hasAttribute("checked") ||
+          control.getAttribute("aria-checked") === "true" ||
+          control.hasAttribute("data-checked");
+        this.setChecked(initialChecked, false);
 
-      const initialChecked =
-        this.hasAttribute("checked") ||
-        control.getAttribute("aria-checked") === "true" ||
-        control.hasAttribute("data-checked");
-      this.setChecked(initialChecked, false);
+        this.listen(control, "click", () => this.toggle());
+        if (control.tagName !== "BUTTON") {
+          if (!control.hasAttribute("tabindex")) control.setAttribute("tabindex", "0");
+          this.listen(control, "keydown", (rawEvent) => {
+            const e = rawEvent as KeyboardEvent;
+            if (e.key === " " || e.key === "Enter") {
+              e.preventDefault();
+              this.toggle();
+            }
+          });
+        }
+        return true;
+      };
 
-      this.listen(control, "click", () => this.toggle());
-      if (control.tagName !== "BUTTON") {
-        if (!control.hasAttribute("tabindex")) control.setAttribute("tabindex", "0");
-        this.listen(control, "keydown", (rawEvent) => {
-          const e = rawEvent as KeyboardEvent;
-          if (e.key === " " || e.key === "Enter") {
-            e.preventDefault();
-            this.toggle();
+      const isLoading = typeof document !== "undefined" && document.readyState === "loading";
+      if (!mountControl(!isLoading)) {
+        this.waitForMount(() => mountControl(false));
+        if (isLoading) {
+          const onReady = () => {
+            if (this.isConnected && this.dataset.kikuElMounted !== "1") {
+              this.stopWaiting();
+              mountControl(true);
+            }
+          };
+          document.addEventListener("DOMContentLoaded", onReady, { once: true });
+          this.cleanups.push(() => document.removeEventListener("DOMContentLoaded", onReady));
+        }
+      } else if (this.autoControlEl && typeof MutationObserver === "function") {
+        const obs = new MutationObserver(() => {
+          if (findAuthorControl()) {
+            obs.disconnect();
+            this.pendingObserver = null;
+            mountControl(false);
           }
         });
+        this.pendingObserver = obs;
+        obs.observe(this, { childList: true });
       }
     }
 
@@ -737,6 +857,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     close(): void {
       if (!this.panelEl) return;
       this.panelEl.removeAttribute("data-open");
+      clearPosStyle(this.panelEl);
       emitChange(this, { role: "tooltip", open: false });
     }
   }
@@ -792,7 +913,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
           return;
         }
         if (e.key === "Tab") {
-          const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+          const items = getVisibleFocusables(panel);
           if (items.length === 0) {
             e.preventDefault();
             panel.focus();
@@ -800,10 +921,11 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
           }
           const first = items[0]!;
           const last = items[items.length - 1]!;
-          if (e.shiftKey && document.activeElement === first) {
+          const active = document.activeElement;
+          if (e.shiftKey && (active === first || active === panel || !panel.contains(active))) {
             e.preventDefault();
             last.focus();
-          } else if (!e.shiftKey && document.activeElement === last) {
+          } else if (!e.shiftKey && (active === last || !panel.contains(active))) {
             e.preventDefault();
             first.focus();
           }
@@ -816,7 +938,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
       if (this.backdropEl) this.backdropEl.setAttribute("data-open", "");
       this.panelEl.setAttribute("data-open", "");
       this.triggerEl.setAttribute("aria-expanded", "true");
-      const first = this.panelEl.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ?? this.panelEl;
+      const first = getVisibleFocusables(this.panelEl)[0] ?? this.panelEl;
       first.focus();
       emitChange(this, { role: "drawer", open: true });
     }
@@ -986,6 +1108,8 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     close(restoreFocus: boolean): void {
       if (!this.panelEl || !this.triggerEl) return;
       this.panelEl.removeAttribute("data-open");
+      clearPosStyle(this.panelEl);
+      this.optionEls.forEach((opt) => opt.removeAttribute("data-highlighted"));
       this.triggerEl.setAttribute("aria-expanded", "false");
       this.triggerEl.removeAttribute("data-popup-open");
       if (restoreFocus) this.triggerEl.focus();
@@ -1068,7 +1192,8 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
           else if (vis.length > 0) this.highlight((this.activeIdx + 1) % vis.length);
         } else if (e.key === "ArrowUp") {
           e.preventDefault();
-          if (vis.length > 0) this.highlight((this.activeIdx - 1 + vis.length) % vis.length);
+          if (!panel.hasAttribute("data-open")) this.open();
+          else if (vis.length > 0) this.highlight((this.activeIdx - 1 + vis.length) % vis.length);
         } else if (e.key === "Enter" && panel.hasAttribute("data-open") && this.activeIdx >= 0 && vis[this.activeIdx]) {
           e.preventDefault();
           this.chooseOption(vis[this.activeIdx]!, true);
@@ -1171,6 +1296,8 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     close(restoreFocus: boolean): void {
       if (!this.panelEl || !this.inputEl) return;
       this.panelEl.removeAttribute("data-open");
+      clearPosStyle(this.panelEl);
+      this.optionEls.forEach((o) => o.removeAttribute("data-highlighted"));
       this.inputEl.setAttribute("aria-expanded", "false");
       this.inputEl.removeAttribute("aria-activedescendant");
       this.activeIdx = -1;
@@ -1247,7 +1374,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
           return;
         }
         if (e.key === "Tab") {
-          const items = Array.from(panel.querySelectorAll(FOCUSABLE_SELECTOR)) as HTMLElement[];
+          const items = getVisibleFocusables(panel);
           if (items.length === 0) {
             e.preventDefault();
             panel.focus();
@@ -1255,10 +1382,11 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
           }
           const first = items[0]!;
           const last = items[items.length - 1]!;
-          if (e.shiftKey && document.activeElement === first) {
+          const active = document.activeElement;
+          if (e.shiftKey && (active === first || active === panel || !panel.contains(active))) {
             e.preventDefault();
             last.focus();
-          } else if (!e.shiftKey && document.activeElement === last) {
+          } else if (!e.shiftKey && (active === last || !panel.contains(active))) {
             e.preventDefault();
             first.focus();
           }
@@ -1279,7 +1407,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
       this.triggerEl.setAttribute("aria-expanded", "true");
       const target =
         this.cancelEl ??
-        (this.panelEl.querySelector(FOCUSABLE_SELECTOR) as HTMLElement | null) ??
+        getVisibleFocusables(this.panelEl)[0] ??
         this.panelEl;
       target.focus();
       emitChange(this, { role: "alert-dialog", open: true });
@@ -1334,14 +1462,34 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
  */
 export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
 (() => {
-  if (window.__kikuDefineElements) {
+  if (typeof window.__kikuDefineElements === 'function') {
     window.__kikuDefineElements();
     return;
   }
   const FOCUSABLE = '${FOCUSABLE_SELECTOR}';
+  function visFocusables(panel) {
+    return Array.from(panel.querySelectorAll(FOCUSABLE)).filter((el) => {
+      if (el.hasAttribute('hidden') || el.hasAttribute('inert')) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      return el.getClientRects().length > 0;
+    });
+  }
+  function clearPos(el) {
+    if (!el) return;
+    el.style.removeProperty('left');
+    el.style.removeProperty('top');
+    if (!(el.getAttribute('style') || '').trim()) el.removeAttribute('style');
+  }
   let uid = 0;
   function eid(el, pref) {
-    if (!el.id) { uid++; el.id = pref + '-' + uid; }
+    if (!el.id) {
+      let candidate = pref + '-' + (++uid);
+      while (document.getElementById(candidate)) {
+        candidate = pref + '-' + (++uid);
+      }
+      el.id = candidate;
+    }
     return el.id;
   }
   function addCls(el, list) {
@@ -1371,23 +1519,43 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
   function defineAll() {
     if (typeof HTMLElement !== 'function' || typeof customElements === 'undefined') return;
     class Base extends HTMLElement {
-      constructor() { super(); this._offs = []; }
+      constructor() { super(); this._offs = []; this._obs = null; }
       on(t, ev, fn) { t.addEventListener(ev, fn); this._offs.push(() => t.removeEventListener(ev, fn)); }
-      disconnectedCallback() { for (const f of this._offs) f(); this._offs = []; delete this.dataset.kikuElMounted; }
+      _stopObs() { if (this._obs) { this._obs.disconnect(); this._obs = null; } }
+      _wait(fn) {
+        if (this.dataset.kikuElMounted === '1') return;
+        if (fn()) { this._stopObs(); return; }
+        if (this._obs || typeof MutationObserver !== 'function') return;
+        const obs = new MutationObserver(() => {
+          if (this.dataset.kikuElMounted === '1' || fn()) this._stopObs();
+        });
+        this._obs = obs;
+        obs.observe(this, { childList: true, subtree: true });
+        if (document.readyState === 'loading') {
+          const onReady = () => { if (this.isConnected && this.dataset.kikuElMounted !== '1' && fn()) this._stopObs(); };
+          document.addEventListener('DOMContentLoaded', onReady, { once: true });
+          this._offs.push(() => document.removeEventListener('DOMContentLoaded', onReady));
+        }
+      }
+      disconnectedCallback() { this._stopObs(); for (const f of this._offs) f(); this._offs = []; delete this.dataset.kikuElMounted; }
     }
     if (!customElements.get('kiku-dialog')) {
       customElements.define('kiku-dialog', class extends Base {
+        constructor() { super(); this._tr = null; this._bd = null; this._pn = null; }
         connectedCallback() {
-          if (this.dataset.kikuElMounted) return;
-          this.dataset.kikuElMounted = '1';
           this.setAttribute('data-kiku-primitive', 'dialog');
           this.setAttribute('data-role', 'dialog');
+          this._wait(() => this._mount());
+        }
+        _mount() {
+          if (this.dataset.kikuElMounted === '1') return true;
           const tr = this.querySelector('[data-slot="trigger"]');
           const bd = this.querySelector('[data-slot="backdrop"]');
           const pn = this.querySelector('[data-slot="panel"]');
           const tl = this.querySelector('[data-slot="title"]');
           const cl = this.querySelector('[data-slot="close"]');
-          if (!tr || !pn) return;
+          if (!tr || !pn) return false;
+          this.dataset.kikuElMounted = '1';
           this._tr = tr; this._bd = bd; this._pn = pn;
           const pid = eid(pn, 'kiku-dlg-panel');
           tr.setAttribute('aria-haspopup', 'dialog');
@@ -1410,29 +1578,35 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this.on(pn, 'keydown', (e) => {
             if (e.key === 'Escape') { e.stopPropagation(); this.close(); return; }
             if (e.key === 'Tab') {
-              const items = Array.from(pn.querySelectorAll(FOCUSABLE));
+              const items = visFocusables(pn);
               if (!items.length) { e.preventDefault(); pn.focus(); return; }
-              if (e.shiftKey && document.activeElement === items[0]) { e.preventDefault(); items[items.length - 1].focus(); }
-              else if (!e.shiftKey && document.activeElement === items[items.length - 1]) { e.preventDefault(); items[0].focus(); }
+              const active = document.activeElement;
+              if (e.shiftKey && (active === items[0] || active === pn || !pn.contains(active))) { e.preventDefault(); items[items.length - 1].focus(); }
+              else if (!e.shiftKey && (active === items[items.length - 1] || !pn.contains(active))) { e.preventDefault(); items[0].focus(); }
             }
           });
+          return true;
         }
-        open() { if (this._bd) this._bd.setAttribute('data-open', ''); this._pn.setAttribute('data-open', ''); this._tr.setAttribute('aria-expanded', 'true'); (this._pn.querySelector(FOCUSABLE) || this._pn).focus(); emit(this, { role: 'dialog', open: true }); }
-        close() { if (this._bd) this._bd.removeAttribute('data-open'); this._pn.removeAttribute('data-open'); this._tr.setAttribute('aria-expanded', 'false'); this._tr.focus(); emit(this, { role: 'dialog', open: false }); }
+        open() { if (!this._pn || !this._tr) return; if (this._bd) this._bd.setAttribute('data-open', ''); this._pn.setAttribute('data-open', ''); this._tr.setAttribute('aria-expanded', 'true'); (visFocusables(this._pn)[0] || this._pn).focus(); emit(this, { role: 'dialog', open: true }); }
+        close() { if (!this._pn || !this._tr) return; if (this._bd) this._bd.removeAttribute('data-open'); this._pn.removeAttribute('data-open'); this._tr.setAttribute('aria-expanded', 'false'); this._tr.focus(); emit(this, { role: 'dialog', open: false }); }
         toggle() { if (this._pn?.hasAttribute('data-open')) this.close(); else this.open(); }
       });
     }
     if (!customElements.get('kiku-popover')) {
       customElements.define('kiku-popover', class extends Base {
+        constructor() { super(); this._tr = null; this._ps = null; this._pn = null; }
         connectedCallback() {
-          if (this.dataset.kikuElMounted) return;
-          this.dataset.kikuElMounted = '1';
           this.setAttribute('data-kiku-primitive', 'popover');
           this.setAttribute('data-role', 'popover');
+          this._wait(() => this._mount());
+        }
+        _mount() {
+          if (this.dataset.kikuElMounted === '1') return true;
           const tr = this.querySelector('[data-slot="trigger"]');
           const ps = this.querySelector('[data-slot="positioner"]');
           const pn = this.querySelector('[data-slot="panel"]');
-          if (!tr || !pn) return;
+          if (!tr || !pn) return false;
+          this.dataset.kikuElMounted = '1';
           this._tr = tr; this._ps = ps || pn; this._pn = pn;
           tr.setAttribute('aria-haspopup', 'true');
           tr.setAttribute('aria-controls', eid(pn, 'kiku-pop-panel'));
@@ -1443,25 +1617,31 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this.on(tr, 'click', () => this.toggle());
           this.on(document, 'keydown', (e) => { if (e.key === 'Escape' && pn.hasAttribute('data-open')) this.close(true); });
           this.on(document, 'click', (e) => { if (pn.hasAttribute('data-open') && !this.contains(e.target)) this.close(false); });
+          return true;
         }
-        open() { this._ps.setAttribute('data-open', ''); this._pn.setAttribute('data-open', ''); this._tr.setAttribute('aria-expanded', 'true'); this._tr.setAttribute('data-popup-open', ''); clampPos(this._ps, this._pn); emit(this, { role: 'popover', open: true }); }
-        close(rf) { this._ps.removeAttribute('data-open'); this._pn.removeAttribute('data-open'); this._tr.setAttribute('aria-expanded', 'false'); this._tr.removeAttribute('data-popup-open'); if (rf) this._tr.focus(); emit(this, { role: 'popover', open: false }); }
+        open() { if (!this._pn || !this._tr) return; this._ps.setAttribute('data-open', ''); this._pn.setAttribute('data-open', ''); this._tr.setAttribute('aria-expanded', 'true'); this._tr.setAttribute('data-popup-open', ''); clampPos(this._ps, this._pn); emit(this, { role: 'popover', open: true }); }
+        close(rf) { if (!this._pn || !this._tr) return; this._ps.removeAttribute('data-open'); this._pn.removeAttribute('data-open'); this._tr.setAttribute('aria-expanded', 'false'); this._tr.removeAttribute('data-popup-open'); if (rf) this._tr.focus(); emit(this, { role: 'popover', open: false }); }
         toggle() { if (this._pn?.hasAttribute('data-open')) this.close(false); else this.open(); }
       });
     }
     if (!customElements.get('kiku-tabs')) {
       customElements.define('kiku-tabs', class extends Base {
+        constructor() { super(); this._tabs = []; }
         connectedCallback() {
-          if (this.dataset.kikuElMounted) return;
-          this.dataset.kikuElMounted = '1';
           this.setAttribute('data-kiku-primitive', 'tabs');
           this.setAttribute('data-role', 'tabs');
-          const list = this.querySelector('[data-slot="list"], [role="tablist"]');
-          if (!list) return;
+          this._wait(() => this._mount());
+        }
+        _mount() {
+          if (this.dataset.kikuElMounted === '1') return true;
+          const list = Array.from(this.querySelectorAll('[data-slot="list"]')).find((el) => el.closest('kiku-tabs') === this)
+            || Array.from(this.querySelectorAll('[role="tablist"]')).find((el) => el.closest('kiku-tabs') === this);
+          if (!list) return false;
+          this.dataset.kikuElMounted = '1';
           list.setAttribute('role', 'tablist');
           addCls(list, ['k-tablist']);
-          this._tabs = Array.from(list.querySelectorAll('[data-slot="tab"], [role="tab"]'));
-          const panels = Array.from(this.querySelectorAll('[data-slot="panel"], [role="tabpanel"]'));
+          this._tabs = Array.from(list.querySelectorAll('[data-slot="tab"], [role="tab"]')).filter((el) => el.closest('kiku-tabs') === this);
+          const panels = Array.from(this.querySelectorAll('[data-slot="panel"], [role="tabpanel"]')).filter((el) => el.closest('kiku-tabs') === this);
           this._tabs.forEach((tab, idx) => {
             const p = panels[idx];
             const tid = eid(tab, 'kiku-tab-' + idx);
@@ -1484,8 +1664,10 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
             });
           });
           const sel = this._tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true' || t.hasAttribute('data-selected'));
-          const def = Number(this.getAttribute('default-index') || '0');
-          if (this._tabs.length) this.selectTab(sel >= 0 ? sel : Math.min(Math.max(0, def || 0), this._tabs.length - 1), false);
+          const def = Number(this.getAttribute('default-index') ?? '0');
+          const initIdx = sel >= 0 ? sel : (Number.isFinite(def) ? Math.max(0, Math.trunc(def)) : 0);
+          if (this._tabs.length) this.selectTab(Math.min(initIdx, this._tabs.length - 1), false);
+          return true;
         }
         selectTab(idx, rf) {
           this._tabs.forEach((t, i) => {
@@ -1503,15 +1685,19 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
     }
     if (!customElements.get('kiku-menu')) {
       customElements.define('kiku-menu', class extends Base {
+        constructor() { super(); this._tr = null; this._pn = null; this._items = []; this._idx = 0; }
         connectedCallback() {
-          if (this.dataset.kikuElMounted) return;
-          this.dataset.kikuElMounted = '1';
           this.setAttribute('data-kiku-primitive', 'menu');
           this.setAttribute('data-role', 'menu');
+          this._wait(() => this._mount());
+        }
+        _mount() {
+          if (this.dataset.kikuElMounted === '1') return true;
           const tr = this.querySelector('[data-slot="trigger"]');
           const pn = this.querySelector('[data-slot="panel"]');
-          if (!tr || !pn) return;
-          this._tr = tr; this._pn = pn; this._idx = 0;
+          if (!tr || !pn) return false;
+          this.dataset.kikuElMounted = '1';
+          this._tr = tr; this._pn = pn;
           tr.setAttribute('aria-haspopup', 'menu');
           tr.setAttribute('aria-controls', eid(pn, 'kiku-menu-panel'));
           if (!tr.hasAttribute('aria-expanded')) tr.setAttribute('aria-expanded', 'false');
@@ -1526,24 +1712,33 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
             if (e.key === 'Escape') { e.preventDefault(); this.close(true); }
             else if (e.key === 'ArrowDown' && this._items.length) { e.preventDefault(); this._hi((this._idx + 1) % this._items.length); }
             else if (e.key === 'ArrowUp' && this._items.length) { e.preventDefault(); this._hi((this._idx - 1 + this._items.length) % this._items.length); }
+            else if (e.key === 'Home' && this._items.length) { e.preventDefault(); this._hi(0); }
+            else if (e.key === 'End' && this._items.length) { e.preventDefault(); this._hi(this._items.length - 1); }
           });
           this.on(document, 'click', (e) => { if (pn.hasAttribute('data-open') && !this.contains(e.target)) this.close(false); });
+          return true;
         }
         _hi(idx) { this._items.forEach((it, i) => { if (i === idx) { it.setAttribute('data-highlighted', ''); it.focus(); } else it.removeAttribute('data-highlighted'); }); this._idx = idx; }
-        open() { this._pn.setAttribute('data-open', ''); this._tr.setAttribute('aria-expanded', 'true'); clampPos(this._pn, this._pn); if (this._items.length) this._hi(0); emit(this, { role: 'menu', open: true }); }
-        close(rf) { this._pn.removeAttribute('data-open'); this._tr.setAttribute('aria-expanded', 'false'); this._items.forEach((it) => it.removeAttribute('data-highlighted')); if (rf) this._tr.focus(); emit(this, { role: 'menu', open: false }); }
+        open() { if (!this._pn || !this._tr) return; this._pn.setAttribute('data-open', ''); this._tr.setAttribute('aria-expanded', 'true'); clampPos(this._pn, this._pn); if (this._items.length) this._hi(0); emit(this, { role: 'menu', open: true }); }
+        close(rf) { if (!this._pn || !this._tr) return; this._pn.removeAttribute('data-open'); this._tr.setAttribute('aria-expanded', 'false'); this._items.forEach((it) => it.removeAttribute('data-highlighted')); if (rf) this._tr.focus(); emit(this, { role: 'menu', open: false }); }
         toggle() { if (this._pn?.hasAttribute('data-open')) this.close(true); else this.open(); }
       });
     }
     if (!customElements.get('kiku-accordion')) {
       customElements.define('kiku-accordion', class extends Base {
+        constructor() { super(); this._trigs = []; }
         connectedCallback() {
-          if (this.dataset.kikuElMounted) return;
-          this.dataset.kikuElMounted = '1';
           this.setAttribute('data-kiku-primitive', 'accordion');
           this.setAttribute('data-role', 'accordion');
-          this._trigs = Array.from(this.querySelectorAll('[data-slot="trigger"]'));
-          const panels = Array.from(this.querySelectorAll('[data-slot="panel"]'));
+          this._wait(() => this._mount());
+        }
+        _mount() {
+          if (this.dataset.kikuElMounted === '1') return true;
+          const trigs = Array.from(this.querySelectorAll('[data-slot="trigger"]')).filter((el) => el.closest('kiku-accordion') === this);
+          if (!trigs.length) return false;
+          this.dataset.kikuElMounted = '1';
+          this._trigs = trigs;
+          const panels = Array.from(this.querySelectorAll('[data-slot="panel"]')).filter((el) => el.closest('kiku-accordion') === this);
           const openAttr = this.getAttribute('open-index');
           const openIdx = openAttr !== null ? Number(openAttr) : -1;
           this._trigs.forEach((tr, idx) => {
@@ -1568,6 +1763,7 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
               else if (e.key === 'End') { e.preventDefault(); this._trigs[this._trigs.length - 1]?.focus(); }
             });
           });
+          return true;
         }
         toggleItem(idx) {
           const tr = this._trigs[idx];
@@ -1582,16 +1778,20 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
     }
     if (!customElements.get('kiku-toast')) {
       customElements.define('kiku-toast', class extends Base {
+        constructor() { super(); this._it = null; }
         connectedCallback() {
-          if (this.dataset.kikuElMounted) return;
-          this.dataset.kikuElMounted = '1';
           this.setAttribute('data-kiku-primitive', 'toast');
           this.setAttribute('data-role', 'toast');
+          this._wait(() => this._mount());
+        }
+        _mount() {
+          if (this.dataset.kikuElMounted === '1') return true;
           const vp = this.querySelector('[data-slot="viewport"]');
           const it = this.querySelector('[data-slot="item"]');
           const cl = this.querySelector('[data-slot="close"]');
           if (vp) addCls(vp, ['k-toast-viewport', 'layer-toast']);
-          if (!it) return;
+          if (!it) return false;
+          this.dataset.kikuElMounted = '1';
           this._it = it;
           eid(it, 'kiku-toast-item');
           it.setAttribute('role', 'status');
@@ -1604,6 +1804,7 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
             this.on(cl, 'click', () => this.close());
           }
           this.on(this, 'keydown', (e) => { if (e.key === 'Escape' && it.hasAttribute('data-open')) this.close(); });
+          return true;
         }
         open() { if (this._it) { this._it.setAttribute('data-open', ''); this._it.removeAttribute('hidden'); emit(this, { role: 'toast', open: true }); } }
         close() { if (this._it) { this._it.removeAttribute('data-open'); this._it.setAttribute('hidden', ''); emit(this, { role: 'toast', open: false }); } }
@@ -1611,42 +1812,67 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
     }
     if (!customElements.get('kiku-switch')) {
       customElements.define('kiku-switch', class extends Base {
+        constructor() { super(); this._ctrl = null; this._auto = null; }
         connectedCallback() {
-          if (this.dataset.kikuElMounted) return;
-          this.dataset.kikuElMounted = '1';
+          if (this.dataset.kikuElMounted === '1') return;
           this.setAttribute('data-kiku-primitive', 'switch');
           this.setAttribute('data-role', 'switch');
-          let ctrl = this.querySelector('[data-slot="control"], [role="switch"]');
-          if (!ctrl) {
-            ctrl = document.createElement('button');
-            ctrl.setAttribute('type', 'button');
-            ctrl.setAttribute('data-slot', 'control');
-            const lbl = this.getAttribute('aria-label') || this.textContent.trim();
-            if (lbl) ctrl.setAttribute('aria-label', lbl);
-            this.textContent = '';
-            this.appendChild(ctrl);
-          } else {
-            if (ctrl.tagName === 'BUTTON' && !ctrl.hasAttribute('type')) ctrl.setAttribute('type', 'button');
-            if (!ctrl.hasAttribute('data-slot')) ctrl.setAttribute('data-slot', 'control');
-            if (!ctrl.hasAttribute('aria-label') && this.hasAttribute('aria-label')) ctrl.setAttribute('aria-label', this.getAttribute('aria-label'));
-          }
-          if (!ctrl.querySelector('[data-slot="thumb"]')) {
-            const th = document.createElement('span');
-            th.setAttribute('data-slot', 'thumb');
-            th.setAttribute('aria-hidden', 'true');
-            addCls(th, ['k-switch-thumb']);
-            ctrl.appendChild(th);
-          }
-          this._ctrl = ctrl;
-          eid(ctrl, 'kiku-switch');
-          ctrl.setAttribute('role', 'switch');
-          addCls(ctrl, ['k-switch']);
-          if (this.hasAttribute('disabled')) { ctrl.setAttribute('disabled', ''); ctrl.setAttribute('aria-disabled', 'true'); }
-          this.setChecked(this.hasAttribute('checked') || ctrl.getAttribute('aria-checked') === 'true' || ctrl.hasAttribute('data-checked'), false);
-          this.on(ctrl, 'click', () => this.toggle());
-          if (ctrl.tagName !== 'BUTTON') {
-            if (!ctrl.hasAttribute('tabindex')) ctrl.setAttribute('tabindex', '0');
-            this.on(ctrl, 'keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); this.toggle(); } });
+          const findAuthor = () => Array.from(this.querySelectorAll('[data-slot="control"], [role="switch"]')).find((el) => el !== this._auto) || null;
+          const mountCtrl = (allowSynth) => {
+            let ctrl = findAuthor();
+            if (!ctrl) {
+              if (!allowSynth) return false;
+              ctrl = document.createElement('button');
+              ctrl.setAttribute('type', 'button');
+              ctrl.setAttribute('data-slot', 'control');
+              const lbl = this.getAttribute('aria-label') ?? this.textContent.trim();
+              if (lbl) ctrl.setAttribute('aria-label', lbl);
+              this.textContent = '';
+              this.appendChild(ctrl);
+              this._auto = ctrl;
+            } else {
+              if (this._auto && this._auto.parentNode === this) { this._auto.remove(); this._auto = null; }
+              if (ctrl.tagName === 'BUTTON' && !ctrl.hasAttribute('type')) ctrl.setAttribute('type', 'button');
+              if (!ctrl.hasAttribute('data-slot')) ctrl.setAttribute('data-slot', 'control');
+              if (!ctrl.hasAttribute('aria-label') && this.hasAttribute('aria-label')) ctrl.setAttribute('aria-label', this.getAttribute('aria-label'));
+            }
+            if (!ctrl.querySelector('[data-slot="thumb"]')) {
+              const th = document.createElement('span');
+              th.setAttribute('data-slot', 'thumb');
+              th.setAttribute('aria-hidden', 'true');
+              addCls(th, ['k-switch-thumb']);
+              ctrl.appendChild(th);
+            }
+            for (const f of this._offs) f();
+            this._offs = [];
+            this.dataset.kikuElMounted = '1';
+            this._ctrl = ctrl;
+            eid(ctrl, 'kiku-switch');
+            ctrl.setAttribute('role', 'switch');
+            addCls(ctrl, ['k-switch']);
+            if (this.hasAttribute('disabled')) { ctrl.setAttribute('disabled', ''); ctrl.setAttribute('aria-disabled', 'true'); }
+            this.setChecked(this.hasAttribute('checked') || ctrl.getAttribute('aria-checked') === 'true' || ctrl.hasAttribute('data-checked'), false);
+            this.on(ctrl, 'click', () => this.toggle());
+            if (ctrl.tagName !== 'BUTTON') {
+              if (!ctrl.hasAttribute('tabindex')) ctrl.setAttribute('tabindex', '0');
+              this.on(ctrl, 'keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); this.toggle(); } });
+            }
+            return true;
+          };
+          const loading = document.readyState === 'loading';
+          if (!mountCtrl(!loading)) {
+            this._wait(() => mountCtrl(false));
+            if (loading) {
+              const onReady = () => { if (this.isConnected && this.dataset.kikuElMounted !== '1') { this._stopObs(); mountCtrl(true); } };
+              document.addEventListener('DOMContentLoaded', onReady, { once: true });
+              this._offs.push(() => document.removeEventListener('DOMContentLoaded', onReady));
+            }
+          } else if (this._auto && typeof MutationObserver === 'function') {
+            const obs = new MutationObserver(() => {
+              if (findAuthor()) { obs.disconnect(); this._obs = null; mountCtrl(false); }
+            });
+            this._obs = obs;
+            obs.observe(this, { childList: true });
           }
         }
         setChecked(next, notify = true) {
@@ -1664,14 +1890,18 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
     }
     if (!customElements.get('kiku-tooltip')) {
       customElements.define('kiku-tooltip', class extends Base {
+        constructor() { super(); this._anc = null; this._pn = null; }
         connectedCallback() {
-          if (this.dataset.kikuElMounted) return;
-          this.dataset.kikuElMounted = '1';
           this.setAttribute('data-kiku-primitive', 'tooltip');
           this.setAttribute('data-role', 'tooltip');
+          this._wait(() => this._mount());
+        }
+        _mount() {
+          if (this.dataset.kikuElMounted === '1') return true;
           const anc = this.querySelector('[data-slot="anchor"]');
           const pn = this.querySelector('[data-slot="panel"]');
-          if (!anc || !pn) return;
+          if (!anc || !pn) return false;
+          this.dataset.kikuElMounted = '1';
           this._anc = anc; this._pn = pn;
           const pid = eid(pn, 'kiku-tooltip-panel');
           pn.setAttribute('role', 'tooltip');
@@ -1683,6 +1913,7 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this.on(anc, 'mouseleave', () => this.close());
           this.on(anc, 'blur', () => this.close());
           this.on(anc, 'keydown', (e) => { if (e.key === 'Escape') this.close(); });
+          return true;
         }
         open() {
           if (!this._anc || !this._pn) return;
@@ -1698,23 +1929,28 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
         close() {
           if (!this._pn) return;
           this._pn.removeAttribute('data-open');
+          clearPos(this._pn);
           emit(this, { role: 'tooltip', open: false });
         }
       });
     }
     if (!customElements.get('kiku-drawer')) {
       customElements.define('kiku-drawer', class extends Base {
+        constructor() { super(); this._tr = null; this._bd = null; this._pn = null; }
         connectedCallback() {
-          if (this.dataset.kikuElMounted) return;
-          this.dataset.kikuElMounted = '1';
           this.setAttribute('data-kiku-primitive', 'drawer');
           this.setAttribute('data-role', 'dialog');
+          this._wait(() => this._mount());
+        }
+        _mount() {
+          if (this.dataset.kikuElMounted === '1') return true;
           const tr = this.querySelector('[data-slot="trigger"]');
           const bd = this.querySelector('[data-slot="backdrop"]');
           const pn = this.querySelector('[data-slot="panel"]');
           const tl = this.querySelector('[data-slot="title"]');
           const cl = this.querySelector('[data-slot="close"]');
-          if (!tr || !pn) return;
+          if (!tr || !pn) return false;
+          this.dataset.kikuElMounted = '1';
           this._tr = tr; this._bd = bd; this._pn = pn;
           const pid = eid(pn, 'kiku-drawer-panel');
           tr.setAttribute('aria-haspopup', 'dialog');
@@ -1738,31 +1974,37 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this.on(pn, 'keydown', (e) => {
             if (e.key === 'Escape') { e.stopPropagation(); this.close(); return; }
             if (e.key === 'Tab') {
-              const items = Array.from(pn.querySelectorAll(FOCUSABLE));
+              const items = visFocusables(pn);
               if (!items.length) { e.preventDefault(); pn.focus(); return; }
-              if (e.shiftKey && document.activeElement === items[0]) { e.preventDefault(); items[items.length - 1].focus(); }
-              else if (!e.shiftKey && document.activeElement === items[items.length - 1]) { e.preventDefault(); items[0].focus(); }
+              const active = document.activeElement;
+              if (e.shiftKey && (active === items[0] || active === pn || !pn.contains(active))) { e.preventDefault(); items[items.length - 1].focus(); }
+              else if (!e.shiftKey && (active === items[items.length - 1] || !pn.contains(active))) { e.preventDefault(); items[0].focus(); }
             }
           });
+          return true;
         }
-        open() { if (this._bd) this._bd.setAttribute('data-open', ''); this._pn.setAttribute('data-open', ''); this._tr.setAttribute('aria-expanded', 'true'); (this._pn.querySelector(FOCUSABLE) || this._pn).focus(); emit(this, { role: 'drawer', open: true }); }
-        close() { if (this._bd) this._bd.removeAttribute('data-open'); this._pn.removeAttribute('data-open'); this._tr.setAttribute('aria-expanded', 'false'); this._tr.focus(); emit(this, { role: 'drawer', open: false }); }
+        open() { if (!this._pn || !this._tr) return; if (this._bd) this._bd.setAttribute('data-open', ''); this._pn.setAttribute('data-open', ''); this._tr.setAttribute('aria-expanded', 'true'); (visFocusables(this._pn)[0] || this._pn).focus(); emit(this, { role: 'drawer', open: true }); }
+        close() { if (!this._pn || !this._tr) return; if (this._bd) this._bd.removeAttribute('data-open'); this._pn.removeAttribute('data-open'); this._tr.setAttribute('aria-expanded', 'false'); this._tr.focus(); emit(this, { role: 'drawer', open: false }); }
         toggle() { if (this._pn?.hasAttribute('data-open')) this.close(); else this.open(); }
       });
     }
     if (!customElements.get('kiku-select')) {
       customElements.define('kiku-select', class extends Base {
-        get value() { return this.getAttribute('data-value') || this.getAttribute('value') || ''; }
+        constructor() { super(); this._tr = null; this._pn = null; this._opts = []; this._idx = 0; }
+        get value() { return this.getAttribute('data-value') ?? this.getAttribute('value') ?? ''; }
         set value(next) { this.selectValue(next, false); }
         connectedCallback() {
-          if (this.dataset.kikuElMounted) return;
-          this.dataset.kikuElMounted = '1';
           this.setAttribute('data-kiku-primitive', 'select');
           this.setAttribute('data-role', 'select');
+          this._wait(() => this._mount());
+        }
+        _mount() {
+          if (this.dataset.kikuElMounted === '1') return true;
           const tr = this.querySelector('[data-slot="trigger"]');
           const pn = this.querySelector('[data-slot="panel"]');
-          if (!tr || !pn) return;
-          this._tr = tr; this._pn = pn; this._idx = 0;
+          if (!tr || !pn) return false;
+          this.dataset.kikuElMounted = '1';
+          this._tr = tr; this._pn = pn;
           const pid = eid(pn, 'kiku-select-panel');
           tr.setAttribute('aria-haspopup', 'listbox');
           tr.setAttribute('aria-controls', pid);
@@ -1795,6 +2037,7 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
             else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.selectIndex(this._idx, true); }
           });
           this.on(document, 'click', (e) => { if (pn.hasAttribute('data-open') && !this.contains(e.target)) this.close(false); });
+          return true;
         }
         hi(i) {
           this._idx = i;
@@ -1808,7 +2051,7 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
         selectIndex(idx, notify) {
           const ch = this._opts[idx];
           if (!ch || !this._tr) return;
-          const val = ch.getAttribute('data-value') || (ch.textContent || '').trim();
+          const val = ch.getAttribute('data-value') ?? (ch.textContent || '').trim();
           const lbl = (ch.textContent || '').trim();
           this._idx = idx;
           this._opts.forEach((o, i) => {
@@ -1847,6 +2090,8 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
         close(rf) {
           if (!this._pn || !this._tr) return;
           this._pn.removeAttribute('data-open');
+          clearPos(this._pn);
+          this._opts.forEach((o) => o.removeAttribute('data-highlighted'));
           this._tr.setAttribute('aria-expanded', 'false');
           this._tr.removeAttribute('data-popup-open');
           if (rf) this._tr.focus();
@@ -1858,12 +2103,16 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
 
     if (!customElements.get('kiku-combobox')) {
       customElements.define('kiku-combobox', class extends Base {
+        constructor() { super(); this._m = false; this._inp = null; this._pn = null; this._em = null; this._opts = []; this._idx = -1; this._dc = null; }
         connectedCallback() {
-          if (this._m) return;
+          this._wait(() => this._mount());
+        }
+        _mount() {
+          if (this._m) return true;
           const inp = this.querySelector('[data-slot="input"]') || this.querySelector('input');
           const pn = this.querySelector('[data-slot="panel"]');
-          if (!inp || !pn) return;
-          this._m = true; this._inp = inp; this._pn = pn;
+          if (!inp || !pn) return false;
+          this._m = true; this.dataset.kikuElMounted = '1'; this._inp = inp; this._pn = pn;
           this._em = pn.querySelector('[data-slot="empty"]');
           this._opts = Array.from(pn.querySelectorAll('[data-slot="option"], [data-slot="item"], [role="option"]'));
           this._idx = -1;
@@ -1884,7 +2133,7 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
             if (o.tagName === 'BUTTON' && !o.hasAttribute('type')) o.setAttribute('type', 'button');
             o.setAttribute('role', 'option'); o.setAttribute('data-slot', 'option');
             addCls(o, ['k-combobox-option']);
-            const ov = o.getAttribute('data-value') || (o.textContent || '').trim();
+            const ov = o.getAttribute('data-value') ?? (o.textContent || '').trim();
             const act = initV !== null ? ov === initV : o.getAttribute('aria-selected') === 'true';
             o.setAttribute('aria-selected', act ? 'true' : 'false');
             if (act) { o.setAttribute('data-selected', ''); inp.value = (o.textContent || '').trim(); }
@@ -1898,8 +2147,10 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
               e.preventDefault();
               if (!pn.hasAttribute('data-open')) this.open();
               else if (vis.length) this.hi((this._idx + 1) % vis.length);
-            } else if (e.key === 'ArrowUp' && vis.length) {
-              e.preventDefault(); this.hi((this._idx - 1 + vis.length) % vis.length);
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              if (!pn.hasAttribute('data-open')) this.open();
+              else if (vis.length) this.hi((this._idx - 1 + vis.length) % vis.length);
             } else if (e.key === 'Enter' && pn.hasAttribute('data-open') && this._idx >= 0 && vis[this._idx]) {
               e.preventDefault(); this.choose(vis[this._idx], true);
             } else if (e.key === 'Escape' && pn.hasAttribute('data-open')) {
@@ -1909,8 +2160,9 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this._dc = (e) => { if (pn.hasAttribute('data-open') && !this.contains(e.target)) this.close(false); };
           document.addEventListener('click', this._dc);
           if (this.hasAttribute('open')) this.open();
+          return true;
         }
-        disconnectedCallback() { if (this._dc) document.removeEventListener('click', this._dc); }
+        disconnectedCallback() { this._stopObs(); if (this._dc) document.removeEventListener('click', this._dc); }
         vis() { return this._opts.filter((o) => !o.hasAttribute('hidden')); }
         hi(i) {
           const vis = this.vis();
@@ -1930,7 +2182,7 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
         }
         choose(opt, notify) {
           if (!this._inp) return;
-          const val = opt.getAttribute('data-value') || (opt.textContent || '').trim();
+          const val = opt.getAttribute('data-value') ?? (opt.textContent || '').trim();
           const lbl = (opt.textContent || '').trim();
           this._opts.forEach((o) => {
             const act = o === opt;
@@ -1963,6 +2215,8 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
         close(rf) {
           if (!this._pn || !this._inp) return;
           this._pn.removeAttribute('data-open');
+          clearPos(this._pn);
+          this._opts.forEach((o) => o.removeAttribute('data-highlighted'));
           this._inp.setAttribute('aria-expanded', 'false');
           this._inp.removeAttribute('aria-activedescendant');
           this._idx = -1;
@@ -1974,12 +2228,16 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
 
     if (!customElements.get('kiku-alert-dialog')) {
       customElements.define('kiku-alert-dialog', class extends Base {
+        constructor() { super(); this._m = false; this._tr = null; this._pn = null; this._bd = null; this._cn = null; this._dk = null; }
         connectedCallback() {
-          if (this._m) return;
+          this._wait(() => this._mount());
+        }
+        _mount() {
+          if (this._m) return true;
           const tr = this.querySelector('[data-slot="trigger"]');
           const pn = this.querySelector('[data-slot="panel"]');
-          if (!tr || !pn) return;
-          this._m = true; this._tr = tr; this._pn = pn;
+          if (!tr || !pn) return false;
+          this._m = true; this.dataset.kikuElMounted = '1'; this._tr = tr; this._pn = pn;
           this._bd = this.querySelector('[data-slot="backdrop"]');
           this._cn = this.querySelector('[data-slot="cancel"]') || this.querySelector('[data-slot="close"]');
           const cf = this.querySelector('[data-slot="confirm"]');
@@ -2008,22 +2266,24 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           pn.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') { e.stopPropagation(); this.close(false); return; }
             if (e.key === 'Tab') {
-              const items = Array.from(pn.querySelectorAll(FOCUSABLE));
+              const items = visFocusables(pn);
               if (!items.length) { e.preventDefault(); pn.focus(); return; }
               const f = items[0], l = items[items.length - 1];
-              if (e.shiftKey && document.activeElement === f) { e.preventDefault(); l.focus(); }
-              else if (!e.shiftKey && document.activeElement === l) { e.preventDefault(); f.focus(); }
+              const active = document.activeElement;
+              if (e.shiftKey && (active === f || active === pn || !pn.contains(active))) { e.preventDefault(); l.focus(); }
+              else if (!e.shiftKey && (active === l || !pn.contains(active))) { e.preventDefault(); f.focus(); }
             }
           });
           if (this.hasAttribute('open')) this.open();
+          return true;
         }
-        disconnectedCallback() { if (this._dk) document.removeEventListener('keydown', this._dk); }
+        disconnectedCallback() { this._stopObs(); if (this._dk) document.removeEventListener('keydown', this._dk); }
         open() {
           if (!this._pn || !this._tr) return;
           if (this._bd) this._bd.setAttribute('data-open', '');
           this._pn.setAttribute('data-open', '');
           this._tr.setAttribute('aria-expanded', 'true');
-          (this._cn || this._pn.querySelector(FOCUSABLE) || this._pn).focus();
+          (this._cn || visFocusables(this._pn)[0] || this._pn).focus();
           emit(this, { role: 'alert-dialog', open: true });
         }
         close(confirmed = false) {
