@@ -575,6 +575,128 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(cleanReport.violations.filter((v) => v.code === "HEADING_HIERARCHY_BROKEN")).toEqual([]);
   });
 
+  test("detects MISSING_ACCESSIBLE_NAME and BROKEN_ARIA_REFERENCE with zero false positives on accessible controls", async () => {
+    const svgImg = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#2563eb"/></svg>')}`;
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Wave 4 Name Audit</title><style>
+      body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }
+      button, a, input, select { min-height: 36px; margin: 8px; }
+    </style></head><body>
+      <main>
+        <h1>A11y Name Audit</h1>
+        <button id="icon-only-btn" type="button"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6"/></svg></button>
+        <div id="unnamed-switch" role="switch" tabindex="0" aria-checked="false" style="width: 44px; height: 28px; border: 1px solid #333;"></div>
+        <div id="unnamed-slider" role="slider" tabindex="0" aria-valuenow="50" style="width: 120px; height: 24px; border: 1px solid #333;"></div>
+        <span id="empty-ref-label"></span>
+        <button id="empty-lby-btn" type="button" aria-labelledby="empty-ref-label">Save</button>
+        <input id="empty-lby-input" type="text" aria-labelledby="empty-ref-label" aria-label="Fallback ignored" />
+        <a id="empty-link" href="#settings"><svg width="16" height="16" aria-hidden="true"><rect width="12" height="12"/></svg></a>
+        <input id="placeholder-only-input" type="email" placeholder="you@example.com" />
+        <label><select id="unlabeled-select"><option>US</option><option>JP</option></select></label>
+        <label for="hidden-lbl-input" style="display: none;">Hidden Label</label>
+        <input id="hidden-lbl-input" type="text" />
+        <img id="no-alt-img" src="${svgImg}" width="40" height="40" />
+      </main>
+    </body></html>`;
+
+    const nameReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=wave4-name-broken`,
+      viewports: ["1280x800"],
+    });
+    const nameFindings = nameReport.violations.filter((v) => v.code === "MISSING_ACCESSIBLE_NAME");
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-control" && v.target.selector.includes("icon-only-btn"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-control" && v.target.selector.includes("unnamed-switch"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("unnamed-slider"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-control" && v.target.selector.includes("empty-lby-btn"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("empty-lby-input"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-control" && v.target.selector.includes("empty-link"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("placeholder-only-input"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("unlabeled-select"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("hidden-lbl-input"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "missing-img-alt" && v.target.selector.includes("no-alt-img"))).toBe(true);
+
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Wave 4 Ref Audit</title><style>
+      body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }
+      button, input { min-height: 36px; margin: 8px; }
+    </style></head><body>
+      <main>
+        <h1>A11y Ref Audit</h1>
+        <section id="dangling-labelledby" aria-labelledby="missing-heading-id"><p>Body text.</p></section>
+        <input id="dangling-describedby" type="text" aria-label="Coupon" aria-describedby="missing-help-id" />
+        <label id="orphan-label" for="missing-input-id">Orphan label</label>
+        <label id="padded-for-label" for=" padded-id ">Padded label</label>
+        <input id="padded-id" type="text" aria-label="Padded ok" />
+        <button id="expanded-dangling-ctrl" type="button" aria-expanded="true" aria-controls="missing-panel-id">Menu</button>
+        <button id="selected-tab-dangling" type="button" role="tab" aria-selected="true" aria-controls="missing-tab-panel">Tab 1</button>
+        <span id="dup-hint">Hint A</span>
+        <span id="dup-hint">Hint B</span>
+        <input id="dup-ref-input" type="text" aria-label="Username" aria-describedby="dup-hint" />
+      </main>
+    </body></html>`;
+
+    const refReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=wave4-ref-broken`,
+      viewports: ["1280x800"],
+    });
+    const refFindings = refReport.violations.filter((v) => v.code === "BROKEN_ARIA_REFERENCE");
+    expect(refFindings.some((v) => v.measured["reason"] === "dangling-reference" && v.measured["attribute"] === "aria-labelledby" && v.measured["referencedId"] === "missing-heading-id")).toBe(true);
+    expect(refFindings.some((v) => v.measured["reason"] === "dangling-reference" && v.measured["attribute"] === "aria-describedby" && v.measured["referencedId"] === "missing-help-id")).toBe(true);
+    expect(refFindings.some((v) => v.measured["reason"] === "dangling-reference" && v.measured["attribute"] === "for" && v.measured["referencedId"] === "missing-input-id")).toBe(true);
+    expect(refFindings.some((v) => v.measured["reason"] === "dangling-reference" && v.measured["attribute"] === "for" && v.measured["referencedId"] === " padded-id ")).toBe(true);
+    expect(refFindings.some((v) => v.measured["reason"] === "dangling-reference" && v.measured["attribute"] === "aria-controls" && v.measured["referencedId"] === "missing-panel-id")).toBe(true);
+    expect(refFindings.some((v) => v.measured["reason"] === "dangling-reference" && v.measured["attribute"] === "aria-controls" && v.measured["referencedId"] === "missing-tab-panel")).toBe(true);
+    expect(refFindings.some((v) => v.measured["reason"] === "duplicate-id" && v.measured["referencedId"] === "dup-hint" && v.measured["matchCount"] === 2)).toBe(true);
+
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Wave 4 Clean A11y</title><style>
+      body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }
+      .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+      button, a, input, select { min-height: 36px; margin: 8px; }
+    </style></head><body>
+      <main>
+        <h1 id="page-title">Clean A11y</h1>
+        <section aria-labelledby="page-title">
+          <button type="button" aria-label="Close"><svg width="16" height="16" aria-hidden="true"><path d="M2 2 L14 14"/></svg></button>
+          <button type="button"><svg width="16" height="16" aria-hidden="true"></svg><span class="sr-only">Settings</span></button>
+          <button type="button"><svg width="16" height="16"><title>Search</title><circle cx="8" cy="8" r="6"/></svg></button>
+          <img id="direct-brand-img" src="${svgImg}" alt="Acme Brand" width="40" height="40" />
+          <a href="#brand" aria-labelledby="direct-brand-img"><svg width="16" height="16" aria-hidden="true"></svg></a>
+          <a href="#home"><img src="${svgImg}" alt="Home logo" width="40" height="40" /></a>
+          <label for="ok-email">Email</label>
+          <input id="ok-email" type="email" aria-describedby="email-hint" />
+          <p id="email-hint">We never share your email.</p>
+          <label><input type="checkbox" /> Remember me</label>
+          <input type="submit" />
+          <input type="reset" />
+          <input type="button" value="Apply" role="button" />
+          <form id="clobber-form"><input type="hidden" name="id" value="123" /><p>Form content</p></form>
+          <div aria-labelledby="clobber-form"><p>References clobbered form id cleanly.</p></div>
+          <div style="display: contents; overflow: hidden;"><p>Text inside display:contents with overflow:hidden remains measurable.</p></div>
+          <img src="${svgImg}" alt="" width="40" height="40" />
+          <img src="${svgImg}" role="presentation" width="40" height="40" />
+          <button type="button" aria-expanded="false" aria-controls="lazy-unmounted-panel">Lazy Portal Trigger</button>
+          <button type="button" aria-expanded="true" aria-controls="mounted-panel">Open Panel</button>
+          <div id="mounted-panel"><p>Panel content</p></div>
+          <article style="height: 80px; overflow: auto; border: 1px solid #333; padding: 8px; margin-bottom: 12px;">
+            <p>Scrollable line one inside container.</p>
+            <p>Scrollable line two inside container.</p>
+            <p>Scrollable line three clipped below the scroll viewport.</p>
+            <p>Scrollable line four clipped below the scroll viewport.</p>
+          </article>
+          <p>Following paragraph right below scroll container must never false-positive as ELEMENT_OVERLAP.</p>
+          <div style="display: none;"><button type="button"></button><input type="text" /></div>
+          <div data-kiku-ignore><button type="button"></button><label for="ignored-id">Ignored</label></div>
+        </section>
+      </main>
+    </body></html>`;
+
+    const cleanReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=wave4-a11y-clean`,
+      viewports: ["1280x800"],
+    });
+    expect(cleanReport.violations.filter((v) => v.code === "MISSING_ACCESSIBLE_NAME")).toEqual([]);
+    expect(cleanReport.violations.filter((v) => v.code === "BROKEN_ARIA_REFERENCE")).toEqual([]);
+    expect(cleanReport.violations.filter((v) => v.code === "ELEMENT_OVERLAP")).toEqual([]);
+  });
+
   test("detects ANTI_HACK_REGRESSION when live DOM adds ignore attrs or drops manifest widgets", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "kiku-oracle-ah-"));
     try {

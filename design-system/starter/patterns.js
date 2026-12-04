@@ -984,3 +984,119 @@ for (const widget of document.querySelectorAll("[data-master-detail]")) {
     });
   }
 }
+
+for (const widget of document.querySelectorAll("[data-number-stepper]")) {
+  const input = widget.querySelector('input[type="number"]');
+  const dec = widget.querySelector("[data-step-dec]");
+  const inc = widget.querySelector("[data-step-inc]");
+  const status = widget.querySelector('[role="status"]');
+  if (!input || !dec || !inc) continue;
+  const parsedMin = Number(input.min);
+  const parsedMax = Number(input.max);
+  const min = input.min !== "" && Number.isFinite(parsedMin) ? parsedMin : 0;
+  const max = input.max !== "" && Number.isFinite(parsedMax) ? parsedMax : 100;
+  const rawStep = input.step && input.step !== "any" ? Number(input.step) : 1;
+  const step = Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 1;
+  const decimals = (String(step).split(".")[1] || "").length;
+  const unitSingular = widget.dataset.unitSingular || "item";
+  const unitPlural = widget.dataset.unitPlural || "items";
+  let syncing = false;
+  const sync = (next, announce = true, emit = false) => {
+    if (syncing) return;
+    syncing = true;
+    try {
+      const raw = Number.isFinite(next) ? next : Number(input.value);
+      const bounded = Math.min(max, Math.max(min, Number.isFinite(raw) ? raw : min));
+      const clamped = decimals > 0 ? Number(bounded.toFixed(decimals)) : bounded;
+      input.value = String(clamped);
+      const hitMin = clamped <= min;
+      const hitMax = clamped >= max;
+      if ((hitMin && document.activeElement === dec) || (hitMax && document.activeElement === inc)) {
+        input.focus();
+      }
+      dec.disabled = hitMin;
+      inc.disabled = hitMax;
+      if (announce && status) {
+        status.textContent = `${clamped} ${clamped === 1 ? unitSingular : unitPlural} selected`;
+      }
+      if (emit) input.dispatchEvent(new Event("change", { bubbles: true }));
+    } finally {
+      syncing = false;
+    }
+  };
+  dec.addEventListener("click", () => sync(Number(input.value) - step, true, true));
+  inc.addEventListener("click", () => sync(Number(input.value) + step, true, true));
+  input.addEventListener("change", () => sync(Number(input.value), true, false));
+  sync(Number(input.value), false, false);
+}
+
+for (const widget of document.querySelectorAll("[data-collapsible-sidebar]")) {
+  const toggle = widget.querySelector("button[aria-controls]");
+  if (!toggle) continue;
+  const panelId = (toggle.getAttribute("aria-controls") || "").trim().split(/\s+/)[0];
+  const panel = panelId ? document.getElementById(panelId) : null;
+  const status = widget.querySelector('[role="status"]');
+  if (panel) panel.hidden = toggle.getAttribute("aria-expanded") !== "true";
+  toggle.addEventListener("click", () => {
+    const expanded = toggle.getAttribute("aria-expanded") !== "true";
+    toggle.setAttribute("aria-expanded", String(expanded));
+    if (panel) panel.hidden = !expanded;
+    if (status) status.textContent = expanded ? "Sidebar expanded" : "Sidebar collapsed";
+  });
+}
+
+for (const widget of document.querySelectorAll("[data-undo-toast]")) {
+  const item = widget.querySelector("[data-undo-item]");
+  const archive = widget.querySelector("[data-undo-archive]");
+  const bar = widget.querySelector("[data-undo-bar]");
+  const restore = widget.querySelector("[data-undo-restore]");
+  const status = widget.querySelector('[role="status"]');
+  if (!item || !archive || !bar || !restore) continue;
+  archive.addEventListener("click", () => {
+    item.hidden = true;
+    bar.hidden = false;
+    restore.focus();
+    if (status) status.textContent = "Item archived.";
+  });
+  restore.addEventListener("click", () => {
+    bar.hidden = true;
+    item.hidden = false;
+    archive.focus();
+    if (status) status.textContent = "Archive undone.";
+  });
+}
+
+for (const widget of document.querySelectorAll("[data-reading-progress]")) {
+  const scroller = widget.querySelector("[data-reading-scroll]");
+  const bar = widget.querySelector("progress");
+  const output = widget.querySelector("output");
+  if (!scroller || !bar) continue;
+  if (!bar.hasAttribute("max")) bar.max = 100;
+  const update = () => {
+    const maxScroll = scroller.scrollHeight - scroller.clientHeight;
+    const pct = maxScroll > 0 ? Math.min(100, Math.max(0, Math.round((scroller.scrollTop / maxScroll) * 100))) : 0;
+    const barMax = Number.isFinite(bar.max) && bar.max > 0 ? bar.max : 100;
+    bar.value = Number(((pct / 100) * barMax).toFixed(2));
+    bar.textContent = `${pct}%`;
+    if (output) output.textContent = `${pct}%`;
+  };
+  scroller.addEventListener("scroll", update, { passive: true });
+  update();
+}
+
+for (const widget of document.querySelectorAll("[data-copy-code-block]")) {
+  const btn = widget.querySelector("[data-copy-code-btn]");
+  const src = widget.querySelector("[data-copy-code-src]");
+  const status = widget.querySelector('[role="status"]');
+  if (!btn || !src) continue;
+  btn.addEventListener("click", async () => {
+    const text = src.textContent ?? "";
+    if (status) status.textContent = "";
+    try {
+      await navigator.clipboard.writeText(text);
+      if (status) status.textContent = "Copied snippet";
+    } catch {
+      if (status) status.textContent = "Copy unavailable";
+    }
+  });
+}

@@ -59,9 +59,9 @@ async function withPage(options: BrowserContextOptions, run: (page: Page) => Pro
 
 describe("Kiku Reference compiled starter", () => {
   test("catalog matches the two layers of real markup and preserves token-only HTML/CSS", () => {
-    expect(catalog()).toHaveLength(80);
-    expect(catalog("zero-js")).toHaveLength(50);
-    expect(catalog("js-extension")).toHaveLength(30);
+    expect(catalog()).toHaveLength(100);
+    expect(catalog("zero-js")).toHaveLength(65);
+    expect(catalog("js-extension")).toHaveLength(35);
     const ids = catalog().map((entry) => entry.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const { id, snippet } of catalog()) {
@@ -319,7 +319,7 @@ describe("Kiku Reference compiled starter", () => {
       expect(await page.locator("html").getAttribute("data-theme")).toBe("dark");
     }), 15_000);
 
-  test("all 38 added patterns have passing contrast pairs in both themes", () => {
+  test("all 58 added patterns have passing contrast pairs in both themes", () => {
     const ids = [
       "native-select", "date-time-input", "color-swatch-picker", "star-rating", "meter-gauge", "split-button",
       "hover-card", "bottom-sheet", "tree-view", "timeline", "kpi-stat-card", "empty-state", "banner-strip", "bento-grid",
@@ -328,6 +328,10 @@ describe("Kiku Reference compiled starter", () => {
       "kbd-shortcut", "description-list", "diff-view", "status-dot", "sticky-action-bar", "aspect-media-card",
       "floating-label-input", "masonry-columns", "data-table-filter", "confirm-dialog", "date-range-presets",
       "password-toggle", "character-counter", "hotkey-help-dialog", "tree-keyboard", "master-detail-list",
+      "avatar-group", "pricing-card", "testimonial-card", "chat-bubble", "metric-sparkline", "notification-item",
+      "feature-comparison", "callout-checklist", "segmented-progress", "search-bar", "key-value-bar",
+      "sidebar-nav", "footer-links", "hero-banner", "file-attachment",
+      "number-stepper", "collapsible-sidebar", "undo-toast", "reading-progress", "copy-code-block",
     ];
     const rows = auditContrast();
     expect(new Set(rows.map((row) => JSON.stringify(row))).size).toBe(rows.length);
@@ -1051,6 +1055,93 @@ describe("Kiku Reference compiled starter", () => {
       expect(await review.getAttribute("aria-current")).toBe("true");
       expect(await heading.textContent()).toBe("Review");
       expect(await widget.locator('button[tabindex="0"]').count()).toBe(1);
+    }));
+
+  test("number stepper clamps bounds, updates disabled states, and announces selected count", () =>
+    withPage({}, async (page) => {
+      const widget = specimen(page, "number-stepper");
+      const input = widget.getByRole("spinbutton", { name: "Team seats" });
+      const dec = widget.getByRole("button", { name: "Decrease team seats" });
+      const inc = widget.getByRole("button", { name: "Increase team seats" });
+      const status = widget.getByRole("status");
+      expect(await input.inputValue()).toBe("3");
+      await dec.click();
+      await dec.click();
+      expect(await input.inputValue()).toBe("1");
+      expect(await dec.isDisabled()).toBe(true);
+      expect(await status.textContent()).toBe("1 seat selected");
+      await inc.click();
+      expect(await input.inputValue()).toBe("2");
+      expect(await dec.isDisabled()).toBe(false);
+      await input.fill("99");
+      await input.dispatchEvent("change");
+      expect(await input.inputValue()).toBe("10");
+      expect(await inc.isDisabled()).toBe(true);
+      expect(await status.textContent()).toBe("10 seats selected");
+    }));
+
+  test("collapsible sidebar toggles aria-expanded, panel visibility, and live status", () =>
+    withPage({}, async (page) => {
+      const widget = specimen(page, "collapsible-sidebar");
+      const toggle = widget.getByRole("button", { name: "Toggle sidebar" });
+      const nav = widget.locator("#collapsible-nav-panel");
+      const status = widget.getByRole("status");
+      expect(await toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(await nav.isVisible()).toBe(true);
+      await toggle.click();
+      expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(await nav.isHidden()).toBe(true);
+      expect(await status.textContent()).toBe("Sidebar collapsed");
+      await toggle.click();
+      expect(await toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(await nav.isVisible()).toBe(true);
+      expect(await status.textContent()).toBe("Sidebar expanded");
+    }));
+
+  test("undo toast archives safely, moves focus to Undo, and restores both item and focus", () =>
+    withPage({}, async (page) => {
+      const widget = specimen(page, "undo-toast");
+      const item = widget.locator("[data-undo-item]");
+      const archive = widget.getByRole("button", { name: "Archive item" });
+      const bar = widget.locator("[data-undo-bar]");
+      const undo = widget.getByRole("button", { name: "Undo" });
+      const status = widget.getByRole("status");
+      await archive.click();
+      expect(await item.isHidden()).toBe(true);
+      expect(await bar.isVisible()).toBe(true);
+      expect(await focused(undo)).toBe(true);
+      expect(await status.textContent()).toBe("Item archived.");
+      await undo.click();
+      expect(await bar.isHidden()).toBe(true);
+      expect(await item.isVisible()).toBe(true);
+      expect(await focused(archive)).toBe(true);
+    }));
+
+  test("reading progress synchronizes progressbar and percentage output on scroll", () =>
+    withPage({}, async (page) => {
+      const widget = specimen(page, "reading-progress");
+      const scroller = widget.locator("[data-reading-scroll]");
+      const bar = widget.locator("progress");
+      const output = widget.locator("output");
+      expect(await output.textContent()).toBe("0%");
+      await scroller.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+        el.dispatchEvent(new Event("scroll"));
+      });
+      expect(await output.textContent()).toBe("100%");
+      expect(await bar.getAttribute("value")).toBe("100");
+    }));
+
+  test("copy code block copies snippet to clipboard and announces confirmation", () =>
+    withPage({ permissions: ["clipboard-read", "clipboard-write"] }, async (page) => {
+      const widget = specimen(page, "copy-code-block");
+      const btn = widget.getByRole("button", { name: "Copy snippet" });
+      const status = widget.getByRole("status");
+      await btn.click();
+      await status.filter({ hasText: "Copied snippet" }).waitFor();
+      expect(await status.textContent()).toBe("Copied snippet");
+      const clip = await page.evaluate(() => navigator.clipboard.readText());
+      expect(clip).toContain("@sakimyto/kiku verify");
     }));
 
   for (const theme of ["light", "dark"] as const) {

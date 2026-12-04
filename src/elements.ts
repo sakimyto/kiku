@@ -1149,21 +1149,27 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     }
   }
 
-  class KikuComboboxElement extends HostBase {
-    private mounted = false;
+  class KikuComboboxElement extends KikuElementBase {
     private inputEl: HTMLInputElement | null = null;
     private panelEl: HTMLElement | null = null;
     private optionEls: HTMLElement[] = [];
     private emptyEl: HTMLElement | null = null;
     private activeIdx = -1;
-    private onDocClick?: (e: MouseEvent) => void;
+    private hydrated = false;
 
     connectedCallback(): void {
-      if (this.mounted) return;
+      this.setAttribute("data-kiku-primitive", "combobox");
+      this.setAttribute("data-role", "combobox");
+      this.waitForMount(() => this.mount());
+    }
+
+    private mount(): boolean {
+      if (this.isMounted) return true;
       const input = (this.querySelector('[data-slot="input"]') ?? this.querySelector("input")) as HTMLInputElement | null;
       const panel = this.querySelector('[data-slot="panel"]') as HTMLElement | null;
-      if (!input || !panel) return;
-      this.mounted = true;
+      if (!input || !panel) return false;
+      this.isMounted = true;
+      this.dataset.kikuElMounted = "1";
       this.inputEl = input;
       this.panelEl = panel;
       this.emptyEl = panel.querySelector('[data-slot="empty"]') as HTMLElement | null;
@@ -1172,17 +1178,17 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
       ) as HTMLElement[];
 
       const panelId = ensureId(panel, "kiku-combobox-panel");
-      this.setAttribute("data-role", "combobox");
       input.setAttribute("role", "combobox");
       input.setAttribute("aria-autocomplete", "list");
       input.setAttribute("aria-haspopup", "listbox");
-      input.setAttribute("aria-expanded", "false");
+      const isOpen = panel.hasAttribute("data-open");
+      input.setAttribute("aria-expanded", isOpen ? "true" : "false");
       input.setAttribute("aria-controls", panelId);
       addMissingClasses(input, ["k-combobox-input"]);
 
       panel.setAttribute("role", "listbox");
       addMissingClasses(panel, ["k-combobox-panel", "layer-popover", "motion-snap"]);
-      if (this.emptyEl) {
+      if (this.emptyEl && !this.hydrated) {
         addMissingClasses(this.emptyEl, ["k-combobox-empty"]);
         this.emptyEl.setAttribute("hidden", "");
       }
@@ -1196,22 +1202,25 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
         opt.setAttribute("role", "option");
         opt.setAttribute("data-slot", "option");
         addMissingClasses(opt, ["k-combobox-option"]);
-        const optVal = opt.getAttribute("data-value") ?? (opt.textContent ?? "").trim();
-        const isSel = initialVal !== null ? optVal === initialVal : opt.getAttribute("aria-selected") === "true";
-        opt.setAttribute("aria-selected", isSel ? "true" : "false");
-        if (isSel) {
-          opt.setAttribute("data-selected", "");
-          input.value = (opt.textContent ?? "").trim();
+        if (!this.hydrated) {
+          const optVal = opt.getAttribute("data-value") ?? (opt.textContent ?? "").trim();
+          const isSel = initialVal !== null ? optVal === initialVal : opt.getAttribute("aria-selected") === "true";
+          opt.setAttribute("aria-selected", isSel ? "true" : "false");
+          if (isSel) {
+            opt.setAttribute("data-selected", "");
+            input.value = (opt.textContent ?? "").trim();
+          }
         }
-        opt.addEventListener("click", () => this.chooseOption(opt, true));
+        this.listen(opt, "click", () => this.chooseOption(opt, true));
       });
 
-      input.addEventListener("click", () => this.open());
-      input.addEventListener("input", () => {
+      this.listen(input, "click", () => this.open());
+      this.listen(input, "input", () => {
         this.filterOptions(input.value);
         this.open();
       });
-      input.addEventListener("keydown", (e: KeyboardEvent) => {
+      this.listen(input, "keydown", (raw) => {
+        const e = raw as KeyboardEvent;
         const vis = this.visibleOptions();
         if (e.key === "ArrowDown") {
           e.preventDefault();
@@ -1231,17 +1240,14 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
         }
       });
 
-      this.onDocClick = (e: MouseEvent) => {
+      this.listen(document, "click", (e) => {
         if (panel.hasAttribute("data-open") && !this.contains(e.target as Node)) {
           this.close(false);
         }
-      };
-      document.addEventListener("click", this.onDocClick);
-      if (this.hasAttribute("open")) this.open();
-    }
-
-    disconnectedCallback(): void {
-      if (this.onDocClick) document.removeEventListener("click", this.onDocClick);
+      });
+      if (!this.hydrated && this.hasAttribute("open")) this.open();
+      this.hydrated = true;
+      return true;
     }
 
     private visibleOptions(): HTMLElement[] {
@@ -1333,20 +1339,26 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     }
   }
 
-  class KikuAlertDialogElement extends HostBase {
-    private mounted = false;
+  class KikuAlertDialogElement extends KikuElementBase {
     private triggerEl: HTMLElement | null = null;
     private backdropEl: HTMLElement | null = null;
     private panelEl: HTMLElement | null = null;
     private cancelEl: HTMLElement | null = null;
-    private onDocKeydown?: (e: KeyboardEvent) => void;
+    private hydrated = false;
 
     connectedCallback(): void {
-      if (this.mounted) return;
+      this.setAttribute("data-kiku-primitive", "alert-dialog");
+      this.setAttribute("data-role", "dialog");
+      this.waitForMount(() => this.mount());
+    }
+
+    private mount(): boolean {
+      if (this.isMounted) return true;
       const trigger = this.querySelector('[data-slot="trigger"]') as HTMLElement | null;
       const panel = this.querySelector('[data-slot="panel"]') as HTMLElement | null;
-      if (!trigger || !panel) return;
-      this.mounted = true;
+      if (!trigger || !panel) return false;
+      this.isMounted = true;
+      this.dataset.kikuElMounted = "1";
       this.triggerEl = trigger;
       this.backdropEl = this.querySelector('[data-slot="backdrop"]') as HTMLElement | null;
       this.panelEl = panel;
@@ -1357,10 +1369,9 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
       const descEl = this.querySelector('[data-slot="description"]') as HTMLElement | null;
 
       const panelId = ensureId(panel, "kiku-alert-dialog-panel");
-      this.setAttribute("data-role", "dialog");
       ensureButtonRoleDefaults(trigger, "primary");
       trigger.setAttribute("aria-haspopup", "dialog");
-      trigger.setAttribute("aria-expanded", "false");
+      trigger.setAttribute("aria-expanded", panel.hasAttribute("data-open") ? "true" : "false");
       trigger.setAttribute("aria-controls", panelId);
 
       panel.setAttribute("role", "alertdialog");
@@ -1373,28 +1384,29 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
       if (this.backdropEl) {
         addMissingClasses(this.backdropEl, ["k-alert-dialog-backdrop", "layer-backdrop"]);
         // Intentionally NO backdrop click dismiss per WAI-ARIA AlertDialog spec; keep focus inside dialog
-        this.backdropEl.addEventListener("click", () => {
+        this.listen(this.backdropEl, "click", () => {
           (this.cancelEl ?? panel).focus();
         });
       }
       if (this.cancelEl) {
         ensureButtonRoleDefaults(this.cancelEl, "ghost");
-        this.cancelEl.addEventListener("click", () => this.close(false));
+        this.listen(this.cancelEl, "click", () => this.close(false));
       }
       if (confirmBtn) {
         ensureButtonRoleDefaults(confirmBtn, "primary");
-        confirmBtn.addEventListener("click", () => this.close(true));
+        this.listen(confirmBtn, "click", () => this.close(true));
       }
 
-      trigger.addEventListener("click", () => this.open());
-      this.onDocKeydown = (e: KeyboardEvent) => {
+      this.listen(trigger, "click", () => this.open());
+      this.listen(document, "keydown", (raw) => {
+        const e = raw as KeyboardEvent;
         if (e.key === "Escape" && panel.hasAttribute("data-open")) {
           e.stopPropagation();
           this.close(false);
         }
-      };
-      document.addEventListener("keydown", this.onDocKeydown);
-      panel.addEventListener("keydown", (e: KeyboardEvent) => {
+      });
+      this.listen(panel, "keydown", (raw) => {
+        const e = raw as KeyboardEvent;
         if (e.key === "Escape") {
           e.stopPropagation();
           this.close(false);
@@ -1420,11 +1432,9 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
         }
       });
 
-      if (this.hasAttribute("open")) this.open();
-    }
-
-    disconnectedCallback(): void {
-      if (this.onDocKeydown) document.removeEventListener("keydown", this.onDocKeydown);
+      if (!this.hydrated && this.hasAttribute("open")) this.open();
+      this.hydrated = true;
+      return true;
     }
 
     open(): void {
@@ -2143,45 +2153,47 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
 
     if (!customElements.get('kiku-combobox')) {
       customElements.define('kiku-combobox', class extends Base {
-        constructor() { super(); this._m = false; this._inp = null; this._pn = null; this._em = null; this._opts = []; this._idx = -1; this._dc = null; }
+        constructor() { super(); this._inp = null; this._pn = null; this._em = null; this._opts = []; this._idx = -1; this._hydrated = false; }
         connectedCallback() {
+          this.setAttribute('data-kiku-primitive', 'combobox');
+          this.setAttribute('data-role', 'combobox');
           this._wait(() => this._mount());
         }
         _mount() {
-          if (this._m) return true;
+          if (this._mounted) return true;
           const inp = this.querySelector('[data-slot="input"]') || this.querySelector('input');
           const pn = this.querySelector('[data-slot="panel"]');
           if (!inp || !pn) return false;
-          this._m = true; this.dataset.kikuElMounted = '1'; this._inp = inp; this._pn = pn;
+          this._mounted = true; this.dataset.kikuElMounted = '1'; this._inp = inp; this._pn = pn;
           this._em = pn.querySelector('[data-slot="empty"]');
           this._opts = Array.from(pn.querySelectorAll('[data-slot="option"], [data-slot="item"], [role="option"]'));
-          this._idx = -1;
           const pid = eid(pn, 'kiku-combobox-panel');
-          this.setAttribute('data-role', 'combobox');
           inp.setAttribute('role', 'combobox');
           inp.setAttribute('aria-autocomplete', 'list');
           inp.setAttribute('aria-haspopup', 'listbox');
-          inp.setAttribute('aria-expanded', 'false');
+          inp.setAttribute('aria-expanded', pn.hasAttribute('data-open') ? 'true' : 'false');
           inp.setAttribute('aria-controls', pid);
           addCls(inp, ['k-combobox-input']);
           pn.setAttribute('role', 'listbox');
           addCls(pn, ['k-combobox-panel', 'layer-popover', 'motion-snap']);
-          if (this._em) { addCls(this._em, ['k-combobox-empty']); this._em.setAttribute('hidden', ''); }
+          if (this._em && !this._hydrated) { addCls(this._em, ['k-combobox-empty']); this._em.setAttribute('hidden', ''); }
           const initV = this.getAttribute('value');
           this._opts.forEach((o, i) => {
             eid(o, pid + '-opt-' + i);
             if (o.tagName === 'BUTTON' && !o.hasAttribute('type')) o.setAttribute('type', 'button');
             o.setAttribute('role', 'option'); o.setAttribute('data-slot', 'option');
             addCls(o, ['k-combobox-option']);
-            const ov = o.getAttribute('data-value') ?? (o.textContent || '').trim();
-            const act = initV !== null ? ov === initV : o.getAttribute('aria-selected') === 'true';
-            o.setAttribute('aria-selected', act ? 'true' : 'false');
-            if (act) { o.setAttribute('data-selected', ''); inp.value = (o.textContent || '').trim(); }
-            o.addEventListener('click', () => this.choose(o, true));
+            if (!this._hydrated) {
+              const ov = o.getAttribute('data-value') ?? (o.textContent || '').trim();
+              const act = initV !== null ? ov === initV : o.getAttribute('aria-selected') === 'true';
+              o.setAttribute('aria-selected', act ? 'true' : 'false');
+              if (act) { o.setAttribute('data-selected', ''); inp.value = (o.textContent || '').trim(); }
+            }
+            this.on(o, 'click', () => this.choose(o, true));
           });
-          inp.addEventListener('click', () => this.open());
-          inp.addEventListener('input', () => { this.filter(inp.value); this.open(); });
-          inp.addEventListener('keydown', (e) => {
+          this.on(inp, 'click', () => this.open());
+          this.on(inp, 'input', () => { this.filter(inp.value); this.open(); });
+          this.on(inp, 'keydown', (e) => {
             const vis = this.vis();
             if (e.key === 'ArrowDown') {
               e.preventDefault();
@@ -2197,12 +2209,11 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
               e.preventDefault(); e.stopPropagation(); this.close(true);
             }
           });
-          this._dc = (e) => { if (pn.hasAttribute('data-open') && !this.contains(e.target)) this.close(false); };
-          document.addEventListener('click', this._dc);
-          if (this.hasAttribute('open')) this.open();
+          this.on(document, 'click', (e) => { if (pn.hasAttribute('data-open') && !this.contains(e.target)) this.close(false); });
+          if (!this._hydrated && this.hasAttribute('open')) this.open();
+          this._hydrated = true;
           return true;
         }
-        disconnectedCallback() { this._stopObs(); if (this._dc) document.removeEventListener('click', this._dc); }
         vis() { return this._opts.filter((o) => !o.hasAttribute('hidden')); }
         hi(i) {
           const vis = this.vis();
@@ -2268,26 +2279,27 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
 
     if (!customElements.get('kiku-alert-dialog')) {
       customElements.define('kiku-alert-dialog', class extends Base {
-        constructor() { super(); this._m = false; this._tr = null; this._pn = null; this._bd = null; this._cn = null; this._dk = null; }
+        constructor() { super(); this._tr = null; this._pn = null; this._bd = null; this._cn = null; this._hydrated = false; }
         connectedCallback() {
+          this.setAttribute('data-kiku-primitive', 'alert-dialog');
+          this.setAttribute('data-role', 'dialog');
           this._wait(() => this._mount());
         }
         _mount() {
-          if (this._m) return true;
+          if (this._mounted) return true;
           const tr = this.querySelector('[data-slot="trigger"]');
           const pn = this.querySelector('[data-slot="panel"]');
           if (!tr || !pn) return false;
-          this._m = true; this.dataset.kikuElMounted = '1'; this._tr = tr; this._pn = pn;
+          this._mounted = true; this.dataset.kikuElMounted = '1'; this._tr = tr; this._pn = pn;
           this._bd = this.querySelector('[data-slot="backdrop"]');
           this._cn = this.querySelector('[data-slot="cancel"]') || this.querySelector('[data-slot="close"]');
           const cf = this.querySelector('[data-slot="confirm"]');
           const ti = this.querySelector('[data-slot="title"]');
           const ds = this.querySelector('[data-slot="description"]');
           const pid = eid(pn, 'kiku-alert-dialog-panel');
-          this.setAttribute('data-role', 'dialog');
           btnCls(tr, 'primary');
           tr.setAttribute('aria-haspopup', 'dialog');
-          tr.setAttribute('aria-expanded', 'false');
+          tr.setAttribute('aria-expanded', pn.hasAttribute('data-open') ? 'true' : 'false');
           tr.setAttribute('aria-controls', pid);
           pn.setAttribute('role', 'alertdialog'); pn.setAttribute('aria-modal', 'true');
           if (!pn.hasAttribute('tabindex')) pn.setAttribute('tabindex', '-1');
@@ -2296,14 +2308,13 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           addCls(pn, ['k-alert-dialog-panel', 'layer-modal', 'motion-overlay']);
           if (this._bd) {
             addCls(this._bd, ['k-alert-dialog-backdrop', 'layer-backdrop']);
-            this._bd.addEventListener('click', () => (this._cn || pn).focus());
+            this.on(this._bd, 'click', () => (this._cn || pn).focus());
           }
-          if (this._cn) { btnCls(this._cn, 'ghost'); this._cn.addEventListener('click', () => this.close(false)); }
-          if (cf) { btnCls(cf, 'primary'); cf.addEventListener('click', () => this.close(true)); }
-          tr.addEventListener('click', () => this.open());
-          this._dk = (e) => { if (e.key === 'Escape' && pn.hasAttribute('data-open')) { e.stopPropagation(); this.close(false); } };
-          document.addEventListener('keydown', this._dk);
-          pn.addEventListener('keydown', (e) => {
+          if (this._cn) { btnCls(this._cn, 'ghost'); this.on(this._cn, 'click', () => this.close(false)); }
+          if (cf) { btnCls(cf, 'primary'); this.on(cf, 'click', () => this.close(true)); }
+          this.on(tr, 'click', () => this.open());
+          this.on(document, 'keydown', (e) => { if (e.key === 'Escape' && pn.hasAttribute('data-open')) { e.stopPropagation(); this.close(false); } });
+          this.on(pn, 'keydown', (e) => {
             if (e.key === 'Escape') { e.stopPropagation(); this.close(false); return; }
             if (e.key === 'Tab') {
               const items = visFocusables(pn);
@@ -2314,10 +2325,10 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
               else if (!e.shiftKey && (active === l || !pn.contains(active))) { e.preventDefault(); f.focus(); }
             }
           });
-          if (this.hasAttribute('open')) this.open();
+          if (!this._hydrated && this.hasAttribute('open')) this.open();
+          this._hydrated = true;
           return true;
         }
-        disconnectedCallback() { this._stopObs(); if (this._dk) document.removeEventListener('keydown', this._dk); }
         open() {
           if (!this._pn || !this._tr) return;
           if (this._bd) this._bd.setAttribute('data-open', '');

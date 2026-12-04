@@ -798,6 +798,284 @@ export const catalogData: readonly CatalogComponent[] = [
     "html": "<div class=\"k-masonry\"><article class=\"k-card k-card--variant-default stack\"><h4>Drafts</h4><p>Two drafts are ready.</p></article><article class=\"k-card k-card--variant-default stack\"><h4>Review</h4><p>Check permissions before inviting people to a shared workspace.</p></article><article class=\"k-card k-card--variant-default stack\"><h4>Release</h4><p>Publish on Friday.</p></article><article class=\"k-card k-card--variant-default stack\"><h4>Follow-up</h4><p>Collect feedback and bring unresolved questions to the next review.</p></article><article class=\"k-card k-card--variant-default stack\"><h4>Archive</h4><p>Keep the release notes.</p></article><article class=\"k-card k-card--variant-default stack\"><h4>Ownership</h4><p>Confirm who maintains the workspace.</p></article></div>"
   },
   {
+    "id": "avatar-group",
+    "name": "Avatar group",
+    "layer": "zero-js",
+    "category": "data",
+    "summary": "Display collaborators compactly with full accessible names and an overflow counter.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-avatar-group",
+      "k-avatar",
+      "k-avatar-more"
+    ],
+    "html": "<div class=\"k-avatar-group\" role=\"group\" aria-label=\"Workspace members\"><span class=\"k-avatar\" role=\"img\" aria-label=\"Aki Sato\">AS</span><span class=\"k-avatar\" role=\"img\" aria-label=\"Ren Mori\">RM</span><span class=\"k-avatar\" role=\"img\" aria-label=\"Yui Ito\">YI</span><span class=\"k-avatar k-avatar-more\" aria-label=\"3 more members\">+3</span></div>"
+  },
+  {
+    "id": "pricing-card",
+    "name": "Pricing card",
+    "layer": "zero-js",
+    "category": "surfaces",
+    "summary": "Present a plan tier, billing figure, and feature list with balanced hierarchy.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-card",
+      "k-card--variant-raised",
+      "k-pricing-card",
+      "stack",
+      "cluster",
+      "k-badge",
+      "k-badge--tone-accent",
+      "k-price",
+      "k-check-list",
+      "k-empty-primary"
+    ],
+    "html": "<article class=\"k-card k-card--variant-raised k-pricing-card stack\"><div class=\"cluster\"><span class=\"k-badge k-badge--tone-accent\">Team</span><span>Monthly</span></div><h4>Studio Plan</h4><p class=\"k-price\"><strong>$24</strong> <span>/ seat / month</span></p><ul class=\"k-check-list\"><li>Unlimited browser verifications</li><li>Shared token contracts</li><li>CI gate artifacts</li></ul><a class=\"k-empty-primary\" href=\"#example-fields\">Choose Studio Plan</a></article>"
+  },
+  {
+    "id": "testimonial-card",
+    "name": "Testimonial card",
+    "layer": "zero-js",
+    "category": "surfaces",
+    "summary": "Attribute a user quote with semantic blockquote markup and author details.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-card",
+      "k-card--variant-default",
+      "k-testimonial",
+      "stack",
+      "cluster",
+      "k-avatar"
+    ],
+    "html": "<figure class=\"k-card k-card--variant-default k-testimonial stack\"><blockquote><p>Kiku caught a dark-mode contrast regression inside an opened popover before release.</p></blockquote><figcaption class=\"cluster\"><span class=\"k-avatar\" role=\"img\" aria-label=\"Mika Tanaka\">MT</span><div><strong>Mika Tanaka</strong><p>Design Systems Lead</p></div></figcaption></figure>"
+  },
+  {
+    "id": "chat-bubble",
+    "name": "Chat message thread",
+    "layer": "zero-js",
+    "category": "feedback",
+    "summary": "Distinguish incoming and outgoing messages with semantic surfaces and timestamps.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-chat-thread",
+      "k-chat-row",
+      "k-chat-bubble",
+      "k-chat-in",
+      "k-chat-row--self",
+      "k-chat-out"
+    ],
+    "html": "<ol class=\"k-chat-thread\" aria-label=\"Review conversation\"><li class=\"k-chat-row\"><div class=\"k-chat-bubble k-chat-in\"><p>Contrast audit passed on both themes.</p><time datetime=\"2026-12-04T09:15\">09:15</time></div></li><li class=\"k-chat-row k-chat-row--self\"><div class=\"k-chat-bubble k-chat-out\"><p>Great, shipping the starter bundle now.</p><time datetime=\"2026-12-04T09:16\">09:16</time></div></li></ol>"
+  },
+  {
+    "id": "metric-sparkline",
+    "name": "Metric sparkline",
+    "layer": "zero-js",
+    "category": "data",
+    "summary": "Pair a headline metric with a lightweight token-colored trend sparkline.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-card",
+      "k-card--variant-default",
+      "k-sparkline-card",
+      "stack",
+      "k-sparkline-head",
+      "k-badge",
+      "k-badge--tone-success",
+      "k-kpi-value",
+      "k-sparkline"
+    ],
+    "html": "<article class=\"k-card k-card--variant-default k-sparkline-card stack\"><div class=\"k-sparkline-head\"><h4>Weekly checks</h4><span class=\"k-badge k-badge--tone-success\">+18%</span></div><p class=\"k-kpi-value\">1,420</p><svg class=\"k-sparkline\" viewBox=\"0 0 180 48\" role=\"img\" aria-label=\"Weekly checks rising from 920 to 1,420 over seven days\" xmlns=\"http://www.w3.org/2000/svg\"><polyline fill=\"none\" stroke=\"var(--kiku-surface-accent)\" stroke-width=\"3\" stroke-linecap=\"round\" stroke-linejoin=\"round\" points=\"4,40 32,34 60,36 88,24 116,20 144,14 176,6\"/></svg></article>"
+  },
+  {
+    "id": "notification-item",
+    "name": "Notification item",
+    "layer": "zero-js",
+    "category": "feedback",
+    "summary": "Highlight unread activity with shape, timestamp, and a full-size destination link.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-card",
+      "k-card--variant-default",
+      "k-notification",
+      "k-notification-body",
+      "cluster",
+      "k-badge",
+      "k-badge--tone-info",
+      "k-nav-link"
+    ],
+    "html": "<article class=\"k-card k-card--variant-default k-notification\"><div class=\"k-notification-body\"><div class=\"cluster\"><span class=\"k-badge k-badge--tone-info\">Unread</span><time datetime=\"2026-12-04T10:00\">2m ago</time></div><h4>Contract audit completed</h4><p>All 18 routes passed with zero layout or contrast errors.</p></div><a class=\"k-nav-link\" href=\"#example-data-table\">View report</a></article>"
+  },
+  {
+    "id": "feature-comparison",
+    "name": "Feature comparison",
+    "layer": "zero-js",
+    "category": "data",
+    "summary": "Compare capabilities across tiers using text labels alongside symbols.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-table"
+    ],
+    "html": "<div class=\"k-table\" tabindex=\"0\" role=\"region\" aria-label=\"Plan comparison\"><table><caption>Plan comparison</caption><thead><tr><th scope=\"col\">Capability</th><th scope=\"col\">Starter</th><th scope=\"col\">Team</th></tr></thead><tbody><tr><th scope=\"row\">Static CSS check</th><td>✓ Included</td><td>✓ Included</td></tr><tr><th scope=\"row\">Browser state crawl</th><td>✓ Included</td><td>✓ Included</td></tr><tr><th scope=\"row\">Shared CI baseline</th><td>— Not included</td><td>✓ Included</td></tr></tbody></table></div>"
+  },
+  {
+    "id": "callout-checklist",
+    "name": "Checklist callout",
+    "layer": "zero-js",
+    "category": "feedback",
+    "summary": "Track release readiness items with explicit text status labels.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-card",
+      "k-card--variant-sunken",
+      "k-checklist-callout",
+      "stack",
+      "k-check-list",
+      "k-badge",
+      "k-badge--tone-success",
+      "k-badge--tone-warning"
+    ],
+    "html": "<aside class=\"k-card k-card--variant-sunken k-checklist-callout stack\" aria-label=\"Release checklist\"><h4>Before release</h4><ul class=\"k-check-list\"><li><span class=\"k-badge k-badge--tone-success\">Done</span> Verify light and dark themes</li><li><span class=\"k-badge k-badge--tone-success\">Done</span> Run keyboard navigation audit</li><li><span class=\"k-badge k-badge--tone-warning\">Pending</span> Publish release notes</li></ul></aside>"
+  },
+  {
+    "id": "segmented-progress",
+    "name": "Segmented progress",
+    "layer": "zero-js",
+    "category": "feedback",
+    "summary": "Show how a quota splits across categories with token-colored segments and a legend.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-card",
+      "k-card--variant-default",
+      "k-seg-progress",
+      "stack",
+      "k-seg-track",
+      "k-seg-bar",
+      "k-seg-accent",
+      "k-seg-info",
+      "k-seg-warning",
+      "k-seg-legend"
+    ],
+    "html": "<figure class=\"k-card k-card--variant-default k-seg-progress stack\"><figcaption><strong>Storage breakdown</strong> (78% used)</figcaption><div class=\"k-seg-track\" aria-hidden=\"true\"><span class=\"k-seg-bar k-seg-accent\"></span><span class=\"k-seg-bar k-seg-info\"></span><span class=\"k-seg-bar k-seg-warning\"></span></div><dl class=\"k-seg-legend\"><div><dt>Assets</dt><dd>45%</dd></div><div><dt>Snapshots</dt><dd>21%</dd></div><div><dt>Logs</dt><dd>12%</dd></div></dl></figure>"
+  },
+  {
+    "id": "search-bar",
+    "name": "Search bar",
+    "layer": "zero-js",
+    "category": "controls",
+    "summary": "Combine a labelled search input and submit button without touch crowding.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-search-bar",
+      "k-native-field",
+      "k-search-field",
+      "k-input",
+      "k-button",
+      "k-button--variant-secondary",
+      "k-button--size-md"
+    ],
+    "html": "<form role=\"search\" action=\"#example-search-bar\" class=\"k-search-bar\"><label class=\"k-native-field k-search-field\">Search documentation<input class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" type=\"search\" name=\"q\" placeholder=\"Tokens, oracle, MCP…\"></label><button type=\"submit\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\">Search</button></form>"
+  },
+  {
+    "id": "key-value-bar",
+    "name": "Key-value summary bar",
+    "layer": "zero-js",
+    "category": "data",
+    "summary": "Summarize environment metadata in a compact wrapping horizontal bar.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-card",
+      "k-card--variant-sunken",
+      "k-kv-bar"
+    ],
+    "html": "<dl class=\"k-card k-card--variant-sunken k-kv-bar\"><div><dt>Status</dt><dd>Operational</dd></div><div><dt>Version</dt><dd>v1.0.0</dd></div><div><dt>Region</dt><dd>Global Edge</dd></div></dl>"
+  },
+  {
+    "id": "sidebar-nav",
+    "name": "Sidebar navigation",
+    "layer": "zero-js",
+    "category": "navigation",
+    "summary": "Organize application routes into labelled vertical groups with 44px hit targets.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-card",
+      "k-card--variant-default",
+      "k-sidebar-nav",
+      "stack",
+      "k-example-list",
+      "k-nav-link"
+    ],
+    "html": "<nav class=\"k-card k-card--variant-default k-sidebar-nav stack\" aria-label=\"Workspace sections\"><h4>Workspace</h4><ul class=\"k-example-list\"><li><a class=\"k-nav-link\" href=\"#zero-js\" aria-current=\"page\">Overview</a></li><li><a class=\"k-nav-link\" href=\"#example-cards\">Contracts</a></li><li><a class=\"k-nav-link\" href=\"#example-timeline\">Audit logs</a></li></ul></nav>"
+  },
+  {
+    "id": "footer-links",
+    "name": "Footer link columns",
+    "layer": "zero-js",
+    "category": "navigation",
+    "summary": "Group footer destinations into balanced columns that stack cleanly on mobile.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-card",
+      "k-card--variant-sunken",
+      "k-footer-links",
+      "k-example-list",
+      "k-nav-link"
+    ],
+    "html": "<nav class=\"k-card k-card--variant-sunken k-footer-links\" aria-label=\"Footer navigation\"><div><h4>Product</h4><ul class=\"k-example-list\"><li><a class=\"k-nav-link\" href=\"#patterns\">Reference</a></li><li><a class=\"k-nav-link\" href=\"#zero-js\">Zero-JS</a></li></ul></div><div><h4>Resources</h4><ul class=\"k-example-list\"><li><a class=\"k-nav-link\" href=\"#js-extension\">JS Extensions</a></li><li><a class=\"k-nav-link\" href=\"#example-data-table\">Tables</a></li></ul></div></nav>"
+  },
+  {
+    "id": "hero-banner",
+    "name": "Hero banner",
+    "layer": "zero-js",
+    "category": "surfaces",
+    "summary": "Introduce a product or milestone with clear hierarchy and paired links.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-card",
+      "k-card--variant-raised",
+      "k-hero-banner",
+      "stack",
+      "k-badge",
+      "k-badge--tone-accent",
+      "cluster",
+      "k-empty-primary",
+      "k-nav-link"
+    ],
+    "html": "<section class=\"k-card k-card--variant-raised k-hero-banner stack\" aria-labelledby=\"hero-banner-title\"><div><span class=\"k-badge k-badge--tone-accent\">Verified</span></div><h4 id=\"hero-banner-title\">Ship interfaces you can prove</h4><p>Verify layout geometry, contrast, and opened-state accessibility in a real browser before merge.</p><div class=\"cluster\"><a class=\"k-empty-primary\" href=\"#zero-js\">Explore Zero-JS</a><a class=\"k-nav-link\" href=\"#js-extension\">View JS extensions</a></div></section>"
+  },
+  {
+    "id": "file-attachment",
+    "name": "File attachment card",
+    "layer": "zero-js",
+    "category": "data",
+    "summary": "Present a downloadable document with format badge, size, and action link.",
+    "zeroJs": true,
+    "jsBehavior": null,
+    "classes": [
+      "k-card",
+      "k-card--variant-default",
+      "k-attachment",
+      "cluster",
+      "k-badge",
+      "k-badge--tone-info",
+      "k-nav-link"
+    ],
+    "html": "<article class=\"k-card k-card--variant-default k-attachment\"><div class=\"cluster\"><span class=\"k-badge k-badge--tone-info\">JSON</span><div><h4>kiku.contract.json</h4><p>4.2 KB · Verified contract</p></div></div><a class=\"k-nav-link\" href=\"#example-code-block\">Inspect file</a></article>"
+  },
+  {
     "id": "aria-tabs",
     "name": "ARIA tabs",
     "layer": "js-extension",
@@ -1300,5 +1578,102 @@ export const catalogData: readonly CatalogComponent[] = [
       "k-card--variant-default"
     ],
     "html": "<div class=\"k-master-detail\" data-master-detail><ul class=\"stack k-example-list\" aria-label=\"Release sections\"><li><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" tabindex=\"0\" aria-current=\"true\" aria-controls=\"release-detail\" data-detail=\"Read the release summary.\">Overview</button></li><li><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" tabindex=\"-1\" aria-controls=\"release-detail\" data-detail=\"Check the outstanding feedback.\">Review</button></li><li><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" tabindex=\"-1\" aria-controls=\"release-detail\" data-detail=\"Publish on Friday.\">Schedule</button></li></ul>\n<section class=\"k-card k-card--variant-default stack\" id=\"release-detail\" aria-labelledby=\"release-detail-title\"><h4 id=\"release-detail-title\" aria-live=\"polite\">Overview</h4><p>Read the release summary.</p></section></div>"
+  },
+  {
+    "id": "number-stepper",
+    "name": "Number stepper",
+    "layer": "js-extension",
+    "category": "controls",
+    "summary": "Adjust a bounded numeric value by step buttons or direct typing.",
+    "zeroJs": false,
+    "jsBehavior": "Numeric input / decrement & increment buttons / live status. Adjust a bounded numeric value by step buttons or direct typing.",
+    "classes": [
+      "k-widget-stack",
+      "k-stepper-control",
+      "k-button",
+      "k-button--variant-secondary",
+      "k-button--size-md",
+      "k-input"
+    ],
+    "html": "<div class=\"k-widget-stack\" data-number-stepper data-unit-singular=\"seat\" data-unit-plural=\"seats\"><label for=\"seat-count\">Team seats</label><div class=\"k-stepper-control\"><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" data-step-dec aria-label=\"Decrease team seats\">−</button><input id=\"seat-count\" class=\"k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger\" type=\"number\" min=\"1\" max=\"10\" step=\"1\" value=\"3\"><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" data-step-inc aria-label=\"Increase team seats\">+</button></div><p role=\"status\">3 seats selected</p></div>"
+  },
+  {
+    "id": "collapsible-sidebar",
+    "name": "Collapsible sidebar",
+    "layer": "js-extension",
+    "category": "navigation",
+    "summary": "Expand or collapse a workspace sidebar while announcing state changes.",
+    "zeroJs": false,
+    "jsBehavior": "Toggle button / aria-expanded / controlled nav. Expand or collapse a workspace sidebar while announcing state changes.",
+    "classes": [
+      "k-collapsible-shell",
+      "cluster",
+      "k-button",
+      "k-button--variant-secondary",
+      "k-button--size-md",
+      "k-card",
+      "k-card--variant-default",
+      "k-collapsible-nav",
+      "k-example-list",
+      "k-nav-link"
+    ],
+    "html": "<div class=\"k-collapsible-shell\" data-collapsible-sidebar><div class=\"cluster\"><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" aria-expanded=\"true\" aria-controls=\"collapsible-nav-panel\">Toggle sidebar</button><p role=\"status\">Sidebar expanded</p></div><nav id=\"collapsible-nav-panel\" class=\"k-card k-card--variant-default k-collapsible-nav\" aria-label=\"Collapsible workspace navigation\"><ul class=\"k-example-list\"><li><a class=\"k-nav-link\" href=\"#patterns\" aria-current=\"page\">Dashboard</a></li><li><a class=\"k-nav-link\" href=\"#zero-js\">Components</a></li><li><a class=\"k-nav-link\" href=\"#js-extension\">Extensions</a></li></ul></nav></div>"
+  },
+  {
+    "id": "undo-toast",
+    "name": "Undo action toast",
+    "layer": "js-extension",
+    "category": "feedback",
+    "summary": "Let users safely archive an item and immediately undo before committing.",
+    "zeroJs": false,
+    "jsBehavior": "Action button / polite undo banner / focus restoration. Let users safely archive an item and immediately undo before committing.",
+    "classes": [
+      "stack",
+      "k-card",
+      "k-card--variant-default",
+      "k-undo-item",
+      "k-button",
+      "k-button--variant-secondary",
+      "k-button--size-md",
+      "k-card--variant-raised",
+      "k-undo-bar"
+    ],
+    "html": "<div class=\"stack\" data-undo-toast><article class=\"k-card k-card--variant-default k-undo-item\" data-undo-item><div><h4>Q4 Design Audit</h4><p>Ready for archiving.</p></div><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" data-undo-archive>Archive item</button></article><div class=\"k-card k-card--variant-raised k-undo-bar\" data-undo-bar hidden><span>Q4 Design Audit moved to archive.</span><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" data-undo-restore>Undo</button></div><p role=\"status\" aria-live=\"polite\"></p></div>"
+  },
+  {
+    "id": "reading-progress",
+    "name": "Reading progress bar",
+    "layer": "js-extension",
+    "category": "feedback",
+    "summary": "Reflect scroll position inside a long reading container with a synchronized progress bar.",
+    "zeroJs": false,
+    "jsBehavior": "Scrollable article / live progressbar. Reflect scroll position inside a long reading container with a synchronized progress bar.",
+    "classes": [
+      "stack",
+      "k-reading-head",
+      "k-progress",
+      "k-card",
+      "k-card--variant-default",
+      "k-reading-scroll"
+    ],
+    "html": "<div class=\"stack\" data-reading-progress><div class=\"k-reading-head\"><label for=\"article-progress\">Reading progress</label><output id=\"article-progress-value\" for=\"article-progress\" aria-live=\"off\">0%</output></div><progress id=\"article-progress\" class=\"k-progress\" value=\"0\" max=\"100\">0%</progress><article class=\"k-card k-card--variant-default k-reading-scroll\" tabindex=\"0\" aria-label=\"Sample specification excerpt\" data-reading-scroll><h4>Verification contract</h4><p>Every interface starts from explicit surface, ink, and border tokens so contrast is guaranteed in both light and dark themes.</p><p>Once the document renders in Chromium, Kiku inspects layout geometry, overflow clipping, touch clearance, and heading hierarchy across desktop and mobile viewports.</p><p>Interactive widgets are opened with real clicks and keyboard events to prove focus moves inside panels and returns cleanly on Escape.</p><p>Finally, stateful model-based sequences verify that repeated opens, closes, and DOM reconnects never leak listeners or break ARIA invariants.</p></article></div>"
+  },
+  {
+    "id": "copy-code-block",
+    "name": "Code block with copy",
+    "layer": "js-extension",
+    "category": "data",
+    "summary": "Pair a language-labelled code block with a one-click clipboard copy button.",
+    "zeroJs": false,
+    "jsBehavior": "Preformatted code / copy action / polite status. Pair a language-labelled code block with a one-click clipboard copy button.",
+    "classes": [
+      "k-copy-code",
+      "k-copy-code-head",
+      "k-button",
+      "k-button--variant-secondary",
+      "k-button--size-md",
+      "k-code-block"
+    ],
+    "html": "<div class=\"k-copy-code\" data-copy-code-block><div class=\"k-copy-code-head\"><span>bash</span><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" data-copy-code-btn>Copy snippet</button></div><pre class=\"k-code-block\"><code data-copy-code-src>bunx @sakimyto/kiku verify http://127.0.0.1:4173</code></pre><p role=\"status\" aria-live=\"polite\"></p></div>"
   }
 ];

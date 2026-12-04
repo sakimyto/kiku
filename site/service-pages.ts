@@ -66,7 +66,7 @@ export function labSections(t: Translate) {
   return [
     [
       undefined,
-      t("16 AI UI bugs", "AI が見落とす16の UI バグ"),
+      t("18 AI UI bugs", "AI が見落とす18の UI バグ"),
       `<div class="tool-workspace stack">
     ${slot("exhibits")}<div class="studio-split"><div class="${card("default")} lab-card lab-stage">
     ${row(action("broken", t("Broken", "修正前")), action("fixed", t("Fixed", "修正後")), status("metric"))}

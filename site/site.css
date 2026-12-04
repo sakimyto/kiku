@@ -162,6 +162,7 @@
 }
 .bento-bar--100 { block-size: 100%; }
 .bento-bar--98 { block-size: 98.1%; }
+.bento-bar--65 { block-size: 65%; }
 .bento-bar--63 { block-size: 62.5%; }
 .bento-kpi-grid {
   display: grid;

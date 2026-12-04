@@ -112,6 +112,8 @@ export type InvariantId =
   | "media-integrity"
   | "a11y-touch-spacing"
   | "a11y-heading-structure"
+  | "a11y-accessible-name"
+  | "a11y-valid-references"
   | "keyboard-navigation-works";
 
 export type ViolationCode =
@@ -139,6 +141,8 @@ export type ViolationCode =
   | "BROKEN_MEDIA"
   | "TOUCH_TARGET_CROWDING"
   | "HEADING_HIERARCHY_BROKEN"
+  | "MISSING_ACCESSIBLE_NAME"
+  | "BROKEN_ARIA_REFERENCE"
   | "KEYBOARD_NAV_BROKEN";
 
 export const INVARIANT_TO_VIOLATIONS = {
@@ -164,6 +168,8 @@ export const INVARIANT_TO_VIOLATIONS = {
   "media-integrity": ["BROKEN_MEDIA"],
   "a11y-touch-spacing": ["TOUCH_TARGET_CROWDING"],
   "a11y-heading-structure": ["HEADING_HIERARCHY_BROKEN"],
+  "a11y-accessible-name": ["MISSING_ACCESSIBLE_NAME"],
+  "a11y-valid-references": ["BROKEN_ARIA_REFERENCE"],
   "keyboard-navigation-works": ["KEYBOARD_NAV_BROKEN"],
 } as const satisfies Record<InvariantId, readonly ViolationCode[]>;
 
@@ -192,6 +198,8 @@ export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>
   BROKEN_MEDIA: "media-integrity",
   TOUCH_TARGET_CROWDING: "a11y-touch-spacing",
   HEADING_HIERARCHY_BROKEN: "a11y-heading-structure",
+  MISSING_ACCESSIBLE_NAME: "a11y-accessible-name",
+  BROKEN_ARIA_REFERENCE: "a11y-valid-references",
   KEYBOARD_NAV_BROKEN: "keyboard-navigation-works",
 };
 
