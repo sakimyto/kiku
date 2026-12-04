@@ -213,15 +213,22 @@ function findTokenSpan(
   const wholeAny = findWhole(0);
   if (wholeAny !== -1) return { start: wholeAny, end: wholeAny + token.length };
 
-  // Token may be a base class inside a variant-prefixed token (e.g. `hover:z-10`); expand to the whole token.
-  const rawAfter = lineText.indexOf(token, Math.max(0, preferCol));
-  const rawIdx = rawAfter !== -1 ? rawAfter : lineText.indexOf(token);
-  if (rawIdx === -1) return null;
-  let start = rawIdx;
-  let end = rawIdx + token.length;
-  while (start > 0 && !isBoundary(lineText[start - 1])) start--;
-  while (end < lineText.length && !isBoundary(lineText[end])) end++;
-  return { start, end };
+  // Token may be a base class inside a variant-prefixed token (e.g. `hover:z-10`); require `:` before and boundary after.
+  const findVariantPrefixed = (from: number): { start: number; end: number } | null => {
+    let idx = lineText.indexOf(token, Math.max(0, from));
+    while (idx !== -1) {
+      const before = idx > 0 ? lineText[idx - 1] : undefined;
+      const after = idx + token.length < lineText.length ? lineText[idx + token.length] : undefined;
+      if (before === ":" && isBoundary(after)) {
+        let start = idx;
+        while (start > 0 && !isBoundary(lineText[start - 1])) start--;
+        return { start, end: idx + token.length };
+      }
+      idx = lineText.indexOf(token, idx + 1);
+    }
+    return null;
+  };
+  return findVariantPrefixed(preferCol) ?? findVariantPrefixed(0);
 }
 
 function rangesOverlap(a: LspRange, b: LspRange): boolean {
@@ -630,6 +637,7 @@ function buildCodeActions(
     const offending = diag.data?.offendingToken ?? null;
 
     let editRange = diag.range;
+    let spanText = offending;
     if (offending) {
       const span = findTokenSpan(lineText, offending, diag.range.start.character);
       if (span) {
@@ -637,18 +645,25 @@ function buildCodeActions(
           start: { line: diag.range.start.line, character: span.start },
           end: { line: diag.range.start.line, character: span.end },
         };
+        spanText = lineText.slice(span.start, span.end);
       }
     }
+    const variantPrefix =
+      offending && spanText && spanText.endsWith(`:${offending}`)
+        ? spanText.slice(0, spanText.length - offending.length)
+        : "";
 
     replacements.forEach((rep, idx) => {
       const isPrefixEnabler =
         diag.code === "INVALID_CSS_INERT_PROP" && PREFIXED_ENABLER_TOKENS.has(rep.token) && offending;
-      const newText = isPrefixEnabler ? `${rep.token} ${offending}` : rep.token;
+      const replacementToken =
+        variantPrefix && !rep.token.includes(":") ? `${variantPrefix}${rep.token}` : rep.token;
+      const newText = isPrefixEnabler ? `${rep.token} ${spanText ?? offending}` : replacementToken;
       const titleSuffix = rep.ratio !== undefined ? ` (${rep.ratio}:1)` : "";
       actions.push({
         title: isPrefixEnabler
-          ? `kiku: add "${rep.token}" before "${offending}"`
-          : `kiku: replace with "${rep.token}"${titleSuffix}`,
+          ? `kiku: add "${rep.token}" before "${spanText ?? offending}"`
+          : `kiku: replace with "${replacementToken}"${titleSuffix}`,
         kind: "quickfix",
         isPreferred: idx === 0,
         diagnostics: [diag],

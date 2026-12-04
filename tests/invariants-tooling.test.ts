@@ -794,6 +794,40 @@ describe("Wave 2 independent-review hardening regressions", () => {
     expect(got).toEqual([]);
   });
 
+  test("LSP-VARIANT-QUICKFIX: quickfix preserves variant prefixes and never edits a prefix-only match when bare token exists", async () => {
+    const session = new KikuLspSession({ contract, cwd: tmpdir() });
+    const uri = "file:///v/variant-fix.tsx";
+    const text = `export const A = () => <div className="hover:z-10" />;\n`;
+    await handleLspMessage(session, {
+      jsonrpc: "2.0",
+      method: "textDocument/didOpen",
+      params: { textDocument: { uri, text } },
+    });
+    const diagRange = { start: { line: 0, character: 23 }, end: { line: 0, character: 49 } };
+    session.diagnosticsByUri.set(uri, [{
+      range: diagRange,
+      severity: 1,
+      code: "RAW_ZINDEX_FORBIDDEN",
+      source: "kiku",
+      message: 'Raw z-index "z-10" is forbidden; use a contract layer token',
+      data: {
+        offendingToken: "z-10",
+        allowedReplacements: [{ token: "layer-base" }],
+      },
+    }]);
+    const [res] = await handleLspMessage(session, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "textDocument/codeAction",
+      params: { textDocument: { uri }, range: diagRange },
+    });
+    const actions = (res?.result ?? []) as Array<{ edit?: { changes?: Record<string, Array<{ range: { start: { character: number }; end: { character: number } }; newText: string }>> } }>;
+    const edit = actions[0]?.edit?.changes?.[uri]?.[0];
+    expect(edit).toBeDefined();
+    const patched = text.slice(0, edit!.range.start.character) + edit!.newText + text.slice(edit!.range.end.character);
+    expect(patched).toBe(`export const A = () => <div className="hover:layer-base" />;\n`);
+  });
+
   test("LIFT-PROLOGUE-SHEBANG: directive inline comment and shebang stay intact", () => {
     withTmp((dir) => {
       const f = join(dir, "s.tsx");
