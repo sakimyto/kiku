@@ -259,8 +259,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const isAbsCB = ast.position !== "static" || isFixedCB;
       if ((!inFixed && (!inAbs || isAbsCB)) || (inFixed && isFixedCB)) {
         if (clipsEligible(ast)) {
-          const ancClipX = ast.overflowX !== "visible";
-          const ancClipY = ast.overflowY !== "visible";
+          const ancClipX = ast.overflowX === "auto" || ast.overflowX === "scroll";
+          const ancClipY = ast.overflowY === "auto" || ast.overflowY === "scroll";
           if (ancClipX || ancClipY) {
             applyClip(anc.getBoundingClientRect(), ancClipX, ancClipY);
           }
