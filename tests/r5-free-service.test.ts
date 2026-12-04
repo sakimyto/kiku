@@ -509,10 +509,11 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
               cards.map(card => card.getBoundingClientRect().bottom),
             );
             expect(Math.max(...lastCards) - Math.min(...lastCards)).toBeLessThanOrEqual(2);
-            const [disclosure, copy] = await Promise.all(
-              [".finale-copy details", '[data-copy-status="quickstart-copy"]'].map(selector => page.locator(selector).boundingBox()),
+            const [actions, copy] = await Promise.all(
+              [".finale-copy .hero-actions", '[data-copy-status="quickstart-copy"]'].map(selector => page.locator(selector).boundingBox()),
             );
-            expect(Math.abs(disclosure!.y + disclosure!.height - copy!.y - copy!.height)).toBeLessThanOrEqual(2);
+            expect(Math.abs(actions!.y - copy!.y)).toBeLessThanOrEqual(2);
+            expect(Math.abs(actions!.y + actions!.height - copy!.y - copy!.height)).toBeLessThanOrEqual(2);
             const barChecks = await page.locator(".bento-bar-track").evaluateAll((tracks) =>
               tracks.map((track) => {
                 const bar = track.querySelector(".bento-bar") as HTMLElement;

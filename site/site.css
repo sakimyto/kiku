@@ -210,17 +210,8 @@
   gap: var(--ds-spacing-6);
   align-items: stretch;
 }
-.finale-copy, .finale-code {
-  display: grid;
-  gap: var(--ds-spacing-3);
-  min-inline-size: var(--ds-spacing-0);
-}
-.finale-copy, .finale-code { grid-template-rows: 1fr auto; }
-.finale-code > div { align-self: end; }
 @media (min-width: 42rem) {
   .compare-grid, .studio-split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .setup-finale { grid-template-rows: 1fr auto; row-gap: var(--ds-spacing-3); }
-  .finale-copy, .finale-code { grid-template-rows: subgrid; grid-row: span 2; }
 }
 .card-head {
   display: flex;
@@ -420,6 +411,24 @@ main .k-nav-link { white-space: normal; }
 }
 .faq-wrap { inline-size: 100%; }
 .faq-wrap p { max-inline-size: var(--ds-support-measure); }
+.setup-checklist {
+  display: grid;
+  gap: var(--ds-spacing-2);
+  list-style: none;
+  padding: var(--ds-spacing-0);
+  margin: var(--ds-spacing-0);
+}
+.setup-checklist li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--ds-spacing-1) var(--ds-spacing-3);
+}
+.setup-checklist code {
+  font-family: var(--ds-support-mono);
+  font-size: var(--ds-type-caption-size);
+  color: var(--kiku-ink-primary);
+}
 .skip:not(:focus) { position: absolute; opacity: 0; pointer-events: none; }
 .skip { display: inline-flex; align-items: center; min-block-size: var(--ds-support-target); }
 .social-preview { min-block-size: 100vh; display: grid; align-content: center; }

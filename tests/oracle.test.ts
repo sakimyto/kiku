@@ -322,6 +322,83 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(codes.has("KEYBOARD_NAV_BROKEN")).toBe(true);
   });
 
+  test("detects UNBALANCED_GRID_ROW across 4 failure modes without false positives on balanced, bento-span, or sidebar grids", async () => {
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><style>
+      body { font-family: sans-serif; color: #111; background: #fff; padding: 24px; }
+      h1 { font-size: 36px; }
+      p, h3 { margin: 0; }
+      .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-bottom: 32px; }
+      .card { border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; background: #f8fafc; }
+      .uneven { align-items: start; }
+      .flexcol { display: flex; flex-direction: column; gap: 12px; }
+      .foot { margin-top: auto; }
+      .btn { display: inline-block; padding: 8px 16px; border: 1px solid #111; border-radius: 6px; }
+      .tall-foot { padding: 18px 16px; border: 1px solid #111; border-radius: 6px; }
+    </style></head><body>
+      <h1>Grid balance audit</h1>
+      <div id="g-uneven" class="grid2 uneven">
+        <article class="card"><h3>Short card</h3><p>Short card content.</p></article>
+        <article class="card"><h3>Tall card</h3><p>Line 1</p><p>Line 2</p><p>Line 3</p><p>Line 4</p><p>Line 5</p></article>
+      </div>
+      <div id="g-asym" class="grid2">
+        <div class="flexcol"><p>Floating unboxed text next to a framed card.</p><span class="btn">Action</span></div>
+        <div class="flexcol"><pre class="card" style="min-height: 140px; margin: 0;">git clone repo</pre><span class="btn">Copy</span></div>
+      </div>
+      <div id="g-footer" class="grid2">
+        <article class="card flexcol"><h3>Left</h3><p>Left body text.</p><details class="tall-foot foot"><summary>Details</summary><p>More</p></details></article>
+        <article class="card flexcol"><h3>Right</h3><p>Right body text.</p><button type="button" class="btn foot">Copy</button></article>
+      </div>
+      <div id="g-void" class="grid2">
+        <article class="card flexcol"><h3>Sparse</h3><p>Short.</p><span class="btn foot">Action</span></article>
+        <article class="card flexcol"><h3>Dense</h3><p>Row 1</p><p>Row 2</p><p>Row 3</p><p>Row 4</p><p>Row 5</p><p>Row 6</p><span class="btn foot">Action</span></article>
+      </div>
+    </body></html>`;
+
+    const brokenReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=grid-broken`,
+      viewports: ["1280x800"],
+    });
+    const gridViolations = brokenReport.violations.filter((v) => v.code === "UNBALANCED_GRID_ROW");
+    const reasons = new Set(gridViolations.map((v) => v.measured?.reason));
+    expect(reasons.has("uneven-card-heights")).toBe(true);
+    expect(reasons.has("asymmetric-card-framing")).toBe(true);
+    expect(reasons.has("misaligned-row-footer")).toBe(true);
+    expect(reasons.has("dead-vertical-void")).toBe(true);
+
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><style>
+      body { font-family: sans-serif; color: #111; background: #fff; padding: 24px; }
+      h1 { font-size: 36px; }
+      .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: stretch; margin-bottom: 32px; }
+      .card { border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; background: #f8fafc; display: flex; flex-direction: column; gap: 12px; }
+      .foot { margin-top: auto; }
+      .btn { display: inline-block; padding: 8px 16px; border: 1px solid #111; border-radius: 6px; }
+      .bento { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 32px; }
+      .span2 { grid-row: span 2; }
+      .sidebar-layout { display: grid; grid-template-columns: 200px 1fr; gap: 20px; }
+    </style></head><body>
+      <h1>Clean grids</h1>
+      <div id="g-ok" class="grid2">
+        <article class="card"><p>Balanced left card copy.</p><span class="btn foot">Left CTA</span></article>
+        <article class="card"><p>Balanced right card copy.</p><span class="btn foot">Right CTA</span></article>
+      </div>
+      <section class="bento">
+        <article class="card span2"><p>Feature tile spanning 2 rows.</p></article>
+        <article class="card"><p>Top right.</p></article>
+        <article class="card"><p>Bottom right.</p></article>
+      </section>
+      <div class="sidebar-layout">
+        <div><p>Sidebar list</p><p>Item 1</p><p>Item 2</p></div>
+        <article class="card"><p>Main detail pane content.</p></article>
+      </div>
+    </body></html>`;
+
+    const cleanReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=grid-clean`,
+      viewports: ["1280x800"],
+    });
+    expect(cleanReport.violations.filter((v) => v.code === "UNBALANCED_GRID_ROW")).toEqual([]);
+  });
+
   test("detects ANTI_HACK_REGRESSION when live DOM adds ignore attrs or drops manifest widgets", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "kiku-oracle-ah-"));
     try {
