@@ -85,7 +85,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
               <strong id="hero-check-title" class="mono-meta">${t("LIVE CHECK", "その場で試す")}</strong>
               <span class="k-badge k-badge--tone-success">${t("Instant", "即判定")}</span>
             </div>
-            <div class="stack stack-tight">
+            <div class="console-body stack stack-tight">
               <label for="hero-lint-input">${t("Edit classes to test:", "クラスを書き換えて試す：")}</label>
               <input id="hero-lint-input" type="text" class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" value="block flex gap-4" data-live-lint="hero-lint-output" />
               <output id="hero-lint-output" class="lint-out" aria-live="polite" data-state="fail">${t("ERROR conflict: competing display utilities (block / flex)", "ERROR 衝突: display 指定が重複 (block / flex)")}</output>
@@ -107,21 +107,22 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const verifiedTitle = t("Verified kiku UI", "kiku なら崩れずに動く");
       const reference = routePath("reference", lang);
       const referenceLabel = t(`Browse all ${componentIndex.length} verified components →`, `検証済み ${componentIndex.length} 部品を見る →`);
-      const comparison = `<div class="compare-grid">
-        <article class="${card("default")} stack stack-tight">
+      const comparison = `<div class="compare-grid proof-grid">
+        <article class="${card("default")} proof-card">
           <div class="card-head"><h3>${brokenTitle}</h3><span class="k-badge k-badge--tone-danger">${data.demo?.summary.errorCount ?? 7} ERRORS</span></div>
           <p class="muted">${t("Open the modal to see clipped content, faint text, and focus escaping.", "モーダルを開くと、はみ出し・読みにくい文字・フォーカス抜けが起きます。")}</p>
           <iframe src="/demo-broken.html" loading="lazy" title="${t("Intentionally broken dialog demo", "意図的に壊したダイアログのデモ")}"></iframe>
+          <a class="k-nav-link" href="/demo-broken.html">${t("Open the broken demo →", "壊れたデモを開く →")}</a>
         </article>
-        <article class="${card("default")} stack stack-tight">
+        <article class="${card("default")} proof-card">
           <div class="card-head"><h3>${verifiedTitle}</h3><span class="k-badge k-badge--tone-success">0 ERRORS</span></div>
           <p class="muted">${t("Try the same interaction with readable text and predictable keyboard focus.", "文字が読みやすく、キーボードで迷わない操作を試せます。")}</p>
-          <div class="cluster">
+          <div class="demo-stage"><div class="cluster">
             ${dialog("fixed-demo", t("Open modal", "モーダルを開く"), t("Close", "閉じる"),
               `<p>${t("This modal fits the screen and returns focus when you close it.", "画面内に収まり、閉じると元のボタンにフォーカスが戻ります。")}</p>`).trim()}
             ${popover("lp-native-popover", t("Show popover", "ポップオーバーを開く"), t("Press Escape or click outside to close.", "Esc キーか外側のクリックで閉じます。"))}
             ${toastQueue("lp-toast", t("Show toast", "通知を出す"), t("Changes saved.", "変更を保存しました。"))}
-          </div>
+          </div></div>
           <a class="k-nav-link" href="${reference}">${referenceLabel}</a>
         </article>
       </div>`;
@@ -144,17 +145,19 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const setupLabel = t("60-second setup generator", "60 秒導入ジェネレーター");
       const setupNote = t("Pick your stack to generate setup files, or build kiku from GitHub and check your code locally.", "開発環境を選んで設定ファイルを作るか、GitHub からビルドして手元でコードを検査できます。");
       const command = githubInstall + '\ncd /path/to/your-app && node "$KIKU_CLI" check src';
-      const finale = `<div class="compare-grid">
-        <div class="stack">
-          <p class="prose">${setupNote}</p>
-          <div class="hero-actions">
-            <a class="${button("primary")} btn-link" href="${setup}">${setupLabel}</a>
-            <a class="${button("secondary")} btn-link" href="${REPO}">GitHub</a>
-            <a class="${button("ghost")} btn-link" href="${routePath("docs", lang)}">${t("Docs", "使い方")}</a>
+      const finale = `<div class="compare-grid finale-grid">
+        <div class="finale-copy">
+          <div class="stack stack-tight">
+            <p class="prose">${setupNote}</p>
+            <div class="hero-actions">
+              <a class="${button("primary")} btn-link" href="${setup}">${setupLabel}</a>
+              <a class="${button("secondary")} btn-link" href="${REPO}">GitHub</a>
+              <a class="${button("ghost")} btn-link" href="${routePath("docs", lang)}">${t("Docs", "使い方")}</a>
+            </div>
           </div>
           ${disclosure(t("What kiku does not do", "kiku がやらないこと"), `<p>${esc(limits)}</p>`)}
         </div>
-        <div class="stack stack-tight">
+        <div class="finale-code">
           ${code(noHexEsc(command))}
           ${copyButton("quickstart-copy", t("Copy quickstart", "手順をコピー"), command)}
         </div>
