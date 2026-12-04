@@ -79,7 +79,7 @@ Seeds: `forAll` in the test file uses seed `0x51a7c3d1` and `forAllAsync` uses `
 | R3 | exporters.ts `exportTailwindV4ThemeCss` | A Tailwind v4 theme export re-imports with the same colors. | tested | Fixed: `parseThemeCss` extracts `@media (prefers-color-scheme: light|dark) { :root { ... } }` blocks before scanning top-level `:root`. 0/6 failures (`scripts/audit/invariants-core.ts`). | — |
 | R4 | exporters.ts `exportCssVariablesOnly` → importer.ts | A CSS-variables export re-imports with the same colors. | tested | Fixed: `parseCssCustomProperties` tracks nested `@media (prefers-color-scheme: light|dark)` blocks. 0/6 failures (`scripts/audit/invariants-core.ts`). | — |
 | R5 | importer.ts `importDesignTokens` | Re-importing through `importDesignTokens` keeps colors, space and radius, for each format. | tested | The same 6 contracts: DTCG 0/6, Figma 0/6, Tailwind 0/6 failures (`scripts/audit/invariants-core.ts`). | — |
-| T1 | types.ts `VIOLATION_TO_INVARIANT` | It inverts `INVARIANT_TO_VIOLATIONS`, with every `ViolationCode` owned by exactly one invariant. | exhaustive | Domain: 25 `ViolationCode` members, read from the union in types.ts. 0 faults. A map that lists one code under two invariants is rejected. | — |
+| T1 | types.ts `VIOLATION_TO_INVARIANT` | It inverts `INVARIANT_TO_VIOLATIONS`, with every `ViolationCode` owned by exactly one invariant. | exhaustive | Domain: 27 `ViolationCode` members, read from the union in types.ts. 0 faults. A map that lists one code under two invariants is rejected. | — |
 
 ## Counterexamples ranked by user impact
 

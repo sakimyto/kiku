@@ -192,9 +192,9 @@ test("structured DTCG preserves alpha and dimensions alongside legacy syntax", (
   expect(roundSpaceRadius.outputs.tailwindV4Css).not.toContain("--radius-radius");
 });
 
-test("16 numbered bilingual exhibits and 40 localized setup combinations", () => {
-  expect(new Set(BUG_MUSEUM.map((b) => b.id)).size).toBe(16);
-  expect(BUG_MUSEUM.map((b) => b.number)).toEqual(Array.from({ length: 16 }, (_, i) => i + 1));
+test("18 numbered bilingual exhibits and 40 localized setup combinations", () => {
+  expect(new Set(BUG_MUSEUM.map((b) => b.id)).size).toBe(18);
+  expect(BUG_MUSEUM.map((b) => b.number)).toEqual(Array.from({ length: 18 }, (_, i) => i + 1));
   for (const b of BUG_MUSEUM) {
     expect(b.brokenDoc).not.toBe(b.fixedDoc);
     for (const field of [b.title, b.whyMissed, b.measuredBefore, b.measuredAfter, b.aiFixPrompt]) {
@@ -433,15 +433,15 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("#kiku-live-auditor-host").count()).toBe(0);
       await page.goto(base + prefix + "/lab/");
       expect(await page.locator("#exhibits button").allTextContents()).toEqual((prefix
-        ? ["はみ出し", "コントラスト", "フォーカス", "タップ領域", "ボタン被り", "横はみ出し", "文字切れ", "無反応", "モーション", "重なり順", "クラス競合", "無効CSS", "色ロール誤用", "グリッド崩れ", "画像崩れ", "ボタン密集"]
-        : ["Clipping", "Contrast", "Focus", "Tap size", "Overlap", "Overflow", "Text cut", "Dead click", "Motion", "Z-index", "Conflict", "Inert CSS", "Role swap", "Grid balance", "Media ratio", "Touch gap"]
+        ? ["はみ出し", "コントラスト", "フォーカス", "タップ領域", "ボタン被り", "横はみ出し", "文字切れ", "無反応", "モーション", "重なり順", "クラス競合", "無効CSS", "色ロール誤用", "グリッド崩れ", "画像崩れ", "ボタン密集", "ラベル欠落", "壊れた参照"]
+        : ["Clipping", "Contrast", "Focus", "Tap size", "Overlap", "Overflow", "Text cut", "Dead click", "Motion", "Z-index", "Conflict", "Inert CSS", "Role swap", "Grid balance", "Media ratio", "Touch gap", "Icon label", "Broken ARIA"]
       ).map((label, i) => String(i + 1).padStart(2, "0") + " " + label));
       expect(await page.locator("#lab-prompt").evaluate(node =>
         node.getBoundingClientRect().width < node.parentElement!.getBoundingClientRect().width,
       )).toBe(true);
       const studioLink = page.locator("#lab-studio");
       expect(await studioLink.isVisible()).toBe(false);
-      for (const i of [0, 1, 10]) {
+      for (const i of [0, 1, 16, 17, 10]) {
         const b = BUG_MUSEUM[i]!;
         await page.locator("#exhibits button").nth(i).click();
         expect(await page.locator("#lab-preview-frame").getAttribute("srcdoc")).toBe(b.brokenDoc);

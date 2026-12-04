@@ -68,18 +68,19 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         "Check code, contrast, and live screens in your browser—no hand-written tests required.",
         "コードのバグ・配色・実画面の崩れをブラウザだけで即検査。手書きテストは不要です。",
       );
+      const totalParts = componentIndex.length;
       const lede = t(
-        "Catch layout, contrast, and opened-state bugs in a real browser. Build with 80 verified components—free right in your browser.",
-        "コードのバグ・配色・開いた画面の崩れを実ブラウザで自動検出。検証済み 80 部品と無料スタジオで、壊れない UI を作れます。",
+        `Catch layout, contrast, and opened-state bugs in a real browser. Build with ${totalParts} verified components—free right in your browser.`,
+        `コードのバグ・配色・開いた画面の崩れを実ブラウザで自動検出。検証済み ${totalParts} 部品と無料スタジオで、壊れない UI を作れます。`,
       );
       const eyebrow = t("kiku · Free · Zero install", "kiku · 無料・インストール不要");
       const heroHtml = `<header class="hero-centered">
-        <a class="hero-pill" href="${studio}">${t("Free Browser Studio &amp; 16 AI UI Bugs →", "無料ブラウザスタジオ ＆ 16種のバグ体験 →")}</a>
+        <a class="hero-pill" href="${studio}">${t("Free Browser Studio &amp; 18 AI UI Bugs →", "無料ブラウザスタジオ ＆ 18種のバグ体験 →")}</a>
         <h1>${t('The Verification Layer for <span class="accent-text">Modern UI</span>', 'AI の UI を、<span class="accent-text">壊さず届ける</span>基盤。')}</h1>
         <p class="lede hero-lede">${lede}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="${studio}">${t("Open Free Studio", "無料で試す（スタジオ）")}</a>
-          <a class="${button("secondary")} btn-link" href="${reference}">${t("View Components", "80 部品を見る")}</a>
+          <a class="${button("secondary")} btn-link" href="${reference}">${t(`View ${totalParts} Components`, `${totalParts} 部品を見る`)}</a>
         </div>
       </header>`;
 
@@ -90,7 +91,6 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         ["live", t("Live Page Auditor", "ブックマーク 1 発で実画面監査")],
       ] as const;
       const zeroJsCount = catalog("zero-js").length;
-      const totalParts = componentIndex.length;
       const contrastPass = data.contrast.filter((row) => row.ratio >= row.minRatio).length;
       const cliPct = Math.round(latest.nativeParity.cliTailwindPct);
       const zeroJsPct = Math.round((zeroJsCount / totalParts) * 100);
@@ -128,7 +128,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
               ${popover("lp-native-popover", t("Show popover", "ポップオーバーを開く"), t("Press Escape or click outside to close.", "Esc キーか外側のクリックで閉じます。"))}
               ${toastQueue("lp-toast", t("Show toast", "通知を出す"), t("Changes saved.", "変更を保存しました。"))}
             </div>
-            <a class="k-nav-link bento-footer" href="${reference}">${t("Browse 80 components →", "80 部品を見る →")}</a>
+            <a class="k-nav-link bento-footer" href="${reference}">${t(`Browse ${totalParts} components →`, `${totalParts} 部品を見る →`)}</a>
           </article>
         </div>
         <div class="bento-col">
@@ -153,7 +153,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           <article class="bento-card">
             <div class="card-head"><h2>${t("Broken when opened", "開くと壊れる例")}</h2><span class="k-badge k-badge--tone-danger">${data.demo?.summary.errorCount ?? 7} ERRORS</span></div>
             <iframe src="/demo-broken.html" loading="lazy" title="${t("Intentionally broken dialog demo", "意図的に壊したダイアログのデモ")}"></iframe>
-            <a class="k-nav-link" href="${lab}">${t("Explore 16 AI UI bugs →", "16 種のバグ体験を見る →")}</a>
+            <a class="k-nav-link" href="${lab}">${t("Explore 18 AI UI bugs →", "18 種のバグ体験を見る →")}</a>
           </article>
           <article class="bento-card bento-card--grow">
             <div><h2>${t("Free Browser Tools", "無料ツール一覧")}</h2><p class="muted">${t("100% local · No login", "登録不要・ブラウザ完結")}</p></div>
@@ -458,7 +458,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         <h1>${t('sakimyto.com <span class="accent-text">Case Study</span>', 'sakimyto.com <span class="accent-text">導入事例</span>')}</h1>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
-          <a class="${button("primary")} btn-link" href="${routePath("lab", lang)}">${t("Try 16 AI UI Bugs", "16 種のバグを体験する")}</a>
+          <a class="${button("primary")} btn-link" href="${routePath("lab", lang)}">${t("Try 18 AI UI Bugs", "18 種のバグを体験する")}</a>
           <a class="${button("secondary")} btn-link" href="/data/case-sakimyto-com.json">${t("Case Data (JSON)", "事例データ (JSON)")}</a>
         </div>
       </header>`;
@@ -725,7 +725,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="${studio}">${t("Open Free Studio", "無料で試す（スタジオ）")}</a>
-          <a class="${button("secondary")} btn-link" href="${lab}">${t("Explore 16 Bugs", "16 種のバグ体験")}</a>
+          <a class="${button("secondary")} btn-link" href="${lab}">${t("Explore 18 Bugs", "18 種のバグ体験")}</a>
         </div>
       </header>`;
       const accordionHtml = `<div class="faq-wrap">${accordion("kiku-faq", title, faq, true).replace("<details ", "<details open ")}</div>`;

@@ -531,6 +531,20 @@ function buildFixHints(
           "Use sequential heading levels without skipping (h1 -> h2 -> h3), keep a single visible h1 per document, and set the lang attribute on <html>",
         ],
       };
+    case "MISSING_ACCESSIBLE_NAME":
+      return {
+        cause,
+        suggestedActions: [
+          "Provide a non-empty accessible name via visible text, aria-label, aria-labelledby, associated <label>, or descriptive img alt (use alt=\"\" for decorative images)",
+        ],
+      };
+    case "BROKEN_ARIA_REFERENCE":
+      return {
+        cause,
+        suggestedActions: [
+          "Point aria-labelledby, aria-describedby, aria-controls, aria-activedescendant, and <label for> to a single existing unique id in the document",
+        ],
+      };
     case "KEYBOARD_NAV_BROKEN":
       return {
         cause,

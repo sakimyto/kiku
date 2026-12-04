@@ -693,4 +693,271 @@ describe("Stateful ARIA Model-Based Oracles & Automated Witness Shrinking", () =
       }
     }
   });
+
+  test("STATEFUL-COMBOBOX: 30 randomized 20-step histories verify filtering, aria-activedescendant, Enter/click selection, Escape, outside click, and reconnect", async () => {
+    type CbOp =
+      | { kind: "openClick" }
+      | { kind: "type"; text: string }
+      | { kind: "key"; key: "ArrowDown" | "ArrowUp" | "Enter" | "Escape" }
+      | { kind: "outside" }
+      | { kind: "reconnect" };
+
+    const allOpts = [
+      { value: "kiku", label: "Kiku" },
+      { value: "mint", label: "Mint" },
+      { value: "pine", label: "Pine" },
+    ] as const;
+
+    const runCombobox = async (ops: readonly CbOp[]): Promise<string | null> => {
+      return page.evaluate(({ ops, allOpts }) => {
+        const stage = document.getElementById("stage")!;
+        stage.innerHTML = `<button id="cb-out">Out</button>
+          <kiku-combobox id="cb">
+            <input data-slot="input" id="cb-in" aria-label="Search" />
+            <div data-slot="panel" id="cb-pn">
+              ${allOpts.map((o) => `<button data-slot="option" data-value="${o.value}">${o.label}</button>`).join("")}
+              <p data-slot="empty">None</p>
+            </div>
+          </kiku-combobox>`;
+        const el = document.getElementById("cb")!;
+        const inp = document.getElementById("cb-in") as HTMLInputElement;
+        const pn = document.getElementById("cb-pn")!;
+        const emptyEl = pn.querySelector('[data-slot="empty"]')!;
+        const out = document.getElementById("cb-out")!;
+        const optEls = Array.from(pn.querySelectorAll('[role="option"]')) as HTMLElement[];
+
+        let open = false;
+        let query = "";
+        let activeIdx = -1;
+        let selectedVal: string | null = null;
+
+        const visIndices = () => {
+          const n = query.trim().toLowerCase();
+          return allOpts
+            .map((o, i) => ({ o, i }))
+            .filter(({ o }) => !n || `${o.label} ${o.value}`.toLowerCase().includes(n))
+            .map(({ i }) => i);
+        };
+
+        const check = (step: number): string | null => {
+          if (pn.hasAttribute("data-open") !== open) return `cb step ${step}: data-open=${pn.hasAttribute("data-open")} expected=${open}`;
+          if (inp.getAttribute("aria-expanded") !== String(open)) return `cb step ${step}: aria-expanded=${inp.getAttribute("aria-expanded")} expected=${open}`;
+          const vis = visIndices();
+          if (emptyEl.hasAttribute("hidden") !== (vis.length > 0)) {
+            return `cb step ${step}: empty hidden=${emptyEl.hasAttribute("hidden")} expected=${vis.length > 0}`;
+          }
+          if (open && activeIdx >= 0 && vis[activeIdx] !== undefined) {
+            const targetOpt = optEls[vis[activeIdx]!]!;
+            if (inp.getAttribute("aria-activedescendant") !== targetOpt.id) {
+              return `cb step ${step}: aria-activedescendant=${inp.getAttribute("aria-activedescendant")} expected=${targetOpt.id}`;
+            }
+          } else if (!open && inp.hasAttribute("aria-activedescendant")) {
+            return `cb step ${step}: stale aria-activedescendant while closed`;
+          }
+          if (selectedVal !== null && el.getAttribute("data-value") !== selectedVal) {
+            return `cb step ${step}: data-value=${el.getAttribute("data-value")} expected=${selectedVal}`;
+          }
+          return null;
+        };
+
+        let err = check(-1);
+        if (err) return err;
+
+        for (let s = 0; s < ops.length; s++) {
+          const op = ops[s]!;
+          const vis = visIndices();
+          if (op.kind === "openClick") {
+            inp.click();
+            open = true;
+            if (vis.length > 0 && activeIdx < 0) activeIdx = 0;
+          } else if (op.kind === "type") {
+            inp.value = op.text;
+            inp.dispatchEvent(new Event("input", { bubbles: true }));
+            query = op.text;
+            open = true;
+            const nextVis = visIndices();
+            activeIdx = nextVis.length > 0 ? 0 : -1;
+          } else if (op.kind === "outside") {
+            out.click();
+            if (open) {
+              open = false;
+              activeIdx = -1;
+            }
+          } else if (op.kind === "reconnect") {
+            stage.removeChild(el);
+            stage.appendChild(el);
+          } else if (op.kind === "key") {
+            inp.dispatchEvent(new KeyboardEvent("keydown", { key: op.key, bubbles: true, cancelable: true }));
+            if (op.key === "ArrowDown") {
+              if (!open) {
+                open = true;
+                if (vis.length > 0 && activeIdx < 0) activeIdx = 0;
+              } else if (vis.length > 0) {
+                activeIdx = (activeIdx + 1) % vis.length;
+              }
+            } else if (op.key === "ArrowUp") {
+              if (!open) {
+                open = true;
+                if (vis.length > 0 && activeIdx < 0) activeIdx = 0;
+              } else if (vis.length > 0) {
+                activeIdx = (activeIdx - 1 + vis.length) % vis.length;
+              }
+            } else if (op.key === "Enter" && open && activeIdx >= 0 && vis[activeIdx] !== undefined) {
+              selectedVal = allOpts[vis[activeIdx]!]!.value;
+              query = "";
+              open = false;
+              activeIdx = -1;
+            } else if (op.key === "Escape" && open) {
+              open = false;
+              activeIdx = -1;
+            }
+          }
+          err = check(s);
+          if (err) return err;
+        }
+        return null;
+      }, { ops, allOpts });
+    };
+
+    const rng = new Rng(0xc0b00401);
+    const texts = ["", "ki", "in", "zzz"] as const;
+    const keys = ["ArrowDown", "ArrowUp", "Enter", "Escape"] as const;
+    for (let run = 0; run < 30; run++) {
+      const history: CbOp[] = Array.from({ length: 20 }, () => {
+        const r = rng.int(0, 9);
+        if (r < 2) return { kind: "openClick" };
+        if (r < 4) return { kind: "type", text: rng.pick(texts) };
+        if (r < 8) return { kind: "key", key: rng.pick(keys) };
+        if (r === 8) return { kind: "outside" };
+        return { kind: "reconnect" };
+      });
+      const err = await runCombobox(history);
+      if (err !== null) {
+        const witness = await shrinkHistory(history, async (c) => (await runCombobox(c)) !== null);
+        throw new Error(`STATEFUL-COMBOBOX diverged (${err}); minimal witness (${witness.length} ops): ${JSON.stringify(witness)}`);
+      }
+    }
+  });
+
+  test("STATEFUL-ALERT-DIALOG, TOAST & TOOLTIP: 30 randomized 20-step histories verify alertdialog backdrop non-dismiss, Escape after reconnect, toast dismiss, and tooltip hover/focus/Escape", async () => {
+    type AlertOp = { kind: "open" } | { kind: "backdrop" } | { kind: "cancel" } | { kind: "confirm" } | { kind: "docEscape" } | { kind: "reconnect" };
+    type ToastOp = { kind: "open" } | { kind: "closeBtn" } | { kind: "escape" } | { kind: "reconnect" };
+    type TipOp = { kind: "enter" } | { kind: "leave" } | { kind: "focus" } | { kind: "blur" } | { kind: "escape" } | { kind: "reconnect" };
+
+    const runRemaining = async (aOps: readonly AlertOp[], tOps: readonly ToastOp[], pOps: readonly TipOp[]): Promise<string | null> => {
+      return page.evaluate(({ aOps, tOps, pOps }) => {
+        const stage = document.getElementById("stage")!;
+        stage.innerHTML = `<kiku-alert-dialog id="ad">
+            <button data-slot="trigger" id="ad-tr">Delete</button>
+            <div data-slot="backdrop" id="ad-bd"></div>
+            <div data-slot="panel" id="ad-pn">
+              <h2 data-slot="title">Delete item?</h2>
+              <p data-slot="description">Cannot undo.</p>
+              <button data-slot="cancel" id="ad-cn">Cancel</button>
+              <button data-slot="confirm" id="ad-cf">Confirm</button>
+            </div>
+          </kiku-alert-dialog>
+          <kiku-toast id="ts">
+            <div data-slot="viewport"><div data-slot="item" id="ts-it">Saved<button data-slot="close" id="ts-cl">×</button></div></div>
+          </kiku-toast>
+          <kiku-tooltip id="tp">
+            <button data-slot="anchor" id="tp-anc">Info</button>
+            <div data-slot="panel" id="tp-pn">Help text</div>
+          </kiku-tooltip>`;
+
+        // 1. AlertDialog: backdrop click MUST NOT dismiss; cancel/confirm/Escape MUST dismiss and restore focus.
+        const ad = document.getElementById("ad")!;
+        const adTr = document.getElementById("ad-tr")!;
+        const adBd = document.getElementById("ad-bd")!;
+        const adPn = document.getElementById("ad-pn")!;
+        const adCn = document.getElementById("ad-cn")!;
+        const adCf = document.getElementById("ad-cf")!;
+        let adOpen = false;
+        let confirmEvents = 0;
+        ad.addEventListener("kiku:confirm", () => { confirmEvents++; });
+        let expectedConfirms = 0;
+        for (let s = 0; s < aOps.length; s++) {
+          const op = aOps[s]!;
+          if (op.kind === "open") {
+            adTr.click();
+            adOpen = true;
+            if (document.activeElement !== adCn) return `ad step ${s}: open did not focus safe cancel button`;
+          } else if (op.kind === "backdrop" && adOpen) {
+            adBd.click();
+            // WAI-ARIA AlertDialog: backdrop click keeps dialog open & focuses cancel
+            if (!adPn.hasAttribute("data-open")) return `ad step ${s}: backdrop click closed alertdialog`;
+            if (document.activeElement !== adCn) return `ad step ${s}: backdrop click did not keep focus on cancel`;
+          } else if (op.kind === "cancel" && adOpen) {
+            adCn.click();
+            adOpen = false;
+            if (document.activeElement !== adTr) return `ad step ${s}: cancel did not restore focus`;
+          } else if (op.kind === "confirm" && adOpen) {
+            adCf.click();
+            adOpen = false;
+            expectedConfirms++;
+            if (document.activeElement !== adTr) return `ad step ${s}: confirm did not restore focus`;
+          } else if (op.kind === "docEscape" && adOpen) {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+            adOpen = false;
+            if (document.activeElement !== adTr) return `ad step ${s}: document Escape did not restore focus`;
+          } else if (op.kind === "reconnect") {
+            stage.removeChild(ad);
+            stage.appendChild(ad);
+          }
+          if (adPn.hasAttribute("data-open") !== adOpen) return `ad step ${s}: data-open=${adPn.hasAttribute("data-open")} expected=${adOpen}`;
+          if (adTr.getAttribute("aria-expanded") !== String(adOpen)) return `ad step ${s}: aria-expanded=${adTr.getAttribute("aria-expanded")} expected=${adOpen}`;
+          if (confirmEvents !== expectedConfirms) return `ad step ${s}: confirms=${confirmEvents} expected=${expectedConfirms}`;
+        }
+
+        // 2. Toast
+        const ts = document.getElementById("ts") as HTMLElement & { open(): void; close(): void };
+        const tsIt = document.getElementById("ts-it")!;
+        const tsCl = document.getElementById("ts-cl")!;
+        let tsOpen = false;
+        for (let s = 0; s < tOps.length; s++) {
+          const op = tOps[s]!;
+          if (op.kind === "open") { ts.open(); tsOpen = true; }
+          else if (op.kind === "closeBtn" && tsOpen) { tsCl.click(); tsOpen = false; }
+          else if (op.kind === "escape" && tsOpen) { ts.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); tsOpen = false; }
+          else if (op.kind === "reconnect") { stage.removeChild(ts); stage.appendChild(ts); }
+          if (tsIt.hasAttribute("data-open") !== tsOpen) return `ts step ${s}: data-open=${tsIt.hasAttribute("data-open")} expected=${tsOpen}`;
+          if (tsIt.hasAttribute("hidden") !== !tsOpen) return `ts step ${s}: hidden=${tsIt.hasAttribute("hidden")} expected=${!tsOpen}`;
+        }
+
+        // 3. Tooltip
+        const tp = document.getElementById("tp")!;
+        const tpAnc = document.getElementById("tp-anc")!;
+        const tpPn = document.getElementById("tp-pn")!;
+        let tpOpen = false;
+        for (let s = 0; s < pOps.length; s++) {
+          const op = pOps[s]!;
+          if (op.kind === "enter") { tpAnc.dispatchEvent(new MouseEvent("mouseenter")); tpOpen = true; }
+          else if (op.kind === "leave") { tpAnc.dispatchEvent(new MouseEvent("mouseleave")); tpOpen = false; }
+          else if (op.kind === "focus") { tpAnc.dispatchEvent(new FocusEvent("focus")); tpOpen = true; }
+          else if (op.kind === "blur") { tpAnc.dispatchEvent(new FocusEvent("blur")); tpOpen = false; }
+          else if (op.kind === "escape") { tpAnc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); tpOpen = false; }
+          else if (op.kind === "reconnect") { stage.removeChild(tp); stage.appendChild(tp); }
+          if (tpPn.hasAttribute("data-open") !== tpOpen) return `tp step ${s}: data-open=${tpPn.hasAttribute("data-open")} expected=${tpOpen}`;
+        }
+        return null;
+      }, { aOps, tOps, pOps });
+    };
+
+    const rng = new Rng(0xa1e27001);
+    const aKinds: AlertOp["kind"][] = ["open", "backdrop", "cancel", "confirm", "docEscape", "reconnect"];
+    const tKinds: ToastOp["kind"][] = ["open", "closeBtn", "escape", "reconnect"];
+    const pKinds: TipOp["kind"][] = ["enter", "leave", "focus", "blur", "escape", "reconnect"];
+    for (let run = 0; run < 30; run++) {
+      const aOps: AlertOp[] = Array.from({ length: 20 }, () => ({ kind: rng.pick(aKinds) }));
+      const tOps: ToastOp[] = Array.from({ length: 20 }, () => ({ kind: rng.pick(tKinds) }));
+      const pOps: TipOp[] = Array.from({ length: 20 }, () => ({ kind: rng.pick(pKinds) }));
+      const err = await runRemaining(aOps, tOps, pOps);
+      if (err !== null) {
+        const aW = await shrinkHistory(aOps, async (c) => (await runRemaining(c, tOps, pOps)) !== null);
+        const tW = await shrinkHistory(tOps, async (c) => (await runRemaining(aW, c, pOps)) !== null);
+        const pW = await shrinkHistory(pOps, async (c) => (await runRemaining(aW, tW, c)) !== null);
+        throw new Error(`STATEFUL-AD/TS/TP diverged (${err}); witness: ad=${JSON.stringify(aW)} ts=${JSON.stringify(tW)} tp=${JSON.stringify(pW)}`);
+      }
+    }
+  });
 });
