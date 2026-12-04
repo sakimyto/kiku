@@ -99,6 +99,7 @@ describe("Kiku Reference and bilingual website", () => {
         for (const page of ["studio", "lab"]) {
           expect(html.includes(`<script src="/${page}.js" defer></script>`)).toBe(route.page === page);
         }
+        expect(html.includes('<script src="/catalog.js" defer></script>')).toBe(route.page === "reference");
         expect(html).toContain(`<html lang="${route.lang}">`);
         expect(html).toContain(`<link rel="canonical" href="${ORIGIN}${route.path}" />`);
         expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${ORIGIN}${route.markdown}" />`);
@@ -144,7 +145,7 @@ describe("Kiku Reference and bilingual website", () => {
           if (route.page === "faq") expect(nodes.FAQPage.mainEntity.length).toBeGreaterThan(0);
         }
       }
-      for (const asset of ["studio.js", "lab.js", "kiku-auditor.js", "kiku-auditor.bookmarklet.txt"]) {
+      for (const asset of ["studio.js", "lab.js", "catalog.js", "kiku-auditor.js", "kiku-auditor.bookmarklet.txt"]) {
         expect(read(asset).length).toBeGreaterThan(100);
         expect(read(asset)).not.toMatch(/(?:from|import|require)\s*[(]?["']node:/);
       }

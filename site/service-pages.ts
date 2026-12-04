@@ -22,7 +22,12 @@ export function studioPage(t: Translate) {
     </div><div class="studio-pane">
     <div class="card-head"><h2>${t("Live Preview", "ライブプレビュー")}</h2>${status("analysis")}</div>
     <iframe id="studio-preview-frame" sandbox="" title="${t("Live snippet preview", "入力コードのプレビュー")}"></iframe>
-    </div></div>${slot("changes")}${slot("findings", "findings-grid")}`;
+    ${row(
+      `<button type="button" class="${button("secondary")}" id="preview-mobile" aria-pressed="false">${t("375px Mobile", "375px モバイル")}</button>`,
+      `<button type="button" class="${button("secondary")}" id="preview-dark" aria-pressed="false">${t("Dark preview", "ダーク表示")}</button>`,
+      status("live-analysis"),
+    )}
+    </div></div>${slot("changes")}${slot("findings", "findings-grid")}${slot("live-findings", "findings-grid")}<iframe id="studio-audit-frame" class="studio-audit-frame" sandbox="allow-scripts" inert aria-hidden="true" tabindex="-1" title="${t("Isolated live audit runner", "隔離されたライブ実測ランナー")}"></iframe>`;
   const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`, action("share-palette", t("Copy palette URL", "配色 URL をコピー")))}
     ${status("palette-status")}${slot("palette-preview")}${slot("palette-matrix")}${slot("palette-files")}`;
   const convert = `<div class="studio-toolbar">

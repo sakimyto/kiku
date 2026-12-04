@@ -78,7 +78,7 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 | `compile` | 契約から CSS を生成する（`--backend kiku-native --audit [--strict]` で未解決経路を含め監査、`--compare-css` で計算スタイル差分検証） |
 | `typegen` | 契約から TypeScript の型宣言を生成する |
 | `context` | 人やコーディングエージェント向けに契約の要点を出す |
-| `mcp` | `kiku_check`・`kiku_verify`・`kiku_probe_widget`・`kiku_inspect_violation`、契約リソース、オフライン検証済みコンポーネントカタログ（`kiku://components`）を JSON-RPC 標準入出力で提供する |
+| `mcp` | 7 つの MCP ツール（`kiku_check`・`kiku_verify`・`kiku_audit`・`kiku_probe_widget`・`kiku_inspect_violation`・`kiku_find_component`・`kiku_generate_palette`）、契約リソース、オフライン検証済み 100 コンポーネントカタログ（`kiku://components`）を JSON-RPC 標準入出力で提供する |
 | `doctor` | 実行環境と契約を診断する |
 | `version` | インストール済みのバージョンを表示する |
 
