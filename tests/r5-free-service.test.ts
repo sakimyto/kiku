@@ -707,6 +707,11 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(liveTexts.some(t => t.includes("MISSING_ACCESSIBLE_NAME"))).toBe(true);
     await page.locator("#preview-mobile").click();
     expect(await page.locator("#studio-preview-frame").getAttribute("data-viewport")).toBe("mobile");
+    const syncedWidths = await page.evaluate(() => ({
+      preview: document.getElementById("studio-preview-frame")!.clientWidth,
+      audit: document.getElementById("studio-audit-frame")!.clientWidth,
+    }));
+    expect(Math.abs(syncedWidths.preview - syncedWidths.audit)).toBeLessThanOrEqual(2);
     await page.locator("#preview-dark").click();
     expect(await page.locator("#preview-dark").getAttribute("aria-pressed")).toBe("true");
     await page.waitForFunction(() => Number(document.querySelector("#live-analysis")?.getAttribute("data-errors") || "0") >= 2);

@@ -117,6 +117,17 @@ document.addEventListener("DOMContentLoaded", () => {
     renderLiveReport(list);
   });
 
+  let lastAuditWidth = 0;
+  let lastAuditHeight = 0;
+  function syncAuditDimensions() {
+    const w = Math.round(previewFrame.clientWidth);
+    const h = Math.round(previewFrame.clientHeight);
+    if (w > 0) auditFrame.style.inlineSize = `${w}px`;
+    if (h > 0) auditFrame.style.blockSize = `${h}px`;
+    lastAuditWidth = w;
+    lastAuditHeight = h;
+  }
+
   function runLivePreviewAndAudit() {
     liveViolations = [];
     liveFindingsEl.replaceChildren();
@@ -125,15 +136,32 @@ document.addEventListener("DOMContentLoaded", () => {
     liveStatus.textContent = t("Measuring…", "実測中…");
     previewFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
     auditFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
-    if (previewMobile) {
-      auditFrame.style.inlineSize = "";
-    } else {
-      const width = Math.round(previewFrame.getBoundingClientRect().width);
-      auditFrame.style.inlineSize = width > 0 ? `${width}px` : "";
-    }
+    syncAuditDimensions();
     previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme);
     activeAuditId = `a${++auditSeq}-${Date.now().toString(36)}`;
     auditFrame.srcdoc = snippetAuditPreview(snippet.value, previewTheme, auditorUrl, activeAuditId);
+  }
+
+  if (typeof ResizeObserver !== "undefined") {
+    let resizeTimer = 0;
+    new ResizeObserver(() => {
+      const w = Math.round(previewFrame.clientWidth);
+      const h = Math.round(previewFrame.clientHeight);
+      if (w <= 0 || h <= 0) return;
+      if (w === lastAuditWidth && h === lastAuditHeight) return;
+      clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        if (!activeAuditId) return;
+        syncAuditDimensions();
+        activeAuditId = `a${++auditSeq}-${Date.now().toString(36)}`;
+        liveViolations = [];
+        liveFindingsEl.replaceChildren();
+        liveStatus.dataset.errors = "";
+        liveStatus.className = "k-badge k-badge--tone-neutral";
+        liveStatus.textContent = t("Measuring…", "実測中…");
+        auditFrame.srcdoc = snippetAuditPreview(snippet.value, previewTheme, auditorUrl, activeAuditId);
+      }, 120);
+    }).observe(previewFrame);
   }
 
   previewMobileBtn.onclick = () => {
