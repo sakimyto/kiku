@@ -12,38 +12,40 @@ const status = (id: string) => `<output id="${id}" aria-live="polite"></output>`
 
 export function studioPage(t: Translate) {
   const check = `<div class="studio-split"><div class="stack stack-tight">
-    ${row(action("brokenModal", t("Broken Modal", "壊れたモーダル")), action("contrastZIndex", t("Contrast & Z-Index", "色と重なり順")), action("conflictingFlex", t("Conflicting Flex", "競合する Flex")))}
+    ${row(action("brokenModal", t("Broken Modal", "壊れたモーダル")), action("contrastZIndex", t("Contrast & Z-Index", "色と重なり順")), action("conflictingFlex", t("Conflicting Flex", "競合する Flex")), action("load-file", t("Load file", "ファイルを読み込む")))}
     ${editor("snippet", t("HTML or JSX", "HTML または JSX"))}
     <input type="file" id="snippet-file" class="${inputClass}" accept=".html,.htm,.jsx,.tsx,.vue,.svelte,.astro,.txt" hidden>
-    ${row(action("fix", t("Fix all", "一括修正"), true), action("prompt", t("Copy AI prompt", "AI 指示をコピー")), action("share", t("Copy share URL", "共有 URL をコピー")), action("load-file", t("Load file", "ファイルを読み込む")))}
+    ${row(action("fix", t("Fix all", "一括修正"), true), action("prompt", t("Copy AI prompt", "AI 指示をコピー")), action("share", t("Copy share URL", "共有 URL をコピー")))}
     <p id="snippet-file-status" aria-live="polite"></p>
+    </div><div class="stack stack-tight">
+    ${status("analysis")}
     <h3>${t("Live Preview", "ライブプレビュー")}</h3>
     <iframe id="studio-preview-frame" sandbox="" title="${t("Live snippet preview", "入力コードのプレビュー")}"></iframe>
-    </div><div class="stack stack-tight">${status("analysis")}${slot("findings")}${slot("changes")}</div></div>`;
+    ${slot("findings")}${slot("changes")}</div></div>`;
   const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`, action("share-palette", t("Copy palette URL", "配色 URL をコピー")))}
     ${status("palette-status")}${slot("palette-preview")}${slot("palette-matrix")}${slot("palette-files")}`;
   const convert = `${row(action("cssVars", "CSS Variables"), action("dtcgJson", "W3C DTCG"), action("figmaJson", "Figma Variables"))}
     <label for="format">${t("Source format", "入力形式")}</label><select class="${inputClass}" id="format">${["auto", "css", "dtcg", "figma"].map((v) => `<option value="${v}">${v.toUpperCase()}</option>`).join("")}</select>
     ${editor("tokens", t("Design tokens", "デザイントークン"))}${status("convert-status")}${slot("convert-files")}`;
   const live = `${row(
-    action("launch", t("Launch Live Auditor on this page", "このページで検査を起動"), true),
-    action("audit-sample", t("Audit broken sample", "壊れたサンプルで試す")),
-    `<a class="${button("secondary")} btn-link" href="#live-bookmarklet" draggable="true" id="live-bookmarklet">${t("⋮⋮ kiku Live Audit", "⋮⋮ kiku ページ実測")}</a>`,
+    action("audit-sample", t("Audit broken sample", "壊れた画面で実測を見る"), true),
+    action("launch", t("Audit this page", "このページを検査")),
+    `<a class="${button("secondary")} btn-link" href="#live-bookmarklet" draggable="true" id="live-bookmarklet">${t("⋮⋮ kiku Live Audit", "⋮⋮ kiku 実測")}</a>`,
   )}
-    <p>${t("Drag kiku Live Audit to your bookmarks to inspect another page. Measurements run entirely in your browser. No page content or findings are sent to a server.", "別のページを調べるには kiku Live Audit をブックマークバーへドラッグしてください。測定はブラウザ内で完結し、ページ内容や結果をサーバーに送りません。")}</p>
+    <p>${t("Drag kiku Live Audit to your bookmarks to inspect another page. Measurements run entirely in your browser. No page content or findings are sent to a server.", "別のページを調べるには「kiku 実測」をブックマークバーへドラッグしてください。測定はブラウザ内で完結し、ページ内容や結果をサーバーに送りません。")}</p>
     <iframe id="live-demo-frame" sandbox="allow-scripts" title="${t("Broken modal with Live Auditor", "ページ実測付きの壊れたモーダル")}" hidden></iframe>
-    ${slot("console-snippets")}`;
+    <details class="k-disclosure"><summary>${t("Or run from DevTools Console", "または開発者コンソールから実行")}</summary>${slot("console-snippets")}</details>`;
   const entries = [
-    [t("Check & Fix", "検査・修正"), check],
-    [t("AA Palette", "AA 配色"), palette],
-    [t("Token Converter", "トークン変換"), convert],
-    [t("Live Auditor", "ページ実測"), live],
+    [t("Fix", "直す"), check],
+    [t("Palette", "配色"), palette],
+    [t("Convert", "変換"), convert],
+    [t("Audit", "画面実測"), live],
   ] as const;
   return [
     t("Studio", "スタジオ"),
     t(
-      "Repair a snippet, build a palette or inspect a page in your browser.",
-      "ブラウザ内でコードを直し、配色を作り、ページを検査できます。",
+      "No account. Everything runs locally in your browser.",
+      "登録不要。すべてブラウザ内で完結します。",
     ),
     `<div class="tool-workspace">${tabs(
       "studio",
@@ -57,14 +59,16 @@ export function studioPage(t: Translate) {
 export function labSections(t: Translate) {
   return [
     [
+      undefined,
       t("13 AI UI bugs", "AI が見落とす13の UI バグ"),
       `<div class="tool-workspace stack">
-    ${slot("exhibits")}<div class="studio-split"><article class="stack stack-tight"><h3 id="exhibit-title"></h3><p id="exhibit-code"></p><p id="why"></p>
-    ${row(action("broken", t("Broken", "修正前")), action("fixed", t("Fixed", "修正後")))}
-    ${status("metric")}<iframe id="lab-preview-frame" sandbox="allow-scripts" title="${t("Interactive exhibit", "操作できる展示例")}"></iframe></article>
-    <div class="stack stack-tight">${slot("diff")}${row(action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー")), `<a id="lab-studio" class="${button("secondary")} btn-link" hidden>${t("Open in Studio", "スタジオで試す")}</a>`)}</div></div></div>`,
+    ${slot("exhibits")}<div class="studio-split"><div class="stack stack-tight">
+    ${row(action("broken", t("Broken", "修正前")), action("fixed", t("Fixed", "修正後")), status("metric"))}
+    <iframe id="lab-preview-frame" sandbox="allow-scripts" title="${t("Interactive exhibit", "操作できる展示例")}"></iframe></div>
+    <article class="stack stack-tight" aria-labelledby="exhibit-title"><h3 id="exhibit-title"></h3><p id="exhibit-code"></p><p id="why"></p>${slot("diff")}${row(action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー")), `<a id="lab-studio" class="${button("secondary")} btn-link" hidden>${t("Open in Studio", "スタジオで試す")}</a>`)}</article></div></div>`,
     ],
     [
+      "setup",
       t("60-second setup", "60秒で導入設定"),
       `<div class="tool-workspace stack"><h3>${t("Stack", "開発環境")}</h3>${slot("stacks")}<h3>${t("Tool", "検査ツール")}</h3>${slot("tools")}${status("setup-summary")}${slot("setup-files")}</div>`,
     ],
