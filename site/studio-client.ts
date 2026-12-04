@@ -190,7 +190,7 @@ document.addEventListener("DOMContentLoaded", () => {
       `${p.allPassed ? "AA ✓" : "AA ×"} · ${p.minRatio}:1 ${t("minimum", "最低比")}`;
     preview.className = "studio-split";
     for (const theme of ["light", "dark"] as const) {
-      const block = el("section", "", "palette-canvas stack stack-tight");
+      const block = el("section", "", "palette-canvas");
       block.dataset.paletteTheme = theme;
       const card = el("div", "", "palette-card stack stack-tight");
       const actions = el("div", "", "tool-row");

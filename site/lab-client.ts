@@ -1,3 +1,4 @@
+import { card } from "../design-system/patterns.ts";
 import { BUG_MUSEUM } from "./bug-museum-data.ts";
 import { routePath } from "./routes.ts";
 import { encodeShareState } from "./studio-engine.ts";
@@ -54,8 +55,8 @@ document.addEventListener("DOMContentLoaded", () => {
     byId("setup-summary").textContent = kit.summary;
     byId("setup-files").replaceChildren(
       ...kit.files.map((file) => {
-        const card = el("article", "", "setup-file stack stack-tight");
-        card.append(
+        const panel = el("article", "", card("default") + " setup-file");
+        panel.append(
           el("h3", file.filename),
           el("p", file.note, "prose"),
           codeBlock(file.content),
@@ -64,7 +65,7 @@ document.addEventListener("DOMContentLoaded", () => {
             () => file.content,
           ),
         );
-        return card;
+        return panel;
       }),
     );
   }

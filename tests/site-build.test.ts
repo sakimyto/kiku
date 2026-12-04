@@ -167,6 +167,7 @@ describe("Kiku Reference and bilingual website", () => {
       const report = JSON.parse(verify);
       expect(report.baseUrl).toBe(ORIGIN);
       expect(report.viewports).toEqual(["375x812", "1280x800"]);
+      expect(report.followup).toEqual(result.checks);
       expect(report.timeoutBudgetMs).toBe(30000);
       expect(verify + read("report/audit.html")).not.toMatch(/https?:\/\/127\.0\.0\.1/);
       const data = JSON.parse(read("data/invariants.json"));

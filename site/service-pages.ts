@@ -1,32 +1,38 @@
-import { button, tabs } from "../design-system/patterns.ts";
+import { button, card, tabs } from "../design-system/patterns.ts";
 
 const inputClass = "k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger";
 type Translate = (en: string, ja: string) => string;
 const action = (id: string, label: string, primary = false) =>
   `<button type="button" class="${button(primary ? "primary" : "secondary")}" id="${id}">${label}</button>`;
 const row = (...items: string[]) => `<div class="tool-row">${items.join("")}</div>`;
-const slot = (id: string) => `<div id="${id}" class="stack stack-tight"></div>`;
+const slot = (id: string, classes = "stack stack-tight") => `<div id="${id}" class="${classes}"></div>`;
 const editor = (id: string, label: string) =>
   `<label for="${id}">${label}</label><textarea id="${id}" spellcheck="false" class="${inputClass} tool-editor"></textarea>`;
 const status = (id: string) => `<output id="${id}" aria-live="polite"></output>`;
 
 export function studioPage(t: Translate) {
-  const check = `<div class="studio-split"><div class="stack stack-tight">
-    ${row(action("brokenModal", t("Broken Modal", "壊れたモーダル")), action("contrastZIndex", t("Contrast & Z-Index", "色と重なり順")), action("conflictingFlex", t("Conflicting Flex", "競合する Flex")), action("load-file", t("Load file", "ファイルを読み込む")))}
+  const check = `<div class="studio-toolbar">
+    ${row(action("brokenModal", t("Broken Modal", "壊れたモーダル")), action("contrastZIndex", t("Contrast & Z-Index", "色と重なり順")), action("conflictingFlex", t("Conflicting Flex", "競合する Flex")))}
+    ${row(action("load-file", t("Load file", "ファイルを読み込む")),
+      `<input type="file" id="snippet-file" class="${inputClass}" accept=".html,.htm,.jsx,.tsx,.vue,.svelte,.astro,.txt" hidden>
+      <p id="snippet-file-status" aria-live="polite"></p>`)}
+    </div><div class="studio-split fix-split"><div class="studio-pane">
     ${editor("snippet", t("HTML or JSX", "HTML または JSX"))}
-    <input type="file" id="snippet-file" class="${inputClass}" accept=".html,.htm,.jsx,.tsx,.vue,.svelte,.astro,.txt" hidden>
     ${row(action("fix", t("Fix all", "一括修正"), true), action("prompt", t("Copy AI prompt", "AI 指示をコピー")), action("share", t("Copy share URL", "共有 URL をコピー")))}
-    <p id="snippet-file-status" aria-live="polite"></p>
-    </div><div class="stack stack-tight">
-    ${status("analysis")}
-    <h3>${t("Live Preview", "ライブプレビュー")}</h3>
+    </div><div class="studio-pane">
+    <div class="card-head"><h3>${t("Live Preview", "ライブプレビュー")}</h3>${status("analysis")}</div>
     <iframe id="studio-preview-frame" sandbox="" title="${t("Live snippet preview", "入力コードのプレビュー")}"></iframe>
-    ${slot("findings")}${slot("changes")}</div></div>`;
+    </div></div>${slot("changes")}${slot("findings", "findings-grid")}`;
   const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`, action("share-palette", t("Copy palette URL", "配色 URL をコピー")))}
     ${status("palette-status")}${slot("palette-preview")}${slot("palette-matrix")}${slot("palette-files")}`;
-  const convert = `${row(action("cssVars", "CSS Variables"), action("dtcgJson", "W3C DTCG"), action("figmaJson", "Figma Variables"))}
-    <label for="format">${t("Source format", "入力形式")}</label><select class="${inputClass}" id="format">${["auto", "css", "dtcg", "figma"].map((v) => `<option value="${v}">${v.toUpperCase()}</option>`).join("")}</select>
-    ${editor("tokens", t("Design tokens", "デザイントークン"))}${status("convert-status")}${slot("convert-files")}`;
+  const convert = `<div class="studio-toolbar">
+    ${row(action("cssVars", "CSS Variables"), action("dtcgJson", "W3C DTCG"), action("figmaJson", "Figma Variables"))}
+    ${row(`<label for="format">${t("Source format", "入力形式")}</label><select class="${inputClass}" id="format">${["auto", "css", "dtcg", "figma"].map((v) => `<option value="${v}">${v.toUpperCase()}</option>`).join("")}</select>`)}
+    </div><div class="studio-split convert-split"><div class="studio-pane">
+    ${editor("tokens", t("Design tokens", "デザイントークン"))}
+    </div><div class="studio-pane">
+    ${status("convert-status")}${slot("convert-files", "convert-files")}
+    </div></div>`;
   const live = `${row(
     action("audit-sample", t("Audit broken sample", "壊れた画面で実測を見る"), true),
     action("launch", t("Audit this page", "このページを検査")),
@@ -62,15 +68,21 @@ export function labSections(t: Translate) {
       undefined,
       t("13 AI UI bugs", "AI が見落とす13の UI バグ"),
       `<div class="tool-workspace stack">
-    ${slot("exhibits")}<div class="studio-split"><div class="stack stack-tight">
+    ${slot("exhibits")}<div class="studio-split"><div class="${card("default")} lab-card lab-stage">
     ${row(action("broken", t("Broken", "修正前")), action("fixed", t("Fixed", "修正後")), status("metric"))}
     <iframe id="lab-preview-frame" sandbox="allow-scripts" title="${t("Interactive exhibit", "操作できる展示例")}"></iframe></div>
-    <article class="stack stack-tight" aria-labelledby="exhibit-title"><h3 id="exhibit-title"></h3><p id="exhibit-code"></p><p id="why"></p>${slot("diff")}${row(action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー")), `<a id="lab-studio" class="${button("secondary")} btn-link" hidden>${t("Open in Studio", "スタジオで試す")}</a>`)}</article></div></div>`,
+    <article class="${card("default")} lab-card lab-explanation" aria-labelledby="exhibit-title"><h3 id="exhibit-title"></h3><p id="exhibit-code"></p><p id="why"></p>${slot("diff")}${row(action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー")), `<a id="lab-studio" class="${button("secondary")} btn-link" hidden>${t("Open in Studio", "スタジオで試す")}</a>`)}</article></div></div>`,
     ],
     [
       "setup",
       t("60-second setup", "60秒で導入設定"),
-      `<div class="tool-workspace stack"><h3>${t("Stack", "開発環境")}</h3>${slot("stacks")}<h3>${t("Tool", "検査ツール")}</h3>${slot("tools")}${status("setup-summary")}${slot("setup-files")}</div>`,
+      `<div class="tool-workspace stack">
+        <div class="setup-controls">
+          <div class="stack stack-tight"><h3>${t("Stack", "開発環境")}</h3>${slot("stacks")}</div>
+          <div class="stack stack-tight"><h3>${t("Tool", "検査ツール")}</h3>${slot("tools")}</div>
+        </div>
+        ${status("setup-summary")}${slot("setup-files", "setup-grid")}
+      </div>`,
     ],
   ] as const;
 }
