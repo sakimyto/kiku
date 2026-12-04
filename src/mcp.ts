@@ -9,9 +9,12 @@ import {
   getCatalogSummary,
   type CatalogComponent,
 } from "./catalog.ts";
+import { parseCssColor } from "./color.ts";
 import { formatCompactContract, parseContractBoundary, getContractDependencies } from "./contract.ts";
 import { auditContractMatrix } from "./doctor.ts";
+import { exportDtcgTokens } from "./dtcg.ts";
 import { KikuOracleEngine } from "./oracle.ts";
+import { generateAccessiblePalette, rgbaToHex } from "./palette.ts";
 import type { CompiledContract } from "./types.ts";
 import { KIKU_VERSION } from "./version.ts";
 
@@ -87,6 +90,60 @@ export const KIKU_MCP_TOOLS = [
         strictPolicy: { type: "boolean" },
         includeTests: { type: "boolean" },
       },
+    },
+  },
+  {
+    name: "kiku_audit",
+    description:
+      "Run static contract checks and live 30-invariant real-browser UI verification together in one call.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        url: { type: "string" },
+        target: { type: "string" },
+        viewports: { type: "array", items: { type: "string" } },
+        strictPolicy: { type: "boolean" },
+        includeTests: { type: "boolean" },
+        manifestPath: { type: "string" },
+        storageStatePath: { type: "string" },
+        mode: { type: "string", enum: ["route", "component"] },
+        blockMutations: { type: "string", enum: ["probe-only", "always"] },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "kiku_find_component",
+    description:
+      "Search or inspect the 100 verified zero-Tailwind Kiku Reference UI components (65 Zero-JS + 35 opt-in JS) and return verified HTML, classes, and WAI-ARIA metadata.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        id: { type: "string" },
+        query: { type: "string" },
+        layer: { type: "string", enum: ["zero-js", "js-extension"] },
+        category: { type: "string" },
+        limit: { type: "number" },
+        includeHtml: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "kiku_generate_palette",
+    description:
+      "Generate a WCAG AA/AAA contrast-guaranteed OKLCH Light + Dark design palette from a brand color, returning verified contrast checks, theme.css, kiku.contract.ts, and W3C DTCG JSON.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        brand: { type: "string" },
+        name: { type: "string" },
+        target: { type: "string", enum: ["aa", "aaa"] },
+        includeHighContrast: { type: "boolean" },
+      },
+      required: ["brand"],
     },
   },
 ] as const;
@@ -256,7 +313,7 @@ function validateArgs(toolName: string, args: Record<string, unknown>) {
     if (rule.type === "array") {
       if (!Array.isArray(value)) throw new Error(`${key} must be an array`);
       if (value.some(item => typeof item !== rule.items?.type)) throw new Error(`${key} items must be ${rule.items?.type}`);
-    } else if (typeof value !== rule.type) {
+    } else if (typeof value !== rule.type || (rule.type === "number" && !Number.isFinite(value as number))) {
       throw new Error(`${key} must be ${rule.type}`);
     }
     if (rule.enum && !rule.enum.includes(value as string)) {
@@ -497,10 +554,112 @@ export async function handleMcpRequest(
           files: checkFiles(target, args.includeTests === true),
           contract: contract ?? (await resolveDefaultContract(target)),
           enforcePolicy: args.strictPolicy === true || ["kiku.contract.ts", "kiku.contract.json"].some(
-            name => statSync(name, { throwIfNoEntry: false })?.isFile()
+            file => statSync(file, { throwIfNoEntry: false })?.isFile()
           ),
         });
         return toolResult(id, report);
+      }
+
+      if (name === "kiku_audit") {
+        const url = toolUrl(args["url"]);
+        const target = workspacePath(args.target === undefined ? "." : args.target);
+        const manifestPath = args.manifestPath === undefined ? undefined : workspacePath(args.manifestPath);
+        if (manifestPath) workspacePath(join(dirname(manifestPath), "last-oracle.json"));
+        const storageStatePath = args.storageStatePath === undefined ? undefined : workspacePath(args.storageStatePath);
+        const resolved = contract ?? (await resolveDefaultContract(target));
+        const staticReport = runStaticCheck({
+          files: checkFiles(target, args.includeTests === true),
+          contract: resolved,
+          enforcePolicy: args.strictPolicy === true || ["kiku.contract.ts", "kiku.contract.json"].some(
+            file => statSync(file, { throwIfNoEntry: false })?.isFile()
+          ),
+        });
+        const runtimeReport = await engine.verify({
+          url,
+          viewports: Array.isArray(args["viewports"]) ? args["viewports"].map(String) : undefined,
+          manifestPath,
+          storageStatePath,
+          mode: args["mode"] === "component" ? "component" : "route",
+          blockMutations: args["blockMutations"] === "always" ? "always" : "probe-only",
+          contract: resolved,
+        });
+        const staticErrors = staticReport.diagnostics.filter((d) => d.severity === "error").length;
+        const staticWarnings = staticReport.diagnostics.filter((d) => d.severity === "warn").length;
+        return toolResult(id, {
+          passed: staticReport.passed && runtimeReport.summary.passed && !runtimeReport.partial,
+          summary: {
+            staticErrors,
+            staticWarnings,
+            runtimeErrors: runtimeReport.summary.errorCount,
+            runtimeWarnings: runtimeReport.summary.warningCount,
+            partial: runtimeReport.partial,
+            totalErrors: staticErrors + runtimeReport.summary.errorCount,
+          },
+          static: staticReport,
+          runtime: runtimeReport,
+        });
+      }
+
+      if (name === "kiku_find_component") {
+        if (args.id !== undefined) {
+          const componentId = requiredString(args.id, "id").trim();
+          const component = getCatalogComponentById(componentId);
+          if (!component) throw new Error(`Unknown component id: ${componentId}`);
+          return toolResult(id, { total: 1, component });
+        }
+        const limitRaw = args.limit === undefined ? 10 : (args.limit as number);
+        if (typeof limitRaw !== "number" || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 100) {
+          throw new Error("limit must be an integer between 1 and 100");
+        }
+        const matched = getCatalogComponents({
+          layer: args.layer as CatalogComponent["layer"] | undefined,
+          category: typeof args.category === "string" ? args.category : undefined,
+          query: typeof args.query === "string" ? args.query : undefined,
+        });
+        const sliced = matched.slice(0, limitRaw);
+        const includeHtml = args.includeHtml !== undefined ? args.includeHtml === true : sliced.length <= 10;
+        const summary = getCatalogSummary();
+        return toolResult(id, {
+          catalogTotal: summary.total,
+          matchedTotal: matched.length,
+          returned: sliced.length,
+          categories: summary.categories,
+          components: includeHtml ? sliced : sliced.map(({ html: _html, ...entry }) => entry),
+        });
+      }
+
+      if (name === "kiku_generate_palette") {
+        const brand = requiredString(args.brand, "brand").trim();
+        const parsedBrand = parseCssColor(brand);
+        const target = args.target === "aaa" ? "aaa" : "aa";
+        const minNormalContrast = target === "aaa" ? 7 : 4.5;
+        const palette = generateAccessiblePalette({
+          brand,
+          name: typeof args.name === "string" && args.name.trim() ? args.name.trim() : "brand",
+          minNormalContrast,
+          includeHighContrast: args.includeHighContrast === true,
+        });
+        const compiled = await parseContractBoundary({ contractInput: palette.contractInput });
+        const dtcg = exportDtcgTokens(compiled);
+        const minRatio = palette.contrastChecks.reduce((acc, c) => Math.min(acc, c.ratio), 21);
+        return toolResult(id, {
+          brandInput: palette.brandInput,
+          brandHex: rgbaToHex(parsedBrand.rgba),
+          target,
+          minNormalContrast,
+          allPassed: palette.contrastChecks.every((c) => c.passed),
+          minRatio,
+          themes: palette.themes,
+          surfaces: palette.surfaces,
+          inks: palette.inks,
+          borders: palette.borders,
+          contrastChecks: palette.contrastChecks,
+          outputs: {
+            themeCss: palette.themeCss,
+            contractTs: palette.contractTs,
+            dtcgJson: JSON.stringify(dtcg, null, 2),
+          },
+        });
       }
 
       const violationId = requiredString(args.violationId, "violationId");

@@ -53,7 +53,7 @@ afterAll(async () => {
 });
 
 describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () => {
-  test("MCP exposes four tools and four resources and executes verify -> inspect -> probe", async () => {
+  test("MCP exposes seven tools and four resources and executes verify -> inspect -> probe -> audit -> catalog -> palette", async () => {
     const contract = await parseContractBoundary({
       designMdPath: join(FIXTURES, "DESIGN.md"),
       themeCssPath: join(FIXTURES, "theme.css"),
@@ -70,6 +70,9 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
       "kiku_probe_widget",
       "kiku_inspect_violation",
       "kiku_check",
+      "kiku_audit",
+      "kiku_find_component",
+      "kiku_generate_palette",
     ]);
 
     const resList = await handleMcpRequest(
@@ -133,6 +136,76 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
       contract
     );
     expect(probeRes.error).toBeUndefined();
+
+    // kiku_audit: unified static + runtime audit
+    const auditRes = await handleMcpRequest(
+      engine,
+      {
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: {
+          name: "kiku_audit",
+          arguments: {
+            url: `${baseUrl}/clean`,
+            target: "fixtures/clean-app/CleanPage.tsx",
+            viewports: ["1280x800"],
+          },
+        },
+      },
+      contract
+    );
+    const auditBody = (auditRes.result as { structuredContent: { passed: boolean; summary: { totalErrors: number; staticErrors: number; runtimeErrors: number } } }).structuredContent;
+    expect(auditBody.passed).toBe(true);
+    expect(auditBody.summary).toMatchObject({ staticErrors: 0, runtimeErrors: 0, totalErrors: 0 });
+
+    // kiku_find_component: search + exact lookup
+    const findRes = await handleMcpRequest(
+      engine,
+      {
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: { name: "kiku_find_component", arguments: { query: "stepper", layer: "js-extension" } },
+      },
+      contract
+    );
+    const findBody = (findRes.result as { structuredContent: { catalogTotal: number; matchedTotal: number; components: { id: string; html?: string }[] } }).structuredContent;
+    expect(findBody.catalogTotal).toBe(100);
+    expect(findBody.matchedTotal).toBeGreaterThanOrEqual(2);
+    expect(findBody.components[0]?.html).toContain("<");
+
+    const firstId = findBody.components[0]!.id;
+    const byIdRes = await handleMcpRequest(
+      engine,
+      {
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: { name: "kiku_find_component", arguments: { id: firstId } },
+      },
+      contract
+    );
+    expect((byIdRes.result as { structuredContent: { component: { id: string; html: string } } }).structuredContent.component.id).toBe(firstId);
+
+    // kiku_generate_palette: AA & AAA contrast-verified OKLCH palette
+    const palRes = await handleMcpRequest(
+      engine,
+      {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "kiku_generate_palette", arguments: { brand: "#2563eb", target: "aaa" } },
+      },
+      contract
+    );
+    const palBody = (palRes.result as { structuredContent: { allPassed: boolean; minRatio: number; brandHex: string; outputs: { themeCss: string; contractTs: string; dtcgJson: string } } }).structuredContent;
+    expect(palBody.allPassed).toBe(true);
+    expect(palBody.brandHex).toBe("#2563eb");
+    expect(palBody.minRatio).toBeGreaterThanOrEqual(7);
+    expect(palBody.outputs.themeCss).toContain("--color-surface-accent");
+    expect(palBody.outputs.contractTs).toContain("defineContract");
+    expect(JSON.parse(palBody.outputs.dtcgJson)).toHaveProperty("color.surface");
   });
 
   test("ping, browser-free check, and tool errors use MCP result envelopes", async () => {
@@ -145,8 +218,12 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
     expect(response.result).toMatchObject({ structuredContent: { filesScanned: 1 } });
     for (const [name, args] of [
       ["kiku_verify", { url: "invalid" }],
+      ["kiku_audit", { url: "invalid" }],
       ["kiku_inspect_violation", {}],
       ["kiku_inspect_violation", { violationId: "missing" }],
+      ["kiku_find_component", { id: "does-not-exist" }],
+      ["kiku_find_component", { limit: 0 }],
+      ["kiku_generate_palette", { brand: "not-a-color" }],
     ] as const) {
       expect(await call(name, args)).toMatchObject({
         id: 12, result: { isError: true, content: [{ type: "text", text: expect.any(String) }] },
@@ -156,6 +233,8 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
       for (const [name, args] of [
         ["kiku_verify", { url: baseUrl, manifestPath: path }],
         ["kiku_verify", { url: baseUrl, storageStatePath: path }],
+        ["kiku_audit", { url: baseUrl, target: path }],
+        ["kiku_audit", { url: baseUrl, manifestPath: path }],
         ["kiku_probe_widget", { url: baseUrl, triggerSelector: "button", storageStatePath: path }],
         ["kiku_check", { target: path }],
       ] as const) {

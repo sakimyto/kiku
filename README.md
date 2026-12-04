@@ -78,7 +78,7 @@ After the `v0.1.0` tag and matching npm package are published, add this step aft
 | `compile` | Emit contract CSS. Use `--out` to save it, `--scope` to isolate it, `--backend kiku-native --audit [--strict]` to audit CLI-extracted candidate coverage and unresolved dynamic paths without writing files, or `--compare-css <baseline.css> --compare-url <url>` (with optional `--browser`, `--allow-redirects`, and `--compare-report-html`) to diff computed styles including `::before`/`::after`. |
 | `typegen` | Generate TypeScript contract declarations. |
 | `context` | Print contract context for people and coding agents. |
-| `mcp` | Serve `kiku_check`, `kiku_verify`, `kiku_probe_widget`, `kiku_inspect_violation`, contract resources, and the offline verified component catalog (`kiku://components`) over JSON-RPC stdio. |
+| `mcp` | Serve 7 MCP tools (`kiku_check`, `kiku_verify`, `kiku_audit`, `kiku_probe_widget`, `kiku_inspect_violation`, `kiku_find_component`, `kiku_generate_palette`), contract resources, and the offline 100-component catalog (`kiku://components`) over JSON-RPC stdio. |
 | `doctor` | Check the environment and contract. |
 | `version` | Print the installed version. |
 

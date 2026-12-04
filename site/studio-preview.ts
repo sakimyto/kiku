@@ -1,14 +1,15 @@
 import { wrapClassSnippet } from "./studio-engine.ts";
 
 const previewCss = `
-  :root { --canvas:#f5f7f6; --card:#fff; --ink:#172220; --accent:#185044; }
+  :root { --canvas:#f5f7f6; --card:#fff; --ink:#172220; --accent:#185044; --line:#ccd4d1; --btn-line:#a5b3ae; }
+  :root[data-theme="dark"] { --canvas:#121716; --card:#1b2321; --ink:#ecf1ef; --accent:#5cc4ae; --line:#31403c; --btn-line:#4c615b; }
   * { box-sizing:border-box; }
   body { margin:0; padding:16px; font:16px/1.5 system-ui,sans-serif; color:var(--ink); background:var(--canvas); }
   p { margin:0; }
-  section, aside, nav, [data-preview-fragment] { border:1px solid #ccd4d1; border-radius:8px; padding:12px; }
-  nav > span, [data-preview-fragment] > span { display:block; border:1px solid #ccd4d1; border-radius:4px; padding:4px 8px; }
+  section, aside, nav, [data-preview-fragment] { border:1px solid var(--line); border-radius:8px; padding:12px; }
+  nav > span, [data-preview-fragment] > span { display:block; border:1px solid var(--line); border-radius:4px; padding:4px 8px; }
   button, input { color:inherit; font:inherit; }
-  button { background:var(--card); border:1px solid #a5b3ae; border-radius:6px; padding:6px 12px; }
+  button { background:var(--card); border:1px solid var(--btn-line); border-radius:6px; padding:6px 12px; }
   .relative { position:relative; } .absolute { position:absolute; } .fixed { position:fixed; }
   .block { display:block; } .flex { display:flex; } .grid { display:grid; }
   .inline-flex { display:inline-flex; } .items-center { align-items:center; } .justify-between { justify-content:space-between; }
@@ -27,7 +28,7 @@ const previewCss = `
 
 const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 
-export function snippetPreview(code: string) {
+function sanitizeSnippet(code: string) {
   const template = document.createElement("template");
   const wrapped = wrapClassSnippet(code);
   template.innerHTML = wrapped
@@ -65,7 +66,34 @@ export function snippetPreview(code: string) {
       if (layer) rules.add(`.${CSS.escape(token)}{z-index:${layer[1]!.replace(/[\[\]]/g, "")}}`);
     }
   }
-  return `<!doctype html><html lang="${document.documentElement.lang}"><meta charset="utf-8">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'">
-    <style>${previewCss}${[...rules].join("")}</style><body>${template.innerHTML}</body></html>`;
+  return { html: template.innerHTML, extraCss: [...rules].join("") };
+}
+
+export function snippetPreview(code: string, theme: "light" | "dark" = "light") {
+  const { html, extraCss } = sanitizeSnippet(code);
+  const themeAttr = theme === "dark" ? ' data-theme="dark"' : "";
+  return `<!doctype html><html lang="${document.documentElement.lang}"${themeAttr}><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'">
+    <style>${previewCss}${extraCss}</style><body>${html}</body></html>`;
+}
+
+function randomNonce(): string {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function snippetAuditPreview(
+  code: string,
+  theme: "light" | "dark",
+  auditorUrl: string,
+  auditId: string,
+) {
+  const { html, extraCss } = sanitizeSnippet(code);
+  const themeAttr = theme === "dark" ? ' data-theme="dark"' : "";
+  const safeId = auditId.replace(/[^a-z0-9-]/gi, "");
+  const nonce = randomNonce();
+  return `<!doctype html><html lang="${document.documentElement.lang}"${themeAttr}><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; form-action 'none'">
+    <style>${previewCss}${extraCss}</style><body>${html}<script nonce="${nonce}" src="${auditorUrl}" data-kiku-studio-audit="${safeId}"></script></body></html>`;
 }

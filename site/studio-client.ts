@@ -8,9 +8,9 @@ import {
   generateStudioPalette,
   STUDIO_SAMPLES as samples,
 } from "./studio-engine.ts";
-import { mountKikuLiveAuditor } from "./live-auditor.ts";
+import { mountKikuLiveAuditor, type LiveViolation } from "./live-auditor.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
-import { snippetPreview } from "./studio-preview.ts";
+import { snippetAuditPreview, snippetPreview } from "./studio-preview.ts";
 import { bindCopy, byId, codeBlock, control, el, fileActions, lang, t } from "./service-ui.ts";
 
 const fileInfo = {
@@ -58,12 +58,97 @@ document.addEventListener("DOMContentLoaded", () => {
   const format = byId<HTMLSelectElement>("format");
   const fix = byId<HTMLButtonElement>("fix");
   const previewFrame = byId<HTMLIFrameElement>("studio-preview-frame");
+  const auditFrame = byId<HTMLIFrameElement>("studio-audit-frame");
+  const previewMobileBtn = byId<HTMLButtonElement>("preview-mobile");
+  const previewDarkBtn = byId<HTMLButtonElement>("preview-dark");
+  const liveStatus = byId("live-analysis");
+  const liveFindingsEl = byId("live-findings");
   const fileInput = byId<HTMLInputElement>("snippet-file");
   const fileStatus = byId("snippet-file-status");
   const fileReader = new FileReader();
   let errorCount = 0;
+  let previewTheme: "light" | "dark" = "light";
+  let previewMobile = false;
+  let auditSeq = 0;
+  let activeAuditId = "";
+  let liveViolations: LiveViolation[] = [];
+  const auditorUrl = new URL("/kiku-auditor.js", location.href).href;
+
+  function renderLiveReport(violations: LiveViolation[]) {
+    liveViolations = violations;
+    liveStatus.dataset.errors = String(violations.length);
+    liveStatus.className = "k-badge k-badge--tone-" + (violations.length ? "danger" : "success");
+    liveStatus.textContent = violations.length
+      ? t(`Live: ${violations.length} measured`, `実測 ${violations.length} 件`)
+      : t("Live: 0 measured", "実測 0 件");
+    liveFindingsEl.replaceChildren(
+      ...violations.map((v) => {
+        const item = el("article", "", "finding-item stack stack-tight");
+        const meta = el("div", "", "tool-row");
+        meta.append(
+          el("span", t("LIVE", "実測"), "k-badge k-badge--tone-danger"),
+          el("span", v.selector, "mono-meta"),
+          el("code", v.code),
+        );
+        item.append(
+          meta,
+          el("strong", `${v.measured} (${t("expected", "基準")}: ${v.threshold})`),
+          el("p", v.fix),
+        );
+        return item;
+      }),
+    );
+  }
+
+  window.addEventListener("message", (event) => {
+    if (!auditFrame.contentWindow || !activeAuditId) return;
+    if (event.source !== auditFrame.contentWindow || event.origin !== "null") return;
+    const data = event.data as { type?: string; auditId?: string; error?: boolean; report?: { violations?: unknown } } | null;
+    if (!data || data.type !== "kiku-studio-audit" || data.auditId !== activeAuditId) return;
+    if (data.error) {
+      liveViolations = [];
+      liveFindingsEl.replaceChildren();
+      liveStatus.dataset.errors = "";
+      liveStatus.className = "k-badge k-badge--tone-warning";
+      liveStatus.textContent = t("Live audit unavailable", "実測不可");
+      return;
+    }
+    const list = Array.isArray(data.report?.violations) ? (data.report.violations as LiveViolation[]) : [];
+    renderLiveReport(list);
+  });
+
+  function runLivePreviewAndAudit() {
+    liveViolations = [];
+    liveFindingsEl.replaceChildren();
+    liveStatus.dataset.errors = "";
+    liveStatus.className = "k-badge k-badge--tone-neutral";
+    liveStatus.textContent = t("Measuring…", "実測中…");
+    previewFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
+    auditFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
+    if (previewMobile) {
+      auditFrame.style.inlineSize = "";
+    } else {
+      const width = Math.round(previewFrame.getBoundingClientRect().width);
+      auditFrame.style.inlineSize = width > 0 ? `${width}px` : "";
+    }
+    previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme);
+    activeAuditId = `a${++auditSeq}-${Date.now().toString(36)}`;
+    auditFrame.srcdoc = snippetAuditPreview(snippet.value, previewTheme, auditorUrl, activeAuditId);
+  }
+
+  previewMobileBtn.onclick = () => {
+    previewMobile = !previewMobile;
+    previewMobileBtn.setAttribute("aria-pressed", String(previewMobile));
+    runLivePreviewAndAudit();
+  };
+  previewDarkBtn.onclick = () => {
+    previewTheme = previewTheme === "dark" ? "light" : "dark";
+    previewDarkBtn.setAttribute("aria-pressed", String(previewTheme === "dark"));
+    runLivePreviewAndAudit();
+  };
+
   function check() {
-    previewFrame.srcdoc = snippetPreview(snippet.value);
+    runLivePreviewAndAudit();
     const result = analyzeSnippet(snippet.value, lang);
     byId("changes").replaceChildren();
     const status = byId("analysis");
@@ -150,9 +235,21 @@ document.addEventListener("DOMContentLoaded", () => {
         : codeBlock(`− ${before}\n+ ${result.code}`),
     );
   };
-  bindCopy(byId("prompt"), () =>
-    buildAiFixPrompt(analyzeSnippet(snippet.value, lang).diagnostics, snippet.value, lang),
-  );
+  bindCopy(byId("prompt"), () => {
+    const basePrompt = buildAiFixPrompt(analyzeSnippet(snippet.value, lang).diagnostics, snippet.value, lang);
+    if (!liveViolations.length) return basePrompt;
+    const liveSection = [
+      "",
+      t(
+        `Live rendered browser measurements (${previewMobile ? "375px" : "desktop"}, ${previewTheme} theme):`,
+        `実ブラウザ測定結果（${previewMobile ? "375px モバイル" : "デスクトップ"}・${previewTheme === "dark" ? "ダーク" : "ライト"}）:`,
+      ),
+      ...liveViolations.map(
+        (v) => `- ${v.code} on ${v.selector}: ${v.measured} (expected ${v.threshold}). ${v.fix}`,
+      ),
+    ].join("\n");
+    return basePrompt + liveSection;
+  });
   bindCopy(byId("share"), () => {
     const encoded = encodeShareState({ tab: "check", code: snippet.value });
     if (!encoded) {

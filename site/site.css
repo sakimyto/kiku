@@ -595,3 +595,40 @@ main .k-nav-link { white-space: normal; }
   min-inline-size: var(--ds-support-target);
   white-space: nowrap;
 }
+.catalog-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ds-spacing-2);
+}
+.catalog-inspect-btn {
+  white-space: nowrap;
+}
+.catalog-inspector-dialog {
+  inline-size: min(56rem, calc(100vw - 2 * var(--ds-spacing-4)));
+  max-block-size: 88vh;
+  overflow: auto;
+}
+.catalog-inspector-frame {
+  inline-size: 100%;
+  block-size: var(--ds-support-demoHeight);
+  border: var(--ds-support-borderWidth) solid var(--kiku-border-subtle);
+  border-radius: var(--ds-radii-md);
+  background: var(--kiku-surface-canvas);
+}
+#studio-preview-frame[data-viewport="mobile"] {
+  max-inline-size: min(375px, 100%);
+  margin-inline: auto;
+}
+.studio-audit-frame {
+  position: fixed;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  inline-size: 100%;
+  block-size: 45rem;
+  z-index: -1;
+  opacity: 0;
+  pointer-events: none;
+}
+.studio-audit-frame[data-viewport="mobile"] {
+  inline-size: min(375px, 100vw);
+}

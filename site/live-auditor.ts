@@ -562,10 +562,44 @@ declare global {
 }
 declare const KIKU_AUDITOR_STANDALONE: boolean;
 if (typeof KIKU_AUDITOR_STANDALONE !== "undefined" && KIKU_AUDITOR_STANDALONE && typeof window !== "undefined") {
-  window.__kikuToggleLiveAuditor ??= () => {
-    const close = mounted.get(document);
-    if (close) close();
-    else mountKikuLiveAuditor(document);
-  };
-  window.__kikuToggleLiveAuditor();
+  const currentScriptGetter = Object.getOwnPropertyDescriptor(Document.prototype, "currentScript")?.get;
+  const currentScript = currentScriptGetter ? currentScriptGetter.call(document) : document.currentScript;
+  const scriptEl = currentScript instanceof HTMLScriptElement ? currentScript : null;
+  const studioAuditId = scriptEl ? scriptEl.getAttribute("data-kiku-studio-audit") : null;
+  if (studioAuditId && /^[a-z0-9-]{1,32}$/i.test(studioAuditId) && window.parent && window.parent !== window) {
+    let targetOrigin = "*";
+    try {
+      if (scriptEl?.src) {
+        const parsedOrigin = new URL(scriptEl.src).origin;
+        if (parsedOrigin && parsedOrigin !== "null") targetOrigin = parsedOrigin;
+      }
+    } catch {
+      targetOrigin = "*";
+    }
+    const runAudit = () => {
+      try {
+        const { report } = measure(document);
+        window.parent.postMessage({ type: "kiku-studio-audit", auditId: studioAuditId, report }, targetOrigin);
+      } catch {
+        window.parent.postMessage(
+          { type: "kiku-studio-audit", auditId: studioAuditId, error: true, report: { violations: [] } },
+          targetOrigin,
+        );
+      }
+    };
+    const readyStateGetter = Object.getOwnPropertyDescriptor(Document.prototype, "readyState")?.get;
+    const readyState = readyStateGetter ? readyStateGetter.call(document) : document.readyState;
+    if (readyState === "loading") {
+      EventTarget.prototype.addEventListener.call(document, "DOMContentLoaded", runAudit, { once: true });
+    } else {
+      runAudit();
+    }
+  } else {
+    window.__kikuToggleLiveAuditor ??= () => {
+      const close = mounted.get(document);
+      if (close) close();
+      else mountKikuLiveAuditor(document);
+    };
+    window.__kikuToggleLiveAuditor();
+  }
 }

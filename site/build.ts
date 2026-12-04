@@ -84,7 +84,7 @@ function layout(route: Route, value: Content, date: string): string {
 <html lang="${route.lang}">
 <head>
 ${head}
-${route.page === "studio" || route.page === "lab" ? `<script src="/${route.page}.js" defer></script>` : ""}
+${route.page === "studio" || route.page === "lab" ? `<script src="/${route.page}.js" defer></script>` : route.page === "reference" ? `<script src="/catalog.js" defer></script>` : ""}
 <title>${title}</title>
 <meta name="description" content="${esc(value.description)}" />
 <link rel="canonical" href="${url}" />
@@ -213,7 +213,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
     components: componentIndex,
   }));
   for (const [name, data] of Object.entries(starter)) write(join(downloadDir, name), data);
-  for (const [entry, name] of [["studio-client", "studio"], ["lab-client", "lab"], ["live-auditor", "kiku-auditor"]] as const) {
+  for (const [entry, name] of [["studio-client", "studio"], ["lab-client", "lab"], ["catalog-client", "catalog"], ["live-auditor", "kiku-auditor"]] as const) {
     const bundle = await Bun.build({ entrypoints: [join(site, entry + ".ts")], target: "browser", format: "iife", minify: true,
       define: { KIKU_AUDITOR_STANDALONE: String(entry === "live-auditor") } });
     if (!bundle.success) throw new Error(bundle.logs.join("\n"));

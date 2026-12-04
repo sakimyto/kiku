@@ -697,7 +697,26 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(w5Rows.some(row => row.includes(code))).toBe(true);
     }
     expect(w5Rows.some(row => row.includes("NESTED_INTERACTIVE") && row.includes("summary-doc-link"))).toBe(false);
-    // Verify interactive 100-component explorer on /design-system/
+    // Verify Studio 2.0 Live Real-Browser Audit + Mobile/Dark preview toggles + DOM-clobbering defense
+    await page.goto(base + "/studio/");
+    expect(await page.locator("#studio-audit-frame").getAttribute("inert")).not.toBeNull();
+    await page.locator("#snippet").fill('<form name="currentScript"></form><button type="button" aria-expanded="yes"></button>');
+    await page.waitForFunction(() => Number(document.querySelector("#live-analysis")?.getAttribute("data-errors") || "0") >= 2);
+    const liveTexts = await page.locator("#live-findings .finding-item").allTextContents();
+    expect(liveTexts.some(t => t.includes("INVALID_ARIA_STATE"))).toBe(true);
+    expect(liveTexts.some(t => t.includes("MISSING_ACCESSIBLE_NAME"))).toBe(true);
+    await page.locator("#preview-mobile").click();
+    expect(await page.locator("#studio-preview-frame").getAttribute("data-viewport")).toBe("mobile");
+    await page.locator("#preview-dark").click();
+    expect(await page.locator("#preview-dark").getAttribute("aria-pressed")).toBe("true");
+    await page.waitForFunction(() => Number(document.querySelector("#live-analysis")?.getAttribute("data-errors") || "0") >= 2);
+    await page.locator("#prompt").click();
+    const mergedPrompt = await page.evaluate(() => navigator.clipboard.readText());
+    expect(mergedPrompt).toContain("INVALID_ARIA_STATE");
+    expect(mergedPrompt).toContain("375px");
+    expect(mergedPrompt).toContain("dark");
+
+    // Verify interactive 100-component explorer & Live Specimen/Code Inspector on /design-system/
     await page.goto(base + "/design-system/");
     const explorer = page.locator(".catalog-explorer");
     expect(await explorer.getByRole("status").textContent()).toBe("100 components");
@@ -708,6 +727,14 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await explorer.locator("select[data-layer-filter]").selectOption("");
     await explorer.locator('input[type="search"]').fill("live");
     expect(Number((await explorer.getByRole("status").textContent())!.split(" ")[0])).toBeLessThan(20);
+    await explorer.locator('input[type="search"]').fill("button");
+    await explorer.locator('[data-inspect-id="buttons"]').click();
+    const inspector = page.locator("#catalog-inspector-dialog");
+    await inspector.waitFor({ state: "visible" });
+    expect(await inspector.locator("pre").textContent()).toContain("k-button");
+    expect(await inspector.locator('a[href*="/studio/#s="]').count()).toBe(1);
+    await page.keyboard.press("Escape");
+    await inspector.waitFor({ state: "hidden" });
     expect(errors).toEqual([]);
   } finally {
     await engine.close();
