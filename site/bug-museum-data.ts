@@ -279,3 +279,33 @@ export const BUG_MUSEUM: readonly BugExhibit[] = [
     render: attr => doc("Filter toggle", `<button id="tgl" type="button" ${attr}>Filters</button><output id="out"></output>`, '#tgl{min-height:36px;padding:0 12px}', 'const v=document.getElementById("tgl").getAttribute("aria-expanded");const ok=v==="true"||v==="false";out.textContent=ok?"Valid WAI-ARIA state: aria-expanded="+v:"Ignored by screen readers: invalid token \\""+v+"\\""'),
   }),
 ];
+
+/** Runnable HTML specimens for runtime exhibits that reproduce live in Studio's 12-check real-browser auditor. */
+const STUDIO_RUNTIME_SPECIMENS: Readonly<Record<string, string>> = {
+  "viewport-clipping":
+    '<div style="position:relative;height:110px"><div id="menu" role="menu" style="position:fixed;right:-72px;top:16px;width:160px;padding:12px;background:#ffffff;border:1px solid #cccccc">Clipped menu</div></div>',
+  "computed-contrast":
+    '<section class="bg-[#ffffff] p-4"><p id="hint" class="text-[#b3b3b3]">Low-contrast helper text</p></section>',
+  "tap-target":
+    '<button id="closeBtn" type="button" style="width:24px;height:24px;padding:0;font-size:12px">×</button>',
+  "occluded-cta":
+    '<div style="position:relative;height:120px"><button id="submit" type="button" style="position:fixed;bottom:16px;left:16px;z-index:1">Submit order</button><div style="position:fixed;bottom:0;left:0;right:0;height:64px;z-index:10;background:#185044;color:#ffffff;padding:12px">Cookie banner</div></div>',
+  "horizontal-overflow":
+    '<div style="width:1200px;padding:16px;background:#ffffff;border:1px solid #cccccc">Wide uncontained block causing horizontal overflow</div>',
+  "missing-accessible-name":
+    '<button id="close-icon" type="button"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2"/></svg></button>',
+  "broken-media":
+    '<img id="hero" src="data:image/svg+xml,not-an-svg" alt="Hero preview" width="160" height="90" />',
+  "broken-aria-reference":
+    '<label for="pwd">Password</label><input id="pwd" type="password" aria-describedby="pwd-hint" />',
+  "nested-interactive":
+    '<div id="card" role="button" tabindex="0" style="padding:12px;border:1px solid #cccccc"><strong>Studio Plan</strong> <button id="buy" type="button">Upgrade</button></div>',
+  "invalid-aria-state":
+    '<button id="tgl" type="button" aria-expanded="yes">Filters</button>',
+};
+
+/** Return a runnable Studio snippet for exhibits that reproduce in Studio, or null for JS-only exhibits. */
+export function studioSpecimenFor(exhibit: BugExhibit): string | null {
+  if (exhibit.category === "static") return exhibit.diffBefore;
+  return STUDIO_RUNTIME_SPECIMENS[exhibit.id] ?? null;
+}

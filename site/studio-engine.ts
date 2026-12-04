@@ -1080,7 +1080,7 @@ function normalizeStudioAria(attr: string, value: string): string | null {
 function rewriteOpeningTags(
   source: string,
   allowedTags: ReadonlySet<string>,
-  transform: (tag: string, attrs: string, selfClose: string, afterCloseIndex: number) => string | null,
+  transform: (tag: string, attrs: string, selfClose: string, tagStart: number, afterCloseIndex: number) => string | null,
 ): string {
   let out = "";
   let i = 0;
@@ -1134,17 +1134,123 @@ function rewriteOpeningTags(
     const inner = source.slice(lt + nameMatch[0].length, j);
     const selfClose = inner.endsWith("/") ? "/" : "";
     const attrs = selfClose ? inner.slice(0, -1) : inner;
-    const replaced = allowedTags.has(tag.toLowerCase()) ? transform(tag, attrs, selfClose, end) : null;
+    const replaced = allowedTags.has(tag.toLowerCase()) ? transform(tag, attrs, selfClose, lt, end) : null;
     out += replaced ?? raw;
     i = end;
   }
   return out;
 }
 
-function readHtmlAttr(attrs: string, name: string): string | null {
-  const re = new RegExp(`(?<![\\w-])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\\\`/]+))`, "i");
-  const m = re.exec(attrs);
-  return m ? (m[1] ?? m[2] ?? m[3] ?? "") : null;
+interface ParsedTagAttr {
+  readonly name: string;
+  readonly lower: string;
+  readonly start: number;
+  readonly end: number;
+  readonly quote: '"' | "'" | null;
+  readonly value: string | null;
+  readonly isDynamic: boolean;
+}
+
+/** Parse only top-level HTML/JSX attributes (never matching strings inside `{...}` expressions). */
+function scanTopLevelAttrs(attrs: string): ParsedTagAttr[] {
+  const result: ParsedTagAttr[] = [];
+  let i = 0;
+  const len = attrs.length;
+  while (i < len) {
+    while (i < len && /\s/.test(attrs[i]!)) i++;
+    if (i >= len) break;
+    // Skip JSX spread attributes `{...props}`
+    if (attrs[i] === "{") {
+      let depth = 1;
+      let quote: string | null = null;
+      i++;
+      while (i < len && depth > 0) {
+        const ch = attrs[i]!;
+        if (quote) {
+          if (ch === "\\" && i + 1 < len) { i += 2; continue; }
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'" || ch === "`") {
+          quote = ch;
+        } else if (ch === "{") {
+          depth++;
+        } else if (ch === "}") {
+          depth--;
+        }
+        i++;
+      }
+      continue;
+    }
+    const start = i;
+    while (i < len && /[a-zA-Z0-9_:-]/.test(attrs[i]!)) i++;
+    if (i === start) { i++; continue; }
+    const name = attrs.slice(start, i);
+    const lower = name.toLowerCase();
+    let j = i;
+    while (j < len && /\s/.test(attrs[j]!)) j++;
+    if (attrs[j] !== "=") {
+      result.push({ name, lower, start, end: i, quote: null, value: "", isDynamic: false });
+      i = j;
+      continue;
+    }
+    j++;
+    while (j < len && /\s/.test(attrs[j]!)) j++;
+    if (j >= len) {
+      result.push({ name, lower, start, end: j, quote: null, value: "", isDynamic: false });
+      break;
+    }
+    const ch = attrs[j]!;
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      const valStart = j + 1;
+      j++;
+      while (j < len && attrs[j] !== q) j++;
+      const valEnd = j;
+      if (j < len) j++;
+      result.push({ name, lower, start, end: j, quote: q, value: attrs.slice(valStart, valEnd), isDynamic: false });
+      i = j;
+    } else if (ch === "{") {
+      let depth = 1;
+      let quote: string | null = null;
+      j++;
+      while (j < len && depth > 0) {
+        const c = attrs[j]!;
+        if (quote) {
+          if (c === "\\" && j + 1 < len) { j += 2; continue; }
+          if (c === quote) quote = null;
+        } else if (c === '"' || c === "'" || c === "`") {
+          quote = c;
+        } else if (c === "{") {
+          depth++;
+        } else if (c === "}") {
+          depth--;
+        }
+        j++;
+      }
+      result.push({ name, lower, start, end: j, quote: null, value: null, isDynamic: true });
+      i = j;
+    } else {
+      const valStart = j;
+      while (j < len && !/[\s/>]/.test(attrs[j]!)) j++;
+      result.push({ name, lower, start, end: j, quote: null, value: attrs.slice(valStart, j), isDynamic: false });
+      i = j;
+    }
+  }
+  return result;
+}
+
+function findTopLevelAttr(parsed: readonly ParsedTagAttr[], lowerName: string): ParsedTagAttr | undefined {
+  return parsed.find((a) => a.lower === lowerName);
+}
+
+/** Detect whether `tagStart` lies inside an unclosed wrapping `<label>...</label>`. */
+function isInsideImplicitLabel(source: string, tagStart: number): boolean {
+  const before = source.slice(0, tagStart);
+  let depth = 0;
+  for (const m of before.matchAll(/<(\/?)label(?=\s|>|\/)/gi)) {
+    if (m[1] === "/") depth = Math.max(0, depth - 1);
+    else depth++;
+  }
+  return depth > 0;
 }
 
 const INTERACTIVE_TAGS = new Set(["button", "a", "input"]);
@@ -1192,26 +1298,28 @@ export function autofixWithLiveViolations(
       else hasUnscopedTap = true;
     }
     next = rewriteOpeningTags(next, INTERACTIVE_TAGS, (tag, attrs, selfClose) => {
-      if (tag.toLowerCase() === "input" && (readHtmlAttr(attrs, "type") ?? "").toLowerCase() === "hidden") {
+      const parsedAttrs = scanTopLevelAttrs(attrs);
+      if (tag.toLowerCase() === "input" && (findTopLevelAttr(parsedAttrs, "type")?.value ?? "").toLowerCase() === "hidden") {
         return null;
       }
       if (!hasUnscopedTap && idTargets.size > 0) {
-        const idVal = readHtmlAttr(attrs, "id");
+        const idVal = findTopLevelAttr(parsedAttrs, "id")?.value;
         if (!idVal || !idTargets.has(idVal)) return null;
       }
-      const clsMatch = /(?<![\w-])(className|class)\s*=\s*(["'])([^"']*)\2/.exec(attrs);
-      if (clsMatch) {
-        const tokens = clsMatch[3]!.split(/\s+/).filter(Boolean);
+      const clsAttr = findTopLevelAttr(parsedAttrs, "classname") ?? findTopLevelAttr(parsedAttrs, "class");
+      if (clsAttr) {
+        if (clsAttr.isDynamic || clsAttr.value === null) return null;
+        const tokens = clsAttr.value.split(/\s+/).filter(Boolean);
         const add = ["min-h-11", "min-w-11"].filter((tok) => !tokens.includes(tok));
         if (!add.length) return null;
         liveFixes++;
+        const q = clsAttr.quote ?? '"';
         const updatedAttrs =
-          attrs.slice(0, clsMatch.index) +
-          `${clsMatch[1]}=${clsMatch[2]}${[...tokens, ...add].join(" ")}${clsMatch[2]}` +
-          attrs.slice(clsMatch.index + clsMatch[0].length);
+          attrs.slice(0, clsAttr.start) +
+          `${clsAttr.name}=${q}${[...tokens, ...add].join(" ")}${q}` +
+          attrs.slice(clsAttr.end);
         return `<${tag}${updatedAttrs}${selfClose}>`;
       }
-      if (/(?<![\w-])(?:className|class)\s*=/.test(attrs)) return null;
       liveFixes++;
       return `<${tag} ${classAttr}="min-h-11 min-w-11"${attrs}${selfClose}>`;
     });
@@ -1238,16 +1346,18 @@ export function autofixWithLiveViolations(
       if (m[2]) labeledIds.add(m[2]);
     }
     const sourceSnapshot = next;
-    next = rewriteOpeningTags(next, INTERACTIVE_TAGS, (tag, attrs, selfClose, afterCloseIndex) => {
-      if (/(?<![\w-])(?:aria-label|aria-labelledby)\s*=/.test(attrs)) return null;
+    next = rewriteOpeningTags(next, INTERACTIVE_TAGS, (tag, attrs, selfClose, tagStart, afterCloseIndex) => {
+      const parsedAttrs = scanTopLevelAttrs(attrs);
+      if (findTopLevelAttr(parsedAttrs, "aria-label") || findTopLevelAttr(parsedAttrs, "aria-labelledby")) return null;
       const lowerTag = tag.toLowerCase();
-      const idVal = readHtmlAttr(attrs, "id");
+      const idVal = findTopLevelAttr(parsedAttrs, "id")?.value ?? null;
       if (lowerTag === "input") {
-        const inputType = (readHtmlAttr(attrs, "type") ?? "text").toLowerCase();
+        const inputType = (findTopLevelAttr(parsedAttrs, "type")?.value ?? "text").toLowerCase();
         if (inputType === "hidden") return null;
-        if (["submit", "button", "reset"].includes(inputType) && (readHtmlAttr(attrs, "value") ?? "").trim()) return null;
-        if (inputType === "image" && (readHtmlAttr(attrs, "alt") ?? "").trim()) return null;
+        if (["submit", "button", "reset"].includes(inputType) && (findTopLevelAttr(parsedAttrs, "value")?.value ?? "").trim()) return null;
+        if (inputType === "image" && (findTopLevelAttr(parsedAttrs, "alt")?.value ?? "").trim()) return null;
         if (idVal && labeledIds.has(idVal)) return null;
+        if (isInsideImplicitLabel(sourceSnapshot, tagStart)) return null;
         if (!hasUnscopedInput) {
           if (!idVal || !idTargets.has(idVal)) return null;
         }
@@ -1260,7 +1370,7 @@ export function autofixWithLiveViolations(
           if (!emptyRe.test(rest)) return null;
         }
       }
-      const rawName = idVal ?? readHtmlAttr(attrs, "name") ?? readHtmlAttr(attrs, "title");
+      const rawName = idVal ?? findTopLevelAttr(parsedAttrs, "name")?.value ?? findTopLevelAttr(parsedAttrs, "title")?.value ?? null;
       if (!rawName) return null;
       const label = rawName.replace(/[-_]+/g, " ").trim().replace(/\b\w/g, (c) => c.toUpperCase());
       if (!label) return null;

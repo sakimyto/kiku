@@ -1,5 +1,5 @@
 import { card } from "../design-system/patterns.ts";
-import { BUG_MUSEUM } from "./bug-museum-data.ts";
+import { BUG_MUSEUM, studioSpecimenFor } from "./bug-museum-data.ts";
 import { routePath } from "./routes.ts";
 import { encodeShareState } from "./studio-engine.ts";
 import { generateSetupKit, type SetupStack, type SetupTool } from "./setup-generator.ts";
@@ -130,7 +130,8 @@ document.addEventListener("DOMContentLoaded", () => {
     byId<HTMLIFrameElement>("lab-preview-frame").srcdoc = fixed ? exhibit.fixedDoc : exhibit.brokenDoc;
     byId("metric").textContent = (fixed ? exhibit.measuredAfter : exhibit.measuredBefore)[lang];
     byId("metric").className = "k-badge k-badge--tone-" + (fixed ? "success" : "danger");
-    const encoded = encodeShareState({ tab: "check", code: exhibit.diffBefore });
+    const specimen = studioSpecimenFor(exhibit);
+    const encoded = specimen ? encodeShareState({ tab: "check", code: specimen }) : "";
     studio.hidden = !encoded;
     if (encoded) {
       studio.href = routePath("studio", lang) + "#s=" + encoded;

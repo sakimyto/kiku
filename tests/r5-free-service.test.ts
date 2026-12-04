@@ -23,7 +23,7 @@ import { contrastRatio, parseCssColor } from "../src/color.ts";
 import { parseDtcgTokens } from "../src/dtcg.ts";
 import { parseFigmaVariablesJson } from "../src/exporters.ts";
 import { safeHighlightCss } from "../site/studio-preview.ts";
-import { BUG_MUSEUM } from "../site/bug-museum-data.ts";
+import { BUG_MUSEUM, studioSpecimenFor } from "../site/bug-museum-data.ts";
 import { generateSetupKit } from "../site/setup-generator.ts";
 
 test("one fix pass resolves conflict chains, layers, inert layout and hex contrast", () => {
@@ -847,4 +847,23 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
   expect(preserveInputs.code).not.toContain('aria-label="Email In"');
   expect(preserveInputs.code).not.toContain('aria-label="Sub"');
   expect(preserveInputs.code).not.toContain('aria-label="Tok"');
+
+  // Regression tests for Codex PR #17 P2 findings:
+  // 1. Implicit wrapping <label> is preserved when repairing an unnamed sibling input
+  const implicitLabel = autofixWithLiveViolations(
+    '<label>Work Email <input name="email"></label><input name="search">',
+    [{ code: "MISSING_ACCESSIBLE_NAME", selector: "input:nth-of-type(2)", measured: "empty" }],
+  );
+  expect(implicitLabel.code).toBe('<label>Work Email <input name="email"></label><input aria-label="Search" name="search">');
+  // 2. Strings inside JSX handler expressions (e.g. save('class="x"')) are never treated as real class attributes
+  const handlerString = autofixWithLiveViolations(
+    `<button onClick={() => save('class="x"')}>Go</button>`,
+    [{ code: "TAP_TARGET_TOO_SMALL", selector: "button", measured: "20x20" }],
+  );
+  expect(handlerString.code).toBe(`<button className="min-h-11 min-w-11" onClick={() => save('class="x"')}>Go</button>`);
+  // 3. Runtime exhibits exposed to Studio carry runnable HTML specimens (never bare CSS/JS fragments)
+  const tapExhibit = BUG_MUSEUM.find((e) => e.id === "tap-target")!;
+  expect(studioSpecimenFor(tapExhibit)).toContain("<button");
+  const focusExhibit = BUG_MUSEUM.find((e) => e.id === "focus-escape")!;
+  expect(studioSpecimenFor(focusExhibit)).toBeNull();
 });
