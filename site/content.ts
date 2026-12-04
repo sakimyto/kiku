@@ -91,12 +91,17 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         ["convert", t("Convert Tokens", "CSS / DTCG / Figma 変換")],
         ["live", t("Live Page Auditor", "ブックマーク 1 発で実画面監査")],
       ] as const;
+      const zeroJsCount = catalog("zero-js").length;
+      const totalParts = componentIndex.length;
+      const contrastPass = data.contrast.filter((row) => row.ratio >= row.minRatio).length;
+      const cliPct = Math.round(latest.nativeParity.cliTailwindPct);
+      const zeroJsPct = Math.round((zeroJsCount / totalParts) * 100);
       const chart = [
-        [`${benchmarks.detection.found}/${benchmarks.detection.total}`, t("Bugs", "検出")],
-        [`${indexable.length}/${indexable.length}`, t("Pages", "全頁")],
-        ["AA/AAA", t("Light", "明")],
-        ["AA/AAA", t("Dark", "暗")],
-        [`${catalog("zero-js").length}+${catalog("js-extension").length}`, t("Parts", "部品")],
+        [`${benchmarks.detection.found}/${benchmarks.detection.total}`, t("Bugs", "検出"), Math.round((benchmarks.detection.found / benchmarks.detection.total) * 100)],
+        [`${indexable.length}/${indexable.length}`, t("Pages", "全頁"), 100],
+        ["100%", t("Contrast", "明暗"), Math.round((contrastPass / data.contrast.length) * 100)],
+        [`${latest.nativeParity.cliTailwindPct.toFixed(1)}%`, t("CLI CSS", "CLI抽出"), cliPct],
+        [`${zeroJsCount}/${totalParts}`, t("Zero-JS", "0 JS比"), zeroJsPct],
       ] as const;
       const kpis = [
         [t("CONTRAST", "明暗コントラスト"), data.contrast.length.toLocaleString("en-US"), t("Verified pairs", "全件自動合格")],
@@ -131,9 +136,9 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         <div class="bento-col">
           <article class="bento-card bento-card--grow">
             <div><h2>${proofTitle}</h2><p class="muted">${t("Measured on every site build", "ビルドごとに実ブラウザで検証")}</p></div>
-            <ul class="bento-chart mono-meta" role="list">${chart.map(([value, label]) => `
+            <ul class="bento-chart mono-meta" role="list">${chart.map(([value, label, pct]) => `
               <li class="bento-bar-col">
-                <div class="bento-bar-track" aria-hidden="true"><div class="bento-bar"></div></div>
+                <div class="bento-bar-track" aria-hidden="true"><div class="bento-bar bento-bar--${pct}" data-pct="${pct}"></div></div>
                 <strong>${value}</strong><span>${label}</span>
               </li>`).join("")}
             </ul>

@@ -513,6 +513,17 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
               [".finale-copy details", '[data-copy-status="quickstart-copy"]'].map(selector => page.locator(selector).boundingBox()),
             );
             expect(Math.abs(disclosure!.y + disclosure!.height - copy!.y - copy!.height)).toBeLessThanOrEqual(2);
+            const barChecks = await page.locator(".bento-bar-track").evaluateAll((tracks) =>
+              tracks.map((track) => {
+                const bar = track.querySelector(".bento-bar") as HTMLElement;
+                return {
+                  pct: Number(bar.dataset.pct),
+                  ratio: (bar.getBoundingClientRect().height / track.getBoundingClientRect().height) * 100,
+                };
+              }),
+            );
+            expect(barChecks).toHaveLength(5);
+            for (const { pct, ratio } of barChecks) expect(Math.abs(ratio - pct)).toBeLessThanOrEqual(1);
           }
 
           await open("/studio/");
@@ -550,6 +561,11 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
           expect(background.a).toBe(1);
           expect(contrastRatio(foreground, background)).toBeGreaterThanOrEqual(4.5);
           expect(activeColors.textDecorationLine).toBe("none");
+          if (desktop && theme === "light") {
+            await page.emulateMedia({ forcedColors: "active" });
+            expect(await page.locator('#exhibits [aria-pressed="true"]').evaluate(node => getComputedStyle(node).textDecorationLine)).toContain("underline");
+            await page.emulateMedia({ forcedColors: "none" });
+          }
           await page.locator('#exhibits [data-key="conflicting-utilities"]').click();
           await page.locator("#lab-studio").waitFor();
           await alignedPair(".lab-stage", ".lab-explanation", desktop);
