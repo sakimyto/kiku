@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative } from "node:path";
 import ts from "typescript";
 import { contrastRatio, oklchDistance } from "./color.ts";
+import { computeLspLineStarts, offsetToLspLineCol } from "./line-col.ts";
 import { isTemplateFile, parseTemplateFile, type TemplateElementNode } from "./template-parser.ts";
 import type {
   AntiHackBaseline,
@@ -562,7 +563,9 @@ function checkElement(input: ElementInspectionInput): ElementContext {
   let effectiveClasses = [...rawClasses];
   const variantClassBranches: string[][] = [];
   if (roleCall) {
-    const recipe = contract.roles[roleCall.role];
+    const recipe = Object.hasOwn(contract.roles, roleCall.role)
+      ? contract.roles[roleCall.role]
+      : undefined;
     if (recipe) {
       const mergedVariantClasses = new Set<string>(recipe.base);
       for (const variantCombo of roleCall.variantsList) {
@@ -572,7 +575,11 @@ function checkElement(input: ElementInspectionInput): ElementContext {
         };
         const branchClasses = [...recipe.base];
         for (const [vk, vv] of Object.entries(resolvedCombo)) {
-          const vClasses = recipe.variants?.[vk]?.[vv];
+          const vAxis =
+            recipe.variants && Object.hasOwn(recipe.variants, vk)
+              ? recipe.variants[vk]
+              : undefined;
+          const vClasses = vAxis && Object.hasOwn(vAxis, vv) ? vAxis[vv] : undefined;
           if (vClasses) {
             for (const vc of vClasses) {
               mergedVariantClasses.add(vc);
@@ -1105,9 +1112,9 @@ function checkElement(input: ElementInspectionInput): ElementContext {
 
   const dataRole = getAttrString("data-role");
   const dataSlot = getAttrString("data-slot");
-  if (roleCall && roleCall.role in contract.interactions) {
+  if (roleCall && Object.hasOwn(contract.interactions, roleCall.role)) {
     role = roleCall.role as InteractionRole;
-  } else if (dataRole && dataRole in contract.interactions) {
+  } else if (dataRole && Object.hasOwn(contract.interactions, dataRole)) {
     role = dataRole as InteractionRole;
   }
   if (dataSlot) {
@@ -1180,7 +1187,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
   if (role && !hasAttr("data-kiku-ignore")) {
     const spec = contract.interactions[role];
     interactiveTargets.push({
-      id: `${role}:${slot}:${interactiveTargets.length + 1}`,
+      id: `${role}:${slot}:${src}:${col}`,
       src,
       role,
       slot,
@@ -1188,7 +1195,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       invariants: spec.invariants,
     });
 
-    const slotSpec = spec.slots[slot];
+    const slotSpec = Object.hasOwn(spec.slots, slot) ? spec.slots[slot] : undefined;
     if (slotSpec) {
       if (enforcePolicy && !(parentCtx.insideKikuElement && Boolean(dataSlot))) {
         for (const reqState of slotSpec.requiredStyleStates) {
@@ -1359,6 +1366,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
       true,
       filePath.endsWith(".tsx") || filePath.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
     );
+    const lineStarts = computeLspLineStarts(sourceText);
 
     const { adapters, importedSymbolToAdapter } = detectImportAdapters(sf);
     for (const a of adapters) detectedAdapters.add(a);
@@ -1367,9 +1375,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
       if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
         const opening = ts.isJsxElement(node) ? node.openingElement : node;
         const tagText = opening.tagName.getText(sf);
-        const pos = sf.getLineAndCharacterOfPosition(opening.getStart(sf));
-        const line = pos.line + 1;
-        const col = pos.character + 1;
+        const { line, col } = offsetToLspLineCol(lineStarts, opening.getStart(sf));
         const src = `${relFile}:${line}`;
 
         const attrs = new Map<string, ts.JsxAttribute>();
@@ -1489,6 +1495,11 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
           counters,
           enforcePolicy: options.enforcePolicy ?? true,
         });
+
+        // Also inspect JSX elements passed inside attributes (e.g. icon={<b ... />} or render props).
+        for (const prop of opening.attributes.properties) {
+          visit(prop, parentCtx);
+        }
 
         if (ts.isJsxElement(node)) {
           for (const child of node.children) {

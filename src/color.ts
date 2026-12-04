@@ -4,12 +4,17 @@ function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
 }
 
+function clampAlpha(alpha: number): number {
+  return Number.isFinite(alpha) ? clamp(alpha, 0, 1) : alpha > 0 ? 1 : 0;
+}
+
 function srgbChannelToLinear(c255: number): number {
   const c = clamp(c255 / 255, 0, 1);
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
 function linearToSrgbChannel(c: number): number {
+  if (!Number.isFinite(c)) return c > 0 ? 255 : 0;
   const clamped = clamp(c, 0, 1);
   const v =
     clamped <= 0.0031308
@@ -69,22 +74,34 @@ export function rgbaToOklch(
   if (H < 0) H += 360;
   if (C < 1e-6) H = 0;
 
+  let hRounded = Number(H.toFixed(2));
+  if (!Number.isFinite(hRounded) || hRounded >= 360 || hRounded < 0 || Object.is(hRounded, -0)) hRounded = 0;
+
   return [
     Number(L.toFixed(4)),
     Number(C.toFixed(4)),
-    Number(H.toFixed(2)),
+    hRounded,
     Number(rgba.a.toFixed(3)),
   ];
 }
 
-export function oklchToRgba(L: number, C: number, H: number, alpha = 1): RgbaColor {
-  const hRad = (H * Math.PI) / 180;
-  const a = C * Math.cos(hRad);
-  const b = C * Math.sin(hRad);
-
-  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
-  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
-  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+function oklabLmsToRgba(l_: number, m_: number, s_: number, alpha: number): RgbaColor {
+  const safeA = clampAlpha(alpha);
+  if (Number.isNaN(l_) || Number.isNaN(m_) || Number.isNaN(s_)) {
+    return { r: 0, g: 0, b: 0, a: safeA };
+  }
+  // Scaling (l_, m_, s_) by k > 0 preserves the sign of every linear RGB channel after cubing while preventing Inf - Inf = NaN.
+  const maxAbs = Math.max(Math.abs(l_), Math.abs(m_), Math.abs(s_));
+  if (!Number.isFinite(maxAbs)) {
+    l_ = Number.isFinite(l_) ? 0 : l_ > 0 ? 1e6 : -1e6;
+    m_ = Number.isFinite(m_) ? 0 : m_ > 0 ? 1e6 : -1e6;
+    s_ = Number.isFinite(s_) ? 0 : s_ > 0 ? 1e6 : -1e6;
+  } else if (maxAbs > 1e6) {
+    const scale = 1e6 / maxAbs;
+    l_ *= scale;
+    m_ *= scale;
+    s_ *= scale;
+  }
 
   const l = l_ * l_ * l_;
   const m = m_ * m_ * m_;
@@ -98,8 +115,20 @@ export function oklchToRgba(L: number, C: number, H: number, alpha = 1): RgbaCol
     r: linearToSrgbChannel(r),
     g: linearToSrgbChannel(g),
     b: linearToSrgbChannel(bl),
-    a: clamp(alpha, 0, 1),
+    a: safeA,
   };
+}
+
+export function oklchToRgba(L: number, C: number, H: number, alpha = 1): RgbaColor {
+  const hRad = (H * Math.PI) / 180;
+  const a = C * Math.cos(hRad);
+  const b = C * Math.sin(hRad);
+
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+
+  return oklabLmsToRgba(l_, m_, s_, alpha);
 }
 
 export function oklchDistance(
@@ -151,32 +180,50 @@ function oklabToRgba(L: number, a: number, b: number, alpha = 1): RgbaColor {
   const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
   const s_ = L - 0.0894841775 * a - 1.291485548 * b;
 
-  const l = l_ * l_ * l_;
-  const m = m_ * m_ * m_;
-  const s = s_ * s_ * s_;
-
-  const r = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-  const g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-  const bl = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
-
-  return {
-    r: linearToSrgbChannel(r),
-    g: linearToSrgbChannel(g),
-    b: linearToSrgbChannel(bl),
-    a: clamp(alpha, 0, 1),
-  };
+  return oklabLmsToRgba(l_, m_, s_, alpha);
 }
 
 function labToRgba(L: number, a: number, b: number, alpha = 1): RgbaColor {
   // CSS Color 4: CIE Lab (D50) -> XYZ D50 -> Bradford XYZ D65 -> linear sRGB
+  const safeA = clampAlpha(alpha);
+  if (Number.isNaN(L) || Number.isNaN(a) || Number.isNaN(b)) {
+    return { r: 0, g: 0, b: 0, a: safeA };
+  }
   const kappa = 24389 / 27;
   const epsilon = 216 / 24389;
-  const f1 = (L + 16) / 116;
-  const f0 = a / 500 + f1;
-  const f2 = f1 - b / 200;
-  const xr = f0 * f0 * f0 > epsilon ? f0 * f0 * f0 : (116 * f0 - 16) / kappa;
-  const yr = L > kappa * epsilon ? Math.pow((L + 16) / 116, 3) : L / kappa;
-  const zr = f2 * f2 * f2 > epsilon ? f2 * f2 * f2 : (116 * f2 - 16) / kappa;
+  let f1 = (L + 16) / 116;
+  let f0 = a / 500 + f1;
+  let f2 = f1 - b / 200;
+  const maxF = Math.max(Math.abs(f0), Math.abs(f1), Math.abs(f2));
+  let fScaled = false;
+  if (!Number.isFinite(maxF)) {
+    f0 = Number.isFinite(f0) ? 0 : f0 > 0 ? 1e6 : -1e6;
+    f1 = Number.isFinite(f1) ? 0 : f1 > 0 ? 1e6 : -1e6;
+    f2 = Number.isFinite(f2) ? 0 : f2 > 0 ? 1e6 : -1e6;
+    fScaled = true;
+  } else if (maxF > 1e100) {
+    const scale = 1e100 / maxF;
+    f0 *= scale;
+    f1 *= scale;
+    f2 *= scale;
+    fScaled = true;
+  }
+  let xr = f0 * f0 * f0 > epsilon ? f0 * f0 * f0 : (116 * f0 - 16) / kappa;
+  let yr = fScaled
+    ? (f1 * f1 * f1 > epsilon ? f1 * f1 * f1 : (116 * f1 - 16) / kappa)
+    : (L > kappa * epsilon ? f1 * f1 * f1 : L / kappa);
+  let zr = f2 * f2 * f2 > epsilon ? f2 * f2 * f2 : (116 * f2 - 16) / kappa;
+  const maxXyz = Math.max(Math.abs(xr), Math.abs(yr), Math.abs(zr));
+  if (!Number.isFinite(maxXyz)) {
+    xr = Number.isFinite(xr) ? 0 : xr > 0 ? 1e6 : -1e6;
+    yr = Number.isFinite(yr) ? 0 : yr > 0 ? 1e6 : -1e6;
+    zr = Number.isFinite(zr) ? 0 : zr > 0 ? 1e6 : -1e6;
+  } else if (maxXyz > 1e100) {
+    const scale = 1e100 / maxXyz;
+    xr *= scale;
+    yr *= scale;
+    zr *= scale;
+  }
   const x50 = xr * 0.3457 / 0.3585;
   const y50 = yr;
   const z50 = zr * (1 - 0.3457 - 0.3585) / 0.3585;
@@ -192,7 +239,7 @@ function labToRgba(L: number, a: number, b: number, alpha = 1): RgbaColor {
     r: linearToSrgbChannel(r),
     g: linearToSrgbChannel(g),
     b: linearToSrgbChannel(bl),
-    a: clamp(alpha, 0, 1),
+    a: safeA,
   };
 }
 
@@ -405,7 +452,7 @@ export function parseCssColor(raw: string): NormalizedColor {
     };
   }
 
-  const num = "[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?";
+  const num = "[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:e[+-]?\\d+)?";
   const oklchRe = new RegExp(`^oklch\\(\\s*(none|${num}%?)\\s+(none|${num}%?)\\s+(none|${num})(deg|rad|grad|turn)?(?:\\s*\\/\\s*(none|${num}%?))?\\s*\\)$`);
   const oklchMatch = mapped.match(oklchRe);
   if (oklchMatch) {
@@ -418,7 +465,7 @@ export function parseCssColor(raw: string): NormalizedColor {
     return {
       raw: raw.trim(),
       rgba,
-      oklch: [Number(L.toFixed(4)), Number(C.toFixed(4)), Number(H.toFixed(2)), a],
+      oklch: rgbaToOklch(rgba),
       relativeLuminance: relativeLuminance(rgba),
     };
   }

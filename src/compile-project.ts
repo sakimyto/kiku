@@ -35,7 +35,7 @@ export async function compileProject(options: CompileProjectOptions) {
   const native = backend === "kiku-native";
   const theme = native && existsSync(themeCssPath) ? parseNativeTheme(themeCssPath) : undefined;
   const contract = theme ? { ...boundary, theme } : boundary;
-  const files = collectSources([target], { includeDist: true, allowAnyRootFile: true, excludeTests: !options.includeTests });
+  const files = collectSources([target], { allowAnyRootFile: true, excludeTests: !options.includeTests });
   if (native && isSourceDirectory(target)) {
     files.push(...collectNativeModuleFiles(target));
     if (options.includeTests) {

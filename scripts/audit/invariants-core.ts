@@ -27,9 +27,7 @@ const STEP = QUICK ? 5 : 1;
 
 type Verdict = "deductive" | "exhaustive" | "tested" | "counterexample";
 const KNOWN_COUNTEREXAMPLES = new Set([
-  "C4d-contrast-grid-all-pairs", "C8-oklch-hue-range", "C10-parse-finite", "F2-sort-order-unrestricted", "K3-hash-covers-css-inputs",
-  "R1-dtcg-roundtrip-motion", "R2-figma-roundtrip-space-keys", "R3-tailwind-roundtrip-media", "R4-cssvars-roundtrip-media",
-  "D3-diff-compatible-complete", "R5-tailwind-import-roundtrip",
+  "C4d-contrast-grid-all-pairs",
 ]);
 let exitCode = 0;
 function report(id: string, verdict: Verdict, ok: boolean, detail: string): void {
@@ -393,7 +391,7 @@ function runParseFamily(): void {
       }
     }
   }
-  report("C10-parse-finite", "counterexample", minimal === "", minimal ? `minimal: ${minimal}, observed rgba NaN` : "no non-finite output found");
+  report("C10-parse-finite", "tested", minimal === "", minimal ? `minimal: ${minimal}, observed rgba NaN` : "no non-finite output found");
   mustReject("parse-returns-NaN-on-hsl", !finiteColor((s) => ({ ...parseCssColor(s), relativeLuminance: s.startsWith("hsl") ? Number.NaN : 0 }), "hsl(0, 0%, 0%)"));
 }
 
@@ -447,7 +445,7 @@ function runSortFamily(): void {
   const rp = checkStrictWeakOrder(sortKikuClasses, sub, true);
   report("F3-sort-permutation-invariant", "exhaustive", rp.permVariant === 0, `domain=all ${rp.n * (rp.n - 1) * (rp.n - 2) / 6} 3-subsets of ${rp.n} classes x 6 orders, order-dependent=${rp.permVariant}`);
   const pr = checkStrictWeakOrder(sortKikuClasses, PROTO_VOCAB, true);
-  report("F2-sort-order-unrestricted", "counterexample", pr.intrans === 0 && pr.permVariant === 0,
+  report("F2-sort-order-unrestricted", "exhaustive", pr.intrans === 0 && pr.permVariant === 0,
     `vocab incl Object.prototype variant names: intransitive=${pr.intrans} (${pr.example}), order-dependent 3-subsets=${pr.permVariant}`);
   const br = checkStrictWeakOrder(brokenSort, REALISTIC_VOCAB.slice(0, 60), false);
   mustReject("sort-one-inverted-rule", br.intrans > 0);
@@ -488,7 +486,7 @@ async function runHashFamily(): Promise<void> {
   const rows = await perturbationTable((c) => c.contractHash);
   const holes = rows.filter((r) => (r.cssChanged || r.dtsChanged) && !r.hashChanged).map((r) => `${r.field}${r.dtsChanged ? "(css+dts)" : "(css)"}`);
   for (const r of rows) console.log(`    field=${r.field.padEnd(14)} hashChanged=${r.hashChanged} cssChanged=${r.cssChanged} dtsChanged=${r.dtsChanged} diffListsChange=${r.diffListed}`);
-  report("K3-hash-covers-css-inputs", "counterexample", holes.length === 0, `CSS or .d.ts changes but hash does not: [${holes.join(", ")}]`);
+  report("K3-hash-covers-css-inputs", "tested", holes.length === 0, `CSS or .d.ts changes but hash does not: [${holes.join(", ")}]`);
   // Checker sanity: a hash over the whole visual+layers+motion+aesthetics+roles object covers every row.
   const { createHash } = await import("node:crypto");
   const full = (c: CompiledContract) => createHash("sha256").update(JSON.stringify([c.visual, c.layers, c.motion, c.aesthetics, c.roles])).digest("hex");
@@ -498,7 +496,7 @@ async function runHashFamily(): Promise<void> {
   if (!controlOk) exitCode = 1;
   mustReject("hash-constant", (await perturbationTable(() => "x")).some((r) => (r.cssChanged || r.dtsChanged) && !r.hashChanged));
   const silent = rows.filter((r) => r.cssChanged && !r.diffListed).map((r) => r.field);
-  report("D3-diff-compatible-complete", "counterexample", silent.length === 0, `CSS changes but diffContracts lists nothing (prints "No contract differences detected."): [${silent.join(", ")}]`);
+  report("D3-diff-compatible-complete", "tested", silent.length === 0, `CSS changes but diffContracts lists nothing (prints "No contract differences detected."): [${silent.join(", ")}]`);
 }
 
 // ---------------------------------------------------------------------------
@@ -596,18 +594,18 @@ async function runRoundTripFamily(): Promise<void> {
   const dt = await roundTrip(PAIRS.dtcg!, colorsSpace);
   report("R1-dtcg-roundtrip", "tested", dt.length === 0, `6 fixed contracts (3 strategies x 2 default themes, themes light/dark/hc, one rgb() color): ${dt.length ? dt[0] : "colors/space/radius preserved"}`);
   const dtE = await roundTrip(PAIRS.dtcg!, ["easing"]);
-  report("R1-dtcg-roundtrip-motion", "counterexample", dtE.length === 0, dtE[0] ?? "easing preserved");
+  report("R1-dtcg-roundtrip-motion", "tested", dtE.length === 0, dtE[0] ?? "easing preserved");
   const fg = await roundTrip(PAIRS.figma!, colorsSpace);
   report("R2-figma-roundtrip", "tested", fg.length === 0, fg[0] ?? "colors/space/radius preserved on 6 contracts");
   const fgK = await roundTrip(PAIRS.figma!, ["space"], "---\nspacing:\n  0.5: 2px\n---\n");
-  report("R2-figma-roundtrip-space-keys", "counterexample", fgK.length === 0, fgK[0] ?? "space key 0.5 preserved");
+  report("R2-figma-roundtrip-space-keys", "tested", fgK.length === 0, fgK[0] ?? "space key 0.5 preserved");
   const tw = await roundTrip(PAIRS.tailwind!, colorsSpace);
-  report("R3-tailwind-roundtrip-media", "counterexample", tw.length === 0, `${tw.length}/6 fail: ${tw[0] ?? ""}`);
+  report("R3-tailwind-roundtrip-media", "tested", tw.length === 0, `${tw.length}/6 fail: ${tw[0] ?? "colors/space/radius preserved"}`);
   const cv = await roundTrip(PAIRS.cssvars!, colorsSpace);
-  report("R4-cssvars-roundtrip-media", "counterexample", cv.length === 0, `${cv.length}/6 fail: ${cv[0] ?? ""}`);
+  report("R4-cssvars-roundtrip-media", "tested", cv.length === 0, `${cv.length}/6 fail: ${cv[0] ?? "colors/space/radius preserved"}`);
   for (const name of ["dtcg-import", "figma-import", "tailwind-import"] as const) {
     const f = await roundTrip(PAIRS[name]!, colorsSpace);
-    report(`R5-${name}-roundtrip`, name === "tailwind-import" ? "counterexample" : "tested", f.length === 0, `${f.length}/6 fail via importDesignTokens: ${f[0] ?? "colors/space/radius preserved"}`);
+    report(`R5-${name}-roundtrip`, "tested", f.length === 0, `${f.length}/6 fail via importDesignTokens: ${f[0] ?? "colors/space/radius preserved"}`);
   }
   const dropDark: Pair = async (c) => {
     const json = exportDtcgTokens(c) as { color: Record<string, Record<string, { $extensions?: unknown }>> };

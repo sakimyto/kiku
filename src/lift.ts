@@ -190,7 +190,10 @@ export function liftSourceFiles(options: {
           roleCandidate = tag;
         }
 
-        const recipe = roleCandidate ? options.contract.roles[roleCandidate] : undefined;
+        const recipe =
+          roleCandidate && Object.hasOwn(options.contract.roles, roleCandidate)
+            ? options.contract.roles[roleCandidate]
+            : undefined;
         if (roleCandidate && recipe) {
           for (const prop of node.attributes.properties) {
             if (
@@ -213,6 +216,19 @@ export function liftSourceFiles(options: {
                     matchedBaseCount++;
                   }
                 }
+                const hasVariantPrefix = (cls: string): boolean => {
+                  let bracketDepth = 0;
+                  for (let i = 0; i < cls.length; i++) {
+                    const ch = cls[i]!;
+                    if (ch === "[") bracketDepth++;
+                    else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+                    else if (ch === ":" && bracketDepth === 0) return true;
+                  }
+                  return false;
+                };
+                const allRestingBasePresent = recipe.base.every(
+                  (b) => hasVariantPrefix(b) || classSet.has(b)
+                );
 
                 if (recipe.variants) {
                   for (const [vk, vMap] of Object.entries(recipe.variants)) {
@@ -226,10 +242,18 @@ export function liftSourceFiles(options: {
                   }
                 }
 
-                if (Object.keys(matchedVariants).length > 0 || matchedBaseCount >= 3) {
+                if (
+                  allRestingBasePresent &&
+                  (Object.keys(matchedVariants).length > 0 || matchedBaseCount >= 3)
+                ) {
                   const remaining = classes.filter((c) => !consumed.has(c));
                   const varPairs = Object.entries(matchedVariants)
-                    .map(([k, v]) => `${k}: ${JSON.stringify(v)}`)
+                    .map(([k, v]) => {
+                      const keyText = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k)
+                        ? k
+                        : JSON.stringify(k);
+                      return `${keyText}: ${JSON.stringify(v)}`;
+                    })
                     .join(", ");
                   const args: string[] = [JSON.stringify(roleCandidate)];
                   if (varPairs.length > 0) args.push(`{ ${varPairs} }`);
@@ -263,10 +287,34 @@ export function liftSourceFiles(options: {
 
     if (promotedInFile > 0) {
       if (!hasKikuImport) {
+        // Insert after any leading shebang and directive prologues (e.g. `"use client";`, `"use server";`).
+        let insertPos = 0;
+        if (code.startsWith("#!")) {
+          const nl = code.indexOf("\n");
+          const cr = code.indexOf("\r");
+          if (nl === -1 && cr === -1) insertPos = code.length;
+          else if (cr !== -1 && (nl === -1 || cr < nl)) insertPos = code[cr + 1] === "\n" ? cr + 2 : cr + 1;
+          else insertPos = nl + 1;
+        }
+        for (const stmt of sf.statements) {
+          if (ts.isExpressionStatement(stmt) && ts.isStringLiteral(stmt.expression)) {
+            let end = stmt.getEnd();
+            while (end < code.length && (code[end] === " " || code[end] === "\t")) end++;
+            if (code[end] === "/" && code[end + 1] === "/") {
+              while (end < code.length && code[end] !== "\n" && code[end] !== "\r") end++;
+            }
+            if (code[end] === "\r" && code[end + 1] === "\n") end += 2;
+            else if (code[end] === "\n" || code[end] === "\r") end += 1;
+            insertPos = end;
+          } else {
+            break;
+          }
+        }
+        const prefix = insertPos > 0 && code[insertPos - 1] !== "\n" && code[insertPos - 1] !== "\r" ? "\n" : "";
         edits.push({
-          start: 0,
-          end: 0,
-          text: 'import { kiku } from "@sakimyto/kiku/ui";\n',
+          start: insertPos,
+          end: insertPos,
+          text: `${prefix}import { kiku } from "@sakimyto/kiku/ui";\n`,
         });
       }
       edits.sort((a, b) => b.start - a.start || b.end - a.end);

@@ -8,6 +8,7 @@ export interface ParsedDtcgTokens {
   readonly spacingByTheme: Record<string, Record<string, number>>;
   readonly radiusByTheme: Record<string, Record<string, number>>;
   readonly motionDurationsMs: Record<string, number>;
+  readonly motionEasings: Record<string, readonly [number, number, number, number]>;
   readonly cyclesDetected: readonly string[];
 }
 
@@ -74,11 +75,12 @@ export function parseDtcgTokens(jsonText: string): ParsedDtcgTokens {
   const spacing: Record<string, number> = Object.create(null);
   const radius: Record<string, number> = Object.create(null);
   const motionDurationsMs: Record<string, number> = Object.create(null);
+  const motionEasings: Record<string, readonly [number, number, number, number]> = Object.create(null);
   const cyclesDetected: string[] = [];
 
   const parsed = JSON.parse(jsonText) as unknown;
   if (!isPlainObject(parsed)) {
-    return { colorsByTheme, spacing, radius, spacingByTheme, radiusByTheme, motionDurationsMs, cyclesDetected };
+    return { colorsByTheme, spacing, radius, spacingByTheme, radiusByTheme, motionDurationsMs, motionEasings, cyclesDetected };
   }
 
   interface FlatEntry {
@@ -140,9 +142,11 @@ export function parseDtcgTokens(jsonText: string): ParsedDtcgTokens {
         ? "color"
         : p[0] === "duration"
           ? "duration"
-          : p[0] === "dimension"
-            ? "dimension"
-            : undefined);
+          : p[0] === "cubicBezier"
+            ? "cubicBezier"
+            : p[0] === "dimension"
+              ? "dimension"
+              : undefined);
 
     const kikuExt = entry.extensions?.["com.kiku"];
     const modesObj = isPlainObject(kikuExt) && isPlainObject(kikuExt["modes"])
@@ -198,12 +202,27 @@ export function parseDtcgTokens(jsonText: string): ParsedDtcgTokens {
       const ms = parseDtcgDurationMs(resolved);
       if (ms !== null) {
         const key = p[p.length - 1]!;
-        motionDurationsMs[key] = ms;
+        if (key && safeTokenKey(key)) motionDurationsMs[key] = ms;
+      }
+    } else if (inferredType === "cubicBezier") {
+      if (
+        Array.isArray(resolved) &&
+        resolved.length === 4 &&
+        resolved.every((n): n is number => typeof n === "number" && Number.isFinite(n)) &&
+        resolved[0]! >= 0 &&
+        resolved[0]! <= 1 &&
+        resolved[2]! >= 0 &&
+        resolved[2]! <= 1
+      ) {
+        const key = p[p.length - 1]!;
+        if (key && safeTokenKey(key)) {
+          motionEasings[key] = [resolved[0]!, resolved[1]!, resolved[2]!, resolved[3]!];
+        }
       }
     }
   }
 
-  return { colorsByTheme, spacing, radius, spacingByTheme, radiusByTheme, motionDurationsMs, cyclesDetected };
+  return { colorsByTheme, spacing, radius, spacingByTheme, radiusByTheme, motionDurationsMs, motionEasings, cyclesDetected };
 }
 
 /** Export a compiled kiku contract as W3C Design Tokens Community Group (DTCG) JSON. */

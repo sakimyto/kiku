@@ -33,6 +33,7 @@ export interface ContractChange {
     | "typeScale"
     | "layer"
     | "motion"
+    | "aesthetics"
     | "role"
     | "contrast";
   readonly target: string;
@@ -214,6 +215,46 @@ export function diffContracts(
       });
     }
   }
+  const commonThemesBefore = before.visual.themes.map(String).filter((t) => aThemes.has(t));
+  const commonThemesAfter = after.visual.themes.map(String).filter((t) => bThemes.has(t));
+  if (
+    commonThemesBefore.length !== commonThemesAfter.length ||
+    commonThemesBefore.some((t, i) => t !== commonThemesAfter[i])
+  ) {
+    changes.push({
+      kind: "token-modified",
+      category: "theme",
+      target: "themes.order",
+      breaking: false,
+      before: commonThemesBefore.join(", "),
+      after: commonThemesAfter.join(", "),
+      message: `Theme order changed: [${commonThemesBefore.join(", ")}] -> [${commonThemesAfter.join(", ")}]`,
+    });
+  }
+  if (before.visual.themeSwitchStrategy !== after.visual.themeSwitchStrategy) {
+    changes.push({
+      kind: "token-modified",
+      category: "theme",
+      target: "theme.themeSwitchStrategy",
+      breaking: true,
+      before: before.visual.themeSwitchStrategy,
+      after: after.visual.themeSwitchStrategy,
+      message: `Changed themeSwitchStrategy: ${before.visual.themeSwitchStrategy} -> ${after.visual.themeSwitchStrategy}`,
+    });
+  }
+  if ((before.visual.defaultTheme ?? "light") !== (after.visual.defaultTheme ?? "light")) {
+    const bDef = before.visual.defaultTheme ?? "light";
+    const aDef = after.visual.defaultTheme ?? "light";
+    changes.push({
+      kind: "token-modified",
+      category: "theme",
+      target: "theme.defaultTheme",
+      breaking: true,
+      before: bDef,
+      after: aDef,
+      message: `Changed defaultTheme: ${bDef} -> ${aDef}`,
+    });
+  }
 
   // 2. Visual tokens
   compareColorMaps("surface", before.visual.surfaces, after.visual.surfaces, changes);
@@ -232,9 +273,33 @@ export function diffContracts(
     "motion",
     before.motion.tokens,
     after.motion.tokens,
-    (v) => `${v.durationMs}ms [${v.properties.join(",")}]`,
+    (v) => `${v.durationMs}ms cubic-bezier(${v.easing.join(",")}) [${v.properties.join(",")}]`,
     changes
   );
+
+  // 2b. Aesthetics contract
+  const aestheticsKeys = [
+    "enabled",
+    "maxSurfaceNestingDepth",
+    "maxPrimaryCtaPerViewport",
+    "minHeadingBodyRatio",
+    "maxProseLineWidthCh",
+  ] as const;
+  for (const key of aestheticsKeys) {
+    const bv = before.aesthetics[key];
+    const av = after.aesthetics[key];
+    if (bv !== av) {
+      changes.push({
+        kind: "token-modified",
+        category: "aesthetics",
+        target: `aesthetics.${key}`,
+        breaking: false,
+        before: String(bv),
+        after: String(av),
+        message: `Modified aesthetics.${key}: ${String(bv)} -> ${String(av)}`,
+      });
+    }
+  }
 
   // 3. Layer membership & relative order
   const bLayers = before.layers.order.map(String);
@@ -269,7 +334,10 @@ export function diffContracts(
 
   const commonBefore = bLayers.filter((l) => aLayerSet.has(l));
   const commonAfter = aLayers.filter((l) => bLayerSet.has(l));
-  if (commonBefore.join(",") !== commonAfter.join(",")) {
+  if (
+    commonBefore.length !== commonAfter.length ||
+    commonBefore.some((l, i) => l !== commonAfter[i])
+  ) {
     changes.push({
       kind: "layer-reordered",
       category: "layer",
@@ -282,7 +350,27 @@ export function diffContracts(
   }
 
   // 4. Roles & variants
-  const roleKeys = new Set([...Object.keys(before.roles), ...Object.keys(after.roles)]);
+  const bRoleOrder = Object.keys(before.roles);
+  const aRoleOrder = Object.keys(after.roles);
+  const aRoleSet = new Set(aRoleOrder);
+  const bRoleSet = new Set(bRoleOrder);
+  const commonRolesBefore = bRoleOrder.filter((r) => aRoleSet.has(r));
+  const commonRolesAfter = aRoleOrder.filter((r) => bRoleSet.has(r));
+  if (
+    commonRolesBefore.length !== commonRolesAfter.length ||
+    commonRolesBefore.some((r, i) => r !== commonRolesAfter[i])
+  ) {
+    changes.push({
+      kind: "role-modified",
+      category: "role",
+      target: "roles.order",
+      breaking: false,
+      before: commonRolesBefore.join(", "),
+      after: commonRolesAfter.join(", "),
+      message: `Role order changed: [${commonRolesBefore.join(", ")}] -> [${commonRolesAfter.join(", ")}]`,
+    });
+  }
+  const roleKeys = new Set([...bRoleOrder, ...aRoleOrder]);
   for (const roleName of Array.from(roleKeys).sort()) {
     const bRole = before.roles[roleName];
     const aRole = after.roles[roleName];

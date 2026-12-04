@@ -2,7 +2,7 @@ import { existsSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { relative } from "node:path";
 import { isWithin, sourceRoots } from "./source-walker.ts";
 import ts from "typescript";
-import { isTemplateFile } from "./template-parser.ts";
+import { findTemplateSkippedSpans, isTemplateFile } from "./template-parser.ts";
 
 export interface FormatSourceResult {
   readonly code: string;
@@ -121,10 +121,10 @@ const VARIANT_ORDER: Readonly<Record<string, number>> = {
 
 function resolveVariantRank(variants: readonly string[]): number {
   const first = variants[0] ?? "";
-  if (first in VARIANT_ORDER) return VARIANT_ORDER[first]!;
+  if (Object.hasOwn(VARIANT_ORDER, first)) return VARIANT_ORDER[first]!;
   if (first.startsWith("@")) {
     const bp = first.split("/")[0]!;
-    if (bp in VARIANT_ORDER) return VARIANT_ORDER[bp]! + 0.5;
+    if (Object.hasOwn(VARIANT_ORDER, bp)) return VARIANT_ORDER[bp]! + 0.5;
     return 25;
   }
   if (first.startsWith("aria-")) return 47;
@@ -173,8 +173,19 @@ export function sortKikuClasses(input: string): string {
   return keyed.map((k) => k.tok).join(" ");
 }
 
-function quoteLiteralWithOriginalStyle(originalSlice: string, sorted: string): string {
+function quoteLiteralWithOriginalStyle(
+  originalSlice: string,
+  sorted: string,
+  isJsxAttributeLiteral = false
+): string {
   const q = originalSlice[0] === "'" ? "'" : '"';
+  if (isJsxAttributeLiteral) {
+    // JSX attribute string literals do not interpret backslash escapes, so preserve backslashes verbatim.
+    if (!sorted.includes(q)) return `${q}${sorted}${q}`;
+    const alt = q === "'" ? '"' : "'";
+    if (!sorted.includes(alt)) return `${alt}${sorted}${alt}`;
+    return originalSlice;
+  }
   if (q === "'") {
     return `'${sorted.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
   }
@@ -187,45 +198,152 @@ interface TextReplacement {
   readonly text: string;
 }
 
-function computeSkippedSpans(code: string, isAstro: boolean): Array<{ start: number; end: number }> {
-  const spans: Array<{ start: number; end: number }> = [];
-  if (isAstro) {
-    const fm = code.match(/^\s*---[\s\S]*?---/);
-    if (fm && fm.index !== undefined) {
-      spans.push({ start: fm.index, end: fm.index + fm[0].length });
+function consumeJsTemplateLiteral(code: string, start: number): number {
+  const len = code.length;
+  let i = start + 1;
+  while (i < len) {
+    const c = code[i]!;
+    if (c === "\\") {
+      i += 2;
+      continue;
     }
+    if (c === "`") return i + 1;
+    if (c === "$" && code[i + 1] === "{") {
+      i = consumeBalancedBraces(code, i + 1);
+      continue;
+    }
+    i++;
   }
-  const blockRe = /<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<!--[\s\S]*?-->/gi;
-  let m: RegExpExecArray | null;
-  while ((m = blockRe.exec(code)) !== null) {
-    spans.push({ start: m.index, end: m.index + m[0].length });
+  return len;
+}
+
+function consumeBalancedBraces(code: string, start: number): number {
+  const len = code.length;
+  let i = start + 1;
+  let depth = 1;
+  while (i < len && depth > 0) {
+    const c = code[i]!;
+    if (c === '"' || c === "'") {
+      const q = c;
+      i++;
+      while (i < len && code[i] !== q) {
+        if (code[i] === "\\") i += 2;
+        else i++;
+      }
+      if (i < len) i++;
+      continue;
+    }
+    if (c === "`") {
+      i = consumeJsTemplateLiteral(code, i);
+      continue;
+    }
+    if (c === "/" && code[i + 1] === "/") {
+      i += 2;
+      while (i < len && code[i] !== "\n" && code[i] !== "\r") i++;
+      continue;
+    }
+    if (c === "/" && code[i + 1] === "*") {
+      const close = code.indexOf("*/", i + 2);
+      i = close === -1 ? len : close + 2;
+      continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}") depth--;
+    i++;
   }
-  return spans;
+  return i;
 }
 
 function formatTemplateClasses(code: string, filePath: string): FormatSourceResult {
-  const skipped = computeSkippedSpans(code, filePath.toLowerCase().endsWith(".astro"));
-  const inSkipped = (pos: number) => skipped.some((s) => pos >= s.start && pos < s.end);
+  const skipped = findTemplateSkippedSpans(code, filePath);
+  const findSkippedEnd = (pos: number): number => {
+    for (const s of skipped) {
+      if (pos >= s.start && pos < s.end) return s.end;
+    }
+    return -1;
+  };
   const edits: TextReplacement[] = [];
+  const len = code.length;
+  let i = 0;
 
-  const attrRe = /(?:^|[\s<])class\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  let m: RegExpExecArray | null;
-  while ((m = attrRe.exec(code)) !== null) {
-    if (inSkipped(m.index)) continue;
-    const rawVal = m[1] ?? m[2];
-    if (rawVal === undefined) continue;
-    // Never rewrite framework interpolations / expressions inside template strings
-    if (/[{}<>]/.test(rawVal)) continue;
-    const trimmed = rawVal.trim();
-    if (!trimmed) continue;
-    const sorted = sortKikuClasses(trimmed);
-    if (sorted === rawVal) continue;
-    const fullMatch = m[0];
-    const quoteChar = m[1] !== undefined ? '"' : "'";
-    const valOffsetInMatch = fullMatch.indexOf(quoteChar) + 1;
-    const start = m.index + valOffsetInMatch;
-    const end = start + rawVal.length;
-    edits.push({ start, end, text: sorted });
+  while (i < len) {
+    const skipEnd = findSkippedEnd(i);
+    if (skipEnd !== -1) {
+      i = skipEnd;
+      continue;
+    }
+    if (code[i] !== "<") {
+      i++;
+      continue;
+    }
+    // Opening tag name must start with ASCII letter
+    if (i + 1 >= len || !/[a-zA-Z]/.test(code[i + 1]!)) {
+      i++;
+      continue;
+    }
+    i++; // past '<'
+    while (i < len && /[a-zA-Z0-9_.:-]/.test(code[i]!)) i++;
+
+    // Scan attributes inside this opening tag only, so `class=` inside another attribute's value is ignored.
+    while (i < len) {
+      while (i < len && /\s/.test(code[i]!)) i++;
+      const innerSkip = findSkippedEnd(i);
+      if (innerSkip !== -1) {
+        i = innerSkip;
+        break;
+      }
+      if (i >= len || code[i] === ">") {
+        if (i < len) i++;
+        break;
+      }
+      if (code[i] === "/" && code[i + 1] === ">") {
+        i += 2;
+        break;
+      }
+      // Astro/Svelte spread (`{...props}`) or shorthand (`{id}`) attribute expression
+      if (code[i] === "{") {
+        i = consumeBalancedBraces(code, i);
+        continue;
+      }
+      const nameStart = i;
+      while (i < len && !/[\s=/>{]/.test(code[i]!)) i++;
+      const attrName = code.slice(nameStart, i);
+      if (!attrName) {
+        i++;
+        continue;
+      }
+      while (i < len && /\s/.test(code[i]!)) i++;
+      if (code[i] !== "=") continue;
+      i++; // past '='
+      while (i < len && /\s/.test(code[i]!)) i++;
+      if (i >= len) break;
+
+      const ch = code[i]!;
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        const valStart = i + 1;
+        i++;
+        while (i < len && code[i] !== quote) i++;
+        const valEnd = i;
+        if (i < len && code[i] === quote) i++;
+        if (attrName === "class") {
+          const rawVal = code.slice(valStart, valEnd);
+          if (!/[{}<>]/.test(rawVal)) {
+            const trimmed = rawVal.trim();
+            if (trimmed) {
+              const sorted = sortKikuClasses(trimmed);
+              if (sorted !== rawVal) {
+                edits.push({ start: valStart, end: valEnd, text: sorted });
+              }
+            }
+          }
+        }
+      } else if (ch === "{") {
+        i = consumeBalancedBraces(code, i);
+      } else {
+        while (i < len && !/[\s>]/.test(code[i]!) && !(code[i] === "/" && code[i + 1] === ">")) i++;
+      }
+    }
   }
 
   if (edits.length === 0) {
@@ -255,7 +373,7 @@ export function formatSourceClasses(code: string, filePath: string): FormatSourc
 
   const edits: TextReplacement[] = [];
 
-  const pushStringLiteralSort = (lit: ts.StringLiteral) => {
+  const pushStringLiteralSort = (lit: ts.StringLiteral, isJsxAttributeLiteral = false) => {
     const raw = lit.text;
     if (!raw.trim()) return;
     const sorted = sortKikuClasses(raw);
@@ -265,7 +383,7 @@ export function formatSourceClasses(code: string, filePath: string): FormatSourc
     edits.push({
       start,
       end,
-      text: quoteLiteralWithOriginalStyle(code.slice(start, end), sorted),
+      text: quoteLiteralWithOriginalStyle(code.slice(start, end), sorted, isJsxAttributeLiteral),
     });
   };
 
@@ -274,13 +392,13 @@ export function formatSourceClasses(code: string, filePath: string): FormatSourc
       const name = node.name.text;
       if ((name === "className" || name === "class") && node.initializer) {
         if (ts.isStringLiteral(node.initializer)) {
-          pushStringLiteralSort(node.initializer);
+          pushStringLiteralSort(node.initializer, true);
         } else if (
           ts.isJsxExpression(node.initializer) &&
           node.initializer.expression &&
           ts.isStringLiteral(node.initializer.expression)
         ) {
-          pushStringLiteralSort(node.initializer.expression);
+          pushStringLiteralSort(node.initializer.expression, false);
         }
       }
     }

@@ -64,7 +64,8 @@ export const RESOLVED_VIRTUAL_CSS_ID = "\0virtual:kiku.css";
 export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlugin {
   let isDev = false;
   let rootDir = process.cwd();
-  const native = options.backend === "kiku-native";
+  const backend: CompileBackend = options.backend ?? "kiku-native";
+  const native = backend === "kiku-native";
   let cachedContract: Promise<CompiledContract> | undefined;
   let scanned = false;
   let watcher: DevServer<unknown>["watcher"];
@@ -241,7 +242,7 @@ export function kikuVitePlugin(options: KikuVitePluginOptions = {}): KikuVitePlu
       for (const cls of contract.theme?.safelist ?? []) allUtilities.add(cls);
       const emitted = emitContractCss(contract, {
         nativeParity: native,
-        backend: options.backend ?? "tailwind-v4",
+        backend,
         usedUtilities: Array.from(allUtilities),
         usedElements: Array.from(allElements),
         scope: options.scope,

@@ -284,12 +284,48 @@ function toolResult(id: McpResponse["id"], value: unknown): McpResponse {
   };
 }
 
+function safeParamString(value: unknown, field: string): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  throw new Error(`${field} must be a string`);
+}
+
+export async function handleMcpRequest(
+  engine: KikuOracleEngine,
+  req: McpRequest & { readonly id: string | number | null },
+  contract?: CompiledContract
+): Promise<McpResponse>;
 export async function handleMcpRequest(
   engine: KikuOracleEngine,
   req: McpRequest,
   contract?: CompiledContract
-): Promise<McpResponse> {
-  const id = req.id ?? null;
+): Promise<McpResponse | undefined>;
+export async function handleMcpRequest(
+  engine: KikuOracleEngine,
+  req: McpRequest,
+  contract?: CompiledContract
+): Promise<McpResponse | undefined> {
+  if (!req || typeof req !== "object" || Array.isArray(req)) {
+    return {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "Invalid Request" },
+    };
+  }
+  const hasId = Object.hasOwn(req, "id") && req.id !== undefined;
+  if (typeof req.method !== "string" || req.method.length === 0) {
+    return {
+      jsonrpc: "2.0",
+      id: hasId ? req.id! : null,
+      error: { code: -32600, message: "Invalid Request" },
+    };
+  }
+  // JSON-RPC 2.0 §4.1: a notification (valid request object with no id) must not receive a response.
+  if (!hasId) {
+    return undefined;
+  }
+  const id = req.id!;
 
   if (req.method === "ping") return { jsonrpc: "2.0", id, result: {} };
 
@@ -322,7 +358,16 @@ export async function handleMcpRequest(
   }
 
   if (req.method === "resources/read") {
-    const uri = String(req.params?.["uri"] ?? "");
+    let uri: string;
+    try {
+      uri = safeParamString(req.params?.["uri"], "uri");
+    } catch (err) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32602, message: err instanceof Error ? err.message : "Invalid params" },
+      };
+    }
     if (uri === "kiku://contract/compact") {
       const resolved = contract ?? (await resolveDefaultContract());
       return {
@@ -397,7 +442,16 @@ export async function handleMcpRequest(
   }
 
   if (req.method === "tools/call") {
-    const name = String(req.params?.["name"] ?? "");
+    let name: string;
+    try {
+      name = safeParamString(req.params?.["name"], "name");
+    } catch (err) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32602, message: err instanceof Error ? err.message : "Invalid params" },
+      };
+    }
     if (!KIKU_MCP_TOOLS.some(tool => tool.name === name)) {
       return { jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${name}` } };
     }
@@ -523,7 +577,7 @@ export async function startMcpStdioServer(): Promise<void> {
       if (req.id === undefined) return;
       try {
         const res = await handleMcpRequest(engine, req);
-        await writeLine(res);
+        if (res !== undefined) await writeLine(res);
       } catch (err) {
         await writeLine({
           jsonrpc: "2.0",

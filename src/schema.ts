@@ -27,6 +27,11 @@ export function generateContractJsonSchema(): Record<string, unknown> {
           { type: "array", items: { oneOf: [{ type: "string" }, { type: "object" }] } },
         ],
       },
+      defaultTheme: {
+        type: "string",
+        enum: ["light", "dark"],
+        default: "light",
+      },
       themeSwitchStrategy: {
         type: "string",
         enum: ["media", "class", "data-theme"],

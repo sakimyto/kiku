@@ -420,33 +420,178 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
     }
   };
 
-  const themeBlocks = clean.matchAll(
+  // String-aware brace matcher (`clean` already stripped CSS block comments).
+  const findMatchingBrace = (css: string, openIdx: number): number => {
+    let depth = 1;
+    let i = openIdx + 1;
+    const n = css.length;
+    while (i < n && depth > 0) {
+      const ch = css[i]!;
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        const q = ch;
+        i++;
+        while (i < n && css[i] !== q) {
+          if (css[i] === "\\") i += 2;
+          else i++;
+        }
+        if (i < n) i++;
+        continue;
+      }
+      if (ch === "{") depth++;
+      else if (ch === "}") depth--;
+      i++;
+    }
+    return depth === 0 ? i - 1 : -1;
+  };
+
+  const hasBareRootSelector = (selectorList: string): boolean => {
+    let part = "";
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let quote: string | null = null;
+    const parts: string[] = [];
+    for (let i = 0; i < selectorList.length; i++) {
+      const ch = selectorList[i]!;
+      if (quote) {
+        part += ch;
+        if (ch === "\\") {
+          if (i + 1 < selectorList.length) part += selectorList[++i]!;
+        } else if (ch === quote) {
+          quote = null;
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        part += ch;
+      } else if (ch === "(") {
+        parenDepth++;
+        part += ch;
+      } else if (ch === ")" && parenDepth > 0) {
+        parenDepth--;
+        part += ch;
+      } else if (ch === "[") {
+        bracketDepth++;
+        part += ch;
+      } else if (ch === "]" && bracketDepth > 0) {
+        bracketDepth--;
+        part += ch;
+      } else if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
+        parts.push(part.trim());
+        part = "";
+      } else {
+        part += ch;
+      }
+    }
+    if (part.trim()) parts.push(part.trim());
+    return parts.some((sel) => sel.toLowerCase() === ":root");
+  };
+
+  const extractMediaRootBlocks = (
+    innerCss: string,
+    target: Record<string, string>,
+    scheme: string
+  ) => {
+    let i = 0;
+    const n = innerCss.length;
+    let stmtStart = 0;
+    while (i < n) {
+      const ch = innerCss[i]!;
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        const q = ch;
+        i++;
+        while (i < n && innerCss[i] !== q) {
+          if (innerCss[i] === "\\") i += 2;
+          else i++;
+        }
+        if (i < n) i++;
+        continue;
+      }
+      if (ch === ";") {
+        stmtStart = i + 1;
+        i++;
+        continue;
+      }
+      if (ch === "{") {
+        const closeIdx = findMatchingBrace(innerCss, i);
+        if (closeIdx === -1) break;
+        const prelude = innerCss.slice(stmtStart, i).trim();
+        const body = innerCss.slice(i + 1, closeIdx);
+        if (hasBareRootSelector(prelude)) {
+          extractVars(body, target, false, scheme);
+        }
+        i = closeIdx + 1;
+        stmtStart = i;
+        continue;
+      }
+      i++;
+    }
+  };
+
+  // Extract `@media ... (prefers-color-scheme: light|dark) ... { :root { ... } }` first and mask them out
+  // so nested `:root` blocks are never mistaken for top-level default-theme `:root` declarations.
+  let cleanWithoutMedia = clean;
+  const mediaHeaderRe = /@media\b[^{};]*\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)[^{};]*\{/gi;
+  const mediaSpans: Array<[number, number]> = [];
+  let mm: RegExpExecArray | null;
+  while ((mm = mediaHeaderRe.exec(clean)) !== null) {
+    const scheme = mm[1]!.toLowerCase();
+    const openBraceIdx = mm.index + mm[0].length - 1;
+    const closeBraceIdx = findMatchingBrace(clean, openBraceIdx);
+    if (closeBraceIdx !== -1) {
+      const inner = clean.slice(openBraceIdx + 1, closeBraceIdx);
+      const target = scheme === "dark" ? darkColors : explicitLightColors;
+      extractMediaRootBlocks(inner, target, scheme);
+      mediaSpans.push([mm.index, closeBraceIdx + 1]);
+      mediaHeaderRe.lastIndex = closeBraceIdx + 1;
+    }
+  }
+  if (mediaSpans.length > 0) {
+    let masked = "";
+    let cursor = 0;
+    for (const [s, e] of mediaSpans) {
+      masked += clean.slice(cursor, s) + " ".repeat(e - s);
+      cursor = e;
+    }
+    masked += clean.slice(cursor);
+    cleanWithoutMedia = masked;
+  }
+
+  const themeBlocks = cleanWithoutMedia.matchAll(
     /@theme(?:\s+(?:inline|static|reference|default))*\s*\{([\s\S]*?)\}/g
   );
   for (const m of themeBlocks) {
     extractVars(m[1]!, rootColors, true, "__root");
   }
 
-  const rootBlocks = clean.matchAll(/:root\s*\{([\s\S]*?)\}/g);
+  const rootBlocks = cleanWithoutMedia.matchAll(/:root\s*\{([\s\S]*?)\}/g);
   for (const m of rootBlocks) {
     extractVars(m[1]!, rootColors, true, "__root");
   }
 
-  const lightBlocks = clean.matchAll(
+  const lightBlocks = cleanWithoutMedia.matchAll(
     /(?:(?:html)?\.light|\[data-theme=["']light["']\])\s*\{([\s\S]*?)\}/g
   );
   for (const m of lightBlocks) {
     extractVars(m[1]!, explicitLightColors, false, "light");
   }
 
-  const darkBlocks = clean.matchAll(
+  const darkBlocks = cleanWithoutMedia.matchAll(
     /(?:(?:html)?\.dark|\[data-theme=["']dark["']\])\s*\{([\s\S]*?)\}/g
   );
   for (const m of darkBlocks) {
     extractVars(m[1]!, darkColors, false, "dark");
   }
 
-  const attrThemeBlocks = clean.matchAll(/\[data-theme=["']([^"']+)["']\]\s*\{([\s\S]*?)\}/g);
+  const attrThemeBlocks = cleanWithoutMedia.matchAll(/\[data-theme=["']([^"']+)["']\]\s*\{([\s\S]*?)\}/g);
   for (const m of attrThemeBlocks) {
     const tName = m[1]!;
     if (tName === "light" || tName === "dark") continue;
@@ -454,7 +599,7 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
     extractVars(m[1] ? m[2]! : "", extraThemeColors[tName]!, false, tName);
   }
 
-  const classThemeBlocks = clean.matchAll(/\.theme-([a-zA-Z0-9_-]+)\s*\{([\s\S]*?)\}/g);
+  const classThemeBlocks = cleanWithoutMedia.matchAll(/\.theme-([a-zA-Z0-9_-]+)\s*\{([\s\S]*?)\}/g);
   for (const m of classThemeBlocks) {
     const tName = m[1]!;
     if (tName === "light" || tName === "dark") continue;
@@ -1289,7 +1434,7 @@ export async function parseContractBoundary(
   for (const table of [surfaces, inks, borders]) {
     for (const key of Object.keys(table)) {
       const entries = table[key]!;
-      const fallback = entries["light"] ?? Object.values(entries)[0];
+      const fallback = entries["light"] ?? entries[Object.keys(entries).sort()[0]!];
       if (!fallback) continue;
       const ordered: Record<string, NormalizedColor> = {};
       for (const theme of themes) {
@@ -1369,7 +1514,9 @@ export async function parseContractBoundary(
       } else {
         typeScale[key] = {
           fontSizePx: px,
-          lineHeight: tokens.textLineHeights[key] ?? 1.4,
+          lineHeight:
+            (Object.hasOwn(tokens.textLineHeights, key) ? tokens.textLineHeights[key] : undefined) ??
+            (Object.hasOwn(typeScale, key) ? typeScale[key]!.lineHeight : 1.4),
           isLargeText: px >= 24,
         };
         explicitTypeKeys.add(key);
@@ -1389,16 +1536,24 @@ export async function parseContractBoundary(
         ? (figma.layers as LayerName[])
         : DEFAULT_LAYERS;
 
-  const dtcgMotion: Record<string, MotionSpec> = {};
+  const dtcgMotion: Record<string, MotionSpec> = Object.create(null);
   const motionDurationsSource: Record<string, number> = {
     ...(dtcg?.motionDurationsMs ?? {}),
     ...(figma?.motionDurationsMs ?? {}),
   };
-  for (const [k, ms] of Object.entries(motionDurationsSource)) {
-    const existing = DEFAULT_MOTION_TOKENS[k];
+  const motionKeys = new Set([
+    ...Object.keys(motionDurationsSource),
+    ...Object.keys(dtcg?.motionEasings ?? {}),
+  ]);
+  for (const k of motionKeys) {
+    if (!k || k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    const existing = Object.hasOwn(DEFAULT_MOTION_TOKENS, k) ? DEFAULT_MOTION_TOKENS[k] : undefined;
+    const durationMs = Object.hasOwn(motionDurationsSource, k) ? motionDurationsSource[k] : undefined;
+    const dtcgEasing =
+      dtcg?.motionEasings && Object.hasOwn(dtcg.motionEasings, k) ? dtcg.motionEasings[k] : undefined;
     dtcgMotion[k] = {
-      durationMs: ms,
-      easing: existing?.easing ?? [0.2, 0, 0, 1],
+      durationMs: durationMs ?? existing?.durationMs ?? 150,
+      easing: dtcgEasing ?? existing?.easing ?? [0.2, 0, 0, 1],
       properties: existing?.properties ?? ["opacity", "transform"],
     };
   }
@@ -1440,6 +1595,12 @@ export async function parseContractBoundary(
     maxProseLineWidthCh: contractInput.aesthetics?.maxProseLineWidthCh ?? 75,
   };
 
+  const contrast = {
+    normalTextMin: contractInput.contrast?.normalTextMin ?? 4.5,
+    largeTextMin: contractInput.contrast?.largeTextMin ?? 3.0,
+    uiComponentMin: contractInput.contrast?.uiComponentMin ?? 3.0,
+  };
+
   const hashPayload = JSON.stringify({
     themes,
     ...(defaultTheme === "dark" ? { defaultTheme } : {}),
@@ -1447,6 +1608,10 @@ export async function parseContractBoundary(
     surfaces,
     inks,
     borders,
+    space,
+    radius,
+    typeScale,
+    contrast,
     layers,
     motion,
     aesthetics,
@@ -1471,11 +1636,7 @@ export async function parseContractBoundary(
       ...(explicitRadiusKeys.size ? { explicitRadiusKeys: [...explicitRadiusKeys] } : {}),
       ...(explicitTypeKeys.size ? { explicitTypeKeys: [...explicitTypeKeys] } : {}),
       ...(unresolvedTextSizes.size ? { unresolvedTextSizes: [...unresolvedTextSizes] } : {}),
-      contrast: {
-        normalTextMin: contractInput.contrast?.normalTextMin ?? 4.5,
-        largeTextMin: contractInput.contrast?.largeTextMin ?? 3.0,
-        uiComponentMin: contractInput.contrast?.uiComponentMin ?? 3.0,
-      },
+      contrast,
     },
     layers: { order: layers },
     motion,

@@ -26,6 +26,7 @@ export function exportTailwindV4ThemeCss(contract: CompiledContract): string {
   }
   for (const [k, info] of Object.entries(contract.visual.typeScale)) {
     baseVars.push(`  --text-${k}: ${info.fontSizePx}px;`);
+    baseVars.push(`  --text-${k}--line-height: ${info.lineHeight};`);
   }
 
   const chunks: string[] = [
@@ -398,7 +399,8 @@ export function parseFigmaVariablesJson(input: unknown): ParsedFigmaVariables {
       (v): v is number => typeof v === "number" && Number.isFinite(v)
     );
     if (firstNumeric === undefined) return;
-    const segs = varName.trim().replace(/\./g, "/").split("/").filter(Boolean);
+    const trimmed = varName.trim();
+    const segs = trimmed.split(/\/|(?<!\d)\.|\.(?!\d)/).filter(Boolean);
     const head = segs[0]?.toLowerCase() ?? "";
     const tail = segs.slice(1).join("-");
     if (!safeTokenKey(tail)) return;
