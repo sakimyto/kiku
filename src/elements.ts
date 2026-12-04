@@ -25,10 +25,10 @@ const FOCUSABLE_SELECTOR =
 
 function getVisibleFocusables(panel: Element): HTMLElement[] {
   return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
-    if (el.hasAttribute("hidden") || el.hasAttribute("inert")) return false;
+    if (el.closest("[inert], [hidden]") || el.matches(":disabled")) return false;
     if (typeof getComputedStyle === "function") {
       const st = getComputedStyle(el);
-      if (st.display === "none" || st.visibility === "hidden") return false;
+      if (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse") return false;
     }
     return el.getClientRects().length > 0;
   });
@@ -45,10 +45,18 @@ function clearPosStyle(el: HTMLElement | null): void {
 
 let nextUid = 0;
 
+function hasExistingId(el: Element, id: string): boolean {
+  const root = el.getRootNode?.() as (Document | ShadowRoot | Node) | undefined;
+  if (root && "getElementById" in root && typeof root.getElementById === "function" && root.getElementById(id)) {
+    return true;
+  }
+  return typeof document !== "undefined" && Boolean(document.getElementById(id));
+}
+
 function ensureId(el: Element, prefix: string): string {
   if (!el.id) {
     let candidate = `${prefix}-${++nextUid}`;
-    while (typeof document !== "undefined" && document.getElementById(candidate)) {
+    while (hasExistingId(el, candidate)) {
       candidate = `${prefix}-${++nextUid}`;
     }
     el.id = candidate;
@@ -112,6 +120,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
   abstract class KikuElementBase extends HostBase {
     protected cleanups: (() => void)[] = [];
     protected pendingObserver: MutationObserver | null = null;
+    protected isMounted = false;
 
     protected listen(
       target: EventTarget,
@@ -130,14 +139,14 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     }
 
     protected waitForMount(tryMount: () => boolean): void {
-      if (this.dataset.kikuElMounted === "1") return;
+      if (this.isMounted) return;
       if (tryMount()) {
         this.stopWaiting();
         return;
       }
       if (this.pendingObserver || typeof MutationObserver !== "function") return;
       const obs = new MutationObserver(() => {
-        if (this.dataset.kikuElMounted === "1" || tryMount()) {
+        if (this.isMounted || tryMount()) {
           this.stopWaiting();
         }
       });
@@ -145,7 +154,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
       obs.observe(this, { childList: true, subtree: true });
       if (typeof document !== "undefined" && document.readyState === "loading") {
         const onReady = () => {
-          if (this.isConnected && this.dataset.kikuElMounted !== "1" && tryMount()) {
+          if (this.isConnected && !this.isMounted && tryMount()) {
             this.stopWaiting();
           }
         };
@@ -158,6 +167,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
       this.stopWaiting();
       for (const fn of this.cleanups) fn();
       this.cleanups = [];
+      this.isMounted = false;
       delete this.dataset.kikuElMounted;
     }
   }
@@ -174,13 +184,14 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     }
 
     private mount(): boolean {
-      if (this.dataset.kikuElMounted === "1") return true;
+      if (this.isMounted) return true;
       const trigger = this.querySelector<HTMLElement>('[data-slot="trigger"]');
       const backdrop = this.querySelector<HTMLElement>('[data-slot="backdrop"]');
       const panel = this.querySelector<HTMLElement>('[data-slot="panel"]');
       const title = this.querySelector<HTMLElement>('[data-slot="title"]');
       const closeBtn = this.querySelector<HTMLElement>('[data-slot="close"]');
       if (!trigger || !panel) return false;
+      this.isMounted = true;
       this.dataset.kikuElMounted = "1";
 
       this.triggerEl = trigger;
@@ -275,11 +286,12 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     }
 
     private mount(): boolean {
-      if (this.dataset.kikuElMounted === "1") return true;
+      if (this.isMounted) return true;
       const trigger = this.querySelector<HTMLElement>('[data-slot="trigger"]');
       const positioner = this.querySelector<HTMLElement>('[data-slot="positioner"]');
       const panel = this.querySelector<HTMLElement>('[data-slot="panel"]');
       if (!trigger || !panel) return false;
+      this.isMounted = true;
       this.dataset.kikuElMounted = "1";
 
       this.triggerEl = trigger;
@@ -348,11 +360,12 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     }
 
     private mount(): boolean {
-      if (this.dataset.kikuElMounted === "1") return true;
+      if (this.isMounted) return true;
       const list =
         Array.from(this.querySelectorAll<HTMLElement>('[data-slot="list"]')).find((el) => el.closest("kiku-tabs") === this) ??
         Array.from(this.querySelectorAll<HTMLElement>('[role="tablist"]')).find((el) => el.closest("kiku-tabs") === this);
       if (!list) return false;
+      this.isMounted = true;
       this.dataset.kikuElMounted = "1";
       list.setAttribute("role", "tablist");
       addMissingClasses(list, ["k-tablist"]);
@@ -435,7 +448,8 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     private activeIdx = 0;
 
     connectedCallback(): void {
-      if (this.dataset.kikuElMounted === "1") return;
+      if (this.isMounted) return;
+      this.isMounted = true;
       this.dataset.kikuElMounted = "1";
       this.setAttribute("data-kiku-primitive", "menu");
       this.setAttribute("data-role", "menu");
@@ -540,10 +554,11 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     }
 
     private mount(): boolean {
-      if (this.dataset.kikuElMounted === "1") return true;
+      if (this.isMounted) return true;
       const triggers = Array.from(this.querySelectorAll<HTMLElement>('[data-slot="trigger"]'))
         .filter((el) => el.closest("kiku-accordion") === this);
       if (triggers.length === 0) return false;
+      this.isMounted = true;
       this.dataset.kikuElMounted = "1";
 
       this.triggers = triggers;
@@ -623,7 +638,8 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     private itemEl: HTMLElement | null = null;
 
     connectedCallback(): void {
-      if (this.dataset.kikuElMounted === "1") return;
+      if (this.isMounted) return;
+      this.isMounted = true;
       this.dataset.kikuElMounted = "1";
       this.setAttribute("data-kiku-primitive", "toast");
       this.setAttribute("data-role", "toast");
@@ -682,7 +698,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     private autoControlEl: HTMLElement | null = null;
 
     connectedCallback(): void {
-      if (this.dataset.kikuElMounted === "1") return;
+      if (this.isMounted) return;
       this.setAttribute("data-kiku-primitive", "switch");
       this.setAttribute("data-role", "switch");
 
@@ -694,14 +710,18 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
         let control = findAuthorControl();
         if (!control) {
           if (!allowSynthesize) return false;
-          control = document.createElement("button");
-          control.setAttribute("type", "button");
-          control.setAttribute("data-slot", "control");
-          const label = this.getAttribute("aria-label") ?? this.textContent?.trim();
-          if (label) control.setAttribute("aria-label", label);
-          this.textContent = "";
-          this.appendChild(control);
-          this.autoControlEl = control;
+          if (this.autoControlEl && this.autoControlEl.parentNode === this) {
+            control = this.autoControlEl;
+          } else {
+            control = document.createElement("button");
+            control.setAttribute("type", "button");
+            control.setAttribute("data-slot", "control");
+            const label = this.getAttribute("aria-label") ?? this.textContent?.trim();
+            if (label) control.setAttribute("aria-label", label);
+            this.textContent = "";
+            this.appendChild(control);
+            this.autoControlEl = control;
+          }
         } else {
           if (this.autoControlEl && this.autoControlEl.parentNode === this) {
             this.autoControlEl.remove();
@@ -726,6 +746,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
 
         for (const fn of this.cleanups) fn();
         this.cleanups = [];
+        this.isMounted = true;
         this.dataset.kikuElMounted = "1";
         this.controlEl = control;
         ensureId(control, "kiku-switch");
@@ -761,7 +782,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
         this.waitForMount(() => mountControl(false));
         if (isLoading) {
           const onReady = () => {
-            if (this.isConnected && this.dataset.kikuElMounted !== "1") {
+            if (this.isConnected && !this.isMounted) {
               this.stopWaiting();
               mountControl(true);
             }
@@ -812,7 +833,8 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     private panelEl: HTMLElement | null = null;
 
     connectedCallback(): void {
-      if (this.dataset.kikuElMounted === "1") return;
+      if (this.isMounted) return;
+      this.isMounted = true;
       this.dataset.kikuElMounted = "1";
       this.setAttribute("data-kiku-primitive", "tooltip");
       this.setAttribute("data-role", "tooltip");
@@ -868,7 +890,8 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     private panelEl: HTMLElement | null = null;
 
     connectedCallback(): void {
-      if (this.dataset.kikuElMounted === "1") return;
+      if (this.isMounted) return;
+      this.isMounted = true;
       this.dataset.kikuElMounted = "1";
       this.setAttribute("data-kiku-primitive", "drawer");
       this.setAttribute("data-role", "dialog");
@@ -973,7 +996,8 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
     }
 
     connectedCallback(): void {
-      if (this.dataset.kikuElMounted === "1") return;
+      if (this.isMounted) return;
+      this.isMounted = true;
       this.dataset.kikuElMounted = "1";
       this.setAttribute("data-kiku-primitive", "select");
       this.setAttribute("data-role", "select");
@@ -1469,9 +1493,9 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
   const FOCUSABLE = '${FOCUSABLE_SELECTOR}';
   function visFocusables(panel) {
     return Array.from(panel.querySelectorAll(FOCUSABLE)).filter((el) => {
-      if (el.hasAttribute('hidden') || el.hasAttribute('inert')) return false;
+      if (el.closest('[inert], [hidden]') || el.matches(':disabled')) return false;
       const st = getComputedStyle(el);
-      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return false;
       return el.getClientRects().length > 0;
     });
   }
@@ -1482,10 +1506,15 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
     if (!(el.getAttribute('style') || '').trim()) el.removeAttribute('style');
   }
   let uid = 0;
+  function hasId(el, id) {
+    const root = el.getRootNode?.();
+    if (root && typeof root.getElementById === 'function' && root.getElementById(id)) return true;
+    return Boolean(document.getElementById(id));
+  }
   function eid(el, pref) {
     if (!el.id) {
       let candidate = pref + '-' + (++uid);
-      while (document.getElementById(candidate)) {
+      while (hasId(el, candidate)) {
         candidate = pref + '-' + (++uid);
       }
       el.id = candidate;
@@ -1519,25 +1548,25 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
   function defineAll() {
     if (typeof HTMLElement !== 'function' || typeof customElements === 'undefined') return;
     class Base extends HTMLElement {
-      constructor() { super(); this._offs = []; this._obs = null; }
+      constructor() { super(); this._offs = []; this._obs = null; this._mounted = false; }
       on(t, ev, fn) { t.addEventListener(ev, fn); this._offs.push(() => t.removeEventListener(ev, fn)); }
       _stopObs() { if (this._obs) { this._obs.disconnect(); this._obs = null; } }
       _wait(fn) {
-        if (this.dataset.kikuElMounted === '1') return;
+        if (this._mounted) return;
         if (fn()) { this._stopObs(); return; }
         if (this._obs || typeof MutationObserver !== 'function') return;
         const obs = new MutationObserver(() => {
-          if (this.dataset.kikuElMounted === '1' || fn()) this._stopObs();
+          if (this._mounted || fn()) this._stopObs();
         });
         this._obs = obs;
         obs.observe(this, { childList: true, subtree: true });
         if (document.readyState === 'loading') {
-          const onReady = () => { if (this.isConnected && this.dataset.kikuElMounted !== '1' && fn()) this._stopObs(); };
+          const onReady = () => { if (this.isConnected && !this._mounted && fn()) this._stopObs(); };
           document.addEventListener('DOMContentLoaded', onReady, { once: true });
           this._offs.push(() => document.removeEventListener('DOMContentLoaded', onReady));
         }
       }
-      disconnectedCallback() { this._stopObs(); for (const f of this._offs) f(); this._offs = []; delete this.dataset.kikuElMounted; }
+      disconnectedCallback() { this._stopObs(); for (const f of this._offs) f(); this._offs = []; this._mounted = false; delete this.dataset.kikuElMounted; }
     }
     if (!customElements.get('kiku-dialog')) {
       customElements.define('kiku-dialog', class extends Base {
@@ -1548,14 +1577,14 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this._wait(() => this._mount());
         }
         _mount() {
-          if (this.dataset.kikuElMounted === '1') return true;
+          if (this._mounted) return true;
           const tr = this.querySelector('[data-slot="trigger"]');
           const bd = this.querySelector('[data-slot="backdrop"]');
           const pn = this.querySelector('[data-slot="panel"]');
           const tl = this.querySelector('[data-slot="title"]');
           const cl = this.querySelector('[data-slot="close"]');
           if (!tr || !pn) return false;
-          this.dataset.kikuElMounted = '1';
+          this._mounted = true; this.dataset.kikuElMounted = '1';
           this._tr = tr; this._bd = bd; this._pn = pn;
           const pid = eid(pn, 'kiku-dlg-panel');
           tr.setAttribute('aria-haspopup', 'dialog');
@@ -1601,12 +1630,12 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this._wait(() => this._mount());
         }
         _mount() {
-          if (this.dataset.kikuElMounted === '1') return true;
+          if (this._mounted) return true;
           const tr = this.querySelector('[data-slot="trigger"]');
           const ps = this.querySelector('[data-slot="positioner"]');
           const pn = this.querySelector('[data-slot="panel"]');
           if (!tr || !pn) return false;
-          this.dataset.kikuElMounted = '1';
+          this._mounted = true; this.dataset.kikuElMounted = '1';
           this._tr = tr; this._ps = ps || pn; this._pn = pn;
           tr.setAttribute('aria-haspopup', 'true');
           tr.setAttribute('aria-controls', eid(pn, 'kiku-pop-panel'));
@@ -1633,11 +1662,11 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this._wait(() => this._mount());
         }
         _mount() {
-          if (this.dataset.kikuElMounted === '1') return true;
+          if (this._mounted) return true;
           const list = Array.from(this.querySelectorAll('[data-slot="list"]')).find((el) => el.closest('kiku-tabs') === this)
             || Array.from(this.querySelectorAll('[role="tablist"]')).find((el) => el.closest('kiku-tabs') === this);
           if (!list) return false;
-          this.dataset.kikuElMounted = '1';
+          this._mounted = true; this.dataset.kikuElMounted = '1';
           list.setAttribute('role', 'tablist');
           addCls(list, ['k-tablist']);
           this._tabs = Array.from(list.querySelectorAll('[data-slot="tab"], [role="tab"]')).filter((el) => el.closest('kiku-tabs') === this);
@@ -1692,11 +1721,11 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this._wait(() => this._mount());
         }
         _mount() {
-          if (this.dataset.kikuElMounted === '1') return true;
+          if (this._mounted) return true;
           const tr = this.querySelector('[data-slot="trigger"]');
           const pn = this.querySelector('[data-slot="panel"]');
           if (!tr || !pn) return false;
-          this.dataset.kikuElMounted = '1';
+          this._mounted = true; this.dataset.kikuElMounted = '1';
           this._tr = tr; this._pn = pn;
           tr.setAttribute('aria-haspopup', 'menu');
           tr.setAttribute('aria-controls', eid(pn, 'kiku-menu-panel'));
@@ -1733,10 +1762,10 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this._wait(() => this._mount());
         }
         _mount() {
-          if (this.dataset.kikuElMounted === '1') return true;
+          if (this._mounted) return true;
           const trigs = Array.from(this.querySelectorAll('[data-slot="trigger"]')).filter((el) => el.closest('kiku-accordion') === this);
           if (!trigs.length) return false;
-          this.dataset.kikuElMounted = '1';
+          this._mounted = true; this.dataset.kikuElMounted = '1';
           this._trigs = trigs;
           const panels = Array.from(this.querySelectorAll('[data-slot="panel"]')).filter((el) => el.closest('kiku-accordion') === this);
           const openAttr = this.getAttribute('open-index');
@@ -1785,13 +1814,13 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this._wait(() => this._mount());
         }
         _mount() {
-          if (this.dataset.kikuElMounted === '1') return true;
+          if (this._mounted) return true;
           const vp = this.querySelector('[data-slot="viewport"]');
           const it = this.querySelector('[data-slot="item"]');
           const cl = this.querySelector('[data-slot="close"]');
           if (vp) addCls(vp, ['k-toast-viewport', 'layer-toast']);
           if (!it) return false;
-          this.dataset.kikuElMounted = '1';
+          this._mounted = true; this.dataset.kikuElMounted = '1';
           this._it = it;
           eid(it, 'kiku-toast-item');
           it.setAttribute('role', 'status');
@@ -1814,7 +1843,7 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
       customElements.define('kiku-switch', class extends Base {
         constructor() { super(); this._ctrl = null; this._auto = null; }
         connectedCallback() {
-          if (this.dataset.kikuElMounted === '1') return;
+          if (this._mounted) return;
           this.setAttribute('data-kiku-primitive', 'switch');
           this.setAttribute('data-role', 'switch');
           const findAuthor = () => Array.from(this.querySelectorAll('[data-slot="control"], [role="switch"]')).find((el) => el !== this._auto) || null;
@@ -1822,14 +1851,18 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
             let ctrl = findAuthor();
             if (!ctrl) {
               if (!allowSynth) return false;
-              ctrl = document.createElement('button');
-              ctrl.setAttribute('type', 'button');
-              ctrl.setAttribute('data-slot', 'control');
-              const lbl = this.getAttribute('aria-label') ?? this.textContent.trim();
-              if (lbl) ctrl.setAttribute('aria-label', lbl);
-              this.textContent = '';
-              this.appendChild(ctrl);
-              this._auto = ctrl;
+              if (this._auto && this._auto.parentNode === this) {
+                ctrl = this._auto;
+              } else {
+                ctrl = document.createElement('button');
+                ctrl.setAttribute('type', 'button');
+                ctrl.setAttribute('data-slot', 'control');
+                const lbl = this.getAttribute('aria-label') ?? this.textContent.trim();
+                if (lbl) ctrl.setAttribute('aria-label', lbl);
+                this.textContent = '';
+                this.appendChild(ctrl);
+                this._auto = ctrl;
+              }
             } else {
               if (this._auto && this._auto.parentNode === this) { this._auto.remove(); this._auto = null; }
               if (ctrl.tagName === 'BUTTON' && !ctrl.hasAttribute('type')) ctrl.setAttribute('type', 'button');
@@ -1845,6 +1878,7 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
             }
             for (const f of this._offs) f();
             this._offs = [];
+            this._mounted = true;
             this.dataset.kikuElMounted = '1';
             this._ctrl = ctrl;
             eid(ctrl, 'kiku-switch');
@@ -1863,7 +1897,7 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           if (!mountCtrl(!loading)) {
             this._wait(() => mountCtrl(false));
             if (loading) {
-              const onReady = () => { if (this.isConnected && this.dataset.kikuElMounted !== '1') { this._stopObs(); mountCtrl(true); } };
+              const onReady = () => { if (this.isConnected && !this._mounted) { this._stopObs(); mountCtrl(true); } };
               document.addEventListener('DOMContentLoaded', onReady, { once: true });
               this._offs.push(() => document.removeEventListener('DOMContentLoaded', onReady));
             }
@@ -1897,11 +1931,11 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this._wait(() => this._mount());
         }
         _mount() {
-          if (this.dataset.kikuElMounted === '1') return true;
+          if (this._mounted) return true;
           const anc = this.querySelector('[data-slot="anchor"]');
           const pn = this.querySelector('[data-slot="panel"]');
           if (!anc || !pn) return false;
-          this.dataset.kikuElMounted = '1';
+          this._mounted = true; this.dataset.kikuElMounted = '1';
           this._anc = anc; this._pn = pn;
           const pid = eid(pn, 'kiku-tooltip-panel');
           pn.setAttribute('role', 'tooltip');
@@ -1943,14 +1977,14 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this._wait(() => this._mount());
         }
         _mount() {
-          if (this.dataset.kikuElMounted === '1') return true;
+          if (this._mounted) return true;
           const tr = this.querySelector('[data-slot="trigger"]');
           const bd = this.querySelector('[data-slot="backdrop"]');
           const pn = this.querySelector('[data-slot="panel"]');
           const tl = this.querySelector('[data-slot="title"]');
           const cl = this.querySelector('[data-slot="close"]');
           if (!tr || !pn) return false;
-          this.dataset.kikuElMounted = '1';
+          this._mounted = true; this.dataset.kikuElMounted = '1';
           this._tr = tr; this._bd = bd; this._pn = pn;
           const pid = eid(pn, 'kiku-drawer-panel');
           tr.setAttribute('aria-haspopup', 'dialog');
@@ -1999,11 +2033,11 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
           this._wait(() => this._mount());
         }
         _mount() {
-          if (this.dataset.kikuElMounted === '1') return true;
+          if (this._mounted) return true;
           const tr = this.querySelector('[data-slot="trigger"]');
           const pn = this.querySelector('[data-slot="panel"]');
           if (!tr || !pn) return false;
-          this.dataset.kikuElMounted = '1';
+          this._mounted = true; this.dataset.kikuElMounted = '1';
           this._tr = tr; this._pn = pn;
           const pid = eid(pn, 'kiku-select-panel');
           tr.setAttribute('aria-haspopup', 'listbox');

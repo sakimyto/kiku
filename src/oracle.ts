@@ -566,6 +566,7 @@ type BrowserHandle<T> = T extends { browser: infer B extends OracleBrowser } ? B
 export class KikuOracleEngine {
   private browser: Browser | null = null;
   private browserLaunch: { engine: BrowserEngine; promise: Promise<Browser> } | null = null;
+  private closeGeneration = 0;
   private lastViolationsById = new Map<string, OracleViolation>();
   private lastViolationIdsByUrl = new Map<string, string[]>();
 
@@ -577,13 +578,16 @@ export class KikuOracleEngine {
 
   async ensureBrowser<T extends OracleBrowser = BrowserHandle<KikuBrowserTypes>>(engine?: BrowserEngine): Promise<T>;
   async ensureBrowser(engine: BrowserEngine = this.defaultEngine): Promise<OracleBrowser> {
-    if (this.browser?.isConnected() && this.browser.browserType().name() === engine) return this.browser;
+    if (!this.browserLaunch && this.browser?.isConnected() && this.browser.browserType().name() === engine) {
+      return this.browser;
+    }
     if (this.browserLaunch?.engine === engine) {
       const pending = await this.browserLaunch.promise;
-      if (pending.isConnected()) return pending;
+      if (!this.browserLaunch && pending.isConnected() && this.browser === pending) return pending;
     }
 
     const previousLaunch = this.browserLaunch;
+    const launchGen = this.closeGeneration;
     const launchPromise = (async (): Promise<Browser> => {
       if (previousLaunch) {
         try {
@@ -591,6 +595,9 @@ export class KikuOracleEngine {
         } catch {
           // ignore failed previous engine launch
         }
+      }
+      if (this.closeGeneration !== launchGen) {
+        throw new Error("Oracle engine was closed while launching browser");
       }
       if (this.browser?.isConnected() && this.browser.browserType().name() === engine) {
         return this.browser;
@@ -618,6 +625,10 @@ export class KikuOracleEngine {
           executablePath,
           ...(engine === "chromium" ? { ...chromiumSandboxOptions(process.getuid?.(), process.env.CI), args: ["--disable-gpu", "--disable-dev-shm-usage"] } : {}),
         });
+        if (this.closeGeneration !== launchGen) {
+          await launched.close();
+          throw new Error("Oracle engine was closed while launching browser");
+        }
         this.browser = launched;
         return launched;
       } catch (err) {
@@ -639,9 +650,11 @@ export class KikuOracleEngine {
   }
 
   async close(): Promise<void> {
-    if (this.browserLaunch) {
+    this.closeGeneration++;
+    while (this.browserLaunch) {
+      const pending = this.browserLaunch.promise;
       try {
-        await this.browserLaunch.promise;
+        await pending;
       } catch {
         // ignore failed launch during close
       }
@@ -693,7 +706,7 @@ export class KikuOracleEngine {
             violationIds?: string[];
             routes?: Record<string, string[]>;
           };
-          if (snap.routes && Array.isArray(snap.routes[options.url])) {
+          if (snap.routes && typeof snap.routes === "object" && Object.hasOwn(snap.routes, options.url) && Array.isArray(snap.routes[options.url])) {
             previousIds = snap.routes[options.url];
           } else if (snap.url === options.url && Array.isArray(snap.violationIds)) {
             previousIds = snap.violationIds;
@@ -2168,7 +2181,7 @@ export class KikuOracleEngine {
       try {
         const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
         mkdirSync(dirname(snapPath), { recursive: true });
-        const routesMap: Record<string, string[]> = {};
+        const routesMap: Record<string, string[]> = Object.create(null);
         if (existsSync(snapPath)) {
           try {
             const prevSnap = JSON.parse(readFileSync(snapPath, "utf8")) as {
@@ -2177,11 +2190,12 @@ export class KikuOracleEngine {
               routes?: Record<string, string[]>;
             };
             if (prevSnap.routes && typeof prevSnap.routes === "object") {
-              for (const [k, ids] of Object.entries(prevSnap.routes)) {
+              for (const k of Object.keys(prevSnap.routes)) {
+                const ids = prevSnap.routes[k];
                 if (Array.isArray(ids)) routesMap[k] = ids;
               }
             }
-            if (prevSnap.url && Array.isArray(prevSnap.violationIds) && !(prevSnap.url in routesMap)) {
+            if (prevSnap.url && Array.isArray(prevSnap.violationIds) && !Object.hasOwn(routesMap, prevSnap.url)) {
               routesMap[prevSnap.url] = prevSnap.violationIds;
             }
           } catch {

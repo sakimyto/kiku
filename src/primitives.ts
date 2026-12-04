@@ -500,9 +500,9 @@ export const KIKU_PRIMITIVES_RUNTIME_SCRIPT = /* js */ `
   function mountKikuPrimitives(root = document) {
     const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
     const isVisibleFocusable = (el) => {
-      if (!el || el.hasAttribute("hidden") || el.hasAttribute("inert")) return false;
+      if (!el || el.closest("[inert], [hidden]") || el.matches(":disabled")) return false;
       const st = getComputedStyle(el);
-      if (st.display === "none" || st.visibility === "hidden") return false;
+      if (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse") return false;
       return el.getClientRects().length > 0;
     };
     const getVisibleFocusables = (container) =>

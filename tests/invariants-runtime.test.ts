@@ -1233,6 +1233,32 @@ describe("custom elements", () => {
     });
     expect(obs).toEqual(both(true));
   }, 60_000);
+  test("INV-EL-RECONNECT-AND-INERT: switch reconnect keeps aria-label, inert descendants stay out of modal Tab trap, and cloneNode(true) mounts cleanly", async () => {
+    const obs = await onBothPaths(`<kiku-switch id="sw">Notifications</kiku-switch><kiku-dialog id="dlg"><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button id="da">A</button><div inert><button id="di">Inert</button></div></div></kiku-dialog>`, async () => {
+      const switchLabel = await page.evaluate(() => {
+        const sw = document.getElementById("sw")!;
+        sw.remove();
+        document.body.append(sw);
+        return sw.querySelector('[role="switch"]')?.getAttribute("aria-label") ?? null;
+      });
+      await page.click("#dt");
+      await page.keyboard.press("Tab");
+      const trappedId = await activeId();
+      const cloneOpen = await page.evaluate(() => {
+        const clone = document.getElementById("dlg")!.cloneNode(true) as HTMLElement;
+        clone.id = "dlg-clone";
+        clone.querySelector("#dt")!.id = "dt2";
+        const dp2 = clone.querySelector("#dp") as HTMLElement;
+        dp2.id = "dp2";
+        dp2.removeAttribute("data-open");
+        document.body.append(clone);
+        (document.getElementById("dt2") as HTMLElement).click();
+        return dp2.hasAttribute("data-open");
+      });
+      return { switchLabel, trappedId, cloneOpen };
+    });
+    expect(obs).toEqual(both({ switchLabel: "Notifications", trappedId: "da", cloneOpen: true }));
+  }, 60_000);
 });
 
 // ===========================================================================

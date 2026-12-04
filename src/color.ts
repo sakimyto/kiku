@@ -405,12 +405,12 @@ export function parseCssColor(raw: string): NormalizedColor {
     };
   }
 
-  const oklchMatch = mapped.match(
-    /^oklch\(\s*(none|[\d.]+%?)\s+(none|[\d.]+%?)\s+(none|-?[\d.]+)(deg|rad|grad|turn)?(?:\s*\/\s*(none|[\d.]+%?))?\s*\)$/
-  );
+  const num = "[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?";
+  const oklchRe = new RegExp(`^oklch\\(\\s*(none|${num}%?)\\s+(none|${num}%?)\\s+(none|${num})(deg|rad|grad|turn)?(?:\\s*\\/\\s*(none|${num}%?))?\\s*\\)$`);
+  const oklchMatch = mapped.match(oklchRe);
   if (oklchMatch) {
     const L = clamp(parseCssChannel(oklchMatch[1]!, 1), 0, 1);
-    const C = parseCssChannel(oklchMatch[2]!, 0.4);
+    const C = Math.max(0, parseCssChannel(oklchMatch[2]!, 0.4));
     const H = parseCssAngleDeg(oklchMatch[3]!, oklchMatch[4]);
     const a = clamp(parseCssAlpha(oklchMatch[5]), 0, 1);
     assertFinite(raw, L, C, H, a);
@@ -423,9 +423,8 @@ export function parseCssColor(raw: string): NormalizedColor {
     };
   }
 
-  const oklabMatch = mapped.match(
-    /^oklab\(\s*(none|[\d.]+%?)\s+(none|-?[\d.]+%?)\s+(none|-?[\d.]+%?)(?:\s*\/\s*(none|[\d.]+%?))?\s*\)$/
-  );
+  const oklabRe = new RegExp(`^oklab\\(\\s*(none|${num}%?)\\s+(none|${num}%?)\\s+(none|${num}%?)(?:\\s*\\/\\s*(none|${num}%?))?\\s*\\)$`);
+  const oklabMatch = mapped.match(oklabRe);
   if (oklabMatch) {
     const L = clamp(parseCssChannel(oklabMatch[1]!, 1), 0, 1);
     const aCh = parseCssChannel(oklabMatch[2]!, 0.4);
@@ -441,9 +440,8 @@ export function parseCssColor(raw: string): NormalizedColor {
     };
   }
 
-  const labMatch = mapped.match(
-    /^lab\(\s*(none|[\d.]+%?)\s+(none|-?[\d.]+%?)\s+(none|-?[\d.]+%?)(?:\s*\/\s*(none|[\d.]+%?))?\s*\)$/
-  );
+  const labRe = new RegExp(`^lab\\(\\s*(none|${num}%?)\\s+(none|${num}%?)\\s+(none|${num}%?)(?:\\s*\\/\\s*(none|${num}%?))?\\s*\\)$`);
+  const labMatch = mapped.match(labRe);
   if (labMatch) {
     const L = clamp(parseCssChannel(labMatch[1]!, 100), 0, 100);
     const aCh = parseCssChannel(labMatch[2]!, 125);
@@ -459,12 +457,11 @@ export function parseCssColor(raw: string): NormalizedColor {
     };
   }
 
-  const lchMatch = mapped.match(
-    /^lch\(\s*(none|[\d.]+%?)\s+(none|[\d.]+%?)\s+(none|-?[\d.]+)(deg|rad|grad|turn)?(?:\s*\/\s*(none|[\d.]+%?))?\s*\)$/
-  );
+  const lchRe = new RegExp(`^lch\\(\\s*(none|${num}%?)\\s+(none|${num}%?)\\s+(none|${num})(deg|rad|grad|turn)?(?:\\s*\\/\\s*(none|${num}%?))?\\s*\\)$`);
+  const lchMatch = mapped.match(lchRe);
   if (lchMatch) {
     const L = clamp(parseCssChannel(lchMatch[1]!, 100), 0, 100);
-    const C = parseCssChannel(lchMatch[2]!, 150);
+    const C = Math.max(0, parseCssChannel(lchMatch[2]!, 150));
     const H = parseCssAngleDeg(lchMatch[3]!, lchMatch[4]);
     const alpha = clamp(parseCssAlpha(lchMatch[5]), 0, 1);
     assertFinite(raw, L, C, H, alpha);
@@ -478,9 +475,8 @@ export function parseCssColor(raw: string): NormalizedColor {
     };
   }
 
-  const colorFnMatch = mapped.match(
-    /^color\(\s*([a-z0-9-]+)\s+(none|-?[\d.]+%?)\s+(none|-?[\d.]+%?)\s+(none|-?[\d.]+%?)(?:\s*\/\s*(none|[\d.]+%?))?\s*\)$/
-  );
+  const colorFnRe = new RegExp(`^color\\(\\s*([a-z0-9-]+)\\s+(none|${num}%?)\\s+(none|${num}%?)\\s+(none|${num}%?)(?:\\s*\\/\\s*(none|${num}%?))?\\s*\\)$`);
+  const colorFnMatch = mapped.match(colorFnRe);
   if (colorFnMatch) {
     const space = colorFnMatch[1]!;
     const c1 = parseCssChannel(colorFnMatch[2]!, 1);
