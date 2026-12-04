@@ -362,6 +362,43 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
     expect(commentJsx).toContain('defaultValue="abc"');
     const commentSf = ts.createSourceFile("Comment.tsx", `export const C = () => (${commentJsx});`, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TSX);
     expect((commentSf as unknown as { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? []).toEqual([]);
+    // 9. Multi-element lines scope class/attr edits strictly to the violating element (or bail to manual when ambiguous)
+    const scopedTap = proposeRuntimeFixFromText({
+      violation: {
+        ...mkViolation("TAP_TARGET_TOO_SMALL"),
+        target: { selector: "#save", role: "button", textPreview: "Save", sourceHint: null, classes: [] },
+      },
+      filePath: "A.tsx", line: 1,
+      sourceText: '<div className="toolbar"><button id="save">Save</button></div>',
+    });
+    expect(scopedTap.proposal.afterLine).toBe('<div className="toolbar"><button className="min-h-11 min-w-11" id="save">Save</button></div>');
+    const ambiguousTap = proposeRuntimeFixFromText({
+      violation: {
+        ...mkViolation("TAP_TARGET_TOO_SMALL"),
+        target: { selector: "button", role: "button", textPreview: "A", sourceHint: null, classes: [] },
+      },
+      filePath: "A.tsx", line: 1,
+      sourceText: '<div className="toolbar"><button>A</button><button>B</button></div>',
+    });
+    expect(ambiguousTap.proposal.patchAvailable).toBe(false);
+    const scopedContrast = proposeRuntimeFixFromText({
+      violation: {
+        ...mkViolation("COMPUTED_CONTRAST_FAIL", {}, ["Use text-ink-primary"]),
+        target: { selector: "#caption", role: "paragraph", textPreview: "Note", sourceHint: null, classes: [] },
+      },
+      filePath: "A.tsx", line: 1,
+      sourceText: '<div className="text-slate-400"><p id="caption" className="text-gray-400">Note</p></div>',
+    });
+    expect(scopedContrast.proposal.afterLine).toBe('<div className="text-slate-400"><p id="caption" className="text-ink-primary">Note</p></div>');
+    const ambiguousOverlay = proposeRuntimeFixFromText({
+      violation: {
+        ...mkViolation("OVERLAY_OCCLUDED"),
+        target: { selector: "#other", role: "dialog", textPreview: null, sourceHint: null, classes: [] },
+      },
+      filePath: "A.tsx", line: 1,
+      sourceText: '<div className="fixed z-10"><span className="z-20">Hi</span></div>',
+    });
+    expect(ambiguousOverlay.proposal.patchAvailable).toBe(false);
   });
 
   test("ping, browser-free check, and tool errors use MCP result envelopes", async () => {

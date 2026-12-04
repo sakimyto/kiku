@@ -74,36 +74,122 @@ function normalizeInvalidAriaValue(attr: string, rawVal: string): string | null 
   return null;
 }
 
-/** Find a lowercase HTML element opening tag (avoiding TypeScript generics like `Array<Item>`). */
-function findHtmlOpeningTag(line: string, preferredTag?: string): RegExpExecArray | null {
-  if (preferredTag && /^[a-z][a-z0-9-]*$/.test(preferredTag)) {
-    const exact = new RegExp(`(?<![\\w$])<${escapeRegExp(preferredTag)}(?=[\\s/>])`).exec(line);
-    if (exact) return exact;
-  }
-  return /(?<![\w$])<([a-z][a-z0-9-]*)(?=[\s/>])/.exec(line);
+interface OpeningTagSpan {
+  readonly tag: string;
+  readonly start: number;
+  readonly end: number;
+  readonly nameEnd: number;
+  readonly raw: string;
 }
 
-function insertClassTokens(line: string, tokens: readonly string[], isJsx: boolean, preferredTag?: string): string | null {
+/** Collect all lowercase HTML opening tags `<tag ...>` on a line (skipping TypeScript generics like `Array<Item>`). */
+function scanHtmlOpeningTags(line: string): OpeningTagSpan[] {
+  const tags: OpeningTagSpan[] = [];
+  let i = 0;
+  while (i < line.length) {
+    const lt = line.indexOf("<", i);
+    if (lt < 0) break;
+    // Skip TypeScript generics like `Array<item>` when `<` follows an identifier char.
+    if (lt > 0 && /[\w$]/.test(line[lt - 1]!)) {
+      i = lt + 1;
+      continue;
+    }
+    const nameMatch = /^<([a-z][a-z0-9-]*)(?=[\s/>])/.exec(line.slice(lt));
+    if (!nameMatch) {
+      i = lt + 1;
+      continue;
+    }
+    let j = lt + nameMatch[0].length;
+    let quote: string | null = null;
+    let braceDepth = 0;
+    while (j < line.length) {
+      const ch = line[j]!;
+      if (quote) {
+        if (ch === "\\" && j + 1 < line.length) {
+          j += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+      } else if (ch === "{") {
+        braceDepth++;
+      } else if (ch === "}" && braceDepth > 0) {
+        braceDepth--;
+      } else if (ch === ">" && braceDepth === 0) {
+        break;
+      }
+      j++;
+    }
+    if (j >= line.length) break;
+    const end = j + 1;
+    tags.push({
+      tag: nameMatch[1]!,
+      start: lt,
+      end,
+      nameEnd: lt + nameMatch[0].length,
+      raw: line.slice(lt, end),
+    });
+    i = end;
+  }
+  return tags;
+}
+
+/**
+ * Resolve the single unambiguous opening tag on `line` corresponding to `violation.target`.
+ * Returns `null` when multiple opening tags exist and the violating element cannot be uniquely identified.
+ */
+function findTargetOpeningTag(line: string, violation: OracleViolation): OpeningTagSpan | null {
+  const tags = scanHtmlOpeningTags(line);
+  if (tags.length === 0) return null;
+  if (tags.length === 1) return tags[0]!;
+
+  // 1. Try matching by the final `#id` segment in the selector (e.g. `form #save`).
+  const selector = violation.target.selector ?? "";
+  const idMatches = [...selector.matchAll(/#([a-zA-Z_][\w-]*)/g)];
+  const targetId = idMatches.length > 0 ? idMatches[idMatches.length - 1]![1] : undefined;
+  if (targetId) {
+    const idRe = new RegExp(`(?<![\\w-])id\\s*=\\s*(["'])${escapeRegExp(targetId)}\\1`);
+    const byId = tags.filter((t) => idRe.test(t.raw));
+    return byId.length === 1 ? byId[0]! : null;
+  }
+
+  // 2. Try matching by explicit tag name from the final selector segment or ARIA role.
+  const role = violation.target.role ?? "";
+  const lastSegment = selector.split(/[\s>+~]+/).filter(Boolean).pop() ?? "";
+  const selectorTagMatch = /^([a-z][a-z0-9-]*)/.exec(lastSegment);
+  const preferredTag =
+    selectorTagMatch?.[1] ?? (/^[a-z][a-z0-9-]*$/.test(role) ? role : undefined);
+  if (preferredTag) {
+    const byTag = tags.filter((t) => t.tag === preferredTag);
+    if (byTag.length === 1) return byTag[0]!;
+  }
+
+  return null;
+}
+
+function insertClassTokensInTag(tagRaw: string, nameLen: number, tokens: readonly string[], isJsx: boolean): string | null {
   const attrPattern = /(?<![\w-])(className|class)\s*=\s*(["'])([^"']*)\2/;
-  const match = attrPattern.exec(line);
+  const match = attrPattern.exec(tagRaw);
   if (match) {
     const existing = match[3]!.split(/\s+/).filter(Boolean);
     const missing = tokens.filter((tok) => !existing.includes(tok));
     if (missing.length === 0) return null;
     const nextVal = [...existing, ...missing].join(" ");
     return (
-      line.slice(0, match.index) +
+      tagRaw.slice(0, match.index) +
       `${match[1]}=${match[2]}${nextVal}${match[2]}` +
-      line.slice(match.index + match[0].length)
+      tagRaw.slice(match.index + match[0].length)
     );
   }
   // Never emit a duplicate className/class attribute when the element uses a dynamic JSX expression.
-  if (/(?<![\w-])(?:className|class)\s*=/.test(line)) return null;
-  const tagMatch = findHtmlOpeningTag(line, preferredTag);
-  if (!tagMatch) return null;
-  const insertAt = tagMatch.index + tagMatch[0].length;
+  if (/(?<![\w-])(?:className|class)\s*=/.test(tagRaw)) return null;
   const attr = isJsx ? "className" : "class";
-  return `${line.slice(0, insertAt)} ${attr}="${tokens.join(" ")}"${line.slice(insertAt)}`;
+  return `${tagRaw.slice(0, nameLen)} ${attr}="${tokens.join(" ")}"${tagRaw.slice(nameLen)}`;
+}
+
+function spliceTag(line: string, span: OpeningTagSpan, nextTagRaw: string): string {
+  return line.slice(0, span.start) + nextTagRaw + line.slice(span.end);
 }
 
 function patchLineForViolation(
@@ -111,14 +197,23 @@ function patchLineForViolation(
   line: string,
   isJsx: boolean,
 ): { after: string; confidence: "high" | "medium" } | null {
-  const role = violation.target.role ?? "";
-  const preferredTag = /^[a-z][a-z0-9-]*$/.test(role) ? role : undefined;
+  const targetTag = findTargetOpeningTag(line, violation);
+  // Scope edits to the target opening tag whenever any `<` appears on the line,
+  // avoiding cross-element edits on multi-element lines.
+  const hasMarkup = line.includes("<");
+  if (hasMarkup && !targetTag) return null;
+  const scope = targetTag ? targetTag.raw : line;
+  const finish = (nextScope: string, confidence: "high" | "medium") =>
+    nextScope !== scope
+      ? { after: targetTag ? spliceTag(line, targetTag, nextScope) : nextScope, confidence }
+      : null;
+
   switch (violation.code) {
     case "POSITIVE_TABINDEX": {
-      const jsxReplaced = line.replace(/(?<![\w-])tabIndex\s*=\s*\{\s*[+]?0*[1-9]\d*\s*\}/, "tabIndex={0}");
-      if (jsxReplaced !== line) return { after: jsxReplaced, confidence: "high" };
-      const htmlReplaced = line.replace(/(?<![\w-])(tabindex)\s*=\s*(["'])\s*[+]?0*[1-9]\d*\s*\2/i, "$1=$20$2");
-      if (htmlReplaced !== line) return { after: htmlReplaced, confidence: "high" };
+      const jsxReplaced = scope.replace(/(?<![\w-])tabIndex\s*=\s*\{\s*[+]?0*[1-9]\d*\s*\}/, "tabIndex={0}");
+      if (jsxReplaced !== scope) return finish(jsxReplaced, "high");
+      const htmlReplaced = scope.replace(/(?<![\w-])(tabindex)\s*=\s*(["'])\s*[+]?0*[1-9]\d*\s*\2/i, "$1=$20$2");
+      if (htmlReplaced !== scope) return finish(htmlReplaced, "high");
       return null;
     }
     case "INVALID_ARIA_STATE": {
@@ -128,24 +223,25 @@ function patchLineForViolation(
       const fixedVal = normalizeInvalidAriaValue(attr, badVal);
       if (!fixedVal) return null;
       const re = new RegExp(`(?<![\\w-])(${escapeRegExp(attr)}\\s*=\\s*)(["'])\\s*${escapeRegExp(badVal)}\\s*\\2`);
-      const replaced = line.replace(re, `$1$2${fixedVal}$2`);
-      return replaced !== line ? { after: replaced, confidence: "high" } : null;
+      const replaced = scope.replace(re, `$1$2${fixedVal}$2`);
+      return finish(replaced, "high");
     }
     case "MISSING_ACCESSIBLE_NAME": {
-      if (/(?<![\w-])aria-label\s*=/.test(line)) return null;
-      const tagMatch = findHtmlOpeningTag(line, preferredTag);
-      if (!tagMatch) return null;
-      const idMatch = /(?<![\w-])(?:id|name|title)\s*=\s*(["'])([^"']+)\1/.exec(line);
+      if (!targetTag) return null;
+      if (/(?<![\w-])aria-label\s*=/.test(targetTag.raw)) return null;
+      const idMatch = /(?<![\w-])(?:id|name|title)\s*=\s*(["'])([^"']+)\1/.exec(targetTag.raw);
       if (!idMatch?.[2]) return null;
       const label = idMatch[2].replace(/[-_]+/g, " ").trim().replace(/\b\w/g, (c) => c.toUpperCase());
       if (!label) return null;
-      const insertAt = tagMatch.index + tagMatch[0].length;
-      const after = `${line.slice(0, insertAt)} aria-label="${label}"${line.slice(insertAt)}`;
-      return { after, confidence: "medium" };
+      const nameLen = targetTag.nameEnd - targetTag.start;
+      const nextTag = `${targetTag.raw.slice(0, nameLen)} aria-label="${label}"${targetTag.raw.slice(nameLen)}`;
+      return finish(nextTag, "medium");
     }
     case "TAP_TARGET_TOO_SMALL": {
-      const after = insertClassTokens(line, ["min-h-11", "min-w-11"], isJsx, preferredTag);
-      return after ? { after, confidence: "medium" } : null;
+      if (!targetTag) return null;
+      const nameLen = targetTag.nameEnd - targetTag.start;
+      const nextTag = insertClassTokensInTag(targetTag.raw, nameLen, ["min-h-11", "min-w-11"], isJsx);
+      return nextTag ? finish(nextTag, "medium") : null;
     }
     case "COMPUTED_CONTRAST_FAIL": {
       const joined = violation.fixHint.suggestedActions.join(" ");
@@ -153,7 +249,7 @@ function patchLineForViolation(
       const recommended = inkMatch?.[1];
       if (!recommended) return null;
       const attrPattern = /(?<![\w-])(className|class)\s*=\s*(["'])([^"']*)\2/;
-      const match = attrPattern.exec(line);
+      const match = attrPattern.exec(scope);
       if (!match) return null;
       const tokens = match[3]!.split(/\s+/).filter(Boolean);
       if (tokens.includes(recommended)) return null;
@@ -174,15 +270,15 @@ function patchLineForViolation(
       if (!inserted) nextTokens.push(recommended);
       const nextVal = nextTokens.join(" ");
       if (nextVal === match[3]) return null;
-      const after =
-        line.slice(0, match.index) +
+      const nextScope =
+        scope.slice(0, match.index) +
         `${match[1]}=${match[2]}${nextVal}${match[2]}` +
-        line.slice(match.index + match[0].length);
-      return { after, confidence: "medium" };
+        scope.slice(match.index + match[0].length);
+      return finish(nextScope, "medium");
     }
     case "OVERLAY_OCCLUDED": {
       const attrPattern = /(?<![\w-])(className|class)\s*=\s*(["'])([^"']*)\2/;
-      const match = attrPattern.exec(line);
+      const match = attrPattern.exec(scope);
       if (!match) return null;
       const tokens = match[3]!.split(/\s+/).filter(Boolean);
       const hasLayerModal = tokens.includes("layer-modal");
@@ -199,11 +295,11 @@ function patchLineForViolation(
         nextTokens.push(tok);
       }
       if (!changed) return null;
-      const after =
-        line.slice(0, match.index) +
+      const nextScope =
+        scope.slice(0, match.index) +
         `${match[1]}=${match[2]}${nextTokens.join(" ")}${match[2]}` +
-        line.slice(match.index + match[0].length);
-      return { after, confidence: "medium" };
+        scope.slice(match.index + match[0].length);
+      return finish(nextScope, "medium");
     }
     default:
       return null;
