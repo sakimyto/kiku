@@ -503,6 +503,13 @@ function buildFixHints(
         cause,
         suggestedActions: ["Constrain prose width with max-w-prose (<= 75ch)"],
       };
+    case "UNBALANCED_GRID_ROW":
+      return {
+        cause,
+        suggestedActions: [
+          "Wrap sibling columns in symmetric card containers with align-items: stretch, align paired footers on a shared baseline, and balance column content to avoid large dead vertical voids",
+        ],
+      };
     case "KEYBOARD_NAV_BROKEN":
       return {
         cause,

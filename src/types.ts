@@ -108,6 +108,7 @@ export type InvariantId =
   | "aesthetics-primary-cta-budget"
   | "aesthetics-type-hierarchy"
   | "aesthetics-prose-measure"
+  | "aesthetics-grid-balance"
   | "keyboard-navigation-works";
 
 export type ViolationCode =
@@ -131,6 +132,7 @@ export type ViolationCode =
   | "EXCESSIVE_PRIMARY_CTA"
   | "FLAT_TYPE_HIERARCHY"
   | "EXCESSIVE_PROSE_MEASURE"
+  | "UNBALANCED_GRID_ROW"
   | "KEYBOARD_NAV_BROKEN";
 
 export const INVARIANT_TO_VIOLATIONS = {
@@ -152,6 +154,7 @@ export const INVARIANT_TO_VIOLATIONS = {
   "aesthetics-primary-cta-budget": ["EXCESSIVE_PRIMARY_CTA"],
   "aesthetics-type-hierarchy": ["FLAT_TYPE_HIERARCHY"],
   "aesthetics-prose-measure": ["EXCESSIVE_PROSE_MEASURE"],
+  "aesthetics-grid-balance": ["UNBALANCED_GRID_ROW"],
   "keyboard-navigation-works": ["KEYBOARD_NAV_BROKEN"],
 } as const satisfies Record<InvariantId, readonly ViolationCode[]>;
 
@@ -176,6 +179,7 @@ export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>
   EXCESSIVE_PRIMARY_CTA: "aesthetics-primary-cta-budget",
   FLAT_TYPE_HIERARCHY: "aesthetics-type-hierarchy",
   EXCESSIVE_PROSE_MEASURE: "aesthetics-prose-measure",
+  UNBALANCED_GRID_ROW: "aesthetics-grid-balance",
   KEYBOARD_NAV_BROKEN: "keyboard-navigation-works",
 };
 

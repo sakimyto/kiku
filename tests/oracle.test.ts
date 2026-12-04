@@ -322,6 +322,158 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(codes.has("KEYBOARD_NAV_BROKEN")).toBe(true);
   });
 
+  test("detects UNBALANCED_GRID_ROW across 4 failure modes without false positives on balanced, bento-span, or sidebar grids", async () => {
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><style>
+      body { font-family: sans-serif; color: #111; background: #fff; padding: 24px; }
+      h1 { font-size: 36px; }
+      p, h3 { margin: 0; }
+      .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-bottom: 32px; }
+      .card { border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; background: #f8fafc; }
+      .uneven { align-items: start; }
+      .flexcol { display: flex; flex-direction: column; gap: 12px; }
+      .foot { margin-top: auto; }
+      .btn { display: inline-block; padding: 8px 16px; border: 1px solid #111; border-radius: 6px; }
+      .tall-foot { padding: 18px 16px; border: 1px solid #111; border-radius: 6px; }
+    </style></head><body>
+      <h1>Grid balance audit</h1>
+      <div id="g-uneven" class="grid2 uneven">
+        <article class="card"><h3>Short card</h3><p>Short card content.</p></article>
+        <article class="card"><h3>Tall card</h3><p>Line 1</p><p>Line 2</p><p>Line 3</p><p>Line 4</p><p>Line 5</p></article>
+      </div>
+      <div id="g-asym" class="grid2">
+        <div class="flexcol"><p>Floating unboxed text next to a framed card.</p><span class="btn">Action</span></div>
+        <div class="flexcol"><pre class="card" style="min-height: 140px; margin: 0;">git clone repo</pre><span class="btn">Copy</span></div>
+      </div>
+      <div id="g-footer" class="grid2">
+        <article class="card flexcol"><h3>Left</h3><p>Left body text.</p><details class="tall-foot foot"><summary>Details</summary><p>More</p></details></article>
+        <article class="card flexcol"><h3>Right</h3><p>Right body text.</p><button type="button" class="btn foot">Copy</button></article>
+      </div>
+      <div id="g-void" class="grid2">
+        <article class="card flexcol"><h3>Sparse</h3><p>Short.</p><span class="btn foot">Action</span></article>
+        <article class="card flexcol"><h3>Dense</h3><p>Row 1</p><p>Row 2</p><p>Row 3</p><p>Row 4</p><p>Row 5</p><p>Row 6</p><span class="btn foot">Action</span></article>
+      </div>
+      <div id="g-center-uneven" class="grid2" style="align-items: center;">
+        <article class="card"><h3>Center short</h3><p>Short.</p></article>
+        <article class="card"><h3>Center tall</h3><p>L1</p><p>L2</p><p>L3</p><p>L4</p></article>
+      </div>
+      <div id="g-unpinned-footer" class="grid2">
+        <article class="card flexcol"><h3>Pinned</h3><p>L1</p><p>L2</p><p>L3</p><p>L4</p><button type="button" class="btn foot">Go</button></article>
+        <article class="card flexcol"><h3>Unpinned</h3><p>Short.</p><button type="button" class="btn">Go</button></article>
+      </div>
+    </body></html>`;
+
+    const brokenReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=grid-broken`,
+      viewports: ["1280x800"],
+    });
+    const gridViolations = brokenReport.violations.filter((v) => v.code === "UNBALANCED_GRID_ROW");
+    const reasonsBySelector = new Map(
+      gridViolations.map((v) => [v.target.selector, v.measured?.reason]),
+    );
+    expect(reasonsBySelector.get("#g-uneven")).toBe("uneven-card-heights");
+    expect(reasonsBySelector.get("#g-asym")).toBe("asymmetric-card-framing");
+    expect(reasonsBySelector.get("#g-footer")).toBe("misaligned-row-footer");
+    expect(reasonsBySelector.get("#g-void")).toBe("dead-vertical-void");
+    expect(reasonsBySelector.get("#g-center-uneven")).toBe("uneven-card-heights");
+    expect(reasonsBySelector.get("#g-unpinned-footer")).toBe("misaligned-row-footer");
+
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><style>
+      body { font-family: sans-serif; color: #111; background: #fff; padding: 24px; }
+      h1 { font-size: 36px; }
+      p, h3, figure { margin: 0; }
+      .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: stretch; margin-bottom: 32px; position: relative; }
+      .card { border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; background: #f8fafc; display: flex; flex-direction: column; gap: 12px; }
+      .foot { margin-top: auto; }
+      .btn { display: inline-block; padding: 8px 16px; border: 1px solid #111; border-radius: 6px; }
+      .bento { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 32px; position: relative; }
+      .span2 { grid-row: span 2; }
+      .span3 { grid-row: span 3; }
+      .sidebar-layout { display: grid; grid-template-columns: 200px 1fr; gap: 20px; margin-bottom: 32px; }
+      .head-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+      .badge { padding: 2px 8px; border: 1px solid #94a3b8; border-radius: 999px; font-size: 12px; }
+    </style></head><body>
+      <h1>Clean grids</h1>
+      <div id="g-ok" class="grid2">
+        <div aria-hidden="true" style="position: absolute; inset: 0; pointer-events: none;"></div>
+        <article class="card"><p>Balanced left card copy.</p><span class="btn foot">Left CTA</span></article>
+        <article class="card"><p>Balanced right card copy.</p><span class="btn foot">Right CTA</span></article>
+      </div>
+      <div id="g-horiz-header" class="grid2">
+        <article class="card">
+          <div class="head-row"><div style="min-height: 92px;"><h3>Long wrapped card title</h3><p>Subtitle line</p></div><span class="badge">NEW</span></div>
+          <p>Card body directly below header.</p>
+        </article>
+        <article class="card">
+          <div class="head-row"><h3>Short title</h3><span class="badge">OK</span></div>
+          <p>Row 1</p><p>Row 2</p><p>Row 3</p>
+        </article>
+      </div>
+      <div id="g-single-child-sibling" class="grid2">
+        <article class="card"><figure style="min-height: 180px;">Single media block</figure></article>
+        <article class="card"><p>Caption 1</p><p style="margin-top: 72px;">Caption 2</p></article>
+      </div>
+      <div id="g-copy-form-split" class="grid2">
+        <div><h3>Subscribe</h3><p>Editorial prose next to a framed form card should not trigger asymmetric framing.</p></div>
+        <form class="card"><label>Email <input type="email" value="a@example.com" /></label><button type="submit" class="btn">Join</button></form>
+      </div>
+      <div id="g-prose-links" class="grid2">
+        <article class="card"><h3>Left</h3><p style="width: 140px;">Read the <a href="#a">full technical reference documentation</a> for details.</p></article>
+        <article class="card"><h3>Right</h3><p>Read the <a href="#b">guide</a>.</p></article>
+      </div>
+      <div id="g-inline-lead" class="grid2">
+        <article class="card">
+          <p style="width: 180px;"><strong>Lead note:</strong> this multi-line paragraph continues for several wrapped lines after an inline bold tag on line one so contentBottomPx must measure the full paragraph box.</p>
+          <span class="badge">Meta A</span>
+        </article>
+        <article class="card">
+          <p style="width: 180px;">Plain multi-line paragraph of matching length with no inline element on the first line so both cards share the exact same dense vertical rhythm.</p>
+          <span class="badge">Meta B</span>
+        </article>
+      </div>
+      <div id="g-block-prose" class="grid2">
+        <article class="card" style="display: block;">
+          <h3 style="margin-bottom: 24px;">Block A</h3>
+          <p style="width: 140px;">Two wrapped lines of normal block prose at the bottom.</p>
+        </article>
+        <article class="card" style="display: block;">
+          <h3 style="margin-bottom: 24px;">Block B</h3>
+          <p style="margin-bottom: 24px;">Middle body line.</p>
+          <p>Single bottom line.</p>
+        </article>
+      </div>
+      <div id="g-wrapped-form-card" class="grid2">
+        <div><h3>Contact sales</h3><p>Unframed editorial copy beside a framed card that wraps a form.</p></div>
+        <div class="card"><h3>Send a message</h3><form style="min-height: 120px;"><label>Email <input type="email" value="b@example.com" /></label></form></div>
+      </div>
+      <section class="bento">
+        <article class="card span2"><p>Feature tile spanning 2 rows.</p></article>
+        <article class="card"><p>Top right.</p></article>
+        <article class="card" style="padding: 8px; height: 40px;"><p>Compact lower tile</p></article>
+      </section>
+      <section id="g-span-2-vs-3" class="bento">
+        <article class="card span2" style="min-height: 140px;"><p>Span 2</p></article>
+        <article class="card span3" style="min-height: 220px;"><p>Span 3</p></article>
+        <article class="card" style="min-height: 70px;"><p>Bottom left</p></article>
+      </section>
+      <div class="sidebar-layout">
+        <div><p>Sidebar list</p><p>Item 1</p><p>Item 2</p></div>
+        <article class="card"><p>Main detail pane content.</p></article>
+      </div>
+      <div data-kiku-ignore>
+        <div class="grid2" style="align-items: start;">
+          <article class="card"><h3>Ignored short</h3><p>Short.</p></article>
+          <article class="card"><h3>Ignored tall</h3><p>L1</p><p>L2</p><p>L3</p><p>L4</p></article>
+        </div>
+      </div>
+    </body></html>`;
+
+    const cleanReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=grid-clean`,
+      viewports: ["1280x800"],
+    });
+    expect(cleanReport.violations.filter((v) => v.code === "UNBALANCED_GRID_ROW")).toEqual([]);
+  });
+
   test("detects ANTI_HACK_REGRESSION when live DOM adds ignore attrs or drops manifest widgets", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "kiku-oracle-ah-"));
     try {

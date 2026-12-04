@@ -334,6 +334,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("#snippet-file-status").innerText()).toContain("100 KB");
       expect(await snippet.inputValue()).toBe(fixedLocal);
       await page.locator("#snippet-file").setInputFiles({ name: "bin.png", mimeType: "application/octet-stream", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]) });
+      await page.waitForFunction(() => Boolean(document.querySelector("#snippet-file-status")?.textContent?.trim()));
       expect(await page.locator("#snippet-file-status").innerText()).toMatch(/UTF-8/);
       expect(await snippet.inputValue()).toBe(fixedLocal);
       await snippet.fill('<template><label htmlFor="name" className="flex">Name<br />Line</label><noscript><style></noscript><img src=x onerror="alert(1)"></template>');
@@ -509,10 +510,11 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
               cards.map(card => card.getBoundingClientRect().bottom),
             );
             expect(Math.max(...lastCards) - Math.min(...lastCards)).toBeLessThanOrEqual(2);
-            const [disclosure, copy] = await Promise.all(
-              [".finale-copy details", '[data-copy-status="quickstart-copy"]'].map(selector => page.locator(selector).boundingBox()),
+            const [actions, copy] = await Promise.all(
+              [".finale-copy .hero-actions", '[data-copy-status="quickstart-copy"]'].map(selector => page.locator(selector).boundingBox()),
             );
-            expect(Math.abs(disclosure!.y + disclosure!.height - copy!.y - copy!.height)).toBeLessThanOrEqual(2);
+            expect(Math.abs(actions!.y - copy!.y)).toBeLessThanOrEqual(2);
+            expect(Math.abs(actions!.y + actions!.height - copy!.y - copy!.height)).toBeLessThanOrEqual(2);
             const barChecks = await page.locator(".bento-bar-track").evaluateAll((tracks) =>
               tracks.map((track) => {
                 const bar = track.querySelector(".bento-bar") as HTMLElement;

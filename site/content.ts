@@ -173,31 +173,39 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
 
       const setup = lab + "#setup";
       const setupLabel = t("60-second setup generator", "60 秒導入ジェネレーター");
-      const setupNote = t("Pick your stack to generate setup files, or build kiku from GitHub and check your code locally.", "開発環境を選んで設定ファイルを作るか、GitHub からビルドして手元でコードを検査できます。");
+      const setupNote = t("Pick your stack to generate ready-to-paste config files—works alongside Tailwind v4, Vite, Next.js, or plain HTML.", "開発環境を選ぶだけで設定ファイルを即生成。Tailwind v4・Vite・Next.js・素の HTML とそのまま共存できます。");
+      const setupItems = [
+        ["kiku.contract.ts", t("Tokens, contrast rules, and role recipes", "トークン・コントラスト基準・ロール定義")],
+        [".mcp.json", t("Connect Claude, Codex, or Cursor over stdio", "Claude / Codex / Cursor と MCP で接続")],
+        ["CI workflow", t("Run static check + Chromium oracle on every PR", "PR ごとに静的検査と実ブラウザ検査を実行")],
+      ] as const;
       const command = githubInstall + '\ncd /path/to/your-app && node "$KIKU_CLI" check src';
       const finale = `<div class="compare-grid setup-finale">
-        <div class="finale-copy">
-          <div class="stack stack-tight">
-            <p class="prose">${setupNote}</p>
-            <div class="hero-actions">
-              <a class="${button("primary")} btn-link" href="${setup}">${setupLabel}</a>
-              <a class="${button("secondary")} btn-link" href="${REPO}">GitHub</a>
-              <a class="${button("ghost")} btn-link" href="${routePath("docs", lang)}">${t("Docs", "使い方")}</a>
-            </div>
+        <article class="feature-card finale-copy">
+          <div class="card-head"><h3>${t("Guided setup", "設定ファイル生成")}</h3>${badge(t("60 seconds", "60 秒"), "accent")}</div>
+          <p class="prose">${setupNote}</p>
+          <ul class="setup-checklist" role="list">${setupItems.map(([file, desc]) =>
+            `<li><code>${file}</code><span class="muted">${desc}</span></li>`).join("")}</ul>
+          <div class="hero-actions card-foot">
+            <a class="${button("primary")} btn-link" href="${setup}">${setupLabel}</a>
+            <a class="${button("secondary")} btn-link" href="${REPO}">GitHub</a>
           </div>
-          ${disclosure(t("What kiku does not do", "kiku がやらないこと"), `<p>${esc(limits)}</p>`)}
-        </div>
-        <div class="finale-code">
-          ${code(noHexEsc(command))}
-          ${copyButton("quickstart-copy", t("Copy quickstart", "手順をコピー"), command)}
-        </div>
-      </div>`;
+        </article>
+        <article class="feature-card finale-code">
+          <div class="card-head"><h3>${t("Build &amp; run locally", "手元でビルド＆実行")}</h3>${badge("Node 20+", "info")}</div>
+          <div class="code-card">
+            ${code(noHexEsc(command))}
+            ${copyButton("quickstart-copy", t("Copy quickstart", "手順をコピー"), command)}
+          </div>
+        </article>
+      </div>
+      ${disclosure(t("What kiku does not do", "kiku がやらないこと"), `<p>${esc(limits)}</p>`)}`;
 
       return {
         title, description, eyebrow, heroHtml, lead: custom(bento, bentoMarkdown),
         sections: [
           s(t("Add to your project in 1 minute", "プロジェクトに 1 分で導入"),
-            custom(finale, `${setupNote}\n\n[${setupLabel}](${ORIGIN}${setup})\n\n${pre(command).md}\n\n${limits}`)),
+            custom(finale, `${setupNote}\n\n${setupItems.map(([f, d]) => `- \`${f}\` — ${d}`).join("\n")}\n\n[${setupLabel}](${ORIGIN}${setup})\n\n${pre(command).md}\n\n${limits}`)),
         ],
       };
     }
@@ -506,16 +514,19 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       ]);
       const coexistNote1 = t(`The first scoped Vite ${earlier.coexistence.viteMajor} build completed with ${earlier.coexistence.clientModules} client modules and ${earlier.coexistence.ssrModules} SSR modules, with identical app.css hashes.`, `初回の Vite ${earlier.coexistence.viteMajor} 隔離ビルドではクライアント ${earlier.coexistence.clientModules}・SSR ${earlier.coexistence.ssrModules} モジュールが成功し、既存の app.css はハッシュまで完全一致しました。`);
       const coexistNote2 = t(`The latest handoff reports identical ${latest.coexistence.hashAlgorithm} app.css output, global style diff ${latest.coexistence.globalStyleDiff}, and design-ratchet violations=${latest.coexistence.ratchetViolations}.`, `最新の確認でも app.css の ${latest.coexistence.hashAlgorithm} 一致・グローバル CSS 差分 ${latest.coexistence.globalStyleDiff}・design-ratchet 違反 ${latest.coexistence.ratchetViolations} を維持しました。`);
-      const provenanceNote = t(`The zero static result after the ${latest.static.fixLines}-line fix is a handoff result, not a rerun on this site. The latest command examples are reproduction templates; exact route lists, raw logs, digests, and the two static fix diffs live in the sakimyto.com repository rather than kiku.`, `${latest.static.fixLines} 行修正後の静的 0 件は引き継ぎ時の測定値です。最新のコマンド例は再現用のひな形であり、詳細なルート一覧や修正差分は sakimyto.com 側のリポジトリで管理しています。`);
+      const provenanceNote1 = t(`The zero static result after the ${latest.static.fixLines}-line fix is a handoff result from the sakimyto.com pilot, not a live rerun executed during this site build.`, `${latest.static.fixLines} 行修正後の静的 0 件は sakimyto.com パイロットからの引き継ぎ実測値であり、このサイトビルド時の再実行結果ではありません。`);
+      const provenanceNote2 = t(`The latest command examples are reproduction templates; exact route lists, raw logs, digests, and the two static fix diffs live in the sakimyto.com repository.`, `最新のコマンド例は再現用のひな形です。詳細なルート一覧・生ログ・ダイジェスト・2 件の静的修正差分は sakimyto.com 側リポジトリで管理しています。`);
       const coexistenceCards = `<div class="compare-grid">
         <article class="feature-card">
           <div class="card-head"><h3>${t("Zero-drift Vite coexistence", "既存 CSS 差分ゼロの Vite 共存")}</h3>${badge(latest.coexistence.hashAlgorithm, "success")}</div>
           <p class="muted">${esc(coexistNote1)}</p>
           <p class="muted">${esc(coexistNote2)}</p>
+          <a class="k-nav-link card-foot" href="${routePath("docs", lang)}">${t("Read Vite coexistence guide →", "Vite 共存ガイドを読む →")}</a>
         </article>
         <article class="feature-card">
           <div class="card-head"><h3>${t("Provenance & honest boundaries", "出典区分と再現範囲")}</h3>${badge("JSON", "info")}</div>
-          <p class="muted">${esc(provenanceNote)}</p>
+          <p class="muted">${esc(provenanceNote1)}</p>
+          <p class="muted">${esc(provenanceNote2)}</p>
           <a class="k-nav-link card-foot" href="/data/case-sakimyto-com.json">${t("Machine-readable case data (JSON) →", "出典区分付きの事例データ (JSON) →")}</a>
         </article>
       </div>`;
@@ -523,7 +534,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         `### ${t(`Stage 1 hardening (${latest.date})`, `Stage 1 改善 (${latest.date})`)}\n\n${stage1Meta}\n\n${stage1Check.md}\n\n${stage1Verify.md}\n\n${stage1Note}\n\n${pre(stage1Cmd).md}\n\n[${t("Stage 1 ledger", "Stage 1 記録")}](${latest.evidence})`,
         `### ${t(`First pilot (${earlier.date})`, `初回パイロット (${earlier.date})`)}\n\n${pilotMeta}\n\n${pilotCheck.md}\n\n${pilotNote}\n\n${pilotVerify.md}\n\n${pre(pilotCmd).md}\n\n[${t("Original case study in kiku", "初回検証の詳細記録")}](${earlier.evidence})`,
       ].join("\n\n");
-      const coexistenceMd = `${coexistNote1}\n\n${coexistNote2}\n\n${provenanceNote}\n\n[${t("Machine-readable case data (JSON)", "出典区分付きの事例データ (JSON)")}](${ORIGIN}/data/case-sakimyto-com.json)`;
+      const coexistenceMd = `${coexistNote1}\n\n${coexistNote2}\n\n${provenanceNote1}\n\n${provenanceNote2}\n\n[${t("Machine-readable case data (JSON)", "出典区分付きの事例データ (JSON)")}](${ORIGIN}/data/case-sakimyto-com.json)`;
       return {
         title, description, eyebrow, heroHtml,
         lead: custom(kpiHtml, kpis.map(([k, v, d]) => `- **${v}** · ${k} · ${d}`).join("\n")),
@@ -650,9 +661,9 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const kpiHtml = `<section class="kpi-strip" aria-label="${t("Self-audit summary", "自己検証サマリー")}">${kpis.map(([k, v, d, b]) =>
         `<article class="kpi-tile"><div class="card-head"><span class="mono-meta">${esc(k)}</span>${b}</div><strong class="metric-value">${esc(v)}</strong><span class="muted">${esc(d)}</span></article>`).join("")}</section>`;
       const demoErrorCount = data.demo?.summary.errorCount ?? 7;
-      const verifyArtifactDesc = t(`Machine-readable output from Pass 1 and all ${followupProbes} Light/Dark follow-up probes.`, `1 回目の全 ${indexable.length} ページ検査と、2 回目の明暗 ${followupProbes} 検査の生 JSON です。`);
-      const auditArtifactDesc = t("Self-contained build audit report generated directly by kiku verify.", "ビルド時に自動出力される、単体 HTML 形式の監査レポートです。");
-      const demoArtifactDesc = t(`Every build verifies that our intentionally broken dialog still triggers clipping, contrast, and focus-trap failures (${demoErrorCount} errors).`, `毎ビルドで壊れたデモが確実にエラー検出されることも同時に検証しています（${demoErrorCount} 件検出）。`);
+      const verifyArtifactDesc = t(`Pass 1 across all ${indexable.length} routes plus ${followupProbes} Light/Dark follow-up probes in JSON.`, `全 ${indexable.length} ページの 1 回目検査と明暗 ${followupProbes} 検査の全結果を収録した生 JSON。`);
+      const auditArtifactDesc = t("Self-contained build audit report generated directly by kiku verify in HTML.", "ビルド時に kiku verify が直接出力する、単体 HTML 形式の監査レポート。");
+      const demoArtifactDesc = t(`Proves the broken dialog still triggers clipping, contrast, and focus-trap failures (${demoErrorCount} errors).`, `壊れたデモで見切れ・配色・フォーカストラップの ${demoErrorCount} 件を検出する陰性対照 JSON。`);
       const artifacts = `<div class="card-grid-3">
         <article class="feature-card">
           <div class="card-head"><h3>${t("Raw Oracle JSON", "全検査結果の生 JSON")}</h3>${badge("verify.json", "success")}</div>
@@ -660,12 +671,12 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           <a class="k-nav-link card-foot" href="/report/verify.json">${t("Open /report/verify.json →", "/report/verify.json を開く →")}</a>
         </article>
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Standalone Audit HTML", "単体で読める監査 HTML")}</h3>${badge("audit.html", "info")}</div>
+          <div class="card-head"><h3>${t("Audit HTML", "監査レポート HTML")}</h3>${badge("audit.html", "info")}</div>
           <p class="muted">${esc(auditArtifactDesc)}</p>
           <a class="k-nav-link card-foot" href="/report/audit.html">${t("Open /report/audit.html →", "/report/audit.html を開く →")}</a>
         </article>
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Negative control (Broken Demo)", "意図的に壊したデモ（陰性対照）")}</h3>${badge(`${demoErrorCount} ERRORS`, "danger")}</div>
+          <div class="card-head"><h3>${t("Negative control", "陰性対照デモ")}</h3>${badge(`${demoErrorCount} ERRORS`, "danger")}</div>
           <p class="muted">${esc(demoArtifactDesc)}</p>
           <a class="k-nav-link card-foot" href="/report/demo.json">${t("Open /report/demo.json →", "/report/demo.json を開く →")}</a>
         </article>
