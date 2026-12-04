@@ -128,7 +128,7 @@ try {
   assert.deepEqual(ping, {});
   assert.deepEqual(tools.tools.map(x => x.name).sort(), [
     "kiku_audit", "kiku_check", "kiku_find_component", "kiku_generate_palette",
-    "kiku_inspect_violation", "kiku_probe_widget", "kiku_verify",
+    "kiku_inspect_violation", "kiku_probe_widget", "kiku_propose_fix", "kiku_verify",
   ]);
   assert.deepEqual(resources.resources.map(x => x.uri).sort(), [
     "kiku://components", "kiku://contract/compact", "kiku://contract/matrix", "kiku://contract/rules",

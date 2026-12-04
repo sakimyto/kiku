@@ -1,4 +1,5 @@
 import type { ComponentEntry } from "../design-system/patterns.ts";
+import { formatComponentCode, type ComponentCodeFormat } from "../src/catalog-format.ts";
 import { encodeShareState } from "./studio-engine.ts";
 import { bindCopy, codeBlock, el, lang, t } from "./service-ui.ts";
 
@@ -39,6 +40,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let openSeq = 0;
   let previewTheme: "light" | "dark" =
     document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  let codeFormat: ComponentCodeFormat = "html";
   let activeEntry: ComponentEntry | null = null;
 
   function loadCatalog() {
@@ -82,20 +84,28 @@ document.addEventListener("DOMContentLoaded", () => {
     return dlg;
   }
 
-  function buildAiPrompt(entry: ComponentEntry) {
+  function formattedCode(entry: ComponentEntry, format: ComponentCodeFormat) {
+    return formatComponentCode(
+      { id: entry.id, name: entry.name, layer: entry.layer, html: entry.snippet },
+      format,
+    );
+  }
+
+  function buildAiPrompt(entry: ComponentEntry, format: ComponentCodeFormat) {
     const desc = lang === "ja" ? entry.descriptionJa : entry.descriptionEn;
     return [
       t(
-        `Use Kiku's verified "${entry.name}" component (${entry.layer}, ${entry.ariaPattern}).`,
-        `Kiku の検証済み「${entry.name}」コンポーネント（${entry.layer} / ${entry.ariaPattern}）を使ってください。`,
+        `Use Kiku's verified "${entry.name}" component (${entry.layer}, ${entry.ariaPattern}, ${format.toUpperCase()}).`,
+        `Kiku の検証済み「${entry.name}」コンポーネント（${entry.layer} / ${entry.ariaPattern} / ${format.toUpperCase()}）を使ってください。`,
       ),
       t(
-        `MCP lookup: kiku_find_component({ id: "${entry.id}" })`,
-        `MCP 参照: kiku_find_component({ id: "${entry.id}" })`,
+        `MCP lookup: kiku_find_component({ id: "${entry.id}", format: "${format}" })`,
+        `MCP 参照: kiku_find_component({ id: "${entry.id}", format: "${format}" })`,
       ),
+      `CLI: npx @sakimyto/kiku add ${entry.id} --format ${format}`,
       desc,
       "",
-      entry.snippet,
+      formattedCode(entry, format),
     ].join("\n");
   }
 
@@ -157,15 +167,56 @@ document.addEventListener("DOMContentLoaded", () => {
       classRow.append(el("code", `.${cls}`));
     }
 
-    const codePre = codeBlock(entry.snippet);
+    const formatBar = el("div", "", "tool-row");
+    formatBar.setAttribute("role", "group");
+    formatBar.setAttribute("aria-label", t("Code format", "コード形式"));
+    const formats: readonly (readonly [ComponentCodeFormat, string])[] = [
+      ["html", "HTML"],
+      ["react", "React (TSX)"],
+      ["vue", "Vue"],
+    ];
+    const formatBtns = new Map<ComponentCodeFormat, HTMLButtonElement>();
+    const cliCommand = el("code", `npx @sakimyto/kiku add ${entry.id} --format ${codeFormat}`, "mono-meta");
+    const codePre = codeBlock(formattedCode(entry, codeFormat));
+    const copyLabelFor = (fmt: ComponentCodeFormat) =>
+      fmt === "react"
+        ? t("Copy TSX", "TSX をコピー")
+        : fmt === "vue"
+          ? t("Copy Vue", "Vue をコピー")
+          : t("Copy HTML", "HTML をコピー");
 
     const copyHtmlBtn = el(
       "button",
-      t("Copy HTML", "HTML をコピー"),
+      copyLabelFor(codeFormat),
       "k-button k-button--variant-primary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed",
     );
     copyHtmlBtn.type = "button";
-    bindCopy(copyHtmlBtn, () => entry.snippet);
+    bindCopy(copyHtmlBtn, () => formattedCode(entry, codeFormat));
+
+    for (const [fmt, labelText] of formats) {
+      const btn = el(
+        "button",
+        labelText,
+        "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+      );
+      btn.type = "button";
+      btn.dataset.codeFormat = fmt;
+      btn.setAttribute("aria-pressed", String(codeFormat === fmt));
+      btn.onclick = () => {
+        codeFormat = fmt;
+        for (const [otherFmt, otherBtn] of formatBtns) {
+          otherBtn.setAttribute("aria-pressed", String(otherFmt === fmt));
+        }
+        codePre.textContent = formattedCode(entry, fmt);
+        cliCommand.textContent = `npx @sakimyto/kiku add ${entry.id} --format ${fmt}`;
+        const nextLabel = copyLabelFor(fmt);
+        copyHtmlBtn.textContent = nextLabel;
+        copyHtmlBtn.dataset.label = nextLabel;
+      };
+      formatBtns.set(fmt, btn);
+      formatBar.append(btn);
+    }
+    formatBar.append(cliCommand);
 
     const copyPromptBtn = el(
       "button",
@@ -173,7 +224,7 @@ document.addEventListener("DOMContentLoaded", () => {
       "k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed",
     );
     copyPromptBtn.type = "button";
-    bindCopy(copyPromptBtn, () => buildAiPrompt(entry));
+    bindCopy(copyPromptBtn, () => buildAiPrompt(entry, codeFormat));
 
     const actions = el("div", "", "tool-row");
     actions.append(copyHtmlBtn, copyPromptBtn);
@@ -191,7 +242,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const body = el("div", "", "stack");
     body.append(head, desc, frame);
     if (classes.length) body.append(classRow);
-    body.append(codePre, actions);
+    body.append(formatBar, codePre, actions);
     dlg.replaceChildren(body);
     if (!dlg.open) dlg.showModal();
     closeBtn.focus();

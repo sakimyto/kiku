@@ -13,6 +13,14 @@ import { generateAiRules, writeAiRulesFiles, type AiRulesTarget } from "./ai-rul
 import { analyzeProject, formatAnalyzePretty } from "./analyze.ts";
 import { applyStaticFixes } from "./autofix.ts";
 import { generateStandaloneBundle } from "./bundle.ts";
+import {
+  componentFileName,
+  formatComponentCode,
+  getCatalogComponentById,
+  getCatalogComponents,
+  getCatalogSummary,
+  type ComponentCodeFormat,
+} from "./catalog.ts";
 import { analyzeNativeReadiness, emitContractCss, transformSource } from "./compiler.ts";
 import { formatCompactContract, parseContractBoundary } from "./contract.ts";
 import { diffContracts, formatContractDiffPretty, loadContractFromPath } from "./contract-diff.ts";
@@ -100,6 +108,7 @@ const aiTargets = ["agents", "claude", "cursor", "copilot"] as const;
 const commands: Readonly<Record<string, CommandFlags>> = {
   version: {}, "-v": {}, "--version": {}, "-h": {}, "--help": {},
   init: { preset: ["minimal", "editorial", "industrial"], brand: value, "high-contrast": bool, mcp: bool, ci: bool, force: bool, ai: [...aiTargets, "all"] },
+  add: { format: ["html", "react", "vue"], out: value, list: bool, "dry-run": bool, force: bool, layer: ["zero-js", "js-extension"], category: value },
   palette: { brand: value, name: value, "high-contrast": bool, out: value,
     format: ["summary", "contract-json", "contract-ts", "design-md", "dtcg", "css", "css-vars", "figma-variables", "tailwind-v4", "ts"] },
   fmt: { check: bool, write: bool },
@@ -242,6 +251,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "",
         "Commands:",
         "  kiku init [dir] [--preset minimal|editorial|industrial]  Scaffold a project contract",
+        "  kiku add <id...> [--format html|react|vue] [--out dir] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif]  Check source",
         "  kiku verify <url> [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--report-html path]  Probe live UI states",
         "  kiku audit [target] --url <url> [--include-tests] [--browser chromium|firefox|webkit] [--allow-redirects] [--format json|pretty|sarif] [--report-html path]  Run static and live checks together",
@@ -343,6 +353,64 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           2
         )
       );
+      return 0;
+    }
+
+    if (cmd === "add") {
+      const formatArg = (getFlag(rest, "--format") ?? "react") as ComponentCodeFormat;
+      const listMode = hasFlag(rest, "--list") || positionals.length === 0;
+      const layerArg = getFlag(rest, "--layer") as "zero-js" | "js-extension" | undefined;
+      const categoryArg = getFlag(rest, "--category");
+      if (listMode) {
+        const components = getCatalogComponents({ layer: layerArg, category: categoryArg });
+        const summary = getCatalogSummary();
+        console.log(
+          JSON.stringify(
+            {
+              total: summary.total,
+              matched: components.length,
+              categories: summary.categories,
+              components: components.map(({ id, name, layer, category, summary: desc }) => ({
+                id,
+                name,
+                layer,
+                category,
+                summary: desc,
+              })),
+            },
+            null,
+            2,
+          ),
+        );
+        return 0;
+      }
+
+      const outDir = resolve(cwd, getFlag(rest, "--out") ?? "src/components/kiku");
+      const dryRun = hasFlag(rest, "--dry-run");
+      const force = hasFlag(rest, "--force");
+      const uniqueIds = [...new Set(positionals)];
+      const unknown = uniqueIds.filter((id) => !getCatalogComponentById(id));
+      if (unknown.length > 0) {
+        console.error(`Unknown component id(s): ${unknown.join(", ")}. Run \`kiku add --list\` to see all 100 IDs.`);
+        return 2;
+      }
+
+      const files: { id: string; path: string; status: "written" | "dry-run" | "skipped"; layer: string }[] = [];
+      for (const id of uniqueIds) {
+        const entry = getCatalogComponentById(id)!;
+        const filePath = join(outDir, componentFileName(entry.id, formatArg));
+        const code = formatComponentCode(entry, formatArg);
+        if (existsSync(filePath) && !force) {
+          files.push({ id: entry.id, path: filePath, status: "skipped", layer: entry.layer });
+          continue;
+        }
+        if (!dryRun) {
+          mkdirSync(dirname(filePath), { recursive: true });
+          writeFileSync(filePath, code, "utf8");
+        }
+        files.push({ id: entry.id, path: filePath, status: dryRun ? "dry-run" : "written", layer: entry.layer });
+      }
+      console.log(JSON.stringify({ format: formatArg, outDir, dryRun, files }, null, 2));
       return 0;
     }
 

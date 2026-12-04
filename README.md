@@ -72,13 +72,14 @@ After the `v0.1.0` tag and matching npm package are published, add this step aft
 | Command | What it does |
 | --- | --- |
 | `init` | Scaffold a contract, with optional `--ci`, `--mcp` (writes `.mcp.json`), and `--ai` rules. |
+| `add` | Scaffold any of the 100 zero-dependency verified components into your project (`--format html\|react\|vue`, `--out`, `--list`, `--dry-run`, `--force`). |
 | `check` | Check source and write the handoff manifest. Use `--include-tests` to scan tests too. |
 | `verify` | Probe a running page or route list (`--browser chromium\|firefox\|webkit`, `--allow-redirects`). Fails on HTTP 4xx/5xx main documents. |
 | `audit` | Combine static findings with a live verification report (`--browser`, `--format`, `--allow-redirects`, `--include-tests`). |
 | `compile` | Emit contract CSS. Use `--out` to save it, `--scope` to isolate it, `--backend kiku-native --audit [--strict]` to audit CLI-extracted candidate coverage and unresolved dynamic paths without writing files, or `--compare-css <baseline.css> --compare-url <url>` (with optional `--browser`, `--allow-redirects`, and `--compare-report-html`) to diff computed styles including `::before`/`::after`. |
 | `typegen` | Generate TypeScript contract declarations. |
 | `context` | Print contract context for people and coding agents. |
-| `mcp` | Serve 7 MCP tools (`kiku_check`, `kiku_verify`, `kiku_audit`, `kiku_probe_widget`, `kiku_inspect_violation`, `kiku_find_component`, `kiku_generate_palette`), contract resources, and the offline 100-component catalog (`kiku://components`) over JSON-RPC stdio. |
+| `mcp` | Serve 8 MCP tools (`kiku_check`, `kiku_verify`, `kiku_audit`, `kiku_propose_fix`, `kiku_probe_widget`, `kiku_inspect_violation`, `kiku_find_component`, `kiku_generate_palette`), contract resources, and the offline 100-component catalog (`kiku://components`) over JSON-RPC stdio. |
 | `doctor` | Check the environment and contract. |
 | `version` | Print the installed version. |
 

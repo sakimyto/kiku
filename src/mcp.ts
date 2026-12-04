@@ -1,13 +1,15 @@
-import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { resolveProjectSources } from "./project-sources.ts";
 import { runStaticCheck } from "./static-check.ts";
 import { generateAiRules } from "./ai-rules.ts";
 import {
+  formatComponentCode,
   getCatalogComponentById,
   getCatalogComponents,
   getCatalogSummary,
   type CatalogComponent,
+  type ComponentCodeFormat,
 } from "./catalog.ts";
 import { parseCssColor } from "./color.ts";
 import { formatCompactContract, parseContractBoundary, getContractDependencies } from "./contract.ts";
@@ -15,6 +17,7 @@ import { auditContractMatrix } from "./doctor.ts";
 import { exportDtcgTokens } from "./dtcg.ts";
 import { KikuOracleEngine } from "./oracle.ts";
 import { generateAccessiblePalette, rgbaToHex } from "./palette.ts";
+import { parseSourceHint, proposeRuntimeFixFromText } from "./propose-fix.ts";
 import type { CompiledContract } from "./types.ts";
 import { KIKU_VERSION } from "./version.ts";
 
@@ -116,7 +119,7 @@ export const KIKU_MCP_TOOLS = [
   {
     name: "kiku_find_component",
     description:
-      "Search or inspect the 100 verified zero-Tailwind Kiku Reference UI components (65 Zero-JS + 35 opt-in JS) and return verified HTML, classes, and WAI-ARIA metadata.",
+      "Search or inspect the 100 verified zero-Tailwind Kiku Reference UI components (65 Zero-JS + 35 opt-in JS) and return verified HTML, React TSX, or Vue SFC code plus classes and WAI-ARIA metadata.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -125,6 +128,7 @@ export const KIKU_MCP_TOOLS = [
         query: { type: "string" },
         layer: { type: "string", enum: ["zero-js", "js-extension"] },
         category: { type: "string" },
+        format: { type: "string", enum: ["html", "react", "vue"] },
         limit: { type: "number" },
         includeHtml: { type: "boolean" },
       },
@@ -144,6 +148,22 @@ export const KIKU_MCP_TOOLS = [
         includeHighContrast: { type: "boolean" },
       },
       required: ["brand"],
+    },
+  },
+  {
+    name: "kiku_propose_fix",
+    description:
+      "Generate a deterministic unified diff patch (and optionally apply it inside the workspace) for a cached runtime Oracle violationId using its sourceHint or explicit filePath/line.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        violationId: { type: "string" },
+        filePath: { type: "string" },
+        line: { type: "number" },
+        apply: { type: "boolean" },
+      },
+      required: ["violationId"],
     },
   },
 ] as const;
@@ -601,11 +621,16 @@ export async function handleMcpRequest(
       }
 
       if (name === "kiku_find_component") {
+        const format = (args.format as ComponentCodeFormat | undefined) ?? "html";
         if (args.id !== undefined) {
           const componentId = requiredString(args.id, "id").trim();
           const component = getCatalogComponentById(componentId);
           if (!component) throw new Error(`Unknown component id: ${componentId}`);
-          return toolResult(id, { total: 1, component });
+          return toolResult(id, {
+            total: 1,
+            format,
+            component: { ...component, code: formatComponentCode(component, format) },
+          });
         }
         const limitRaw = args.limit === undefined ? 10 : (args.limit as number);
         if (typeof limitRaw !== "number" || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 100) {
@@ -623,8 +648,11 @@ export async function handleMcpRequest(
           catalogTotal: summary.total,
           matchedTotal: matched.length,
           returned: sliced.length,
+          format,
           categories: summary.categories,
-          components: includeHtml ? sliced : sliced.map(({ html: _html, ...entry }) => entry),
+          components: includeHtml
+            ? sliced.map((entry) => ({ ...entry, code: formatComponentCode(entry, format) }))
+            : sliced.map(({ html: _html, ...entry }) => entry),
         });
       }
 
@@ -660,6 +688,61 @@ export async function handleMcpRequest(
             dtcgJson: JSON.stringify(dtcg, null, 2),
           },
         });
+      }
+
+      if (name === "kiku_propose_fix") {
+        const violationId = requiredString(args.violationId, "violationId");
+        const violation = engine.getCachedViolation(violationId);
+        if (!violation) throw new Error(`Unknown violationId: ${violationId}`);
+        const parsedHint = parseSourceHint(violation.target.sourceHint);
+        const explicitFile = args.filePath !== undefined;
+        const rawFile = explicitFile ? requiredString(args.filePath, "filePath") : parsedHint?.file ?? null;
+        // Only inherit sourceHint.line when using sourceHint's own file (never mix a caller filePath with another file's line).
+        const lineArg = args.line !== undefined ? (args.line as number) : explicitFile ? null : parsedHint?.line ?? null;
+        if (lineArg !== null && (!Number.isInteger(lineArg) || lineArg < 1)) {
+          throw new Error("line must be a positive integer");
+        }
+        let resolvedFile: string | null = null;
+        let displayFile: string | null = null;
+        let sourceText: string | null = null;
+        if (rawFile !== null) {
+          if (explicitFile) {
+            resolvedFile = workspacePath(rawFile);
+            const stat = statSync(resolvedFile, { throwIfNoEntry: false });
+            if (!stat?.isFile()) throw new Error(`Target is not an existing file: ${rawFile}`);
+            displayFile = relative(process.cwd(), resolvedFile) || rawFile;
+            sourceText = readFileSync(resolvedFile, "utf8");
+          } else {
+            try {
+              // Auto-resolved sourceHint from a webpage is restricted to UI source extensions (never dotfiles like .env).
+              if (/\.(?:[cm]?[jt]sx?|html?|vue|svelte|astro|mdx?)$/i.test(rawFile)) {
+                const candidate = workspacePath(rawFile);
+                const stat = statSync(candidate, { throwIfNoEntry: false });
+                if (stat?.isFile()) {
+                  resolvedFile = candidate;
+                  displayFile = relative(process.cwd(), candidate) || rawFile;
+                  sourceText = readFileSync(candidate, "utf8");
+                }
+              }
+            } catch {
+              // Unresolvable runtime sourceHint falls back safely to manual guidance instead of throwing.
+            }
+          }
+        }
+        const { proposal, updatedSource } = proposeRuntimeFixFromText({
+          violation,
+          filePath: displayFile,
+          line: resolvedFile ? lineArg : null,
+          sourceText,
+        });
+        let applied = false;
+        if (args.apply === true && proposal.patchAvailable && updatedSource !== null && resolvedFile !== null) {
+          // Re-verify canonical workspace containment right before writing.
+          const safeTarget = workspacePath(resolvedFile);
+          writeFileSync(safeTarget, updatedSource, "utf8");
+          applied = true;
+        }
+        return toolResult(id, { ...proposal, applied });
       }
 
       const violationId = requiredString(args.violationId, "violationId");
