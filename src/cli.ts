@@ -202,7 +202,7 @@ function parseOutputFormat(args: readonly string[]): OutputFormat {
 }
 
 function collectSourceFiles(target: string, options: { excludeTests?: boolean } = {}): string[] {
-  return collectSources([target], { includeDist: true, allowAnyRootFile: true, ...options });
+  return collectSources([target], { allowAnyRootFile: true, ...options });
 }
 
 function findContractFile(args: readonly string[], cwd: string): string | undefined {

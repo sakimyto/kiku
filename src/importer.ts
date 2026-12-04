@@ -884,6 +884,7 @@ export async function importDesignTokens(
   let borders: Record<string, Record<string, string>> = {};
   let layers: readonly string[] = [];
   let motionDurationsMs: Record<string, number> = {};
+  let motionEasings: Record<string, readonly [number, number, number, number]> = {};
   let dtcgSpacing: Record<string, number> = {};
   let dtcgRadius: Record<string, number> = {};
   let detectedStrategy: ThemeSwitchStrategy = "data-theme";
@@ -919,6 +920,7 @@ export async function importDesignTokens(
     dtcgSpacing = parsed.spacing;
     dtcgRadius = parsed.radius;
     motionDurationsMs = parsed.motionDurationsMs;
+    motionEasings = parsed.motionEasings;
   } else {
     const parsed = parseCssCustomProperties(rawContent);
     surfaces = parsed.surfaces;
@@ -938,15 +940,17 @@ export async function importDesignTokens(
     { durationMs: number; easing: [number, number, number, number]; properties: ["opacity", "transform"] }
   > = {};
   for (const [k, durationMs] of Object.entries(motionDurationsMs)) {
+    if (!k || k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    const easing = Object.hasOwn(motionEasings, k) ? motionEasings[k] : undefined;
     motionTokens[k] = {
       durationMs,
-      easing: [0.2, 0, 0, 1],
+      easing: easing ? [easing[0], easing[1], easing[2], easing[3]] : [0.2, 0, 0, 1],
       properties: ["opacity", "transform"],
     };
   }
 
   const contractInput: ContractInput = {
-    $schema: "https://kiku-ui.dev/schemas/kiku.contract.schema.json",
+    $schema: "https://kiku.dev/schemas/kiku.contract.schema.json",
     ...(detectedDefaultTheme === "dark" ? { defaultTheme: "dark" as const } : {}),
     themeSwitchStrategy: detectedStrategy,
     ...(layers.length > 0 ? { layers } : {}),

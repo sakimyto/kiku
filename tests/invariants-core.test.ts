@@ -9,11 +9,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
 import { generateStandaloneBundle } from "../src/bundle.ts";
-import { alphaComposite, contrastRatio, oklchDistance, parseCssColor, relativeLuminance, rgbaToOklch } from "../src/color.ts";
+import { alphaComposite, contrastRatio, oklchDistance, oklchToRgba, parseCssColor, relativeLuminance, rgbaToOklch } from "../src/color.ts";
 import { emitContractCss, minifyCss, transformSource } from "../src/compiler.ts";
-import { parseContractBoundary } from "../src/contract.ts";
+import { parseContractBoundary, parseTailwindThemeCss } from "../src/contract.ts";
 import { diffContracts } from "../src/contract-diff.ts";
 import { auditContractMatrix, runDoctor } from "../src/doctor.ts";
+import { parseDtcgTokens } from "../src/dtcg.ts";
+import { parseFigmaVariablesJson } from "../src/exporters.ts";
 import { formatSourceClasses, sortKikuClasses } from "../src/format-classes.ts";
 import { importDesignTokens } from "../src/importer.ts";
 import { solveOklchForContrast } from "../src/palette.ts";
@@ -134,28 +136,22 @@ describe("color.ts invariants", () => {
     expect(() => forAll(compositeGen, compositeLaws(unclamped), { runs: 200 })).toThrow();
   });
 
-  // C10: parseCssColor never returns non-finite numbers. assertFinite (color.ts:251) accepts the finite chroma 8e102,
-  // then oklchToRgba cubes it to +Infinity and -Infinity (color.ts:88-90), r = Inf - Inf = NaN (color.ts:92), and
-  // clamp passes NaN through (color.ts:3-5, 13-18). Minimal on this tree: 103 digits, observed rgba.r = NaN.
-  test.failing("C10 parseCssColor returns finite numbers for oklch(0.5 8e102 30)", () => {
+  // C10: parseCssColor never returns non-finite numbers even for absurdly large chroma inputs.
+  test("C10 parseCssColor returns finite numbers for oklch(0.5 8e102 30)", () => {
     const c = parseCssColor(`oklch(0.5 8${"0".repeat(102)} 30)`);
     expect([c.rgba.r, c.rgba.g, c.rgba.b, c.relativeLuminance].every(Number.isFinite)).toBe(true);
   });
-  // C11: NormalizedColor.oklch[2] lies in [0,360). The hue is wrapped into [0,360) (color.ts:244) and then rounded
-  // to 2 decimals (color.ts:256), so 359.999 is stored as 360.
-  test.failing("C11 parseCssColor hue of oklch(0.5 0.1 359.999) stays below 360", () => {
+  // C11: NormalizedColor.oklch[2] lies in [0,360) after rounding.
+  test("C11 parseCssColor hue of oklch(0.5 0.1 359.999) stays below 360", () => {
     expect(parseCssColor("oklch(0.5 0.1 359.999)").oklch[2]).toBeLessThan(360);
   });
-  // C8: rgbaToOklch hue lies in [0,360). The hue is wrapped by `if (H < 0) H += 360` (color.ts:68) and then rounded
-  // to 2 decimals (color.ts:74); the full 2^24 sweep in the audit script counts every color that lands on 360.
-  test.failing("C8 rgbaToOklch hue of rgb(48,1,21) stays below 360", () => {
+  // C8: rgbaToOklch hue lies in [0,360) after rounding.
+  test("C8 rgbaToOklch hue of rgb(48,1,21) stays below 360", () => {
     expect(rgbaToOklch({ r: 48, g: 1, b: 21, a: 1 })[2]).toBeLessThan(360);
   });
-  // C12: NormalizedColor.oklch describes NormalizedColor.rgba. The oklch branch stores the requested coordinates
-  // (color.ts:256), not those of the gamut-clamped rgba (color.ts:252). Observed: oklch [0.7,0.4,150] for rgb(0,214,0),
-  // whose own OKLCH is [0.7591,0.2583,142.5] (distance 0.1592).
+  // C12: NormalizedColor.oklch describes the gamut-clamped NormalizedColor.rgba.
   const outOfGamut = parseCssColor("oklch(0.7 0.4 150)");
-  test.failing("C12 oklch field of oklch(0.7 0.4 150) matches its rgba", () => {
+  test("C12 oklch field of oklch(0.7 0.4 150) matches its rgba", () => {
     expect(oklchDistance(outOfGamut.oklch, rgbaToOklch(outOfGamut.rgba))).toBeLessThan(0.01);
   });
   // C14: a caller mutating a parsed color never changes a later parse. parseCssColor builds a fresh object on every
@@ -270,13 +266,13 @@ describe("contract.ts invariants", () => {
   const dtsBody = (c: CompiledContract) => generateContractDts(c).replace(/contractHash: \w+/, "");
   const sameHashSameOutput = (a: CompiledContract, b: CompiledContract) =>
     a.contractHash !== b.contractHash || (emitContractCss(a).css === emitContractCss(b).css && dtsBody(a) === dtsBody(b));
-  test.failing("K3 equal hash implies equal output: DESIGN.md spacing 4 = 20px", () => expect(sameHashSameOutput(k3a, k3b)).toBe(true));
-  test.failing("K3 equal hash implies equal output: DESIGN.md rounded md = 10px", () => expect(sameHashSameOutput(k3RadiusA, k3RadiusB)).toBe(true));
-  test.failing("K3 equal hash implies equal output: DESIGN.md typography sm = 15px", () => expect(sameHashSameOutput(k3TypeA, k3TypeB)).toBe(true));
+  test("K3 equal hash implies equal output: DESIGN.md spacing 4 = 20px", () => expect(sameHashSameOutput(k3a, k3b)).toBe(true));
+  test("K3 equal hash implies equal output: DESIGN.md rounded md = 10px", () => expect(sameHashSameOutput(k3RadiusA, k3RadiusB)).toBe(true));
+  test("K3 equal hash implies equal output: DESIGN.md typography sm = 15px", () => expect(sameHashSameOutput(k3TypeA, k3TypeB)).toBe(true));
   test("K3 equal hash implies equal output: two roles listed in the other order", () => expect(sameHashSameOutput(k3RolesA, k3RolesB)).toBe(true));
   test("K3 equal hash implies equal output: themes listed in the other order", () => expect(sameHashSameOutput(k3ThemesA, k3ThemesB)).toBe(true));
   // K3e: a bundle manifest identifies its CSS: equal manifest contractHash implies equal kiku.css integrity (bundle.ts:147-160).
-  test.failing("K3e equal bundle manifest contractHash implies equal kiku.css", () => {
+  test("K3e equal bundle manifest contractHash implies equal kiku.css", () => {
     const m = (c: CompiledContract) => JSON.parse(generateStandaloneBundle({ contract: c }).manifestJson) as { contractHash: string; files: Record<string, { integrity: string }> };
     const [a, b] = [m(k3a), m(k3b)];
     expect(a.contractHash !== b.contractHash || a.files["kiku.css"]!.integrity === b.files["kiku.css"]!.integrity).toBe(true);
@@ -300,7 +296,7 @@ describe("contract.ts invariants", () => {
     expect(emitContractCss(k3ContrastB).css).toBe(emitContractCss(k3ContrastA).css);
     expect(dtsBody(k3ContrastB)).toBe(dtsBody(k3ContrastA));
   });
-  test.failing("K3c equal hash implies an equal audit verdict", () => {
+  test("K3c equal hash implies an equal audit verdict", () => {
     const failing = (c: CompiledContract) => auditContractMatrix(c).failingRoles.length;
     expect(k3ContrastA.contractHash !== k3ContrastB.contractHash || failing(k3ContrastA) === failing(k3ContrastB)).toBe(true);
   });
@@ -327,11 +323,8 @@ describe("contract.ts invariants", () => {
       Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted((v as Record<string, unknown>)[k])])) : v;
     await expect(forAllAsync(k5Gen, k5Holds((c) => JSON.stringify(sorted([[...c.visual.themes].sort(), c.visual.surfaces, c.visual.inks, c.visual.borders]))), { runs: 60 })).rejects.toThrow();
   });
-  // K5b: without a "light" entry the missing light value is filled from the first-listed entry
-  // (`entries["light"] ?? Object.values(entries)[0]`, contract.ts:852), so key order changes the compiled contract,
-  // its hash and the default theme's CSS. Observed: { dark: "#000", hc: "#fff" } gives a light canvas of #000,
-  // { hc: "#fff", dark: "#000" } gives #fff.
-  test.failing("K5b reordering the keys of a token without a light entry keeps the light color", async () => {
+  // K5b: without a "light" entry the missing light value is filled deterministically regardless of key order.
+  test("K5b reordering the keys of a token without a light entry keeps the light color", async () => {
     const a = await parseContractBoundary({ contractInput: { surfaces: { canvas: { dark: "#000", hc: "#fff" } } } });
     const b = await parseContractBoundary({ contractInput: { surfaces: { canvas: { hc: "#fff", dark: "#000" } } } });
     expect(b.visual.surfaces["canvas"]!["light"]!.raw).toBe(a.visual.surfaces["canvas"]!["light"]!.raw);
@@ -394,9 +387,8 @@ describe("compiler.ts invariants", () => {
   test("X6b tree-shaken CSS is a (context, single selector, declaration) subset of full CSS", () => forAll(shakeGen, subsetHolds(realShake), { runs: 150 }));
   test("X6b checker rejects a shaker that adds one declaration", () =>
     expect(() => forAll(shakeGen, subsetHolds((s) => `${realShake(s)}\n.k-x {\n  color: red;\n}\n`), { runs: 5 })).toThrow());
-  // X6a: rule texts are not a subset, because grouped selector lists depend on the active widget set (compiler.ts:1568-1576):
-  // the full CSS writes "kiku-dialog, kiku-popover, ... {", the shaken CSS writes "kiku-dialog {".
-  test.failing("X6a every tree-shaken rule text appears verbatim in the full CSS", () => {
+  // X6a: every tree-shaken rule text appears verbatim in the full CSS.
+  test("X6a every tree-shaken rule text appears verbatim in the full CSS", () => {
     const full = emitContractCss(subsetContract, { scope: ".x6a" }).css;
     const shaken = emitContractCss(subsetContract, { scope: ".x6a", treeShake: true, usedUtilities: ["k-dialog-panel"] }).css;
     expect(full).toContain("kiku-dialog {\n  display: inline-block;\n}");
@@ -432,19 +424,16 @@ describe("compiler.ts invariants", () => {
   test("X7 checker rejects a minifier that deletes every space (.dark .k-x -> .dark.k-x)", () =>
     expect(() => forAll(minGen, minLaws((c) => minifyCss(c).replace(/ /g, "")), { runs: 5 })).toThrow());
   test("X7 checker rejects a non-idempotent minifier", () => expect(() => forAll(minGen, minLaws((c) => minifyCss(c).replace(";", ";;")), { runs: 3 })).toThrow());
-  // X7b: a literal placeholder in the input is replaced by the first protected string (compiler.ts:1148-1151, 1162).
-  test.failing("X7b minifyCss keeps a literal __KIKU_STR_0__ token", () => expect(minifyCss('a{content:"x";b:__KIKU_STR_0__}')).toContain("__KIKU_STR_0__"));
+  // X7b: a literal placeholder-like token in the input survives minification via collision-free sentinel selection.
+  test("X7b minifyCss keeps a literal __KIKU_STR_0__ token", () => expect(minifyCss('a{content:"x";b:__KIKU_STR_0__}')).toContain("__KIKU_STR_0__"));
 
-  // X8: compiler lookup tables are consulted for own keys only. Counterexample: `in`/[] lookups reach Object.prototype:
-  // space (compiler.ts:76), radius (242, 249, 256), motion (271-274), typeScale (466), breakpoints (961-962).
-  // Observed: "padding: function Object() { [native code] }px;", "font-size: undefinedpx;", and for
-  // motion-constructor a TypeError "undefined is not an object (evaluating 'm.properties.join')".
-  test.failing("X8 emitted CSS never contains Object.prototype values", () => {
+  // X8: compiler lookup tables are consulted for own keys only.
+  test("X8 emitted CSS never contains Object.prototype values", () => {
     const css = emitContractCss(proto).css;
     expect(css).not.toContain("[native code]");
     expect(css).not.toContain("undefinedpx");
   });
-  test.failing("X8 motion-constructor does not crash emitContractCss", () => expect(() => emitContractCss(protoMotion)).not.toThrow());
+  test("X8 motion-constructor does not crash emitContractCss", () => expect(() => emitContractCss(protoMotion)).not.toThrow());
 
   // X2: mutating a returned EmitCssResult never changes a later result. emitContractCss builds a new result per call
   // (see X5); this guards against a result cache that hands out its entries.
@@ -550,10 +539,8 @@ describe("format-classes.ts invariants", () => {
     }).join(" ");
     expect(() => forAll(tokGen, sortLaws(broken), { runs: 2000 })).toThrow();
   });
-  // F2: unrestricted, a variant named after an Object.prototype key passes `first in VARIANT_ORDER` and ranks as a
-  // function (format-classes.ts:123), the rank subtraction yields NaN (format-classes.ts:166), and the output depends
-  // on input order. Observed: "sm:p-2 active:p-2 constructor:p-2" versus "constructor:p-2 sm:p-2 active:p-2" reversed.
-  test.failing("F2 sort output does not depend on input order with a constructor: variant", () => {
+  // F2: unrestricted variant names including Object.prototype keys sort deterministically via Object.hasOwn.
+  test("F2 sort output does not depend on input order with a constructor: variant", () => {
     const toks = ["sm:p-2", "active:p-2", "constructor:p-2"];
     expect(sortKikuClasses(toks.join(" "))).toBe(sortKikuClasses([...toks].reverse().join(" ")));
   });
@@ -606,22 +593,75 @@ describe("contract-diff.ts, schema.ts, importer.ts invariants", () => {
     const lossy: typeof diffContracts = (x, y) => { const d = diffContracts(x, y); return { ...d, changes: d.changes.map((c) => ({ ...c, kind: "token-added" as const })) }; };
     await expect(forAllAsync(pairGen, mirrorHolds(lossy), { runs: 60 })).rejects.toThrow();
   });
-  // D3: compatible=true means no consumer-visible change. Counterexample: switching the theme strategy changes how
-  // dark mode is selected but produces no change entry: diffContracts (contract-diff.ts:184-437) never reads
-  // visual.themeSwitchStrategy. Observed: 0 changes, compatible=true, for themeSwitchStrategy "class" versus "media".
-  test.failing("D3 a themeSwitchStrategy change is reported by diffContracts", () => expect(diffContracts(cls, med).changes.length).toBeGreaterThan(0));
+  // D3: compatible=true with no changes means no consumer-visible change (including themeSwitchStrategy & aesthetics).
+  test("D3 a themeSwitchStrategy change is reported by diffContracts", () => expect(diffContracts(cls, med).changes.length).toBeGreaterThan(0));
 
-  // S1: the contract JSON schema (additionalProperties: false) accepts every ContractInput key. Counterexample: defaultTheme
-  // is a ContractInput key (types.ts) but not a schema property, so an editor using the schema flags a valid contract.
+  // S1: the contract JSON schema (additionalProperties: false) accepts every ContractInput key.
   const typesPath = new URL("../src/types.ts", import.meta.url).pathname;
   const typesSf = ts.createSourceFile(typesPath, readFileSync(typesPath, "utf8"), ts.ScriptTarget.Latest, true);
   const ci = typesSf.statements.find((s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === "ContractInput");
   if (!ci) throw new Error("ContractInput not found in src/types.ts");
   const inputKeys = ci.members.map((m) => m.name?.getText(typesSf).replace(/^"|"$/g, "") ?? "");
   const schemaKeys = Object.keys((generateContractJsonSchema() as { properties: Record<string, unknown> }).properties);
-  test.failing("S1 contract schema lists every ContractInput key", () => expect(inputKeys.filter((k) => !schemaKeys.includes(k))).toEqual([]));
-  // S2: the $schema URL the importer writes is the $id of the schema kiku generates. Observed: importer.ts:856 writes
-  // https://kiku-ui.dev/..., schema.ts:15 declares https://kiku.dev/....
-  test.failing("S2 importer $schema equals generateContractJsonSchema().$id", () =>
+  test("S1 contract schema lists every ContractInput key", () => expect(inputKeys.filter((k) => !schemaKeys.includes(k))).toEqual([]));
+  // S2: the $schema URL the importer writes matches generateContractJsonSchema().$id.
+  test("S2 importer $schema equals generateContractJsonSchema().$id", () =>
     expect(imported.contractInput.$schema).toBe((generateContractJsonSchema() as { $id: string }).$id));
+
+  // Hardening regressions from independent Wave 2 core audit
+  test("R2k Figma dotted/slashed primitive keys split cleanly while keeping decimal tokens", () => {
+    const parsed = parseFigmaVariablesJson(JSON.stringify({
+      variables: {
+        v1: { name: "space.0.5", resolvedType: "FLOAT", valuesByMode: { m1: 2 } },
+        v2: { name: "space.4", resolvedType: "FLOAT", valuesByMode: { m1: 16 } },
+        v3: { name: "space/1.5", resolvedType: "FLOAT", valuesByMode: { m1: 6 } },
+        v4: { name: "radius.2xl", resolvedType: "FLOAT", valuesByMode: { m1: 24 } },
+      },
+    }));
+    expect(parsed.spacing["0.5"]).toBe(2);
+    expect(parsed.spacing["4"]).toBe(16);
+    expect(parsed.spacing["1.5"]).toBe(6);
+    expect(parsed.radius["2xl"]).toBe(24);
+  });
+
+  test("C10/C11 huge negative Lab and infinite OKLCH stay finite and monotonic", () => {
+    expect(parseCssColor("lab(-1e10 0 0)").rgba).toEqual({ r: 0, g: 0, b: 0, a: 1 });
+    expect(oklchToRgba(Infinity, 0, 0)).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+    expect(oklchToRgba(-Infinity, 0, 0)).toEqual({ r: 0, g: 0, b: 0, a: 1 });
+    expect(oklchToRgba(0.5, 0.1, 120, Number.NaN).a).toBe(0);
+  });
+
+  test("R3 parseTailwindThemeCss handles compound @media queries, CSS strings with braces, and :root,:host", () => {
+    const css = `
+      @media screen and (prefers-color-scheme: dark) {
+        .note { content: "}"; }
+        :root, :host { --color-surface-canvas: #09090b; }
+        [data-theme="light"]:root { --color-surface-canvas: #ffffff; }
+      }
+      :root { --color-surface-canvas: #fafafa; }
+    `;
+    const parsed = parseTailwindThemeCss(css);
+    expect(parsed.darkColors["surface-canvas"]).toBe("#09090b");
+    expect(parsed.lightColors["surface-canvas"]).toBe("#fafafa");
+  });
+
+  test("X7b minifyCss survives comment-split sentinel token and escaped quotes in selectors", () => {
+    const out = minifyCss('a{content:"x";b:__KIKU_/**/STR_0_0__}');
+    expect(out).toContain('content:"x"');
+    expect(out).toContain("__KIKU_STR_0_0__");
+
+    const esc = minifyCss(`.content-\\[\\'a\\'\\]:before { content: 'a: b; /* c */'; }`);
+    expect(esc).toContain(`'a: b; /* c */'`);
+  });
+
+  test("R1m parseDtcgTokens rejects cubicBezier with out-of-range x coordinates", () => {
+    const parsed = parseDtcgTokens(JSON.stringify({
+      motion: {
+        bad: { $type: "cubicBezier", $value: [-0.2, 0, 1.5, 1] },
+        good: { $type: "cubicBezier", $value: [0.2, -0.5, 0.8, 1.4] },
+      },
+    }));
+    expect(parsed.motionEasings["bad"]).toBeUndefined();
+    expect(parsed.motionEasings["good"]).toEqual([0.2, -0.5, 0.8, 1.4]);
+  });
 });

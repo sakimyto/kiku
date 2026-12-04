@@ -1,3 +1,5 @@
+import { computeLspLineStarts, offsetToLspLineCol } from "./line-col.ts";
+
 export interface TemplateElementNode {
   readonly tag: string;
   readonly line: number;
@@ -34,46 +36,161 @@ export function isTemplateFile(filePath: string): boolean {
   return /\.(html|htm|astro|svelte|vue)$/i.test(filePath);
 }
 
-function computeLineStarts(text: string): number[] {
-  const starts = [0];
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === "\n") starts.push(i + 1);
-  }
-  return starts;
-}
-
-function offsetToLineCol(lineStarts: readonly number[], offset: number): { line: number; col: number } {
-  let lo = 0;
-  let hi = lineStarts.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (lineStarts[mid]! <= offset) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  const lineIdx = Math.max(0, lo - 1);
-  return {
-    line: lineIdx + 1,
-    col: offset - lineStarts[lineIdx]! + 1,
-  };
-}
-
 function maskPreservingNewlines(text: string): string {
   let out = "";
   for (let i = 0; i < text.length; i++) {
-    out += text[i] === "\n" ? "\n" : " ";
+    const ch = text[i]!;
+    out += ch === "\n" || ch === "\r" ? ch : " ";
   }
   return out;
 }
 
-function preprocessTemplate(sourceText: string, filePath: string): string {
-  let out = sourceText;
-  if (filePath.toLowerCase().endsWith(".astro")) {
-    out = out.replace(/^\s*---[\s\S]*?---/, (m) => maskPreservingNewlines(m));
+function scanBalancedBraces(text: string, start: number): number {
+  const len = text.length;
+  let i = start + 1;
+  let depth = 1;
+  while (i < len && depth > 0) {
+    const c = text[i]!;
+    if (c === '"' || c === "'") {
+      const q = c;
+      i++;
+      while (i < len && text[i] !== q) {
+        if (text[i] === "\\") i += 2;
+        else i++;
+      }
+      if (i < len) i++;
+      continue;
+    }
+    if (c === "`") {
+      i++;
+      while (i < len) {
+        if (text[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (text[i] === "`") {
+          i++;
+          break;
+        }
+        if (text[i] === "$" && text[i + 1] === "{") {
+          i = scanBalancedBraces(text, i + 1);
+          continue;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "/") {
+      i += 2;
+      while (i < len && text[i] !== "\n" && text[i] !== "\r") i++;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      const close = text.indexOf("*/", i + 2);
+      i = close === -1 ? len : close + 2;
+      continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}") depth--;
+    i++;
   }
-  out = out.replace(/<!--[\s\S]*?-->/g, (m) => maskPreservingNewlines(m));
-  out = out.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, (m) =>
-    maskPreservingNewlines(m)
-  );
+  return i;
+}
+
+/**
+ * Find non-markup spans (Astro frontmatter, HTML comments, `<script>`/`<style>` raw-text blocks)
+ * in a single left-to-right pass while respecting quoted tag attributes and avoiding custom elements
+ * like `<style-guide>` or `<script-loader>`.
+ */
+export function findTemplateSkippedSpans(
+  sourceText: string,
+  filePath: string
+): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  const len = sourceText.length;
+  let i = 0;
+
+  if (filePath.toLowerCase().endsWith(".astro")) {
+    const fm = sourceText.match(/^\s*---[\s\S]*?---/);
+    if (fm && fm.index !== undefined) {
+      spans.push({ start: fm.index, end: fm.index + fm[0].length });
+      i = fm.index + fm[0].length;
+    }
+  }
+
+  while (i < len) {
+    if (sourceText.startsWith("<!--", i)) {
+      const close = sourceText.indexOf("-->", i + 4);
+      const end = close === -1 ? len : close + 3;
+      spans.push({ start: i, end });
+      i = end;
+      continue;
+    }
+
+    if (sourceText[i] === "<" && i + 1 < len && /[a-zA-Z]/.test(sourceText[i + 1]!)) {
+      const tagStart = i;
+      let j = i + 1;
+      while (j < len && /[a-zA-Z0-9_.:-]/.test(sourceText[j]!)) j++;
+      const tagName = sourceText.slice(i + 1, j).toLowerCase();
+
+      // Advance to the end of this opening tag, respecting quoted attributes and `{...}` expressions.
+      let selfClosing = false;
+      while (j < len) {
+        const ch = sourceText[j]!;
+        if (ch === '"' || ch === "'") {
+          const q = ch;
+          j++;
+          while (j < len && sourceText[j] !== q) j++;
+          if (j < len) j++;
+          continue;
+        }
+        if (ch === "{") {
+          j = scanBalancedBraces(sourceText, j);
+          continue;
+        }
+        if (ch === "/" && sourceText[j + 1] === ">") {
+          selfClosing = true;
+          j += 2;
+          break;
+        }
+        if (ch === ">") {
+          j++;
+          break;
+        }
+        j++;
+      }
+
+      if ((tagName === "script" || tagName === "style") && !selfClosing) {
+        const closeRe = new RegExp(`<\\/${tagName}\\s*>`, "gi");
+        closeRe.lastIndex = j;
+        const closeMatch = closeRe.exec(sourceText);
+        const end = closeMatch ? closeMatch.index + closeMatch[0].length : len;
+        spans.push({ start: tagStart, end });
+        i = end;
+        continue;
+      }
+
+      i = j;
+      continue;
+    }
+
+    i++;
+  }
+
+  return spans;
+}
+
+function preprocessTemplate(sourceText: string, filePath: string): string {
+  const spans = findTemplateSkippedSpans(sourceText, filePath);
+  if (spans.length === 0) return sourceText;
+  let out = "";
+  let cursor = 0;
+  for (const s of spans) {
+    if (s.start > cursor) out += sourceText.slice(cursor, s.start);
+    out += maskPreservingNewlines(sourceText.slice(s.start, s.end));
+    cursor = s.end;
+  }
+  if (cursor < sourceText.length) out += sourceText.slice(cursor);
   return out;
 }
 
@@ -181,7 +298,7 @@ function parseAttributes(rawAttrs: string): {
 /** Parse `.html`, `.htm`, `.astro`, `.svelte`, and `.vue` templates with accurate 1-based line/col tracking. */
 export function parseTemplateFile(sourceText: string, filePath: string): ParsedTemplateResult {
   const cleaned = preprocessTemplate(sourceText, filePath);
-  const lineStarts = computeLineStarts(cleaned);
+  const lineStarts = computeLspLineStarts(cleaned);
   const roots: TemplateElementNode[] = [];
   const stack: TemplateElementNode[] = [];
   const allUtilitiesSet = new Set<string>();
@@ -209,6 +326,7 @@ export function parseTemplateFile(sourceText: string, filePath: string): ParsedT
     if (isClosing) i++;
 
     const nameStart = i;
+    if (i >= len || !/[a-zA-Z]/.test(cleaned[i]!)) continue;
     while (i < len && /[a-zA-Z0-9_.:-]/.test(cleaned[i]!)) i++;
     const tag = cleaned.slice(nameStart, i);
     if (!tag) continue;
@@ -258,7 +376,7 @@ export function parseTemplateFile(sourceText: string, filePath: string): ParsedT
     for (const cls of classes) allUtilitiesSet.add(cls);
     if (lowerTag.includes("-")) usedElementsSet.add(lowerTag);
 
-    const { line, col } = offsetToLineCol(lineStarts, tagStart);
+    const { line, col } = offsetToLspLineCol(lineStarts, tagStart);
     const node: TemplateElementNode = {
       tag,
       line,

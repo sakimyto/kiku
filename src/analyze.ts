@@ -225,6 +225,7 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
   };
 
   const recordRoleRecipe = (roleName: string) => {
+    if (!Object.hasOwn(contract.roles, roleName)) return;
     usedRolesSet.add(roleName);
     const recipe = contract.roles[roleName];
     if (!recipe) return;
@@ -256,7 +257,7 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
         const hasClasses = node.classes.length > 0;
         const hasRoleClass = node.classes.some((c) => {
           const m = c.match(/^k-([a-zA-Z0-9_-]+)/);
-          return Boolean(m?.[1] && (m[1] in contract.roles || KIKU_CUSTOM_ELEMENTS.has(`kiku-${m[1]}`)));
+          return Boolean(m?.[1] && (Object.hasOwn(contract.roles, m[1]) || KIKU_CUSTOM_ELEMENTS.has(`kiku-${m[1]}`)));
         });
 
         if (hasClasses || isKikuTag) {
@@ -265,7 +266,7 @@ export function analyzeProject(options: AnalyzeProjectOptions): AnalyzeReport {
             kikuRoleElements++;
             if (isKikuTag) {
               const shortRole = lowerTag.slice("kiku-".length);
-              if (shortRole in contract.roles) recordRoleRecipe(shortRole);
+              if (Object.hasOwn(contract.roles, shortRole)) recordRoleRecipe(shortRole);
               if (lowerTag === "kiku-dialog") {
                 usedUtilities.add("layer-backdrop");
                 usedUtilities.add("layer-modal");

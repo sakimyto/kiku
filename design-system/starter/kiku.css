@@ -128,7 +128,10 @@
   background-color: var(--kiku-surface-card);
   color: var(--kiku-ink-primary);
 }
-kiku-popover, kiku-tooltip {
+kiku-popover {
+  display: inline-block;
+}
+kiku-tooltip {
   display: inline-block;
 }
 .k-button {
@@ -268,10 +271,18 @@ kiku-popover, kiku-tooltip {
 }
 
 @layer kiku.state {
-.k-popover-positioner[data-open], .k-tooltip-panel[data-open] {
+.k-popover-positioner[data-open] {
   display: block;
 }
-.k-button:focus-visible, .k-input:focus-visible {
+.k-tooltip-panel[data-open] {
+  display: block;
+}
+.k-button:focus-visible {
+  outline: 2px solid var(--kiku-surface-accent, rgb(29 78 216));
+  outline-offset: 2px;
+  border-radius: var(--kiku-radius-md, 8px);
+}
+.k-input:focus-visible {
   outline: 2px solid var(--kiku-surface-accent, rgb(29 78 216));
   outline-offset: 2px;
   border-radius: var(--kiku-radius-md, 8px);

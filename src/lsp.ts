@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { contrastRatio } from "./color.ts";
+import { splitLspLines } from "./line-col.ts";
 import { resolveProjectSources } from "./project-sources.ts";
 import { canonicalPath } from "./source-walker.ts";
 import { getContractDependencies, parseContractBoundary, readCssWithLocalImports } from "./contract.ts";
@@ -142,7 +143,7 @@ function parseColorAlphaSuffix(raw: string, prefix: string): { key: string; alph
 }
 
 function extractTokenAtPosition(text: string, pos: LspPosition): { token: string; range: LspRange } | null {
-  const lines = text.split("\n");
+  const lines = splitLspLines(text);
   const lineText = lines[pos.line];
   if (lineText === undefined) return null;
   const delim = /[\s"'`<>(){}[\]=,;]/;
@@ -190,10 +191,44 @@ function extractOffendingToken(diag: StaticDiagnostic, lineText: string): string
   return null;
 }
 
-function findTokenColumn(lineText: string, token: string, preferCol: number): number {
-  const after = lineText.indexOf(token, Math.max(0, preferCol));
-  if (after !== -1) return after;
-  return lineText.indexOf(token);
+function findTokenSpan(
+  lineText: string,
+  token: string,
+  preferCol: number
+): { start: number; end: number } | null {
+  const isBoundary = (ch: string | undefined) =>
+    ch === undefined || /[\s"'`{}]/.test(ch);
+  const findWhole = (from: number): number => {
+    let idx = lineText.indexOf(token, Math.max(0, from));
+    while (idx !== -1) {
+      const before = idx > 0 ? lineText[idx - 1] : undefined;
+      const after = idx + token.length < lineText.length ? lineText[idx + token.length] : undefined;
+      if (isBoundary(before) && isBoundary(after)) return idx;
+      idx = lineText.indexOf(token, idx + 1);
+    }
+    return -1;
+  };
+  const wholeAfter = findWhole(preferCol);
+  if (wholeAfter !== -1) return { start: wholeAfter, end: wholeAfter + token.length };
+  const wholeAny = findWhole(0);
+  if (wholeAny !== -1) return { start: wholeAny, end: wholeAny + token.length };
+
+  // Token may be a base class inside a variant-prefixed token (e.g. `hover:z-10`); require `:` before and boundary after.
+  const findVariantPrefixed = (from: number): { start: number; end: number } | null => {
+    let idx = lineText.indexOf(token, Math.max(0, from));
+    while (idx !== -1) {
+      const before = idx > 0 ? lineText[idx - 1] : undefined;
+      const after = idx + token.length < lineText.length ? lineText[idx + token.length] : undefined;
+      if (before === ":" && isBoundary(after)) {
+        let start = idx;
+        while (start > 0 && !isBoundary(lineText[start - 1])) start--;
+        return { start, end: idx + token.length };
+      }
+      idx = lineText.indexOf(token, idx + 1);
+    }
+    return null;
+  };
+  return findVariantPrefixed(preferCol) ?? findVariantPrefixed(0);
 }
 
 function rangesOverlap(a: LspRange, b: LspRange): boolean {
@@ -204,7 +239,7 @@ function rangesOverlap(a: LspRange, b: LspRange): boolean {
 }
 
 function toLspDiagnostic(diag: StaticDiagnostic, text: string): LspDiagnostic {
-  const lines = text.split("\n");
+  const lines = splitLspLines(text);
   const zeroLine = Math.max(0, diag.line - 1);
   const zeroCol = Math.max(0, diag.col - 1);
   const lineText = lines[zeroLine] ?? "";
@@ -213,10 +248,10 @@ function toLspDiagnostic(diag: StaticDiagnostic, text: string): LspDiagnostic {
   let startChar = Math.min(zeroCol, lineText.length);
   let endChar = lineText.length;
   if (offendingToken) {
-    const foundCol = findTokenColumn(lineText, offendingToken, zeroCol);
-    if (foundCol !== -1) {
-      startChar = foundCol;
-      endChar = foundCol + offendingToken.length;
+    const span = findTokenSpan(lineText, offendingToken, zeroCol);
+    if (span) {
+      startChar = span.start;
+      endChar = span.end;
     }
   }
 
@@ -317,7 +352,7 @@ function buildCompletionItems(
   text: string,
   pos: LspPosition
 ): LspCompletionItem[] {
-  const lines = text.split("\n");
+  const lines = splitLspLines(text);
   const line = lines[pos.line] ?? "";
   const before = line.slice(0, Math.max(0, pos.character));
 
@@ -591,7 +626,7 @@ function buildCodeActions(
   requestedRange: LspRange
 ): LspCodeAction[] {
   const actions: LspCodeAction[] = [];
-  const lines = doc.text.split("\n");
+  const lines = splitLspLines(doc.text);
 
   for (const diag of diagnostics) {
     if (!rangesOverlap(diag.range, requestedRange)) continue;
@@ -602,25 +637,33 @@ function buildCodeActions(
     const offending = diag.data?.offendingToken ?? null;
 
     let editRange = diag.range;
+    let spanText = offending;
     if (offending) {
-      const idx = findTokenColumn(lineText, offending, diag.range.start.character);
-      if (idx !== -1) {
+      const span = findTokenSpan(lineText, offending, diag.range.start.character);
+      if (span) {
         editRange = {
-          start: { line: diag.range.start.line, character: idx },
-          end: { line: diag.range.start.line, character: idx + offending.length },
+          start: { line: diag.range.start.line, character: span.start },
+          end: { line: diag.range.start.line, character: span.end },
         };
+        spanText = lineText.slice(span.start, span.end);
       }
     }
+    const variantPrefix =
+      offending && spanText && spanText.endsWith(`:${offending}`)
+        ? spanText.slice(0, spanText.length - offending.length)
+        : "";
 
     replacements.forEach((rep, idx) => {
       const isPrefixEnabler =
         diag.code === "INVALID_CSS_INERT_PROP" && PREFIXED_ENABLER_TOKENS.has(rep.token) && offending;
-      const newText = isPrefixEnabler ? `${rep.token} ${offending}` : rep.token;
+      const replacementToken =
+        variantPrefix && !rep.token.includes(":") ? `${variantPrefix}${rep.token}` : rep.token;
+      const newText = isPrefixEnabler ? `${rep.token} ${spanText ?? offending}` : replacementToken;
       const titleSuffix = rep.ratio !== undefined ? ` (${rep.ratio}:1)` : "";
       actions.push({
         title: isPrefixEnabler
-          ? `kiku: add "${rep.token}" before "${offending}"`
-          : `kiku: replace with "${rep.token}"${titleSuffix}`,
+          ? `kiku: add "${rep.token}" before "${spanText ?? offending}"`
+          : `kiku: replace with "${replacementToken}"${titleSuffix}`,
         kind: "quickfix",
         isPreferred: idx === 0,
         diagnostics: [diag],
@@ -855,7 +898,7 @@ async function dispatchLspMessage(session: KikuLspSession, msg: LspMessage): Pro
     if (!doc) return [{ jsonrpc: "2.0", id, result: [] }];
     const formatted = formatSourceClasses(doc.text, doc.filePath);
     if (!formatted.changed) return [{ jsonrpc: "2.0", id, result: [] }];
-    const lines = doc.text.split("\n");
+    const lines = splitLspLines(doc.text);
     const lastLine = Math.max(0, lines.length - 1);
     const lastChar = (lines[lastLine] ?? "").length;
     return [
@@ -904,7 +947,7 @@ export function createLspStreamParser(onMessage: (msg: LspMessage) => void): (ch
       const headerEnd = buffer.indexOf("\r\n\r\n");
       if (headerEnd === -1) break;
       const headerText = buffer.subarray(0, headerEnd).toString("ascii");
-      const lenMatch = headerText.match(/content-length\s*:\s*(\d+)/i);
+      const lenMatch = headerText.match(/(?:^|\r?\n)content-length[ \t]*:[ \t]*(\d+)[ \t]*(?:\r?\n|$)/i);
       if (!lenMatch) {
         buffer = buffer.subarray(headerEnd + 4);
         continue;

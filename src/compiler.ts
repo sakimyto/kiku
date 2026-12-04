@@ -3,6 +3,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import ts from "typescript";
 import { readCssWithLocalImports } from "./contract.ts";
+import { computeLspLineStarts, offsetToLspLineCol } from "./line-col.ts";
 import { isTemplateFile, parseTemplateFile } from "./template-parser.ts";
 import { stockRoleDefaults } from "./role-defaults.ts";
 import { __kikuLookup } from "./ui.ts";
@@ -85,7 +86,7 @@ function resolveSpaceDecl(contract: CompiledContract, val: string): string | nul
   if (clean === "auto" && !negative) return "auto";
   if (clean === "full") return negative ? "-100%" : "100%";
   if (clean === "px") return negative ? "-1px" : "1px";
-  if (clean in contract.visual.space) {
+  if (Object.hasOwn(contract.visual.space, clean)) {
     const px = contract.visual.space[clean]!;
     return `${negative ? -px : px}px`;
   }
@@ -119,130 +120,133 @@ function formatColorVar(
 }
 
 function utilityToDecls(base: string, contract: CompiledContract): string[] {
+  const hasSurface = (k: string) => Object.hasOwn(contract.visual.surfaces, k);
+  const hasInk = (k: string) => Object.hasOwn(contract.visual.inks, k);
+  const hasBorder = (k: string) => Object.hasOwn(contract.visual.borders, k);
   if (base.startsWith("bg-surface-")) {
     const parsed = parseTokenWithAlpha(base.slice("bg-surface-".length));
-    if (contract.visual.surfaces[parsed.key]) {
+    if (hasSurface(parsed.key)) {
       return [`background-color: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("text-ink-")) {
     const parsed = parseTokenWithAlpha(base.slice("text-ink-".length));
-    if (contract.visual.inks[parsed.key]) {
+    if (hasInk(parsed.key)) {
       return [`color: ${formatColorVar("ink", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("border-border-")) {
     const parsed = parseTokenWithAlpha(base.slice("border-border-".length));
-    if (contract.visual.borders[parsed.key]) {
+    if (hasBorder(parsed.key)) {
       return [`border-color: ${formatColorVar("border", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("ring-border-")) {
     const parsed = parseTokenWithAlpha(base.slice("ring-border-".length));
-    if (contract.visual.borders[parsed.key]) {
+    if (hasBorder(parsed.key)) {
       return [`--kiku-ring-color: ${formatColorVar("border", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("ring-surface-")) {
     const parsed = parseTokenWithAlpha(base.slice("ring-surface-".length));
-    if (contract.visual.surfaces[parsed.key]) {
+    if (hasSurface(parsed.key)) {
       return [`--kiku-ring-color: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("outline-surface-")) {
     const parsed = parseTokenWithAlpha(base.slice("outline-surface-".length));
-    if (contract.visual.surfaces[parsed.key]) {
+    if (hasSurface(parsed.key)) {
       return [`outline-color: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("outline-border-")) {
     const parsed = parseTokenWithAlpha(base.slice("outline-border-".length));
-    if (contract.visual.borders[parsed.key]) {
+    if (hasBorder(parsed.key)) {
       return [`outline-color: ${formatColorVar("border", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("divide-border-")) {
     const parsed = parseTokenWithAlpha(base.slice("divide-border-".length));
-    if (contract.visual.borders[parsed.key]) {
+    if (hasBorder(parsed.key)) {
       return [`--kiku-divide-color: ${formatColorVar("border", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("accent-surface-")) {
     const parsed = parseTokenWithAlpha(base.slice("accent-surface-".length));
-    if (contract.visual.surfaces[parsed.key]) {
+    if (hasSurface(parsed.key)) {
       return [`accent-color: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("from-surface-")) {
     const parsed = parseTokenWithAlpha(base.slice("from-surface-".length));
-    if (contract.visual.surfaces[parsed.key]) {
+    if (hasSurface(parsed.key)) {
       return [`--kiku-grad-from: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("via-surface-")) {
     const parsed = parseTokenWithAlpha(base.slice("via-surface-".length));
-    if (contract.visual.surfaces[parsed.key]) {
+    if (hasSurface(parsed.key)) {
       const mid = formatColorVar("surface", parsed.key, parsed.alpha);
       return [`--kiku-grad-stops: var(--kiku-grad-from, transparent), ${mid}, var(--kiku-grad-to, transparent);`];
     }
   }
   if (base.startsWith("to-surface-")) {
     const parsed = parseTokenWithAlpha(base.slice("to-surface-".length));
-    if (contract.visual.surfaces[parsed.key]) {
+    if (hasSurface(parsed.key)) {
       return [`--kiku-grad-to: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("fill-ink-")) {
     const parsed = parseTokenWithAlpha(base.slice("fill-ink-".length));
-    if (contract.visual.inks[parsed.key]) {
+    if (hasInk(parsed.key)) {
       return [`fill: ${formatColorVar("ink", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("fill-surface-")) {
     const parsed = parseTokenWithAlpha(base.slice("fill-surface-".length));
-    if (contract.visual.surfaces[parsed.key]) {
+    if (hasSurface(parsed.key)) {
       return [`fill: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("stroke-ink-")) {
     const parsed = parseTokenWithAlpha(base.slice("stroke-ink-".length));
-    if (contract.visual.inks[parsed.key]) {
+    if (hasInk(parsed.key)) {
       return [`stroke: ${formatColorVar("ink", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("stroke-border-")) {
     const parsed = parseTokenWithAlpha(base.slice("stroke-border-".length));
-    if (contract.visual.borders[parsed.key]) {
+    if (hasBorder(parsed.key)) {
       return [`stroke: ${formatColorVar("border", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("caret-surface-")) {
     const parsed = parseTokenWithAlpha(base.slice("caret-surface-".length));
-    if (contract.visual.surfaces[parsed.key]) {
+    if (hasSurface(parsed.key)) {
       return [`caret-color: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("caret-ink-")) {
     const parsed = parseTokenWithAlpha(base.slice("caret-ink-".length));
-    if (contract.visual.inks[parsed.key]) {
+    if (hasInk(parsed.key)) {
       return [`caret-color: ${formatColorVar("ink", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("decoration-surface-")) {
     const parsed = parseTokenWithAlpha(base.slice("decoration-surface-".length));
-    if (contract.visual.surfaces[parsed.key]) {
+    if (hasSurface(parsed.key)) {
       return [`text-decoration-color: ${formatColorVar("surface", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("decoration-border-")) {
     const parsed = parseTokenWithAlpha(base.slice("decoration-border-".length));
-    if (contract.visual.borders[parsed.key]) {
+    if (hasBorder(parsed.key)) {
       return [`text-decoration-color: ${formatColorVar("border", parsed.key, parsed.alpha)};`];
     }
   }
   if (base.startsWith("decoration-ink-")) {
     const parsed = parseTokenWithAlpha(base.slice("decoration-ink-".length));
-    if (contract.visual.inks[parsed.key]) {
+    if (hasInk(parsed.key)) {
       return [`text-decoration-color: ${formatColorVar("ink", parsed.key, parsed.alpha)};`];
     }
   }
@@ -251,21 +255,21 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
   if (base === "rounded-none") return ["border-radius: 0px;"];
   if (base.startsWith("rounded-t-")) {
     const key = base.slice("rounded-t-".length);
-    const val = key === "full" ? 9999 : key === "none" ? 0 : contract.visual.radius[key];
+    const val = key === "full" ? 9999 : key === "none" ? 0 : Object.hasOwn(contract.visual.radius, key) ? contract.visual.radius[key] : undefined;
     if (val !== undefined) {
       return [`border-top-left-radius: ${val}px;`, `border-top-right-radius: ${val}px;`];
     }
   }
   if (base.startsWith("rounded-b-")) {
     const key = base.slice("rounded-b-".length);
-    const val = key === "full" ? 9999 : key === "none" ? 0 : contract.visual.radius[key];
+    const val = key === "full" ? 9999 : key === "none" ? 0 : Object.hasOwn(contract.visual.radius, key) ? contract.visual.radius[key] : undefined;
     if (val !== undefined) {
       return [`border-bottom-left-radius: ${val}px;`, `border-bottom-right-radius: ${val}px;`];
     }
   }
   if (base.startsWith("rounded-")) {
     const key = base.slice("rounded-".length);
-    const val = contract.visual.radius[key];
+    const val = Object.hasOwn(contract.visual.radius, key) ? contract.visual.radius[key] : undefined;
     if (val !== undefined) return [`border-radius: var(--kiku-radius-${key}, ${val}px);`];
   }
   if (base === "rounded") {
@@ -280,7 +284,7 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
   }
   if (base.startsWith("motion-")) {
     const key = base.slice("motion-".length);
-    const m = contract.motion.tokens[key];
+    const m = Object.hasOwn(contract.motion.tokens, key) ? contract.motion.tokens[key] : undefined;
     if (m) {
       return [
         `transition-property: ${m.properties.join(", ")};`,
@@ -470,12 +474,15 @@ function utilityToDecls(base: string, contract: CompiledContract): string[] {
       "screen-lg": "1024px",
       "screen-xl": "1280px",
     };
-    if (maxMap[k]) return [`max-width: ${maxMap[k]};`];
+    if (Object.hasOwn(maxMap, k)) return [`max-width: ${maxMap[k]};`];
   }
 
   // Typography
   if (base.startsWith("text-")) {
-    const scale = contract.visual.typeScale[base.slice(5)];
+    const typeKey = base.slice(5);
+    const scale = Object.hasOwn(contract.visual.typeScale, typeKey)
+      ? contract.visual.typeScale[typeKey]
+      : undefined;
     if (scale) {
       return [`font-size: ${scale.fontSizePx}px;`, `line-height: ${scale.lineHeight};`];
     }
@@ -2005,12 +2012,12 @@ function buildSelectorForState(
     } else if (v === "not-first") {
       hasStateVariant = true;
       pseudoLists.push([":not(:first-child)"]);
-    } else if (RESPONSIVE_PREFIXES[v]) {
+    } else if (Object.hasOwn(RESPONSIVE_PREFIXES, v)) {
       atRules.push(`@media (min-width: ${RESPONSIVE_PREFIXES[v]}px)`);
     } else if (/^(@sm|@md|@lg|@xl)\/([a-zA-Z_][a-zA-Z0-9_-]*)$/.test(v)) {
       const m = v.match(/^(@sm|@md|@lg|@xl)\/([a-zA-Z_][a-zA-Z0-9_-]*)$/)!;
       atRules.push(`@container ${m[2]} (min-width: ${CONTAINER_PREFIXES[m[1]!]!}rem)`);
-    } else if (CONTAINER_PREFIXES[v]) {
+    } else if (Object.hasOwn(CONTAINER_PREFIXES, v)) {
       atRules.push(`@container (min-width: ${CONTAINER_PREFIXES[v]}rem)`);
     } else if (v === "focus-within") {
       hasStateVariant = true;
@@ -2033,7 +2040,7 @@ function buildSelectorForState(
     } else if (v === "not-last") {
       hasStateVariant = true;
       pseudoLists.push([":not(:last-child)"]);
-    } else if (STATE_PSEUDO_MAP[v]) {
+    } else if (Object.hasOwn(STATE_PSEUDO_MAP, v)) {
       hasStateVariant = true;
       pseudoLists.push(
         STATE_PSEUDO_MAP[v]!.split(",").map((s) => {
@@ -2200,22 +2207,70 @@ function collectClassRules(
 
 /** Zero-dependency CSS minifier preserving `@layer`, `@media`, `@container`, `calc()` expressions, and quoted strings. */
 export function minifyCss(css: string): string {
+  // Single-pass scan: strip /* ... */ outside strings and record quoted string ranges so comments
+  // can never split a sentinel or collide with restored placeholders.
   const strings: string[] = [];
-  let out = css.replace(/(["'])(?:\\.|(?!\1)[^\\\r\n])*\1/g, (m) => {
-    const id = `__KIKU_STR_${strings.length}__`;
-    strings.push(m);
-    return id;
-  });
+  const chunks: string[] = [];
+  const placeholders: number[] = [];
+  let i = 0;
+  let chunkStart = 0;
+  const len = css.length;
+  while (i < len) {
+    const ch = css[i]!;
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "/" && css[i + 1] === "*") {
+      if (i > chunkStart) chunks.push(css.slice(chunkStart, i));
+      const close = css.indexOf("*/", i + 2);
+      i = close === -1 ? len : close + 2;
+      chunkStart = i;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (i > chunkStart) chunks.push(css.slice(chunkStart, i));
+      const start = i;
+      const q = ch;
+      i++;
+      while (i < len && css[i] !== q && css[i] !== "\n" && css[i] !== "\r") {
+        if (css[i] === "\\") i += 2;
+        else i++;
+      }
+      if (i < len && css[i] === q) i++;
+      strings.push(css.slice(start, i));
+      placeholders.push(chunks.length);
+      chunks.push("");
+      chunkStart = i;
+      continue;
+    }
+    i++;
+  }
+  if (chunkStart < len) chunks.push(css.slice(chunkStart));
 
-  out = out
-    .replace(/\/\*[\s\S]*?\*\//g, "")
+  const nonStringCss = chunks.join("");
+  let nonce = 0;
+  let sentinel = "__KIKU_STR_0_";
+  while (nonStringCss.includes(sentinel)) {
+    nonce++;
+    sentinel = `__KIKU_STR_${nonce}_`;
+  }
+  for (let p = 0; p < placeholders.length; p++) {
+    chunks[placeholders[p]!] = `${sentinel}${p}__`;
+  }
+
+  let out = chunks
+    .join("")
     .replace(/\s+/g, " ")
     .replace(/\s*([{};,>~])\s*/g, "$1")
     .replace(/:\s+/g, ":")
     .replace(/;}/g, "}")
     .trim();
 
-  out = out.replace(/__KIKU_STR_(\d+)__/g, (_, idx) => strings[Number(idx)] ?? "");
+  if (strings.length > 0) {
+    const restoreRe = new RegExp(`${sentinel}(\\d+)__`, "g");
+    out = out.replace(restoreRe, (_, idx) => strings[Number(idx)] ?? "");
+  }
   return out;
 }
 
@@ -2634,24 +2689,24 @@ export function emitContractCss(
   const inlineBlockTags = activeSpecs
     .map((s) => s.inlineBlockTag)
     .filter((t): t is string => Boolean(t));
-  if (inlineBlockTags.length > 0) {
-    roleBaseRules.push(`${inlineBlockTags.join(", ")} {\n  display: inline-block;\n}`);
+  for (const tag of inlineBlockTags) {
+    roleBaseRules.push(`${tag} {\n  display: inline-block;\n}`);
   }
   for (const spec of activeSpecs) {
     roleBaseRules.push(...spec.baseRules);
   }
 
   const openBlockSelectors = activeSpecs.flatMap((s) => s.openBlockSelectors ?? []);
-  if (openBlockSelectors.length > 0) {
-    stateRules.push(`${openBlockSelectors.join(", ")} {\n  display: block;\n}`);
+  for (const sel of openBlockSelectors) {
+    stateRules.push(`${sel} {\n  display: block;\n}`);
   }
   for (const spec of activeSpecs) {
     if (spec.stateRules) stateRules.push(...spec.stateRules);
   }
   const focusRingSelectors = activeSpecs.flatMap((s) => s.focusRingSelectors ?? []);
-  if (focusRingSelectors.length > 0) {
+  for (const sel of focusRingSelectors) {
     stateRules.push(
-      `${focusRingSelectors.join(", ")} {\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n  outline-offset: 2px;\n  border-radius: var(--kiku-radius-md, 8px);\n}`
+      `${sel} {\n  outline: 2px solid var(--kiku-surface-accent, #1d4ed8);\n  outline-offset: 2px;\n  border-radius: var(--kiku-radius-md, 8px);\n}`
     );
   }
   const fcBorders = activeSpecs.flatMap((s) => s.forcedColorsBorderSelectors);
@@ -3101,10 +3156,11 @@ function resolveNativeImport(spec: string, importer: string, cwd: string, config
 function dynamicOkLines(sf: ts.SourceFile) {
   const lines = new Set<number>();
   if (!sf.text.includes("kiku-dynamic-ok")) return lines;
+  const lineStarts = computeLspLineStarts(sf.text);
   function visit(node: ts.Node) {
     const check = (start: number, end: number) => {
       if (/^\/\/\s*kiku-dynamic-ok\b/.test(sf.text.slice(start, end))) {
-        lines.add(sf.getLineAndCharacterOfPosition(start).line + 1);
+        lines.add(offsetToLspLineCol(lineStarts, start).line);
       }
     };
     ts.forEachLeadingCommentRange(sf.text, node.pos, check);
@@ -3150,8 +3206,10 @@ function createCollector(sf: ts.SourceFile, file: string, root: boolean, context
 }): ModuleCollector {
   const { moduleFor, contract, utilities, cwd, configs, pending, unresolved, acknowledged } = context;
   let okLines: Set<number> | undefined;
+  let lineStarts: number[] | undefined;
   function record(node: ts.Node, reason: UnresolvedClass["reason"]) {
-    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+    lineStarts ??= computeLspLineStarts(sf.text);
+    const line = offsetToLspLineCol(lineStarts, node.getStart(sf)).line;
     okLines ??= dynamicOkLines(sf);
     const target = okLines.has(line) || okLines.has(line - 1) ? acknowledged : unresolved;
     target.set(JSON.stringify([file, line, reason]), { file, line, reason });
@@ -3715,6 +3773,7 @@ function transformWithConfigs(
     true,
     filePath.endsWith(".tsx") || filePath.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   );
+  const transformLineStarts = computeLspLineStarts(code);
 
   const relFile = (options?.cwd ? relative(options.cwd, filePath) || filePath : filePath).replaceAll("\\", "/");
   const devInstrumentation = Boolean(options?.devInstrumentation);
@@ -3779,7 +3838,7 @@ function transformWithConfigs(
         usedUtilities.add(`k-${roleName}`);
       } else if (roleArg) {
         for (const possibleRole of collectPossibleLiterals(roleArg)) {
-          if (possibleRole in contract.roles) usedUtilities.add(`k-${possibleRole}`);
+          if (Object.hasOwn(contract.roles, possibleRole)) usedUtilities.add(`k-${possibleRole}`);
         }
       }
 
@@ -3869,12 +3928,12 @@ function transformWithConfigs(
           }
         }
         if (!alreadyHasSrc) {
-          const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+          const line = offsetToLspLineCol(transformLineStarts, node.getStart(sf)).line;
           const insertPos = node.tagName.getEnd();
           edits.push({
             start: insertPos,
             end: insertPos,
-            text: ` data-kiku-src="${relFile}:${pos.line + 1}"`,
+            text: ` data-kiku-src="${relFile}:${line}"`,
           });
           instrumentedElements++;
         }

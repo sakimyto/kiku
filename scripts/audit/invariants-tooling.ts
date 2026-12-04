@@ -458,8 +458,7 @@ type StaticFn = typeof runStaticCheck;
 
 /**
  * STATIC-REACH: for every JSX element TypeScript sees whose className is a static string, runStaticCheck reports
- * exactly one RAW_ZINDEX_FORBIDDEN per raw z-index token, at that element's position. Positions are compared with
- * TypeScript's own numbering here, so this property is about reach; STATIC-POS and LINECOL check the numbering.
+ * exactly one RAW_ZINDEX_FORBIDDEN per raw z-index token, at that element's LSP-convention position.
  */
 export function checkStaticReach(contract: CompiledContract, src: string, check: StaticFn = runStaticCheck): "discard" | "checked" {
   const sf = parseTsx(src);
@@ -469,7 +468,7 @@ export function checkStaticReach(contract: CompiledContract, src: string, check:
   for (const d of res.diagnostics) if (d.code === "RAW_ZINDEX_FORBIDDEN") at.set(`${d.line}:${d.col}`, (at.get(`${d.line}:${d.col}`) ?? 0) + 1);
   for (const el of tsAllElements(sf)) {
     if (!el.classTokens) continue;
-    const lc = sf.getLineAndCharacterOfPosition(el.start), key = `${lc.line + 1}:${lc.character + 1}`;
+    const lc = lspLineCol(src, el.start), key = `${lc.line}:${lc.col}`;
     const want = el.classTokens.filter(isRawZIndex).length, got = at.get(key) ?? 0;
     if (got !== want) throw new Error(`<${el.tag}> at ${key}${el.inAttr ? " (inside an attribute)" : ""}: ${got} RAW_ZINDEX_FORBIDDEN, expected ${want}`);
   }
@@ -619,7 +618,11 @@ export function genTemplate(r: Rng, hazards: boolean): TplSample {
     else if (kind === 6) src += `<script>if (a < b) { x = "<span class='z-10'>"; }</script>`;
     else if (kind === 7) src += `<style>.a > b { color: red; }</style>`;
     else if (kind === 8) src += "I <3 you";
-    else src += `<script>const s = "<!--";</script><b>text</b>-->`;
+    else {
+      const prefix = `<script>const s = "<!--";</script>`;
+      real.push({ off: src.length + prefix.length, tag: "b" });
+      src += `${prefix}<b>text</b>-->`;
+    }
   }
   return { src, ext, real };
 }
@@ -728,13 +731,9 @@ export async function probeWalkers(dir: string): Promise<Record<string, number |
 // Audit main
 // ---------------------------------------------------------------------------
 /**
- * Known counterexamples. Each is pinned as test.failing in tests/invariants-tooling.test.ts, except
- * WATCH-SELF-TRIGGER, which is timing-dependent and lives only here.
+ * Known counterexamples (none remain in the tooling suite).
  */
-export const KNOWN = new Set([
-  "STATIC-ATTR-JSX", "LINECOL", "LINECOL-COMPILER", "TPL-NONELEMENT", "AUTOFIX-MONO", "AUTOFIX-IDEMP", "AUTOFIX-REPARSE",
-  "WATCH-SELF-TRIGGER", "WALK-CYCLE", "WALK-DANGLING", "WALK-AGREE", "FMT-BACKSLASH",
-]);
+export const KNOWN = new Set<string>([]);
 
 async function main(): Promise<number> {
   const quick = process.argv.includes("--quick");
@@ -748,11 +747,11 @@ async function main(): Promise<number> {
     console.log(`${id.padEnd(22)} ${verdict.padEnd(15)} ${detail}${violated ? (known ? "  [known counterexample]" : "  [UNEXPECTED VIOLATION]") : ""}`);
   };
 
-  // 1. TSX properties over the grammar, bucketed by the hazards a sample contains.
+  // 1. TSX properties over the grammar (no excluded hazards remain).
   for (const [id, check, excluded] of [
-    ["STATIC-REACH", (s: string) => checkStaticReach(contract, s), ["attr-jsx"]],
-    ["COMPILER-REACH", (s: string) => checkCompilerReach(contract, s, true), ["line-sep"]],
-    ["FMT-PRESERVE", (s: string) => checkFormatPreserves(s), ["jsx-escape"]],
+    ["STATIC-REACH", (s: string) => checkStaticReach(contract, s), []],
+    ["COMPILER-REACH", (s: string) => checkCompilerReach(contract, s, true), []],
+    ["FMT-PRESERVE", (s: string) => checkFormatPreserves(s), []],
   ] as const) {
     const byHazard = new Map<string, { n: number; bad: number; example?: string }>();
     let mustHoldFail = "";
@@ -810,7 +809,7 @@ async function main(): Promise<number> {
     for (let i = 0; i < RUNS; i++) { const s = genTemplate(rng, false); try { checkTemplateOffsets(s); } catch (e) { safeBad ||= `${JSON.stringify(s.src)} ${(e as Error).message.split("\n")[0]}`; } }
     for (let i = 0; i < RUNS; i++) { const s = genTemplate(rng, true); try { checkTemplateOffsets(s); } catch { hz++; } }
     line("TPL-OFFSET", "tested", `${RUNS} templates without "<3" text or "<!--" in <script>${safeBad ? ` FAIL ${safeBad}` : " hold"}`, Boolean(safeBad));
-    line("TPL-NONELEMENT", "counterexample", `${hz}/${RUNS} templates with "<3" text or "<!--" inside <script> mis-parse`, hz > 0);
+    line("TPL-NONELEMENT", hz > 0 ? "counterexample" : "tested", `${hz}/${RUNS} templates with "<3" text or "<!--" inside <script> mis-parse`, hz > 0);
   }
 
   // 4. Autofix over the finite two-elements-on-one-line domain.

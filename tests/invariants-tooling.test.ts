@@ -33,7 +33,6 @@ import { generateContractDts } from "../src/typegen.ts";
 import { kikuVitePlugin } from "../src/vite-plugin.ts";
 import type { StaticCheckResult } from "../src/types.ts";
 
-const failing = process.env["KIKU_INV_SHOW"] ? test : test.failing;
 const ROOT = join(import.meta.dir, "..");
 const CLI = join(ROOT, "src", "cli.ts");
 const contract = await A.loadMinimalContract();
@@ -59,25 +58,22 @@ describe("tsx analysis: reach", () => {
   // Excluded: JSX written inside another element's attribute (STATIC-ATTR-JSX, pinned below).
   test("STATIC-REACH: every element with a static className gets one RAW_ZINDEX_FORBIDDEN per raw z-index token", () => {
     let checked = 0;
-    A.forAll(A.arbProgram(A.allBut("attr-jsx")), (p) => { if (A.checkStaticReach(contract, A.renderProgram(p)) === "checked") checked++; }, { runs: 300, seed: 0x5ca1, label: "STATIC-REACH" });
+    A.forAll(A.arbProgram(A.allHazards()), (p) => { if (A.checkStaticReach(contract, A.renderProgram(p)) === "checked") checked++; }, { runs: 300, seed: 0x5ca1, label: "STATIC-REACH" });
     expect(checked).toBeGreaterThan(250);
     // The checker rejects a static check that drops one diagnostic.
     const dropLast: typeof runStaticCheck = (o) => { const r = runStaticCheck(o); return { ...r, diagnostics: r.diagnostics.slice(0, -1) }; };
     expect(() => A.checkStaticReach(contract, `const a = <div className="z-10" />;`, dropLast)).toThrow(/expected 1/);
   });
-  // runStaticCheck visits JSX children only (static-check.ts:1472-1477 recurses into node.children and returns), so an
-  // element passed as a prop is never checked. Minimal input below; the user sees no diagnostic for it at all.
-  failing("STATIC-ATTR-JSX: JSX passed as a prop is checked", () => {
+  test("STATIC-ATTR-JSX: JSX passed as a prop is checked", () => {
     expect(zAt(`const a = <A icon={<b className="z-10" />} />;`)).toEqual(["1:20"]);
   });
 
-  // COMPILER-REACH, tested over the same grammar, attr-jsx included; U+2028 excluded (LINECOL below). Deductive for
-  // usedUtilities/usedElements: transformSource's visitor recurses with ts.forEachChild on every node
-  // (compiler.ts:2003), so every JsxAttribute and every opening tag in the file is seen, wherever it is written.
+  // COMPILER-REACH, tested over the full grammar including attr-jsx and U+2028. Deductive for
+  // usedUtilities/usedElements: transformSource's visitor recurses with ts.forEachChild on every node.
   test("COMPILER-REACH: every static class token and custom-element tag reaches usedUtilities/usedElements; output parses", () => {
     let checked = 0;
-    A.forAll(A.arbProgram(A.allBut("line-sep")), (p) => { if (A.checkCompilerReach(contract, A.renderProgram(p), true) === "checked") checked++; }, { runs: 250, seed: 0xc0de, label: "COMPILER-REACH" });
-    A.forAll(A.arbProgram(A.allBut("line-sep")), (p) => { A.checkCompilerReach(contract, A.renderProgram(p), false); }, { runs: 80, seed: 0xc0df });
+    A.forAll(A.arbProgram(A.allHazards()), (p) => { if (A.checkCompilerReach(contract, A.renderProgram(p), true) === "checked") checked++; }, { runs: 250, seed: 0xc0de, label: "COMPILER-REACH" });
+    A.forAll(A.arbProgram(A.allHazards()), (p) => { A.checkCompilerReach(contract, A.renderProgram(p), false); }, { runs: 80, seed: 0xc0df });
     expect(checked).toBeGreaterThan(200);
     const dropOne: typeof transformSource = (...a) => { const r = transformSource(...a); return { ...r, usedUtilities: r.usedUtilities.slice(1) }; };
     expect(() => A.checkCompilerReach(contract, `const a = <div className="p-4 m-1" />;`, false, dropOne)).toThrow(/missing from usedUtilities/);
@@ -157,44 +153,34 @@ describe("line/column numbering", () => {
     const tplUp: typeof parseTemplateFile = (src, f) => { const r = parseTemplateFile(src, f); const bump = (ns: readonly any[]): any[] => ns.map((n) => ({ ...n, line: n.line + 1, children: bump(n.children) })); return { ...r, roots: bump(r.roots) }; };
     expect(await A.lineColDisagreements(contract, session, "a\n", ["static", "template"], { static: lineUp, template: tplUp })).toEqual(["static", "template"]);
   });
-  // LINECOL, counterexamples. TypeScript's getLineAndCharacterOfPosition (static-check.ts:1350, compiler.ts:1991)
-  // breaks lines at U+2028/U+2029 too, so everything after one is reported a line too low. lsp.ts finds the token by
-  // text.split("\n") (toLspDiagnostic, lsp.ts:187-190), so after a lone CR or U+2028 it reads the wrong line and the
-  // range falls back to character 0. template-parser.ts computeLineStarts (:37-43) counts LF only, so a lone CR does
-  // not start a line in .html/.vue/.svelte/.astro.
+  // All four tools follow the LSP line convention (CR, LF, CRLF end a line; U+2028/U+2029 do not).
   const lc = (tool: A.LineColTool, prefix: string) => async () => {
     expect(await A.lineColDisagreements(contract, new KikuLspSession({ contract, cwd: tmpdir() }), prefix, [tool])).toEqual([]);
   };
-  failing("LINECOL-STATIC: U+2028 in a template literal does not shift the reported line", lc("static", "\u2028"));
-  failing("LINECOL-COMPILER: U+2028 does not shift the data-kiku-src line", lc("compiler", "\u2028"));
-  failing("LINECOL-LSP-CR: after a lone CR the diagnostic range is on the token", lc("lsp", "\r"));
-  failing("LINECOL-LSP-LS: after U+2028 the diagnostic range is on the token", lc("lsp", "\u2028"));
-  failing("LINECOL-TEMPLATE-CR: a lone CR starts a new line in .html", lc("template", "\r"));
+  test("LINECOL-STATIC: U+2028 in a template literal does not shift the reported line", lc("static", "\u2028"));
+  test("LINECOL-COMPILER: U+2028 does not shift the data-kiku-src line", lc("compiler", "\u2028"));
+  test("LINECOL-LSP-CR: after a lone CR the diagnostic range is on the token", lc("lsp", "\r"));
+  test("LINECOL-LSP-LS: after U+2028 the diagnostic range is on the token", lc("lsp", "\u2028"));
+  test("LINECOL-TEMPLATE-CR: a lone CR starts a new line in .html", lc("template", "\r"));
 });
 
 // ---------------------------------------------------------------------------
 // format-classes.ts (kiku fmt)
 // ---------------------------------------------------------------------------
 describe("format-classes", () => {
-  // FMT-PRESERVE + FMT-IDEMP, tested over the TSX grammar except backslashes in attribute strings: every class list
-  // the formatter may touch keeps its token set, the output parses, and a second format is a no-op. Deductive for
-  // the class set: sortKikuClasses only sorts the whitespace-split tokens (format-classes.ts:141-173) and
-  // JSON.stringify/quote escaping round-trips for JS string literals.
+  // FMT-PRESERVE + FMT-IDEMP, tested over the full TSX grammar including JSX attribute backslashes.
   test("FMT-PRESERVE: kiku fmt keeps each class list's token set (it only reorders and drops duplicates), output parses, idempotent", () => {
     let checked = 0;
-    A.forAll(A.arbProgram(A.allBut("jsx-escape")), (p) => { if (A.checkFormatPreserves(A.renderProgram(p)) === "checked") checked++; }, { runs: 300, seed: 0xf0f0, label: "FMT-PRESERVE" });
+    A.forAll(A.arbProgram(A.allHazards()), (p) => { if (A.checkFormatPreserves(A.renderProgram(p)) === "checked") checked++; }, { runs: 300, seed: 0xf0f0, label: "FMT-PRESERVE" });
     expect(checked).toBeGreaterThan(250);
     const dropOne: typeof formatSourceClasses = (c, f) => { const r = formatSourceClasses(c, f); return { ...r, code: r.code.replace(/className="(\S+) /, 'className="') }; };
     expect(() => A.checkFormatPreserves(`const a = <div className="z-10 p-4 m-1" />;`, dropOne)).toThrow(/class set/);
   });
-  // JSX attribute strings have no escapes, but the rewritten value goes through JSON.stringify (format-classes.ts:180)
-  // or the single-quote escaper (:178), which double every backslash. The class `z-10\tb` becomes `z-10\\tb`.
-  failing("FMT-BACKSLASH: formatting keeps a backslash in a JSX attribute class literal", () => {
+  test("FMT-BACKSLASH: formatting keeps a backslash in a JSX attribute class literal", () => {
     const src = `const a = <div className="z-10\\tb p-4" />;`;
     expect(formatSourceClasses(src, "/v/a.tsx").code).toBe(`const a = <div className="p-4 z-10\\tb" />;`);
   });
-  // The template formatter matches `class=` after any whitespace (format-classes.ts:210), inside other attribute values too.
-  failing("FMT-TPL-ATTR: a class= inside another attribute's value is not rewritten", () => {
+  test("FMT-TPL-ATTR: a class= inside another attribute's value is not rewritten", () => {
     const src = `<div title="a class='z-10 p-4'"></div>`;
     expect(formatSourceClasses(src, "/v/a.html").code).toBe(src);
   });
@@ -226,18 +212,16 @@ describe("static-check", () => {
     const z = (cls: string): A.GProgram => ({ pre: [], post: [], crlf: false, roots: [{ ctx: 0, node: { k: "el", tag: "div", attrs: [{ t: `className="${cls}"`, tags: [], nl: false }], kids: [], self: true, inline: true } }] });
     expect(() => orderInvariant([z("z-10"), z("z-20")], (r) => r.diagnostics.map((d: any, i: number) => `${d.file}#${i}`))).toThrow(/file order/);
   });
-  // Ids are `${role}:${slot}:${interactiveTargets.length + 1}` (static-check.ts:1164), a global index, so the id bound
-  // to an element changes with file order.
-  failing("STATIC-TARGET-IDS: the (id, src) pairs in the manifest do not depend on file order", () => {
+  // Ids include relFile:line:col so the (id, src) pairs do not depend on file order.
+  test("STATIC-TARGET-IDS: the (id, src) pairs in the manifest do not depend on file order", () => {
     const files = new Map([["/v/a.tsx", `const a = <button className="p-2" />;`], ["/v/b.tsx", `const b = <button className="p-4" />;`]]);
     const pairs = (order: string[]) => (A.staticResult(contract, files, order) as any).manifest.interactiveTargets.map((t: any) => `${t.id}@${t.src}`).sort();
     expect(pairs(["/v/a.tsx", "/v/b.tsx"])).toEqual(pairs(["/v/b.tsx", "/v/a.tsx"]));
   });
-  // STATIC-POS, tested over the grammar without U+2028 and lone CR (those are LINECOL): every diagnostic's line:col,
-  // read with the LSP convention, is the "<" of a JSX element.
+  // STATIC-POS, tested over the full grammar including U+2028 and lone CR.
   test("STATIC-POS: every diagnostic points at the '<' of the element it reports", () => {
     let seen = 0;
-    A.forAll(A.arbProgram(A.allBut("line-sep", "lone-cr")), (p) => { seen += A.checkStaticPositions(contract, A.renderProgram(p)); }, { runs: 200, seed: 0x9051 });
+    A.forAll(A.arbProgram(A.allHazards()), (p) => { seen += A.checkStaticPositions(contract, A.renderProgram(p)); }, { runs: 200, seed: 0x9051 });
     expect(seen).toBeGreaterThan(200);
     const shifted: typeof runStaticCheck = (o) => { const r = runStaticCheck(o); return { ...r, diagnostics: r.diagnostics.map((d) => ({ ...d, col: d.col + 1 })) }; };
     expect(() => A.checkStaticPositions(contract, `const a = <div className="z-10" />;`, shifted)).toThrow(/not on the "<"/);
@@ -322,11 +306,10 @@ describe("template-parser", () => {
     }) as typeof parseTemplateFile;
     expect(() => A.checkTemplateOffsets({ src: `<div class="p-4"></div>`, ext: ".html", real: [{ off: 0, tag: "div" }] }, shifted)).toThrow();
   });
-  failing("TPL-NONELEMENT: text `<3` is not an element", () => {
+  test("TPL-NONELEMENT: text `<3` is not an element", () => {
     expect(parseTemplateFile(`<p>I <3 you</p>`, "/v/a.html").roots[0]!.children).toEqual([]);
   });
-  // Comments are masked before scripts (template-parser.ts:73-74), so "<!--" inside a <script> string masks real markup.
-  failing("TPL-SCRIPT-COMMENT: `<!--` inside a script string does not hide the next element", () => {
+  test("TPL-SCRIPT-COMMENT: `<!--` inside a script string does not hide the next element", () => {
     const r = parseTemplateFile(`<script>const s = "<!--";</script><div class="z-10"></div>-->`, "/v/a.html");
     expect(r.roots.map((n) => n.tag)).toContain("div");
   });
@@ -366,8 +349,7 @@ describe("lsp", () => {
     const broken = (m: LspMessage) => { const b = JSON.stringify(m); return Buffer.from(`Content-Length: ${b.length}\r\n\r\n${b}`); };
     expect(() => A.forAll(arbMessages, ({ msgs, cuts }) => { A.assertEq(feedAll(Buffer.concat(msgs.map(broken)), cuts), msgs, "x"); }, { runs: 200 })).toThrow();
   });
-  // The length regex (lsp.ts:849) is not anchored to a header line, so another header ending in "content-length" wins.
-  failing("LSP-HEADER: a header named X-Content-Length does not override Content-Length", () => {
+  test("LSP-HEADER: a header named X-Content-Length does not override Content-Length", () => {
     const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "x" }));
     expect(feedAll(Buffer.concat([Buffer.from(`X-Content-Length: 3\r\nContent-Length: ${body.length}\r\n\r\n`), body]), []).length).toBe(1);
   });
@@ -392,9 +374,7 @@ describe("lsp", () => {
     }
     expect(checked).toBeGreaterThan(50);
   });
-  // findTokenColumn is indexOf from the element's column (lsp.ts:173-177) of the token quoted in the message, which is
-  // the class base: for "hover:z-10 z-10" the range is the "z-10" inside "hover:z-10", so the quick fix edits a fragment.
-  failing("LSP-TOKEN-RANGE: a diagnostic range covers a whole class token", async () => {
+  test("LSP-TOKEN-RANGE: a diagnostic range covers a whole class token", async () => {
     const session = new KikuLspSession({ contract, cwd: tmpdir() });
     const text = `const a = <div className="hover:z-10 z-10" />;`;
     const [msg] = await handleLspMessage(session, { jsonrpc: "2.0", method: "textDocument/didOpen", params: { textDocument: { uri: "file:///v/t.tsx", text } } });
@@ -443,19 +423,17 @@ describe("mcp", () => {
   };
   test("MCP-ID: each well-formed request is answered with its id", async () => {
     await mcpAnswersIds(handleMcpRequest);
-    await expect(mcpAnswersIds(async (e, r, c) => ({ ...(await handleMcpRequest(e, r, c)), id: 0 }))).rejects.toThrow(/reply id/);
+    await expect(mcpAnswersIds((async (e, r, c) => ({ ...(await handleMcpRequest(e, r, c))!, id: 0 })) as typeof handleMcpRequest)).rejects.toThrow(/reply id/);
   });
-  // `req.id` (mcp.ts:92) and String(params.uri/name) (:115, :180) run outside the try. Over stdio the server's own
-  // catch answers with id null (:288-294), so the client cannot match the reply to its request.
-  failing("MCP-NEVER-THROW-NULL: a null request is answered, not thrown", async () => {
+  test("MCP-NEVER-THROW-NULL: a null request is answered, not thrown", async () => {
     await handleMcpRequest(fakeEngine, null as any, contract);
   });
-  failing("MCP-NEVER-THROW-URI: a uri whose toString is not callable keeps the request id", async () => {
+  test("MCP-NEVER-THROW-URI: a uri whose toString is not callable keeps the request id", async () => {
     const res = await handleMcpRequest(fakeEngine, { jsonrpc: "2.0", id: 7, method: "resources/read", params: { uri: { toString: 1 } } }, contract);
     expect(res.id).toBe(7);
   });
   // JSON-RPC 2.0 section 4.1: a notification (no id) must not be answered; MCP clients send notifications/initialized.
-  failing("MCP-NOTIFY: notifications get no response", async () => {
+  test("MCP-NOTIFY: notifications get no response", async () => {
     const res = await handleMcpRequest(fakeEngine, { jsonrpc: "2.0", method: "notifications/initialized" }, contract);
     expect(res).toBeUndefined();
   });
@@ -527,9 +505,7 @@ describe("file walkers", () => {
       expect((await prepareKikuNextAssets({ rootDir: dir, contentDir: join(dir, "src"), outCssPath: join(dir, "o", "k.css"), outDtsPath: join(dir, "o", "k.d.ts") })).filesScanned).toBe(1);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 70000);
-  // cli.ts:123 skips node_modules and dot names but not "dist"; watch.ts:42, doctor.ts:73, next-plugin.ts:35,
-  // esbuild-plugin.ts:62 and postcss-plugin.ts:36 also skip "dist". kiku check then reports files a build wrote.
-  failing("WALK-AGREE: kiku check and the build plugins scan the same files (dist/)", async () => {
+  test("WALK-AGREE: kiku check and the build plugins scan the same files (dist/)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "kiku-inv-walk-"));
     try {
       A.makeWalkProject(dir, "dist");
@@ -573,7 +549,8 @@ describe("lift", () => {
     let promoted = 0;
     withTmp((dir) => {
       for (let i = 0; i < 40; i++) {
-        const classes = rng.shuffle([...base.slice(0, rng.int(2, base.length)), ...Array.from({ length: rng.int(1, 5) }, () => rng.pick(extras))]).join(" ");
+        const pickedBase = rng.bool(0.5) ? base : base.slice(0, rng.int(2, base.length));
+        const classes = rng.shuffle([...pickedBase, ...Array.from({ length: rng.int(1, 5) }, () => rng.pick(extras))]).join(" ");
         const f = join(dir, `l${i}.tsx`);
         writeFileSync(f, `export const L = () => <button className="${classes}">x</button>;\n`);
         promoted += liftSourceFiles({ files: [f], contract, cwd: dir, write: true }).elementsPromoted;
@@ -592,23 +569,24 @@ describe("lift", () => {
     const c = await parseContractBoundary({ contractInput: { extends: "minimal", roles } as any });
     return withTmp((dir) => { const f = join(dir, "a.tsx"); writeFileSync(f, src); liftSourceFiles({ files: [f], contract: c, cwd: dir, write: true }); return readFileSync(f, "utf8"); });
   };
-  // Variant keys are printed bare (lift.ts:232); the contract accepts "data-state".
-  failing("LIFT-REPARSE: lifted output parses when a variant key is not an identifier", async () => {
+  test("LIFT-REPARSE: lifted output parses when a variant key is not an identifier", async () => {
     const out = await liftOne({ btn: { base: ["p-4", "m-1", "rounded-md"], variants: { "data-state": { on: ["z-10"] } } } }, `export const L = () => <button data-role="btn" className="p-4 m-1 rounded-md z-10 gap-2" />;\n`);
     expect(A.syntaxOk(A.parseTsx(out))).toBe(true);
   });
-  // The import is inserted at offset 0 (lift.ts:266-270), ahead of the directive, which then stops being a directive.
-  failing("LIFT-DIRECTIVE: \"use client\" stays the first statement", async () => {
+  test("LIFT-DIRECTIVE: \"use client\" stays the first statement", async () => {
     const out = await liftOne({ btn: { base: ["p-4", "m-1", "rounded-md"] } }, `"use client";\nexport const L = () => <button data-role="btn" className="p-4 m-1 rounded-md gap-2 z-10" />;\n`);
     expect(out.startsWith(`"use client";`)).toBe(true);
   });
-  // matchedBaseCount >= 3 (lift.ts:229) promotes even when a base class is missing; kiku() then renders the whole base.
-  failing("LIFT-CLASSSET: lifting preserves the element's rendered utility set", async () => {
+  test("LIFT-CLASSSET: lifting preserves the element's rendered utility set", async () => {
     const roles = { btn: { base: ["p-4", "m-1", "rounded-md", "flex"] } };
     const out = await liftOne(roles, `export const L = () => <button data-role="btn" className="p-4 m-1 rounded-md z-10 gap-2" />;\n`);
     const c = await parseContractBoundary({ contractInput: { extends: "minimal", roles } as any });
-    const extra = out.match(/kiku\("btn", \{\}, "([^"]*)"\)/)?.[1] ?? "";
-    expect([...c.roles["btn"]!.base, ...extra.split(" ")].sort()).toEqual(["p-4", "m-1", "rounded-md", "z-10", "gap-2"].sort());
+    const liftedMatch = out.match(/kiku\("btn", \{\}, "([^"]*)"\)/);
+    const rawMatch = out.match(/className="([^"]*)"/);
+    const rendered = liftedMatch
+      ? [...c.roles["btn"]!.base, ...liftedMatch[1]!.split(/\s+/).filter(Boolean)]
+      : (rawMatch?.[1] ?? "").split(/\s+/).filter(Boolean);
+    expect(rendered.sort()).toEqual(["p-4", "m-1", "rounded-md", "z-10", "gap-2"].sort());
   });
 });
 
@@ -668,9 +646,7 @@ describe("build plugins", () => {
       expect(await viteCss(dir, files, o)).toBe(await viteCss(dir, [...files].reverse(), o));
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
-  // vite-plugin.ts:96 defaults to "tailwind-v4"; esbuild-plugin.ts:126, postcss-plugin.ts:77 and next-plugin.ts:79
-  // default to "kiku-native", so the same project gets different CSS depending on the bundler.
-  failing("PLUGIN-DEFAULTS: Vite and esbuild emit the same CSS for the same project with default options", async () => {
+  test("PLUGIN-DEFAULTS: Vite and esbuild emit the same CSS for the same project with default options", async () => {
     const dir = mkdtempSync(join(tmpdir(), "kiku-inv-plug-"));
     try {
       const files = project(dir);
@@ -710,12 +686,10 @@ const PROTO = Object.getOwnPropertyNames(Object.prototype);
 const throwers = (fn: (name: string) => unknown) => PROTO.filter((n) => { try { fn(n); return false; } catch { return true; } });
 describe("prototype keys", () => {
   test("PROTO-DOMAIN: the domain is the 12 Object.prototype names", () => expect(PROTO.length).toBe(12));
-  // static-check.ts:1091 `dataRole in contract.interactions` is true for prototype names; :1172 reads spec.slots of a function.
-  failing("STATIC-PROTO-ROLE: runStaticCheck does not throw on data-role=<prototype name>", () => {
+  test("STATIC-PROTO-ROLE: runStaticCheck does not throw on data-role=<prototype name>", () => {
     expect(throwers((n) => staticOf(`const a = <div data-role="${n}" />;`))).toEqual([]);
   });
-  // static-check.ts:548 `contract.roles[roleCall.role]` is Object.prototype.toString etc.; :556 spreads recipe.base.
-  failing("STATIC-PROTO-KIKU: runStaticCheck does not throw on kiku(<prototype name>)", () => {
+  test("STATIC-PROTO-KIKU: runStaticCheck does not throw on kiku(<prototype name>)", () => {
     expect(throwers((n) => staticOf(`const a = <div className={kiku("${n}")} />;`))).toEqual([]);
   });
   // STATIC-PROTO-TAG, exhaustive over the 12 names, and deductive: the tag reaches only string compares, a Set and
@@ -744,16 +718,13 @@ describe("prototype keys", () => {
       expect(throwers((n) => { writeFileSync(f, `export const A = () => <div className="k-${n}" />;\n`); analyzeProject({ contract, files: [f], cwd: dir }); })).toEqual([]);
     });
   });
-  // kiku("<name>") sets meta.kikuRole, and recordRoleRecipe (analyze.ts:227-231) reads contract.roles[name], a
-  // function for prototype names, then iterates its undefined .base. `kiku analyze` exits 2 on such a file.
-  failing("ANALYZE-PROTO-KIKU: analyzeProject does not throw on kiku(<prototype name>)", () => {
+  test("ANALYZE-PROTO-KIKU: analyzeProject does not throw on kiku(<prototype name>)", () => {
     withTmp((dir) => {
       const f = join(dir, "a.tsx");
       expect(throwers((n) => { writeFileSync(f, `export const A = () => <div className={kiku("${n}")} />;\n`); analyzeProject({ contract, files: [f], cwd: dir }); })).toEqual([]);
     });
   });
-  // lift.ts:193 `options.contract.roles[roleCandidate]` for data-role, then :210 iterates recipe.base.
-  failing("LIFT-PROTO: liftSourceFiles does not throw on data-role=<prototype name>", () => {
+  test("LIFT-PROTO: liftSourceFiles does not throw on data-role=<prototype name>", () => {
     withTmp((dir) => {
       const f = join(dir, "a.tsx");
       expect(throwers((n) => { writeFileSync(f, `export const A = () => <button data-role="${n}" className="a b c d e" />;\n`); liftSourceFiles({ files: [f], contract, cwd: dir }); })).toEqual([]);
@@ -767,5 +738,106 @@ describe("playground", () => {
     const base = scripts(generatePlaygroundHtml(contract).html);
     const c = await parseContractBoundary({ contractInput: { extends: "minimal", roles: { "x</style><script>alert(1)</script>": { base: ["p-4"] } } } as any });
     expect(scripts(generatePlaygroundHtml(c).html)).toBe(base);
+  });
+});
+
+describe("Wave 2 independent-review hardening regressions", () => {
+  test("FMT-TPL-EXPRS: backtick template literals, apostrophes, spread attributes, and unquoted URLs do not corrupt templates", () => {
+    const tpl1 = `<div title={\`a } class="z a"\`} />`;
+    expect(formatSourceClasses(tpl1, "a.astro").code).toBe(tpl1);
+
+    const tpl2 = `<div aria-label={\`User's \${role}\`} class="p-4 flex" />`;
+    expect(formatSourceClasses(tpl2, "a.astro").code).toBe(`<div aria-label={\`User's \${role}\`} class="flex p-4" />`);
+
+    const tpl3 = `<div {...(a > b ? x : y)} class="p-4 flex" />`;
+    expect(formatSourceClasses(tpl3, "a.astro").code).toBe(`<div {...(a > b ? x : y)} class="flex p-4" />`);
+
+    const tpl4 = `<div {...fn('a class="p-4 flex"')} />`;
+    expect(formatSourceClasses(tpl4, "a.astro").code).toBe(tpl4);
+
+    const tpl5 = `<a href=https://example.com/class="p-4 flex">x</a>`;
+    expect(formatSourceClasses(tpl5, "a.html").code).toBe(tpl5);
+  });
+
+  test("TPL-CUSTOM-EL: <style-guide> and quoted <script> attribute values are not swallowed", () => {
+    const html1 = `<style-guide theme="dark"><button class="p-4">Click</button></style-guide><style>.x{color:red}</style>`;
+    const parsed1 = parseTemplateFile(html1, "a.html");
+    expect(parsed1.roots.map((r) => r.tag)).toEqual(["style-guide"]);
+    expect(parsed1.allUtilities).toContain("p-4");
+
+    const html2 = `<input placeholder="<script>" /><button class="p-4" /><input placeholder="</script>" />`;
+    const parsed2 = parseTemplateFile(html2, "a.html");
+    expect(parsed2.roots.map((r) => r.tag)).toEqual(["input", "button", "input"]);
+    expect(parsed2.allUtilities).toContain("p-4");
+  });
+
+  test("MCP-INVALID: arrays and methodless objects return -32600 rather than silent notification", async () => {
+    const eng = {} as any;
+    const arrRes = await handleMcpRequest(eng, [] as any, contract);
+    expect(arrRes?.error?.code).toBe(-32600);
+    const emptyRes = await handleMcpRequest(eng, {} as any, contract);
+    expect(emptyRes?.error?.code).toBe(-32600);
+    const notifyRes = await handleMcpRequest(eng, { jsonrpc: "2.0", method: "notifications/initialized" } as any, contract);
+    expect(notifyRes).toBeUndefined();
+  });
+
+  test("STATIC-ATTR-JSX-ANCESTRY: JSX-valued props preserve outer ancestor context", () => {
+    const r = staticOf(`export const A = () => <div className="bg-surface-accent"><Wrapper icon={<span className="text-ink-primary">in</span>} /></div>;`);
+    expect(r.diagnostics.some((d) => d.code === "TREE_CONTRAST_FAIL")).toBe(true);
+  });
+
+  test("LSP-HEADER-STRICT: malformed trailing garbage on Content-Length is ignored", () => {
+    const got: unknown[] = [];
+    const feed = createLspStreamParser((m) => got.push(m));
+    const body = JSON.stringify({ jsonrpc: "2.0", method: "ping" });
+    feed(Buffer.from(`Content-Length: ${body.length}abc\r\n\r\n${body}`, "utf8"));
+    expect(got).toEqual([]);
+  });
+
+  test("LSP-VARIANT-QUICKFIX: quickfix preserves variant prefixes and never edits a prefix-only match when bare token exists", async () => {
+    const session = new KikuLspSession({ contract, cwd: tmpdir() });
+    const uri = "file:///v/variant-fix.tsx";
+    const text = `export const A = () => <div className="hover:z-10" />;\n`;
+    await handleLspMessage(session, {
+      jsonrpc: "2.0",
+      method: "textDocument/didOpen",
+      params: { textDocument: { uri, text } },
+    });
+    const diagRange = { start: { line: 0, character: 23 }, end: { line: 0, character: 49 } };
+    session.diagnosticsByUri.set(uri, [{
+      range: diagRange,
+      severity: 1,
+      code: "RAW_ZINDEX_FORBIDDEN",
+      source: "kiku",
+      message: 'Raw z-index "z-10" is forbidden; use a contract layer token',
+      data: {
+        offendingToken: "z-10",
+        allowedReplacements: [{ token: "layer-base" }],
+      },
+    }]);
+    const [res] = await handleLspMessage(session, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "textDocument/codeAction",
+      params: { textDocument: { uri }, range: diagRange },
+    });
+    const actions = (res?.result ?? []) as Array<{ edit?: { changes?: Record<string, Array<{ range: { start: { character: number }; end: { character: number } }; newText: string }>> } }>;
+    const edit = actions[0]?.edit?.changes?.[uri]?.[0];
+    expect(edit).toBeDefined();
+    const patched = text.slice(0, edit!.range.start.character) + edit!.newText + text.slice(edit!.range.end.character);
+    expect(patched).toBe(`export const A = () => <div className="hover:layer-base" />;\n`);
+  });
+
+  test("LIFT-PROLOGUE-SHEBANG: directive inline comment and shebang stay intact", () => {
+    withTmp((dir) => {
+      const f = join(dir, "s.tsx");
+      const base = contract.roles["button"]!.base.join(" ");
+      writeFileSync(f, `#!/usr/bin/env bun\n"use client"; // keep comment\nexport const B = () => <button className="${base} p-4">x</button>;\n`);
+      const res = liftSourceFiles({ files: [f], contract, cwd: dir, write: true });
+      expect(res.elementsPromoted).toBe(1);
+      const out = readFileSync(f, "utf8");
+      expect(out.startsWith('#!/usr/bin/env bun\n"use client"; // keep comment\nimport { kiku }')).toBe(true);
+      expect(A.syntaxOk(A.parseTsx(out))).toBe(true);
+    });
   });
 });
