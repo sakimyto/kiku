@@ -420,6 +420,31 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
         <article class="card"><h3>Left</h3><p style="width: 140px;">Read the <a href="#a">full technical reference documentation</a> for details.</p></article>
         <article class="card"><h3>Right</h3><p>Read the <a href="#b">guide</a>.</p></article>
       </div>
+      <div id="g-inline-lead" class="grid2">
+        <article class="card">
+          <p style="width: 180px;"><strong>Lead note:</strong> this multi-line paragraph continues for several wrapped lines after an inline bold tag on line one so contentBottomPx must measure the full paragraph box.</p>
+          <span class="badge">Meta A</span>
+        </article>
+        <article class="card">
+          <p style="width: 180px;">Plain multi-line paragraph of matching length with no inline element on the first line so both cards share the exact same dense vertical rhythm.</p>
+          <span class="badge">Meta B</span>
+        </article>
+      </div>
+      <div id="g-block-prose" class="grid2">
+        <article class="card" style="display: block;">
+          <h3 style="margin-bottom: 24px;">Block A</h3>
+          <p style="width: 140px;">Two wrapped lines of normal block prose at the bottom.</p>
+        </article>
+        <article class="card" style="display: block;">
+          <h3 style="margin-bottom: 24px;">Block B</h3>
+          <p style="margin-bottom: 24px;">Middle body line.</p>
+          <p>Single bottom line.</p>
+        </article>
+      </div>
+      <div id="g-wrapped-form-card" class="grid2">
+        <div><h3>Contact sales</h3><p>Unframed editorial copy beside a framed card that wraps a form.</p></div>
+        <div class="card"><h3>Send a message</h3><form style="min-height: 120px;"><label>Email <input type="email" value="b@example.com" /></label></form></div>
+      </div>
       <section class="bento">
         <article class="card span2"><p>Feature tile spanning 2 rows.</p></article>
         <article class="card"><p>Top right.</p></article>

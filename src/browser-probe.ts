@@ -678,8 +678,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
           const a = parseInt(s.gridRowStart, 10);
           const b = parseInt(s.gridRowEnd, 10);
-          if (Number.isFinite(a) && Number.isFinite(b) && Math.abs(b - a) > 1) {
+          if (Number.isFinite(a) && Number.isFinite(b) && ((a > 0 && b > 0) || (a < 0 && b < 0)) && Math.abs(b - a) > 1) {
             return Math.abs(b - a);
+          }
+          if (Number.isFinite(a) && Number.isFinite(b) && ((a > 0 && b < 0) || (a < 0 && b > 0))) {
+            return -1;
           }
           const start = (s.gridRowStart || "").trim();
           if (start && start !== "auto" && !/^span\\b/i.test(start) && !Number.isFinite(a)) {
@@ -704,9 +707,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const contentBottomPx = (node) => {
           const rect = node.getBoundingClientRect();
           if (isDistinctCardBox(node)) return rect.bottom;
+          for (const cn of node.childNodes) {
+            if (cn.nodeType === 3 && (cn.textContent || "").trim().length > 0) {
+              return rect.bottom;
+            }
+          }
           const sub = [...node.children].filter(isFlowVis);
           if (sub.length === 0) return rect.bottom;
-          return Math.max(...sub.map((d) => d.getBoundingClientRect().bottom));
+          return Math.min(rect.bottom, Math.max(...sub.map((d) => d.getBoundingClientRect().bottom)));
         };
         for (const gridEl of allEls) {
           if (gridEl.closest?.("[data-kiku-ignore]")) continue;
@@ -759,8 +767,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             const maxH = Math.max(...heights);
             const allCards = row.every((x) => isDistinctCardBox(x.el));
             const spans = row.map((x) => getRowSpan(x.el, gst));
-            const hasExplicitSpan = spans.some((sp) => sp > 1);
-            const anySameSpan = new Set(spans).size === 1;
+            const hasExplicitSpan = spans.some((sp) => sp > 1 || sp === -1);
+            const anySameSpan = spans.every((sp) => sp !== -1) && new Set(spans).size === 1;
 
             const hasStackedNeighbor = allFlowKids.some((other) => {
               if (row.some((r) => r.el === other.el)) return false;
@@ -787,18 +795,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
             if (minH >= 100) {
               const framing = row.map((x) => {
-                if (isDistinctCardBox(x.el)) {
-                  return { framed: true, mediaOrForm: isMediaOrFormEl(x.el) };
-                }
                 const visSub = [...x.el.children].filter(isFlowVis);
+                const mediaSub = visSub.some((sub) => {
+                  const sr = sub.getBoundingClientRect();
+                  return sr.height >= x.rect.height * 0.5 && isMediaOrFormEl(sub);
+                });
+                if (isDistinctCardBox(x.el)) {
+                  return { framed: true, mediaOrForm: isMediaOrFormEl(x.el) || mediaSub };
+                }
                 if (visSub.length === 0) return { framed: false, mediaOrForm: isMediaOrFormEl(x.el) };
                 const framedSub = visSub.find((sub) => {
                   const sr = sub.getBoundingClientRect();
                   return sr.height >= Math.max(80, x.rect.height * 0.45) && sr.width >= x.rect.width * 0.7 && isDistinctCardBox(sub);
-                });
-                const mediaSub = visSub.some((sub) => {
-                  const sr = sub.getBoundingClientRect();
-                  return sr.height >= x.rect.height * 0.5 && isMediaOrFormEl(sub);
                 });
                 return {
                   framed: Boolean(framedSub),
@@ -807,8 +815,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               });
               const framedCols = framing.filter((f) => f.framed);
               const unframedCols = framing.filter((f) => !f.framed);
-              const skipAsMediaFormSplit = framedCols.every((f) => f.mediaOrForm) || framing.some((f) => f.mediaOrForm);
-              if (framedCols.length > 0 && unframedCols.length > 0 && !skipAsMediaFormSplit) {
+              if (framedCols.length > 0 && unframedCols.length > 0 && !framing.some((f) => f.mediaOrForm)) {
                 findings.push({
                   code: "UNBALANCED_GRID_ROW",
                   severity: "warn",
@@ -830,9 +837,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 const colSt = getComputedStyle(x.el);
                 const padB = parseFloat(colSt.paddingBottom) || 0;
                 const rowGap = parseGapPx(colSt.rowGap, 12);
-                const prevBottom = contentBottomPx(visSub[visSub.length - 2]);
+                const isFlexOrGridCol = /^(?:inline-)?(?:flex|grid)$/.test(colSt.display);
+                const prevEl = visSub[visSub.length - 2];
+                const prevMb = parseFloat(getComputedStyle(prevEl).marginBottom) || 0;
+                const prevBottom = contentBottomPx(prevEl);
                 const isInteractiveFooter = isInteractiveFooterEl(last);
-                const pushedToBottom = lr.top - prevBottom > rowGap + 4;
+                const pushedToBottom = isFlexOrGridCol && lr.top - prevBottom > Math.max(rowGap, prevMb) + 4;
                 const anchoredBottom = x.rect.bottom - lr.bottom <= padB + 8;
                 if ((isInteractiveFooter || (anchoredBottom && pushedToBottom)) && lr.height >= 20 && lr.height <= 72) {
                   footers.push({ top: Math.round(lr.top), bottom: Math.round(lr.bottom), height: Math.round(lr.height), anchoredBottom });
@@ -865,11 +875,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 if (visSub.length < 2) return null;
                 const gap = parseGapPx(getComputedStyle(container).rowGap, 12);
                 let maxVoid = 0;
+                let runningBottom = contentBottomPx(visSub[0]);
                 for (let vi = 1; vi < visSub.length; vi++) {
-                  const prevBottom = contentBottomPx(visSub[vi - 1]);
                   const cur = visSub[vi].getBoundingClientRect();
-                  const dist = cur.top - prevBottom;
+                  const dist = cur.top - runningBottom;
                   if (dist > maxVoid) maxVoid = dist;
+                  const curBottom = contentBottomPx(visSub[vi]);
+                  if (curBottom > runningBottom) runningBottom = curBottom;
                 }
                 return { gap: Math.round(gap), maxVoid: Math.round(maxVoid) };
               }).filter(Boolean);
