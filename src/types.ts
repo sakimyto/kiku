@@ -109,6 +109,9 @@ export type InvariantId =
   | "aesthetics-type-hierarchy"
   | "aesthetics-prose-measure"
   | "aesthetics-grid-balance"
+  | "media-integrity"
+  | "a11y-touch-spacing"
+  | "a11y-heading-structure"
   | "keyboard-navigation-works";
 
 export type ViolationCode =
@@ -133,6 +136,9 @@ export type ViolationCode =
   | "FLAT_TYPE_HIERARCHY"
   | "EXCESSIVE_PROSE_MEASURE"
   | "UNBALANCED_GRID_ROW"
+  | "BROKEN_MEDIA"
+  | "TOUCH_TARGET_CROWDING"
+  | "HEADING_HIERARCHY_BROKEN"
   | "KEYBOARD_NAV_BROKEN";
 
 export const INVARIANT_TO_VIOLATIONS = {
@@ -155,6 +161,9 @@ export const INVARIANT_TO_VIOLATIONS = {
   "aesthetics-type-hierarchy": ["FLAT_TYPE_HIERARCHY"],
   "aesthetics-prose-measure": ["EXCESSIVE_PROSE_MEASURE"],
   "aesthetics-grid-balance": ["UNBALANCED_GRID_ROW"],
+  "media-integrity": ["BROKEN_MEDIA"],
+  "a11y-touch-spacing": ["TOUCH_TARGET_CROWDING"],
+  "a11y-heading-structure": ["HEADING_HIERARCHY_BROKEN"],
   "keyboard-navigation-works": ["KEYBOARD_NAV_BROKEN"],
 } as const satisfies Record<InvariantId, readonly ViolationCode[]>;
 
@@ -180,6 +189,9 @@ export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>
   FLAT_TYPE_HIERARCHY: "aesthetics-type-hierarchy",
   EXCESSIVE_PROSE_MEASURE: "aesthetics-prose-measure",
   UNBALANCED_GRID_ROW: "aesthetics-grid-balance",
+  BROKEN_MEDIA: "media-integrity",
+  TOUCH_TARGET_CROWDING: "a11y-touch-spacing",
+  HEADING_HIERARCHY_BROKEN: "a11y-heading-structure",
   KEYBOARD_NAV_BROKEN: "keyboard-navigation-works",
 };
 

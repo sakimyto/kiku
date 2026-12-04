@@ -546,6 +546,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
 
   class KikuAccordionElement extends KikuElementBase {
     private triggers: HTMLElement[] = [];
+    private hydrated = false;
 
     connectedCallback(): void {
       this.setAttribute("data-kiku-primitive", "accordion");
@@ -573,10 +574,11 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
         addMissingClasses(tr, ["k-accordion-trigger"]);
 
         const panel = panels[idx];
-        const initiallyOpen =
-          tr.getAttribute("aria-expanded") === "true" ||
-          Boolean(panel?.hasAttribute("data-open")) ||
-          idx === openIdx;
+        const initiallyOpen = this.hydrated && tr.hasAttribute("aria-expanded")
+          ? tr.getAttribute("aria-expanded") === "true"
+          : tr.getAttribute("aria-expanded") === "true" ||
+            Boolean(panel?.hasAttribute("data-open")) ||
+            idx === openIdx;
         tr.setAttribute("aria-expanded", initiallyOpen ? "true" : "false");
 
         if (panel) {
@@ -611,6 +613,7 @@ export function defineKikuElements(registry?: CustomElementRegistry): DefineKiku
           }
         });
       });
+      this.hydrated = true;
       return true;
     }
 
@@ -1755,7 +1758,7 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
     }
     if (!customElements.get('kiku-accordion')) {
       customElements.define('kiku-accordion', class extends Base {
-        constructor() { super(); this._trigs = []; }
+        constructor() { super(); this._trigs = []; this._hydrated = false; }
         connectedCallback() {
           this.setAttribute('data-kiku-primitive', 'accordion');
           this.setAttribute('data-role', 'accordion');
@@ -1775,7 +1778,9 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
             const tid = eid(tr, 'kiku-acc-trig-' + idx);
             addCls(tr, ['k-accordion-trigger']);
             const p = panels[idx];
-            const isOpen = tr.getAttribute('aria-expanded') === 'true' || Boolean(p?.hasAttribute('data-open')) || idx === openIdx;
+            const isOpen = this._hydrated && tr.hasAttribute('aria-expanded')
+              ? tr.getAttribute('aria-expanded') === 'true'
+              : (tr.getAttribute('aria-expanded') === 'true' || Boolean(p?.hasAttribute('data-open')) || idx === openIdx);
             tr.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
             if (p) {
               const pid = eid(p, 'kiku-acc-panel-' + idx);
@@ -1792,6 +1797,7 @@ export const KIKU_ELEMENTS_RUNTIME_SCRIPT = /* js */ `
               else if (e.key === 'End') { e.preventDefault(); this._trigs[this._trigs.length - 1]?.focus(); }
             });
           });
+          this._hydrated = true;
           return true;
         }
         toggleItem(idx) {

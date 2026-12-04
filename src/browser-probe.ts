@@ -932,6 +932,239 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           });
         }
       }
+
+      // 7. Media integrity: broken <img> and aspect-ratio distortion
+      const isAncestorChainVisible = (node) => {
+        let cur = node;
+        while (cur && cur.nodeType === 1) {
+          const cs = getComputedStyle(cur);
+          if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse" || parseFloat(cs.opacity) === 0) {
+            return false;
+          }
+          cur = cur.parentElement;
+        }
+        return true;
+      };
+      const imgs = root.querySelectorAll("img");
+      for (const img of imgs) {
+        if (img.closest('[data-kiku-ignore], [aria-hidden="true"]')) continue;
+        if (!isAncestorChainVisible(img)) continue;
+        const st = getComputedStyle(img);
+        const srcAttr = (img.currentSrc || img.getAttribute("src") || "").trim();
+        if (!srcAttr) continue;
+        if (img.complete && img.naturalWidth === 0) {
+          const isFluidSvg =
+            /(?:^data:image\\/svg\\+xml|\\.svg(?:[?#]|$))/i.test(srcAttr) &&
+            (/^data:image\\/svg\\+xml/i.test(srcAttr) ||
+              (typeof performance !== "undefined" &&
+                typeof performance.getEntriesByName === "function" &&
+                performance.getEntriesByName(img.currentSrc || srcAttr).some((e) => {
+                  const status = e.responseStatus;
+                  if (typeof status === "number" && status > 0 && (status < 200 || status >= 300) && status !== 304) {
+                    return false;
+                  }
+                  if (typeof e.contentType === "string" && e.contentType && !/svg/i.test(e.contentType)) {
+                    return false;
+                  }
+                  return (e.decodedBodySize || 0) > 0 || (e.transferSize || 0) > 0;
+                })));
+          if (!isFluidSvg) {
+            findings.push({
+              code: "BROKEN_MEDIA",
+              severity: "error",
+              target: targetMeta(img),
+              measured: { reason: "broken-image", naturalWidth: 0, src: srcAttr.slice(0, 120) },
+              cause: "Image failed to load (naturalWidth === 0)",
+            });
+          }
+          continue;
+        }
+        if (
+          img.complete &&
+          img.naturalWidth > 0 &&
+          img.naturalHeight > 0 &&
+          !img.hasAttribute("data-allow-media-distortion") &&
+          st.objectFit === "fill"
+        ) {
+          // Use pre-transform content-box dimensions so padding, borders, and CSS rotation never false-positive.
+          const contentW = img.clientWidth - (parseFloat(st.paddingLeft) || 0) - (parseFloat(st.paddingRight) || 0);
+          const contentH = img.clientHeight - (parseFloat(st.paddingTop) || 0) - (parseFloat(st.paddingBottom) || 0);
+          if (contentW >= 24 && contentH >= 24) {
+            const natRatio = img.naturalWidth / img.naturalHeight;
+            const renRatio = contentW / contentH;
+            const distortion = Math.max(natRatio / renRatio, renRatio / natRatio);
+            if (distortion > 1.35) {
+              findings.push({
+                code: "BROKEN_MEDIA",
+                severity: "error",
+                target: targetMeta(img),
+                measured: {
+                  reason: "aspect-ratio-distortion",
+                  naturalRatio: Number(natRatio.toFixed(2)),
+                  renderedRatio: Number(renRatio.toFixed(2)),
+                  distortionRatio: Number(distortion.toFixed(2)),
+                  objectFit: st.objectFit,
+                },
+                cause: "Rendered image aspect ratio (" + renRatio.toFixed(2) + ") distorts natural ratio (" + natRatio.toFixed(2) + ") by " + distortion.toFixed(2) + "x without object-fit",
+              });
+            }
+          }
+        }
+      }
+
+      // 8. Touch target crowding (WCAG 2.2 SC 2.5.8) on full-route scans
+      if (!skipDocScroll && opts?.mode !== "component") {
+        const ctrlSel = 'button:not(:disabled), a[href], input:not([type="hidden"]):not(:disabled), select:not(:disabled), [role="button"], [role="checkbox"], [role="switch"], [role="radio"]';
+        const ctrlEls = Array.from(root.querySelectorAll(ctrlSel));
+        const ctrlBoxes = [];
+        const isTextEntryInput = (el) => {
+          if (el.tagName !== "INPUT") return false;
+          const t = (el.getAttribute("type") || "text").toLowerCase();
+          return t !== "checkbox" && t !== "radio" && t !== "submit" && t !== "button" && t !== "reset" && t !== "image";
+        };
+        for (const el of ctrlEls) {
+          if (el.closest('[data-kiku-ignore], [aria-hidden="true"], [aria-disabled="true"], [role="tablist"], [role="menubar"], [role="menu"], [role="toolbar"], [data-slot="segmented"]')) continue;
+          if (!isVisible(el)) continue;
+          const st = getComputedStyle(el);
+          if (st.pointerEvents === "none") continue;
+          if (el.tagName === "A" && st.display === "inline") {
+            const prose = el.closest("p, li, blockquote, dd, figcaption");
+            if (prose && Array.from(prose.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && /[\\p{L}\\p{N}]/u.test(node.textContent ?? ""))) {
+              continue;
+            }
+          }
+          // For checkbox/radio wrapped inside a <label>, the effective touch hit target is the <label>.
+          let hitEl = el;
+          if (el.tagName === "INPUT") {
+            const inputType = (el.getAttribute("type") || "").toLowerCase();
+            if (inputType === "checkbox" || inputType === "radio") {
+              const enclosingLabel = el.closest("label");
+              if (enclosingLabel && isVisible(enclosingLabel)) hitEl = enclosingLabel;
+            }
+          }
+          const r = hitEl.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          ctrlBoxes.push({ el, hitEl, rect: r, bucket: layerBucket(el) });
+        }
+        // Sweep-line sort by top edge: once b.rect.top - a.rect.bottom >= 4, no later box can touch or overlap a.
+        ctrlBoxes.sort((a, b) => a.rect.top - b.rect.top || a.rect.left - b.rect.left);
+        const crowdedFlagged = new Set();
+        for (let i = 0; i < ctrlBoxes.length; i++) {
+          const a = ctrlBoxes[i];
+          for (let j = i + 1; j < ctrlBoxes.length; j++) {
+            const b = ctrlBoxes[j];
+            if (b.rect.top - a.rect.bottom >= 4) break;
+            if (a.bucket !== b.bucket) continue;
+            if (a.hitEl === b.hitEl) continue;
+            const overlapX = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
+            const overlapY = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+            if (overlapX > 1 && overlapY > 1) continue; // true overlap handled separately
+            let axis = null;
+            let gap = Infinity;
+            let minDim = Infinity;
+            if (overlapY >= 8) {
+              gap = Math.max(b.rect.left - a.rect.right, a.rect.left - b.rect.right);
+              minDim = Math.min(a.rect.width, b.rect.width);
+              axis = "horizontal";
+            } else if (overlapX >= 8) {
+              gap = Math.max(b.rect.top - a.rect.bottom, a.rect.top - b.rect.bottom);
+              minDim = Math.min(a.rect.height, b.rect.height);
+              axis = "vertical";
+            }
+            if (!axis || gap < -1 || gap >= 4 || minDim >= 36) continue;
+            if ((isTextEntryInput(a.el) && b.el.tagName === "BUTTON") || (isTextEntryInput(b.el) && a.el.tagName === "BUTTON")) continue;
+            if (a.el.contains(b.el) || b.el.contains(a.el) || a.hitEl.contains(b.hitEl) || b.hitEl.contains(a.hitEl)) continue;
+            const aDim = axis === "horizontal" ? a.rect.width : a.rect.height;
+            const bDim = axis === "horizontal" ? b.rect.width : b.rect.height;
+            // Attribute the violation to the smaller (undersized) control; prefer b on ties.
+            const undersized = aDim < bDim ? a : b;
+            const neighbor = undersized === a ? b : a;
+            if (crowdedFlagged.has(undersized.el)) continue;
+            crowdedFlagged.add(undersized.el);
+            const clampedGap = Math.max(0, Number(gap.toFixed(1)));
+            findings.push({
+              code: "TOUCH_TARGET_CROWDING",
+              severity: "warn",
+              target: targetMeta(undersized.el),
+              measured: {
+                axis,
+                gapPx: clampedGap,
+                minTargetSizePx: Math.round(minDim),
+                adjacentTo: buildSelector(neighbor.el),
+              },
+              cause: "Undersized interactive control (" + Math.round(minDim) + "px) sits only " + clampedGap.toFixed(1) + "px from " + buildSelector(neighbor.el) + " (< 4px minimum touch clearance)",
+            });
+          }
+        }
+
+        // 9. Heading hierarchy & document language structure
+        const headingEls = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]'));
+        let prevLevel = 0;
+        let h1Count = 0;
+        let visibleHeadingCount = 0;
+        for (const h of headingEls) {
+          if (h.closest('[data-kiku-ignore], [aria-hidden="true"]')) continue;
+          const explicitRole = (h.getAttribute("role") || "").trim().toLowerCase();
+          if (explicitRole && explicitRole !== "heading") continue;
+          if (!isVisible(h)) continue;
+          const hasAccessibleName =
+            Boolean((h.textContent || "").trim()) ||
+            Boolean((h.getAttribute("aria-label") || "").trim()) ||
+            h.hasAttribute("aria-labelledby") ||
+            Boolean(h.querySelector('img[alt]:not([alt=""])'));
+          if (!hasAccessibleName) continue;
+          const ariaLevelRaw = h.getAttribute("aria-level");
+          const ariaLevel = ariaLevelRaw !== null ? Number(ariaLevelRaw) : NaN;
+          const nativeLevel = h.tagName.length === 2 && h.tagName[0] === "H" ? Number(h.tagName[1]) : NaN;
+          const level =
+            Number.isInteger(ariaLevel) && ariaLevel >= 1 && ariaLevel <= 6
+              ? ariaLevel
+              : Number.isInteger(nativeLevel) && nativeLevel >= 1 && nativeLevel <= 6
+                ? nativeLevel
+                : explicitRole === "heading"
+                  ? 2
+                  : NaN;
+          if (!Number.isInteger(level) || level < 1 || level > 6) continue;
+          visibleHeadingCount++;
+          if (level === 1) {
+            h1Count++;
+            if (h1Count > 1) {
+              findings.push({
+                code: "HEADING_HIERARCHY_BROKEN",
+                severity: "warn",
+                target: targetMeta(h),
+                measured: { reason: "multiple-h1", h1Count },
+                cause: "Multiple visible <h1> headings (" + h1Count + ") weaken document outline clarity",
+              });
+            }
+          }
+          if (prevLevel > 0 && level > prevLevel + 1) {
+            findings.push({
+              code: "HEADING_HIERARCHY_BROKEN",
+              severity: "warn",
+              target: targetMeta(h),
+              measured: { reason: "skipped-level", fromLevel: prevLevel, toLevel: level },
+              cause: "Heading level skips from h" + prevLevel + " directly to h" + level,
+            });
+          }
+          prevLevel = level;
+        }
+        if (
+          !opts?.rootSelector &&
+          visibleHeadingCount > 0 &&
+          document.querySelector('main, [role="main"]') &&
+          !document.documentElement.hasAttribute("data-kiku-ignore") &&
+          !(document.documentElement.getAttribute("lang") || "").trim()
+        ) {
+          findings.push({
+            code: "HEADING_HIERARCHY_BROKEN",
+            severity: "warn",
+            target: targetMeta(document.documentElement),
+            measured: { reason: "missing-html-lang" },
+            cause: "Document <html> element is missing a non-empty lang attribute",
+          });
+        }
+      }
     }
 
     return {
