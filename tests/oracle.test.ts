@@ -476,7 +476,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
 
   test("detects BROKEN_MEDIA, TOUCH_TARGET_CROWDING, and HEADING_HIERARCHY_BROKEN with zero false positives on clean controls", async () => {
     const svgImg = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#2563eb"/></svg>')}`;
-    dynamicPageHtml = `<!doctype html><html><head><style>
+    dynamicPageHtml = `<!doctype html><html><head><title>Wave 3 Audit</title><style>
       body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }
       .tight-bar { display: flex; gap: 1px; align-items: center; }
       .tight-btn { width: 28px; height: 28px; border: 1px solid #333; background: #fff; color: #111; }

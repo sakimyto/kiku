@@ -2193,6 +2193,10 @@ export class KikuOracleEngine {
           report = makeReport(compact, boundedPageErrors);
         }
       }
+      if (JSON.stringify(report).length > MAX_REPORT_CHARS && compact.length > 0) {
+        compact.pop();
+        report = makeReport(compact, boundedPageErrors);
+      }
     }
     const currentIds = report.violations.map(v => v.id);
     for (const v of report.violations) this.lastViolationsById.set(v.id, v);

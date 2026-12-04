@@ -1170,6 +1170,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (
           !opts?.rootSelector &&
           visibleHeadingCount > 0 &&
+          Boolean((document.title || "").trim()) &&
           document.querySelector('main, [role="main"]') &&
           !document.documentElement.hasAttribute("data-kiku-ignore") &&
           !(document.documentElement.getAttribute("lang") || "").trim()
