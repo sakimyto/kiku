@@ -697,6 +697,67 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(cleanReport.violations.filter((v) => v.code === "ELEMENT_OVERLAP")).toEqual([]);
   });
 
+  test("detects POSITIVE_TABINDEX, NESTED_INTERACTIVE, and INVALID_ARIA_STATE with zero false positives", async () => {
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Wave 5 Audit</title><style>
+      body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }
+      button, a, input { min-height: 36px; margin: 8px; }
+    </style></head><body>
+      <main>
+        <h1>Wave 5 Audit</h1>
+        <button id="pos-tab" type="button" tabindex="3">Jump Focus</button>
+        <span id="hidden-pos-tab" aria-hidden="true" tabindex="2">Hidden Jump</span>
+        <a id="outer-link" href="#pricing"><button id="inner-btn" type="button">Nested Buy</button></a>
+        <div id="outer-role-btn" role="button" tabindex="0"><input id="inner-check" type="checkbox" aria-label="Agree" /></div>
+        <button id="bad-expanded" type="button" aria-expanded="yes">Menu</button>
+        <span id="bad-hidden" aria-hidden="1">Icon</span>
+        <div id="bad-live" aria-live="normal">Status</div>
+        <button id="bad-pressed" type="button" aria-pressed="on">Mute</button>
+      </main>
+    </body></html>`;
+
+    const brokenReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=wave5-broken`,
+      viewports: ["1280x800"],
+    });
+    const tabFindings = brokenReport.violations.filter((v) => v.code === "POSITIVE_TABINDEX");
+    expect(tabFindings.some((v) => v.target.selector.includes("pos-tab") && v.measured["tabindex"] === 3)).toBe(true);
+    expect(tabFindings.some((v) => v.target.selector.includes("hidden-pos-tab") && v.measured["tabindex"] === 2)).toBe(true);
+
+    const nestFindings = brokenReport.violations.filter((v) => v.code === "NESTED_INTERACTIVE");
+    expect(nestFindings.some((v) => v.target.selector.includes("inner-btn") && v.measured["outerTag"] === "a")).toBe(true);
+    expect(nestFindings.some((v) => v.target.selector.includes("inner-check") && v.measured["outerTag"] === "div")).toBe(true);
+
+    const ariaFindings = brokenReport.violations.filter((v) => v.code === "INVALID_ARIA_STATE");
+    expect(ariaFindings.some((v) => v.target.selector.includes("bad-expanded") && v.measured["attribute"] === "aria-expanded" && v.measured["value"] === "yes")).toBe(true);
+    expect(ariaFindings.some((v) => v.target.selector.includes("bad-hidden") && v.measured["attribute"] === "aria-hidden" && v.measured["value"] === "1")).toBe(true);
+    expect(ariaFindings.some((v) => v.target.selector.includes("bad-live") && v.measured["attribute"] === "aria-live" && v.measured["value"] === "normal")).toBe(true);
+    expect(ariaFindings.some((v) => v.target.selector.includes("bad-pressed") && v.measured["attribute"] === "aria-pressed" && v.measured["value"] === "on")).toBe(true);
+
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Wave 5 Clean</title><style>
+      body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }
+      button, a, input { min-height: 36px; margin: 8px; }
+    </style></head><body>
+      <main>
+        <h1>Wave 5 Clean</h1>
+        <button type="button" tabindex="0" aria-expanded="false" aria-pressed="mixed" aria-haspopup="menu">Toggle</button>
+        <div tabindex="-1" aria-live="polite" aria-atomic="true">Polite live status</div>
+        <span aria-hidden="undefined">Valid undefined aria-hidden</span>
+        <a href="#docs" aria-current="page">Docs</a>
+        <label><input type="checkbox" aria-checked="true" /> Enabled</label>
+        <details open><summary>Section</summary><div><button type="button">Inside details body is valid</button></div></details>
+        <div data-kiku-ignore><button tabindex="5" aria-expanded="yes">Ignored</button></div>
+      </main>
+    </body></html>`;
+
+    const cleanReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=wave5-clean`,
+      viewports: ["1280x800"],
+    });
+    expect(cleanReport.violations.filter((v) => v.code === "POSITIVE_TABINDEX")).toEqual([]);
+    expect(cleanReport.violations.filter((v) => v.code === "NESTED_INTERACTIVE")).toEqual([]);
+    expect(cleanReport.violations.filter((v) => v.code === "INVALID_ARIA_STATE")).toEqual([]);
+  });
+
   test("detects ANTI_HACK_REGRESSION when live DOM adds ignore attrs or drops manifest widgets", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "kiku-oracle-ah-"));
     try {

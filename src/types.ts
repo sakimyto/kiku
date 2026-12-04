@@ -114,6 +114,9 @@ export type InvariantId =
   | "a11y-heading-structure"
   | "a11y-accessible-name"
   | "a11y-valid-references"
+  | "a11y-natural-focus-order"
+  | "a11y-no-nested-interactive"
+  | "a11y-valid-aria-state"
   | "keyboard-navigation-works";
 
 export type ViolationCode =
@@ -143,6 +146,9 @@ export type ViolationCode =
   | "HEADING_HIERARCHY_BROKEN"
   | "MISSING_ACCESSIBLE_NAME"
   | "BROKEN_ARIA_REFERENCE"
+  | "POSITIVE_TABINDEX"
+  | "NESTED_INTERACTIVE"
+  | "INVALID_ARIA_STATE"
   | "KEYBOARD_NAV_BROKEN";
 
 export const INVARIANT_TO_VIOLATIONS = {
@@ -170,6 +176,9 @@ export const INVARIANT_TO_VIOLATIONS = {
   "a11y-heading-structure": ["HEADING_HIERARCHY_BROKEN"],
   "a11y-accessible-name": ["MISSING_ACCESSIBLE_NAME"],
   "a11y-valid-references": ["BROKEN_ARIA_REFERENCE"],
+  "a11y-natural-focus-order": ["POSITIVE_TABINDEX"],
+  "a11y-no-nested-interactive": ["NESTED_INTERACTIVE"],
+  "a11y-valid-aria-state": ["INVALID_ARIA_STATE"],
   "keyboard-navigation-works": ["KEYBOARD_NAV_BROKEN"],
 } as const satisfies Record<InvariantId, readonly ViolationCode[]>;
 
@@ -200,6 +209,9 @@ export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>
   HEADING_HIERARCHY_BROKEN: "a11y-heading-structure",
   MISSING_ACCESSIBLE_NAME: "a11y-accessible-name",
   BROKEN_ARIA_REFERENCE: "a11y-valid-references",
+  POSITIVE_TABINDEX: "a11y-natural-focus-order",
+  NESTED_INTERACTIVE: "a11y-no-nested-interactive",
+  INVALID_ARIA_STATE: "a11y-valid-aria-state",
   KEYBOARD_NAV_BROKEN: "keyboard-navigation-works",
 };
 

@@ -545,6 +545,27 @@ function buildFixHints(
           "Point aria-labelledby, aria-describedby, aria-controls, aria-activedescendant, and <label for> to a single existing unique id in the document",
         ],
       };
+    case "POSITIVE_TABINDEX":
+      return {
+        cause,
+        suggestedActions: [
+          "Remove positive tabindex (> 0) and rely on natural DOM order with tabindex=\"0\" or roving tabindex=\"-1\" (WCAG 2.4.3)",
+        ],
+      };
+    case "NESTED_INTERACTIVE":
+      return {
+        cause,
+        suggestedActions: [
+          "Avoid nesting interactive controls (<button>, <a href>, <input>, <summary>, ARIA controls) inside another interactive control; make them siblings instead",
+        ],
+      };
+    case "INVALID_ARIA_STATE":
+      return {
+        cause,
+        suggestedActions: [
+          "Use valid WAI-ARIA 1.2 state/property token values (for example \"true\"/\"false\" instead of \"yes\"/\"1\"/\"active\")",
+        ],
+      };
     case "KEYBOARD_NAV_BROKEN":
       return {
         cause,

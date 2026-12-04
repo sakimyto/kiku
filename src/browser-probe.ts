@@ -1474,6 +1474,109 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           checkIdRefs(el, "for", el.getAttribute("for"), false);
         }
       }
+
+      // 12. Natural focus order: forbid positive tabindex (> 0) (WCAG 2.4.3)
+      for (const el of root.querySelectorAll("[tabindex]")) {
+        if (el.closest("[data-kiku-ignore], [inert]")) continue;
+        if (!isAncestorChainVisible(el)) continue;
+        const raw = (el.getAttribute("tabindex") || "").trim();
+        const parsed = Number.parseInt(raw, 10);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          findings.push({
+            code: "POSITIVE_TABINDEX",
+            severity: "error",
+            target: targetMeta(el),
+            measured: { tabindex: parsed },
+            cause: "Positive tabindex=" + parsed + " overrides natural DOM focus order (use 0 or -1 instead)",
+          });
+        }
+      }
+
+      // 13. No nested interactive controls (HTML5 interactive content model / WCAG 4.1.2)
+      const interactiveNestSel =
+        'a[href], button, input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"], [role="radio"]';
+      const nestSkipSel = '[data-kiku-ignore], [aria-hidden="true"], [inert]';
+      for (const el of root.querySelectorAll(interactiveNestSel)) {
+        if (el.matches(nestSkipSel) || el.closest(nestSkipSel)) continue;
+        if (!isAncestorChainVisible(el)) continue;
+        let parentInteractive = null;
+        let skipNest = false;
+        let anc = el.assignedSlot || el.parentElement || (el.parentNode instanceof ShadowRoot ? el.parentNode.host : null);
+        while (anc && anc instanceof Element) {
+          if (anc.matches(nestSkipSel)) {
+            skipNest = true;
+            break;
+          }
+          if (!parentInteractive && anc.matches(interactiveNestSel)) {
+            parentInteractive = anc;
+          }
+          anc = anc.assignedSlot || anc.parentElement || (anc.parentNode instanceof ShadowRoot ? anc.parentNode.host : null);
+        }
+        if (skipNest || !parentInteractive) continue;
+        if (!isAncestorChainVisible(parentInteractive)) continue;
+        findings.push({
+          code: "NESTED_INTERACTIVE",
+          severity: "error",
+          target: targetMeta(el),
+          measured: {
+            innerTag: el.tagName.toLowerCase(),
+            outerTag: parentInteractive.tagName.toLowerCase(),
+            outerSelector: buildSelector(parentInteractive),
+          },
+          cause: "Interactive <" + el.tagName.toLowerCase() + "> is nested inside interactive <" + parentInteractive.tagName.toLowerCase() + "> (" + buildSelector(parentInteractive) + ")",
+        });
+      }
+
+      // 14. WAI-ARIA 1.2 enumerated/boolean state token validation
+      const ariaBool = new Set(["true", "false"]);
+      const ariaBoolUndef = new Set(["true", "false", "undefined"]);
+      const ariaTristate = new Set(["true", "false", "mixed", "undefined"]);
+      const ariaStateDomains = [
+        ["aria-hidden", ariaBoolUndef],
+        ["aria-disabled", ariaBool],
+        ["aria-modal", ariaBool],
+        ["aria-multiline", ariaBool],
+        ["aria-multiselectable", ariaBool],
+        ["aria-readonly", ariaBool],
+        ["aria-required", ariaBool],
+        ["aria-busy", ariaBool],
+        ["aria-atomic", ariaBool],
+        ["aria-expanded", ariaBoolUndef],
+        ["aria-selected", ariaBoolUndef],
+        ["aria-checked", ariaTristate],
+        ["aria-pressed", ariaTristate],
+        ["aria-current", new Set(["page", "step", "location", "date", "time", "true", "false"])],
+        ["aria-live", new Set(["off", "polite", "assertive"])],
+        ["aria-sort", new Set(["ascending", "descending", "none", "other"])],
+        ["aria-orientation", new Set(["horizontal", "vertical", "undefined"])],
+        ["aria-autocomplete", new Set(["inline", "list", "both", "none"])],
+        ["aria-haspopup", new Set(["false", "true", "menu", "listbox", "tree", "grid", "dialog"])],
+        ["aria-invalid", new Set(["grammar", "false", "spelling", "true"])],
+      ];
+      const ariaStateSel = ariaStateDomains.map(([a]) => "[" + a + "]").join(", ");
+      for (const el of root.querySelectorAll(ariaStateSel)) {
+        if (el.closest("[data-kiku-ignore], [inert]")) continue;
+        if (!isAncestorChainVisible(el)) continue;
+        const hiddenAnc = Boolean(el.closest('[aria-hidden="true"]'));
+        for (const [attr, allowed] of ariaStateDomains) {
+          if (!el.hasAttribute(attr)) continue;
+          if (attr !== "aria-hidden" && hiddenAnc) continue;
+          const raw = el.getAttribute(attr);
+          if (raw == null) continue;
+          const val = raw.trim();
+          if (!val) continue;
+          if (!allowed.has(val)) {
+            findings.push({
+              code: "INVALID_ARIA_STATE",
+              severity: "error",
+              target: targetMeta(el),
+              measured: { attribute: attr, value: val.slice(0, 60) },
+              cause: attr + "=\\"" + val.slice(0, 40) + "\\" is not a valid WAI-ARIA 1.2 token value",
+            });
+            break;
+          }
+        }
+      }
     }
 
     return {
