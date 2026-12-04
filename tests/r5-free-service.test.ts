@@ -245,11 +245,55 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     page.on("pageerror", (e) => errors.push(e.message));
     const click = (id: string) => page.locator("#" + id).click();
     for (const prefix of ["", "/ja"]) {
+      await page.goto(base + prefix + "/");
+      const nav = page.getByRole("navigation");
+      const navPaths = await nav.getByRole("link").evaluateAll(links => links.map(link => (link as HTMLAnchorElement).pathname));
+      expect(navPaths).toEqual(["/studio/", "/lab/", "/design-system/", "/docs/"].map(path => prefix + path));
+      const hero = page.locator("main > header");
+      expect((await hero.getByRole("heading", { level: 1 }).innerText()).replace(/\s+/g, " "))
+        .toBe(prefix ? "AI が作った UI の崩れを、自動で止める。" : "Catch broken UI before users do.");
+      expect(await hero.locator("input").count()).toBe(1);
+      expect(await hero.getByRole("link").count()).toBe(3);
+      expect(await hero.locator("button, select, details, pre, [role=menu]").count()).toBe(0);
+      expect(await page.locator("main > section").count()).toBe(3);
+      const lint = hero.locator("#hero-lint-output");
+      expect(await lint.getAttribute("data-state")).toBe("fail");
+      await hero.locator("input").fill("flex gap-4");
+      expect(await lint.getAttribute("data-state")).toBe("pass");
+
+      const tools = page.locator("main > section").first().getByRole("link");
+      for (const [index, tab] of ["check", "palette", "live"].entries()) {
+        if (index > 0) await page.goto(base + prefix + "/");
+        await tools.nth(index).click();
+        await page.waitForFunction(id => document.querySelector('[role=tab][aria-selected=true]')?.id === id,
+          "studio-tab-" + [0, 1, 3][index]);
+        expect(new URL(page.url()).hash).toBe("#tab=" + tab);
+      }
+      await page.goto(base + prefix + "/");
+      await page.getByRole("button", { name: prefix ? "手順をコピー" : "Copy quickstart", exact: true }).click();
+      await page.waitForFunction(() => document.getElementById("quickstart-copy")?.textContent === "Copied to clipboard.");
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('node "$KIKU_CLI" check src');
+      await page.getByRole("link", { name: prefix ? "60 秒導入ジェネレーター" : "60-second setup generator", exact: true }).click();
+      expect(new URL(page.url()).pathname + new URL(page.url()).hash).toBe(prefix + "/lab/#setup");
+      await page.locator("#setup #setup-summary").waitFor();
+      await page.waitForFunction(() => {
+        const heading = document.querySelector("#setup h2")!.getBoundingClientRect();
+        return heading.top >= document.querySelector(".site-header")!.getBoundingClientRect().bottom && heading.bottom < innerHeight;
+      });
+
       await page.goto(base + prefix + "/studio/");
       const snippet = page.locator("#snippet");
       const preview = page.frameLocator("#studio-preview-frame");
-      const nav = page.locator(".nav-scroll");
+      expect(await page.getByRole("tab").allTextContents()).toEqual(prefix
+        ? ["直す", "配色", "変換", "画面実測"]
+        : ["Fix", "Palette", "Convert", "Audit"]);
       await page.setViewportSize({ width: 1280, height: 800 });
+      const [editorBounds, frameBounds, fixBounds] = await Promise.all(
+        ["#snippet", "#studio-preview-frame", "#fix"].map(selector => page.locator(selector).boundingBox()),
+      );
+      expect(editorBounds!.x + editorBounds!.width).toBeLessThan(frameBounds!.x);
+      expect(frameBounds!.y + frameBounds!.height).toBeLessThan(800);
+      expect(fixBounds!.y + fixBounds!.height).toBeLessThan(800);
       for (const theme of ["light", "dark"]) {
         await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
         expect(await nav.evaluate(node => [...node.children].every(link => {
@@ -354,10 +398,19 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       await click("studio-tab-3");
       await page.locator('#live-bookmarklet[href^="javascript:"]').waitFor();
       const bookmarklet = page.locator("#live-bookmarklet");
-      expect(await bookmarklet.innerText()).toBe(prefix ? "⋮⋮ kiku ページ実測" : "⋮⋮ kiku Live Audit");
+      expect(await bookmarklet.innerText()).toBe(prefix ? "⋮⋮ kiku 実測" : "⋮⋮ kiku Live Audit");
       expect(await bookmarklet.evaluate(node => getComputedStyle(node).cursor)).toBe("grab");
       expect(await bookmarklet.getAttribute("draggable")).toBe("true");
-      expect(await page.locator("#console-snippets .tool-row button").count()).toBe(2);
+      const consoleButtons = page.locator("#console-snippets").getByRole("button");
+      expect(await consoleButtons.count()).toBe(0);
+      await page.locator("details:has(#console-snippets) summary").click();
+      expect(await consoleButtons.count()).toBe(2);
+      for (const [index, expectedStart] of ["fetch(", "location.assign("].entries()) {
+        const copy = consoleButtons.nth(index);
+        await copy.click();
+        await copy.getByText(/Copied|コピーしました/).waitFor();
+        expect(await page.evaluate(() => navigator.clipboard.readText())).toStartWith(expectedStart);
+      }
       expect(await page.locator("#live-demo-frame").isVisible()).toBe(false);
       await click("audit-sample");
       const hud = page.frameLocator("#live-demo-frame").locator("#kiku-live-auditor-host");

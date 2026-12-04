@@ -87,10 +87,15 @@ describe("Kiku Reference and bilingual website", () => {
         const html = read(route.file);
         const nav = /<nav class="nav-scroll"[^>]*>([\s\S]*?)<\/nav>/.exec(html)![1]!;
         expect([...nav.matchAll(/href="([^"]+)"/g)].map(match => match[1]))
-          .toEqual((["studio", "lab", "reference", "docs", "case", "report"] as const).map(page => routePath(page, route.lang)));
+          .toEqual((["studio", "lab", "reference", "docs"] as const).map(page => routePath(page, route.lang)));
         const footer = /<footer class="site-footer">([\s\S]*?)<\/footer>/.exec(html)![1]!;
-        for (const page of ["invariants", "faq"] as const)
-          expect(footer).toContain(`href="${routePath(page, route.lang)}"`);
+        expect([...footer.matchAll(/href="([^"]+)"/g)].map(match => match[1])).toEqual([
+          REPO,
+          ...(["case", "report", "invariants", "faq"] as const).map(page => routePath(page, route.lang)),
+          route.lang === "ja" ? LAB : "https://sakimyto.com/en/lab/kiku",
+          route.markdown,
+          "/llms.txt",
+        ]);
         for (const page of ["studio", "lab"]) {
           expect(html.includes(`<script src="/${page}.js" defer></script>`)).toBe(route.page === page);
         }
@@ -115,8 +120,10 @@ describe("Kiku Reference and bilingual website", () => {
         expect(nodes.Person.sameAs).toBeUndefined();
         expect(nodes.WebSite).toMatchObject({ "@id": `${ORIGIN}/#website`, isPartOf: LAB });
         if (route.page === "home") {
-          expect(html.match(/<div class="hero-footnote">([\s\S]*?)<\/div>/)?.[1]).toContain("ec781648");
-          expect(nodes.SoftwareApplication.description).toContain("ec781648");
+          expect(nodes.SoftwareApplication.description).toBe(route.lang === "ja"
+            ? "コードのバグ・配色・実画面の崩れをブラウザだけで即検査。手書きテストは不要です。"
+            : "Check code, contrast, and live screens in your browser—no hand-written tests required.");
+          expect(html).not.toContain("ec781648");
           for (const type of ["SoftwareApplication", "SoftwareSourceCode", "WebSite", "Person"]) expect(nodes[type]).toBeDefined();
           expect(nodes.SoftwareApplication).toMatchObject({
             creator: { "@type": "Person", "@id": "https://sakimyto.com/#person" },
