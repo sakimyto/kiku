@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { Browser } from "playwright-core";
 import { KikuOracleEngine } from "../src/oracle-entry.ts";
@@ -573,9 +573,90 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
           await alignedPair(".setup-file:first-child", ".setup-file:nth-child(2)", desktop);
           if (desktop)
             await alignedPair(".setup-file:first-child .tool-row", ".setup-file:nth-child(2) .tool-row", true);
+
+          const noOverflow = async (label: string) => {
+            const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+            expect(overflow, label).toBeLessThanOrEqual(0);
+          };
+          const alignedRows = async (selector: string, perRow: number, label: string) => {
+            const boxes = await page.locator(selector).evaluateAll(els => els.map(el => {
+              const r = el.getBoundingClientRect();
+              return { top: r.top, height: r.height };
+            }));
+            expect(boxes.length, label).toBeGreaterThanOrEqual(2);
+            for (let i = 0; i < boxes.length; i += perRow) {
+              const row = boxes.slice(i, i + perRow);
+              if (row.length < 2) continue;
+              expect(Math.max(...row.map(b => b.top)) - Math.min(...row.map(b => b.top)), `${label} row ${i} top`).toBeLessThanOrEqual(2);
+              expect(Math.max(...row.map(b => b.height)) - Math.min(...row.map(b => b.height)), `${label} row ${i} height`).toBeLessThanOrEqual(2);
+            }
+          };
+          const checkTabSwitch = async (tabPrefix: string) => {
+            await page.locator(`#${tabPrefix}-tab-1`).click();
+            expect(await page.locator(`#${tabPrefix}-tab-1`).getAttribute("aria-selected")).toBe("true");
+            expect(await page.locator(`#${tabPrefix}-tab-0`).getAttribute("aria-selected")).toBe("false");
+            expect(await page.locator(`#${tabPrefix}-panel-1`).isVisible()).toBe(true);
+            expect(await page.locator(`#${tabPrefix}-panel-0`).isVisible()).toBe(false);
+          };
+
+          await open("/design-system/");
+          await noOverflow(`${prefix}/design-system/`);
+          if (desktop) await alignedRows(".kpi-strip > .kpi-tile", 4, `${prefix}/design-system/ kpi`);
+          const [patternsBox, catalogBox] = await Promise.all(["#patterns", "#ref-catalog-tab-0"].map(s => page.locator(s).boundingBox()));
+          expect(patternsBox!.y).toBeLessThan(catalogBox!.y);
+          await checkTabSwitch("ref-catalog");
+
+          await open("/docs/");
+          await noOverflow(`${prefix}/docs/`);
+          if (desktop) await alignedPair("main > section.card-grid-2 > :nth-child(1)", "main > section.card-grid-2 > :nth-child(2)", true);
+          await checkTabSwitch("docs-integrate");
+          expect(await page.locator('[data-copy-status="docs-copy-check"]').count()).toBe(1);
+
+          await open("/case/sakimyto-com/");
+          await noOverflow(`${prefix}/case/sakimyto-com/`);
+          if (desktop) await alignedRows(".kpi-strip > .kpi-tile", 4, `${prefix}/case/ kpi`);
+          expect(await page.locator(".meter-card progress").evaluateAll(els => els.map(el => Number((el as HTMLProgressElement).value))))
+            .toEqual([28.19, 87.64, 98.09, 100]);
+          await checkTabSwitch("case-snapshots");
+
+          await open("/report/");
+          await noOverflow(`${prefix}/report/`);
+          if (desktop) {
+            await alignedRows(".kpi-strip > .kpi-tile", 4, `${prefix}/report/ kpi`);
+            await alignedRows(".card-grid-3 > .feature-card", 3, `${prefix}/report/ artifacts`);
+          }
+
+          await open("/invariants/");
+          await noOverflow(`${prefix}/invariants/`);
+          if (desktop) {
+            await alignedRows(".kpi-strip > .kpi-tile", 4, `${prefix}/invariants/ kpi`);
+            await alignedRows(".card-grid-3 > .feature-card", 3, `${prefix}/invariants/ areas`);
+            await alignedRows(".card-grid-3 progress", 3, `${prefix}/invariants/ progress`);
+          }
+          await checkTabSwitch("invariants-area");
+
+          await open("/faq/");
+          await noOverflow(`${prefix}/faq/`);
+          if (desktop) await alignedRows(".card-grid-3 > .feature-card", 3, `${prefix}/faq/ next`);
+          expect(await page.locator(".faq-wrap details").first().evaluate(el => (el as HTMLDetailsElement).open)).toBe(true);
+          await page.locator(".faq-wrap details summary").nth(1).click();
+          expect(await page.locator(".faq-wrap details").nth(1).evaluate(el => (el as HTMLDetailsElement).open)).toBe(true);
+          expect(await page.locator(".faq-wrap details").first().evaluate(el => (el as HTMLDetailsElement).open)).toBe(false);
         }
       }
     }
+    const docsMd = readFileSync(join(dist, "docs", "index.md"), "utf8");
+    for (const token of ["kiku_check", "kiku://components", "--compare-css", "bench:repair", "RFC 8089"])
+      expect(docsMd).toContain(token);
+    const caseMd = readFileSync(join(dist, "case", "sakimyto-com", "index.md"), "utf8");
+    for (const token of ["Header.tsx", "ClassicPrompt.tsx", "/lab/odekake", "handoff result", "SHA-256", "93.08%"])
+      expect(caseMd).toContain(token);
+    const invMd = readFileSync(join(dist, "invariants", "index.md"), "utf8");
+    expect(invMd).toContain("docs/invariants/core.md");
+    expect(invMd).toContain("Internal modules are not public entry points");
+    const reportMd = readFileSync(join(dist, "report", "index.md"), "utf8");
+    expect(reportMd).toContain("demo.json");
+    expect(reportMd).toContain("focus-trap failures");
     await page.goto(base + "/demo-broken.html");
     await click("open-demo");
     await page.addScriptTag({ url: base + "/kiku-auditor.js" });
