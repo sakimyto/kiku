@@ -334,6 +334,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("#snippet-file-status").innerText()).toContain("100 KB");
       expect(await snippet.inputValue()).toBe(fixedLocal);
       await page.locator("#snippet-file").setInputFiles({ name: "bin.png", mimeType: "application/octet-stream", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]) });
+      await page.waitForFunction(() => Boolean(document.querySelector("#snippet-file-status")?.textContent?.trim()));
       expect(await page.locator("#snippet-file-status").innerText()).toMatch(/UTF-8/);
       expect(await snippet.inputValue()).toBe(fixedLocal);
       await snippet.fill('<template><label htmlFor="name" className="flex">Name<br />Line</label><noscript><style></noscript><img src=x onerror="alert(1)"></template>');

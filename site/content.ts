@@ -189,7 +189,6 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           <div class="hero-actions card-foot">
             <a class="${button("primary")} btn-link" href="${setup}">${setupLabel}</a>
             <a class="${button("secondary")} btn-link" href="${REPO}">GitHub</a>
-            <a class="${button("ghost")} btn-link" href="${routePath("docs", lang)}">${t("Docs", "使い方")}</a>
           </div>
         </article>
         <article class="feature-card finale-code">
