@@ -384,11 +384,17 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       <section class="bento">
         <article class="card span2"><p>Feature tile spanning 2 rows.</p></article>
         <article class="card"><p>Top right.</p></article>
-        <article class="card"><p>Bottom right.</p></article>
+        <article class="card" style="padding: 8px; height: 40px;"><p>Compact lower tile</p></article>
       </section>
       <div class="sidebar-layout">
         <div><p>Sidebar list</p><p>Item 1</p><p>Item 2</p></div>
         <article class="card"><p>Main detail pane content.</p></article>
+      </div>
+      <div data-kiku-ignore>
+        <div class="grid2" style="align-items: start;">
+          <article class="card"><h3>Ignored short</h3><p>Short.</p></article>
+          <article class="card"><h3>Ignored tall</h3><p>L1</p><p>L2</p><p>L3</p><p>L4</p></article>
+        </div>
       </div>
     </body></html>`;
 

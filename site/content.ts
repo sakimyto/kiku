@@ -206,7 +206,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         title, description, eyebrow, heroHtml, lead: custom(bento, bentoMarkdown),
         sections: [
           s(t("Add to your project in 1 minute", "プロジェクトに 1 分で導入"),
-            custom(finale, `${setupNote}\n\n[${setupLabel}](${ORIGIN}${setup})\n\n${pre(command).md}\n\n${limits}`)),
+            custom(finale, `${setupNote}\n\n${setupItems.map(([f, d]) => `- \`${f}\` — ${d}`).join("\n")}\n\n[${setupLabel}](${ORIGIN}${setup})\n\n${pre(command).md}\n\n${limits}`)),
         ],
       };
     }

@@ -658,7 +658,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const isSpannedRow = (node) => {
           const s = getComputedStyle(node);
           for (const v of [s.gridRowStart || "", s.gridRowEnd || ""]) {
-            const m = /^span\s+(\d+)/i.exec(v);
+            const m = /^span\\s+(\\d+)/i.exec(v);
             if (m && Number(m[1]) > 1) return true;
           }
           const a = parseInt(s.gridRowStart, 10);
@@ -666,6 +666,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           return Number.isFinite(a) && Number.isFinite(b) && Math.abs(b - a) > 1;
         };
         for (const gridEl of allEls) {
+          if (gridEl.closest?.("[data-kiku-ignore]")) continue;
           if (gridEl.closest("header, nav, footer, form, fieldset, [role='tablist'], dialog")) continue;
           const gst = getComputedStyle(gridEl);
           if (gst.display !== "grid" && gst.display !== "inline-grid") continue;
@@ -673,6 +674,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const directKids = [];
           for (let ci = 0; ci < gridEl.children.length; ci++) {
             const child = gridEl.children[ci];
+            if (child.closest?.("[data-kiku-ignore]")) continue;
             if (!isVis(child)) continue;
             const cr = child.getBoundingClientRect();
             if (cr.width < 160 || cr.height < 60) continue;
