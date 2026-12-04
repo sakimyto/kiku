@@ -520,9 +520,19 @@ function buildFixHints(
   }
 }
 
-function stableViolationId(code: string, selector: string, viewport: string): string {
+function canonicalRouteKey(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return url;
+  }
+}
+
+function stableViolationId(code: string, selector: string, viewport: string, routeKey = ""): string {
+  const payload = routeKey ? `${routeKey}|${code}|${selector}|${viewport}` : `${code}|${selector}|${viewport}`;
   return createHash("sha256")
-    .update(`${code}|${selector}|${viewport}`)
+    .update(payload)
     .digest("hex")
     .slice(0, 10);
 }
@@ -555,6 +565,8 @@ type BrowserHandle<T> = T extends { browser: infer B extends OracleBrowser } ? B
 
 export class KikuOracleEngine {
   private browser: Browser | null = null;
+  private browserLaunch: { engine: BrowserEngine; promise: Promise<Browser> } | null = null;
+  private closeGeneration = 0;
   private lastViolationsById = new Map<string, OracleViolation>();
   private lastViolationIdsByUrl = new Map<string, string[]>();
 
@@ -566,39 +578,91 @@ export class KikuOracleEngine {
 
   async ensureBrowser<T extends OracleBrowser = BrowserHandle<KikuBrowserTypes>>(engine?: BrowserEngine): Promise<T>;
   async ensureBrowser(engine: BrowserEngine = this.defaultEngine): Promise<OracleBrowser> {
-    if (this.browser?.isConnected() && this.browser.browserType().name() === engine) return this.browser;
-    await this.close();
+    if (!this.browserLaunch && this.browser?.isConnected() && this.browser.browserType().name() === engine) {
+      return this.browser;
+    }
+    if (this.browserLaunch?.engine === engine) {
+      const pending = await this.browserLaunch.promise;
+      if (!this.browserLaunch && pending.isConnected() && this.browser === pending) return pending;
+    }
 
-    let playwright: typeof import("playwright-core");
-    try {
-      playwright = await import("playwright-core");
-    } catch (err) {
-      throw new Error(
-        `kiku runtime oracle requires optional peer dependency "playwright-core". Install it with: npm i -D playwright-core (${err instanceof Error ? err.message : String(err)})`
-      );
-    }
-    const browserType = playwright[engine];
-    const executablePath = resolveBrowserExecutable(engine, browserType.executablePath());
-    if (!executablePath) throw browserInstallError(engine);
-    try {
-      this.browser = await browserType.launch({
-        headless: true,
-        executablePath,
-        ...(engine === "chromium" ? { ...chromiumSandboxOptions(process.getuid?.(), process.env.CI), args: ["--disable-gpu", "--disable-dev-shm-usage"] } : {}),
-      });
-    } catch (err) {
-      if (err instanceof Error && err.message.includes("Executable doesn't exist")) {
-        throw browserInstallError(engine, err);
+    const previousLaunch = this.browserLaunch;
+    const launchGen = this.closeGeneration;
+    const launchPromise = (async (): Promise<Browser> => {
+      if (previousLaunch) {
+        try {
+          await previousLaunch.promise;
+        } catch {
+          // ignore failed previous engine launch
+        }
       }
-      throw err;
+      if (this.closeGeneration !== launchGen) {
+        throw new Error("Oracle engine was closed while launching browser");
+      }
+      if (this.browser?.isConnected() && this.browser.browserType().name() === engine) {
+        return this.browser;
+      }
+      if (this.browser) {
+        const prev = this.browser;
+        this.browser = null;
+        await prev.close();
+      }
+
+      let playwright: typeof import("playwright-core");
+      try {
+        playwright = await import("playwright-core");
+      } catch (err) {
+        throw new Error(
+          `kiku runtime oracle requires optional peer dependency "playwright-core". Install it with: npm i -D playwright-core (${err instanceof Error ? err.message : String(err)})`
+        );
+      }
+      const browserType = playwright[engine];
+      const executablePath = resolveBrowserExecutable(engine, browserType.executablePath());
+      if (!executablePath) throw browserInstallError(engine);
+      try {
+        const launched = await browserType.launch({
+          headless: true,
+          executablePath,
+          ...(engine === "chromium" ? { ...chromiumSandboxOptions(process.getuid?.(), process.env.CI), args: ["--disable-gpu", "--disable-dev-shm-usage"] } : {}),
+        });
+        if (this.closeGeneration !== launchGen) {
+          await launched.close();
+          throw new Error("Oracle engine was closed while launching browser");
+        }
+        this.browser = launched;
+        return launched;
+      } catch (err) {
+        if (err instanceof Error && err.message.includes("Executable doesn't exist")) {
+          throw browserInstallError(engine, err);
+        }
+        throw err;
+      }
+    })();
+
+    this.browserLaunch = { engine, promise: launchPromise };
+    try {
+      return await launchPromise;
+    } finally {
+      if (this.browserLaunch?.promise === launchPromise) {
+        this.browserLaunch = null;
+      }
     }
-    return this.browser;
   }
 
   async close(): Promise<void> {
+    this.closeGeneration++;
+    while (this.browserLaunch) {
+      const pending = this.browserLaunch.promise;
+      try {
+        await pending;
+      } catch {
+        // ignore failed launch during close
+      }
+    }
     if (this.browser) {
-      await this.browser.close();
+      const target = this.browser;
       this.browser = null;
+      await target.close();
     }
   }
 
@@ -631,6 +695,7 @@ export class KikuOracleEngine {
     }
 
     // Load previous run violation IDs for delta diff (in-memory first, then .kiku/last-oracle.json)
+    const routeKey = canonicalRouteKey(options.url);
     let previousIds: string[] | undefined = this.lastViolationIdsByUrl.get(options.url);
     if (!previousIds && options.manifestPath) {
       const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
@@ -639,8 +704,11 @@ export class KikuOracleEngine {
           const snap = JSON.parse(readFileSync(snapPath, "utf8")) as {
             url?: string;
             violationIds?: string[];
+            routes?: Record<string, string[]>;
           };
-          if (snap.url === options.url && Array.isArray(snap.violationIds)) {
+          if (snap.routes && typeof snap.routes === "object" && Object.hasOwn(snap.routes, options.url) && Array.isArray(snap.routes[options.url])) {
+            previousIds = snap.routes[options.url];
+          } else if (snap.url === options.url && Array.isArray(snap.violationIds)) {
             previousIds = snap.violationIds;
           }
         } catch {
@@ -676,7 +744,7 @@ export class KikuOracleEngine {
       viewport: string,
       statePath: readonly string[]
     ) => {
-      const id = stableViolationId(f.code, f.target.selector, viewport);
+      const id = stableViolationId(f.code, f.target.selector, viewport, routeKey);
       const v: OracleViolation = {
         id,
         severity: f.severity,
@@ -1977,19 +2045,32 @@ export class KikuOracleEngine {
 
     // Deduplicate identical violations across viewports
     const deduped = new Map<string, OracleViolation>();
-    for (const v of rawViolations) {
+    const vpOrder = new Map(viewports.map((vp, idx) => [vp.label, idx]));
+    const orderedRawViolations = [...rawViolations].sort((a, b) => {
+      const oa = vpOrder.get(a.viewport) ?? Number.MAX_SAFE_INTEGER;
+      const ob = vpOrder.get(b.viewport) ?? Number.MAX_SAFE_INTEGER;
+      return oa - ob;
+    });
+    for (const v of orderedRawViolations) {
       const dedupKey = `${v.code}|${v.target.selector}`;
       const existing = deduped.get(dedupKey);
       if (existing) {
         const vpSet = new Set(existing.viewport.split(","));
         vpSet.add(v.viewport);
+        const mergedViewport = Array.from(vpSet)
+          .sort((a, b) => (vpOrder.get(a) ?? Number.MAX_SAFE_INTEGER) - (vpOrder.get(b) ?? Number.MAX_SAFE_INTEGER))
+          .join(",");
         deduped.set(dedupKey, {
           ...existing,
-          viewport: Array.from(vpSet).join(","),
+          id: stableViolationId(existing.code, existing.target.selector, mergedViewport, routeKey),
+          viewport: mergedViewport,
           occurrences: existing.occurrences + 1,
         });
       } else {
-        deduped.set(dedupKey, v);
+        deduped.set(dedupKey, {
+          ...v,
+          id: stableViolationId(v.code, v.target.selector, v.viewport, routeKey),
+        });
       }
     }
 
@@ -2100,6 +2181,28 @@ export class KikuOracleEngine {
       try {
         const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
         mkdirSync(dirname(snapPath), { recursive: true });
+        const routesMap: Record<string, string[]> = Object.create(null);
+        if (existsSync(snapPath)) {
+          try {
+            const prevSnap = JSON.parse(readFileSync(snapPath, "utf8")) as {
+              url?: string;
+              violationIds?: string[];
+              routes?: Record<string, string[]>;
+            };
+            if (prevSnap.routes && typeof prevSnap.routes === "object") {
+              for (const k of Object.keys(prevSnap.routes)) {
+                const ids = prevSnap.routes[k];
+                if (Array.isArray(ids)) routesMap[k] = ids;
+              }
+            }
+            if (prevSnap.url && Array.isArray(prevSnap.violationIds) && !Object.hasOwn(routesMap, prevSnap.url)) {
+              routesMap[prevSnap.url] = prevSnap.violationIds;
+            }
+          } catch {
+            // ignore corrupted prior snapshot
+          }
+        }
+        routesMap[options.url] = currentIds;
         writeFileSync(
           snapPath,
           JSON.stringify(
@@ -2109,6 +2212,7 @@ export class KikuOracleEngine {
               blockedMutationsCount: blockedMutationsLog.length,
               errorCount: report.summary.errorCount,
               violationIds: currentIds,
+              routes: routesMap,
             },
             null,
             2

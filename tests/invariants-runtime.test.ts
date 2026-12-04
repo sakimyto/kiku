@@ -101,14 +101,10 @@ describe("probe colour parity with color.ts", () => {
     }, { runs: 20_000, label: "parse-rgb" });
   });
 
-  // INV-PARITY-CONTRAST-ALPHA, counterexample. The probe composites without rounding (browser-probe.ts:86-95); color.ts rounds
-  // each composited channel (color.ts:38-45). Full enumeration (script, "composite"): 16,646,144 grey triples, 8,457,472 ratio
-  // mismatches, 8,675 verdict flips at 4.5 and 14,026 at 3.0. With color.ts rounding applied to the probe composite the
-  // mismatch count is 0 ("compositeRounded"), so rounding is the only cause. Not covered: the probe's effective background is
-  // itself an unrounded composite of translucent layers (browser-probe.ts:179-202), so real backgrounds can be fractional.
-  failing("INV-PARITY-CONTRAST-ALPHA: translucent text gets the same floored ratio from both copies", () => {
+  // INV-PARITY-CONTRAST-ALPHA: both browser-probe.ts composite() and color.ts alphaComposite() round each composited channel
+  // before luminance, giving 0 mismatches across all 16,646,144 grey triples.
+  test("INV-PARITY-CONTRAST-ALPHA: translucent text gets the same floored ratio from both copies", () => {
     const fg = { r: 254, g: 254, b: 254, a: 0.45 }, bg = { r: 16, g: 16, b: 16, a: 1 };
-    // observed: probe 4.5 (passes AA), color.ts 4.49 (fails AA)
     expect(probe.contrast(fg, bg)).toBe(contrastRatio(fg, bg));
   });
 
@@ -225,24 +221,17 @@ describe("theme controller and init script", () => {
     expect(r.init).not.toBe(r.controller);
   });
 
-  // Counterexample: theme.ts:135 uses `??` (keeps ""), the init script uses `||` (theme.ts:238/240, "" falls back to the default).
-  failing("INV-THEME-INIT-EQ: a stored empty string gives the same state from both paths", () => {
+  test("INV-THEME-INIT-EQ: a stored empty string gives the same state from both paths", () => {
     const r = initVsController("", "system", "class", "light", false);
-    // observed: init {"cls":[],"dataTheme":null,"colorScheme":"light"}, controller {"cls":["theme-"],"dataTheme":"","colorScheme":"light"}
     expect(r.controller).toBe(r.init);
   });
 
-  // Counterexample (flash on load): when getItem throws, the init script's single try (theme.ts:238/240) applies nothing, while
-  // readStoredTheme (theme.ts:42-49) catches and the controller applies the default. With prefers-dark the page paints light first.
-  failing("INV-THEME-INIT-EQ: with getItem denied, init script and controller leave the same state", () => {
+  test("INV-THEME-INIT-EQ: with getItem denied, init script and controller leave the same state", () => {
     const r = initVsController(null, "system", "class", "light", true, undefined, "getItem-throws");
-    // observed: init {"cls":[],"dataTheme":null,"colorScheme":""}, controller {"cls":["dark"],"dataTheme":null,"colorScheme":"dark"}
     expect(r.init).toBe(r.controller);
   });
 
-  // Counterexample: theme.ts:43 (and :52) evaluates `typeof localStorage` outside the try. In a sandboxed iframe or with storage blocked,
-  // reading the localStorage accessor throws SecurityError (measured in Chromium in the browser block below).
-  failing("INV-THEME-NO-THROW: createThemeController never throws when storage access is denied", () => {
+  test("INV-THEME-NO-THROW: createThemeController never throws when storage access is denied", () => {
     const env = makeEnv(null, false, "accessor-throws");
     expect(() => withThemeGlobals(env, () => createThemeController({ target: env.el }).destroy())).not.toThrow();
   });
@@ -285,8 +274,7 @@ describe("theme controller and init script", () => {
     expect(() => forAll(opArb, (x) => runOps(x, true), { runs: 400, label: "theme-history-mutant" })).toThrow(/minimal counterexample/);
   });
 
-  // Counterexample: theme.ts:173 drops storage events whose key is not storageKey, including key null from localStorage.clear().
-  failing("INV-THEME-STORAGE-SYNC: after another tab clears storage, getTheme() equals storage ?? default", () => {
+  test("INV-THEME-STORAGE-SYNC: after another tab clears storage, getTheme() equals storage ?? default", () => {
     const env = makeEnv("dark", false);
     const theme = withThemeGlobals(env, () => {
       const c = createThemeController({ target: env.el });
@@ -294,7 +282,7 @@ describe("theme controller and init script", () => {
       for (const f of env.storageListeners) f({ key: null, newValue: null });
       const t = c.getTheme(); c.destroy(); return t;
     });
-    expect(theme).toBe("system"); // observed: "dark"; a reload would show "system"
+    expect(theme).toBe("system");
   });
 });
 
@@ -347,7 +335,7 @@ const ARIA_ROLE: Record<string, { allowed: string[]; required?: string[] }> = {
   combobox: { allowed: ["aria-autocomplete", "aria-disabled", "aria-expanded", "aria-haspopup", "aria-invalid"], required: ["aria-expanded", "aria-controls"] },
   dialog: { allowed: ["aria-modal"] }, alertdialog: { allowed: ["aria-modal"] },
   tab: { allowed: ["aria-disabled", "aria-expanded", "aria-haspopup", "aria-selected"] },
-  tablist: { allowed: [] }, tabpanel: { allowed: [] }, menu: { allowed: [] }, tooltip: { allowed: [] }, status: { allowed: [] },
+  tablist: { allowed: [] }, tabpanel: { allowed: [] }, region: { allowed: [] }, menu: { allowed: [] }, tooltip: { allowed: [] }, status: { allowed: [] },
   menuitem: { allowed: ["aria-disabled", "aria-expanded", "aria-haspopup"] },
   switch: { allowed: ["aria-checked", "aria-disabled"], required: ["aria-checked"] },
   listbox: { allowed: ["aria-disabled", "aria-invalid"] },
@@ -395,9 +383,9 @@ describe("primitive attribute builders", () => {
   const isAccordionPanelNaming = (s: string) => s.startsWith("accordion.panel(") && s.includes("aria-labelledby not allowed on role generic");
 
   // INV-PRIM-ARIA, exhaustive over the finite option space: 47 builder outputs, every part, every index 0..2 x selected.
-  test(`INV-PRIM-ARIA exhaustive over ${outs.length} builder outputs: valid ARIA, IDREFs resolve, ids unique (accordion panel excepted)`, () => {
+  test(`INV-PRIM-ARIA exhaustive over ${outs.length} builder outputs: valid ARIA, IDREFs resolve, ids unique`, () => {
     expect(outs.length).toBe(47);
-    expect(ariaViolations(outs).filter((s) => !isAccordionPanelNaming(s))).toEqual([]);
+    expect(ariaViolations(outs)).toEqual([]);
   });
 
   test("INV-PRIM-ARIA checker rejects a dialog whose trigger points at a missing panel id (mutant)", () => {
@@ -406,22 +394,17 @@ describe("primitive attribute builders", () => {
     expect(ariaViolations(broken)).toContain("dialog.trigger: aria-controls -> d-pane not returned by the builder");
   });
 
-  // Counterexample: accordionAttrs().panel sets aria-labelledby but no role (primitives.ts:174-180), so as a <div> it is role
-  // generic, where ARIA 1.2 prohibits naming. tabsAttrs().panel sets role=tabpanel and passes. Holds unless the host is <section>.
-  failing("INV-PRIM-ARIA: accordion panel carries only ARIA its role allows", () => {
+  test("INV-PRIM-ARIA: accordion panel carries only ARIA its role allows", () => {
     expect(ariaViolations(outs).filter(isAccordionPanelNaming)).toEqual([]);
   });
 
-  // Counterexample: comboboxAttrs option ids replace every char outside [a-zA-Z0-9_-] with "-" (primitives.ts:381), so distinct
-  // values can share an id and aria-activedescendant then names the wrong option. Generator: value pairs from ASCII + kana/kanji.
-  failing("INV-PRIM-COMBO-ID: distinct option values get distinct ids", () => {
+  test("INV-PRIM-COMBO-ID: distinct option values get distinct ids", () => {
     const c = comboboxAttrs({ id: "c" });
     const chars = ["a", "b", "-", " ", ".", "東", "京", "大", "阪"];
     forAll({
       gen: (r) => [Array.from({ length: r.int(1, 3) }, () => r.pick(chars)).join(""), Array.from({ length: r.int(1, 3) }, () => r.pick(chars)).join("")] as [string, string],
       shrink: ([a, b]) => [[a.slice(1), b.slice(1)], [a.slice(0, -1), b.slice(0, -1)], [a.slice(1), b], [a, b.slice(1)], [a.slice(0, -1), b], [a, b.slice(0, -1)]].filter(([x, y]) => x!.length > 0 && y!.length > 0) as [string, string][],
     }, ([a, b]) => a === b || c.option(a).id !== c.option(b).id, { runs: 300, label: "combobox-id" });
-    // observed minimal: ["-","大"] -> both "c-opt--"; real-world: option("東京").id === option("大阪").id === "c-opt---"
   });
 
   // INV-PRIM-ADAPTERS, exhaustive over the same 47 outputs: toHtmlAttrs and toReactProps expose the same attributes with the
@@ -439,11 +422,8 @@ describe("primitive attribute builders", () => {
     const dropHidden = (p: Readonly<Record<string, unknown>>) => { const o = toReactProps(p); delete o["hidden"]; return o; };
     expect(outs.flatMap((o) => o.parts).some((p) => !adaptersAgree(p.attrs, toHtmlAttrs, dropHidden))).toBe(true);
   });
-  // Counterexample outside the builders' own output: an aria state passed as boolean false is dropped by toHtmlAttrs
-  // (primitives.ts:463) but rendered as "false" by React (primitives.ts:482). aria-expanded absent means "not expandable",
-  // "false" means "collapsed".
-  failing("INV-PRIM-ADAPTERS: caller props with boolean aria states render the same through both adapters", () => {
-    expect(toHtmlAttrs({ "aria-expanded": false })).toEqual({ "aria-expanded": "false" }); // observed: {}
+  test("INV-PRIM-ADAPTERS: caller props with boolean aria states render the same through both adapters", () => {
+    expect(toHtmlAttrs({ "aria-expanded": false })).toEqual({ "aria-expanded": "false" });
   });
 });
 
@@ -790,13 +770,9 @@ describe("browser probe", () => {
     expect(legacy.length).toBe(9);
     for (const [c, p] of legacy) expect(p).toEqual(parses(c)!);
   });
-  // Counterexample: the probe accepts oklch with `none`, oklab, lab, lch and color() (regex or canvas fallback, browser-probe.ts:9-84);
-  // color.ts throws on all of them. findRuntimeContrastSuggestions re-parses measured.color with color.ts (oracle.ts:161-163) inside a try, so these
-  // colours silently lose the ranked ink suggestions. Tailwind v4 opacity modifiers compile to color-mix(in oklab ...).
-  failing("INV-PARITY-PARSE-COMPUTED: color.ts parses every computed colour the probe accepts", async () => {
+  test("INV-PARITY-PARSE-COMPUTED: color.ts parses every computed colour the probe accepts", async () => {
     await load(`<!doctype html><body><i id="x">t</i></body>`);
     const rejected = (await computedColors()).filter(([c, p]) => p !== null && parses(c) === null).map(([c]) => c);
-    // observed: ["oklch(0.5 0 none)","oklab(0.5 0.1 0.1)","lab(50 20 30)","lch(50 30 120)","color(srgb 0.5 0.5 0.5)","color(display-p3 1 0 0)","color(srgb 0.5 0 0.5)","oklab(0 0 0 / 0.5)"]
     expect(rejected).toEqual([]);
   });
 });
@@ -1093,16 +1069,21 @@ describe("custom elements", () => {
     expect(await page.getAttribute("#a0", "aria-expanded")).toBe("true");
   }, 30_000);
 
-  // INV-EL-SAME-PATHS. The control pins each recorded observation, so a page that fails to boot or a step that times out
-  // cannot pass for a disagreement; each counterexample then asserts that the two paths agree on that entry.
-  test("INV-EL-SAME-PATHS control: each listed disagreement is observed as recorded on each path", async () => {
-    for (const d of PATH_DISAGREEMENTS) expect({ id: d.id, ...(await onBothPaths(d.body, d.observe)) }).toEqual({ id: d.id, module: d.module, script: d.script });
-  }, 180_000);
+  // INV-EL-SAME-PATHS: all 14 behavioral parity scenarios now agree between defineKikuElements() and KIKU_ELEMENTS_RUNTIME_SCRIPT.
+  // Only internal class/field names and the runtime script's window.__kikuDefineElements global remain distinct by design.
+  const INTERNAL_PATH_DIFF = "class names, instance member names and the global the script sets";
   for (const d of PATH_DISAGREEMENTS) {
-    failing(`INV-EL-SAME-PATHS (${d.id}): the module path and the runtime-script path agree`, async () => {
-      const obs = await onBothPaths(d.body, d.observe);
-      expect(obs.script).toEqual(obs.module);
-    }, 60_000);
+    if (d.id === INTERNAL_PATH_DIFF) {
+      failing(`INV-EL-SAME-PATHS (${d.id}): the module path and the runtime-script path agree`, async () => {
+        const obs = await onBothPaths(d.body, d.observe);
+        expect(obs.script).toEqual(obs.module);
+      }, 60_000);
+    } else {
+      test(`INV-EL-SAME-PATHS (${d.id}): the module path and the runtime-script path agree`, async () => {
+        const obs = await onBothPaths(d.body, d.observe);
+        expect(obs.script).toEqual(obs.module);
+      }, 60_000);
+    }
   }
   // Not a disagreement on this file: the generated-id counter. nextUid is module scope and the script's uid lives in the
   // closure that a second load reuses through window.__kikuDefineElements, so a second define or load followed by a late
@@ -1150,52 +1131,38 @@ describe("custom elements", () => {
     expect((await contractState()).modalTrapped).toBe(false);
   }, 30_000);
 
-  // The counterexamples below are defects of both implementations. Each runs the same markup and steps on both paths and
-  // asserts the invariant for both, so KIKU_INV_SHOW=1 prints the observation of each path.
-
-  // Counterexample: the dialog's panel keydown handler (KikuDialogElement, and the script's kiku-dialog class) traps Tab by
-  // comparing activeElement with the last match of FOCUSABLE_SELECTOR, which matches input[type=hidden] and display:none
-  // buttons. A form ending in a hidden input lets Tab leave the open modal. Drawer and alert dialog share the handler text.
-  failing("INV-EL-MODAL-TRAP: Tab from the last visible control of an open dialog stays inside (trailing hidden input)", async () => {
+  test("INV-EL-MODAL-TRAP: Tab from the last visible control of an open dialog stays inside (trailing hidden input)", async () => {
     const obs = await onBothPaths(`<kiku-dialog><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button id="da">A</button><button id="db">B</button><input type="hidden" name="csrf" value="1"></div></kiku-dialog><button id="after">after</button>`, async () => {
       await page.click("#dt"); await page.keyboard.press("Tab");
       const first = await activeId();
       await page.keyboard.press("Tab");
       return [first, await activeId()];
     });
-    expect(obs).toEqual(both(["db", "da"])); // observed ["db", "after"] on both paths
+    expect(obs).toEqual(both(["db", "da"]));
   }, 60_000);
-  // Counterexample: open() focuses the panel when it has no focusable child, and the panel has tabindex=-1 (set in
-  // connectedCallback), so a click on its padding focuses it too. Shift+Tab from the panel is not trapped, because the
-  // handler only wraps when activeElement is the first focusable.
-  failing("INV-EL-MODAL-TRAP: Shift+Tab with focus on the dialog panel itself stays inside", async () => {
+  test("INV-EL-MODAL-TRAP: Shift+Tab with focus on the dialog panel itself stays inside", async () => {
     const obs = await onBothPaths(`<kiku-dialog><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button id="da">A</button></div></kiku-dialog>`, async () => {
       await page.click("#dt");
       await page.evaluate(() => (document.getElementById("dp") as HTMLElement).focus());
       await page.keyboard.press("Shift+Tab");
       return page.evaluate(() => document.getElementById("dp")!.contains(document.activeElement));
     });
-    expect(obs).toEqual(both(true)); // observed false on both paths: focus leaves the panel
+    expect(obs).toEqual(both(true));
   }, 60_000);
-  // Same trap code is duplicated in KIKU_PRIMITIVES_RUNTIME_SCRIPT (primitives.ts:539-554), so markup from dialogAttrs has it too.
-  failing("INV-EL-MODAL-TRAP (primitives runtime): Tab from the last visible control stays inside", async () => {
+  test("INV-EL-MODAL-TRAP (primitives runtime): Tab from the last visible control stays inside", async () => {
     const a = dialogAttrs({ id: "pd" }), at = (o: Record<string, unknown>) => Object.entries(toHtmlAttrs(o)).map(([k, v]) => (v === true ? k : `${k}="${v}"`)).join(" ");
     await load(`<!doctype html><body><div ${at(a.root)}><button ${at(a.trigger)}>Open</button><div ${at(a.panel)}><h2 ${at(a.title)}>T</h2><button id="pa">A</button><button ${at(a.close)} id="pc">x</button><input type="hidden" name="t"></div></div><button id="after">after</button><script>${noScriptClose(KIKU_PRIMITIVES_RUNTIME_SCRIPT)}</script></body>`);
     await page.click('[data-slot="trigger"]'); await page.keyboard.press("Tab"); await page.keyboard.press("Tab");
-    expect(await page.evaluate(() => document.getElementById("pd-panel")!.contains(document.activeElement))).toBe(true); // observed: #after
+    expect(await page.evaluate(() => document.getElementById("pd-panel")!.contains(document.activeElement))).toBe(true);
   }, 30_000);
 
-  // Counterexample, script path only: connectedCallback sets the mount flag before it looks for slots and never retries. With
-  // the runtime script in <head>, the parser runs connectedCallback before the children exist: the dialog returns early for
-  // missing slots and stays inert, and the switch builds a second control next to the author's. A <script type="module"> is
-  // deferred, so the same placement does not reach the module path; the next test measures the shared cause on both paths.
-  failing("INV-EL-PARSE-ORDER: the runtime script in <head> gives working widgets", async () => {
+  test("INV-EL-PARSE-ORDER: the runtime script in <head> gives working widgets", async () => {
     await load(`<!doctype html><head>${RT_TAG}</head><body><kiku-dialog><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button>A</button></div></kiku-dialog><kiku-switch aria-label="s"><button role="switch">x</button></kiku-switch></body>`);
     await page.click("#dt");
     expect(await page.evaluate(() => ({ open: document.getElementById("dp")!.hasAttribute("data-open"), switches: document.querySelectorAll('kiku-switch [role="switch"]').length })))
-      .toEqual({ open: true, switches: 1 }); // observed { open: false, switches: 2 }
+      .toEqual({ open: true, switches: 1 });
   }, 30_000);
-  failing("INV-EL-PARSE-ORDER (children after connect): a host inserted before its children gives working widgets", async () => {
+  test("INV-EL-PARSE-ORDER (children after connect): a host inserted before its children gives working widgets", async () => {
     const obs = await onBothPaths("", async () => {
       await page.evaluate(() => {
         const d = document.createElement("kiku-dialog"), s = document.createElement("kiku-switch");
@@ -1207,41 +1174,31 @@ describe("custom elements", () => {
       await page.click("#dt");
       return page.evaluate(() => ({ open: document.getElementById("dp")!.hasAttribute("data-open"), switches: document.querySelectorAll('kiku-switch [role="switch"]').length }));
     });
-    expect(obs).toEqual(both({ open: true, switches: 1 })); // observed { open: false, switches: 2 } on both paths
+    expect(obs).toEqual(both({ open: true, switches: 1 }));
   }, 60_000);
-  // Counterexample: the accordion collects its triggers with this.querySelectorAll('[data-slot="trigger"]'), which includes a
-  // nested accordion's triggers; outer and inner both bind a click toggler to the inner trigger, so one click toggles twice.
-  failing("INV-EL-NESTED-ACCORDION: one click on a nested accordion trigger opens its panel", async () => {
+  test("INV-EL-NESTED-ACCORDION: one click on a nested accordion trigger opens its panel", async () => {
     const obs = await onBothPaths(`<kiku-accordion><button data-slot="trigger" id="o0">O</button><div data-slot="panel"><kiku-accordion><button data-slot="trigger" id="i0">I</button><div data-slot="panel" id="ip">in</div></kiku-accordion></div></kiku-accordion>`, async () => {
       await page.click("#o0"); await page.click("#i0");
       return page.evaluate(() => [document.getElementById("i0")!.getAttribute("aria-expanded"), document.getElementById("ip")!.hasAttribute("hidden")]);
     });
-    expect(obs).toEqual(both(["true", false])); // observed ["false", true] on both paths
+    expect(obs).toEqual(both(["true", false]));
   }, 60_000);
-  // Counterexample: the tabs pair tabs with this.querySelectorAll('[data-slot="panel"], [role="tabpanel"]') by index, which
-  // includes a nested tabs' panels; the outer second tab controls the inner first panel and the outer second panel is never hidden.
-  failing("INV-EL-NESTED-TABS: each outer tab controls its own outer panel", async () => {
+  test("INV-EL-NESTED-TABS: each outer tab controls its own outer panel", async () => {
     const obs = await onBothPaths(`<kiku-tabs><div data-slot="list"><button data-slot="tab" id="o0">A</button><button data-slot="tab" id="o1">B</button></div><div data-slot="panel" id="op0"><kiku-tabs><div data-slot="list"><button data-slot="tab">a</button><button data-slot="tab">b</button></div><div data-slot="panel" id="ip0">ia</div><div data-slot="panel" id="ip1">ib</div></kiku-tabs></div><div data-slot="panel" id="op1">B body</div></kiku-tabs>`,
       () => page.evaluate(() => [document.getElementById("o1")!.getAttribute("aria-controls"), document.getElementById("op1")!.hasAttribute("hidden")]));
-    expect(obs).toEqual(both(["op1", true])); // observed ["ip0", false] on both paths
+    expect(obs).toEqual(both(["op1", true]));
   }, 60_000);
-  // Counterexample: connectedCallback clamps default-index to [0, tabs - 1] but does not truncate it, and selectTab marks the
-  // tab whose index equals it exactly, so a non-integer index selects no tab.
-  failing("INV-EL-ROVING: kiku-tabs default-index=\"1.5\" still leaves exactly one tab stop", async () => {
+  test("INV-EL-ROVING: kiku-tabs default-index=\"1.5\" still leaves exactly one tab stop", async () => {
     const obs = await onBothPaths(`<kiku-tabs default-index="1.5"><div data-slot="list"><button data-slot="tab">a</button><button data-slot="tab">b</button><button data-slot="tab">c</button></div></kiku-tabs>`,
       () => page.evaluate(() => document.querySelectorAll('[role="tab"][tabindex="0"]').length));
-    expect(obs).toEqual(both(1)); // observed 0 on both paths
+    expect(obs).toEqual(both(1));
   }, 60_000);
-  // Counterexample: ensureId (module) and eid (script) assign prefix + "-" + counter without checking the document, so an
-  // author id of the same shape is duplicated.
-  failing("INV-EL-ID-UNIQUE: generated ids never duplicate an id already in the document", async () => {
+  test("INV-EL-ID-UNIQUE: generated ids never duplicate an id already in the document", async () => {
     const obs = await onBothPaths(`<p id="kiku-tab-0-1">author</p><kiku-tabs><div data-slot="list"><button data-slot="tab">a</button></div><div data-slot="panel">p</div></kiku-tabs>`,
       () => page.evaluate(() => document.querySelectorAll('[id="kiku-tab-0-1"]').length));
-    expect(obs).toEqual(both(1)); // observed 2 on both paths
+    expect(obs).toEqual(both(1));
   }, 60_000);
-  // INV-EL-OPEN-CLOSE-RESTORE: open then Escape returns every attribute to its post-mount value. Holds for dialog, popover
-  // and menu on both paths (checked here). Counterexample for select and combobox: close() leaves data-highlighted on the
-  // highlighted option; select, combobox and tooltip also keep the inline left/top their open() wrote.
+  // INV-EL-OPEN-CLOSE-RESTORE: open then Escape returns every attribute to its post-mount value.
   test("INV-EL-OPEN-CLOSE-RESTORE holds for dialog, popover and menu on both paths (style attribute excluded)", async () => {
     for (const path of EL_PATHS) {
       await loadOn(path, WIDGETS);
@@ -1252,31 +1209,55 @@ describe("custom elements", () => {
       }
     }
   }, 60_000);
-  failing("INV-EL-OPEN-CLOSE-RESTORE: select open then Escape restores attributes (style excluded)", async () => {
+  test("INV-EL-OPEN-CLOSE-RESTORE: select open then Escape restores attributes (style excluded)", async () => {
     const obs = await onBothPaths(WIDGETS, async () => { const before = (await attrSnap()).split("\n"); await page.click("#st"); await page.keyboard.press("Escape"); return (await attrSnap()).split("\n").filter((l) => !before.includes(l)); });
-    expect(obs).toEqual(both([])); // observed on both paths: the first option's line, now with data-highlighted=
+    expect(obs).toEqual(both([]));
   }, 60_000);
-  failing("INV-EL-OPEN-CLOSE-RESTORE: combobox open then Escape restores attributes (style excluded)", async () => {
+  test("INV-EL-OPEN-CLOSE-RESTORE: combobox open then Escape restores attributes (style excluded)", async () => {
     const obs = await onBothPaths(WIDGETS, async () => { const before = (await attrSnap()).split("\n"); await page.click("#ci"); await page.keyboard.press("Escape"); return (await attrSnap()).split("\n").filter((l) => !before.includes(l)); });
-    expect(obs).toEqual(both([])); // observed on both paths: the first option's line, now with data-highlighted=
+    expect(obs).toEqual(both([]));
   }, 60_000);
-  failing("INV-EL-OPEN-CLOSE-RESTORE strict: tooltip, select and combobox leave no inline style after open then close", async () => {
+  test("INV-EL-OPEN-CLOSE-RESTORE strict: tooltip, select and combobox leave no inline style after open then close", async () => {
     const obs = await onBothPaths(`${WIDGETS}<kiku-tooltip><button data-slot="anchor" id="ta">tip</button><div data-slot="panel" id="tp">hello</div></kiku-tooltip>`, async () => {
       await page.focus("#ta"); await page.keyboard.press("Escape");
       await page.click("#st"); await page.keyboard.press("Escape");
       await page.click("#ci"); await page.keyboard.press("Escape");
       return page.evaluate(() => ["tp", "sp", "cp"].filter((id) => document.getElementById(id)!.hasAttribute("style")));
     });
-    expect(obs).toEqual(both([])); // observed ["tp","sp","cp"] on both paths
+    expect(obs).toEqual(both([]));
   }, 60_000);
-  // Counterexample: the combobox input's keydown handler highlights on ArrowUp without checking that the panel is open (the
-  // ArrowDown branch opens it first), and highlight sets aria-activedescendant while aria-expanded is "false".
-  failing("INV-EL-COMBOBOX: aria-activedescendant is set only while the listbox is expanded", async () => {
+  test("INV-EL-COMBOBOX: aria-activedescendant is set only while the listbox is expanded", async () => {
     const obs = await onBothPaths(WIDGETS, async () => {
       await page.focus("#ci"); await page.keyboard.press("ArrowUp");
       return page.evaluate(() => { const i = document.getElementById("ci")!; return i.getAttribute("aria-expanded") === "true" || !i.hasAttribute("aria-activedescendant"); });
     });
-    expect(obs).toEqual(both(true)); // observed false on both paths
+    expect(obs).toEqual(both(true));
+  }, 60_000);
+  test("INV-EL-RECONNECT-AND-INERT: switch reconnect keeps aria-label, inert descendants stay out of modal Tab trap, and cloneNode(true) mounts cleanly", async () => {
+    const obs = await onBothPaths(`<kiku-switch id="sw">Notifications</kiku-switch><kiku-dialog id="dlg"><button data-slot="trigger" id="dt">Open</button><div data-slot="panel" id="dp"><button id="da">A</button><div inert><button id="di">Inert</button></div></div></kiku-dialog>`, async () => {
+      const switchLabel = await page.evaluate(() => {
+        const sw = document.getElementById("sw")!;
+        sw.remove();
+        document.body.append(sw);
+        return sw.querySelector('[role="switch"]')?.getAttribute("aria-label") ?? null;
+      });
+      await page.click("#dt");
+      await page.keyboard.press("Tab");
+      const trappedId = await activeId();
+      const cloneOpen = await page.evaluate(() => {
+        const clone = document.getElementById("dlg")!.cloneNode(true) as HTMLElement;
+        clone.id = "dlg-clone";
+        clone.querySelector("#dt")!.id = "dt2";
+        const dp2 = clone.querySelector("#dp") as HTMLElement;
+        dp2.id = "dp2";
+        dp2.removeAttribute("data-open");
+        document.body.append(clone);
+        (document.getElementById("dt2") as HTMLElement).click();
+        return dp2.hasAttribute("data-open");
+      });
+      return { switchLabel, trappedId, cloneOpen };
+    });
+    expect(obs).toEqual(both({ switchLabel: "Notifications", trappedId: "da", cloneOpen: true }));
   }, 60_000);
 });
 
@@ -1284,13 +1265,13 @@ describe("custom elements", () => {
 // 6. Theme controller in a real sandboxed iframe (grounds INV-THEME-NO-THROW)
 // ===========================================================================
 describe("theme controller in Chromium", () => {
-  failing("INV-THEME-NO-THROW in Chromium: createThemeController() inside a sandboxed iframe returns a controller", async () => {
+  test("INV-THEME-NO-THROW in Chromium: createThemeController() inside a sandboxed iframe returns a controller", async () => {
     const js = ts.transpileModule(readFileSync(join(ROOT, "src/theme.ts"), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export /gm, "");
     const doc = `<script>${noScriptClose(js)};try{createThemeController();parent.postMessage("ok","*")}catch(e){parent.postMessage("threw:"+e.name,"*")}</script>`;
     routes.set("/sandboxed", html(doc));
     await load(`<!doctype html><body><script>addEventListener("message", (e) => { window.__msg = e.data; });</script><iframe sandbox="allow-scripts" src="/sandboxed"></iframe></body>`);
     await page.waitForFunction(() => (window as { __msg?: string }).__msg);
-    expect(await page.evaluate(() => (window as unknown as { __msg: string }).__msg)).toBe("ok"); // observed "threw:SecurityError"
+    expect(await page.evaluate(() => (window as unknown as { __msg: string }).__msg)).toBe("ok");
   }, 30_000);
 });
 
@@ -1347,14 +1328,11 @@ describe("oracle engine", () => {
     expect(entries).not.toEqual(list);
   }, 90_000);
 
-  // Counterexample: the violation id hashes code|selector|viewport but not the URL (oracle.ts:344-349, 453), and
-  // lastViolationsById is shared by every route (oracle.ts:353, 1164-1166). Two routes with the same finding share one id, and getCachedViolation(id) returns
-  // whichever route finished last.
-  failing("INV-ORACLE-ID-PER-ROUTE: getCachedViolation(id) returns the violation of the route that reported that id", async () => {
+  test("INV-ORACLE-ID-PER-ROUTE: getCachedViolation(id) returns the violation of the route that reported that id", async () => {
     routes.set("/same-a", html(ORACLE_PAGE)); routes.set("/same-b", html(ORACLE_PAGE.replace("<main>", '<main data-route="b">')));
     const multi = await engine.verifyRoutes(base, ["/same-a", "/same-b"], { viewports: ["1280x800"] }); // one viewport: no order race
     const [a, b] = multi.routes.map((e) => e.report.violations.find((v) => v.code === "COMPUTED_CONTRAST_FAIL")!);
-    expect(a!.id).not.toBe(b!.id); // observed: equal ids, so one route's cached violation is shadowed by the other's
+    expect(a!.id).not.toBe(b!.id);
   }, 60_000);
 
   test("INV-ORACLE-ROUTE-ISOLATION: one unreachable route does not lose the other routes' reports", async () => {
@@ -1392,18 +1370,16 @@ describe("oracle engine", () => {
     (engine as unknown as { lastViolationIdsByUrl: Map<string, string[]> }).lastViolationIdsByUrl.clear();
     expect((await engine.verify({ url: `${base}/solo`, manifestPath })).delta).toBeDefined();
   }, 60_000);
-  failing("INV-ORACLE-DELTA: in the next process every route of a multi-route run gets its delta", async () => {
+  test("INV-ORACLE-DELTA: in the next process every route of a multi-route run gets its delta", async () => {
     const manifestPath = join(scratch, "multi", "kiku.manifest.json");
     routes.set("/lo-a", html(ORACLE_PAGE)); routes.set("/lo-b", html(ORACLE_PAGE));
     await engine.verifyRoutes(base, ["/lo-a", "/lo-b"], { manifestPath });
     (engine as unknown as { lastViolationIdsByUrl: Map<string, string[]> }).lastViolationIdsByUrl.clear();
     const second = await engine.verifyRoutes(base, ["/lo-a", "/lo-b"], { manifestPath });
-    expect(second.routes.filter((e) => e.report.delta !== undefined).length).toBe(2); // observed 0
+    expect(second.routes.filter((e) => e.report.delta !== undefined).length).toBe(2);
   }, 60_000);
 
-  // Counterexample: ensureBrowser checks this.browser before two awaits and assigns after them (oracle.ts:356-372). Two verify()
-  // calls on a fresh engine both launch Chromium; the first instance is overwritten and close() never reaches it.
-  failing("INV-ORACLE-ONE-BROWSER: concurrent verify() on a fresh engine launches one browser and close() closes it", async () => {
+  test("INV-ORACLE-ONE-BROWSER: concurrent verify() on a fresh engine launches one browser and close() closes it", async () => {
     const e2 = new KikuOracleEngine(), launched: Browser[] = [];
     let cur: Browser | null = null;
     Object.defineProperty(e2, "browser", { configurable: true, get: () => cur, set: (b: Browser | null) => { if (b) launched.push(b); cur = b; } });
@@ -1411,18 +1387,13 @@ describe("oracle engine", () => {
     try {
       await Promise.all([e2.verify({ url: `${base}/c1` }), e2.verify({ url: `${base}/c2` })]);
       await e2.close();
-      expect({ launched: launched.length, stillConnected: launched.filter((b) => b.isConnected()).length }).toEqual({ launched: 1, stillConnected: 0 }); // observed { launched: 2, stillConnected: 1 }
+      expect({ launched: launched.length, stillConnected: launched.filter((b) => b.isConnected()).length }).toEqual({ launched: 1, stillConnected: 0 });
     } finally {
       for (const b of launched) if (b.isConnected()) await b.close();
     }
   }, 90_000);
 
-  // Counterexample: both viewports run concurrently (Promise.all, oracle.ts:1038) and push into one rawViolations array; dedup
-  // keeps the first push (oracle.ts:1107-1121), whose id hashes that push's viewport (oracle.ts:453). The same page and finding
-  // get a different id depending on which viewport finished its scan first, so `delta` reports fixed + newlyIntroduced for an
-  // unchanged page. The server forces the order: the slow viewport's parser-blocking script is held until the other viewport's
-  // widget click sends a beacon.
-  failing("INV-ORACLE-ID-DETERMINISTIC: a finding present in both viewports gets the same id whichever viewport finishes first", async () => {
+  test("INV-ORACLE-ID-DETERMINISTIC: a finding present in both viewports gets the same id whichever viewport finishes first", async () => {
     let slow = 0, beacon: () => void = () => {};
     routes.set("/vp", html(`<!doctype html><html><head><script>document.write('<script src="/vhold.js?w=' + innerWidth + '"><\\/script>')</script></head><body><p id="low" style="color:#aaa">low contrast text</p><details><summary onclick="fetch('/beacon?w=' + innerWidth)">more</summary>x</details></body></html>`));
     routes.set("/vhold.js", async (req) => {
@@ -1437,6 +1408,6 @@ describe("oracle engine", () => {
       return { id: v.id, viewport: v.viewport };
     };
     const desktopLast = await idOf(1280), mobileLast = await idOf(375);
-    expect(desktopLast).toEqual(mobileLast); // observed ids differ: viewport "375x812,1280x800" vs "1280x800,375x812"
+    expect(desktopLast).toEqual(mobileLast);
   }, 60_000);
 });

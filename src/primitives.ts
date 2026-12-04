@@ -174,6 +174,7 @@ export function accordionAttrs(opts: { id: string }) {
     panel: (index: number, open = false) => ({
       id: `${opts.id}-panel-${index}`,
       "data-slot": "panel",
+      role: "region",
       "aria-labelledby": `${opts.id}-trigger-${index}`,
       className: "k-accordion-panel px-4 py-3 text-ink-secondary",
       ...(open ? { "data-open": "" } : { hidden: true }),
@@ -378,7 +379,9 @@ export function comboboxAttrs(opts: { id: string; label?: string; placeholder?: 
       className: "k-combobox-panel layer-popover motion-snap",
     },
     option: (value: string, selected = false) => ({
-      id: `${opts.id}-opt-${value.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+      id: `${opts.id}-opt-${Array.from(value, (ch) =>
+        /^[a-zA-Z0-9]$/.test(ch) ? ch : `_${ch.codePointAt(0)!.toString(16)}_`
+      ).join("")}`,
       type: "button",
       "data-slot": "option",
       "data-value": value,
@@ -460,10 +463,18 @@ export function toHtmlAttrs(
 ): Record<string, string | boolean | undefined> {
   const out: Record<string, string | boolean | undefined> = {};
   for (const [k, v] of Object.entries(props)) {
-    if (v === undefined || v === false) continue;
+    if (v === undefined) continue;
     const key =
       k === "className" ? "class" : k === "htmlFor" ? "for" : k === "tabIndex" ? "tabindex" : k;
-    out[key] = v === true ? true : String(v);
+    if (typeof v === "boolean") {
+      if (key.startsWith("aria-")) {
+        out[key] = v ? "true" : "false";
+      } else if (v === true) {
+        out[key] = true;
+      }
+      continue;
+    }
+    out[key] = String(v);
   }
   return out;
 }
@@ -487,7 +498,15 @@ export function toReactProps(
 export const KIKU_PRIMITIVES_RUNTIME_SCRIPT = /* js */ `
 (() => {
   function mountKikuPrimitives(root = document) {
-    const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const isVisibleFocusable = (el) => {
+      if (!el || el.closest("[inert], [hidden]") || el.matches(":disabled")) return false;
+      const st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse") return false;
+      return el.getClientRects().length > 0;
+    };
+    const getVisibleFocusables = (container) =>
+      Array.from(container.querySelectorAll(FOCUSABLE)).filter(isVisibleFocusable);
 
     function clampPositioner(posEl, panelEl) {
       if (!posEl || !panelEl) return;
@@ -517,7 +536,7 @@ export const KIKU_PRIMITIVES_RUNTIME_SCRIPT = /* js */ `
         if (backdrop) backdrop.setAttribute("data-open", "");
         panel.setAttribute("data-open", "");
         trigger.setAttribute("aria-expanded", "true");
-        const first = panel.querySelector(FOCUSABLE) || panel;
+        const first = getVisibleFocusables(panel)[0] || panel;
         first.focus();
       }
       function close() {
@@ -537,7 +556,7 @@ export const KIKU_PRIMITIVES_RUNTIME_SCRIPT = /* js */ `
           return;
         }
         if (e.key === "Tab") {
-          const items = Array.from(panel.querySelectorAll(FOCUSABLE));
+          const items = getVisibleFocusables(panel);
           if (items.length === 0) {
             e.preventDefault();
             panel.focus();
@@ -545,10 +564,11 @@ export const KIKU_PRIMITIVES_RUNTIME_SCRIPT = /* js */ `
           }
           const first = items[0];
           const last = items[items.length - 1];
-          if (e.shiftKey && document.activeElement === first) {
+          const active = document.activeElement;
+          if (e.shiftKey && (active === first || active === panel || !panel.contains(active))) {
             e.preventDefault();
             last.focus();
-          } else if (!e.shiftKey && document.activeElement === last) {
+          } else if (!e.shiftKey && (active === last || !panel.contains(active))) {
             e.preventDefault();
             first.focus();
           }

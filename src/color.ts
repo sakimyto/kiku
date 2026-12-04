@@ -126,6 +126,176 @@ const NAMED_COLORS: Readonly<Record<string, string>> = {
   transparent: "rgba(0, 0, 0, 0)",
 };
 
+function parseCssChannel(token: string, pctScale: number): number {
+  if (token === "none") return 0;
+  return token.endsWith("%") ? (Number(token.slice(0, -1)) / 100) * pctScale : Number(token);
+}
+
+function parseCssAngleDeg(token: string, unit?: string): number {
+  if (token === "none") return 0;
+  let deg = Number(token);
+  if (unit === "rad") deg = (deg * 180) / Math.PI;
+  else if (unit === "grad") deg = deg * 0.9;
+  else if (unit === "turn") deg = deg * 360;
+  return ((deg % 360) + 360) % 360;
+}
+
+function parseCssAlpha(token?: string): number {
+  if (token === undefined) return 1;
+  if (token === "none") return 0;
+  return token.endsWith("%") ? Number(token.slice(0, -1)) / 100 : Number(token);
+}
+
+function oklabToRgba(L: number, a: number, b: number, alpha = 1): RgbaColor {
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+
+  const r = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const bl = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+
+  return {
+    r: linearToSrgbChannel(r),
+    g: linearToSrgbChannel(g),
+    b: linearToSrgbChannel(bl),
+    a: clamp(alpha, 0, 1),
+  };
+}
+
+function labToRgba(L: number, a: number, b: number, alpha = 1): RgbaColor {
+  // CSS Color 4: CIE Lab (D50) -> XYZ D50 -> Bradford XYZ D65 -> linear sRGB
+  const kappa = 24389 / 27;
+  const epsilon = 216 / 24389;
+  const f1 = (L + 16) / 116;
+  const f0 = a / 500 + f1;
+  const f2 = f1 - b / 200;
+  const xr = f0 * f0 * f0 > epsilon ? f0 * f0 * f0 : (116 * f0 - 16) / kappa;
+  const yr = L > kappa * epsilon ? Math.pow((L + 16) / 116, 3) : L / kappa;
+  const zr = f2 * f2 * f2 > epsilon ? f2 * f2 * f2 : (116 * f2 - 16) / kappa;
+  const x50 = xr * 0.3457 / 0.3585;
+  const y50 = yr;
+  const z50 = zr * (1 - 0.3457 - 0.3585) / 0.3585;
+  // Bradford D50 -> D65
+  const x65 = 0.9554734527042182 * x50 - 0.023098536874261423 * y50 + 0.0632593086610217 * z50;
+  const y65 = -0.028369706963208136 * x50 + 1.0099954580058226 * y50 + 0.021041398966943008 * z50;
+  const z65 = 0.012314001688319899 * x50 - 0.020507696433477912 * y50 + 1.3303659366080753 * z50;
+  // XYZ D65 -> linear sRGB
+  const r = 3.2409699419045226 * x65 - 1.537383177570094 * y65 - 0.4986107602930034 * z65;
+  const g = -0.9692436362808796 * x65 + 1.8759675015077202 * y65 + 0.04155505740717559 * z65;
+  const bl = 0.05563007969699366 * x65 - 0.20397695888897652 * y65 + 1.0569715142428786 * z65;
+  return {
+    r: linearToSrgbChannel(r),
+    g: linearToSrgbChannel(g),
+    b: linearToSrgbChannel(bl),
+    a: clamp(alpha, 0, 1),
+  };
+}
+
+function srgbTransferToLinear(c: number): number {
+  const sign = c < 0 ? -1 : 1;
+  const abs = Math.abs(c);
+  return sign * (abs <= 0.04045 ? abs / 12.92 : Math.pow((abs + 0.055) / 1.055, 2.4));
+}
+
+function colorSpaceToRgba(space: string, c1: number, c2: number, c3: number, alpha: number): RgbaColor | null {
+  if (space === "srgb") {
+    return {
+      r: Math.round(clamp(c1, 0, 1) * 255),
+      g: Math.round(clamp(c2, 0, 1) * 255),
+      b: Math.round(clamp(c3, 0, 1) * 255),
+      a: clamp(alpha, 0, 1),
+    };
+  }
+  if (space === "srgb-linear") {
+    return {
+      r: linearToSrgbChannel(c1),
+      g: linearToSrgbChannel(c2),
+      b: linearToSrgbChannel(c3),
+      a: clamp(alpha, 0, 1),
+    };
+  }
+  if (space === "display-p3") {
+    const lr = srgbTransferToLinear(c1);
+    const lg = srgbTransferToLinear(c2);
+    const lb = srgbTransferToLinear(c3);
+    // Display P3 linear -> linear sRGB
+    const r = 1.2249401762805588 * lr - 0.22494017628055877 * lg;
+    const g = -0.04205695470968816 * lr + 1.0420569547096881 * lg;
+    const b = -0.01963755459033443 * lr - 0.07863604555063195 * lg + 1.0982736001409665 * lb;
+    return {
+      r: linearToSrgbChannel(r),
+      g: linearToSrgbChannel(g),
+      b: linearToSrgbChannel(b),
+      a: clamp(alpha, 0, 1),
+    };
+  }
+  if (space === "xyz" || space === "xyz-d65") {
+    const r = 3.2409699419045226 * c1 - 1.537383177570094 * c2 - 0.4986107602930034 * c3;
+    const g = -0.9692436362808796 * c1 + 1.8759675015077202 * c2 + 0.04155505740717559 * c3;
+    const b = 0.05563007969699366 * c1 - 0.20397695888897652 * c2 + 1.0569715142428786 * c3;
+    return {
+      r: linearToSrgbChannel(r),
+      g: linearToSrgbChannel(g),
+      b: linearToSrgbChannel(b),
+      a: clamp(alpha, 0, 1),
+    };
+  }
+  if (space === "xyz-d50") {
+    const x65 = 0.9554734527042182 * c1 - 0.023098536874261423 * c2 + 0.0632593086610217 * c3;
+    const y65 = -0.028369706963208136 * c1 + 1.0099954580058226 * c2 + 0.021041398966943008 * c3;
+    const z65 = 0.012314001688319899 * c1 - 0.020507696433477912 * c2 + 1.3303659366080753 * c3;
+    const r = 3.2409699419045226 * x65 - 1.537383177570094 * y65 - 0.4986107602930034 * z65;
+    const g = -0.9692436362808796 * x65 + 1.8759675015077202 * y65 + 0.04155505740717559 * z65;
+    const b = 0.05563007969699366 * x65 - 0.20397695888897652 * y65 + 1.0569715142428786 * z65;
+    return {
+      r: linearToSrgbChannel(r),
+      g: linearToSrgbChannel(g),
+      b: linearToSrgbChannel(b),
+      a: clamp(alpha, 0, 1),
+    };
+  }
+  if (space === "a98-rgb") {
+    const toLin = (v: number) => (v < 0 ? -1 : 1) * Math.pow(Math.abs(v), 563 / 256);
+    const lr = toLin(c1), lg = toLin(c2), lb = toLin(c3);
+    const r = 1.3983557489661276 * lr - 0.3983557489661276 * lg;
+    const g = lg;
+    const b = -0.04293829733118824 * lg + 1.0429382973311882 * lb;
+    return { r: linearToSrgbChannel(r), g: linearToSrgbChannel(g), b: linearToSrgbChannel(b), a: clamp(alpha, 0, 1) };
+  }
+  if (space === "rec2020") {
+    const alpha2020 = 1.09929682680944;
+    const beta2020 = 0.018053968510807;
+    const toLin = (v: number) => {
+      const sign = v < 0 ? -1 : 1;
+      const abs = Math.abs(v);
+      return sign * (abs < beta2020 * 4.5 ? abs / 4.5 : Math.pow((abs + alpha2020 - 1) / alpha2020, 1 / 0.45));
+    };
+    const lr = toLin(c1), lg = toLin(c2), lb = toLin(c3);
+    const r = 1.6604910021084354 * lr - 0.5876411387885495 * lg - 0.07284986331988588 * lb;
+    const g = -0.12455047452159074 * lr + 1.1328998971259603 * lg - 0.008349422604369477 * lb;
+    const b = -0.018150763354905303 * lr - 0.10057889800800739 * lg + 1.1187296613629127 * lb;
+    return { r: linearToSrgbChannel(r), g: linearToSrgbChannel(g), b: linearToSrgbChannel(b), a: clamp(alpha, 0, 1) };
+  }
+  if (space === "prophoto-rgb") {
+    const toLin = (v: number) => {
+      const sign = v < 0 ? -1 : 1;
+      const abs = Math.abs(v);
+      return sign * (abs <= 16 / 512 ? abs / 16 : Math.pow(abs, 1.8));
+    };
+    const lr = toLin(c1), lg = toLin(c2), lb = toLin(c3);
+    const x50 = 0.7977604896723027 * lr + 0.13518583717574031 * lg + 0.0313493495815248 * lb;
+    const y50 = 0.2880711282292934 * lr + 0.7118432178101014 * lg + 0.00008565396060525902 * lb;
+    const z50 = 0.8251046025104601 * lb;
+    return colorSpaceToRgba("xyz-d50", x50, y50, z50, alpha);
+  }
+  return null;
+}
+
 export function parseCssColor(raw: string): NormalizedColor {
   const input = raw.trim().toLowerCase();
   const mapped = NAMED_COLORS[input] ?? input;
@@ -235,20 +405,14 @@ export function parseCssColor(raw: string): NormalizedColor {
     };
   }
 
-  const oklchMatch = mapped.match(
-    /^oklch\(\s*([\d.]+%?)\s+([\d.]+)\s+(-?[\d.]+)(?:deg)?(?:\s*\/\s*([\d.]+%?))?\s*\)$/
-  );
+  const num = "[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?";
+  const oklchRe = new RegExp(`^oklch\\(\\s*(none|${num}%?)\\s+(none|${num}%?)\\s+(none|${num})(deg|rad|grad|turn)?(?:\\s*\\/\\s*(none|${num}%?))?\\s*\\)$`);
+  const oklchMatch = mapped.match(oklchRe);
   if (oklchMatch) {
-    const rawL = oklchMatch[1]!;
-    const L = clamp(rawL.endsWith("%") ? Number(rawL.slice(0, -1)) / 100 : Number(rawL), 0, 1);
-    const C = Number(oklchMatch[2]);
-    const H = ((Number(oklchMatch[3]) % 360) + 360) % 360;
-    let a = 1;
-    if (oklchMatch[4]) {
-      a = oklchMatch[4].endsWith("%")
-        ? Number(oklchMatch[4].slice(0, -1)) / 100
-        : Number(oklchMatch[4]);
-    }
+    const L = clamp(parseCssChannel(oklchMatch[1]!, 1), 0, 1);
+    const C = Math.max(0, parseCssChannel(oklchMatch[2]!, 0.4));
+    const H = parseCssAngleDeg(oklchMatch[3]!, oklchMatch[4]);
+    const a = clamp(parseCssAlpha(oklchMatch[5]), 0, 1);
     assertFinite(raw, L, C, H, a);
     const rgba = oklchToRgba(L, C, H, a);
     return {
@@ -257,6 +421,78 @@ export function parseCssColor(raw: string): NormalizedColor {
       oklch: [Number(L.toFixed(4)), Number(C.toFixed(4)), Number(H.toFixed(2)), a],
       relativeLuminance: relativeLuminance(rgba),
     };
+  }
+
+  const oklabRe = new RegExp(`^oklab\\(\\s*(none|${num}%?)\\s+(none|${num}%?)\\s+(none|${num}%?)(?:\\s*\\/\\s*(none|${num}%?))?\\s*\\)$`);
+  const oklabMatch = mapped.match(oklabRe);
+  if (oklabMatch) {
+    const L = clamp(parseCssChannel(oklabMatch[1]!, 1), 0, 1);
+    const aCh = parseCssChannel(oklabMatch[2]!, 0.4);
+    const bCh = parseCssChannel(oklabMatch[3]!, 0.4);
+    const alpha = clamp(parseCssAlpha(oklabMatch[4]), 0, 1);
+    assertFinite(raw, L, aCh, bCh, alpha);
+    const rgba = oklabToRgba(L, aCh, bCh, alpha);
+    return {
+      raw: raw.trim(),
+      rgba,
+      oklch: rgbaToOklch(rgba),
+      relativeLuminance: relativeLuminance(rgba),
+    };
+  }
+
+  const labRe = new RegExp(`^lab\\(\\s*(none|${num}%?)\\s+(none|${num}%?)\\s+(none|${num}%?)(?:\\s*\\/\\s*(none|${num}%?))?\\s*\\)$`);
+  const labMatch = mapped.match(labRe);
+  if (labMatch) {
+    const L = clamp(parseCssChannel(labMatch[1]!, 100), 0, 100);
+    const aCh = parseCssChannel(labMatch[2]!, 125);
+    const bCh = parseCssChannel(labMatch[3]!, 125);
+    const alpha = clamp(parseCssAlpha(labMatch[4]), 0, 1);
+    assertFinite(raw, L, aCh, bCh, alpha);
+    const rgba = labToRgba(L, aCh, bCh, alpha);
+    return {
+      raw: raw.trim(),
+      rgba,
+      oklch: rgbaToOklch(rgba),
+      relativeLuminance: relativeLuminance(rgba),
+    };
+  }
+
+  const lchRe = new RegExp(`^lch\\(\\s*(none|${num}%?)\\s+(none|${num}%?)\\s+(none|${num})(deg|rad|grad|turn)?(?:\\s*\\/\\s*(none|${num}%?))?\\s*\\)$`);
+  const lchMatch = mapped.match(lchRe);
+  if (lchMatch) {
+    const L = clamp(parseCssChannel(lchMatch[1]!, 100), 0, 100);
+    const C = Math.max(0, parseCssChannel(lchMatch[2]!, 150));
+    const H = parseCssAngleDeg(lchMatch[3]!, lchMatch[4]);
+    const alpha = clamp(parseCssAlpha(lchMatch[5]), 0, 1);
+    assertFinite(raw, L, C, H, alpha);
+    const hRad = (H * Math.PI) / 180;
+    const rgba = labToRgba(L, C * Math.cos(hRad), C * Math.sin(hRad), alpha);
+    return {
+      raw: raw.trim(),
+      rgba,
+      oklch: rgbaToOklch(rgba),
+      relativeLuminance: relativeLuminance(rgba),
+    };
+  }
+
+  const colorFnRe = new RegExp(`^color\\(\\s*([a-z0-9-]+)\\s+(none|${num}%?)\\s+(none|${num}%?)\\s+(none|${num}%?)(?:\\s*\\/\\s*(none|${num}%?))?\\s*\\)$`);
+  const colorFnMatch = mapped.match(colorFnRe);
+  if (colorFnMatch) {
+    const space = colorFnMatch[1]!;
+    const c1 = parseCssChannel(colorFnMatch[2]!, 1);
+    const c2 = parseCssChannel(colorFnMatch[3]!, 1);
+    const c3 = parseCssChannel(colorFnMatch[4]!, 1);
+    const alpha = clamp(parseCssAlpha(colorFnMatch[5]), 0, 1);
+    assertFinite(raw, c1, c2, c3, alpha);
+    const rgba = colorSpaceToRgba(space, c1, c2, c3, alpha);
+    if (rgba) {
+      return {
+        raw: raw.trim(),
+        rgba,
+        oklch: rgbaToOklch(rgba),
+        relativeLuminance: relativeLuminance(rgba),
+      };
+    }
   }
 
   throw new Error(`Unsupported CSS color format: ${raw}`);

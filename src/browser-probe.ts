@@ -95,9 +95,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const a = fg.a + bg.a * (1 - fg.a);
     if (a <= 0) return { r: 255, g: 255, b: 255, a: 1 };
     return {
-      r: (fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / a,
-      g: (fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / a,
-      b: (fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / a,
+      r: Math.round((fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / a),
+      g: Math.round((fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / a),
+      b: Math.round((fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / a),
       a,
     };
   }
