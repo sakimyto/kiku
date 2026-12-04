@@ -3,7 +3,9 @@ import type { RgbaColor } from "../src/types.ts";
 
 const hostId = "kiku-live-auditor-host";
 const interactive =
-  "button,a[href],input:not([type=hidden]),select,textarea,[role=button],[role=tab]";
+  "button,a[href],input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=switch],[role=checkbox],[role=radio]";
+const outerInteractive =
+  "button,a[href],input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=tab],[role=menuitem],[role=switch],[role=checkbox],[role=radio]";
 const fixes = {
   COMPUTED_CONTRAST_FAIL:
     "Adjust the foreground or surface color until the measured ratio passes.",
@@ -17,7 +19,40 @@ const fixes = {
   MISSING_ACCESSIBLE_NAME:
     "Supply a descriptive visible label or accessible name.",
   RAW_ZINDEX_ARMS_RACE: "Use a semantic stacking layer for this element.",
+  BROKEN_MEDIA:
+    "Verify the image loads cleanly and use object-fit: cover/contain to preserve its natural aspect ratio.",
+  BROKEN_ARIA_REFERENCE:
+    "Point aria-labelledby, aria-describedby, aria-controls, and label[for] to a single existing id in the same DOM root.",
+  NESTED_INTERACTIVE:
+    "Avoid nesting interactive controls inside another interactive control; make them siblings.",
+  INVALID_ARIA_STATE:
+    "Use valid WAI-ARIA 1.2 state token values (for example \"true\" or \"false\" instead of \"yes\" or \"1\").",
 };
+const ariaBool = new Set(["true", "false"]);
+const ariaBoolUndef = new Set(["true", "false", "undefined"]);
+const ariaTristate = new Set(["true", "false", "mixed", "undefined"]);
+const ariaDomains: ReadonlyArray<readonly [string, ReadonlySet<string>]> = [
+  ["aria-hidden", ariaBoolUndef],
+  ["aria-disabled", ariaBool],
+  ["aria-modal", ariaBool],
+  ["aria-multiline", ariaBool],
+  ["aria-multiselectable", ariaBool],
+  ["aria-readonly", ariaBool],
+  ["aria-required", ariaBool],
+  ["aria-busy", ariaBool],
+  ["aria-atomic", ariaBool],
+  ["aria-expanded", ariaBoolUndef],
+  ["aria-selected", ariaBoolUndef],
+  ["aria-checked", ariaTristate],
+  ["aria-pressed", ariaTristate],
+  ["aria-current", new Set(["page", "step", "location", "date", "time", "true", "false"])],
+  ["aria-live", new Set(["off", "polite", "assertive"])],
+  ["aria-sort", new Set(["ascending", "descending", "none", "other"])],
+  ["aria-orientation", new Set(["horizontal", "vertical", "undefined"])],
+  ["aria-autocomplete", new Set(["inline", "list", "both", "none"])],
+  ["aria-haspopup", new Set(["false", "true", "menu", "listbox", "tree", "grid", "dialog"])],
+  ["aria-invalid", new Set(["grammar", "false", "spelling", "true"])],
+];
 type Code = keyof typeof fixes;
 export interface LiveViolation {
   code: Code;
@@ -50,21 +85,42 @@ function selectorFor(el: Element): string {
   const local = parts.join(" > ");
   return "host" in root ? selectorFor(root.host) + " >>> " + local : local;
 }
+function refHasName(ref: Element): boolean {
+  if (ref.getAttribute("aria-label")?.trim()) return true;
+  if (ref.localName === "img" && ref.getAttribute("alt")?.trim()) return true;
+  if (ref.localName === "svg") {
+    const title = ref.querySelector(":scope > title");
+    if (title?.textContent?.trim()) return true;
+  }
+  if (ref.textContent?.trim()) return true;
+  for (const child of ref.querySelectorAll("img[alt], [aria-label], svg > title")) {
+    if (child.localName === "img" && child.getAttribute("alt")?.trim()) return true;
+    if (child.getAttribute("aria-label")?.trim()) return true;
+    if (child.localName === "title" && child.textContent?.trim()) return true;
+  }
+  return false;
+}
 function hasName(el: Element) {
+  const root = rootFor(el);
+  const rawLby = el.getAttribute("aria-labelledby")?.trim();
+  if (rawLby) {
+    let resolvedAny = false;
+    for (const id of rawLby.split(/\s+/)) {
+      const ref = root.getElementById(id);
+      if (!ref) continue;
+      resolvedAny = true;
+      if (refHasName(ref)) return true;
+    }
+    // Match Chromium/Blink AccName behavior: a resolved empty aria-labelledby overrides fallbacks.
+    if (resolvedAny) return false;
+  }
   const input = el.localName === "input";
   const type = el.getAttribute("type")?.toLowerCase();
   if (el.getAttribute("aria-label")?.trim() || el.getAttribute("title")?.trim())
     return true;
   if (
-    el
-      .getAttribute("aria-labelledby")
-      ?.split(/\s+/)
-      .some((id) => rootFor(el).getElementById(id)?.textContent?.trim())
-  )
-    return true;
-  if (
-    Array.from((el as HTMLInputElement).labels ?? []).some((label) =>
-      label.textContent?.trim(),
+    Array.from((el as HTMLInputElement).labels ?? []).some(
+      (label) => !label.closest('[aria-hidden="true"], [hidden]') && label.textContent?.trim(),
     )
   )
     return true;
@@ -134,6 +190,19 @@ function measure(doc: Document) {
     return result;
   }
 
+  const rootIdCounts = new WeakMap<Document | ShadowRoot, Map<string, number>>();
+  function idCountsFor(root: Document | ShadowRoot) {
+    let counts = rootIdCounts.get(root);
+    if (!counts) {
+      counts = new Map<string, number>();
+      for (const node of root.querySelectorAll("[id]")) {
+        const id = node.getAttribute("id");
+        if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+      rootIdCounts.set(root, counts);
+    }
+    return counts;
+  }
   const width = doc.documentElement.clientWidth,
     height = doc.documentElement.clientHeight;
   function* visibleChildren(parent: ParentNode): Generator<Element> {
@@ -150,7 +219,8 @@ function measure(doc: Document) {
   }
   for (const el of visibleChildren(doc.body)) {
     const rect = el.getBoundingClientRect();
-    if (!rect.width || !rect.height) continue;
+    const isImg = el.localName === "img";
+    if (!isImg && (!rect.width || !rect.height)) continue;
     report.elementsChecked++;
     let selector: string | undefined;
     function flag(code: Code, measured: string, threshold: string) {
@@ -231,12 +301,89 @@ function measure(doc: Document) {
             "Center receives pointer events",
           );
       }
-      if (el.matches("button,input,[role=button],[role=tab]") && !hasName(el))
+      if (el.matches("button,input,[role=button],[role=tab],[role=switch],[role=checkbox],[role=radio]") && !hasName(el))
         flag(
           "MISSING_ACCESSIBLE_NAME",
           "Empty accessible name",
           "Descriptive name",
         );
+      let outerControl: Element | null = null;
+      let anc: Node | null = (el as HTMLElement).assignedSlot ?? el.parentElement ?? (el.parentNode instanceof ShadowRoot ? el.parentNode.host : null);
+      while (anc && anc instanceof Element) {
+        if (anc.matches(outerInteractive)) {
+          outerControl = anc;
+          break;
+        }
+        anc = (anc as HTMLElement).assignedSlot ?? anc.parentElement ?? (anc.parentNode instanceof ShadowRoot ? anc.parentNode.host : null);
+      }
+      if (outerControl) {
+        flag(
+          "NESTED_INTERACTIVE",
+          `<${el.localName}> inside <${outerControl.localName}>`,
+          "No nested interactive controls",
+        );
+      }
+    }
+    if (el.localName === "img") {
+      const img = el as HTMLImageElement;
+      const src = (img.currentSrc || img.getAttribute("src") || "").trim();
+      if (src && img.complete && img.naturalWidth === 0) {
+        let broken = true;
+        if (context) {
+          try {
+            context.createPattern(img, "no-repeat");
+            broken = false;
+          } catch {
+            broken = true;
+          }
+        }
+        if (broken) flag("BROKEN_MEDIA", "naturalWidth = 0", "Decoded image");
+      } else if (src && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0 && s.objectFit === "fill") {
+        const cw = img.clientWidth - (parseFloat(s.paddingLeft) || 0) - (parseFloat(s.paddingRight) || 0);
+        const ch = img.clientHeight - (parseFloat(s.paddingTop) || 0) - (parseFloat(s.paddingBottom) || 0);
+        if (cw >= 24 && ch >= 24) {
+          const nat = img.naturalWidth / img.naturalHeight;
+          const ren = cw / ch;
+          const ratio = Math.max(nat / ren, ren / nat);
+          if (ratio > 1.35) {
+            flag("BROKEN_MEDIA", `${ratio.toFixed(2)}x distortion`, "≤ 1.35x or object-fit");
+          }
+        }
+      }
+    }
+    const counts = idCountsFor(rootFor(el));
+    const checkRefs = (attr: string, raw: string | null, splitList: boolean) => {
+      if (!raw) return;
+      const ids = splitList ? raw.trim().split(/\s+/).filter(Boolean) : [raw];
+      for (const id of ids) {
+        const n = counts.get(id) ?? 0;
+        if (n === 0) {
+          flag("BROKEN_ARIA_REFERENCE", `${attr}="${id}" → missing`, "1 unique id");
+          return;
+        }
+        if (n > 1) {
+          flag("BROKEN_ARIA_REFERENCE", `${attr}="${id}" → ${n} duplicates`, "1 unique id");
+          return;
+        }
+      }
+    };
+    if (el.hasAttribute("aria-labelledby")) checkRefs("aria-labelledby", el.getAttribute("aria-labelledby"), true);
+    if (el.hasAttribute("aria-describedby")) checkRefs("aria-describedby", el.getAttribute("aria-describedby"), true);
+    if (el.hasAttribute("aria-activedescendant")) checkRefs("aria-activedescendant", el.getAttribute("aria-activedescendant"), false);
+    if (
+      el.hasAttribute("aria-controls") &&
+      (el.getAttribute("aria-expanded") === "true" ||
+        (el.getAttribute("role") === "tab" && el.getAttribute("aria-selected") === "true"))
+    ) {
+      checkRefs("aria-controls", el.getAttribute("aria-controls"), true);
+    }
+    if (el.localName === "label" && el.hasAttribute("for")) checkRefs("for", el.getAttribute("for"), false);
+    for (const [attr, allowed] of ariaDomains) {
+      const val = el.getAttribute(attr)?.trim();
+      if (val && !allowed.has(val)) {
+        flag("INVALID_ARIA_STATE", `${attr}="${val.slice(0, 32)}"`, "Valid WAI-ARIA 1.2 value");
+        break;
+      }
     }
     if (s.position !== "static" && Number(s.zIndex) >= 999)
       flag("RAW_ZINDEX_ARMS_RACE", s.zIndex, "< 999");

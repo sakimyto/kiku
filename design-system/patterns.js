@@ -799,23 +799,34 @@ for (const form of document.querySelectorAll("[data-stepper-wizard]")) {
 
 for (const widget of document.querySelectorAll("[data-table-filter]")) {
   const search = widget.querySelector('input[type="search"]');
-  const filter = widget.querySelector("select");
+  const filter = widget.querySelector("select:not([data-layer-filter])");
+  const layerFilter = widget.querySelector("select[data-layer-filter]");
   const rows = [...widget.querySelectorAll("tbody tr[data-status]")];
   const empty = widget.querySelector("[data-empty-row]");
   const status = widget.querySelector('[role="status"]');
+  if (!search || !filter || !empty || !status) continue;
+  const unitSingular = widget.dataset.unitSingular || "service";
+  const unitPlural = widget.dataset.unitPlural || "services";
   const update = () => {
     const query = search.value.trim().toLowerCase();
     let count = 0;
     for (const row of rows) {
-      row.hidden = !row.cells[0].textContent.toLowerCase().includes(query)
-        || (filter.value !== "" && row.dataset.status !== filter.value);
+      const hay = (
+        row.dataset.search
+        || [...row.cells].filter((cell) => !cell.hasAttribute("data-search-exclude")).map((cell) => cell.textContent).join(" ")
+      ).toLowerCase();
+      row.hidden = !hay.includes(query)
+        || (filter.value !== "" && row.dataset.status !== filter.value)
+        || Boolean(layerFilter && layerFilter.value !== "" && row.dataset.layer !== layerFilter.value);
       if (!row.hidden) count++;
     }
     empty.hidden = count !== 0;
-    status.textContent = `${count} ${count === 1 ? "service" : "services"}`;
+    const nextStatus = `${count} ${count === 1 ? unitSingular : unitPlural}`;
+    if (status.textContent !== nextStatus) status.textContent = nextStatus;
   };
   search.addEventListener("input", update);
   filter.addEventListener("change", update);
+  if (layerFilter) layerFilter.addEventListener("change", update);
   update();
 }
 
