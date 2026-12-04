@@ -573,6 +573,68 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
           await alignedPair(".setup-file:first-child", ".setup-file:nth-child(2)", desktop);
           if (desktop)
             await alignedPair(".setup-file:first-child .tool-row", ".setup-file:nth-child(2) .tool-row", true);
+
+          const noOverflow = async (label: string) => {
+            const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+            expect(overflow, label).toBeLessThanOrEqual(0);
+          };
+          const alignedRow = async (selector: string, label: string) => {
+            const boxes = await page.locator(selector).evaluateAll(els => els.map(el => {
+              const r = el.getBoundingClientRect();
+              return { top: r.top, height: r.height };
+            }));
+            expect(boxes.length, label).toBeGreaterThanOrEqual(2);
+            expect(Math.max(...boxes.map(b => b.top)) - Math.min(...boxes.map(b => b.top)), `${label} top`).toBeLessThanOrEqual(2);
+            expect(Math.max(...boxes.map(b => b.height)) - Math.min(...boxes.map(b => b.height)), `${label} height`).toBeLessThanOrEqual(2);
+          };
+
+          await open("/design-system/");
+          await noOverflow(`${prefix}/design-system/`);
+          if (desktop) await alignedRow(".kpi-strip > .kpi-tile", `${prefix}/design-system/ kpi`);
+          const [patternsBox, catalogBox] = await Promise.all(["#patterns", "#ref-catalog-tab-0"].map(s => page.locator(s).boundingBox()));
+          expect(patternsBox!.y).toBeLessThan(catalogBox!.y);
+          await page.locator("#ref-catalog-tab-1").click();
+          expect(await page.locator("#ref-catalog-panel-1").isVisible()).toBe(true);
+
+          await open("/docs/");
+          await noOverflow(`${prefix}/docs/`);
+          if (desktop) await alignedPair("main > section.card-grid-2 > :nth-child(1)", "main > section.card-grid-2 > :nth-child(2)", true);
+          await page.locator("#docs-integrate-tab-1").click();
+          expect(await page.locator("#docs-integrate-panel-1").isVisible()).toBe(true);
+          expect(await page.locator('[data-copy-status="docs-copy-check"]').count()).toBe(1);
+
+          await open("/case/sakimyto-com/");
+          await noOverflow(`${prefix}/case/sakimyto-com/`);
+          if (desktop) await alignedRow(".kpi-strip > .kpi-tile", `${prefix}/case/ kpi`);
+          expect(await page.locator(".meter-card progress").evaluateAll(els => els.map(el => Number((el as HTMLProgressElement).value))))
+            .toEqual([28.19, 87.64, 98.09, 100]);
+          await page.locator("#case-snapshots-tab-1").click();
+          expect(await page.locator("#case-snapshots-panel-1").isVisible()).toBe(true);
+
+          await open("/report/");
+          await noOverflow(`${prefix}/report/`);
+          if (desktop) {
+            await alignedRow(".kpi-strip > .kpi-tile", `${prefix}/report/ kpi`);
+            await alignedRow(".card-grid-3 > .feature-card", `${prefix}/report/ artifacts`);
+          }
+
+          await open("/invariants/");
+          await noOverflow(`${prefix}/invariants/`);
+          if (desktop) {
+            await alignedRow(".kpi-strip > .kpi-tile", `${prefix}/invariants/ kpi`);
+            await alignedRow(".card-grid-3 > .feature-card", `${prefix}/invariants/ areas`);
+            await alignedRow(".card-grid-3 progress", `${prefix}/invariants/ progress`);
+          }
+          await page.locator("#invariants-area-tab-1").click();
+          expect(await page.locator("#invariants-area-panel-1").isVisible()).toBe(true);
+
+          await open("/faq/");
+          await noOverflow(`${prefix}/faq/`);
+          if (desktop) await alignedRow(".card-grid-3 > .feature-card", `${prefix}/faq/ next`);
+          expect(await page.locator(".faq-wrap details").first().evaluate(el => (el as HTMLDetailsElement).open)).toBe(true);
+          await page.locator(".faq-wrap details summary").nth(1).click();
+          expect(await page.locator(".faq-wrap details").nth(1).evaluate(el => (el as HTMLDetailsElement).open)).toBe(true);
+          expect(await page.locator(".faq-wrap details").first().evaluate(el => (el as HTMLDetailsElement).open)).toBe(false);
         }
       }
     }
