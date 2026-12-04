@@ -35,7 +35,7 @@ const grid = (title: string, heads: string[], rows: readonly (readonly (string |
 
 export type Evidence = { demo?: KikuOracleReport; report?: MultiRouteVerifyReport; contrast: ReturnType<typeof auditContrast>; invariants: ReturnType<typeof invariantData> };
 const githubInstall = `git clone ${REPO}.git\ncd kiku\nbun install --frozen-lockfile\nbun run build\nKIKU_CLI="$PWD/dist/cli.js"`;
-const quickstart = 'cd /path/to/your-app\nnode "$KIKU_CLI" check src --format pretty\nbunx playwright-core install chromium\nnode "$KIKU_CLI" verify http://localhost:5173 --routes /,/settings --budget 5000';
+const quickstart = 'cd /path/to/your-app && node "$KIKU_CLI" check src --format pretty\nbunx playwright-core install chromium\nnode "$KIKU_CLI" verify http://localhost:5173 --routes /,/settings --budget 5000';
 
 export function content(page: PageId, lang: Locale, data: Evidence): Content {
   const ja = lang === "ja";
@@ -143,7 +143,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const setup = lab + "#setup";
       const setupLabel = t("60-second setup generator", "60 秒導入ジェネレーター");
       const setupNote = t("Pick your stack to generate setup files, or build kiku from GitHub and check your code locally.", "開発環境を選んで設定ファイルを作るか、GitHub からビルドして手元でコードを検査できます。");
-      const command = githubInstall + '\ncd /path/to/your-app\nnode "$KIKU_CLI" check src';
+      const command = githubInstall + '\ncd /path/to/your-app && node "$KIKU_CLI" check src';
       const finale = `<div class="compare-grid">
         <div class="stack">
           <p class="prose">${setupNote}</p>
