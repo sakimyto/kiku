@@ -314,6 +314,7 @@ iframe {
 main { overflow-wrap: anywhere; }
 main .k-nav-link { white-space: normal; }
 .lp-section > *, .k-tabs, .k-tabs [role="tabpanel"], .showcase-frame { min-inline-size: var(--ds-spacing-0); }
+.k-table th { white-space: nowrap; }
 .catalog-tabs .k-table td:nth-child(2) { white-space: nowrap; }
 
 /* Secondary page showcase primitives (100% reference tokens) */
