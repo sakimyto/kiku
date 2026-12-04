@@ -146,6 +146,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function buildSelector(el) {
     if (!el || !(el instanceof Element)) return "";
+    const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : document;
+    if (typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot) {
+      const localParts = [];
+      for (let cur = el; cur; cur = cur.parentElement) {
+        const parent = cur.parentElement;
+        const container = parent || rootNode;
+        const siblings = Array.from(container.children).filter(
+          (s) => s.localName === cur.localName && s.namespaceURI === cur.namespaceURI
+        );
+        const tag = CSS.escape(cur.localName);
+        localParts.unshift(siblings.length === 1 ? tag : tag + ":nth-of-type(" + (siblings.indexOf(cur) + 1) + ")");
+      }
+      return buildSelector(rootNode.host) + " >>> " + localParts.join(" > ");
+    }
     function unique(selector, target) {
       const matches = document.querySelectorAll(selector);
       return matches.length === 1 && matches[0] === target;
@@ -1475,10 +1489,71 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
 
+      // Composed-tree helpers for open Shadow DOM traversal (sections 12-14)
+      const composedParent = (node) =>
+        node.assignedSlot || node.parentElement || (typeof ShadowRoot !== "undefined" && node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
+      const hasComposedAncestor = (node, sel) => {
+        let cur = node;
+        while (cur && cur.nodeType === 1) {
+          if (cur.matches(sel)) return true;
+          cur = composedParent(cur);
+        }
+        return false;
+      };
+      const isComposedVisible = (node) => {
+        let cur = node;
+        while (cur && cur.nodeType === 1) {
+          if (cur.hasAttribute("hidden")) return false;
+          const cs = getComputedStyle(cur);
+          if (
+            cs.display === "none" ||
+            cs.visibility === "hidden" ||
+            cs.visibility === "collapse" ||
+            cs.contentVisibility === "hidden" ||
+            parseFloat(cs.opacity) === 0
+          ) {
+            return false;
+          }
+          const parent = cur.parentElement;
+          if (parent && parent.tagName === "DETAILS" && !parent.hasAttribute("open")) {
+            const firstSummary = parent.querySelector(":scope > summary");
+            if (cur !== firstSummary) return false;
+          }
+          cur = composedParent(cur);
+        }
+        return true;
+      };
+      const collectShadowRoots = (startRoot) => {
+        const roots = [startRoot];
+        const queue = [startRoot];
+        while (queue.length > 0) {
+          const r = queue.shift();
+          if (r instanceof Element && r.shadowRoot) {
+            roots.push(r.shadowRoot);
+            queue.push(r.shadowRoot);
+          }
+          for (const node of r.querySelectorAll("*")) {
+            if (node.shadowRoot) {
+              roots.push(node.shadowRoot);
+              queue.push(node.shadowRoot);
+            }
+          }
+        }
+        return roots;
+      };
+      const probeRoots = collectShadowRoots(root);
+      const queryAllComposed = (sel) => {
+        const out = [];
+        for (const r of probeRoots) {
+          for (const node of r.querySelectorAll(sel)) out.push(node);
+        }
+        return out;
+      };
+
       // 12. Natural focus order: forbid positive tabindex (> 0) (WCAG 2.4.3)
-      for (const el of root.querySelectorAll("[tabindex]")) {
-        if (el.closest("[data-kiku-ignore], [inert]")) continue;
-        if (!isAncestorChainVisible(el)) continue;
+      for (const el of queryAllComposed("[tabindex]")) {
+        if (hasComposedAncestor(el, "[data-kiku-ignore], [inert]")) continue;
+        if (!isComposedVisible(el)) continue;
         const raw = (el.getAttribute("tabindex") || "").trim();
         const parsed = Number.parseInt(raw, 10);
         if (Number.isFinite(parsed) && parsed > 0) {
@@ -1493,27 +1568,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
 
       // 13. No nested interactive controls (HTML5 interactive content model / WCAG 4.1.2)
-      const interactiveNestSel =
+      // <summary> permits phrasing interactive descendants per HTML spec, so it is checked as inner only.
+      const interactiveInnerSel =
         'a[href], button, input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"], [role="radio"]';
+      const interactiveOuterSel =
+        'a[href], button, input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"], [role="radio"]';
       const nestSkipSel = '[data-kiku-ignore], [aria-hidden="true"], [inert]';
-      for (const el of root.querySelectorAll(interactiveNestSel)) {
-        if (el.matches(nestSkipSel) || el.closest(nestSkipSel)) continue;
-        if (!isAncestorChainVisible(el)) continue;
+      for (const el of queryAllComposed(interactiveInnerSel)) {
+        if (hasComposedAncestor(el, nestSkipSel)) continue;
+        if (!isComposedVisible(el)) continue;
         let parentInteractive = null;
-        let skipNest = false;
-        let anc = el.assignedSlot || el.parentElement || (el.parentNode instanceof ShadowRoot ? el.parentNode.host : null);
+        let anc = composedParent(el);
         while (anc && anc instanceof Element) {
-          if (anc.matches(nestSkipSel)) {
-            skipNest = true;
+          if (anc.matches(interactiveOuterSel)) {
+            parentInteractive = anc;
             break;
           }
-          if (!parentInteractive && anc.matches(interactiveNestSel)) {
-            parentInteractive = anc;
-          }
-          anc = anc.assignedSlot || anc.parentElement || (anc.parentNode instanceof ShadowRoot ? anc.parentNode.host : null);
+          anc = composedParent(anc);
         }
-        if (skipNest || !parentInteractive) continue;
-        if (!isAncestorChainVisible(parentInteractive)) continue;
+        if (!parentInteractive) continue;
+        if (!isComposedVisible(parentInteractive)) continue;
         findings.push({
           code: "NESTED_INTERACTIVE",
           severity: "error",
@@ -1554,10 +1628,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         ["aria-invalid", new Set(["grammar", "false", "spelling", "true"])],
       ];
       const ariaStateSel = ariaStateDomains.map(([a]) => "[" + a + "]").join(", ");
-      for (const el of root.querySelectorAll(ariaStateSel)) {
-        if (el.closest("[data-kiku-ignore], [inert]")) continue;
-        if (!isAncestorChainVisible(el)) continue;
-        const hiddenAnc = Boolean(el.closest('[aria-hidden="true"]'));
+      for (const el of queryAllComposed(ariaStateSel)) {
+        if (hasComposedAncestor(el, "[data-kiku-ignore], [inert]")) continue;
+        if (!isComposedVisible(el)) continue;
+        const hiddenAnc = hasComposedAncestor(el, '[aria-hidden="true"]');
         for (const [attr, allowed] of ariaStateDomains) {
           if (!el.hasAttribute(attr)) continue;
           if (attr !== "aria-hidden" && hiddenAnc) continue;

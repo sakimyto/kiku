@@ -4,6 +4,8 @@ import type { RgbaColor } from "../src/types.ts";
 const hostId = "kiku-live-auditor-host";
 const interactive =
   "button,a[href],input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=switch],[role=checkbox],[role=radio]";
+const outerInteractive =
+  "button,a[href],input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=tab],[role=menuitem],[role=switch],[role=checkbox],[role=radio]";
 const fixes = {
   COMPUTED_CONTRAST_FAIL:
     "Adjust the foreground or surface color until the measured ratio passes.",
@@ -308,7 +310,7 @@ function measure(doc: Document) {
       let outerControl: Element | null = null;
       let anc: Node | null = (el as HTMLElement).assignedSlot ?? el.parentElement ?? (el.parentNode instanceof ShadowRoot ? el.parentNode.host : null);
       while (anc && anc instanceof Element) {
-        if (anc.matches(interactive)) {
+        if (anc.matches(outerInteractive)) {
           outerControl = anc;
           break;
         }

@@ -688,6 +688,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await page.goto(base + "/demo-broken.html");
     await page.setContent(`<!doctype html><html lang="en"><body><main>
       <a href="#plan"><button type="button" aria-expanded="yes">Nested</button></a>
+      <details><summary>Help <a id="summary-doc-link" href="/docs">Documentation</a></summary><p>Info</p></details>
       <img src="data:image/svg+xml,not-an-svg" alt="bad" />
     </main></body></html>`);
     await page.addScriptTag({ url: base + "/kiku-auditor.js" });
@@ -695,6 +696,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     for (const code of ["NESTED_INTERACTIVE", "INVALID_ARIA_STATE", "BROKEN_MEDIA"]) {
       expect(w5Rows.some(row => row.includes(code))).toBe(true);
     }
+    expect(w5Rows.some(row => row.includes("NESTED_INTERACTIVE") && row.includes("summary-doc-link"))).toBe(false);
     // Verify interactive 100-component explorer on /design-system/
     await page.goto(base + "/design-system/");
     const explorer = page.locator(".catalog-explorer");

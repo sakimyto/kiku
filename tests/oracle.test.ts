@@ -712,7 +712,12 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
         <span id="bad-hidden" aria-hidden="1">Icon</span>
         <div id="bad-live" aria-live="normal">Status</div>
         <button id="bad-pressed" type="button" aria-pressed="on">Mute</button>
+        <div id="shadow-host" role="button" tabindex="0"></div>
       </main>
+      <script>
+        const sr = document.getElementById("shadow-host").attachShadow({ mode: "open" });
+        sr.innerHTML = '<button id="shadow-btn" type="button" tabindex="4" aria-expanded="active">Shadow Inner</button>';
+      </script>
     </body></html>`;
 
     const brokenReport = await engine.verify({
@@ -722,16 +727,19 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     const tabFindings = brokenReport.violations.filter((v) => v.code === "POSITIVE_TABINDEX");
     expect(tabFindings.some((v) => v.target.selector.includes("pos-tab") && v.measured["tabindex"] === 3)).toBe(true);
     expect(tabFindings.some((v) => v.target.selector.includes("hidden-pos-tab") && v.measured["tabindex"] === 2)).toBe(true);
+    expect(tabFindings.some((v) => v.target.selector.includes("#shadow-host >>>") && v.measured["tabindex"] === 4)).toBe(true);
 
     const nestFindings = brokenReport.violations.filter((v) => v.code === "NESTED_INTERACTIVE");
     expect(nestFindings.some((v) => v.target.selector.includes("inner-btn") && v.measured["outerTag"] === "a")).toBe(true);
     expect(nestFindings.some((v) => v.target.selector.includes("inner-check") && v.measured["outerTag"] === "div")).toBe(true);
+    expect(nestFindings.some((v) => v.target.selector.includes("#shadow-host >>>") && v.measured["outerSelector"] === "#shadow-host")).toBe(true);
 
     const ariaFindings = brokenReport.violations.filter((v) => v.code === "INVALID_ARIA_STATE");
     expect(ariaFindings.some((v) => v.target.selector.includes("bad-expanded") && v.measured["attribute"] === "aria-expanded" && v.measured["value"] === "yes")).toBe(true);
     expect(ariaFindings.some((v) => v.target.selector.includes("bad-hidden") && v.measured["attribute"] === "aria-hidden" && v.measured["value"] === "1")).toBe(true);
     expect(ariaFindings.some((v) => v.target.selector.includes("bad-live") && v.measured["attribute"] === "aria-live" && v.measured["value"] === "normal")).toBe(true);
     expect(ariaFindings.some((v) => v.target.selector.includes("bad-pressed") && v.measured["attribute"] === "aria-pressed" && v.measured["value"] === "on")).toBe(true);
+    expect(ariaFindings.some((v) => v.target.selector.includes("#shadow-host >>>") && v.measured["attribute"] === "aria-expanded" && v.measured["value"] === "active")).toBe(true);
 
     dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Wave 5 Clean</title><style>
       body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }
@@ -744,7 +752,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
         <span aria-hidden="undefined">Valid undefined aria-hidden</span>
         <a href="#docs" aria-current="page">Docs</a>
         <label><input type="checkbox" aria-checked="true" /> Enabled</label>
-        <details open><summary>Section</summary><div><button type="button">Inside details body is valid</button></div></details>
+        <details open><summary>Section <a href="/docs">Documentation</a></summary><div><button type="button">Inside details body is valid</button></div></details>
         <div data-kiku-ignore><button tabindex="5" aria-expanded="yes">Ignored</button></div>
       </main>
     </body></html>`;
