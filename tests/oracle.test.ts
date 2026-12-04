@@ -577,19 +577,49 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
 
   test("detects MISSING_ACCESSIBLE_NAME and BROKEN_ARIA_REFERENCE with zero false positives on accessible controls", async () => {
     const svgImg = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#2563eb"/></svg>')}`;
-    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Wave 4 A11y Audit</title><style>
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Wave 4 Name Audit</title><style>
       body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }
       button, a, input, select { min-height: 36px; margin: 8px; }
     </style></head><body>
       <main>
-        <h1>A11y Audit</h1>
+        <h1>A11y Name Audit</h1>
         <button id="icon-only-btn" type="button"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6"/></svg></button>
+        <div id="unnamed-switch" role="switch" tabindex="0" aria-checked="false" style="width: 44px; height: 28px; border: 1px solid #333;"></div>
+        <div id="unnamed-slider" role="slider" tabindex="0" aria-valuenow="50" style="width: 120px; height: 24px; border: 1px solid #333;"></div>
+        <span id="empty-ref-label"></span>
+        <button id="empty-lby-btn" type="button" aria-labelledby="empty-ref-label">Save</button>
+        <input id="empty-lby-input" type="text" aria-labelledby="empty-ref-label" aria-label="Fallback ignored" />
         <a id="empty-link" href="#settings"><svg width="16" height="16" aria-hidden="true"><rect width="12" height="12"/></svg></a>
         <input id="placeholder-only-input" type="email" placeholder="you@example.com" />
         <label><select id="unlabeled-select"><option>US</option><option>JP</option></select></label>
         <label for="hidden-lbl-input" style="display: none;">Hidden Label</label>
         <input id="hidden-lbl-input" type="text" />
         <img id="no-alt-img" src="${svgImg}" width="40" height="40" />
+      </main>
+    </body></html>`;
+
+    const nameReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=wave4-name-broken`,
+      viewports: ["1280x800"],
+    });
+    const nameFindings = nameReport.violations.filter((v) => v.code === "MISSING_ACCESSIBLE_NAME");
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-control" && v.target.selector.includes("icon-only-btn"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-control" && v.target.selector.includes("unnamed-switch"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("unnamed-slider"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-control" && v.target.selector.includes("empty-lby-btn"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("empty-lby-input"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-control" && v.target.selector.includes("empty-link"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("placeholder-only-input"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("unlabeled-select"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("hidden-lbl-input"))).toBe(true);
+    expect(nameFindings.some((v) => v.measured["reason"] === "missing-img-alt" && v.target.selector.includes("no-alt-img"))).toBe(true);
+
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Wave 4 Ref Audit</title><style>
+      body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }
+      button, input { min-height: 36px; margin: 8px; }
+    </style></head><body>
+      <main>
+        <h1>A11y Ref Audit</h1>
         <section id="dangling-labelledby" aria-labelledby="missing-heading-id"><p>Body text.</p></section>
         <input id="dangling-describedby" type="text" aria-label="Coupon" aria-describedby="missing-help-id" />
         <label id="orphan-label" for="missing-input-id">Orphan label</label>
@@ -603,19 +633,11 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       </main>
     </body></html>`;
 
-    const brokenReport = await engine.verify({
-      url: `${baseUrl}/dynamic?case=wave4-a11y-broken`,
+    const refReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=wave4-ref-broken`,
       viewports: ["1280x800"],
     });
-    const nameFindings = brokenReport.violations.filter((v) => v.code === "MISSING_ACCESSIBLE_NAME");
-    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-control" && v.target.selector.includes("icon-only-btn"))).toBe(true);
-    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-control" && v.target.selector.includes("empty-link"))).toBe(true);
-    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("placeholder-only-input"))).toBe(true);
-    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("unlabeled-select"))).toBe(true);
-    expect(nameFindings.some((v) => v.measured["reason"] === "unlabeled-input" && v.target.selector.includes("hidden-lbl-input"))).toBe(true);
-    expect(nameFindings.some((v) => v.measured["reason"] === "missing-img-alt" && v.target.selector.includes("no-alt-img"))).toBe(true);
-
-    const refFindings = brokenReport.violations.filter((v) => v.code === "BROKEN_ARIA_REFERENCE");
+    const refFindings = refReport.violations.filter((v) => v.code === "BROKEN_ARIA_REFERENCE");
     expect(refFindings.some((v) => v.measured["reason"] === "dangling-reference" && v.measured["attribute"] === "aria-labelledby" && v.measured["referencedId"] === "missing-heading-id")).toBe(true);
     expect(refFindings.some((v) => v.measured["reason"] === "dangling-reference" && v.measured["attribute"] === "aria-describedby" && v.measured["referencedId"] === "missing-help-id")).toBe(true);
     expect(refFindings.some((v) => v.measured["reason"] === "dangling-reference" && v.measured["attribute"] === "for" && v.measured["referencedId"] === "missing-input-id")).toBe(true);

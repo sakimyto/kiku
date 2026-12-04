@@ -1251,22 +1251,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         return false;
       };
-      const hasLabelledByName = (el) => {
+      const resolveLabelledByState = (el) => {
         const raw = (el.getAttribute("aria-labelledby") || "").trim();
-        if (!raw) return false;
+        if (!raw) return "none";
+        let resolvedAny = false;
         for (const id of raw.split(/\\s+/)) {
           const ref = document.getElementById(id);
           if (!ref) continue;
-          if ((ref.getAttribute("aria-label") || "").trim().length > 0) return true;
-          if (ref.tagName === "IMG" && (ref.getAttribute("alt") || "").trim().length > 0) return true;
+          resolvedAny = true;
+          if ((ref.getAttribute("aria-label") || "").trim().length > 0) return "named";
+          if (ref.tagName === "IMG" && (ref.getAttribute("alt") || "").trim().length > 0) return "named";
           if (ref.tagName.toLowerCase() === "svg") {
             const svgTitle = ref.querySelector(":scope > title");
-            if (svgTitle && (svgTitle.textContent || "").trim().length > 0) return true;
+            if (svgTitle && (svgTitle.textContent || "").trim().length > 0) return "named";
           }
-          if (hasNonEmptyTextIgnoringMeta(ref)) return true;
+          if (hasNonEmptyTextIgnoringMeta(ref)) return "named";
         }
-        return false;
+        return resolvedAny ? "empty-resolved" : "none";
       };
+      const hasLabelledByName = (el) => resolveLabelledByState(el) === "named";
       const hasSubtreeAccessibleName = (node, skipControl) => {
         for (const child of node.childNodes) {
           if (child.nodeType === 3) {
@@ -1300,17 +1303,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return false;
       };
 
-      const interactiveEls = root.querySelectorAll('button:not(:disabled), a[href], [role="button"], summary');
+      const interactiveEls = root.querySelectorAll(
+        'button:not(:disabled), a[href], summary, [role="button"], [role="link"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="menuitem"]',
+      );
       for (const el of interactiveEls) {
         // Native form controls (e.g. <input type="button" role="button">) are checked in formControls below.
         if (el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA") continue;
         if (el.closest('[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
         if (!isVisible(el)) continue;
+        const lby = resolveLabelledByState(el);
         const named =
-          Boolean((el.getAttribute("aria-label") || "").trim()) ||
-          hasLabelledByName(el) ||
-          Boolean((el.getAttribute("title") || "").trim()) ||
-          hasSubtreeAccessibleName(el, null);
+          lby === "named"
+            ? true
+            : lby === "empty-resolved"
+              ? false
+              : Boolean((el.getAttribute("aria-label") || "").trim()) ||
+                Boolean((el.getAttribute("title") || "").trim()) ||
+                hasSubtreeAccessibleName(el, null);
         if (!named) {
           findings.push({
             code: "MISSING_ACCESSIBLE_NAME",
@@ -1322,36 +1331,48 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
 
-      const formControls = root.querySelectorAll('input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)');
+      const formControls = root.querySelectorAll(
+        'input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), [role="combobox"], [role="slider"], [role="spinbutton"], [role="textbox"]',
+      );
       for (const el of formControls) {
+        if (el.tagName === "BUTTON" || el.tagName === "A" || el.tagName === "SUMMARY") continue;
         if (el.closest('[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
         if (!isVisible(el)) continue;
-        if (el.tagName === "INPUT") {
-          const t = (el.getAttribute("type") || "text").toLowerCase();
-          if (t === "submit" || t === "reset") continue;
-          if (t === "button" && (el.getAttribute("value") || "").trim().length > 0) continue;
-          if (t === "image" && (el.getAttribute("alt") || "").trim().length > 0) continue;
-        }
-        let hasAssociatedLabel = false;
-        if (el.labels && el.labels.length > 0) {
-          for (const lbl of el.labels) {
-            if (lbl.closest('[aria-hidden="true"], [hidden]')) continue;
-            if (!isAncestorChainVisible(lbl)) continue;
-            if (
-              Boolean((lbl.getAttribute("aria-label") || "").trim()) ||
-              hasLabelledByName(lbl) ||
-              hasSubtreeAccessibleName(lbl, el)
-            ) {
-              hasAssociatedLabel = true;
-              break;
+        const lby = resolveLabelledByState(el);
+        let named = false;
+        if (lby === "named") {
+          named = true;
+        } else if (lby === "none") {
+          if (el.tagName === "INPUT") {
+            const t = (el.getAttribute("type") || "text").toLowerCase();
+            if (t === "submit" || t === "reset") continue;
+            if (t === "button" && (el.getAttribute("value") || "").trim().length > 0) continue;
+            if (t === "image" && (el.getAttribute("alt") || "").trim().length > 0) continue;
+          }
+          let hasAssociatedLabel = false;
+          if (el.labels && el.labels.length > 0) {
+            for (const lbl of el.labels) {
+              if (lbl.closest('[aria-hidden="true"], [hidden]')) continue;
+              if (!isAncestorChainVisible(lbl)) continue;
+              const lblLby = resolveLabelledByState(lbl);
+              const lblNamed =
+                lblLby === "named"
+                  ? true
+                  : lblLby === "empty-resolved"
+                    ? false
+                    : Boolean((lbl.getAttribute("aria-label") || "").trim()) ||
+                      hasSubtreeAccessibleName(lbl, el);
+              if (lblNamed) {
+                hasAssociatedLabel = true;
+                break;
+              }
             }
           }
+          named =
+            hasAssociatedLabel ||
+            Boolean((el.getAttribute("aria-label") || "").trim()) ||
+            Boolean((el.getAttribute("title") || "").trim());
         }
-        const named =
-          hasAssociatedLabel ||
-          Boolean((el.getAttribute("aria-label") || "").trim()) ||
-          hasLabelledByName(el) ||
-          Boolean((el.getAttribute("title") || "").trim());
         if (!named) {
           findings.push({
             code: "MISSING_ACCESSIBLE_NAME",
@@ -1368,10 +1389,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const explicitRole = (img.getAttribute("role") || "").trim().toLowerCase();
         if (explicitRole === "presentation" || explicitRole === "none") continue;
         if (!isAncestorChainVisible(img)) continue;
+        const lby = resolveLabelledByState(img);
+        if (lby === "empty-resolved") {
+          findings.push({
+            code: "MISSING_ACCESSIBLE_NAME",
+            severity: "error",
+            target: targetMeta(img),
+            measured: { reason: "missing-img-alt", tagName: "img" },
+            cause: "Visible <img> aria-labelledby resolves to an empty element",
+          });
+          continue;
+        }
         if (img.hasAttribute("alt")) continue;
         const named =
+          lby === "named" ||
           Boolean((img.getAttribute("aria-label") || "").trim()) ||
-          hasLabelledByName(img) ||
           Boolean((img.getAttribute("title") || "").trim());
         if (!named) {
           findings.push({
