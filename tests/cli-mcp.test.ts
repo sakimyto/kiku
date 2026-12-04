@@ -3,10 +3,13 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../src/cli.ts";
+import { formatComponentCode, getCatalogComponents, htmlToJsx } from "../src/catalog.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 import { handleMcpRequest, KIKU_MCP_RESOURCES, KIKU_MCP_TOOLS } from "../src/mcp.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
+import { parseSourceHint, proposeRuntimeFixFromText } from "../src/propose-fix.ts";
 import { createKikuUi } from "../src/ui.ts";
+import ts from "typescript";
 
 const ROOT = join(import.meta.dir, "..");
 const FIXTURES = join(ROOT, "fixtures");
@@ -53,7 +56,7 @@ afterAll(async () => {
 });
 
 describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () => {
-  test("MCP exposes seven tools and four resources and executes verify -> inspect -> probe -> audit -> catalog -> palette", async () => {
+  test("MCP exposes eight tools and four resources and executes verify -> inspect -> probe -> audit -> catalog -> palette -> propose_fix", async () => {
     const contract = await parseContractBoundary({
       designMdPath: join(FIXTURES, "DESIGN.md"),
       themeCssPath: join(FIXTURES, "theme.css"),
@@ -73,6 +76,7 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
       "kiku_audit",
       "kiku_find_component",
       "kiku_generate_palette",
+      "kiku_propose_fix",
     ]);
 
     const resList = await handleMcpRequest(
@@ -182,11 +186,27 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
         jsonrpc: "2.0",
         id: 9,
         method: "tools/call",
-        params: { name: "kiku_find_component", arguments: { id: firstId } },
+        params: { name: "kiku_find_component", arguments: { id: firstId, format: "react" } },
       },
       contract
     );
-    expect((byIdRes.result as { structuredContent: { component: { id: string; html: string } } }).structuredContent.component.id).toBe(firstId);
+    const byIdBody = (byIdRes.result as { structuredContent: { format: string; component: { id: string; html: string; code: string } } }).structuredContent;
+    expect(byIdBody.component.id).toBe(firstId);
+    expect(byIdBody.format).toBe("react");
+    expect(byIdBody.component.code).toContain("export function Kiku");
+    expect(byIdBody.component.code).toContain("className=");
+
+    const vueByIdRes = await handleMcpRequest(
+      engine,
+      {
+        jsonrpc: "2.0",
+        id: 91,
+        method: "tools/call",
+        params: { name: "kiku_find_component", arguments: { id: firstId, format: "vue" } },
+      },
+      contract
+    );
+    expect((vueByIdRes.result as { structuredContent: { component: { code: string } } }).structuredContent.component.code).toContain("<template>");
 
     // kiku_generate_palette: AA & AAA contrast-verified OKLCH palette
     const palRes = await handleMcpRequest(
@@ -206,6 +226,142 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
     expect(palBody.outputs.themeCss).toContain("--color-surface-accent");
     expect(palBody.outputs.contractTs).toContain("defineContract");
     expect(JSON.parse(palBody.outputs.dtcgJson)).toHaveProperty("color.surface");
+
+    // kiku_propose_fix: deterministic unified diff from cached runtime violation + apply inside temp workspace
+    const contrastViolation = (verifyRes.result as { structuredContent: { violations: { id: string; code: string }[] } })
+      .structuredContent.violations.find((v) => v.code === "COMPUTED_CONTRAST_FAIL" || v.code === "TAP_TARGET_TOO_SMALL");
+    expect(contrastViolation).toBeDefined();
+    const fixCwd = process.cwd();
+    const fixDir = mkdtempSync(join(tmpdir(), "kiku-propose-fix-"));
+    try {
+      process.chdir(fixDir);
+      writeFileSync(
+        join(fixDir, "Target.tsx"),
+        'export function Target() {\n  return <button className="text-ink-faint px-2 py-1">Go</button>;\n}\n',
+        "utf8",
+      );
+      const dryFix = await handleMcpRequest(
+        engine,
+        {
+          jsonrpc: "2.0",
+          id: 11,
+          method: "tools/call",
+          params: {
+            name: "kiku_propose_fix",
+            arguments: { violationId: contrastViolation!.id, filePath: "Target.tsx", line: 2 },
+          },
+        },
+        contract
+      );
+      const dryBody = (dryFix.result as { structuredContent: { patchAvailable: boolean; applied: boolean; unifiedDiff: string | null } }).structuredContent;
+      expect(dryBody.patchAvailable).toBe(true);
+      expect(dryBody.applied).toBe(false);
+      expect(dryBody.unifiedDiff).toContain("--- a/Target.tsx");
+
+      const applyFix = await handleMcpRequest(
+        engine,
+        {
+          jsonrpc: "2.0",
+          id: 111,
+          method: "tools/call",
+          params: {
+            name: "kiku_propose_fix",
+            arguments: { violationId: contrastViolation!.id, filePath: "Target.tsx", line: 2, apply: true },
+          },
+        },
+        contract
+      );
+      expect((applyFix.result as { structuredContent: { applied: boolean } }).structuredContent.applied).toBe(true);
+      expect(readFileSync(join(fixDir, "Target.tsx"), "utf8")).not.toContain('className="text-ink-faint px-2 py-1"');
+
+      // CLI `kiku add` in React & Vue formats + skip existing without --force
+      expect(await runCli(["add", "buttons", "--format", "react", "--out", "components"])).toBe(0);
+      const addedTsx = readFileSync(join(fixDir, "components", "KikuButtons.tsx"), "utf8");
+      expect(addedTsx).toContain("export function KikuButtons()");
+      expect(addedTsx).toContain("className=");
+      expect(await runCli(["add", "buttons", "--format", "vue", "--out", "components"])).toBe(0);
+      expect(readFileSync(join(fixDir, "components", "KikuButtons.vue"), "utf8")).toContain("<template>");
+      expect(await runCli(["add", "nonexistent-component-id"])).toBe(2);
+      expect(await runCli(["add", "buttons", "--format", "svelte"])).toBe(2);
+    } finally {
+      process.chdir(fixCwd);
+      rmSync(fixDir, { recursive: true, force: true });
+    }
+  });
+
+  test("Wave 7 hardening: all 100 catalog components emit valid TSX and proposeRuntimeFix handles edge cases safely", () => {
+    const all = getCatalogComponents();
+    expect(all).toHaveLength(100);
+    for (const entry of all) {
+      const tsx = formatComponentCode(entry, "react");
+      const sf = ts.createSourceFile(`${entry.id}.tsx`, tsx, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TSX);
+      const parseDiagnostics = (sf as unknown as { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
+      expect(parseDiagnostics, `TSX parse errors in ${entry.id}`).toEqual([]);
+      expect(tsx).not.toMatch(/\bstyle="/);
+    }
+
+    // proposeRuntimeFix edge cases
+    expect(parseSourceHint("http://localhost:3000")).toBeNull();
+    const mkViolation = (code: any, measured: Record<string, string | number> = {}, suggestedActions: string[] = []) => ({
+      id: "v1", severity: "error" as const, invariantId: "a11y-valid-aria-state" as const, code,
+      viewport: "1280x800", statePath: [], occurrences: 1,
+      target: { selector: "#x", role: "button", textPreview: null, sourceHint: null, classes: [] },
+      measured, fixHint: { cause: "test", suggestedActions },
+    });
+    // 1. OVERLAY_OCCLUDED handles z-[999] and -z-10 cleanly
+    const z1 = proposeRuntimeFixFromText({
+      violation: mkViolation("OVERLAY_OCCLUDED"), filePath: "A.tsx", line: 1,
+      sourceText: '<div className="fixed z-[999] p-4">Modal</div>',
+    });
+    expect(z1.proposal.afterLine).toBe('<div className="fixed layer-modal p-4">Modal</div>');
+    const z2 = proposeRuntimeFixFromText({
+      violation: mkViolation("OVERLAY_OCCLUDED"), filePath: "A.tsx", line: 1,
+      sourceText: '<div className="fixed -z-10 p-4">Modal</div>',
+    });
+    expect(z2.proposal.afterLine).toBe('<div className="fixed layer-modal p-4">Modal</div>');
+    // 2. TAP_TARGET_TOO_SMALL never duplicates dynamic className={...}
+    const dyn = proposeRuntimeFixFromText({
+      violation: mkViolation("TAP_TARGET_TOO_SMALL"), filePath: "A.tsx", line: 1,
+      sourceText: '<button className={cn("btn", active)}>Go</button>',
+    });
+    expect(dyn.proposal.patchAvailable).toBe(false);
+    // 3. INVALID_ARIA_STATE refuses to rewrite non-boolean aria-sort="off" to "false"
+    const nonBool = proposeRuntimeFixFromText({
+      violation: mkViolation("INVALID_ARIA_STATE", { attribute: "aria-sort", value: "off" }),
+      filePath: "A.tsx", line: 1, sourceText: '<th aria-sort="off">Col</th>',
+    });
+    expect(nonBool.proposal.patchAvailable).toBe(false);
+    // 4. MISSING_ACCESSIBLE_NAME refuses generic placeholder without id/name/title
+    const noId = proposeRuntimeFixFromText({
+      violation: mkViolation("MISSING_ACCESSIBLE_NAME"), filePath: "A.tsx", line: 1,
+      sourceText: '<button type="button"></button>',
+    });
+    expect(noId.proposal.patchAvailable).toBe(false);
+    // 5. POSITIVE_TABINDEX handles +1 and ignores data-tabindex
+    const posTab = proposeRuntimeFixFromText({
+      violation: mkViolation("POSITIVE_TABINDEX"), filePath: "A.tsx", line: 1,
+      sourceText: '<button data-tabindex="9" tabIndex={+3}>Go</button>',
+    });
+    expect(posTab.proposal.afterLine).toBe('<button data-tabindex="9" tabIndex={0}>Go</button>');
+    // 6. OVERLAY_OCCLUDED handles z-[-1] and avoids duplicate layer-modal
+    const zNeg = proposeRuntimeFixFromText({
+      violation: mkViolation("OVERLAY_OCCLUDED"), filePath: "A.tsx", line: 1,
+      sourceText: '<div className="fixed z-[-1] layer-modal p-4">Modal</div>',
+    });
+    expect(zNeg.proposal.afterLine).toBe('<div className="fixed layer-modal p-4">Modal</div>');
+    // 7. COMPUTED_CONTRAST_FAIL replaces text-white/60 and strips conflicting dark:text-*
+    const contrast = proposeRuntimeFixFromText({
+      violation: mkViolation("COMPUTED_CONTRAST_FAIL", {}, ["Use text-ink-primary for AA contrast"]),
+      filePath: "A.tsx", line: 1,
+      sourceText: '<p className="text-white/60 dark:text-slate-400 text-sm">Hi</p>',
+    });
+    expect(contrast.proposal.afterLine).toBe('<p className="text-ink-primary text-sm">Hi</p>');
+    // 8. htmlToJsx converts indented comments with apostrophes and */ cleanly, and ignores data-type
+    const commentJsx = htmlToJsx("<div>\n  <!-- user's */ note -->\n  <input data-type=\"hidden\" value=\"abc\">\n</div>");
+    expect(commentJsx).toContain("{/* user's *\\/ note */}");
+    expect(commentJsx).toContain('defaultValue="abc"');
+    const commentSf = ts.createSourceFile("Comment.tsx", `export const C = () => (${commentJsx});`, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TSX);
+    expect((commentSf as unknown as { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? []).toEqual([]);
   });
 
   test("ping, browser-free check, and tool errors use MCP result envelopes", async () => {
@@ -221,6 +377,7 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
       ["kiku_audit", { url: "invalid" }],
       ["kiku_inspect_violation", {}],
       ["kiku_inspect_violation", { violationId: "missing" }],
+      ["kiku_propose_fix", { violationId: "missing" }],
       ["kiku_find_component", { id: "does-not-exist" }],
       ["kiku_find_component", { limit: 0 }],
       ["kiku_generate_palette", { brand: "not-a-color" }],

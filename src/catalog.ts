@@ -36,6 +36,14 @@ export function getCatalogComponentById(id: string): CatalogComponent | undefine
   return catalogData.find((entry) => entry.id === id);
 }
 
+export {
+  componentFileName,
+  formatComponentCode,
+  htmlToJsx,
+  toPascalComponentName,
+  type ComponentCodeFormat,
+} from "./catalog-format.ts";
+
 export function getCatalogSummary() {
   const zeroJs = getCatalogComponents({ layer: "zero-js" }).length;
   return {

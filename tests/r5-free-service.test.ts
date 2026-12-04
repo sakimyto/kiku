@@ -737,6 +737,11 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     const inspector = page.locator("#catalog-inspector-dialog");
     await inspector.waitFor({ state: "visible" });
     expect(await inspector.locator("pre").textContent()).toContain("k-button");
+    await inspector.locator('[data-code-format="react"]').click();
+    expect(await inspector.locator("pre").textContent()).toContain("export function KikuButtons()");
+    expect(await inspector.locator("pre").textContent()).toContain("className=");
+    await inspector.locator('[data-code-format="vue"]').click();
+    expect(await inspector.locator("pre").textContent()).toContain("<template>");
     expect(await inspector.locator('a[href*="/studio/#s="]').count()).toBe(1);
     await page.keyboard.press("Escape");
     await inspector.waitFor({ state: "hidden" });
