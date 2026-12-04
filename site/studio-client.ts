@@ -1,12 +1,19 @@
+import { contrastRatio, parseCssColor } from "../src/color.ts";
 import {
   analyzeSnippet,
-  autofixSnippet,
+  apcaLc,
+  autofixWithLiveViolations,
   buildAiFixPrompt,
+  buildStudioAuditMarkdown,
+  computeStudioHealthScore,
   convertDesignTokens,
   decodeShareState,
   encodeShareState,
   generateStudioPalette,
+  simulateCvdHex,
   STUDIO_SAMPLES as samples,
+  type CvdMode,
+  type StudioDiagnostic,
 } from "./studio-engine.ts";
 import { mountKikuLiveAuditor, type LiveViolation } from "./live-auditor.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
@@ -57,25 +64,49 @@ document.addEventListener("DOMContentLoaded", () => {
   const tokens = byId<HTMLTextAreaElement>("tokens");
   const format = byId<HTMLSelectElement>("format");
   const fix = byId<HTMLButtonElement>("fix");
+  const undoBtn = byId<HTMLButtonElement>("undo-fix");
+  const exportReportBtn = byId<HTMLButtonElement>("export-report");
   const previewFrame = byId<HTMLIFrameElement>("studio-preview-frame");
   const auditFrame = byId<HTMLIFrameElement>("studio-audit-frame");
   const previewMobileBtn = byId<HTMLButtonElement>("preview-mobile");
   const previewDarkBtn = byId<HTMLButtonElement>("preview-dark");
   const liveStatus = byId("live-analysis");
+  const healthBadge = byId("studio-health");
   const liveFindingsEl = byId("live-findings");
   const fileInput = byId<HTMLInputElement>("snippet-file");
   const fileStatus = byId("snippet-file-status");
   const fileReader = new FileReader();
   let errorCount = 0;
+  let warningCount = 0;
+  let lastDiagnostics: StudioDiagnostic[] = [];
   let previewTheme: "light" | "dark" = "light";
   let previewMobile = false;
   let auditSeq = 0;
   let activeAuditId = "";
   let liveViolations: LiveViolation[] = [];
+  let highlightedSelector = "";
+  let highlightedKey = "";
+  const undoStack: string[] = [];
   const auditorUrl = new URL("/kiku-auditor.js", location.href).href;
+
+  function updateHealthBadge() {
+    const health = computeStudioHealthScore(errorCount, warningCount, liveViolations.length);
+    healthBadge.dataset.score = String(health.score);
+    healthBadge.dataset.grade = health.grade;
+    healthBadge.className = "k-badge k-badge--tone-" + health.tone;
+    healthBadge.textContent = t(
+      `Score ${health.score}/100 (${health.grade})`,
+      `スコア ${health.score}/100 (${health.grade})`,
+    );
+    fix.disabled = !lastDiagnostics.length && !liveViolations.length;
+  }
 
   function renderLiveReport(violations: LiveViolation[]) {
     liveViolations = violations;
+    if (highlightedKey && !violations.some((v) => `${v.code}@${v.selector}` === highlightedKey)) {
+      highlightedSelector = "";
+      highlightedKey = "";
+    }
     liveStatus.dataset.errors = String(violations.length);
     liveStatus.className = "k-badge k-badge--tone-" + (violations.length ? "danger" : "success");
     liveStatus.textContent = violations.length
@@ -84,20 +115,43 @@ document.addEventListener("DOMContentLoaded", () => {
     liveFindingsEl.replaceChildren(
       ...violations.map((v) => {
         const item = el("article", "", "finding-item stack stack-tight");
+        const key = `${v.code}@${v.selector}`;
+        const isHi = highlightedKey === key;
+        item.dataset.highlighted = String(isHi);
         const meta = el("div", "", "tool-row");
         meta.append(
           el("span", t("LIVE", "実測"), "k-badge k-badge--tone-danger"),
           el("span", v.selector, "mono-meta"),
           el("code", v.code),
         );
+        const hiBtn = el(
+          "button",
+          isHi ? t("Clear highlight", "強調解除") : t("Highlight", "要素を強調"),
+          "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+        );
+        hiBtn.type = "button";
+        hiBtn.setAttribute("aria-pressed", String(isHi));
+        hiBtn.onclick = () => {
+          if (highlightedKey === key) {
+            highlightedKey = "";
+            highlightedSelector = "";
+          } else {
+            highlightedKey = key;
+            highlightedSelector = v.selector;
+          }
+          previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme, highlightedSelector);
+          renderLiveReport(liveViolations);
+        };
         item.append(
           meta,
           el("strong", `${v.measured} (${t("expected", "基準")}: ${v.threshold})`),
           el("p", v.fix),
+          hiBtn,
         );
         return item;
       }),
     );
+    updateHealthBadge();
   }
 
   window.addEventListener("message", (event) => {
@@ -137,7 +191,7 @@ document.addEventListener("DOMContentLoaded", () => {
     previewFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
     auditFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
     syncAuditDimensions();
-    previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme);
+    previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme, highlightedSelector);
     activeAuditId = `a${++auditSeq}-${Date.now().toString(36)}`;
     auditFrame.srcdoc = snippetAuditPreview(snippet.value, previewTheme, auditorUrl, activeAuditId);
   }
@@ -176,11 +230,15 @@ document.addEventListener("DOMContentLoaded", () => {
   };
 
   function check() {
+    highlightedSelector = "";
+    highlightedKey = "";
     runLivePreviewAndAudit();
     const result = analyzeSnippet(snippet.value, lang);
+    lastDiagnostics = result.diagnostics;
     byId("changes").replaceChildren();
     const status = byId("analysis");
     errorCount = result.errors;
+    warningCount = result.warnings;
     status.dataset.errors = String(errorCount);
     status.className =
       "k-badge k-badge--tone-" + (result.errors ? "danger" : result.warnings ? "warning" : "success");
@@ -190,7 +248,7 @@ document.addEventListener("DOMContentLoaded", () => {
           `エラー ${result.errors} 件・警告 ${result.warnings} 件`,
         )
       : t("All clear", "指摘なし");
-    fix.disabled = !result.diagnostics.length;
+    updateHealthBadge();
     byId("findings").replaceChildren(
       ...result.diagnostics.map((d) => {
         const item = el("article", "", "finding-item stack stack-tight");
@@ -216,11 +274,7 @@ document.addEventListener("DOMContentLoaded", () => {
       check();
     };
   snippet.oninput = check;
-  byId("load-file").onclick = () => fileInput.click();
-  fileInput.onchange = () => {
-    const file = fileInput.files?.[0];
-    if (!file) return;
-    fileInput.value = "";
+  function loadSnippetFile(file: File) {
     if (fileReader.readyState === FileReader.LOADING) fileReader.abort();
     if (file.size > 100_000) {
       fileStatus.textContent = t("Choose a file up to 100 KB.", "100 KB 以下のファイルを選んでください。");
@@ -228,7 +282,27 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     fileStatus.textContent = "";
     fileReader.readAsArrayBuffer(file);
+  }
+  byId("load-file").onclick = () => fileInput.click();
+  fileInput.onchange = () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    fileInput.value = "";
+    loadSnippetFile(file);
   };
+  snippet.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    snippet.classList.add("is-dragover");
+  });
+  snippet.addEventListener("dragleave", () => {
+    snippet.classList.remove("is-dragover");
+  });
+  snippet.addEventListener("drop", (event) => {
+    event.preventDefault();
+    snippet.classList.remove("is-dragover");
+    const file = event.dataTransfer?.files?.[0];
+    if (file) loadSnippetFile(file);
+  });
   fileReader.onload = () => {
     const bytes = new Uint8Array(fileReader.result as ArrayBuffer);
     if (bytes.includes(0)) {
@@ -250,18 +324,54 @@ document.addEventListener("DOMContentLoaded", () => {
   fix.onclick = () => {
     const before = snippet.value;
     const beforeErrors = errorCount;
-    const result = autofixSnippet(before);
+    const beforeLive = liveViolations.length;
+    const result = autofixWithLiveViolations(before, liveViolations);
+    if (result.code !== before) {
+      undoStack.push(before);
+      undoBtn.hidden = false;
+    }
     snippet.value = result.code;
     check();
+    const summaryText =
+      beforeLive > 0 && result.liveFixesApplied > 0
+        ? t(
+            `${beforeErrors} errors → ${errorCount} errors (+${result.liveFixesApplied} live fixed)`,
+            `エラー ${beforeErrors} 件 → ${errorCount} 件（実測 ${result.liveFixesApplied} 件修正）`,
+          )
+        : t(
+            `${beforeErrors} errors → ${errorCount} errors`,
+            `エラー ${beforeErrors} 件 → ${errorCount} 件`,
+          );
     byId("changes").append(
-      el("output", t(
-        `${beforeErrors} errors → ${errorCount} errors`,
-        `エラー ${beforeErrors} 件 → ${errorCount} 件`,
-      ), "k-badge k-badge--tone-" + (errorCount ? "danger" : "success")),
+      el("output", summaryText, "k-badge k-badge--tone-" + (errorCount ? "danger" : "success")),
       result.code === before
         ? el("p", t("Use the AI prompt for these findings.", "残った指摘には AI 指示を使えます。"))
         : codeBlock(`− ${before}\n+ ${result.code}`),
     );
+  };
+  undoBtn.onclick = () => {
+    const prev = undoStack.pop();
+    if (prev === undefined) return;
+    undoBtn.hidden = undoStack.length === 0;
+    snippet.value = prev;
+    check();
+    snippet.focus();
+  };
+  exportReportBtn.onclick = () => {
+    const md = buildStudioAuditMarkdown({
+      code: snippet.value,
+      diagnostics: lastDiagnostics,
+      liveViolations,
+      viewport: previewMobile ? "mobile" : "desktop",
+      theme: previewTheme,
+      lang,
+    });
+    const url = URL.createObjectURL(new Blob([md], { type: "text/markdown;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "kiku-audit-report.md";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   bindCopy(byId("prompt"), () => {
     const basePrompt = buildAiFixPrompt(analyzeSnippet(snippet.value, lang).diagnostics, snippet.value, lang);
@@ -298,6 +408,34 @@ document.addEventListener("DOMContentLoaded", () => {
     return location.href;
   });
 
+  let cvdMode: CvdMode = "none";
+  const cvdControls = byId("cvd-controls");
+  const cvdModes: readonly (readonly [CvdMode, string, string])[] = [
+    ["none", "Normal", "通常視"],
+    ["protanopia", "Protan (P)", "P型 (1型)"],
+    ["deuteranopia", "Deutan (D)", "D型 (2型)"],
+    ["tritanopia", "Tritan (T)", "T型 (3型)"],
+    ["achromatopsia", "Mono", "モノクロ"],
+  ];
+  const cvdBtns = new Map<CvdMode, HTMLButtonElement>();
+  for (const [mode, enLabel, jaLabel] of cvdModes) {
+    const btn = el(
+      "button",
+      t(enLabel, jaLabel),
+      "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+    );
+    btn.type = "button";
+    btn.dataset.cvdMode = mode;
+    btn.setAttribute("aria-pressed", String(mode === cvdMode));
+    btn.onclick = () => {
+      cvdMode = mode;
+      for (const [m, b] of cvdBtns) b.setAttribute("aria-pressed", String(m === mode));
+      palette();
+    };
+    cvdBtns.set(mode, btn);
+    cvdControls.append(btn);
+  }
+
   function palette() {
     const p = generateStudioPalette(hex.value);
     const preview = byId("palette-preview"),
@@ -311,28 +449,49 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     color.value = p.brandHex;
+    const sim = (c: string) => simulateCvdHex(c, cvdMode);
+    const simRatio = (fg: string, bg: string) =>
+      Math.round(contrastRatio(parseCssColor(fg).rgba, parseCssColor(bg).rgba) * 100) / 100;
+    const minSimRatio =
+      cvdMode === "none"
+        ? p.minRatio
+        : Math.min(
+            ...p.checks.map((c) =>
+              simRatio(sim(p.inks[c.ink]![c.theme]!), sim(p.surfaces[c.surface]![c.theme]!)),
+            ),
+          );
     byId("palette-status").textContent =
-      `${p.allPassed ? "AA ✓" : "AA ×"} · ${p.minRatio}:1 ${t("minimum", "最低比")}`;
+      cvdMode === "none"
+        ? `${p.allPassed ? "AA ✓" : "AA ×"} · ${p.minRatio}:1 ${t("minimum", "最低比")}`
+        : `${minSimRatio >= 4.5 ? "AA ✓" : "AA ×"} · ${minSimRatio}:1 ${t(`under ${cvdMode}`, `${cvdMode} 視認時`)}`;
     preview.className = "studio-split";
     for (const theme of ["light", "dark"] as const) {
       const block = el("section", "", "palette-canvas");
       block.dataset.paletteTheme = theme;
+      block.dataset.cvdMode = cvdMode;
       const card = el("div", "", "palette-card stack stack-tight");
       const actions = el("div", "", "tool-row");
       const ratioLabel = (surface: string, ink: string) => {
-        const { ratio, passed } = p.checks.find(c => c.theme === theme && c.surface === surface && c.ink === ink)!;
-        return `${ratio.toFixed(2)}:1 · ${ratio >= 7 ? "AAA" : passed ? "AA" : "×"}`;
+        const bg = sim(p.surfaces[surface]![theme]!);
+        const fg = sim(p.inks[ink]![theme]!);
+        const ratio =
+          cvdMode === "none"
+            ? p.checks.find((c) => c.theme === theme && c.surface === surface && c.ink === ink)!.ratio
+            : simRatio(fg, bg);
+        const lc = apcaLc(fg, bg);
+        const grade = ratio >= 7 ? "AAA" : ratio >= 4.5 ? "AA" : "×";
+        return `Lc ${lc} · ${ratio.toFixed(2)}:1 · ${grade}`;
       };
       const pair = <K extends keyof HTMLElementTagNameMap>(tag: K, label: string, surface: string, ink: string, cls = "") => {
         const node = el(tag, label + " · " + ratioLabel(surface, ink), cls);
-        node.style.backgroundColor = p.surfaces[surface]![theme]!;
-        node.style.color = p.inks[ink]![theme]!;
+        node.style.backgroundColor = sim(p.surfaces[surface]![theme]!);
+        node.style.color = sim(p.inks[ink]![theme]!);
         return node;
       };
-      const border = p.borders.default![theme]!;
-      block.style.backgroundColor = p.surfaces.canvas![theme]!;
+      const border = sim(p.borders.default![theme]!);
+      block.style.backgroundColor = sim(p.surfaces.canvas![theme]!);
       block.style.borderColor = card.style.borderColor = border;
-      card.style.backgroundColor = p.surfaces.card![theme]!;
+      card.style.backgroundColor = sim(p.surfaces.card![theme]!);
       const cta = pair("button", t("Save changes", "変更を保存"), "accent", "on-accent", "palette-cta");
       cta.type = "button";
       cta.disabled = true;
@@ -351,15 +510,20 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     const details = el("details"),
       table = el("table");
-    details.append(el("summary", t("Contrast matrix", "コントラスト一覧")), table);
+    details.append(el("summary", t("Contrast matrix (WCAG + APCA)", "コントラスト一覧（WCAG + APCA）")), table);
     const head = table.createTHead().insertRow();
-    for (const name of [t("Pair", "配色"), t("Ratio", "比率"), "WCAG"]) head.append(el("th", name));
+    for (const name of [t("Pair", "配色"), "WCAG 2.1", "APCA Lc", "Grade"]) head.append(el("th", name));
     const body = table.createTBody();
     for (const c of p.checks) {
+      const bg = sim(p.surfaces[c.surface]![c.theme]!);
+      const fg = sim(p.inks[c.ink]![c.theme]!);
+      const ratio = cvdMode === "none" ? c.ratio : simRatio(fg, bg);
+      const lc = apcaLc(fg, bg);
       const tr = body.insertRow();
       tr.insertCell().textContent = `${c.theme} · ${c.surface} / ${c.ink}`;
-      tr.insertCell().textContent = c.ratio + ":1";
-      tr.insertCell().append(el("span", c.ratio >= 7 ? "AAA" : c.passed ? "AA" : "×", "k-badge"));
+      tr.insertCell().textContent = ratio + ":1";
+      tr.insertCell().textContent = `Lc ${lc}`;
+      tr.insertCell().append(el("span", ratio >= 7 ? "AAA" : ratio >= 4.5 ? "AA" : "×", "k-badge"));
     }
     matrix.append(details);
     showFiles("palette-files", p.outputs);
@@ -383,16 +547,46 @@ document.addEventListener("DOMContentLoaded", () => {
     palette();
   };
 
+  const shareConvert = byId<HTMLButtonElement>("share-convert");
+  bindCopy(shareConvert, () => {
+    const encoded = encodeShareState({ tab: "convert", tokens: tokens.value });
+    if (!encoded) {
+      byId("convert-status").textContent = t(
+        "Tokens exceed the share link limit.",
+        "トークンが共有 URL の上限を超えています。",
+      );
+      return "";
+    }
+    history.replaceState(null, "", "#s=" + encoded);
+    return location.href;
+  });
+
   function convert() {
     const result = convertDesignTokens(
       tokens.value,
       format.value as Parameters<typeof convertDesignTokens>[1],
     );
+    const swatchRoot = byId("convert-swatches");
+    shareConvert.disabled = !result.ok;
     byId("convert-status").textContent = result.ok
       ? `${result.detectedFormat.toUpperCase()} · ${result.tokenCount} ${t("tokens", "トークン")} · AA ${result.contrast.passed}/${result.contrast.pairsChecked}`
       : result.error;
-    if (result.ok) showFiles("convert-files", result.outputs);
-    else byId("convert-files").replaceChildren();
+    if (result.ok) {
+      showFiles("convert-files", result.outputs);
+      swatchRoot.replaceChildren(
+        ...result.swatches.slice(0, 24).map((sw) => {
+          const chip = el("span", "", "swatch-chip");
+          const dot = el("span", "", "swatch-dot");
+          dot.style.backgroundColor = sw.hex;
+          dot.setAttribute("aria-hidden", "true");
+          chip.append(dot, el("code", `${sw.name} (${sw.theme})`), el("span", sw.hex, "mono-meta"));
+          return chip;
+        }),
+      );
+    } else {
+      byId("convert-files").replaceChildren();
+      swatchRoot.replaceChildren();
+    }
   }
   for (const key of ["cssVars", "dtcgJson", "figmaJson"] as const)
     byId(key).onclick = () => {

@@ -632,3 +632,38 @@ main .k-nav-link { white-space: normal; }
 .studio-audit-frame[data-viewport="mobile"] {
   inline-size: min(375px, 100vw);
 }
+.catalog-inspector-frame[data-viewport="mobile"] {
+  max-inline-size: min(375px, 100%);
+  margin-inline: auto;
+}
+.finding-item[data-highlighted="true"] {
+  border-color: var(--kiku-surface-accent);
+  box-shadow: var(--ds-elevation-card);
+}
+.tool-editor.is-dragover {
+  border-color: var(--kiku-surface-accent);
+  box-shadow: var(--ds-elevation-card);
+}
+.swatch-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ds-spacing-2);
+}
+.swatch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ds-spacing-2);
+  padding: var(--ds-spacing-1) var(--ds-spacing-3);
+  border: var(--ds-support-borderWidth) solid var(--kiku-border-subtle);
+  border-radius: var(--ds-radii-full);
+  background: var(--kiku-surface-card);
+  color: var(--kiku-ink-primary);
+  font-size: var(--ds-type-caption-size);
+}
+.swatch-dot {
+  inline-size: var(--ds-spacing-3);
+  block-size: var(--ds-spacing-3);
+  border-radius: var(--ds-radii-full);
+  border: var(--ds-support-borderWidth) solid var(--kiku-border-subtle);
+  flex-shrink: 0;
+}

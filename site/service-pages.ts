@@ -18,9 +18,15 @@ export function studioPage(t: Translate) {
       <p id="snippet-file-status" aria-live="polite"></p>`)}
     </div><div class="studio-split fix-split"><div class="studio-pane">
     ${editor("snippet", t("HTML or JSX", "HTML または JSX"))}
-    ${row(action("fix", t("Fix all", "一括修正"), true), action("prompt", t("Copy AI prompt", "AI 指示をコピー")), action("share", t("Copy share URL", "共有 URL をコピー")))}
+    ${row(
+      action("fix", t("Fix all", "一括修正"), true),
+      `<button type="button" class="${button("secondary")}" id="undo-fix" hidden>${t("Undo", "元に戻す")}</button>`,
+      action("prompt", t("Copy AI prompt", "AI 指示をコピー")),
+      action("share", t("Copy share URL", "共有 URL")),
+      action("export-report", t("Report .md", "レポート保存")),
+    )}
     </div><div class="studio-pane">
-    <div class="card-head"><h2>${t("Live Preview", "ライブプレビュー")}</h2>${status("analysis")}</div>
+    <div class="card-head"><h2>${t("Live Preview", "ライブプレビュー")}</h2><div class="tool-row">${status("analysis")}${status("studio-health")}</div></div>
     <iframe id="studio-preview-frame" sandbox="" title="${t("Live snippet preview", "入力コードのプレビュー")}"></iframe>
     ${row(
       `<button type="button" class="${button("secondary")}" id="preview-mobile" aria-pressed="false">${t("375px Mobile", "375px モバイル")}</button>`,
@@ -29,15 +35,15 @@ export function studioPage(t: Translate) {
     )}
     </div></div>${slot("changes")}${slot("findings", "findings-grid")}${slot("live-findings", "findings-grid")}<iframe id="studio-audit-frame" class="studio-audit-frame" sandbox="allow-scripts" inert aria-hidden="true" tabindex="-1" title="${t("Isolated live audit runner", "隔離されたライブ実測ランナー")}"></iframe>`;
   const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`, action("share-palette", t("Copy palette URL", "配色 URL をコピー")))}
-    ${status("palette-status")}${slot("palette-preview")}${slot("palette-matrix")}${slot("palette-files")}`;
+    ${status("palette-status")}<div id="cvd-controls" class="tool-row" role="group" aria-label="${t("Color vision simulation", "色覚シミュレーション")}"></div>${slot("palette-preview")}${slot("palette-matrix")}${slot("palette-files")}`;
   const convert = `<div class="studio-toolbar">
     ${row(action("cssVars", "CSS Variables"), action("dtcgJson", "W3C DTCG"), action("figmaJson", "Figma Variables"))}
-    ${row(`<label for="format">${t("Source format", "入力形式")}</label><select class="${inputClass}" id="format">${["auto", "css", "dtcg", "figma"].map((v) => `<option value="${v}">${v.toUpperCase()}</option>`).join("")}</select>`)}
+    ${row(`<label for="format">${t("Source format", "入力形式")}</label><select class="${inputClass}" id="format">${["auto", "css", "dtcg", "figma"].map((v) => `<option value="${v}">${v.toUpperCase()}</option>`).join("")}</select>`, action("share-convert", t("Copy share URL", "共有 URL をコピー")))}
     </div><div class="studio-split convert-split"><div class="studio-pane">
     ${editor("tokens", t("Design tokens", "デザイントークン"))}
     </div><div class="studio-pane">
     ${status("convert-status")}${slot("convert-files", "convert-files")}
-    </div></div>`;
+    </div></div>${slot("convert-swatches", "swatch-grid")}`;
   const live = `${row(
     action("audit-sample", t("Audit broken sample", "壊れた画面で実測を見る"), true),
     action("launch", t("Audit this page", "このページを検査")),
@@ -73,7 +79,7 @@ export function labSections(t: Translate) {
       undefined,
       t("20 AI UI bugs", "AI が見落とす20の UI バグ"),
       `<div class="tool-workspace stack">
-    ${slot("exhibits")}<div class="studio-split"><div class="${card("default")} lab-card lab-stage">
+    ${slot("lab-filters", "tool-row")}${slot("exhibits")}<div class="studio-split"><div class="${card("default")} lab-card lab-stage">
     ${row(action("broken", t("Broken", "修正前")), action("fixed", t("Fixed", "修正後")), status("metric"))}
     <iframe id="lab-preview-frame" sandbox="allow-scripts" title="${t("Interactive exhibit", "操作できる展示例")}"></iframe></div>
     <article class="${card("default")} lab-card lab-explanation" aria-labelledby="exhibit-title"><h3 id="exhibit-title"></h3><p id="exhibit-code"></p><p id="why"></p>${slot("diff")}${row(action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー")), `<a id="lab-studio" class="${button("secondary")} btn-link" hidden>${t("Open in Studio", "スタジオで試す")}</a>`)}</article></div></div>`,
