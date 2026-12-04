@@ -649,49 +649,104 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
 
       if (window.innerWidth >= 768) {
-        const isVis = (node) => {
+        const isFlowVis = (node) => {
           const s = getComputedStyle(node);
           if (s.display === "none" || s.visibility === "hidden" || parseFloat(s.opacity) === 0) return false;
+          if (s.position === "absolute" || s.position === "fixed") return false;
           const r = node.getBoundingClientRect();
           return r.width > 1 && r.height > 1;
         };
-        const isSpannedRow = (node) => {
+        const parseGapPx = (val, fallback) => {
+          const n = parseFloat(val);
+          return Number.isFinite(n) ? n : fallback;
+        };
+        const getAreaRowSpan = (gridSt, areaName) => {
+          const raw = gridSt.gridTemplateAreas || "";
+          if (!raw || raw === "none" || !areaName) return 1;
+          const rows = [...raw.matchAll(/"([^"]+)"/g)].map((m) => m[1].trim().split(/\\s+/));
+          let count = 0;
+          for (const cells of rows) {
+            if (cells.includes(areaName)) count++;
+          }
+          return Math.max(1, count);
+        };
+        const getRowSpan = (node, gridSt) => {
           const s = getComputedStyle(node);
           for (const v of [s.gridRowStart || "", s.gridRowEnd || ""]) {
             const m = /^span\\s+(\\d+)/i.exec(v);
-            if (m && Number(m[1]) > 1) return true;
+            if (m && Number(m[1]) > 1) return Number(m[1]);
           }
           const a = parseInt(s.gridRowStart, 10);
           const b = parseInt(s.gridRowEnd, 10);
-          return Number.isFinite(a) && Number.isFinite(b) && Math.abs(b - a) > 1;
+          if (Number.isFinite(a) && Number.isFinite(b) && Math.abs(b - a) > 1) {
+            return Math.abs(b - a);
+          }
+          const start = (s.gridRowStart || "").trim();
+          if (start && start !== "auto" && !/^span\\b/i.test(start) && !Number.isFinite(a)) {
+            return getAreaRowSpan(gridSt, start);
+          }
+          return 1;
+        };
+        const isMediaOrFormEl = (node) =>
+          node.matches("form, figure, picture, img, video, iframe, canvas, svg");
+        const isInteractiveFooterEl = (node) => {
+          if (node.matches("button, a, details, footer")) return true;
+          if (!node.querySelector("button, a, summary")) return false;
+          if (node.matches("p, blockquote, li")) {
+            for (const childNode of node.childNodes) {
+              if (childNode.nodeType === 3 && (childNode.textContent || "").trim().length > 0) {
+                return false;
+              }
+            }
+          }
+          return true;
+        };
+        const contentBottomPx = (node) => {
+          const rect = node.getBoundingClientRect();
+          if (isDistinctCardBox(node)) return rect.bottom;
+          const sub = [...node.children].filter(isFlowVis);
+          if (sub.length === 0) return rect.bottom;
+          return Math.max(...sub.map((d) => d.getBoundingClientRect().bottom));
         };
         for (const gridEl of allEls) {
           if (gridEl.closest?.("[data-kiku-ignore]")) continue;
           if (gridEl.closest("header, nav, footer, form, fieldset, [role='tablist'], dialog")) continue;
           const gst = getComputedStyle(gridEl);
           if (gst.display !== "grid" && gst.display !== "inline-grid") continue;
-          if (!isVis(gridEl)) continue;
+          if (!isFlowVis(gridEl)) continue;
+          const allFlowKids = [];
           const directKids = [];
           for (let ci = 0; ci < gridEl.children.length; ci++) {
             const child = gridEl.children[ci];
             if (child.closest?.("[data-kiku-ignore]")) continue;
-            if (!isVis(child)) continue;
+            if (!isFlowVis(child)) continue;
             const cr = child.getBoundingClientRect();
+            allFlowKids.push({ el: child, rect: cr });
             if (cr.width < 160 || cr.height < 60) continue;
-            if (child.querySelector("h1, table, canvas")) continue;
+            if (child.matches("h1, table, canvas") || child.querySelector("h1, table, canvas")) continue;
             directKids.push({ el: child, rect: cr });
           }
           if (directKids.length < 2) continue;
           const visualRows = [];
           for (const item of directKids) {
-            let row = visualRows.find((rw) => Math.abs(rw[0].rect.top - item.rect.top) <= 4);
+            let row = visualRows.find((rw) => {
+              const noHorizOverlap = rw.every(
+                (m) => item.rect.left >= m.rect.right - 2 || m.rect.left >= item.rect.right - 2,
+              );
+              if (!noHorizOverlap) return false;
+              const overlapY =
+                Math.min(rw[0].rect.bottom, item.rect.bottom) - Math.max(rw[0].rect.top, item.rect.top);
+              const minItemH = Math.min(rw[0].rect.height, item.rect.height);
+              return Math.abs(rw[0].rect.top - item.rect.top) <= 4 || overlapY >= minItemH * 0.5;
+            });
             if (!row) {
               row = [];
               visualRows.push(row);
             }
             row.push(item);
           }
-          for (const row of visualRows) {
+          for (let rowIndex = 0; rowIndex < visualRows.length; rowIndex++) {
+            const row = visualRows[rowIndex];
             if (row.length < 2) continue;
             row.sort((a, b) => a.rect.left - b.rect.left);
             if (row[1].rect.left < row[0].rect.right - 2) continue;
@@ -703,11 +758,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             const minH = Math.min(...heights);
             const maxH = Math.max(...heights);
             const allCards = row.every((x) => isDistinctCardBox(x.el));
-            const hasExplicitSpan = row.some((x) => isSpannedRow(x.el));
-            const anySameSpan = row.every((x) => isSpannedRow(x.el));
+            const spans = row.map((x) => getRowSpan(x.el, gst));
+            const hasExplicitSpan = spans.some((sp) => sp > 1);
+            const anySameSpan = new Set(spans).size === 1;
 
-            const hasStackedNeighbor = directKids.some((other) => {
+            const hasStackedNeighbor = allFlowKids.some((other) => {
               if (row.some((r) => r.el === other.el)) return false;
+              if (other.rect.width < 100 || other.rect.height < 24) return false;
               return row.some((r) =>
                 r.rect.height < maxH - 6 &&
                 other.rect.top >= r.rect.bottom - 2 &&
@@ -722,27 +779,41 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 code: "UNBALANCED_GRID_ROW",
                 severity: "warn",
                 target: targetMeta(gridEl),
-                measured: { reason: "uneven-card-heights", columns: row.length, heightDiffPx: hDiff, minHeightPx: minH, maxHeightPx: maxH },
+                measured: { reason: "uneven-card-heights", rowIndex, columns: row.length, heightDiffPx: hDiff, minHeightPx: minH, maxHeightPx: maxH },
                 cause: "Side-by-side grid cards differ in height by " + hDiff + "px (" + minH + "px vs " + maxH + "px)",
               });
               continue;
             }
 
             if (minH >= 100) {
-              const framed = row.map((x) => {
-                if (isDistinctCardBox(x.el)) return true;
-                const visSub = [...x.el.children].filter(isVis);
-                if (visSub.length === 0) return false;
-                const firstSub = visSub[0];
-                const sr = firstSub.getBoundingClientRect();
-                return sr.height >= 80 && sr.width >= x.rect.width * 0.7 && isDistinctCardBox(firstSub);
+              const framing = row.map((x) => {
+                if (isDistinctCardBox(x.el)) {
+                  return { framed: true, mediaOrForm: isMediaOrFormEl(x.el) };
+                }
+                const visSub = [...x.el.children].filter(isFlowVis);
+                if (visSub.length === 0) return { framed: false, mediaOrForm: isMediaOrFormEl(x.el) };
+                const framedSub = visSub.find((sub) => {
+                  const sr = sub.getBoundingClientRect();
+                  return sr.height >= Math.max(80, x.rect.height * 0.45) && sr.width >= x.rect.width * 0.7 && isDistinctCardBox(sub);
+                });
+                const mediaSub = visSub.some((sub) => {
+                  const sr = sub.getBoundingClientRect();
+                  return sr.height >= x.rect.height * 0.5 && isMediaOrFormEl(sub);
+                });
+                return {
+                  framed: Boolean(framedSub),
+                  mediaOrForm: Boolean(framedSub && isMediaOrFormEl(framedSub)) || mediaSub,
+                };
               });
-              if (framed.some(Boolean) && framed.some((f) => !f)) {
+              const framedCols = framing.filter((f) => f.framed);
+              const unframedCols = framing.filter((f) => !f.framed);
+              const skipAsMediaFormSplit = framedCols.every((f) => f.mediaOrForm) || framing.some((f) => f.mediaOrForm);
+              if (framedCols.length > 0 && unframedCols.length > 0 && !skipAsMediaFormSplit) {
                 findings.push({
                   code: "UNBALANCED_GRID_ROW",
                   severity: "warn",
                   target: targetMeta(gridEl),
-                  measured: { reason: "asymmetric-card-framing", columns: row.length, framedCount: framed.filter(Boolean).length },
+                  measured: { reason: "asymmetric-card-framing", rowIndex, columns: row.length, framedCount: framedCols.length },
                   cause: "Side-by-side grid row mixes framed box columns with unboxed sibling columns",
                 });
                 continue;
@@ -752,22 +823,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             if (minH >= 100) {
               const footers = [];
               for (const x of row) {
-                const visSub = [...x.el.children].filter(isVis);
+                const visSub = [...x.el.children].filter(isFlowVis);
                 if (visSub.length < 2) continue;
                 const last = visSub[visSub.length - 1];
                 const lr = last.getBoundingClientRect();
                 const colSt = getComputedStyle(x.el);
                 const padB = parseFloat(colSt.paddingBottom) || 0;
-                const rowGap = parseFloat(colSt.rowGap) || 12;
-                const prev = visSub[visSub.length - 2].getBoundingClientRect();
-                const isInteractiveFooter = last.matches("button, a, details, footer") || Boolean(last.querySelector("button, a, summary"));
-                const pushedToBottom = lr.top - prev.bottom > rowGap + 4;
+                const rowGap = parseGapPx(colSt.rowGap, 12);
+                const prevBottom = contentBottomPx(visSub[visSub.length - 2]);
+                const isInteractiveFooter = isInteractiveFooterEl(last);
+                const pushedToBottom = lr.top - prevBottom > rowGap + 4;
                 const anchoredBottom = x.rect.bottom - lr.bottom <= padB + 8;
-                if (anchoredBottom && (isInteractiveFooter || pushedToBottom) && lr.height >= 24 && lr.height <= 72) {
-                  footers.push({ top: Math.round(lr.top), bottom: Math.round(lr.bottom), height: Math.round(lr.height) });
+                if ((isInteractiveFooter || (anchoredBottom && pushedToBottom)) && lr.height >= 20 && lr.height <= 72) {
+                  footers.push({ top: Math.round(lr.top), bottom: Math.round(lr.bottom), height: Math.round(lr.height), anchoredBottom });
                 }
               }
-              if (footers.length === row.length) {
+              if (footers.length === row.length && footers.some((f) => f.anchoredBottom)) {
                 const topDiff = Math.max(...footers.map((f) => f.top)) - Math.min(...footers.map((f) => f.top));
                 const bottomDiff = Math.max(...footers.map((f) => f.bottom)) - Math.min(...footers.map((f) => f.bottom));
                 if (topDiff > 4 || bottomDiff > 4) {
@@ -775,7 +846,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     code: "UNBALANCED_GRID_ROW",
                     severity: "warn",
                     target: targetMeta(gridEl),
-                    measured: { reason: "misaligned-row-footer", columns: row.length, footerTopDiffPx: topDiff, footerBottomDiffPx: bottomDiff },
+                    measured: { reason: "misaligned-row-footer", rowIndex, columns: row.length, footerTopDiffPx: topDiff, footerBottomDiffPx: bottomDiff },
                     cause: "Bottom-anchored controls in sibling grid columns misalign (top diff " + topDiff + "px, bottom diff " + bottomDiff + "px)",
                   });
                   continue;
@@ -785,35 +856,36 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
             if (maxH >= 160 && hDiff <= 4) {
               const voids = row.map((x) => {
-                const visSub = [...x.el.children].filter(isVis);
-                if (visSub.length < 2) return { gap: 12, maxVoid: 0 };
-                const gap = parseFloat(getComputedStyle(x.el).rowGap) || 12;
+                let container = x.el;
+                let visSub = [...container.children].filter(isFlowVis);
+                for (let depth = 0; depth < 2 && visSub.length === 1 && !isDistinctCardBox(visSub[0]); depth++) {
+                  container = visSub[0];
+                  visSub = [...container.children].filter(isFlowVis);
+                }
+                if (visSub.length < 2) return null;
+                const gap = parseGapPx(getComputedStyle(container).rowGap, 12);
                 let maxVoid = 0;
                 for (let vi = 1; vi < visSub.length; vi++) {
-                  const prev = visSub[vi - 1].getBoundingClientRect();
+                  const prevBottom = contentBottomPx(visSub[vi - 1]);
                   const cur = visSub[vi].getBoundingClientRect();
-                  if (cur.top - prev.bottom > maxVoid) maxVoid = cur.top - prev.bottom;
-                  // Also check empty trailing void inside a stretched wrapper child
-                  const prevSub = [...visSub[vi - 1].children].filter(isVis);
-                  if (prevSub.length > 0 && !isDistinctCardBox(visSub[vi - 1])) {
-                    const lastDesc = prevSub[prevSub.length - 1].getBoundingClientRect();
-                    const innerVoid = cur.top - lastDesc.bottom;
-                    if (innerVoid > maxVoid) maxVoid = innerVoid;
-                  }
+                  const dist = cur.top - prevBottom;
+                  if (dist > maxVoid) maxVoid = dist;
                 }
                 return { gap: Math.round(gap), maxVoid: Math.round(maxVoid) };
-              });
-              const worst = Math.max(...voids.map((v) => v.maxVoid));
-              const tightest = Math.min(...voids.map((v) => v.maxVoid));
-              const refGap = Math.max(8, Math.min(...voids.map((v) => v.gap)));
-              if (worst >= 64 && worst >= refGap * 3 && worst >= tightest * 2.2 && tightest <= 44) {
-                findings.push({
-                  code: "UNBALANCED_GRID_ROW",
-                  severity: "warn",
-                  target: targetMeta(gridEl),
-                  measured: { reason: "dead-vertical-void", columns: row.length, maxVoidPx: worst, siblingGapPx: tightest, declaredGapPx: refGap },
-                  cause: "Stretched grid column leaves a " + worst + "px dead vertical void next to a dense sibling (" + tightest + "px gap)",
-                });
+              }).filter(Boolean);
+              if (voids.length >= 2) {
+                const worst = Math.max(...voids.map((v) => v.maxVoid));
+                const tightest = Math.min(...voids.map((v) => v.maxVoid));
+                const refGap = Math.max(8, Math.min(...voids.map((v) => v.gap)));
+                if (worst >= 64 && worst >= refGap * 3 && worst >= tightest * 2.2 && tightest <= 44) {
+                  findings.push({
+                    code: "UNBALANCED_GRID_ROW",
+                    severity: "warn",
+                    target: targetMeta(gridEl),
+                    measured: { reason: "dead-vertical-void", rowIndex, columns: row.length, maxVoidPx: worst, siblingGapPx: tightest, declaredGapPx: refGap },
+                    cause: "Stretched grid column leaves a " + worst + "px dead vertical void next to a dense sibling (" + tightest + "px gap)",
+                  });
+                }
               }
             }
           }

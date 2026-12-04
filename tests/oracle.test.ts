@@ -352,6 +352,14 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
         <article class="card flexcol"><h3>Sparse</h3><p>Short.</p><span class="btn foot">Action</span></article>
         <article class="card flexcol"><h3>Dense</h3><p>Row 1</p><p>Row 2</p><p>Row 3</p><p>Row 4</p><p>Row 5</p><p>Row 6</p><span class="btn foot">Action</span></article>
       </div>
+      <div id="g-center-uneven" class="grid2" style="align-items: center;">
+        <article class="card"><h3>Center short</h3><p>Short.</p></article>
+        <article class="card"><h3>Center tall</h3><p>L1</p><p>L2</p><p>L3</p><p>L4</p></article>
+      </div>
+      <div id="g-unpinned-footer" class="grid2">
+        <article class="card flexcol"><h3>Pinned</h3><p>L1</p><p>L2</p><p>L3</p><p>L4</p><button type="button" class="btn foot">Go</button></article>
+        <article class="card flexcol"><h3>Unpinned</h3><p>Short.</p><button type="button" class="btn">Go</button></article>
+      </div>
     </body></html>`;
 
     const brokenReport = await engine.verify({
@@ -359,32 +367,68 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       viewports: ["1280x800"],
     });
     const gridViolations = brokenReport.violations.filter((v) => v.code === "UNBALANCED_GRID_ROW");
-    const reasons = new Set(gridViolations.map((v) => v.measured?.reason));
-    expect(reasons.has("uneven-card-heights")).toBe(true);
-    expect(reasons.has("asymmetric-card-framing")).toBe(true);
-    expect(reasons.has("misaligned-row-footer")).toBe(true);
-    expect(reasons.has("dead-vertical-void")).toBe(true);
+    const reasonsBySelector = new Map(
+      gridViolations.map((v) => [v.target.selector, v.measured?.reason]),
+    );
+    expect(reasonsBySelector.get("#g-uneven")).toBe("uneven-card-heights");
+    expect(reasonsBySelector.get("#g-asym")).toBe("asymmetric-card-framing");
+    expect(reasonsBySelector.get("#g-footer")).toBe("misaligned-row-footer");
+    expect(reasonsBySelector.get("#g-void")).toBe("dead-vertical-void");
+    expect(reasonsBySelector.get("#g-center-uneven")).toBe("uneven-card-heights");
+    expect(reasonsBySelector.get("#g-unpinned-footer")).toBe("misaligned-row-footer");
 
     dynamicPageHtml = `<!doctype html><html lang="en"><head><style>
       body { font-family: sans-serif; color: #111; background: #fff; padding: 24px; }
       h1 { font-size: 36px; }
-      .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: stretch; margin-bottom: 32px; }
+      p, h3, figure { margin: 0; }
+      .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: stretch; margin-bottom: 32px; position: relative; }
       .card { border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; background: #f8fafc; display: flex; flex-direction: column; gap: 12px; }
       .foot { margin-top: auto; }
       .btn { display: inline-block; padding: 8px 16px; border: 1px solid #111; border-radius: 6px; }
-      .bento { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 32px; }
+      .bento { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 32px; position: relative; }
       .span2 { grid-row: span 2; }
-      .sidebar-layout { display: grid; grid-template-columns: 200px 1fr; gap: 20px; }
+      .span3 { grid-row: span 3; }
+      .sidebar-layout { display: grid; grid-template-columns: 200px 1fr; gap: 20px; margin-bottom: 32px; }
+      .head-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+      .badge { padding: 2px 8px; border: 1px solid #94a3b8; border-radius: 999px; font-size: 12px; }
     </style></head><body>
       <h1>Clean grids</h1>
       <div id="g-ok" class="grid2">
+        <div aria-hidden="true" style="position: absolute; inset: 0; pointer-events: none;"></div>
         <article class="card"><p>Balanced left card copy.</p><span class="btn foot">Left CTA</span></article>
         <article class="card"><p>Balanced right card copy.</p><span class="btn foot">Right CTA</span></article>
+      </div>
+      <div id="g-horiz-header" class="grid2">
+        <article class="card">
+          <div class="head-row"><div style="min-height: 92px;"><h3>Long wrapped card title</h3><p>Subtitle line</p></div><span class="badge">NEW</span></div>
+          <p>Card body directly below header.</p>
+        </article>
+        <article class="card">
+          <div class="head-row"><h3>Short title</h3><span class="badge">OK</span></div>
+          <p>Row 1</p><p>Row 2</p><p>Row 3</p>
+        </article>
+      </div>
+      <div id="g-single-child-sibling" class="grid2">
+        <article class="card"><figure style="min-height: 180px;">Single media block</figure></article>
+        <article class="card"><p>Caption 1</p><p style="margin-top: 72px;">Caption 2</p></article>
+      </div>
+      <div id="g-copy-form-split" class="grid2">
+        <div><h3>Subscribe</h3><p>Editorial prose next to a framed form card should not trigger asymmetric framing.</p></div>
+        <form class="card"><label>Email <input type="email" value="a@example.com" /></label><button type="submit" class="btn">Join</button></form>
+      </div>
+      <div id="g-prose-links" class="grid2">
+        <article class="card"><h3>Left</h3><p style="width: 140px;">Read the <a href="#a">full technical reference documentation</a> for details.</p></article>
+        <article class="card"><h3>Right</h3><p>Read the <a href="#b">guide</a>.</p></article>
       </div>
       <section class="bento">
         <article class="card span2"><p>Feature tile spanning 2 rows.</p></article>
         <article class="card"><p>Top right.</p></article>
         <article class="card" style="padding: 8px; height: 40px;"><p>Compact lower tile</p></article>
+      </section>
+      <section id="g-span-2-vs-3" class="bento">
+        <article class="card span2" style="min-height: 140px;"><p>Span 2</p></article>
+        <article class="card span3" style="min-height: 220px;"><p>Span 3</p></article>
+        <article class="card" style="min-height: 70px;"><p>Bottom left</p></article>
       </section>
       <div class="sidebar-layout">
         <div><p>Sidebar list</p><p>Item 1</p><p>Item 2</p></div>
