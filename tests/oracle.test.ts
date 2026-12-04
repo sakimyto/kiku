@@ -487,7 +487,9 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
         <h3>Skipped Level Heading</h3>
         <img id="broken-img" src="http://127.0.0.1:1/missing.png" alt="missing" width="80" height="80" />
         <img id="broken-svg-404" src="${baseUrl}/missing-asset.svg" alt="missing svg" width="80" height="80" />
+        <img id="broken-svg-data" src="data:image/svg+xml,not-an-svg" alt="malformed svg" width="80" height="80" />
         <img id="squashed-img" src="${svgImg}" alt="squashed" style="width: 100px; height: 200px;" />
+        <details><summary>Reveal broken image</summary><img id="details-broken" src="http://127.0.0.1:1/closed-details.png" alt="inside details" width="80" height="80" /></details>
         <div class="tight-bar">
           <button id="t1" class="tight-btn">A</button>
           <button id="t2" class="tight-btn">B</button>
@@ -507,7 +509,12 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     const mediaFindings = brokenReport.violations.filter((v) => v.code === "BROKEN_MEDIA");
     expect(mediaFindings.some((v) => v.measured["reason"] === "broken-image" && v.target.selector.includes("broken-img"))).toBe(true);
     expect(mediaFindings.some((v) => v.measured["reason"] === "broken-image" && v.target.selector.includes("broken-svg-404"))).toBe(true);
+    expect(mediaFindings.some((v) => v.measured["reason"] === "broken-image" && v.target.selector.includes("broken-svg-data"))).toBe(true);
     expect(mediaFindings.some((v) => v.measured["reason"] === "aspect-ratio-distortion")).toBe(true);
+    // Image inside closed <details> must not be flagged on initial scan, and IS caught once the oracle opens <details>.
+    const detailsMedia = mediaFindings.filter((v) => v.target.selector.includes("details-broken"));
+    expect(detailsMedia.some((v) => v.statePath.includes("initial"))).toBe(false);
+    expect(detailsMedia.some((v) => v.statePath.some((s) => s.startsWith("click(")))).toBe(true);
 
     const crowdFindings = brokenReport.violations.filter((v) => v.code === "TOUCH_TARGET_CROWDING");
     expect(crowdFindings.length).toBeGreaterThanOrEqual(3);

@@ -937,13 +937,45 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const isAncestorChainVisible = (node) => {
         let cur = node;
         while (cur && cur.nodeType === 1) {
+          if (cur.hasAttribute("hidden")) return false;
           const cs = getComputedStyle(cur);
-          if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse" || parseFloat(cs.opacity) === 0) {
+          if (
+            cs.display === "none" ||
+            cs.visibility === "hidden" ||
+            cs.visibility === "collapse" ||
+            cs.contentVisibility === "hidden" ||
+            parseFloat(cs.opacity) === 0
+          ) {
             return false;
           }
-          cur = cur.parentElement;
+          const parent = cur.parentElement;
+          if (parent && parent.tagName === "DETAILS" && !parent.hasAttribute("open")) {
+            const firstSummary = parent.querySelector(":scope > summary");
+            if (cur !== firstSummary) return false;
+          }
+          cur = parent;
         }
         return true;
+      };
+      let mediaCanvasCtx = undefined;
+      const isImgInBrokenState = (img) => {
+        if (mediaCanvasCtx === undefined) {
+          try {
+            const c = document.createElement("canvas");
+            c.width = 1;
+            c.height = 1;
+            mediaCanvasCtx = c.getContext("2d") || null;
+          } catch {
+            mediaCanvasCtx = null;
+          }
+        }
+        if (!mediaCanvasCtx) return true;
+        try {
+          mediaCanvasCtx.createPattern(img, "no-repeat");
+          return false;
+        } catch {
+          return true;
+        }
       };
       const imgs = root.querySelectorAll("img");
       for (const img of imgs) {
@@ -953,22 +985,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const srcAttr = (img.currentSrc || img.getAttribute("src") || "").trim();
         if (!srcAttr) continue;
         if (img.complete && img.naturalWidth === 0) {
-          const isFluidSvg =
-            /(?:^data:image\\/svg\\+xml|\\.svg(?:[?#]|$))/i.test(srcAttr) &&
-            (/^data:image\\/svg\\+xml/i.test(srcAttr) ||
-              (typeof performance !== "undefined" &&
-                typeof performance.getEntriesByName === "function" &&
-                performance.getEntriesByName(img.currentSrc || srcAttr).some((e) => {
-                  const status = e.responseStatus;
-                  if (typeof status === "number" && status > 0 && (status < 200 || status >= 300) && status !== 304) {
-                    return false;
-                  }
-                  if (typeof e.contentType === "string" && e.contentType && !/svg/i.test(e.contentType)) {
-                    return false;
-                  }
-                  return (e.decodedBodySize || 0) > 0 || (e.transferSize || 0) > 0;
-                })));
-          if (!isFluidSvg) {
+          if (img.getAttribute("width") === "0" || img.getAttribute("height") === "0") continue;
+          if (isImgInBrokenState(img)) {
             findings.push({
               code: "BROKEN_MEDIA",
               severity: "error",
