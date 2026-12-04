@@ -474,6 +474,107 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(cleanReport.violations.filter((v) => v.code === "UNBALANCED_GRID_ROW")).toEqual([]);
   });
 
+  test("detects BROKEN_MEDIA, TOUCH_TARGET_CROWDING, and HEADING_HIERARCHY_BROKEN with zero false positives on clean controls", async () => {
+    const svgImg = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#2563eb"/></svg>')}`;
+    dynamicPageHtml = `<!doctype html><html><head><title>Wave 3 Audit</title><style>
+      body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }
+      .tight-bar { display: flex; gap: 1px; align-items: center; }
+      .tight-btn { width: 28px; height: 28px; border: 1px solid #333; background: #fff; color: #111; }
+    </style></head><body>
+      <main>
+        <h1>Primary Title</h1>
+        <h1>Duplicate Title</h1>
+        <h3>Skipped Level Heading</h3>
+        <img id="broken-img" src="http://127.0.0.1:1/missing.png" alt="missing" width="80" height="80" />
+        <img id="broken-svg-404" src="${baseUrl}/missing-asset.svg" alt="missing svg" width="80" height="80" />
+        <img id="broken-svg-data" src="data:image/svg+xml,not-an-svg" alt="malformed svg" width="80" height="80" />
+        <img id="squashed-img" src="${svgImg}" alt="squashed" style="width: 100px; height: 200px;" />
+        <details><summary>Reveal broken image</summary><img id="details-broken" src="http://127.0.0.1:1/closed-details.png" alt="inside details" width="80" height="80" /></details>
+        <div class="tight-bar">
+          <button id="t1" class="tight-btn">A</button>
+          <button id="t2" class="tight-btn">B</button>
+          <button id="t3" class="tight-btn">C</button>
+        </div>
+        <div class="tight-bar" style="margin-top: 16px;">
+          <button id="small-first" class="tight-btn">S</button>
+          <button id="big-second" style="width: 140px; height: 28px; border: 1px solid #333; background: #fff; color: #111;">Wide Button</button>
+        </div>
+      </main>
+    </body></html>`;
+
+    const brokenReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=wave3-broken`,
+      viewports: ["1280x800"],
+    });
+    const mediaFindings = brokenReport.violations.filter((v) => v.code === "BROKEN_MEDIA");
+    expect(mediaFindings.some((v) => v.measured["reason"] === "broken-image" && v.target.selector.includes("broken-img"))).toBe(true);
+    expect(mediaFindings.some((v) => v.measured["reason"] === "broken-image" && v.target.selector.includes("broken-svg-404"))).toBe(true);
+    expect(mediaFindings.some((v) => v.measured["reason"] === "broken-image" && v.target.selector.includes("broken-svg-data"))).toBe(true);
+    expect(mediaFindings.some((v) => v.measured["reason"] === "aspect-ratio-distortion")).toBe(true);
+    // Image inside closed <details> must not be flagged on initial scan, and IS caught once the oracle opens <details>.
+    const detailsMedia = mediaFindings.filter((v) => v.target.selector.includes("details-broken"));
+    expect(detailsMedia.some((v) => v.statePath.includes("initial"))).toBe(false);
+    expect(detailsMedia.some((v) => v.statePath.some((s) => s.startsWith("click(")))).toBe(true);
+
+    const crowdFindings = brokenReport.violations.filter((v) => v.code === "TOUCH_TARGET_CROWDING");
+    expect(crowdFindings.length).toBeGreaterThanOrEqual(3);
+    expect(crowdFindings.some((v) => v.target.selector.includes("t3"))).toBe(true);
+    expect(crowdFindings.some((v) => v.target.selector.includes("small-first"))).toBe(true);
+    expect(crowdFindings.some((v) => v.target.selector.includes("big-second"))).toBe(false);
+    expect(crowdFindings[0]!.measured["axis"]).toBe("horizontal");
+
+    const headingFindings = brokenReport.violations.filter((v) => v.code === "HEADING_HIERARCHY_BROKEN");
+    expect(headingFindings.some((v) => v.measured["reason"] === "multiple-h1")).toBe(true);
+    expect(headingFindings.some((v) => v.measured["reason"] === "skipped-level")).toBe(true);
+    expect(headingFindings.some((v) => v.measured["reason"] === "missing-html-lang")).toBe(true);
+
+    const fluidSvg = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="#2563eb"/></svg>')}`;
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><style>
+      body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }
+      .spaced-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+      .btn { min-width: 32px; height: 32px; padding: 0 12px; border: 1px solid #333; background: #fff; color: #111; }
+      .big-bar { display: flex; gap: 0; margin-bottom: 12px; }
+      .big-btn { width: 48px; height: 48px; border: 1px solid #333; background: #fff; color: #111; }
+      .search { display: flex; gap: 0; }
+    </style></head><body>
+      <main>
+        <h1>Clean Page</h1>
+        <div role="heading">ARIA default level-2 heading</div>
+        <h3 role="heading" aria-level="2">Explicit aria-level 2</h3>
+        <h3>Subsection</h3>
+        <h5 role="presentation">Decorative non-heading</h5>
+        <img src="${svgImg}" alt="clean cover" style="width: 100px; height: 100px; object-fit: cover;" />
+        <img src="${svgImg}" alt="natural" style="width: 200px; height: 100px;" />
+        <img src="${svgImg}" alt="padded natural" style="width: 200px; height: 100px; padding: 0 40px; box-sizing: content-box;" />
+        <img src="${svgImg}" alt="rotated natural" style="width: 200px; height: 100px; transform: rotate(90deg);" />
+        <img src="${fluidSvg}" alt="fluid svg" style="width: 80px; height: 40px;" />
+        <div style="display: none;"><img src="http://127.0.0.1:1/hidden-ancestor.png" alt="hidden" width="80" height="80" /></div>
+        <img src="http://127.0.0.1:1/ignored.png" alt="" aria-hidden="true" />
+        <div class="spaced-bar">
+          <button class="btn">One</button>
+          <button class="btn">Two</button>
+        </div>
+        <div class="big-bar">
+          <button class="big-btn">L</button>
+          <button class="big-btn">R</button>
+        </div>
+        <div class="search">
+          <input aria-label="Search" style="height: 32px;" />
+          <button class="btn">Go</button>
+        </div>
+        <p>Read <a href="#a">alpha</a> and <a href="#b">beta</a> inline.</p>
+      </main>
+    </body></html>`;
+
+    const cleanReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=wave3-clean`,
+      viewports: ["1280x800"],
+    });
+    expect(cleanReport.violations.filter((v) => v.code === "BROKEN_MEDIA")).toEqual([]);
+    expect(cleanReport.violations.filter((v) => v.code === "TOUCH_TARGET_CROWDING")).toEqual([]);
+    expect(cleanReport.violations.filter((v) => v.code === "HEADING_HIERARCHY_BROKEN")).toEqual([]);
+  });
+
   test("detects ANTI_HACK_REGRESSION when live DOM adds ignore attrs or drops manifest widgets", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "kiku-oracle-ah-"));
     try {

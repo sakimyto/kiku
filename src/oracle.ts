@@ -510,6 +510,27 @@ function buildFixHints(
           "Wrap sibling columns in symmetric card containers with align-items: stretch, align paired footers on a shared baseline, and balance column content to avoid large dead vertical voids",
         ],
       };
+    case "BROKEN_MEDIA":
+      return {
+        cause,
+        suggestedActions: [
+          "Verify the image URL resolves with non-zero naturalWidth, or apply object-fit: cover/contain to preserve the natural aspect ratio",
+        ],
+      };
+    case "TOUCH_TARGET_CROWDING":
+      return {
+        cause,
+        suggestedActions: [
+          "Increase spacing between adjacent interactive controls to at least 4px or enlarge controls to >= 44px (WCAG 2.2 SC 2.5.8)",
+        ],
+      };
+    case "HEADING_HIERARCHY_BROKEN":
+      return {
+        cause,
+        suggestedActions: [
+          "Use sequential heading levels without skipping (h1 -> h2 -> h3), keep a single visible h1 per document, and set the lang attribute on <html>",
+        ],
+      };
     case "KEYBOARD_NAV_BROKEN":
       return {
         cause,
@@ -2171,6 +2192,10 @@ export class KikuOracleEngine {
           boundedPageErrors = nextLen >= 8 ? [truncateWords(boundedPageErrors[0]!, nextLen)] : [];
           report = makeReport(compact, boundedPageErrors);
         }
+      }
+      if (JSON.stringify(report).length > MAX_REPORT_CHARS && compact.length > 0) {
+        compact.pop();
+        report = makeReport(compact, boundedPageErrors);
       }
     }
     const currentIds = report.violations.map(v => v.id);

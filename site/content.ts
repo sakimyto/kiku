@@ -74,7 +74,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       );
       const eyebrow = t("kiku · Free · Zero install", "kiku · 無料・インストール不要");
       const heroHtml = `<header class="hero-centered">
-        <a class="hero-pill" href="${studio}">${t("Free Browser Studio &amp; 13 AI UI Bugs →", "無料ブラウザスタジオ ＆ 13種のバグ体験 →")}</a>
+        <a class="hero-pill" href="${studio}">${t("Free Browser Studio &amp; 16 AI UI Bugs →", "無料ブラウザスタジオ ＆ 16種のバグ体験 →")}</a>
         <h1>${t('The Verification Layer for <span class="accent-text">Modern UI</span>', 'AI の UI を、<span class="accent-text">壊さず届ける</span>基盤。')}</h1>
         <p class="lede hero-lede">${lede}</p>
         <div class="hero-actions">
@@ -153,7 +153,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           <article class="bento-card">
             <div class="card-head"><h2>${t("Broken when opened", "開くと壊れる例")}</h2><span class="k-badge k-badge--tone-danger">${data.demo?.summary.errorCount ?? 7} ERRORS</span></div>
             <iframe src="/demo-broken.html" loading="lazy" title="${t("Intentionally broken dialog demo", "意図的に壊したダイアログのデモ")}"></iframe>
-            <a class="k-nav-link" href="${lab}">${t("Explore 13 AI UI bugs →", "13 種のバグ体験を見る →")}</a>
+            <a class="k-nav-link" href="${lab}">${t("Explore 16 AI UI bugs →", "16 種のバグ体験を見る →")}</a>
           </article>
           <article class="bento-card bento-card--grow">
             <div><h2>${t("Free Browser Tools", "無料ツール一覧")}</h2><p class="muted">${t("100% local · No login", "登録不要・ブラウザ完結")}</p></div>
@@ -330,7 +330,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       ] as const;
       const workflowsHtml = `<section class="card-grid-2" aria-label="${t("Four ways to run kiku", "kiku の 4 つの実行モード")}">${workflows.map(([id, heading, tag, summaryText, cmd]) =>
         `<article class="feature-card">
-          <div class="card-head"><h3>${esc(heading)}</h3>${tag}</div>
+          <div class="card-head"><h2>${esc(heading)}</h2>${tag}</div>
           <p class="muted">${esc(summaryText)}</p>
           <div class="code-card">${code(noHexEsc(cmd))}${copyButton(id, t("Copy command", "コマンドをコピー"), cmd)}</div>
         </article>`).join("")}</section>`;
@@ -431,7 +431,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       ].join("\n\n");
       return {
         title, description, eyebrow: "kiku CLI", heroHtml,
-        lead: custom(workflowsHtml, workflows.map(([, h, , d, c]) => `### ${h}\n${d}\n\n${pre(c).md}`).join("\n\n")),
+        lead: custom(workflowsHtml, workflows.map(([, h, , d, c]) => `## ${h}\n${d}\n\n${pre(c).md}`).join("\n\n")),
         sections: [
           s(t("1. Build from GitHub & run", "1. 準備と実行"), custom(buildGrid, `${install}\n\n${pre(githubInstall).md}\n\n${pre(quickstart).md}`)),
           s(t("2. Static check, live verify & exit codes", "2. 静的検査・実ブラウザ検査と終了コード"),
@@ -458,7 +458,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         <h1>${t('sakimyto.com <span class="accent-text">Case Study</span>', 'sakimyto.com <span class="accent-text">導入事例</span>')}</h1>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
-          <a class="${button("primary")} btn-link" href="${routePath("lab", lang)}">${t("Try 13 AI UI Bugs", "13 種のバグを体験する")}</a>
+          <a class="${button("primary")} btn-link" href="${routePath("lab", lang)}">${t("Try 16 AI UI Bugs", "16 種のバグを体験する")}</a>
           <a class="${button("secondary")} btn-link" href="/data/case-sakimyto-com.json">${t("Case Data (JSON)", "事例データ (JSON)")}</a>
         </div>
       </header>`;
@@ -556,8 +556,10 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         "Live ledger generated from repository invariant documents, separating proven, sampled, and refuted properties.",
         "kiku が何を保証し、どこに限界や反例があるのかをリポジトリの台帳から自動生成して公開しています。",
       );
+      const verifiedTotal = totals.proved + totals.tested;
+      const verifiedRatePct = totals.rows > 0 ? ((verifiedTotal / totals.rows) * 100).toFixed(1) : "0.0";
       const heroHtml = `<header class="hero-centered">
-        <a class="hero-pill" href="/data/invariants.json">${t(`Generated Live from docs/invariants/ · ${totals.rows} Properties →`, `リポジトリ台帳から自動生成 · 全 ${totals.rows} 件 →`)}</a>
+        <a class="hero-pill" href="/data/invariants.json">${t(`Generated Live from docs/invariants/ · ${verifiedTotal}/${totals.rows} (${verifiedRatePct}%) Verified →`, `リポジトリ台帳から自動生成 · ${verifiedTotal}/${totals.rows} 件（${verifiedRatePct}%）検証済み →`)}</a>
         <h1>${t('Invariants &amp; <span class="accent-text">Counterexamples</span>', '検証済みルールと<span class="accent-text">反例</span>')}</h1>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
@@ -566,9 +568,9 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         </div>
       </header>`;
       const kpis = [
-        [t("TOTAL", "台帳総数"), String(totals.rows), t(`Across ${areas.length} areas`, `${areas.length} 領域を網羅`), badge("Live", "accent")],
+        [t("VERIFIED RATE", "検証達成率"), `${verifiedRatePct}%`, t(`${verifiedTotal} of ${totals.rows} properties hold`, `${totals.rows} 件中 ${verifiedTotal} 件が成立`), badge("Live", "accent")],
         [t("PROVED", "証明済み"), String(totals.proved), t("Deductive or exhaustive", "論理的・全件チェックで成立"), badge("Proved", "success")],
-        [t("TESTED", "テスト合格"), String(totals.tested), t("Sampled cases passed", "代表ケースで合格"), badge("Tested", "info")],
+        [t("TESTED", "テスト合格"), String(totals.tested), t("Property & stateful histories", "性質テスト・状態履歴テスト合格"), badge("Tested", "info")],
         [t("COUNTEREXAMPLE", "既知の反例"), String(totals.counterexample), t("Openly tracked limits", "成立しない境界を隠さず記録"), badge("Open", "warning")],
       ] as const;
       const kpiHtml = `<section class="kpi-strip" aria-label="${t("Invariant verdict totals", "検証状況の集計")}">${kpis.map(([k, v, d, b]) =>
@@ -723,7 +725,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="${studio}">${t("Open Free Studio", "無料で試す（スタジオ）")}</a>
-          <a class="${button("secondary")} btn-link" href="${lab}">${t("Explore 13 Bugs", "13 種のバグ体験")}</a>
+          <a class="${button("secondary")} btn-link" href="${lab}">${t("Explore 16 Bugs", "16 種のバグ体験")}</a>
         </div>
       </header>`;
       const accordionHtml = `<div class="faq-wrap">${accordion("kiku-faq", title, faq, true).replace("<details ", "<details open ")}</div>`;

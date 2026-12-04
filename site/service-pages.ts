@@ -20,7 +20,7 @@ export function studioPage(t: Translate) {
     ${editor("snippet", t("HTML or JSX", "HTML または JSX"))}
     ${row(action("fix", t("Fix all", "一括修正"), true), action("prompt", t("Copy AI prompt", "AI 指示をコピー")), action("share", t("Copy share URL", "共有 URL をコピー")))}
     </div><div class="studio-pane">
-    <div class="card-head"><h3>${t("Live Preview", "ライブプレビュー")}</h3>${status("analysis")}</div>
+    <div class="card-head"><h2>${t("Live Preview", "ライブプレビュー")}</h2>${status("analysis")}</div>
     <iframe id="studio-preview-frame" sandbox="" title="${t("Live snippet preview", "入力コードのプレビュー")}"></iframe>
     </div></div>${slot("changes")}${slot("findings", "findings-grid")}`;
   const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`, action("share-palette", t("Copy palette URL", "配色 URL をコピー")))}
@@ -66,7 +66,7 @@ export function labSections(t: Translate) {
   return [
     [
       undefined,
-      t("13 AI UI bugs", "AI が見落とす13の UI バグ"),
+      t("16 AI UI bugs", "AI が見落とす16の UI バグ"),
       `<div class="tool-workspace stack">
     ${slot("exhibits")}<div class="studio-split"><div class="${card("default")} lab-card lab-stage">
     ${row(action("broken", t("Broken", "修正前")), action("fixed", t("Fixed", "修正後")), status("metric"))}
