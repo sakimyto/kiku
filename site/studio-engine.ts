@@ -930,6 +930,26 @@ export function convertDesignTokens(
             });
         }
     const failingPairs = pairs.filter((p) => p.ratio < 4.5);
+    const swatches: { name: string; theme: string; hex: string }[] = [];
+    for (const [group, bucket] of [
+      ["surface", m.surfaces],
+      ["ink", m.inks],
+      ["border", m.borders],
+    ] as const) {
+      for (const [key, themed] of Object.entries(bucket)) {
+        for (const [theme, rawColor] of Object.entries(themed)) {
+          try {
+            swatches.push({
+              name: `${group}-${key}`,
+              theme,
+              hex: rgbaToHex(parseCssColor(rawColor).rgba),
+            });
+          } catch {
+            // Skip non-parseable color strings
+          }
+        }
+      }
+    }
     return {
       ok: true as const,
       detectedFormat,
@@ -937,6 +957,7 @@ export function convertDesignTokens(
         + new Set([m.spacing, ...Object.values(m.spacingByTheme)].flatMap(Object.keys)).size
         + new Set([m.radius, ...Object.values(m.radiusByTheme)].flatMap(Object.keys)).size,
       outputs: files,
+      swatches,
       contrast: {
         pairsChecked: pairs.length,
         passed: pairs.length - failingPairs.length,
@@ -946,6 +967,462 @@ export function convertDesignTokens(
   } catch (e) {
     return failure(e);
   }
+}
+
+export type CvdMode = "none" | "protanopia" | "deuteranopia" | "tritanopia" | "achromatopsia";
+
+const CVD_MATRICES: Readonly<Record<Exclude<CvdMode, "none">, readonly [number, number, number, number, number, number, number, number, number]>> = {
+  // Viénot 1999 / Machado linear-RGB simulation matrices
+  protanopia: [0.152286, 1.052583, -0.204868, 0.114503, 0.786281, 0.099216, -0.003882, -0.048116, 1.051998],
+  deuteranopia: [0.367322, 0.860646, -0.227968, 0.280085, 0.672501, 0.047413, -0.011820, 0.042940, 0.968881],
+  tritanopia: [1.255528, -0.076749, -0.178779, -0.078411, 0.930809, 0.147602, 0.004733, 0.691367, 0.303900],
+  achromatopsia: [0.2126, 0.7152, 0.0722, 0.2126, 0.7152, 0.0722, 0.2126, 0.7152, 0.0722],
+};
+
+function srgbToLinear(c: number): number {
+  const v = c / 255;
+  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+}
+
+function linearToSrgbByte(l: number): number {
+  const clamped = Math.max(0, Math.min(1, l));
+  const s = clamped <= 0.0031308 ? clamped * 12.92 : 1.055 * clamped ** (1 / 2.4) - 0.055;
+  return Math.round(Math.max(0, Math.min(255, s * 255)));
+}
+
+/** Simulate color-vision deficiency in linear sRGB space, returning a normalized #rrggbb hex string. */
+export function simulateCvdHex(color: string, mode: CvdMode): string {
+  const rgba = parseCssColor(color).rgba;
+  if (mode === "none") return rgbaToHex(rgba);
+  const r = srgbToLinear(rgba.r);
+  const g = srgbToLinear(rgba.g);
+  const b = srgbToLinear(rgba.b);
+  const m = CVD_MATRICES[mode];
+  const sr = linearToSrgbByte(m[0] * r + m[1] * g + m[2] * b);
+  const sg = linearToSrgbByte(m[3] * r + m[4] * g + m[5] * b);
+  const sb = linearToSrgbByte(m[6] * r + m[7] * g + m[8] * b);
+  return rgbaToHex({ r: sr, g: sg, b: sb, a: 1 });
+}
+
+/** Compute APCA-W3 (0.0.98G-4g) perceptual Lightness Contrast magnitude (Lc 0..108). */
+export function apcaLc(fgColor: string, bgColor: string): number {
+  const fg = parseCssColor(fgColor).rgba;
+  const bg = parseCssColor(bgColor).rgba;
+  const yOf = (c: RgbaColor) =>
+    0.2126729 * (c.r / 255) ** 2.4 + 0.7151522 * (c.g / 255) ** 2.4 + 0.072175 * (c.b / 255) ** 2.4;
+  const softClamp = (y: number) => (y > 0.022 ? y : y + (0.022 - y) ** 1.414);
+  const yTxt = softClamp(yOf(fg));
+  const yBg = softClamp(yOf(bg));
+  if (Math.abs(yBg - yTxt) < 0.0005) return 0;
+  let sapc = 0;
+  let out = 0;
+  if (yBg > yTxt) {
+    sapc = (yBg ** 0.56 - yTxt ** 0.57) * 1.14;
+    out = sapc < 0.1 ? 0 : (sapc - 0.027) * 100;
+  } else {
+    sapc = (yBg ** 0.65 - yTxt ** 0.62) * 1.14;
+    out = sapc > -0.1 ? 0 : (sapc + 0.027) * 100;
+  }
+  return Math.round(Math.abs(out) * 10) / 10;
+}
+
+export interface StudioHealthScore {
+  readonly score: number;
+  readonly grade: "A+" | "A" | "B" | "C" | "D" | "F";
+  readonly tone: "success" | "warning" | "danger";
+}
+
+export function computeStudioHealthScore(
+  staticErrors: number,
+  staticWarnings: number,
+  liveErrors: number,
+): StudioHealthScore {
+  const raw = Math.max(0, Math.min(100, 100 - staticErrors * 14 - liveErrors * 16 - staticWarnings * 5));
+  const grade: StudioHealthScore["grade"] =
+    raw === 100 ? "A+" : raw >= 90 ? "A" : raw >= 80 ? "B" : raw >= 65 ? "C" : raw >= 45 ? "D" : "F";
+  const tone: StudioHealthScore["tone"] = raw >= 90 ? "success" : raw >= 65 ? "warning" : "danger";
+  return { score: raw, grade, tone };
+}
+
+export interface LiveViolationSummary {
+  readonly code: string;
+  readonly selector: string;
+  readonly measured: string;
+  readonly threshold?: string;
+  readonly fix?: string;
+}
+
+const STUDIO_ARIA_BOOL_ATTRS = new Set([
+  "aria-expanded", "aria-hidden", "aria-disabled", "aria-selected", "aria-checked",
+  "aria-pressed", "aria-busy", "aria-modal", "aria-readonly", "aria-required",
+  "aria-multiline", "aria-multiselectable", "aria-atomic", "aria-current", "aria-invalid", "aria-haspopup",
+]);
+
+function normalizeStudioAria(attr: string, value: string): string | null {
+  const lower = value.trim().toLowerCase();
+  if (attr === "aria-live") {
+    if (["normal", "on", "yes", "true"].includes(lower)) return "polite";
+    if (["none", "no", "false"].includes(lower)) return "off";
+    return null;
+  }
+  if (attr === "aria-orientation") {
+    if (["row", "x"].includes(lower)) return "horizontal";
+    if (["column", "col", "y"].includes(lower)) return "vertical";
+    return null;
+  }
+  if (!STUDIO_ARIA_BOOL_ATTRS.has(attr)) return null;
+  if (["yes", "1", "on", "active", "open", "expanded", "checked", "selected"].includes(lower)) return "true";
+  if (["no", "0", "off", "inactive", "closed", "collapsed", "unchecked", "unselected"].includes(lower)) return "false";
+  return null;
+}
+
+/** Quote- and JSX-brace-aware O(n) opening-tag rewriter for HTML/JSX snippets. */
+function rewriteOpeningTags(
+  source: string,
+  allowedTags: ReadonlySet<string>,
+  transform: (tag: string, attrs: string, selfClose: string, tagStart: number, afterCloseIndex: number) => string | null,
+): string {
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    const lt = source.indexOf("<", i);
+    if (lt < 0) {
+      out += source.slice(i);
+      break;
+    }
+    out += source.slice(i, lt);
+    if (lt > 0 && /[\w$]/.test(source[lt - 1]!)) {
+      out += "<";
+      i = lt + 1;
+      continue;
+    }
+    const nameMatch = /^<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])/.exec(source.slice(lt));
+    if (!nameMatch) {
+      out += "<";
+      i = lt + 1;
+      continue;
+    }
+    const tag = nameMatch[1]!;
+    let j = lt + nameMatch[0].length;
+    let quote: string | null = null;
+    let braceDepth = 0;
+    while (j < source.length) {
+      const ch = source[j]!;
+      if (quote) {
+        if (ch === "\\" && j + 1 < source.length) {
+          j += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+      } else if (ch === "{") {
+        braceDepth++;
+      } else if (ch === "}" && braceDepth > 0) {
+        braceDepth--;
+      } else if (ch === ">" && braceDepth === 0) {
+        break;
+      }
+      j++;
+    }
+    if (j >= source.length) {
+      out += source.slice(lt);
+      break;
+    }
+    const end = j + 1;
+    const raw = source.slice(lt, end);
+    const inner = source.slice(lt + nameMatch[0].length, j);
+    const selfClose = inner.endsWith("/") ? "/" : "";
+    const attrs = selfClose ? inner.slice(0, -1) : inner;
+    const replaced = allowedTags.has(tag.toLowerCase()) ? transform(tag, attrs, selfClose, lt, end) : null;
+    out += replaced ?? raw;
+    i = end;
+  }
+  return out;
+}
+
+interface ParsedTagAttr {
+  readonly name: string;
+  readonly lower: string;
+  readonly start: number;
+  readonly end: number;
+  readonly quote: '"' | "'" | null;
+  readonly value: string | null;
+  readonly isDynamic: boolean;
+}
+
+/** Parse only top-level HTML/JSX attributes (never matching strings inside `{...}` expressions). */
+function scanTopLevelAttrs(attrs: string): ParsedTagAttr[] {
+  const result: ParsedTagAttr[] = [];
+  let i = 0;
+  const len = attrs.length;
+  while (i < len) {
+    while (i < len && /\s/.test(attrs[i]!)) i++;
+    if (i >= len) break;
+    // Skip JSX spread attributes `{...props}`
+    if (attrs[i] === "{") {
+      let depth = 1;
+      let quote: string | null = null;
+      i++;
+      while (i < len && depth > 0) {
+        const ch = attrs[i]!;
+        if (quote) {
+          if (ch === "\\" && i + 1 < len) { i += 2; continue; }
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'" || ch === "`") {
+          quote = ch;
+        } else if (ch === "{") {
+          depth++;
+        } else if (ch === "}") {
+          depth--;
+        }
+        i++;
+      }
+      continue;
+    }
+    const start = i;
+    while (i < len && /[a-zA-Z0-9_:-]/.test(attrs[i]!)) i++;
+    if (i === start) { i++; continue; }
+    const name = attrs.slice(start, i);
+    const lower = name.toLowerCase();
+    let j = i;
+    while (j < len && /\s/.test(attrs[j]!)) j++;
+    if (attrs[j] !== "=") {
+      result.push({ name, lower, start, end: i, quote: null, value: "", isDynamic: false });
+      i = j;
+      continue;
+    }
+    j++;
+    while (j < len && /\s/.test(attrs[j]!)) j++;
+    if (j >= len) {
+      result.push({ name, lower, start, end: j, quote: null, value: "", isDynamic: false });
+      break;
+    }
+    const ch = attrs[j]!;
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      const valStart = j + 1;
+      j++;
+      while (j < len && attrs[j] !== q) j++;
+      const valEnd = j;
+      if (j < len) j++;
+      result.push({ name, lower, start, end: j, quote: q, value: attrs.slice(valStart, valEnd), isDynamic: false });
+      i = j;
+    } else if (ch === "{") {
+      let depth = 1;
+      let quote: string | null = null;
+      j++;
+      while (j < len && depth > 0) {
+        const c = attrs[j]!;
+        if (quote) {
+          if (c === "\\" && j + 1 < len) { j += 2; continue; }
+          if (c === quote) quote = null;
+        } else if (c === '"' || c === "'" || c === "`") {
+          quote = c;
+        } else if (c === "{") {
+          depth++;
+        } else if (c === "}") {
+          depth--;
+        }
+        j++;
+      }
+      result.push({ name, lower, start, end: j, quote: null, value: null, isDynamic: true });
+      i = j;
+    } else {
+      const valStart = j;
+      while (j < len && !/[\s/>]/.test(attrs[j]!)) j++;
+      result.push({ name, lower, start, end: j, quote: null, value: attrs.slice(valStart, j), isDynamic: false });
+      i = j;
+    }
+  }
+  return result;
+}
+
+function findTopLevelAttr(parsed: readonly ParsedTagAttr[], lowerName: string): ParsedTagAttr | undefined {
+  return parsed.find((a) => a.lower === lowerName);
+}
+
+/** Detect whether `tagStart` lies inside an unclosed wrapping `<label>...</label>`. */
+function isInsideImplicitLabel(source: string, tagStart: number): boolean {
+  const before = source.slice(0, tagStart);
+  let depth = 0;
+  for (const m of before.matchAll(/<(\/?)label(?=\s|>|\/)/gi)) {
+    if (m[1] === "/") depth = Math.max(0, depth - 1);
+    else depth++;
+  }
+  return depth > 0;
+}
+
+const INTERACTIVE_TAGS = new Set(["button", "a", "input"]);
+
+/** Combine static autofixSnippet with deterministic real-browser live violation repairs. */
+export function autofixWithLiveViolations(
+  code: string,
+  liveViolations: readonly LiveViolationSummary[],
+): { code: string; fixesApplied: number; liveFixesApplied: number } {
+  const base = autofixSnippet(code);
+  let next = base.code;
+  let liveFixes = 0;
+  const isJsx = /(?<![\w-])(?:className|htmlFor|tabIndex|on[A-Z]\w*)\s*=/.test(next);
+  const classAttr = isJsx ? "className" : "class";
+
+  const codes = new Set(liveViolations.map((v) => v.code));
+
+  if (codes.has("POSITIVE_TABINDEX")) {
+    const afterJsx = next.replace(/(?<![\w-])tabIndex\s*=\s*\{\s*[+]?0*[1-9]\d*\s*\}/g, () => {
+      liveFixes++;
+      return "tabIndex={0}";
+    });
+    next = afterJsx.replace(/(?<![\w-])(tabindex)\s*=\s*(["'])\s*[+]?0*[1-9]\d*\s*\2/gi, (_, a: string, q: string) => {
+      liveFixes++;
+      return `${a}=${q}0${q}`;
+    });
+  }
+
+  if (codes.has("INVALID_ARIA_STATE")) {
+    next = next.replace(/(?<![\w-])(aria-[a-z]+)\s*=\s*(["'])([^"']+)\2/gi, (full, attr: string, q: string, val: string) => {
+      const normalized = normalizeStudioAria(attr.toLowerCase(), val);
+      if (!normalized || normalized === val) return full;
+      liveFixes++;
+      return `${attr}=${q}${normalized}${q}`;
+    });
+  }
+
+  if (codes.has("TAP_TARGET_TOO_SMALL")) {
+    const idTargets = new Set<string>();
+    let hasUnscopedTap = false;
+    for (const v of liveViolations) {
+      if (v.code !== "TAP_TARGET_TOO_SMALL") continue;
+      const m = /#([a-zA-Z_][\w-]*)$/.exec(v.selector.trim());
+      if (m?.[1]) idTargets.add(m[1]);
+      else hasUnscopedTap = true;
+    }
+    next = rewriteOpeningTags(next, INTERACTIVE_TAGS, (tag, attrs, selfClose) => {
+      const parsedAttrs = scanTopLevelAttrs(attrs);
+      if (tag.toLowerCase() === "input" && (findTopLevelAttr(parsedAttrs, "type")?.value ?? "").toLowerCase() === "hidden") {
+        return null;
+      }
+      if (!hasUnscopedTap && idTargets.size > 0) {
+        const idVal = findTopLevelAttr(parsedAttrs, "id")?.value;
+        if (!idVal || !idTargets.has(idVal)) return null;
+      }
+      const clsAttr = findTopLevelAttr(parsedAttrs, "classname") ?? findTopLevelAttr(parsedAttrs, "class");
+      if (clsAttr) {
+        if (clsAttr.isDynamic || clsAttr.value === null) return null;
+        const tokens = clsAttr.value.split(/\s+/).filter(Boolean);
+        const add = ["min-h-11", "min-w-11"].filter((tok) => !tokens.includes(tok));
+        if (!add.length) return null;
+        liveFixes++;
+        const q = clsAttr.quote ?? '"';
+        const updatedAttrs =
+          attrs.slice(0, clsAttr.start) +
+          `${clsAttr.name}=${q}${[...tokens, ...add].join(" ")}${q}` +
+          attrs.slice(clsAttr.end);
+        return `<${tag}${updatedAttrs}${selfClose}>`;
+      }
+      liveFixes++;
+      return `<${tag} ${classAttr}="min-h-11 min-w-11"${attrs}${selfClose}>`;
+    });
+  }
+
+  if (codes.has("MISSING_ACCESSIBLE_NAME")) {
+    const idTargets = new Set<string>();
+    let hasUnscopedInput = false;
+    let hasUnscopedNonInput = false;
+    for (const v of liveViolations) {
+      if (v.code !== "MISSING_ACCESSIBLE_NAME") continue;
+      const sel = v.selector.trim();
+      const m = /#([a-zA-Z_][\w-]*)$/.exec(sel);
+      if (m?.[1]) {
+        idTargets.add(m[1]);
+      } else {
+        const tail = sel.split(/[\s>+~]+/).filter(Boolean).pop() ?? "";
+        if (/^input(?=$|[.:[#])/i.test(tail)) hasUnscopedInput = true;
+        else hasUnscopedNonInput = true;
+      }
+    }
+    const labeledIds = new Set<string>();
+    for (const m of next.matchAll(/<label\b[^>]*?(?<![\w-])(?:for|htmlFor)\s*=\s*(["'])([^"']+)\1/gi)) {
+      if (m[2]) labeledIds.add(m[2]);
+    }
+    const sourceSnapshot = next;
+    next = rewriteOpeningTags(next, INTERACTIVE_TAGS, (tag, attrs, selfClose, tagStart, afterCloseIndex) => {
+      const parsedAttrs = scanTopLevelAttrs(attrs);
+      if (findTopLevelAttr(parsedAttrs, "aria-label") || findTopLevelAttr(parsedAttrs, "aria-labelledby")) return null;
+      const lowerTag = tag.toLowerCase();
+      const idVal = findTopLevelAttr(parsedAttrs, "id")?.value ?? null;
+      if (lowerTag === "input") {
+        const inputType = (findTopLevelAttr(parsedAttrs, "type")?.value ?? "text").toLowerCase();
+        if (inputType === "hidden") return null;
+        if (["submit", "button", "reset"].includes(inputType) && (findTopLevelAttr(parsedAttrs, "value")?.value ?? "").trim()) return null;
+        if (inputType === "image" && (findTopLevelAttr(parsedAttrs, "alt")?.value ?? "").trim()) return null;
+        if (idVal && labeledIds.has(idVal)) return null;
+        if (isInsideImplicitLabel(sourceSnapshot, tagStart)) return null;
+        if (!hasUnscopedInput) {
+          if (!idVal || !idTargets.has(idVal)) return null;
+        }
+      } else {
+        const isMatchedById = Boolean(idVal && idTargets.has(idVal));
+        if (!isMatchedById) {
+          if (!hasUnscopedNonInput) return null;
+          const rest = sourceSnapshot.slice(afterCloseIndex);
+          const emptyRe = new RegExp(`^\\s*<\\/${tag}\\s*>`, "i");
+          if (!emptyRe.test(rest)) return null;
+        }
+      }
+      const rawName = idVal ?? findTopLevelAttr(parsedAttrs, "name")?.value ?? findTopLevelAttr(parsedAttrs, "title")?.value ?? null;
+      if (!rawName) return null;
+      const label = rawName.replace(/[-_]+/g, " ").trim().replace(/\b\w/g, (c) => c.toUpperCase());
+      if (!label) return null;
+      liveFixes++;
+      return `<${tag} aria-label="${label}"${attrs}${selfClose}>`;
+    });
+  }
+
+  return {
+    code: next,
+    fixesApplied: base.fixesApplied + liveFixes,
+    liveFixesApplied: liveFixes,
+  };
+}
+
+export function buildStudioAuditMarkdown(options: {
+  readonly code: string;
+  readonly diagnostics: readonly StudioDiagnostic[];
+  readonly liveViolations: readonly LiveViolationSummary[];
+  readonly viewport: "desktop" | "mobile";
+  readonly theme: "light" | "dark";
+  readonly lang: "en" | "ja";
+}): string {
+  const { code, diagnostics, liveViolations, viewport, theme, lang } = options;
+  const staticErrors = diagnostics.filter((d) => d.severity === "error").length;
+  const staticWarnings = diagnostics.filter((d) => d.severity === "warning").length;
+  const health = computeStudioHealthScore(staticErrors, staticWarnings, liveViolations.length);
+  const lines = [
+    lang === "ja" ? "# Kiku Studio UI 監査レポート" : "# Kiku Studio UI Audit Report",
+    "",
+    `- **Score**: ${health.score}/100 (${health.grade})`,
+    `- **Viewport / Theme**: ${viewport === "mobile" ? "375px mobile" : "desktop"} · ${theme}`,
+    `- **Static**: ${staticErrors} errors, ${staticWarnings} warnings`,
+    `- **Live Browser**: ${liveViolations.length} measured violations`,
+    "",
+    lang === "ja" ? "## 静的チェック" : "## Static Diagnostics",
+    ...(diagnostics.length
+      ? diagnostics.map((d) => `- [${d.severity.toUpperCase()}] \`${d.code}\` (L${d.line}:${d.col}): ${d.message} — ${d.fixHint}`)
+      : [lang === "ja" ? "- 指摘なし" : "- None"]),
+    "",
+    lang === "ja" ? "## 実ブラウザ測定" : "## Live Browser Measurements",
+    ...(liveViolations.length
+      ? liveViolations.map((v) => `- [LIVE] \`${v.code}\` on \`${v.selector}\`: ${v.measured}${v.threshold ? ` (expected ${v.threshold})` : ""}${v.fix ? ` — ${v.fix}` : ""}`)
+      : [lang === "ja" ? "- 実測違反なし" : "- None"]),
+    "",
+    lang === "ja" ? "## 対象コード" : "## Audited Snippet",
+    code.includes("```") ? "````html" : "```html",
+    code.trim(),
+    code.includes("```") ? "````" : "```",
+    "",
+  ];
+  return lines.join("\n");
 }
 
 export const STUDIO_SAMPLES = {

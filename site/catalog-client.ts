@@ -40,6 +40,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let openSeq = 0;
   let previewTheme: "light" | "dark" =
     document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  let previewMobile = false;
   let codeFormat: ComponentCodeFormat = "html";
   let activeEntry: ComponentEntry | null = null;
 
@@ -123,6 +124,14 @@ document.addEventListener("DOMContentLoaded", () => {
     );
     const ariaBadge = el("span", entry.ariaPattern, "k-badge k-badge--tone-neutral");
 
+    const mobileBtn = el(
+      "button",
+      t("375px Mobile", "375px モバイル"),
+      "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+    );
+    mobileBtn.type = "button";
+    mobileBtn.setAttribute("aria-pressed", String(previewMobile));
+
     const themeBtn = el(
       "button",
       t("Dark preview", "ダーク表示"),
@@ -143,7 +152,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const titleGroup = el("div", "", "tool-row");
     titleGroup.append(title, layerBadge, ariaBadge);
     const headControls = el("div", "", "tool-row");
-    headControls.append(themeBtn, closeBtn);
+    headControls.append(mobileBtn, themeBtn, closeBtn);
     head.append(titleGroup, headControls);
 
     const desc = el("p", lang === "ja" ? entry.descriptionJa : entry.descriptionEn, "muted");
@@ -151,9 +160,16 @@ document.addEventListener("DOMContentLoaded", () => {
     const frame = document.createElement("iframe");
     frame.id = "catalog-inspector-frame";
     frame.className = "catalog-inspector-frame";
+    frame.dataset.viewport = previewMobile ? "mobile" : "desktop";
     frame.setAttribute("sandbox", "allow-scripts");
     frame.title = `${entry.name} — ${t("Live preview", "ライブプレビュー")}`;
     frame.srcdoc = specimenDoc(entry, previewTheme, origin);
+
+    mobileBtn.onclick = () => {
+      previewMobile = !previewMobile;
+      mobileBtn.setAttribute("aria-pressed", String(previewMobile));
+      frame.dataset.viewport = previewMobile ? "mobile" : "desktop";
+    };
 
     themeBtn.onclick = () => {
       previewTheme = previewTheme === "dark" ? "light" : "dark";
@@ -216,7 +232,14 @@ document.addEventListener("DOMContentLoaded", () => {
       formatBtns.set(fmt, btn);
       formatBar.append(btn);
     }
-    formatBar.append(cliCommand);
+    const copyCliBtn = el(
+      "button",
+      t("Copy CLI", "CLI をコピー"),
+      "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+    );
+    copyCliBtn.type = "button";
+    bindCopy(copyCliBtn, () => `npx @sakimyto/kiku add ${entry.id} --format ${codeFormat}`);
+    formatBar.append(cliCommand, copyCliBtn);
 
     const copyPromptBtn = el(
       "button",

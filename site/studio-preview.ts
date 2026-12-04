@@ -13,7 +13,17 @@ const previewCss = `
   .relative { position:relative; } .absolute { position:absolute; } .fixed { position:fixed; }
   .block { display:block; } .flex { display:flex; } .grid { display:grid; }
   .inline-flex { display:inline-flex; } .items-center { align-items:center; } .justify-between { justify-content:space-between; }
-  .gap-4 { gap:16px; } .p-4 { padding:16px; }
+  .gap-2 { gap:8px; } .gap-4 { gap:16px; } .p-2 { padding:8px; } .p-4 { padding:16px; }
+  .px-3 { padding-inline:12px; } .py-2 { padding-block:8px; }
+  .min-h-11 { min-height:44px; } .min-w-11 { min-width:44px; }
+  .w-full { width:100%; } .h-full { height:100%; }
+  .rounded { border-radius:4px; } .rounded-md { border-radius:6px; } .rounded-lg { border-radius:8px; } .rounded-full { border-radius:9999px; }
+  .text-xs { font-size:12px; } .text-sm { font-size:14px; } .text-base { font-size:16px; } .text-lg { font-size:18px; } .text-xl { font-size:20px; }
+  .font-medium { font-weight:500; } .font-semibold { font-weight:600; } .font-bold { font-weight:700; }
+  .bg-white { background:#ffffff; } .bg-black { background:#000000; }
+  .text-white { color:#ffffff; } .text-black { color:#000000; }
+  .text-gray-400, .text-slate-400 { color:#94a3b8; } .text-gray-500, .text-slate-500 { color:#64748b; } .text-gray-600, .text-slate-600 { color:#475569; }
+  .bg-gray-100, .bg-slate-100 { background:#f1f5f9; } .bg-gray-800, .bg-slate-800 { background:#1e293b; } .bg-gray-900, .bg-slate-900 { background:#0f172a; }
   .hover\\:flex:hover { display:flex; } .hover\\:grid:hover { display:grid; }
   .bg-ink-primary { background:var(--ink); }
   .bg-surface-canvas { background:var(--canvas); } .bg-surface-card { background:var(--card); }
@@ -69,12 +79,21 @@ function sanitizeSnippet(code: string) {
   return { html: template.innerHTML, extraCss: [...rules].join("") };
 }
 
-export function snippetPreview(code: string, theme: "light" | "dark" = "light") {
+export function safeHighlightCss(selector?: string): string {
+  if (!selector) return "";
+  const trimmed = selector.trim();
+  if (!trimmed || trimmed.length > 160) return "";
+  if (trimmed.includes(">>>") || /[\r\n{}<@;"'\\]|\/\*|\*\//.test(trimmed)) return "";
+  return `${trimmed}{outline:3px dashed #d97706 !important;outline-offset:2px !important;box-shadow:0 0 0 4px rgba(217,119,6,0.22) !important;}`;
+}
+
+export function snippetPreview(code: string, theme: "light" | "dark" = "light", highlightSelector?: string) {
   const { html, extraCss } = sanitizeSnippet(code);
   const themeAttr = theme === "dark" ? ' data-theme="dark"' : "";
+  const hiCss = safeHighlightCss(highlightSelector);
   return `<!doctype html><html lang="${document.documentElement.lang}"${themeAttr}><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'">
-    <style>${previewCss}${extraCss}</style><body>${html}</body></html>`;
+    <style>${previewCss}${extraCss}${hiCss}</style><body>${html}</body></html>`;
 }
 
 function randomNonce(): string {

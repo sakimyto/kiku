@@ -6,18 +6,24 @@ import { KikuOracleEngine } from "../src/oracle-entry.ts";
 import { buildAndVerifySite } from "../site/build.ts";
 import {
   analyzeSnippet,
+  apcaLc,
   autofixSnippet,
+  autofixWithLiveViolations,
   buildAiFixPrompt,
+  buildStudioAuditMarkdown,
+  computeStudioHealthScore,
   convertDesignTokens,
   decodeShareState,
   encodeShareState,
   generateStudioPalette,
+  simulateCvdHex,
   STUDIO_SAMPLES as samples,
 } from "../site/studio-engine.ts";
 import { contrastRatio, parseCssColor } from "../src/color.ts";
 import { parseDtcgTokens } from "../src/dtcg.ts";
 import { parseFigmaVariablesJson } from "../src/exporters.ts";
-import { BUG_MUSEUM } from "../site/bug-museum-data.ts";
+import { safeHighlightCss } from "../site/studio-preview.ts";
+import { BUG_MUSEUM, studioSpecimenFor } from "../site/bug-museum-data.ts";
 import { generateSetupKit } from "../site/setup-generator.ts";
 
 test("one fix pass resolves conflict chains, layers, inert layout and hex contrast", () => {
@@ -440,7 +446,8 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
         node.getBoundingClientRect().width < node.parentElement!.getBoundingClientRect().width,
       )).toBe(true);
       const studioLink = page.locator("#lab-studio");
-      expect(await studioLink.isVisible()).toBe(false);
+      expect(await studioLink.isVisible()).toBe(true);
+      expect(await studioLink.getAttribute("href")).toContain(prefix + "/studio/#s=");
       for (const i of [0, 1, 18, 19, 10]) {
         const b = BUG_MUSEUM[i]!;
         await page.locator("#exhibits button").nth(i).click();
@@ -721,6 +728,38 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(mergedPrompt).toContain("375px");
     expect(mergedPrompt).toContain("dark");
 
+    // Wave 8 Studio 3.0: live highlight, live-aware Fix all -> Undo, Health Score, CVD + APCA, Swatch Grid
+    const firstHiBtn = page.locator("#live-findings .finding-item button").first();
+    await firstHiBtn.click();
+    expect(await page.locator('#live-findings .finding-item[data-highlighted="true"]').count()).toBe(1);
+    const beforeLiveFix = await page.locator("#snippet").inputValue();
+    await page.locator("#fix").click();
+    const afterLiveFix = await page.locator("#snippet").inputValue();
+    expect(afterLiveFix).toContain('aria-expanded="true"');
+    expect(afterLiveFix).not.toBe(beforeLiveFix);
+    await page.locator("#undo-fix").waitFor({ state: "visible" });
+    await page.locator("#undo-fix").click();
+    expect(await page.locator("#snippet").inputValue()).toBe(beforeLiveFix);
+    expect(Number(await page.locator("#studio-health").getAttribute("data-score"))).toBeLessThanOrEqual(100);
+
+    // Palette Studio 2.0: CVD simulation + APCA Lc
+    await page.locator("#studio-tab-1").click();
+    await page.locator('#cvd-controls [data-cvd-mode="deuteranopia"]').click();
+    expect(await page.locator('[data-palette-theme="light"]').getAttribute("data-cvd-mode")).toBe("deuteranopia");
+    expect(await page.locator('[data-palette-theme="light"]').innerText()).toContain("Lc ");
+
+    // Token Converter 2.0: live swatch grid
+    await page.locator("#studio-tab-2").click();
+    expect(await page.locator("#convert-swatches .swatch-chip").count()).toBeGreaterThanOrEqual(2);
+
+    // Bug Lab 2.0: category filter + Next + Open in Studio unlocked for runtime exhibits
+    await page.goto(base + "/lab/");
+    await page.locator('#lab-filters [data-lab-category="runtime"]').click();
+    expect(await page.locator("#lab-studio").isVisible()).toBe(true);
+    expect(await page.locator("#lab-studio").getAttribute("href")).toContain("/studio/#s=");
+    await page.locator("#lab-next").click();
+    expect(await page.locator("#lab-filters .k-badge").innerText()).toContain("2 / 20");
+
     // Verify interactive 100-component explorer & Live Specimen/Code Inspector on /design-system/
     await page.goto(base + "/design-system/");
     const explorer = page.locator(".catalog-explorer");
@@ -740,6 +779,8 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await inspector.locator('[data-code-format="react"]').click();
     expect(await inspector.locator("pre").textContent()).toContain("export function KikuButtons()");
     expect(await inspector.locator("pre").textContent()).toContain("className=");
+    await inspector.getByRole("button", { name: "375px Mobile" }).click();
+    expect(await inspector.locator("#catalog-inspector-frame").getAttribute("data-viewport")).toBe("mobile");
     await inspector.locator('[data-code-format="vue"]').click();
     expect(await inspector.locator("pre").textContent()).toContain("<template>");
     expect(await inspector.locator('a[href*="/studio/#s="]').count()).toBe(1);
@@ -752,3 +793,77 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     rmSync(dist, { recursive: true, force: true });
   }
 }, 180_000);
+
+test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, live autofix, and Markdown report", () => {
+  expect(apcaLc("#000000", "#ffffff")).toBeGreaterThan(100);
+  expect(apcaLc("#ffffff", "#ffffff")).toBe(0);
+  expect(simulateCvdHex("#ff0000", "none")).toBe("#ff0000");
+  expect(simulateCvdHex("#ff0000", "protanopia")).not.toBe("#ff0000");
+  expect(simulateCvdHex("#185044", "achromatopsia")).toMatch(/^#([0-9a-f]{2})\1\1$/);
+  expect(computeStudioHealthScore(0, 0, 0)).toEqual({ score: 100, grade: "A+", tone: "success" });
+  expect(computeStudioHealthScore(3, 1, 2).grade).toBe("F");
+  const liveFixed = autofixWithLiveViolations(
+    '<button id="go" tabindex="5" aria-expanded="yes"></button>',
+    [
+      { code: "POSITIVE_TABINDEX", selector: "#go", measured: "5" },
+      { code: "INVALID_ARIA_STATE", selector: "#go", measured: "yes" },
+      { code: "TAP_TARGET_TOO_SMALL", selector: "#go", measured: "20x20" },
+      { code: "MISSING_ACCESSIBLE_NAME", selector: "#go", measured: "empty" },
+    ],
+  );
+  expect(liveFixed.code).toContain('tabindex="0"');
+  expect(liveFixed.code).toContain('aria-expanded="true"');
+  expect(liveFixed.code).toContain("min-h-11 min-w-11");
+  expect(liveFixed.code).toContain('aria-label="Go"');
+  const md = buildStudioAuditMarkdown({
+    code: "<button>Hi</button>",
+    diagnostics: [],
+    liveViolations: [],
+    viewport: "desktop",
+    theme: "light",
+    lang: "en",
+  });
+  expect(md).toContain("Score**: 100/100 (A+)");
+
+  // Regression tests for Wave 8 review findings (safeHighlightCss + JSX arrow expressions + accessible inputs)
+  expect(safeHighlightCss("main > button:nth-of-type(2)")).toContain("main > button:nth-of-type(2){");
+  expect(safeHighlightCss("div >>> button")).toBe("");
+  expect(safeHighlightCss("div</style><script>alert(1)</script>")).toBe("");
+  const arrowTap = autofixWithLiveViolations(
+    '<button onClick={() => save()} className="px-2 py-1">Save</button><input type="hidden" name="csrf" />',
+    [{ code: "TAP_TARGET_TOO_SMALL", selector: "button", measured: "20x20" }],
+  );
+  expect(arrowTap.code).toBe('<button onClick={() => save()} className="px-2 py-1 min-h-11 min-w-11">Save</button><input type="hidden" name="csrf" />');
+  const arrowJsxNoClass = autofixWithLiveViolations(
+    '<button onClick={() => save()}>Go</button>',
+    [{ code: "TAP_TARGET_TOO_SMALL", selector: "button", measured: "20x20" }],
+  );
+  expect(arrowJsxNoClass.code).toBe('<button className="min-h-11 min-w-11" onClick={() => save()}>Go</button>');
+  const preserveInputs = autofixWithLiveViolations(
+    '<label for="email_in">Work Email</label><input id="email_in" /><input type="submit" id="sub" value="Create" /><input type="hidden" name="tok" /><input id="q" onChange={(e) => setQ(e.target.value)} aria-label="Search" />',
+    [{ code: "MISSING_ACCESSIBLE_NAME", selector: "form > button", measured: "empty" }],
+  );
+  expect(preserveInputs.liveFixesApplied).toBe(0);
+  expect(preserveInputs.code).not.toContain('aria-label="Email In"');
+  expect(preserveInputs.code).not.toContain('aria-label="Sub"');
+  expect(preserveInputs.code).not.toContain('aria-label="Tok"');
+
+  // Regression tests for Codex PR #17 P2 findings:
+  // 1. Implicit wrapping <label> is preserved when repairing an unnamed sibling input
+  const implicitLabel = autofixWithLiveViolations(
+    '<label>Work Email <input name="email"></label><input name="search">',
+    [{ code: "MISSING_ACCESSIBLE_NAME", selector: "input:nth-of-type(2)", measured: "empty" }],
+  );
+  expect(implicitLabel.code).toBe('<label>Work Email <input name="email"></label><input aria-label="Search" name="search">');
+  // 2. Strings inside JSX handler expressions (e.g. save('class="x"')) are never treated as real class attributes
+  const handlerString = autofixWithLiveViolations(
+    `<button onClick={() => save('class="x"')}>Go</button>`,
+    [{ code: "TAP_TARGET_TOO_SMALL", selector: "button", measured: "20x20" }],
+  );
+  expect(handlerString.code).toBe(`<button className="min-h-11 min-w-11" onClick={() => save('class="x"')}>Go</button>`);
+  // 3. Runtime exhibits exposed to Studio carry runnable HTML specimens (never bare CSS/JS fragments)
+  const tapExhibit = BUG_MUSEUM.find((e) => e.id === "tap-target")!;
+  expect(studioSpecimenFor(tapExhibit)).toContain("<button");
+  const focusExhibit = BUG_MUSEUM.find((e) => e.id === "focus-escape")!;
+  expect(studioSpecimenFor(focusExhibit)).toBeNull();
+});
