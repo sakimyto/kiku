@@ -251,23 +251,38 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(navPaths).toEqual(["/studio/", "/lab/", "/design-system/", "/docs/"].map(path => prefix + path));
       const hero = page.locator("main > header");
       expect((await hero.getByRole("heading", { level: 1 }).innerText()).replace(/\s+/g, " "))
-        .toBe(prefix ? "AI が作った UI の崩れを、自動で止める。" : "Catch broken UI before users do.");
-      expect(await hero.locator("input").count()).toBe(1);
-      expect(await hero.getByRole("link").count()).toBe(3);
-      expect(await hero.locator("button, select, details, pre, [role=menu]").count()).toBe(0);
-      expect(await page.locator("main > section").count()).toBe(3);
-      const lint = hero.locator("#hero-lint-output");
+        .toBe(prefix ? "AI の UI を、壊さず届ける基盤。" : "The Verification Layer for Modern UI");
+      expect(await hero.getByRole("link").evaluateAll(links => links.map(link => (link as HTMLAnchorElement).pathname)))
+        .toEqual(["/studio/", "/studio/", "/design-system/"].map(path => prefix + path));
+      expect(await hero.locator("input, button, select, details, pre, [role=menu]").count()).toBe(0);
+      expect(await page.locator("main > section").count()).toBe(2);
+      const bento = page.locator("main > .bento-grid");
+      const lint = bento.locator("#hero-lint-output");
       expect(await lint.getAttribute("data-state")).toBe("fail");
-      await hero.locator("input").fill("flex gap-4");
+      await bento.getByLabel(prefix ? "クラスを書き換えて試す：" : "Edit classes:").fill("flex gap-4");
       expect(await lint.getAttribute("data-state")).toBe("pass");
 
-      const tools = page.locator("main > section").first().getByRole("link");
-      for (const [index, tab] of ["check", "palette", "live"].entries()) {
+      const modalTrigger = bento.getByRole("button", { name: prefix ? "モーダルを開く" : "Open modal", exact: true });
+      await modalTrigger.click();
+      const modal = bento.getByRole("dialog", { name: prefix ? "モーダルを開く" : "Open modal" });
+      await modal.getByRole("button", { name: prefix ? "閉じる" : "Close", exact: true }).click();
+      await modal.waitFor({ state: "hidden" });
+      expect(await modalTrigger.evaluate(node => document.activeElement === node)).toBe(true);
+      await bento.getByRole("button", { name: prefix ? "ポップオーバーを開く" : "Show popover", exact: true }).click();
+      const popover = bento.getByText(prefix ? "Esc キーか外側のクリックで閉じます。" : "Press Escape or click outside to close.", { exact: true });
+      await popover.waitFor();
+      await page.keyboard.press("Escape");
+      await popover.waitFor({ state: "hidden" });
+      await bento.getByRole("button", { name: prefix ? "通知を出す" : "Show toast", exact: true }).click();
+      await bento.getByText(prefix ? "変更を保存しました。" : "Changes saved.", { exact: true }).waitFor();
+
+      const tools = bento.locator(".bento-links").getByRole("link");
+      for (const [index, tab] of ["check", "palette", "convert", "live"].entries()) {
         if (index > 0) await page.goto(base + prefix + "/");
         await tools.nth(index).click();
         await page.waitForFunction(id => document.querySelector('[role=tab][aria-selected=true]')?.id === id,
-          "studio-tab-" + [0, 1, 3][index]);
-        expect(new URL(page.url()).hash).toBe("#tab=" + tab);
+          "studio-tab-" + index);
+        expect(new URL(page.url()).pathname + new URL(page.url()).hash).toBe(prefix + "/studio/#tab=" + tab);
       }
       await page.goto(base + prefix + "/");
       await page.getByRole("button", { name: prefix ? "手順をコピー" : "Copy quickstart", exact: true }).click();
@@ -477,9 +492,11 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
           };
 
           await open("/");
-          await alignedPair(".hero-copy", ".console-frame", desktop);
-          await alignedPair(".proof-card:first-child", ".proof-card:last-child", desktop);
-          await alignedPair(".proof-card iframe", ".demo-stage", desktop);
+          const column = (index: number) => `.bento-grid > .bento-col:nth-child(${index})`;
+          expect(await page.locator(".bento-grid > .bento-col").count()).toBe(3);
+          await alignedPair(column(1), column(2), desktop);
+          await alignedPair(column(2), column(3), desktop);
+          if (desktop) await alignedPair(column(1), column(3), true);
           if (desktop) {
             const nav = page.getByRole("navigation");
             expect(await nav.evaluate(node => [...node.children].every(link => {
@@ -487,7 +504,11 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
               const rect = link.getBoundingClientRect();
               return rect.left >= bounds.left && rect.right <= bounds.right;
             }))).toBe(true);
-            await alignedPair(".ledger-grid a:first-child", ".ledger-grid a:last-child", true);
+            await alignedPair(".setup-finale .finale-copy", ".setup-finale .finale-code", true);
+            const lastCards = await page.locator(".bento-col > .bento-card:last-child").evaluateAll(cards =>
+              cards.map(card => card.getBoundingClientRect().bottom),
+            );
+            expect(Math.max(...lastCards) - Math.min(...lastCards)).toBeLessThanOrEqual(2);
             const [disclosure, copy] = await Promise.all(
               [".finale-copy details", '[data-copy-status="quickstart-copy"]'].map(selector => page.locator(selector).boundingBox()),
             );
