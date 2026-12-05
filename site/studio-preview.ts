@@ -79,6 +79,24 @@ function sanitizeSnippet(code: string) {
   return { html: template.innerHTML, extraCss: [...rules].join("") };
 }
 
+const xrayCss = `
+  :where(section, nav, form, aside, main, .flex, .grid) {
+    outline: 1px dotted #0f766e !important;
+    outline-offset: -1px !important;
+  }
+  button, a, input, select, textarea, summary, [role="button"], [role="link"], [tabindex] {
+    outline: 2px solid #0284c7 !important;
+    outline-offset: 2px !important;
+  }
+  [tabindex]:not([tabindex="0"]):not([tabindex="-1"]) {
+    outline: 3px dashed #d97706 !important;
+    box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.22) !important;
+  }
+  [aria-expanded="yes"], [aria-expanded="no"], [aria-hidden="1"], [aria-hidden="0"], [aria-selected="yes"] {
+    outline: 3px dashed #dc2626 !important;
+  }
+`;
+
 export function safeHighlightCss(selector?: string): string {
   if (!selector) return "";
   const trimmed = selector.trim();
@@ -87,13 +105,78 @@ export function safeHighlightCss(selector?: string): string {
   return `${trimmed}{outline:3px dashed #d97706 !important;outline-offset:2px !important;box-shadow:0 0 0 4px rgba(217,119,6,0.22) !important;}`;
 }
 
-export function snippetPreview(code: string, theme: "light" | "dark" = "light", highlightSelector?: string) {
+export function snippetPreview(
+  code: string,
+  theme: "light" | "dark" = "light",
+  highlightSelector?: string,
+  xray = false,
+) {
   const { html, extraCss } = sanitizeSnippet(code);
   const themeAttr = theme === "dark" ? ' data-theme="dark"' : "";
   const hiCss = safeHighlightCss(highlightSelector);
   return `<!doctype html><html lang="${document.documentElement.lang}"${themeAttr}><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'">
-    <style>${previewCss}${extraCss}${hiCss}</style><body>${html}</body></html>`;
+    <style>${previewCss}${extraCss}${xray ? xrayCss : ""}${hiCss}</style><body>${html}</body></html>`;
+}
+
+export interface MiniAppPaletteColors {
+  readonly canvas: string;
+  readonly card: string;
+  readonly accent: string;
+  readonly inkPrimary: string;
+  readonly inkSecondary: string;
+  readonly inkOnAccent: string;
+  readonly border: string;
+}
+
+function safeCssHex(value: string, fallback: string): string {
+  return /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value.trim()) ? value.trim() : fallback;
+}
+
+/** Build a scriptless sandbox="" mini SaaS app preview styled live with generated brand tokens. */
+export function paletteMiniAppPreview(colors: MiniAppPaletteColors, lang: "en" | "ja"): string {
+  const c = {
+    canvas: safeCssHex(colors.canvas, "#f5f7f6"),
+    card: safeCssHex(colors.card, "#ffffff"),
+    accent: safeCssHex(colors.accent, "#185044"),
+    inkPrimary: safeCssHex(colors.inkPrimary, "#172220"),
+    inkSecondary: safeCssHex(colors.inkSecondary, "#4a5954"),
+    inkOnAccent: safeCssHex(colors.inkOnAccent, "#ffffff"),
+    border: safeCssHex(colors.border, "#ccd4d1"),
+  };
+  const ja = lang === "ja";
+  return `<!doctype html><html lang="${lang}"><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'">
+    <style>
+      *{box-sizing:border-box}body{margin:0;padding:14px;background:${c.canvas};color:${c.inkPrimary};font:14px/1.45 system-ui,sans-serif}
+      .bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:${c.card};border:1px solid ${c.border};border-radius:10px;margin-bottom:12px}
+      .brand{font-weight:700;display:flex;align-items:center;gap:8px}.dot{width:10px;height:10px;border-radius:999px;background:${c.accent}}
+      .nav{display:flex;gap:12px;color:${c.inkSecondary};font-size:13px}.nav b{color:${c.inkPrimary}}
+      .btn-p{background:${c.accent};color:${c.inkOnAccent};border:1px solid ${c.accent};border-radius:6px;padding:6px 12px;font-weight:600;font-size:13px}
+      .btn-s{background:${c.card};color:${c.inkPrimary};border:1px solid ${c.border};border-radius:6px;padding:6px 12px;font-size:13px}
+      .grid{display:grid;grid-template-columns:1.2fr 1fr;gap:12px}@media(max-width:520px){.grid{grid-template-columns:1fr}}
+      .panel{background:${c.card};border:1px solid ${c.border};border-radius:10px;padding:14px}
+      h3{margin:0 0 6px;font-size:15px}p{margin:0 0 10px;color:${c.inkSecondary};font-size:13px}
+      .field{display:block;width:100%;padding:7px 10px;border:1px solid ${c.border};border-radius:6px;background:${c.canvas};color:${c.inkPrimary};margin-bottom:10px;font:inherit}
+      .row{display:flex;align-items:center;justify-content:space-between;padding:7px 0;border-top:1px solid ${c.border};font-size:13px}
+      .pill{background:${c.accent};color:${c.inkOnAccent};padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600}
+    </style><body>
+      <header class="bar"><span class="brand"><span class="dot"></span>${ja ? "ワークスペース" : "Acme Console"}</span>
+        <nav class="nav"><b>${ja ? "概要" : "Overview"}</b><span>${ja ? "トークン" : "Tokens"}</span><span>${ja ? "監査" : "Audits"}</span></nav>
+        <span class="btn-p">${ja ? "デプロイ" : "Deploy"}</span>
+      </header>
+      <div class="grid">
+        <section class="panel"><h3>${ja ? "プロジェクト設定" : "Project Settings"}</h3><p>${ja ? "生成したブランド配色をすべての UI コンポーネントへ即時適用したプレビューです。" : "Live preview of your generated brand tokens applied across surfaces, ink, inputs, and CTAs."}</p>
+          <input class="field" aria-label="${ja ? "サイト名" : "Site name"}" value="kiku-app.example.com" readonly>
+          <div style="display:flex;gap:8px"><span class="btn-p">${ja ? "保存する" : "Save changes"}</span><span class="btn-s">${ja ? "プレビュー" : "Preview"}</span></div>
+        </section>
+        <section class="panel"><h3>${ja ? "品質チェック" : "Quality Checks"}</h3><p>${ja ? "全コントラスト AA 検証済み" : "All surface/ink pairs verified AA"}</p>
+          <div class="row"><span>${ja ? "コントラスト" : "Contrast"}</span><span class="pill">AA / AAA</span></div>
+          <div class="row"><span>${ja ? "フォーカス順" : "Focus order"}</span><span class="pill">PASS</span></div>
+          <div class="row"><span>${ja ? "レイアウト" : "Layout"}</span><span class="pill">0 errors</span></div>
+        </section>
+      </div>
+    </body></html>`;
 }
 
 function randomNonce(): string {

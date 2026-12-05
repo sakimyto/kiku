@@ -667,3 +667,20 @@ main .k-nav-link { white-space: normal; }
   border: var(--ds-support-borderWidth) solid var(--kiku-border-subtle);
   flex-shrink: 0;
 }
+.palette-app-frame {
+  inline-size: 100%;
+  block-size: calc(1.35 * var(--ds-support-demoHeight));
+  border: var(--ds-support-borderWidth) solid var(--kiku-border-subtle);
+  border-radius: var(--ds-radii-md);
+}
+.catalog-kit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ds-spacing-2);
+  padding: var(--ds-spacing-3);
+  border: var(--ds-support-borderWidth) solid var(--kiku-surface-accent);
+  border-radius: var(--ds-radii-md);
+  background: var(--kiku-surface-card);
+}
+.catalog-kit-bar[hidden] { display: none; }

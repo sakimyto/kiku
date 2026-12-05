@@ -43,6 +43,100 @@ document.addEventListener("DOMContentLoaded", () => {
   let previewMobile = false;
   let codeFormat: ComponentCodeFormat = "html";
   let activeEntry: ComponentEntry | null = null;
+  const kitIds = new Set<string>();
+  const kitRowButtons = new Map<string, HTMLButtonElement>();
+
+  // Progressive Kit Builder bar right above the catalog table (hidden when empty)
+  const kitBar = el("div", "", "catalog-kit-bar");
+  kitBar.id = "catalog-kit-bar";
+  kitBar.setAttribute("role", "region");
+  kitBar.setAttribute("aria-label", t("Component kit builder", "コンポーネント一括追加キット"));
+  kitBar.hidden = true;
+  const kitCount = el("span", "", "k-badge k-badge--tone-info");
+  const kitCmd = el("code", "", "mono-meta");
+  const kitFormatSelect = document.createElement("select");
+  kitFormatSelect.className = "k-input";
+  kitFormatSelect.id = "catalog-kit-format";
+  kitFormatSelect.style.inlineSize = "auto";
+  kitFormatSelect.setAttribute("aria-label", t("Kit output format", "キット出力形式"));
+  for (const [val, labelText] of [
+    ["react", "React (TSX)"],
+    ["html", "HTML"],
+    ["vue", "Vue"],
+  ] as const) {
+    const opt = el("option", labelText);
+    opt.value = val;
+    kitFormatSelect.append(opt);
+  }
+  let kitFormat: ComponentCodeFormat = "react";
+  const currentKitCli = () =>
+    `npx @sakimyto/kiku add ${[...kitIds].join(" ")} --format ${kitFormat}`;
+  const kitCopyBtn = el(
+    "button",
+    t("Copy CLI", "CLI をコピー"),
+    "k-button k-button--variant-primary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+  );
+  kitCopyBtn.type = "button";
+  kitCopyBtn.id = "catalog-kit-copy";
+  bindCopy(kitCopyBtn, currentKitCli);
+  const kitClearBtn = el(
+    "button",
+    t("Clear", "クリア"),
+    "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+  );
+  kitClearBtn.type = "button";
+  kitClearBtn.id = "catalog-kit-clear";
+  kitBar.append(kitCount, kitFormatSelect, kitCmd, kitCopyBtn, kitClearBtn);
+
+  const tableWrap = explorer.querySelector(".k-table");
+  if (tableWrap?.parentElement) {
+    tableWrap.parentElement.insertBefore(kitBar, tableWrap);
+  }
+
+  function syncKitUi() {
+    const count = kitIds.size;
+    kitBar.hidden = count === 0;
+    kitCount.textContent = t(`${count} in kit`, `${count} 件選択中`);
+    kitCmd.textContent = count > 0 ? currentKitCli() : "";
+    for (const [id, btn] of kitRowButtons) {
+      const active = kitIds.has(id);
+      btn.setAttribute("aria-pressed", String(active));
+      btn.textContent = active ? t("✓ In Kit", "✓ 追加済") : t("+ Kit", "+ キット");
+    }
+  }
+
+  function toggleKitId(id: string) {
+    if (!/^[a-z0-9][a-z0-9-]*$/i.test(id)) return;
+    if (kitIds.has(id)) kitIds.delete(id);
+    else kitIds.add(id);
+    syncKitUi();
+  }
+
+  kitFormatSelect.onchange = () => {
+    const val = kitFormatSelect.value;
+    kitFormat = val === "html" || val === "vue" ? val : "react";
+    syncKitUi();
+  };
+  kitClearBtn.onclick = () => {
+    kitIds.clear();
+    syncKitUi();
+  };
+
+  for (const inspectBtn of explorer.querySelectorAll<HTMLElement>("[data-inspect-id]")) {
+    const id = inspectBtn.dataset.inspectId;
+    if (!id || !inspectBtn.parentElement) continue;
+    const addBtn = el(
+      "button",
+      t("+ Kit", "+ キット"),
+      "k-button k-button--variant-secondary k-button--size-sm catalog-inspect-btn hover:underline focus-visible:outline-2 disabled:border-dashed",
+    );
+    addBtn.type = "button";
+    addBtn.dataset.kitId = id;
+    addBtn.setAttribute("aria-pressed", "false");
+    addBtn.onclick = () => toggleKitId(id);
+    kitRowButtons.set(id, addBtn);
+    inspectBtn.parentElement.append(addBtn);
+  }
 
   function loadCatalog() {
     if (!cachePromise) {
@@ -249,8 +343,22 @@ document.addEventListener("DOMContentLoaded", () => {
     copyPromptBtn.type = "button";
     bindCopy(copyPromptBtn, () => buildAiPrompt(entry, codeFormat));
 
+    const toggleKitBtn = el(
+      "button",
+      kitIds.has(entry.id) ? t("✓ In Kit", "✓ キットに追加済み") : t("+ Add to Kit", "+ キットに追加"),
+      "k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed",
+    );
+    toggleKitBtn.type = "button";
+    toggleKitBtn.setAttribute("aria-pressed", String(kitIds.has(entry.id)));
+    toggleKitBtn.onclick = () => {
+      toggleKitId(entry.id);
+      const active = kitIds.has(entry.id);
+      toggleKitBtn.setAttribute("aria-pressed", String(active));
+      toggleKitBtn.textContent = active ? t("✓ In Kit", "✓ キットに追加済み") : t("+ Add to Kit", "+ キットに追加");
+    };
+
     const actions = el("div", "", "tool-row");
-    actions.append(copyHtmlBtn, copyPromptBtn);
+    actions.append(copyHtmlBtn, copyPromptBtn, toggleKitBtn);
 
     const encoded = encodeShareState({ tab: "check", code: entry.snippet });
     const studioHref = (lang === "ja" ? "/ja/studio/" : "/studio/") + (encoded ? `#s=${encoded}` : "");
