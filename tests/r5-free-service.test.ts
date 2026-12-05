@@ -733,10 +733,22 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await page.locator("#kiku-live-auditor-host .ring.active").waitFor();
     expect(await page.locator("#kiku-live-auditor-host .ring.active").count()).toBe(1);
     expect(await page.locator("#kiku-live-auditor-host .hint").count()).toBe(1);
-    // Wave 12: Live Auditor X-Ray mode (Tab-Order + Landmarks overlay)
+    // Wave 12: Live Auditor X-Ray mode (Tab-Order + Landmarks overlay, including radio group single tab-stop)
+    await page.evaluate(() => {
+      const form = document.createElement("form");
+      form.innerHTML =
+        '<label><input type="radio" name="plan" value="a">A</label>' +
+        '<label><input type="radio" name="plan" value="b" checked>B</label>' +
+        '<label><input type="radio" name="plan" value="c">C</label>' +
+        '<button type="button" id="after-radios">Continue</button>';
+      document.querySelector("main")!.append(form);
+    });
     await page.locator('#kiku-live-auditor-host [data-do="xray"]').click();
     expect(await page.locator("#kiku-live-auditor-host .xray-landmark").count()).toBeGreaterThanOrEqual(1);
     expect(await page.locator("#kiku-live-auditor-host .xray-tab-pos").count()).toBeGreaterThanOrEqual(1);
+    const xrayTabLabels = await page.locator("#kiku-live-auditor-host .xray-tab").allTextContents();
+    // 3 existing zero-tabindex focusables (<a>, <summary>, <a#summary-doc-link>) + 1 radio group stop + 1 button = 5
+    expect(xrayTabLabels).toHaveLength(5);
     await page.locator('#kiku-live-auditor-host [data-do="xray"]').click();
     await page.locator('#kiku-live-auditor-host [data-do="watch"]').click();
     // Verify Studio 2.0 Live Real-Browser Audit + Mobile/Dark preview toggles + DOM-clobbering defense

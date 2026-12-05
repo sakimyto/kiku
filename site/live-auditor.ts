@@ -546,7 +546,7 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
         if (win!.getComputedStyle(lm).visibility !== "visible") continue;
         addBox(lm, "xray-landmark", role ? `[${role}]` : `<${lm.localName}>`, 0);
       }
-      const focusables: { el: HTMLElement; ti: number; domOrder: number }[] = [];
+      const rawFocusables: { el: HTMLElement; ti: number; domOrder: number }[] = [];
       let order = 0;
       for (const node of doc.body.querySelectorAll(
         'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]',
@@ -558,8 +558,35 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
         if (node.getClientRects().length === 0) continue;
         const style = win!.getComputedStyle(node);
         if (style.display === "none" || style.visibility !== "visible") continue;
-        focusables.push({ el: node, ti, domOrder: order++ });
+        rawFocusables.push({ el: node, ti, domOrder: order++ });
       }
+      const radioGroups = new Map<Node, Map<string, { el: HTMLInputElement; ti: number; domOrder: number }[]>>();
+      for (const item of rawFocusables) {
+        if (item.el instanceof win!.HTMLInputElement && item.el.type === "radio" && item.el.name && item.ti === 0) {
+          const scope: Node = item.el.form ?? item.el.getRootNode();
+          let byName = radioGroups.get(scope);
+          if (!byName) {
+            byName = new Map();
+            radioGroups.set(scope, byName);
+          }
+          const group = byName.get(item.el.name);
+          const entry = { el: item.el, ti: item.ti, domOrder: item.domOrder };
+          if (group) group.push(entry);
+          else byName.set(item.el.name, [entry]);
+        }
+      }
+      const keptRadios = new Set<HTMLElement>();
+      for (const byName of radioGroups.values()) {
+        for (const group of byName.values()) {
+          const chosen = group.find((entry) => entry.el.checked) ?? group[0];
+          if (chosen) keptRadios.add(chosen.el);
+        }
+      }
+      const focusables = rawFocusables.filter(
+        (item) =>
+          !(item.el instanceof win!.HTMLInputElement && item.el.type === "radio" && item.el.name && item.ti === 0) ||
+          keptRadios.has(item.el),
+      );
       focusables.sort((a, b) => {
         if (a.ti > 0 && b.ti > 0) return a.ti - b.ti || a.domOrder - b.domOrder;
         if (a.ti > 0) return -1;
