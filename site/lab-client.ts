@@ -157,9 +157,26 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let stack: SetupStack = "nextjs",
     tool: SetupTool = "claude-code";
+  const setupCliMap: Readonly<Record<SetupTool, string>> = {
+    "claude-code": "npx @sakimyto/kiku init --mcp --ai claude",
+    codex: "npx @sakimyto/kiku init --mcp --ai agents",
+    cursor: "npx @sakimyto/kiku init --mcp --ai cursor",
+    "github-actions": "npx @sakimyto/kiku init --ci",
+  };
   function setup() {
     const kit = generateSetupKit({ stack, tool, lang });
     byId("setup-summary").textContent = kit.summary;
+    const cliCmd = setupCliMap[tool];
+    const cliCode = el("code", cliCmd, "mono-meta");
+    const copyCliBtn = el(
+      "button",
+      t("Copy 1-line CLI", "1行コマンドをコピー"),
+      "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+    );
+    copyCliBtn.type = "button";
+    copyCliBtn.id = "setup-copy-cli";
+    bindCopy(copyCliBtn, () => cliCmd);
+    byId("setup-cli").replaceChildren(cliCode, copyCliBtn);
     byId("setup-files").replaceChildren(
       ...kit.files.map((file) => {
         const panel = el("article", "", card("default") + " setup-file");

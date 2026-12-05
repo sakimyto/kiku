@@ -11,6 +11,7 @@ import {
   autofixWithLiveViolations,
   buildAiFixPrompt,
   buildStudioAuditMarkdown,
+  buildUnifiedSnippetDiff,
   computeStudioHealthScore,
   convertDesignTokens,
   decodeShareState,
@@ -711,6 +712,27 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(await page.locator("#kiku-live-auditor-host li").count()).toBe(1);
     await page.locator('#kiku-live-auditor-host [data-do="md"]').click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("| # | Code | Selector |");
+    // Wave 10: Live Auditor Watch mode auto-rescans DOM mutations + j/k keyboard stepping
+    await page.locator('#kiku-live-auditor-host [data-filter="all"]').click();
+    await page.locator('#kiku-live-auditor-host [data-do="watch"]').click();
+    expect(await page.locator('#kiku-live-auditor-host [data-do="watch"]').getAttribute("aria-pressed")).toBe("true");
+    await page.evaluate(() => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("tabindex", "9");
+      b.textContent = "Injected";
+      document.querySelector("main")!.append(b);
+    });
+    await page.waitForFunction(() =>
+      Array.from(document.querySelector("#kiku-live-auditor-host")?.shadowRoot?.querySelectorAll("li") ?? []).some(
+        (li) => li.textContent?.includes('tabindex="9"'),
+      ),
+    );
+    await page.keyboard.press("j");
+    await page.locator("#kiku-live-auditor-host .ring.active").waitFor();
+    expect(await page.locator("#kiku-live-auditor-host .ring.active").count()).toBe(1);
+    expect(await page.locator("#kiku-live-auditor-host .hint").count()).toBe(1);
+    await page.locator('#kiku-live-auditor-host [data-do="watch"]').click();
     // Verify Studio 2.0 Live Real-Browser Audit + Mobile/Dark preview toggles + DOM-clobbering defense
     await page.goto(base + "/studio/");
     expect(await page.locator("#studio-audit-frame").getAttribute("inert")).not.toBeNull();
@@ -744,10 +766,18 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     const afterLiveFix = await page.locator("#snippet").inputValue();
     expect(afterLiveFix).toContain('aria-expanded="true"');
     expect(afterLiveFix).not.toBe(beforeLiveFix);
+    await page.locator("#copy-diff").waitFor({ state: "visible" });
+    await page.locator("#peek-before").waitFor({ state: "visible" });
+    await page.locator("#peek-before").click();
+    expect(await page.locator("#peek-before").getAttribute("aria-pressed")).toBe("true");
+    await page.locator("#peek-before").click();
     await page.locator("#undo-fix").waitFor({ state: "visible" });
     await page.locator("#undo-fix").click();
     expect(await page.locator("#snippet").inputValue()).toBe(beforeLiveFix);
     expect(Number(await page.locator("#studio-health").getAttribute("data-score"))).toBeLessThanOrEqual(100);
+    // Wave 10: Studio extra live scenario selector (Dark Card Contrast -> text-white)
+    await page.locator("#studio-scenario").selectOption("darkCardContrast");
+    await page.waitForFunction(() => (document.querySelector("#snippet") as HTMLTextAreaElement)?.value.includes("bg-gray-800"));
 
     // Palette Studio 2.0 + 2.1: CVD simulation + APCA Lc + OKLCH Contrast Pair Solver
     await page.locator("#studio-tab-1").click();
@@ -908,4 +938,13 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
     [{ code: "COMPUTED_CONTRAST_FAIL", selector: "#hint", measured: "3.07:1" }],
   );
   expect(darkAncestor.code).toBe('<div class="bg-gray-800"><p id="hint" class="text-white">Hint</p></div>');
+  // Wave 10: Unified snippet diff helper (LCS line insertion + CRLF normalization + empty input)
+  const diff = buildUnifiedSnippetDiff('<p class="a">Hi</p>', '<p class="b">Hi</p>');
+  expect(diff).toContain("--- a/snippet.tsx");
+  expect(diff).toContain('-<p class="a">Hi</p>');
+  expect(diff).toContain('+<p class="b">Hi</p>');
+  expect(buildUnifiedSnippetDiff("a\r\nb", "a\nb")).toBe("");
+  const inserted = buildUnifiedSnippetDiff("<div>\n  <input />\n</div>", "<div>\n  <label>Email</label>\n  <input />\n</div>");
+  expect(inserted).toContain(" <div>\n+  <label>Email</label>\n   <input />\n </div>");
+  expect(buildUnifiedSnippetDiff("", "<p>New</p>")).toBe("--- a/snippet.tsx\n+++ b/snippet.tsx\n@@ -0,0 +1,1 @@\n+<p>New</p>\n");
 });

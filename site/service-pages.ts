@@ -14,6 +14,12 @@ export function studioPage(t: Translate) {
   const check = `<div class="studio-toolbar">
     ${row(action("brokenModal", t("Broken Modal", "壊れたモーダル")), action("contrastZIndex", t("Contrast & Z-Index", "色と重なり順")), action("conflictingFlex", t("Conflicting Flex", "競合する Flex")))}
     ${row(action("load-file", t("Load file", "ファイルを読み込む")),
+      `<select id="studio-scenario" class="${inputClass}" aria-label="${t("More live scenarios", "追加シナリオ")}">
+        <option value="">${t("More scenarios…", "追加シナリオ…")}</option>
+        <option value="aiFormA11y">${t("AI Form A11y (4 live checks)", "フォーム A11y（実測4件）")}</option>
+        <option value="mobileTapOverflow">${t("Mobile Tap & Overflow", "モバイル幅＆タップ領域")}</option>
+        <option value="darkCardContrast">${t("Dark Card Contrast", "ダーク背景コントラスト")}</option>
+      </select>`,
       `<input type="file" id="snippet-file" class="${inputClass}" accept=".html,.htm,.jsx,.tsx,.vue,.svelte,.astro,.txt" hidden>
       <p id="snippet-file-status" aria-live="polite"></p>`)}
     </div><div class="studio-split fix-split"><div class="studio-pane">
@@ -21,6 +27,7 @@ export function studioPage(t: Translate) {
     ${row(
       action("fix", t("Fix all", "一括修正"), true),
       `<button type="button" class="${button("secondary")}" id="undo-fix" hidden>${t("Undo", "元に戻す")}</button>`,
+      `<button type="button" class="${button("secondary")}" id="peek-before" aria-pressed="false" hidden>${t("Peek before", "修正前を見る")}</button>`,
       action("prompt", t("Copy AI prompt", "AI 指示をコピー")),
       action("share", t("Copy share URL", "共有 URL")),
       action("export-report", t("Report .md", "レポート保存")),
@@ -34,7 +41,7 @@ export function studioPage(t: Translate) {
       status("live-analysis"),
     )}
     </div></div>${slot("changes")}${slot("findings", "findings-grid")}${slot("live-findings", "findings-grid")}<iframe id="studio-audit-frame" class="studio-audit-frame" sandbox="allow-scripts" inert aria-hidden="true" tabindex="-1" title="${t("Isolated live audit runner", "隔離されたライブ実測ランナー")}"></iframe>`;
-  const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`, action("share-palette", t("Copy palette URL", "配色 URL をコピー")))}
+  const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`, action("copy-palette-css", t("Copy :root CSS", ":root CSS をコピー"), true), action("share-palette", t("Copy palette URL", "配色 URL をコピー")))}
     ${status("palette-status")}<div id="cvd-controls" class="tool-row" role="group" aria-label="${t("Color vision simulation", "色覚シミュレーション")}"></div>${slot("palette-preview")}${slot("palette-matrix")}<section id="contrast-lab" class="${card("default")} stack stack-tight" aria-label="${t("Contrast pair solver", "コントラスト自動補正")}"></section>${slot("palette-files")}`;
   const convert = `<div class="studio-toolbar">
     ${row(action("cssVars", "CSS Variables"), action("dtcgJson", "W3C DTCG"), action("figmaJson", "Figma Variables"))}
@@ -43,7 +50,7 @@ export function studioPage(t: Translate) {
     ${editor("tokens", t("Design tokens", "デザイントークン"))}
     </div><div class="studio-pane">
     ${status("convert-status")}${slot("convert-files", "convert-files")}
-    </div></div>${slot("convert-swatches", "swatch-grid")}`;
+    </div></div>${slot("convert-alerts")}${slot("convert-swatches", "swatch-grid")}`;
   const live = `${row(
     action("audit-sample", t("Audit broken sample", "壊れた画面で実測を見る"), true),
     action("launch", t("Audit this page", "このページを検査")),
@@ -92,7 +99,7 @@ export function labSections(t: Translate) {
           <div class="stack stack-tight"><h3>${t("Stack", "開発環境")}</h3>${slot("stacks")}</div>
           <div class="stack stack-tight"><h3>${t("Tool", "検査ツール")}</h3>${slot("tools")}</div>
         </div>
-        ${status("setup-summary")}${slot("setup-files", "setup-grid")}
+        ${status("setup-summary")}<div id="setup-cli" class="tool-row"></div>${slot("setup-files", "setup-grid")}
       </div>`,
     ],
   ] as const;

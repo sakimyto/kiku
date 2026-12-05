@@ -1658,6 +1658,65 @@ export function buildStudioAuditMarkdown(options: {
   return lines.join("\n");
 }
 
+/** Build a clean line-oriented LCS unified diff between before/after snippet strings. */
+export function buildUnifiedSnippetDiff(before: string, after: string, fileLabel = "snippet.tsx"): string {
+  const normA = before.replace(/\r\n/g, "\n");
+  const normB = after.replace(/\r\n/g, "\n");
+  if (normA === normB) return "";
+  const toLines = (s: string) => {
+    if (!s) return [];
+    const trimmed = s.endsWith("\n") ? s.slice(0, -1) : s;
+    return trimmed ? trimmed.split("\n") : [];
+  };
+  const a = toLines(normA);
+  const b = toLines(normB);
+  const out = [
+    `--- a/${fileLabel}`,
+    `+++ b/${fileLabel}`,
+    `@@ -${a.length ? 1 : 0},${a.length} +${b.length ? 1 : 0},${b.length} @@`,
+  ];
+  const n = a.length;
+  const m = b.length;
+  if (n * m <= 250_000) {
+    // Classic bottom-up LCS DP table (flat Uint32Array for low allocation overhead)
+    const stride = m + 1;
+    const dp = new Uint32Array((n + 1) * stride);
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i * stride + j] =
+          a[i] === b[j]
+            ? dp[(i + 1) * stride + (j + 1)]! + 1
+            : Math.max(dp[(i + 1) * stride + j]!, dp[i * stride + (j + 1)]!);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && a[i] === b[j]) {
+        out.push(` ${a[i]}`);
+        i++;
+        j++;
+      } else if (i < n && (j === m || dp[(i + 1) * stride + j]! >= dp[i * stride + (j + 1)]!)) {
+        out.push(`-${a[i]}`);
+        i++;
+      } else {
+        out.push(`+${b[j]}`);
+        j++;
+      }
+    }
+    return out.join("\n") + "\n";
+  }
+  const max = Math.max(n, m);
+  for (let i = 0; i < max; i++) {
+    if (a[i] === b[i] && a[i] !== undefined) out.push(` ${a[i]}`);
+    else {
+      if (a[i] !== undefined) out.push(`-${a[i]}`);
+      if (b[i] !== undefined) out.push(`+${b[i]}`);
+    }
+  }
+  return out.join("\n") + "\n";
+}
+
 export const STUDIO_SAMPLES = {
   brokenModal:
     '<section class="fixed absolute z-50 bg-ink-primary gap-4"><button>Close</button></section>',
@@ -1665,6 +1724,12 @@ export const STUDIO_SAMPLES = {
     '<div class="relative bg-[#ffffff] p-4"><p class="text-[#aaaaaa] z-[9999]">Account settings</p><span class="layer-toast preview-overlay">Saved</span></div>',
   conflictingFlex:
     "<nav className={'flex block hover:flex hover:grid'}><span>Projects</span><span>Archive</span></nav>",
+  aiFormA11y:
+    '<form class="p-4"><button id="close-modal" type="button" tabindex="5" aria-expanded="yes"></button><label for="email">Email</label><input id="email" type="email" aria-describedby="missing-help" /></form>',
+  mobileTapOverflow:
+    '<div class="p-4"><button id="tiny-close" type="button" style="width:24px;height:24px;padding:0">×</button><div style="width:900px;padding:8px;border:1px solid #ccc">Wide uncontained pricing comparison grid</div></div>',
+  darkCardContrast:
+    '<div class="bg-gray-800 p-4 rounded-lg"><p id="hint" class="text-gray-500">Inherited dark surface contrast check</p></div>',
   palette: [
     { name: "Forest", hex: "#185044" },
     { name: "Cobalt", hex: "#1d4ed8" },
