@@ -1,5 +1,5 @@
 import { safeTokenKey } from "../src/token-keys.ts";
-import { alphaComposite, contrastRatio, parseCssColor } from "../src/color.ts";
+import { alphaComposite, contrastRatio, parseCssColor, relativeLuminance, rgbaToOklch } from "../src/color.ts";
 import {
   generateAccessiblePalette,
   rgbaToHex,
@@ -1254,6 +1254,72 @@ function isInsideImplicitLabel(source: string, tagStart: number): boolean {
 }
 
 const INTERACTIVE_TAGS = new Set(["button", "a", "input"]);
+const CONTRAST_TAGS = new Set([
+  "p", "span", "a", "button", "label", "small", "strong", "em", "li", "div", "td", "th",
+  "h1", "h2", "h3", "h4", "h5", "h6",
+]);
+
+export interface ContrastPairAnalysis {
+  readonly ok: true;
+  readonly fgHex: string;
+  readonly bgHex: string;
+  readonly ratio: number;
+  readonly lc: number;
+  readonly aa: boolean;
+  readonly aaa: boolean;
+  readonly solvedHex: string;
+  readonly solvedRatio: number;
+}
+
+/** Measure any foreground/background pair (WCAG 2.1 + APCA Lc) and solve the closest OKLCH AA foreground. */
+export function solvePairContrastHex(
+  fgColor: string,
+  bgColor: string,
+  targetRatio = 4.5,
+): ContrastPairAnalysis | { readonly ok: false; readonly error: string } {
+  try {
+    if (!Number.isFinite(targetRatio) || targetRatio < 1 || targetRatio > 21) {
+      return { ok: false, error: "targetRatio must be between 1 and 21." };
+    }
+    const rawBg = alphaComposite(parseCssColor(bgColor).rgba, parseCssColor("#ffffff").rgba);
+    const rawFg = alphaComposite(parseCssColor(fgColor).rgba, rawBg);
+    const fgHex = rgbaToHex(rawFg);
+    const bgHex = rgbaToHex(rawBg);
+    // Measure WCAG contrast on the exact quantized 8-bit hex pair and never round up to pass.
+    const qFg = parseCssColor(fgHex).rgba;
+    const qBg = parseCssColor(bgHex).rgba;
+    const rawRatio = contrastRatio(qFg, qBg);
+    const ratio = Math.floor(rawRatio * 100) / 100;
+    const lc = apcaLc(fgHex, bgHex);
+    let solvedHex = fgHex;
+    let solvedRatio = ratio;
+    if (rawRatio < targetRatio) {
+      const [l, c, h] = rgbaToOklch(qFg);
+      const preferred: "darker" | "lighter" = relativeLuminance(qBg) > 0.179 ? "darker" : "lighter";
+      const alt: "darker" | "lighter" = preferred === "darker" ? "lighter" : "darker";
+      let solved = solveOklchForContrast(h, c, qBg, targetRatio, preferred, l);
+      if (solved.ratio < targetRatio) {
+        const fallback = solveOklchForContrast(h, c, qBg, targetRatio, alt, l);
+        if (fallback.ratio > solved.ratio) solved = fallback;
+      }
+      solvedHex = solved.hex;
+      solvedRatio = Math.floor(solved.ratio * 100) / 100;
+    }
+    return {
+      ok: true,
+      fgHex,
+      bgHex,
+      ratio,
+      lc,
+      aa: rawRatio >= 4.5,
+      aaa: rawRatio >= 7,
+      solvedHex,
+      solvedRatio,
+    };
+  } catch (e) {
+    return failure(e);
+  }
+}
 
 /** Combine static autofixSnippet with deterministic real-browser live violation repairs. */
 export function autofixWithLiveViolations(
@@ -1376,6 +1442,173 @@ export function autofixWithLiveViolations(
       if (!label) return null;
       liveFixes++;
       return `<${tag} aria-label="${label}"${attrs}${selfClose}>`;
+    });
+  }
+
+  if (codes.has("COMPUTED_CONTRAST_FAIL")) {
+    const idTargets = new Set<string>();
+    const unscopedTags = new Set<string>();
+    for (const v of liveViolations) {
+      if (v.code !== "COMPUTED_CONTRAST_FAIL") continue;
+      const tail = v.selector.trim().split(/[\s>+~]+/).filter(Boolean).pop() ?? "";
+      const idMatch = /#([a-zA-Z_][\w-]*)(?=[.:[]|$)/.exec(tail);
+      if (idMatch?.[1]) {
+        idTargets.add(idMatch[1]);
+      } else {
+        const tagMatch = /^([a-z][a-z0-9-]*)(?=[.:[#]|$)/i.exec(tail);
+        if (tagMatch?.[1]) unscopedTags.add(tagMatch[1].toLowerCase());
+      }
+    }
+    const whiteRgba = parseCssColor("#ffffff").rgba;
+    const lowNeutralTok = /^text-(?:gray|slate|zinc|neutral|stone)-(?:50|100|200|300|400|500)(?:\/\d+)?$/i;
+    const darkBgTok = /^bg-(?:black|(?:gray|slate|zinc|neutral|stone)-(?:700|800|900|950)|surface-accent|ink-primary)$/i;
+    const lightBgTok = /^bg-(?:white|(?:gray|slate|zinc|neutral|stone)-(?:50|100|200)|surface-canvas|surface-card)$/i;
+    const classifySurfaceTokens = (tokens: readonly string[]): "dark" | "light" | null => {
+      let surface: "dark" | "light" | null = null;
+      for (const tok of tokens) {
+        if (tok.startsWith("dark:")) continue;
+        if (darkBgTok.test(tok)) { surface = "dark"; continue; }
+        if (lightBgTok.test(tok)) { surface = "light"; continue; }
+        const arbBg = /^bg-\[(#[0-9a-f]{3,8})\]$/i.exec(tok);
+        if (arbBg?.[1]) {
+          try {
+            surface = relativeLuminance(parseCssColor(arbBg[1]).rgba) < 0.2 ? "dark" : "light";
+          } catch {
+            // ignore
+          }
+        }
+      }
+      return surface;
+    };
+    const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+    /** Walk open ancestor tags before `tagStart` to infer inherited dark/light background surface. */
+    const inheritedSurfaceAt = (source: string, tagStart: number): "dark" | "light" => {
+      const stack: { tag: string; surface: "dark" | "light" | null }[] = [];
+      const prefix = source.slice(0, tagStart);
+      let p = 0;
+      while (p < prefix.length) {
+        const lt = prefix.indexOf("<", p);
+        if (lt < 0) break;
+        if (prefix.startsWith("</", lt)) {
+          const closeMatch = /^<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>/.exec(prefix.slice(lt));
+          if (closeMatch) {
+            const closeTag = closeMatch[1]!.toLowerCase();
+            for (let k = stack.length - 1; k >= 0; k--) {
+              if (stack[k]!.tag === closeTag) {
+                stack.splice(k);
+                break;
+              }
+            }
+            p = lt + closeMatch[0].length;
+            continue;
+          }
+        }
+        const openMatch = /^<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])/.exec(prefix.slice(lt));
+        if (!openMatch) { p = lt + 1; continue; }
+        let q = lt + openMatch[0].length;
+        let quote: string | null = null;
+        let braceDepth = 0;
+        while (q < prefix.length) {
+          const ch = prefix[q]!;
+          if (quote) {
+            if (ch === "\\" && q + 1 < prefix.length) { q += 2; continue; }
+            if (ch === quote) quote = null;
+          } else if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+          else if (ch === "{") braceDepth++;
+          else if (ch === "}" && braceDepth > 0) braceDepth--;
+          else if (ch === ">" && braceDepth === 0) break;
+          q++;
+        }
+        if (q >= prefix.length) break;
+        const inner = prefix.slice(lt + openMatch[0].length, q);
+        const isSelfClose = inner.trimEnd().endsWith("/") || VOID_TAGS.has(openMatch[1]!.toLowerCase());
+        if (!isSelfClose) {
+          const parsed = scanTopLevelAttrs(inner);
+          const cls = findTopLevelAttr(parsed, "classname") ?? findTopLevelAttr(parsed, "class");
+          const toks = cls && !cls.isDynamic && cls.value ? cls.value.split(/\s+/).filter(Boolean) : [];
+          stack.push({ tag: openMatch[1]!.toLowerCase(), surface: classifySurfaceTokens(toks) });
+        }
+        p = q + 1;
+      }
+      for (let k = stack.length - 1; k >= 0; k--) {
+        if (stack[k]!.surface) return stack[k]!.surface!;
+      }
+      return "light";
+    };
+
+    const sourceSnapshot = next;
+    // Count occurrences of each tag so unscoped selectors only edit when that tag is unique in the snippet.
+    const tagOccurrences = new Map<string, number>();
+    rewriteOpeningTags(sourceSnapshot, CONTRAST_TAGS, (tag) => {
+      const lower = tag.toLowerCase();
+      tagOccurrences.set(lower, (tagOccurrences.get(lower) ?? 0) + 1);
+      return null;
+    });
+
+    const isLowContrastTextToken = (tok: string, effectiveSurface: "dark" | "light"): boolean => {
+      if (tok.startsWith("dark:")) return false;
+      if (effectiveSurface === "dark") {
+        // On a dark surface, dark/mid gray or dark hex text fails contrast.
+        if (/^text-(?:black|(?:gray|slate|zinc|neutral|stone)-(?:500|600|700|800|900|950)|ink-primary)(?:\/\d+)?$/i.test(tok)) {
+          return true;
+        }
+        const arb = /^text-\[(#[0-9a-f]{3,8})\]$/i.exec(tok);
+        if (arb?.[1]) {
+          try {
+            return relativeLuminance(parseCssColor(arb[1]).rgba) < 0.25;
+          } catch {
+            return false;
+          }
+        }
+        return false;
+      }
+      if (lowNeutralTok.test(tok)) return true;
+      const arb = /^text-\[(#[0-9a-f]{3,8})\]$/i.exec(tok);
+      if (arb?.[1]) {
+        try {
+          return contrastRatio(parseCssColor(arb[1]).rgba, whiteRgba) < 4.5;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    };
+
+    next = rewriteOpeningTags(next, CONTRAST_TAGS, (tag, attrs, selfClose, tagStart) => {
+      const parsedAttrs = scanTopLevelAttrs(attrs);
+      const lowerTag = tag.toLowerCase();
+      const idVal = findTopLevelAttr(parsedAttrs, "id")?.value;
+      const matchedById = Boolean(idVal && idTargets.has(idVal));
+      const matchedUniqueTag = !matchedById && unscopedTags.has(lowerTag) && tagOccurrences.get(lowerTag) === 1;
+      if (!matchedById && !matchedUniqueTag) return null;
+      const clsAttr = findTopLevelAttr(parsedAttrs, "classname") ?? findTopLevelAttr(parsedAttrs, "class");
+      if (!clsAttr || clsAttr.isDynamic || clsAttr.value === null) return null;
+      const tokens = clsAttr.value.split(/\s+/).filter(Boolean);
+      const ownSurface = classifySurfaceTokens(tokens);
+      const effectiveSurface = ownSurface ?? inheritedSurfaceAt(sourceSnapshot, tagStart);
+      if (!tokens.some((tok) => isLowContrastTextToken(tok, effectiveSurface))) return null;
+      const replacementTok = effectiveSurface === "dark" ? "text-white" : "text-ink-primary";
+      let replaced = false;
+      const nextTokens: string[] = [];
+      for (const tok of tokens) {
+        if (isLowContrastTextToken(tok, effectiveSurface)) {
+          if (!replaced && !tokens.includes(replacementTok)) {
+            nextTokens.push(replacementTok);
+            replaced = true;
+          }
+          continue;
+        }
+        nextTokens.push(tok);
+      }
+      const nextVal = nextTokens.join(" ");
+      if (nextVal === clsAttr.value) return null;
+      liveFixes++;
+      const q = clsAttr.quote ?? '"';
+      const updatedAttrs =
+        attrs.slice(0, clsAttr.start) +
+        `${clsAttr.name}=${q}${nextVal}${q}` +
+        attrs.slice(clsAttr.end);
+      return `<${tag}${updatedAttrs}${selfClose}>`;
     });
   }
 

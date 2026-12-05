@@ -11,6 +11,7 @@ import {
   encodeShareState,
   generateStudioPalette,
   simulateCvdHex,
+  solvePairContrastHex,
   STUDIO_SAMPLES as samples,
   type CvdMode,
   type StudioDiagnostic,
@@ -142,11 +143,38 @@ document.addEventListener("DOMContentLoaded", () => {
           previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme, highlightedSelector);
           renderLiveReport(liveViolations);
         };
+        const cardActions = el("div", "", "tool-row");
+        cardActions.append(hiBtn);
+        if (
+          v.code === "POSITIVE_TABINDEX" ||
+          v.code === "INVALID_ARIA_STATE" ||
+          v.code === "TAP_TARGET_TOO_SMALL" ||
+          v.code === "MISSING_ACCESSIBLE_NAME" ||
+          v.code === "COMPUTED_CONTRAST_FAIL"
+        ) {
+          const fixOneBtn = el(
+            "button",
+            t("Fix this", "これを修正"),
+            "k-button k-button--variant-primary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+          );
+          fixOneBtn.type = "button";
+          fixOneBtn.dataset.fixCode = v.code;
+          fixOneBtn.onclick = () => {
+            const before = snippet.value;
+            const res = autofixWithLiveViolations(before, [v]);
+            if (res.code === before) return;
+            undoStack.push(before);
+            undoBtn.hidden = false;
+            snippet.value = res.code;
+            check();
+          };
+          cardActions.append(fixOneBtn);
+        }
         item.append(
           meta,
           el("strong", `${v.measured} (${t("expected", "基準")}: ${v.threshold})`),
           el("p", v.fix),
-          hiBtn,
+          cardActions,
         );
         return item;
       }),
@@ -431,6 +459,7 @@ document.addEventListener("DOMContentLoaded", () => {
       cvdMode = mode;
       for (const [m, b] of cvdBtns) b.setAttribute("aria-pressed", String(m === mode));
       palette();
+      updateContrastLab();
     };
     cvdBtns.set(mode, btn);
     cvdControls.append(btn);
@@ -546,6 +575,108 @@ document.addEventListener("DOMContentLoaded", () => {
     hex.value = color.value;
     palette();
   };
+
+  // Interactive OKLCH Contrast Pair Solver inside Palette Studio (starts AA-passing; includes failing-pair demo button)
+  const contrastLab = byId("contrast-lab");
+  let pairFg = "#185044";
+  let pairBg = "#ffffff";
+  const fgColorInput = document.createElement("input");
+  fgColorInput.type = "color";
+  fgColorInput.id = "pair-fg-color";
+  fgColorInput.className = "k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger";
+  fgColorInput.value = pairFg;
+  const fgHexInput = document.createElement("input");
+  fgHexInput.id = "pair-fg-hex";
+  fgHexInput.className = fgColorInput.className;
+  fgHexInput.size = 9;
+  fgHexInput.maxLength = 7;
+  fgHexInput.value = pairFg;
+  const bgColorInput = document.createElement("input");
+  bgColorInput.type = "color";
+  bgColorInput.id = "pair-bg-color";
+  bgColorInput.className = fgColorInput.className;
+  bgColorInput.value = pairBg;
+  const bgHexInput = document.createElement("input");
+  bgHexInput.id = "pair-bg-hex";
+  bgHexInput.className = fgColorInput.className;
+  bgHexInput.size = 9;
+  bgHexInput.maxLength = 7;
+  bgHexInput.value = pairBg;
+  const pairSample = el("p", t("Sample UI copy on custom surface", "任意配色のコントラスト実測サンプル"), "palette-card");
+  const pairStatus = el("output", "", "k-badge");
+  pairStatus.id = "pair-status";
+  pairStatus.setAttribute("aria-live", "polite");
+  const failSampleBtn = el(
+    "button",
+    t("Try failing pair", "不合格の例を試す"),
+    "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+  );
+  failSampleBtn.type = "button";
+  failSampleBtn.id = "pair-fail-sample";
+  const solveBtn = el(
+    "button",
+    t("Auto-Fix to AA (OKLCH)", "OKLCH で AA 自動補正"),
+    "k-button k-button--variant-primary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+  );
+  solveBtn.type = "button";
+  solveBtn.id = "pair-autofix";
+  const fgLabel = el("label", t("Text", "文字色"));
+  fgLabel.setAttribute("for", fgHexInput.id);
+  const bgLabel = el("label", t("Background", "背景色"));
+  bgLabel.setAttribute("for", bgHexInput.id);
+  const fgColorLabel = el("label", t("Text picker", "文字色選択"));
+  fgColorLabel.setAttribute("for", fgColorInput.id);
+  const bgColorLabel = el("label", t("Background picker", "背景色選択"));
+  bgColorLabel.setAttribute("for", bgColorInput.id);
+  const pairControls = el("div", "", "tool-row");
+  pairControls.append(fgColorLabel, fgColorInput, fgLabel, fgHexInput, bgColorLabel, bgColorInput, bgLabel, bgHexInput, failSampleBtn, solveBtn);
+  contrastLab.append(
+    el("h3", t("OKLCH Contrast Pair Solver", "OKLCH コントラスト自動補正")),
+    pairControls,
+    pairStatus,
+    pairSample,
+  );
+  let lastSolvedHex = pairFg;
+  function updateContrastLab() {
+    const res = solvePairContrastHex(fgHexInput.value, bgHexInput.value, 4.5);
+    if (!res.ok) {
+      pairStatus.className = "k-badge k-badge--tone-danger";
+      pairStatus.textContent = t("Enter valid hex colors.", "有効な色コードを入力してください。");
+      solveBtn.disabled = true;
+      return;
+    }
+    fgColorInput.value = res.fgHex;
+    bgColorInput.value = res.bgHex;
+    lastSolvedHex = res.solvedHex;
+    const simFg = simulateCvdHex(res.fgHex, cvdMode);
+    const simBg = simulateCvdHex(res.bgHex, cvdMode);
+    pairSample.style.color = simFg;
+    pairSample.style.backgroundColor = simBg;
+    pairStatus.className = "k-badge k-badge--tone-" + (res.aa ? "success" : "danger");
+    pairStatus.textContent = res.aa
+      ? `${res.aaa ? "AAA ✓" : "AA ✓"} · ${res.ratio}:1 · Lc ${res.lc}`
+      : `FAIL × · ${res.ratio}:1 · Lc ${res.lc} → ${res.solvedHex} (${res.solvedRatio}:1)`;
+    solveBtn.disabled = res.aa;
+  }
+  failSampleBtn.onclick = () => {
+    fgHexInput.value = "#8e9a96";
+    bgHexInput.value = "#ffffff";
+    updateContrastLab();
+  };
+  fgHexInput.oninput = bgHexInput.oninput = updateContrastLab;
+  fgColorInput.oninput = () => {
+    fgHexInput.value = fgColorInput.value;
+    updateContrastLab();
+  };
+  bgColorInput.oninput = () => {
+    bgHexInput.value = bgColorInput.value;
+    updateContrastLab();
+  };
+  solveBtn.onclick = () => {
+    fgHexInput.value = lastSolvedHex;
+    updateContrastLab();
+  };
+  updateContrastLab();
 
   const shareConvert = byId<HTMLButtonElement>("share-convert");
   bindCopy(shareConvert, () => {

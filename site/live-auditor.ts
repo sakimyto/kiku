@@ -27,6 +27,10 @@ const fixes = {
     "Avoid nesting interactive controls inside another interactive control; make them siblings.",
   INVALID_ARIA_STATE:
     "Use valid WAI-ARIA 1.2 state token values (for example \"true\" or \"false\" instead of \"yes\" or \"1\").",
+  POSITIVE_TABINDEX:
+    "Replace positive tabindex values with 0 or DOM order so keyboard navigation stays predictable.",
+  DUPLICATE_ID:
+    "Ensure every id attribute is unique within the same DOM root so labels and ARIA references resolve reliably.",
 };
 const ariaBool = new Set(["true", "false"]);
 const ariaBoolUndef = new Set(["true", "false", "undefined"]);
@@ -191,6 +195,7 @@ function measure(doc: Document) {
   }
 
   const rootIdCounts = new WeakMap<Document | ShadowRoot, Map<string, number>>();
+  const seenDuplicateIds = new WeakMap<Document | ShadowRoot, Set<string>>();
   function idCountsFor(root: Document | ShadowRoot) {
     let counts = rootIdCounts.get(root);
     if (!counts) {
@@ -387,6 +392,24 @@ function measure(doc: Document) {
     }
     if (s.position !== "static" && Number(s.zIndex) >= 999)
       flag("RAW_ZINDEX_ARMS_RACE", s.zIndex, "< 999");
+    if (el.hasAttribute("tabindex") && (el as HTMLElement).tabIndex > 0) {
+      const rawTab = el.getAttribute("tabindex")?.trim() ?? String((el as HTMLElement).tabIndex);
+      flag("POSITIVE_TABINDEX", `tabindex="${rawTab}"`, "tabindex <= 0");
+    }
+    const elId = el.getAttribute("id");
+    if (elId && (counts.get(elId) ?? 0) > 1) {
+      const root = rootFor(el);
+      let seen = seenDuplicateIds.get(root);
+      if (!seen) {
+        seen = new Set<string>();
+        seenDuplicateIds.set(root, seen);
+      }
+      if (seen.has(elId)) {
+        flag("DUPLICATE_ID", `id="${elId}" (${counts.get(elId)} occurrences)`, "Unique id per root");
+      } else {
+        seen.add(elId);
+      }
+    }
   }
   return { report, targets };
 }
@@ -409,22 +432,30 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
   const shadow = host.attachShadow({ mode: "open" });
   shadow.innerHTML = `<style>
   *{box-sizing:border-box}.card{pointer-events:auto;position:absolute;top:var(--kiku-live-hud-top,12px);bottom:var(--kiku-live-hud-bottom,auto);right:12px;width:min(370px,calc(100vw - 24px));max-height:var(--kiku-live-hud-height,calc(100vh - 24px));overflow:auto;background:#fff;color:#172220;border:1px solid #ccd4d1;border-radius:14px;box-shadow:0 8px 36px #14201e33;padding:16px;font:14px/1.4 system-ui,sans-serif}
-  header,footer{display:flex;align-items:center;gap:6px;flex-wrap:wrap}header strong{font-size:18px;margin-right:auto}button{min-width:var(--ds-support-target,44px);min-height:var(--ds-support-target,44px);font:inherit;color:inherit;background:#f5f7f6;border:1px solid #ccd4d1;border-radius:6px;padding:5px 8px;cursor:pointer}button:hover,button:focus-visible{background:#e3efea}.status{padding:2px 8px;border-radius:20px;font-weight:700;background:#e2f5e9;color:#14522e}.fail{background:#fbe9e6;color:#842719}ol{list-style:none;padding:0;max-height:var(--kiku-live-findings-height,34vh);overflow:auto}li button{width:100%;text-align:left;margin-bottom:3px;overflow-wrap:anywhere}small{display:block}.rings{pointer-events:none;position:absolute;inset:0;overflow:hidden}.ring{position:absolute;box-sizing:border-box;border:2px solid #b33426;color:white;font:bold 12px system-ui}.ring span{background:#8d281d;padding:0 3px}.active{border:4px solid #0059be}.active span{background:#0059be}
-  </style><div class="rings"></div><section class="card" aria-label="kiku live auditor"><header><strong>kiku Live Auditor</strong><span class="status"></span><button data-do="close" aria-label="Close (Esc)">×</button></header><p aria-live="polite"></p><ol></ol><footer><button data-do="prompt">Copy AI Fix Prompt</button><button data-do="json">Copy JSON</button><button data-do="scan">Re-scan</button><button data-do="rings" aria-pressed="true">Rings on</button></footer></section>`;
+  header,footer,.filters{display:flex;align-items:center;gap:6px;flex-wrap:wrap}header strong{font-size:18px;margin-right:auto}button{min-width:var(--ds-support-target,44px);min-height:var(--ds-support-target,44px);font:inherit;color:inherit;background:#f5f7f6;border:1px solid #ccd4d1;border-radius:6px;padding:5px 8px;cursor:pointer}button:hover,button:focus-visible{background:#e3efea}button[aria-pressed="true"]{background:#185044;color:#fff;border-color:#185044}button[aria-pressed="true"]:hover,button[aria-pressed="true"]:focus-visible{background:#123d34;color:#fff}.filters{margin:8px 0}.filters button{min-height:32px;min-width:auto;padding:2px 8px;font-size:12px}.status{padding:2px 8px;border-radius:20px;font-weight:700;background:#e2f5e9;color:#14522e}.fail{background:#fbe9e6;color:#842719}ol{list-style:none;padding:0;max-height:var(--kiku-live-findings-height,34vh);overflow:auto}li button{width:100%;text-align:left;margin-bottom:3px;overflow-wrap:anywhere}small{display:block}.rings{pointer-events:none;position:absolute;inset:0;overflow:hidden}.ring{position:absolute;box-sizing:border-box;border:2px solid #b33426;color:white;font:bold 12px system-ui}.ring span{background:#8d281d;padding:0 3px}.active{border:4px solid #0059be}.active span{background:#0059be}
+  </style><div class="rings"></div><section class="card" aria-label="kiku live auditor"><header><strong>kiku Live Auditor</strong><span class="status"></span><button data-do="close" aria-label="Close (Esc)">×</button></header><p aria-live="polite"></p><div class="filters" role="group" aria-label="Filter by violation code"></div><ol></ol><footer><button data-do="prompt">Copy AI Fix Prompt</button><button data-do="md">Copy Markdown</button><button data-do="json">Copy JSON</button><button data-do="scan">Re-scan</button><button data-do="rings" aria-pressed="true">Rings on</button></footer></section>`;
   doc.documentElement.append(host);
   const rings = shadow.querySelector(".rings")!,
+    filtersEl = shadow.querySelector(".filters")!,
     list = shadow.querySelector("ol")!,
     status = shadow.querySelector(".status")!,
     note = shadow.querySelector("p")!;
   const listeners = new AbortController();
   let show = true,
     selected = -1,
+    activeFilter = "all",
     frame = 0;
+  function visibleEntries() {
+    return audit.report.violations
+      .map((v, i) => ({ v, i, el: audit.targets[i] }))
+      .filter(({ v }) => activeFilter === "all" || v.code === activeFilter);
+  }
   function draw() {
     frame = 0;
     rings.replaceChildren();
     if (!show) return;
-    audit.targets.forEach((el, i) => {
+    visibleEntries().forEach(({ el, i }) => {
+      if (!el) return;
       const r = el.getBoundingClientRect();
       if (
         !r.width ||
@@ -447,14 +478,9 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
   function schedule() {
     if (!frame) frame = win!.requestAnimationFrame(draw);
   }
-  function render() {
-    selected = -1;
-    const { violations, elementsChecked } = audit.report;
-    status.textContent = violations.length ? "Fail" : "Pass";
-    status.classList.toggle("fail", !!violations.length);
-    note.textContent = `${violations.length} findings · ${elementsChecked} elements checked`;
+  function renderList() {
     list.replaceChildren();
-    violations.forEach((v, i) => {
+    visibleEntries().forEach(({ v, i }) => {
       const item = doc.createElement("li"),
         btn = doc.createElement("button"),
         sub = doc.createElement("small");
@@ -467,6 +493,31 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
     });
     schedule();
   }
+  function render() {
+    selected = -1;
+    const { violations, elementsChecked, counts } = audit.report;
+    if (activeFilter !== "all" && !violations.some((v) => v.code === activeFilter)) activeFilter = "all";
+    const score = Math.max(0, 100 - violations.length * 12);
+    const grade = score === 100 ? "A+" : score >= 90 ? "A" : score >= 80 ? "B" : score >= 65 ? "C" : score >= 45 ? "D" : "F";
+    status.textContent = `${violations.length ? "Fail" : "Pass"} · ${score}/100 (${grade})`;
+    status.classList.toggle("fail", !!violations.length);
+    note.textContent = `${violations.length} findings · ${elementsChecked} elements checked`;
+    filtersEl.replaceChildren();
+    const codes = Object.keys(counts) as Code[];
+    if (codes.length > 1) {
+      const addChip = (code: string, label: string) => {
+        const b = doc.createElement("button");
+        b.type = "button";
+        b.dataset.filter = code;
+        b.setAttribute("aria-pressed", String(activeFilter === code));
+        b.textContent = label;
+        filtersEl.append(b);
+      };
+      addChip("all", `All (${violations.length})`);
+      for (const code of codes) addChip(code, `${code} (${counts[code]})`);
+    }
+    renderList();
+  }
   function close() {
     listeners.abort();
     win!.cancelAnimationFrame(frame);
@@ -478,6 +529,15 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
     async (e) => {
       const btn = (e.target as Element).closest("button");
       if (!btn) return;
+      if (btn.dataset.filter !== undefined) {
+        activeFilter = btn.dataset.filter;
+        for (const chip of filtersEl.querySelectorAll("button")) {
+          chip.setAttribute("aria-pressed", String((chip as HTMLButtonElement).dataset.filter === activeFilter));
+        }
+        selected = -1;
+        renderList();
+        return;
+      }
       if (btn.dataset.index !== undefined) {
         selected = Number(btn.dataset.index);
         audit.targets[selected]?.scrollIntoView({
@@ -510,13 +570,30 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
           const content =
             btn.dataset.do === "json"
               ? JSON.stringify(audit.report, null, 2)
-              : [
-                  "Fix these measured accessibility findings and verify at the same viewport.",
-                  ...audit.report.violations.map(
-                    (v) =>
-                      `${v.selector} · ${v.code}: ${v.measured} (expected ${v.threshold}). ${v.fix}`,
-                  ),
-                ].join("\n");
+              : btn.dataset.do === "md"
+                ? (() => {
+                    const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+                    return [
+                      `# kiku Live Audit (${esc(doc.location?.href ?? "page")})`,
+                      "",
+                      `- **Status**: ${esc(status.textContent ?? "")}`,
+                      `- **Checked**: ${audit.report.elementsChecked} elements · **Findings**: ${audit.report.violations.length}`,
+                      "",
+                      "| # | Code | Selector | Measured | Expected |",
+                      "| --- | --- | --- | --- | --- |",
+                      ...audit.report.violations.map(
+                        (v, idx) =>
+                          `| ${idx + 1} | \`${esc(v.code)}\` | \`${esc(v.selector)}\` | ${esc(v.measured)} | ${esc(v.threshold)} |`,
+                      ),
+                    ].join("\n");
+                  })()
+                : [
+                    "Fix these measured accessibility findings and verify at the same viewport.",
+                    ...audit.report.violations.map(
+                      (v) =>
+                        `${v.selector} · ${v.code}: ${v.measured} (expected ${v.threshold}). ${v.fix}`,
+                    ),
+                  ].join("\n");
           try {
             await win.navigator.clipboard.writeText(content);
             note.textContent = "Copied";
