@@ -4,6 +4,7 @@ import {
   apcaLc,
   autofixWithLiveViolations,
   buildAiFixPrompt,
+  buildHealthBadgeSvg,
   buildStudioAuditMarkdown,
   buildUnifiedSnippetDiff,
   computeStudioHealthScore,
@@ -19,7 +20,7 @@ import {
 } from "./studio-engine.ts";
 import { mountKikuLiveAuditor, type LiveViolation } from "./live-auditor.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
-import { snippetAuditPreview, snippetPreview } from "./studio-preview.ts";
+import { paletteMiniAppPreview, snippetAuditPreview, snippetPreview } from "./studio-preview.ts";
 import { bindCopy, byId, codeBlock, control, el, fileActions, lang, t } from "./service-ui.ts";
 
 const fileInfo = {
@@ -73,6 +74,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const auditFrame = byId<HTMLIFrameElement>("studio-audit-frame");
   const previewMobileBtn = byId<HTMLButtonElement>("preview-mobile");
   const previewDarkBtn = byId<HTMLButtonElement>("preview-dark");
+  const previewXrayBtn = byId<HTMLButtonElement>("preview-xray");
+  const copyBadgeBtn = byId<HTMLButtonElement>("copy-badge");
   const liveStatus = byId("live-analysis");
   const healthBadge = byId("studio-health");
   const liveFindingsEl = byId("live-findings");
@@ -84,6 +87,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let lastDiagnostics: StudioDiagnostic[] = [];
   let previewTheme: "light" | "dark" = "light";
   let previewMobile = false;
+  let previewXray = false;
   let auditSeq = 0;
   let activeAuditId = "";
   let liveViolations: LiveViolation[] = [];
@@ -143,7 +147,7 @@ document.addEventListener("DOMContentLoaded", () => {
             highlightedKey = key;
             highlightedSelector = v.selector;
           }
-          previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme, highlightedSelector);
+          previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme, highlightedSelector, previewXray);
           renderLiveReport(liveViolations);
         };
         const cardActions = el("div", "", "tool-row");
@@ -227,7 +231,7 @@ document.addEventListener("DOMContentLoaded", () => {
     previewFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
     auditFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
     syncAuditDimensions();
-    previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme, highlightedSelector);
+    previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme, highlightedSelector, previewXray);
     activeAuditId = `a${++auditSeq}-${Date.now().toString(36)}`;
     auditFrame.srcdoc = snippetAuditPreview(snippet.value, previewTheme, auditorUrl, activeAuditId);
   }
@@ -264,6 +268,16 @@ document.addEventListener("DOMContentLoaded", () => {
     previewDarkBtn.setAttribute("aria-pressed", String(previewTheme === "dark"));
     runLivePreviewAndAudit();
   };
+  previewXrayBtn.onclick = () => {
+    previewXray = !previewXray;
+    previewXrayBtn.setAttribute("aria-pressed", String(previewXray));
+    previewFrame.dataset.xray = String(previewXray);
+    const activeCode = peekingBefore ? (undoStack[undoStack.length - 1] ?? snippet.value) : snippet.value;
+    previewFrame.srcdoc = snippetPreview(activeCode, previewTheme, peekingBefore ? "" : highlightedSelector, previewXray);
+  };
+  bindCopy(copyBadgeBtn, () =>
+    buildHealthBadgeSvg(computeStudioHealthScore(errorCount, warningCount, liveViolations.length)),
+  );
 
   function check() {
     highlightedSelector = "";
@@ -450,7 +464,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (before === undefined) return;
     peekingBefore = !peekingBefore;
     peekBeforeBtn.setAttribute("aria-pressed", String(peekingBefore));
-    previewFrame.srcdoc = snippetPreview(peekingBefore ? before : snippet.value, previewTheme, peekingBefore ? "" : highlightedSelector);
+    previewFrame.srcdoc = snippetPreview(peekingBefore ? before : snippet.value, previewTheme, peekingBefore ? "" : highlightedSelector, previewXray);
   };
   exportReportBtn.onclick = () => {
     const md = buildStudioAuditMarkdown({
@@ -507,6 +521,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   let cvdMode: CvdMode = "none";
+  let liveAppTheme: "light" | "dark" = "light";
   const cvdControls = byId("cvd-controls");
   const cvdModes: readonly (readonly [CvdMode, string, string])[] = [
     ["none", "Normal", "通常視"],
@@ -538,8 +553,10 @@ document.addEventListener("DOMContentLoaded", () => {
   function palette() {
     const p = generateStudioPalette(hex.value);
     const preview = byId("palette-preview"),
+      liveApp = byId("palette-live-app"),
       matrix = byId("palette-matrix");
     preview.replaceChildren();
+    liveApp.replaceChildren();
     matrix.replaceChildren();
     sharePalette.disabled = !p.ok;
     copyPaletteCss.disabled = !p.ok;
@@ -610,6 +627,45 @@ document.addEventListener("DOMContentLoaded", () => {
       block.append(pair("h3", theme === "light" ? t("Light", "ライト") : t("Dark", "ダーク"), "canvas", "primary"), card);
       preview.append(block);
     }
+    const appHead = el("div", "", "card-head");
+    const appToggle = el(
+      "button",
+      liveAppTheme === "dark" ? t("Switch to Light app", "ライトアプリへ切替") : t("Switch to Dark app", "ダークアプリへ切替"),
+      "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+    );
+    appToggle.type = "button";
+    appToggle.id = "palette-app-theme";
+    appToggle.setAttribute("aria-pressed", String(liveAppTheme === "dark"));
+    const appFrame = document.createElement("iframe");
+    appFrame.id = "palette-app-frame";
+    appFrame.className = "palette-app-frame";
+    appFrame.setAttribute("sandbox", "");
+    appFrame.title = t("Live mini-app with brand palette", "生成配色を適用したアプリプレビュー");
+    const renderMiniApp = () => {
+      appFrame.dataset.theme = liveAppTheme;
+      appFrame.srcdoc = paletteMiniAppPreview(
+        {
+          canvas: sim(p.surfaces.canvas![liveAppTheme]!),
+          card: sim(p.surfaces.card![liveAppTheme]!),
+          accent: sim(p.surfaces.accent![liveAppTheme]!),
+          inkPrimary: sim(p.inks.primary![liveAppTheme]!),
+          inkSecondary: sim(p.inks.secondary![liveAppTheme]!),
+          inkOnAccent: sim(p.inks["on-accent"]![liveAppTheme]!),
+          border: sim(p.borders.default![liveAppTheme]!),
+        },
+        lang,
+      );
+    };
+    appToggle.onclick = () => {
+      liveAppTheme = liveAppTheme === "dark" ? "light" : "dark";
+      appToggle.setAttribute("aria-pressed", String(liveAppTheme === "dark"));
+      appToggle.textContent =
+        liveAppTheme === "dark" ? t("Switch to Light app", "ライトアプリへ切替") : t("Switch to Dark app", "ダークアプリへ切替");
+      renderMiniApp();
+    };
+    renderMiniApp();
+    appHead.append(el("h3", t("Live App Preview", "実アプリプレビュー")), appToggle);
+    liveApp.append(appHead, appFrame);
     const details = el("details"),
       table = el("table");
     details.append(el("summary", t("Contrast matrix (WCAG + APCA)", "コントラスト一覧（WCAG + APCA）")), table);

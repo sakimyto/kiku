@@ -1044,6 +1044,19 @@ export function computeStudioHealthScore(
   return { score: raw, grade, tone };
 }
 
+/** Generate a clean embeddable SVG shield badge for READMEs and PR descriptions. */
+export function buildHealthBadgeSvg(health: StudioHealthScore): string {
+  const fill = health.tone === "success" ? "#185044" : health.tone === "warning" ? "#9a6700" : "#b33426";
+  const rightText = `${health.score}/100 ${health.grade}`;
+  const leftW = 62;
+  const rightW = Math.max(76, rightText.length * 7 + 16);
+  const totalW = leftW + rightW;
+  const clipId = `kiku-r-${totalW}`;
+  const esc = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="20" role="img" aria-label="kiku UI: ${esc(rightText)}"><title>kiku UI: ${esc(rightText)}</title><clipPath id="${clipId}"><rect width="${totalW}" height="20" rx="3" fill="#fff"/></clipPath><g clip-path="url(#${clipId})"><rect width="${leftW}" height="20" fill="#1f2937"/><rect x="${leftW}" width="${rightW}" height="20" fill="${fill}"/></g><g fill="#fff" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11" font-weight="600"><text x="${leftW / 2}" y="14">kiku UI</text><text x="${leftW + rightW / 2}" y="14">${esc(rightText)}</text></g></svg>`;
+}
+
 export interface LiveViolationSummary {
   readonly code: string;
   readonly selector: string;

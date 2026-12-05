@@ -432,9 +432,9 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
   const shadow = host.attachShadow({ mode: "open" });
   shadow.innerHTML = `<style>
   *{box-sizing:border-box}.card{pointer-events:auto;position:absolute;top:var(--kiku-live-hud-top,12px);bottom:var(--kiku-live-hud-bottom,auto);right:12px;width:min(370px,calc(100vw - 24px));max-height:var(--kiku-live-hud-height,calc(100vh - 24px));overflow:auto;background:#fff;color:#172220;border:1px solid #ccd4d1;border-radius:14px;box-shadow:0 8px 36px #14201e33;padding:16px;font:14px/1.4 system-ui,sans-serif}
-  header,footer,.filters{display:flex;align-items:center;gap:6px;flex-wrap:wrap}header strong{font-size:18px;margin-right:auto}button{min-width:var(--ds-support-target,44px);min-height:var(--ds-support-target,44px);font:inherit;color:inherit;background:#f5f7f6;border:1px solid #ccd4d1;border-radius:6px;padding:5px 8px;cursor:pointer}button:hover,button:focus-visible{background:#e3efea}button[aria-pressed="true"]{background:#185044;color:#fff;border-color:#185044}button[aria-pressed="true"]:hover,button[aria-pressed="true"]:focus-visible{background:#123d34;color:#fff}.filters{margin:8px 0}.filters button{min-height:32px;min-width:auto;padding:2px 8px;font-size:12px}.status{padding:2px 8px;border-radius:20px;font-weight:700;background:#e2f5e9;color:#14522e}.fail{background:#fbe9e6;color:#842719}ol{list-style:none;padding:0;max-height:var(--kiku-live-findings-height,34vh);overflow:auto}li button{width:100%;text-align:left;margin-bottom:3px;overflow-wrap:anywhere}li button[aria-current="true"]{border-color:#0059be;box-shadow:inset 3px 0 0 #0059be}small{display:block}.hint{margin-top:3px;color:#3d524c}.rings{pointer-events:none;position:absolute;inset:0;overflow:hidden}.ring{position:absolute;box-sizing:border-box;border:2px solid #b33426;color:white;font:bold 12px system-ui}.ring span{background:#8d281d;padding:0 3px}.active{border:4px solid #0059be}.active span{background:#0059be}
+  header,footer,.filters{display:flex;align-items:center;gap:6px;flex-wrap:wrap}header strong{font-size:18px;margin-right:auto}button{min-width:var(--ds-support-target,44px);min-height:var(--ds-support-target,44px);font:inherit;color:inherit;background:#f5f7f6;border:1px solid #ccd4d1;border-radius:6px;padding:5px 8px;cursor:pointer}button:hover,button:focus-visible{background:#e3efea}button[aria-pressed="true"]{background:#185044;color:#fff;border-color:#185044}button[aria-pressed="true"]:hover,button[aria-pressed="true"]:focus-visible{background:#123d34;color:#fff}.filters{margin:8px 0}.filters button{min-height:32px;min-width:auto;padding:2px 8px;font-size:12px}.status{padding:2px 8px;border-radius:20px;font-weight:700;background:#e2f5e9;color:#14522e}.fail{background:#fbe9e6;color:#842719}ol{list-style:none;padding:0;max-height:var(--kiku-live-findings-height,34vh);overflow:auto}li button{width:100%;text-align:left;margin-bottom:3px;overflow-wrap:anywhere}li button[aria-current="true"]{border-color:#0059be;box-shadow:inset 3px 0 0 #0059be}small{display:block}.hint{margin-top:3px;color:#3d524c}.rings{pointer-events:none;position:absolute;inset:0;overflow:hidden}.ring{position:absolute;box-sizing:border-box;border:2px solid #b33426;color:white;font:bold 12px system-ui}.ring span{background:#8d281d;padding:0 3px}.active{border:4px solid #0059be}.active span{background:#0059be}.xray-landmark{border:2px dashed #0f766e}.xray-landmark span{background:#0f766e}.xray-tab{border:1px solid #0284c7}.xray-tab span{background:#0284c7}.xray-tab-pos{border:2px dashed #b45309}.xray-tab-pos span{background:#b45309}
   @media (prefers-color-scheme:dark){.card{background:#17201e;color:#ecf1ef;border-color:#31403c}button{background:#202c29;border-color:#394b46}button:hover,button:focus-visible{background:#2a3a36}button[aria-pressed="true"]{background:#2a7d6a;color:#fff;border-color:#2a7d6a}button[aria-pressed="true"]:hover,button[aria-pressed="true"]:focus-visible{background:#216455}.status{background:#143824;color:#9ee6bc}.fail{background:#471c16;color:#f7b4ab}.hint{color:#b6c7c1}}
-  </style><div class="rings"></div><section class="card" aria-label="kiku live auditor"><header><strong>kiku Live Auditor</strong><span class="status"></span><button data-do="close" aria-label="Close (Esc)">×</button></header><p aria-live="polite"></p><div class="filters" role="group" aria-label="Filter by violation code"></div><ol></ol><footer><button data-do="prompt">Copy AI Fix Prompt</button><button data-do="md">Copy Markdown</button><button data-do="json">Copy JSON</button><button data-do="scan">Re-scan</button><button data-do="watch" aria-pressed="false">Watch</button><button data-do="rings" aria-pressed="true">Rings on</button></footer></section>`;
+  </style><div class="rings"></div><section class="card" aria-label="kiku live auditor"><header><strong>kiku Live Auditor</strong><span class="status"></span><button data-do="close" aria-label="Close (Esc)">×</button></header><p aria-live="polite"></p><div class="filters" role="group" aria-label="Filter by violation code"></div><ol></ol><footer><button data-do="prompt">Copy AI Fix Prompt</button><button data-do="md">Copy Markdown</button><button data-do="json">Copy JSON</button><button data-do="scan">Re-scan</button><button data-do="watch" aria-pressed="false">Watch</button><button data-do="xray" aria-pressed="false">X-Ray</button><button data-do="rings" aria-pressed="true">Rings on</button></footer></section>`;
   doc.documentElement.append(host);
   const rings = shadow.querySelector(".rings")!,
     filtersEl = shadow.querySelector(".filters")!,
@@ -443,6 +443,7 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
     note = shadow.querySelector("p")!;
   const listeners = new AbortController();
   let show = true,
+    xray = false,
     watching = false,
     scanning = false,
     watchTimer = 0,
@@ -517,6 +518,96 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
   function draw() {
     frame = 0;
     rings.replaceChildren();
+    if (xray && doc.body) {
+      const addBox = (el: Element, cls: string, text: string, z = 0): boolean => {
+        const r = el.getBoundingClientRect();
+        if (!r.width || !r.height || r.bottom < 0 || r.top > win!.innerHeight || r.right < 0 || r.left > win!.innerWidth) {
+          return false;
+        }
+        const box = doc.createElement("div");
+        const pill = doc.createElement("span");
+        box.className = "ring " + cls;
+        box.style.cssText = `top:${r.top}px;left:${r.left}px;width:${r.width}px;height:${r.height}px;z-index:${z}`;
+        pill.textContent = text;
+        box.append(pill);
+        rings.append(box);
+        return true;
+      };
+      const landmarks = doc.body.querySelectorAll(
+        'header,nav,main,aside,footer,[role="banner"],[role="navigation"],[role="main"],[role="complementary"],[role="contentinfo"]',
+      );
+      for (const lm of landmarks) {
+        if (host.contains(lm)) continue;
+        const role = lm.getAttribute("role")?.trim().toLowerCase() ?? "";
+        if (role === "none" || role === "presentation") continue;
+        if (!role && (lm.localName === "header" || lm.localName === "footer") && lm.parentElement?.closest("article,aside,main,nav,section")) {
+          continue;
+        }
+        if (win!.getComputedStyle(lm).visibility !== "visible") continue;
+        addBox(lm, "xray-landmark", role ? `[${role}]` : `<${lm.localName}>`, 0);
+      }
+      const rawFocusables: { el: HTMLElement; ti: number; domOrder: number }[] = [];
+      let order = 0;
+      for (const node of doc.body.querySelectorAll(
+        'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]',
+      )) {
+        if (host.contains(node) || !(node instanceof win!.HTMLElement)) continue;
+        if (node.matches(":disabled") || node.closest("[inert],[hidden]")) continue;
+        const ti = node.tabIndex;
+        if (ti < 0) continue;
+        if (node.getClientRects().length === 0) continue;
+        const style = win!.getComputedStyle(node);
+        if (style.display === "none" || style.visibility !== "visible") continue;
+        rawFocusables.push({ el: node, ti, domOrder: order++ });
+      }
+      const radioGroups = new Map<Node, Map<string, { el: HTMLInputElement; ti: number; domOrder: number }[]>>();
+      for (const item of rawFocusables) {
+        if (item.el instanceof win!.HTMLInputElement && item.el.type === "radio" && item.el.name && item.ti === 0) {
+          const scope: Node = item.el.form ?? item.el.getRootNode();
+          let byName = radioGroups.get(scope);
+          if (!byName) {
+            byName = new Map();
+            radioGroups.set(scope, byName);
+          }
+          const group = byName.get(item.el.name);
+          const entry = { el: item.el, ti: item.ti, domOrder: item.domOrder };
+          if (group) group.push(entry);
+          else byName.set(item.el.name, [entry]);
+        }
+      }
+      const keptRadios = new Set<HTMLElement>();
+      for (const byName of radioGroups.values()) {
+        for (const group of byName.values()) {
+          const chosen = group.find((entry) => entry.el.checked) ?? group[0];
+          if (chosen) keptRadios.add(chosen.el);
+        }
+      }
+      const focusables = rawFocusables.filter(
+        (item) =>
+          !(item.el instanceof win!.HTMLInputElement && item.el.type === "radio" && item.el.name && item.ti === 0) ||
+          keptRadios.has(item.el),
+      );
+      focusables.sort((a, b) => {
+        if (a.ti > 0 && b.ti > 0) return a.ti - b.ti || a.domOrder - b.domOrder;
+        if (a.ti > 0) return -1;
+        if (b.ti > 0) return 1;
+        return a.domOrder - b.domOrder;
+      });
+      let renderedTabs = 0;
+      for (let idx = 0; idx < focusables.length && renderedTabs < 80; idx++) {
+        const item = focusables[idx]!;
+        if (
+          addBox(
+            item.el,
+            item.ti > 0 ? "xray-tab-pos" : "xray-tab",
+            item.ti > 0 ? `T${idx + 1} (tabindex=${item.ti})` : `T${idx + 1}`,
+            1,
+          )
+        ) {
+          renderedTabs++;
+        }
+      }
+    }
     if (!show) return;
     visibleEntries().forEach(({ el, i }) => {
       if (!el) return;
@@ -533,7 +624,7 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
       const ring = doc.createElement("div"),
         label = doc.createElement("span");
       ring.className = "ring" + (i === selected ? " active" : "");
-      ring.style.cssText = `top:${r.top}px;left:${r.left}px;width:${r.width}px;height:${r.height}px;z-index:${i === selected ? 1 : 0}`;
+      ring.style.cssText = `top:${r.top}px;left:${r.left}px;width:${r.width}px;height:${r.height}px;z-index:${i === selected ? 3 : 2}`;
       label.textContent = String(i + 1);
       ring.append(label);
       rings.append(ring);
@@ -632,6 +723,12 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
           else startWatch();
           btn.setAttribute("aria-pressed", String(watching));
           btn.textContent = watching ? "Watching" : "Watch";
+          break;
+        case "xray":
+          xray = !xray;
+          btn.setAttribute("aria-pressed", String(xray));
+          btn.textContent = xray ? "X-Ray on" : "X-Ray";
+          draw();
           break;
         case "rings":
           show = !show;

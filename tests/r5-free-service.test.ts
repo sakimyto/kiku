@@ -10,6 +10,7 @@ import {
   autofixSnippet,
   autofixWithLiveViolations,
   buildAiFixPrompt,
+  buildHealthBadgeSvg,
   buildStudioAuditMarkdown,
   buildUnifiedSnippetDiff,
   computeStudioHealthScore,
@@ -732,6 +733,23 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await page.locator("#kiku-live-auditor-host .ring.active").waitFor();
     expect(await page.locator("#kiku-live-auditor-host .ring.active").count()).toBe(1);
     expect(await page.locator("#kiku-live-auditor-host .hint").count()).toBe(1);
+    // Wave 12: Live Auditor X-Ray mode (Tab-Order + Landmarks overlay, including radio group single tab-stop)
+    await page.evaluate(() => {
+      const form = document.createElement("form");
+      form.innerHTML =
+        '<label><input type="radio" name="plan" value="a">A</label>' +
+        '<label><input type="radio" name="plan" value="b" checked>B</label>' +
+        '<label><input type="radio" name="plan" value="c">C</label>' +
+        '<button type="button" id="after-radios">Continue</button>';
+      document.querySelector("main")!.append(form);
+    });
+    await page.locator('#kiku-live-auditor-host [data-do="xray"]').click();
+    expect(await page.locator("#kiku-live-auditor-host .xray-landmark").count()).toBeGreaterThanOrEqual(1);
+    expect(await page.locator("#kiku-live-auditor-host .xray-tab-pos").count()).toBeGreaterThanOrEqual(1);
+    const xrayTabLabels = await page.locator("#kiku-live-auditor-host .xray-tab").allTextContents();
+    // 3 existing zero-tabindex focusables (<a>, <summary>, <a#summary-doc-link>) + 1 radio group stop + 1 button = 5
+    expect(xrayTabLabels).toHaveLength(5);
+    await page.locator('#kiku-live-auditor-host [data-do="xray"]').click();
     await page.locator('#kiku-live-auditor-host [data-do="watch"]').click();
     // Verify Studio 2.0 Live Real-Browser Audit + Mobile/Dark preview toggles + DOM-clobbering defense
     await page.goto(base + "/studio/");
@@ -775,15 +793,22 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await page.locator("#undo-fix").click();
     expect(await page.locator("#snippet").inputValue()).toBe(beforeLiveFix);
     expect(Number(await page.locator("#studio-health").getAttribute("data-score"))).toBeLessThanOrEqual(100);
-    // Wave 10: Studio extra live scenario selector (Dark Card Contrast -> text-white)
+    // Wave 10+12: Studio scenario selector + A11y X-Ray toggle + Badge SVG copy
+    await page.locator("#preview-xray").click();
+    expect(await page.locator("#studio-preview-frame").getAttribute("data-xray")).toBe("true");
+    await page.locator("#copy-badge").click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("<svg");
     await page.locator("#studio-scenario").selectOption("darkCardContrast");
     await page.waitForFunction(() => (document.querySelector("#snippet") as HTMLTextAreaElement)?.value.includes("bg-gray-800"));
 
-    // Palette Studio 2.0 + 2.1: CVD simulation + APCA Lc + OKLCH Contrast Pair Solver
+    // Palette Studio 2.0 + 2.1 + 3.0: CVD simulation + APCA Lc + Live App Preview + OKLCH Contrast Pair Solver
     await page.locator("#studio-tab-1").click();
     await page.locator('#cvd-controls [data-cvd-mode="deuteranopia"]').click();
     expect(await page.locator('[data-palette-theme="light"]').getAttribute("data-cvd-mode")).toBe("deuteranopia");
     expect(await page.locator('[data-palette-theme="light"]').innerText()).toContain("Lc ");
+    expect(await page.locator("#palette-app-frame").getAttribute("srcdoc")).toContain("Acme Console");
+    await page.locator("#palette-app-theme").click();
+    expect(await page.locator("#palette-app-frame").getAttribute("data-theme")).toBe("dark");
     await page.locator("#pair-fail-sample").click();
     expect(await page.locator("#pair-status").innerText()).toContain("FAIL");
     await page.locator("#pair-autofix").click();
@@ -813,6 +838,10 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await explorer.locator('input[type="search"]').fill("live");
     expect(Number((await explorer.getByRole("status").textContent())!.split(" ")[0])).toBeLessThan(20);
     await explorer.locator('input[type="search"]').fill("button");
+    // Wave 12: 100-Component Kit Builder Basket + bulk CLI command
+    await explorer.locator('[data-kit-id="buttons"]').click();
+    await page.locator("#catalog-kit-bar").waitFor({ state: "visible" });
+    expect(await page.locator("#catalog-kit-bar code").textContent()).toBe("npx @sakimyto/kiku add buttons --format react");
     await explorer.locator('[data-inspect-id="buttons"]').click();
     const inspector = page.locator("#catalog-inspector-dialog");
     await inspector.waitFor({ state: "visible" });
@@ -947,4 +976,8 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
   const inserted = buildUnifiedSnippetDiff("<div>\n  <input />\n</div>", "<div>\n  <label>Email</label>\n  <input />\n</div>");
   expect(inserted).toContain(" <div>\n+  <label>Email</label>\n   <input />\n </div>");
   expect(buildUnifiedSnippetDiff("", "<p>New</p>")).toBe("--- a/snippet.tsx\n+++ b/snippet.tsx\n@@ -0,0 +1,1 @@\n+<p>New</p>\n");
+  // Wave 12: Embeddable Health Badge SVG
+  const badgeSvg = buildHealthBadgeSvg({ score: 100, grade: "A+", tone: "success" });
+  expect(badgeSvg).toContain("kiku UI");
+  expect(badgeSvg).toContain("100/100 A+");
 });
