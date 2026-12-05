@@ -73,7 +73,9 @@ for (const browser of engines) {
         viewports: ["375x812", "1280x800"],
         timeoutBudgetMs: 15_000,
       });
-      expect(starter.partial).toBe(false);
+      expect(starter.partial, JSON.stringify({
+        browser, durationMs: starter.durationMs, reasons: starter.partialReasons, summary: starter.summary,
+      })).toBe(false);
       expect(starter.summary).toMatchObject({ passed: true, errorCount: 0, warningCount: 0, skippedComplexBackgroundCount: 0 });
       expect(starter.summary.widgetsDiscovered).toBeGreaterThanOrEqual(15);
 
