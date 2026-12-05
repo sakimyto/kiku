@@ -432,7 +432,8 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
   const shadow = host.attachShadow({ mode: "open" });
   shadow.innerHTML = `<style>
   *{box-sizing:border-box}.card{pointer-events:auto;position:absolute;top:var(--kiku-live-hud-top,12px);bottom:var(--kiku-live-hud-bottom,auto);right:12px;width:min(370px,calc(100vw - 24px));max-height:var(--kiku-live-hud-height,calc(100vh - 24px));overflow:auto;background:#fff;color:#172220;border:1px solid #ccd4d1;border-radius:14px;box-shadow:0 8px 36px #14201e33;padding:16px;font:14px/1.4 system-ui,sans-serif}
-  header,footer,.filters{display:flex;align-items:center;gap:6px;flex-wrap:wrap}header strong{font-size:18px;margin-right:auto}button{min-width:var(--ds-support-target,44px);min-height:var(--ds-support-target,44px);font:inherit;color:inherit;background:#f5f7f6;border:1px solid #ccd4d1;border-radius:6px;padding:5px 8px;cursor:pointer}button:hover,button:focus-visible{background:#e3efea}button[aria-pressed="true"]{background:#185044;color:#fff;border-color:#185044}button[aria-pressed="true"]:hover,button[aria-pressed="true"]:focus-visible{background:#123d34;color:#fff}.filters{margin:8px 0}.filters button{min-height:32px;min-width:auto;padding:2px 8px;font-size:12px}.status{padding:2px 8px;border-radius:20px;font-weight:700;background:#e2f5e9;color:#14522e}.fail{background:#fbe9e6;color:#842719}ol{list-style:none;padding:0;max-height:var(--kiku-live-findings-height,34vh);overflow:auto}li button{width:100%;text-align:left;margin-bottom:3px;overflow-wrap:anywhere}small{display:block}.rings{pointer-events:none;position:absolute;inset:0;overflow:hidden}.ring{position:absolute;box-sizing:border-box;border:2px solid #b33426;color:white;font:bold 12px system-ui}.ring span{background:#8d281d;padding:0 3px}.active{border:4px solid #0059be}.active span{background:#0059be}
+  header,footer,.filters{display:flex;align-items:center;gap:6px;flex-wrap:wrap}header strong{font-size:18px;margin-right:auto}button{min-width:var(--ds-support-target,44px);min-height:var(--ds-support-target,44px);font:inherit;color:inherit;background:#f5f7f6;border:1px solid #ccd4d1;border-radius:6px;padding:5px 8px;cursor:pointer}button:hover,button:focus-visible{background:#e3efea}button[aria-pressed="true"]{background:#185044;color:#fff;border-color:#185044}button[aria-pressed="true"]:hover,button[aria-pressed="true"]:focus-visible{background:#123d34;color:#fff}.filters{margin:8px 0}.filters button{min-height:32px;min-width:auto;padding:2px 8px;font-size:12px}.status{padding:2px 8px;border-radius:20px;font-weight:700;background:#e2f5e9;color:#14522e}.fail{background:#fbe9e6;color:#842719}ol{list-style:none;padding:0;max-height:var(--kiku-live-findings-height,34vh);overflow:auto}li button{width:100%;text-align:left;margin-bottom:3px;overflow-wrap:anywhere}li button[aria-current="true"]{border-color:#0059be;box-shadow:inset 3px 0 0 #0059be}small{display:block}.hint{margin-top:3px;color:#3d524c}.rings{pointer-events:none;position:absolute;inset:0;overflow:hidden}.ring{position:absolute;box-sizing:border-box;border:2px solid #b33426;color:white;font:bold 12px system-ui}.ring span{background:#8d281d;padding:0 3px}.active{border:4px solid #0059be}.active span{background:#0059be}
+  @media (prefers-color-scheme:dark){.card{background:#17201e;color:#ecf1ef;border-color:#31403c}button{background:#202c29;border-color:#394b46}button:hover,button:focus-visible{background:#2a3a36}button[aria-pressed="true"]{background:#2a7d6a;color:#fff;border-color:#2a7d6a}button[aria-pressed="true"]:hover,button[aria-pressed="true"]:focus-visible{background:#216455}.status{background:#143824;color:#9ee6bc}.fail{background:#471c16;color:#f7b4ab}.hint{color:#b6c7c1}}
   </style><div class="rings"></div><section class="card" aria-label="kiku live auditor"><header><strong>kiku Live Auditor</strong><span class="status"></span><button data-do="close" aria-label="Close (Esc)">×</button></header><p aria-live="polite"></p><div class="filters" role="group" aria-label="Filter by violation code"></div><ol></ol><footer><button data-do="prompt">Copy AI Fix Prompt</button><button data-do="md">Copy Markdown</button><button data-do="json">Copy JSON</button><button data-do="scan">Re-scan</button><button data-do="watch" aria-pressed="false">Watch</button><button data-do="rings" aria-pressed="true">Rings on</button></footer></section>`;
   doc.documentElement.append(host);
   const rings = shadow.querySelector(".rings")!,
@@ -501,7 +502,11 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["class", "style", "hidden", "open", "aria-expanded", "aria-hidden", "tabindex", "id"],
+      attributeFilter: [
+        "class", "style", "hidden", "open", "tabindex", "id", "role", "for", "href", "alt", "title", "disabled", "type", "src",
+        "aria-label", "aria-labelledby", "aria-describedby", "aria-activedescendant", "aria-controls",
+        ...ariaDomains.map(([attr]) => attr),
+      ],
     });
   }
   function visibleEntries() {
@@ -544,9 +549,16 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
         btn = doc.createElement("button"),
         sub = doc.createElement("small");
       btn.dataset.index = String(i);
+      if (i === selected) btn.setAttribute("aria-current", "true");
       btn.textContent = i + 1 + ". " + v.code;
       sub.textContent = v.selector + " · " + v.measured;
       btn.append(sub);
+      if (i === selected) {
+        const hint = doc.createElement("small");
+        hint.className = "hint";
+        hint.textContent = `Fix: ${v.fix}`;
+        btn.append(hint);
+      }
       item.append(btn);
       list.append(item);
     });
@@ -604,7 +616,8 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
           behavior: "smooth",
           block: "center",
         });
-        schedule();
+        renderList();
+        draw();
         return;
       }
       switch (btn.dataset.do) {
@@ -702,6 +715,7 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
         const chosen = entries[nextPos]!;
         selected = chosen.i;
         chosen.el?.scrollIntoView({ behavior: "smooth", block: "center" });
+        renderList();
         draw();
         schedule();
       }

@@ -67,6 +67,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const format = byId<HTMLSelectElement>("format");
   const fix = byId<HTMLButtonElement>("fix");
   const undoBtn = byId<HTMLButtonElement>("undo-fix");
+  const peekBeforeBtn = byId<HTMLButtonElement>("peek-before");
   const exportReportBtn = byId<HTMLButtonElement>("export-report");
   const previewFrame = byId<HTMLIFrameElement>("studio-preview-frame");
   const auditFrame = byId<HTMLIFrameElement>("studio-audit-frame");
@@ -88,6 +89,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let liveViolations: LiveViolation[] = [];
   let highlightedSelector = "";
   let highlightedKey = "";
+  let peekingBefore = false;
   const undoStack: string[] = [];
   const auditorUrl = new URL("/kiku-auditor.js", location.href).href;
 
@@ -166,6 +168,9 @@ document.addEventListener("DOMContentLoaded", () => {
             if (res.code === before) return;
             undoStack.push(before);
             undoBtn.hidden = false;
+            peekBeforeBtn.hidden = false;
+            peekingBefore = false;
+            peekBeforeBtn.setAttribute("aria-pressed", "false");
             snippet.value = res.code;
             check();
           };
@@ -212,6 +217,8 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function runLivePreviewAndAudit() {
+    peekingBefore = false;
+    peekBeforeBtn.setAttribute("aria-pressed", "false");
     liveViolations = [];
     liveFindingsEl.replaceChildren();
     liveStatus.dataset.errors = "";
@@ -300,6 +307,9 @@ document.addEventListener("DOMContentLoaded", () => {
   function resetUndoHistory() {
     undoStack.length = 0;
     undoBtn.hidden = true;
+    peekBeforeBtn.hidden = true;
+    peekingBefore = false;
+    peekBeforeBtn.setAttribute("aria-pressed", "false");
   }
   for (const key of ["brokenModal", "contrastZIndex", "conflictingFlex"] as const)
     byId(key).onclick = () => {
@@ -388,6 +398,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (result.code !== before) {
       undoStack.push(before);
       undoBtn.hidden = false;
+      peekBeforeBtn.hidden = false;
+      peekingBefore = false;
+      peekBeforeBtn.setAttribute("aria-pressed", "false");
     }
     snippet.value = result.code;
     check();
@@ -423,10 +436,21 @@ document.addEventListener("DOMContentLoaded", () => {
   undoBtn.onclick = () => {
     const prev = undoStack.pop();
     if (prev === undefined) return;
-    undoBtn.hidden = undoStack.length === 0;
+    const empty = undoStack.length === 0;
+    undoBtn.hidden = empty;
+    peekBeforeBtn.hidden = empty;
+    peekingBefore = false;
+    peekBeforeBtn.setAttribute("aria-pressed", "false");
     snippet.value = prev;
     check();
     snippet.focus();
+  };
+  peekBeforeBtn.onclick = () => {
+    const before = undoStack[undoStack.length - 1];
+    if (before === undefined) return;
+    peekingBefore = !peekingBefore;
+    peekBeforeBtn.setAttribute("aria-pressed", String(peekingBefore));
+    previewFrame.srcdoc = snippetPreview(peekingBefore ? before : snippet.value, previewTheme, peekingBefore ? "" : highlightedSelector);
   };
   exportReportBtn.onclick = () => {
     const md = buildStudioAuditMarkdown({
@@ -473,6 +497,9 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   const sharePalette = byId<HTMLButtonElement>("share-palette");
+  const copyPaletteCss = byId<HTMLButtonElement>("copy-palette-css");
+  let lastPaletteThemeCss = "";
+  bindCopy(copyPaletteCss, () => lastPaletteThemeCss);
   bindCopy(sharePalette, () => {
     const encoded = encodeShareState({ tab: "palette", brand: color.value });
     history.replaceState(null, "", "#s=" + encoded);
@@ -515,11 +542,14 @@ document.addEventListener("DOMContentLoaded", () => {
     preview.replaceChildren();
     matrix.replaceChildren();
     sharePalette.disabled = !p.ok;
+    copyPaletteCss.disabled = !p.ok;
     if (!p.ok) {
+      lastPaletteThemeCss = "";
       byId("palette-status").textContent = t("Enter a valid color.", "色を正しく入力してください。");
       byId("palette-files").replaceChildren();
       return;
     }
+    lastPaletteThemeCss = p.outputs.themeCss;
     color.value = p.brandHex;
     const sim = (c: string) => simulateCvdHex(c, cvdMode);
     const simRatio = (fg: string, bg: string) =>
@@ -741,12 +771,32 @@ document.addEventListener("DOMContentLoaded", () => {
       format.value as Parameters<typeof convertDesignTokens>[1],
     );
     const swatchRoot = byId("convert-swatches");
+    const alertsRoot = byId("convert-alerts");
     shareConvert.disabled = !result.ok;
     byId("convert-status").textContent = result.ok
       ? `${result.detectedFormat.toUpperCase()} · ${result.tokenCount} ${t("tokens", "トークン")} · AA ${result.contrast.passed}/${result.contrast.pairsChecked}`
       : result.error;
     if (result.ok) {
       showFiles("convert-files", result.outputs);
+      if (result.contrast.failingPairs.length) {
+        const alertRow = el("div", "", "tool-row");
+        alertRow.append(
+          el(
+            "span",
+            t(
+              `AA fails: ${result.contrast.failingPairs.length} pair(s)`,
+              `AA 未達: ${result.contrast.failingPairs.length} 組`,
+            ),
+            "k-badge k-badge--tone-danger",
+          ),
+          ...result.contrast.failingPairs.slice(0, 6).map((fp) =>
+            el("code", `${fp.theme} ${fp.surface}/${fp.ink} (${fp.ratio.toFixed(2)}:1)`),
+          ),
+        );
+        alertsRoot.replaceChildren(alertRow);
+      } else {
+        alertsRoot.replaceChildren();
+      }
       swatchRoot.replaceChildren(
         ...result.swatches.slice(0, 24).map((sw) => {
           const chip = el("span", "", "swatch-chip");
@@ -759,6 +809,7 @@ document.addEventListener("DOMContentLoaded", () => {
       );
     } else {
       byId("convert-files").replaceChildren();
+      alertsRoot.replaceChildren();
       swatchRoot.replaceChildren();
     }
   }

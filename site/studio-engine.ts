@@ -1704,7 +1704,7 @@ export function buildUnifiedSnippetDiff(before: string, after: string, fileLabel
         j++;
       }
     }
-    return out.join("\n");
+    return out.join("\n") + "\n";
   }
   const max = Math.max(n, m);
   for (let i = 0; i < max; i++) {
@@ -1714,7 +1714,7 @@ export function buildUnifiedSnippetDiff(before: string, after: string, fileLabel
       if (b[i] !== undefined) out.push(`+${b[i]}`);
     }
   }
-  return out.join("\n");
+  return out.join("\n") + "\n";
 }
 
 export const STUDIO_SAMPLES = {

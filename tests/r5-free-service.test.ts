@@ -731,6 +731,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await page.keyboard.press("j");
     await page.locator("#kiku-live-auditor-host .ring.active").waitFor();
     expect(await page.locator("#kiku-live-auditor-host .ring.active").count()).toBe(1);
+    expect(await page.locator("#kiku-live-auditor-host .hint").count()).toBe(1);
     await page.locator('#kiku-live-auditor-host [data-do="watch"]').click();
     // Verify Studio 2.0 Live Real-Browser Audit + Mobile/Dark preview toggles + DOM-clobbering defense
     await page.goto(base + "/studio/");
@@ -766,6 +767,10 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(afterLiveFix).toContain('aria-expanded="true"');
     expect(afterLiveFix).not.toBe(beforeLiveFix);
     await page.locator("#copy-diff").waitFor({ state: "visible" });
+    await page.locator("#peek-before").waitFor({ state: "visible" });
+    await page.locator("#peek-before").click();
+    expect(await page.locator("#peek-before").getAttribute("aria-pressed")).toBe("true");
+    await page.locator("#peek-before").click();
     await page.locator("#undo-fix").waitFor({ state: "visible" });
     await page.locator("#undo-fix").click();
     expect(await page.locator("#snippet").inputValue()).toBe(beforeLiveFix);
@@ -941,5 +946,5 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
   expect(buildUnifiedSnippetDiff("a\r\nb", "a\nb")).toBe("");
   const inserted = buildUnifiedSnippetDiff("<div>\n  <input />\n</div>", "<div>\n  <label>Email</label>\n  <input />\n</div>");
   expect(inserted).toContain(" <div>\n+  <label>Email</label>\n   <input />\n </div>");
-  expect(buildUnifiedSnippetDiff("", "<p>New</p>")).toContain("@@ -0,0 +1,1 @@\n+<p>New</p>");
+  expect(buildUnifiedSnippetDiff("", "<p>New</p>")).toBe("--- a/snippet.tsx\n+++ b/snippet.tsx\n@@ -0,0 +1,1 @@\n+<p>New</p>\n");
 });

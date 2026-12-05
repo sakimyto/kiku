@@ -159,7 +159,7 @@ document.addEventListener("DOMContentLoaded", () => {
     tool: SetupTool = "claude-code";
   const setupCliMap: Readonly<Record<SetupTool, string>> = {
     "claude-code": "npx @sakimyto/kiku init --mcp --ai claude",
-    codex: "npx @sakimyto/kiku init --mcp --ai codex",
+    codex: "npx @sakimyto/kiku init --mcp --ai agents",
     cursor: "npx @sakimyto/kiku init --mcp --ai cursor",
     "github-actions": "npx @sakimyto/kiku init --ci",
   };
