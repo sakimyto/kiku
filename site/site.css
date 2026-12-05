@@ -492,7 +492,7 @@ main .k-nav-link { white-space: normal; }
 .tool-workspace p { max-inline-size: var(--ds-support-measure); }
 .tool-workspace summary { min-block-size: var(--ds-support-target); }
 
-.tool-row :is(#brand, #hex, #format), .convert-files > select { inline-size: auto; }
+.tool-row :is(#brand, #hex, #format, #studio-scenario, #pair-fg-color, #pair-fg-hex, #pair-bg-color, #pair-bg-hex), .convert-files > select { inline-size: auto; max-inline-size: 100%; }
 #snippet-file-status:empty { position: absolute; }
 :is(#analysis, #exhibit-code, #changes > output) { inline-size: fit-content; }
 #studio-preview-frame, #lab-preview-frame {

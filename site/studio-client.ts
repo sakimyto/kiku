@@ -5,6 +5,7 @@ import {
   autofixWithLiveViolations,
   buildAiFixPrompt,
   buildStudioAuditMarkdown,
+  buildUnifiedSnippetDiff,
   computeStudioHealthScore,
   convertDesignTokens,
   decodeShareState,
@@ -296,12 +297,42 @@ document.addEventListener("DOMContentLoaded", () => {
       }),
     );
   }
+  function resetUndoHistory() {
+    undoStack.length = 0;
+    undoBtn.hidden = true;
+  }
   for (const key of ["brokenModal", "contrastZIndex", "conflictingFlex"] as const)
     byId(key).onclick = () => {
+      resetUndoHistory();
       snippet.value = samples[key];
+      scenarioSelect.value = "";
+      if (previewMobile) {
+        previewMobile = false;
+        previewMobileBtn.setAttribute("aria-pressed", "false");
+      }
       check();
     };
+  const scenarioSelect = byId<HTMLSelectElement>("studio-scenario");
+  scenarioSelect.onchange = () => {
+    const key = scenarioSelect.value as "aiFormA11y" | "mobileTapOverflow" | "darkCardContrast" | "";
+    if (!key) return;
+    resetUndoHistory();
+    snippet.value = samples[key];
+    previewMobile = key === "mobileTapOverflow";
+    previewMobileBtn.setAttribute("aria-pressed", String(previewMobile));
+    check();
+  };
   snippet.oninput = check;
+  snippet.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !fix.disabled) {
+      event.preventDefault();
+      fix.click();
+    } else if (event.altKey && event.shiftKey && (event.code === "KeyZ" || event.key.toLowerCase() === "z") && !undoBtn.hidden) {
+      event.preventDefault();
+      undoBtn.click();
+    }
+  });
   function loadSnippetFile(file: File) {
     if (fileReader.readyState === FileReader.LOADING) fileReader.abort();
     if (file.size > 100_000) {
@@ -370,12 +401,24 @@ document.addEventListener("DOMContentLoaded", () => {
             `${beforeErrors} errors → ${errorCount} errors`,
             `エラー ${beforeErrors} 件 → ${errorCount} 件`,
           );
-    byId("changes").append(
+    const diffText = buildUnifiedSnippetDiff(before, result.code);
+    const changesEl = byId("changes");
+    changesEl.append(
       el("output", summaryText, "k-badge k-badge--tone-" + (errorCount ? "danger" : "success")),
-      result.code === before
-        ? el("p", t("Use the AI prompt for these findings.", "残った指摘には AI 指示を使えます。"))
-        : codeBlock(`− ${before}\n+ ${result.code}`),
     );
+    if (!diffText) {
+      changesEl.append(el("p", t("Use the AI prompt for these findings.", "残った指摘には AI 指示を使えます。")));
+    } else {
+      const copyDiffBtn = el(
+        "button",
+        t("Copy .diff", ".diff をコピー"),
+        "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+      );
+      copyDiffBtn.type = "button";
+      copyDiffBtn.id = "copy-diff";
+      bindCopy(copyDiffBtn, () => diffText);
+      changesEl.append(copyDiffBtn, codeBlock(diffText));
+    }
   };
   undoBtn.onclick = () => {
     const prev = undoStack.pop();

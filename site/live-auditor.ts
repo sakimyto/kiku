@@ -433,7 +433,7 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
   shadow.innerHTML = `<style>
   *{box-sizing:border-box}.card{pointer-events:auto;position:absolute;top:var(--kiku-live-hud-top,12px);bottom:var(--kiku-live-hud-bottom,auto);right:12px;width:min(370px,calc(100vw - 24px));max-height:var(--kiku-live-hud-height,calc(100vh - 24px));overflow:auto;background:#fff;color:#172220;border:1px solid #ccd4d1;border-radius:14px;box-shadow:0 8px 36px #14201e33;padding:16px;font:14px/1.4 system-ui,sans-serif}
   header,footer,.filters{display:flex;align-items:center;gap:6px;flex-wrap:wrap}header strong{font-size:18px;margin-right:auto}button{min-width:var(--ds-support-target,44px);min-height:var(--ds-support-target,44px);font:inherit;color:inherit;background:#f5f7f6;border:1px solid #ccd4d1;border-radius:6px;padding:5px 8px;cursor:pointer}button:hover,button:focus-visible{background:#e3efea}button[aria-pressed="true"]{background:#185044;color:#fff;border-color:#185044}button[aria-pressed="true"]:hover,button[aria-pressed="true"]:focus-visible{background:#123d34;color:#fff}.filters{margin:8px 0}.filters button{min-height:32px;min-width:auto;padding:2px 8px;font-size:12px}.status{padding:2px 8px;border-radius:20px;font-weight:700;background:#e2f5e9;color:#14522e}.fail{background:#fbe9e6;color:#842719}ol{list-style:none;padding:0;max-height:var(--kiku-live-findings-height,34vh);overflow:auto}li button{width:100%;text-align:left;margin-bottom:3px;overflow-wrap:anywhere}small{display:block}.rings{pointer-events:none;position:absolute;inset:0;overflow:hidden}.ring{position:absolute;box-sizing:border-box;border:2px solid #b33426;color:white;font:bold 12px system-ui}.ring span{background:#8d281d;padding:0 3px}.active{border:4px solid #0059be}.active span{background:#0059be}
-  </style><div class="rings"></div><section class="card" aria-label="kiku live auditor"><header><strong>kiku Live Auditor</strong><span class="status"></span><button data-do="close" aria-label="Close (Esc)">×</button></header><p aria-live="polite"></p><div class="filters" role="group" aria-label="Filter by violation code"></div><ol></ol><footer><button data-do="prompt">Copy AI Fix Prompt</button><button data-do="md">Copy Markdown</button><button data-do="json">Copy JSON</button><button data-do="scan">Re-scan</button><button data-do="rings" aria-pressed="true">Rings on</button></footer></section>`;
+  </style><div class="rings"></div><section class="card" aria-label="kiku live auditor"><header><strong>kiku Live Auditor</strong><span class="status"></span><button data-do="close" aria-label="Close (Esc)">×</button></header><p aria-live="polite"></p><div class="filters" role="group" aria-label="Filter by violation code"></div><ol></ol><footer><button data-do="prompt">Copy AI Fix Prompt</button><button data-do="md">Copy Markdown</button><button data-do="json">Copy JSON</button><button data-do="scan">Re-scan</button><button data-do="watch" aria-pressed="false">Watch</button><button data-do="rings" aria-pressed="true">Rings on</button></footer></section>`;
   doc.documentElement.append(host);
   const rings = shadow.querySelector(".rings")!,
     filtersEl = shadow.querySelector(".filters")!,
@@ -442,9 +442,68 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
     note = shadow.querySelector("p")!;
   const listeners = new AbortController();
   let show = true,
+    watching = false,
+    scanning = false,
+    watchTimer = 0,
+    watchMaxTimer = 0,
+    watchObserver: MutationObserver | null = null,
     selected = -1,
     activeFilter = "all",
     frame = 0;
+  function rescan() {
+    if (scanning) return;
+    scanning = true;
+    const prevDisplay = host.style.getPropertyValue("display");
+    const prevPriority = host.style.getPropertyPriority("display");
+    host.style.setProperty("display", "none", "important");
+    try {
+      audit = measure(doc);
+    } finally {
+      if (prevDisplay) host.style.setProperty("display", prevDisplay, prevPriority);
+      else host.style.removeProperty("display");
+      watchObserver?.takeRecords();
+      scanning = false;
+    }
+    render();
+    watchObserver?.takeRecords();
+  }
+  function stopWatch() {
+    watching = false;
+    if (watchTimer) {
+      win!.clearTimeout(watchTimer);
+      watchTimer = 0;
+    }
+    if (watchMaxTimer) {
+      win!.clearTimeout(watchMaxTimer);
+      watchMaxTimer = 0;
+    }
+    watchObserver?.disconnect();
+    watchObserver = null;
+  }
+  function startWatch() {
+    if (watching || typeof MutationObserver === "undefined" || !doc.body) return;
+    watching = true;
+    const flushWatch = () => {
+      if (watchTimer) { win!.clearTimeout(watchTimer); watchTimer = 0; }
+      if (watchMaxTimer) { win!.clearTimeout(watchMaxTimer); watchMaxTimer = 0; }
+      if (watching) rescan();
+    };
+    watchObserver = new MutationObserver((records) => {
+      if (scanning) return;
+      const relevant = records.some((r) => !host.contains(r.target));
+      if (!relevant) return;
+      if (watchTimer) win!.clearTimeout(watchTimer);
+      watchTimer = win!.setTimeout(flushWatch, 250);
+      // Max-wait cap prevents continuous animations from starving rescan indefinitely.
+      if (!watchMaxTimer) watchMaxTimer = win!.setTimeout(flushWatch, 1000);
+    });
+    watchObserver.observe(doc.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "hidden", "open", "aria-expanded", "aria-hidden", "tabindex", "id"],
+    });
+  }
   function visibleEntries() {
     return audit.report.violations
       .map((v, i) => ({ v, i, el: audit.targets[i] }))
@@ -519,6 +578,7 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
     renderList();
   }
   function close() {
+    stopWatch();
     listeners.abort();
     win!.cancelAnimationFrame(frame);
     host.remove();
@@ -552,13 +612,13 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
           close();
           break;
         case "scan":
-          host.style.setProperty("display", "none", "important");
-          try {
-            audit = measure(doc);
-          } finally {
-            host.style.removeProperty("display");
-          }
-          render();
+          rescan();
+          break;
+        case "watch":
+          if (watching) stopWatch();
+          else startWatch();
+          btn.setAttribute("aria-pressed", String(watching));
+          btn.textContent = watching ? "Watching" : "Watch";
           break;
         case "rings":
           show = !show;
@@ -615,7 +675,36 @@ export function mountKikuLiveAuditor(doc: Document = document): () => void {
   win.addEventListener(
     "keydown",
     (e) => {
-      if (e.key === "Escape") close();
+      if (e.isComposing || e.defaultPrevented) return;
+      const composed = e.composedPath?.()[0];
+      const deepTarget =
+        (composed instanceof win.HTMLElement ? composed : null) ??
+        (doc.activeElement as HTMLElement | null);
+      const isEditable = Boolean(
+        deepTarget &&
+          (/^(?:INPUT|TEXTAREA|SELECT)$/.test(deepTarget.tagName) || deepTarget.isContentEditable),
+      );
+      if (e.key === "Escape") {
+        if (isEditable && !host.contains(deepTarget)) return;
+        close();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey || isEditable) return;
+      if (e.key === "j" || e.key === "k") {
+        const entries = visibleEntries();
+        if (!entries.length) return;
+        e.preventDefault();
+        const pos = entries.findIndex((entry) => entry.i === selected);
+        const nextPos =
+          e.key === "j"
+            ? (pos + 1) % entries.length
+            : (pos <= 0 ? entries.length - 1 : pos - 1);
+        const chosen = entries[nextPos]!;
+        selected = chosen.i;
+        chosen.el?.scrollIntoView({ behavior: "smooth", block: "center" });
+        draw();
+        schedule();
+      }
     },
     { signal: listeners.signal },
   );
