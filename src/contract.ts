@@ -242,13 +242,21 @@ function parsePxValue(raw: string): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
+function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+function readTextFile(filePath: string): string {
+  return stripBom(readFileSync(filePath, "utf8"));
+}
+
 export function parseDesignMd(markdown: string): DesignMdTokens {
   const colors: Record<string, string> = {};
   const spacing: Record<string, number> = {};
   const radius: Record<string, number> = {};
   const typography: Record<string, { fontSizePx: number; lineHeight: number }> = {};
 
-  const fmMatch = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const fmMatch = stripBom(markdown).match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!fmMatch) return { colors, spacing, radius, typography };
 
   const lines = fmMatch[1]!.split(/\r?\n/);
@@ -320,7 +328,7 @@ export function readCssWithLocalImports(absPath: string, visited = new Set<strin
   const canonical = realpathSync(resolved);
   if (visited.has(canonical)) return "";
   visited.add(canonical);
-  const raw = readFileSync(resolved, "utf8");
+  const raw = readTextFile(resolved);
   const dir = dirname(resolved);
   return raw.replace(
     /@import\s+(?:url\(\s*)?["'](\.[^"']+)["']\s*\)?[^;]*;/g,
@@ -1074,7 +1082,7 @@ async function parseContractTsText(
             }
             const lowerDep = canonical.toLowerCase();
             if (lowerDep.endsWith(".json")) {
-              const parsed = JSON.parse(readFileSync(dep, "utf8"));
+              const parsed = JSON.parse(readTextFile(dep));
               url = "data:text/javascript;base64," + Buffer.from(`export default ${JSON.stringify(parsed)};\n// ${generation} ${encodeURIComponent(canonical)}`).toString("base64");
               stripAttributes = true;
             } else if (lowerDep.endsWith(".cjs")) {
@@ -1127,7 +1135,7 @@ async function loadSingleContractInput(path: string, deps: Set<string>): Promise
   deps.add(realpathSync(path));
   const lower = path.toLowerCase();
   if (lower.endsWith(".json")) {
-    return JSON.parse(readFileSync(path, "utf8"));
+    return JSON.parse(readTextFile(path));
   }
   if (!process.versions.bun && typeof nodeModule.registerHooks === "function") {
     return loadContractWithNodeHooks(path, deps);
@@ -1287,7 +1295,7 @@ export async function parseContractBoundary(
   const designMdText =
     sources.designMdContent ??
     (sources.designMdPath && existsSync(sources.designMdPath)
-      ? readFileSync(sources.designMdPath, "utf8")
+      ? readTextFile(sources.designMdPath)
       : "");
 
   const themeCssText =
@@ -1307,13 +1315,13 @@ export async function parseContractBoundary(
   const tokensJsonText =
     sources.tokensJsonContent ??
     (sources.tokensJsonPath && existsSync(sources.tokensJsonPath)
-      ? readFileSync(sources.tokensJsonPath, "utf8")
+      ? readTextFile(sources.tokensJsonPath)
       : "");
   const dtcg = tokensJsonText ? parseDtcgTokens(tokensJsonText) : null;
   const figmaText =
     sources.figmaVariablesContent ??
     (sources.figmaVariablesPath && existsSync(sources.figmaVariablesPath)
-      ? readFileSync(sources.figmaVariablesPath, "utf8")
+      ? readTextFile(sources.figmaVariablesPath)
       : "");
   const figma = figmaText ? parseFigmaVariablesJson(figmaText) : null;
   const themeCss = parseTailwindThemeCss(themeCssText);
