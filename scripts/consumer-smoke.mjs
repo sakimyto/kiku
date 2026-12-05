@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -79,14 +79,72 @@ try {
   cli("doctor");
 
   writeFileSync(join(consumer, "tokens.ts"), 'export const layer = "consumer-token";\n');
-  writeFileSync(join(consumer, "parent.contract.json"), JSON.stringify({ roles: { consumerParent: { base: ["block"] } } }));
+  writeFileSync(join(consumer, "parent.contract.json"), "\uFEFF" + JSON.stringify({ roles: { consumerParent: { base: ["block"] } } }));
+  writeFileSync(join(consumer, "imported.json"), "\uFEFF" + JSON.stringify({ roles: { consumerImported: { base: ["flex"] } } }));
+  writeFileSync(join(consumer, "tokens.json"), "\uFEFF" + JSON.stringify({ color: { surface: { canvas: { $type: "color", $value: "#ffffff" } } } }));
+  writeFileSync(join(consumer, "DESIGN.md"), "\uFEFF---\ncolors:\n  surface-paper: '#fafafa'\n---\n");
   writeFileSync(join(consumer, "kiku.contract.ts"), `
     import { layer } from "./tokens.ts";
-    export default { extends: "./parent.contract.json", layers: [layer] };
+    import imported from "./imported.json" with { type: "json" };
+    export default { extends: "./parent.contract.json", layers: [layer], roles: imported.roles };
   `);
-  const context = cli("context");
+  const context = cli("context", "--design", "DESIGN.md", "--tokens", "tokens.json");
   assert.match(context, /layer-consumer-token/);
   assert.match(context, /consumerParent/);
+  assert.match(context, /consumerImported/);
+
+  // Exercise compile --watch under real Node (including nested directory recreate)
+  const watchSrc = join(consumer, "watch-src");
+  const watchNested = join(watchSrc, "nested");
+  const watchOut = join(consumer, "watch-out.css");
+  mkdirSync(watchNested, { recursive: true });
+  writeFileSync(join(watchNested, "app.html"), '<main class="mt-12">Init</main>\n');
+  const watcher = spawn(process.execPath, [cliFile, "compile", "--backend", "kiku-native", "--watch", "watch-src", "--out", "watch-out.css"], {
+    cwd: consumer,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let watchBuf = "";
+  let watchErr = "";
+  const watchEvents = [];
+  watcher.stdout.setEncoding("utf8");
+  watcher.stderr.setEncoding("utf8");
+  watcher.stdout.on("data", chunk => {
+    watchBuf += chunk;
+    const parts = watchBuf.split(/\r?\n/);
+    watchBuf = parts.pop() ?? "";
+    for (const line of parts) {
+      if (!line.trim()) continue;
+      try { watchEvents.push(JSON.parse(line)); } catch { /* ignore non-JSON */ }
+    }
+  });
+  watcher.stderr.on("data", chunk => { watchErr += chunk; });
+  async function waitWatch(pred, label) {
+    const deadline = Date.now() + 15_000;
+    while (!pred()) {
+      if (watcher.exitCode !== null) throw new Error(`Watcher exited early (${watcher.exitCode}) waiting for ${label}: ${watchErr}`);
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}; events=${JSON.stringify(watchEvents)}; stderr=${watchErr}`);
+      await new Promise(r => setTimeout(r, 40));
+    }
+  }
+  try {
+    await waitWatch(() => watchEvents.some(e => e.event === "watching") && existsSync(watchOut) && readFileSync(watchOut, "utf8").includes(".mt-12 {"), "watching");
+    const beforeEdit = watchEvents.filter(e => e.event === "rebuilt").length;
+    writeFileSync(join(watchNested, "app.html"), '<main class="p-16">Edited</main>\n');
+    await waitWatch(() => watchEvents.filter(e => e.event === "rebuilt").length > beforeEdit && readFileSync(watchOut, "utf8").includes(".p-16 {"), "edit rebuild");
+    const beforeRecreate = watchEvents.filter(e => e.event === "rebuilt").length;
+    rmSync(watchNested, { recursive: true, force: true });
+    mkdirSync(watchNested, { recursive: true });
+    writeFileSync(join(watchNested, "app.html"), '<main class="p-24">Recreated</main>\n');
+    await waitWatch(() => watchEvents.filter(e => e.event === "rebuilt").length > beforeRecreate && readFileSync(watchOut, "utf8").includes(".p-24 {"), "recreate rebuild");
+  } finally {
+    if (watcher.exitCode === null) watcher.kill();
+    await new Promise(resolveExit => {
+      if (watcher.exitCode !== null) return resolveExit();
+      watcher.once("close", resolveExit);
+      setTimeout(() => watcher.kill("SIGKILL"), 5000).unref();
+    });
+  }
 
   if (major >= 22) {
     npm(["install", "--no-audit", "--no-fund", "--save-dev", "vite@7"]);

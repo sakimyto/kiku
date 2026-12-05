@@ -71,8 +71,11 @@ jobs:
           - { os: ubuntu-latest, node: 20 }
           - { os: ubuntu-latest, node: 22 }
           - { os: ubuntu-latest, node: 24 }
+          - { os: windows-latest, node: 20 }
           - { os: windows-latest, node: 22 }
+          - { os: windows-latest, node: 24 }
           - { os: macos-latest, node: 20 }
+          - { os: macos-latest, node: 24 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -113,8 +116,16 @@ jobs:
         run: bun install --frozen-lockfile
 
       - run: bunx playwright-core install chromium
+      - name: Install WebKit on macOS
+        if: matrix.os == 'macos-latest'
+        run: bunx playwright-core install webkit
       - run: bun run build
-      - run: bun test tests/r3-cross-platform.test.ts tests/r2-contract-graph.test.ts tests/r2-watch.test.ts tests/parity-diff.test.ts tests/r4-adapters-lsp-importer.test.ts tests/r4-action-examples-workflows.test.ts
+      - run: bun test tests/r3-cross-platform.test.ts tests/r2-contract-graph.test.ts tests/r2-watch.test.ts tests/parity-diff.test.ts tests/r4-adapters-lsp-importer.test.ts tests/r4-action-examples-workflows.test.ts tests/r3-dogfood-oracle-doctor.test.ts
+      - name: Verify macOS WebKit keyboard focus & overlay parity
+        if: matrix.os == 'macos-latest'
+        run: |
+          bun -e 'import { existsSync } from "node:fs"; import { webkit } from "playwright-core"; if (!existsSync(webkit.executablePath())) throw new Error("WebKit executable missing");'
+          bun test tests/cross-engine.test.ts
 
   cross-engine:
     timeout-minutes: 30

@@ -28,11 +28,16 @@ test("CI exercises the packed CLI and native suites on each supported runner", (
   const smoke = workflow.jobs["consumer-smoke"]!;
   expect(smoke.strategy).toEqual({ "fail-fast": false, matrix: { include: [
     { os: "ubuntu-latest", node: 20 }, { os: "ubuntu-latest", node: 22 }, { os: "ubuntu-latest", node: 24 },
-    { os: "windows-latest", node: 22 }, { os: "macos-latest", node: 20 },
+    { os: "windows-latest", node: 20 }, { os: "windows-latest", node: 22 }, { os: "windows-latest", node: 24 },
+    { os: "macos-latest", node: 20 }, { os: "macos-latest", node: 24 },
   ] } });
   expect(smoke.steps.map(step => step.run)).toContain("node scripts/consumer-smoke.mjs");
   const native = workflow.jobs["xplat-native"]!;
   expect(native.strategy).toEqual({ "fail-fast": false, matrix: { os: ["windows-latest", "macos-latest"] } });
+  const nativeRuns = native.steps.map(step => step.run ?? "").join("\n");
+  expect(nativeRuns).toContain("tests/r3-dogfood-oracle-doctor.test.ts");
+  expect(nativeRuns).toContain("playwright-core install webkit");
+  expect(nativeRuns).toContain("tests/cross-engine.test.ts");
   for (const job of [smoke, native]) {
     expect(job.steps.map(step => step.run)).toContain("bun run build");
     for (const step of job.steps) if (step.uses) expect(step.uses).toMatch(/@[a-f0-9]{40}$/);
@@ -223,3 +228,60 @@ test("watch tracks transitive external CSS and directory deletion and recreation
     expect(builds).toBe(count);
   } finally { ctl.stop(); }
 }, 20000);
+
+test("UTF-8 BOM in DESIGN.md, JSON contracts, DTCG tokens, Figma JSON, and imported JSON preserves identical contractHash", async () => {
+  const md = [
+    "---",
+    "colors:",
+    "  surface-canvas: \"#ffffff\"",
+    "  ink-primary: \"#111827\"",
+    "typography:",
+    "  body:",
+    "    fontSize: 16px",
+    "    lineHeight: 1.5",
+    "---",
+    "# Brand",
+  ].join("\n");
+  const contractObj = { roles: { bomRole: { base: ["block"], ownedProperties: ["display"] } } };
+  const tokensObj = { color: { surface: { canvas: { $type: "color", $value: "#ffffff" } } } };
+  const figmaObj = { variables: [] };
+
+  put("DESIGN.plain.md", md);
+  put("DESIGN.bom.md", "\uFEFF" + md);
+  put("plain.contract.json", JSON.stringify(contractObj));
+  put("bom.contract.json", "\uFEFF" + JSON.stringify(contractObj));
+  put("plain.tokens.json", JSON.stringify(tokensObj));
+  put("bom.tokens.json", "\uFEFF" + JSON.stringify(tokensObj));
+  put("plain.figma.json", JSON.stringify(figmaObj));
+  put("bom.figma.json", "\uFEFF" + JSON.stringify(figmaObj));
+
+  const plain = await parseContractBoundary({
+    designMdPath: path("DESIGN.plain.md"),
+    contractPath: path("plain.contract.json"),
+    tokensJsonPath: path("plain.tokens.json"),
+    figmaVariablesPath: path("plain.figma.json"),
+  });
+  const withBom = await parseContractBoundary({
+    designMdPath: path("DESIGN.bom.md"),
+    contractPath: path("bom.contract.json"),
+    tokensJsonPath: path("bom.tokens.json"),
+    figmaVariablesPath: path("bom.figma.json"),
+  });
+  expect(withBom.contractHash).toBe(plain.contractHash);
+  expect(withBom.roles.bomRole).toBeDefined();
+
+  // Direct content inputs with BOM must also match
+  const fromContent = await parseContractBoundary({
+    designMdContent: "\uFEFF" + md,
+    contractInput: contractObj,
+    tokensJsonContent: "\uFEFF" + JSON.stringify(tokensObj),
+    figmaVariablesContent: "\uFEFF" + JSON.stringify(figmaObj),
+  });
+  expect(fromContent.contractHash).toBe(plain.contractHash);
+
+  // TS contract importing a BOM-prefixed JSON file via data-URL loader
+  put("imported.bom.json", "\uFEFF" + JSON.stringify({ roles: { importedBom: { base: ["flex"] } } }));
+  put("bom-importer.contract.ts", 'import parent from "./imported.bom.json"; export default parent;\n');
+  const imported = await parseContractBoundary({ contractPath: path("bom-importer.contract.ts") });
+  expect(imported.roles.importedBom).toBeDefined();
+});

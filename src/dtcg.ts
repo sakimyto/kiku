@@ -78,7 +78,8 @@ export function parseDtcgTokens(jsonText: string): ParsedDtcgTokens {
   const motionEasings: Record<string, readonly [number, number, number, number]> = Object.create(null);
   const cyclesDetected: string[] = [];
 
-  const parsed = JSON.parse(jsonText) as unknown;
+  const cleanJson = jsonText.charCodeAt(0) === 0xfeff ? jsonText.slice(1) : jsonText;
+  const parsed = JSON.parse(cleanJson) as unknown;
   if (!isPlainObject(parsed)) {
     return { colorsByTheme, spacing, radius, spacingByTheme, radiusByTheme, motionDurationsMs, motionEasings, cyclesDetected };
   }

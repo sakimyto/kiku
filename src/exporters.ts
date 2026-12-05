@@ -298,7 +298,10 @@ function formatRgbaObjectToCssColor(val: Record<string, unknown>): string | null
 
 /** Parse a Figma Variables JSON payload (`kiku.figma-variables.v1` or generic Figma Variables export) into kiku token maps. */
 export function parseFigmaVariablesJson(input: unknown): ParsedFigmaVariables {
-  const parsed: unknown = typeof input === "string" ? JSON.parse(input) : input;
+  const parsed: unknown =
+    typeof input === "string"
+      ? JSON.parse(input.charCodeAt(0) === 0xfeff ? input.slice(1) : input)
+      : input;
   const surfaces: Record<string, Record<string, string>> = Object.create(null);
   const inks: Record<string, Record<string, string>> = Object.create(null);
   const borders: Record<string, Record<string, string>> = Object.create(null);
