@@ -17,6 +17,7 @@ import {
   encodeShareState,
   generateStudioPalette,
   simulateCvdHex,
+  solvePairContrastHex,
   STUDIO_SAMPLES as samples,
 } from "../site/studio-engine.ts";
 import { contrastRatio, parseCssColor } from "../src/color.ts";
@@ -691,19 +692,25 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(rows.filter(row => row.includes("MISSING_ACCESSIBLE_NAME"))).toHaveLength(1);
     expect(rows.some(row => row.includes("BROKEN_ARIA_REFERENCE") && row.includes("#shell >>> #inner >>> #small"))).toBe(true);
     expect(rows.some(row => row.includes("OCCLUDED_CONTROL"))).toBe(false);
-    // Verify Wave 5 Live Page Auditor checks (BROKEN_MEDIA, NESTED_INTERACTIVE, INVALID_ARIA_STATE)
+    // Verify Wave 5 + Wave 9 Live Page Auditor checks (14 checks: BROKEN_MEDIA, NESTED_INTERACTIVE, INVALID_ARIA_STATE, POSITIVE_TABINDEX, DUPLICATE_ID + HUD Score/Filter/Markdown)
     await page.goto(base + "/demo-broken.html");
     await page.setContent(`<!doctype html><html lang="en"><body><main>
-      <a href="#plan"><button type="button" aria-expanded="yes">Nested</button></a>
+      <a href="#plan"><button type="button" aria-expanded="yes" tabindex="3">Nested</button></a>
       <details><summary>Help <a id="summary-doc-link" href="/docs">Documentation</a></summary><p>Info</p></details>
       <img src="data:image/svg+xml,not-an-svg" alt="bad" />
+      <div id="dup-item">First</div><div id="dup-item">Second</div>
     </main></body></html>`);
     await page.addScriptTag({ url: base + "/kiku-auditor.js" });
     const w5Rows = await page.locator("#kiku-live-auditor-host li").allTextContents();
-    for (const code of ["NESTED_INTERACTIVE", "INVALID_ARIA_STATE", "BROKEN_MEDIA"]) {
+    for (const code of ["NESTED_INTERACTIVE", "INVALID_ARIA_STATE", "BROKEN_MEDIA", "POSITIVE_TABINDEX", "DUPLICATE_ID"]) {
       expect(w5Rows.some(row => row.includes(code))).toBe(true);
     }
     expect(w5Rows.some(row => row.includes("NESTED_INTERACTIVE") && row.includes("summary-doc-link"))).toBe(false);
+    expect(await page.locator("#kiku-live-auditor-host .status").textContent()).toContain("/100 (");
+    await page.locator('#kiku-live-auditor-host [data-filter="DUPLICATE_ID"]').click();
+    expect(await page.locator("#kiku-live-auditor-host li").count()).toBe(1);
+    await page.locator('#kiku-live-auditor-host [data-do="md"]').click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("| # | Code | Selector |");
     // Verify Studio 2.0 Live Real-Browser Audit + Mobile/Dark preview toggles + DOM-clobbering defense
     await page.goto(base + "/studio/");
     expect(await page.locator("#studio-audit-frame").getAttribute("inert")).not.toBeNull();
@@ -742,11 +749,15 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(await page.locator("#snippet").inputValue()).toBe(beforeLiveFix);
     expect(Number(await page.locator("#studio-health").getAttribute("data-score"))).toBeLessThanOrEqual(100);
 
-    // Palette Studio 2.0: CVD simulation + APCA Lc
+    // Palette Studio 2.0 + 2.1: CVD simulation + APCA Lc + OKLCH Contrast Pair Solver
     await page.locator("#studio-tab-1").click();
     await page.locator('#cvd-controls [data-cvd-mode="deuteranopia"]').click();
     expect(await page.locator('[data-palette-theme="light"]').getAttribute("data-cvd-mode")).toBe("deuteranopia");
     expect(await page.locator('[data-palette-theme="light"]').innerText()).toContain("Lc ");
+    await page.locator("#pair-fail-sample").click();
+    expect(await page.locator("#pair-status").innerText()).toContain("FAIL");
+    await page.locator("#pair-autofix").click();
+    expect(await page.locator("#pair-status").innerText()).toContain("AA ✓");
 
     // Token Converter 2.0: live swatch grid
     await page.locator("#studio-tab-2").click();
@@ -866,4 +877,22 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
   expect(studioSpecimenFor(tapExhibit)).toContain("<button");
   const focusExhibit = BUG_MUSEUM.find((e) => e.id === "focus-escape")!;
   expect(studioSpecimenFor(focusExhibit)).toBeNull();
+  // Wave 9: OKLCH Contrast Pair Solver + COMPUTED_CONTRAST_FAIL live autofix
+  const solvedPair = solvePairContrastHex("#8e9a96", "#ffffff", 4.5);
+  expect(solvedPair.ok).toBe(true);
+  if (solvedPair.ok) {
+    expect(solvedPair.aa).toBe(false);
+    expect(solvedPair.solvedRatio).toBeGreaterThanOrEqual(4.5);
+  }
+  const contrastFixed = autofixWithLiveViolations(
+    '<section class="p-4"><p id="hint" class="text-gray-400 dark:text-gray-300">Low contrast</p><p class="text-[#185044]">Good</p><span class="text-gray-100">Other</span></section>',
+    [{ code: "COMPUTED_CONTRAST_FAIL", selector: "p#hint.muted", measured: "2.1:1" }],
+  );
+  expect(contrastFixed.code).toContain('id="hint" class="text-ink-primary dark:text-gray-300"');
+  expect(contrastFixed.code).toContain('class="text-[#185044]"');
+  expect(contrastFixed.code).toContain('class="text-gray-100"');
+  // Never round up contrast in [4.495, 4.5) to falsely pass AA
+  expect(solvePairContrastHex("#767676", "#ffffff", 4.5).ok).toBe(true);
+  expect(solvePairContrastHex("#777777", "#ffffff", 4.5)).toMatchObject({ ok: true, aa: false });
+  expect(solvePairContrastHex("#185044", "#ffffff", 99)).toMatchObject({ ok: false });
 });

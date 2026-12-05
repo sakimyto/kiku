@@ -1,5 +1,5 @@
 import { safeTokenKey } from "../src/token-keys.ts";
-import { alphaComposite, contrastRatio, parseCssColor } from "../src/color.ts";
+import { alphaComposite, contrastRatio, parseCssColor, relativeLuminance, rgbaToOklch } from "../src/color.ts";
 import {
   generateAccessiblePalette,
   rgbaToHex,
@@ -1254,6 +1254,72 @@ function isInsideImplicitLabel(source: string, tagStart: number): boolean {
 }
 
 const INTERACTIVE_TAGS = new Set(["button", "a", "input"]);
+const CONTRAST_TAGS = new Set([
+  "p", "span", "a", "button", "label", "small", "strong", "em", "li", "div", "td", "th",
+  "h1", "h2", "h3", "h4", "h5", "h6",
+]);
+
+export interface ContrastPairAnalysis {
+  readonly ok: true;
+  readonly fgHex: string;
+  readonly bgHex: string;
+  readonly ratio: number;
+  readonly lc: number;
+  readonly aa: boolean;
+  readonly aaa: boolean;
+  readonly solvedHex: string;
+  readonly solvedRatio: number;
+}
+
+/** Measure any foreground/background pair (WCAG 2.1 + APCA Lc) and solve the closest OKLCH AA foreground. */
+export function solvePairContrastHex(
+  fgColor: string,
+  bgColor: string,
+  targetRatio = 4.5,
+): ContrastPairAnalysis | { readonly ok: false; readonly error: string } {
+  try {
+    if (!Number.isFinite(targetRatio) || targetRatio < 1 || targetRatio > 21) {
+      return { ok: false, error: "targetRatio must be between 1 and 21." };
+    }
+    const rawBg = alphaComposite(parseCssColor(bgColor).rgba, parseCssColor("#ffffff").rgba);
+    const rawFg = alphaComposite(parseCssColor(fgColor).rgba, rawBg);
+    const fgHex = rgbaToHex(rawFg);
+    const bgHex = rgbaToHex(rawBg);
+    // Measure WCAG contrast on the exact quantized 8-bit hex pair and never round up to pass.
+    const qFg = parseCssColor(fgHex).rgba;
+    const qBg = parseCssColor(bgHex).rgba;
+    const rawRatio = contrastRatio(qFg, qBg);
+    const ratio = Math.floor(rawRatio * 100) / 100;
+    const lc = apcaLc(fgHex, bgHex);
+    let solvedHex = fgHex;
+    let solvedRatio = ratio;
+    if (rawRatio < targetRatio) {
+      const [l, c, h] = rgbaToOklch(qFg);
+      const preferred: "darker" | "lighter" = relativeLuminance(qBg) > 0.179 ? "darker" : "lighter";
+      const alt: "darker" | "lighter" = preferred === "darker" ? "lighter" : "darker";
+      let solved = solveOklchForContrast(h, c, qBg, targetRatio, preferred, l);
+      if (solved.ratio < targetRatio) {
+        const fallback = solveOklchForContrast(h, c, qBg, targetRatio, alt, l);
+        if (fallback.ratio > solved.ratio) solved = fallback;
+      }
+      solvedHex = solved.hex;
+      solvedRatio = Math.floor(solved.ratio * 100) / 100;
+    }
+    return {
+      ok: true,
+      fgHex,
+      bgHex,
+      ratio,
+      lc,
+      aa: rawRatio >= 4.5,
+      aaa: rawRatio >= 7,
+      solvedHex,
+      solvedRatio,
+    };
+  } catch (e) {
+    return failure(e);
+  }
+}
 
 /** Combine static autofixSnippet with deterministic real-browser live violation repairs. */
 export function autofixWithLiveViolations(
@@ -1376,6 +1442,76 @@ export function autofixWithLiveViolations(
       if (!label) return null;
       liveFixes++;
       return `<${tag} aria-label="${label}"${attrs}${selfClose}>`;
+    });
+  }
+
+  if (codes.has("COMPUTED_CONTRAST_FAIL")) {
+    const idTargets = new Set<string>();
+    const unscopedTags = new Set<string>();
+    let hasUnscopedAny = false;
+    for (const v of liveViolations) {
+      if (v.code !== "COMPUTED_CONTRAST_FAIL") continue;
+      const tail = v.selector.trim().split(/[\s>+~]+/).filter(Boolean).pop() ?? "";
+      const idMatch = /#([a-zA-Z_][\w-]*)(?=[.:[]|$)/.exec(tail);
+      if (idMatch?.[1]) {
+        idTargets.add(idMatch[1]);
+      } else {
+        const tagMatch = /^([a-z][a-z0-9-]*)(?=[.:[#]|$)/i.exec(tail);
+        if (tagMatch?.[1]) unscopedTags.add(tagMatch[1].toLowerCase());
+        else hasUnscopedAny = true;
+      }
+    }
+    const whiteRgba = parseCssColor("#ffffff").rgba;
+    const lowNeutralTok = /^text-(?:gray|slate|zinc|neutral|stone)-(?:50|100|200|300|400|500)(?:\/\d+)?$/i;
+    const darkBgTok = /^bg-(?:black|(?:gray|slate|zinc|neutral|stone)-(?:700|800|900|950)|surface-accent|ink-primary)$/i;
+    const isLowContrastTextToken = (tok: string, hasDarkBg: boolean): boolean => {
+      // Never strip dark: variant tokens into unprefixed light tokens.
+      if (tok.startsWith("dark:")) return false;
+      if (lowNeutralTok.test(tok)) return !hasDarkBg;
+      const arb = /^text-\[(#[0-9a-f]{3,8})\]$/i.exec(tok);
+      if (arb?.[1]) {
+        try {
+          if (hasDarkBg) return false;
+          const rgba = parseCssColor(arb[1]).rgba;
+          return contrastRatio(rgba, whiteRgba) < 4.5;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    };
+    next = rewriteOpeningTags(next, CONTRAST_TAGS, (tag, attrs, selfClose) => {
+      const parsedAttrs = scanTopLevelAttrs(attrs);
+      const lowerTag = tag.toLowerCase();
+      const idVal = findTopLevelAttr(parsedAttrs, "id")?.value;
+      const matchedById = Boolean(idVal && idTargets.has(idVal));
+      if (!matchedById && !hasUnscopedAny && !unscopedTags.has(lowerTag)) return null;
+      const clsAttr = findTopLevelAttr(parsedAttrs, "classname") ?? findTopLevelAttr(parsedAttrs, "class");
+      if (!clsAttr || clsAttr.isDynamic || clsAttr.value === null) return null;
+      const tokens = clsAttr.value.split(/\s+/).filter(Boolean);
+      const hasDarkBg = tokens.some((tok) => darkBgTok.test(tok));
+      if (!tokens.some((tok) => isLowContrastTextToken(tok, hasDarkBg))) return null;
+      let replaced = false;
+      const nextTokens: string[] = [];
+      for (const tok of tokens) {
+        if (isLowContrastTextToken(tok, hasDarkBg)) {
+          if (!replaced && !tokens.includes("text-ink-primary")) {
+            nextTokens.push("text-ink-primary");
+            replaced = true;
+          }
+          continue;
+        }
+        nextTokens.push(tok);
+      }
+      const nextVal = nextTokens.join(" ");
+      if (nextVal === clsAttr.value) return null;
+      liveFixes++;
+      const q = clsAttr.quote ?? '"';
+      const updatedAttrs =
+        attrs.slice(0, clsAttr.start) +
+        `${clsAttr.name}=${q}${nextVal}${q}` +
+        attrs.slice(clsAttr.end);
+      return `<${tag}${updatedAttrs}${selfClose}>`;
     });
   }
 
