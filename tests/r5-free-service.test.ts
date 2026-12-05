@@ -895,4 +895,17 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
   expect(solvePairContrastHex("#767676", "#ffffff", 4.5).ok).toBe(true);
   expect(solvePairContrastHex("#777777", "#ffffff", 4.5)).toMatchObject({ ok: true, aa: false });
   expect(solvePairContrastHex("#185044", "#ffffff", 99)).toMatchObject({ ok: false });
+  // Regression tests for Codex PR #18 P2 findings:
+  // 1. Unscoped structural selector refuses to clobber multiple <p> elements (including one on bg-black)
+  const multiP = autofixWithLiveViolations(
+    '<section><p class="text-gray-400">Light</p></section><div class="bg-black"><p class="text-gray-400">Dark</p></div>',
+    [{ code: "COMPUTED_CONTRAST_FAIL", selector: "section:nth-child(1) > p:nth-child(1)", measured: "2.5:1" }],
+  );
+  expect(multiP.liveFixesApplied).toBe(0);
+  // 2. Inherited dark ancestor surface chooses text-white instead of dark text-ink-primary
+  const darkAncestor = autofixWithLiveViolations(
+    '<div class="bg-gray-800"><p id="hint" class="text-gray-500">Hint</p></div>',
+    [{ code: "COMPUTED_CONTRAST_FAIL", selector: "#hint", measured: "3.07:1" }],
+  );
+  expect(darkAncestor.code).toBe('<div class="bg-gray-800"><p id="hint" class="text-white">Hint</p></div>');
 });
