@@ -694,11 +694,13 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(rows.filter(row => row.includes("MISSING_ACCESSIBLE_NAME"))).toHaveLength(1);
     expect(rows.some(row => row.includes("BROKEN_ARIA_REFERENCE") && row.includes("#shell >>> #inner >>> #small"))).toBe(true);
     expect(rows.some(row => row.includes("OCCLUDED_CONTROL"))).toBe(false);
-    // Verify Live Page Auditor accessible-name accuracy: <svg><title> is recognized (0 FP), hidden svg title & unlabeled select/link are caught
+    // Verify Live Page Auditor accessible-name accuracy: <svg><title> is recognized (0 FP), aria/CSS-hidden descendants & unlabeled select/link are caught
     await page.goto(base + "/demo-broken.html");
     await page.setContent(`<!doctype html><html lang="en"><body><main>
       <button id="ok-svg-btn" type="button" style="width:48px;height:48px"><svg width="16" height="16"><title>Close dialog</title></svg></button>
       <button id="bad-svg-btn" type="button" style="width:48px;height:48px"><svg aria-hidden="true" width="16" height="16"><title>Hidden title</title></svg></button>
+      <button id="bad-css-svg-btn" type="button" style="width:48px;height:48px"><svg style="display:none" width="16" height="16"><title>CSS hidden title</title></svg></button>
+      <button id="bad-css-label-btn" type="button" style="width:48px;height:48px"><span style="visibility:hidden" aria-label="Hidden span"></span></button>
       <label for="ok-sel">Plan</label><select id="ok-sel" style="min-height:48px"><option>Free</option></select>
       <select id="bad-sel" style="min-height:48px"><option>Unlabeled option text</option></select>
       <a id="bad-link" href="/go" style="display:inline-block;width:48px;height:48px"><svg aria-hidden="true" width="16" height="16"></svg></a>
@@ -708,6 +710,8 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#ok-svg-btn"))).toBe(false);
     expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#ok-sel"))).toBe(false);
     expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#bad-svg-btn"))).toBe(true);
+    expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#bad-css-svg-btn"))).toBe(true);
+    expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#bad-css-label-btn"))).toBe(true);
     expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#bad-sel"))).toBe(true);
     expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#bad-link"))).toBe(true);
     // Verify Wave 5 + Wave 9 Live Page Auditor checks (14 checks: BROKEN_MEDIA, NESTED_INTERACTIVE, INVALID_ARIA_STATE, POSITIVE_TABINDEX, DUPLICATE_ID + HUD Score/Filter/Markdown)

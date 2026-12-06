@@ -339,17 +339,10 @@ function patchLineForViolation(
     case "REDUCED_MOTION_IGNORED": {
       if (!targetTag) return null;
       const nameLen = targetTag.nameEnd - targetTag.start;
-      const nextTag = rewriteClassTokensInTag(
+      const nextTag = insertClassTokensInTag(
         targetTag.raw,
         nameLen,
-        (existing) => {
-          const hasAnim = existing.some((tok) => /^animate-/.test(tok));
-          const hasTrans = existing.some((tok) => /^transition(?:$|-)/.test(tok));
-          const add: string[] = [];
-          if (hasTrans || !hasAnim) add.push("motion-reduce:transition-none");
-          if (hasAnim || !hasTrans) add.push("motion-reduce:animate-none");
-          return [...existing, ...add.filter((tok) => !existing.includes(tok))];
-        },
+        ["motion-reduce:transition-none", "motion-reduce:animate-none"],
         isJsx,
       );
       return nextTag ? finish(nextTag, "medium") : null;

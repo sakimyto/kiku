@@ -104,8 +104,27 @@ function refHasName(ref: Element): boolean {
   }
   return false;
 }
+function isHiddenWithin(node: Element, rootEl: Element, view: Window | null): boolean {
+  for (let cur: Element | null = node; cur && cur !== rootEl; cur = cur.parentElement) {
+    if (cur.getAttribute("aria-hidden") === "true" || cur.hasAttribute("hidden")) return true;
+    // SVG <title> has UA display:none by default; check CSS visibility on its ancestors and on all non-title nodes.
+    if (view && cur.localName !== "title") {
+      const st = view.getComputedStyle(cur);
+      if (
+        st.display === "none" ||
+        st.visibility === "hidden" ||
+        st.visibility === "collapse" ||
+        st.contentVisibility === "hidden"
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 function hasName(el: Element) {
   const root = rootFor(el);
+  const view = el.ownerDocument?.defaultView ?? null;
   const rawLby = el.getAttribute("aria-labelledby")?.trim();
   if (rawLby) {
     let resolvedAny = false;
@@ -140,8 +159,7 @@ function hasName(el: Element) {
   if (!formControl) {
     if ((el as HTMLElement).innerText?.trim()) return true;
     for (const child of el.querySelectorAll("img[alt], [aria-label], svg > title")) {
-      const hiddenAnc = child.closest('[aria-hidden="true"], [hidden]');
-      if (hiddenAnc && el.contains(hiddenAnc)) continue;
+      if (isHiddenWithin(child, el, view)) continue;
       if (child.localName === "img" && child.getAttribute("alt")?.trim()) return true;
       if (child.getAttribute("aria-label")?.trim()) return true;
       if (child.localName === "title" && child.textContent?.trim()) return true;

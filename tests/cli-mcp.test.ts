@@ -409,9 +409,9 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
     const reducedMotion = proposeRuntimeFixFromText({
       violation: mkViolation("REDUCED_MOTION_IGNORED"),
       filePath: "A.tsx", line: 1,
-      sourceText: '<div className="transition-transform animate-pulse">Card</div>',
+      sourceText: '<div className="transition-transform sm:animate-pulse">Card</div>',
     });
-    expect(reducedMotion.proposal.afterLine).toBe('<div className="transition-transform animate-pulse motion-reduce:transition-none motion-reduce:animate-none">Card</div>');
+    expect(reducedMotion.proposal.afterLine).toBe('<div className="transition-transform sm:animate-pulse motion-reduce:transition-none motion-reduce:animate-none">Card</div>');
     const mediaDistort = proposeRuntimeFixFromText({
       violation: mkViolation("BROKEN_MEDIA", { reason: "aspect-ratio-distortion", distortionRatio: 1.9 }),
       filePath: "A.tsx", line: 1,
