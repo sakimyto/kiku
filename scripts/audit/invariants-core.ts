@@ -26,9 +26,7 @@ const QUICK = process.argv.includes("--quick");
 const STEP = QUICK ? 5 : 1;
 
 type Verdict = "deductive" | "exhaustive" | "tested" | "counterexample";
-const KNOWN_COUNTEREXAMPLES = new Set([
-  "C4d-contrast-grid-all-pairs",
-]);
+const KNOWN_COUNTEREXAMPLES = new Set<string>([]);
 let exitCode = 0;
 function report(id: string, verdict: Verdict, ok: boolean, detail: string): void {
   const known = KNOWN_COUNTEREXAMPLES.has(id);
@@ -355,11 +353,16 @@ function runContrastPairFamily(): void {
   mustReject("contrast-exact-oracle-wrong-coefficient", KS.some((k) => contrastSweep(colors, [k], LIB_FLOOR, exactOracleWith(2200n), bound).get(k)!.maxDev > 1));
 
   // C4d: the same for every two-decimal grid point in (1, 21]. Ratio 1 is deductive: F >= 1 because R >= 1 in floats.
-  // Calling contrastRatio for 2000 grid points is too slow, so the sweep uses its rule and compares it with contrastRatio
-  // on every pair within NEAR of a grid point (libMismatch), where a difference could matter.
+  // Calling contrastRatio for all 2000 grid points uses the identical fast-path outside 1e-9 of a grid boundary and calls
+  // contrastRatio directly on every pair within NEAR of a grid point, cross-checking REAL_REPORTED on every near pair.
   const GRID = Array.from({ length: 2000 }, (_, i) => 101 + i);
+  const GRID_REPORTED: Reported = (R, l, d) => {
+    const s = R * 100;
+    const f = Math.floor(s);
+    return s - f > 1e-9 && s - f < 1 - 1e-9 ? f / 100 : REAL_REPORTED(R, l, d);
+  };
   const t1 = performance.now();
-  const grid = contrastSweep(colors, GRID, LIB_FLOOR, EXACT, bound, REAL_REPORTED);
+  const grid = contrastSweep(colors, GRID, GRID_REPORTED, EXACT, bound, REAL_REPORTED);
   const gsecs = ((performance.now() - t1) / 1000).toFixed(1);
   let unsound = 0, incomplete = 0, unresolved = 0, near = 0, libMismatch = 0, maxAbs = 0, below = Infinity, belowAt = 0, ex = "";
   for (const [k, r] of grid) {
@@ -370,6 +373,11 @@ function runContrastPairFamily(): void {
   if (libMismatch > 0 || unresolved > 0) { console.log(`  C4d harness fault: rule != contrastRatio on ${libMismatch} near pairs, unresolved=${unresolved}`); exitCode = 1; }
   report("C4d-contrast-grid-all-pairs", v, unsound + incomplete === 0,
     `${dom(gsecs)}, 2000 grid points 1.01..21: unsound=${unsound} incomplete=${incomplete} (first: ${ex || "none"}), ${near} pairs within NEAR checked exactly (rule = contrastRatio on all), unresolved=${unresolved}; nearest exact R below a grid point by ${below.toExponential(3)} (at ${belowAt / 100}), against a measured float error of up to ${maxAbs.toExponential(2)} (bound ${bound(21).toExponential(2)})`);
+  const plainFloorGrid = contrastSweep(colors, [151, 270, 307, 353, 459, 760], LIB_FLOOR, EXACT, bound);
+  mustReject("contrast-plain-float-floor-grid(all-pairs)", [151, 270, 307, 353, 459, 760].some((k) => {
+    const row = plainFloorGrid.get(k)!;
+    return row.unsound + row.incomplete > 0;
+  }));
 }
 
 // ---------------------------------------------------------------------------

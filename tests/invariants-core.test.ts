@@ -201,6 +201,31 @@ describe("color.ts invariants", () => {
       expect(reported < Number(tn) / 10 || exactRatioVs(lighter, darker, tn) >= 0).toBe(true);
     });
   }
+  // C4d: the 6 former float64 grid-boundary pairs plus the closest-ever sub-grid miss (#48d275 on #691a88, 6.4e-18 below 5.11).
+  const C4D_GRID_BOUNDARY_PAIRS = [
+    ["#f19dd8", "#699bb9", 151n, 1.50],
+    ["#bee071", "#a45ce3", 270n, 2.69],
+    ["#818513", "#293b0d", 307n, 3.06],
+    ["#dc26b5", "#29047e", 353n, 3.52],
+    ["#5ff9af", "#af169b", 459n, 4.58],
+    ["#7afbe0", "#8f0511", 760n, 7.60],
+    ["#48d275", "#691a88", 511n, 5.10],
+  ] as const;
+  const exactRatioVsGrid = (lighter: string, darker: string, k: bigint) => {
+    const lum = lumExactWith(2126n);
+    const diff = 100n * (lum(lighter) + 500n * SCALE) - k * (lum(darker) + 500n * SCALE);
+    return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+  };
+  for (const [lighter, darker, k, expected] of C4D_GRID_BOUNDARY_PAIRS) {
+    test(`C4d contrastRatio(${lighter}, ${darker}) matches exact grid threshold ${Number(k) / 100}`, () => {
+      const a = parseCssColor(lighter).rgba;
+      const b = parseCssColor(darker).rgba;
+      const reported = contrastRatio(a, b);
+      expect(reported).toBe(expected);
+      expect(contrastRatio(b, a)).toBe(expected);
+      expect(reported >= Number(k) / 100).toBe(exactRatioVsGrid(lighter, darker, k) >= 0);
+    });
+  }
   // C5/C6 deductive (color.ts:29-35): for opaque fg no composite runs, max/min selection makes the ratio symmetric,
   // and (Y+0.05)/(Y'+0.05) with Y,Y' in [0,1] lies in [1,21]; flooring keeps 1 and 21 exact.
   test("C5 contrastRatio symmetric and within [1,21] on opaque pairs", () =>
