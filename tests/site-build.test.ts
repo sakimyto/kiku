@@ -154,6 +154,15 @@ describe("Kiku Reference and bilingual website", () => {
         expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
         expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
       }
+      const brandSource = readFileSync(join(import.meta.dir, "../assets/kiku-mark.svg"), "utf8").trim();
+      const brandInner = /^<svg[^>]*viewBox="0 0 64 64"[^>]*>([\s\S]*)<\/svg>$/.exec(brandSource)?.[1];
+      expect(brandInner).toBeTruthy();
+      expect(brandSource).not.toMatch(/<mask\b|\bid\s*=/i);
+      expect(read("logo.svg").trim()).toBe(brandSource);
+      const favicon = read("favicon.svg");
+      expect(favicon).toContain(brandInner!);
+      expect(favicon).toContain("prefers-color-scheme:dark");
+      expect(read("index.html")).toContain(brandInner!);
       const sitemap = read("sitemap.xml");
       expect([...sitemap.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1])).toEqual(indexable.map((r) => ORIGIN + r.path));
       expect(sitemap).not.toMatch(/404|demo-broken|patterns.html|audit.html/);

@@ -1,3 +1,10 @@
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/kiku-mark-dark.svg" />
+    <img src="assets/kiku-mark-oribe.svg" alt="kiku" width="56" height="56" />
+  </picture>
+</p>
+
 # kiku (規矩)
 
 **Zero-test live UI state oracle & design-contract checker for Tailwind CSS and AI-built interfaces.**
