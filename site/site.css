@@ -434,6 +434,8 @@ main .k-nav-link { white-space: normal; }
 .skip { display: inline-flex; align-items: center; min-block-size: var(--ds-support-target); }
 .social-preview { min-block-size: 100vh; display: grid; align-content: center; }
 .social-preview h1 { max-inline-size: var(--ds-support-measure); }
+.social-brand { display: flex; align-items: center; gap: var(--ds-spacing-3); }
+.social-mark { inline-size: var(--ds-spacing-12); block-size: var(--ds-spacing-12); }
 
 /* Browser-local tools */
 .tool-workspace, .tool-workspace * { min-width: 0; }
