@@ -36,6 +36,9 @@ jobs:
       - name: Build dist + type declarations
         run: bun run build
 
+      - name: Agent docs hygiene
+        run: python3 scripts/check-agent-docs-hygiene.py
+
       - name: Typecheck
         run: bun run typecheck
 
