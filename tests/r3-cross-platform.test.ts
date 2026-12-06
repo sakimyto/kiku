@@ -187,6 +187,7 @@ test("watch rebuilds when tsconfig paths change", async () => {
   }
   try {
     await waitFor(css => css.includes(".mt-12 {"));
+    await Bun.sleep(50);
     put("tsconfig.json", JSON.stringify({ compilerOptions: { paths: { "#theme": ["./src/b.ts"] } } }));
     await waitFor(css => css.includes(".mt-24 {") && !css.includes(".mt-12 {"));
   } finally { ctl.stop(); }
@@ -315,9 +316,12 @@ test("logical symlink cwd keeps unresolved helper diagnostics and data-kiku-src 
   expect(transformed.code).not.toContain("..");
 });
 
-test("watch ignores non-source files on recursive watchers", async () => {
+test("watch ignores non-source files on recursive watchers and rebuilds when a directory symlink is deleted", async () => {
   mkdirSync(path("src"), { recursive: true });
+  mkdirSync(path("ext"), { recursive: true });
   put("src/app.html", '<main class="mt-12">Init</main>\n');
+  put("ext/extra.html", '<section class="p-24">Linked</section>\n');
+  linkDir("ext", "src/linked");
   let rebuilds = 0;
   const ctl = await watchKikuProject({
     cwd,
@@ -328,7 +332,8 @@ test("watch ignores non-source files on recursive watchers", async () => {
     onRebuild() { rebuilds++; },
   });
   try {
-    await Bun.sleep(120);
+    expect(readFileSync(path("out.css"), "utf8")).toContain(".p-24 {");
+    await Bun.sleep(150);
     const baseline = rebuilds;
     put("src/notes.txt", "hello");
     put("src/notes.txt", "updated");
@@ -337,6 +342,15 @@ test("watch ignores non-source files on recursive watchers", async () => {
     rmSync(path("src/img.png"));
     await Bun.sleep(300);
     expect(rebuilds).toBe(baseline);
+
+    // Deleting a directory symlink / junction beneath sourceRoot must still trigger a rebuild
+    rmSync(path("src/linked"), { recursive: true });
+    const deadline = Date.now() + 4000;
+    while (readFileSync(path("out.css"), "utf8").includes(".p-24 {")) {
+      if (Date.now() > deadline) throw new Error("Timed out waiting for symlink deletion rebuild");
+      await Bun.sleep(25);
+    }
+    expect(rebuilds).toBeGreaterThan(baseline);
   } finally {
     ctl.stop();
   }

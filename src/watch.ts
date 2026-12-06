@@ -36,8 +36,9 @@ function safeStat(path: string) {
   }
 }
 
-function symlinkedSubdirectories(root: string): string[] {
-  const dirs = new Set<string>();
+function symlinkedSubdirectories(root: string): { targets: string[]; links: string[] } {
+  const targets = new Set<string>();
+  const links = new Set<string>();
   const visited = new Set<string>();
   const walk = (dir: string) => {
     const canonical = canonicalPath(dir);
@@ -53,8 +54,9 @@ function symlinkedSubdirectories(root: string): string[] {
       if (excluded(entry.name)) continue;
       const child = resolve(canonical, entry.name);
       if (entry.isSymbolicLink() && isSourceDirectory(child)) {
+        links.add(child);
         const target = canonicalPath(child);
-        dirs.add(target);
+        targets.add(target);
         walk(target);
       } else if (entry.isDirectory()) {
         walk(child);
@@ -62,7 +64,7 @@ function symlinkedSubdirectories(root: string): string[] {
     }
   };
   if (isSourceDirectory(root)) walk(root);
-  return [...dirs];
+  return { targets: [...targets], links: [...links] };
 }
 
 function sourceDirectories(root: string): string[] {
@@ -101,6 +103,7 @@ export async function watchKikuProject(options: CompileProjectOptions & {
   const watchers = new Map<string, { watcher: FSWatcher; ino: bigint; recursive: boolean }>();
   let inputs = new Set<string>();
   let sourceDirs = new Set<string>();
+  let dirLinks = new Set<string>();
   let recursiveDirs = new Set<string>();
   let anchors = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -144,13 +147,15 @@ export async function watchKikuProject(options: CompileProjectOptions & {
     // avoiding Windows delete-pending EPERM locks when nested directories are removed and recreated.
     recursiveDirs = new Set<string>();
     const dirs = new Set<string>();
+    const linkedSubdirs = directoryTarget ? symlinkedSubdirectories(sourceRoot) : { targets: [], links: [] };
+    dirLinks = new Set(linkedSubdirs.links);
     if (directoryTarget && nativeRecursive) {
       if (isSourceDirectory(sourceRoot)) {
         const rootCanonical = canonicalPath(sourceRoot);
         recursiveDirs.add(rootCanonical);
         dirs.add(rootCanonical);
       }
-      for (const linked of symlinkedSubdirectories(sourceRoot)) {
+      for (const linked of linkedSubdirs.targets) {
         recursiveDirs.add(linked);
         dirs.add(linked);
       }
@@ -184,14 +189,20 @@ export async function watchKikuProject(options: CompileProjectOptions & {
       const stat = safeStat(dir);
       if (!stat?.isDirectory()) continue;
       const recursive = recursiveDirs.has(dir);
+      const anchorChanged = (p: string) => {
+        const existing = watchers.get(p);
+        if (!existing) return true;
+        const current = safeStat(p);
+        return !current?.isDirectory() || current.ino !== existing.ino;
+      };
       const watcher = watch(dir, { recursive }, (event, filename) => {
         try {
           if (!filename) return schedule();
           const path = canonicalPath(resolve(dir, filename));
           if (path === canonicalPath(absOutCss) || (absOutDts && path === canonicalPath(absOutDts))) return;
-          if (inputs.has(path) || anchors.has(path)) return schedule();
+          if (inputs.has(path) || (anchors.has(path) && anchorChanged(path))) return schedule();
           if ((!recursive && !sourceDirs.has(dir)) || filename.split(/[\\/]/).some(excluded) || (!directoryTarget && path !== canonicalPath(target))) return;
-          if (sourceExtension.test(path) || (event === "rename" && (sourceDirs.has(path) || isSourceDirectory(path)))) schedule();
+          if (sourceExtension.test(path) || (event === "rename" && (sourceDirs.has(path) || dirLinks.has(path) || isSourceDirectory(path)))) schedule();
         } catch {
           schedule();
         }
