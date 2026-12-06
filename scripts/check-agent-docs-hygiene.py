@@ -5,6 +5,7 @@ import re, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+ALLOWED = set([])
 BAD_RE = re.compile(r"^docs/(?:superpowers|plans|execution-notes|drafts|proposals|reports)/|(?:^|[/._-])(?:meetings?|minutes|mtg|議事録|transcript|conversation-history)(?:[._/-]|$)", re.I)
 
 def main() -> int:
@@ -16,6 +17,8 @@ def main() -> int:
     if docs.is_dir():
         for md in sorted(docs.rglob("*.md")):
             rel = md.relative_to(ROOT).as_posix()
+            if rel in ALLOWED:
+                continue
             if BAD_RE.search(rel):
                 errs.append(f"disallowed throwaway/meeting markdown: {rel}")
     if errs:
