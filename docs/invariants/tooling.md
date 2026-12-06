@@ -185,8 +185,8 @@ All 17 ranked tooling counterexample groups have been fixed and converted to per
 ## Rerun
 
 ```sh
-bun test tests/invariants-tooling.test.ts                       # 72 tests: 36 plain, 36 pinned counterexamples
-KIKU_INV_SHOW=1 bun test tests/invariants-tooling.test.ts       # shows the 36 counterexamples' observed output (36 fail)
+bun test tests/invariants-tooling.test.ts                       # 72 tests, 0 open counterexamples
+KIKU_INV_SHOW=1 bun test tests/invariants-tooling.test.ts       # runs all 72 tests as plain checks (0 fail)
 bun run scripts/audit/invariants-tooling.ts --quick              # 300 runs, LINECOL length 2, no watch probe
 bun run scripts/audit/invariants-tooling.ts                      # 3000 runs, LINECOL length 3 and 4, watch probe
 bunx tsc --noEmit -p .

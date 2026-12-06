@@ -1298,15 +1298,14 @@ export function solvePairContrastHex(
     const rawFg = alphaComposite(parseCssColor(fgColor).rgba, rawBg);
     const fgHex = rgbaToHex(rawFg);
     const bgHex = rgbaToHex(rawBg);
-    // Measure WCAG contrast on the exact quantized 8-bit hex pair and never round up to pass.
+    // Measure WCAG contrast on the exact quantized 8-bit hex pair; contrastRatio already floors exactly to two decimals.
     const qFg = parseCssColor(fgHex).rgba;
     const qBg = parseCssColor(bgHex).rgba;
-    const rawRatio = contrastRatio(qFg, qBg);
-    const ratio = Math.floor(rawRatio * 100) / 100;
+    const ratio = contrastRatio(qFg, qBg);
     const lc = apcaLc(fgHex, bgHex);
     let solvedHex = fgHex;
     let solvedRatio = ratio;
-    if (rawRatio < targetRatio) {
+    if (ratio < targetRatio) {
       const [l, c, h] = rgbaToOklch(qFg);
       const preferred: "darker" | "lighter" = relativeLuminance(qBg) > 0.179 ? "darker" : "lighter";
       const alt: "darker" | "lighter" = preferred === "darker" ? "lighter" : "darker";
@@ -1316,7 +1315,7 @@ export function solvePairContrastHex(
         if (fallback.ratio > solved.ratio) solved = fallback;
       }
       solvedHex = solved.hex;
-      solvedRatio = Math.floor(solved.ratio * 100) / 100;
+      solvedRatio = solved.ratio;
     }
     return {
       ok: true,
@@ -1324,8 +1323,8 @@ export function solvePairContrastHex(
       bgHex,
       ratio,
       lc,
-      aa: rawRatio >= 4.5,
-      aaa: rawRatio >= 7,
+      aa: ratio >= 4.5,
+      aaa: ratio >= 7,
       solvedHex,
       solvedRatio,
     };

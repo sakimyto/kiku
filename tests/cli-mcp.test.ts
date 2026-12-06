@@ -399,6 +399,43 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
       sourceText: '<div className="fixed z-10"><span className="z-20">Hi</span></div>',
     });
     expect(ambiguousOverlay.proposal.patchAvailable).toBe(false);
+    // 10. Expanded deterministic fixes: FOCUS_RING_INVISIBLE, REDUCED_MOTION_IGNORED, BROKEN_MEDIA (distortion only), HORIZONTAL_SCROLL / VIEWPORT_CLIPPING
+    const focusRing = proposeRuntimeFixFromText({
+      violation: mkViolation("FOCUS_RING_INVISIBLE"),
+      filePath: "A.tsx", line: 1,
+      sourceText: '<button className="px-4 outline-none focus:outline-0">Save</button>',
+    });
+    expect(focusRing.proposal.afterLine).toBe('<button className="px-4 focus-visible:outline-2">Save</button>');
+    const reducedMotion = proposeRuntimeFixFromText({
+      violation: mkViolation("REDUCED_MOTION_IGNORED"),
+      filePath: "A.tsx", line: 1,
+      sourceText: '<div className="transition-transform animate-pulse">Card</div>',
+    });
+    expect(reducedMotion.proposal.afterLine).toBe('<div className="transition-transform animate-pulse motion-reduce:transition-none motion-reduce:animate-none">Card</div>');
+    const mediaDistort = proposeRuntimeFixFromText({
+      violation: mkViolation("BROKEN_MEDIA", { reason: "aspect-ratio-distortion", distortionRatio: 1.9 }),
+      filePath: "A.tsx", line: 1,
+      sourceText: '<img src="/hero.jpg" className="w-full h-40 object-fill" alt="Hero" />',
+    });
+    expect(mediaDistort.proposal.afterLine).toBe('<img src="/hero.jpg" className="w-full h-40 object-cover" alt="Hero" />');
+    const media404 = proposeRuntimeFixFromText({
+      violation: mkViolation("BROKEN_MEDIA", { reason: "broken-image", naturalWidth: 0 }),
+      filePath: "A.tsx", line: 1,
+      sourceText: '<img src="/missing.jpg" className="w-full h-40" alt="Hero" />',
+    });
+    expect(media404.proposal.patchAvailable).toBe(false);
+    const hScroll = proposeRuntimeFixFromText({
+      violation: mkViolation("HORIZONTAL_SCROLL"),
+      filePath: "page.html", line: 1,
+      sourceText: '<div class="w-[900px]">Wide</div>',
+    });
+    expect(hScroll.proposal.afterLine).toBe('<div class="w-[900px] max-w-full">Wide</div>');
+    const hScrollAlreadyMax = proposeRuntimeFixFromText({
+      violation: mkViolation("VIEWPORT_CLIPPING"),
+      filePath: "A.tsx", line: 1,
+      sourceText: '<div className="max-w-lg">Panel</div>',
+    });
+    expect(hScrollAlreadyMax.proposal.patchAvailable).toBe(false);
   });
 
   test("ping, browser-free check, and tool errors use MCP result envelopes", async () => {

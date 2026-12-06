@@ -92,7 +92,7 @@ test("action and workflows pin dependencies and limit input and permission scope
   for (const workflow of [release, site]) expect(workflow.permissions).toEqual({ contents: "read" });
   const publish = release.jobs.publish!;
   expect(publish.permissions).toEqual({ contents: "write", "id-token": "write" });
-  expect(publish.needs).toEqual(["verify", "cross-engine", "consumer-smoke"]);
+  expect(publish.needs).toEqual(["verify", "cross-engine", "consumer-smoke", "xplat-native"]);
   expect(site.jobs.deploy!.needs).toBe("verify-site");
   expect(site.jobs.deploy!.if).toBe("github.ref == 'refs/heads/main'");
   const jobs = [...Object.values(release.jobs), ...Object.values(site.jobs)];
