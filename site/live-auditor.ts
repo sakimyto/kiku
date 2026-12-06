@@ -104,8 +104,27 @@ function refHasName(ref: Element): boolean {
   }
   return false;
 }
+function isHiddenWithin(node: Element, rootEl: Element, view: Window | null): boolean {
+  for (let cur: Element | null = node; cur && cur !== rootEl; cur = cur.parentElement) {
+    if (cur.getAttribute("aria-hidden") === "true" || cur.hasAttribute("hidden")) return true;
+    // SVG <title> has UA display:none by default; check CSS visibility on its ancestors and on all non-title nodes.
+    if (view && cur.localName !== "title") {
+      const st = view.getComputedStyle(cur);
+      if (
+        st.display === "none" ||
+        st.visibility === "hidden" ||
+        st.visibility === "collapse" ||
+        st.contentVisibility === "hidden"
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 function hasName(el: Element) {
   const root = rootFor(el);
+  const view = el.ownerDocument?.defaultView ?? null;
   const rawLby = el.getAttribute("aria-labelledby")?.trim();
   if (rawLby) {
     let resolvedAny = false;
@@ -119,6 +138,7 @@ function hasName(el: Element) {
     if (resolvedAny) return false;
   }
   const input = el.localName === "input";
+  const formControl = input || el.localName === "select" || el.localName === "textarea";
   const type = el.getAttribute("type")?.toLowerCase();
   if (el.getAttribute("aria-label")?.trim() || el.getAttribute("title")?.trim())
     return true;
@@ -136,12 +156,15 @@ function hasName(el: Element) {
   )
     return true;
   if (type === "image" && el.getAttribute("alt")?.trim()) return true;
-  if (
-    !input &&
-    ((el as HTMLElement).innerText?.trim() ||
-      el.querySelector("img[alt]:not([alt=''])"))
-  )
-    return true;
+  if (!formControl) {
+    if ((el as HTMLElement).innerText?.trim()) return true;
+    for (const child of el.querySelectorAll("img[alt], [aria-label], svg > title")) {
+      if (isHiddenWithin(child, el, view)) continue;
+      if (child.localName === "img" && child.getAttribute("alt")?.trim()) return true;
+      if (child.getAttribute("aria-label")?.trim()) return true;
+      if (child.localName === "title" && child.textContent?.trim()) return true;
+    }
+  }
   return false;
 }
 function measure(doc: Document) {
@@ -306,7 +329,7 @@ function measure(doc: Document) {
             "Center receives pointer events",
           );
       }
-      if (el.matches("button,input,[role=button],[role=tab],[role=switch],[role=checkbox],[role=radio]") && !hasName(el))
+      if (el.matches("button,a[href],input,select,textarea,[role=button],[role=tab],[role=switch],[role=checkbox],[role=radio]") && !hasName(el))
         flag(
           "MISSING_ACCESSIBLE_NAME",
           "Empty accessible name",

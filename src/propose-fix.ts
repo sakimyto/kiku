@@ -168,14 +168,19 @@ function findTargetOpeningTag(line: string, violation: OracleViolation): Opening
   return null;
 }
 
-function insertClassTokensInTag(tagRaw: string, nameLen: number, tokens: readonly string[], isJsx: boolean): string | null {
+function rewriteClassTokensInTag(
+  tagRaw: string,
+  nameLen: number,
+  transform: (existing: readonly string[]) => readonly string[],
+  isJsx: boolean,
+): string | null {
   const attrPattern = /(?<![\w-])(className|class)\s*=\s*(["'])([^"']*)\2/;
   const match = attrPattern.exec(tagRaw);
   if (match) {
     const existing = match[3]!.split(/\s+/).filter(Boolean);
-    const missing = tokens.filter((tok) => !existing.includes(tok));
-    if (missing.length === 0) return null;
-    const nextVal = [...existing, ...missing].join(" ");
+    const next = transform(existing);
+    const nextVal = next.join(" ");
+    if (nextVal === existing.join(" ")) return null;
     return (
       tagRaw.slice(0, match.index) +
       `${match[1]}=${match[2]}${nextVal}${match[2]}` +
@@ -184,8 +189,19 @@ function insertClassTokensInTag(tagRaw: string, nameLen: number, tokens: readonl
   }
   // Never emit a duplicate className/class attribute when the element uses a dynamic JSX expression.
   if (/(?<![\w-])(?:className|class)\s*=/.test(tagRaw)) return null;
+  const next = transform([]);
+  if (next.length === 0) return null;
   const attr = isJsx ? "className" : "class";
-  return `${tagRaw.slice(0, nameLen)} ${attr}="${tokens.join(" ")}"${tagRaw.slice(nameLen)}`;
+  return `${tagRaw.slice(0, nameLen)} ${attr}="${next.join(" ")}"${tagRaw.slice(nameLen)}`;
+}
+
+function insertClassTokensInTag(tagRaw: string, nameLen: number, tokens: readonly string[], isJsx: boolean): string | null {
+  return rewriteClassTokensInTag(
+    tagRaw,
+    nameLen,
+    (existing) => [...existing, ...tokens.filter((tok) => !existing.includes(tok))],
+    isJsx,
+  );
 }
 
 function spliceTag(line: string, span: OpeningTagSpan, nextTagRaw: string): string {
@@ -300,6 +316,67 @@ function patchLineForViolation(
         `${match[1]}=${match[2]}${nextTokens.join(" ")}${match[2]}` +
         scope.slice(match.index + match[0].length);
       return finish(nextScope, "medium");
+    }
+    case "FOCUS_RING_INVISIBLE": {
+      if (!targetTag) return null;
+      const nameLen = targetTag.nameEnd - targetTag.start;
+      const isSuppressOutline = (tok: string) =>
+        /^(?:(?:focus|focus-visible):)?outline-(?:none|0)$/.test(tok);
+      const nextTag = rewriteClassTokensInTag(
+        targetTag.raw,
+        nameLen,
+        (existing) => {
+          const kept = existing.filter((tok) => !isSuppressOutline(tok));
+          if (!kept.some((tok) => /^focus-visible:(?:outline|ring)-/.test(tok))) {
+            kept.push("focus-visible:outline-2");
+          }
+          return kept;
+        },
+        isJsx,
+      );
+      return nextTag ? finish(nextTag, "medium") : null;
+    }
+    case "REDUCED_MOTION_IGNORED": {
+      if (!targetTag) return null;
+      const nameLen = targetTag.nameEnd - targetTag.start;
+      const nextTag = insertClassTokensInTag(
+        targetTag.raw,
+        nameLen,
+        ["motion-reduce:transition-none", "motion-reduce:animate-none"],
+        isJsx,
+      );
+      return nextTag ? finish(nextTag, "medium") : null;
+    }
+    case "BROKEN_MEDIA": {
+      if (!targetTag || targetTag.tag !== "img") return null;
+      if (violation.measured["reason"] !== "aspect-ratio-distortion") return null;
+      const nameLen = targetTag.nameEnd - targetTag.start;
+      const nextTag = rewriteClassTokensInTag(
+        targetTag.raw,
+        nameLen,
+        (existing) => {
+          const kept = existing.filter((tok) => tok !== "object-fill");
+          if (!kept.some((tok) => /^object-(?:cover|contain|scale-down|none)$/.test(tok))) {
+            kept.push("object-cover");
+          }
+          return kept;
+        },
+        isJsx,
+      );
+      return nextTag ? finish(nextTag, "medium") : null;
+    }
+    case "HORIZONTAL_SCROLL":
+    case "VIEWPORT_CLIPPING": {
+      if (!targetTag) return null;
+      const nameLen = targetTag.nameEnd - targetTag.start;
+      const nextTag = rewriteClassTokensInTag(
+        targetTag.raw,
+        nameLen,
+        (existing) =>
+          existing.some((tok) => /^max-w-/.test(tok)) ? existing : [...existing, "max-w-full"],
+        isJsx,
+      );
+      return nextTag ? finish(nextTag, "medium") : null;
     }
     default:
       return null;

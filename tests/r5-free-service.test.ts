@@ -694,6 +694,26 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(rows.filter(row => row.includes("MISSING_ACCESSIBLE_NAME"))).toHaveLength(1);
     expect(rows.some(row => row.includes("BROKEN_ARIA_REFERENCE") && row.includes("#shell >>> #inner >>> #small"))).toBe(true);
     expect(rows.some(row => row.includes("OCCLUDED_CONTROL"))).toBe(false);
+    // Verify Live Page Auditor accessible-name accuracy: <svg><title> is recognized (0 FP), aria/CSS-hidden descendants & unlabeled select/link are caught
+    await page.goto(base + "/demo-broken.html");
+    await page.setContent(`<!doctype html><html lang="en"><body><main>
+      <button id="ok-svg-btn" type="button" style="width:48px;height:48px"><svg width="16" height="16"><title>Close dialog</title></svg></button>
+      <button id="bad-svg-btn" type="button" style="width:48px;height:48px"><svg aria-hidden="true" width="16" height="16"><title>Hidden title</title></svg></button>
+      <button id="bad-css-svg-btn" type="button" style="width:48px;height:48px"><svg style="display:none" width="16" height="16"><title>CSS hidden title</title></svg></button>
+      <button id="bad-css-label-btn" type="button" style="width:48px;height:48px"><span style="visibility:hidden" aria-label="Hidden span"></span></button>
+      <label for="ok-sel">Plan</label><select id="ok-sel" style="min-height:48px"><option>Free</option></select>
+      <select id="bad-sel" style="min-height:48px"><option>Unlabeled option text</option></select>
+      <a id="bad-link" href="/go" style="display:inline-block;width:48px;height:48px"><svg aria-hidden="true" width="16" height="16"></svg></a>
+    </main></body></html>`);
+    await page.addScriptTag({ url: base + "/kiku-auditor.js" });
+    const nameRows = await page.locator("#kiku-live-auditor-host li").allTextContents();
+    expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#ok-svg-btn"))).toBe(false);
+    expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#ok-sel"))).toBe(false);
+    expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#bad-svg-btn"))).toBe(true);
+    expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#bad-css-svg-btn"))).toBe(true);
+    expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#bad-css-label-btn"))).toBe(true);
+    expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#bad-sel"))).toBe(true);
+    expect(nameRows.some(row => row.includes("MISSING_ACCESSIBLE_NAME") && row.includes("#bad-link"))).toBe(true);
     // Verify Wave 5 + Wave 9 Live Page Auditor checks (14 checks: BROKEN_MEDIA, NESTED_INTERACTIVE, INVALID_ARIA_STATE, POSITIVE_TABINDEX, DUPLICATE_ID + HUD Score/Filter/Markdown)
     await page.goto(base + "/demo-broken.html");
     await page.setContent(`<!doctype html><html lang="en"><body><main>
@@ -950,7 +970,10 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
   expect(contrastFixed.code).toContain('id="hint" class="text-ink-primary dark:text-gray-300"');
   expect(contrastFixed.code).toContain('class="text-[#185044]"');
   expect(contrastFixed.code).toContain('class="text-gray-100"');
-  // Never round up contrast in [4.495, 4.5) to falsely pass AA
+  // Never round up contrast in [4.495, 4.5) to falsely pass AA, and never double-floor IEEE-754 hundredths (e.g. 4.6 -> 4.59)
+  expect(solvePairContrastHex("#757575", "#ffffff", 4.5)).toMatchObject({ ok: true, ratio: 4.6, solvedRatio: 4.6, aa: true });
+  expect(solvePairContrastHex("#f19dd8", "#699bb9", 1.51)).toMatchObject({ ok: true, ratio: 1.5 });
+  expect(solvePairContrastHex("#7afbe0", "#8f0511", 7.6)).toMatchObject({ ok: true, ratio: 7.6, solvedRatio: 7.6, aaa: true });
   expect(solvePairContrastHex("#767676", "#ffffff", 4.5).ok).toBe(true);
   expect(solvePairContrastHex("#777777", "#ffffff", 4.5)).toMatchObject({ ok: true, aa: false });
   expect(solvePairContrastHex("#185044", "#ffffff", 99)).toMatchObject({ ok: false });

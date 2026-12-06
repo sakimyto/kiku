@@ -71,14 +71,31 @@ async function forAllAsync<T>(arb: Arb<T>, predicate: (val: T) => Promise<boolea
 describe("probe colour parity with color.ts", () => {
   const probe = sliceProbeColorFns();
 
-  // INV-PARITY-LUM, exhaustive: 2^24 colours, bit-identical luminance. The probe's luminance (browser-probe.ts:97-103) and
-  // srgbChannelToLinear + relativeLuminance (color.ts:7-26) evaluate the same expression on the same double v/255 (the clamp in
-  // color.ts is the identity on 0..255) and sum the same three products in the same order. Bit-identical luminance then gives
-  // bit-identical ratios for opaque fg: both take Math.max/Math.min of the two luminances and floor with the same
-  // Math.floor(r * 100) / 100 rule (the contrast functions in browser-probe.ts and color.ts).
+  // INV-PARITY-LUM, exhaustive: 2^24 colours, bit-identical luminance. The probe's luminance (browser-probe.ts:105-111) and
+  // srgbChannelToLinear + relativeLuminance (color.ts:11-31) evaluate the same expression on the same double v/255 (the clamp in
+  // color.ts is the identity on 0..255) and sum the same three products in the same order. Bit-identical luminance plus the
+  // identical lazy BigInt C4d boundary tie-breaker gives bit-identical ratios for every opaque sRGB pair across all 2,000 grid points.
   test("INV-PARITY-LUM exhaustive over 16,777,216 sRGB colours", () => {
     expect(enumerateLuminance(probe)).toEqual({ domain: 16_777_216, mismatches: 0, first: null });
   }, 30_000);
+
+  test("INV-PARITY-LUM: probe contrast agrees with color.ts contrastRatio on all C4d boundary pairs", () => {
+    const pairs = [
+      ["#f19dd8", "#699bb9"],
+      ["#bee071", "#a45ce3"],
+      ["#818513", "#293b0d"],
+      ["#dc26b5", "#29047e"],
+      ["#5ff9af", "#af169b"],
+      ["#7afbe0", "#8f0511"],
+      ["#48d275", "#691a88"],
+    ] as const;
+    for (const [fgHex, bgHex] of pairs) {
+      const a = parseCssColor(fgHex).rgba;
+      const b = parseCssColor(bgHex).rgba;
+      expect(probe.contrast(a, b)).toBe(contrastRatio(a, b));
+      expect(probe.contrast(b, a)).toBe(contrastRatio(b, a));
+    }
+  });
 
   test("INV-PARITY-LUM checker rejects a probe with one wrong coefficient (mutant)", () => {
     const src = BROWSER_PROBE_SCRIPT.replace("0.7152 * ch[1]", "0.7153 * ch[1]");

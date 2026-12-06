@@ -110,13 +110,62 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
   }
 
+  const _exactScale = 329460n * 10n ** 40n;
+  let _exactLinearTable = null;
+  function getExactLinearTable() {
+    if (_exactLinearTable) return _exactLinearTable;
+    _exactLinearTable = Array.from({ length: 256 }, (_, c) => {
+      if (c <= 10) return (BigInt(c) * 100n * _exactScale) / 329460n;
+      if (c === 255) return _exactScale;
+      const p = BigInt(1000 * c + 14025);
+      const q = 269025n;
+      const n = (p ** 12n * _exactScale ** 5n) / q ** 12n;
+      let x = 1n << BigInt(Math.ceil(n.toString(2).length / 5) + 1);
+      for (;;) {
+        const y = (4n * x + n / x ** 4n) / 5n;
+        if (y >= x) return x;
+        x = y;
+      }
+    });
+    return _exactLinearTable;
+  }
+
+  function isByteChannel(v) {
+    return Number.isInteger(v) && v >= 0 && v <= 255;
+  }
+
+  function exactLumScaled(c) {
+    const t = getExactLinearTable();
+    return 2126n * t[c.r] + 7152n * t[c.g] + 722n * t[c.b];
+  }
+
   function contrast(fg, bg) {
     const eff = fg.a < 1 ? composite(fg, bg) : fg;
     const l1 = luminance(eff);
     const l2 = luminance(bg);
     const hi = Math.max(l1, l2);
     const lo = Math.min(l1, l2);
-    return Math.floor(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+    const scaled = ((hi + 0.05) / (lo + 0.05)) * 100;
+    const floored = Math.floor(scaled);
+    const frac = scaled - floored;
+    if (
+      (frac <= 1e-9 || frac >= 1 - 1e-9) &&
+      isByteChannel(eff.r) &&
+      isByteChannel(eff.g) &&
+      isByteChannel(eff.b) &&
+      isByteChannel(bg.r) &&
+      isByteChannel(bg.g) &&
+      isByteChannel(bg.b)
+    ) {
+      const y1 = exactLumScaled(eff);
+      const y2 = exactLumScaled(bg);
+      const yHi = y1 >= y2 ? y1 : y2;
+      const yLo = y1 >= y2 ? y2 : y1;
+      const k = Math.round(scaled);
+      const offset = 500n * _exactScale;
+      return 100n * (yHi + offset) >= BigInt(k) * (yLo + offset) ? k / 100 : (k - 1) / 100;
+    }
+    return floored / 100;
   }
 
   function isVisible(el) {

@@ -54,8 +54,8 @@ jobs:
       - name: Install Playwright Chromium
         run: bunx playwright-core install chromium
 
-      - name: Build, typecheck, test, and verify benchmarks
-        run: bun run build && bun run typecheck && bun test && bun run bench && bun run bench:repair
+      - name: Build, hygiene, invariants summary, typecheck, test, and verify benchmarks
+        run: bun run build && python3 scripts/check-agent-docs-hygiene.py && bun run scripts/audit/invariants-summary.ts --check && bun run typecheck && bun test && bun run bench && bun run bench:repair
 
       - name: Build and self-verify kiku.sakimyto.com site
         run: bun run site:build
@@ -143,9 +143,42 @@ jobs:
       - name: Exercise the packed package with Node alone
         run: node scripts/consumer-smoke.mjs
 
+  xplat-native:
+    timeout-minutes: 30
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - run: bunx playwright-core install chromium
+      - name: Install WebKit on macOS
+        if: matrix.os == 'macos-latest'
+        run: bunx playwright-core install webkit
+      - run: bun run build
+      - run: bun test tests/r3-cross-platform.test.ts tests/r2-contract-graph.test.ts tests/r2-watch.test.ts tests/parity-diff.test.ts tests/r4-adapters-lsp-importer.test.ts tests/r4-action-examples-workflows.test.ts tests/r3-dogfood-oracle-doctor.test.ts
+      - name: Verify macOS WebKit keyboard focus & overlay parity
+        if: matrix.os == 'macos-latest'
+        run: |
+          bun -e 'import { existsSync } from "node:fs"; import { webkit } from "playwright-core"; if (!existsSync(webkit.executablePath())) throw new Error("WebKit executable missing");'
+          bun test tests/cross-engine.test.ts
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [verify, cross-engine, consumer-smoke]
+    needs: [verify, cross-engine, consumer-smoke, xplat-native]
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:

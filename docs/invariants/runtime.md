@@ -19,7 +19,7 @@ A test named "checker rejects ... (mutant)" runs the same checker against a deli
 
 | Id | Module · function | Invariant | Verdict | Evidence / counterexample |
 |---|---|---|---|---|
-| INV-PARITY-LUM | `browser-probe.ts` `luminance`, `contrast` · `color.ts` `relativeLuminance`, `contrastRatio` | For every 8-bit sRGB colour, the probe's luminance is bit-identical to `relativeLuminance`, so the two give the same ratio for opaque text. | exhaustive | 16,777,216 colours, 0 mismatches. Both evaluate the same expression on `v/255` (the clamp in `color.ts:8` is the identity on 0..255), sum the products in the same order, and floor with `Math.floor(r * 100) / 100` (the `contrast` functions in `browser-probe.ts` and `color.ts`). The mutant with one coefficient changed is rejected. |
+| INV-PARITY-LUM | `browser-probe.ts` `luminance`, `contrast` · `color.ts` `relativeLuminance`, `contrastRatio` | For every 8-bit sRGB colour, the probe's luminance is bit-identical to `relativeLuminance`, so the two give the same ratio for opaque text. | exhaustive | 16,777,216 colours, 0 mismatches. Both evaluate the same expression on `v/255` (the clamp in `color.ts:12` is the identity on 0..255), sum the products in the same order, and share the exact same float64 fast-path + lazy 256-entry `BigInt` C4d boundary tie-breaker (`tests/invariants-runtime.test.ts` checks all 7 C4d boundary pairs in both orders). The mutant with one coefficient changed is rejected. |
 | INV-PARITY-PARSE-ALPHA | `browser-probe.ts` `parseRgba` · `color.ts` `parseCssColor` | Both parsers map every `rgb()`/`rgba()` string that Chromium serializes for an 8-bit alpha to the same rgba. | exhaustive | 256 alpha strings × 256 greys = 65,536, 0 mismatches. The precondition that Chromium serializes alpha `k/255` as `chromiumAlphaString(k)` is measured in Chromium for all 256 values. |
 | INV-PARITY-PARSE-RGB | same | Both parsers map every `rgb(r, g, b)` to the same channels. | exhaustive (script), tested (test) | The script enumerates all 16,777,216 strings: 0 mismatches. The test samples 20,000 (seed `0x51a7c3d1`). |
 | INV-PARITY-PARSE-COMPUTED (legacy) | same, on strings Chromium's `getComputedStyle` returns | For each of the 9 legacy `rgb()`/`rgba()` strings Chromium returns for the 19 colour syntaxes in the test, both parsers agree. | tested | 19 syntaxes (hex, rgb, hsl, hwb, named, oklch, oklab, lab, lch, color(), color-mix), measured in Chromium, 9 of them come back as legacy strings. Covers only those 19 inputs. |
@@ -138,23 +138,23 @@ Entry points differ by design and are not compared: only `defineKikuElements` ta
 
 ## Counterexamples ranked by user impact
 
-1. **INV-EL-MODAL-TRAP** (three cases: a trailing hidden input, focus on the panel, and the duplicate trap in the primitives runtime). Keyboard users leave an open modal dialog. A trailing hidden CSRF input is common, so ordinary forms hit this.
-2. **INV-EL-PARSE-ORDER** (the script in `<head>`, and a host inserted before its children on either path). Dialogs that never open and duplicate switch controls.
+1. ~~**INV-EL-MODAL-TRAP** (three cases: a trailing hidden input, focus on the panel, and the duplicate trap in the primitives runtime).~~ Fixed (visible-focusable filter + panel Shift+Tab trap across elements and primitives runtime).
+2. ~~**INV-EL-PARSE-ORDER** (the script in `<head>`, and a host inserted before its children on either path).~~ Fixed (`MutationObserver` + `DOMContentLoaded` deferred mount).
 3. ~~**INV-PROBE-SELECTOR-ROUNDTRIP.** The oracle reports a false `FOCUS_TRAP_ESCAPE` for correct dialogs, merges findings of twin elements, and loses every `data-kiku-src` selector on Windows paths.~~ Fixed in v0.1.0.
-4. **INV-PRIM-COMBO-ID.** For non-ASCII option values (Japanese place names), `aria-activedescendant` names the wrong option, so a screen reader announces the wrong choice.
-5. **INV-PARITY-CONTRAST-ALPHA.** For translucent text, the runtime oracle and `color.ts` disagree on the AA verdict in 8,675 grey cases at 4.5 and 14,026 at 3.0.
+4. ~~**INV-PRIM-COMBO-ID.** For non-ASCII option values (Japanese place names), `aria-activedescendant` names the wrong option.~~ Fixed (bijective Unicode codepoint encoding).
+5. ~~**INV-PARITY-CONTRAST-ALPHA.** For translucent text, the runtime oracle and `color.ts` disagree on the AA verdict.~~ Fixed (per-channel rounding parity, 0 mismatches over 16,646,144 triples).
 6. ~~**INV-PROBE-WID-UNIQUE.** Widgets nested in dialogs are never probed, so their defects go unreported.~~ Fixed in v0.1.0.
 7. ~~**INV-ORACLE-ROUTE-ISOLATION.** One unreachable route discards the results of every other route.~~ Fixed in v0.1.0.
-8. **INV-EL-NESTED-ACCORDION, INV-EL-NESTED-TABS.** Nested accordions do not open, and nested tabs show both outer panels with wrong ARIA.
-9. **INV-THEME-NO-THROW** (Node and Chromium). The theme controller throws in sandboxed iframes and when storage is blocked. **INV-THEME-INIT-EQ (getItem denied)** gives a light flash before a dark theme.
-10. **INV-ORACLE-DELTA, INV-ORACLE-ID-DETERMINISTIC.** Multi-route runs never get a delta, and a single route can show fixed and new violations for an unchanged page.
-11. **INV-EL-ROVING, INV-EL-ID-UNIQUE, INV-EL-COMBOBOX.** In turn: a tablist that Tab cannot reach for a non-integer `default-index`; ids duplicated against author ids; an option announced while the list is closed.
-12. **INV-EL-SAME-PATHS.** The same markup behaves differently on the module path and the script path in 15 places, mostly at edges: empty attribute values, a stale mount flag, calls before a mount, an element moved in the DOM. The largest: on the script path an element with id `__kikuDefineElements` leaves every kiku element inert and early method calls throw; on the module path an empty `aria-label` leaves a switch unlabeled.
-13. **INV-ORACLE-ONE-BROWSER.** An orphaned Chromium process when verifies run concurrently on a fresh engine.
-14. **INV-ORACLE-ID-PER-ROUTE.** Looking up a violation by id can return another route's violation.
-15. **INV-PRIM-ARIA (accordion panel), INV-PRIM-ADAPTERS (caller booleans).** ARIA naming on role `generic`; `aria-expanded={false}` disappears in HTML output.
-16. **INV-PARITY-PARSE-COMPUTED (modern).** Contrast failures in oklab, lab, lch, color() and color-mix lose their ink suggestions, but the failure itself is still reported.
-17. **INV-THEME-INIT-EQ (empty string), INV-THEME-STORAGE-SYNC, INV-EL-OPEN-CLOSE-RESTORE** (select, combobox, strict). A stray class, tabs out of sync until a reload, a stale highlight, and leftover inline position styles.
+8. ~~**INV-EL-NESTED-ACCORDION, INV-EL-NESTED-TABS.** Nested accordions do not open, and nested tabs show both outer panels with wrong ARIA.~~ Fixed (`closest()` host scoping).
+9. ~~**INV-THEME-NO-THROW** (Node and Chromium) and **INV-THEME-INIT-EQ (getItem denied)**.~~ Fixed (guarded `localStorage` access in both controller and init script).
+10. ~~**INV-ORACLE-DELTA, INV-ORACLE-ID-DETERMINISTIC.** Multi-route runs never get a delta, and viewport completion order flips violation IDs.~~ Fixed (per-URL snapshot map + declared viewport sort).
+11. ~~**INV-EL-ROVING, INV-EL-ID-UNIQUE, INV-EL-COMBOBOX.**~~ Fixed (`Math.trunc` index, DOM collision loop, `ArrowUp` opens combobox).
+12. **INV-EL-SAME-PATHS (entry 15 only).** All 14 behavioral parity scenarios are fixed and pass as regression tests; only internal class/member names (`KikuDialogElement`/`triggerEl` vs anonymous/`_tr`) and `window.__kikuDefineElements` (required by `INV-EL-IDEMPOTENT-DEFINE`) remain distinct by design.
+13. ~~**INV-ORACLE-ONE-BROWSER.** An orphaned Chromium process when verifies run concurrently on a fresh engine.~~ Fixed (synchronously stored `browserLaunch` promise).
+14. ~~**INV-ORACLE-ID-PER-ROUTE.** Looking up a violation by id can return another route's violation.~~ Fixed (origin + pathname included in `stableViolationId`).
+15. ~~**INV-PRIM-ARIA (accordion panel), INV-PRIM-ADAPTERS (caller booleans).**~~ Fixed (`role="region"` + boolean ARIA serialization).
+16. ~~**INV-PARITY-PARSE-COMPUTED (modern).** Contrast failures in oklab, lab, lch, color() and color-mix lose their ink suggestions.~~ Fixed (`parseCssColor` modern syntaxes).
+17. ~~**INV-THEME-INIT-EQ (empty string), INV-THEME-STORAGE-SYNC, INV-EL-OPEN-CLOSE-RESTORE** (select, combobox, strict).~~ Fixed.
 Documentation, not code: an earlier version of `docs/invariants-and-proofs.md` stated a 20 % overlap threshold where the code uses 5 % (INV-OVERLAP-THRESHOLD). The current index corrects it.
 
 ## Not settled
@@ -188,8 +188,8 @@ KIKU_INV_SHOW=1 bun test tests/invariants-runtime.test.ts
 bun run scripts/audit/differential.ts <base-checkout> --no-cli --only 'elements|Elements|ELEMENTS' --scratch <dir>
 bun run scripts/audit/differential.ts <base-checkout> --self-check
 
-# Exhaustive enumerations (all families, about 2 minutes; JSON on stdout). Exits 1 unless lum, rgb, alpha and
-# compositeRounded show 0 mismatches; "composite" is the INV-PARITY-CONTRAST-ALPHA counterexample and is expected to be non-zero.
+# Exhaustive enumerations (all 5 families, about 2 minutes; JSON on stdout). Exits 1 unless lum, rgb, alpha,
+# composite, and compositeRounded all show 0 mismatches.
 bun run scripts/audit/invariants-runtime.ts
 # One family at a time (quick): lum | rgb | alpha | composite | compositeRounded
 bun run scripts/audit/invariants-runtime.ts lum

@@ -14,12 +14,12 @@
 
 ### Real-Browser Oracle & Formal Verification
 - **30 real-browser Oracle ViolationCodes** with 0% false positives across open ShadowRoot traversal, `<summary>` phrasing descendants, grid-balance checks (`UNBALANCED_GRID_ROW`), WCAG 2.5.8 24px spacing exception, in-flow `role="tabpanel"` checks, SPA query navigation, redirect settling, and 12/12 Stateful WAI-ARIA Model-Based Tests (MBT).
-- **198 / 199 verified invariants (99.5%)** across static analysis, color/contrast, compiler, and real-browser Oracle suites — including **60 / 60 core invariants (100%)** after eliminating the final `C4d` float64 boundary counterexample via an exact lazy `BigInt` tie-breaker in `contrastRatio` (exhaustively verified across all `2^24 × (2^24 + 1) / 2` opaque sRGB pairs × 2,000 two-decimal grid thresholds `1.01..21.00`).
+- **198 / 199 verified invariants (99.5%)** across static analysis, color/contrast, compiler, and real-browser Oracle suites — including **60 / 60 core invariants (100%)** and full `browser-probe.ts` ↔ `color.ts` parity after eliminating the final `C4d` float64 boundary counterexample via an exact lazy `BigInt` tie-breaker in both `contrastRatio` and the in-browser probe (exhaustively verified across all `2^24 × (2^24 + 1) / 2` opaque sRGB pairs × 2,000 two-decimal grid thresholds `1.01..21.00`).
 - **`kiku-native` Tailwind v4 compiler & parity diff**: scope-aware TSX dynamic class extraction (following relative imports, array writes, inline memo callbacks, and `// kiku-dynamic-ok`), `--audit [--strict]`, `--compare-css` computed-style parity diff including `::before`/`::after`, and Vite 6/7 HMR + `extends` tracking.
 
 ### Closed-Loop AI & MCP Integration
 - **8 JSON-RPC stdio MCP tools**: `kiku_check`, `kiku_verify`, `kiku_audit`, `kiku_propose_fix`, `kiku_probe_widget`, `kiku_inspect_violation`, `kiku_find_component` (with `format: "html" | "react" | "vue"`), and `kiku_generate_palette`, plus contract resources and offline catalog `kiku://components`.
-- **`kiku_propose_fix` closed-loop self-healing**: generates deterministic unified diffs from cached runtime Oracle violations (strictly scoped to the violating opening tag with manual fallback on ambiguity) and supports optional workspace-contained `apply: true` before re-verification via `kiku_probe_widget`.
+- **`kiku_propose_fix` closed-loop self-healing**: generates deterministic unified diffs from cached runtime Oracle violations across **10 auto-patchable violation codes** (`POSITIVE_TABINDEX`, `INVALID_ARIA_STATE`, `MISSING_ACCESSIBLE_NAME`, `TAP_TARGET_TOO_SMALL`, `COMPUTED_CONTRAST_FAIL`, `OVERLAY_OCCLUDED`, `FOCUS_RING_INVISIBLE`, `REDUCED_MOTION_IGNORED`, `BROKEN_MEDIA` aspect-ratio distortion, and `HORIZONTAL_SCROLL`/`VIEWPORT_CLIPPING`), strictly scoped to the violating opening tag with manual fallback on ambiguity, plus optional workspace-contained `apply: true` before re-verification via `kiku_probe_widget`.
 
 ### Kiku Reference OSS, Brand Identity & Bilingual Free Web Service (`kiku.sakimyto.com`)
 - **Official brand mark (`assets/kiku-mark.svg`)**: single-source, zero-mask, diagonal-symmetric 10-blade Kiriko hanko SVG unifying 菊 and 規矩 across site header/footer, light/dark adaptive `/favicon.svg`, `/logo.svg`, 1200×630 OGP cards, and adaptive `<picture>` READMEs.
@@ -33,7 +33,7 @@
 
 ### CI & Release Infrastructure
 - 12 GitHub Actions checks (9 required): Ubuntu `verify` (full test suite + benchmarks + site self-verify), 3-engine `cross-engine` (Chromium/Firefox/WebKit), Windows/macOS `xplat-native` (including macOS WebKit parity), and 8-leg Node 20/22/24 packed-tarball `consumer-smoke` (including UTF-8 BOM and Node `--watch` checks) across Ubuntu/macOS/Windows.
-- Automated `release.yml` with npm provenance (`--provenance --access public`) and SHA-256 checksummed Kiku Reference starter release assets.
+- Automated `release.yml` gated on `verify` (including docs hygiene and invariants summary checks), `cross-engine`, `consumer-smoke`, and `xplat-native` (Windows/macOS + WebKit parity), with npm provenance (`--provenance --access public`) and SHA-256 checksummed Kiku Reference starter release assets.
 
 ### Non-Goals
 - `kiku` does not replace your framework, component library, Tailwind, or business-logic tests, and does not guarantee full accessibility or state coverage.
