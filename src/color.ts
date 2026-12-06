@@ -30,15 +30,67 @@ export function relativeLuminance(rgba: RgbaColor): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+const EXACT_CONTRAST_SCALE = 329460n * 10n ** 40n;
+let exactLinearTable: readonly bigint[] | undefined;
+
+function getExactLinearTable(): readonly bigint[] {
+  if (exactLinearTable) return exactLinearTable;
+  exactLinearTable = Array.from({ length: 256 }, (_, c) => {
+    if (c <= 10) return (BigInt(c) * 100n * EXACT_CONTRAST_SCALE) / 329460n;
+    if (c === 255) return EXACT_CONTRAST_SCALE;
+    const p = BigInt(1000 * c + 14025);
+    const q = 269025n;
+    const n = (p ** 12n * EXACT_CONTRAST_SCALE ** 5n) / q ** 12n;
+    let x = 1n << BigInt(Math.ceil(n.toString(2).length / 5) + 1);
+    for (;;) {
+      const y = (4n * x + n / x ** 4n) / 5n;
+      if (y >= x) return x;
+      x = y;
+    }
+  });
+  return exactLinearTable;
+}
+
+function isByteChannel(v: number): boolean {
+  return Number.isInteger(v) && v >= 0 && v <= 255;
+}
+
+function exactSrgbLuminanceScaled(c: RgbaColor): bigint {
+  const table = getExactLinearTable();
+  return 2126n * table[c.r]! + 7152n * table[c.g]! + 722n * table[c.b]!;
+}
+
 export function contrastRatio(fg: RgbaColor, bg: RgbaColor): number {
   const effectiveFg = fg.a < 1 ? alphaComposite(fg, bg) : fg;
   const l1 = relativeLuminance(effectiveFg);
   const l2 = relativeLuminance(bg);
   const lighter = Math.max(l1, l2);
   const darker = Math.min(l1, l2);
-  // Floor, not round, to two decimals: a ratio of 4.496 must not report as meeting 4.5. No nudge before the floor: some
-  // 8-bit pairs miss 3, 4.5 or 7 by 6e-14, and black on white is exactly 21 in floats (docs/invariants/core.md C4b).
-  return Math.floor(((lighter + 0.05) / (darker + 0.05)) * 100) / 100;
+  // Floor, not round, to two decimals: a ratio of 4.496 must not report as meeting 4.5.
+  // Outside 1e-9 in scaled (x100) units (= 1e-11 in ratio), float64 cannot cross a 0.01 grid line
+  // (proven max float64 ratio error <= 6.5e-13, i.e. <= 6.5e-11 scaled).
+  // Inside that narrow band for 8-bit sRGB channels, settle the boundary with exact BigInt arithmetic (C4d).
+  const scaled = ((lighter + 0.05) / (darker + 0.05)) * 100;
+  const floored = Math.floor(scaled);
+  const frac = scaled - floored;
+  if (
+    (frac <= 1e-9 || frac >= 1 - 1e-9) &&
+    isByteChannel(effectiveFg.r) &&
+    isByteChannel(effectiveFg.g) &&
+    isByteChannel(effectiveFg.b) &&
+    isByteChannel(bg.r) &&
+    isByteChannel(bg.g) &&
+    isByteChannel(bg.b)
+  ) {
+    const y1 = exactSrgbLuminanceScaled(effectiveFg);
+    const y2 = exactSrgbLuminanceScaled(bg);
+    const hi = y1 >= y2 ? y1 : y2;
+    const lo = y1 >= y2 ? y2 : y1;
+    const k = Math.round(scaled);
+    const offset = 500n * EXACT_CONTRAST_SCALE;
+    return 100n * (hi + offset) >= BigInt(k) * (lo + offset) ? k / 100 : (k - 1) / 100;
+  }
+  return floored / 100;
 }
 
 export function alphaComposite(fg: RgbaColor, bg: RgbaColor): RgbaColor {

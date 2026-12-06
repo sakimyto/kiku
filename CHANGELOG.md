@@ -14,7 +14,7 @@
 
 ### Real-Browser Oracle & Formal Verification
 - **30 real-browser Oracle ViolationCodes** with 0% false positives across open ShadowRoot traversal, `<summary>` phrasing descendants, grid-balance checks (`UNBALANCED_GRID_ROW`), WCAG 2.5.8 24px spacing exception, in-flow `role="tabpanel"` checks, SPA query navigation, redirect settling, and 12/12 Stateful WAI-ARIA Model-Based Tests (MBT).
-- **197 / 199 verified invariants (99.0%)** across static analysis, color/contrast, compiler, and real-browser Oracle suites.
+- **198 / 199 verified invariants (99.5%)** across static analysis, color/contrast, compiler, and real-browser Oracle suites — including **60 / 60 core invariants (100%)** after eliminating the final `C4d` float64 boundary counterexample via an exact lazy `BigInt` tie-breaker in `contrastRatio` (exhaustively verified across all `2^24 × (2^24 + 1) / 2` opaque sRGB pairs × 2,000 two-decimal grid thresholds `1.01..21.00`).
 - **`kiku-native` Tailwind v4 compiler & parity diff**: scope-aware TSX dynamic class extraction (following relative imports, array writes, inline memo callbacks, and `// kiku-dynamic-ok`), `--audit [--strict]`, `--compare-css` computed-style parity diff including `::before`/`::after`, and Vite 6/7 HMR + `extends` tracking.
 
 ### Closed-Loop AI & MCP Integration
