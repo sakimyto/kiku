@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { applyStaticFixes } from "../src/autofix.ts";
+import { compileProject } from "../src/compile-project.ts";
+import { transformSource } from "../src/compiler.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 import { formatFiles } from "../src/format-classes.ts";
 import { resolveProjectSources } from "../src/project-sources.ts";
-import { collectSources } from "../src/source-walker.ts";
+import { canonicalPath, collectSources } from "../src/source-walker.ts";
 import { kikuVitePlugin, RESOLVED_VIRTUAL_CSS_ID } from "../src/vite-plugin.ts";
 import { watchKikuProject } from "../src/watch.ts";
 
@@ -185,6 +187,7 @@ test("watch rebuilds when tsconfig paths change", async () => {
   }
   try {
     await waitFor(css => css.includes(".mt-12 {"));
+    await Bun.sleep(50);
     put("tsconfig.json", JSON.stringify({ compilerOptions: { paths: { "#theme": ["./src/b.ts"] } } }));
     await waitFor(css => css.includes(".mt-24 {") && !css.includes(".mt-12 {"));
   } finally { ctl.stop(); }
@@ -284,4 +287,96 @@ test("UTF-8 BOM in DESIGN.md, JSON contracts, DTCG tokens, Figma JSON, and impor
   put("bom-importer.contract.ts", 'import parent from "./imported.bom.json"; export default parent;\n');
   const imported = await parseContractBoundary({ contractPath: path("bom-importer.contract.ts") });
   expect(imported.roles.importedBom).toBeDefined();
+});
+
+test("logical symlink cwd keeps unresolved helper diagnostics and data-kiku-src inside project", async () => {
+  mkdirSync(path("proj/src"), { recursive: true });
+  linkDir("proj", "alias-proj");
+  const aliasCwd = path("alias-proj");
+  const realApp = realpathSync(path("proj")) + "/src/App.tsx";
+  put("proj/src/theme.ts", "export const cls = (flag: boolean) => flag ? unknownHelper() : 'mt-12';\n");
+  put("proj/src/App.tsx", 'import { cls } from "./theme";\nexport function App({ x }: { x: boolean }) { return <main className={cls(x)}>Hi</main>; }\n');
+
+  const compiled = await compileProject({ cwd: aliasCwd, targetDir: "src", backend: "kiku-native" });
+  const unresolved = compiled.unresolved ?? [];
+  expect(unresolved.length).toBeGreaterThan(0);
+  for (const item of unresolved) {
+    expect(item.file).not.toContain("..");
+  }
+  expect(unresolved.some(item => item.file === "src/theme.ts")).toBe(true);
+
+  const contract = await parseContractBoundary({});
+  const transformed = transformSource(
+    readFileSync(path("proj/src/App.tsx"), "utf8"),
+    realApp,
+    contract,
+    { cwd: aliasCwd, devInstrumentation: true },
+  );
+  expect(transformed.code).toContain('data-kiku-src="src/App.tsx:');
+  expect(transformed.code).not.toContain("..");
+});
+
+test("watch ignores non-source files on recursive watchers and rebuilds when a directory symlink is deleted", async () => {
+  mkdirSync(path("src"), { recursive: true });
+  mkdirSync(path("ext"), { recursive: true });
+  put("src/app.html", '<main class="mt-12">Init</main>\n');
+  put("ext/extra.html", '<section class="p-24">Linked</section>\n');
+  linkDir("ext", "src/linked");
+  let rebuilds = 0;
+  const ctl = await watchKikuProject({
+    cwd,
+    targetDir: "src",
+    backend: "kiku-native",
+    outCssPath: path("out.css"),
+    debounceMs: 30,
+    onRebuild() { rebuilds++; },
+  });
+  try {
+    expect(readFileSync(path("out.css"), "utf8")).toContain(".p-24 {");
+    await Bun.sleep(150);
+    const baseline = rebuilds;
+    put("src/notes.txt", "hello");
+    put("src/notes.txt", "updated");
+    put("src/img.png", "fake-png");
+    rmSync(path("src/notes.txt"));
+    rmSync(path("src/img.png"));
+    await Bun.sleep(300);
+    expect(rebuilds).toBe(baseline);
+
+    // Deleting a directory symlink / junction beneath sourceRoot must still trigger a rebuild
+    rmSync(path("src/linked"), { recursive: true });
+    const deadline = Date.now() + 4000;
+    while (readFileSync(path("out.css"), "utf8").includes(".p-24 {")) {
+      if (Date.now() > deadline) throw new Error("Timed out waiting for symlink deletion rebuild");
+      await Bun.sleep(25);
+    }
+    expect(rebuilds).toBeGreaterThan(baseline);
+  } finally {
+    ctl.stop();
+  }
+}, 15000);
+
+test("data-URL TS contract loader exposes import.meta.filename matching the real file path", async () => {
+  put("meta.contract.ts", 'export default { layers: [typeof import.meta.filename === "string" && import.meta.filename.endsWith("meta.contract.ts") ? "meta-ok" : "meta-missing"] };\n');
+  const compiled = await parseContractBoundary({ contractPath: path("meta.contract.ts") });
+  expect(compiled.layers.order.map(String)).toContain("meta-ok");
+});
+
+test("collectSources skips unreadable nested subdirectories while still failing on unreadable roots", () => {
+  if (process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0)) return;
+  mkdirSync(path("scan/good"), { recursive: true });
+  mkdirSync(path("scan/locked"), { recursive: true });
+  put("scan/good/page.html", "<main>ok</main>");
+  put("scan/locked/secret.html", "<main>no</main>");
+  const lockedDir = path("scan/locked");
+  chmodSync(lockedDir, 0o000);
+  try {
+    const found = collectSources([path("scan")]);
+    expect(found).toContain(path("scan/good/page.html"));
+    expect(found.some(f => f.includes("secret.html"))).toBe(false);
+    expect(canonicalPath(join(lockedDir, "secret.html"))).toContain("secret.html");
+    expect(() => collectSources([lockedDir])).toThrow();
+  } finally {
+    chmodSync(lockedDir, 0o755);
+  }
 });

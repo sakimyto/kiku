@@ -3171,7 +3171,16 @@ function dynamicOkLines(sf: ts.SourceFile) {
   return lines;
 }
 
+function safeRealpath(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    return resolve(target);
+  }
+}
+
 function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, utilities: Set<string>, file: string, cwd: string, configs: ConfigCache) {
+  const realCwd = safeRealpath(cwd);
   const unresolved = new Map<string, UnresolvedClass>();
   const acknowledged = new Map<string, UnresolvedClass>();
   const modules = new Map<string, ModuleCollector>();
@@ -3180,13 +3189,13 @@ function discoverNativeClasses(sf: ts.SourceFile, contract: CompiledContract, ut
     const cached = modules.get(path);
     if (cached) return cached;
     const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
-    const mod = createCollector(source, relative(cwd, path).split(sep).join("/"), false, context);
+    const mod = createCollector(source, relative(realCwd, path).split(sep).join("/"), false, context);
     modules.set(path, mod);
     return mod;
   }
   const context = { moduleFor, contract, utilities, cwd, configs, pending, unresolved, acknowledged };
   const entry = createCollector(sf, file, true, context);
-  modules.set(resolve(cwd, sf.fileName), entry);
+  modules.set(safeRealpath(resolve(cwd, sf.fileName)), entry);
   entry.scan();
   for (let i = 0; i < pending.length; i++) pending[i]!();
   const sorted = (items: Map<string, UnresolvedClass>) => [...items.values()].sort((a, b) =>
@@ -3775,7 +3784,12 @@ function transformWithConfigs(
   );
   const transformLineStarts = computeLspLineStarts(code);
 
-  const relFile = (options?.cwd ? relative(options.cwd, filePath) || filePath : filePath).replaceAll("\\", "/");
+  let rawRel = options?.cwd ? relative(options.cwd, filePath) || filePath : filePath;
+  if (options?.cwd && (rawRel === ".." || rawRel.startsWith(".." + sep) || isAbsolute(rawRel))) {
+    const alt = relative(safeRealpath(options.cwd), safeRealpath(filePath));
+    if (alt && alt !== ".." && !alt.startsWith(".." + sep) && !isAbsolute(alt)) rawRel = alt;
+  }
+  const relFile = rawRel.replaceAll("\\", "/");
   const devInstrumentation = Boolean(options?.devInstrumentation);
 
   const edits: TextEdit[] = [];

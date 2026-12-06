@@ -1046,6 +1046,11 @@ async function parseContractTsText(
           edits.push({ start: node.getStart(js), end: node.end, text: "__kiku_meta_dirname" });
           return;
         }
+        if (node.name.text === "filename") {
+          needsMetaShim = true;
+          edits.push({ start: node.getStart(js), end: node.end, text: "__kiku_meta_filename" });
+          return;
+        }
       }
       const ref = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier
         : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
@@ -1114,7 +1119,7 @@ async function parseContractTsText(
       code = code.slice(0, edit.start) + edit.text + code.slice(edit.end);
     }
     const header = needsMetaShim
-      ? `const __kiku_meta_url = ${JSON.stringify(pathToFileURL(real).href)};\nconst __kiku_meta_dirname = ${JSON.stringify(dirname(real))};\n`
+      ? `const __kiku_meta_url = ${JSON.stringify(pathToFileURL(real).href)};\nconst __kiku_meta_dirname = ${JSON.stringify(dirname(real))};\nconst __kiku_meta_filename = ${JSON.stringify(real)};\n`
       : "";
     return "data:text/javascript;base64," + Buffer.from(header + code + "\n// " + generation + " " + encodeURIComponent(real)).toString("base64");
   }

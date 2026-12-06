@@ -8,16 +8,18 @@ function statSourcePath(path: string) {
   return entry.isSymbolicLink() ? statSync(realpathSync(path)) : entry;
 }
 
-function skipMissing(error: unknown): void {
+function skipMissing(error: unknown, allowPermission = false): void {
   const code = (error as NodeJS.ErrnoException)?.code;
-  if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") throw error;
+  if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") return;
+  if (allowPermission && (code === "EACCES" || code === "EPERM" || code === "EBUSY")) return;
+  throw error;
 }
 
 export function isSourceDirectory(path: string): boolean {
   try {
     return statSourcePath(path).isDirectory();
   } catch (error) {
-    skipMissing(error);
+    skipMissing(error, true);
     return false;
   }
 }
@@ -28,7 +30,7 @@ export function canonicalPath(path: string): string {
   try {
     return realpathSync.native(absolute);
   } catch (error) {
-    skipMissing(error);
+    skipMissing(error, true);
     const parent = dirname(absolute);
     return parent === absolute ? absolute : join(canonicalPath(parent), basename(absolute));
   }
@@ -72,7 +74,7 @@ export function collectSources(
         walk(join(path, entry));
       }
     } catch (error) {
-      skipMissing(error);
+      skipMissing(error, !root);
     }
   };
 
