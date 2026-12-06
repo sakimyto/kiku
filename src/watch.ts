@@ -185,12 +185,16 @@ export async function watchKikuProject(options: CompileProjectOptions & {
       if (!stat?.isDirectory()) continue;
       const recursive = recursiveDirs.has(dir);
       const watcher = watch(dir, { recursive }, (event, filename) => {
-        if (!filename) return schedule();
-        const path = canonicalPath(resolve(dir, filename));
-        if (path === canonicalPath(absOutCss) || (absOutDts && path === canonicalPath(absOutDts))) return;
-        if (inputs.has(path) || anchors.has(path)) return schedule();
-        if ((!recursive && !sourceDirs.has(dir)) || filename.split(/[\\/]/).some(excluded) || (!directoryTarget && path !== canonicalPath(target))) return;
-        if (sourceExtension.test(path) || (event === "rename" && (recursive || sourceDirs.has(path) || isSourceDirectory(path)))) schedule();
+        try {
+          if (!filename) return schedule();
+          const path = canonicalPath(resolve(dir, filename));
+          if (path === canonicalPath(absOutCss) || (absOutDts && path === canonicalPath(absOutDts))) return;
+          if (inputs.has(path) || anchors.has(path)) return schedule();
+          if ((!recursive && !sourceDirs.has(dir)) || filename.split(/[\\/]/).some(excluded) || (!directoryTarget && path !== canonicalPath(target))) return;
+          if (sourceExtension.test(path) || (event === "rename" && (sourceDirs.has(path) || isSourceDirectory(path)))) schedule();
+        } catch {
+          schedule();
+        }
       });
       watcher.on("error", err => {
         watcher.close();

@@ -37,7 +37,6 @@ function cli(...args) {
   return run(process.execPath, [cliFile, ...args]);
 }
 
-let failed = false;
 try {
   mkdirSync(consumer);
   const probe = spawnSync("bun", ["--version"], { cwd: consumer, env });
@@ -196,14 +195,10 @@ try {
   assert.equal(check.structuredContent.filesScanned, 1);
   assert.deepEqual(JSON.parse(check.content[0].text), check.structuredContent);
   console.log(`Consumer smoke passed for ${pkg.name}@${pkg.version} on Node ${process.version}`);
-} catch (error) {
-  failed = true;
-  throw error;
 } finally {
   try {
     rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } catch (error) {
-    if (!failed) throw error;
     console.error("Consumer smoke cleanup failed", error);
   }
 }
