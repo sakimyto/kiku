@@ -11,14 +11,14 @@
 
 Tailwind や既存のコンポーネントはそのまま。ソース上の不具合は `kiku check`、ブラウザで実際に起きる UI の不具合は `kiku verify` で調べます。組み込みの検査に手書きのテストケースは不要です。配色や部品の役割、操作状態のスタイルをチームのルールにしたいときは、デザイン契約を追加できます。
 
-[English](README.md) · [無料 Web スタジオ](https://kiku.sakimyto.com/ja/studio/) · [13種のバグ体験 & 導入](https://kiku.sakimyto.com/ja/lab/) · [公式サイト・実測レポート](https://kiku.sakimyto.com/ja/) · [はじめ方](docs/getting-started.md) · [Tailwind との併用](docs/migration-from-tailwind.md)
+[English](README.md) · [無料 Web スタジオ](https://kiku.sakimyto.com/ja/studio/) · [20種のバグ体験 & 導入](https://kiku.sakimyto.com/ja/lab/) · [公式サイト・実測レポート](https://kiku.sakimyto.com/ja/) · [はじめ方](docs/getting-started.md) · [Tailwind との併用](docs/migration-from-tailwind.md)
 
 ## インストール不要でブラウザから無料で試す
 
 ログイン不要・サーバー送信ゼロの 100% ブラウザ完結ツールを公開しています。
 
 - **[無料 Web スタジオ（`kiku.sakimyto.com/ja/studio/`）](https://kiku.sakimyto.com/ja/studio/)** — HTML/JSX/Tailwind を貼って即診断＆1クリック修正（URL共有・AI修正プロンプトコピー対応）、ブランドカラー1色からの Light/Dark WCAG AA 保証パレット生成、CSS/DTCG/Figma トークン→`kiku.contract.ts`/Tailwind v4/DTCG/SwiftUI/Compose 変換、`localhost` やログイン後画面でも使える**実測ブックマークレット監査 HUD**。
-- **[13種の AI 製 UI バグ体験 & 60秒導入ジェネレーター（`kiku.sakimyto.com/ja/lab/`）](https://kiku.sakimyto.com/ja/lab/)** — AI がよく踏む 13 種の UI バグを壊れた状態 ↔ 修正後で触って比較し、Next.js / Vite / Astro / Vue / Svelte × Claude Code / Codex / Cursor / GitHub Actions 向け設定を 1 クリック生成。
+- **[20種の AI 製 UI バグ体験 & 60秒導入ジェネレーター（`kiku.sakimyto.com/ja/lab/`）](https://kiku.sakimyto.com/ja/lab/)** — AI がよく踏む 20 種の UI バグを壊れた状態 ↔ 修正後で触って比較し、Next.js / Vite / Astro / Vue / Svelte × Claude Code / Codex / Cursor / GitHub Actions 向け設定を 1 クリック生成。
 
 ## 既存アプリで試す
 
@@ -47,7 +47,7 @@ node "$KIKU_CLI" verify http://localhost:5173 --routes /,/settings --budget 3000
 
 ## 動作環境と CI
 
-配布パッケージは Node.js 20 以上で動作します。CI では Ubuntu Linux で Node 20・22・24、macOS で Node 20、Windows で Node 22 を使ってパッケージを検査します。Bun 1.4.5 で Ubuntu の全テストと macOS・Windows 固有の回帰テストを実行し、Ubuntu では Chromium・Firefox・WebKit の3エンジンも検証します。
+配布パッケージは Node.js 20 以上で動作します。CI では 8 脚マトリクス（Ubuntu Linux Node 20・22・24、macOS Node 20・24、Windows Node 20・22・24）で配布パッケージを検証し、Bun 1.4.5 で Ubuntu 全テストと macOS（macOS WebKit パリティ含む）・Windows 固有の回帰テストを実行、Ubuntu では Chromium・Firefox・WebKit の 3 エンジンも検証します。
 
 ## 実際のアプリでの検査
 
@@ -106,4 +106,4 @@ Tailwind v4 との併用が既定です。Tailwind、フレームワーク、コ
 
 ## リファレンスデザインシステムと公式サイト
 
-[Kiku Reference](design-system/) は公式サイトが使う MIT・Tailwind 不使用のデザインシステムです。**全 80 検証済みコンポーネント**（**Zero-JS 標準 HTML/CSS 50 種** ＋ **オプトイン 0 依存 JS 拡張 30 種**）と **明暗 1,142 通りのコントラスト検査**（テーマ別 114 組の固有トークンペア）を同梱しています。npm がなくても [スターター](design-system/starter/) をそのまま開け、AI 向けには全 80 種の検証済み HTML スニペットを `kiku mcp`（`kiku://components`）および [`https://kiku.sakimyto.com/data/components.json`](https://kiku.sakimyto.com/data/components.json) で公開しています。`kiku compile src --backend kiku-native --theme ... --audit` で抽出した候補クラスのルール出力可否を監査し、`--compare-css <baseline.css> --compare-url <url>`（`--browser chromium|firefox|webkit`・`--compare-report-html` 対応）で `::before`/`::after` を含む計算済みスタイル差分も検証できます。検査範囲は [自己検証レポート](https://kiku.sakimyto.com/ja/report/) を参照してください。
+[Kiku Reference](design-system/) は公式サイトが使う MIT・Tailwind 不使用のデザインシステムです。**全 100 検証済みコンポーネント**（**Zero-JS 標準 HTML/CSS 65 種** ＋ **オプトイン 0 依存 JS 拡張 35 種**）と **明暗 1,414 通りのコントラスト検査**を同梱しています。npm がなくても [スターター](design-system/starter/) をそのまま開け、AI 向けには全 100 種の検証済み HTML スニペットを `kiku mcp`（`kiku://components`）および [`https://kiku.sakimyto.com/data/components.json`](https://kiku.sakimyto.com/data/components.json) で公開しています。`kiku compile src --backend kiku-native --theme ... --audit` で抽出した候補クラスのルール出力可否を監査し、`--compare-css <baseline.css> --compare-url <url>`（`--browser chromium|firefox|webkit`・`--compare-report-html` 対応）で `::before`/`::after` を含む計算済みスタイル差分も検証できます。検査範囲は [自己検証レポート](https://kiku.sakimyto.com/ja/report/) を参照してください。

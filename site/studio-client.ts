@@ -157,7 +157,11 @@ document.addEventListener("DOMContentLoaded", () => {
           v.code === "INVALID_ARIA_STATE" ||
           v.code === "TAP_TARGET_TOO_SMALL" ||
           v.code === "MISSING_ACCESSIBLE_NAME" ||
-          v.code === "COMPUTED_CONTRAST_FAIL"
+          v.code === "COMPUTED_CONTRAST_FAIL" ||
+          v.code === "BROKEN_ARIA_REFERENCE" ||
+          v.code === "HORIZONTAL_OVERFLOW" ||
+          v.code === "VIEWPORT_CLIPPING" ||
+          (v.code === "BROKEN_MEDIA" && v.measured.includes("distortion"))
         ) {
           const fixOneBtn = el(
             "button",

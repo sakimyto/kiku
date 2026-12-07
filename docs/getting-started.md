@@ -44,7 +44,7 @@ npx kiku audit src --url http://localhost:5173 --report-html .kiku/audit.html
 
 The CLI discovers `kiku.contract.ts` or `kiku.contract.json` in the working directory. Alternatively pass `--contract path`. Any loaded contract enables policy checks. Tailwind v4 remains your utility compiler. `kiku compile --out .kiku/kiku.css` emits contract CSS. `--scope .kiku-pilot` confines emitted tokens and styling to a pilot area. `--backend kiku-native` is experimental and intended for greenfield static sites.
 
-The focused CLI consists of `init`, `check`, `verify`, `audit`, `compile`, `typegen`, `context`, `mcp`, `doctor`, and `version`. Use `typegen` for role and variant declarations, `context` for the contract summary, `mcp` for agent integration, and `doctor` to diagnose setup.
+The focused CLI consists of 11 commands: `init`, `add`, `check`, `verify`, `audit`, `compile`, `typegen`, `context`, `mcp`, `doctor`, and `version`. Use `add` to copy zero-dependency HTML/React/Vue components from Kiku Reference, `typegen` for role and variant declarations, `context` for the contract summary, `mcp` for agent integration, and `doctor` to diagnose setup.
 
 The package exposes its metadata at `@sakimyto/kiku/package.json`. The four JavaScript entry points are `@sakimyto/kiku` (`.`), `@sakimyto/kiku/ui` (`./ui`), `@sakimyto/kiku/vite` (`./vite`), and `@sakimyto/kiku/oracle` (`./oracle`). Use `createKiku(contract)` if untransformed code needs custom defaults. Pass an object contract, including object inheritance, or a compiled contract if its inheritance uses paths or preset names.
 

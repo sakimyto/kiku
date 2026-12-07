@@ -1092,7 +1092,7 @@ function normalizeStudioAria(attr: string, value: string): string | null {
 /** Quote- and JSX-brace-aware O(n) opening-tag rewriter for HTML/JSX snippets. */
 function rewriteOpeningTags(
   source: string,
-  allowedTags: ReadonlySet<string>,
+  allowedTags: ReadonlySet<string> | null,
   transform: (tag: string, attrs: string, selfClose: string, tagStart: number, afterCloseIndex: number) => string | null,
 ): string {
   let out = "";
@@ -1147,7 +1147,7 @@ function rewriteOpeningTags(
     const inner = source.slice(lt + nameMatch[0].length, j);
     const selfClose = inner.endsWith("/") ? "/" : "";
     const attrs = selfClose ? inner.slice(0, -1) : inner;
-    const replaced = allowedTags.has(tag.toLowerCase()) ? transform(tag, attrs, selfClose, lt, end) : null;
+    const replaced = (!allowedTags || allowedTags.has(tag.toLowerCase())) ? transform(tag, attrs, selfClose, lt, end) : null;
     out += replaced ?? raw;
     i = end;
   }
@@ -1622,6 +1622,163 @@ export function autofixWithLiveViolations(
         attrs.slice(clsAttr.end);
       return `<${tag}${updatedAttrs}${selfClose}>`;
     });
+  }
+
+  if (codes.has("BROKEN_ARIA_REFERENCE")) {
+    const definedIds = new Set<string>();
+    rewriteOpeningTags(next, null, (_tag, attrs) => {
+      const idAttr = findTopLevelAttr(scanTopLevelAttrs(attrs), "id");
+      if (idAttr && !idAttr.isDynamic && idAttr.value?.trim()) {
+        definedIds.add(idAttr.value.trim());
+      }
+      return null;
+    });
+    const idTargets = new Set<string>();
+    let hasUnscopedRef = false;
+    for (const v of liveViolations) {
+      if (v.code !== "BROKEN_ARIA_REFERENCE") continue;
+      const m = /#([a-zA-Z_][\w-]*)$/.exec(v.selector.trim());
+      if (m?.[1]) idTargets.add(m[1]);
+      else hasUnscopedRef = true;
+    }
+    const REF_ATTRS = new Set(["aria-describedby", "aria-controls", "aria-labelledby"]);
+    next = rewriteOpeningTags(next, null, (tag, attrs, selfClose) => {
+      const parsedAttrs = scanTopLevelAttrs(attrs);
+      if (!hasUnscopedRef && idTargets.size > 0) {
+        const idVal = findTopLevelAttr(parsedAttrs, "id")?.value;
+        if (!idVal || !idTargets.has(idVal)) return null;
+      }
+      const edits: { start: number; end: number; replacement: string }[] = [];
+      for (const attr of parsedAttrs) {
+        if (!REF_ATTRS.has(attr.lower) || attr.isDynamic || attr.value === null) continue;
+        const tokens = attr.value.trim().split(/\s+/).filter(Boolean);
+        if (tokens.length === 0) continue;
+        const kept = tokens.filter((id) => definedIds.has(id));
+        if (kept.length === tokens.length) continue;
+        if (kept.length === 0) {
+          let delStart = attr.start;
+          while (delStart > 0 && /\s/.test(attrs[delStart - 1]!)) delStart--;
+          edits.push({ start: delStart, end: attr.end, replacement: "" });
+        } else {
+          const q = attr.quote ?? '"';
+          edits.push({ start: attr.start, end: attr.end, replacement: `${attr.name}=${q}${kept.join(" ")}${q}` });
+        }
+      }
+      if (edits.length === 0) return null;
+      edits.sort((a, b) => b.start - a.start);
+      let updatedAttrs = attrs;
+      for (const e of edits) {
+        updatedAttrs = updatedAttrs.slice(0, e.start) + e.replacement + updatedAttrs.slice(e.end);
+      }
+      liveFixes += edits.length;
+      return `<${tag}${updatedAttrs}${selfClose}>`;
+    });
+  }
+
+  if (codes.has("HORIZONTAL_OVERFLOW") || codes.has("VIEWPORT_CLIPPING")) {
+    const idTargets = new Set<string>();
+    let hasUnscopedOverflow = false;
+    for (const v of liveViolations) {
+      if (v.code !== "HORIZONTAL_OVERFLOW" && v.code !== "VIEWPORT_CLIPPING") continue;
+      const m = /#([a-zA-Z_][\w-]*)$/.exec(v.selector.trim());
+      if (m?.[1]) idTargets.add(m[1]);
+      else hasUnscopedOverflow = true;
+    }
+    const hasWideInlineWidth = (styleVal: string): boolean => {
+      const m = /(?:^|;)\s*width\s*:\s*(\d+(?:\.\d+)?)px\b/i.exec(styleVal);
+      return Boolean(m?.[1] && Number(m[1]) > 320);
+    };
+    const hasWideClassWidth = (tokens: readonly string[]): boolean =>
+      tokens.some((tok) => {
+        if (tok === "w-screen") return true;
+        const m = /^w-\[(\d+(?:\.\d+)?)px\]$/.exec(tok);
+        return Boolean(m?.[1] && Number(m[1]) > 320);
+      });
+    next = rewriteOpeningTags(next, null, (tag, attrs, selfClose) => {
+      const parsedAttrs = scanTopLevelAttrs(attrs);
+      const idVal = findTopLevelAttr(parsedAttrs, "id")?.value;
+      const matchedById = Boolean(idVal && idTargets.has(idVal));
+      const styleAttr = findTopLevelAttr(parsedAttrs, "style");
+      const clsAttr = findTopLevelAttr(parsedAttrs, "classname") ?? findTopLevelAttr(parsedAttrs, "class");
+      const staticStyle = styleAttr && !styleAttr.isDynamic && styleAttr.value !== null ? styleAttr.value : null;
+      const staticTokens =
+        clsAttr && !clsAttr.isDynamic && clsAttr.value !== null ? clsAttr.value.split(/\s+/).filter(Boolean) : null;
+      const wideStyle = Boolean(staticStyle && hasWideInlineWidth(staticStyle));
+      const wideClass = Boolean(staticTokens && hasWideClassWidth(staticTokens));
+      if (!matchedById && !(hasUnscopedOverflow && (wideStyle || wideClass))) return null;
+
+      if (styleAttr && staticStyle !== null && wideStyle && !/(?:^|;)\s*max-width\s*:/i.test(staticStyle)) {
+        const trimmed = staticStyle.trim();
+        const sep = trimmed && !trimmed.endsWith(";") ? ";" : "";
+        const extra = /(?:^|;)\s*box-sizing\s*:/i.test(trimmed)
+          ? "max-width:100%"
+          : "max-width:100%;box-sizing:border-box";
+        const q = styleAttr.quote ?? '"';
+        const updatedAttrs =
+          attrs.slice(0, styleAttr.start) +
+          `${styleAttr.name}=${q}${trimmed}${sep}${extra}${q}` +
+          attrs.slice(styleAttr.end);
+        liveFixes++;
+        return `<${tag}${updatedAttrs}${selfClose}>`;
+      }
+      if (clsAttr) {
+        if (!staticTokens || staticTokens.some((tok) => /^max-w-/.test(tok))) return null;
+        const q = clsAttr.quote ?? '"';
+        const updatedAttrs =
+          attrs.slice(0, clsAttr.start) +
+          `${clsAttr.name}=${q}${[...staticTokens, "max-w-full"].join(" ")}${q}` +
+          attrs.slice(clsAttr.end);
+        liveFixes++;
+        return `<${tag}${updatedAttrs}${selfClose}>`;
+      }
+      if (matchedById) {
+        liveFixes++;
+        return `<${tag} ${classAttr}="max-w-full"${attrs}${selfClose}>`;
+      }
+      return null;
+    });
+  }
+
+  if (codes.has("BROKEN_MEDIA")) {
+    const distortViolations = liveViolations.filter(
+      (v) => v.code === "BROKEN_MEDIA" && v.measured.includes("distortion"),
+    );
+    if (distortViolations.length > 0) {
+      const idTargets = new Set<string>();
+      let hasUnscopedMedia = false;
+      for (const v of distortViolations) {
+        const m = /#([a-zA-Z_][\w-]*)$/.exec(v.selector.trim());
+        if (m?.[1]) idTargets.add(m[1]);
+        else hasUnscopedMedia = true;
+      }
+      next = rewriteOpeningTags(next, new Set(["img"]), (tag, attrs, selfClose) => {
+        const parsedAttrs = scanTopLevelAttrs(attrs);
+        if (!hasUnscopedMedia && idTargets.size > 0) {
+          const idVal = findTopLevelAttr(parsedAttrs, "id")?.value;
+          if (!idVal || !idTargets.has(idVal)) return null;
+        }
+        const clsAttr = findTopLevelAttr(parsedAttrs, "classname") ?? findTopLevelAttr(parsedAttrs, "class");
+        if (clsAttr) {
+          if (clsAttr.isDynamic || clsAttr.value === null) return null;
+          const tokens = clsAttr.value.split(/\s+/).filter(Boolean);
+          const kept = tokens.filter((tok) => tok !== "object-fill");
+          if (!kept.some((tok) => /^object-(?:cover|contain|scale-down|none)$/.test(tok))) {
+            kept.push("object-cover");
+          }
+          const nextVal = kept.join(" ");
+          if (nextVal === clsAttr.value) return null;
+          const q = clsAttr.quote ?? '"';
+          const updatedAttrs =
+            attrs.slice(0, clsAttr.start) +
+            `${clsAttr.name}=${q}${nextVal}${q}` +
+            attrs.slice(clsAttr.end);
+          liveFixes++;
+          return `<${tag}${updatedAttrs}${selfClose}>`;
+        }
+        liveFixes++;
+        return `<${tag} ${classAttr}="object-cover"${attrs}${selfClose}>`;
+      });
+    }
   }
 
   return {
