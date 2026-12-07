@@ -96,7 +96,9 @@ export type InvariantId =
   | "panel-above-backdrop-layer"
   | "focus-moves-inside-panel-on-open"
   | "escape-closes-and-restores-focus"
+  | "escape-closes-innermost-only"
   | "focus-ring-visible"
+  | "focus-not-obscured"
   | "reduced-motion-respected"
   | "tap-target-min-size"
   | "computed-contrast-aa"
@@ -127,8 +129,10 @@ export type ViolationCode =
   | "FOCUS_NOT_MOVED_IN"
   | "FOCUS_TRAP_ESCAPE"
   | "ESCAPE_NOT_CLOSED"
+  | "NESTED_ESCAPE_CLOSED_PARENT"
   | "FOCUS_NOT_RESTORED"
   | "FOCUS_RING_INVISIBLE"
+  | "FOCUS_OBSCURED"
   | "REDUCED_MOTION_IGNORED"
   | "TAP_TARGET_TOO_SMALL"
   | "COMPUTED_CONTRAST_FAIL"
@@ -158,7 +162,9 @@ export const INVARIANT_TO_VIOLATIONS = {
   "panel-above-backdrop-layer": ["OVERLAY_OCCLUDED"],
   "focus-moves-inside-panel-on-open": ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"],
   "escape-closes-and-restores-focus": ["ESCAPE_NOT_CLOSED", "FOCUS_NOT_RESTORED"],
+  "escape-closes-innermost-only": ["NESTED_ESCAPE_CLOSED_PARENT"],
   "focus-ring-visible": ["FOCUS_RING_INVISIBLE"],
+  "focus-not-obscured": ["FOCUS_OBSCURED"],
   "reduced-motion-respected": ["REDUCED_MOTION_IGNORED"],
   "tap-target-min-size": ["TAP_TARGET_TOO_SMALL"],
   "computed-contrast-aa": ["COMPUTED_CONTRAST_FAIL"],
@@ -190,8 +196,10 @@ export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>
   FOCUS_NOT_MOVED_IN: "focus-moves-inside-panel-on-open",
   FOCUS_TRAP_ESCAPE: "focus-moves-inside-panel-on-open",
   ESCAPE_NOT_CLOSED: "escape-closes-and-restores-focus",
+  NESTED_ESCAPE_CLOSED_PARENT: "escape-closes-innermost-only",
   FOCUS_NOT_RESTORED: "escape-closes-and-restores-focus",
   FOCUS_RING_INVISIBLE: "focus-ring-visible",
+  FOCUS_OBSCURED: "focus-not-obscured",
   REDUCED_MOTION_IGNORED: "reduced-motion-respected",
   TAP_TARGET_TOO_SMALL: "tap-target-min-size",
   COMPUTED_CONTRAST_FAIL: "computed-contrast-aa",

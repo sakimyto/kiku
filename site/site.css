@@ -1,4 +1,8 @@
 /* The reference stylesheet owns component visuals. This file arranges the site with reference tokens only. */
+html {
+  scroll-padding-block-start: calc(3 * var(--ds-support-target));
+}
+
 .shell {
   max-inline-size: var(--ds-support-shell);
   margin-inline: calc((100% - min(100%, var(--ds-support-shell))) / 2);

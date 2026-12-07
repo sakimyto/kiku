@@ -405,6 +405,15 @@ function buildFixHints(
         cause,
         suggestedActions: ["Bind Escape keydown handler to close overlay and restore trigger focus"],
       };
+    case "NESTED_ESCAPE_CLOSED_PARENT": {
+      const childKind = typeof measured?.childKind === "string" ? measured.childKind : "nested overlay";
+      return {
+        cause,
+        suggestedActions: [
+          `Call event.stopPropagation() / event.preventDefault() in the innermost ${childKind} Escape handler so Escape closes only the top-most layer and keeps the parent dialog open`,
+        ],
+      };
+    }
     case "FOCUS_NOT_RESTORED":
       return {
         cause,
@@ -417,6 +426,16 @@ function buildFixHints(
           "Add visible focus-visible:outline-2 or focus-visible:ring-2 using contract border/accent token",
         ],
       };
+    case "FOCUS_OBSCURED": {
+      const obscurer = typeof measured?.obscuredBy === "string" ? measured.obscuredBy : "the fixed/sticky overlay";
+      const heightPx = typeof measured?.obscurerHeight === "number" && measured.obscurerHeight > 0 ? measured.obscurerHeight : 64;
+      return {
+        cause,
+        suggestedActions: [
+          `Add scroll-padding-top / scroll-padding-bottom (>= ${heightPx}px) on the scroll container or scroll-margin on focusable targets so keyboard focus is not hidden beneath ${obscurer} (WCAG 2.2 SC 2.4.11)`,
+        ],
+      };
+    }
     case "REDUCED_MOTION_IGNORED":
       return {
         cause,
@@ -777,6 +796,7 @@ export class KikuOracleEngine {
     const activeBrowser = browser.browserType().name();
     // macOS WebKit requires Alt+Tab to move keyboard focus across buttons and links.
     const tabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+    const shiftTabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Shift+Alt+Tab" : "Shift+Tab";
     let probeStart = performance.now();
     let httpStatus: number | undefined;
     let finalUrl: string | undefined;
@@ -1177,11 +1197,58 @@ export class KikuOracleEngine {
         }
       }
 
-      // Phase 0b: Focus-visible keyboard ring check (primary viewport only)
+      // Phase 0b: Focus-visible keyboard ring & WCAG 2.2 SC 2.4.11 Focus Not Obscured check (primary viewport only)
       if (isPrimary && !options.targetSelector) {
+        type FocusVisualSnapshot = {
+          selector: string;
+          meta: RawFinding["target"];
+          unchanged: boolean;
+          obscured: {
+            obscuredBy: string;
+            obscurerPosition: string;
+            obscurerHeight: number;
+            targetTop: number;
+            targetBottom: number;
+          } | null;
+          scrollY: number;
+        };
+        const savedScroll = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
         const preFocusCount = await page.evaluate(() => window.__kikuProbe.listFocusablePreFocus());
         const focusCount = Math.min(preFocusCount, 15);
         const checkedSelectors = new Set<string>();
+        const reportedObscured = new Set<string>();
+        let maxScrollY = savedScroll.y;
+
+        const confirmAndReportObscured = async (snap: FocusVisualSnapshot, stepLabel: string) => {
+          if (!snap.obscured || reportedObscured.has(snap.selector)) return;
+          // Wait briefly for smooth-scroll settling only on candidate hits (0ms cost on clean pages).
+          await page.evaluate(
+            () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+          );
+          const recheck = (await page.evaluate(() =>
+            window.__kikuProbe.captureActiveFocusVisual()
+          )) as FocusVisualSnapshot | null;
+          if (!recheck || recheck.selector !== snap.selector || !recheck.obscured) return;
+          reportedObscured.add(recheck.selector);
+          addFinding(
+            {
+              code: "FOCUS_OBSCURED",
+              severity: "error",
+              target: recheck.meta,
+              measured: {
+                obscuredBy: recheck.obscured.obscuredBy,
+                obscurerPosition: recheck.obscured.obscurerPosition,
+                obscurerHeight: recheck.obscured.obscurerHeight,
+                targetTop: recheck.obscured.targetTop,
+                targetBottom: recheck.obscured.targetBottom,
+              },
+              cause: `Focused element is completely obscured by ${recheck.obscured.obscurerPosition} layer ${recheck.obscured.obscuredBy} (WCAG 2.2 SC 2.4.11)`,
+            },
+            vp.label,
+            ["initial", stepLabel]
+          );
+        };
+
         for (let i = 0; i < focusCount; i++) {
           if (performance.now() - probeStart > budgetMs) {
             partialReasons.add("budget-exhausted");
@@ -1190,26 +1257,49 @@ export class KikuOracleEngine {
           await page.keyboard.press(tabKey);
           const after = (await page.evaluate(() =>
             window.__kikuProbe.captureActiveFocusVisual()
-          )) as { selector: string; meta: RawFinding["target"]; unchanged: boolean } | null;
-          if (!after || checkedSelectors.has(after.selector)) continue;
-          checkedSelectors.add(after.selector);
-          if (after.unchanged) {
-            addFinding(
-              {
-                code: "FOCUS_RING_INVISIBLE",
-                severity: "error",
-                target: after.meta,
-                measured: { visualStyleDiff: 0 },
-                cause: "Keyboard Tab focus produces no visible style change on element",
-              },
-              vp.label,
-              ["initial", `Tab(${i + 1})`]
-            );
+          )) as FocusVisualSnapshot | null;
+          if (!after) continue;
+          if (after.scrollY > maxScrollY) maxScrollY = after.scrollY;
+          if (!checkedSelectors.has(after.selector)) {
+            checkedSelectors.add(after.selector);
+            if (after.unchanged) {
+              addFinding(
+                {
+                  code: "FOCUS_RING_INVISIBLE",
+                  severity: "error",
+                  target: after.meta,
+                  measured: { visualStyleDiff: 0 },
+                  cause: "Keyboard Tab focus produces no visible style change on element",
+                },
+                vp.label,
+                ["initial", `Tab(${i + 1})`]
+              );
+            }
+          }
+          await confirmAndReportObscured(after, `Tab(${i + 1})`);
+        }
+
+        // If downward Tabbing scrolled the page, walk back up via Shift+Tab to catch sticky-header focus obscuration.
+        if (maxScrollY > savedScroll.y && checkedSelectors.size > 1) {
+          const backSteps = Math.min(checkedSelectors.size - 1, 8);
+          for (let j = 0; j < backSteps; j++) {
+            if (performance.now() - probeStart > budgetMs) break;
+            await page.keyboard.press(shiftTabKey);
+            const after = (await page.evaluate(() =>
+              window.__kikuProbe.captureActiveFocusVisual()
+            )) as FocusVisualSnapshot | null;
+            if (!after) continue;
+            await confirmAndReportObscured(after, `Shift+Tab(${j + 1})`);
           }
         }
-        await page.evaluate(() => {
-          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-        });
+
+        await page.evaluate(
+          ({ x, y, scrolled }) => {
+            if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+            if (scrolled) window.scrollTo(x, y);
+          },
+          { x: savedScroll.x, y: savedScroll.y, scrolled: maxScrollY > savedScroll.y }
+        );
       }
 
       // Phase 1: Widget discovery (with structural representative sampling)
@@ -1343,9 +1433,19 @@ export class KikuOracleEngine {
         record: (...args: WidgetFinding) => void;
         beforeAction: (action: PanelAction) => Promise<boolean>;
       };
+      type ParentOverlayContext = {
+        triggerSelector: string;
+        panelSelector: string;
+        adapter: string;
+        kind: string;
+      };
       const probeWidget = async (
-        w: DiscoveredWidgetDto, prefixPath: readonly string[], depth: number, observation: Observation
-      ) => {
+        w: DiscoveredWidgetDto,
+        prefixPath: readonly string[],
+        depth: number,
+        observation: Observation,
+        parentOverlay?: ParentOverlayContext
+      ): Promise<{ parentClosed?: boolean } | void> => {
         const { record, beforeAction } = observation;
         if (performance.now() - probeStart >= budgetMs) {
           partialReasons.add("budget-exhausted");
@@ -1591,21 +1691,34 @@ export class KikuOracleEngine {
               }
             }
 
-            // Nested depth 2: popover/menu inside open dialog
+            // Nested depth 2: popover/menu/dialog inside open dialog
+            let parentClosedByChild = false;
             if (depth < 2 && inspection.panelSelector) {
               const nested = (await page.evaluate(
                 (ps) => window.__kikuProbe.discoverWidgets(ps),
                 inspection.panelSelector
               )) as DiscoveredWidgetDto[];
               const overlayNested = nested.filter(
-                (nw) => nw.kind === "popover" || nw.kind === "menu"
+                (nw) =>
+                  (nw.kind === "popover" || nw.kind === "menu" || nw.kind === "dialog") &&
+                  nw.triggerSelector !== w.triggerSelector
               );
               if (overlayNested.length && !(await beforeAction("nested"))) return;
               for (const child of overlayNested.slice(0, 3)) {
-                await probeWidget(child, statePath, depth + 1, observation);
+                const childRes = await probeWidget(child, statePath, depth + 1, observation, {
+                  triggerSelector: w.triggerSelector,
+                  panelSelector: inspection.panelSelector,
+                  adapter: w.adapter,
+                  kind: w.kind,
+                });
                 if (!(await onWidgetDocument())) return;
+                if (childRes?.parentClosed) {
+                  parentClosedByChild = true;
+                  break;
+                }
               }
             }
+            if (parentClosedByChild) return;
           }
 
           // Close via Escape with staged fallback cleanup
@@ -1613,6 +1726,7 @@ export class KikuOracleEngine {
             if (depth === 1 && !(await beforeAction("escape"))) return;
             await page.keyboard.press("Escape");
             await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+            if (parentOverlay && !(await onWidgetDocument())) return;
 
             let stillOpen = await page.evaluate(
               ({ sel, adapter, kind }) =>
@@ -1662,6 +1776,44 @@ export class KikuOracleEngine {
                 } catch {}
               }
             } else {
+              if (parentOverlay) {
+                const parentStillOpen = await page.evaluate(
+                  ({ sel, adapter, kind }) => window.__kikuProbe.isStillOpen(sel, adapter, kind),
+                  {
+                    sel: parentOverlay.triggerSelector,
+                    adapter: parentOverlay.adapter,
+                    kind: parentOverlay.kind,
+                  }
+                );
+                if (!parentStillOpen) {
+                  const childReadableSel = await page.evaluate(
+                    (sel) => window.__kikuProbe.getReadableSelector(sel),
+                    w.triggerSelector
+                  );
+                  record(
+                    {
+                      code: "NESTED_ESCAPE_CLOSED_PARENT",
+                      severity: "error",
+                      target: {
+                        selector: parentOverlay.panelSelector,
+                        role: parentOverlay.kind,
+                        textPreview: w.textPreview,
+                        sourceHint: w.sourceHint,
+                        classes: [],
+                      },
+                      measured: {
+                        parentSelector: parentOverlay.panelSelector,
+                        childTriggerSelector: childReadableSel,
+                        childKind: w.kind,
+                      },
+                      cause: `Pressing Escape inside nested ${w.kind} prematurely closed parent ${parentOverlay.kind} (${parentOverlay.panelSelector})`,
+                    },
+                    vp.label,
+                    [...statePath, "Escape"]
+                  );
+                  return { parentClosed: true };
+                }
+              }
               const restored = await page.evaluate(
                 (sel) => window.__kikuProbe.isFocusOnTrigger(sel),
                 w.triggerSelector
@@ -2420,6 +2572,7 @@ declare global {
         panelSelector: string | null,
         triggerSelector: string
       ) => string | null;
+      getReadableSelector: (selector: string) => string;
       isFocusInside: (panelSelector: string) => boolean;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
@@ -2427,6 +2580,14 @@ declare global {
         selector: string;
         meta: RawFinding["target"];
         unchanged: boolean;
+        obscured: {
+          obscuredBy: string;
+          obscurerPosition: string;
+          obscurerHeight: number;
+          targetTop: number;
+          targetBottom: number;
+        } | null;
+        scrollY: number;
       } | null;
       listFocusablePreFocus: () => number;
     };

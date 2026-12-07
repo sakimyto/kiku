@@ -850,4 +850,126 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("detects WCAG 2.2 FOCUS_OBSCURED under sticky headers and fixed footers with zero false positives when scroll-padding is set", async () => {
+    const makeFocusPage = (withScrollPadding: boolean) => `<!doctype html><html lang="en"><head><title>Focus Obscured</title><style>
+      * { box-sizing: border-box; }
+      ${withScrollPadding ? "html { scroll-padding-top: 96px; scroll-padding-bottom: 96px; }" : ""}
+      body { margin: 0; font-family: system-ui, sans-serif; color: #111; background: #fff; }
+      header { position: sticky; top: 0; height: 76px; background: #185044; color: #fff; padding: 16px; z-index: 40; }
+      header a { color: #fff; display: inline-block; padding: 8px 12px; }
+      header a:focus-visible, button:focus-visible { outline: 3px solid #0059be; outline-offset: 2px; }
+      main { padding: 16px 16px ${withScrollPadding ? "120px" : "16px"}; }
+      .item { height: 110px; display: flex; align-items: flex-start; padding-top: 8px; }
+      button { height: 40px; padding: 8px 16px; }
+      footer { position: fixed; left: 0; right: 0; bottom: 0; height: 76px; background: #111827; color: #fff; padding: 16px; z-index: 40; }
+    </style></head><body>
+      <header id="sticky-nav"><a id="nav-home" href="#top">Home</a></header>
+      <main>
+        ${Array.from({ length: 12 }, (_, i) => `<div class="item"><button id="item-${i + 1}" type="button">Action ${i + 1}</button></div>`).join("")}
+      </main>
+      <footer id="fixed-cta">Cookie consent bar</footer>
+    </body></html>`;
+
+    // 1. Broken: sticky top header + fixed bottom CTA bar without scroll-padding obscures focused buttons during Tab & Shift+Tab
+    dynamicPageHtml = makeFocusPage(false);
+    const brokenReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=focus-obscured-broken`,
+      viewports: ["1280x800"],
+    });
+    const obscured = brokenReport.violations.filter((v) => v.code === "FOCUS_OBSCURED");
+    expect(obscured.some((v) => v.measured["obscuredBy"] === "#fixed-cta")).toBe(true);
+    expect(obscured.some((v) => v.measured["obscuredBy"] === "#sticky-nav")).toBe(true);
+    // Links inside the sticky header itself must never false-positive
+    expect(obscured.some((v) => v.target.selector === "#nav-home")).toBe(false);
+
+    // 2. Clean: same layout with scroll-padding-top/bottom + safe bottom padding produces 0 FOCUS_OBSCURED
+    dynamicPageHtml = makeFocusPage(true);
+    const cleanReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=focus-obscured-clean`,
+      viewports: ["1280x800"],
+    });
+    expect(cleanReport.violations.filter((v) => v.code === "FOCUS_OBSCURED")).toEqual([]);
+  });
+
+  test("detects NESTED_ESCAPE_CLOSED_PARENT when Escape closes both nested popover and parent dialog without false positives on isolated layers", async () => {
+    // 1. Broken: Escape listener on window closes both parent dialog and nested popover at once
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Nested Escape Broken</title><style>
+      body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }
+      button { padding: 10px 16px; }
+      button:focus-visible { outline: 3px solid #0059be; }
+      #dlg { position: fixed; top: 80px; left: 80px; width: 360px; padding: 20px; background: #fff; border: 2px solid #111; z-index: 50; }
+      #pop { position: fixed; top: 150px; left: 100px; width: 220px; padding: 12px; background: #f8fafc; border: 1px solid #334155; z-index: 60; }
+      [hidden] { display: none !important; }
+    </style></head><body>
+      <main>
+        <h1>Nested Escape Broken</h1>
+        <button id="open-dlg" type="button" aria-haspopup="dialog" aria-controls="dlg" aria-expanded="false">Open Dialog</button>
+        <div id="dlg" role="dialog" aria-modal="true" aria-label="Settings" hidden>
+          <button id="open-pop" type="button" aria-haspopup="true" aria-controls="pop" aria-expanded="false">More Options</button>
+          <div id="pop" role="region" aria-label="Options" hidden>
+            <button id="pop-action" type="button">Archive</button>
+          </div>
+          <button id="close-dlg" type="button">Close</button>
+        </div>
+      </main>
+      <script>
+        const openDlg = document.getElementById("open-dlg");
+        const dlg = document.getElementById("dlg");
+        const openPop = document.getElementById("open-pop");
+        const pop = document.getElementById("pop");
+        const popAction = document.getElementById("pop-action");
+        const closeDlg = document.getElementById("close-dlg");
+        openDlg.addEventListener("click", () => {
+          dlg.hidden = false;
+          openDlg.setAttribute("aria-expanded", "true");
+          openPop.focus();
+        });
+        openPop.addEventListener("click", () => {
+          pop.hidden = false;
+          openPop.setAttribute("aria-expanded", "true");
+          popAction.focus();
+        });
+        closeDlg.addEventListener("click", () => {
+          dlg.hidden = true;
+          openDlg.setAttribute("aria-expanded", "false");
+          openDlg.focus();
+        });
+        // Bug: parent dialog and nested popover both listen on document without checking top-most layer
+        document.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") {
+            if (!pop.hidden) { pop.hidden = true; openPop.setAttribute("aria-expanded", "false"); }
+            if (!dlg.hidden) { dlg.hidden = true; openDlg.setAttribute("aria-expanded", "false"); openDlg.focus(); }
+          }
+        });
+      </script>
+    </body></html>`;
+
+    const brokenReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=nested-escape-broken`,
+      viewports: ["1280x800"],
+    });
+    const cascade = brokenReport.violations.filter((v) => v.code === "NESTED_ESCAPE_CLOSED_PARENT");
+    expect(cascade).toHaveLength(1);
+    expect(cascade[0]!.target.selector).toBe("#dlg");
+    expect(cascade[0]!.measured["childTriggerSelector"]).toBe("#open-pop");
+    // Must not emit noisy cascade FOCUS_NOT_RESTORED for the hidden child trigger
+    expect(brokenReport.violations.filter((v) => v.code === "FOCUS_NOT_RESTORED")).toEqual([]);
+
+    // 2. Clean: Escape closes only the innermost popover first, restoring focus to #open-pop; second Escape closes #dlg
+    dynamicPageHtml = dynamicPageHtml.replace(
+      `if (!pop.hidden) { pop.hidden = true; openPop.setAttribute("aria-expanded", "false"); }
+            if (!dlg.hidden) { dlg.hidden = true; openDlg.setAttribute("aria-expanded", "false"); openDlg.focus(); }`,
+      `if (!pop.hidden) { pop.hidden = true; openPop.setAttribute("aria-expanded", "false"); openPop.focus(); return; }
+            if (!dlg.hidden) { dlg.hidden = true; openDlg.setAttribute("aria-expanded", "false"); openDlg.focus(); }`
+    );
+
+    const cleanReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=nested-escape-clean`,
+      viewports: ["1280x800"],
+    });
+    expect(cleanReport.violations.filter((v) => v.code === "NESTED_ESCAPE_CLOSED_PARENT")).toEqual([]);
+    expect(cleanReport.violations.filter((v) => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
+    expect(cleanReport.violations.filter((v) => v.code === "FOCUS_NOT_RESTORED")).toEqual([]);
+  });
 });

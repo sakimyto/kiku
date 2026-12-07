@@ -2265,15 +2265,113 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   const preFocusSigs = new Map();
 
+  function composedParentOf(node) {
+    if (!node) return null;
+    if (node.assignedSlot) return node.assignedSlot;
+    if (node.parentElement) return node.parentElement;
+    if (typeof ShadowRoot !== "undefined" && node.parentNode instanceof ShadowRoot) return node.parentNode.host;
+    return null;
+  }
+
+  function composedContains(ancestor, node) {
+    let cur = node;
+    while (cur) {
+      if (cur === ancestor) return true;
+      cur = composedParentOf(cur);
+    }
+    return false;
+  }
+
+  function deepElementFromPoint(x, y) {
+    let hit = document.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === "function") {
+      const inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit;
+  }
+
+  function resolveDeepActiveElement() {
+    let cur = document.activeElement;
+    while (cur && cur.shadowRoot && cur.shadowRoot.activeElement) {
+      cur = cur.shadowRoot.activeElement;
+    }
+    return cur;
+  }
+
+  // WCAG 2.2 SC 2.4.11 (Focus Not Obscured - Minimum): report only when 100% of sampled interior points
+  // of a visible focused element are covered by an unrelated position:fixed or position:sticky layer.
+  function detectFocusObscured(el) {
+    if (!el || !(el instanceof Element) || el.closest("[data-kiku-ignore]")) return null;
+    if (!isVisible(el)) return null;
+    const r = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (r.width < 4 || r.height < 4 || r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) return null;
+    const left = Math.max(0, r.left);
+    const right = Math.min(vw, r.right);
+    const top = Math.max(0, r.top);
+    const bottom = Math.min(vh, r.bottom);
+    const w = right - left;
+    const h = bottom - top;
+    if (w < 2 || h < 2) return null;
+
+    const clampX = (x) => Math.min(vw - 1, Math.max(0, x));
+    const clampY = (y) => Math.min(vh - 1, Math.max(0, y));
+    const points = [
+      [clampX(left + w * 0.5), clampY(top + h * 0.5)],
+      [clampX(left + w * 0.15), clampY(top + h * 0.15)],
+      [clampX(left + w * 0.85), clampY(top + h * 0.15)],
+      [clampX(left + w * 0.15), clampY(top + h * 0.85)],
+      [clampX(left + w * 0.85), clampY(top + h * 0.85)],
+    ];
+
+    const labels = "labels" in el && el.labels ? Array.from(el.labels) : [];
+    let primaryLayer = null;
+    for (let i = 0; i < points.length; i++) {
+      const hit = deepElementFromPoint(points[i][0], points[i][1]);
+      if (!hit) return null;
+      if (hit === el || composedContains(el, hit) || composedContains(hit, el)) return null;
+      if (labels.some((lbl) => composedContains(lbl, hit))) return null;
+
+      let layer = null;
+      for (let cur = hit; cur && cur.nodeType === 1; cur = composedParentOf(cur)) {
+        const pos = getComputedStyle(cur).position;
+        if (pos === "fixed" || pos === "sticky") {
+          layer = cur;
+          break;
+        }
+      }
+      if (!layer || composedContains(layer, el)) return null;
+      const lst = getComputedStyle(layer);
+      if (lst.pointerEvents === "none" || parseFloat(lst.opacity) < 0.1) return null;
+      if (i === 0) primaryLayer = layer;
+    }
+
+    if (!primaryLayer) return null;
+    const lRect = primaryLayer.getBoundingClientRect();
+    return {
+      obscuredBy: buildSelector(primaryLayer),
+      obscurerPosition: getComputedStyle(primaryLayer).position,
+      obscurerHeight: Math.round(lRect.height),
+      targetTop: Math.round(r.top),
+      targetBottom: Math.round(r.bottom),
+    };
+  }
+
   function captureActiveFocusVisual() {
     const el = document.activeElement;
     if (!el || el === document.body || el === document.documentElement) return null;
-    const selector = buildSelector(el);
+    const deepEl = resolveDeepActiveElement() || el;
+    const selector = buildSelector(deepEl);
     const before = preFocusSigs.get(selector);
     return {
       selector,
-      meta: targetMeta(el),
-      unchanged: before !== undefined && before === focusVisualSig(el),
+      meta: targetMeta(deepEl),
+      unchanged: before !== undefined && before === focusVisualSig(deepEl),
+      obscured: detectFocusObscured(deepEl),
+      scrollY: Math.round(window.scrollY),
     };
   }
 
@@ -2289,6 +2387,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return preFocusSigs.size;
   }
 
+  function getReadableSelector(sel) {
+    const el = document.querySelector(sel);
+    return el ? buildSelector(el) : sel;
+  }
+
   window.__kikuProbe = {
     waitUntilSettled,
     readLoadState,
@@ -2300,6 +2403,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     getMenuHighlightState,
     getTabSelectionState,
     getFallbackCloseSelector,
+    getReadableSelector,
     isFocusInside,
     isFocusOnTrigger,
     isStillOpen,
