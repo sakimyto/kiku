@@ -589,6 +589,14 @@ function buildFixHints(
         ],
       };
     case "KEYBOARD_NAV_BROKEN":
+      if (measured?.key === "Enter/Space") {
+        return {
+          cause,
+          suggestedActions: [
+            "Replace non-native trigger with a native <button type=\"button\"> or handle Enter and Space in onKeyDown (calling preventDefault() on Space)",
+          ],
+        };
+      }
       return {
         cause,
         suggestedActions: [
@@ -857,6 +865,9 @@ export class KikuOracleEngine {
         if (!fromBlocked204) pageErrors.add(error.message);
       });
       await page.setViewportSize({ width: vp.width, height: vp.height });
+      if (activeBrowser === "webkit" && process.platform === "darwin" && !observer) {
+        await page.bringToFront().catch(() => {});
+      }
 
       await page.route("**/*", async (route) => {
         const req = route.request();
@@ -889,36 +900,79 @@ export class KikuOracleEngine {
         };
         let pendingStartupGets = 0;
         let pendingTimerGets = 0;
+        let keyProbeActive = false;
+        let keyProbeScheduled = 0;
+        const keyProbeTimers = new Set<number>();
+        const keyProbeInFlight = new Set<symbol>();
+        window.__kikuKeyProbeControl = (action) => {
+          if (action === "start") {
+            keyProbeActive = true;
+            keyProbeScheduled = 0;
+            keyProbeTimers.clear();
+            keyProbeInFlight.clear();
+          } else if (action === "stop") {
+            keyProbeActive = false;
+            keyProbeTimers.clear();
+            keyProbeInFlight.clear();
+          }
+          return {
+            scheduled: keyProbeScheduled,
+            pending: keyProbeTimers.size + keyProbeInFlight.size,
+          };
+        };
         // Preserve timer handles and callback arguments through startup, chained timers and rescheduled polls.
         window.setTimeout = new Proxy(window.setTimeout, {
           apply(target, receiver, args) {
             const [callback, delay, ...rest] = args;
-            if (typeof callback !== "function" || typeof delay !== "number" || !Number.isFinite(delay) || delay <= 0) {
+            const numericDelay = delay === undefined ? 0 : Number(delay);
+            const recurring = typeof callback === "function" && typeof delay === "number" && lastTimerDelay.get(callback) === delay;
+            const trackStartup =
+              typeof callback === "function" &&
+              typeof delay === "number" &&
+              Number.isFinite(delay) &&
+              delay > 0 &&
+              (discovering || runningStartupTimer || recurring);
+            const trackKeyProbe =
+              keyProbeActive &&
+              typeof callback === "function" &&
+              Number.isFinite(numericDelay) &&
+              numericDelay >= 0 &&
+              numericDelay <= 5000 &&
+              !recurring;
+            if (!trackStartup && !trackKeyProbe) {
               return Reflect.apply(target, receiver, args);
             }
-            const recurring = lastTimerDelay.get(callback) === delay;
-            if (!discovering && !runningStartupTimer && !recurring) return Reflect.apply(target, receiver, args);
-            const timer = { delay, due: performance.now() + delay, recurring };
+            const timer = trackStartup ? { delay: delay as number, due: performance.now() + (delay as number), recurring } : null;
             const id: number = Reflect.apply(target, receiver, [function(this: unknown, ...values: unknown[]) {
-              timers.delete(id);
-              lastTimerDelay.set(callback, delay);
-              window.__kikuCompletedTasks++;
-              timerForGet = { id, recurring };
-              runningStartupTimer = true;
+              if (trackStartup) {
+                timers.delete(id);
+                lastTimerDelay.set(callback, delay as number);
+                window.__kikuCompletedTasks++;
+                timerForGet = { id, recurring };
+                runningStartupTimer = true;
+              }
               try {
                 return Reflect.apply(callback, this, values);
               } finally {
-                runningStartupTimer = false;
-                clearAfterMicrotasks(id, 32);
+                if (trackKeyProbe) keyProbeTimers.delete(id);
+                if (trackStartup) {
+                  runningStartupTimer = false;
+                  clearAfterMicrotasks(id, 32);
+                }
               }
             }, delay, ...rest]);
-            timers.set(id, timer);
+            if (trackStartup && timer) timers.set(id, timer);
+            if (trackKeyProbe) {
+              keyProbeScheduled++;
+              keyProbeTimers.add(id);
+            }
             return id;
           },
         });
         const cancel = (method: typeof window.clearTimeout) => new Proxy(method, {
           apply(target, receiver, args) {
             timers.delete(args[0]);
+            keyProbeTimers.delete(args[0]);
             return Reflect.apply(target, receiver, args);
           },
         });
@@ -961,10 +1015,16 @@ export class KikuOracleEngine {
           pendingGets.set(url, (pendingGets.get(url) ?? 0) + 1);
           if (origin !== "recurring-timer") pendingStartupGets++;
           if (origin !== "independent") pendingTimerGets++;
+          const keyToken = keyProbeActive ? Symbol("key-get") : null;
+          if (keyToken) {
+            keyProbeScheduled++;
+            keyProbeInFlight.add(keyToken);
+          }
           return () => {
             window.__kikuCompletedTasks++;
             if (origin !== "recurring-timer") pendingStartupGets--;
             if (origin !== "independent") pendingTimerGets--;
+            if (keyToken) keyProbeInFlight.delete(keyToken);
             const count = pendingGets.get(url)! - 1;
             if (count) pendingGets.set(url, count);
             else pendingGets.delete(url);
@@ -999,7 +1059,17 @@ export class KikuOracleEngine {
                 init?.method ??
                 (input instanceof Request ? input.method : "GET")
               ).toUpperCase();
-              if (method !== "GET") return origFetch(input, init);
+              if (method !== "GET") {
+                if (!keyProbeActive) return origFetch(input, init);
+                const keyToken = Symbol("key-fetch");
+                keyProbeScheduled++;
+                keyProbeInFlight.add(keyToken);
+                try {
+                  return await origFetch(input, init);
+                } finally {
+                  keyProbeInFlight.delete(keyToken);
+                }
+              }
               const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
               const origin = !timerForGet ? "independent" : timerForGet.recurring ? "recurring-timer" : "startup-timer";
               const finish = beginGet(url, origin);
@@ -1013,6 +1083,20 @@ export class KikuOracleEngine {
             },
             origFetch
           );
+        }
+        if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype?.send) {
+          const origXhrSend = XMLHttpRequest.prototype.send;
+          XMLHttpRequest.prototype.send = new Proxy(origXhrSend, {
+            apply(target, receiver: XMLHttpRequest, args) {
+              if (keyProbeActive) {
+                const keyToken = Symbol("key-xhr");
+                keyProbeScheduled++;
+                keyProbeInFlight.add(keyToken);
+                receiver.addEventListener("loadend", () => { keyProbeInFlight.delete(keyToken); }, { once: true });
+              }
+              return Reflect.apply(target, receiver, args);
+            },
+          });
         }
 
         document.addEventListener("DOMContentLoaded", () => {
@@ -1132,35 +1216,74 @@ export class KikuOracleEngine {
         }
       }
 
-      // Phase 0a: Alternate-theme initial contrast rescan (dark on light-default apps, light on dark-default apps)
-      if (isPrimary && !options.targetSelector && options.contract) {
-        const baseTheme: "light" | "dark" = options.contract.visual.defaultTheme ?? "light";
-        const altTheme: "light" | "dark" = baseTheme === "dark" ? "light" : "dark";
-        if (options.contract.visual.themes.includes(altTheme as ThemeId)) {
-          const strategy = options.contract.visual.themeSwitchStrategy;
-          let hadClassBefore = false;
-          let prevDataTheme: string | null = null;
+      const baseTheme: "light" | "dark" = options.contract?.visual.defaultTheme ?? "light";
+      const altTheme: "light" | "dark" = baseTheme === "dark" ? "light" : "dark";
+      const canScanAltTheme = Boolean(
+        isPrimary &&
+        options.contract &&
+        options.contract.visual.themes.includes(altTheme as ThemeId)
+      );
+      const contrastOpts = options.contract
+        ? {
+            normalTextMin: options.contract.visual.contrast.normalTextMin,
+            largeTextMin: options.contract.visual.contrast.largeTextMin,
+          }
+        : undefined;
+      const runInAlternateTheme = async <T>(fn: (theme: "light" | "dark") => Promise<T>): Promise<T | null> => {
+        if (!canScanAltTheme || !options.contract) return null;
+        const strategy = options.contract.visual.themeSwitchStrategy;
+        let hadAltClass = false;
+        let hadBaseClass = false;
+        let prevDataTheme: string | null = null;
+        if (strategy === "media") {
+          await page.emulateMedia({ colorScheme: altTheme });
+        } else {
+          const prev = await page.evaluate(
+            ({ strat, targetTheme, curBaseTheme }) => {
+              const root = document.documentElement;
+              if (strat === "data-theme") {
+                const old = root.getAttribute("data-theme");
+                root.setAttribute("data-theme", targetTheme);
+                return { hadAlt: false, hadBase: false, old };
+              }
+              const hadAlt = root.classList.contains(targetTheme);
+              const hadBase = curBaseTheme === "dark" && root.classList.contains(curBaseTheme);
+              if (hadBase) root.classList.remove(curBaseTheme);
+              root.classList.add(targetTheme);
+              return { hadAlt, hadBase, old: null };
+            },
+            { strat: strategy, targetTheme: altTheme, curBaseTheme: baseTheme }
+          );
+          hadAltClass = prev.hadAlt;
+          hadBaseClass = prev.hadBase;
+          prevDataTheme = prev.old;
+        }
+        try {
+          return await fn(altTheme);
+        } finally {
           if (strategy === "media") {
-            await page.emulateMedia({ colorScheme: altTheme });
+            await page.emulateMedia({ colorScheme: baseTheme }).catch(() => {});
           } else {
-            const prev = await page.evaluate(
-              ({ strat, targetTheme }) => {
+            await page.evaluate(
+              ({ strat, targetTheme, curBaseTheme, hadAltClass, hadBaseClass, prevDataTheme }) => {
                 const root = document.documentElement;
                 if (strat === "data-theme") {
-                  const old = root.getAttribute("data-theme");
-                  root.setAttribute("data-theme", targetTheme);
-                  return { hadClass: false, old };
+                  if (prevDataTheme === null) root.removeAttribute("data-theme");
+                  else root.setAttribute("data-theme", prevDataTheme);
+                } else {
+                  if (!hadAltClass) root.classList.remove(targetTheme);
+                  if (hadBaseClass) root.classList.add(curBaseTheme);
                 }
-                const had = root.classList.contains(targetTheme);
-                root.classList.add(targetTheme);
-                return { hadClass: had, old: null };
               },
-              { strat: strategy, targetTheme: altTheme }
-            );
-            hadClassBefore = prev.hadClass;
-            prevDataTheme = prev.old;
+              { strat: strategy, targetTheme: altTheme, curBaseTheme: baseTheme, hadAltClass, hadBaseClass, prevDataTheme }
+            ).catch(() => {});
           }
+        }
+      };
 
+      // Phase 0a: Alternate-theme initial contrast rescan (dark on light-default apps, light on dark-default apps)
+      if (!options.targetSelector && canScanAltTheme && contrastOpts) {
+        await runInAlternateTheme(async (theme) => {
           const altScan = await page.evaluate(
             ({ isMobile, normalTextMin, largeTextMin }) => {
               return window.__kikuProbe.scanGeometry({
@@ -1172,32 +1295,15 @@ export class KikuOracleEngine {
             },
             {
               isMobile,
-              normalTextMin: options.contract.visual.contrast.normalTextMin,
-              largeTextMin: options.contract.visual.contrast.largeTextMin,
+              normalTextMin: contrastOpts.normalTextMin,
+              largeTextMin: contrastOpts.largeTextMin,
             }
           );
 
           for (const f of altScan.findings as RawFinding[]) {
-            addFinding(f, vp.label, ["initial", `theme:${altTheme}`]);
+            addFinding(f, vp.label, ["initial", `theme:${theme}`]);
           }
-
-          if (strategy === "media") {
-            await page.emulateMedia({ colorScheme: baseTheme });
-          } else {
-            await page.evaluate(
-              ({ strat, targetTheme, hadClassBefore, prevDataTheme }) => {
-                const root = document.documentElement;
-                if (strat === "data-theme") {
-                  if (prevDataTheme === null) root.removeAttribute("data-theme");
-                  else root.setAttribute("data-theme", prevDataTheme);
-                } else if (!hadClassBefore) {
-                  root.classList.remove(targetTheme);
-                }
-              },
-              { strat: strategy, targetTheme: altTheme, hadClassBefore, prevDataTheme }
-            );
-          }
-        }
+        });
       }
 
       // Phase 0b: Focus-visible keyboard ring & WCAG 2.2 SC 2.4.11 Focus Not Obscured check (primary viewport only)
@@ -1482,7 +1588,133 @@ export class KikuOracleEngine {
         const hydrating = (load: PageLoadState | undefined) =>
           !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
         const before = overlay ? await triggerState() : undefined;
+        let openedViaKeyboard = false;
+        let nonNativeKeyboardFailed: { tag: string; role: string } | null = null;
+
+        // Verify keyboard activation (Enter / Space) on non-native focusable overlay triggers
+        // (e.g. <div role="button" tabindex="0">). Flagged ONLY if click() later opens the panel (0% FP).
+        if (overlay && isPrimary && !before?.disabled && remaining() > 0) {
+          const nonNative = await page.evaluate((sel) => {
+            const el = document.querySelector(sel);
+            if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return null;
+            const tag = el.tagName;
+            if (
+              tag === "BUTTON" ||
+              tag === "A" ||
+              tag === "SUMMARY" ||
+              tag === "INPUT" ||
+              tag === "SELECT" ||
+              tag === "TEXTAREA"
+            ) {
+              return null;
+            }
+            if (el.tabIndex < 0) return null;
+            const role = el.getAttribute("role");
+            const hasPopup =
+              el.hasAttribute("aria-haspopup") ||
+              el.hasAttribute("aria-controls") ||
+              el.hasAttribute("popovertarget");
+            if (role !== "button" && !hasPopup) return null;
+            el.focus();
+            if (document.activeElement !== el) return null;
+            return {
+              tag: tag.toLowerCase(),
+              role: role || tag.toLowerCase(),
+              scrollX: window.scrollX,
+              scrollY: window.scrollY,
+            };
+          }, w.triggerSelector);
+
+          if (nonNative) {
+            const checkOpen = () =>
+              page.evaluate(
+                ({ sel, adapter, kind }) => window.__kikuProbe.isStillOpen(sel, adapter, kind),
+                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+              );
+            const waitTwoFrames = () =>
+              page.evaluate(
+                () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+              );
+            const waitForKeyboardActivation = async (): Promise<{ open: boolean; pending: boolean; navigated: boolean }> => {
+              await waitTwoFrames();
+              if (!(await onWidgetDocument())) return { open: false, pending: false, navigated: true };
+              if (await checkOpen()) return { open: true, pending: false, navigated: false };
+              let state = await page.evaluate(() => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 });
+              if (state.pending > 0) {
+                const settleDeadline = performance.now() + Math.min(500, Math.max(0, remaining()));
+                while (state.pending > 0 && performance.now() < settleDeadline) {
+                  await page.waitForTimeout(Math.min(20, Math.max(1, settleDeadline - performance.now())));
+                  if (!(await onWidgetDocument())) return { open: false, pending: false, navigated: true };
+                  if (await checkOpen()) return { open: true, pending: false, navigated: false };
+                  state = await page.evaluate(() => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 });
+                }
+                if (state.pending === 0) {
+                  await waitTwoFrames();
+                  if (!(await onWidgetDocument())) return { open: false, pending: false, navigated: true };
+                  if (await checkOpen()) return { open: true, pending: false, navigated: false };
+                  state = await page.evaluate(() => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 });
+                }
+              }
+              return { open: false, pending: state.pending > 0, navigated: false };
+            };
+
+            let enterRes = { open: false, pending: false, navigated: false };
+            let spaceRes = { open: false, pending: false, navigated: false };
+            try {
+              await page.evaluate(() => window.__kikuKeyProbeControl?.("start"));
+              await page.keyboard.press("Enter");
+              enterRes = await waitForKeyboardActivation();
+              if (enterRes.navigated) return;
+              if (!enterRes.open && !enterRes.pending) {
+                const refocused = await page.evaluate((sel) => {
+                  const el = document.querySelector(sel);
+                  if (!(el instanceof HTMLElement)) return false;
+                  if (document.activeElement !== el) el.focus();
+                  return document.activeElement === el;
+                }, w.triggerSelector);
+                if (refocused) {
+                  await page.evaluate(() => window.__kikuKeyProbeControl?.("start"));
+                  await page.keyboard.press("Space");
+                  spaceRes = await waitForKeyboardActivation();
+                  if (spaceRes.navigated) return;
+                  if (!spaceRes.open && !spaceRes.pending) {
+                    // Restore scroll if unhandled Space scrolled the page
+                    await page.evaluate(
+                      ({ x, y }) => {
+                        if (window.scrollX !== x || window.scrollY !== y) {
+                          window.scrollTo({ left: x, top: y, behavior: "instant" });
+                        }
+                      },
+                      { x: nonNative.scrollX, y: nonNative.scrollY }
+                    );
+                  }
+                }
+              }
+            } finally {
+              await page.evaluate(() => window.__kikuKeyProbeControl?.("stop")).catch(() => {});
+            }
+
+            if (enterRes.open || spaceRes.open) {
+              openedViaKeyboard = true;
+            } else if (!enterRes.pending && !spaceRes.pending) {
+              nonNativeKeyboardFailed = { tag: nonNative.tag, role: nonNative.role };
+            }
+          }
+        }
+
         const click = async () => {
+          if (openedViaKeyboard) return;
+          if (nonNativeKeyboardFailed) {
+            const openedLate = await page.evaluate(
+              ({ sel, adapter, kind }) => window.__kikuProbe.isStillOpen(sel, adapter, kind),
+              { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+            );
+            if (openedLate) {
+              openedViaKeyboard = true;
+              nonNativeKeyboardFailed = null;
+              return;
+            }
+          }
           if (activeBrowser === "webkit" && overlay) {
             // macOS WebKit blurs native buttons/links on mousedown, hiding Escape focus restoration; activate via keyboard instead.
             const focusedTrigger = await page.evaluate(sel => {
@@ -1501,6 +1733,10 @@ export class KikuOracleEngine {
               await page.keyboard.press("Enter");
               return;
             }
+          }
+          if (activeBrowser === "webkit" && process.platform === "darwin") {
+            const hasDocFocus = await page.evaluate(() => document.hasFocus()).catch(() => true);
+            if (!hasDocFocus) await page.bringToFront().catch(() => {});
           }
           const clickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
           await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
@@ -1538,9 +1774,9 @@ export class KikuOracleEngine {
 
         // Inspect the clicked tab's panel before ArrowRight can select a different one.
         const inspection = (await page.evaluate(
-          ({ sel, adapter, kind, isMobile }) =>
-            window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile),
-          { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile }
+          ({ sel, adapter, kind, isMobile, contrastOpts }) =>
+            window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
+          { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
         )) as {
           open: boolean;
           findings: RawFinding[];
@@ -1552,6 +1788,48 @@ export class KikuOracleEngine {
         if (inspection.open) {
           for (const f of inspection.findings) {
             record(f, vp.label, statePath);
+          }
+
+          if (nonNativeKeyboardFailed) {
+            const readableTriggerSel = await page.evaluate(
+              (sel) => window.__kikuProbe.getReadableSelector(sel),
+              w.triggerSelector
+            );
+            record(
+              {
+                code: "KEYBOARD_NAV_BROKEN",
+                severity: "error",
+                target: {
+                  selector: readableTriggerSel,
+                  role: nonNativeKeyboardFailed.role,
+                  textPreview: w.textPreview,
+                  sourceHint: w.sourceHint,
+                  classes: [],
+                },
+                measured: {
+                  key: "Enter/Space",
+                  tag: nonNativeKeyboardFailed.tag,
+                  role: nonNativeKeyboardFailed.role,
+                },
+                cause: `Non-native <${nonNativeKeyboardFailed.tag} role="${nonNativeKeyboardFailed.role}"> trigger opens on mouse click but ignores Enter and Space keys`,
+              },
+              vp.label,
+              [...statePath, "Enter/Space"]
+            );
+          }
+
+          // Alternate-theme (e.g. dark mode) contrast scan inside opened panel (catches white-on-white dark modals/popovers)
+          if (canScanAltTheme && contrastOpts && performance.now() - probeStart < budgetMs) {
+            await runInAlternateTheme(async (theme) => {
+              const altPanelScan = await page.evaluate(
+                ({ sel, adapter, kind, isMobile, contrastOpts }) =>
+                  window.__kikuProbe.scanPanelContrast(sel, adapter, kind, isMobile, contrastOpts),
+                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
+              );
+              for (const f of altPanelScan.findings as RawFinding[]) {
+                record(f, vp.label, [...statePath, `theme:${theme}`]);
+              }
+            });
           }
         }
 
@@ -1667,15 +1945,39 @@ export class KikuOracleEngine {
             if (w.isModal) {
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               let escaped = false;
-              for (let t = 0; t < tabs; t++) {
-                await page.keyboard.press(tabKey);
-                const inside = await page.evaluate(
-                  (ps) => window.__kikuProbe.isFocusInside(ps),
-                  inspection.panelSelector
-                );
-                if (!inside) {
-                  escaped = true;
-                  break;
+              let escapeDirection: "forward" | "backward" = "forward";
+              let stepsTaken = 0;
+              if (inspection.focusInsidePanel && inspection.focusableCount >= 1) {
+                // Probe backward Shift+Tab first while focus starts near the first control so even large
+                // dialogs (> 6 focusables) verify backward wrap immediately without being masked by the forward cap.
+                const backTabs = Math.min(inspection.focusableCount + 1, 3);
+                for (let t = 0; t < backTabs; t++) {
+                  stepsTaken++;
+                  await page.keyboard.press(shiftTabKey);
+                  const inside = await page.evaluate(
+                    (ps) => window.__kikuProbe.isFocusInside(ps),
+                    inspection.panelSelector
+                  );
+                  if (!inside) {
+                    escaped = true;
+                    escapeDirection = "backward";
+                    break;
+                  }
+                }
+              }
+              if (!escaped) {
+                for (let t = 0; t < tabs; t++) {
+                  stepsTaken++;
+                  await page.keyboard.press(tabKey);
+                  const inside = await page.evaluate(
+                    (ps) => window.__kikuProbe.isFocusInside(ps),
+                    inspection.panelSelector
+                  );
+                  if (!inside) {
+                    escaped = true;
+                    escapeDirection = "forward";
+                    break;
+                  }
                 }
               }
               if (escaped) {
@@ -1690,11 +1992,14 @@ export class KikuOracleEngine {
                       sourceHint: w.sourceHint,
                       classes: [],
                     },
-                    measured: { tabPresses: tabs },
-                    cause: "Tab navigation escaped modal dialog focus trap",
+                    measured: { tabPresses: stepsTaken, direction: escapeDirection },
+                    cause:
+                      escapeDirection === "backward"
+                        ? "Shift+Tab navigation escaped modal dialog focus trap"
+                        : "Tab navigation escaped modal dialog focus trap",
                   },
                   vp.label,
-                  [...statePath, "Tab"]
+                  [...statePath, escapeDirection === "backward" ? "Shift+Tab" : "Tab"]
                 );
               }
             }
@@ -2152,6 +2457,9 @@ export class KikuOracleEngine {
             if (!opened) {
               opened = true;
               await visit.open();
+              if (activeBrowser === "webkit" && process.platform === "darwin") {
+                await created.page.bringToFront().catch(() => {});
+              }
             }
             await visit.settle();
             await inspectViewport(vp, isPrimary, created, visit, sample, url => prepared ??= prepare(url));
@@ -2572,6 +2880,7 @@ declare global {
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
+    __kikuKeyProbeControl?: (action: "start" | "read" | "stop") => { scheduled: number; pending: number };
     __kikuLastMutationTs?: number;
     __kikuProbe: {
       readLoadState: (seal?: boolean) => PageLoadState;
@@ -2597,13 +2906,23 @@ declare global {
         triggerSelector: string,
         adapter: string,
         kind: string,
-        isMobile: boolean
+        isMobile: boolean,
+        contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
       ) => {
         open: boolean;
         findings: RawFinding[];
         panelSelector: string | null;
         focusInsidePanel: boolean;
         focusableCount: number;
+      };
+      scanPanelContrast: (
+        triggerSelector: string,
+        adapter: string,
+        kind: string,
+        isMobile: boolean,
+        contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
+      ) => {
+        findings: RawFinding[];
       };
       getMenuHighlightState: (
         triggerSelector: string,
