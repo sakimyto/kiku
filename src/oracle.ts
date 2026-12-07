@@ -660,11 +660,21 @@ declare global {
 }
 type BrowserHandle<T> = T extends { browser: infer B extends OracleBrowser } ? B : OracleBrowser;
 
+export interface CachedViolationContext {
+  readonly url: string;
+  readonly viewports: readonly string[];
+  readonly browser?: BrowserEngine;
+  readonly contract?: CompiledContract;
+  readonly allowRedirects?: boolean;
+  readonly timeoutBudgetMs?: number;
+}
+
 export class KikuOracleEngine {
   private browser: Browser | null = null;
   private browserLaunch: { engine: BrowserEngine; promise: Promise<Browser> } | null = null;
   private closeGeneration = 0;
   private lastViolationsById = new Map<string, OracleViolation>();
+  private lastViolationContextById = new Map<string, CachedViolationContext>();
   private lastViolationIdsByUrl = new Map<string, string[]>();
 
   private readonly defaultEngine: BrowserEngine;
@@ -765,6 +775,20 @@ export class KikuOracleEngine {
 
   getCachedViolation(id: string): OracleViolation | undefined {
     return this.lastViolationsById.get(id);
+  }
+
+  getCachedViolationContext(id: string): CachedViolationContext | undefined {
+    return this.lastViolationContextById.get(id);
+  }
+
+  getCachedViolationIds(url: string): readonly string[] | undefined {
+    const ids = this.lastViolationIdsByUrl.get(url);
+    return ids ? [...ids] : undefined;
+  }
+
+  restoreCachedViolationIds(url: string, ids: readonly string[] | undefined): void {
+    if (ids === undefined) this.lastViolationIdsByUrl.delete(url);
+    else this.lastViolationIdsByUrl.set(url, [...ids]);
   }
 
   async verify(options: VerifyOptions): Promise<KikuOracleReport> {
@@ -2953,7 +2977,18 @@ export class KikuOracleEngine {
       }
     }
     const currentIds = report.violations.map(v => v.id);
-    for (const v of report.violations) this.lastViolationsById.set(v.id, v);
+    const cachedCtx: CachedViolationContext = {
+      url: options.url,
+      viewports: viewports.map((vp) => vp.label),
+      browser: options.browser,
+      contract: options.contract,
+      allowRedirects: options.allowRedirects,
+      timeoutBudgetMs: options.timeoutBudgetMs,
+    };
+    for (const v of report.violations) {
+      this.lastViolationsById.set(v.id, v);
+      this.lastViolationContextById.set(v.id, cachedCtx);
+    }
     this.lastViolationIdsByUrl.set(options.url, currentIds);
 
     if (options.manifestPath) {

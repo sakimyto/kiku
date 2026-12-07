@@ -319,12 +319,19 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
       sourceText: '<div className="fixed -z-10 p-4">Modal</div>',
     });
     expect(z2.proposal.afterLine).toBe('<div className="fixed layer-modal p-4">Modal</div>');
-    // 2. TAP_TARGET_TOO_SMALL never duplicates dynamic className={...}
-    const dyn = proposeRuntimeFixFromText({
+    // 2. TAP_TARGET_TOO_SMALL rewrites recognized cn() helpers in-place without duplicating className={...},
+    //    and declines opaque dynamic expressions like styles.btn
+    const cnDyn = proposeRuntimeFixFromText({
       violation: mkViolation("TAP_TARGET_TOO_SMALL"), filePath: "A.tsx", line: 1,
       sourceText: '<button className={cn("btn", active)}>Go</button>',
     });
-    expect(dyn.proposal.patchAvailable).toBe(false);
+    expect(cnDyn.proposal.patchAvailable).toBe(true);
+    expect(cnDyn.proposal.afterLine).toBe('<button className={cn("btn min-h-11 min-w-11", active)}>Go</button>');
+    const opaqueDyn = proposeRuntimeFixFromText({
+      violation: mkViolation("TAP_TARGET_TOO_SMALL"), filePath: "A.tsx", line: 1,
+      sourceText: '<button className={styles.btn}>Go</button>',
+    });
+    expect(opaqueDyn.proposal.patchAvailable).toBe(false);
     // 3. INVALID_ARIA_STATE refuses to rewrite non-boolean aria-sort="off" to "false"
     const nonBool = proposeRuntimeFixFromText({
       violation: mkViolation("INVALID_ARIA_STATE", { attribute: "aria-sort", value: "off" }),

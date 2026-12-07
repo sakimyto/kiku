@@ -153,7 +153,7 @@ export const KIKU_MCP_TOOLS = [
   {
     name: "kiku_propose_fix",
     description:
-      "Generate a deterministic unified diff patch (and optionally apply it inside the workspace) for a cached runtime Oracle violationId using its sourceHint or explicit filePath/line.",
+      "Generate a deterministic unified diff patch (supporting single-line/multi-line JSX and cn()/clsx()/twMerge() helpers), optionally apply it inside the workspace, and optionally re-verify live in a real browser with automatic rollback on failure or regression.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -162,6 +162,9 @@ export const KIKU_MCP_TOOLS = [
         filePath: { type: "string" },
         line: { type: "number" },
         apply: { type: "boolean" },
+        verify: { type: "boolean" },
+        url: { type: "string" },
+        settleMs: { type: "number" },
       },
       required: ["violationId"],
     },
@@ -729,6 +732,18 @@ export async function handleMcpRequest(
             }
           }
         }
+        if (args.verify !== undefined && typeof args.verify !== "boolean") {
+          throw new Error("verify must be a boolean");
+        }
+        if (args.verify === true && args.apply !== true) {
+          throw new Error("verify: true requires apply: true");
+        }
+        if (
+          args.settleMs !== undefined &&
+          (typeof args.settleMs !== "number" || !Number.isFinite(args.settleMs) || args.settleMs < 0 || args.settleMs > 5000)
+        ) {
+          throw new Error("settleMs must be a number between 0 and 5000");
+        }
         const { proposal, updatedSource } = proposeRuntimeFixFromText({
           violation,
           filePath: displayFile,
@@ -736,13 +751,68 @@ export async function handleMcpRequest(
           sourceText,
         });
         let applied = false;
+        let verification:
+          | {
+              verified: boolean;
+              rolledBack: boolean;
+              fixed: boolean;
+              partial: boolean;
+              remainingErrors: number;
+              newlyIntroduced: readonly string[];
+            }
+          | undefined;
         if (args.apply === true && proposal.patchAvailable && updatedSource !== null && resolvedFile !== null) {
           // Re-verify canonical workspace containment right before writing.
           const safeTarget = workspacePath(resolvedFile);
+          const originalSource = sourceText ?? readFileSync(safeTarget, "utf8");
           writeFileSync(safeTarget, updatedSource, "utf8");
           applied = true;
+
+          if (args.verify === true) {
+            const cachedCtx = engine.getCachedViolationContext(violationId);
+            const verifyUrl = args.url !== undefined ? requiredString(args.url, "url") : cachedCtx?.url ?? null;
+            if (!verifyUrl) {
+              writeFileSync(safeTarget, originalSource, "utf8");
+              throw new Error("verify: true requires url when cached verify context is unavailable");
+            }
+            const settleMs = typeof args.settleMs === "number" ? Math.round(args.settleMs) : 0;
+            const prevIdsSnapshot = engine.getCachedViolationIds(verifyUrl);
+            try {
+              if (settleMs > 0) {
+                await new Promise((r) => setTimeout(r, settleMs));
+              }
+              const recheck = await engine.verify({
+                url: verifyUrl,
+                viewports: cachedCtx?.viewports ? [...cachedCtx.viewports] : [violation.viewport],
+                browser: cachedCtx?.browser,
+                contract: cachedCtx?.contract,
+                allowRedirects: cachedCtx?.allowRedirects,
+                timeoutBudgetMs: Math.max(2000, cachedCtx?.timeoutBudgetMs ?? 2000),
+              });
+              const fixed = !recheck.partial && !recheck.violations.some((v) => v.id === violation.id);
+              const newlyIntroduced = recheck.delta?.newlyIntroduced ?? [];
+              const verified = fixed && newlyIntroduced.length === 0;
+              if (!verified) {
+                writeFileSync(safeTarget, originalSource, "utf8");
+                engine.restoreCachedViolationIds(verifyUrl, prevIdsSnapshot);
+                applied = false;
+              }
+              verification = {
+                verified,
+                rolledBack: !verified,
+                fixed,
+                partial: recheck.partial,
+                remainingErrors: recheck.summary.errorCount,
+                newlyIntroduced,
+              };
+            } catch (err) {
+              writeFileSync(safeTarget, originalSource, "utf8");
+              engine.restoreCachedViolationIds(verifyUrl, prevIdsSnapshot);
+              throw err;
+            }
+          }
         }
-        return toolResult(id, { ...proposal, applied });
+        return toolResult(id, { ...proposal, applied, ...(verification ? { verification } : {}) });
       }
 
       const violationId = requiredString(args.violationId, "violationId");
