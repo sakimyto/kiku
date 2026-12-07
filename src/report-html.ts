@@ -1,6 +1,12 @@
 import { escapeStyleText } from "./html-style.ts";
 import type { AnalyzeReport } from "./analyze.ts";
 import { emitContractCss } from "./compiler.ts";
+import {
+  buildComplianceCsv,
+  buildReportAiFixPrompt,
+  formatComplianceBadgesList,
+  summarizeStandardsCompliance,
+} from "./compliance.ts";
 import { getThemeInitScript } from "./theme.ts";
 import type {
   CompiledContract,
@@ -58,10 +64,13 @@ function renderViolationsList(violations: readonly OracleViolation[], routePrefi
       const actions = v.fixHint.suggestedActions
         .map((a) => `<li>${escapeHtml(a)}</li>`)
         .join("");
+      const clauseBadges = formatComplianceBadgesList(v.code)
+        .map((label) => renderBadge(label, "neutral"))
+        .join(" ");
 
       return `<article class="finding-item">
         <div class="finding-head">
-          <div class="finding-badges">${routeBadge}${renderBadge(v.severity.toUpperCase(), tone)} ${renderBadge(v.code, "neutral")} ${renderBadge(v.viewport, "neutral")}</div>
+          <div class="finding-badges">${routeBadge}${renderBadge(v.severity.toUpperCase(), tone)} ${renderBadge(v.code, "neutral")} ${renderBadge(v.viewport, "neutral")}${clauseBadges ? " " + clauseBadges : ""}</div>
           <span class="finding-meta">${escapeHtml(v.occurrences + " occurrence(s)")}</span>
         </div>
         <p class="finding-cause">${escapeHtml(v.fixHint.cause)}</p>
@@ -147,9 +156,12 @@ export function generateAuditReportHtml(input: AuditReportHtmlInput): AuditRepor
                         `${r.token}${r.ratio !== undefined ? ` (${r.ratio.toFixed(2)}:1)` : ""}`
                     )
                     .join(", ");
+                  const staticClauses = formatComplianceBadgesList(d.code)
+                    .map((label) => renderBadge(label, "neutral"))
+                    .join(" ");
                   return `<article class="finding-item">
                     <div class="finding-head">
-                      <div class="finding-badges">${renderBadge(d.severity.toUpperCase(), tone)} ${renderBadge(d.code, "neutral")}${d.theme ? ` ${renderBadge(d.theme, "neutral")}` : ""}</div>
+                      <div class="finding-badges">${renderBadge(d.severity.toUpperCase(), tone)} ${renderBadge(d.code, "neutral")}${d.theme ? ` ${renderBadge(d.theme, "neutral")}` : ""}${staticClauses ? ` ${staticClauses}` : ""}</div>
                       <code class="finding-meta">${escapeHtml(`${d.file}:${d.line}:${d.col}`)}</code>
                     </div>
                     <p class="finding-cause">${escapeHtml(d.message)}</p>
@@ -275,6 +287,64 @@ export function generateAuditReportHtml(input: AuditReportHtmlInput): AuditRepor
       ${renderViolationsList(runtimeReport.violations)}
     </section>`;
   }
+
+  const staticDiags = staticReport?.diagnostics ?? [];
+  const runtimeViolationEntries = multiRouteReport
+    ? multiRouteReport.routes.flatMap((entry) =>
+        entry.report.violations.map((violation) => ({ violation, route: entry.route }))
+      )
+    : (runtimeReport?.violations ?? []).map((violation) => ({ violation }));
+
+  const complianceRows = summarizeStandardsCompliance(
+    staticDiags,
+    runtimeViolationEntries,
+    runtimePartial
+  );
+  const csvText = buildComplianceCsv(staticDiags, runtimeViolationEntries);
+  const aiFixPrompt = buildReportAiFixPrompt(targetLabel, staticDiags, runtimeViolationEntries);
+  const verifiedBadgeMd =
+    "[![Verified by Kiku](https://kiku.sakimyto.com/badge/verified.svg)](https://kiku.sakimyto.com)";
+
+  const complianceTableRows = complianceRows
+    .map((row) => {
+      const tone =
+        row.status === "PASS"
+          ? "pass"
+          : row.status === "FAIL"
+            ? "fail"
+            : "warn";
+      const clausesCell =
+        row.violatedClauses.length > 0
+          ? escapeHtml(row.violatedClauses.join(", "))
+          : "0 violated clauses in probed scope";
+      return `<tr>
+        <td><strong>${escapeHtml(row.standard)}</strong></td>
+        <td>${renderBadge(row.status, tone)}</td>
+        <td>${row.errorCount} / ${row.warningCount}</td>
+        <td>${clausesCell}</td>
+      </tr>`;
+    })
+    .join("\n");
+
+  const complianceHtml = `<section class="report-section">
+      <div class="section-head">
+        <h2>Standards &amp; Compliance Matrix</h2>
+        ${renderVerificationBadge(overallPassed, runtimePartial)}
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Standard</th><th>Status</th><th>Errors / Warnings</th><th>Mapped Clauses</th></tr>
+          </thead>
+          <tbody>${complianceTableRows}</tbody>
+        </table>
+      </div>
+      <div class="report-actions">
+        <button type="button" id="kiku-copy-ai-prompt" class="theme-toggle" data-copy="${escapeHtml(aiFixPrompt)}">Copy AI Fix Prompt</button>
+        <button type="button" id="kiku-download-csv" class="theme-toggle" data-csv="${escapeHtml(csvText)}">Download Compliance CSV</button>
+        ${overallPassed && !runtimePartial ? `<button type="button" id="kiku-copy-verified-badge" class="theme-toggle" data-copy="${escapeHtml(verifiedBadgeMd)}">Copy Verified Badge Markdown</button>` : ""}
+      </div>
+    </section>`;
 
   const html = `<!doctype html>
 <html lang="en">
@@ -516,6 +586,12 @@ ${escapeStyleText(emittedCss)}
     .violations-stack {
       margin-top: 12px;
     }
+    .report-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 12px;
+    }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         transition-duration: 0ms !important;
@@ -557,6 +633,7 @@ ${escapeStyleText(emittedCss)}
       </div>
     </section>
 
+    ${complianceHtml}
     ${deltaHtml}
     ${analyzeHtml}
     ${staticHtml}
@@ -565,21 +642,52 @@ ${escapeStyleText(emittedCss)}
   <script>
     (function () {
       var btn = document.getElementById("kiku-report-theme-toggle");
-      if (!btn) return;
-      var root = document.documentElement;
-      btn.addEventListener("click", function () {
-        var isDark = root.getAttribute("data-theme") === "dark" || root.classList.contains("dark");
-        var next = isDark ? "light" : "dark";
-        root.classList.remove("dark");
-        if (${JSON.stringify(themeStrategy)} === "class") {
-          if (next === "dark") root.classList.add("dark");
-          root.removeAttribute("data-theme");
-        } else {
-          root.setAttribute("data-theme", next);
-        }
-        root.style.colorScheme = next;
-        try { localStorage.setItem("kiku-theme", next); } catch (_) {}
-      });
+      if (btn) {
+        var root = document.documentElement;
+        btn.addEventListener("click", function () {
+          var isDark = root.getAttribute("data-theme") === "dark" || root.classList.contains("dark");
+          var next = isDark ? "light" : "dark";
+          root.classList.remove("dark");
+          if (${JSON.stringify(themeStrategy)} === "class") {
+            if (next === "dark") root.classList.add("dark");
+            root.removeAttribute("data-theme");
+          } else {
+            root.setAttribute("data-theme", next);
+          }
+          root.style.colorScheme = next;
+          try { localStorage.setItem("kiku-theme", next); } catch (_) {}
+        });
+      }
+      var copyButtons = document.querySelectorAll("[data-copy]");
+      for (var i = 0; i < copyButtons.length; i++) {
+        (function (b) {
+          var orig = b.textContent || "";
+          b.addEventListener("click", function () {
+            var text = b.getAttribute("data-copy") || "";
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(text).then(function () {
+                b.textContent = "Copied!";
+                setTimeout(function () { b.textContent = orig; }, 1600);
+              }).catch(function () {});
+            }
+          });
+        })(copyButtons[i]);
+      }
+      var csvBtn = document.getElementById("kiku-download-csv");
+      if (csvBtn) {
+        csvBtn.addEventListener("click", function () {
+          var csv = csvBtn.getAttribute("data-csv") || "";
+          var blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+          var url = URL.createObjectURL(blob);
+          var a = document.createElement("a");
+          a.href = url;
+          a.download = "kiku-compliance-report.csv";
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        });
+      }
     })();
   </script>
 </body>

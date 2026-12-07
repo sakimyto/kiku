@@ -958,6 +958,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (hasShadow && !isComposedVisible(el)) continue;
 
       const st = getComputedStyle(el);
+      if (
+        reflowOnly &&
+        st.overflowX !== "hidden" &&
+        st.overflowX !== "clip" &&
+        st.overflowY !== "hidden" &&
+        st.overflowY !== "clip"
+      ) {
+        continue;
+      }
       const rect = el.getBoundingClientRect();
       const textRects = getDirectTextRects(el);
       const hasDirectText = textRects.length > 0;
@@ -1169,6 +1178,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           textBoxes.push({ el, rect: tr, bucket, isInput: el.tagName === "INPUT" || el.tagName === "TEXTAREA" });
         }
       }
+    }
+
+    if (reflowOnly) {
+      return {
+        findings,
+        suppressedCount,
+        skippedComplexBackgroundCount,
+        complexCandidates,
+        antiHackCounts: { ignore: 0, allowOverflow: 0 },
+      };
     }
 
     if (!contrastOnly && !skipDocScroll && opts?.mode !== "component" && aesthetics?.enabled) {
@@ -3354,7 +3373,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!allRestPass || !hasSolidText) continue;
 
         const cls = Array.from(el.classList || []).sort().join(" ");
-        const styleSig = (el.id ? "#" + el.id + "|" : "") + el.tagName + "|" + cls + "|" + st.color + "|" + st.backgroundColor + "|" + (el.getAttribute("style") || "");
+        const hasIdHoverRule = Boolean(
+          el.id &&
+            (hoverInfo.hasOpaqueSheet ||
+              hoverInfo.hasBroadRule ||
+              hoverInfo.baseSelectors.some((s) => s.includes("#" + CSS.escape(el.id)) || s.includes("#" + el.id)))
+        );
+        const styleSig = (hasIdHoverRule ? "#" + el.id + "|" : "") + el.tagName + "|" + cls + "|" + st.color + "|" + st.backgroundColor + "|" + (el.getAttribute("style") || "");
         if (seenSigs.has(styleSig)) continue;
         seenSigs.add(styleSig);
 

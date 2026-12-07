@@ -168,9 +168,10 @@ function discovery(write: (file: string, data: string) => void, evidence: Eviden
     Object.entries({ "case-sakimyto-com": caseData, benchmarks, invariants: evidence.invariants }).map(([name, data]) =>
       `# ${name} data\n\nSource: ${ORIGIN}/data/${name}.json\n\n${json(data)}`)
   ).join("\n---\n\n"));
-  write("_headers", `/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
+  write("_headers", `/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/badge/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
   write("favicon.svg", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><style>:root{color:${tokens.surfaces.accent.light}}@media(prefers-color-scheme:dark){:root{color:${tokens.surfaces.accent.dark}}}</style>${brandMarkInner}</svg>\n`);
   write("logo.svg", brandMarkSvg + "\n");
+  write("badge/verified.svg", `<svg xmlns="http://www.w3.org/2000/svg" width="214" height="20" role="img" aria-label="kiku: 0 UI state bugs"><title>kiku: 0 UI state bugs</title><rect width="52" height="20" rx="3" fill="${tokens.inks.primary.light}"/><rect x="49" width="165" height="20" rx="3" fill="${tokens.surfaces.accent.light}"/><rect x="49" width="4" height="20" fill="${tokens.surfaces.accent.light}"/><g fill="${tokens.inks["on-accent"].light}" text-anchor="middle" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="11" font-weight="600"><text x="26" y="14">kiku</text><text x="132" y="14">0 UI state bugs &#10003;</text></g></svg>\n`);
 }
 
 function assertClean(report: KikuOracleReport, location: string, min = 0) {

@@ -55,7 +55,9 @@ node "$KIKU_CLI" verify http://localhost:5173 --routes /,/settings --budget 3000
 
 Oracle は画面幅ごとにウィジェットを探索し、モバイルでのみ表示されるドロワーも検査します。`--allow-redirects` を指定すると、遷移が落ち着いてから転送先を検査します。指摘が多いときは `fixHint` を単語の境界で短縮し、レポートを推定2,000トークン以内に収めます。SARIF のファイル URI は RFC 8089 に準拠します。
 
-`bun run bench` では、仕込んだ実行時不具合13種類をすべて検出しました。正常なフィクスチャはエラー・警告ともに0件（誤検出率0%）、不具合を含むフィクスチャのレポートは推定1,964トークンでした。`bun run bench:repair` では1回の修復で実行時エラーが8件から0件になり、新たな実行時の指摘は0件でした。
+`bun run bench` では仕込んだ実行時不具合13種類をすべて検出し、正常フィクスチャは誤検出率0%（`skippedComplexBackgroundCount: 0`）でした。`bun run bench:repair` では1回の修復で実行時エラーが12件から0件へ収束し、`bun run bench:corpus` では6つの実フレームワーク構成（**React 19 + Radix + Vite `.map`**、**Next.js App Router + ガラスモーフィズム**、**Vue 3 SFC 3ステップ `Tabs -> Modal -> Popover`**、**Astro + グラデーション + 200%文字ズーム**、**Svelte 5 + フォーム検証 + `:hover`**、**Lit/Shoelace open Shadow DOM**）すべてで **誤検出 0.0%・仕込みバグ 100% 検出** を検証しています。
+
+`--report-html` と `--format sarif` は各指摘を **WCAG 2.2（Level A / AA）**・**EU 欧州アクセシビリティ法 EN 301 549**・**JIS X 8341-3:2016** の条項へ対応付け、HTML レポートから **AI 修正プロンプト 1クリックコピー**・**適合 CSV 出力**・**Verified by Kiku バッジ** を利用できます。
 
 ## 公式 GitHub Action
 
@@ -107,3 +109,19 @@ Tailwind v4 との併用が既定です。Tailwind、フレームワーク、コ
 ## リファレンスデザインシステムと公式サイト
 
 [Kiku Reference](design-system/) は公式サイトが使う MIT・Tailwind 不使用のデザインシステムです。**全 100 検証済みコンポーネント**（**Zero-JS 標準 HTML/CSS 65 種** ＋ **オプトイン 0 依存 JS 拡張 35 種**）と **明暗 1,414 通りのコントラスト検査**を同梱しています。npm がなくても [スターター](design-system/starter/) をそのまま開け、AI 向けには全 100 種の検証済み HTML スニペットを `kiku mcp`（`kiku://components`）および [`https://kiku.sakimyto.com/data/components.json`](https://kiku.sakimyto.com/data/components.json) で公開しています。`kiku compile src --backend kiku-native --theme ... --audit` で抽出した候補クラスのルール出力可否を監査し、`--compare-css <baseline.css> --compare-url <url>`（`--browser chromium|firefox|webkit`・`--compare-report-html` 対応）で `::before`/`::after` を含む計算済みスタイル差分も検証できます。検査範囲は [自己検証レポート](https://kiku.sakimyto.com/ja/report/) を参照してください。
+
+## Verified バッジと OSS 法人スポンサー
+
+`kiku verify` をエラー・警告 0 で通過したリポジトリ向けに、外部サービス依存ゼロの公式 SVG バッジを提供しています。
+
+```md
+[![Verified by Kiku](https://kiku.sakimyto.com/badge/verified.svg)](https://kiku.sakimyto.com)
+```
+
+`kiku` を 100% MIT オープンソースとして継続開発し、実ブラウザ動的オラクルおよび WCAG 2.2 / EU EAA / JIS 適合検証を深めるため、[GitHub Sponsors](https://github.com/sponsors/sakimyto) にて法人・個人スポンサーを受け付けています。
+
+| プラン | 支援額 | 特典 |
+| --- | --- | --- |
+| **Gold** | $1,000 / 月 | `kiku.sakimyto.com` と `README` へのロゴ掲載、誤検出 24 時間優先対応 SLA、四半期ごとのデザイン契約・EAA/WCAG レビュー |
+| **Silver** | $300 / 月 | `README` とリリースノートへのロゴ掲載、フレームワーク/コンポーネントアダプターの優先トリアージ |
+| **Supporter** | $25 / 月 | GitHub Sponsors バッジ・リリース謝辞掲載 |

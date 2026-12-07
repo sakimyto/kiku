@@ -934,6 +934,133 @@ document.addEventListener("DOMContentLoaded", () => {
   bindCopy(copyLoader, () => loader);
   consoleActions.append(copyLoader);
   snippets.append(codeBlock(loader), consoleActions);
+
+  // Zero-Billing "Audit Any URL" Instant Launchpad (100% browser-local; POSIX-quoted CLI/CI + optional CORS sandbox preview)
+  const urlInput = byId<HTMLInputElement>("audit-target-url");
+  const urlRunBtn = byId<HTMLButtonElement>("audit-url-run");
+  const urlStatus = byId("audit-url-status");
+  const urlFilesRoot = byId("url-launchpad-files");
+  const posixQuote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+
+  function parseAuditHttpUrl(raw: string): URL | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+      return u;
+    } catch {
+      return null;
+    }
+  }
+
+  function renderUrlLaunchpadCommands(parsed: URL | null) {
+    if (!parsed) {
+      urlStatus.textContent = t(
+        "Enter a valid http:// or https:// URL.",
+        "有効な http:// または https:// の URL を入力してください。",
+      );
+      urlFilesRoot.replaceChildren();
+      return;
+    }
+    const safeShellUrl = posixQuote(parsed.href);
+    const outputs: Record<string, readonly [string, string, string]> = {
+      cli: [
+        t("CLI + Compliance HTML Report (WCAG 2.2 / EAA / JIS)", "CLI 実行＋適合 HTML レポート（WCAG 2.2 / EAA / JIS）"),
+        "kiku-verify.sh",
+        `npx -p @sakimyto/kiku kiku verify ${safeShellUrl} --budget 4000 --report-html kiku-audit.html`,
+      ],
+      console: [
+        t("1-Line DevTools Console Live HUD (works on localhost & auth)", "開発者コンソール 1 行 HUD（localhost・ログイン画面対応）"),
+        "kiku-console-hud.js",
+        `// 1. Open ${parsed.origin}${parsed.pathname} in your browser\n// 2. Paste in DevTools Console (zero data leaves your browser):\n${loader}`,
+      ],
+      gha: [
+        t("GitHub Actions PR Gate (.github/workflows/kiku.yml)", "GitHub Actions PR 自動検査 (.github/workflows/kiku.yml)"),
+        "kiku.yml",
+        `name: kiku UI State Oracle\non: [pull_request]\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npx playwright install --with-deps chromium\n      - run: npx -p @sakimyto/kiku kiku verify ${safeShellUrl} --format sarif > kiku-results.sarif\n`,
+      ],
+    };
+
+    const sel = el("select", "", "k-input");
+    sel.setAttribute("aria-label", t("Launchpad output", "診断コマンド形式"));
+    for (const [k, [titleLabel]] of Object.entries(outputs)) {
+      const opt = el("option", titleLabel);
+      opt.value = k;
+      sel.append(opt);
+    }
+    const prev = urlFilesRoot.dataset.selected;
+    if (prev && outputs[prev]) sel.value = prev;
+    const current = () => outputs[sel.value]!;
+    const pre = codeBlock(current()[2]);
+    sel.onchange = () => {
+      urlFilesRoot.dataset.selected = sel.value;
+      pre.textContent = current()[2];
+    };
+    urlFilesRoot.replaceChildren(
+      sel,
+      pre,
+      fileActions(() => current()[1], () => current()[2]),
+    );
+  }
+
+  renderUrlLaunchpadCommands(parseAuditHttpUrl(urlInput.value));
+  urlInput.oninput = () => {
+    urlStatus.textContent = "";
+    renderUrlLaunchpadCommands(parseAuditHttpUrl(urlInput.value));
+  };
+
+  urlRunBtn.onclick = async () => {
+    const parsed = parseAuditHttpUrl(urlInput.value);
+    renderUrlLaunchpadCommands(parsed);
+    if (!parsed) return;
+    const isLoopback =
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "[::1]";
+    if (location.protocol === "https:" && parsed.protocol === "http:" && isLoopback) {
+      urlStatus.textContent = t(
+        "Commands ready for localhost. Run the CLI command or paste the 1-line Console HUD in your local tab (zero server proxy).",
+        "localhost 用の診断コマンドを生成しました。下の CLI または開発者コンソール 1 行 HUD を対象タブで実行してください（サーバー中継なし）。",
+      );
+      return;
+    }
+    urlStatus.textContent = t("Checking CORS HTML readability…", "ブラウザから直接 HTML を取得できるか確認中…");
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    try {
+      const res = await fetch(parsed.href, {
+        mode: "cors",
+        credentials: "omit",
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      const ct = res.headers.get("content-type") || "";
+      if (!res.ok || (!ct.includes("text/html") && !ct.includes("application/xhtml"))) {
+        throw new Error("non-html");
+      }
+      const htmlText = await res.text();
+      if (htmlText.length > 100_000) {
+        urlStatus.textContent = t(
+          "Page HTML exceeds 100 KB sandbox limit. Use the prefilled CLI or 1-line Console HUD below for full dynamic state crawling.",
+          "HTML が 100 KB を超えるため、下の CLI または 1 行コンソール HUD で全動的状態を検査してください。",
+        );
+        return;
+      }
+      snippet.value = htmlText;
+      check();
+      urlStatus.textContent = t(
+        `Loaded ${parsed.host} HTML into Fix sandbox (${errorCount} errors, ${warningCount} warnings). Use CLI below for full multi-step interaction probing.`,
+        `${parsed.host} の HTML を「直す」タブへ読み込みました（エラー ${errorCount} 件・警告 ${warningCount} 件）。開いた状態やフォーカス遷移の全検査には下の CLI をお使いください。`,
+      );
+    } catch {
+      clearTimeout(timer);
+      urlStatus.textContent = t(
+        "Cross-origin DOM reading is protected by browser CORS (no server proxy used). Copy the CLI command or 1-line Console HUD below to inspect every interactive state locally.",
+        "ブラウザの CORS 保護により外部ドメインの直接読取はブロックされています（サーバー中継ゼロ）。下の CLI または 1 行コンソール HUD をコピーして全状態を実測してください。",
+      );
+    }
+  };
   void fetch("/kiku-auditor.bookmarklet.txt")
     .then(async (response) => {
       if (!response.ok) throw Error();
