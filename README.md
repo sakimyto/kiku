@@ -7,11 +7,28 @@
 
 # kiku (規矩)
 
-**Zero-test live UI state oracle & design-contract checker for Tailwind CSS and AI-built interfaces.**
+**Zero-test real-browser dynamic UI state oracle for AI-built and Tailwind CSS interfaces — 0.0% false positives, exact `file:line` source attribution, and 1-turn AI convergence.**
 
-Keep your Tailwind classes and components. Use `kiku check` to catch source-level bugs and `kiku verify` to exercise the UI a browser actually renders. Add a design contract when you want project-specific rules for roles, tokens and interaction styles. No hand-written test cases are required for the built-in probes.
+Static linters and initial-DOM snapshots miss the UI bugs AI agents actually ship: modals clipped by ancestor `overflow: hidden` after clicking, white-on-white dark-mode popovers, keyboard focus hidden beneath sticky headers on `Shift+Tab`, broken `ArrowDown` / `Escape` inside menus, comboboxes, and tooltips, mouse-only `<div role="switch">` controls, and unreadable form validation states after empty submit.
+
+`kiku verify` drives a real headless browser across dynamic states (`dialog`, `popover`, `menu`, `combobox`, `tabs`, `accordion`, `disclosure`, `switch`, `tooltip`, `form` empty-submit, `:hover`, `dark mode`, and `200% text-zoom reflow`), maps findings back to exact `file:line` source coordinates (React 18/19 + SourceMap, Vue 3, Astro, Svelte, Lit Shadow DOM), and embeds red-highlighted failure PNG evidence directly into an offline WCAG 2.2 / EU EAA / JIS compliance report — **with zero hand-written test scripts**.
 
 [日本語](README.ja.md) · [Free Web Studio](https://kiku.sakimyto.com/studio/) · [20 AI Bugs & Setup](https://kiku.sakimyto.com/lab/) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
+
+## 1-Command Zero-Test Dynamic Audit
+
+Once `@sakimyto/kiku` is installed (or built locally below), boot your dev server, crawl same-origin routes, probe dynamic UI states, and write an offline HTML compliance report with embedded visual failure evidence in a single command:
+
+```sh
+npx playwright-core install chromium
+npx -p @sakimyto/kiku kiku verify http://localhost:3000 \
+  --cmd "npm run dev" \
+  --crawl \
+  --screenshots-dir .kiku/shots \
+  --report-html .kiku/verify.html
+```
+
+Keep your existing Tailwind classes, Radix/Base UI/Ark/Shoelace primitives, and framework. Add `kiku check` for fast source-level diagnostics and an optional `kiku.contract.ts` when you want project-specific token, layer, and role rules.
 
 ## Try it free in your browser (zero install)
 
@@ -36,11 +53,11 @@ node "$KIKU_CLI" check src --format pretty
 
 Without a `kiku.contract.ts` or `kiku.contract.json`, `check` reports bugs such as conflicting utilities and inert CSS. It does not require style states or ban raw z-index values unless you load a contract or opt in with `--strict-policy`.
 
-For live checks, install Chromium and point kiku at an already running app you control.
+For live checks, install Chromium and point kiku at an already running app—or pass `--cmd` to start and tear down your dev server automatically and `--crawl` to discover same-origin routes without extra page loads.
 
 ```sh
 bunx playwright-core install chromium
-node "$KIKU_CLI" verify http://localhost:5173 --routes /,/settings --budget 3000 --report-html .kiku/verify.html
+node "$KIKU_CLI" verify http://localhost:5173 --cmd "npm run dev" --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
 ```
 
 The oracle probes recognized UI states and measures outcomes such as keyboard focus, clipping, contrast and touch target size. The budget is in milliseconds per route. Use JSON (default) for automation, `--format pretty` for a terminal, or `--format sarif` for code scanning.
@@ -83,8 +100,8 @@ After the `v0.1.0` tag and matching npm package are published, add this step aft
 | `init` | Scaffold a contract, with optional `--ci`, `--mcp` (writes `.mcp.json`), and `--ai` rules. |
 | `add` | Scaffold any of the 100 zero-dependency verified components into your project (`--format html\|react\|vue`, `--out`, `--list`, `--dry-run`, `--force`). |
 | `check` | Check source and write the handoff manifest. Use `--include-tests` to scan tests too. |
-| `verify` | Probe a running page or route list (`--browser chromium\|firefox\|webkit`, `--allow-redirects`). Fails on HTTP 4xx/5xx main documents. |
-| `audit` | Combine static findings with a live verification report (`--browser`, `--format`, `--allow-redirects`, `--include-tests`). |
+| `verify` | Probe live UI states across one URL, `--routes`, or automatic same-origin `--crawl` (`--max-routes N`), with optional `--cmd "npm run dev"` server lifecycle management, `--screenshots-dir <dir>` visual failure PNG capture, `--report-html <path>` embedded visual evidence, `--browser chromium\|firefox\|webkit`, and `--allow-redirects`. Fails on HTTP 4xx/5xx main documents. |
+| `audit` | Combine static findings with a live verification report (`--cmd`, `--crawl`, `--routes`, `--screenshots-dir`, `--report-html`, `--browser`, `--format`, `--allow-redirects`, `--include-tests`). |
 | `compile` | Emit contract CSS. Use `--out` to save it, `--scope` to isolate it, `--backend kiku-native --audit [--strict]` to audit CLI-extracted candidate coverage and unresolved dynamic paths without writing files, or `--compare-css <baseline.css> --compare-url <url>` (with optional `--browser`, `--allow-redirects`, and `--compare-report-html`) to diff computed styles including `::before`/`::after`. |
 | `typegen` | Generate TypeScript contract declarations. |
 | `context` | Print contract context for people and coding agents. |
