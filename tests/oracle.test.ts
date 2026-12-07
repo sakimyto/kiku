@@ -1666,4 +1666,235 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     const shadowCopyFail = report.violations.find((v) => v.code === "COMPUTED_CONTRAST_FAIL");
     expect(shadowCopyFail?.target.selector).toBe("#broken-host >>> #shadow-bad-copy");
   });
+
+  test("explores 3-step dynamic state-graph paths (Tab -> Modal -> Nested Popover & Disclosure -> Menu) with zero false positives", async () => {
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>3-Step State Graph</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
+      button, summary { min-height: 44px; padding: 10px 16px; background: #1e293b; color: #ffffff; border: none; cursor: pointer; }
+      button:focus-visible, summary:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+      [role="tabpanel"] { padding: 16px; border: 1px solid #cbd5e1; margin-top: 8px; }
+      dialog { padding: 20px; background: #ffffff; color: #111111; border: 2px solid #111111; }
+      #tax-popover { position: fixed; top: 120px; left: 120px; padding: 14px; background: #ffffff; border: 1px solid #111111; z-index: 60; }
+      #tax-bad-copy { color: #cbd5e1; background: #ffffff; }
+      #disc-menu { position: fixed; top: 240px; left: 80px; padding: 8px; background: #ffffff; border: 1px solid #111111; z-index: 50; }
+      [role="menuitem"] { display: block; width: 140px; min-height: 36px; background: #ffffff; color: #111111; }
+      [hidden] { display: none !important; }
+    </style></head><body>
+      <main>
+        <h1>Multi-Step State Graph</h1>
+        <div role="tablist" aria-label="Workspace settings">
+          <button id="tab-general" type="button" role="tab" aria-selected="true">General</button>
+          <button id="tab-billing" type="button" role="tab" aria-selected="false" tabindex="-1">Billing</button>
+        </div>
+        <div id="panel-general" role="tabpanel" aria-labelledby="tab-general">
+          <p>Clean general settings.</p>
+        </div>
+        <div id="panel-billing" role="tabpanel" aria-labelledby="tab-billing" hidden>
+          <p>Billing controls hidden at initial render.</p>
+          <button id="open-billing-modal" type="button" aria-haspopup="dialog" aria-controls="billing-modal">Configure Invoice</button>
+          <dialog id="billing-modal" aria-label="Invoice Settings">
+            <button id="open-tax-popover" type="button" aria-haspopup="dialog" aria-controls="tax-popover" aria-expanded="false">Tax Breakdown</button>
+            <button id="close-billing-modal" type="button">Done</button>
+            <div id="tax-popover" role="dialog" aria-label="Tax Details" hidden>
+              <p id="tax-bad-copy">Faint depth-3 popover copy</p>
+              <button id="close-tax-popover" type="button">Close Tax</button>
+            </div>
+          </dialog>
+        </div>
+
+        <details id="adv-disclosure" style="margin-top: 20px;">
+          <summary>Advanced Actions</summary>
+          <div style="padding: 12px;">
+            <button id="open-disc-menu" type="button" aria-haspopup="menu" aria-controls="disc-menu" aria-expanded="false">More Tools</button>
+            <div id="disc-menu" role="menu" aria-label="More Tools" hidden>
+              <button id="dm-1" type="button" role="menuitem" tabindex="-1">Export</button>
+              <button id="dm-2" type="button" role="menuitem" tabindex="-1">Reset</button>
+            </div>
+          </div>
+        </details>
+      </main>
+      <script>
+        // Clean accessible tabs with ArrowRight/ArrowLeft support (reverse aria-labelledby panel wiring)
+        const tabs = [document.getElementById("tab-general"), document.getElementById("tab-billing")];
+        const panels = [document.getElementById("panel-general"), document.getElementById("panel-billing")];
+        const selectTab = (idx) => {
+          tabs.forEach((t, i) => {
+            t.setAttribute("aria-selected", String(i === idx));
+            t.tabIndex = i === idx ? 0 : -1;
+            panels[i].hidden = i !== idx;
+          });
+          tabs[idx].focus();
+        };
+        tabs.forEach((t, i) => {
+          t.addEventListener("click", () => selectTab(i));
+          t.addEventListener("keydown", (e) => {
+            if (e.key === "ArrowRight") { e.preventDefault(); selectTab((i + 1) % tabs.length); }
+            if (e.key === "ArrowLeft") { e.preventDefault(); selectTab((i + tabs.length - 1) % tabs.length); }
+          });
+        });
+
+        // Depth-2 modal + Depth-3 nested popover (bug: Escape on popover bubbles and closes parent dialog too)
+        const openModalBtn = document.getElementById("open-billing-modal");
+        const modal = document.getElementById("billing-modal");
+        const closeModalBtn = document.getElementById("close-billing-modal");
+        const openTaxBtn = document.getElementById("open-tax-popover");
+        const taxPop = document.getElementById("tax-popover");
+        const closeTaxBtn = document.getElementById("close-tax-popover");
+
+        openModalBtn.addEventListener("click", () => { modal.showModal(); openTaxBtn.focus(); });
+        closeModalBtn.addEventListener("click", () => { modal.close(); openModalBtn.focus(); });
+        modal.addEventListener("keydown", (e) => {
+          if (e.key === "Tab") {
+            const focusables = [openTaxBtn, closeModalBtn, ...(taxPop.hidden ? [] : [closeTaxBtn])];
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+            else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+          }
+          if (e.key === "Escape") {
+            // Bug: closes both nested taxPop AND parent modal!
+            taxPop.hidden = true;
+            openTaxBtn.setAttribute("aria-expanded", "false");
+            modal.close();
+            openModalBtn.focus();
+          }
+        });
+        openTaxBtn.addEventListener("click", () => { taxPop.hidden = false; openTaxBtn.setAttribute("aria-expanded", "true"); closeTaxBtn.focus(); });
+        closeTaxBtn.addEventListener("click", () => { taxPop.hidden = true; openTaxBtn.setAttribute("aria-expanded", "false"); openTaxBtn.focus(); });
+
+        // Disclosure -> Menu (bug: ignores ArrowDown)
+        const discBtn = document.getElementById("open-disc-menu");
+        const discMenu = document.getElementById("disc-menu");
+        const dm1 = document.getElementById("dm-1");
+        discBtn.addEventListener("click", () => { discMenu.hidden = false; discBtn.setAttribute("aria-expanded", "true"); dm1.focus(); });
+        discMenu.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") { e.stopPropagation(); discMenu.hidden = true; discBtn.setAttribute("aria-expanded", "false"); discBtn.focus(); }
+        });
+      </script>
+    </body></html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=multi-step-state-graph`,
+      viewports: ["1280x800"],
+      timeoutBudgetMs: 6000,
+    });
+    expect(report.partial).toBe(false);
+
+    // 1. Caught depth-3 contrast bug inside Tab 2 -> Modal -> Popover with 3-step statePath!
+    const depth3Contrast = report.violations.find(
+      (v) => v.code === "COMPUTED_CONTRAST_FAIL" && v.target.selector === "#tax-bad-copy"
+    );
+    expect(depth3Contrast).toBeDefined();
+    expect(depth3Contrast!.statePath.filter((s) => s.startsWith("click(")).length).toBe(3);
+
+    // 2. Caught depth-3 Escape cascade closing parent modal
+    const cascade = report.violations.find((v) => v.code === "NESTED_ESCAPE_CLOSED_PARENT");
+    expect(cascade).toBeDefined();
+
+    // 3. Caught depth-2 broken menu inside closed <details> disclosure
+    const menuNav = report.violations.find(
+      (v) => v.code === "KEYBOARD_NAV_BROKEN" && v.measured["key"] === "ArrowDown"
+    );
+    expect(menuNav).toBeDefined();
+
+    // 4. Clean tablist ArrowRight must NOT false-positive after multi-step exploration
+    expect(
+      report.violations.some((v) => v.code === "KEYBOARD_NAV_BROKEN" && v.measured["key"] === "ArrowRight")
+    ).toBe(false);
+  });
+
+  test("validates client-side form empty-submit states safely without navigating or mutating backend state", async () => {
+    const prevMutate = mutatePostCount;
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Form Validation Oracle</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
+      form { padding: 16px; border: 1px solid #cbd5e1; margin-bottom: 16px; max-width: 460px; }
+      label { display: block; margin-bottom: 8px; }
+      input { display: block; min-height: 44px; width: 100%; box-sizing: border-box; padding: 8px; margin-top: 4px; border: 1px solid #475569; }
+      button { min-height: 44px; padding: 10px 18px; background: #0f172a; color: #ffffff; border: none; }
+      input:focus-visible, button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+      #bad-form-err { color: #fca5a5; background: #ffffff; margin-top: 8px; }
+      #clean-form-err { color: #991b1b; background: #fef2f2; padding: 8px; margin-top: 8px; }
+      [hidden] { display: none !important; }
+    </style></head><body>
+      <main>
+        <h1>Form Empty-Submit Oracle</h1>
+        <form id="broken-form" action="/api/mutate" method="post" novalidate>
+          <label for="bf-email">Work email</label>
+          <input id="bf-email" name="email" type="email" required aria-errormessage="nonexistent-err-node">
+          <p id="bad-form-err" hidden>Please enter a valid work email address.</p>
+          <button id="bf-submit" type="submit">Create Account</button>
+        </form>
+
+        <form id="clean-form" action="/api/mutate" method="post" novalidate>
+          <label for="cf-name">Project name</label>
+          <input id="cf-name" name="project" type="text" required aria-invalid="false" aria-errormessage="clean-form-err">
+          <p id="clean-form-err" role="alert" hidden>Project name is required.</p>
+          <button id="cf-submit" type="submit">Save Project</button>
+        </form>
+
+        <form id="prefilled-form" action="/api/mutate" method="post" novalidate>
+          <label for="pf-org">Organization</label>
+          <input id="pf-org" name="org" type="text" required value="Sakimyto">
+          <fieldset style="border:0;padding:0;margin:8px 0;">
+            <legend>Billing tier</legend>
+            <label for="pf-tier-pro"><input id="pf-tier-pro" type="radio" name="tier" value="pro" required checked style="width:auto;min-height:24px;display:inline-block;margin-right:8px;">Pro</label>
+            <label for="pf-tier-team"><input id="pf-tier-team" type="radio" name="tier" value="team" required style="width:auto;min-height:24px;display:inline-block;margin-right:8px;">Team</label>
+          </fieldset>
+          <p id="prefilled-should-never-open" style="color:#fca5a5;background:#ffffff;" hidden>Unexpected submit on valid prefilled form</p>
+          <button id="pf-submit" type="submit">Update Org</button>
+        </form>
+      </main>
+      <script>
+        // Broken form: forgets e.preventDefault(), sets invalid aria-invalid="yes", dangling aria-errormessage, and faint #fca5a5 error text
+        const bf = document.getElementById("broken-form");
+        const bfEmail = document.getElementById("bf-email");
+        const bfErr = document.getElementById("bad-form-err");
+        bf.addEventListener("submit", () => {
+          bfEmail.setAttribute("aria-invalid", "yes");
+          bfErr.hidden = false;
+          // Also attempts imperative form.submit() — must be blocked!
+          bf.submit();
+        });
+
+        // Clean form: accessible high-contrast error banner + valid aria-invalid="true" + valid aria-errormessage
+        const cf = document.getElementById("clean-form");
+        const cfName = document.getElementById("cf-name");
+        const cfErr = document.getElementById("clean-form-err");
+        cf.addEventListener("submit", (e) => {
+          e.preventDefault();
+          if (!cfName.value.trim()) {
+            cfName.setAttribute("aria-invalid", "true");
+            cfErr.hidden = false;
+          }
+        });
+
+        // Prefilled form (including a satisfied required radio group with an unchecked sibling): must NOT even be submitted
+        document.getElementById("prefilled-form").addEventListener("submit", (e) => {
+          e.preventDefault();
+          document.getElementById("prefilled-should-never-open").hidden = false;
+          fetch("/api/mutate", { method: "POST" }).catch(() => {});
+        });
+      </script>
+    </body></html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=form-validation-oracle`,
+      viewports: ["1280x800"],
+      timeoutBudgetMs: 5000,
+    });
+    expect(report.partial).toBe(false);
+    expect(mutatePostCount).toBe(prevMutate);
+
+    const submitViolations = report.violations.filter((v) =>
+      v.statePath.includes("submit(#broken-form)")
+    );
+    expect(submitViolations.map((v) => v.code).sort()).toEqual([
+      "BROKEN_ARIA_REFERENCE",
+      "COMPUTED_CONTRAST_FAIL",
+      "INVALID_ARIA_STATE",
+    ]);
+    // Clean form and prefilled form must produce 0 violations
+    expect(report.violations.some((v) => v.statePath.includes("submit(#clean-form)"))).toBe(false);
+    expect(report.violations.some((v) => v.statePath.includes("submit(#prefilled-form)"))).toBe(false);
+  });
 });

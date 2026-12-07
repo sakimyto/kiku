@@ -1747,6 +1747,7 @@ export class KikuOracleEngine {
       let restored: typeof initial | undefined;
       let readyDeadline = 0;
       let restoreCostMs = 0;
+      const visitedNestedWidgetIds = new Set<string>(widgets.map((x) => x.id));
       const restoreWidgetDocument = async (fresh: boolean): Promise<boolean> => {
         const started = performance.now();
         const timeout = Math.max(1, Math.ceil(budgetMs - (started - probeStart)));
@@ -1756,10 +1757,13 @@ export class KikuOracleEngine {
           else if (fresh) await page.reload(load);
           else await page.waitForLoadState("domcontentloaded", { timeout });
           if (!widgetPath(page.url())) return false;
+          await page.evaluate(() => { window.__kikuBlockWs = true; });
           await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
           restored = await discover(true);
           if (!widgetPath(restored.url)) return false;
           widgetDocumentTimeOrigin = restored.documentTimeOrigin;
+          visitedNestedWidgetIds.clear();
+          for (const rw of restored.widgets) visitedNestedWidgetIds.add(rw.id);
           restoreCostMs = Math.max(restoreCostMs, performance.now() - started);
           readyDeadline = options.targetSelector ? 0 : Math.min(performance.now() + 600, probeStart + budgetMs);
           return true;
@@ -1807,13 +1811,16 @@ export class KikuOracleEngine {
         prefixPath: readonly string[],
         depth: number,
         observation: Observation,
-        parentOverlay?: ParentOverlayContext
+        parentOverlay?: ParentOverlayContext,
+        activeTriggers: ReadonlySet<string> = new Set()
       ): Promise<{ parentClosed?: boolean } | void> => {
         const { record, beforeAction } = observation;
         if (performance.now() - probeStart >= budgetMs) {
           partialReasons.add("budget-exhausted");
           return;
         }
+        const currentAncestors = new Set(activeTriggers);
+        currentAncestors.add(w.triggerSelector);
 
         const stepLabel = `click(${w.triggerSelector})`;
         const statePath = [...prefixPath, stepLabel];
@@ -2234,6 +2241,41 @@ export class KikuOracleEngine {
               );
             });
           }
+
+          // Multi-step state-graph exploration: discover & probe widgets newly revealed inside opened
+          // tabpanels, accordions, or disclosures (up to depth 3) BEFORE ArrowRight switches away from this tab.
+          if (
+            (w.kind === "tabs" || w.kind === "accordion" || w.kind === "disclosure") &&
+            depth < 3 &&
+            inspection.panelSelector &&
+            remaining() > 350
+          ) {
+            const revealed = (await page.evaluate((ps) => {
+              return window.__kikuProbe.discoverWidgets(ps).filter((nw) => {
+                const node = window.__kikuProbe.queryComposed(nw.triggerSelector);
+                return Boolean(node && !window.__kikuInitialTriggers?.has(node));
+              });
+            }, inspection.panelSelector)) as DiscoveredWidgetDto[];
+            const unseenRevealed = revealed.filter(
+              (nw) => !visitedNestedWidgetIds.has(nw.id) && !currentAncestors.has(nw.triggerSelector)
+            );
+            if (unseenRevealed.length > 0 && (await beforeAction("nested"))) {
+              for (const child of unseenRevealed.slice(0, 3)) {
+                if (remaining() <= 250) break;
+                await probeWidget(child, statePath, depth + 1, observation, undefined, currentAncestors);
+                if (!(await onWidgetDocument())) return;
+                visitedNestedWidgetIds.add(child.id);
+              }
+              if (w.kind === "tabs") {
+                // Probing revealed widgets inside the tabpanel moves focus into the panel;
+                // restore focus to the tab trigger before testing ArrowRight tablist navigation.
+                await page.evaluate((sel) => {
+                  const el = window.__kikuProbe.queryComposed(sel);
+                  if (el instanceof HTMLElement) el.focus({ preventScroll: true });
+                }, w.triggerSelector);
+              }
+            }
+          }
         }
 
         // Tabs keyboard navigation probe
@@ -2407,9 +2449,9 @@ export class KikuOracleEngine {
               }
             }
 
-            // Nested depth 2: popover/menu/dialog inside open dialog
+            // Nested depth 2..3: popover/menu/dialog inside open dialog
             let parentClosedByChild = false;
-            if (depth < 2 && inspection.panelSelector) {
+            if ((depth < 2 || (depth < 3 && remaining() > 250)) && inspection.panelSelector) {
               const nested = (await page.evaluate(
                 (ps) => window.__kikuProbe.discoverWidgets(ps),
                 inspection.panelSelector
@@ -2417,7 +2459,8 @@ export class KikuOracleEngine {
               const overlayNested = nested.filter(
                 (nw) =>
                   (nw.kind === "popover" || nw.kind === "menu" || nw.kind === "dialog") &&
-                  nw.triggerSelector !== w.triggerSelector
+                  !currentAncestors.has(nw.triggerSelector) &&
+                  !visitedNestedWidgetIds.has(nw.id)
               );
               if (overlayNested.length && !(await beforeAction("nested"))) return;
               for (const child of overlayNested.slice(0, 3)) {
@@ -2426,8 +2469,9 @@ export class KikuOracleEngine {
                   panelSelector: inspection.panelSelector,
                   adapter: w.adapter,
                   kind: w.kind,
-                });
+                }, currentAncestors);
                 if (!(await onWidgetDocument())) return;
+                visitedNestedWidgetIds.add(child.id);
                 if (childRes?.parentClosed) {
                   parentClosedByChild = true;
                   break;
@@ -2831,6 +2875,61 @@ export class KikuOracleEngine {
               !await respondsWithoutOtherInput(observerPage, widgetUrl, original)) addFinding(...args);
         }
         if (widgets.length === 0) await visit.settle();
+
+        // Phase 2c: Safe client-side form empty-submit validation oracle (runs under active write + submit-navigation blocking)
+        if (
+          isPrimary &&
+          !options.targetSelector &&
+          mode !== "component" &&
+          remaining() > 350 &&
+          (await onWidgetDocument())
+        ) {
+          const formSavedScroll = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
+          const testableForms = await page.evaluate(
+            ({ mobile, co }) => window.__kikuProbe.discoverTestableForms(mobile, co),
+            { mobile: isMobile, co: contrastOpts }
+          );
+          if (testableForms.length > 0) {
+            await page.evaluate(() => window.__kikuProbe.armFormSubmitNavigationBlock(true));
+            try {
+              for (const form of testableForms) {
+                if (remaining() <= 250 || !(await onWidgetDocument())) break;
+                try {
+                  await page.locator(form.submitSelector).first().click({
+                    timeout: Math.min(300, Math.max(50, Math.floor(remaining()))),
+                  });
+                } catch {
+                  continue;
+                }
+                if (!(await onWidgetDocument())) break;
+                await page.evaluate(
+                  () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+                );
+                sample.totalStatesExplored++;
+                const formScan = await page.evaluate(
+                  ({ id, keys, mobile, co }) => window.__kikuProbe.inspectSubmittedForm(id, keys, mobile, co),
+                  { id: form.id, keys: form.baselineKeys, mobile: isMobile, co: contrastOpts }
+                );
+                const submitPath = ["initial", `submit(${form.readableSelector})`];
+                for (const f of formScan.findings as RawFinding[]) {
+                  addFinding(f, vp.label, submitPath);
+                }
+                sample.totalSkippedComplexBg += formScan.skippedComplexBackgroundCount;
+                await evaluateComplexCandidates(formScan.complexCandidates, submitPath, addFinding);
+              }
+            } finally {
+              await page
+                .evaluate(({ x, y }) => {
+                  window.__kikuProbe.clearFormProbeState();
+                  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+                  if (window.scrollX !== x || window.scrollY !== y) {
+                    window.scrollTo({ left: x, top: y, behavior: "instant" });
+                  }
+                }, formSavedScroll)
+                .catch(() => {});
+            }
+          }
+        }
       } finally {
         await observation;
       }
@@ -3472,6 +3571,28 @@ declare global {
         contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
       ) => RawFinding | null;
       clearHoverProbeAttrs: () => void;
+      discoverTestableForms: (
+        isMobile: boolean,
+        contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
+      ) => Array<{
+        id: string;
+        formSelector: string;
+        submitSelector: string;
+        readableSelector: string;
+        baselineKeys: string[];
+      }>;
+      armFormSubmitNavigationBlock: (active: boolean) => void;
+      inspectSubmittedForm: (
+        formId: string,
+        baselineKeys: string[],
+        isMobile: boolean,
+        contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
+      ) => {
+        findings: RawFinding[];
+        complexCandidates: ComplexContrastCandidate[];
+        skippedComplexBackgroundCount: number;
+      };
+      clearFormProbeState: () => void;
     };
   }
 }
