@@ -282,12 +282,153 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return parts.join(" > ");
   }
 
+  const SOURCE_INTERNAL_RE =
+    /(?:^|[\\\\/])node_modules[\\\\/]|(?:^|[\\\\/])@vite[\\\\/]|(?:^|[\\\\/])@id[\\\\/]|(?:^|[\\\\/])@react-refresh|react-dom|jsx-dev-runtime|jsx-runtime|react_jsx|react\\.development|(?:^|[\\\\/])scheduler[\\\\/]|webpack[\\\\/]runtime[\\\\/]|next[\\\\/]dist[\\\\/]|<anonymous>|native code|^(?:chrome|moz|safari)-extension:|^about:|^eval/i;
+
+  function parseDebugStackLocation(stackLike) {
+    try {
+      const text = typeof stackLike === "string"
+        ? stackLike
+        : stackLike && typeof stackLike.stack === "string"
+          ? stackLike.stack
+          : "";
+      if (!text) return null;
+      const lines = text.split("\\n");
+      const limit = Math.min(lines.length, 25);
+      for (let i = 0; i < limit; i++) {
+        const line = lines[i].trim();
+        if (!line || /^[A-Za-z]*Error(?::|$)/.test(line)) continue;
+        let loc = "";
+        if (line.startsWith("at ")) {
+          const openIdx = line.indexOf(" (");
+          if (openIdx > 0 && line.endsWith(")")) {
+            loc = line.slice(openIdx + 2, -1).trim();
+          } else {
+            loc = line.slice(3).trim();
+          }
+        } else {
+          const atIdx = line.indexOf("@");
+          if (atIdx >= 0) loc = line.slice(atIdx + 1).trim();
+        }
+        if (!loc || loc.length > 512) continue;
+        if (SOURCE_INTERNAL_RE.test(loc)) continue;
+        const m = /^(.+?):(\\d+)(?::\\d+)?$/.exec(loc);
+        if (!m || !m[1] || !m[2]) continue;
+        if (!m[1].includes("/") && !m[1].includes("\\\\") && !/\\.[a-z0-9]+$/i.test(m[1].split("?")[0])) continue;
+        const ln = parseInt(m[2], 10);
+        if (!Number.isInteger(ln) || ln < 1) continue;
+        const sm = /^[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\//.exec(m[1]);
+        if (sm && !m[1].slice(sm[0].length).includes("/")) continue;
+        const cleanBase = m[1].split("#")[0].split("?")[0];
+        if (!cleanBase) continue;
+        return cleanBase + ":" + ln;
+      }
+    } catch {}
+    return null;
+  }
+
+  function extractSourceHint(el) {
+    if (!el || el.nodeType !== 1) return null;
+    try {
+      // 1. Explicit Kiku source attribution (highest priority)
+      const explicit = el.getAttribute("data-kiku-src");
+      if (explicit && explicit.trim()) return explicit.trim().slice(0, 512);
+
+      // 2. Astro dev toolbar attributes (data-astro-source-file + data-astro-source-loc="line:col")
+      const astroFile = el.getAttribute("data-astro-source-file");
+      if (astroFile && astroFile.trim()) {
+        const file = astroFile.trim().slice(0, 480);
+        const astroLoc = el.getAttribute("data-astro-source-loc") || "";
+        const lm = /^(\\d+)/.exec(astroLoc.trim());
+        return lm && parseInt(lm[1], 10) >= 1 ? file + ":" + parseInt(lm[1], 10) : file;
+      }
+
+      // 3. Svelte 4/5 dev metadata (__svelte_meta.loc)
+      try {
+        const sm = el.__svelte_meta;
+        const loc = sm && sm.loc;
+        if (loc && typeof loc.file === "string" && loc.file.trim()) {
+          const file = loc.file.trim().slice(0, 480);
+          const ln = typeof loc.line === "number" && Number.isInteger(loc.line) && loc.line >= 1 ? loc.line : null;
+          return ln ? file + ":" + ln : file;
+        }
+      } catch {}
+
+      // 4. React 18 (_debugSource) and React 19 (_debugStack) dev fiber metadata
+      try {
+        const keys = Object.keys(el);
+        let fiber = null;
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          if (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$")) {
+            fiber = el[k];
+            break;
+          }
+        }
+        let cur = fiber;
+        let hops = 0;
+        while (cur && typeof cur === "object" && hops++ < 6) {
+          try {
+            const ds = cur._debugSource;
+            if (ds && typeof ds.fileName === "string" && ds.fileName.trim() && !SOURCE_INTERNAL_RE.test(ds.fileName)) {
+              const file = ds.fileName.trim().slice(0, 480);
+              const ln = typeof ds.lineNumber === "number" && Number.isInteger(ds.lineNumber) && ds.lineNumber >= 1 ? ds.lineNumber : null;
+              return ln ? file + ":" + ln : file;
+            }
+          } catch {}
+          try {
+            const stackLoc = parseDebugStackLocation(cur._debugStack);
+            if (stackLoc) return stackLoc.slice(0, 512);
+          } catch {}
+          try {
+            cur = cur._debugOwner || null;
+          } catch {
+            cur = null;
+          }
+        }
+      } catch {}
+
+      // 5. Generic standard dev-inspector attributes
+      for (const attr of ["data-source-loc", "data-loc"]) {
+        const v = el.getAttribute(attr);
+        if (v && v.trim()) return v.trim().slice(0, 512);
+      }
+      const compFile = el.getAttribute("data-component-path") || el.getAttribute("data-source-file");
+      if (compFile && compFile.trim()) {
+        const file = compFile.trim().slice(0, 480);
+        const rawLine = el.getAttribute("data-source-line") || "";
+        const lm = /^(\\d+)/.exec(rawLine.trim());
+        return lm && parseInt(lm[1], 10) >= 1 ? file + ":" + parseInt(lm[1], 10) : file;
+      }
+
+      // 6. Vue 3 dev metadata (__vueParentComponent.type.__file; file-only fallback, safe to walk up)
+      try {
+        let node = el;
+        let domHops = 0;
+        while (node && node.nodeType === 1 && domHops++ < 4) {
+          let comp = null;
+          try { comp = node.__vueParentComponent || null; } catch {}
+          let compHops = 0;
+          while (comp && typeof comp === "object" && compHops++ < 4) {
+            try {
+              const file = comp.type && typeof comp.type.__file === "string" ? comp.type.__file.trim() : "";
+              if (file && !SOURCE_INTERNAL_RE.test(file)) return file.slice(0, 512);
+            } catch {}
+            try { comp = comp.parent || null; } catch { comp = null; }
+          }
+          node = node.parentElement;
+        }
+      } catch {}
+    } catch {}
+    return null;
+  }
+
   function targetMeta(el) {
     return {
       selector: buildSelector(el),
       role: el.getAttribute("role") || el.getAttribute("data-role") || el.tagName.toLowerCase(),
       textPreview: (el.textContent || "").trim().replace(/\\s+/g, " ").slice(0, 40) || null,
-      sourceHint: el.getAttribute("data-kiku-src") || null,
+      sourceHint: extractSourceHint(el),
       classes: Array.from(el.classList || []),
     };
   }
@@ -1910,9 +2051,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (el.getAttribute("type") === "submit") return;
       seen.add(el);
       const id = identifyWidget(el);
-      const srcHint = el.getAttribute("data-kiku-src") || null;
+      const explicitSrc = el.getAttribute("data-kiku-src") || null;
+      const srcHint = explicitSrc || extractSourceHint(el);
       const clsStr = typeof el.className === "string" ? el.className : "";
-      const sig = srcHint || (kind + "|" + el.tagName + "|" + clsStr + "|" + (el.parentElement?.tagName || "") + "|" + (el.getAttribute("aria-haspopup") || ""));
+      const hasLineHint = Boolean(srcHint && /:\\d+$/.test(srcHint));
+      const sig = explicitSrc || (hasLineHint ? kind + "|" + srcHint : kind + "|" + el.tagName + "|" + clsStr + "|" + (el.parentElement?.tagName || "") + "|" + (el.getAttribute("aria-haspopup") || ""));
       rawWidgets.push({
         id,
         kind,

@@ -6,6 +6,7 @@ import type { Browser, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { buildRootCauseGroups, selectPrioritizedViolations } from "./root-causes.ts";
+import { createSourceRootContext, normalizeSourceHint } from "./source-attribution.ts";
 import {
   VIOLATION_TO_INVARIANT,
   type AestheticsContract,
@@ -825,6 +826,7 @@ export class KikuOracleEngine {
     const pageErrors = new Set<string>();
     const blockedMutationsLog: string[] = [];
 
+    const sourceRootCtx = createSourceRootContext(process.cwd());
     const recordFinding = (
       destination: OracleViolation[],
       f: RawFinding,
@@ -832,6 +834,10 @@ export class KikuOracleEngine {
       statePath: readonly string[]
     ) => {
       const id = stableViolationId(f.code, f.target.selector, viewport, routeKey);
+      const normalizedTarget =
+        f.code !== "ANTI_HACK_REGRESSION" && f.target.sourceHint
+          ? { ...f.target, sourceHint: normalizeSourceHint(f.target.sourceHint, sourceRootCtx) }
+          : f.target;
       const v: OracleViolation = {
         id,
         severity: f.severity,
@@ -839,7 +845,7 @@ export class KikuOracleEngine {
         code: f.code,
         viewport,
         statePath,
-        target: f.target,
+        target: normalizedTarget,
         measured: f.measured,
         occurrences: 1,
         fixHint: buildFixHints(f.code, f.cause, options.contract, f.measured, statePath),

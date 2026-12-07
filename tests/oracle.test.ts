@@ -3,7 +3,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseContractBoundary } from "../src/contract.ts";
+import { formatOracleSarif } from "../src/formatters.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
+import { parseSourceHint, proposeRuntimeFixFromText } from "../src/propose-fix.ts";
 import { runStaticCheck } from "../src/static-check.ts";
 
 const ROOT = join(import.meta.dir, "..");
@@ -1252,5 +1254,112 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(contrastFails[0]!.target.selector).toBe("#dark-host >>> #bad-dark");
     expect(contrastFails[0]!.measured["effectiveBg"]).toBe("rgb(15, 23, 42)");
     expect(report.violations.filter((v) => v.code === "ELEMENT_OVERLAP")).toEqual([]);
+  });
+
+  test("extracts zero-config sourceHint from React 18/19, Vue 3, Astro, Svelte, and generic dev metadata and feeds SARIF + propose-fix", async () => {
+    const cwd = process.cwd().replace(/\\/g, "/");
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Zero-Config Source Attribution</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
+      .low { color: #d4d4d8; margin: 4px 0; }
+      button { min-width: 48px; min-height: 48px; background: #111111; color: #ffffff; border: 1px solid #111111; }
+      button:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
+    </style></head><body>
+      <main>
+        <h1>Source Attribution</h1>
+        <p id="explicit-wins" class="low" data-kiku-src="src/Explicit.tsx:7" data-astro-source-file="${cwd}/src/Ignored.astro" data-astro-source-loc="99:1">Explicit wins</p>
+        <p id="astro-el" class="low" data-astro-source-file="${cwd}/src/layouts/Hero.astro" data-astro-source-loc="27:5">Astro text</p>
+        <p id="svelte-el" class="low">Svelte text</p>
+        <p id="react18-el" class="low">React 18 text</p>
+        <p id="react19-owner-el" class="low">React 19 owner fallback</p>
+        <p id="vue3-el" class="low">Vue 3 text</p>
+        <p id="generic-loc-el" class="low" data-source-loc="./src/Generic.tsx:64:3">Generic loc text</p>
+        <p id="hostile-el" class="low">Hostile getter text</p>
+        <button id="react19-icon-btn" type="button"><svg width="16" height="16" aria-hidden="true"></svg></button>
+      </main>
+      <script>
+        const cwd = ${JSON.stringify(cwd)};
+        document.getElementById("svelte-el").__svelte_meta = {
+          loc: { file: cwd + "/src/routes/[slug]/+page.svelte", line: 14, column: 2 }
+        };
+        document.getElementById("react18-el").__reactFiber$abc = {
+          _debugSource: { fileName: cwd + "/src/components/Card.tsx", lineNumber: 42 }
+        };
+        // Host fiber from node_modules library falls back to user _debugOwner React 19 _debugStack
+        document.getElementById("react19-owner-el").__reactFiber$def = {
+          _debugStack: {
+            stack: "Error: react-stack-top-frame\\n    at jsxDEV (http://localhost:5173/node_modules/.vite/deps/react_jsx-dev-runtime.js:12:4)\\n    at Primitive (http://localhost:5173/node_modules/@radix-ui/react-primitive/dist/index.mjs:80:11)"
+          },
+          _debugOwner: {
+            _debugStack: {
+              stack: "Error: react-stack-top-frame\\n    at DeleteModal (webpack-internal:///(app-pages-browser)/./src/app/(admin)/DeleteModal.tsx:30:9)"
+            }
+          }
+        };
+        document.getElementById("vue3-el").__vueParentComponent = {
+          type: {},
+          parent: { type: { __file: cwd + "/src/components/Drawer.vue" } }
+        };
+        // Hostile getter must never throw or abort scanning (INV-PROBE-NO-THROW)
+        Object.defineProperty(document.getElementById("hostile-el"), "__reactFiber$evil", {
+          enumerable: true,
+          get() { throw new Error("hostile fiber getter"); }
+        });
+        // React 19 _debugStack on an icon button missing accessible name (zero-config propose-fix target)
+        document.getElementById("react19-icon-btn").__reactFiber$btn = {
+          _debugStack: {
+            stack: "Error: react-stack-top-frame\\n    at jsxDEV (http://localhost:5173/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=123:250:30)\\n    at IconButton (http://localhost:5173/src/components/IconButton.tsx?t=1733552100:3:10)"
+          }
+        };
+      </script>
+    </body></html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=zero-config-source-attribution`,
+      viewports: ["1280x800"],
+    });
+    expect(report.partial).toBe(false);
+
+    const bySelector = new Map(report.violations.map((v) => [v.target.selector, v]));
+    expect(bySelector.get("#explicit-wins")?.target.sourceHint).toBe("src/Explicit.tsx:7");
+    expect(bySelector.get("#astro-el")?.target.sourceHint).toBe("src/layouts/Hero.astro:27");
+    expect(bySelector.get("#svelte-el")?.target.sourceHint).toBe("src/routes/[slug]/+page.svelte:14");
+    expect(bySelector.get("#react18-el")?.target.sourceHint).toBe("src/components/Card.tsx:42");
+    expect(bySelector.get("#react19-owner-el")?.target.sourceHint).toBe("src/app/(admin)/DeleteModal.tsx:30");
+    expect(bySelector.get("#vue3-el")?.target.sourceHint).toBe("src/components/Drawer.vue");
+    expect(bySelector.get("#generic-loc-el")?.target.sourceHint).toBe("src/Generic.tsx:64");
+    expect(bySelector.get("#hostile-el")?.code).toBe("COMPUTED_CONTRAST_FAIL");
+    expect(bySelector.get("#hostile-el")?.target.sourceHint).toBeNull();
+
+    // Verify full zero-config chain: React 19 _debugStack -> SARIF location -> deterministic propose-fix patch
+    const iconViolation = bySelector.get("#react19-icon-btn");
+    expect(iconViolation?.code).toBe("MISSING_ACCESSIBLE_NAME");
+    expect(iconViolation?.target.sourceHint).toBe("src/components/IconButton.tsx:3");
+
+    const sarif = JSON.parse(formatOracleSarif(report)) as {
+      runs: Array<{ results: Array<{ ruleId: string; locations: Array<{ physicalLocation: { artifactLocation: { uri: string }; region: { startLine: number } } }> }> }>;
+    };
+    const sarifIcon = sarif.runs[0]!.results.find((r) => r.ruleId === "MISSING_ACCESSIBLE_NAME");
+    expect(sarifIcon?.locations[0]!.physicalLocation.artifactLocation.uri).toBe("src/components/IconButton.tsx");
+    expect(sarifIcon?.locations[0]!.physicalLocation.region.startLine).toBe(3);
+
+    const parsed = parseSourceHint(iconViolation!.target.sourceHint);
+    expect(parsed).toEqual({ file: "src/components/IconButton.tsx", line: 3 });
+    const sampleComponent = [
+      "export function IconButton() {",
+      "  return (",
+      '    <button id="react19-icon-btn" type="button"><svg /></button>',
+      "  );",
+      "}",
+    ].join("\n");
+    const { proposal } = proposeRuntimeFixFromText({
+      violation: iconViolation!,
+      filePath: parsed!.file,
+      line: parsed!.line,
+      sourceText: sampleComponent,
+    });
+    expect(proposal.patchAvailable).toBe(true);
+    expect(proposal.file).toBe("src/components/IconButton.tsx");
+    expect(proposal.line).toBe(3);
+    expect(proposal.unifiedDiff).toContain("aria-label=");
   });
 });
