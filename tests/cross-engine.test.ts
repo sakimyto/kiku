@@ -61,7 +61,11 @@ for (const browser of engines) {
       // Text-input overlay triggers must still click open on WebKit and catch broken modal defects
       const inputModal = await engine.verify({ url: `${server.url.href}input-modal`, browser, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
       expect(inputModal.partial).toBe(false);
-      expect(inputModal.summary.errorCount).toBeGreaterThanOrEqual(2);
+      expect(inputModal.summary.errorCount, JSON.stringify({
+        browser, durationMs: inputModal.durationMs, widgets: inputModal.summary.widgetsDiscovered,
+        states: inputModal.summary.statesExplored, reasons: inputModal.partialReasons,
+        violations: inputModal.violations.map(v => v.code),
+      })).toBeGreaterThanOrEqual(2);
       expect(inputModal.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
 
       // Built 80-component Kiku Reference starter must verify cleanly with 0 errors and 0 warnings on every engine

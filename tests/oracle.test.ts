@@ -80,6 +80,11 @@ beforeAll(async () => {
         mutatePostCount++;
         return Response.json({ mutated: true });
       }
+      if (url.pathname === "/api/delayed-panel") {
+        return new Promise((resolve) =>
+          setTimeout(() => resolve(Response.json({ ready: true })), 60)
+        );
+      }
       if (url.pathname === "/broken") {
         return new Response(readFileSync(join(FIXTURES, "broken-app", "index.html"), "utf8"), {
           headers: { "content-type": "text/html; charset=utf-8" },
@@ -1191,21 +1196,50 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(cleanReport.violations.filter((v) => v.code === "KEYBOARD_NAV_BROKEN")).toEqual([]);
     expect(cleanReport.violations.filter((v) => v.code === "FOCUS_TRAP_ESCAPE")).toEqual([]);
     expect(cleanReport.summary.errorCount).toBe(0);
+
+    // 3. Async keyboard handlers (setTimeout, fetch + json, and slow >500ms timer) must NOT false-positive
+    for (const [label, handler] of [
+      ["timer-60ms", `opener.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); setTimeout(open, 60); } });`],
+      ["fetch-60ms", `opener.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); fetch("/api/delayed-panel").then((r) => r.json()).then(open); } });`],
+      ["slow-timer-900ms", `opener.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); setTimeout(open, 900); } });`],
+    ] as const) {
+      dynamicPageHtml = cleanReport ? dynamicPageHtml.replace(
+        /opener\.addEventListener\("keydown"[^\n]+/,
+        handler
+      ) : dynamicPageHtml;
+      const asyncReport = await engine.verify({
+        url: `${baseUrl}/dynamic?case=asym-trap-async-${label}`,
+        viewports: ["1280x800"],
+        timeoutBudgetMs: 4000,
+      });
+      expect(asyncReport.violations.filter((v) => v.code === "KEYBOARD_NAV_BROKEN"), label).toEqual([]);
+      expect(asyncReport.summary.errorCount, label).toBe(0);
+    }
   });
 
   test("resolves inherited host background across open ShadowRoots for contrast without false positives", async () => {
     dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Shadow Contrast</title><style>
       body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
       #dark-host { display: block; padding: 20px; background: #0f172a; }
+      #invisible-host { display: block; padding: 20px; background: #0f172a; opacity: 0; }
+      #invisible-wrapper { opacity: 0; }
     </style></head><body>
       <main>
         <h1>Shadow Host Background</h1>
         <div id="dark-host"></div>
+        <div id="invisible-host"></div>
+        <div id="invisible-wrapper"><div id="nested-hidden-host"></div></div>
       </main>
       <script>
         const sr = document.getElementById("dark-host").attachShadow({ mode: "open" });
         sr.innerHTML = '<p id="ok-light" style="color:#f8fafc;margin:0 0 8px;">Crisp light text on inherited dark host</p>' +
-          '<p id="bad-dark" style="color:#1e293b;margin:0;">Unreadable dark text on inherited dark host</p>';
+          '<p id="bad-dark" style="color:#1e293b;margin:0;">Unreadable dark text on inherited dark host</p>' +
+          '<div style="opacity:0"><p id="hidden-inner-bad" style="color:#0f172a;margin:0;">Invisible inner low contrast</p></div>';
+        const hiddenSr = document.getElementById("invisible-host").attachShadow({ mode: "open" });
+        hiddenSr.innerHTML = '<p id="hidden-host-bad" style="color:#0f172a;margin:0;">Invisible host low contrast</p>' +
+          '<div style="position:relative;height:20px;"><span style="position:absolute;inset:0;color:#0f172a;">Overlap A</span><span style="position:absolute;inset:0;color:#0f172a;">Overlap B</span></div>';
+        const nestedHiddenSr = document.getElementById("nested-hidden-host").attachShadow({ mode: "open" });
+        nestedHiddenSr.innerHTML = '<p id="nested-hidden-bad" style="color:#eeeeee;margin:0;">Invisible ancestor low contrast</p>';
       </script>
     </body></html>`;
 
@@ -1217,5 +1251,6 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(contrastFails).toHaveLength(1);
     expect(contrastFails[0]!.target.selector).toBe("#dark-host >>> #bad-dark");
     expect(contrastFails[0]!.measured["effectiveBg"]).toBe("rgb(15, 23, 42)");
+    expect(report.violations.filter((v) => v.code === "ELEMENT_OVERLAP")).toEqual([]);
   });
 });

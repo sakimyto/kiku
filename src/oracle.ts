@@ -865,6 +865,9 @@ export class KikuOracleEngine {
         if (!fromBlocked204) pageErrors.add(error.message);
       });
       await page.setViewportSize({ width: vp.width, height: vp.height });
+      if (activeBrowser === "webkit" && process.platform === "darwin" && !observer) {
+        await page.bringToFront().catch(() => {});
+      }
 
       await page.route("**/*", async (route) => {
         const req = route.request();
@@ -897,36 +900,79 @@ export class KikuOracleEngine {
         };
         let pendingStartupGets = 0;
         let pendingTimerGets = 0;
+        let keyProbeActive = false;
+        let keyProbeScheduled = 0;
+        const keyProbeTimers = new Set<number>();
+        const keyProbeInFlight = new Set<symbol>();
+        window.__kikuKeyProbeControl = (action) => {
+          if (action === "start") {
+            keyProbeActive = true;
+            keyProbeScheduled = 0;
+            keyProbeTimers.clear();
+            keyProbeInFlight.clear();
+          } else if (action === "stop") {
+            keyProbeActive = false;
+            keyProbeTimers.clear();
+            keyProbeInFlight.clear();
+          }
+          return {
+            scheduled: keyProbeScheduled,
+            pending: keyProbeTimers.size + keyProbeInFlight.size,
+          };
+        };
         // Preserve timer handles and callback arguments through startup, chained timers and rescheduled polls.
         window.setTimeout = new Proxy(window.setTimeout, {
           apply(target, receiver, args) {
             const [callback, delay, ...rest] = args;
-            if (typeof callback !== "function" || typeof delay !== "number" || !Number.isFinite(delay) || delay <= 0) {
+            const numericDelay = delay === undefined ? 0 : Number(delay);
+            const recurring = typeof callback === "function" && typeof delay === "number" && lastTimerDelay.get(callback) === delay;
+            const trackStartup =
+              typeof callback === "function" &&
+              typeof delay === "number" &&
+              Number.isFinite(delay) &&
+              delay > 0 &&
+              (discovering || runningStartupTimer || recurring);
+            const trackKeyProbe =
+              keyProbeActive &&
+              typeof callback === "function" &&
+              Number.isFinite(numericDelay) &&
+              numericDelay >= 0 &&
+              numericDelay <= 5000 &&
+              !recurring;
+            if (!trackStartup && !trackKeyProbe) {
               return Reflect.apply(target, receiver, args);
             }
-            const recurring = lastTimerDelay.get(callback) === delay;
-            if (!discovering && !runningStartupTimer && !recurring) return Reflect.apply(target, receiver, args);
-            const timer = { delay, due: performance.now() + delay, recurring };
+            const timer = trackStartup ? { delay: delay as number, due: performance.now() + (delay as number), recurring } : null;
             const id: number = Reflect.apply(target, receiver, [function(this: unknown, ...values: unknown[]) {
-              timers.delete(id);
-              lastTimerDelay.set(callback, delay);
-              window.__kikuCompletedTasks++;
-              timerForGet = { id, recurring };
-              runningStartupTimer = true;
+              if (trackStartup) {
+                timers.delete(id);
+                lastTimerDelay.set(callback, delay as number);
+                window.__kikuCompletedTasks++;
+                timerForGet = { id, recurring };
+                runningStartupTimer = true;
+              }
               try {
                 return Reflect.apply(callback, this, values);
               } finally {
-                runningStartupTimer = false;
-                clearAfterMicrotasks(id, 32);
+                if (trackKeyProbe) keyProbeTimers.delete(id);
+                if (trackStartup) {
+                  runningStartupTimer = false;
+                  clearAfterMicrotasks(id, 32);
+                }
               }
             }, delay, ...rest]);
-            timers.set(id, timer);
+            if (trackStartup && timer) timers.set(id, timer);
+            if (trackKeyProbe) {
+              keyProbeScheduled++;
+              keyProbeTimers.add(id);
+            }
             return id;
           },
         });
         const cancel = (method: typeof window.clearTimeout) => new Proxy(method, {
           apply(target, receiver, args) {
             timers.delete(args[0]);
+            keyProbeTimers.delete(args[0]);
             return Reflect.apply(target, receiver, args);
           },
         });
@@ -969,10 +1015,16 @@ export class KikuOracleEngine {
           pendingGets.set(url, (pendingGets.get(url) ?? 0) + 1);
           if (origin !== "recurring-timer") pendingStartupGets++;
           if (origin !== "independent") pendingTimerGets++;
+          const keyToken = keyProbeActive ? Symbol("key-get") : null;
+          if (keyToken) {
+            keyProbeScheduled++;
+            keyProbeInFlight.add(keyToken);
+          }
           return () => {
             window.__kikuCompletedTasks++;
             if (origin !== "recurring-timer") pendingStartupGets--;
             if (origin !== "independent") pendingTimerGets--;
+            if (keyToken) keyProbeInFlight.delete(keyToken);
             const count = pendingGets.get(url)! - 1;
             if (count) pendingGets.set(url, count);
             else pendingGets.delete(url);
@@ -1007,7 +1059,17 @@ export class KikuOracleEngine {
                 init?.method ??
                 (input instanceof Request ? input.method : "GET")
               ).toUpperCase();
-              if (method !== "GET") return origFetch(input, init);
+              if (method !== "GET") {
+                if (!keyProbeActive) return origFetch(input, init);
+                const keyToken = Symbol("key-fetch");
+                keyProbeScheduled++;
+                keyProbeInFlight.add(keyToken);
+                try {
+                  return await origFetch(input, init);
+                } finally {
+                  keyProbeInFlight.delete(keyToken);
+                }
+              }
               const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
               const origin = !timerForGet ? "independent" : timerForGet.recurring ? "recurring-timer" : "startup-timer";
               const finish = beginGet(url, origin);
@@ -1021,6 +1083,20 @@ export class KikuOracleEngine {
             },
             origFetch
           );
+        }
+        if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype?.send) {
+          const origXhrSend = XMLHttpRequest.prototype.send;
+          XMLHttpRequest.prototype.send = new Proxy(origXhrSend, {
+            apply(target, receiver: XMLHttpRequest, args) {
+              if (keyProbeActive) {
+                const keyToken = Symbol("key-xhr");
+                keyProbeScheduled++;
+                keyProbeInFlight.add(keyToken);
+                receiver.addEventListener("loadend", () => { keyProbeInFlight.delete(keyToken); }, { once: true });
+              }
+              return Reflect.apply(target, receiver, args);
+            },
+          });
         }
 
         document.addEventListener("DOMContentLoaded", () => {
@@ -1550,44 +1626,77 @@ export class KikuOracleEngine {
           }, w.triggerSelector);
 
           if (nonNative) {
-            await page.keyboard.press("Enter");
-            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-            if (!(await onWidgetDocument())) return;
-            let openAfterKey = await page.evaluate(
-              ({ sel, adapter, kind }) => window.__kikuProbe.isStillOpen(sel, adapter, kind),
-              { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-            );
-            if (!openAfterKey) {
-              const refocused = await page.evaluate((sel) => {
-                const el = document.querySelector(sel);
-                if (!(el instanceof HTMLElement)) return false;
-                if (document.activeElement !== el) el.focus();
-                return document.activeElement === el;
-              }, w.triggerSelector);
-              if (refocused) {
-                await page.keyboard.press("Space");
-                await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-                if (!(await onWidgetDocument())) return;
-                openAfterKey = await page.evaluate(
-                  ({ sel, adapter, kind }) => window.__kikuProbe.isStillOpen(sel, adapter, kind),
-                  { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-                );
-                if (!openAfterKey) {
-                  // Restore scroll if unhandled Space scrolled the page
-                  await page.evaluate(
-                    ({ x, y }) => {
-                      if (window.scrollX !== x || window.scrollY !== y) {
-                        window.scrollTo({ left: x, top: y, behavior: "instant" });
-                      }
-                    },
-                    { x: nonNative.scrollX, y: nonNative.scrollY }
-                  );
+            const checkOpen = () =>
+              page.evaluate(
+                ({ sel, adapter, kind }) => window.__kikuProbe.isStillOpen(sel, adapter, kind),
+                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+              );
+            const waitTwoFrames = () =>
+              page.evaluate(
+                () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+              );
+            const waitForKeyboardActivation = async (): Promise<{ open: boolean; pending: boolean; navigated: boolean }> => {
+              await waitTwoFrames();
+              if (!(await onWidgetDocument())) return { open: false, pending: false, navigated: true };
+              if (await checkOpen()) return { open: true, pending: false, navigated: false };
+              let state = await page.evaluate(() => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 });
+              if (state.pending > 0) {
+                const settleDeadline = performance.now() + Math.min(500, Math.max(0, remaining()));
+                while (state.pending > 0 && performance.now() < settleDeadline) {
+                  await page.waitForTimeout(Math.min(20, Math.max(1, settleDeadline - performance.now())));
+                  if (!(await onWidgetDocument())) return { open: false, pending: false, navigated: true };
+                  if (await checkOpen()) return { open: true, pending: false, navigated: false };
+                  state = await page.evaluate(() => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 });
+                }
+                if (state.pending === 0) {
+                  await waitTwoFrames();
+                  if (!(await onWidgetDocument())) return { open: false, pending: false, navigated: true };
+                  if (await checkOpen()) return { open: true, pending: false, navigated: false };
+                  state = await page.evaluate(() => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 });
                 }
               }
+              return { open: false, pending: state.pending > 0, navigated: false };
+            };
+
+            let enterRes = { open: false, pending: false, navigated: false };
+            let spaceRes = { open: false, pending: false, navigated: false };
+            try {
+              await page.evaluate(() => window.__kikuKeyProbeControl?.("start"));
+              await page.keyboard.press("Enter");
+              enterRes = await waitForKeyboardActivation();
+              if (enterRes.navigated) return;
+              if (!enterRes.open && !enterRes.pending) {
+                const refocused = await page.evaluate((sel) => {
+                  const el = document.querySelector(sel);
+                  if (!(el instanceof HTMLElement)) return false;
+                  if (document.activeElement !== el) el.focus();
+                  return document.activeElement === el;
+                }, w.triggerSelector);
+                if (refocused) {
+                  await page.evaluate(() => window.__kikuKeyProbeControl?.("start"));
+                  await page.keyboard.press("Space");
+                  spaceRes = await waitForKeyboardActivation();
+                  if (spaceRes.navigated) return;
+                  if (!spaceRes.open && !spaceRes.pending) {
+                    // Restore scroll if unhandled Space scrolled the page
+                    await page.evaluate(
+                      ({ x, y }) => {
+                        if (window.scrollX !== x || window.scrollY !== y) {
+                          window.scrollTo({ left: x, top: y, behavior: "instant" });
+                        }
+                      },
+                      { x: nonNative.scrollX, y: nonNative.scrollY }
+                    );
+                  }
+                }
+              }
+            } finally {
+              await page.evaluate(() => window.__kikuKeyProbeControl?.("stop")).catch(() => {});
             }
-            if (openAfterKey) {
+
+            if (enterRes.open || spaceRes.open) {
               openedViaKeyboard = true;
-            } else {
+            } else if (!enterRes.pending && !spaceRes.pending) {
               nonNativeKeyboardFailed = { tag: nonNative.tag, role: nonNative.role };
             }
           }
@@ -1595,6 +1704,17 @@ export class KikuOracleEngine {
 
         const click = async () => {
           if (openedViaKeyboard) return;
+          if (nonNativeKeyboardFailed) {
+            const openedLate = await page.evaluate(
+              ({ sel, adapter, kind }) => window.__kikuProbe.isStillOpen(sel, adapter, kind),
+              { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+            );
+            if (openedLate) {
+              openedViaKeyboard = true;
+              nonNativeKeyboardFailed = null;
+              return;
+            }
+          }
           if (activeBrowser === "webkit" && overlay) {
             // macOS WebKit blurs native buttons/links on mousedown, hiding Escape focus restoration; activate via keyboard instead.
             const focusedTrigger = await page.evaluate(sel => {
@@ -1613,6 +1733,10 @@ export class KikuOracleEngine {
               await page.keyboard.press("Enter");
               return;
             }
+          }
+          if (activeBrowser === "webkit" && process.platform === "darwin") {
+            const hasDocFocus = await page.evaluate(() => document.hasFocus()).catch(() => true);
+            if (!hasDocFocus) await page.bringToFront().catch(() => {});
           }
           const clickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
           await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
@@ -2333,6 +2457,9 @@ export class KikuOracleEngine {
             if (!opened) {
               opened = true;
               await visit.open();
+              if (activeBrowser === "webkit" && process.platform === "darwin") {
+                await created.page.bringToFront().catch(() => {});
+              }
             }
             await visit.settle();
             await inspectViewport(vp, isPrimary, created, visit, sample, url => prepared ??= prepare(url));
@@ -2753,6 +2880,7 @@ declare global {
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
+    __kikuKeyProbeControl?: (action: "start" | "read" | "stop") => { scheduled: number; pending: number };
     __kikuLastMutationTs?: number;
     __kikuProbe: {
       readLoadState: (seal?: boolean) => PageLoadState;

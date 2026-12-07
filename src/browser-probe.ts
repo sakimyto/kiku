@@ -193,6 +193,41 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return true;
   }
 
+  function hasComposedAncestor(node, sel) {
+    let cur = node;
+    let hops = 0;
+    while (cur && cur.nodeType === 1 && hops++ < 64) {
+      if (cur.matches(sel)) return true;
+      cur = composedParentOf(cur);
+    }
+    return false;
+  }
+
+  function isComposedVisible(node) {
+    let cur = node;
+    let hops = 0;
+    while (cur && cur.nodeType === 1 && hops++ < 64) {
+      if (cur.hasAttribute("hidden")) return false;
+      const cs = getComputedStyle(cur);
+      if (
+        cs.display === "none" ||
+        cs.visibility === "hidden" ||
+        cs.visibility === "collapse" ||
+        cs.contentVisibility === "hidden" ||
+        parseFloat(cs.opacity) === 0
+      ) {
+        return false;
+      }
+      const parent = cur.parentElement;
+      if (parent && parent.tagName === "DETAILS" && !parent.hasAttribute("open")) {
+        const firstSummary = parent.querySelector(":scope > summary");
+        if (cur !== firstSummary) return false;
+      }
+      cur = composedParentOf(cur);
+    }
+    return true;
+  }
+
   function buildSelector(el) {
     if (!el || !(el instanceof Element)) return "";
     const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : document;
@@ -508,36 +543,33 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
 
     const allEls = [];
+    let hasShadow = Boolean(
+      typeof ShadowRoot !== "undefined" &&
+      typeof root?.getRootNode === "function" &&
+      root.getRootNode() instanceof ShadowRoot
+    );
     {
       const queue = [];
       if (opts?.rootSelector && root && root.nodeType === 1) {
         allEls.push(root);
-        if (root.shadowRoot) queue.push(root.shadowRoot);
+        if (root.shadowRoot) {
+          hasShadow = true;
+          if (isComposedVisible(root)) queue.push(root.shadowRoot);
+        }
       }
       queue.push(root);
       while (queue.length > 0) {
         const curRoot = queue.shift();
         for (const node of curRoot.querySelectorAll("*")) {
           allEls.push(node);
-          if (node.shadowRoot) queue.push(node.shadowRoot);
+          if (node.shadowRoot) {
+            hasShadow = true;
+            if (isComposedVisible(node)) queue.push(node.shadowRoot);
+          }
         }
       }
     }
-    const hasIgnoreAncestor = (el) => {
-      if (el.closest?.("[data-kiku-ignore]")) return true;
-      let cur = el;
-      let hops = 0;
-      while (cur && cur.nodeType === 1 && hops++ < 64) {
-        if (cur.hasAttribute("data-kiku-ignore")) return true;
-        let next = cur.parentElement;
-        if (!next && typeof cur.getRootNode === "function") {
-          const r = cur.getRootNode();
-          if (r && r.host && r.host !== cur) next = r.host;
-        }
-        cur = next;
-      }
-      return false;
-    };
+    const hasAncestor = (el, sel) => (hasShadow ? hasComposedAncestor(el, sel) : Boolean(el.closest(sel)));
     const textBoxes = [];
     const interactiveSelectors = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="switch"]';
     const tapTargets = new Map();
@@ -574,18 +606,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const primaryCtas = [];
 
     for (const el of allEls) {
-      if (hasIgnoreAncestor(el)) {
+      if (hasAncestor(el, "[data-kiku-ignore]")) {
         suppressedCount++;
         continue;
       }
       if (!isVisible(el)) continue;
+      if (hasShadow && !isComposedVisible(el)) continue;
 
       const st = getComputedStyle(el);
       const rect = el.getBoundingClientRect();
       const textRects = getDirectTextRects(el);
       const hasDirectText = textRects.length > 0;
 
-      const isDecorative = Boolean(el.closest('[aria-hidden="true"]'));
+      const isDecorative = hasAncestor(el, '[aria-hidden="true"]');
 
       // 2. Text overflow clipping (only when CSS actually clips overflow on non-decorative text)
       if (!contrastOnly && hasDirectText && !isDecorative) {
@@ -606,7 +639,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             (st.whiteSpace === "nowrap" || st.whiteSpace === "pre");
           const isLineClamp =
             st.webkitLineClamp && st.webkitLineClamp !== "none" && st.webkitLineClamp !== "0";
-          const allowAttr = el.hasAttribute("data-allow-overflow") || Boolean(el.closest("[data-allow-overflow]"));
+          const allowAttr = hasAncestor(el, "[data-allow-overflow]");
 
           if (isScrollable || isIntentionalEllipsis || isLineClamp || allowAttr) {
             suppressedCount++;
@@ -629,7 +662,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
       // 3. Computed contrast
       if (hasDirectText) {
-        const isDisabled = el.matches(":disabled") || el.getAttribute("aria-disabled") === "true" || Boolean(el.closest('[aria-disabled="true"], :disabled'));
+        const isDisabled = el.matches(":disabled") || hasAncestor(el, '[aria-disabled="true"], :disabled');
         if (isDisabled) {
           suppressedCount++;
         } else {
@@ -1333,40 +1366,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
 
-      // Composed-tree helpers for open Shadow DOM traversal (sections 10-14)
-      const composedParent = (node) =>
-        node.assignedSlot || node.parentElement || (typeof ShadowRoot !== "undefined" && node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
-      const hasComposedAncestor = (node, sel) => {
-        let cur = node;
-        while (cur && cur.nodeType === 1) {
-          if (cur.matches(sel)) return true;
-          cur = composedParent(cur);
-        }
-        return false;
-      };
-      const isComposedVisible = (node) => {
-        let cur = node;
-        while (cur && cur.nodeType === 1) {
-          if (cur.hasAttribute("hidden")) return false;
-          const cs = getComputedStyle(cur);
-          if (
-            cs.display === "none" ||
-            cs.visibility === "hidden" ||
-            cs.visibility === "collapse" ||
-            cs.contentVisibility === "hidden" ||
-            parseFloat(cs.opacity) === 0
-          ) {
-            return false;
-          }
-          const parent = cur.parentElement;
-          if (parent && parent.tagName === "DETAILS" && !parent.hasAttribute("open")) {
-            const firstSummary = parent.querySelector(":scope > summary");
-            if (cur !== firstSummary) return false;
-          }
-          cur = composedParent(cur);
-        }
-        return true;
-      };
+      // Composed-tree helper alias for open Shadow DOM traversal (sections 10-14)
+      const composedParent = composedParentOf;
       const collectShadowRoots = (startRoot) => {
         const roots = [startRoot];
         const queue = [startRoot];
@@ -2213,9 +2214,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const focusInsidePanel = Boolean(active && composedContains(panel, active));
     const focusableSel = 'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
     const visibleFocusables = Array.from(panel.querySelectorAll(focusableSel)).filter((el) => isVisible(el));
-    if (panel.shadowRoot) {
+    if (panel.shadowRoot && isComposedVisible(panel)) {
       for (const el of panel.shadowRoot.querySelectorAll(focusableSel)) {
-        if (isVisible(el)) visibleFocusables.push(el);
+        if (isVisible(el) && isComposedVisible(el)) visibleFocusables.push(el);
       }
     }
 
