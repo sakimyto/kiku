@@ -23,6 +23,7 @@ export interface AuditReportHtmlInput {
   readonly runtimeReport?: KikuOracleReport;
   readonly multiRouteReport?: MultiRouteVerifyReport;
   readonly analyzeReport?: AnalyzeReport;
+  readonly screenshotsByViolationId?: Readonly<Record<string, string>>;
 }
 
 export interface AuditReportHtmlResult {
@@ -50,7 +51,13 @@ function renderVerificationBadge(passed: boolean, partial: boolean, short = fals
   return renderBadge(short ? "PASS" : "PASSED", "pass");
 }
 
-function renderViolationsList(violations: readonly OracleViolation[], routePrefix?: string): string {
+const SAFE_PNG_DATA_URL_RE = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
+
+function renderViolationsList(
+  violations: readonly OracleViolation[],
+  routePrefix?: string,
+  screenshotsByViolationId?: Readonly<Record<string, string>>
+): string {
   if (violations.length === 0) {
     return `<p class="muted">No runtime violations detected.</p>`;
   }
@@ -67,6 +74,17 @@ function renderViolationsList(violations: readonly OracleViolation[], routePrefi
       const clauseBadges = formatComplianceBadgesList(v.code)
         .map((label) => renderBadge(label, "neutral"))
         .join(" ");
+      const rawPng = screenshotsByViolationId?.[v.id];
+      const safePng = typeof rawPng === "string" && SAFE_PNG_DATA_URL_RE.test(rawPng) ? rawPng : null;
+      const safeFileName = `kiku-evidence-${v.id.replace(/[^a-zA-Z0-9_-]/g, "") || "finding"}.png`;
+      const evidenceHtml = safePng
+        ? `<div class="finding-evidence">
+          <canvas class="finding-canvas" role="img" aria-label="${escapeHtml(`Visual state evidence for ${v.code} on ${v.target.selector}`)}" width="640" height="400" data-png="${safePng}"></canvas>
+          <div class="report-actions">
+            <button type="button" class="theme-toggle" data-download-evidence="${escapeHtml(safeFileName)}">Download Evidence PNG</button>
+          </div>
+        </div>`
+        : "";
 
       return `<article class="finding-item">
         <div class="finding-head">
@@ -80,8 +98,10 @@ function renderViolationsList(violations: readonly OracleViolation[], routePrefi
           ${v.statePath.length > 0 ? `<div><strong>State path:</strong> <code>${escapeHtml(v.statePath.join(" -> "))}</code></div>` : ""}
           ${measured ? `<div><strong>Measured:</strong> <code>${escapeHtml(measured)}</code></div>` : ""}
           ${v.target.textPreview ? `<div><strong>Text:</strong> <code>${escapeHtml(v.target.textPreview)}</code></div>` : ""}
+          ${v.screenshotPath ? `<div><strong>Evidence file:</strong> <code>${escapeHtml(v.screenshotPath)}</code></div>` : ""}
         </div>
         ${actions ? `<ul class="finding-actions">${actions}</ul>` : ""}
+        ${evidenceHtml}
       </article>`;
     })
     .join("\n");
@@ -255,7 +275,7 @@ export function generateAuditReportHtml(input: AuditReportHtmlInput): AuditRepor
     const allViolationsHtml = multiRouteReport.routes
       .map((entry) =>
         entry.report.violations.length > 0
-          ? renderViolationsList(entry.report.violations, entry.route)
+          ? renderViolationsList(entry.report.violations, entry.route, input.screenshotsByViolationId)
           : ""
       )
       .filter(Boolean)
@@ -284,7 +304,7 @@ export function generateAuditReportHtml(input: AuditReportHtmlInput): AuditRepor
         <h2>Runtime State-Crawl Oracle</h2>
         ${runtimeReport.partial ? renderVerificationBadge(runtimeReport.summary.passed, true) + " " : ""}${renderBadge(`${runtimeErrors} errors / ${runtimeWarnings} warnings`, runtimeReport.summary.passed ? "pass" : "fail")}
       </div>
-      ${renderViolationsList(runtimeReport.violations)}
+      ${renderViolationsList(runtimeReport.violations, undefined, input.screenshotsByViolationId)}
     </section>`;
   }
 
@@ -448,6 +468,9 @@ ${escapeStyleText(emittedCss)}
       overflow-wrap: anywhere;
     }
     .theme-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       min-width: 44px;
       min-height: 44px;
       padding: 10px 14px;
@@ -457,6 +480,7 @@ ${escapeStyleText(emittedCss)}
       color: var(--report-ink);
       font-size: 14px;
       font-weight: 600;
+      text-decoration: none;
       cursor: pointer;
     }
     .theme-toggle:focus-visible {
@@ -592,6 +616,21 @@ ${escapeStyleText(emittedCss)}
       gap: 10px;
       margin-top: 12px;
     }
+    .finding-evidence {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .finding-canvas {
+      display: block;
+      width: 100%;
+      max-width: 560px;
+      height: auto;
+      border: 1px solid var(--report-border);
+      border-radius: 8px;
+      background-color: var(--report-canvas);
+    }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         transition-duration: 0ms !important;
@@ -687,6 +726,40 @@ ${escapeStyleText(emittedCss)}
           document.body.removeChild(a);
           setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
         });
+      }
+      var canvases = document.querySelectorAll("canvas[data-png]");
+      for (var k = 0; k < canvases.length; k++) {
+        (function (cv) {
+          var src = cv.getAttribute("data-png") || "";
+          if (src.indexOf("data:image/png;base64,") !== 0) return;
+          var pic = new Image();
+          pic.onload = function () {
+            if (pic.naturalWidth > 0 && pic.naturalHeight > 0) {
+              cv.width = pic.naturalWidth;
+              cv.height = pic.naturalHeight;
+              var ctx = cv.getContext("2d");
+              if (ctx) ctx.drawImage(pic, 0, 0);
+            }
+          };
+          pic.src = src;
+        })(canvases[k]);
+      }
+      var dlButtons = document.querySelectorAll("[data-download-evidence]");
+      for (var m = 0; m < dlButtons.length; m++) {
+        (function (dlBtn) {
+          dlBtn.addEventListener("click", function () {
+            var wrap = dlBtn.closest(".finding-evidence");
+            var cv = wrap ? wrap.querySelector("canvas[data-png]") : null;
+            var href = cv ? (cv.getAttribute("data-png") || "") : "";
+            if (href.indexOf("data:image/png;base64,") !== 0) return;
+            var link = document.createElement("a");
+            link.href = href;
+            link.download = dlBtn.getAttribute("data-download-evidence") || "kiku-evidence.png";
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+          });
+        })(dlButtons[m]);
       }
     })();
   </script>

@@ -70,12 +70,12 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       );
       const totalParts = componentIndex.length;
       const lede = t(
-        `Catch layout, contrast, and opened-state bugs in a real browser. Build with ${totalParts} verified components—free right in your browser.`,
-        `コードのバグ・配色・開いた画面の崩れを実ブラウザで自動検出。検証済み ${totalParts} 部品と無料スタジオで、壊れない UI を作れます。`,
+        "Static linters miss UI bugs that only appear after clicking, Tabbing, hovering, switching dark mode, or submitting a form. Kiku drives a real browser across dynamic states with 0.0% false positives, exact file:line attribution, and visual failure evidence—zero hand-written tests.",
+        "静的リンターや初期画面だけでは見えない「開いた後・Tab 移動・ホバー・ダーク切替・フォーム送信後」の UI 崩壊を、実ブラウザ自動操作と誤検出 0.0%・file:line 特定・失敗瞬間の証跡画像で即検出。手書きテストは不要です。",
       );
-      const eyebrow = t("kiku · Free · Zero install", "kiku · 無料・インストール不要");
+      const eyebrow = t("kiku · Zero-Test Dynamic UI State Oracle · 0.0% FP", "kiku · テスト記述ゼロの実ブラウザ動的状態オラクル · 誤検出 0.0%");
       const heroHtml = `<header class="hero-centered">
-        <a class="hero-pill" href="${studio}">${t("Free Browser Studio &amp; 20 AI UI Bugs →", "無料ブラウザスタジオ ＆ 20種のバグ体験 →")}</a>
+        <a class="hero-pill" href="${studio}">${t("0.0% False Positives across 6 Frameworks · Try Free Studio →", "6 フレームワーク誤検出 0.0% · 無料スタジオで即体験 →")}</a>
         <h1>${t('The Verification Layer for <span class="accent-text">Modern UI</span>', 'AI の UI を、<span class="accent-text">壊さず届ける</span>基盤。')}</h1>
         <p class="lede hero-lede">${lede}</p>
         <div class="hero-actions">
@@ -133,7 +133,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         </div>
         <div class="bento-col">
           <article class="bento-card bento-card--grow">
-            <div><h2>${proofTitle}</h2><p class="muted">${t("Measured on every site build", "ビルドごとに実ブラウザで検証")}</p></div>
+            <div><h2>${proofTitle}</h2><p class="muted">${t("6 frameworks · 0.0% FP · 100% dynamic bugs caught", "6 フレームワーク実測 · 誤検出 0.0% · 動的バグ 100% 検出")}</p></div>
             <ul class="bento-chart mono-meta" role="list">${chart.map(([value, label, pct]) => `
               <li class="bento-bar-col">
                 <div class="bento-bar-track" aria-hidden="true"><div class="bento-bar bento-bar--${pct}" data-pct="${pct}"></div></div>

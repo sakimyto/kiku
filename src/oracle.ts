@@ -196,6 +196,8 @@ export interface VerifyOptions {
   readonly targetSelector?: string;
   readonly acceptBaseline?: boolean;
   readonly timeoutBudgetMs?: number;
+  readonly captureScreenshots?: boolean;
+  readonly screenshotsDir?: string;
 }
 
 const DEFAULT_AESTHETICS: AestheticsContract = {
@@ -618,10 +620,26 @@ function buildFixHints(
           ],
         };
       }
+      if (measured?.key === "Space" && measured?.role === "switch") {
+        return {
+          cause,
+          suggestedActions: [
+            "Use a native <button type=\"button\" role=\"switch\"> or <input type=\"checkbox\" role=\"switch\">, or handle Space in onKeyDown (calling preventDefault()) to toggle aria-checked",
+          ],
+        };
+      }
+      if (measured?.role === "combobox") {
+        return {
+          cause,
+          suggestedActions: [
+            "Wire ArrowDown/ArrowUp on the combobox input/trigger to open the listbox and move aria-activedescendant / aria-selected across role=\"option\" items",
+          ],
+        };
+      }
       return {
         cause,
         suggestedActions: [
-          "Wire ArrowDown/ArrowUp (menu) or ArrowLeft/ArrowRight (tabs) keyboard navigation",
+          "Wire ArrowDown/ArrowUp (menu/combobox) or ArrowLeft/ArrowRight (tabs) keyboard navigation",
         ],
       };
   }
@@ -693,6 +711,8 @@ export class KikuOracleEngine {
   private lastViolationsById = new Map<string, OracleViolation>();
   private lastViolationContextById = new Map<string, CachedViolationContext>();
   private lastViolationIdsByUrl = new Map<string, string[]>();
+  private lastViolationScreenshotsById = new Map<string, string>();
+  private lastDiscoveredLinksByUrl = new Map<string, string[]>();
 
   private readonly defaultEngine: BrowserEngine;
 
@@ -808,6 +828,21 @@ export class KikuOracleEngine {
     else this.lastViolationIdsByUrl.set(url, [...ids]);
   }
 
+  getViolationScreenshots(ids?: Iterable<string>): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (ids) {
+      for (const id of ids) {
+        const dataUrl = this.lastViolationScreenshotsById.get(id);
+        if (dataUrl) out[id] = dataUrl;
+      }
+      return out;
+    }
+    for (const [id, dataUrl] of this.lastViolationScreenshotsById) {
+      out[id] = dataUrl;
+    }
+    return out;
+  }
+
   async verify(options: VerifyOptions): Promise<KikuOracleReport> {
     const start = performance.now();
     const budgetMs = options.timeoutBudgetMs ?? 2000;
@@ -876,6 +911,10 @@ export class KikuOracleEngine {
     let observedAllowOverflowCount = 0;
     const pageErrors = new Set<string>();
     const blockedMutationsLog: string[] = [];
+    const wantEvidence = Boolean(options.captureScreenshots || options.screenshotsDir);
+    const capturedEvidenceByDedupKey = new Map<string, Buffer>();
+    const capturingDedupKeys = new Set<string>();
+    let discoveredLinks: string[] = [];
 
     const sourceRootCtx = createSourceRootContext(process.cwd());
     const pendingStackHints = new WeakMap<OracleViolation, string>();
@@ -1244,6 +1283,33 @@ export class KikuOracleEngine {
 
       const isMobile = vp.width <= 480;
 
+      const captureEvidence = async (f: RawFinding) => {
+        if (!wantEvidence || capturingDedupKeys.size >= 6 || remaining() <= 120) return;
+        const dedupKey = `${f.code}|${f.target.selector}`;
+        if (capturingDedupKeys.has(dedupKey)) return;
+        capturingDedupKeys.add(dedupKey);
+        let pngBuf: Buffer | null = null;
+        try {
+          await page.evaluate((sel) => window.__kikuProbe?.mountEvidenceHighlight(sel), f.target.selector);
+          pngBuf = await page
+            .screenshot({
+              type: "png",
+              animations: "disabled",
+              timeout: Math.min(450, Math.max(80, Math.floor(remaining()))),
+            })
+            .catch(() => null);
+        } catch {
+          pngBuf = null;
+        } finally {
+          await page.evaluate(() => window.__kikuProbe?.clearEvidenceHighlight()).catch(() => {});
+        }
+        if (pngBuf) {
+          capturedEvidenceByDedupKey.set(dedupKey, pngBuf);
+        } else {
+          capturingDedupKeys.delete(dedupKey);
+        }
+      };
+
       const evaluateComplexCandidates = async (
         candidates: readonly ComplexContrastCandidate[],
         statePath: readonly string[],
@@ -1336,6 +1402,11 @@ export class KikuOracleEngine {
         if (isPrimary) {
           sample.observedIgnoreCount = baseline.antiHackCounts.ignore;
           sample.observedAllowOverflowCount = baseline.antiHackCounts.allowOverflow;
+          if (mode === "route") {
+            discoveredLinks = await page
+              .evaluate(() => window.__kikuProbe.collectSameOriginLinks())
+              .catch(() => [] as string[]);
+          }
         }
 
         for (const f of baseline.findings as RawFinding[]) {
@@ -1344,6 +1415,7 @@ export class KikuOracleEngine {
             baselineReflowKeys.add(`${f.code}|${f.target.selector}`);
           }
           addFinding(f, vp.label, ["initial"]);
+          await captureEvidence(f);
         }
         await evaluateComplexCandidates(baseline.complexCandidates, ["initial"], addFinding);
       }
@@ -1435,6 +1507,7 @@ export class KikuOracleEngine {
 
           for (const f of altScan.findings as RawFinding[]) {
             addFinding(f, vp.label, ["initial", `theme:${theme}`]);
+            await captureEvidence(f);
           }
           await evaluateComplexCandidates(altScan.complexCandidates, ["initial", `theme:${theme}`], addFinding);
         });
@@ -1714,6 +1787,7 @@ export class KikuOracleEngine {
               )) as RawFinding | null;
               if (hoverFinding) {
                 addFinding(hoverFinding, vp.label, ["initial", `hover(${cand.readableSelector})`]);
+                await captureEvidence(hoverFinding);
               }
             }
           } finally {
@@ -1837,7 +1911,7 @@ export class KikuOracleEngine {
         previousTabGroup = preTabState?.group ?? 0;
 
         const trigger = page.locator(w.triggerSelector).first();
-        const overlay = w.kind === "dialog" || w.kind === "popover" || w.kind === "menu";
+        const overlay = w.kind === "dialog" || w.kind === "popover" || w.kind === "menu" || w.kind === "combobox";
         const triggerState = () => page.evaluate(sel => {
           const disabled = !!window.__kikuProbe.queryComposed(sel)?.closest(':disabled, [inert], [aria-disabled="true"]');
           return { disabled, load: disabled ? window.__kikuProbe.readLoadState() : undefined };
@@ -1845,12 +1919,23 @@ export class KikuOracleEngine {
         const hydrating = (load: PageLoadState | undefined) =>
           !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
         const before = overlay ? await triggerState() : undefined;
+        const wasInitiallyOpen =
+          w.kind === "combobox"
+            ? await page.evaluate(
+                ({ sel, adapter, kind }) => window.__kikuProbe.isStillOpen(sel, adapter, kind),
+                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+              )
+            : false;
+        const preSwitchState =
+          w.kind === "switch"
+            ? await page.evaluate((sel) => window.__kikuProbe.getSwitchCheckedState(sel), w.triggerSelector)
+            : null;
         let openedViaKeyboard = false;
         let nonNativeKeyboardFailed: { tag: string; role: string } | null = null;
 
         // Verify keyboard activation (Enter / Space) on non-native focusable overlay triggers
         // (e.g. <div role="button" tabindex="0">). Flagged ONLY if click() later opens the panel (0% FP).
-        if (overlay && isPrimary && !before?.disabled && remaining() > 0) {
+        if (overlay && w.kind !== "combobox" && isPrimary && !before?.disabled && remaining() > 0) {
           const nonNative = await page.evaluate((sel) => {
             const el = window.__kikuProbe.queryComposed(sel);
             if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return null;
@@ -2158,6 +2243,123 @@ export class KikuOracleEngine {
         sample.totalStatesExplored++;
         if (!(await onWidgetDocument())) return;
 
+        // Switch Space keyboard toggle probe (0% FP: verified only when mouse click() actually toggled aria-checked/.checked)
+        if (w.kind === "switch" && preSwitchState && !preSwitchState.disabled && isPrimary && remaining() > 150) {
+          const afterClickSwitch = await page.evaluate(
+            (sel) => window.__kikuProbe.getSwitchCheckedState(sel),
+            w.triggerSelector
+          );
+          if (
+            afterClickSwitch &&
+            !afterClickSwitch.disabled &&
+            afterClickSwitch.checked !== preSwitchState.checked
+          ) {
+            const focusedSwitch = await page.evaluate((sel) => {
+              const el = window.__kikuProbe.queryComposed(sel);
+              if (!(el instanceof HTMLElement)) return null;
+              el.focus({ preventScroll: true });
+              if (!window.__kikuProbe.isDeepActive(sel)) return null;
+              return { scrollX: window.scrollX, scrollY: window.scrollY };
+            }, w.triggerSelector);
+            if (focusedSwitch) {
+              let switchPending = false;
+              const hasSwitchToggled = () =>
+                page.evaluate(
+                  ({ sel, prev }) => {
+                    const s = window.__kikuProbe.getSwitchCheckedState(sel);
+                    return Boolean(s && s.checked !== prev);
+                  },
+                  { sel: w.triggerSelector, prev: afterClickSwitch.checked }
+                );
+              const waitTwoSwitchFrames = () =>
+                page.evaluate(
+                  () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+                );
+              try {
+                await page.evaluate(() => window.__kikuKeyProbeControl?.("start"));
+                await page.keyboard.press("Space");
+                await waitTwoSwitchFrames();
+                if (!(await onWidgetDocument())) return;
+                let toggled = await hasSwitchToggled();
+                if (!toggled) {
+                  let kState = await page.evaluate(
+                    () => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 }
+                  );
+                  if (kState.pending > 0) {
+                    const settleDeadline = performance.now() + Math.min(750, Math.max(0, remaining()));
+                    while (kState.pending > 0 && performance.now() < settleDeadline) {
+                      await page.waitForTimeout(Math.min(20, Math.max(1, settleDeadline - performance.now())));
+                      if (!(await onWidgetDocument())) return;
+                      toggled = await hasSwitchToggled();
+                      if (toggled) break;
+                      kState = await page.evaluate(
+                        () => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 }
+                      );
+                    }
+                    if (!toggled && kState.pending === 0) {
+                      await waitTwoSwitchFrames();
+                      if (!(await onWidgetDocument())) return;
+                      toggled = await hasSwitchToggled();
+                      if (!toggled) {
+                        kState = await page.evaluate(
+                          () => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 }
+                        );
+                      }
+                    }
+                  }
+                  switchPending = !toggled && kState.pending > 0;
+                }
+              } finally {
+                await page.evaluate(() => window.__kikuKeyProbeControl?.("stop")).catch(() => {});
+              }
+              if (!(await onWidgetDocument())) return;
+              await page.evaluate(
+                ({ x, y }) => {
+                  if (window.scrollX !== x || window.scrollY !== y) {
+                    window.scrollTo({ left: x, top: y, behavior: "instant" });
+                  }
+                },
+                { x: focusedSwitch.scrollX, y: focusedSwitch.scrollY }
+              );
+              if (switchPending) {
+                if (remaining() <= 0) partialReasons.add("budget-exhausted");
+                return;
+              }
+              const afterSpaceSwitch = await page.evaluate(
+                (sel) => window.__kikuProbe.getSwitchCheckedState(sel),
+                w.triggerSelector
+              );
+              if (afterSpaceSwitch && afterSpaceSwitch.checked === afterClickSwitch.checked) {
+                const readableSwitchSel = await page.evaluate(
+                  (sel) => window.__kikuProbe.getReadableSelector(sel),
+                  w.triggerSelector
+                );
+                const switchFinding: RawFinding = {
+                  code: "KEYBOARD_NAV_BROKEN",
+                  severity: "error",
+                  target: {
+                    selector: readableSwitchSel,
+                    role: "switch",
+                    textPreview: w.textPreview,
+                    sourceHint: w.sourceHint,
+                    classes: [],
+                  },
+                  measured: {
+                    key: "Space",
+                    role: "switch",
+                    ariaCheckedAfterClick: afterClickSwitch.checked,
+                    ariaCheckedAfterSpace: afterSpaceSwitch.checked,
+                  },
+                  cause: "Switch control toggles on mouse click but ignores Space key activation",
+                };
+                record(switchFinding, vp.label, [...statePath, "Space"]);
+                await captureEvidence(switchFinding);
+              }
+            }
+          }
+          return;
+        }
+
         // Inspect the clicked tab's panel before ArrowRight can select a different one.
         let inspection = (await page.evaluate(
           ({ sel, adapter, kind, isMobile, contrastOpts }) =>
@@ -2172,6 +2374,28 @@ export class KikuOracleEngine {
           focusInsidePanel: boolean;
           focusableCount: number;
         };
+
+        // Some comboboxes only open their popup listbox on ArrowDown rather than click alone.
+        if (!inspection.open && w.kind === "combobox" && isPrimary && remaining() > 150) {
+          const focusedCombo = await page.evaluate((sel) => {
+            if (window.__kikuProbe.isFocusOnTrigger(sel)) return true;
+            const el = window.__kikuProbe.queryComposed(sel);
+            if (!(el instanceof HTMLElement)) return false;
+            el.focus({ preventScroll: true });
+            return window.__kikuProbe.isFocusOnTrigger(sel);
+          }, w.triggerSelector);
+          if (focusedCombo) {
+            await page.keyboard.press("ArrowDown");
+            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+            if (await onWidgetDocument()) {
+              inspection = (await page.evaluate(
+                ({ sel, adapter, kind, isMobile, contrastOpts }) =>
+                  window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
+                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
+              )) as typeof inspection;
+            }
+          }
+        }
 
         // On WebKit, Enter-synthesized button activation / invoker commands can commit one frame after rAF #1.
         // Recheck after two frames so late-opening modal dialogs are inspected and closed via Escape instead of staying open.
@@ -2191,6 +2415,7 @@ export class KikuOracleEngine {
         if (inspection.open) {
           for (const f of inspection.findings) {
             record(f, vp.label, statePath);
+            await captureEvidence(f);
           }
           sample.totalSkippedComplexBg += inspection.skippedComplexBackgroundCount;
           await evaluateComplexCandidates(inspection.complexCandidates, statePath, record);
@@ -2200,27 +2425,29 @@ export class KikuOracleEngine {
               (sel) => window.__kikuProbe.getReadableSelector(sel),
               w.triggerSelector
             );
-            record(
-              {
-                code: "KEYBOARD_NAV_BROKEN",
-                severity: "error",
-                target: {
-                  selector: readableTriggerSel,
-                  role: nonNativeKeyboardFailed.role,
-                  textPreview: w.textPreview,
-                  sourceHint: w.sourceHint,
-                  classes: [],
-                },
-                measured: {
-                  key: "Enter/Space",
-                  tag: nonNativeKeyboardFailed.tag,
-                  role: nonNativeKeyboardFailed.role,
-                },
-                cause: `Non-native <${nonNativeKeyboardFailed.tag} role="${nonNativeKeyboardFailed.role}"> trigger opens on mouse click but ignores Enter and Space keys`,
+            const nonNativeFinding: RawFinding = {
+              code: "KEYBOARD_NAV_BROKEN",
+              severity: "error",
+              target: {
+                selector: readableTriggerSel,
+                role: nonNativeKeyboardFailed.role,
+                textPreview: w.textPreview,
+                sourceHint: w.sourceHint,
+                classes: [],
               },
+              measured: {
+                key: "Enter/Space",
+                tag: nonNativeKeyboardFailed.tag,
+                role: nonNativeKeyboardFailed.role,
+              },
+              cause: `Non-native <${nonNativeKeyboardFailed.tag} role="${nonNativeKeyboardFailed.role}"> trigger opens on mouse click but ignores Enter and Space keys`,
+            };
+            record(
+              nonNativeFinding,
               vp.label,
               [...statePath, "Enter/Space"]
             );
+            await captureEvidence(nonNativeFinding);
           }
 
           // Alternate-theme (e.g. dark mode) contrast scan inside opened panel (catches white-on-white dark modals/popovers)
@@ -2233,6 +2460,7 @@ export class KikuOracleEngine {
               );
               for (const f of altPanelScan.findings as RawFinding[]) {
                 record(f, vp.label, [...statePath, `theme:${theme}`]);
+                await captureEvidence(f);
               }
               await evaluateComplexCandidates(
                 altPanelScan.complexCandidates,
@@ -2330,7 +2558,20 @@ export class KikuOracleEngine {
 
         if (inspection.open) {
           // Menu / combobox ArrowDown keyboard probe
-          if (w.kind === "menu" && isPrimary) {
+          if ((w.kind === "menu" || w.kind === "combobox") && isPrimary) {
+            if (w.kind === "combobox") {
+              await page
+                .evaluate(
+                  ({ sel, ps }) => {
+                    if (window.__kikuProbe.isFocusOnTrigger(sel)) return;
+                    if (ps && window.__kikuProbe.isFocusInside(ps)) return;
+                    const el = window.__kikuProbe.queryComposed(sel);
+                    if (el instanceof HTMLElement) el.focus({ preventScroll: true });
+                  },
+                  { sel: w.triggerSelector, ps: inspection.panelSelector }
+                )
+                .catch(() => {});
+            }
             const beforeHighlight = (await page.evaluate(
               ({ sel, adapter, kind }) =>
                 window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
@@ -2339,29 +2580,49 @@ export class KikuOracleEngine {
             if (beforeHighlight.panelFound && beforeHighlight.itemCount >= 2) {
               await page.keyboard.press("ArrowDown");
               await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-              const afterHighlight = (await page.evaluate(
+              let afterHighlight = (await page.evaluate(
                 ({ sel, adapter, kind }) =>
                   window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
                 { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
               )) as { panelFound: boolean; itemCount: number; sig: string };
+              // A valid non-wrapping combobox/menu opened on its last item will not advance on ArrowDown;
+              // verify ArrowUp before reporting keyboard navigation as broken (0% FP).
               if (beforeHighlight.sig === afterHighlight.sig) {
-                record(
-                  {
-                    code: "KEYBOARD_NAV_BROKEN",
-                    severity: "error",
-                    target: {
-                      selector: inspection.panelSelector ?? w.triggerSelector,
-                      role: "menu",
-                      textPreview: w.textPreview,
-                      sourceHint: w.sourceHint,
-                      classes: [],
-                    },
-                    measured: { key: "ArrowDown", itemCount: beforeHighlight.itemCount },
-                    cause: "ArrowDown on open menu did not move highlight or focus",
+                await page.keyboard.press("ArrowUp");
+                await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+                afterHighlight = (await page.evaluate(
+                  ({ sel, adapter, kind }) =>
+                    window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
+                  { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+                )) as { panelFound: boolean; itemCount: number; sig: string };
+              }
+              if (beforeHighlight.sig === afterHighlight.sig) {
+                const arrowFinding: RawFinding = {
+                  code: "KEYBOARD_NAV_BROKEN",
+                  severity: "error",
+                  target: {
+                    selector: inspection.panelSelector ?? w.triggerSelector,
+                    role: w.kind === "combobox" ? "combobox" : "menu",
+                    textPreview: w.textPreview,
+                    sourceHint: w.sourceHint,
+                    classes: [],
                   },
+                  measured: {
+                    key: "ArrowDown",
+                    itemCount: beforeHighlight.itemCount,
+                    ...(w.kind === "combobox" ? { role: "combobox" } : {}),
+                  },
+                  cause:
+                    w.kind === "combobox"
+                      ? "ArrowDown and ArrowUp on open combobox did not move option selection or aria-activedescendant"
+                      : "ArrowDown on open menu did not move highlight or focus",
+                };
+                record(
+                  arrowFinding,
                   vp.label,
                   [...statePath, "ArrowDown"]
                 );
+                await captureEvidence(arrowFinding);
               }
             }
           }
@@ -2482,7 +2743,12 @@ export class KikuOracleEngine {
           }
 
           // Close via Escape with staged fallback cleanup
-          if (w.kind === "dialog" || w.kind === "popover" || w.kind === "menu") {
+          if (
+            w.kind === "dialog" ||
+            w.kind === "popover" ||
+            w.kind === "menu" ||
+            (w.kind === "combobox" && !wasInitiallyOpen)
+          ) {
             if (depth === 1 && !(await beforeAction("escape"))) return;
             await page.keyboard.press("Escape");
             await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
@@ -2495,23 +2761,25 @@ export class KikuOracleEngine {
             );
 
             if (stillOpen) {
-              record(
-                {
-                  code: "ESCAPE_NOT_CLOSED",
-                  severity: "error",
-                  target: {
-                    selector: inspection.panelSelector ?? w.triggerSelector,
-                    role: w.kind,
-                    textPreview: w.textPreview,
-                    sourceHint: w.sourceHint,
-                    classes: [],
-                  },
-                  measured: { stillOpenAfterEscape: 1 },
-                  cause: "Pressing Escape did not close opened overlay",
+              const escFinding: RawFinding = {
+                code: "ESCAPE_NOT_CLOSED",
+                severity: "error",
+                target: {
+                  selector: inspection.panelSelector ?? w.triggerSelector,
+                  role: w.kind,
+                  textPreview: w.textPreview,
+                  sourceHint: w.sourceHint,
+                  classes: [],
                 },
+                measured: { stillOpenAfterEscape: 1 },
+                cause: "Pressing Escape did not close opened overlay",
+              };
+              record(
+                escFinding,
                 vp.label,
                 [...statePath, "Escape"]
               );
+              await captureEvidence(escFinding);
 
               // The panel was still open after Escape. Cleanup may navigate away.
               if (depth === 1 && !(await beforeAction("cleanup"))) return;
@@ -2913,6 +3181,7 @@ export class KikuOracleEngine {
                 const submitPath = ["initial", `submit(${form.readableSelector})`];
                 for (const f of formScan.findings as RawFinding[]) {
                   addFinding(f, vp.label, submitPath);
+                  await captureEvidence(f);
                 }
                 sample.totalSkippedComplexBg += formScan.skippedComplexBackgroundCount;
                 await evaluateComplexCandidates(formScan.complexCandidates, submitPath, addFinding);
@@ -2926,6 +3195,109 @@ export class KikuOracleEngine {
                     window.scrollTo({ left: x, top: y, behavior: "instant" });
                   }
                 }, formSavedScroll)
+                .catch(() => {});
+            }
+          }
+        }
+
+        // Phase 2d: Dynamic tooltip reveal, clipping/contrast, and Escape dismissibility oracle (WCAG 2.2 SC 1.4.13)
+        if (
+          isDesktopPrimary &&
+          !options.targetSelector &&
+          mode !== "component" &&
+          remaining() > 350 &&
+          (await onWidgetDocument())
+        ) {
+          const tipSavedScroll = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
+          const testableTooltips = await page.evaluate(() => window.__kikuProbe.discoverTestableTooltips());
+          if (testableTooltips.length > 0) {
+            await page.evaluate(() => window.__kikuProbe.setHoverProbeInstant(true));
+            try {
+              for (const tt of testableTooltips) {
+                if (remaining() <= 220 || !(await onWidgetDocument())) break;
+                await page
+                  .evaluate((sel) => {
+                    const el = window.__kikuProbe.queryComposed(sel);
+                    if (el instanceof HTMLElement) el.focus({ preventScroll: true });
+                  }, tt.triggerSelector)
+                  .catch(() => {});
+                try {
+                  await page.locator(tt.triggerSelector).first().hover({
+                    timeout: Math.min(200, Math.max(50, Math.floor(remaining()))),
+                  });
+                } catch {
+                  // Focus alone may still reveal the tooltip even if hover fails
+                }
+                if (!(await onWidgetDocument())) break;
+                await page.evaluate(
+                  () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+                );
+                const tipInspection = await page.evaluate(
+                  ({ sel, mobile, co }) =>
+                    window.__kikuProbe.inspectOpenPanel(sel, "tooltip", "tooltip", mobile, co),
+                  { sel: tt.triggerSelector, mobile: isMobile, co: contrastOpts }
+                );
+                if (!tipInspection.open) continue;
+                sample.totalStatesExplored++;
+                const tipStatePath = ["initial", `hover(${tt.readableTrigger})`];
+                for (const f of tipInspection.findings as RawFinding[]) {
+                  addFinding(f, vp.label, tipStatePath);
+                  await captureEvidence(f);
+                }
+                sample.totalSkippedComplexBg += tipInspection.skippedComplexBackgroundCount;
+                await evaluateComplexCandidates(tipInspection.complexCandidates, tipStatePath, addFinding);
+
+                const jsMutated = await page.evaluate(
+                  ({ sel, restSig }) => window.__kikuProbe.isTooltipDomMutated(sel, restSig),
+                  { sel: tt.triggerSelector, restSig: tt.restDomSig }
+                );
+                if (jsMutated && remaining() > 100) {
+                  await page.keyboard.press("Escape");
+                  await page.evaluate(
+                    () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+                  );
+                  if (!(await onWidgetDocument())) break;
+                  const stillOpen = await page.evaluate(
+                    (sel) => window.__kikuProbe.isStillOpen(sel, "tooltip", "tooltip"),
+                    tt.triggerSelector
+                  );
+                  if (stillOpen) {
+                    const escTipFinding: RawFinding = {
+                      code: "ESCAPE_NOT_CLOSED",
+                      severity: "error",
+                      target: {
+                        selector: tipInspection.panelSelector ?? tt.tooltipSelector ?? tt.readableTrigger,
+                        role: "tooltip",
+                        textPreview: null,
+                        sourceHint: tt.sourceHint,
+                        classes: [],
+                      },
+                      measured: { stillOpenAfterEscape: 1, role: "tooltip" },
+                      cause:
+                        "Pressing Escape did not dismiss hover/focus tooltip while pointer remained on trigger (WCAG 2.2 SC 1.4.13)",
+                    };
+                    addFinding(escTipFinding, vp.label, [...tipStatePath, "Escape"]);
+                    await captureEvidence(escTipFinding);
+                  }
+                }
+                await page.mouse.move(0, 0).catch(() => {});
+                await page
+                  .evaluate(() => {
+                    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+                  })
+                  .catch(() => {});
+              }
+            } finally {
+              await page.mouse.move(0, 0).catch(() => {});
+              await page
+                .evaluate(({ x, y }) => {
+                  window.__kikuProbe.clearTooltipProbeState();
+                  window.__kikuProbe.setHoverProbeInstant(false);
+                  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+                  if (window.scrollX !== x || window.scrollY !== y) {
+                    window.scrollTo({ left: x, top: y, behavior: "instant" });
+                  }
+                }, tipSavedScroll)
                 .catch(() => {});
             }
           }
@@ -3175,6 +3547,23 @@ export class KikuOracleEngine {
       }
     }
 
+      for (const [dedupKey, v] of deduped.entries()) {
+        const pngBuf = capturedEvidenceByDedupKey.get(dedupKey);
+        if (!pngBuf) continue;
+        this.lastViolationScreenshotsById.set(v.id, `data:image/png;base64,${pngBuf.toString("base64")}`);
+        if (options.screenshotsDir) {
+          try {
+            const outDir = resolve(options.screenshotsDir);
+            mkdirSync(outDir, { recursive: true });
+            const outFile = join(outDir, `${v.id}-${v.code.toLowerCase()}.png`);
+            writeFileSync(outFile, pngBuf);
+            deduped.set(dedupKey, { ...v, screenshotPath: outFile });
+          } catch {
+            // non-fatal screenshot disk write failure
+          }
+        }
+      }
+
     // Prioritize distinct violation codes and distinct root causes first (errors before warns),
     // enforcing <= 2,000 token budget so high-frequency duplicates never starve distinct causes.
     const defaultTheme = options.contract?.visual.defaultTheme ?? "light";
@@ -3323,6 +3712,10 @@ export class KikuOracleEngine {
       this.lastViolationContextById.set(v.id, cachedCtx);
     }
     this.lastViolationIdsByUrl.set(options.url, currentIds);
+    this.lastDiscoveredLinksByUrl.set(options.url, discoveredLinks);
+    if (finalUrl) {
+      this.lastDiscoveredLinksByUrl.set(finalUrl, discoveredLinks);
+    }
 
     if (options.manifestPath) {
       try {
@@ -3435,6 +3828,128 @@ export class KikuOracleEngine {
     return {
       schemaVersion: "1.0",
       baseUrl,
+      durationMs: Number((performance.now() - start).toFixed(2)),
+      partial,
+      ...(partialReasons.length ? { partialReasons } : {}),
+      summary: {
+        partial,
+        passed: routesFailed === 0 && totalErrors === 0,
+        routesChecked: entries.length,
+        routesFailed,
+        totalErrors,
+        totalWarnings,
+        totalWidgetsDiscovered,
+      },
+      routes: entries,
+    };
+  }
+
+  async crawlAndVerify(
+    entryUrl: string,
+    options?: Omit<VerifyOptions, "url"> & {
+      readonly maxRoutes?: number;
+      readonly seedRoutes?: readonly string[];
+    }
+  ): Promise<MultiRouteVerifyReport> {
+    const start = performance.now();
+    const parsedEntry = requireHttpUrl(entryUrl);
+    const origin = parsedEntry.origin;
+    const normalizedBase = entryUrl.endsWith("/") ? entryUrl : `${entryUrl}/`;
+    const maxRoutes = Math.max(1, Math.min(100, options?.maxRoutes ?? 12));
+    const { maxRoutes: _mr, seedRoutes, ...verifyOpts } = options ?? {};
+
+    const normalizeRouteKey = (u: URL): string =>
+      (u.pathname.replace(/\/index\.html$/i, "/") || "/") + u.search;
+
+    const visited = new Set<string>();
+    const queue: Array<{ route: string; url: string }> = [];
+    const enqueue = (targetUrl: URL, label?: string) => {
+      if (targetUrl.origin !== origin) return;
+      const norm = normalizeRouteKey(targetUrl);
+      if (visited.has(norm) || visited.size >= maxRoutes) return;
+      visited.add(norm);
+      queue.push({ route: label ?? norm, url: targetUrl.href });
+    };
+
+    enqueue(parsedEntry, normalizeRouteKey(parsedEntry));
+    if (seedRoutes) {
+      for (const rawSeed of seedRoutes) {
+        const trimmed = rawSeed.trim();
+        if (!trimmed) continue;
+        const resolved = requireHttpUrl(trimmed, trimmed.startsWith("/") ? origin : normalizedBase);
+        if (resolved.origin !== origin) {
+          throw new Error(`Route must stay on ${origin}: ${rawSeed}`);
+        }
+        enqueue(resolved, normalizeRouteKey(resolved));
+      }
+    }
+
+    const entries: MultiRouteVerifyEntry[] = [];
+    let routesFailed = 0;
+    let totalErrors = 0;
+    let totalWarnings = 0;
+    let totalWidgetsDiscovered = 0;
+
+    while (queue.length > 0 && entries.length < maxRoutes) {
+      const { route, url } = queue.shift()!;
+      const routeStart = performance.now();
+      let report: KikuOracleReport;
+      try {
+        report = await this.verify({ ...verifyOpts, url });
+        entries.push({ route, url, report });
+      } catch (error) {
+        if (!(error instanceof RouteNavigationError)) throw error;
+        report = {
+          schemaVersion: "1.0",
+          url,
+          mode: verifyOpts.mode ?? "route",
+          durationMs: Number((performance.now() - routeStart).toFixed(2)),
+          partial: true,
+          partialReasons: ["navigation-aborted"],
+          summary: {
+            passed: false,
+            errorCount: 0,
+            warningCount: 0,
+            widgetsDiscovered: 0,
+            manifestWidgetsExpected: null,
+            statesExplored: 0,
+            suppressedCount: 0,
+            skippedComplexBackgroundCount: 0,
+          },
+          violations: [],
+        };
+        entries.push({ route, url, report, error: { message: error.message } });
+      }
+
+      if (report.finalUrl) {
+        try {
+          const landed = new URL(report.finalUrl);
+          if (landed.origin === origin) visited.add(normalizeRouteKey(landed));
+        } catch {}
+      }
+
+      const discovered =
+        this.lastDiscoveredLinksByUrl.get(url) ??
+        (report.finalUrl ? this.lastDiscoveredLinksByUrl.get(report.finalUrl) : undefined) ??
+        [];
+      for (const link of discovered) {
+        try {
+          const nextUrl = new URL(link, origin);
+          enqueue(nextUrl);
+        } catch {}
+      }
+
+      if (!report.summary.passed) routesFailed++;
+      totalErrors += report.summary.errorCount;
+      totalWarnings += report.summary.warningCount;
+      totalWidgetsDiscovered += report.summary.widgetsDiscovered;
+    }
+
+    const partial = entries.some((entry) => entry.report.partial);
+    const partialReasons = [...new Set(entries.flatMap((entry) => entry.report.partialReasons ?? []))].sort();
+    return {
+      schemaVersion: "1.0",
+      baseUrl: entryUrl,
       durationMs: Number((performance.now() - start).toFixed(2)),
       partial,
       ...(partialReasons.length ? { partialReasons } : {}),
@@ -3593,6 +4108,20 @@ declare global {
         skippedComplexBackgroundCount: number;
       };
       clearFormProbeState: () => void;
+      getSwitchCheckedState: (selector: string) => { disabled: boolean; checked: string } | null;
+      discoverTestableTooltips: () => Array<{
+        id: string;
+        triggerSelector: string;
+        readableTrigger: string;
+        tooltipSelector: string | null;
+        sourceHint: string | null;
+        restDomSig: string;
+      }>;
+      isTooltipDomMutated: (triggerSelector: string, restDomSig: string) => boolean;
+      clearTooltipProbeState: () => void;
+      collectSameOriginLinks: () => string[];
+      mountEvidenceHighlight: (selector: string) => boolean;
+      clearEvidenceHighlight: () => void;
     };
   }
 }

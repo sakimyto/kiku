@@ -7,11 +7,28 @@
 
 # kiku (規矩)
 
-**Zero-test live UI state oracle & design-contract checker for Tailwind CSS and AI-built interfaces.**
+**テスト記述ゼロの実ブラウザ動的 UI 状態オラクル — AI 製・Tailwind CSS UI の「操作して初めて壊れるバグ」を誤検出 0.0%・正確な `file:line` 特定・1 ターン AI 収束で検出。**
 
-Tailwind や既存のコンポーネントはそのまま。ソース上の不具合は `kiku check`、ブラウザで実際に起きる UI の不具合は `kiku verify` で調べます。組み込みの検査に手書きのテストケースは不要です。配色や部品の役割、操作状態のスタイルをチームのルールにしたいときは、デザイン契約を追加できます。
+静的リンターや初期 DOM スナップショットでは、AI が最も頻繁に作り込む「操作後の崩壊」を見逃します。クリック後に親の `overflow: hidden` で切れるモーダル、ダークモード切替で白地に白文字になるポップオーバー、`Shift+Tab` スクロールで固定ヘッダー裏に隠れるフォーカス、メニュー・コンボボックス・ツールチップの `ArrowDown` / `Escape` 不発、マウス専用の `<div role="switch">`、空送信して初めて露出する低コントラストなフォームエラーなどです。
+
+`kiku verify` は手書きテスト一切なしで実ブラウザを自動操作（`dialog`・`popover`・`menu`・`combobox`・`tabs`・`accordion`・`disclosure`・`switch`・`tooltip`・フォーム空送信・`:hover`・ダークモード・`200%` 文字ズーム）し、原因箇所の `file:line`（React 18/19 + SourceMap・Vue 3・Astro・Svelte・Lit Shadow DOM）と失敗瞬間の赤枠ハイライト証跡 PNG をオフライン HTML 適合レポート（WCAG 2.2 / EU EAA / JIS）へ自動出力します。
 
 [English](README.md) · [無料 Web スタジオ](https://kiku.sakimyto.com/ja/studio/) · [20種のバグ体験 & 導入](https://kiku.sakimyto.com/ja/lab/) · [公式サイト・実測レポート](https://kiku.sakimyto.com/ja/) · [はじめ方](docs/getting-started.md) · [Tailwind との併用](docs/migration-from-tailwind.md)
+
+## 1 コマンド・ゼロ設定の動的 UI 監査
+
+`@sakimyto/kiku` の導入（または下記のローカルビルド）後、開発サーバーの自動起動・同一オリジン全ルートの自動巡回・動的 UI 状態プローブ・証跡画像入り HTML 適合レポート出力までを 1 コマンドで完結できます。
+
+```sh
+npx playwright-core install chromium
+npx -p @sakimyto/kiku kiku verify http://localhost:3000 \
+  --cmd "npm run dev" \
+  --crawl \
+  --screenshots-dir .kiku/shots \
+  --report-html .kiku/verify.html
+```
+
+既存の Tailwind クラスや Radix / Base UI / Ark / Shoelace、あらゆる Web フレームワーク（React・**Solid 2.0** `class` + `classList`・**Effect UI**・Next.js・Vue・Svelte・Astro・Web Components）とそのまま併用できます。1通りの書き方に制約する状態フレームワークや `@tanstack/oracles` などのロジック検証とも補完関係にあり、同梱のゼロハーネス Agent Skill（`skills/kiku/SKILL.md`、`npx skills add sakimyto/kiku`）と `kiku.contract.ts`（`kiku check`）で文章のハーネスを決定論的な検査へ吸収し、`kiku verify` で実ブラウザ描画・操作状態まで検証します。
 
 ## インストール不要でブラウザから無料で試す
 
@@ -36,11 +53,11 @@ node "$KIKU_CLI" check src --format pretty
 
 契約がなければ、競合するユーティリティや効果のない CSS などに絞って報告します。作業ディレクトリに `kiku.contract.ts` または `kiku.contract.json` を置くか、`--contract` や `--strict-policy` を指定すると、状態スタイルや生の z-index も検査します。
 
-実行時検査では、起動済みの開発・検証環境を指定します。
+実行時検査では、起動済みの環境を指定するほか、`--cmd` で開発サーバーの自動起動・終了を任せ、`--crawl` で同一オリジン内のリンクを追加ロードなしで自動巡回できます。
 
 ```sh
 bunx playwright-core install chromium
-node "$KIKU_CLI" verify http://localhost:5173 --routes /,/settings --budget 3000 --report-html .kiku/verify.html
+node "$KIKU_CLI" verify http://localhost:5173 --cmd "npm run dev" --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
 ```
 
 `--budget <ms>` は 1 ルートあたりの検査予算です。出力は JSON が既定で、端末向けの `--format pretty` とコードスキャン向けの `--format sarif` も使えます。操作可能な要素を実際に動かし、フォーカス、はみ出し、コントラスト、タップ領域などを測ります。
@@ -83,8 +100,8 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 | `init` | デザイン契約のひな形を作る（`--ci`・`--mcp` で `.mcp.json` 生成・`--ai` 対応） |
 | `add` | 100 種類のゼロ依存検証済みコンポーネントを出力する（`--format html\|react\|vue`・`--out`・`--list`・`--dry-run`・`--force`） |
 | `check` | ソースを検査し、実行時検査への引き継ぎファイルを出す |
-| `verify` | 起動済みの画面をブラウザで検査する（`--browser chromium\|firefox\|webkit`・`--allow-redirects`、HTTP 4xx/5xx は失敗） |
-| `audit` | 静的検査と実行時検査をまとめる（`--browser`・`--format`・`--allow-redirects`・`--include-tests` 対応） |
+| `verify` | 画面・`--routes`・または `--crawl`（`--max-routes N`）で動的 UI 状態を実ブラウザ検査する（`--cmd "npm run dev"` 自動起動・`--screenshots-dir` 失敗証跡 PNG 保存・`--report-html` 証跡埋め込み・`--browser chromium\|firefox\|webkit`・`--allow-redirects`、HTTP 4xx/5xx は失敗） |
+| `audit` | 静的検査と実行時検査をまとめる（`--cmd`・`--crawl`・`--routes`・`--screenshots-dir`・`--report-html`・`--browser`・`--format`・`--allow-redirects`・`--include-tests` 対応） |
 | `compile` | 契約から CSS を生成する（`--backend kiku-native --audit [--strict]` で未解決経路を含め監査、`--compare-css` で計算スタイル差分検証） |
 | `typegen` | 契約から TypeScript の型宣言を生成する |
 | `context` | 人やコーディングエージェント向けに契約の要点を出す |

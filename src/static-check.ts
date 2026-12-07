@@ -142,15 +142,26 @@ function extractClassStringsFromExpr(
     }
   }
 
-  // Object literal inside class helper: { "flex items-center": isRow }
+  // Object literal inside class helper or SolidJS classList: { "flex items-center": isRow, "p-4": true }
   if (ts.isObjectLiteralExpression(expr)) {
     for (const prop of expr.properties) {
+      if (ts.isSpreadAssignment(prop)) {
+        hasDynamicClasses = true;
+        continue;
+      }
       if (ts.isPropertyAssignment(prop)) {
-        if (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name)) {
-          pushTokens(prop.name.text, true);
-        } else if (ts.isIdentifier(prop.name)) {
-          pushTokens(prop.name.text, true);
+        if (ts.isComputedPropertyName(prop.name)) {
+          hasDynamicClasses = true;
+          continue;
         }
+        const isUncond = !inConditional && prop.initializer.kind === ts.SyntaxKind.TrueKeyword;
+        if (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name)) {
+          pushTokens(prop.name.text, !isUncond);
+        } else if (ts.isIdentifier(prop.name)) {
+          pushTokens(prop.name.text, !isUncond);
+        }
+      } else if (ts.isShorthandPropertyAssignment(prop)) {
+        pushTokens(prop.name.text, true);
       }
     }
     return { classes, conditionalClasses, hasDynamicClasses };
@@ -1407,6 +1418,22 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
             hasDynamicClasses = extracted.hasDynamicClasses;
             roleCall = extracted.roleCall;
           }
+        }
+
+        const classListAttr = attrs.get("classList");
+        if (
+          classListAttr?.initializer &&
+          ts.isJsxExpression(classListAttr.initializer) &&
+          classListAttr.initializer.expression
+        ) {
+          const extracted = extractClassStringsFromExpr(classListAttr.initializer.expression);
+          rawClasses = [...rawClasses, ...extracted.classes];
+          if (extracted.conditionalClasses.size > 0) {
+            const merged = new Set<string>(conditionalClasses ?? []);
+            for (const c of extracted.conditionalClasses) merged.add(c);
+            conditionalClasses = merged;
+          }
+          if (extracted.hasDynamicClasses) hasDynamicClasses = true;
         }
 
         let inlineStyleDisplay: ElementContext["display"] | undefined;

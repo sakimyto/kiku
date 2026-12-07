@@ -964,11 +964,15 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     const safeShellUrl = posixQuote(parsed.href);
+    const isLocalTarget = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+    const cliCommand = isLocalTarget
+      ? `npx -p @sakimyto/kiku kiku verify ${safeShellUrl} --cmd "npm run dev" --crawl --budget 4000 --screenshots-dir .kiku/shots --report-html kiku-audit.html`
+      : `npx -p @sakimyto/kiku kiku verify ${safeShellUrl} --crawl --budget 4000 --screenshots-dir .kiku/shots --report-html kiku-audit.html`;
     const outputs: Record<string, readonly [string, string, string]> = {
       cli: [
-        t("CLI + Compliance HTML Report (WCAG 2.2 / EAA / JIS)", "CLI 実行＋適合 HTML レポート（WCAG 2.2 / EAA / JIS）"),
+        t("1-Command Crawl + Visual Evidence HTML Report (WCAG 2.2 / EAA / JIS)", "1コマンド自動巡回＋証跡画像入り適合 HTML レポート（WCAG 2.2 / EAA / JIS）"),
         "kiku-verify.sh",
-        `npx -p @sakimyto/kiku kiku verify ${safeShellUrl} --budget 4000 --report-html kiku-audit.html`,
+        cliCommand,
       ],
       console: [
         t("1-Line DevTools Console Live HUD (works on localhost & auth)", "開発者コンソール 1 行 HUD（localhost・ログイン画面対応）"),
