@@ -1821,11 +1821,68 @@ export class KikuOracleEngine {
               return;
             }
           }
-          if (activeBrowser === "webkit" && process.platform === "darwin") {
-            const hasDocFocus = await page.evaluate(() => document.hasFocus()).catch(() => true);
-            if (!hasDocFocus) await page.bringToFront().catch(() => {});
-          }
           const clickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
+          if (activeBrowser === "webkit" && process.platform === "darwin") {
+            const armed = await page
+              .evaluate(() => {
+                const win = window as unknown as {
+                  __kikuPointerSeen?: boolean;
+                  __kikuPointerListener?: () => void;
+                };
+                win.__kikuPointerSeen = false;
+                const onPointer = () => {
+                  win.__kikuPointerSeen = true;
+                };
+                win.__kikuPointerListener = onPointer;
+                window.addEventListener("pointerdown", onPointer, { capture: true });
+                window.addEventListener("mousedown", onPointer, { capture: true });
+                window.addEventListener("click", onPointer, { capture: true });
+                return true;
+              })
+              .catch(() => false);
+            try {
+              await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
+              if (armed && (await onWidgetDocument())) {
+                const seen = await page
+                  .evaluate(() => Boolean((window as unknown as { __kikuPointerSeen?: boolean }).__kikuPointerSeen))
+                  .catch(() => true);
+                if (!seen) {
+                  // macOS headless WebKit NSWindow can drop synthetic pointer events while Playwright resolves click().
+                  await page.bringToFront().catch(() => {});
+                  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null)))).catch(() => {});
+                  await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
+                  if (await onWidgetDocument()) {
+                    const seenRetry = await page
+                      .evaluate(() => Boolean((window as unknown as { __kikuPointerSeen?: boolean }).__kikuPointerSeen))
+                      .catch(() => true);
+                    if (!seenRetry) {
+                      await page
+                        .evaluate((sel) => {
+                          const el = document.querySelector(sel);
+                          if (el instanceof HTMLElement) el.click();
+                        }, w.triggerSelector)
+                        .catch(() => {});
+                    }
+                  }
+                }
+              }
+            } finally {
+              if (armed) {
+                await page
+                  .evaluate(() => {
+                    const win = window as unknown as { __kikuPointerListener?: () => void };
+                    if (win.__kikuPointerListener) {
+                      window.removeEventListener("pointerdown", win.__kikuPointerListener, { capture: true });
+                      window.removeEventListener("mousedown", win.__kikuPointerListener, { capture: true });
+                      window.removeEventListener("click", win.__kikuPointerListener, { capture: true });
+                      delete win.__kikuPointerListener;
+                    }
+                  })
+                  .catch(() => {});
+              }
+            }
+            return;
+          }
           await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
         };
         try {
