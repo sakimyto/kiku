@@ -12,12 +12,36 @@ import { generateAuditReportHtml } from "../src/report-html.ts";
 import { INVARIANT_TO_VIOLATIONS, type KikuOracleReport, type StaticCheckResult } from "../src/types.ts";
 
 describe("6-framework production corpus 0.0%-FP benchmark & compliance mapping", () => {
-  test("every runtime ViolationCode has an explicit compliance clause entry and prototype keys never leak", () => {
+  test("every runtime ViolationCode has an explicit compliance clause entry, AAA criteria are never claimed as A/AA, and prototype keys never leak", () => {
     const allRuntimeCodes = Object.values(INVARIANT_TO_VIOLATIONS).flat();
     for (const code of allRuntimeCodes) {
       expect(getComplianceMapping(code)).not.toBeNull();
       expect(code in COMPLIANCE_CLAUSE_MAP).toBe(true);
     }
+    // EXCESSIVE_PROSE_MEASURE is a design-contract measure warning (WCAG 1.4.8 is AAA), so it must never claim A/AA failure
+    expect(getComplianceMapping("EXCESSIVE_PROSE_MEASURE")?.wcagSc).toBeNull();
+    expect(getSarifComplianceTags("EXCESSIVE_PROSE_MEASURE")).toEqual(["design-contract"]);
+    const proseOnlyRows = summarizeStandardsCompliance(
+      [],
+      [
+        {
+          violation: {
+            id: "v-prose",
+            severity: "warn",
+            invariantId: "aesthetics-prose-measure",
+            code: "EXCESSIVE_PROSE_MEASURE",
+            viewport: "1280x800",
+            statePath: ["initial"],
+            target: { selector: "p", role: null, textPreview: "Long line", sourceHint: null, classes: [] },
+            measured: { widthCh: 95 },
+            occurrences: 1,
+            fixHint: { cause: "Line measure exceeds contract", suggestedActions: ["Add max-w-prose"] },
+          },
+        },
+      ],
+      false
+    );
+    expect(proseOnlyRows.map((r) => r.status)).toEqual(["PASS", "PASS", "PASS"]);
     for (const protoKey of ["__proto__", "constructor", "toString", "valueOf"]) {
       expect(getComplianceMapping(protoKey)).toBeNull();
       expect(getSarifComplianceTags(protoKey)).toEqual([]);

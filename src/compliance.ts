@@ -189,12 +189,12 @@ export const COMPLIANCE_CLAUSE_MAP: Readonly<
     jisX8341: null,
   },
   EXCESSIVE_PROSE_MEASURE: {
-    category: "visual-geometry",
-    wcagSc: "1.4.8",
-    wcagLevel: "AA",
-    wcagTitle: "Visual Presentation (Measure)",
-    en301549: "9.1.4.8",
-    jisX8341: "7.1.4.8",
+    category: "design-contract",
+    wcagSc: null,
+    wcagLevel: null,
+    wcagTitle: null,
+    en301549: null,
+    jisX8341: null,
   },
   UNBALANCED_GRID_ROW: {
     category: "visual-geometry",

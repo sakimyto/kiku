@@ -3249,6 +3249,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function collectHoverColorRuleInfo(roots) {
     const colorPropRe = /(?:^|[{;\\s])(?:color|background(?:-color|-image)?|opacity|-webkit-text-fill-color|--[a-z0-9_-]+)\\s*:/i;
     const baseSelectors = new Set();
+    const customProps = new Set();
     let hasOpaqueSheet = false;
     let hasBroadRule = false;
 
@@ -3265,9 +3266,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (selText && selText.includes(":hover")) {
           const cssText = rule.cssText || "";
           if (colorPropRe.test(cssText)) {
+            for (const m of cssText.matchAll(/--[a-zA-Z0-9_-]+/g)) {
+              customProps.add(m[0]);
+            }
             for (const part of selText.split(",")) {
               if (!part.includes(":hover")) continue;
               const expanded = part.includes("&") && parentSelector ? part.replace(/&/g, parentSelector) : part;
+              if (/:(?:not|has|is|where)\\([^)]*:hover/i.test(expanded)) {
+                hasBroadRule = true;
+                continue;
+              }
               const cleaned = expanded
                 .replace(/:hover\\b/g, "")
                 .replace(/::[a-zA-Z0-9_-]+(?:\\([^)]*\\))?/g, "")
@@ -3307,6 +3315,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       hasOpaqueSheet,
       hasBroadRule,
       baseSelectors: Array.from(baseSelectors),
+      customProps: Array.from(customProps),
     };
   }
 
@@ -3317,16 +3326,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!hoverInfo.hasOpaqueSheet && !hoverInfo.hasBroadRule && hoverInfo.baseSelectors.length === 0) {
       return [];
     }
-    const matchesHoverColorRule = (el) => {
-      if (hoverInfo.hasOpaqueSheet || hoverInfo.hasBroadRule) return true;
-      for (const s of hoverInfo.baseSelectors) {
+    let uniqueCtxSeq = 0;
+    const resolveHoverRuleContext = (el) => {
+      if (hoverInfo.hasOpaqueSheet || hoverInfo.hasBroadRule) {
+        return "u:" + ++uniqueCtxSeq;
+      }
+      const matched = [];
+      for (let i = 0; i < hoverInfo.baseSelectors.length; i++) {
+        const s = hoverInfo.baseSelectors[i];
         try {
-          if (el.matches(s) || el.closest(s) || el.querySelector(s)) return true;
+          const mSelf = el.matches(s);
+          const mAnc = !mSelf && Boolean(el.closest(s));
+          const mDesc = Boolean(el.querySelector(s));
+          if (mSelf || mAnc || mDesc) {
+            matched.push(i + ":" + (mSelf ? "s" : "") + (mAnc ? "a" : "") + (mDesc ? "d" : ""));
+          }
         } catch {
-          return true;
+          return "u:" + ++uniqueCtxSeq;
         }
       }
-      return false;
+      return matched.length > 0 ? matched.join(",") : null;
     };
 
     const normalMin = contrastOpts?.normalTextMin ?? 4.5;
@@ -3339,7 +3358,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (const r of roots) {
       for (const el of r.querySelectorAll(sel)) {
         if (candidates.length >= 10) break;
-        if (!matchesHoverColorRule(el)) continue;
+        const ruleCtx = resolveHoverRuleContext(el);
+        if (!ruleCtx) continue;
         if (!isVisible(el) || !isComposedVisible(el)) continue;
         if (hasComposedAncestor(el, '[data-kiku-ignore], [aria-hidden="true"], [inert], :disabled, [aria-disabled="true"]')) continue;
         const rect = el.getBoundingClientRect();
@@ -3352,6 +3372,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         let allRestPass = true;
         let hasSolidText = false;
         const restState = [];
+        const restParts = [];
         for (const te of textEls) {
           const tst = getComputedStyle(te);
           if (hasComplexTextEffect(te, tst)) continue;
@@ -3368,18 +3389,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             break;
           }
           hasSolidText = true;
-          restState.push({ color: tst.color, bg: rgbCss(bgRes.color) });
+          const bgCss = rgbCss(bgRes.color);
+          restState.push({ color: tst.color, bg: bgCss });
+          restParts.push(te.tagName + "." + Array.from(te.classList || []).sort().join(".") + ":" + tst.color + "@" + bgCss);
         }
         if (!allRestPass || !hasSolidText) continue;
 
         const cls = Array.from(el.classList || []).sort().join(" ");
-        const hasIdHoverRule = Boolean(
-          el.id &&
-            (hoverInfo.hasOpaqueSheet ||
-              hoverInfo.hasBroadRule ||
-              hoverInfo.baseSelectors.some((s) => s.includes("#" + CSS.escape(el.id)) || s.includes("#" + el.id)))
-        );
-        const styleSig = (hasIdHoverRule ? "#" + el.id + "|" : "") + el.tagName + "|" + cls + "|" + st.color + "|" + st.backgroundColor + "|" + (el.getAttribute("style") || "");
+        const customPropVals = hoverInfo.customProps.length > 0
+          ? hoverInfo.customProps.map((p) => st.getPropertyValue(p).trim()).join("|")
+          : "";
+        const styleSig = ruleCtx + "|" + el.tagName + "|" + cls + "|" + restParts.join(",") + "|" + customPropVals + "|" + (el.getAttribute("style") || "");
         if (seenSigs.has(styleSig)) continue;
         seenSigs.add(styleSig);
 
