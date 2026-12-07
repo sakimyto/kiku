@@ -5,6 +5,11 @@ import { dirname, join, resolve, sep } from "node:path";
 import type { Browser, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
+import {
+  decodePngRgba,
+  evaluateComplexContrastCandidate,
+  type ComplexContrastCandidate,
+} from "./pixel-contrast.ts";
 import { buildRootCauseGroups, selectPrioritizedViolations } from "./root-causes.ts";
 import {
   createSourceRootContext,
@@ -1198,6 +1203,68 @@ export class KikuOracleEngine {
 
       const isMobile = vp.width <= 480;
 
+      const evaluateComplexCandidates = async (
+        candidates: readonly ComplexContrastCandidate[],
+        statePath: readonly string[],
+        emit: (finding: RawFinding, viewport: string, path: readonly string[]) => void
+      ) => {
+        if (candidates.length === 0) return;
+        const leftMs = remaining();
+        if (leftMs <= 80) {
+          sample.totalSkippedComplexBg += candidates.length;
+          return;
+        }
+        let pngBuf: Buffer | null = null;
+        try {
+          await page.evaluate(
+            (ids) => window.__kikuProbe.setComplexTextMask(ids),
+            candidates.map((c) => c.id)
+          );
+          pngBuf = await page
+            .screenshot({
+              type: "png",
+              animations: "disabled",
+              timeout: Math.min(450, Math.max(80, Math.floor(remaining()))),
+            })
+            .catch(() => null);
+        } catch {
+          pngBuf = null;
+        } finally {
+          await page.evaluate(() => window.__kikuProbe.clearComplexTextMask()).catch(() => {});
+        }
+
+        const png = pngBuf ? decodePngRgba(pngBuf) : null;
+        if (!png) {
+          sample.totalSkippedComplexBg += candidates.length;
+          return;
+        }
+        for (const cand of candidates) {
+          const result = evaluateComplexContrastCandidate(png, vp.width, vp.height, cand);
+          if (result.status === "skip") {
+            sample.totalSkippedComplexBg++;
+          } else if (result.status === "fail") {
+            emit(
+              {
+                code: "COMPUTED_CONTRAST_FAIL",
+                severity: "error",
+                target: cand.target,
+                measured: {
+                  ratio: result.ratio,
+                  required: cand.required,
+                  color: cand.colorCss,
+                  effectiveBg: result.effectiveBg,
+                  fontSizePx: cand.fontSizePx,
+                  backgroundKind: "complex-pixel",
+                },
+                cause: `Rendered text contrast ratio ${result.ratio}:1 over complex background is below WCAG AA ${cand.required}:1`,
+              },
+              vp.label,
+              statePath
+            );
+          }
+        }
+      };
+
       // Phase 0: Initial baseline geometry, contrast, tap targets, aesthetics (skip during single-widget probe)
       if (!options.targetSelector) {
         const baseline = await page.evaluate(
@@ -1208,6 +1275,7 @@ export class KikuOracleEngine {
               largeTextMin,
               mode,
               aesthetics,
+              collectComplexCandidates: true,
             });
           },
           {
@@ -1230,6 +1298,7 @@ export class KikuOracleEngine {
         for (const f of baseline.findings as RawFinding[]) {
           addFinding(f, vp.label, ["initial"]);
         }
+        await evaluateComplexCandidates(baseline.complexCandidates, ["initial"], addFinding);
       }
 
       const baseTheme: "light" | "dark" = options.contract?.visual.defaultTheme ?? "light";
@@ -1307,6 +1376,7 @@ export class KikuOracleEngine {
                 normalTextMin,
                 largeTextMin,
                 contrastOnly: true,
+                collectComplexCandidates: true,
               });
             },
             {
@@ -1319,6 +1389,7 @@ export class KikuOracleEngine {
           for (const f of altScan.findings as RawFinding[]) {
             addFinding(f, vp.label, ["initial", `theme:${theme}`]);
           }
+          await evaluateComplexCandidates(altScan.complexCandidates, ["initial", `theme:${theme}`], addFinding);
         });
       }
 
@@ -1750,11 +1821,68 @@ export class KikuOracleEngine {
               return;
             }
           }
-          if (activeBrowser === "webkit" && process.platform === "darwin") {
-            const hasDocFocus = await page.evaluate(() => document.hasFocus()).catch(() => true);
-            if (!hasDocFocus) await page.bringToFront().catch(() => {});
-          }
           const clickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
+          if (activeBrowser === "webkit" && process.platform === "darwin") {
+            const armed = await page
+              .evaluate(() => {
+                const win = window as unknown as {
+                  __kikuPointerSeen?: boolean;
+                  __kikuPointerListener?: () => void;
+                };
+                win.__kikuPointerSeen = false;
+                const onPointer = () => {
+                  win.__kikuPointerSeen = true;
+                };
+                win.__kikuPointerListener = onPointer;
+                window.addEventListener("pointerdown", onPointer, { capture: true });
+                window.addEventListener("mousedown", onPointer, { capture: true });
+                window.addEventListener("click", onPointer, { capture: true });
+                return true;
+              })
+              .catch(() => false);
+            try {
+              await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
+              if (armed && (await onWidgetDocument())) {
+                const seen = await page
+                  .evaluate(() => Boolean((window as unknown as { __kikuPointerSeen?: boolean }).__kikuPointerSeen))
+                  .catch(() => true);
+                if (!seen) {
+                  // macOS headless WebKit NSWindow can drop synthetic pointer events while Playwright resolves click().
+                  await page.bringToFront().catch(() => {});
+                  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null)))).catch(() => {});
+                  await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
+                  if (await onWidgetDocument()) {
+                    const seenRetry = await page
+                      .evaluate(() => Boolean((window as unknown as { __kikuPointerSeen?: boolean }).__kikuPointerSeen))
+                      .catch(() => true);
+                    if (!seenRetry) {
+                      await page
+                        .evaluate((sel) => {
+                          const el = document.querySelector(sel);
+                          if (el instanceof HTMLElement) el.click();
+                        }, w.triggerSelector)
+                        .catch(() => {});
+                    }
+                  }
+                }
+              }
+            } finally {
+              if (armed) {
+                await page
+                  .evaluate(() => {
+                    const win = window as unknown as { __kikuPointerListener?: () => void };
+                    if (win.__kikuPointerListener) {
+                      window.removeEventListener("pointerdown", win.__kikuPointerListener, { capture: true });
+                      window.removeEventListener("mousedown", win.__kikuPointerListener, { capture: true });
+                      window.removeEventListener("click", win.__kikuPointerListener, { capture: true });
+                      delete win.__kikuPointerListener;
+                    }
+                  })
+                  .catch(() => {});
+              }
+            }
+            return;
+          }
           await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
         };
         try {
@@ -1796,6 +1924,8 @@ export class KikuOracleEngine {
         )) as {
           open: boolean;
           findings: RawFinding[];
+          complexCandidates: ComplexContrastCandidate[];
+          skippedComplexBackgroundCount: number;
           panelSelector: string | null;
           focusInsidePanel: boolean;
           focusableCount: number;
@@ -1805,6 +1935,8 @@ export class KikuOracleEngine {
           for (const f of inspection.findings) {
             record(f, vp.label, statePath);
           }
+          sample.totalSkippedComplexBg += inspection.skippedComplexBackgroundCount;
+          await evaluateComplexCandidates(inspection.complexCandidates, statePath, record);
 
           if (nonNativeKeyboardFailed) {
             const readableTriggerSel = await page.evaluate(
@@ -1845,6 +1977,11 @@ export class KikuOracleEngine {
               for (const f of altPanelScan.findings as RawFinding[]) {
                 record(f, vp.label, [...statePath, `theme:${theme}`]);
               }
+              await evaluateComplexCandidates(
+                altPanelScan.complexCandidates,
+                [...statePath, `theme:${theme}`],
+                record
+              );
             });
           }
         }
@@ -2968,14 +3105,18 @@ declare global {
         normalTextMin?: number;
         largeTextMin?: number;
         contrastOnly?: boolean;
+        collectComplexCandidates?: boolean;
         mode?: "route" | "component";
         aesthetics?: AestheticsContract;
       }) => {
         findings: RawFinding[];
         suppressedCount: number;
         skippedComplexBackgroundCount: number;
+        complexCandidates: ComplexContrastCandidate[];
         antiHackCounts: { ignore: number; allowOverflow: number };
       };
+      setComplexTextMask: (ids: string[]) => Promise<null>;
+      clearComplexTextMask: () => void;
       discoverWidgets: (rootSelector?: string) => DiscoveredWidgetDto[];
       inspectOpenPanel: (
         triggerSelector: string,
@@ -2986,6 +3127,8 @@ declare global {
       ) => {
         open: boolean;
         findings: RawFinding[];
+        complexCandidates: ComplexContrastCandidate[];
+        skippedComplexBackgroundCount: number;
         panelSelector: string | null;
         focusInsidePanel: boolean;
         focusableCount: number;
@@ -2998,6 +3141,8 @@ declare global {
         contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
       ) => {
         findings: RawFinding[];
+        complexCandidates: ComplexContrastCandidate[];
+        skippedComplexBackgroundCount: number;
       };
       getMenuHighlightState: (
         triggerSelector: string,
