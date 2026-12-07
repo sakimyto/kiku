@@ -1492,21 +1492,21 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
   test("detects 200% text-zoom reflow clipping and horizontal scroll (WCAG 1.4.4 / 1.4.10) with zero false positives", async () => {
     dynamicPageHtml = `<!doctype html><html lang="en"><head><title>200% Text Zoom Reflow</title><style>
       body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
-      #fixed-clip { height: 24px; width: 220px; overflow: hidden; font-size: 1rem; line-height: 1.3; margin-bottom: 12px; }
-      #fluid-card { min-height: 24px; max-width: 480px; font-size: 1rem; line-height: 1.4; margin-bottom: 12px; }
-      #ellipsis-card { height: 24px; width: 220px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 1rem; margin-bottom: 12px; }
-      #scroll-card { height: 24px; width: 220px; overflow: auto; font-size: 1rem; margin-bottom: 12px; }
-      #zoom-strip { display: flex; flex-wrap: nowrap; gap: 16px; }
-      #zoom-strip span { flex: 0 0 auto; white-space: nowrap; font-size: 1.25rem; }
+      #fixed-clip { height: 26px; width: 360px; overflow: hidden; font-size: 1rem; line-height: 1.25; margin-bottom: 12px; }
+      #fluid-card { min-height: 26px; max-width: 480px; font-size: 1rem; line-height: 1.4; margin-bottom: 12px; }
+      #ellipsis-card { height: 26px; width: 360px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 1rem; margin-bottom: 12px; }
+      #scroll-card { height: 26px; width: 360px; overflow: auto; font-size: 1rem; margin-bottom: 12px; }
+      #zoom-strip { display: flex; flex-wrap: nowrap; gap: 1rem; }
+      #zoom-strip span { flex: 0 0 12rem; white-space: nowrap; font-size: 1rem; }
     </style></head><body>
       <main>
         <h1>Reflow Check</h1>
-        <div id="fixed-clip">Short label that fits at 100%</div>
+        <div id="fixed-clip">Fits at 100%</div>
         <div id="fluid-card">Fluid card that wraps cleanly when root text size doubles to 200%.</div>
         <div id="ellipsis-card">Intentional single-line truncation</div>
         <div id="scroll-card">Scrollable container handles 200% zoom safely</div>
         <div id="zoom-strip">
-          <span>Workspace Overview</span><span>Release Pipeline</span><span>Contract Verification</span><span>Audit Telemetry</span>
+          <span>Overview</span><span>Pipeline</span><span>Contract</span><span>Audit</span><span>Deploy</span>
         </div>
       </main>
     </body></html>`;
