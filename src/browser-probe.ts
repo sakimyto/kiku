@@ -3483,8 +3483,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           if (hasComposedAncestor(ctrl, '[data-kiku-ignore], [aria-hidden="true"], [inert], :disabled, [aria-disabled="true"]')) continue;
           if (ctrl.tagName === "INPUT") {
             const t = (ctrl.getAttribute("type") || "text").toLowerCase();
-            if (t === "checkbox" || t === "radio") {
+            if (t === "checkbox") {
               if (!ctrl.checked) { hasEmptyRequired = true; break; }
+              continue;
+            }
+            if (t === "radio") {
+              const radioName = ctrl.getAttribute("name") || "";
+              if (!radioName) {
+                if (!ctrl.checked) { hasEmptyRequired = true; break; }
+              } else {
+                const groupControls = form.elements ? Array.from(form.elements) : Array.from(form.querySelectorAll("input"));
+                const groupChecked = groupControls.some(
+                  (el) =>
+                    el &&
+                    el.tagName === "INPUT" &&
+                    (el.getAttribute("type") || "").toLowerCase() === "radio" &&
+                    (el.getAttribute("name") || "") === radioName &&
+                    el.checked
+                );
+                if (!groupChecked) { hasEmptyRequired = true; break; }
+              }
               continue;
             }
           }

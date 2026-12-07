@@ -1835,6 +1835,12 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
         <form id="prefilled-form" action="/api/mutate" method="post" novalidate>
           <label for="pf-org">Organization</label>
           <input id="pf-org" name="org" type="text" required value="Sakimyto">
+          <fieldset style="border:0;padding:0;margin:8px 0;">
+            <legend>Billing tier</legend>
+            <label for="pf-tier-pro"><input id="pf-tier-pro" type="radio" name="tier" value="pro" required checked style="width:auto;min-height:24px;display:inline-block;margin-right:8px;">Pro</label>
+            <label for="pf-tier-team"><input id="pf-tier-team" type="radio" name="tier" value="team" required style="width:auto;min-height:24px;display:inline-block;margin-right:8px;">Team</label>
+          </fieldset>
+          <p id="prefilled-should-never-open" style="color:#fca5a5;background:#ffffff;" hidden>Unexpected submit on valid prefilled form</p>
           <button id="pf-submit" type="submit">Update Org</button>
         </form>
       </main>
@@ -1862,11 +1868,10 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
           }
         });
 
-        // Prefilled form: must NOT even be submitted
-        let prefilledSubmitted = false;
+        // Prefilled form (including a satisfied required radio group with an unchecked sibling): must NOT even be submitted
         document.getElementById("prefilled-form").addEventListener("submit", (e) => {
           e.preventDefault();
-          prefilledSubmitted = true;
+          document.getElementById("prefilled-should-never-open").hidden = false;
           fetch("/api/mutate", { method: "POST" }).catch(() => {});
         });
       </script>
