@@ -271,6 +271,121 @@ describe("propose-fix 2.0: multi-line JSX, class helpers, dark-mode preservation
       expect(rollbackData.verification?.rolledBack).toBe(true);
       expect(rollbackData.verification?.fixed).toBe(false);
       expect(readFileSync(staleHtmlPath, "utf8")).toBe(beforeStaleDisk);
+
+      // 3. Invalid / whitespace / cross-route verification URLs fail BEFORE writing anything to disk
+      const emptyUrlResp = await handleMcpRequest(engine, {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "kiku_propose_fix",
+          arguments: { violationId: staleV.id, apply: true, verify: true, url: "   " },
+        },
+      });
+      expect((emptyUrlResp.result as { isError?: boolean }).isError).toBe(true);
+      expect(readFileSync(staleHtmlPath, "utf8")).toBe(beforeStaleDisk);
+
+      const otherRouteResp = await handleMcpRequest(engine, {
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: {
+          name: "kiku_propose_fix",
+          arguments: { violationId: staleV.id, apply: true, verify: true, url: `http://127.0.0.1:${server.port}/other` },
+        },
+      });
+      expect((otherRouteResp.result as { isError?: boolean }).isError).toBe(true);
+      expect(readFileSync(staleHtmlPath, "utf8")).toBe(beforeStaleDisk);
+    } finally {
+      process.chdir(prevCwd);
+      await engine.close();
+      server.stop(true);
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("MCP kiku_propose_fix verify:true replays original storageStatePath on authenticated routes", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "kiku-auth-verify-"));
+    const prevCwd = process.cwd();
+    const authHtmlPath = join(tmpDir, "private.html");
+    const storagePath = join(tmpDir, "auth.json");
+    const privateMarkup = [
+      '<!doctype html><html lang="en"><head><title>Private</title><style>',
+      "body { margin: 24px; background: #ffffff; color: #111111; font-family: system-ui, sans-serif; }",
+      "button { min-width: 48px; min-height: 48px; background: #111111; color: #ffffff; border: 1px solid #111111; }",
+      "button:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }",
+      "</style></head><body><main><h1>Private Workspace</h1>",
+      '<button id="secret-action" type="button" data-kiku-src="private.html:6"><svg width="16" height="16" aria-hidden="true"></svg></button>',
+      "</main></body></html>",
+    ].join("\n");
+    writeFileSync(authHtmlPath, privateMarkup, "utf8");
+
+    let authRequests = 0;
+    let anonRequests = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const cookie = req.headers.get("cookie") ?? "";
+        if (!cookie.includes("session=ok")) {
+          anonRequests++;
+          // Anonymous view is clean HTTP 200 login screen (would falsely look "fixed" if auth cookie were dropped!)
+          return new Response(
+            '<!doctype html><html lang="en"><head><title>Login</title></head><body><main><h1>Sign in</h1></main></body></html>',
+            { headers: { "content-type": "text/html; charset=utf-8" } }
+          );
+        }
+        authRequests++;
+        return new Response(readFileSync(authHtmlPath, "utf8"), {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      },
+    });
+    writeFileSync(
+      storagePath,
+      JSON.stringify({
+        cookies: [
+          {
+            name: "session",
+            value: "ok",
+            domain: "127.0.0.1",
+            path: "/",
+            expires: -1,
+            httpOnly: false,
+            secure: false,
+            sameSite: "Lax",
+          },
+        ],
+        origins: [],
+      }),
+      "utf8"
+    );
+
+    const engine = new KikuOracleEngine();
+    try {
+      process.chdir(tmpDir);
+      const url = `http://127.0.0.1:${server.port}/private`;
+      const initial = await engine.verify({ url, viewports: ["1280x800"], storageStatePath: storagePath });
+      const missingName = initial.violations.find((v) => v.code === "MISSING_ACCESSIBLE_NAME");
+      expect(missingName).toBeDefined();
+
+      const resp = await handleMcpRequest(engine, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "kiku_propose_fix",
+          arguments: { violationId: missingName!.id, apply: true, verify: true },
+        },
+      });
+      expect((resp.result as { isError?: boolean }).isError).toBeUndefined();
+      const data = (resp.result as { structuredContent: RuntimeFixProposal }).structuredContent;
+      expect(data.applied).toBe(true);
+      expect(data.verification?.verified).toBe(true);
+      expect(data.verification?.rolledBack).toBe(false);
+      expect(authRequests).toBeGreaterThanOrEqual(2);
+      expect(anonRequests).toBe(0);
+      expect(readFileSync(authHtmlPath, "utf8")).toContain('aria-label="Secret Action"');
     } finally {
       process.chdir(prevCwd);
       await engine.close();

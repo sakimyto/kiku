@@ -744,6 +744,39 @@ export async function handleMcpRequest(
         ) {
           throw new Error("settleMs must be a number between 0 and 5000");
         }
+        const cachedCtx = args.verify === true ? engine.getCachedViolationContext(violationId) : undefined;
+        let verifyUrl: string | null = null;
+        let prevIdsSnapshot: readonly string[] | undefined;
+        if (args.verify === true) {
+          verifyUrl = args.url !== undefined ? requiredString(args.url, "url") : cachedCtx?.url ?? null;
+          if (!verifyUrl) {
+            throw new Error("verify: true requires url when cached verify context is unavailable");
+          }
+          let parsedVerifyUrl: URL;
+          try {
+            parsedVerifyUrl = new URL(verifyUrl);
+          } catch {
+            throw new Error(`Invalid verification url: ${verifyUrl}`);
+          }
+          if (parsedVerifyUrl.protocol !== "http:" && parsedVerifyUrl.protocol !== "https:") {
+            throw new Error(`Verification url must use http or https: ${verifyUrl}`);
+          }
+          if (cachedCtx) {
+            const cachedParsed = new URL(cachedCtx.url);
+            if (
+              parsedVerifyUrl.origin !== cachedParsed.origin ||
+              parsedVerifyUrl.pathname !== cachedParsed.pathname
+            ) {
+              throw new Error(
+                `Verification url must match cached route (${cachedParsed.origin}${cachedParsed.pathname})`
+              );
+            }
+          }
+          prevIdsSnapshot = engine.getCachedViolationIds(verifyUrl);
+          if (prevIdsSnapshot === undefined) {
+            throw new Error(`No cached verify baseline found for verification url: ${verifyUrl}`);
+          }
+        }
         const { proposal, updatedSource } = proposeRuntimeFixFromText({
           violation,
           filePath: displayFile,
@@ -768,15 +801,8 @@ export async function handleMcpRequest(
           writeFileSync(safeTarget, updatedSource, "utf8");
           applied = true;
 
-          if (args.verify === true) {
-            const cachedCtx = engine.getCachedViolationContext(violationId);
-            const verifyUrl = args.url !== undefined ? requiredString(args.url, "url") : cachedCtx?.url ?? null;
-            if (!verifyUrl) {
-              writeFileSync(safeTarget, originalSource, "utf8");
-              throw new Error("verify: true requires url when cached verify context is unavailable");
-            }
+          if (args.verify === true && verifyUrl) {
             const settleMs = typeof args.settleMs === "number" ? Math.round(args.settleMs) : 0;
-            const prevIdsSnapshot = engine.getCachedViolationIds(verifyUrl);
             try {
               if (settleMs > 0) {
                 await new Promise((r) => setTimeout(r, settleMs));
@@ -788,10 +814,17 @@ export async function handleMcpRequest(
                 contract: cachedCtx?.contract,
                 allowRedirects: cachedCtx?.allowRedirects,
                 timeoutBudgetMs: Math.max(2000, cachedCtx?.timeoutBudgetMs ?? 2000),
+                storageStatePath: cachedCtx?.storageStatePath,
+                mode: cachedCtx?.mode,
+                targetSelector: cachedCtx?.targetSelector,
+                blockMutations: cachedCtx?.blockMutations,
+                aesthetics: cachedCtx?.aesthetics,
+                manifestPath: cachedCtx?.manifestPath,
+                acceptBaseline: cachedCtx?.acceptBaseline,
               });
               const fixed = !recheck.partial && !recheck.violations.some((v) => v.id === violation.id);
               const newlyIntroduced = recheck.delta?.newlyIntroduced ?? [];
-              const verified = fixed && newlyIntroduced.length === 0;
+              const verified = fixed && recheck.delta !== undefined && newlyIntroduced.length === 0;
               if (!verified) {
                 writeFileSync(safeTarget, originalSource, "utf8");
                 engine.restoreCachedViolationIds(verifyUrl, prevIdsSnapshot);

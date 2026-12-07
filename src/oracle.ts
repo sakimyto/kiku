@@ -667,6 +667,13 @@ export interface CachedViolationContext {
   readonly contract?: CompiledContract;
   readonly allowRedirects?: boolean;
   readonly timeoutBudgetMs?: number;
+  readonly storageStatePath?: string;
+  readonly mode?: "route" | "component";
+  readonly targetSelector?: string;
+  readonly blockMutations?: "probe-only" | "always";
+  readonly aesthetics?: Partial<AestheticsContract>;
+  readonly manifestPath?: string;
+  readonly acceptBaseline?: boolean;
 }
 
 export class KikuOracleEngine {
@@ -2984,6 +2991,13 @@ export class KikuOracleEngine {
       contract: options.contract,
       allowRedirects: options.allowRedirects,
       timeoutBudgetMs: options.timeoutBudgetMs,
+      storageStatePath: options.storageStatePath,
+      mode: options.mode,
+      targetSelector: options.targetSelector,
+      blockMutations: options.blockMutations,
+      aesthetics: options.aesthetics,
+      manifestPath: options.manifestPath,
+      acceptBaseline: options.acceptBaseline,
     };
     for (const v of report.violations) {
       this.lastViolationsById.set(v.id, v);
