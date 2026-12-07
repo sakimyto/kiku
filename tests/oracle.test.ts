@@ -890,6 +890,30 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       viewports: ["1280x800"],
     });
     expect(cleanReport.violations.filter((v) => v.code === "FOCUS_OBSCURED")).toEqual([]);
+
+    // 3. 0% FP guards: transparent fixed wrapper AND partial coverage (37px of a 40px button covered, 3px still visible)
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Focus Obscured 0% FP Guards</title><style>
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: system-ui, sans-serif; color: #111; background: #fff; }
+      button:focus-visible { outline: 3px solid #0059be; }
+      #transparent-layer { position: fixed; inset: 0; background: transparent; z-index: 20; }
+      #partial-header { position: fixed; top: 0; left: 0; right: 0; height: 37px; background: #185044; color: #fff; z-index: 30; }
+      #partially-visible { position: absolute; top: 0; left: 24px; height: 40px; padding: 8px 16px; }
+      #under-transparent { position: absolute; top: 120px; left: 24px; height: 40px; padding: 8px 16px; }
+    </style></head><body>
+      <div id="transparent-layer"></div>
+      <header id="partial-header">Header</header>
+      <main>
+        <button id="partially-visible" type="button">Bottom 3px visible</button>
+        <button id="under-transparent" type="button">Under transparent layer</button>
+      </main>
+    </body></html>`;
+
+    const fpGuardReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=focus-obscured-fp-guards`,
+      viewports: ["1280x800"],
+    });
+    expect(fpGuardReport.violations.filter((v) => v.code === "FOCUS_OBSCURED")).toEqual([]);
   });
 
   test("detects NESTED_ESCAPE_CLOSED_PARENT when Escape closes both nested popover and parent dialog without false positives on isolated layers", async () => {

@@ -2300,8 +2300,50 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return cur;
   }
 
-  // WCAG 2.2 SC 2.4.11 (Focus Not Obscured - Minimum): report only when 100% of sampled interior points
-  // of a visible focused element are covered by an unrelated position:fixed or position:sticky layer.
+  function effectiveComposedOpacity(el) {
+    let op = 1;
+    for (let cur = el; cur && cur.nodeType === 1; cur = composedParentOf(cur)) {
+      const v = parseFloat(getComputedStyle(cur).opacity);
+      if (Number.isFinite(v)) op *= v;
+    }
+    return op;
+  }
+
+  function isOpaqueVisualPainter(el) {
+    const st = getComputedStyle(el);
+    if (st.pointerEvents === "none" || st.visibility === "hidden" || st.visibility === "collapse") return false;
+    if (st.clipPath && st.clipPath !== "none") return false;
+    const effOp = effectiveComposedOpacity(el);
+    if (effOp < 0.85) return false;
+    const bg = parseRgba(st.backgroundColor);
+    if (bg && bg.a * effOp >= 0.85) return true;
+    const tag = el.tagName ? el.tagName.toLowerCase() : "";
+    if (tag === "img" || tag === "canvas" || tag === "video" || tag === "iframe") return true;
+    return false;
+  }
+
+  function painterCoversRect(painter, left, top, right, bottom) {
+    const pr = painter.getBoundingClientRect();
+    const st = getComputedStyle(painter);
+    const maxRadius = Math.max(
+      parseFloat(st.borderTopLeftRadius) || 0,
+      parseFloat(st.borderTopRightRadius) || 0,
+      parseFloat(st.borderBottomLeftRadius) || 0,
+      parseFloat(st.borderBottomRightRadius) || 0
+    );
+    // Inset containment conservatively when border-radius curves painter corners.
+    const pad = maxRadius > 0 ? maxRadius : 0;
+    return (
+      pr.left + pad <= left + 0.5 &&
+      pr.top + pad <= top + 0.5 &&
+      pr.right - pad >= right - 0.5 &&
+      pr.bottom - pad >= bottom - 0.5
+    );
+  }
+
+  // WCAG 2.2 SC 2.4.11 (Focus Not Obscured - Minimum): report only when a visually opaque,
+  // non-clipped, unrelated position:fixed or position:sticky painter strictly covers 100% of
+  // the focused element's visible bounding rect (zero false positives on transparent wrappers or partial overlap).
   function detectFocusObscured(el) {
     if (!el || !(el instanceof Element) || el.closest("[data-kiku-ignore]")) return null;
     if (!isVisible(el)) return null;
@@ -2319,16 +2361,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
     const clampX = (x) => Math.min(vw - 1, Math.max(0, x));
     const clampY = (y) => Math.min(vh - 1, Math.max(0, y));
+    // Sample center plus all four perimeter corners inset by 0.5px so even 1-3px visible edges escape false positives.
     const points = [
       [clampX(left + w * 0.5), clampY(top + h * 0.5)],
-      [clampX(left + w * 0.15), clampY(top + h * 0.15)],
-      [clampX(left + w * 0.85), clampY(top + h * 0.15)],
-      [clampX(left + w * 0.15), clampY(top + h * 0.85)],
-      [clampX(left + w * 0.85), clampY(top + h * 0.85)],
+      [clampX(left + 0.5), clampY(top + 0.5)],
+      [clampX(right - 0.5), clampY(top + 0.5)],
+      [clampX(left + 0.5), clampY(bottom - 0.5)],
+      [clampX(right - 0.5), clampY(bottom - 0.5)],
     ];
 
     const labels = "labels" in el && el.labels ? Array.from(el.labels) : [];
     let primaryLayer = null;
+    let primaryPainter = null;
     for (let i = 0; i < points.length; i++) {
       const hit = deepElementFromPoint(points[i][0], points[i][1]);
       if (!hit) return null;
@@ -2336,25 +2380,32 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (labels.some((lbl) => composedContains(lbl, hit))) return null;
 
       let layer = null;
+      let painter = null;
       for (let cur = hit; cur && cur.nodeType === 1; cur = composedParentOf(cur)) {
+        if (!painter && isOpaqueVisualPainter(cur) && painterCoversRect(cur, left, top, right, bottom)) {
+          painter = cur;
+        }
         const pos = getComputedStyle(cur).position;
         if (pos === "fixed" || pos === "sticky") {
           layer = cur;
           break;
         }
       }
-      if (!layer || composedContains(layer, el)) return null;
-      const lst = getComputedStyle(layer);
-      if (lst.pointerEvents === "none" || parseFloat(lst.opacity) < 0.1) return null;
-      if (i === 0) primaryLayer = layer;
+      if (!layer || !painter || composedContains(layer, el)) return null;
+      if (i === 0) {
+        primaryLayer = layer;
+        primaryPainter = painter;
+      } else if (!composedContains(primaryPainter, hit) && !composedContains(primaryLayer, hit)) {
+        return null;
+      }
     }
 
-    if (!primaryLayer) return null;
-    const lRect = primaryLayer.getBoundingClientRect();
+    if (!primaryLayer || !primaryPainter) return null;
+    const pRect = primaryPainter.getBoundingClientRect();
     return {
-      obscuredBy: buildSelector(primaryLayer),
+      obscuredBy: buildSelector(primaryPainter),
       obscurerPosition: getComputedStyle(primaryLayer).position,
-      obscurerHeight: Math.round(lRect.height),
+      obscurerHeight: Math.round(pRect.height),
       targetTop: Math.round(r.top),
       targetBottom: Math.round(r.bottom),
     };
