@@ -2036,7 +2036,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
         }
       };
-      const refEls = queryAllComposed("[aria-labelledby], [aria-describedby], [aria-activedescendant], [aria-controls], label[for]");
+      const refEls = queryAllComposed("[aria-labelledby], [aria-describedby], [aria-errormessage], [aria-activedescendant], [aria-controls], label[for]");
       for (const el of refEls) {
         if (hasComposedAncestor(el, '[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
         if (!isComposedVisible(el)) continue;
@@ -2045,6 +2045,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         if (el.hasAttribute("aria-describedby")) {
           checkIdRefs(el, "aria-describedby", el.getAttribute("aria-describedby"), true);
+        }
+        if (el.hasAttribute("aria-errormessage") && el.hasAttribute("aria-invalid")) {
+          const inv = (el.getAttribute("aria-invalid") || "").trim().toLowerCase();
+          if (inv && inv !== "false") {
+            checkIdRefs(el, "aria-errormessage", el.getAttribute("aria-errormessage"), true);
+          }
         }
         if (el.hasAttribute("aria-activedescendant")) {
           checkIdRefs(el, "aria-activedescendant", el.getAttribute("aria-activedescendant"), false);
@@ -2219,6 +2225,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     if (trigger.tagName === "SUMMARY" && trigger.parentElement?.tagName === "DETAILS") {
       return { panel: trigger.parentElement, positioner: trigger.parentElement };
+    }
+    if (kind === "tabs" && trigger.id && typeof idRoot.querySelector === "function") {
+      const panel = idRoot.querySelector('[role="tabpanel"][aria-labelledby~="' + CSS.escape(trigger.id) + '"]');
+      if (panel) return { panel, positioner: panel };
+    }
+    if (kind === "accordion" && trigger.getAttribute("aria-expanded") === "true") {
+      const header = trigger.closest("h1, h2, h3, h4, h5, h6, [data-accordion-header]") || trigger;
+      const next = header.nextElementSibling;
+      if (next && (next.getAttribute("role") === "region" || next.hasAttribute("data-accordion-panel") || isVisible(next))) {
+        return { panel: next, positioner: next };
+      }
     }
     return { panel: null, positioner: null };
   }
@@ -3403,6 +3420,158 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return null;
   }
 
+  const formProbeElements = new Map();
+  let formProbeSubmitElements = [];
+  let formSubmitBubbleListener = null;
+  let origFormSubmit = null;
+
+  function armFormSubmitNavigationBlock(active) {
+    if (formSubmitBubbleListener) {
+      window.removeEventListener("submit", formSubmitBubbleListener, false);
+      for (const el of formProbeElements.values()) {
+        try { el.removeEventListener("submit", formSubmitBubbleListener, false); } catch {}
+      }
+      formSubmitBubbleListener = null;
+    }
+    if (origFormSubmit) {
+      HTMLFormElement.prototype.submit = origFormSubmit;
+      origFormSubmit = null;
+    }
+    if (!active) return;
+    formSubmitBubbleListener = (e) => {
+      if (!e.defaultPrevented) e.preventDefault();
+    };
+    window.addEventListener("submit", formSubmitBubbleListener, false);
+    for (const el of formProbeElements.values()) {
+      try { el.addEventListener("submit", formSubmitBubbleListener, false); } catch {}
+    }
+    origFormSubmit = HTMLFormElement.prototype.submit;
+    HTMLFormElement.prototype.submit = function () {};
+  }
+
+  function clearFormProbeState() {
+    armFormSubmitNavigationBlock(false);
+    for (const el of formProbeElements.values()) {
+      try { el.removeAttribute("data-kiku-form-id"); } catch {}
+    }
+    formProbeElements.clear();
+    for (const el of formProbeSubmitElements) {
+      try { el.removeAttribute("data-kiku-submit-id"); } catch {}
+    }
+    formProbeSubmitElements = [];
+  }
+
+  function discoverTestableForms(isMobile, contrastOpts) {
+    clearFormProbeState();
+    const out = [];
+    let idx = 0;
+    const reqSel = 'input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), [role="textbox"], [role="combobox"]';
+    const submitSel = 'button[type="submit"]:not(:disabled), button:not([type]):not(:disabled), input[type="submit"]:not(:disabled)';
+
+    for (const r of collectShadowRoots(document, true)) {
+      for (const form of r.querySelectorAll("form")) {
+        if (out.length >= 3) break;
+        if ((form.getAttribute("method") || "").toLowerCase() === "dialog") continue;
+        if (!isVisible(form) || !isComposedVisible(form)) continue;
+        if (hasComposedAncestor(form, '[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
+
+        let hasEmptyRequired = false;
+        for (const ctrl of form.querySelectorAll(reqSel)) {
+          const isReq = ctrl.hasAttribute("required") || ctrl.getAttribute("aria-required") === "true";
+          if (!isReq) continue;
+          if (!isVisible(ctrl) || !isComposedVisible(ctrl)) continue;
+          if (hasComposedAncestor(ctrl, '[data-kiku-ignore], [aria-hidden="true"], [inert], :disabled, [aria-disabled="true"]')) continue;
+          if (ctrl.tagName === "INPUT") {
+            const t = (ctrl.getAttribute("type") || "text").toLowerCase();
+            if (t === "checkbox" || t === "radio") {
+              if (!ctrl.checked) { hasEmptyRequired = true; break; }
+              continue;
+            }
+          }
+          const val = "value" in ctrl && typeof ctrl.value === "string" ? ctrl.value : (ctrl.textContent || "");
+          if (val.trim().length === 0) {
+            hasEmptyRequired = true;
+            break;
+          }
+        }
+        if (!hasEmptyRequired) continue;
+
+        let submitBtn = null;
+        for (const btn of form.querySelectorAll(submitSel)) {
+          if (btn.hasAttribute("data-destructive") || hasComposedAncestor(btn, '[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
+          if (isVisible(btn) && isComposedVisible(btn)) {
+            submitBtn = btn;
+            break;
+          }
+        }
+        if (!submitBtn) continue;
+
+        const fid = "f-" + ++idx;
+        const sid = "fs-" + idx;
+        form.setAttribute("data-kiku-form-id", fid);
+        submitBtn.setAttribute("data-kiku-submit-id", sid);
+        formProbeElements.set(fid, form);
+        formProbeSubmitElements.push(submitBtn);
+
+        const formSelector = '[data-kiku-form-id="' + fid + '"]';
+        const baseScan = scanGeometry({
+          rootSelector: formSelector,
+          isMobile,
+          normalTextMin: contrastOpts?.normalTextMin,
+          largeTextMin: contrastOpts?.largeTextMin,
+        });
+        const baselineKeys = baseScan.findings.map((f) => f.code + "|" + f.target.selector);
+        out.push({
+          id: fid,
+          formSelector,
+          submitSelector: '[data-kiku-submit-id="' + sid + '"]',
+          readableSelector: buildSelector(form),
+          baselineKeys,
+        });
+      }
+      if (out.length >= 3) break;
+    }
+    return out;
+  }
+
+  const FORM_VALIDATION_CODES = new Set([
+    "COMPUTED_CONTRAST_FAIL",
+    "BROKEN_ARIA_REFERENCE",
+    "INVALID_ARIA_STATE",
+    "MISSING_ACCESSIBLE_NAME",
+    "TEXT_OVERFLOW_CLIP",
+    "ELEMENT_OVERLAP",
+    "VIEWPORT_CLIPPING",
+    "ANCESTOR_CLIPPING",
+    "POSITIVE_TABINDEX",
+  ]);
+
+  function inspectSubmittedForm(formId, baselineKeys, isMobile, contrastOpts) {
+    const form = formProbeElements.get(formId);
+    if (!form || !form.isConnected || !isVisible(form) || !isComposedVisible(form)) {
+      return { findings: [], complexCandidates: [], skippedComplexBackgroundCount: 0 };
+    }
+    const baseSet = new Set(baselineKeys || []);
+    const afterScan = scanGeometry({
+      rootSelector: '[data-kiku-form-id="' + formId + '"]',
+      isMobile,
+      normalTextMin: contrastOpts?.normalTextMin,
+      largeTextMin: contrastOpts?.largeTextMin,
+      collectComplexCandidates: true,
+    });
+    const findings = afterScan.findings.filter(
+      (f) => FORM_VALIDATION_CODES.has(f.code) && !baseSet.has(f.code + "|" + f.target.selector)
+    );
+    const complexCandidates = afterScan.complexCandidates.filter(
+      (c) => !baseSet.has("COMPUTED_CONTRAST_FAIL|" + c.target.selector)
+    );
+    return {
+      findings,
+      complexCandidates,
+      skippedComplexBackgroundCount: afterScan.skippedComplexBackgroundCount,
+    };
+  }
+
   function getReadableSelector(sel) {
     const el = queryComposedSelector(sel);
     return el ? buildSelector(el) : sel;
@@ -3439,6 +3608,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     setHoverProbeInstant,
     evalHoverContrast,
     clearHoverProbeAttrs,
+    discoverTestableForms,
+    armFormSubmitNavigationBlock,
+    inspectSubmittedForm,
+    clearFormProbeState,
   };
 })();
 `;
