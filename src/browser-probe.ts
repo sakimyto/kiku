@@ -3182,7 +3182,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     hoverProbeStyles = [];
     if (!active) return;
-    const cssText = "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; }";
+    const cssText = "*, *::before, *::after { transition-property: none !important; transition-duration: 0s !important; transition-delay: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; }";
     const roots = collectShadowRoots(document, true);
     for (const r of roots) {
       const targetContainer = r === document ? (document.head || document.documentElement) : r;

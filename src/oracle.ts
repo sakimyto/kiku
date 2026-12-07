@@ -1501,6 +1501,10 @@ export class KikuOracleEngine {
           );
         };
 
+        if (focusCount > 0) {
+          await page.evaluate(() => window.__kikuProbe.setHoverProbeInstant(true));
+        }
+        try {
         for (let i = 0; i < focusCount; i++) {
           if (performance.now() - probeStart > budgetMs) {
             partialReasons.add("budget-exhausted");
@@ -1550,6 +1554,13 @@ export class KikuOracleEngine {
             }
           }
           await confirmAndReportObscured(after, `Tab(${i + 1})`);
+        }
+        } finally {
+          if (focusCount > 0) {
+            await page
+              .evaluate(() => window.__kikuProbe.setHoverProbeInstant(false))
+              .catch(() => {});
+          }
         }
 
         // If downward Tabbing scrolled a page with fixed/sticky layers, walk back up via Shift+Tab
@@ -1609,48 +1620,6 @@ export class KikuOracleEngine {
             vp.label,
             ["initial", "zoom:200%"]
           );
-        }
-      }
-
-      // Phase 0d: :hover contrast regression check on primary desktop viewport (>= 640px)
-      if (isDesktopPrimary && !options.targetSelector && mode !== "component" && remaining() > 500) {
-        const hoverSavedScroll = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
-        const hoverCandidates = await page.evaluate(
-          (co) => window.__kikuProbe.listHoverContrastCandidates(co),
-          contrastOpts
-        );
-        if (hoverCandidates.length > 0) {
-          await page.evaluate(() => window.__kikuProbe.setHoverProbeInstant(true));
-          try {
-            for (const cand of hoverCandidates) {
-              if (remaining() <= 250) break;
-              try {
-                await page.locator(cand.selector).first().hover({
-                  timeout: Math.min(200, Math.max(50, Math.floor(remaining()))),
-                });
-              } catch {
-                continue;
-              }
-              await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-              const hoverFinding = (await page.evaluate(
-                ({ id, restState, co }) => window.__kikuProbe.evalHoverContrast(id, restState, co),
-                { id: cand.id, restState: cand.restState, co: contrastOpts }
-              )) as RawFinding | null;
-              if (hoverFinding) {
-                addFinding(hoverFinding, vp.label, ["initial", `hover(${cand.readableSelector})`]);
-              }
-            }
-          } finally {
-            await page.mouse.move(0, 0).catch(() => {});
-            await page
-              .evaluate(({ x, y }) => {
-                window.__kikuProbe.clearHoverProbeAttrs();
-                if (window.scrollX !== x || window.scrollY !== y) {
-                  window.scrollTo({ left: x, top: y, behavior: "instant" });
-                }
-              }, hoverSavedScroll)
-              .catch(() => {});
-          }
         }
       }
 
@@ -1718,6 +1687,48 @@ export class KikuOracleEngine {
         window.__kikuBlockWs = true;
       });
       await page.emulateMedia({ reducedMotion: "reduce" });
+
+      // Phase 2a: :hover contrast regression check (runs after probe-only mutation blocking is active)
+      if (isDesktopPrimary && !options.targetSelector && mode !== "component" && remaining() > 500) {
+        const hoverSavedScroll = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
+        const hoverCandidates = await page.evaluate(
+          (co) => window.__kikuProbe.listHoverContrastCandidates(co),
+          contrastOpts
+        );
+        if (hoverCandidates.length > 0) {
+          await page.evaluate(() => window.__kikuProbe.setHoverProbeInstant(true));
+          try {
+            for (const cand of hoverCandidates) {
+              if (remaining() <= 250) break;
+              try {
+                await page.locator(cand.selector).first().hover({
+                  timeout: Math.min(200, Math.max(50, Math.floor(remaining()))),
+                });
+              } catch {
+                continue;
+              }
+              await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+              const hoverFinding = (await page.evaluate(
+                ({ id, restState, co }) => window.__kikuProbe.evalHoverContrast(id, restState, co),
+                { id: cand.id, restState: cand.restState, co: contrastOpts }
+              )) as RawFinding | null;
+              if (hoverFinding) {
+                addFinding(hoverFinding, vp.label, ["initial", `hover(${cand.readableSelector})`]);
+              }
+            }
+          } finally {
+            await page.mouse.move(0, 0).catch(() => {});
+            await page
+              .evaluate(({ x, y }) => {
+                window.__kikuProbe.clearHoverProbeAttrs();
+                if (window.scrollX !== x || window.scrollY !== y) {
+                  window.scrollTo({ left: x, top: y, behavior: "instant" });
+                }
+              }, hoverSavedScroll)
+              .catch(() => {});
+          }
+        }
+      }
 
       const onWidgetDocument = async (): Promise<boolean> => {
         if (!widgetPath(page.url())) return false;
@@ -1955,6 +1966,22 @@ export class KikuOracleEngine {
             }
           }
           if (activeBrowser === "webkit" && overlay) {
+            if (depth === 1) {
+              // Ensure no stray top-layer modal dialog from an earlier late-opening widget makes subsequent triggers inert.
+              const hasStrayModal = await page
+                .evaluate(() => Boolean(document.querySelector("dialog:modal")))
+                .catch(() => false);
+              if (hasStrayModal) {
+                await page.keyboard.press("Escape").catch(() => {});
+                await page
+                  .evaluate(() => {
+                    for (const dlg of document.querySelectorAll("dialog:modal")) {
+                      if (dlg instanceof HTMLDialogElement && dlg.open) dlg.close();
+                    }
+                  })
+                  .catch(() => {});
+              }
+            }
             // macOS WebKit blurs native buttons/links on mousedown, hiding Escape focus restoration; activate via keyboard instead.
             const focusedTrigger = await page.evaluate(sel => {
               const el = window.__kikuProbe.queryComposed(sel);
@@ -1966,10 +1993,66 @@ export class KikuOracleEngine {
                 (el.tagName === "INPUT" && /^(?:button|submit|reset|image)$/i.test((el as HTMLInputElement).type));
               if (!isNativeClickable) return false;
               el.focus();
-              return window.__kikuProbe.isDeepActive(sel);
+              if (!window.__kikuProbe.isDeepActive(sel)) return false;
+              const win = window as unknown as {
+                __kikuEnterClickSeen?: boolean;
+                __kikuEnterClickTarget?: HTMLElement;
+                __kikuEnterClickHandler?: () => void;
+              };
+              win.__kikuEnterClickSeen = false;
+              win.__kikuEnterClickTarget = el;
+              const onClick = () => { win.__kikuEnterClickSeen = true; };
+              win.__kikuEnterClickHandler = onClick;
+              el.addEventListener("click", onClick, { capture: true, once: true });
+              return true;
             }, w.triggerSelector);
             if (focusedTrigger) {
-              await page.keyboard.press("Enter");
+              try {
+                await page.keyboard.press("Enter");
+                if (await onWidgetDocument()) {
+                  const waitClick = async (maxMs: number) => {
+                    const end = performance.now() + maxMs;
+                    while (performance.now() < end) {
+                      const seen = await page
+                        .evaluate(() => Boolean((window as unknown as { __kikuEnterClickSeen?: boolean }).__kikuEnterClickSeen))
+                        .catch(() => true);
+                      if (seen) return true;
+                      await page.waitForTimeout(Math.min(10, Math.max(1, end - performance.now())));
+                      if (!(await onWidgetDocument())) return true;
+                    }
+                    return false;
+                  };
+                  const seenFirst = await page
+                    .evaluate(() => Boolean((window as unknown as { __kikuEnterClickSeen?: boolean }).__kikuEnterClickSeen))
+                    .catch(() => true);
+                  if (!seenFirst && remaining() > 20) {
+                    const arrived = await waitClick(Math.min(120, remaining()));
+                    if (!arrived && process.platform === "darwin" && (await onWidgetDocument())) {
+                      await page.bringToFront().catch(() => {});
+                      await page.evaluate((sel) => {
+                        const el = window.__kikuProbe.queryComposed(sel);
+                        if (el instanceof HTMLElement) el.focus();
+                      }, w.triggerSelector).catch(() => {});
+                      await page.keyboard.press("Enter");
+                      await waitClick(Math.min(80, Math.max(1, remaining())));
+                    }
+                  }
+                }
+              } finally {
+                await page
+                  .evaluate(() => {
+                    const win = window as unknown as {
+                      __kikuEnterClickTarget?: HTMLElement;
+                      __kikuEnterClickHandler?: () => void;
+                    };
+                    if (win.__kikuEnterClickTarget && win.__kikuEnterClickHandler) {
+                      win.__kikuEnterClickTarget.removeEventListener("click", win.__kikuEnterClickHandler, { capture: true });
+                    }
+                    delete win.__kikuEnterClickTarget;
+                    delete win.__kikuEnterClickHandler;
+                  })
+                  .catch(() => {});
+              }
               return;
             }
           }

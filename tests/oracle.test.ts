@@ -1447,6 +1447,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       #good-outline:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
       #good-tw-ring:focus-visible { outline: 2px solid transparent; outline-offset: 2px; box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #1d4ed8; }
       #good-bg-cue:focus-visible { outline: 2px solid #e4e4e7; outline-offset: 2px; background: #1e293b; color: #ffffff; }
+      #good-transition-outline { outline: 2px solid #e4e4e7; outline-offset: 2px; transition: outline-color 300ms ease; }
+      #good-transition-outline:focus-visible { outline-color: #1d4ed8; }
       .grad-box { display: inline-block; padding: 12px; background: linear-gradient(90deg, #e0f2fe, #f0f9ff); }
       #good-grad-btn:focus-visible { outline: 2px solid #e4e4e7; outline-offset: 2px; }
     </style></head><body>
@@ -1458,6 +1460,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
         <button id="good-outline" type="button">Good Outline</button>
         <button id="good-tw-ring" type="button">Good Tailwind Ring</button>
         <button id="good-bg-cue" type="button">Good Bg Cue</button>
+        <button id="good-transition-outline" type="button">Transitioned Outline</button>
         <div class="grad-box"><button id="good-grad-btn" type="button">Complex Parent</button></div>
         <button id="good-ua-auto" type="button">Default UA Ring</button>
       </main>
@@ -1527,6 +1530,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
   });
 
   test("detects :hover contrast regressions without mid-transition or complex-bg false positives", async () => {
+    const prevMutateCount = mutatePostCount;
     dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Hover Contrast</title><style>
       body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
       button { min-height: 44px; padding: 10px 18px; margin: 12px; border: 1px solid #111111; background: #ffffff; color: #111111; font-size: 16px; }
@@ -1544,6 +1548,12 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
         <button id="good-transition-btn" type="button">Slow Transition Swaps Cleanly</button>
         <button id="grad-hover-btn" type="button">Gradient Hover</button>
       </main>
+      <script>
+        // Hover-triggered write mutations must be blocked under default blockMutations: "probe-only"
+        document.getElementById("bad-hover-btn").addEventListener("mouseenter", () => {
+          fetch("/api/mutate", { method: "POST", body: JSON.stringify({ from: "hover" }) }).catch(() => {});
+        });
+      </script>
     </body></html>`;
 
     const report = await engine.verify({
@@ -1552,6 +1562,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       timeoutBudgetMs: 4000,
     });
     expect(report.partial).toBe(false);
+    expect(mutatePostCount).toBe(prevMutateCount);
 
     const hoverFails = report.violations.filter(
       (v) => v.code === "COMPUTED_CONTRAST_FAIL" && v.measured["interactionState"] === "hover"
