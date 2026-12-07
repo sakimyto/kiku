@@ -643,11 +643,123 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { settled: false, waitedMs: Math.round(performance.now() - startTs) };
   }
 
+  const complexMaskElements = new Map();
+  let complexMaskSaved = [];
+
+  function deepElementFromPoint(x, y) {
+    let curRoot = document;
+    let hit = null;
+    let hops = 0;
+    while (curRoot && typeof curRoot.elementFromPoint === "function" && hops++ < 16) {
+      const next = curRoot.elementFromPoint(x, y);
+      if (!next || next === hit) break;
+      hit = next;
+      curRoot = next.shadowRoot || null;
+    }
+    return hit;
+  }
+
+  function hasComplexTextEffect(el, st) {
+    if (st.textShadow && st.textShadow !== "none") return true;
+    const bgClip = (st.backgroundClip || st.webkitBackgroundClip || "").toLowerCase();
+    if (bgClip.includes("text")) return true;
+    if (parseFloat(st.webkitTextStrokeWidth || "0") > 0) return true;
+    let cur = el;
+    let hops = 0;
+    while (cur && cur.nodeType === 1 && hops++ < 64) {
+      const cst = cur === el ? st : getComputedStyle(cur);
+      if (cst.mixBlendMode && cst.mixBlendMode !== "normal") return true;
+      if (cst.filter && cst.filter !== "none") return true;
+      if (parseFloat(cst.opacity) < 0.99) return true;
+      cur = composedParentOf(cur);
+    }
+    return false;
+  }
+
+  function clipRectToVisibleViewport(el, r) {
+    let left = Math.max(0, r.left);
+    let top = Math.max(0, r.top);
+    let right = Math.min(window.innerWidth, r.right);
+    let bottom = Math.min(window.innerHeight, r.bottom);
+    let cur = composedParentOf(el);
+    let hops = 0;
+    while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && hops++ < 64) {
+      const cst = getComputedStyle(cur);
+      if (cst.overflowX !== "visible" || cst.overflowY !== "visible") {
+        const cr = cur.getBoundingClientRect();
+        if (cst.overflowX !== "visible") {
+          left = Math.max(left, cr.left);
+          right = Math.min(right, cr.right);
+        }
+        if (cst.overflowY !== "visible") {
+          top = Math.max(top, cr.top);
+          bottom = Math.min(bottom, cr.bottom);
+        }
+      }
+      cur = composedParentOf(cur);
+    }
+    const width = right - left;
+    const height = bottom - top;
+    if (width < 4 || height < 4) return null;
+    return { x: left, y: top, width, height };
+  }
+
+  function isRectUnobstructed(el, st, box) {
+    const pts = [
+      [box.x + box.width / 2, box.y + box.height / 2],
+      [box.x + Math.min(4, box.width / 4), box.y + box.height / 2],
+      [box.x + box.width - Math.min(4, box.width / 4), box.y + box.height / 2],
+    ];
+    for (const [px, py] of pts) {
+      const hit = deepElementFromPoint(px, py);
+      if (!hit) return false;
+      const ok = hit === el || composedContains(el, hit) || (st.pointerEvents === "none" && composedContains(hit, el));
+      if (!ok) return false;
+    }
+    return true;
+  }
+
+  function clearComplexTextMask() {
+    for (let i = complexMaskSaved.length - 1; i >= 0; i--) {
+      const rec = complexMaskSaved[i];
+      try {
+        for (const [prop, val, prio] of rec.props) {
+          if (val) rec.el.style.setProperty(prop, val, prio);
+          else rec.el.style.removeProperty(prop);
+        }
+      } catch {}
+    }
+    complexMaskSaved = [];
+  }
+
+  function setComplexTextMask(ids) {
+    clearComplexTextMask();
+    const propsToMask = ["-webkit-text-fill-color", "text-decoration-color", "caret-color"];
+    for (const id of ids) {
+      const el = complexMaskElements.get(id);
+      if (!el || !el.style) continue;
+      const saved = [];
+      for (const prop of propsToMask) {
+        saved.push([prop, el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
+        el.style.setProperty(prop, "transparent", "important");
+      }
+      complexMaskSaved.push({ el, props: saved });
+    }
+    return new Promise((r) => requestAnimationFrame(() => r(null)));
+  }
+
   function scanGeometry(opts) {
     const root = opts?.rootSelector ? document.querySelector(opts.rootSelector) : document.body;
     if (!root) {
-      return { findings: [], suppressedCount: 0, skippedComplexBackgroundCount: 0, antiHackCounts: { ignore: 0, allowOverflow: 0 } };
+      return { findings: [], suppressedCount: 0, skippedComplexBackgroundCount: 0, complexCandidates: [], antiHackCounts: { ignore: 0, allowOverflow: 0 } };
     }
+    const collectComplex = Boolean(opts?.collectComplexCandidates);
+    if (collectComplex) {
+      clearComplexTextMask();
+      complexMaskElements.clear();
+    }
+    const complexCandidates = [];
+    const MAX_COMPLEX_CANDIDATES = 24;
     const isMobile = Boolean(opts?.isMobile);
     const normalMin = opts?.normalTextMin ?? 4.5;
     const largeMin = opts?.largeTextMin ?? 3.0;
@@ -811,7 +923,37 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const fg = parseRgba(st.color);
           const bgRes = effectiveBackground(el);
           if (bgRes.complex) {
-            skippedComplexBackgroundCount++;
+            let queued = false;
+            const fillCss = st.webkitTextFillColor && st.webkitTextFillColor !== st.color ? st.webkitTextFillColor : st.color;
+            const pixelFg = parseRgba(fillCss) || fg;
+            if (collectComplex && pixelFg && pixelFg.a > 0 && complexCandidates.length < MAX_COMPLEX_CANDIDATES && !hasComplexTextEffect(el, st)) {
+              const visibleBoxes = [];
+              for (const tr of textRects) {
+                const clipped = clipRectToVisibleViewport(el, tr);
+                if (clipped && isRectUnobstructed(el, st, clipped)) {
+                  visibleBoxes.push(clipped);
+                }
+              }
+              if (visibleBoxes.length > 0) {
+                const fontSize = parseFloat(st.fontSize) || 16;
+                const fontWeight = parseInt(st.fontWeight, 10) || 400;
+                const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
+                const req = isLarge ? largeMin : normalMin;
+                const cid = "c-" + complexCandidates.length;
+                complexMaskElements.set(cid, el);
+                complexCandidates.push({
+                  id: cid,
+                  target: targetMeta(el),
+                  fg: pixelFg,
+                  colorCss: fillCss,
+                  fontSizePx: Math.round(fontSize),
+                  required: req,
+                  rects: visibleBoxes.slice(0, 6),
+                });
+                queued = true;
+              }
+            }
+            if (!queued) skippedComplexBackgroundCount++;
           } else if (fg && bgRes.color) {
             const fontSize = parseFloat(st.fontSize) || 16;
             const fontWeight = parseInt(st.fontWeight, 10) || 400;
@@ -1951,6 +2093,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       findings,
       suppressedCount,
       skippedComplexBackgroundCount,
+      complexCandidates,
       antiHackCounts: {
         ignore: document.querySelectorAll("[data-kiku-ignore]").length,
         allowOverflow: document.querySelectorAll("[data-allow-overflow]").length,
@@ -2175,12 +2318,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function inspectOpenPanel(triggerSelector, adapter, kind, isMobile, contrastOpts) {
     const trigger = queryComposedSelector(triggerSelector);
-    if (!trigger) return { open: false, findings: [], panelSelector: null, focusInsidePanel: false, focusableCount: 0 };
+    if (!trigger) return { open: false, findings: [], complexCandidates: [], skippedComplexBackgroundCount: 0, panelSelector: null, focusInsidePanel: false, focusableCount: 0 };
 
     const open = isWidgetOpen(trigger, adapter, kind);
     const { panel, positioner } = resolvePanelAndPositioner(trigger, adapter, kind);
     if (!open || !panel || !isVisible(panel)) {
-      return { open: false, findings: [], panelSelector: null, focusInsidePanel: false, focusableCount: 0 };
+      return { open: false, findings: [], complexCandidates: [], skippedComplexBackgroundCount: 0, panelSelector: null, focusInsidePanel: false, focusableCount: 0 };
     }
 
     const findings = [];
@@ -2351,6 +2494,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       isMobile,
       normalTextMin: contrastOpts?.normalTextMin,
       largeTextMin: contrastOpts?.largeTextMin,
+      collectComplexCandidates: true,
     });
     panel.removeAttribute("data-kiku-panel-scan");
     findings.push(...innerScan.findings);
@@ -2368,6 +2512,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return {
       open: true,
       findings,
+      complexCandidates: innerScan.complexCandidates,
+      skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
       panelSelector: buildSelector(panel),
       focusInsidePanel,
       focusableCount: visibleFocusables.length,
@@ -2376,9 +2522,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function scanPanelContrast(triggerSelector, adapter, kind, isMobile, contrastOpts) {
     const trigger = queryComposedSelector(triggerSelector);
-    if (!trigger) return { findings: [] };
+    if (!trigger) return { findings: [], complexCandidates: [], skippedComplexBackgroundCount: 0 };
     const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
-    if (!panel || !isVisible(panel)) return { findings: [] };
+    if (!panel || !isVisible(panel)) return { findings: [], complexCandidates: [], skippedComplexBackgroundCount: 0 };
     const panelIdAttr = "kiku-panel-" + Math.random().toString(36).slice(2, 8);
     panel.setAttribute("data-kiku-panel-scan", panelIdAttr);
     const innerScan = scanGeometry({
@@ -2387,9 +2533,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       normalTextMin: contrastOpts?.normalTextMin,
       largeTextMin: contrastOpts?.largeTextMin,
       contrastOnly: true,
+      collectComplexCandidates: true,
     });
     panel.removeAttribute("data-kiku-panel-scan");
-    return { findings: innerScan.findings };
+    return {
+      findings: innerScan.findings,
+      complexCandidates: innerScan.complexCandidates,
+      skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
+    };
   }
 
   function getMenuHighlightState(triggerSelector, adapter, kind) {
@@ -2743,6 +2894,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     hasNewLoad,
     waitForNewLoad,
     scanGeometry,
+    setComplexTextMask,
+    clearComplexTextMask,
     discoverWidgets,
     inspectOpenPanel,
     scanPanelContrast,

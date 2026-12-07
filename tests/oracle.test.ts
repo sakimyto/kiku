@@ -204,7 +204,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(report.violations).toEqual([]);
     expect(report.summary.passed).toBe(true);
     expect(report.summary.widgetsDiscovered).toBeGreaterThanOrEqual(3);
-    expect(report.summary.skippedComplexBackgroundCount).toBeGreaterThan(0);
+    // Clean dark gradient (.hero-gradient) is now verified via rendered-pixel sampling rather than skipped
+    expect(report.summary.skippedComplexBackgroundCount).toBe(0);
     expect(report.durationMs).toBeLessThan(2000);
     expect(graphqlPostCount).toBeGreaterThanOrEqual(2);
     expect(mutatePostCount).toBe(0);
@@ -1385,5 +1386,52 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(proposal.file).toBe("src/components/IconButton.tsx");
     expect(proposal.line).toBe(2);
     expect(proposal.unifiedDiff).toContain("aria-label=");
+  });
+
+  test("verifies rendered pixel contrast over gradients and backdrop-filter glassmorphism with zero false positives", async () => {
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Complex Background Pixel Contrast</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #f8fafc; color: #0f172a; }
+      .card { padding: 16px 20px; margin-bottom: 12px; border-radius: 10px; font-size: 16px; }
+      #bad-pastel { background: linear-gradient(135deg, #e0f2fe, #f0f9ff); color: #ffffff; }
+      #bad-split { background: linear-gradient(90deg, #0f172a 0%, #ffffff 100%); color: #ffffff; width: 420px; }
+      #glass-wrap { padding: 16px; background: #e2e8f0; border-radius: 10px; margin-bottom: 12px; }
+      #bad-glass { background: rgba(255, 255, 255, 0.72); backdrop-filter: blur(12px); color: #cbd5e1; padding: 12px 16px; }
+      #good-dark-grad { background: linear-gradient(135deg, #0f172a, #1e3a8a); color: #ffffff; }
+      #good-dark-glass-wrap { padding: 16px; background: #0f172a; border-radius: 10px; margin-bottom: 12px; }
+      #good-dark-glass { background: rgba(15, 23, 42, 0.8); backdrop-filter: blur(12px); color: #f8fafc; padding: 12px 16px; }
+      #shadow-protected { background: linear-gradient(135deg, #e0f2fe, #f0f9ff); color: #ffffff; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9); }
+      #noisy-photo { background: repeating-conic-gradient(#000000 0 25%, #ffffff 0 50%) 0 / 12px 12px; color: #ffffff; }
+      #grad-text { background: linear-gradient(90deg, #1d4ed8, #7c3aed); -webkit-background-clip: text; background-clip: text; color: transparent; font-weight: 700; }
+    </style></head><body>
+      <main>
+        <h1>Complex Pixel Contrast</h1>
+        <p id="bad-pastel" class="card">White copy on light pastel hero gradient</p>
+        <p id="bad-split" class="card">White copy fading across a smooth dark-to-white gradient banner</p>
+        <div id="glass-wrap"><p id="bad-glass">Faint gray copy inside light frosted glassmorphism</p></div>
+        <p id="good-dark-grad" class="card">Crisp white copy on dark hero gradient</p>
+        <div id="good-dark-glass-wrap"><p id="good-dark-glass">Crisp light copy inside dark frosted glass</p></div>
+        <p id="shadow-protected" class="card">Protected by strong text-shadow halo</p>
+        <p id="noisy-photo" class="card">Mixed high-frequency checkerboard backdrop</p>
+        <p id="grad-text" class="card">Intentional gradient text fill</p>
+      </main>
+    </body></html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=complex-pixel-contrast`,
+      viewports: ["1280x800"],
+      timeoutBudgetMs: 4000,
+    });
+    expect(report.partial).toBe(false);
+
+    const contrastFails = report.violations.filter((v) => v.code === "COMPUTED_CONTRAST_FAIL");
+    const failedSelectors = contrastFails.map((v) => v.target.selector).sort();
+    expect(failedSelectors).toEqual(["#bad-glass", "#bad-pastel", "#bad-split"]);
+    for (const v of contrastFails) {
+      expect(v.measured["backgroundKind"]).toBe("complex-pixel");
+      expect(Number(v.measured["ratio"])).toBeLessThan(4.5);
+    }
+    // Protected text-shadow, noisy checkerboard, and gradient text fill must never false-positive,
+    // and genuinely unresolvable ones are recorded in skippedComplexBackgroundCount.
+    expect(report.summary.skippedComplexBackgroundCount).toBeGreaterThanOrEqual(2);
   });
 });
