@@ -1045,4 +1045,177 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(obscuredGroup?.sharedTarget).toBe("#sticky-hdr");
     expect(obscuredGroup?.count).toBeGreaterThanOrEqual(2);
   });
+
+  test("detects dark-mode-only contrast bugs inside opened modals without false positives when dark surface is styled", async () => {
+    const darkModalContract = await parseContractBoundary({
+      designMdPath: join(FIXTURES, "DESIGN.md"),
+      themeCssPath: join(FIXTURES, "theme.css"),
+      contractPath: join(FIXTURES, "kiku.contract.ts"),
+    });
+
+    // 1. Broken: modal passes light mode (#09090b on #ffffff), but in dark mode text turns #f4f4f5 on unchanged #ffffff background
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Dark Modal Contrast</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #09090b; }
+      html.dark body { background: #09090b; color: #f4f4f5; }
+      button { min-height: 44px; min-width: 44px; padding: 10px 16px; background: #1d4ed8; color: #ffffff; border: none; }
+      button:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+      #dark-dlg { position: fixed; top: 80px; left: 80px; width: 320px; padding: 20px; background: #ffffff; color: #09090b; border: 1px solid #3f3f46; z-index: 50; }
+      html.dark #dark-dlg { color: #f4f4f5; }
+      [hidden] { display: none !important; }
+    </style></head><body>
+      <main>
+        <h1>Dark Modal Contrast</h1>
+        <button id="open-dark-dlg" type="button" aria-haspopup="dialog" aria-controls="dark-dlg" aria-expanded="false">Open Modal</button>
+        <div id="dark-dlg" role="dialog" aria-modal="true" aria-label="Dark Settings" hidden>
+          <p id="dark-dlg-copy">Invisible white text on white dialog in dark mode</p>
+          <button id="close-dark-dlg" type="button">Close</button>
+        </div>
+      </main>
+      <script>
+        const openBtn = document.getElementById("open-dark-dlg");
+        const dlg = document.getElementById("dark-dlg");
+        const closeBtn = document.getElementById("close-dark-dlg");
+        openBtn.addEventListener("click", () => { dlg.hidden = false; openBtn.setAttribute("aria-expanded", "true"); closeBtn.focus(); });
+        const close = () => { dlg.hidden = true; openBtn.setAttribute("aria-expanded", "false"); openBtn.focus(); };
+        closeBtn.addEventListener("click", close);
+        dlg.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") { e.stopPropagation(); close(); }
+          if (e.key === "Tab") { e.preventDefault(); closeBtn.focus(); }
+        });
+      </script>
+    </body></html>`;
+
+    const brokenReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=dark-modal-broken`,
+      viewports: ["1280x800"],
+      contract: darkModalContract,
+    });
+    const darkContrast = brokenReport.violations.filter(
+      (v) => v.code === "COMPUTED_CONTRAST_FAIL" && v.target.selector === "#dark-dlg-copy"
+    );
+    expect(darkContrast).toHaveLength(1);
+    expect(darkContrast[0]!.statePath).toContain("theme:dark");
+
+    // 2. Clean: styling dark modal background eliminates the dark-mode failure
+    dynamicPageHtml = dynamicPageHtml.replace(
+      "html.dark #dark-dlg { color: #f4f4f5; }",
+      "html.dark #dark-dlg { background: #18181b; color: #f4f4f5; }"
+    );
+    const cleanReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=dark-modal-clean`,
+      viewports: ["1280x800"],
+      contract: darkModalContract,
+    });
+    expect(cleanReport.violations.filter((v) => v.code === "COMPUTED_CONTRAST_FAIL")).toEqual([]);
+    expect(cleanReport.summary.errorCount).toBe(0);
+  });
+
+  test("detects backward Shift+Tab escape on asymmetric modal focus traps and mouse-only non-native triggers with zero false positives", async () => {
+    // 1. Broken: (a) <div role="button" tabindex="0"> opens on click only (ignores Enter & Space),
+    //            (b) modal wraps forward Tab only and leaks backward on Shift+Tab.
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Asymmetric Trap & Fake Button</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
+      #fake-open { display: inline-block; padding: 12px 18px; background: #1d4ed8; color: #ffffff; cursor: pointer; }
+      #fake-open:focus-visible, button:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+      button { min-height: 44px; min-width: 44px; padding: 10px 14px; }
+      #asym-dlg { position: fixed; top: 80px; left: 80px; width: 320px; padding: 20px; background: #ffffff; border: 2px solid #111111; z-index: 50; }
+      [hidden] { display: none !important; }
+    </style></head><body>
+      <main>
+        <h1>Asymmetric Trap</h1>
+        <button id="bg-btn" type="button">Background Action</button>
+        <div id="fake-open" role="button" tabindex="0" aria-haspopup="dialog" aria-controls="asym-dlg" aria-expanded="false">Open Dialog</div>
+        <div id="dead-div" role="button" tabindex="0" aria-haspopup="true">Dead Non-Opening Div</div>
+        <div id="asym-dlg" role="dialog" aria-modal="true" aria-label="Confirm" hidden>
+          <button id="first-in-dlg" type="button">First</button>
+          <button id="last-in-dlg" type="button">Close</button>
+        </div>
+      </main>
+      <script>
+        const opener = document.getElementById("fake-open");
+        const dlg = document.getElementById("asym-dlg");
+        const firstBtn = document.getElementById("first-in-dlg");
+        const lastBtn = document.getElementById("last-in-dlg");
+        const open = () => { dlg.hidden = false; opener.setAttribute("aria-expanded", "true"); firstBtn.focus(); };
+        const close = () => { dlg.hidden = true; opener.setAttribute("aria-expanded", "false"); opener.focus(); };
+        opener.addEventListener("click", open);
+        lastBtn.addEventListener("click", close);
+        dlg.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") { e.stopPropagation(); close(); return; }
+          // Bug: wraps forward Tab only; forgets backward Shift+Tab from firstBtn
+          if (e.key === "Tab" && !e.shiftKey && document.activeElement === lastBtn) {
+            e.preventDefault();
+            firstBtn.focus();
+          }
+        });
+      </script>
+    </body></html>`;
+
+    const brokenReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=asym-trap-fake-btn-broken`,
+      viewports: ["1280x800"],
+    });
+    const kbBroken = brokenReport.violations.filter((v) => v.code === "KEYBOARD_NAV_BROKEN");
+    expect(kbBroken).toHaveLength(1);
+    expect(kbBroken[0]!.target.selector).toBe("#fake-open");
+    expect(kbBroken[0]!.measured["key"]).toBe("Enter/Space");
+    // #dead-div never opens on click either, so it must NOT false-positive.
+    expect(kbBroken.some((v) => v.target.selector === "#dead-div")).toBe(false);
+
+    const trapEscapes = brokenReport.violations.filter((v) => v.code === "FOCUS_TRAP_ESCAPE");
+    expect(trapEscapes).toHaveLength(1);
+    expect(trapEscapes[0]!.measured["direction"]).toBe("backward");
+
+    // 2. Clean: add Enter/Space activation on #fake-open and backward Shift+Tab wrapping on #asym-dlg
+    dynamicPageHtml = dynamicPageHtml
+      .replace(
+        `opener.addEventListener("click", open);`,
+        `opener.addEventListener("click", open);
+        opener.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });`
+      )
+      .replace(
+        `if (e.key === "Tab" && !e.shiftKey && document.activeElement === lastBtn) {
+            e.preventDefault();
+            firstBtn.focus();
+          }`,
+        `if (e.key === "Tab") {
+            if (!e.shiftKey && document.activeElement === lastBtn) { e.preventDefault(); firstBtn.focus(); }
+            else if (e.shiftKey && document.activeElement === firstBtn) { e.preventDefault(); lastBtn.focus(); }
+          }`
+      );
+
+    const cleanReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=asym-trap-fake-btn-clean`,
+      viewports: ["1280x800"],
+    });
+    expect(cleanReport.violations.filter((v) => v.code === "KEYBOARD_NAV_BROKEN")).toEqual([]);
+    expect(cleanReport.violations.filter((v) => v.code === "FOCUS_TRAP_ESCAPE")).toEqual([]);
+    expect(cleanReport.summary.errorCount).toBe(0);
+  });
+
+  test("resolves inherited host background across open ShadowRoots for contrast without false positives", async () => {
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Shadow Contrast</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
+      #dark-host { display: block; padding: 20px; background: #0f172a; }
+    </style></head><body>
+      <main>
+        <h1>Shadow Host Background</h1>
+        <div id="dark-host"></div>
+      </main>
+      <script>
+        const sr = document.getElementById("dark-host").attachShadow({ mode: "open" });
+        sr.innerHTML = '<p id="ok-light" style="color:#f8fafc;margin:0 0 8px;">Crisp light text on inherited dark host</p>' +
+          '<p id="bad-dark" style="color:#1e293b;margin:0;">Unreadable dark text on inherited dark host</p>';
+      </script>
+    </body></html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=shadow-contrast`,
+      viewports: ["1280x800"],
+    });
+    const contrastFails = report.violations.filter((v) => v.code === "COMPUTED_CONTRAST_FAIL");
+    expect(contrastFails).toHaveLength(1);
+    expect(contrastFails[0]!.target.selector).toBe("#dark-host >>> #bad-dark");
+    expect(contrastFails[0]!.measured["effectiveBg"]).toBe("rgb(15, 23, 42)");
+  });
 });

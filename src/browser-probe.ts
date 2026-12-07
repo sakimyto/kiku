@@ -197,6 +197,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!el || !(el instanceof Element)) return "";
     const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : document;
     if (typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot) {
+      if (el.id) {
+        const idSel = "#" + CSS.escape(el.id);
+        const matches = rootNode.querySelectorAll(idSel);
+        if (matches.length === 1 && matches[0] === el) {
+          return buildSelector(rootNode.host) + " >>> " + idSel;
+        }
+      }
       const localParts = [];
       for (let cur = el; cur; cur = cur.parentElement) {
         const parent = cur.parentElement;
@@ -253,7 +260,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function effectiveBackground(el) {
     const layers = [];
     let cur = el;
-    while (cur && cur.nodeType === 1) {
+    let hops = 0;
+    while (cur && cur.nodeType === 1 && hops++ < 64) {
       const st = getComputedStyle(cur);
       if (
         (st.backgroundImage && st.backgroundImage !== "none") ||
@@ -266,7 +274,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         layers.push(bg);
         if (bg.a >= 0.999) break;
       }
-      cur = cur.parentElement;
+      let next = cur.assignedSlot || cur.parentElement;
+      if (!next && typeof cur.getRootNode === "function") {
+        const root = cur.getRootNode();
+        if (root && root.host && root.host !== cur) next = root.host;
+      }
+      cur = next;
     }
     let acc = { r: 255, g: 255, b: 255, a: 1 };
     for (let i = layers.length - 1; i >= 0; i--) {
@@ -494,7 +507,37 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       });
     }
 
-    const allEls = opts?.rootSelector ? [root, ...root.querySelectorAll("*")] : Array.from(root.querySelectorAll("*"));
+    const allEls = [];
+    {
+      const queue = [];
+      if (opts?.rootSelector && root && root.nodeType === 1) {
+        allEls.push(root);
+        if (root.shadowRoot) queue.push(root.shadowRoot);
+      }
+      queue.push(root);
+      while (queue.length > 0) {
+        const curRoot = queue.shift();
+        for (const node of curRoot.querySelectorAll("*")) {
+          allEls.push(node);
+          if (node.shadowRoot) queue.push(node.shadowRoot);
+        }
+      }
+    }
+    const hasIgnoreAncestor = (el) => {
+      if (el.closest?.("[data-kiku-ignore]")) return true;
+      let cur = el;
+      let hops = 0;
+      while (cur && cur.nodeType === 1 && hops++ < 64) {
+        if (cur.hasAttribute("data-kiku-ignore")) return true;
+        let next = cur.parentElement;
+        if (!next && typeof cur.getRootNode === "function") {
+          const r = cur.getRootNode();
+          if (r && r.host && r.host !== cur) next = r.host;
+        }
+        cur = next;
+      }
+      return false;
+    };
     const textBoxes = [];
     const interactiveSelectors = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="switch"]';
     const tapTargets = new Map();
@@ -531,7 +574,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const primaryCtas = [];
 
     for (const el of allEls) {
-      if (el.closest?.("[data-kiku-ignore]")) {
+      if (hasIgnoreAncestor(el)) {
         suppressedCount++;
         continue;
       }
@@ -1017,7 +1060,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const a = textBoxes[i];
           const b = textBoxes[j];
           if (a.el === b.el) continue;
-          if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+          if (composedContains(a.el, b.el) || composedContains(b.el, a.el)) continue;
           if (a.bucket !== b.bucket) continue;
           const area = rectIntersectionArea(a.rect, b.rect);
           if (area <= 4) continue;
@@ -1969,8 +2012,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       .slice(0, 30);
   }
 
-  function inspectOpenPanel(triggerSelector, adapter, kind, isMobile) {
-    const trigger = document.querySelector(triggerSelector);
+  function queryComposedSelector(sel) {
+    if (!sel) return null;
+    if (!sel.includes(" >>> ")) return document.querySelector(sel);
+    const parts = sel.split(" >>> ");
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i++) {
+      if (!root) return null;
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) root = el.shadowRoot;
+    }
+    return el;
+  }
+
+  function inspectOpenPanel(triggerSelector, adapter, kind, isMobile, contrastOpts) {
+    const trigger = queryComposedSelector(triggerSelector);
     if (!trigger) return { open: false, findings: [], panelSelector: null, focusInsidePanel: false, focusableCount: 0 };
 
     const open = isWidgetOpen(trigger, adapter, kind);
@@ -2139,24 +2197,53 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
 
-    // 5. Panel internal geometry & contrast
+    // 5. Panel internal geometry & contrast (preserving contract contrast thresholds when supplied)
     const panelIdAttr = "kiku-panel-" + Math.random().toString(36).slice(2, 8);
     panel.setAttribute("data-kiku-panel-scan", panelIdAttr);
-    const innerScan = scanGeometry({ rootSelector: '[data-kiku-panel-scan="' + panelIdAttr + '"]', isMobile });
+    const innerScan = scanGeometry({
+      rootSelector: '[data-kiku-panel-scan="' + panelIdAttr + '"]',
+      isMobile,
+      normalTextMin: contrastOpts?.normalTextMin,
+      largeTextMin: contrastOpts?.largeTextMin,
+    });
     panel.removeAttribute("data-kiku-panel-scan");
     findings.push(...innerScan.findings);
 
-    const active = document.activeElement;
-    const focusInsidePanel = Boolean(active && (panel === active || panel.contains(active)));
-    const focusables = panel.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+    const active = resolveDeepActiveElement() || document.activeElement;
+    const focusInsidePanel = Boolean(active && composedContains(panel, active));
+    const focusableSel = 'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const visibleFocusables = Array.from(panel.querySelectorAll(focusableSel)).filter((el) => isVisible(el));
+    if (panel.shadowRoot) {
+      for (const el of panel.shadowRoot.querySelectorAll(focusableSel)) {
+        if (isVisible(el)) visibleFocusables.push(el);
+      }
+    }
 
     return {
       open: true,
       findings,
       panelSelector: buildSelector(panel),
       focusInsidePanel,
-      focusableCount: focusables.length,
+      focusableCount: visibleFocusables.length,
     };
+  }
+
+  function scanPanelContrast(triggerSelector, adapter, kind, isMobile, contrastOpts) {
+    const trigger = queryComposedSelector(triggerSelector);
+    if (!trigger) return { findings: [] };
+    const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
+    if (!panel || !isVisible(panel)) return { findings: [] };
+    const panelIdAttr = "kiku-panel-" + Math.random().toString(36).slice(2, 8);
+    panel.setAttribute("data-kiku-panel-scan", panelIdAttr);
+    const innerScan = scanGeometry({
+      rootSelector: '[data-kiku-panel-scan="' + panelIdAttr + '"]',
+      isMobile,
+      normalTextMin: contrastOpts?.normalTextMin,
+      largeTextMin: contrastOpts?.largeTextMin,
+      contrastOnly: true,
+    });
+    panel.removeAttribute("data-kiku-panel-scan");
+    return { findings: innerScan.findings };
   }
 
   function getMenuHighlightState(triggerSelector, adapter, kind) {
@@ -2217,15 +2304,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function isFocusInside(panelSelector) {
-    const panel = document.querySelector(panelSelector);
-    const active = document.activeElement;
-    return Boolean(panel && active && (panel === active || panel.contains(active)));
+    const panel = queryComposedSelector(panelSelector);
+    const active = resolveDeepActiveElement() || document.activeElement;
+    return Boolean(panel && active && composedContains(panel, active));
   }
 
   function isFocusOnTrigger(triggerSelector) {
-    const trigger = document.querySelector(triggerSelector);
-    const active = document.activeElement;
-    return Boolean(trigger && active && (trigger === active || trigger.contains(active)));
+    const trigger = queryComposedSelector(triggerSelector);
+    const active = resolveDeepActiveElement() || document.activeElement;
+    return Boolean(trigger && active && composedContains(trigger, active));
   }
 
   function isStillOpen(triggerSelector, adapter, kind) {
@@ -2500,7 +2587,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function getReadableSelector(sel) {
-    const el = document.querySelector(sel);
+    const el = queryComposedSelector(sel);
     return el ? buildSelector(el) : sel;
   }
 
@@ -2512,6 +2599,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     scanGeometry,
     discoverWidgets,
     inspectOpenPanel,
+    scanPanelContrast,
     getMenuHighlightState,
     getTabSelectionState,
     getFallbackCloseSelector,

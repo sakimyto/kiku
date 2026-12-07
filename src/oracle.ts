@@ -589,6 +589,14 @@ function buildFixHints(
         ],
       };
     case "KEYBOARD_NAV_BROKEN":
+      if (measured?.key === "Enter/Space") {
+        return {
+          cause,
+          suggestedActions: [
+            "Replace non-native trigger with a native <button type=\"button\"> or handle Enter and Space in onKeyDown (calling preventDefault() on Space)",
+          ],
+        };
+      }
       return {
         cause,
         suggestedActions: [
@@ -1132,35 +1140,74 @@ export class KikuOracleEngine {
         }
       }
 
-      // Phase 0a: Alternate-theme initial contrast rescan (dark on light-default apps, light on dark-default apps)
-      if (isPrimary && !options.targetSelector && options.contract) {
-        const baseTheme: "light" | "dark" = options.contract.visual.defaultTheme ?? "light";
-        const altTheme: "light" | "dark" = baseTheme === "dark" ? "light" : "dark";
-        if (options.contract.visual.themes.includes(altTheme as ThemeId)) {
-          const strategy = options.contract.visual.themeSwitchStrategy;
-          let hadClassBefore = false;
-          let prevDataTheme: string | null = null;
+      const baseTheme: "light" | "dark" = options.contract?.visual.defaultTheme ?? "light";
+      const altTheme: "light" | "dark" = baseTheme === "dark" ? "light" : "dark";
+      const canScanAltTheme = Boolean(
+        isPrimary &&
+        options.contract &&
+        options.contract.visual.themes.includes(altTheme as ThemeId)
+      );
+      const contrastOpts = options.contract
+        ? {
+            normalTextMin: options.contract.visual.contrast.normalTextMin,
+            largeTextMin: options.contract.visual.contrast.largeTextMin,
+          }
+        : undefined;
+      const runInAlternateTheme = async <T>(fn: (theme: "light" | "dark") => Promise<T>): Promise<T | null> => {
+        if (!canScanAltTheme || !options.contract) return null;
+        const strategy = options.contract.visual.themeSwitchStrategy;
+        let hadAltClass = false;
+        let hadBaseClass = false;
+        let prevDataTheme: string | null = null;
+        if (strategy === "media") {
+          await page.emulateMedia({ colorScheme: altTheme });
+        } else {
+          const prev = await page.evaluate(
+            ({ strat, targetTheme, curBaseTheme }) => {
+              const root = document.documentElement;
+              if (strat === "data-theme") {
+                const old = root.getAttribute("data-theme");
+                root.setAttribute("data-theme", targetTheme);
+                return { hadAlt: false, hadBase: false, old };
+              }
+              const hadAlt = root.classList.contains(targetTheme);
+              const hadBase = curBaseTheme === "dark" && root.classList.contains(curBaseTheme);
+              if (hadBase) root.classList.remove(curBaseTheme);
+              root.classList.add(targetTheme);
+              return { hadAlt, hadBase, old: null };
+            },
+            { strat: strategy, targetTheme: altTheme, curBaseTheme: baseTheme }
+          );
+          hadAltClass = prev.hadAlt;
+          hadBaseClass = prev.hadBase;
+          prevDataTheme = prev.old;
+        }
+        try {
+          return await fn(altTheme);
+        } finally {
           if (strategy === "media") {
-            await page.emulateMedia({ colorScheme: altTheme });
+            await page.emulateMedia({ colorScheme: baseTheme }).catch(() => {});
           } else {
-            const prev = await page.evaluate(
-              ({ strat, targetTheme }) => {
+            await page.evaluate(
+              ({ strat, targetTheme, curBaseTheme, hadAltClass, hadBaseClass, prevDataTheme }) => {
                 const root = document.documentElement;
                 if (strat === "data-theme") {
-                  const old = root.getAttribute("data-theme");
-                  root.setAttribute("data-theme", targetTheme);
-                  return { hadClass: false, old };
+                  if (prevDataTheme === null) root.removeAttribute("data-theme");
+                  else root.setAttribute("data-theme", prevDataTheme);
+                } else {
+                  if (!hadAltClass) root.classList.remove(targetTheme);
+                  if (hadBaseClass) root.classList.add(curBaseTheme);
                 }
-                const had = root.classList.contains(targetTheme);
-                root.classList.add(targetTheme);
-                return { hadClass: had, old: null };
               },
-              { strat: strategy, targetTheme: altTheme }
-            );
-            hadClassBefore = prev.hadClass;
-            prevDataTheme = prev.old;
+              { strat: strategy, targetTheme: altTheme, curBaseTheme: baseTheme, hadAltClass, hadBaseClass, prevDataTheme }
+            ).catch(() => {});
           }
+        }
+      };
 
+      // Phase 0a: Alternate-theme initial contrast rescan (dark on light-default apps, light on dark-default apps)
+      if (!options.targetSelector && canScanAltTheme && contrastOpts) {
+        await runInAlternateTheme(async (theme) => {
           const altScan = await page.evaluate(
             ({ isMobile, normalTextMin, largeTextMin }) => {
               return window.__kikuProbe.scanGeometry({
@@ -1172,32 +1219,15 @@ export class KikuOracleEngine {
             },
             {
               isMobile,
-              normalTextMin: options.contract.visual.contrast.normalTextMin,
-              largeTextMin: options.contract.visual.contrast.largeTextMin,
+              normalTextMin: contrastOpts.normalTextMin,
+              largeTextMin: contrastOpts.largeTextMin,
             }
           );
 
           for (const f of altScan.findings as RawFinding[]) {
-            addFinding(f, vp.label, ["initial", `theme:${altTheme}`]);
+            addFinding(f, vp.label, ["initial", `theme:${theme}`]);
           }
-
-          if (strategy === "media") {
-            await page.emulateMedia({ colorScheme: baseTheme });
-          } else {
-            await page.evaluate(
-              ({ strat, targetTheme, hadClassBefore, prevDataTheme }) => {
-                const root = document.documentElement;
-                if (strat === "data-theme") {
-                  if (prevDataTheme === null) root.removeAttribute("data-theme");
-                  else root.setAttribute("data-theme", prevDataTheme);
-                } else if (!hadClassBefore) {
-                  root.classList.remove(targetTheme);
-                }
-              },
-              { strat: strategy, targetTheme: altTheme, hadClassBefore, prevDataTheme }
-            );
-          }
-        }
+        });
       }
 
       // Phase 0b: Focus-visible keyboard ring & WCAG 2.2 SC 2.4.11 Focus Not Obscured check (primary viewport only)
@@ -1482,7 +1512,89 @@ export class KikuOracleEngine {
         const hydrating = (load: PageLoadState | undefined) =>
           !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
         const before = overlay ? await triggerState() : undefined;
+        let openedViaKeyboard = false;
+        let nonNativeKeyboardFailed: { tag: string; role: string } | null = null;
+
+        // Verify keyboard activation (Enter / Space) on non-native focusable overlay triggers
+        // (e.g. <div role="button" tabindex="0">). Flagged ONLY if click() later opens the panel (0% FP).
+        if (overlay && isPrimary && !before?.disabled && remaining() > 0) {
+          const nonNative = await page.evaluate((sel) => {
+            const el = document.querySelector(sel);
+            if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return null;
+            const tag = el.tagName;
+            if (
+              tag === "BUTTON" ||
+              tag === "A" ||
+              tag === "SUMMARY" ||
+              tag === "INPUT" ||
+              tag === "SELECT" ||
+              tag === "TEXTAREA"
+            ) {
+              return null;
+            }
+            if (el.tabIndex < 0) return null;
+            const role = el.getAttribute("role");
+            const hasPopup =
+              el.hasAttribute("aria-haspopup") ||
+              el.hasAttribute("aria-controls") ||
+              el.hasAttribute("popovertarget");
+            if (role !== "button" && !hasPopup) return null;
+            el.focus();
+            if (document.activeElement !== el) return null;
+            return {
+              tag: tag.toLowerCase(),
+              role: role || tag.toLowerCase(),
+              scrollX: window.scrollX,
+              scrollY: window.scrollY,
+            };
+          }, w.triggerSelector);
+
+          if (nonNative) {
+            await page.keyboard.press("Enter");
+            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+            if (!(await onWidgetDocument())) return;
+            let openAfterKey = await page.evaluate(
+              ({ sel, adapter, kind }) => window.__kikuProbe.isStillOpen(sel, adapter, kind),
+              { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+            );
+            if (!openAfterKey) {
+              const refocused = await page.evaluate((sel) => {
+                const el = document.querySelector(sel);
+                if (!(el instanceof HTMLElement)) return false;
+                if (document.activeElement !== el) el.focus();
+                return document.activeElement === el;
+              }, w.triggerSelector);
+              if (refocused) {
+                await page.keyboard.press("Space");
+                await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+                if (!(await onWidgetDocument())) return;
+                openAfterKey = await page.evaluate(
+                  ({ sel, adapter, kind }) => window.__kikuProbe.isStillOpen(sel, adapter, kind),
+                  { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+                );
+                if (!openAfterKey) {
+                  // Restore scroll if unhandled Space scrolled the page
+                  await page.evaluate(
+                    ({ x, y }) => {
+                      if (window.scrollX !== x || window.scrollY !== y) {
+                        window.scrollTo({ left: x, top: y, behavior: "instant" });
+                      }
+                    },
+                    { x: nonNative.scrollX, y: nonNative.scrollY }
+                  );
+                }
+              }
+            }
+            if (openAfterKey) {
+              openedViaKeyboard = true;
+            } else {
+              nonNativeKeyboardFailed = { tag: nonNative.tag, role: nonNative.role };
+            }
+          }
+        }
+
         const click = async () => {
+          if (openedViaKeyboard) return;
           if (activeBrowser === "webkit" && overlay) {
             // macOS WebKit blurs native buttons/links on mousedown, hiding Escape focus restoration; activate via keyboard instead.
             const focusedTrigger = await page.evaluate(sel => {
@@ -1538,9 +1650,9 @@ export class KikuOracleEngine {
 
         // Inspect the clicked tab's panel before ArrowRight can select a different one.
         const inspection = (await page.evaluate(
-          ({ sel, adapter, kind, isMobile }) =>
-            window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile),
-          { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile }
+          ({ sel, adapter, kind, isMobile, contrastOpts }) =>
+            window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
+          { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
         )) as {
           open: boolean;
           findings: RawFinding[];
@@ -1552,6 +1664,48 @@ export class KikuOracleEngine {
         if (inspection.open) {
           for (const f of inspection.findings) {
             record(f, vp.label, statePath);
+          }
+
+          if (nonNativeKeyboardFailed) {
+            const readableTriggerSel = await page.evaluate(
+              (sel) => window.__kikuProbe.getReadableSelector(sel),
+              w.triggerSelector
+            );
+            record(
+              {
+                code: "KEYBOARD_NAV_BROKEN",
+                severity: "error",
+                target: {
+                  selector: readableTriggerSel,
+                  role: nonNativeKeyboardFailed.role,
+                  textPreview: w.textPreview,
+                  sourceHint: w.sourceHint,
+                  classes: [],
+                },
+                measured: {
+                  key: "Enter/Space",
+                  tag: nonNativeKeyboardFailed.tag,
+                  role: nonNativeKeyboardFailed.role,
+                },
+                cause: `Non-native <${nonNativeKeyboardFailed.tag} role="${nonNativeKeyboardFailed.role}"> trigger opens on mouse click but ignores Enter and Space keys`,
+              },
+              vp.label,
+              [...statePath, "Enter/Space"]
+            );
+          }
+
+          // Alternate-theme (e.g. dark mode) contrast scan inside opened panel (catches white-on-white dark modals/popovers)
+          if (canScanAltTheme && contrastOpts && performance.now() - probeStart < budgetMs) {
+            await runInAlternateTheme(async (theme) => {
+              const altPanelScan = await page.evaluate(
+                ({ sel, adapter, kind, isMobile, contrastOpts }) =>
+                  window.__kikuProbe.scanPanelContrast(sel, adapter, kind, isMobile, contrastOpts),
+                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
+              );
+              for (const f of altPanelScan.findings as RawFinding[]) {
+                record(f, vp.label, [...statePath, `theme:${theme}`]);
+              }
+            });
           }
         }
 
@@ -1667,15 +1821,39 @@ export class KikuOracleEngine {
             if (w.isModal) {
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               let escaped = false;
-              for (let t = 0; t < tabs; t++) {
-                await page.keyboard.press(tabKey);
-                const inside = await page.evaluate(
-                  (ps) => window.__kikuProbe.isFocusInside(ps),
-                  inspection.panelSelector
-                );
-                if (!inside) {
-                  escaped = true;
-                  break;
+              let escapeDirection: "forward" | "backward" = "forward";
+              let stepsTaken = 0;
+              if (inspection.focusInsidePanel && inspection.focusableCount >= 1) {
+                // Probe backward Shift+Tab first while focus starts near the first control so even large
+                // dialogs (> 6 focusables) verify backward wrap immediately without being masked by the forward cap.
+                const backTabs = Math.min(inspection.focusableCount + 1, 3);
+                for (let t = 0; t < backTabs; t++) {
+                  stepsTaken++;
+                  await page.keyboard.press(shiftTabKey);
+                  const inside = await page.evaluate(
+                    (ps) => window.__kikuProbe.isFocusInside(ps),
+                    inspection.panelSelector
+                  );
+                  if (!inside) {
+                    escaped = true;
+                    escapeDirection = "backward";
+                    break;
+                  }
+                }
+              }
+              if (!escaped) {
+                for (let t = 0; t < tabs; t++) {
+                  stepsTaken++;
+                  await page.keyboard.press(tabKey);
+                  const inside = await page.evaluate(
+                    (ps) => window.__kikuProbe.isFocusInside(ps),
+                    inspection.panelSelector
+                  );
+                  if (!inside) {
+                    escaped = true;
+                    escapeDirection = "forward";
+                    break;
+                  }
                 }
               }
               if (escaped) {
@@ -1690,11 +1868,14 @@ export class KikuOracleEngine {
                       sourceHint: w.sourceHint,
                       classes: [],
                     },
-                    measured: { tabPresses: tabs },
-                    cause: "Tab navigation escaped modal dialog focus trap",
+                    measured: { tabPresses: stepsTaken, direction: escapeDirection },
+                    cause:
+                      escapeDirection === "backward"
+                        ? "Shift+Tab navigation escaped modal dialog focus trap"
+                        : "Tab navigation escaped modal dialog focus trap",
                   },
                   vp.label,
-                  [...statePath, "Tab"]
+                  [...statePath, escapeDirection === "backward" ? "Shift+Tab" : "Tab"]
                 );
               }
             }
@@ -2597,13 +2778,23 @@ declare global {
         triggerSelector: string,
         adapter: string,
         kind: string,
-        isMobile: boolean
+        isMobile: boolean,
+        contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
       ) => {
         open: boolean;
         findings: RawFinding[];
         panelSelector: string | null;
         focusInsidePanel: boolean;
         focusableCount: number;
+      };
+      scanPanelContrast: (
+        triggerSelector: string,
+        adapter: string,
+        kind: string,
+        isMobile: boolean,
+        contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
+      ) => {
+        findings: RawFinding[];
       };
       getMenuHighlightState: (
         triggerSelector: string,
