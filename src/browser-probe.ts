@@ -1290,255 +1290,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
 
-      // 10. Accessible name integrity (WCAG 4.1.2 / 1.1.1)
-      const hasNonEmptyTextIgnoringMeta = (node) => {
-        for (const child of node.childNodes) {
-          if (child.nodeType === 3) {
-            if ((child.textContent || "").trim().length > 0) return true;
-            continue;
-          }
-          if (child.nodeType !== 1) continue;
-          if (child.matches("script, style, template, noscript")) continue;
-          if ((child.getAttribute("aria-label") || "").trim().length > 0) return true;
-          const tag = child.tagName.toLowerCase();
-          if (tag === "img") {
-            if ((child.getAttribute("alt") || "").trim().length > 0) return true;
-            continue;
-          }
-          if (tag === "svg") {
-            const svgTitle = child.querySelector(":scope > title");
-            if (svgTitle && (svgTitle.textContent || "").trim().length > 0) return true;
-            continue;
-          }
-          if (hasNonEmptyTextIgnoringMeta(child)) return true;
-        }
-        return false;
-      };
-      const resolveLabelledByState = (el) => {
-        const raw = (el.getAttribute("aria-labelledby") || "").trim();
-        if (!raw) return "none";
-        let resolvedAny = false;
-        for (const id of raw.split(/\\s+/)) {
-          const ref = document.getElementById(id);
-          if (!ref) continue;
-          resolvedAny = true;
-          if ((ref.getAttribute("aria-label") || "").trim().length > 0) return "named";
-          if (ref.tagName === "IMG" && (ref.getAttribute("alt") || "").trim().length > 0) return "named";
-          if (ref.tagName.toLowerCase() === "svg") {
-            const svgTitle = ref.querySelector(":scope > title");
-            if (svgTitle && (svgTitle.textContent || "").trim().length > 0) return "named";
-          }
-          if (hasNonEmptyTextIgnoringMeta(ref)) return "named";
-        }
-        return resolvedAny ? "empty-resolved" : "none";
-      };
-      const hasLabelledByName = (el) => resolveLabelledByState(el) === "named";
-      const hasSubtreeAccessibleName = (node, skipControl) => {
-        for (const child of node.childNodes) {
-          if (child.nodeType === 3) {
-            if ((child.textContent || "").trim().length > 0) return true;
-            continue;
-          }
-          if (child.nodeType !== 1) continue;
-          if (skipControl && (child === skipControl || child.matches("input, select, textarea, button"))) continue;
-          if (child.getAttribute("aria-hidden") === "true" || child.hasAttribute("hidden")) continue;
-          if (child.matches("script, style, template, noscript")) continue;
-          const cs = getComputedStyle(child);
-          if (cs.display === "none" || cs.visibility === "hidden") continue;
-          if ((child.getAttribute("aria-label") || "").trim().length > 0) return true;
-          if (hasLabelledByName(child)) return true;
-          const tag = child.tagName.toLowerCase();
-          if (tag === "img") {
-            if ((child.getAttribute("alt") || "").trim().length > 0) return true;
-            continue;
-          }
-          if (tag === "svg") {
-            const svgTitle = child.querySelector(":scope > title");
-            if (svgTitle && (svgTitle.textContent || "").trim().length > 0) return true;
-            const svgTexts = child.querySelectorAll("text");
-            for (const stNode of svgTexts) {
-              if ((stNode.textContent || "").trim().length > 0) return true;
-            }
-            continue;
-          }
-          if (hasSubtreeAccessibleName(child, skipControl)) return true;
-        }
-        return false;
-      };
-
-      const interactiveEls = root.querySelectorAll(
-        'button:not(:disabled), a[href], summary, [role="button"], [role="link"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="menuitem"]',
-      );
-      for (const el of interactiveEls) {
-        // Native form controls (e.g. <input type="button" role="button">) are checked in formControls below.
-        if (el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA") continue;
-        if (el.closest('[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
-        if (!isVisible(el)) continue;
-        const lby = resolveLabelledByState(el);
-        const named =
-          lby === "named"
-            ? true
-            : lby === "empty-resolved"
-              ? false
-              : Boolean((el.getAttribute("aria-label") || "").trim()) ||
-                Boolean((el.getAttribute("title") || "").trim()) ||
-                hasSubtreeAccessibleName(el, null);
-        if (!named) {
-          findings.push({
-            code: "MISSING_ACCESSIBLE_NAME",
-            severity: "error",
-            target: targetMeta(el),
-            measured: { reason: "unlabeled-control", tagName: el.tagName.toLowerCase() },
-            cause: "Interactive <" + el.tagName.toLowerCase() + "> has no accessible name (no visible text, aria-label, or aria-labelledby)",
-          });
-        }
-      }
-
-      const formControls = root.querySelectorAll(
-        'input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), [role="combobox"], [role="slider"], [role="spinbutton"], [role="textbox"]',
-      );
-      for (const el of formControls) {
-        if (el.tagName === "BUTTON" || el.tagName === "A" || el.tagName === "SUMMARY") continue;
-        if (el.closest('[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
-        if (!isVisible(el)) continue;
-        const lby = resolveLabelledByState(el);
-        let named = false;
-        if (lby === "named") {
-          named = true;
-        } else if (lby === "none") {
-          if (el.tagName === "INPUT") {
-            const t = (el.getAttribute("type") || "text").toLowerCase();
-            if (t === "submit" || t === "reset") continue;
-            if (t === "button" && (el.getAttribute("value") || "").trim().length > 0) continue;
-            if (t === "image" && (el.getAttribute("alt") || "").trim().length > 0) continue;
-          }
-          let hasAssociatedLabel = false;
-          if (el.labels && el.labels.length > 0) {
-            for (const lbl of el.labels) {
-              if (lbl.closest('[aria-hidden="true"], [hidden]')) continue;
-              if (!isAncestorChainVisible(lbl)) continue;
-              const lblLby = resolveLabelledByState(lbl);
-              const lblNamed =
-                lblLby === "named"
-                  ? true
-                  : lblLby === "empty-resolved"
-                    ? false
-                    : Boolean((lbl.getAttribute("aria-label") || "").trim()) ||
-                      hasSubtreeAccessibleName(lbl, el);
-              if (lblNamed) {
-                hasAssociatedLabel = true;
-                break;
-              }
-            }
-          }
-          named =
-            hasAssociatedLabel ||
-            Boolean((el.getAttribute("aria-label") || "").trim()) ||
-            Boolean((el.getAttribute("title") || "").trim());
-        }
-        if (!named) {
-          findings.push({
-            code: "MISSING_ACCESSIBLE_NAME",
-            severity: "error",
-            target: targetMeta(el),
-            measured: { reason: "unlabeled-input", tagName: el.tagName.toLowerCase() },
-            cause: "Form control <" + el.tagName.toLowerCase() + "> has no associated <label>, aria-label, or aria-labelledby",
-          });
-        }
-      }
-
-      for (const img of imgs) {
-        if (img.closest('[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
-        const explicitRole = (img.getAttribute("role") || "").trim().toLowerCase();
-        if (explicitRole === "presentation" || explicitRole === "none") continue;
-        if (!isAncestorChainVisible(img)) continue;
-        const lby = resolveLabelledByState(img);
-        if (lby === "empty-resolved") {
-          findings.push({
-            code: "MISSING_ACCESSIBLE_NAME",
-            severity: "error",
-            target: targetMeta(img),
-            measured: { reason: "missing-img-alt", tagName: "img" },
-            cause: "Visible <img> aria-labelledby resolves to an empty element",
-          });
-          continue;
-        }
-        if (img.hasAttribute("alt")) continue;
-        const named =
-          lby === "named" ||
-          Boolean((img.getAttribute("aria-label") || "").trim()) ||
-          Boolean((img.getAttribute("title") || "").trim());
-        if (!named) {
-          findings.push({
-            code: "MISSING_ACCESSIBLE_NAME",
-            severity: "error",
-            target: targetMeta(img),
-            measured: { reason: "missing-img-alt", tagName: "img" },
-            cause: "Visible <img> is missing an alt attribute (provide descriptive alt text or alt=\\"\\" for decorative images)",
-          });
-        }
-      }
-
-      // 11. ARIA & label ID reference integrity (dangling refs & duplicate referenced IDs)
-      const idCounts = new Map();
-      for (const node of document.querySelectorAll("[id]")) {
-        const nodeId = node.getAttribute("id");
-        if (nodeId) idCounts.set(nodeId, (idCounts.get(nodeId) || 0) + 1);
-      }
-      const checkIdRefs = (el, attr, raw, splitList) => {
-        if (raw == null || raw === "") return;
-        const ids = splitList ? raw.trim().split(/\\s+/).filter(Boolean) : [raw];
-        if (ids.length === 0) return;
-        for (const refId of ids) {
-          const count = idCounts.get(refId) || 0;
-          if (count === 0) {
-            findings.push({
-              code: "BROKEN_ARIA_REFERENCE",
-              severity: "error",
-              target: targetMeta(el),
-              measured: { reason: "dangling-reference", attribute: attr, referencedId: refId },
-              cause: attr + "=\\"" + refId + "\\" references an id that does not exist in the document",
-            });
-            return;
-          }
-          if (count > 1) {
-            findings.push({
-              code: "BROKEN_ARIA_REFERENCE",
-              severity: "error",
-              target: targetMeta(el),
-              measured: { reason: "duplicate-id", attribute: attr, referencedId: refId, matchCount: count },
-              cause: attr + "=\\"" + refId + "\\" matches " + count + " duplicate elements with the same id",
-            });
-            return;
-          }
-        }
-      };
-      const refEls = root.querySelectorAll("[aria-labelledby], [aria-describedby], [aria-activedescendant], [aria-controls], label[for]");
-      for (const el of refEls) {
-        if (el.closest('[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
-        if (!isAncestorChainVisible(el)) continue;
-        if (el.hasAttribute("aria-labelledby")) {
-          checkIdRefs(el, "aria-labelledby", el.getAttribute("aria-labelledby"), true);
-        }
-        if (el.hasAttribute("aria-describedby")) {
-          checkIdRefs(el, "aria-describedby", el.getAttribute("aria-describedby"), true);
-        }
-        if (el.hasAttribute("aria-activedescendant")) {
-          checkIdRefs(el, "aria-activedescendant", el.getAttribute("aria-activedescendant"), false);
-        }
-        if (
-          el.hasAttribute("aria-controls") &&
-          (el.getAttribute("aria-expanded") === "true" ||
-            (el.getAttribute("role") === "tab" && el.getAttribute("aria-selected") === "true"))
-        ) {
-          checkIdRefs(el, "aria-controls", el.getAttribute("aria-controls"), true);
-        }
-        if (el.tagName === "LABEL" && el.hasAttribute("for")) {
-          checkIdRefs(el, "for", el.getAttribute("for"), false);
-        }
-      }
-
-      // Composed-tree helpers for open Shadow DOM traversal (sections 12-14)
+      // Composed-tree helpers for open Shadow DOM traversal (sections 10-14)
       const composedParent = (node) =>
         node.assignedSlot || node.parentElement || (typeof ShadowRoot !== "undefined" && node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
       const hasComposedAncestor = (node, sel) => {
@@ -1598,6 +1350,313 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         return out;
       };
+      const idRootFor = (el) => {
+        const rn = typeof el.getRootNode === "function" ? el.getRootNode() : document;
+        return rn && typeof rn.getElementById === "function" ? rn : document;
+      };
+
+      // 10. Accessible name integrity (WCAG 4.1.2 / 1.1.1), including open Shadow DOM & slotted light DOM
+      const subtreeChildren = (node) => {
+        if (node.nodeType === 1 && node.tagName.toLowerCase() === "slot" && typeof node.assignedNodes === "function") {
+          const assigned = node.assignedNodes({ flatten: true });
+          if (assigned.length > 0) return assigned;
+        }
+        return node.childNodes;
+      };
+      const hasNonEmptyTextIgnoringMeta = (node) => {
+        for (const child of subtreeChildren(node)) {
+          if (child.nodeType === 3) {
+            if ((child.textContent || "").trim().length > 0) return true;
+            continue;
+          }
+          if (child.nodeType !== 1) continue;
+          if (child.matches("script, style, template, noscript")) continue;
+          if ((child.getAttribute("aria-label") || "").trim().length > 0) return true;
+          const tag = child.tagName.toLowerCase();
+          if (tag === "img") {
+            if ((child.getAttribute("alt") || "").trim().length > 0) return true;
+            continue;
+          }
+          if (tag === "svg") {
+            const svgTitle = child.querySelector(":scope > title");
+            if (
+              svgTitle &&
+              svgTitle.getAttribute("aria-hidden") !== "true" &&
+              !svgTitle.hasAttribute("hidden") &&
+              (svgTitle.textContent || "").trim().length > 0
+            ) {
+              return true;
+            }
+            continue;
+          }
+          if (hasNonEmptyTextIgnoringMeta(child)) return true;
+        }
+        return false;
+      };
+      const resolveLabelledByState = (el) => {
+        const raw = (el.getAttribute("aria-labelledby") || "").trim();
+        if (!raw) return "none";
+        const idRoot = idRootFor(el);
+        let resolvedAny = false;
+        for (const id of raw.split(/\\s+/)) {
+          const ref = idRoot.getElementById(id);
+          if (!ref) continue;
+          resolvedAny = true;
+          if ((ref.getAttribute("aria-label") || "").trim().length > 0) return "named";
+          if (ref.tagName === "IMG" && (ref.getAttribute("alt") || "").trim().length > 0) return "named";
+          if (ref.tagName.toLowerCase() === "svg") {
+            const svgTitle = ref.querySelector(":scope > title");
+            if (
+              svgTitle &&
+              svgTitle.getAttribute("aria-hidden") !== "true" &&
+              !svgTitle.hasAttribute("hidden") &&
+              (svgTitle.textContent || "").trim().length > 0
+            ) {
+              return "named";
+            }
+          }
+          if (hasNonEmptyTextIgnoringMeta(ref)) return "named";
+        }
+        return resolvedAny ? "empty-resolved" : "none";
+      };
+      const hasLabelledByName = (el) => resolveLabelledByState(el) === "named";
+      const hasSubtreeAccessibleName = (node, skipControl) => {
+        for (const child of subtreeChildren(node)) {
+          if (child.nodeType === 3) {
+            if ((child.textContent || "").trim().length > 0) return true;
+            continue;
+          }
+          if (child.nodeType !== 1) continue;
+          if (skipControl && (child === skipControl || child.matches("input, select, textarea, button"))) continue;
+          if (child.getAttribute("aria-hidden") === "true" || child.hasAttribute("hidden")) continue;
+          if (child.matches("script, style, template, noscript")) continue;
+          const cs = getComputedStyle(child);
+          if (
+            cs.display === "none" ||
+            cs.visibility === "hidden" ||
+            cs.visibility === "collapse" ||
+            cs.contentVisibility === "hidden"
+          ) {
+            continue;
+          }
+          if ((child.getAttribute("aria-label") || "").trim().length > 0) return true;
+          if (hasLabelledByName(child)) return true;
+          const tag = child.tagName.toLowerCase();
+          if (tag === "img") {
+            if ((child.getAttribute("alt") || "").trim().length > 0) return true;
+            continue;
+          }
+          if (tag === "svg") {
+            const svgTitle = child.querySelector(":scope > title");
+            if (
+              svgTitle &&
+              svgTitle.getAttribute("aria-hidden") !== "true" &&
+              !svgTitle.hasAttribute("hidden") &&
+              (svgTitle.textContent || "").trim().length > 0
+            ) {
+              return true;
+            }
+            const svgTexts = child.querySelectorAll("text");
+            for (const stNode of svgTexts) {
+              if (stNode.getAttribute("aria-hidden") === "true" || stNode.hasAttribute("hidden")) continue;
+              const stCs = getComputedStyle(stNode);
+              if (
+                stCs.display === "none" ||
+                stCs.visibility === "hidden" ||
+                stCs.visibility === "collapse"
+              ) {
+                continue;
+              }
+              if ((stNode.textContent || "").trim().length > 0) return true;
+            }
+            continue;
+          }
+          if (hasSubtreeAccessibleName(child, skipControl)) return true;
+        }
+        return false;
+      };
+
+      const interactiveEls = queryAllComposed(
+        'button:not(:disabled), a[href], summary, [role="button"], [role="link"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="menuitem"]',
+      );
+      for (const el of interactiveEls) {
+        // Native form controls (e.g. <input type="button" role="button">) are checked in formControls below.
+        if (el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA") continue;
+        if (hasComposedAncestor(el, '[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
+        if (!isComposedVisible(el) || !isVisible(el)) continue;
+        const lby = resolveLabelledByState(el);
+        const named =
+          lby === "named"
+            ? true
+            : lby === "empty-resolved"
+              ? false
+              : Boolean((el.getAttribute("aria-label") || "").trim()) ||
+                Boolean((el.getAttribute("title") || "").trim()) ||
+                hasSubtreeAccessibleName(el, null);
+        if (!named) {
+          findings.push({
+            code: "MISSING_ACCESSIBLE_NAME",
+            severity: "error",
+            target: targetMeta(el),
+            measured: { reason: "unlabeled-control", tagName: el.tagName.toLowerCase() },
+            cause: "Interactive <" + el.tagName.toLowerCase() + "> has no accessible name (no visible text, aria-label, or aria-labelledby)",
+          });
+        }
+      }
+
+      const formControls = queryAllComposed(
+        'input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), [role="combobox"], [role="slider"], [role="spinbutton"], [role="textbox"]',
+      );
+      for (const el of formControls) {
+        if (el.tagName === "BUTTON" || el.tagName === "A" || el.tagName === "SUMMARY") continue;
+        if (hasComposedAncestor(el, '[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
+        if (!isComposedVisible(el) || !isVisible(el)) continue;
+        const lby = resolveLabelledByState(el);
+        let named = false;
+        if (lby === "named") {
+          named = true;
+        } else if (lby === "none") {
+          if (el.tagName === "INPUT") {
+            const t = (el.getAttribute("type") || "text").toLowerCase();
+            if (t === "submit" || t === "reset") continue;
+            if (t === "button" && (el.getAttribute("value") || "").trim().length > 0) continue;
+            if (t === "image" && (el.getAttribute("alt") || "").trim().length > 0) continue;
+          }
+          let hasAssociatedLabel = false;
+          if (el.labels && el.labels.length > 0) {
+            for (const lbl of el.labels) {
+              if (hasComposedAncestor(lbl, '[aria-hidden="true"], [hidden]')) continue;
+              if (!isComposedVisible(lbl)) continue;
+              const lblLby = resolveLabelledByState(lbl);
+              const lblNamed =
+                lblLby === "named"
+                  ? true
+                  : lblLby === "empty-resolved"
+                    ? false
+                    : Boolean((lbl.getAttribute("aria-label") || "").trim()) ||
+                      hasSubtreeAccessibleName(lbl, el);
+              if (lblNamed) {
+                hasAssociatedLabel = true;
+                break;
+              }
+            }
+          }
+          named =
+            hasAssociatedLabel ||
+            Boolean((el.getAttribute("aria-label") || "").trim()) ||
+            Boolean((el.getAttribute("title") || "").trim());
+        }
+        if (!named) {
+          findings.push({
+            code: "MISSING_ACCESSIBLE_NAME",
+            severity: "error",
+            target: targetMeta(el),
+            measured: { reason: "unlabeled-input", tagName: el.tagName.toLowerCase() },
+            cause: "Form control <" + el.tagName.toLowerCase() + "> has no associated <label>, aria-label, or aria-labelledby",
+          });
+        }
+      }
+
+      for (const img of queryAllComposed("img")) {
+        if (hasComposedAncestor(img, '[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
+        const explicitRole = (img.getAttribute("role") || "").trim().toLowerCase();
+        if (explicitRole === "presentation" || explicitRole === "none") continue;
+        if (!isComposedVisible(img)) continue;
+        const lby = resolveLabelledByState(img);
+        if (lby === "empty-resolved") {
+          findings.push({
+            code: "MISSING_ACCESSIBLE_NAME",
+            severity: "error",
+            target: targetMeta(img),
+            measured: { reason: "missing-img-alt", tagName: "img" },
+            cause: "Visible <img> aria-labelledby resolves to an empty element",
+          });
+          continue;
+        }
+        if (img.hasAttribute("alt")) continue;
+        const named =
+          lby === "named" ||
+          Boolean((img.getAttribute("aria-label") || "").trim()) ||
+          Boolean((img.getAttribute("title") || "").trim());
+        if (!named) {
+          findings.push({
+            code: "MISSING_ACCESSIBLE_NAME",
+            severity: "error",
+            target: targetMeta(img),
+            measured: { reason: "missing-img-alt", tagName: "img" },
+            cause: "Visible <img> is missing an alt attribute (provide descriptive alt text or alt=\\"\\" for decorative images)",
+          });
+        }
+      }
+
+      // 11. ARIA & label ID reference integrity (per-DOM-root scoping across document & open ShadowRoots)
+      const rootIdCounts = new WeakMap();
+      const getRootIdCounts = (el) => {
+        const idRoot = idRootFor(el);
+        let counts = rootIdCounts.get(idRoot);
+        if (!counts) {
+          counts = new Map();
+          for (const node of idRoot.querySelectorAll("[id]")) {
+            const nodeId = node.getAttribute("id");
+            if (nodeId) counts.set(nodeId, (counts.get(nodeId) || 0) + 1);
+          }
+          rootIdCounts.set(idRoot, counts);
+        }
+        return counts;
+      };
+      const checkIdRefs = (el, attr, raw, splitList) => {
+        if (raw == null || raw === "") return;
+        const ids = splitList ? raw.trim().split(/\\s+/).filter(Boolean) : [raw];
+        if (ids.length === 0) return;
+        const counts = getRootIdCounts(el);
+        for (const refId of ids) {
+          const count = counts.get(refId) || 0;
+          if (count === 0) {
+            findings.push({
+              code: "BROKEN_ARIA_REFERENCE",
+              severity: "error",
+              target: targetMeta(el),
+              measured: { reason: "dangling-reference", attribute: attr, referencedId: refId },
+              cause: attr + "=\\"" + refId + "\\" references an id that does not exist in its DOM root",
+            });
+            return;
+          }
+          if (count > 1) {
+            findings.push({
+              code: "BROKEN_ARIA_REFERENCE",
+              severity: "error",
+              target: targetMeta(el),
+              measured: { reason: "duplicate-id", attribute: attr, referencedId: refId, matchCount: count },
+              cause: attr + "=\\"" + refId + "\\" matches " + count + " duplicate elements with the same id",
+            });
+            return;
+          }
+        }
+      };
+      const refEls = queryAllComposed("[aria-labelledby], [aria-describedby], [aria-activedescendant], [aria-controls], label[for]");
+      for (const el of refEls) {
+        if (hasComposedAncestor(el, '[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
+        if (!isComposedVisible(el)) continue;
+        if (el.hasAttribute("aria-labelledby")) {
+          checkIdRefs(el, "aria-labelledby", el.getAttribute("aria-labelledby"), true);
+        }
+        if (el.hasAttribute("aria-describedby")) {
+          checkIdRefs(el, "aria-describedby", el.getAttribute("aria-describedby"), true);
+        }
+        if (el.hasAttribute("aria-activedescendant")) {
+          checkIdRefs(el, "aria-activedescendant", el.getAttribute("aria-activedescendant"), false);
+        }
+        if (
+          el.hasAttribute("aria-controls") &&
+          (el.getAttribute("aria-expanded") === "true" ||
+            (el.getAttribute("role") === "tab" && el.getAttribute("aria-selected") === "true"))
+        ) {
+          checkIdRefs(el, "aria-controls", el.getAttribute("aria-controls"), true);
+        }
+        if (el.tagName === "LABEL" && el.hasAttribute("for")) {
+          checkIdRefs(el, "for", el.getAttribute("for"), false);
+        }
+      }
 
       // 12. Natural focus order: forbid positive tabindex (> 0) (WCAG 2.4.3)
       for (const el of queryAllComposed("[tabindex]")) {

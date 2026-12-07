@@ -362,6 +362,16 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       const repaired = await text.evaluate(el => ({ color: getComputedStyle(el).color, layer: getComputedStyle(el).zIndex }));
       expect(repaired.layer).not.toBe(start.layer);
       expect(repaired.color).not.toBe(start.color);
+      // Studio 4.2: aiFormA11y & mobileTapOverflow scenarios reach 0 live errors & Score 100/100 (A+) in 1 click
+      if (!prefix) {
+        for (const scenario of ["aiFormA11y", "mobileTapOverflow"] as const) {
+          await page.locator("#studio-scenario").selectOption(scenario);
+          await page.waitForFunction(() => Number(document.querySelector("#live-analysis")?.getAttribute("data-errors") || "0") > 0);
+          await click("fix");
+          await page.waitForFunction(() => document.querySelector("#live-analysis")?.getAttribute("data-errors") === "0");
+          expect(await page.locator("#studio-health").getAttribute("data-score")).toBe("100");
+        }
+      }
       await click("studio-tab-1");
       await page.locator("#hex").fill("#764322");
       expect(await page.locator("#palette-status").textContent()).toContain("AA ✓");
@@ -1003,4 +1013,44 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
   const badgeSvg = buildHealthBadgeSvg({ score: 100, grade: "A+", tone: "success" });
   expect(badgeSvg).toContain("kiku UI");
   expect(badgeSvg).toContain("100/100 A+");
+
+  // Studio 4.2 live autofixes: BROKEN_ARIA_REFERENCE, HORIZONTAL_OVERFLOW / VIEWPORT_CLIPPING, BROKEN_MEDIA (distortion only)
+  const fixedRef = autofixWithLiveViolations(
+    '<p id="valid-help">Help</p><input id="email" aria-describedby="valid-help missing-help" /><input id="note" aria-describedby="ghost" />',
+    [
+      { code: "BROKEN_ARIA_REFERENCE", selector: "#email", measured: "aria-describedby=missing-help" },
+      { code: "BROKEN_ARIA_REFERENCE", selector: "#note", measured: "aria-describedby=ghost" },
+    ],
+  );
+  expect(fixedRef.code).toBe('<p id="valid-help">Help</p><input id="email" aria-describedby="valid-help" /><input id="note" />');
+  const fixedOverflow = autofixWithLiveViolations(
+    samples.mobileTapOverflow,
+    [
+      { code: "TAP_TARGET_TOO_SMALL", selector: "#tiny-close", measured: "24x24" },
+      { code: "HORIZONTAL_OVERFLOW", selector: "div:nth-child(1) > div:nth-child(2)", measured: "0…900px" },
+    ],
+  );
+  expect(fixedOverflow.code).toContain('class="min-h-11 min-w-11"');
+  expect(fixedOverflow.code).toContain("max-width:100%;box-sizing:border-box");
+  const fixedDistort = autofixWithLiveViolations(
+    '<img id="hero" src="/a.png" class="w-full h-40 object-fill" alt="Hero" /><img id="broken" src="/404.png" class="w-full" alt="404" />',
+    [
+      { code: "BROKEN_MEDIA", selector: "#hero", measured: "1.90x distortion" },
+      { code: "BROKEN_MEDIA", selector: "#broken", measured: "naturalWidth = 0" },
+    ],
+  );
+  expect(fixedDistort.code).toContain('id="hero" src="/a.png" class="w-full h-40 object-cover"');
+  expect(fixedDistort.code).toContain('id="broken" src="/404.png" class="w-full"');
+  // Unscoped positional BROKEN_MEDIA with multiple images refuses to rewrite unrelated images; single image still repairs
+  const ambiguousMedia = autofixWithLiveViolations(
+    '<div><img src="/a.png" class="object-fill" alt="A" /><img src="/b.png" class="object-fill" alt="B" /></div>',
+    [{ code: "BROKEN_MEDIA", selector: "div > img:nth-child(1)", measured: "1.90x distortion" }],
+  );
+  expect(ambiguousMedia.liveFixesApplied).toBe(0);
+  expect(ambiguousMedia.code).toContain('src="/b.png" class="object-fill"');
+  const singleUnscopedMedia = autofixWithLiveViolations(
+    '<div><img src="/a.png" class="object-fill" alt="A" /></div>',
+    [{ code: "BROKEN_MEDIA", selector: "div > img:nth-child(1)", measured: "1.90x distortion" }],
+  );
+  expect(singleUnscopedMedia.code).toContain('src="/a.png" class="object-cover"');
 });

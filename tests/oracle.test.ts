@@ -695,6 +695,60 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(cleanReport.violations.filter((v) => v.code === "MISSING_ACCESSIBLE_NAME")).toEqual([]);
     expect(cleanReport.violations.filter((v) => v.code === "BROKEN_ARIA_REFERENCE")).toEqual([]);
     expect(cleanReport.violations.filter((v) => v.code === "ELEMENT_OVERLAP")).toEqual([]);
+
+    // Open Shadow DOM: per-root ID scoping + Shadow DOM accessible name & ARIA reference parity
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Shadow A11y Audit</title></head><body>
+      <main>
+        <h1>Shadow A11y</h1>
+        <span id="light-only">Outer Light Label</span>
+        <div id="card-a"></div>
+        <div id="card-b"></div>
+        <div id="slotted-ok">Save Slotted</div>
+        <div id="slotted-fallback"></div>
+        <div id="slotted-hidden"><span style="display:none">Hidden Slotted</span></div>
+        <button id="collapse-svg-btn" type="button" style="width:48px;height:48px"><svg width="16" height="16"><title aria-hidden="true">Hidden</title><text style="visibility:collapse">HiddenText</text></svg></button>
+      </main>
+      <script>
+        const a = document.getElementById("card-a").attachShadow({ mode: "open" });
+        a.innerHTML = \`
+          <span id="shared-title">Save Card A</span>
+          <button id="ok-a" type="button" aria-labelledby="shared-title" style="width:48px;height:48px"></button>
+          <button id="bad-cross" type="button" aria-labelledby="light-only" style="width:48px;height:48px"></button>
+        \`;
+        const b = document.getElementById("card-b").attachShadow({ mode: "open" });
+        b.innerHTML = \`
+          <span id="shared-title">Save Card B</span>
+          <button id="ok-b" type="button" aria-labelledby="shared-title" style="width:48px;height:48px"></button>
+          <span id="dup-in-b">One</span><span id="dup-in-b">Two</span>
+          <button id="bad-dup" type="button" aria-describedby="dup-in-b" style="width:48px;height:48px">Act</button>
+        \`;
+        document.getElementById("slotted-ok").attachShadow({ mode: "open" }).innerHTML =
+          '<button type="button" style="width:48px;height:48px"><slot></slot></button>';
+        document.getElementById("slotted-fallback").attachShadow({ mode: "open" }).innerHTML =
+          '<button type="button" style="width:48px;height:48px"><slot>Default Action</slot></button>';
+        document.getElementById("slotted-hidden").attachShadow({ mode: "open" }).innerHTML =
+          '<button type="button" style="width:48px;height:48px"><slot></slot></button>';
+      </script>
+    </body></html>`;
+
+    const shadowReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=shadow-dom-a11y`,
+      viewports: ["1280x800"],
+    });
+    const shadowMissing = shadowReport.violations.filter((v) => v.code === "MISSING_ACCESSIBLE_NAME");
+    const shadowRefs = shadowReport.violations.filter((v) => v.code === "BROKEN_ARIA_REFERENCE");
+    // Cross-shadow reference fails both accessible name and ARIA ref; hidden SVG title/collapsed text and hidden slotted text fail accessible name
+    expect(shadowMissing.some((v) => v.target.selector.includes("#card-a >>>"))).toBe(true);
+    expect(shadowMissing.some((v) => v.target.selector.includes("#collapse-svg-btn"))).toBe(true);
+    expect(shadowMissing.some((v) => v.target.selector.includes("#slotted-hidden >>>"))).toBe(true);
+    expect(shadowRefs.some((v) => v.target.selector.includes("#card-a >>>") && v.measured["reason"] === "dangling-reference")).toBe(true);
+    expect(shadowRefs.some((v) => v.target.selector.includes("#card-b >>>") && v.measured["reason"] === "duplicate-id")).toBe(true);
+    // Same-shadow aria-labelledby, slotted light-DOM text, slot fallback text, and matching IDs in separate shadow roots produce zero false positives
+    expect(shadowMissing.filter((v) => v.target.selector.includes("#card-a >>>"))).toHaveLength(1);
+    expect(shadowMissing.some((v) => v.target.selector.includes("#card-b >>>"))).toBe(false);
+    expect(shadowMissing.some((v) => v.target.selector.includes("#slotted-ok >>>"))).toBe(false);
+    expect(shadowMissing.some((v) => v.target.selector.includes("#slotted-fallback >>>"))).toBe(false);
+    expect(shadowRefs.filter((v) => v.target.selector.includes("#card-b >>>"))).toHaveLength(1);
   });
 
   test("detects POSITIVE_TABINDEX, NESTED_INTERACTIVE, and INVALID_ARIA_STATE with zero false positives", async () => {

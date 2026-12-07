@@ -11,14 +11,14 @@
 
 Keep your Tailwind classes and components. Use `kiku check` to catch source-level bugs and `kiku verify` to exercise the UI a browser actually renders. Add a design contract when you want project-specific rules for roles, tokens and interaction styles. No hand-written test cases are required for the built-in probes.
 
-[日本語](README.ja.md) · [Free Web Studio](https://kiku.sakimyto.com/studio/) · [13 AI Bugs & Setup](https://kiku.sakimyto.com/lab/) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
+[日本語](README.ja.md) · [Free Web Studio](https://kiku.sakimyto.com/studio/) · [20 AI Bugs & Setup](https://kiku.sakimyto.com/lab/) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
 
 ## Try it free in your browser (zero install)
 
 Everything runs locally in your browser with zero login and zero server requests:
 
 - **[Free Web Studio (`kiku.sakimyto.com/studio/`)](https://kiku.sakimyto.com/studio/)** — Paste HTML/JSX/Tailwind to check & 1-click autofix (with shareable URL hash & AI fix prompt), generate mathematically WCAG AA-verified Light/Dark palettes from a single brand color, convert CSS/DTCG/Figma tokens to `kiku.contract.ts`/Tailwind v4/DTCG/SwiftUI/Compose, or grab the **Live Page Auditor Bookmarklet** to highlight real DOM bugs on any page (including `localhost` and logged-in dashboards).
-- **[13 AI UI Bugs Lab & 60-Second Setup (`kiku.sakimyto.com/lab/`)](https://kiku.sakimyto.com/lab/)** — Toggle Broken ↔ Fixed across 13 real UI bugs AI models repeatedly ship, and generate tailored configs for Next.js / Vite / Astro / Vue / Svelte × Claude Code / Codex / Cursor / GitHub Actions.
+- **[20 AI UI Bugs Lab & 60-Second Setup (`kiku.sakimyto.com/lab/`)](https://kiku.sakimyto.com/lab/)** — Toggle Broken ↔ Fixed across 20 real UI bugs AI models repeatedly ship, and generate tailored configs for Next.js / Vite / Astro / Vue / Svelte × Claude Code / Codex / Cursor / GitHub Actions.
 
 ## Try it on an existing app
 
@@ -47,7 +47,7 @@ The oracle probes recognized UI states and measures outcomes such as keyboard fo
 
 ## Supported environments and CI
 
-The packed CLI runs on Node.js 20 or newer. CI tests the package on Ubuntu Linux with Node 20, 22 and 24, macOS with Node 20, and Windows with Node 22. Bun 1.4.5 runs the test suite on Ubuntu and native regression tests on macOS and Windows. Ubuntu also runs browser tests in Chromium, Firefox and WebKit.
+The packed CLI runs on Node.js 20 or newer. CI tests the packed tarball across 8 matrix legs (Ubuntu Linux Node 20/22/24, macOS Node 20/24, and Windows Node 20/22/24), runs Bun 1.4.5 native regression suites on Ubuntu, macOS (including macOS WebKit parity), and Windows, and verifies Chromium, Firefox, and WebKit on Ubuntu.
 
 ## Checking a real app
 
