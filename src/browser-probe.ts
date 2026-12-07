@@ -2206,6 +2206,43 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const idRoot = triggerRoot && typeof triggerRoot.getElementById === "function" ? triggerRoot : document;
     const getById = (id) => idRoot.getElementById(id) || (idRoot !== document ? document.getElementById(id) : null);
 
+    if (kind === "tooltip") {
+      const desc = trigger.getAttribute("interestfor") || trigger.getAttribute("aria-describedby") || "";
+      for (const tid of desc.trim().split(/\\s+/)) {
+        if (!tid) continue;
+        const tip = getById(tid);
+        if (tip && (tip.getAttribute("role") === "tooltip" || trigger.hasAttribute("interestfor"))) {
+          const positioner =
+            tip.closest('[data-slot="positioner"], [data-part="positioner"], [data-side], [data-radix-popper-content-wrapper]') ||
+            tip;
+          return { panel: tip, positioner };
+        }
+      }
+      const wrap = trigger.closest('.k-tooltip, [data-tooltip], [data-role="tooltip"]');
+      const localTip = wrap && wrap.querySelector('[role="tooltip"]');
+      if (localTip && localTip !== trigger) return { panel: localTip, positioner: localTip };
+      const nextSib = trigger.nextElementSibling;
+      if (nextSib && nextSib.getAttribute("role") === "tooltip") {
+        return { panel: nextSib, positioner: nextSib };
+      }
+      if (trigger.matches('[data-scope="tooltip"][data-part="trigger"], [data-slot="tooltip-trigger"]')) {
+        const portalTip =
+          (idRoot !== document && typeof idRoot.querySelector === "function"
+            ? idRoot.querySelector('[role="tooltip"]:not([hidden])')
+            : null) ||
+          document.querySelector(
+            '[role="tooltip"][data-state="delayed-open"], [role="tooltip"][data-state="instant-open"], [role="tooltip"][data-open]'
+          );
+        if (portalTip) {
+          const positioner =
+            portalTip.closest('[data-slot="positioner"], [data-part="positioner"], [data-side], [data-radix-popper-content-wrapper]') ||
+            portalTip;
+          return { panel: portalTip, positioner };
+        }
+      }
+      return { panel: null, positioner: null };
+    }
+
     const cmdFor = trigger.getAttribute("commandfor");
     if (cmdFor) {
       const panel = getById(cmdFor);
@@ -2216,14 +2253,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const panel = getById(popTarget);
       if (panel) return { panel, positioner: panel };
     }
-    const controls = trigger.getAttribute("aria-controls");
+    const controls = trigger.getAttribute("aria-controls") || trigger.getAttribute("aria-owns");
     if (controls) {
-      const panel = getById(controls);
-      if (panel) {
-        const positioner =
-          panel.closest('[data-slot="positioner"], [data-part="positioner"], [data-side], [data-radix-popper-content-wrapper]') ||
-          panel;
-        return { panel, positioner };
+      for (const cid of controls.trim().split(/\\s+/)) {
+        if (!cid) continue;
+        const panel = getById(cid);
+        if (panel) {
+          const positioner =
+            panel.closest('[data-slot="positioner"], [data-part="positioner"], [data-side], [data-radix-popper-content-wrapper]') ||
+            panel;
+          return { panel, positioner };
+        }
       }
     }
     const scope = trigger.closest("[data-role]");
@@ -2231,6 +2271,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const panel = scope.querySelector('[data-slot="panel"]');
       const positioner = scope.querySelector('[data-slot="positioner"]') || panel;
       if (panel) return { panel, positioner };
+    }
+    if (kind === "combobox") {
+      const localScope = trigger.closest("[data-reference-combobox], [data-reference-select], [data-scope]") || trigger.parentElement;
+      const localListbox = localScope && localScope.querySelector('[role="listbox"]');
+      if (localListbox) {
+        const positioner =
+          localListbox.closest('[data-slot="positioner"], [data-part="positioner"], [data-side], [data-radix-popper-content-wrapper]') ||
+          localListbox;
+        return { panel: localListbox, positioner };
+      }
+      const openListboxSel = '[role="listbox"]:not([hidden])[data-open], [role="listbox"]:not([hidden])[data-state="open"], [data-radix-popper-content-wrapper] [role="listbox"]';
+      const openListbox =
+        (idRoot !== document && typeof idRoot.querySelector === "function" ? idRoot.querySelector(openListboxSel) : null) ||
+        document.querySelector(openListboxSel);
+      if (openListbox) {
+        const positioner =
+          openListbox.closest('[data-slot="positioner"], [data-part="positioner"], [data-side], [data-radix-popper-content-wrapper]') ||
+          openListbox;
+        return { panel: openListbox, positioner };
+      }
     }
     if (kind === "dialog") {
       const dialogSel = 'dialog[open], [role="dialog"][data-open], [role="dialog"][data-state="open"]';
@@ -2260,6 +2320,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function isWidgetOpen(trigger, adapter, kind) {
+    if (kind === "tooltip") {
+      const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
+      return Boolean(panel && isVisible(panel) && isComposedVisible(panel));
+    }
     if (trigger.getAttribute("aria-expanded") === "true") return true;
     if (trigger.hasAttribute("data-popup-open")) return true;
     if (trigger.getAttribute("data-state") === "open") return true;
@@ -2353,32 +2417,46 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const kind =
         role === "dialog"
           ? "dialog"
-          : role === "menu" || role === "select"
-            ? "menu"
-            : role === "accordion"
-              ? "accordion"
-              : "popover";
+          : role === "combobox"
+            ? "combobox"
+            : role === "switch"
+              ? "switch"
+              : role === "menu" || role === "select"
+                ? "menu"
+                : role === "accordion"
+                  ? "accordion"
+                  : "popover";
       tryAdd(el, "contract", kind, kind === "dialog");
     }
 
     // 2. ark-zag
     for (const el of queryScope('[data-scope][data-part="trigger"]')) {
       const sc = el.getAttribute("data-scope") || "popover";
-      const kind = sc.includes("dialog") ? "dialog" : sc.includes("menu") ? "menu" : "popover";
+      const kind = sc.includes("dialog")
+        ? "dialog"
+        : sc.includes("combobox") || sc.includes("select")
+          ? "combobox"
+          : sc.includes("switch")
+            ? "switch"
+            : sc.includes("menu")
+              ? "menu"
+              : "popover";
       tryAdd(el, "ark-zag", kind, kind === "dialog");
     }
 
     // 3. base-ui
     for (const el of queryScope('[data-base-ui-trigger], [data-popup-open], [aria-haspopup][data-base-ui]')) {
       const hp = el.getAttribute("aria-haspopup");
-      const kind = hp === "dialog" ? "dialog" : hp === "menu" || hp === "listbox" ? "menu" : "popover";
+      const roleAttr = el.getAttribute("role");
+      const kind = hp === "dialog" ? "dialog" : roleAttr === "combobox" ? "combobox" : hp === "menu" || hp === "listbox" ? "menu" : "popover";
       tryAdd(el, "base-ui", kind, kind === "dialog");
     }
 
     // 4. radix
     for (const el of queryScope('[aria-haspopup][data-state]')) {
       const hp = el.getAttribute("aria-haspopup");
-      const kind = hp === "dialog" ? "dialog" : hp === "menu" || hp === "listbox" ? "menu" : "popover";
+      const roleAttr = el.getAttribute("role");
+      const kind = hp === "dialog" ? "dialog" : roleAttr === "combobox" ? "combobox" : hp === "menu" || hp === "listbox" ? "menu" : "popover";
       tryAdd(el, "radix", kind, kind === "dialog");
     }
 
@@ -2396,11 +2474,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
 
     // 6. aria-generic
-    for (const el of queryScope('[aria-haspopup], [aria-expanded][aria-controls], [role="tab"]')) {
+    for (const el of queryScope('[aria-haspopup], [aria-expanded][aria-controls], [role="tab"], [role="combobox"], [role="switch"]')) {
       const roleAttr = el.getAttribute("role");
       const hp = el.getAttribute("aria-haspopup");
       if (roleAttr === "tab") {
         tryAdd(el, "aria-generic", "tabs", false);
+      } else if (roleAttr === "switch") {
+        if (!el.matches(':disabled, [aria-disabled="true"], [aria-readonly="true"]')) {
+          tryAdd(el, "aria-generic", "switch", false);
+        }
+      } else if (roleAttr === "combobox") {
+        if (!el.matches(':disabled, [aria-disabled="true"], [readonly], [aria-readonly="true"]')) {
+          tryAdd(el, "aria-generic", "combobox", false);
+        }
       } else {
         const accScope = el.closest('[data-role="accordion"], [data-kiku-primitive="accordion"]');
         const kind = accScope
@@ -2612,26 +2698,44 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             [panelRect.right - inset, panelRect.bottom - inset],
           ];
 
-    for (const [px, py] of samplePoints) {
-      if (px < 0 || py < 0 || px > window.innerWidth || py > window.innerHeight) continue;
-      const topEl = deepElementFromPoint(px, py) || document.elementsFromPoint(px, py)[0];
-      if (!topEl) continue;
-      const insidePanel = panel === topEl || composedContains(panel, topEl) || composedContains(posEl, topEl);
-      const isToast = hasComposedAncestor(topEl, '[data-layer="toast"], [role="status"], [aria-live]');
-      if (!insidePanel && !isToast) {
-        findings.push({
-          code: "OVERLAY_OCCLUDED",
-          severity: "error",
-          target: targetMeta(panel),
-          measured: {
-            occludedBy: buildSelector(topEl),
-            pointX: Math.round(px),
-            pointY: Math.round(py),
-          },
-          cause: "Opened panel is occluded by " + buildSelector(topEl) + " (z-index / stacking layer inversion)",
+    const restorePe = [];
+    for (const peTarget of posEl && posEl !== panel ? [posEl, panel] : [panel]) {
+      if (peTarget instanceof HTMLElement && getComputedStyle(peTarget).pointerEvents === "none") {
+        const hadAttr = peTarget.hasAttribute("style");
+        const prevVal = peTarget.style.getPropertyValue("pointer-events");
+        const prevPrio = peTarget.style.getPropertyPriority("pointer-events");
+        peTarget.style.setProperty("pointer-events", "auto", "important");
+        restorePe.push(() => {
+          if (prevVal) peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
+          else if (!hadAttr) peTarget.removeAttribute("style");
+          else peTarget.style.removeProperty("pointer-events");
         });
-        break;
       }
+    }
+    try {
+      for (const [px, py] of samplePoints) {
+        if (px < 0 || py < 0 || px > window.innerWidth || py > window.innerHeight) continue;
+        const topEl = deepElementFromPoint(px, py) || document.elementsFromPoint(px, py)[0];
+        if (!topEl) continue;
+        const insidePanel = panel === topEl || composedContains(panel, topEl) || composedContains(posEl, topEl);
+        const isToast = hasComposedAncestor(topEl, '[data-layer="toast"], [role="status"], [aria-live]');
+        if (!insidePanel && !isToast) {
+          findings.push({
+            code: "OVERLAY_OCCLUDED",
+            severity: "error",
+            target: targetMeta(panel),
+            measured: {
+              occludedBy: buildSelector(topEl),
+              pointX: Math.round(px),
+              pointY: Math.round(py),
+            },
+            cause: "Opened panel is occluded by " + buildSelector(topEl) + " (z-index / stacking layer inversion)",
+          });
+          break;
+        }
+      }
+    } finally {
+      for (const fn of restorePe) fn();
     }
 
     // 5. Panel internal geometry & contrast (preserving contract contrast thresholds when supplied)
@@ -2696,8 +2800,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!trigger) return { panelFound: false, itemCount: 0, sig: "" };
     const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
     if (!panel) return { panelFound: false, itemCount: 0, sig: "" };
-    const items = panel.querySelectorAll('[role="menuitem"], [role="option"], [data-slot="item"]');
-    const itemsList = Array.from(items);
+    const rawItems = panel.querySelectorAll('[role="menuitem"], [role="option"], [data-slot="item"]');
+    const itemsList = Array.from(rawItems).filter((node) => !node.hidden && isVisible(node));
     const highlighted =
       panel.querySelector('[data-highlighted]') ||
       panel.querySelector('[data-active]') ||
@@ -2706,6 +2810,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const activeIdx = activeEl ? itemsList.indexOf(activeEl) : -1;
     const hiIdx = highlighted ? itemsList.indexOf(highlighted) : -1;
     const activeDesc =
+      trigger.getAttribute("aria-activedescendant") ||
       panel.getAttribute("aria-activedescendant") ||
       (activeEl ? activeEl.getAttribute("aria-activedescendant") : "") ||
       "";
@@ -2715,7 +2820,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       (highlighted ? buildSelector(highlighted) + "#" + hiIdx : "") +
       "|" +
       activeDesc;
-    return { panelFound: true, itemCount: items.length, sig };
+    return { panelFound: true, itemCount: itemsList.length, sig };
   }
 
   const tabGroups = new WeakMap();
@@ -3635,6 +3740,156 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
+  function getSwitchCheckedState(sel) {
+    const el = queryComposedSelector(sel);
+    if (!el || !el.isConnected) return null;
+    const disabled = Boolean(
+      el.matches(':disabled, [aria-disabled="true"], [aria-readonly="true"]') ||
+      hasComposedAncestor(el, ':disabled, [aria-disabled="true"], [inert]')
+    );
+    const checked =
+      el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "checkbox"
+        ? (el.checked ? "true" : "false")
+        : (el.getAttribute("aria-checked") || "false");
+    return { disabled, checked };
+  }
+
+  let tooltipTriggerEls = [];
+  function clearTooltipProbeState() {
+    for (const el of tooltipTriggerEls) {
+      try { el.removeAttribute("data-kiku-tt-id"); } catch {}
+    }
+    tooltipTriggerEls = [];
+  }
+
+  function computeTooltipDomSig(tip) {
+    if (!tip || !tip.isConnected) return "__unmounted__";
+    const parts = [];
+    let popOpen = false;
+    try { popOpen = tip.matches(":popover-open"); } catch {}
+    parts.push("pop:" + (popOpen ? "1" : "0"));
+    let cur = tip;
+    let hops = 0;
+    while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && hops++ < 5) {
+      parts.push(
+        cur.tagName +
+          "|h=" + (cur.hasAttribute("hidden") ? "1" : "0") +
+          "|c=" + (cur.getAttribute("class") || "") +
+          "|s=" + (cur.getAttribute("style") || "") +
+          "|ds=" + (cur.getAttribute("data-state") || "") +
+          "|do=" + (cur.hasAttribute("data-open") ? "1" : "0") +
+          "|ah=" + (cur.getAttribute("aria-hidden") || "")
+      );
+      cur = composedParentOf(cur);
+    }
+    return parts.join(";;");
+  }
+
+  function isTooltipDomMutated(triggerSelector, restDomSig) {
+    const trigger = queryComposedSelector(triggerSelector);
+    if (!trigger) return false;
+    const { panel: tip } = resolvePanelAndPositioner(trigger, "tooltip", "tooltip");
+    if (!tip || !isVisible(tip) || !isComposedVisible(tip)) return false;
+    return computeTooltipDomSig(tip) !== restDomSig;
+  }
+
+  function discoverTestableTooltips() {
+    clearTooltipProbeState();
+    const roots = collectShadowRoots(document, true);
+    const out = [];
+    const seenTips = new Set();
+    let idx = 0;
+    const trigSel =
+      'button:not(:disabled), a[href], input:not([type="hidden"]):not(:disabled), [role="button"], [tabindex]:not([tabindex="-1"]), [data-scope="tooltip"][data-part="trigger"], [data-slot="tooltip-trigger"]';
+
+    for (const r of roots) {
+      for (const el of r.querySelectorAll(trigSel)) {
+        if (out.length >= 5) break;
+        if (!isVisible(el) || !isComposedVisible(el)) continue;
+        if (hasComposedAncestor(el, '[data-kiku-ignore], [aria-hidden="true"], [inert]')) continue;
+        const { panel: tip } = resolvePanelAndPositioner(el, "tooltip", "tooltip");
+        const isExplicitPortalTrigger = el.matches(
+          '[data-scope="tooltip"][data-part="trigger"], [data-slot="tooltip-trigger"]'
+        );
+        if (!tip && !isExplicitPortalTrigger) continue;
+        if (tip && seenTips.has(tip)) continue;
+        // Skip tooltips that are permanently visible at rest
+        if (tip && isVisible(tip) && isComposedVisible(tip)) continue;
+        if (tip) seenTips.add(tip);
+        const tid = "tt-" + ++idx;
+        el.setAttribute("data-kiku-tt-id", tid);
+        tooltipTriggerEls.push(el);
+        const restDomSig = computeTooltipDomSig(tip);
+        out.push({
+          id: tid,
+          triggerSelector: '[data-kiku-tt-id="' + tid + '"]',
+          readableTrigger: buildSelector(el),
+          tooltipSelector: tip ? buildSelector(tip) : null,
+          sourceHint: el.getAttribute("data-kiku-src") || (tip ? extractSourceHint(tip) : null) || extractSourceHint(el),
+          restDomSig,
+        });
+      }
+      if (out.length >= 5) break;
+    }
+    return out;
+  }
+
+  function collectSameOriginLinks() {
+    const out = [];
+    const seen = new Set();
+    const origin = location.origin;
+    const skipExtRe = /\\.(?:pdf|zip|tar|gz|tgz|png|jpe?g|gif|webp|avif|svg|ico|css|m?js|map|json|xml|txt|md|csv|woff2?|ttf|mp4|webm|mp3)$/i;
+    const skipPathRe = /(?:^|\\\/)(?:logout|log-out|signout|sign-out|unsubscribe|delete-account)(?:\\\/|$|\\?)/i;
+    for (const r of collectShadowRoots(document, true)) {
+      for (const a of r.querySelectorAll("a[href]")) {
+        if (a.hasAttribute("download") || a.hasAttribute("data-destructive")) continue;
+        if (hasComposedAncestor(a, '[data-kiku-ignore], [inert]')) continue;
+        const raw = (a.getAttribute("href") || "").trim();
+        if (!raw || raw.startsWith("#") || /^(?:mailto:|tel:|javascript:|data:|blob:)/i.test(raw)) continue;
+        try {
+          const u = new URL(raw, location.href);
+          if (u.origin !== origin) continue;
+          if (skipExtRe.test(u.pathname) || skipPathRe.test(u.pathname)) continue;
+          const normPath = (u.pathname.replace(/\\\/index\\.html$/i, "/") || "/") + u.search;
+          if (!seen.has(normPath)) {
+            seen.add(normPath);
+            out.push(normPath);
+          }
+        } catch {}
+      }
+    }
+    return out;
+  }
+
+  function clearEvidenceHighlight() {
+    for (const box of document.querySelectorAll("[data-kiku-evidence-box]")) {
+      try { box.remove(); } catch {}
+    }
+  }
+
+  function mountEvidenceHighlight(selector) {
+    clearEvidenceHighlight();
+    if (!selector) return false;
+    const el = queryComposedSelector(selector);
+    if (!el || !el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    const box = document.createElement("div");
+    box.setAttribute("data-kiku-evidence-box", "true");
+    box.setAttribute("data-kiku-ignore", "true");
+    box.setAttribute("aria-hidden", "true");
+    const pad = 3;
+    box.style.cssText =
+      "position:fixed;pointer-events:none;z-index:2147483647;box-sizing:border-box;border-radius:6px;" +
+      "border:3px solid #ef4444;box-shadow:0 0 0 2px #ffffff,0 0 0 6px rgba(239,68,68,0.38);" +
+      "left:" + Math.max(0, Math.round(r.left - pad)) + "px;" +
+      "top:" + Math.max(0, Math.round(r.top - pad)) + "px;" +
+      "width:" + Math.min(window.innerWidth, Math.round(r.width + pad * 2)) + "px;" +
+      "height:" + Math.min(window.innerHeight, Math.round(r.height + pad * 2)) + "px;";
+    (document.body || document.documentElement).appendChild(box);
+    return true;
+  }
+
   function getReadableSelector(sel) {
     const el = queryComposedSelector(sel);
     return el ? buildSelector(el) : sel;
@@ -3675,6 +3930,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     armFormSubmitNavigationBlock,
     inspectSubmittedForm,
     clearFormProbeState,
+    getSwitchCheckedState,
+    discoverTestableTooltips,
+    isTooltipDomMutated,
+    clearTooltipProbeState,
+    collectSameOriginLinks,
+    mountEvidenceHighlight,
+    clearEvidenceHighlight,
   };
 })();
 `;

@@ -50,6 +50,7 @@ import { type KikuPresetName, scaffoldProject } from "./presets.ts";
 import { resolveProjectSources } from "./project-sources.ts";
 import { generateAuditReportHtml } from "./report-html.ts";
 import { generateContractJsonSchema, generateDtcgJsonSchema } from "./schema.ts";
+import { withManagedServer } from "./server-runner.ts";
 import { runStaticCheck } from "./static-check.ts";
 import { generateContractDts } from "./typegen.ts";
 import type { BrowserEngine, CompileBackend } from "./types.ts";
@@ -92,6 +93,18 @@ function verificationExitCode(passed: boolean, partial: boolean): number {
   return partial ? 3 : 0;
 }
 
+function parsePositiveIntFlag(args: readonly string[], flag: string, unitLabel = ""): number | undefined {
+  if (!valueFlagMatches(args, flag).length) return undefined;
+  const inlineArg = args.find((arg) => arg.startsWith(`${flag}=`));
+  const raw = inlineArg !== undefined ? inlineArg.slice(flag.length + 1) : getFlag(args, flag);
+  const trimmed = raw?.trim() ?? "";
+  const parsed = /^[1-9]\d*$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`${flag} requires a positive integer${unitLabel}`);
+  }
+  return parsed;
+}
+
 type FlagSpec = "boolean" | "value" | readonly string[];
 type CommandFlags = Readonly<Record<string, FlagSpec>>;
 const bool = "boolean";
@@ -101,6 +114,7 @@ const reportFlags = { manifest: value, "accept-baseline": bool, "report-html": v
 const liveFlags = {
   browser: ["chromium", "firefox", "webkit"], "allow-redirects": bool,
   viewports: value, "storage-state": value, budget: value, "timeout-budget-ms": value,
+  cmd: value, "server-timeout": value, crawl: bool, "max-routes": value, "screenshots-dir": value,
 } as const;
 const staticFlags = { ...contractFlags, "include-tests": bool, "strict-policy": bool } as const;
 const cssFlags = { scope: value, "typed-properties": bool, "tree-shake": bool } as const;
@@ -131,7 +145,7 @@ const commands: Readonly<Record<string, CommandFlags>> = {
   lift: { write: bool }, check: { ...staticFlags, ...reportFlags, fix: bool, "fix-dry-run": bool },
   verify: { ...reportFlags, ...liveFlags, target: value, mode: ["route", "component"],
     "block-mutations": ["probe-only", "always"], routes: value },
-  audit: { ...staticFlags, ...reportFlags, ...liveFlags, url: value },
+  audit: { ...staticFlags, ...reportFlags, ...liveFlags, url: value, routes: value },
   lsp: contractFlags, mcp: {},
 };
 
@@ -163,7 +177,12 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
       if (next !== undefined && !next.startsWith("-")) raw = args[++i];
     }
     if (!raw?.trim()) {
-      if (name === "budget" || name === "timeout-budget-ms") throw new Error(`${flag} requires a positive integer in milliseconds`);
+      if (name === "budget" || name === "timeout-budget-ms" || name === "server-timeout") {
+        throw new Error(`${flag} requires a positive integer in milliseconds`);
+      }
+      if (name === "max-routes") {
+        throw new Error(`${flag} requires a positive integer`);
+      }
       throw new Error(`${flag} requires a value`);
     }
     if (Array.isArray(spec) && !spec.includes(raw)) {
@@ -253,8 +272,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku init [dir] [--preset minimal|editorial|industrial]  Scaffold a project contract",
         "  kiku add <id...> [--format html|react|vue] [--out dir] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif]  Check source",
-        "  kiku verify <url> [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--report-html path]  Probe live UI states",
-        "  kiku audit [target] --url <url> [--include-tests] [--browser chromium|firefox|webkit] [--allow-redirects] [--format json|pretty|sarif] [--report-html path]  Run static and live checks together",
+        "  kiku verify <url> [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path]  Probe live UI states",
+        "  kiku audit [target] --url <url> [--cmd \"npm run dev\"] [--crawl] [--include-tests] [--browser chromium|firefox|webkit] [--allow-redirects] [--format json|pretty|sarif] [--screenshots-dir dir] [--report-html path]  Run static and live checks together",
         "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties] [--audit] [--strict]  Emit contract CSS or audit native candidates",
         "    compile --backend kiku-native --compare-css baseline.css (--compare-url url | --compare-html file) [--viewports 375x812,1280x800] [--browser chromium|firefox|webkit] [--allow-redirects] [--compare-report-html path]",
         "  kiku typegen [target] [--out path] [--no-jsx]  Generate TypeScript declarations",
@@ -997,18 +1016,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
     if (cmd === "verify") {
       const browser = getBrowserFlag(rest);
-      let timeoutBudgetMs: number | undefined;
-      for (const flag of ["--budget", "--timeout-budget-ms"]) {
-        if (!valueFlagMatches(rest, flag).length) continue;
-        const inlineArg = rest.find(arg => arg.startsWith(`${flag}=`));
-        const raw = inlineArg !== undefined ? inlineArg.slice(flag.length + 1) : getFlag(rest, flag);
-        const trimmed = raw?.trim() ?? "";
-        const value = /^[1-9]\d*$/.test(trimmed) ? Number(trimmed) : Number.NaN;
-        if (!Number.isSafeInteger(value) || value <= 0) {
-          throw new Error(`${flag} requires a positive integer in milliseconds`);
-        }
-        timeoutBudgetMs ??= value;
-      }
+      const timeoutBudgetMs =
+        parsePositiveIntFlag(rest, "--budget", " in milliseconds") ??
+        parsePositiveIntFlag(rest, "--timeout-budget-ms", " in milliseconds");
+      const serverTimeoutMs = parsePositiveIntFlag(rest, "--server-timeout", " in milliseconds");
+      const maxRoutes = parsePositiveIntFlag(rest, "--max-routes", "");
       const url = positionals[0];
       if (!url) {
         console.error("Missing required <url> argument");
@@ -1023,70 +1035,107 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         getFlag(rest, "--block-mutations") === "always" ? "always" : "probe-only";
       const acceptBaseline = hasFlag(rest, "--accept-baseline");
       const routesArg = getFlag(rest, "--routes");
+      const crawlMode = hasFlag(rest, "--crawl");
+      const cmdArg = getFlag(rest, "--cmd");
+      const screenshotsDir = getFlag(rest, "--screenshots-dir");
       const reportHtmlPath = getFlag(rest, "--report-html");
+      const captureScreenshots = Boolean(reportHtmlPath || screenshotsDir);
       const format = parseOutputFormat(rest);
 
-      const { KikuOracleEngine } = await import("./oracle.ts");
-      const engine = new KikuOracleEngine({ browser });
-      try {
-        if (routesArg !== undefined) {
-          const routes = parseList(routesArg);
-          const report = await engine.verifyRoutes(url, routes, {
-            viewports: viewportsArg ? parseList(viewportsArg) : undefined,
-            manifestPath,
-            storageStatePath,
-            targetSelector,
-            mode,
-            blockMutations,
-            acceptBaseline,
-            allowRedirects: hasFlag(rest, "--allow-redirects"),
-            timeoutBudgetMs,
-          });
-          if (reportHtmlPath) {
-            const resolvedReport = resolve(reportHtmlPath);
-            const rendered = generateAuditReportHtml({ multiRouteReport: report });
-            mkdirSync(dirname(resolvedReport), { recursive: true });
-            writeFileSync(resolvedReport, rendered.html);
-          }
-          if (format === "pretty") {
-            console.log(formatMultiRoutePretty(report));
-          } else if (format === "sarif") {
-            console.log(formatMultiRouteSarif(report));
-          } else {
-            console.log(JSON.stringify(report, null, 2));
-          }
-          return verificationExitCode(report.summary.passed, report.partial);
-        }
+      return await withManagedServer(
+        { url, command: cmdArg, cwd, timeoutMs: serverTimeoutMs },
+        async () => {
+          const { KikuOracleEngine } = await import("./oracle.ts");
+          const engine = new KikuOracleEngine({ browser });
+          try {
+            if (crawlMode || routesArg !== undefined) {
+              const report = crawlMode
+                ? await engine.crawlAndVerify(url, {
+                    maxRoutes,
+                    seedRoutes: routesArg !== undefined ? parseList(routesArg) : undefined,
+                    viewports: viewportsArg ? parseList(viewportsArg) : undefined,
+                    manifestPath,
+                    storageStatePath,
+                    targetSelector,
+                    mode,
+                    blockMutations,
+                    acceptBaseline,
+                    allowRedirects: hasFlag(rest, "--allow-redirects"),
+                    timeoutBudgetMs,
+                    captureScreenshots,
+                    screenshotsDir,
+                  })
+                : await engine.verifyRoutes(url, parseList(routesArg!), {
+                    viewports: viewportsArg ? parseList(viewportsArg) : undefined,
+                    manifestPath,
+                    storageStatePath,
+                    targetSelector,
+                    mode,
+                    blockMutations,
+                    acceptBaseline,
+                    allowRedirects: hasFlag(rest, "--allow-redirects"),
+                    timeoutBudgetMs,
+                    captureScreenshots,
+                    screenshotsDir,
+                  });
+              if (reportHtmlPath) {
+                const resolvedReport = resolve(reportHtmlPath);
+                const allIds = report.routes.flatMap((r) => r.report.violations.map((v) => v.id));
+                const rendered = generateAuditReportHtml({
+                  multiRouteReport: report,
+                  screenshotsByViolationId: engine.getViolationScreenshots(allIds),
+                });
+                mkdirSync(dirname(resolvedReport), { recursive: true });
+                writeFileSync(resolvedReport, rendered.html);
+              }
+              if (format === "pretty") {
+                console.log(formatMultiRoutePretty(report));
+              } else if (format === "sarif") {
+                console.log(formatMultiRouteSarif(report));
+              } else {
+                console.log(JSON.stringify(report, null, 2));
+              }
+              return verificationExitCode(report.summary.passed, report.partial);
+            }
 
-        const report = await engine.verify({
-          url,
-          viewports: viewportsArg ? parseList(viewportsArg) : undefined,
-          manifestPath,
-          storageStatePath,
-          targetSelector,
-          mode,
-          blockMutations,
-          acceptBaseline,
-          allowRedirects: hasFlag(rest, "--allow-redirects"),
-          timeoutBudgetMs,
-        });
-        if (reportHtmlPath) {
-          const resolvedReport = resolve(reportHtmlPath);
-          const rendered = generateAuditReportHtml({ runtimeReport: report });
-          mkdirSync(dirname(resolvedReport), { recursive: true });
-          writeFileSync(resolvedReport, rendered.html);
+            const report = await engine.verify({
+              url,
+              viewports: viewportsArg ? parseList(viewportsArg) : undefined,
+              manifestPath,
+              storageStatePath,
+              targetSelector,
+              mode,
+              blockMutations,
+              acceptBaseline,
+              allowRedirects: hasFlag(rest, "--allow-redirects"),
+              timeoutBudgetMs,
+              captureScreenshots,
+              screenshotsDir,
+            });
+            if (reportHtmlPath) {
+              const resolvedReport = resolve(reportHtmlPath);
+              const rendered = generateAuditReportHtml({
+                runtimeReport: report,
+                screenshotsByViolationId: engine.getViolationScreenshots(
+                  report.violations.map((v) => v.id)
+                ),
+              });
+              mkdirSync(dirname(resolvedReport), { recursive: true });
+              writeFileSync(resolvedReport, rendered.html);
+            }
+            if (format === "pretty") {
+              console.log(formatOraclePretty(report));
+            } else if (format === "sarif") {
+              console.log(formatOracleSarif(report));
+            } else {
+              console.log(JSON.stringify(report, null, 2));
+            }
+            return verificationExitCode(report.summary.passed, report.partial);
+          } finally {
+            await engine.close();
+          }
         }
-        if (format === "pretty") {
-          console.log(formatOraclePretty(report));
-        } else if (format === "sarif") {
-          console.log(formatOracleSarif(report));
-        } else {
-          console.log(JSON.stringify(report, null, 2));
-        }
-        return verificationExitCode(report.summary.passed, report.partial);
-      } finally {
-        await engine.close();
-      }
+      );
     }
 
     if (cmd === "audit") {
@@ -1096,11 +1145,22 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         console.error("Missing required --url <url> flag for audit");
         return 2;
       }
+      const timeoutBudgetMs =
+        parsePositiveIntFlag(rest, "--budget", " in milliseconds") ??
+        parsePositiveIntFlag(rest, "--timeout-budget-ms", " in milliseconds");
+      const serverTimeoutMs = parsePositiveIntFlag(rest, "--server-timeout", " in milliseconds");
+      const maxRoutes = parsePositiveIntFlag(rest, "--max-routes", "");
+      const browser = getBrowserFlag(rest);
       const manifestPath = getFlag(rest, "--manifest") ?? join(cwd, ".kiku", "manifest.json");
       const viewportsArg = getFlag(rest, "--viewports");
       const storageStatePath = getFlag(rest, "--storage-state");
       const acceptBaseline = hasFlag(rest, "--accept-baseline");
+      const routesArg = getFlag(rest, "--routes");
+      const crawlMode = hasFlag(rest, "--crawl");
+      const cmdArg = getFlag(rest, "--cmd");
+      const screenshotsDir = getFlag(rest, "--screenshots-dir");
       const reportHtmlPath = getFlag(rest, "--report-html");
+      const captureScreenshots = Boolean(reportHtmlPath || screenshotsDir);
 
       const contractPath = findContractFile(rest, cwd);
       const contract = await loadContractFromFlags(rest, cwd, contractPath, target);
@@ -1114,57 +1174,118 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         enforcePolicy: contractPath !== undefined || hasFlag(rest, "--strict-policy"),
       });
 
-      let timeoutBudgetMs: number | undefined;
-      for (const flag of ["--budget", "--timeout-budget-ms"]) {
-        if (!valueFlagMatches(rest, flag).length) continue;
-        const inlineArg = rest.find(arg => arg.startsWith(`${flag}=`));
-        const raw = inlineArg !== undefined ? inlineArg.slice(flag.length + 1) : getFlag(rest, flag);
-        const trimmed = raw?.trim() ?? "";
-        const value = /^[1-9]\d*$/.test(trimmed) ? Number(trimmed) : Number.NaN;
-        if (!Number.isSafeInteger(value) || value <= 0) {
-          throw new Error(`${flag} requires a positive integer in milliseconds`);
-        }
-        timeoutBudgetMs ??= value;
-      }
+      return await withManagedServer(
+        { url, command: cmdArg, cwd, timeoutMs: serverTimeoutMs },
+        async () => {
+          const { KikuOracleEngine } = await import("./oracle.ts");
+          const engine = new KikuOracleEngine({ browser });
+          try {
+            if (crawlMode || routesArg !== undefined) {
+              const multiRouteReport = crawlMode
+                ? await engine.crawlAndVerify(url, {
+                    maxRoutes,
+                    seedRoutes: routesArg !== undefined ? parseList(routesArg) : undefined,
+                    viewports: viewportsArg ? parseList(viewportsArg) : undefined,
+                    manifestPath,
+                    contract,
+                    storageStatePath,
+                    acceptBaseline,
+                    allowRedirects: hasFlag(rest, "--allow-redirects"),
+                    timeoutBudgetMs,
+                    captureScreenshots,
+                    screenshotsDir,
+                  })
+                : await engine.verifyRoutes(url, parseList(routesArg!), {
+                    viewports: viewportsArg ? parseList(viewportsArg) : undefined,
+                    manifestPath,
+                    contract,
+                    storageStatePath,
+                    acceptBaseline,
+                    allowRedirects: hasFlag(rest, "--allow-redirects"),
+                    timeoutBudgetMs,
+                    captureScreenshots,
+                    screenshotsDir,
+                  });
+              if (reportHtmlPath) {
+                const resolvedReport = resolve(reportHtmlPath);
+                const allIds = multiRouteReport.routes.flatMap((r) =>
+                  r.report.violations.map((v) => v.id)
+                );
+                const rendered = generateAuditReportHtml({
+                  contract,
+                  staticReport: staticResult,
+                  multiRouteReport,
+                  screenshotsByViolationId: engine.getViolationScreenshots(allIds),
+                });
+                mkdirSync(dirname(resolvedReport), { recursive: true });
+                writeFileSync(resolvedReport, rendered.html);
+              }
+              const passed = staticResult.passed && multiRouteReport.summary.passed;
+              const format = parseOutputFormat(rest);
+              if (format === "pretty") {
+                console.log(formatStaticPretty(staticResult) + "\n" + formatMultiRoutePretty(multiRouteReport));
+              } else if (format === "sarif") {
+                const sarif = JSON.parse(formatStaticSarif(staticResult));
+                sarif.runs.push(...JSON.parse(formatMultiRouteSarif(multiRouteReport)).runs);
+                console.log(JSON.stringify(sarif, null, 2));
+              } else {
+                console.log(
+                  JSON.stringify(
+                    {
+                      passed: passed && !multiRouteReport.partial,
+                      static: staticResult,
+                      runtime: multiRouteReport,
+                    },
+                    null,
+                    2
+                  )
+                );
+              }
+              return verificationExitCode(passed, multiRouteReport.partial);
+            }
 
-      const { KikuOracleEngine } = await import("./oracle.ts");
-      const engine = new KikuOracleEngine({ browser: getBrowserFlag(rest) });
-      try {
-        const runtimeReport = await engine.verify({
-          url,
-          viewports: viewportsArg ? parseList(viewportsArg) : undefined,
-          manifestPath,
-          contract,
-          storageStatePath,
-          acceptBaseline,
-          allowRedirects: hasFlag(rest, "--allow-redirects"),
-          timeoutBudgetMs,
-        });
-        if (reportHtmlPath) {
-          const resolvedReport = resolve(reportHtmlPath);
-          const rendered = generateAuditReportHtml({
-            contract,
-            staticReport: staticResult,
-            runtimeReport,
-          });
-          mkdirSync(dirname(resolvedReport), { recursive: true });
-          writeFileSync(resolvedReport, rendered.html);
+            const runtimeReport = await engine.verify({
+              url,
+              viewports: viewportsArg ? parseList(viewportsArg) : undefined,
+              manifestPath,
+              contract,
+              storageStatePath,
+              acceptBaseline,
+              allowRedirects: hasFlag(rest, "--allow-redirects"),
+              timeoutBudgetMs,
+              captureScreenshots,
+              screenshotsDir,
+            });
+            if (reportHtmlPath) {
+              const resolvedReport = resolve(reportHtmlPath);
+              const rendered = generateAuditReportHtml({
+                contract,
+                staticReport: staticResult,
+                runtimeReport,
+                screenshotsByViolationId: engine.getViolationScreenshots(
+                  runtimeReport.violations.map((v) => v.id)
+                ),
+              });
+              mkdirSync(dirname(resolvedReport), { recursive: true });
+              writeFileSync(resolvedReport, rendered.html);
+            }
+            const passed = staticResult.passed && runtimeReport.summary.passed;
+            const format = parseOutputFormat(rest);
+            if (format === "pretty") {
+              console.log(formatStaticPretty(staticResult) + "\n" + formatOraclePretty(runtimeReport));
+            } else if (format === "sarif") {
+              const sarif = JSON.parse(formatStaticSarif(staticResult));
+              sarif.runs.push(...JSON.parse(formatOracleSarif(runtimeReport)).runs);
+              console.log(JSON.stringify(sarif, null, 2));
+            } else {
+              console.log(JSON.stringify({ passed: passed && !runtimeReport.partial, static: staticResult, runtime: runtimeReport }, null, 2));
+            }
+            return verificationExitCode(passed, runtimeReport.partial);
+          } finally {
+            await engine.close();
+          }
         }
-        const passed = staticResult.passed && runtimeReport.summary.passed;
-        const format = parseOutputFormat(rest);
-        if (format === "pretty") {
-          console.log(formatStaticPretty(staticResult) + "\n" + formatOraclePretty(runtimeReport));
-        } else if (format === "sarif") {
-          const sarif = JSON.parse(formatStaticSarif(staticResult));
-          sarif.runs.push(...JSON.parse(formatOracleSarif(runtimeReport)).runs);
-          console.log(JSON.stringify(sarif, null, 2));
-        } else {
-          console.log(JSON.stringify({ passed: passed && !runtimeReport.partial, static: staticResult, runtime: runtimeReport }, null, 2));
-        }
-        return verificationExitCode(passed, runtimeReport.partial);
-      } finally {
-        await engine.close();
-      }
+      );
     }
 
     if (cmd === "lsp") {

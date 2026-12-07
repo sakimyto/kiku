@@ -385,6 +385,7 @@ export interface OracleViolation {
     readonly cause: string;
     readonly suggestedActions: readonly string[];
   };
+  readonly screenshotPath?: string;
 }
 
 export interface RootCauseGroup {
