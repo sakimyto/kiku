@@ -1041,4 +1041,16 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
   );
   expect(fixedDistort.code).toContain('id="hero" src="/a.png" class="w-full h-40 object-cover"');
   expect(fixedDistort.code).toContain('id="broken" src="/404.png" class="w-full"');
+  // Unscoped positional BROKEN_MEDIA with multiple images refuses to rewrite unrelated images; single image still repairs
+  const ambiguousMedia = autofixWithLiveViolations(
+    '<div><img src="/a.png" class="object-fill" alt="A" /><img src="/b.png" class="object-fill" alt="B" /></div>',
+    [{ code: "BROKEN_MEDIA", selector: "div > img:nth-child(1)", measured: "1.90x distortion" }],
+  );
+  expect(ambiguousMedia.liveFixesApplied).toBe(0);
+  expect(ambiguousMedia.code).toContain('src="/b.png" class="object-fill"');
+  const singleUnscopedMedia = autofixWithLiveViolations(
+    '<div><img src="/a.png" class="object-fill" alt="A" /></div>',
+    [{ code: "BROKEN_MEDIA", selector: "div > img:nth-child(1)", measured: "1.90x distortion" }],
+  );
+  expect(singleUnscopedMedia.code).toContain('src="/a.png" class="object-cover"');
 });

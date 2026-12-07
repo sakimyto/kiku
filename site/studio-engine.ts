@@ -1751,12 +1751,17 @@ export function autofixWithLiveViolations(
         if (m?.[1]) idTargets.add(m[1]);
         else hasUnscopedMedia = true;
       }
+      let imgCount = 0;
+      rewriteOpeningTags(next, new Set(["img"]), () => {
+        imgCount++;
+        return null;
+      });
       next = rewriteOpeningTags(next, new Set(["img"]), (tag, attrs, selfClose) => {
         const parsedAttrs = scanTopLevelAttrs(attrs);
-        if (!hasUnscopedMedia && idTargets.size > 0) {
-          const idVal = findTopLevelAttr(parsedAttrs, "id")?.value;
-          if (!idVal || !idTargets.has(idVal)) return null;
-        }
+        const idVal = findTopLevelAttr(parsedAttrs, "id")?.value;
+        const matchedById = Boolean(idVal && idTargets.has(idVal));
+        const matchedUniqueImg = !matchedById && hasUnscopedMedia && imgCount === 1;
+        if (!matchedById && !matchedUniqueImg) return null;
         const clsAttr = findTopLevelAttr(parsedAttrs, "classname") ?? findTopLevelAttr(parsedAttrs, "class");
         if (clsAttr) {
           if (clsAttr.isDynamic || clsAttr.value === null) return null;

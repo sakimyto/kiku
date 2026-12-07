@@ -1355,9 +1355,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return rn && typeof rn.getElementById === "function" ? rn : document;
       };
 
-      // 10. Accessible name integrity (WCAG 4.1.2 / 1.1.1), including open Shadow DOM
+      // 10. Accessible name integrity (WCAG 4.1.2 / 1.1.1), including open Shadow DOM & slotted light DOM
+      const subtreeChildren = (node) => {
+        if (node.nodeType === 1 && node.tagName.toLowerCase() === "slot" && typeof node.assignedNodes === "function") {
+          const assigned = node.assignedNodes({ flatten: true });
+          if (assigned.length > 0) return assigned;
+        }
+        return node.childNodes;
+      };
       const hasNonEmptyTextIgnoringMeta = (node) => {
-        for (const child of node.childNodes) {
+        for (const child of subtreeChildren(node)) {
           if (child.nodeType === 3) {
             if ((child.textContent || "").trim().length > 0) return true;
             continue;
@@ -1414,7 +1421,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       };
       const hasLabelledByName = (el) => resolveLabelledByState(el) === "named";
       const hasSubtreeAccessibleName = (node, skipControl) => {
-        for (const child of node.childNodes) {
+        for (const child of subtreeChildren(node)) {
           if (child.nodeType === 3) {
             if ((child.textContent || "").trim().length > 0) return true;
             continue;
