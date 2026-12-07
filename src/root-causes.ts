@@ -9,12 +9,21 @@ function asNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
+function resolveContrastTheme(statePath: readonly string[], defaultTheme: string): string {
+  const explicit = statePath.find((step) => step.startsWith("theme:"));
+  if (explicit) {
+    const name = explicit.slice("theme:".length).trim();
+    if (name.length > 0) return name;
+  }
+  return defaultTheme;
+}
+
 /**
  * Derive a deterministic shared root-cause key strictly from structured `measured` fields
  * and target metadata (never brittle prose parsing). Returns `null` when a violation does
  * not have a well-defined shared root cause.
  */
-export function classifyRootCause(v: OracleViolation): ClassifiedRootCause | null {
+export function classifyRootCause(v: OracleViolation, defaultTheme = "light"): ClassifiedRootCause | null {
   const m = v.measured;
   const classList = v.target.classes.map((c) => c.trim()).filter((c) => c.length > 0);
   const classSig = classList.length > 0 ? classList.slice(0, 3).map((c) => `.${c}`).join("") : null;
@@ -24,7 +33,7 @@ export function classifyRootCause(v: OracleViolation): ClassifiedRootCause | nul
       const color = asNonEmptyString(m.color);
       const bg = asNonEmptyString(m.effectiveBg);
       if (!color || !bg) return null;
-      const theme = v.statePath.includes("theme:dark") ? "dark" : "light";
+      const theme = resolveContrastTheme(v.statePath, defaultTheme);
       const req = typeof m.required === "number" ? m.required : null;
       return {
         key: `contrast|${color}|${bg}|${theme}${req !== null ? `|${req}` : ""}`,
@@ -174,7 +183,8 @@ export function classifyRootCause(v: OracleViolation): ClassifiedRootCause | nul
  */
 export function selectPrioritizedViolations(
   violations: readonly OracleViolation[],
-  cap = 20
+  cap = 20,
+  defaultTheme = "light"
 ): { readonly ordered: OracleViolation[]; readonly uniqueRootCount: number } {
   const firstPerCodeErrors: OracleViolation[] = [];
   const firstPerCodeWarns: OracleViolation[] = [];
@@ -187,7 +197,7 @@ export function selectPrioritizedViolations(
   const seenRootKeys = new Set<string>();
 
   for (const v of violations) {
-    const classified = classifyRootCause(v);
+    const classified = classifyRootCause(v, defaultTheme);
     const rootBucket = classified ? `${v.severity}|${v.code}|${classified.key}` : null;
     const isError = v.severity === "error";
 
@@ -216,15 +226,17 @@ export function selectPrioritizedViolations(
 
 export function prioritizeViolationsByRootCause(
   violations: readonly OracleViolation[],
-  cap = 20
+  cap = 20,
+  defaultTheme = "light"
 ): OracleViolation[] {
-  return selectPrioritizedViolations(violations, cap).ordered;
+  return selectPrioritizedViolations(violations, cap, defaultTheme).ordered;
 }
 
 export interface BuildRootCauseGroupsOptions {
   readonly maxGroups?: number;
   readonly maxSelectors?: number;
   readonly actionLimit?: number;
+  readonly defaultTheme?: string;
   readonly truncate?: (text: string, maxChars: number) => string;
 }
 
@@ -240,6 +252,7 @@ export function buildRootCauseGroups(
   const maxGroups = options?.maxGroups ?? 8;
   const maxSelectors = options?.maxSelectors ?? 5;
   const actionLimit = options?.actionLimit ?? 180;
+  const defaultTheme = options?.defaultTheme ?? "light";
   const truncate = options?.truncate ?? ((text: string, maxChars: number) => text.slice(0, maxChars));
 
   type Accumulator = {
@@ -256,7 +269,7 @@ export function buildRootCauseGroups(
   const buckets = new Map<string, Accumulator>();
 
   for (const v of allDeduped) {
-    const classified = classifyRootCause(v);
+    const classified = classifyRootCause(v, defaultTheme);
     if (!classified) continue;
     const bucketKey = `${v.severity}|${v.code}|${classified.key}`;
     let acc = buckets.get(bucketKey);

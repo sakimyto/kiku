@@ -53,6 +53,43 @@ describe("root-cause clustering & anti-starvation prioritization", () => {
     expect(classifyRootCause(contrastLight)?.key).not.toBe(classifyRootCause(contrastDark)?.key);
     expect(classifyRootCause(contrastLight)?.key).not.toBe(classifyRootCause(contrastLarge)?.key);
 
+    // Dark-default apps record baseline findings with statePath: ["initial"] and alternate light findings with ["initial", "theme:light"].
+    const darkBaseline = makeViolation({
+      code: "COMPUTED_CONTRAST_FAIL",
+      selector: "#dark-a",
+      statePath: ["initial"],
+      measured: { color: "rgb(113, 113, 122)", effectiveBg: "rgb(24, 24, 27)", required: 4.5 },
+    });
+    const darkBaseline2 = makeViolation({
+      code: "COMPUTED_CONTRAST_FAIL",
+      selector: "#dark-b",
+      statePath: ["initial"],
+      measured: { color: "rgb(113, 113, 122)", effectiveBg: "rgb(24, 24, 27)", required: 4.5 },
+    });
+    const altLightSameColors = makeViolation({
+      code: "COMPUTED_CONTRAST_FAIL",
+      selector: "#light-a",
+      statePath: ["initial", "theme:light"],
+      measured: { color: "rgb(113, 113, 122)", effectiveBg: "rgb(24, 24, 27)", required: 4.5 },
+    });
+    expect(classifyRootCause(darkBaseline, "dark")).toEqual({
+      key: "contrast|rgb(113, 113, 122)|rgb(24, 24, 27)|dark|4.5",
+      sharedTarget: "rgb(113, 113, 122) on rgb(24, 24, 27) (dark, >=4.5:1)",
+    });
+    expect(classifyRootCause(altLightSameColors, "dark")).toEqual({
+      key: "contrast|rgb(113, 113, 122)|rgb(24, 24, 27)|light|4.5",
+      sharedTarget: "rgb(113, 113, 122) on rgb(24, 24, 27) (light, >=4.5:1)",
+    });
+    const darkGroups = buildRootCauseGroups([darkBaseline, darkBaseline2, altLightSameColors], {
+      defaultTheme: "dark",
+    });
+    expect(darkGroups).toHaveLength(1);
+    expect(darkGroups[0]).toMatchObject({
+      count: 2,
+      sharedTarget: "rgb(113, 113, 122) on rgb(24, 24, 27) (dark, >=4.5:1)",
+      affectedSelectors: ["#dark-a", "#dark-b"],
+    });
+
     expect(
       classifyRootCause(
         makeViolation({ code: "FOCUS_OBSCURED", measured: { obscuredBy: ".site-header" } })

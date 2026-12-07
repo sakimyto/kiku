@@ -453,7 +453,8 @@ function buildFixHints(
         ],
       };
     case "COMPUTED_CONTRAST_FAIL": {
-      const theme = statePath?.includes("theme:dark") ? "dark" : "light";
+      const explicitTheme = statePath?.find((step) => step.startsWith("theme:"))?.slice("theme:".length).trim();
+      const theme = explicitTheme || contract?.visual.defaultTheme || "light";
       const ranked = findRuntimeContrastSuggestions(measured, contract, theme);
       if (ranked.length > 0) {
         return {
@@ -2306,10 +2307,15 @@ export class KikuOracleEngine {
 
     // Prioritize distinct violation codes and distinct root causes first (errors before warns),
     // enforcing <= 2,000 token budget so high-frequency duplicates never starve distinct causes.
+    const defaultTheme = options.contract?.visual.defaultTheme ?? "light";
     const allDeduped = Array.from(deduped.values()).sort((a, b) =>
       a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1
     );
-    const { ordered: orderedCandidates, uniqueRootCount } = selectPrioritizedViolations(allDeduped, 20);
+    const { ordered: orderedCandidates, uniqueRootCount } = selectPrioritizedViolations(
+      allDeduped,
+      20,
+      defaultTheme
+    );
     const MAX_REPORT_CHARS = 7880;
     const selectViolations = (causeLimit: number, actionLimit: number) => orderedCandidates.map(v => ({
       ...v,
@@ -2378,6 +2384,7 @@ export class KikuOracleEngine {
       maxGroups: 8,
       maxSelectors: 5,
       actionLimit: 180,
+      defaultTheme,
       truncate: truncateWords,
     });
     let report = makeReport(selectViolations(160, 180), boundedPageErrors, boundedRootCauses);
@@ -2387,6 +2394,7 @@ export class KikuOracleEngine {
         maxGroups: 4,
         maxSelectors: 3,
         actionLimit: 56,
+        defaultTheme,
         truncate: truncateWords,
       });
       const compact = selectViolations(42, 56);
