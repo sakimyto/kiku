@@ -1,5 +1,14 @@
 import type { OracleViolation } from "./types.ts";
 
+export interface RuntimeFixVerification {
+  readonly verified: boolean;
+  readonly rolledBack: boolean;
+  readonly fixed: boolean;
+  readonly partial: boolean;
+  readonly remainingErrors: number;
+  readonly newlyIntroduced: readonly string[];
+}
+
 export interface RuntimeFixProposal {
   readonly violationId: string;
   readonly code: OracleViolation["code"];
@@ -14,6 +23,7 @@ export interface RuntimeFixProposal {
   readonly context: string | null;
   readonly suggestedActions: readonly string[];
   readonly nextStep: string;
+  readonly verification?: RuntimeFixVerification;
 }
 
 export interface ParsedSourceHint {
@@ -82,19 +92,19 @@ interface OpeningTagSpan {
   readonly raw: string;
 }
 
-/** Collect all lowercase HTML opening tags `<tag ...>` on a line (skipping TypeScript generics like `Array<Item>`). */
-function scanHtmlOpeningTags(line: string): OpeningTagSpan[] {
+/** Collect all lowercase HTML opening tags `<tag ...>` in a snippet (skipping TypeScript generics like `Array<Item>`). */
+function scanHtmlOpeningTags(text: string): OpeningTagSpan[] {
   const tags: OpeningTagSpan[] = [];
   let i = 0;
-  while (i < line.length) {
-    const lt = line.indexOf("<", i);
+  while (i < text.length) {
+    const lt = text.indexOf("<", i);
     if (lt < 0) break;
     // Skip TypeScript generics like `Array<item>` when `<` follows an identifier char.
-    if (lt > 0 && /[\w$]/.test(line[lt - 1]!)) {
+    if (lt > 0 && /[\w$]/.test(text[lt - 1]!)) {
       i = lt + 1;
       continue;
     }
-    const nameMatch = /^<([a-z][a-z0-9-]*)(?=[\s/>])/.exec(line.slice(lt));
+    const nameMatch = /^<([a-z][a-z0-9-]*)(?=[\s/>])/.exec(text.slice(lt));
     if (!nameMatch) {
       i = lt + 1;
       continue;
@@ -102,10 +112,10 @@ function scanHtmlOpeningTags(line: string): OpeningTagSpan[] {
     let j = lt + nameMatch[0].length;
     let quote: string | null = null;
     let braceDepth = 0;
-    while (j < line.length) {
-      const ch = line[j]!;
+    while (j < text.length) {
+      const ch = text[j]!;
       if (quote) {
-        if (ch === "\\" && j + 1 < line.length) {
+        if (ch === "\\" && j + 1 < text.length) {
           j += 2;
           continue;
         }
@@ -121,14 +131,14 @@ function scanHtmlOpeningTags(line: string): OpeningTagSpan[] {
       }
       j++;
     }
-    if (j >= line.length) break;
+    if (j >= text.length) break;
     const end = j + 1;
     tags.push({
       tag: nameMatch[1]!,
       start: lt,
       end,
       nameEnd: lt + nameMatch[0].length,
-      raw: line.slice(lt, end),
+      raw: text.slice(lt, end),
     });
     i = end;
   }
@@ -136,11 +146,11 @@ function scanHtmlOpeningTags(line: string): OpeningTagSpan[] {
 }
 
 /**
- * Resolve the single unambiguous opening tag on `line` corresponding to `violation.target`.
+ * Resolve the single unambiguous opening tag in `text` corresponding to `violation.target`.
  * Returns `null` when multiple opening tags exist and the violating element cannot be uniquely identified.
  */
-function findTargetOpeningTag(line: string, violation: OracleViolation): OpeningTagSpan | null {
-  const tags = scanHtmlOpeningTags(line);
+function findTargetOpeningTag(text: string, violation: OracleViolation): OpeningTagSpan | null {
+  const tags = scanHtmlOpeningTags(text);
   if (tags.length === 0) return null;
   if (tags.length === 1) return tags[0]!;
 
@@ -168,6 +178,216 @@ function findTargetOpeningTag(line: string, violation: OracleViolation): Opening
   return null;
 }
 
+const CLASS_HELPER_NAMES = new Set(["cn", "clsx", "twMerge", "classNames", "cx"]);
+
+interface StaticArgSpan {
+  readonly contentStart: number;
+  readonly contentEnd: number;
+  readonly tokens: readonly string[];
+}
+
+function findBalancedClose(text: string, openIdx: number, openChar: string, closeChar: string): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = openIdx; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === "\\" && i + 1 < text.length) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+    } else if (ch === openChar) {
+      depth++;
+    } else if (ch === closeChar) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelArgs(inner: string, baseOffset: number): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  let segStart = 0;
+  let parenDepth = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let quote: string | null = null;
+
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (quote) {
+      if (ch === "\\" && i + 1 < inner.length) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+    else if (ch === "(") parenDepth++;
+    else if (ch === ")" && parenDepth > 0) parenDepth--;
+    else if (ch === "{") braceDepth++;
+    else if (ch === "}" && braceDepth > 0) braceDepth--;
+    else if (ch === "[") bracketDepth++;
+    else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+    else if (ch === "," && parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
+      spans.push({ start: baseOffset + segStart, end: baseOffset + i });
+      segStart = i + 1;
+    }
+  }
+  if (segStart <= inner.length) {
+    spans.push({ start: baseOffset + segStart, end: baseOffset + inner.length });
+  }
+  return spans;
+}
+
+function parsePlainStringArg(
+  fullText: string,
+  argStart: number,
+  argEnd: number
+): StaticArgSpan | null {
+  let s = argStart;
+  let e = argEnd;
+  while (s < e && /\s/.test(fullText[s]!)) s++;
+  while (e > s && /\s/.test(fullText[e - 1]!)) e--;
+  if (e - s < 2) return null;
+  const open = fullText[s]!;
+  const close = fullText[e - 1]!;
+  if ((open !== '"' && open !== "'" && open !== "`") || open !== close) return null;
+  const body = fullText.slice(s + 1, e - 1);
+  // Reject template interpolations or escape sequences that could span/alter meaning.
+  if (open === "`" && body.includes("${")) return null;
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === "\\") {
+      i++;
+      continue;
+    }
+    if (body[i] === open) return null;
+  }
+  return {
+    contentStart: s + 1,
+    contentEnd: e - 1,
+    tokens: body.split(/\s+/).filter(Boolean),
+  };
+}
+
+function rewriteClassHelperInTag(
+  tagRaw: string,
+  transform: (existing: readonly string[]) => readonly string[]
+): string | null {
+  const attrRe = /(?<![\w-])(className|class)\s*=\s*\{/g;
+  const attrMatch = attrRe.exec(tagRaw);
+  if (!attrMatch) return null;
+  const openBrace = attrMatch.index + attrMatch[0].length - 1;
+  const closeBrace = findBalancedClose(tagRaw, openBrace, "{", "}");
+  if (closeBrace < 0) return null;
+
+  const exprRaw = tagRaw.slice(openBrace + 1, closeBrace);
+  const leadWs = exprRaw.length - exprRaw.trimStart().length;
+  const exprStart = openBrace + 1 + leadWs;
+  const trimmedExpr = exprRaw.trim();
+  if (!trimmedExpr) return null;
+
+  // Case A: Static template literal without interpolation: className={`p-1 text-slate-300`}
+  if (trimmedExpr.startsWith("`") && trimmedExpr.endsWith("`") && !trimmedExpr.includes("${")) {
+    const contentStart = exprStart + 1;
+    const contentEnd = exprStart + trimmedExpr.length - 1;
+    const existing = tagRaw.slice(contentStart, contentEnd).split(/\s+/).filter(Boolean);
+    const next = transform(existing);
+    const nextVal = next.join(" ");
+    if (nextVal === existing.join(" ")) return null;
+    return tagRaw.slice(0, contentStart) + nextVal + tagRaw.slice(contentEnd);
+  }
+
+  // Case B: Recognized class helper call: className={cn("p-1", active && "bg-blue-500")}
+  const callMatch = /^([a-zA-Z_$][\w$]*)\s*\(/.exec(trimmedExpr);
+  if (!callMatch?.[1] || !CLASS_HELPER_NAMES.has(callMatch[1])) return null;
+  const openParen = exprStart + callMatch[0].length - 1;
+  const closeParen = findBalancedClose(tagRaw, openParen, "(", ")");
+  if (closeParen !== exprStart + trimmedExpr.length - 1) return null;
+
+  const inner = tagRaw.slice(openParen + 1, closeParen);
+  const argSpans = splitTopLevelArgs(inner, openParen + 1);
+  const staticArgs: StaticArgSpan[] = [];
+  for (const span of argSpans) {
+    const parsed = parsePlainStringArg(tagRaw, span.start, span.end);
+    if (parsed) staticArgs.push(parsed);
+  }
+
+  const combinedExisting = staticArgs.flatMap((a) => a.tokens);
+  const nextAll = transform(combinedExisting);
+  if (nextAll.join(" ") === combinedExisting.join(" ")) return null;
+
+  if (staticArgs.length === 0) {
+    // All arguments are conditional/dynamic: append as a trailing unconditional literal so Tailwind/twMerge
+    // gives the fix precedence while leaving conditional expressions untouched.
+    if (nextAll.length === 0) return null;
+    const trimmedInner = inner.trimEnd();
+    const trailingWs = inner.slice(trimmedInner.length);
+    const insertPos = openParen + 1 + trimmedInner.length;
+    const inserted =
+      trimmedInner.length === 0
+        ? `"${nextAll.join(" ")}"`
+        : trimmedInner.endsWith(",")
+          ? ` "${nextAll.join(" ")}"`
+          : `, "${nextAll.join(" ")}"`;
+    return tagRaw.slice(0, insertPos) + inserted + trailingWs + tagRaw.slice(closeParen);
+  }
+
+  if (staticArgs.length === 1) {
+    const only = staticArgs[0]!;
+    return tagRaw.slice(0, only.contentStart) + nextAll.join(" ") + tagRaw.slice(only.contentEnd);
+  }
+
+  // Multiple unconditional string-literal args: remove dropped tokens from their owning arg,
+  // and place newly added tokens into the arg where a token was replaced (or the first static arg).
+  const nextCounts = new Map<string, number>();
+  for (const tok of nextAll) nextCounts.set(tok, (nextCounts.get(tok) ?? 0) + 1);
+  const existingCounts = new Map<string, number>();
+  for (const tok of combinedExisting) existingCounts.set(tok, (existingCounts.get(tok) ?? 0) + 1);
+
+  const added: string[] = [];
+  const tempExisting = new Map(existingCounts);
+  for (const tok of nextAll) {
+    const rem = tempExisting.get(tok) ?? 0;
+    if (rem > 0) tempExisting.set(tok, rem - 1);
+    else added.push(tok);
+  }
+
+  const perArgNext: string[][] = [];
+  let firstModifiedArgIdx = -1;
+  for (let i = 0; i < staticArgs.length; i++) {
+    const kept: string[] = [];
+    for (const tok of staticArgs[i]!.tokens) {
+      const want = nextCounts.get(tok) ?? 0;
+      if (want > 0) {
+        kept.push(tok);
+        nextCounts.set(tok, want - 1);
+      } else if (firstModifiedArgIdx < 0) {
+        firstModifiedArgIdx = i;
+      }
+    }
+    perArgNext.push(kept);
+  }
+
+  const insertIdx = firstModifiedArgIdx >= 0 ? firstModifiedArgIdx : 0;
+  perArgNext[insertIdx]!.push(...added);
+
+  let out = tagRaw;
+  for (let i = staticArgs.length - 1; i >= 0; i--) {
+    const arg = staticArgs[i]!;
+    const updated = perArgNext[i]!.join(" ");
+    out = out.slice(0, arg.contentStart) + updated + out.slice(arg.contentEnd);
+  }
+  return out === tagRaw ? null : out;
+}
+
 function rewriteClassTokensInTag(
   tagRaw: string,
   nameLen: number,
@@ -187,15 +407,22 @@ function rewriteClassTokensInTag(
       tagRaw.slice(match.index + match[0].length)
     );
   }
-  // Never emit a duplicate className/class attribute when the element uses a dynamic JSX expression.
-  if (/(?<![\w-])(?:className|class)\s*=/.test(tagRaw)) return null;
+  // Support className={cn(...)} / clsx(...) / twMerge(...) / static template literals safely.
+  if (/(?<![\w-])(?:className|class)\s*=/.test(tagRaw)) {
+    return rewriteClassHelperInTag(tagRaw, transform);
+  }
   const next = transform([]);
   if (next.length === 0) return null;
   const attr = isJsx ? "className" : "class";
   return `${tagRaw.slice(0, nameLen)} ${attr}="${next.join(" ")}"${tagRaw.slice(nameLen)}`;
 }
 
-function insertClassTokensInTag(tagRaw: string, nameLen: number, tokens: readonly string[], isJsx: boolean): string | null {
+function insertClassTokensInTag(
+  tagRaw: string,
+  nameLen: number,
+  tokens: readonly string[],
+  isJsx: boolean
+): string | null {
   return rewriteClassTokensInTag(
     tagRaw,
     nameLen,
@@ -204,24 +431,24 @@ function insertClassTokensInTag(tagRaw: string, nameLen: number, tokens: readonl
   );
 }
 
-function spliceTag(line: string, span: OpeningTagSpan, nextTagRaw: string): string {
-  return line.slice(0, span.start) + nextTagRaw + line.slice(span.end);
+function spliceTag(text: string, span: OpeningTagSpan, nextTagRaw: string): string {
+  return text.slice(0, span.start) + nextTagRaw + text.slice(span.end);
 }
 
 function patchLineForViolation(
   violation: OracleViolation,
-  line: string,
+  text: string,
   isJsx: boolean,
 ): { after: string; confidence: "high" | "medium" } | null {
-  const targetTag = findTargetOpeningTag(line, violation);
-  // Scope edits to the target opening tag whenever any `<` appears on the line,
+  const targetTag = findTargetOpeningTag(text, violation);
+  // Scope edits to the target opening tag whenever any `<` appears in the target block,
   // avoiding cross-element edits on multi-element lines.
-  const hasMarkup = line.includes("<");
+  const hasMarkup = text.includes("<");
   if (hasMarkup && !targetTag) return null;
-  const scope = targetTag ? targetTag.raw : line;
+  const scope = targetTag ? targetTag.raw : text;
   const finish = (nextScope: string, confidence: "high" | "medium") =>
     nextScope !== scope
-      ? { after: targetTag ? spliceTag(line, targetTag, nextScope) : nextScope, confidence }
+      ? { after: targetTag ? spliceTag(text, targetTag, nextScope) : nextScope, confidence }
       : null;
 
   switch (violation.code) {
@@ -262,60 +489,69 @@ function patchLineForViolation(
     case "COMPUTED_CONTRAST_FAIL": {
       const joined = violation.fixHint.suggestedActions.join(" ");
       const inkMatch = /\b(text-ink-[a-z0-9-]+)\b/.exec(joined);
-      const recommended = inkMatch?.[1];
-      if (!recommended) return null;
-      const attrPattern = /(?<![\w-])(className|class)\s*=\s*(["'])([^"']*)\2/;
-      const match = attrPattern.exec(scope);
-      if (!match) return null;
-      const tokens = match[3]!.split(/\s+/).filter(Boolean);
-      if (tokens.includes(recommended)) return null;
-      const isTextColorTok = (tok: string) =>
-        /^(?:dark:)?text-(?:ink-|\[#|white(?:\/\d+)?$|black(?:\/\d+)?$|[a-z]+-\d+(?:\/\d+)?$)/.test(tok);
-      let inserted = false;
-      const nextTokens: string[] = [];
-      for (const tok of tokens) {
-        if (isTextColorTok(tok)) {
-          if (!inserted) {
-            nextTokens.push(recommended);
-            inserted = true;
-          }
-          continue;
+      const baseRecommended = inkMatch?.[1];
+      if (!baseRecommended) return null;
+      const isDarkState = violation.statePath.includes("theme:dark");
+      const recommended = isDarkState ? `dark:${baseRecommended}` : baseRecommended;
+      const isMatchingTextColorTok = (tok: string) => {
+        if (isDarkState) {
+          return /^dark:text-(?:ink-|\[#|white(?:\/\d+)?$|black(?:\/\d+)?$|[a-z]+-\d+(?:\/\d+)?$)/.test(tok);
         }
-        nextTokens.push(tok);
+        return /^(?:dark:)?text-(?:ink-|\[#|white(?:\/\d+)?$|black(?:\/\d+)?$|[a-z]+-\d+(?:\/\d+)?$)/.test(tok);
+      };
+      const transformContrast = (existing: readonly string[]): readonly string[] => {
+        if (existing.includes(recommended)) return existing;
+        let inserted = false;
+        const nextTokens: string[] = [];
+        for (const tok of existing) {
+          if (isMatchingTextColorTok(tok)) {
+            if (!inserted) {
+              nextTokens.push(recommended);
+              inserted = true;
+            }
+            continue;
+          }
+          nextTokens.push(tok);
+        }
+        if (!inserted) nextTokens.push(recommended);
+        return nextTokens;
+      };
+      if (targetTag) {
+        // Only patch contrast when the tag already has a class/className attribute (avoid inventing utility classes on CSS-styled tags).
+        if (!/(?<![\w-])(?:className|class)\s*=/.test(targetTag.raw)) return null;
+        const nameLen = targetTag.nameEnd - targetTag.start;
+        const nextTag = rewriteClassTokensInTag(targetTag.raw, nameLen, transformContrast, isJsx);
+        return nextTag ? finish(nextTag, "medium") : null;
       }
-      if (!inserted) nextTokens.push(recommended);
-      const nextVal = nextTokens.join(" ");
-      if (nextVal === match[3]) return null;
-      const nextScope =
-        scope.slice(0, match.index) +
-        `${match[1]}=${match[2]}${nextVal}${match[2]}` +
-        scope.slice(match.index + match[0].length);
-      return finish(nextScope, "medium");
+      // Fallback for non-markup attribute-only lines
+      const nextScope = rewriteClassTokensInTag(scope, 0, transformContrast, isJsx);
+      return nextScope ? finish(nextScope, "medium") : null;
     }
     case "OVERLAY_OCCLUDED": {
-      const attrPattern = /(?<![\w-])(className|class)\s*=\s*(["'])([^"']*)\2/;
-      const match = attrPattern.exec(scope);
-      if (!match) return null;
-      const tokens = match[3]!.split(/\s+/).filter(Boolean);
-      const hasLayerModal = tokens.includes("layer-modal");
-      let changed = false;
-      const nextTokens: string[] = [];
-      for (const tok of tokens) {
-        if (/^-?z-(?:\[-?\d+\]|\d+)$/.test(tok)) {
-          changed = true;
-          if (!hasLayerModal && !nextTokens.includes("layer-modal")) {
-            nextTokens.push("layer-modal");
+      const transformLayer = (existing: readonly string[]): readonly string[] => {
+        const hasLayerModal = existing.includes("layer-modal");
+        let changed = false;
+        const nextTokens: string[] = [];
+        for (const tok of existing) {
+          if (/^-?z-(?:\[-?\d+\]|\d+)$/.test(tok)) {
+            changed = true;
+            if (!hasLayerModal && !nextTokens.includes("layer-modal")) {
+              nextTokens.push("layer-modal");
+            }
+            continue;
           }
-          continue;
+          nextTokens.push(tok);
         }
-        nextTokens.push(tok);
+        return changed ? nextTokens : existing;
+      };
+      if (targetTag) {
+        if (!/(?<![\w-])(?:className|class)\s*=/.test(targetTag.raw)) return null;
+        const nameLen = targetTag.nameEnd - targetTag.start;
+        const nextTag = rewriteClassTokensInTag(targetTag.raw, nameLen, transformLayer, isJsx);
+        return nextTag ? finish(nextTag, "medium") : null;
       }
-      if (!changed) return null;
-      const nextScope =
-        scope.slice(0, match.index) +
-        `${match[1]}=${match[2]}${nextTokens.join(" ")}${match[2]}` +
-        scope.slice(match.index + match[0].length);
-      return finish(nextScope, "medium");
+      const nextScope = rewriteClassTokensInTag(scope, 0, transformLayer, isJsx);
+      return nextScope ? finish(nextScope, "medium") : null;
     }
     case "FOCUS_RING_INVISIBLE": {
       if (!targetTag) return null;
@@ -383,6 +619,107 @@ function patchLineForViolation(
   }
 }
 
+interface TargetBlockRange {
+  readonly startIdx: number;
+  readonly endIdx: number;
+}
+
+/**
+ * Locate the minimal multi-line range covering the opening tag that starts on or spans `idx`.
+ * Returns `null` if no unambiguous multi-line opening tag spans `idx`.
+ */
+function findMultilineOpeningTagRange(
+  lines: readonly string[],
+  idx: number,
+  eol: string
+): TargetBlockRange | null {
+  const minStart = Math.max(0, idx - 10);
+  const maxEnd = Math.min(lines.length - 1, idx + 24);
+
+  for (let startIdx = idx; startIdx >= minStart; startIdx--) {
+    const startLine = lines[startIdx]!;
+    if (!/<[a-z][a-z0-9-]*(?:[\s/>]|$)/.test(startLine)) continue;
+
+    const windowLines = lines.slice(startIdx, maxEnd + 1);
+    const windowText = windowLines.join(eol);
+    const tags = scanHtmlOpeningTags(windowText);
+    if (tags.length === 0) continue;
+
+    // Compute character offsets of each line in `windowText`.
+    const lineStarts: number[] = [];
+    let pos = 0;
+    for (let k = 0; k < windowLines.length; k++) {
+      lineStarts.push(pos);
+      pos += windowLines[k]!.length + eol.length;
+    }
+    const targetRelIdx = idx - startIdx;
+    const targetLineStart = lineStarts[targetRelIdx]!;
+    const targetLineEnd = targetLineStart + windowLines[targetRelIdx]!.length;
+
+    const spanning = tags.filter(
+      (t) => t.start <= targetLineEnd && t.end > targetLineStart
+    );
+    if (spanning.length !== 1) continue;
+    const tag = spanning[0]!;
+
+    // Determine exact startIdx and endIdx covered by `tag`.
+    let resolvedStartRel = 0;
+    let resolvedEndRel = windowLines.length - 1;
+    for (let k = 0; k < windowLines.length; k++) {
+      const ls = lineStarts[k]!;
+      const le = ls + windowLines[k]!.length;
+      if (tag.start >= ls && tag.start <= le) resolvedStartRel = k;
+      if (tag.end > ls && tag.end <= le + eol.length) {
+        resolvedEndRel = k;
+        break;
+      }
+    }
+    const finalStart = startIdx + resolvedStartRel;
+    const finalEnd = startIdx + resolvedEndRel;
+    if (finalStart <= idx && finalEnd >= idx && finalEnd > finalStart) {
+      return { startIdx: finalStart, endIdx: finalEnd };
+    }
+  }
+  return null;
+}
+
+function buildUnifiedDiff(
+  filePath: string,
+  startLine: number,
+  beforeLines: readonly string[],
+  afterLines: readonly string[]
+): string {
+  // Trim unchanged leading/trailing lines inside a multi-line block for compact, readable diffs.
+  let firstDiff = 0;
+  while (
+    firstDiff < beforeLines.length &&
+    firstDiff < afterLines.length &&
+    beforeLines[firstDiff] === afterLines[firstDiff]
+  ) {
+    firstDiff++;
+  }
+  let lastBefore = beforeLines.length - 1;
+  let lastAfter = afterLines.length - 1;
+  while (
+    lastBefore > firstDiff &&
+    lastAfter > firstDiff &&
+    beforeLines[lastBefore] === afterLines[lastAfter]
+  ) {
+    lastBefore--;
+    lastAfter--;
+  }
+  const hunkStart = startLine + firstDiff;
+  const oldSlice = beforeLines.slice(firstDiff, lastBefore + 1);
+  const newSlice = afterLines.slice(firstDiff, lastAfter + 1);
+  return [
+    `--- a/${filePath}`,
+    `+++ b/${filePath}`,
+    `@@ -${hunkStart},${oldSlice.length} +${hunkStart},${newSlice.length} @@`,
+    ...oldSlice.map((l) => `-${l}`),
+    ...newSlice.map((l) => `+${l}`),
+  ].join("\n");
+}
+
 export function proposeRuntimeFixFromText(options: {
   readonly violation: OracleViolation;
   readonly filePath: string | null;
@@ -446,8 +783,27 @@ export function proposeRuntimeFixFromText(options: {
 
   const beforeLine = lines[idx]!;
   const isJsx = /\.[jt]sx$/i.test(filePath);
-  const patched = patchLineForViolation(violation, beforeLine, isJsx);
+
+  // 1. Try single-line opening tag patch first (fast path, preserves exact single-line behavior).
+  let patchStartIdx = idx;
+  let patchEndIdx = idx;
+  let patched = patchLineForViolation(violation, beforeLine, isJsx);
+
+  // 2. Fall back to multi-line opening tag span (e.g. formatted React/Next.js JSX across lines).
   if (!patched || patched.after === beforeLine) {
+    const multiRange = findMultilineOpeningTagRange(lines, idx, eol);
+    if (multiRange) {
+      const multiBlock = lines.slice(multiRange.startIdx, multiRange.endIdx + 1).join(eol);
+      const multiPatched = patchLineForViolation(violation, multiBlock, isJsx);
+      if (multiPatched && multiPatched.after !== multiBlock) {
+        patchStartIdx = multiRange.startIdx;
+        patchEndIdx = multiRange.endIdx;
+        patched = multiPatched;
+      }
+    }
+  }
+
+  if (!patched) {
     return {
       proposal: {
         violationId: violation.id,
@@ -468,16 +824,39 @@ export function proposeRuntimeFixFromText(options: {
     };
   }
 
-  const nextLines = [...lines];
-  nextLines[idx] = patched.after;
+  const beforeSlice = lines.slice(patchStartIdx, patchEndIdx + 1);
+  const afterSlice = patched.after.split(/\r?\n/);
+  if (beforeSlice.join("\n") === afterSlice.join("\n")) {
+    return {
+      proposal: {
+        violationId: violation.id,
+        code: violation.code,
+        file: filePath,
+        line,
+        confidence: "manual",
+        patchAvailable: false,
+        applied: false,
+        beforeLine,
+        afterLine: null,
+        unifiedDiff: null,
+        context,
+        suggestedActions: violation.fixHint.suggestedActions,
+        nextStep,
+      },
+      updatedSource: null,
+    };
+  }
+
+  const nextLines = [
+    ...lines.slice(0, patchStartIdx),
+    ...afterSlice,
+    ...lines.slice(patchEndIdx + 1),
+  ];
   const updatedSource = nextLines.join(eol);
-  const unifiedDiff = [
-    `--- a/${filePath}`,
-    `+++ b/${filePath}`,
-    `@@ -${line},1 +${line},1 @@`,
-    `-${beforeLine}`,
-    `+${patched.after}`,
-  ].join("\n");
+  const unifiedDiff = buildUnifiedDiff(filePath, patchStartIdx + 1, beforeSlice, afterSlice);
+  const firstChangedRel = beforeSlice.findIndex((l, i) => l !== afterSlice[i]);
+  const reportedBefore = firstChangedRel >= 0 ? beforeSlice[firstChangedRel]! : beforeLine;
+  const reportedAfter = firstChangedRel >= 0 ? (afterSlice[firstChangedRel] ?? patched.after) : patched.after;
 
   return {
     proposal: {
@@ -488,8 +867,8 @@ export function proposeRuntimeFixFromText(options: {
       confidence: patched.confidence,
       patchAvailable: true,
       applied: false,
-      beforeLine,
-      afterLine: patched.after,
+      beforeLine: reportedBefore,
+      afterLine: reportedAfter,
       unifiedDiff,
       context,
       suggestedActions: violation.fixHint.suggestedActions,
