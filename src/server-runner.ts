@@ -118,6 +118,35 @@ export async function withManagedServer<T>(
     });
   };
 
+  const onProcessExit = () => {
+    forceKillServerTree(child);
+  };
+  const sigHandlers = new Map<NodeJS.Signals, () => void>();
+  const cleanupSignalHandlers = () => {
+    process.off("exit", onProcessExit);
+    for (const [sig, handler] of sigHandlers) {
+      process.off(sig, handler);
+    }
+    sigHandlers.clear();
+  };
+  const trackedSignals: readonly NodeJS.Signals[] =
+    process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const sig of trackedSignals) {
+    const handler = () => {
+      cleanupSignalHandlers();
+      killServerTree(child);
+      forceKillServerTree(child);
+      if (process.listenerCount(sig) === 0) {
+        try {
+          process.kill(process.pid, sig);
+        } catch {}
+      }
+    };
+    sigHandlers.set(sig, handler);
+    process.on(sig, handler);
+  }
+  process.on("exit", onProcessExit);
+
   try {
     const deadline = performance.now() + timeoutMs;
     let ready = false;
@@ -143,6 +172,7 @@ export async function withManagedServer<T>(
     }
     return await fn();
   } finally {
+    cleanupSignalHandlers();
     if (child.exitCode === null) {
       killServerTree(child);
       await waitExit(600);

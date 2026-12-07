@@ -3047,7 +3047,7 @@ function unwrapClassExpression(expr: ts.Expression): ts.Expression {
 }
 
 function classProp(name: string): boolean {
-  return name === "class" || name === "className" || name === "classes" ||
+  return name === "class" || name === "className" || name === "classList" || name === "classes" ||
     /(?:Classes|ClassNames?|Class|_CLASSES|_CLASS_NAMES?|_CLASS)$/.test(name) ||
     /^(?:CLASSES|CLASS_NAMES?|CLASS)$/.test(name);
 }
@@ -3819,7 +3819,7 @@ function transformWithConfigs(
     // 1. Collect class utilities and transform kiku(...) calls
     if (!options?.discoverClassHelpers && ts.isJsxAttribute(node) && ts.isIdentifier(node.name)) {
       const attrName = node.name.text;
-      if ((attrName === "className" || attrName === "class") && node.initializer) {
+      if ((attrName === "className" || attrName === "class" || attrName === "classList") && node.initializer) {
         if (ts.isStringLiteral(node.initializer)) {
           for (const cls of node.initializer.text.split(/\s+/).filter(Boolean)) {
             usedUtilities.add(cls);

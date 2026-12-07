@@ -1,10 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../src/cli.ts";
+import { transformSource } from "../src/compiler.ts";
+import { parseContractBoundary } from "../src/contract.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
+import { runStaticCheck } from "../src/static-check.ts";
 
 function baseCss(): string {
   return `
@@ -498,4 +502,212 @@ createServer((req, res) => {
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 45_000);
+
+  test("Codex P2 regressions: non-wrapping combobox at last option (ArrowUp), async switch Space timer, and SIGINT detached server teardown", async () => {
+    const p2Html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>P2 Regressions</title><style>
+      ${baseCss()}
+      .cb-wrap { position: relative; width: 260px; margin-bottom: 16px; }
+      .listbox { position: absolute; top: 52px; left: 0; width: 260px; background: #ffffff; border: 1px solid #27272a; border-radius: 8px; padding: 6px; z-index: 20; }
+      .opt { padding: 8px 10px; border-radius: 6px; color: #09090b; }
+      .opt[aria-selected="true"] { background: #1d4ed8; color: #ffffff; }
+    </style></head><body>
+      <main>
+        <h1>Edge Cases</h1>
+        <div class="cb-wrap">
+          <input id="last-cb" aria-label="Pick release" role="combobox" aria-expanded="false" aria-controls="last-lb" autocomplete="off" />
+          <div id="last-lb" class="listbox" role="listbox" aria-label="Releases" hidden>
+            <div id="lopt-0" class="opt" role="option" aria-selected="false">v0.0.8</div>
+            <div id="lopt-1" class="opt" role="option" aria-selected="false">v0.0.9</div>
+            <div id="lopt-2" class="opt" role="option" aria-selected="false">v0.1.0</div>
+          </div>
+        </div>
+        <div class="row">
+          <div id="async-350-switch" role="switch" tabindex="0" aria-checked="false" aria-label="Async 350ms">Off</div>
+          <div id="async-1500-switch" role="switch" tabindex="0" aria-checked="false" aria-label="Async 1500ms">Off</div>
+        </div>
+      </main>
+      <script>
+        // 1. Valid non-wrapping combobox that opens with its LAST option already active
+        const cb = document.getElementById("last-cb");
+        const lb = document.getElementById("last-lb");
+        const opts = Array.from(lb.querySelectorAll('[role="option"]'));
+        let idx = opts.length - 1;
+        function applyHighlight() {
+          opts.forEach((o, i) => o.setAttribute("aria-selected", i === idx ? "true" : "false"));
+          cb.setAttribute("aria-activedescendant", opts[idx].id);
+        }
+        cb.addEventListener("click", () => {
+          lb.hidden = false;
+          cb.setAttribute("aria-expanded", "true");
+          idx = opts.length - 1;
+          applyHighlight();
+        });
+        cb.addEventListener("keydown", (e) => {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            idx = Math.min(opts.length - 1, idx + 1); // non-wrapping clamp at end!
+            applyHighlight();
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            idx = Math.max(0, idx - 1);
+            applyHighlight();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            lb.hidden = true;
+            cb.setAttribute("aria-expanded", "false");
+          }
+        });
+
+        // 2. Switches whose Space handlers toggle asynchronously via setTimeout
+        function wireAsyncSwitch(id, delayMs) {
+          const el = document.getElementById(id);
+          const flip = () => {
+            const next = el.getAttribute("aria-checked") !== "true";
+            el.setAttribute("aria-checked", next ? "true" : "false");
+            el.textContent = next ? "On" : "Off";
+          };
+          el.addEventListener("click", flip);
+          el.addEventListener("keydown", (e) => {
+            if (e.key === " ") {
+              e.preventDefault();
+              setTimeout(flip, delayMs);
+            }
+          });
+        }
+        wireAsyncSwitch("async-350-switch", 350);
+        wireAsyncSwitch("async-1500-switch", 1500);
+      </script>
+    </body></html>`;
+
+    const srv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(p2Html, { headers: { "Content-Type": "text/html; charset=utf-8" } }),
+    });
+    try {
+      const report = await engine.verify({
+        url: `http://127.0.0.1:${srv.port}/`,
+        viewports: ["1280x800"],
+        timeoutBudgetMs: 4000,
+      });
+      expect(report.summary.errorCount).toBe(0);
+      expect(report.summary.warningCount).toBe(0);
+    } finally {
+      await srv.stop(true);
+    }
+
+    // 3. POSIX SIGINT kills detached server spawned by withManagedServer
+    if (process.platform !== "win32") {
+      const tmp = mkdtempSync(join(tmpdir(), "kiku-sigint-srv-"));
+      const port = await getFreePort();
+      const srvFile = join(tmp, "detached-http.mjs");
+      const runnerFile = join(tmp, "runner.ts");
+      const serverRunnerPath = join(import.meta.dir, "../src/server-runner.ts");
+      writeFileSync(
+        srvFile,
+        `import { createServer } from "node:http";
+createServer((_req, res) => { res.writeHead(200); res.end("ok"); }).listen(${port}, "127.0.0.1");`,
+        "utf8"
+      );
+      writeFileSync(
+        runnerFile,
+        `import { withManagedServer } from ${JSON.stringify(serverRunnerPath)};
+await withManagedServer(
+  { url: "http://127.0.0.1:${port}/", command: "node " + ${JSON.stringify(JSON.stringify(srvFile))} },
+  async () => {
+    console.log("READY");
+    await new Promise(() => {});
+  }
+);`,
+        "utf8"
+      );
+      try {
+        const proc = spawn(process.execPath, [runnerFile], { stdio: ["ignore", "pipe", "pipe"] });
+        await new Promise<void>((resolveReady, rejectReady) => {
+          const timer = setTimeout(() => rejectReady(new Error("Timed out waiting for READY")), 8000);
+          proc.stdout?.on("data", (chunk: Buffer) => {
+            if (chunk.toString("utf8").includes("READY")) {
+              clearTimeout(timer);
+              resolveReady();
+            }
+          });
+          proc.once("exit", (code) => {
+            clearTimeout(timer);
+            rejectReady(new Error(`Runner exited early with ${code}`));
+          });
+        });
+
+        const aliveBefore = await fetch(`http://127.0.0.1:${port}/`).then((r) => r.ok).catch(() => false);
+        expect(aliveBefore).toBe(true);
+
+        proc.kill("SIGINT");
+        await new Promise<void>((resolveExit) => {
+          const timer = setTimeout(resolveExit, 2000);
+          proc.once("exit", () => {
+            clearTimeout(timer);
+            resolveExit();
+          });
+        });
+
+        // Give OS 150ms to reap detached group sockets
+        await new Promise((r) => setTimeout(r, 150));
+        const aliveAfter = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(400) })
+          .then(() => true)
+          .catch(() => false);
+        expect(aliveAfter).toBe(false);
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+  }, 30_000);
+
+  test("Solid 2.0 JSX class + classList={{ ... }} supports 1-way contract checks with 0% FP on conditional branches and extracts utilities", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-solid2-classlist-"));
+    try {
+      const contract = await parseContractBoundary({ contractInput: { extends: "minimal" } });
+      const cleanSolid = join(tmp, "CleanSolid.tsx");
+      const brokenSolid = join(tmp, "BrokenSolid.tsx");
+
+      writeFileSync(
+        cleanSolid,
+        `export function CleanSolid(props: { isRow: () => boolean; active: () => boolean }) {
+  return (
+    <div
+      class="bg-surface-card text-ink-primary p-4"
+      classList={{ flex: props.isRow(), block: !props.isRow(), "gap-4": props.active() }}
+    >
+      Solid 2.0
+    </div>
+  );
+}\n`,
+        "utf8"
+      );
+      writeFileSync(
+        brokenSolid,
+        `export function BrokenSolid(props: { open: () => boolean }) {
+  return (
+    <div class="flex p-4" classList={{ block: true, "z-50": props.open() }}>
+      Drift
+    </div>
+  );
+}\n`,
+        "utf8"
+      );
+
+      const cleanCheck = runStaticCheck({ contract, files: [cleanSolid], cwd: tmp, enforcePolicy: true });
+      expect(cleanCheck.diagnostics).toEqual([]);
+
+      const brokenCheck = runStaticCheck({ contract, files: [brokenSolid], cwd: tmp, enforcePolicy: true });
+      const codes = brokenCheck.diagnostics.map((d) => d.code);
+      expect(codes).toContain("CONFLICTING_UTILITY");
+      expect(codes).toContain("RAW_ZINDEX_FORBIDDEN");
+
+      const tr = transformSource(readFileSync(cleanSolid, "utf8"), cleanSolid, contract, { cwd: tmp });
+      expect(tr.usedUtilities).toContain("bg-surface-card");
+      expect(tr.usedUtilities).toContain("flex");
+      expect(tr.usedUtilities).toContain("gap-4");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

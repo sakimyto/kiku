@@ -28,7 +28,7 @@ npx -p @sakimyto/kiku kiku verify http://localhost:3000 \
   --report-html .kiku/verify.html
 ```
 
-Keep your existing Tailwind classes, Radix/Base UI/Ark/Shoelace primitives, and framework. Add `kiku check` for fast source-level diagnostics and an optional `kiku.contract.ts` when you want project-specific token, layer, and role rules.
+Keep your existing Tailwind classes, Radix/Base UI/Ark/Shoelace primitives, and framework (React, **Solid 2.0** `class` + `classList`, **Effect UI**, Next.js, Vue, Svelte, Astro, or Web Components). Pair `kiku` with 1-way state frameworks and logic verifiers such as `@tanstack/oracles`: install the bundled zero-harness Agent Skill (`skills/kiku/SKILL.md`, `npx skills add sakimyto/kiku`), use `kiku check` + `kiku.contract.ts` to enforce one canonical way to style UI, and let `kiku verify` prove the rendered browser states.
 
 ## Try it free in your browser (zero install)
 

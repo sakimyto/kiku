@@ -28,7 +28,7 @@ npx -p @sakimyto/kiku kiku verify http://localhost:3000 \
   --report-html .kiku/verify.html
 ```
 
-既存の Tailwind クラスや Radix / Base UI / Ark / Shoelace などの部品はそのまま使えます。ソース上の高速検査には `kiku check`、トークン・レイヤー・状態スタイルの契約強制には任意の `kiku.contract.ts` を併用できます。
+既存の Tailwind クラスや Radix / Base UI / Ark / Shoelace、あらゆる Web フレームワーク（React・**Solid 2.0** `class` + `classList`・**Effect UI**・Next.js・Vue・Svelte・Astro・Web Components）とそのまま併用できます。1通りの書き方に制約する状態フレームワークや `@tanstack/oracles` などのロジック検証とも補完関係にあり、同梱のゼロハーネス Agent Skill（`skills/kiku/SKILL.md`、`npx skills add sakimyto/kiku`）と `kiku.contract.ts`（`kiku check`）で文章のハーネスを決定論的な検査へ吸収し、`kiku verify` で実ブラウザ描画・操作状態まで検証します。
 
 ## インストール不要でブラウザから無料で試す
 

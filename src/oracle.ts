@@ -2262,25 +2262,52 @@ export class KikuOracleEngine {
               return { scrollX: window.scrollX, scrollY: window.scrollY };
             }, w.triggerSelector);
             if (focusedSwitch) {
+              let switchPending = false;
+              const hasSwitchToggled = () =>
+                page.evaluate(
+                  ({ sel, prev }) => {
+                    const s = window.__kikuProbe.getSwitchCheckedState(sel);
+                    return Boolean(s && s.checked !== prev);
+                  },
+                  { sel: w.triggerSelector, prev: afterClickSwitch.checked }
+                );
+              const waitTwoSwitchFrames = () =>
+                page.evaluate(
+                  () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+                );
               try {
                 await page.evaluate(() => window.__kikuKeyProbeControl?.("start"));
                 await page.keyboard.press("Space");
-                await page.evaluate(
-                  () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
-                );
+                await waitTwoSwitchFrames();
                 if (!(await onWidgetDocument())) return;
-                let kState = await page.evaluate(
-                  () => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 }
-                );
-                if (kState.pending > 0) {
-                  const settleDeadline = performance.now() + Math.min(250, Math.max(0, remaining()));
-                  while (kState.pending > 0 && performance.now() < settleDeadline) {
-                    await page.waitForTimeout(Math.min(20, Math.max(1, settleDeadline - performance.now())));
-                    if (!(await onWidgetDocument())) return;
-                    kState = await page.evaluate(
-                      () => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 }
-                    );
+                let toggled = await hasSwitchToggled();
+                if (!toggled) {
+                  let kState = await page.evaluate(
+                    () => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 }
+                  );
+                  if (kState.pending > 0) {
+                    const settleDeadline = performance.now() + Math.min(750, Math.max(0, remaining()));
+                    while (kState.pending > 0 && performance.now() < settleDeadline) {
+                      await page.waitForTimeout(Math.min(20, Math.max(1, settleDeadline - performance.now())));
+                      if (!(await onWidgetDocument())) return;
+                      toggled = await hasSwitchToggled();
+                      if (toggled) break;
+                      kState = await page.evaluate(
+                        () => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 }
+                      );
+                    }
+                    if (!toggled && kState.pending === 0) {
+                      await waitTwoSwitchFrames();
+                      if (!(await onWidgetDocument())) return;
+                      toggled = await hasSwitchToggled();
+                      if (!toggled) {
+                        kState = await page.evaluate(
+                          () => window.__kikuKeyProbeControl?.("read") ?? { scheduled: 0, pending: 0 }
+                        );
+                      }
+                    }
                   }
+                  switchPending = !toggled && kState.pending > 0;
                 }
               } finally {
                 await page.evaluate(() => window.__kikuKeyProbeControl?.("stop")).catch(() => {});
@@ -2294,6 +2321,10 @@ export class KikuOracleEngine {
                 },
                 { x: focusedSwitch.scrollX, y: focusedSwitch.scrollY }
               );
+              if (switchPending) {
+                if (remaining() <= 0) partialReasons.add("budget-exhausted");
+                return;
+              }
               const afterSpaceSwitch = await page.evaluate(
                 (sel) => window.__kikuProbe.getSwitchCheckedState(sel),
                 w.triggerSelector
@@ -2549,11 +2580,22 @@ export class KikuOracleEngine {
             if (beforeHighlight.panelFound && beforeHighlight.itemCount >= 2) {
               await page.keyboard.press("ArrowDown");
               await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-              const afterHighlight = (await page.evaluate(
+              let afterHighlight = (await page.evaluate(
                 ({ sel, adapter, kind }) =>
                   window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
                 { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
               )) as { panelFound: boolean; itemCount: number; sig: string };
+              // A valid non-wrapping combobox/menu opened on its last item will not advance on ArrowDown;
+              // verify ArrowUp before reporting keyboard navigation as broken (0% FP).
+              if (beforeHighlight.sig === afterHighlight.sig) {
+                await page.keyboard.press("ArrowUp");
+                await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+                afterHighlight = (await page.evaluate(
+                  ({ sel, adapter, kind }) =>
+                    window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
+                  { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+                )) as { panelFound: boolean; itemCount: number; sig: string };
+              }
               if (beforeHighlight.sig === afterHighlight.sig) {
                 const arrowFinding: RawFinding = {
                   code: "KEYBOARD_NAV_BROKEN",
@@ -2572,7 +2614,7 @@ export class KikuOracleEngine {
                   },
                   cause:
                     w.kind === "combobox"
-                      ? "ArrowDown on open combobox did not move option selection or aria-activedescendant"
+                      ? "ArrowDown and ArrowUp on open combobox did not move option selection or aria-activedescendant"
                       : "ArrowDown on open menu did not move highlight or focus",
                 };
                 record(
