@@ -2341,32 +2341,59 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     );
   }
 
-  let _hasFloatingLayer = null;
-  let _floatingScanScrollY = -1;
+  let _floatingCandidates = null;
+  let _floatingRescannedOnScroll = false;
 
-  function hasVisibleFloatingLayer() {
-    const sy = Math.round(window.scrollY);
-    if (_hasFloatingLayer !== null && _floatingScanScrollY === sy) return _hasFloatingLayer;
-    _floatingScanScrollY = sy;
+  function collectFloatingCandidates() {
+    const found = [];
     const queue = [document];
     while (queue.length > 0) {
       const r = queue.shift();
       for (const node of r.querySelectorAll("*")) {
         if (node.shadowRoot) queue.push(node.shadowRoot);
+        const pos = getComputedStyle(node).position;
+        if (pos === "fixed" || pos === "sticky") found.push(node);
+      }
+    }
+    return found;
+  }
+
+  function hasVisibleFloatingLayerInViewport() {
+    if (_floatingCandidates === null) _floatingCandidates = collectFloatingCandidates();
+    const checkList = (nodes) => {
+      for (const node of nodes) {
+        if (!node.isConnected) continue;
         const st = getComputedStyle(node);
         if (
-          (st.position === "fixed" || st.position === "sticky") &&
-          st.display !== "none" &&
-          st.visibility !== "hidden" &&
-          st.visibility !== "collapse" &&
-          parseFloat(st.opacity || "1") >= 0.85
+          (st.position !== "fixed" && st.position !== "sticky") ||
+          st.display === "none" ||
+          st.visibility === "hidden" ||
+          st.visibility === "collapse" ||
+          parseFloat(st.opacity || "1") < 0.85
         ) {
-          _hasFloatingLayer = true;
+          continue;
+        }
+        const nr = node.getBoundingClientRect();
+        if (
+          nr.width > 0 &&
+          nr.height > 0 &&
+          nr.bottom > 0 &&
+          nr.top < window.innerHeight &&
+          nr.right > 0 &&
+          nr.left < window.innerWidth
+        ) {
           return true;
         }
       }
+      return false;
+    };
+    if (checkList(_floatingCandidates)) return true;
+    // Catch JS-toggled scroll-activated fixed headers at most once after the page scrolls down.
+    if (!_floatingRescannedOnScroll && window.scrollY > 0) {
+      _floatingRescannedOnScroll = true;
+      _floatingCandidates = collectFloatingCandidates();
+      return checkList(_floatingCandidates);
     }
-    _hasFloatingLayer = false;
     return false;
   }
 
@@ -2374,7 +2401,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   // non-clipped, unrelated position:fixed or position:sticky painter strictly covers 100% of
   // the focused element's visible bounding rect (zero false positives on transparent wrappers or partial overlap).
   function detectFocusObscured(el) {
-    if (!hasVisibleFloatingLayer()) return null;
+    if (!hasVisibleFloatingLayerInViewport()) return null;
     if (!el || !(el instanceof Element) || el.closest("[data-kiku-ignore]")) return null;
     if (!isVisible(el)) return null;
     const r = el.getBoundingClientRect();
@@ -2447,7 +2474,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const deepEl = resolveDeepActiveElement() || el;
     const selector = buildSelector(deepEl);
     const before = preFocusSigs.get(selector);
-    const hasFloating = hasVisibleFloatingLayer();
+    const hasFloating = hasVisibleFloatingLayerInViewport();
     return {
       selector,
       meta: targetMeta(deepEl),
@@ -2459,9 +2486,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function listFocusablePreFocus() {
-    _hasFloatingLayer = null;
-    _floatingScanScrollY = -1;
-    hasVisibleFloatingLayer();
+    _floatingCandidates = collectFloatingCandidates();
+    _floatingRescannedOnScroll = false;
     const nodes = Array.from(
       document.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]')
     )

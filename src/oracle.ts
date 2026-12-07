@@ -1499,7 +1499,7 @@ export class KikuOracleEngine {
               return;
             }
           }
-          const clickTimeoutMs = Math.max(500, Math.min(1500, Math.floor(budgetMs * 0.15)));
+          const clickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
           await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
         };
         try {
@@ -2185,10 +2185,25 @@ export class KikuOracleEngine {
     };
 
     try {
-      const createdPages = await Promise.all(viewports.map(vp => createPage(context, vp, false)));
-      probeStart = performance.now();
-      const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx === 0, createdPages[idx]!)));
-      for (const result of results) if (result.status === "rejected") throw result.reason;
+      if (activeBrowser === "webkit" && process.platform === "darwin" && viewports.length > 1) {
+        // macOS WebKit shares one NSApplication key-window focus across pages in a context;
+        // running viewports sequentially keeps keyboard focus and pointer hit-tests deterministic.
+        probeStart = performance.now();
+        for (let idx = 0; idx < viewports.length; idx++) {
+          const vp = viewports[idx]!;
+          const created = await createPage(context, vp, false);
+          try {
+            await runViewport(vp, idx === 0, created);
+          } finally {
+            await created.page.close().catch(() => {});
+          }
+        }
+      } else {
+        const createdPages = await Promise.all(viewports.map(vp => createPage(context, vp, false)));
+        probeStart = performance.now();
+        const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx === 0, createdPages[idx]!)));
+        for (const result of results) if (result.status === "rejected") throw result.reason;
+      }
     } finally {
       await context.close();
     }
