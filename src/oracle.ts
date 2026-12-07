@@ -91,7 +91,7 @@ async function discoverLateWidgets({ original, target, maxMs, inputMsPerWidget, 
   const known = separateVisit ? window.__kikuInitialTriggers : undefined;
   const deadline = performance.now() + maxMs;
   const collectWidgets = () => probe.discoverWidgets().filter(w => {
-    const node = document.querySelector(w.triggerSelector);
+    const node = probe.queryComposed(w.triggerSelector);
     if (!node || (target && !node.matches(target)) || known?.has(node)) return false;
     const family = original.filter(v => v.kind === w.kind && v.adapter === w.adapter && v.sig === w.sig);
     return !family.length || w.groupSize > family[0]!.groupSize ||
@@ -153,10 +153,10 @@ async function respondsWithoutOtherInput(page: Page, url: string, original: Disc
     if (!match?.complete || !match.target) return false;
     const selector = match.target.triggerSelector;
     const before = await page.evaluate(sel => {
-      const tab = document.querySelector(sel);
+      const tab = window.__kikuProbe.queryComposed(sel);
       if (!(tab instanceof HTMLElement)) return null;
       tab.focus({ preventScroll: true });
-      return document.activeElement === tab ? window.__kikuProbe.getTabSelectionState(sel) : null;
+      return window.__kikuProbe.isDeepActive(sel) ? window.__kikuProbe.getTabSelectionState(sel) : null;
     }, selector);
     if (!before || before.tabCount < 2) return false;
     const after = await pressTabArrow(page, selector);
@@ -432,13 +432,23 @@ function buildFixHints(
         cause,
         suggestedActions: ["Restore focus to the opening trigger element after closing overlay"],
       };
-    case "FOCUS_RING_INVISIBLE":
+    case "FOCUS_RING_INVISIBLE": {
+      if (typeof measured?.ringContrastRatio === "number") {
+        const adj = typeof measured.adjacentBg === "string" ? ` against ${measured.adjacentBg}` : "";
+        return {
+          cause,
+          suggestedActions: [
+            `Increase focus ring color contrast to at least 3:1${adj} using a high-contrast border/accent token (WCAG 2.2 SC 1.4.11 / 2.4.13)`,
+          ],
+        };
+      }
       return {
         cause,
         suggestedActions: [
           "Add visible focus-visible:outline-2 or focus-visible:ring-2 using contract border/accent token",
         ],
       };
+    }
     case "FOCUS_OBSCURED": {
       const obscurer = typeof measured?.obscuredBy === "string" ? measured.obscuredBy : "the fixed/sticky overlay";
       const heightPx = typeof measured?.obscurerHeight === "number" && measured.obscurerHeight > 0 ? measured.obscurerHeight : 64;
@@ -1166,7 +1176,7 @@ export class KikuOracleEngine {
 
     type Viewport = { width: number; height: number; label: string };
     type CreatedPage = Awaited<ReturnType<typeof createPage>>;
-    const inspectViewport = async (vp: Viewport, isPrimary: boolean, created: CreatedPage, visit: RouteVisit, sample: ReturnType<typeof newSample>, prepareObserver: (url: string) => Promise<Page>) => {
+    const inspectViewport = async (vp: Viewport, isPrimary: boolean, isDesktopPrimary: boolean, created: CreatedPage, visit: RouteVisit, sample: ReturnType<typeof newSample>, prepareObserver: (url: string) => Promise<Page>) => {
       const { partialReasons } = sample;
       const addFinding = recordFinding.bind(null, sample.findings);
       const remaining = () => probeStart + budgetMs - performance.now();
@@ -1297,6 +1307,8 @@ export class KikuOracleEngine {
       };
 
       // Phase 0: Initial baseline geometry, contrast, tap targets, aesthetics (skip during single-widget probe)
+      const baselineReflowKeys = new Set<string>();
+      let baselineHadHorizontalScroll = false;
       if (!options.targetSelector) {
         const baseline = await page.evaluate(
           ({ isMobile, normalTextMin, largeTextMin, mode, aesthetics }) => {
@@ -1327,6 +1339,10 @@ export class KikuOracleEngine {
         }
 
         for (const f of baseline.findings as RawFinding[]) {
+          if (f.code === "HORIZONTAL_SCROLL") baselineHadHorizontalScroll = true;
+          if (f.code === "HORIZONTAL_SCROLL" || f.code === "TEXT_OVERFLOW_CLIP") {
+            baselineReflowKeys.add(`${f.code}|${f.target.selector}`);
+          }
           addFinding(f, vp.label, ["initial"]);
         }
         await evaluateComplexCandidates(baseline.complexCandidates, ["initial"], addFinding);
@@ -1430,6 +1446,13 @@ export class KikuOracleEngine {
           selector: string;
           meta: RawFinding["target"];
           unchanged: boolean;
+          lowContrastRing: {
+            ringContrastRatio: number;
+            required: number;
+            ringColor: string;
+            adjacentBg: string;
+            indicatorKind: string;
+          } | null;
           obscured: {
             obscuredBy: string;
             obscurerPosition: string;
@@ -1478,6 +1501,10 @@ export class KikuOracleEngine {
           );
         };
 
+        if (focusCount > 0) {
+          await page.evaluate(() => window.__kikuProbe.setHoverProbeInstant(true));
+        }
+        try {
         for (let i = 0; i < focusCount; i++) {
           if (performance.now() - probeStart > budgetMs) {
             partialReasons.add("budget-exhausted");
@@ -1504,9 +1531,36 @@ export class KikuOracleEngine {
                 vp.label,
                 ["initial", `Tab(${i + 1})`]
               );
+            } else if (after.lowContrastRing) {
+              const lc = after.lowContrastRing;
+              addFinding(
+                {
+                  code: "FOCUS_RING_INVISIBLE",
+                  severity: "error",
+                  target: after.meta,
+                  measured: {
+                    visualStyleDiff: 1,
+                    ringContrastRatio: lc.ringContrastRatio,
+                    required: lc.required,
+                    ringColor: lc.ringColor,
+                    adjacentBg: lc.adjacentBg,
+                    indicatorKind: lc.indicatorKind,
+                  },
+                  cause: `Keyboard focus ring contrast ratio ${lc.ringContrastRatio}:1 against ${lc.adjacentBg} is below WCAG 2.2 3:1 non-text threshold`,
+                },
+                vp.label,
+                ["initial", `Tab(${i + 1})`]
+              );
             }
           }
           await confirmAndReportObscured(after, `Tab(${i + 1})`);
+        }
+        } finally {
+          if (focusCount > 0) {
+            await page
+              .evaluate(() => window.__kikuProbe.setHoverProbeInstant(false))
+              .catch(() => {});
+          }
         }
 
         // If downward Tabbing scrolled a page with fixed/sticky layers, walk back up via Shift+Tab
@@ -1533,16 +1587,52 @@ export class KikuOracleEngine {
         );
       }
 
+      // Phase 0c: 200% text-zoom reflow check (WCAG 1.4.4 / 1.4.10) on primary desktop viewport (>= 640px)
+      if (isDesktopPrimary && !options.targetSelector && mode !== "component" && remaining() > 400) {
+        const zoomFindings = (await page.evaluate((mobile) => {
+          const html = document.documentElement;
+          const prevVal = html.style.getPropertyValue("font-size");
+          const prevPrio = html.style.getPropertyPriority("font-size");
+          try {
+            const basePx = parseFloat(getComputedStyle(html).fontSize) || 16;
+            html.style.setProperty("font-size", `${basePx * 2}px`, "important");
+            void html.offsetHeight;
+            return window.__kikuProbe.scanGeometry({ isMobile: mobile, reflowOnly: true }).findings;
+          } finally {
+            if (prevVal) html.style.setProperty("font-size", prevVal, prevPrio);
+            else html.style.removeProperty("font-size");
+            void html.offsetHeight;
+          }
+        }, isMobile)) as RawFinding[];
+
+        for (const f of zoomFindings) {
+          if (f.code === "HORIZONTAL_SCROLL" && baselineHadHorizontalScroll) continue;
+          if (baselineReflowKeys.has(`${f.code}|${f.target.selector}`)) continue;
+          addFinding(
+            {
+              ...f,
+              measured: { ...f.measured, zoomPercent: 200 },
+              cause:
+                f.code === "HORIZONTAL_SCROLL"
+                  ? "200% text zoom causes horizontal page scroll (WCAG 1.4.4 / 1.4.10)"
+                  : "200% text zoom clips text inside fixed-size container without scroll or ellipsis (WCAG 1.4.4)",
+            },
+            vp.label,
+            ["initial", "zoom:200%"]
+          );
+        }
+      }
+
       // Phase 1: Widget discovery (with structural representative sampling)
       const discover = (recovery: boolean) => page.evaluate(
         ({ recovery, selector }) => {
           if (recovery) window.__kikuBlockWs = true;
           let widgets = window.__kikuProbe.discoverWidgets();
-          const nodes = widgets.map(w => document.querySelector(w.triggerSelector));
+          const nodes = widgets.map(w => window.__kikuProbe.queryComposed(w.triggerSelector));
           const first = window.__kikuInitialTriggers ??= new WeakSet(nodes.filter((el): el is Element => el !== null));
           widgets = widgets.map((w, i) => ({ ...w, seenAtStartup: !!nodes[i] && first.has(nodes[i]!) }));
           if (selector) {
-            const matched = document.querySelector(selector)?.getAttribute("data-kiku-wid");
+            const matched = window.__kikuProbe.queryComposed(selector)?.getAttribute("data-kiku-wid");
             widgets = widgets.filter(w => w.id === matched);
           }
           return { url: location.href, documentTimeOrigin: performance.timeOrigin, widgets, loading: window.__kikuProbe.readLoadState(recovery || widgets.length > 0) };
@@ -1578,7 +1668,7 @@ export class KikuOracleEngine {
       }
       if (options.targetSelector !== undefined && !widgets.length) {
         await visit.settle();
-        const exists = await page.evaluate(sel => Boolean(document.querySelector(sel)), options.targetSelector);
+        const exists = await page.evaluate(sel => Boolean(window.__kikuProbe.queryComposed(sel)), options.targetSelector);
         if (!exists) throw new Error(`Target selector matched no element: ${options.targetSelector}`);
         partialReasons.add("widget-unavailable");
       }
@@ -1597,6 +1687,48 @@ export class KikuOracleEngine {
         window.__kikuBlockWs = true;
       });
       await page.emulateMedia({ reducedMotion: "reduce" });
+
+      // Phase 2a: :hover contrast regression check (runs after probe-only mutation blocking is active)
+      if (isDesktopPrimary && !options.targetSelector && mode !== "component" && remaining() > 500) {
+        const hoverSavedScroll = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
+        const hoverCandidates = await page.evaluate(
+          (co) => window.__kikuProbe.listHoverContrastCandidates(co),
+          contrastOpts
+        );
+        if (hoverCandidates.length > 0) {
+          await page.evaluate(() => window.__kikuProbe.setHoverProbeInstant(true));
+          try {
+            for (const cand of hoverCandidates) {
+              if (remaining() <= 250) break;
+              try {
+                await page.locator(cand.selector).first().hover({
+                  timeout: Math.min(200, Math.max(50, Math.floor(remaining()))),
+                });
+              } catch {
+                continue;
+              }
+              await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+              const hoverFinding = (await page.evaluate(
+                ({ id, restState, co }) => window.__kikuProbe.evalHoverContrast(id, restState, co),
+                { id: cand.id, restState: cand.restState, co: contrastOpts }
+              )) as RawFinding | null;
+              if (hoverFinding) {
+                addFinding(hoverFinding, vp.label, ["initial", `hover(${cand.readableSelector})`]);
+              }
+            }
+          } finally {
+            await page.mouse.move(0, 0).catch(() => {});
+            await page
+              .evaluate(({ x, y }) => {
+                window.__kikuProbe.clearHoverProbeAttrs();
+                if (window.scrollX !== x || window.scrollY !== y) {
+                  window.scrollTo({ left: x, top: y, behavior: "instant" });
+                }
+              }, hoverSavedScroll)
+              .catch(() => {});
+          }
+        }
+      }
 
       const onWidgetDocument = async (): Promise<boolean> => {
         if (!widgetPath(page.url())) return false;
@@ -1700,7 +1832,7 @@ export class KikuOracleEngine {
         const trigger = page.locator(w.triggerSelector).first();
         const overlay = w.kind === "dialog" || w.kind === "popover" || w.kind === "menu";
         const triggerState = () => page.evaluate(sel => {
-          const disabled = !!document.querySelector(sel)?.closest(':disabled, [inert], [aria-disabled="true"]');
+          const disabled = !!window.__kikuProbe.queryComposed(sel)?.closest(':disabled, [inert], [aria-disabled="true"]');
           return { disabled, load: disabled ? window.__kikuProbe.readLoadState() : undefined };
         }, w.triggerSelector);
         const hydrating = (load: PageLoadState | undefined) =>
@@ -1713,7 +1845,7 @@ export class KikuOracleEngine {
         // (e.g. <div role="button" tabindex="0">). Flagged ONLY if click() later opens the panel (0% FP).
         if (overlay && isPrimary && !before?.disabled && remaining() > 0) {
           const nonNative = await page.evaluate((sel) => {
-            const el = document.querySelector(sel);
+            const el = window.__kikuProbe.queryComposed(sel);
             if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return null;
             const tag = el.tagName;
             if (
@@ -1734,7 +1866,7 @@ export class KikuOracleEngine {
               el.hasAttribute("popovertarget");
             if (role !== "button" && !hasPopup) return null;
             el.focus();
-            if (document.activeElement !== el) return null;
+            if (!window.__kikuProbe.isDeepActive(sel)) return null;
             return {
               tag: tag.toLowerCase(),
               role: role || tag.toLowerCase(),
@@ -1785,10 +1917,10 @@ export class KikuOracleEngine {
               if (enterRes.navigated) return;
               if (!enterRes.open && !enterRes.pending) {
                 const refocused = await page.evaluate((sel) => {
-                  const el = document.querySelector(sel);
+                  const el = window.__kikuProbe.queryComposed(sel);
                   if (!(el instanceof HTMLElement)) return false;
-                  if (document.activeElement !== el) el.focus();
-                  return document.activeElement === el;
+                  if (!window.__kikuProbe.isDeepActive(sel)) el.focus();
+                  return window.__kikuProbe.isDeepActive(sel);
                 }, w.triggerSelector);
                 if (refocused) {
                   await page.evaluate(() => window.__kikuKeyProbeControl?.("start"));
@@ -1834,9 +1966,25 @@ export class KikuOracleEngine {
             }
           }
           if (activeBrowser === "webkit" && overlay) {
+            if (depth === 1) {
+              // Ensure no stray top-layer modal dialog from an earlier late-opening widget makes subsequent triggers inert.
+              const hasStrayModal = await page
+                .evaluate(() => Boolean(document.querySelector("dialog:modal")))
+                .catch(() => false);
+              if (hasStrayModal) {
+                await page.keyboard.press("Escape").catch(() => {});
+                await page
+                  .evaluate(() => {
+                    for (const dlg of document.querySelectorAll("dialog:modal")) {
+                      if (dlg instanceof HTMLDialogElement && dlg.open) dlg.close();
+                    }
+                  })
+                  .catch(() => {});
+              }
+            }
             // macOS WebKit blurs native buttons/links on mousedown, hiding Escape focus restoration; activate via keyboard instead.
             const focusedTrigger = await page.evaluate(sel => {
-              const el = document.querySelector(sel);
+              const el = window.__kikuProbe.queryComposed(sel);
               if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return false;
               const isNativeClickable =
                 el.tagName === "BUTTON" ||
@@ -1845,10 +1993,66 @@ export class KikuOracleEngine {
                 (el.tagName === "INPUT" && /^(?:button|submit|reset|image)$/i.test((el as HTMLInputElement).type));
               if (!isNativeClickable) return false;
               el.focus();
-              return document.activeElement === el;
+              if (!window.__kikuProbe.isDeepActive(sel)) return false;
+              const win = window as unknown as {
+                __kikuEnterClickSeen?: boolean;
+                __kikuEnterClickTarget?: HTMLElement;
+                __kikuEnterClickHandler?: () => void;
+              };
+              win.__kikuEnterClickSeen = false;
+              win.__kikuEnterClickTarget = el;
+              const onClick = () => { win.__kikuEnterClickSeen = true; };
+              win.__kikuEnterClickHandler = onClick;
+              el.addEventListener("click", onClick, { capture: true, once: true });
+              return true;
             }, w.triggerSelector);
             if (focusedTrigger) {
-              await page.keyboard.press("Enter");
+              try {
+                await page.keyboard.press("Enter");
+                if (await onWidgetDocument()) {
+                  const waitClick = async (maxMs: number) => {
+                    const end = performance.now() + maxMs;
+                    while (performance.now() < end) {
+                      const seen = await page
+                        .evaluate(() => Boolean((window as unknown as { __kikuEnterClickSeen?: boolean }).__kikuEnterClickSeen))
+                        .catch(() => true);
+                      if (seen) return true;
+                      await page.waitForTimeout(Math.min(10, Math.max(1, end - performance.now())));
+                      if (!(await onWidgetDocument())) return true;
+                    }
+                    return false;
+                  };
+                  const seenFirst = await page
+                    .evaluate(() => Boolean((window as unknown as { __kikuEnterClickSeen?: boolean }).__kikuEnterClickSeen))
+                    .catch(() => true);
+                  if (!seenFirst && remaining() > 20) {
+                    const arrived = await waitClick(Math.min(120, remaining()));
+                    if (!arrived && process.platform === "darwin" && (await onWidgetDocument())) {
+                      await page.bringToFront().catch(() => {});
+                      await page.evaluate((sel) => {
+                        const el = window.__kikuProbe.queryComposed(sel);
+                        if (el instanceof HTMLElement) el.focus();
+                      }, w.triggerSelector).catch(() => {});
+                      await page.keyboard.press("Enter");
+                      await waitClick(Math.min(80, Math.max(1, remaining())));
+                    }
+                  }
+                }
+              } finally {
+                await page
+                  .evaluate(() => {
+                    const win = window as unknown as {
+                      __kikuEnterClickTarget?: HTMLElement;
+                      __kikuEnterClickHandler?: () => void;
+                    };
+                    if (win.__kikuEnterClickTarget && win.__kikuEnterClickHandler) {
+                      win.__kikuEnterClickTarget.removeEventListener("click", win.__kikuEnterClickHandler, { capture: true });
+                    }
+                    delete win.__kikuEnterClickTarget;
+                    delete win.__kikuEnterClickHandler;
+                  })
+                  .catch(() => {});
+              }
               return;
             }
           }
@@ -1889,7 +2093,7 @@ export class KikuOracleEngine {
                     if (!seenRetry) {
                       await page
                         .evaluate((sel) => {
-                          const el = document.querySelector(sel);
+                          const el = window.__kikuProbe.queryComposed(sel);
                           if (el instanceof HTMLElement) el.click();
                         }, w.triggerSelector)
                         .catch(() => {});
@@ -1948,7 +2152,7 @@ export class KikuOracleEngine {
         if (!(await onWidgetDocument())) return;
 
         // Inspect the clicked tab's panel before ArrowRight can select a different one.
-        const inspection = (await page.evaluate(
+        let inspection = (await page.evaluate(
           ({ sel, adapter, kind, isMobile, contrastOpts }) =>
             window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
           { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
@@ -1961,6 +2165,21 @@ export class KikuOracleEngine {
           focusInsidePanel: boolean;
           focusableCount: number;
         };
+
+        // On WebKit, Enter-synthesized button activation / invoker commands can commit one frame after rAF #1.
+        // Recheck after two frames so late-opening modal dialogs are inspected and closed via Escape instead of staying open.
+        if (!inspection.open && overlay && activeBrowser === "webkit" && remaining() > 80) {
+          await page.evaluate(
+            () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+          );
+          if (await onWidgetDocument()) {
+            inspection = (await page.evaluate(
+              ({ sel, adapter, kind, isMobile, contrastOpts }) =>
+                window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
+              { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
+            )) as typeof inspection;
+          }
+        }
 
         if (inspection.open) {
           for (const f of inspection.findings) {
@@ -2042,7 +2261,7 @@ export class KikuOracleEngine {
           if (!responded) {
             const check = before.load.gets.length || before.load.busy || hasPendingTimer(before.load) ? {
               id: observation.id, generation,
-              node: await page.evaluateHandle(sel => document.querySelector(sel), selector),
+              node: await page.evaluateHandle(sel => window.__kikuProbe.queryComposed(sel), selector),
               document: before.document,
               load: before.load,
             } : undefined;
@@ -2362,9 +2581,9 @@ export class KikuOracleEngine {
               if (check.load.completed === now.load.completed && !(check.load.busy && !now.load.busy)) continue;
               const selector = args[0].target.selector;
               const selected = await page.evaluate(({ node, selector }) => {
-                if (!(node instanceof HTMLElement) || node !== document.querySelector(selector)) return null;
+                if (!(node instanceof HTMLElement) || node !== window.__kikuProbe.queryComposed(selector)) return null;
                 node.focus({ preventScroll: true });
-                if (document.activeElement !== node) return null;
+                if (!window.__kikuProbe.isDeepActive(selector)) return null;
                 return window.__kikuProbe.getTabSelectionState(selector).selectedSig;
               }, { node: check.node, selector });
               if (selected !== null) {
@@ -2617,7 +2836,8 @@ export class KikuOracleEngine {
       }
     };
 
-    const runViewport = async (vp: Viewport, isPrimary: boolean, created: CreatedPage) => {
+    const desktopPrimaryIdx = viewports.findIndex((v) => v.width >= 640);
+    const runViewport = async (vp: Viewport, isPrimary: boolean, isDesktopPrimary: boolean, created: CreatedPage) => {
       let clean: typeof context | undefined;
       let prepared: Promise<Page> | undefined;
       const prepare = async (url: string) => {
@@ -2627,7 +2847,7 @@ export class KikuOracleEngine {
         await observer.goto(requireHttpUrl(url).href, { waitUntil: "domcontentloaded", timeout });
         await observer.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
         await observer.evaluate(() => {
-          const nodes = window.__kikuProbe.discoverWidgets().map(w => document.querySelector(w.triggerSelector));
+          const nodes = window.__kikuProbe.discoverWidgets().map(w => window.__kikuProbe.queryComposed(w.triggerSelector));
           window.__kikuInitialTriggers = new WeakSet(nodes.filter((node): node is Element => node !== null));
         });
         return observer;
@@ -2646,7 +2866,7 @@ export class KikuOracleEngine {
               }
             }
             await visit.settle();
-            await inspectViewport(vp, isPrimary, created, visit, sample, url => prepared ??= prepare(url));
+            await inspectViewport(vp, isPrimary, isDesktopPrimary, created, visit, sample, url => prepared ??= prepare(url));
             break;
           } catch (cause) {
             const change = await visit.classify(cause);
@@ -2688,7 +2908,7 @@ export class KikuOracleEngine {
           const vp = viewports[idx]!;
           const created = await createPage(context, vp, false);
           try {
-            await runViewport(vp, idx === 0, created);
+            await runViewport(vp, idx === 0, idx === desktopPrimaryIdx, created);
           } finally {
             await created.page.close().catch(() => {});
           }
@@ -2696,7 +2916,7 @@ export class KikuOracleEngine {
       } else {
         const createdPages = await Promise.all(viewports.map(vp => createPage(context, vp, false)));
         probeStart = performance.now();
-        const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx === 0, createdPages[idx]!)));
+        const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx === 0, idx === desktopPrimaryIdx, createdPages[idx]!)));
         for (const result of results) if (result.status === "rejected") throw result.reason;
       }
 
@@ -3154,6 +3374,7 @@ declare global {
         normalTextMin?: number;
         largeTextMin?: number;
         contrastOnly?: boolean;
+        reflowOnly?: boolean;
         collectComplexCandidates?: boolean;
         mode?: "route" | "component";
         aesthetics?: AestheticsContract;
@@ -3167,6 +3388,8 @@ declare global {
       setComplexTextMask: (ids: string[]) => Promise<null>;
       clearComplexTextMask: () => void;
       discoverWidgets: (rootSelector?: string) => DiscoveredWidgetDto[];
+      queryComposed: (selector: string) => Element | null;
+      isDeepActive: (selector: string) => boolean;
       inspectOpenPanel: (
         triggerSelector: string,
         adapter: string,
@@ -3215,6 +3438,13 @@ declare global {
         selector: string;
         meta: RawFinding["target"];
         unchanged: boolean;
+        lowContrastRing: {
+          ringContrastRatio: number;
+          required: number;
+          ringColor: string;
+          adjacentBg: string;
+          indicatorKind: string;
+        } | null;
         obscured: {
           obscuredBy: string;
           obscurerPosition: string;
@@ -3226,6 +3456,22 @@ declare global {
         scrollY: number;
       } | null;
       listFocusablePreFocus: () => number;
+      listHoverContrastCandidates: (contrastOpts?: {
+        normalTextMin?: number;
+        largeTextMin?: number;
+      }) => Array<{
+        id: string;
+        selector: string;
+        readableSelector: string;
+        restState: Array<{ color: string; bg: string }>;
+      }>;
+      setHoverProbeInstant: (active: boolean) => void;
+      evalHoverContrast: (
+        hoverId: string,
+        restState: Array<{ color: string; bg: string }>,
+        contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
+      ) => RawFinding | null;
+      clearHoverProbeAttrs: () => void;
     };
   }
 }

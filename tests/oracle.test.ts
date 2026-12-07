@@ -1090,7 +1090,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #09090b; }
       html.dark body { background: #09090b; color: #f4f4f5; }
       button { min-height: 44px; min-width: 44px; padding: 10px 16px; background: #1d4ed8; color: #ffffff; border: none; }
-      button:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+      button:focus-visible { outline: 3px solid #b45309; outline-offset: 2px; }
       #dark-dlg { position: fixed; top: 80px; left: 80px; width: 320px; padding: 20px; background: #ffffff; color: #09090b; border: 1px solid #3f3f46; z-index: 50; }
       html.dark #dark-dlg { color: #f4f4f5; }
       [hidden] { display: none !important; }
@@ -1148,7 +1148,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Asymmetric Trap & Fake Button</title><style>
       body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
       #fake-open { display: inline-block; padding: 12px 18px; background: #1d4ed8; color: #ffffff; cursor: pointer; }
-      #fake-open:focus-visible, button:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+      #fake-open:focus-visible, button:focus-visible { outline: 3px solid #b45309; outline-offset: 2px; }
       button { min-height: 44px; min-width: 44px; padding: 10px 14px; }
       #asym-dlg { position: fixed; top: 80px; left: 80px; width: 320px; padding: 20px; background: #ffffff; border: 2px solid #111111; z-index: 50; }
       [hidden] { display: none !important; }
@@ -1435,5 +1435,235 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     // Protected text-shadow, noisy checkerboard, and gradient text fill must never false-positive,
     // and genuinely unresolvable ones are recorded in skippedComplexBackgroundCount.
     expect(report.summary.skippedComplexBackgroundCount).toBeGreaterThanOrEqual(2);
+  });
+
+  test("enforces WCAG 2.2 3:1 non-text focus-ring contrast on outline and box-shadow rings with zero false positives", async () => {
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Focus Ring 3:1 Contrast</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
+      button { min-height: 44px; padding: 8px 16px; margin: 12px; background: #ffffff; color: #111111; border: 1px solid #111111; }
+      #low-outline:focus-visible { outline: 2px solid #e4e4e7; outline-offset: 2px; }
+      #transparent-outline:focus-visible { outline: 2px solid transparent; outline-offset: 2px; }
+      #low-ring:focus-visible { outline: none; box-shadow: 0 0 0 3px #e4e4e7; }
+      #good-outline:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+      #good-tw-ring:focus-visible { outline: 2px solid transparent; outline-offset: 2px; box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #1d4ed8; }
+      #good-bg-cue:focus-visible { outline: 2px solid #e4e4e7; outline-offset: 2px; background: #1e293b; color: #ffffff; }
+      #good-transition-outline { outline: 2px solid #e4e4e7; outline-offset: 2px; transition: outline-color 300ms ease; }
+      #good-transition-outline:focus-visible { outline-color: #1d4ed8; }
+      .grad-box { display: inline-block; padding: 12px; background: linear-gradient(90deg, #e0f2fe, #f0f9ff); }
+      #good-grad-btn:focus-visible { outline: 2px solid #e4e4e7; outline-offset: 2px; }
+    </style></head><body>
+      <main>
+        <h1>Focus Ring Contrast</h1>
+        <button id="low-outline" type="button">Low Outline</button>
+        <button id="transparent-outline" type="button">Transparent Outline</button>
+        <button id="low-ring" type="button">Low Box-Shadow Ring</button>
+        <button id="good-outline" type="button">Good Outline</button>
+        <button id="good-tw-ring" type="button">Good Tailwind Ring</button>
+        <button id="good-bg-cue" type="button">Good Bg Cue</button>
+        <button id="good-transition-outline" type="button">Transitioned Outline</button>
+        <div class="grad-box"><button id="good-grad-btn" type="button">Complex Parent</button></div>
+        <button id="good-ua-auto" type="button">Default UA Ring</button>
+      </main>
+    </body></html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=focus-ring-3-1`,
+      viewports: ["1280x800"],
+      timeoutBudgetMs: 4000,
+    });
+    expect(report.partial).toBe(false);
+
+    const ringFails = report.violations.filter((v) => v.code === "FOCUS_RING_INVISIBLE");
+    expect(ringFails.map((v) => v.target.selector).sort()).toEqual([
+      "#low-outline",
+      "#low-ring",
+      "#transparent-outline",
+    ]);
+    for (const v of ringFails) {
+      expect(v.measured["visualStyleDiff"]).toBe(1);
+      expect(Number(v.measured["ringContrastRatio"])).toBeLessThan(3);
+      expect(v.measured["required"]).toBe(3);
+    }
+    expect(ringFails.find((v) => v.target.selector === "#low-ring")?.measured["indicatorKind"]).toBe("box-shadow");
+    expect(ringFails.find((v) => v.target.selector === "#low-outline")?.measured["indicatorKind"]).toBe("outline");
+    expect(ringFails.find((v) => v.target.selector === "#transparent-outline")?.measured["ringContrastRatio"]).toBe(1);
+  });
+
+  test("detects 200% text-zoom reflow clipping and horizontal scroll (WCAG 1.4.4 / 1.4.10) with zero false positives", async () => {
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>200% Text Zoom Reflow</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
+      #fixed-clip { height: 26px; width: 360px; overflow: hidden; font-size: 1rem; line-height: 1.25; margin-bottom: 12px; }
+      #fluid-card { min-height: 26px; max-width: 480px; font-size: 1rem; line-height: 1.4; margin-bottom: 12px; }
+      #ellipsis-card { height: 26px; width: 360px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 1rem; margin-bottom: 12px; }
+      #scroll-card { height: 26px; width: 360px; overflow: auto; font-size: 1rem; margin-bottom: 12px; }
+      #zoom-strip { display: flex; flex-wrap: nowrap; gap: 1rem; }
+      #zoom-strip span { flex: 0 0 12rem; white-space: nowrap; font-size: 1rem; }
+    </style></head><body>
+      <main>
+        <h1>Reflow Check</h1>
+        <div id="fixed-clip">Fits at 100%</div>
+        <div id="fluid-card">Fluid card that wraps cleanly when root text size doubles to 200%.</div>
+        <div id="ellipsis-card">Intentional single-line truncation</div>
+        <div id="scroll-card">Scrollable container handles 200% zoom safely</div>
+        <div id="zoom-strip">
+          <span>Overview</span><span>Pipeline</span><span>Contract</span><span>Audit</span><span>Deploy</span>
+        </div>
+      </main>
+    </body></html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=zoom-200-reflow`,
+      viewports: ["1280x800"],
+      timeoutBudgetMs: 4000,
+    });
+    expect(report.partial).toBe(false);
+
+    const zoomViolations = report.violations.filter((v) => v.statePath.includes("zoom:200%"));
+    const clip = zoomViolations.find((v) => v.code === "TEXT_OVERFLOW_CLIP" && v.target.selector === "#fixed-clip");
+    const hScroll = zoomViolations.find((v) => v.code === "HORIZONTAL_SCROLL");
+    expect(clip).toBeDefined();
+    expect(clip?.measured["zoomPercent"]).toBe(200);
+    expect(hScroll).toBeDefined();
+    expect(hScroll?.measured["zoomPercent"]).toBe(200);
+    // Fluid, ellipsis, and scrollable containers must never false-positive
+    expect(zoomViolations.some((v) => ["#fluid-card", "#ellipsis-card", "#scroll-card"].includes(v.target.selector))).toBe(false);
+  });
+
+  test("detects :hover contrast regressions without mid-transition or complex-bg false positives", async () => {
+    const prevMutateCount = mutatePostCount;
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Hover Contrast</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
+      button { min-height: 44px; padding: 10px 18px; margin: 12px; border: 1px solid #111111; background: #ffffff; color: #111111; font-size: 16px; }
+      button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+      #bad-hover-btn:hover { background: #e2e8f0; color: #f8fafc; }
+      #bad-hover-span-btn:hover { background: #ffffff; color: #f1f5f9; }
+      #good-transition-btn { transition: color 300ms ease, background-color 300ms ease; }
+      #good-transition-btn:hover { background: #111111; color: #ffffff; }
+      #grad-hover-btn:hover { background: linear-gradient(90deg, #0f172a, #1d4ed8); color: #ffffff; }
+    </style></head><body>
+      <main>
+        <h1>Hover Contrast</h1>
+        <button id="bad-hover-btn" type="button">Fades On Hover</button>
+        <button id="bad-hover-span-btn" type="button"><span>Nested Span Fades</span></button>
+        <button id="good-transition-btn" type="button">Slow Transition Swaps Cleanly</button>
+        <button id="grad-hover-btn" type="button">Gradient Hover</button>
+      </main>
+      <script>
+        // Hover-triggered write mutations must be blocked under default blockMutations: "probe-only"
+        document.getElementById("bad-hover-btn").addEventListener("mouseenter", () => {
+          fetch("/api/mutate", { method: "POST", body: JSON.stringify({ from: "hover" }) }).catch(() => {});
+        });
+      </script>
+    </body></html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=hover-contrast`,
+      viewports: ["1280x800"],
+      timeoutBudgetMs: 4000,
+    });
+    expect(report.partial).toBe(false);
+    expect(mutatePostCount).toBe(prevMutateCount);
+
+    const hoverFails = report.violations.filter(
+      (v) => v.code === "COMPUTED_CONTRAST_FAIL" && v.measured["interactionState"] === "hover"
+    );
+    expect(hoverFails.map((v) => v.target.selector).sort()).toEqual([
+      "#bad-hover-btn",
+      "#bad-hover-span-btn > span",
+    ]);
+    for (const v of hoverFails) {
+      expect(v.statePath.some((s) => s.startsWith("hover("))).toBe(true);
+      expect(Number(v.measured["ratio"])).toBeLessThan(4.5);
+    }
+    expect(hoverFails.some((v) => v.target.selector.includes("good-transition-btn"))).toBe(false);
+    expect(hoverFails.some((v) => v.target.selector.includes("grad-hover-btn"))).toBe(false);
+  });
+
+  test("discovers and probes interactive widgets inside open ShadowRoots without host occlusion or hidden-host false positives", async () => {
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Shadow DOM Widgets</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
+      #hidden-host { opacity: 0; }
+    </style></head><body>
+      <main>
+        <h1>Web Components</h1>
+        <div id="broken-host"></div>
+        <div id="clean-host"></div>
+        <div id="hidden-host"></div>
+      </main>
+      <script>
+        // 1. Broken Shadow DOM dialog: opens on click, forgets to move focus in, ignores Escape, has low-contrast copy
+        const brokenRoot = document.getElementById("broken-host").attachShadow({ mode: "open" });
+        brokenRoot.innerHTML = \`
+          <style>
+            button { min-height: 44px; padding: 10px 16px; background: #1d4ed8; color: #ffffff; border: none; }
+            button:focus-visible { outline: 2px solid #0f172a; outline-offset: 2px; }
+            #shadow-dlg { position: fixed; top: 80px; left: 80px; width: 320px; padding: 20px; background: #ffffff; border: 2px solid #111111; z-index: 40; }
+            #shadow-bad-copy { color: #d4d4d8; background: #ffffff; }
+            [hidden] { display: none !important; }
+          </style>
+          <button id="shadow-open" type="button" aria-haspopup="dialog" aria-controls="shadow-dlg" aria-expanded="false">Open Shadow Modal</button>
+          <div id="shadow-dlg" role="dialog" aria-modal="true" aria-label="Shadow Settings" hidden>
+            <p id="shadow-bad-copy">Faint shadow modal copy</p>
+            <button id="shadow-close" type="button" aria-label="Close">Close</button>
+          </div>
+        \`;
+        const sOpen = brokenRoot.getElementById("shadow-open");
+        const sDlg = brokenRoot.getElementById("shadow-dlg");
+        const sClose = brokenRoot.getElementById("shadow-close");
+        sOpen.addEventListener("click", () => { sDlg.hidden = false; sOpen.setAttribute("aria-expanded", "true"); });
+        sClose.addEventListener("click", () => { sDlg.hidden = true; sOpen.setAttribute("aria-expanded", "false"); sOpen.focus(); });
+
+        // 2. Clean Shadow DOM menu: ArrowDown moves focus, Escape closes and restores focus
+        const cleanRoot = document.getElementById("clean-host").attachShadow({ mode: "open" });
+        cleanRoot.innerHTML = \`
+          <style>
+            button { min-height: 44px; padding: 10px 16px; background: #0f172a; color: #ffffff; border: none; margin-top: 16px; }
+            button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+            #clean-menu { position: fixed; top: 160px; left: 80px; padding: 8px; background: #ffffff; border: 1px solid #111111; z-index: 50; }
+            [role="menuitem"] { display: block; width: 140px; min-height: 36px; background: #ffffff; color: #111111; border: none; text-align: left; }
+            [hidden] { display: none !important; }
+          </style>
+          <button id="clean-menu-btn" type="button" aria-haspopup="menu" aria-controls="clean-menu" aria-expanded="false">Shadow Actions</button>
+          <div id="clean-menu" role="menu" aria-label="Shadow Actions" hidden>
+            <button id="m1" type="button" role="menuitem" tabindex="-1">Edit</button>
+            <button id="m2" type="button" role="menuitem" tabindex="-1">Archive</button>
+          </div>
+        \`;
+        const cBtn = cleanRoot.getElementById("clean-menu-btn");
+        const cMenu = cleanRoot.getElementById("clean-menu");
+        const m1 = cleanRoot.getElementById("m1");
+        const m2 = cleanRoot.getElementById("m2");
+        const closeClean = () => { cMenu.hidden = true; cBtn.setAttribute("aria-expanded", "false"); cBtn.focus(); };
+        cBtn.addEventListener("click", () => { cMenu.hidden = false; cBtn.setAttribute("aria-expanded", "true"); m1.focus(); });
+        cMenu.addEventListener("keydown", (e) => {
+          if (e.key === "ArrowDown") { e.preventDefault(); m2.focus(); }
+          if (e.key === "Escape") { e.preventDefault(); closeClean(); }
+        });
+
+        // 3. Opacity-0 hidden Shadow host: must be completely skipped (0% FP)
+        const hiddenRoot = document.getElementById("hidden-host").attachShadow({ mode: "open" });
+        hiddenRoot.innerHTML = \`<button id="hidden-open" type="button" aria-haspopup="dialog" aria-controls="hidden-dlg" aria-expanded="false">Hidden</button><div id="hidden-dlg" role="dialog" hidden><p>Hidden</p></div>\`;
+      </script>
+    </body></html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=shadow-dom-widgets`,
+      viewports: ["1280x800"],
+      timeoutBudgetMs: 5000,
+    });
+    expect(report.partial).toBe(false);
+    expect(report.summary.widgetsDiscovered).toBe(2);
+
+    const codes = new Set(report.violations.map((v) => v.code));
+    expect(codes.has("FOCUS_NOT_MOVED_IN")).toBe(true);
+    expect(codes.has("ESCAPE_NOT_CLOSED")).toBe(true);
+    expect(codes.has("COMPUTED_CONTRAST_FAIL")).toBe(true);
+    // Composed Shadow DOM selectors must NOT false-positive OVERLAY_OCCLUDED against their own host
+    expect(codes.has("OVERLAY_OCCLUDED")).toBe(false);
+    // Clean Shadow DOM menu & opacity-0 hidden host must produce 0 violations
+    expect(report.violations.some((v) => v.target.selector.includes("#clean-host"))).toBe(false);
+    expect(report.violations.some((v) => v.target.selector.includes("#hidden-host"))).toBe(false);
+    const shadowCopyFail = report.violations.find((v) => v.code === "COMPUTED_CONTRAST_FAIL");
+    expect(shadowCopyFail?.target.selector).toBe("#broken-host >>> #shadow-bad-copy");
   });
 });
