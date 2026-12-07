@@ -193,6 +193,31 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return true;
   }
 
+  function composedParentOf(node) {
+    if (!node) return null;
+    if (node.assignedSlot) return node.assignedSlot;
+    if (node.parentElement) return node.parentElement;
+    if (typeof ShadowRoot !== "undefined" && node.parentNode instanceof ShadowRoot) return node.parentNode.host;
+    return null;
+  }
+
+  function composedContains(ancestor, node) {
+    let cur = node;
+    while (cur) {
+      if (cur === ancestor) return true;
+      cur = composedParentOf(cur);
+    }
+    return false;
+  }
+
+  function resolveDeepActiveElement() {
+    let cur = document.activeElement;
+    while (cur && cur.shadowRoot && cur.shadowRoot.activeElement) {
+      cur = cur.shadowRoot.activeElement;
+    }
+    return cur;
+  }
+
   function hasComposedAncestor(node, sel) {
     let cur = node;
     let hops = 0;
@@ -226,6 +251,29 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       cur = composedParentOf(cur);
     }
     return true;
+  }
+
+  function collectShadowRoots(startRoot, visibleHostsOnly) {
+    const roots = [startRoot];
+    const queue = [startRoot];
+    while (queue.length > 0) {
+      const r = queue.shift();
+      if (r instanceof Element && r.shadowRoot) {
+        if (!visibleHostsOnly || isComposedVisible(r)) {
+          roots.push(r.shadowRoot);
+          queue.push(r.shadowRoot);
+        }
+      }
+      for (const node of r.querySelectorAll("*")) {
+        if (node.shadowRoot) {
+          if (!visibleHostsOnly || isComposedVisible(node)) {
+            roots.push(node.shadowRoot);
+            queue.push(node.shadowRoot);
+          }
+        }
+      }
+    }
+    return roots;
   }
 
   function buildSelector(el) {
@@ -789,11 +837,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function scanGeometry(opts) {
-    const root = opts?.rootSelector ? document.querySelector(opts.rootSelector) : document.body;
+    const root = opts?.rootSelector ? queryComposedSelector(opts.rootSelector) : document.body;
     if (!root) {
       return { findings: [], suppressedCount: 0, skippedComplexBackgroundCount: 0, complexCandidates: [], antiHackCounts: { ignore: 0, allowOverflow: 0 } };
     }
-    const collectComplex = Boolean(opts?.collectComplexCandidates);
+    const reflowOnly = Boolean(opts?.reflowOnly);
+    const collectComplex = !reflowOnly && Boolean(opts?.collectComplexCandidates);
     if (collectComplex) {
       clearComplexTextMask();
       complexMaskElements.clear();
@@ -804,15 +853,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const normalMin = opts?.normalTextMin ?? 4.5;
     const largeMin = opts?.largeTextMin ?? 3.0;
     const skipDocScroll = Boolean(opts?.rootSelector);
-    const contrastOnly = Boolean(opts?.contrastOnly);
-    const aesthetics = opts?.aesthetics;
+    const contrastOnly = !reflowOnly && Boolean(opts?.contrastOnly);
+    const aesthetics = reflowOnly ? undefined : opts?.aesthetics;
 
     const findings = [];
     let suppressedCount = 0;
     let skippedComplexBackgroundCount = 0;
 
     // 1. Horizontal scroll
-    if (!contrastOnly && !skipDocScroll && document.documentElement.scrollWidth > window.innerWidth + 1) {
+    const scrollTol = reflowOnly ? 2 : 1;
+    if (!contrastOnly && !skipDocScroll && document.documentElement.scrollWidth > window.innerWidth + scrollTol) {
       let culprit = document.body;
       let maxRight = window.innerWidth;
       for (const el of document.querySelectorAll("body *")) {
@@ -867,7 +917,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const textBoxes = [];
     const interactiveSelectors = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="switch"]';
     const tapTargets = new Map();
-    if (isMobile && !contrastOnly) {
+    if (isMobile && !contrastOnly && !reflowOnly) {
       const modal = Array.from(document.querySelectorAll('dialog:modal, [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'))
         .filter(el => isVisible(el) && !el.closest('[inert], [aria-hidden="true"]')).at(-1);
       // A component-scoped scan still has to account for neighboring targets outside its scope.
@@ -953,6 +1003,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
         }
       }
+
+      if (reflowOnly) continue;
 
       // 3. Computed contrast
       if (hasDirectText) {
@@ -1412,7 +1464,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
 
     // 6. Element overlap using Range API text rects
-    if (!contrastOnly) {
+    if (!contrastOnly && !reflowOnly) {
       for (let i = 0; i < textBoxes.length; i++) {
         for (let j = i + 1; j < textBoxes.length; j++) {
           const a = textBoxes[i];
@@ -1693,25 +1745,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
       // Composed-tree helper alias for open Shadow DOM traversal (sections 10-14)
       const composedParent = composedParentOf;
-      const collectShadowRoots = (startRoot) => {
-        const roots = [startRoot];
-        const queue = [startRoot];
-        while (queue.length > 0) {
-          const r = queue.shift();
-          if (r instanceof Element && r.shadowRoot) {
-            roots.push(r.shadowRoot);
-            queue.push(r.shadowRoot);
-          }
-          for (const node of r.querySelectorAll("*")) {
-            if (node.shadowRoot) {
-              roots.push(node.shadowRoot);
-              queue.push(node.shadowRoot);
-            }
-          }
-        }
-        return roots;
-      };
-      const probeRoots = collectShadowRoots(root);
+      const probeRoots = collectShadowRoots(root, false);
       const queryAllComposed = (sel) => {
         const out = [];
         for (const r of probeRoots) {
@@ -2143,19 +2177,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function resolvePanelAndPositioner(trigger, adapter, kind) {
+    const triggerRoot = typeof trigger.getRootNode === "function" ? trigger.getRootNode() : document;
+    const idRoot = triggerRoot && typeof triggerRoot.getElementById === "function" ? triggerRoot : document;
+    const getById = (id) => idRoot.getElementById(id) || (idRoot !== document ? document.getElementById(id) : null);
+
     const cmdFor = trigger.getAttribute("commandfor");
     if (cmdFor) {
-      const panel = document.getElementById(cmdFor);
+      const panel = getById(cmdFor);
       if (panel) return { panel, positioner: panel };
     }
     const popTarget = trigger.getAttribute("popovertarget");
     if (popTarget) {
-      const panel = document.getElementById(popTarget);
+      const panel = getById(popTarget);
       if (panel) return { panel, positioner: panel };
     }
     const controls = trigger.getAttribute("aria-controls");
     if (controls) {
-      const panel = document.getElementById(controls);
+      const panel = getById(controls);
       if (panel) {
         const positioner =
           panel.closest('[data-slot="positioner"], [data-part="positioner"], [data-side], [data-radix-popper-content-wrapper]') ||
@@ -2170,7 +2208,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (panel) return { panel, positioner };
     }
     if (kind === "dialog") {
-      const openDialog = document.querySelector('dialog[open], [role="dialog"][data-open], [role="dialog"][data-state="open"]');
+      const dialogSel = 'dialog[open], [role="dialog"][data-open], [role="dialog"][data-state="open"]';
+      const openDialog =
+        (idRoot !== document && typeof idRoot.querySelector === "function" ? idRoot.querySelector(dialogSel) : null) ||
+        document.querySelector(dialogSel);
       if (openDialog) {
         const positioner = openDialog.closest('[data-slot="positioner"]') || openDialog;
         return { panel: openDialog, positioner };
@@ -2195,31 +2236,42 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     } catch {}
     if (panel.hasAttribute("data-open")) return true;
     if (panel.getAttribute("data-state") === "open") return true;
-    return isVisible(panel);
+    return isVisible(panel) && isComposedVisible(panel);
   }
 
   const widgetIds = new WeakMap();
+  const widgetById = new Map();
   let nextWidgetId = 0;
 
   function identifyWidget(el) {
     let id = widgetIds.get(el);
     if (id) {
-      const matches = document.querySelectorAll('[data-kiku-wid="' + id + '"]');
-      if (Array.from(matches).some(other => other !== el)) id = undefined;
+      const existing = widgetById.get(id);
+      if (existing && existing !== el && existing.isConnected) id = undefined;
     }
     if (!id) {
       do {
         id = "w-" + ++nextWidgetId;
-      } while (document.querySelector('[data-kiku-wid="' + id + '"]'));
+      } while (widgetById.has(id) || queryComposedSelector('[data-kiku-wid="' + id + '"]'));
       widgetIds.set(el, id);
     }
+    widgetById.set(id, el);
     if (el.getAttribute("data-kiku-wid") !== id) el.setAttribute("data-kiku-wid", id);
     return id;
   }
 
   function discoverWidgets(rootSelector) {
-    const scope = rootSelector ? document.querySelector(rootSelector) : document;
+    const scope = rootSelector ? queryComposedSelector(rootSelector) : document;
     if (!scope) return [];
+
+    const scopeRoots = collectShadowRoots(scope, true);
+    const queryScope = (sel) => {
+      const out = [];
+      for (const r of scopeRoots) {
+        for (const node of r.querySelectorAll(sel)) out.push(node);
+      }
+      return out;
+    };
 
     const seen = new Set();
     const rawWidgets = [];
@@ -2227,11 +2279,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
     function tryAdd(el, adapter, kind, isModal) {
       if (!el || seen.has(el)) return;
-      if (!isVisible(el)) return;
-      if (el.matches('a[href], [data-kiku-ignore], [data-destructive]')) {
+      if (!isVisible(el) || !isComposedVisible(el)) return;
+      if (hasComposedAncestor(el, "[data-kiku-ignore]")) return;
+      if (el.matches('a[href], [data-destructive]')) {
         const allowModalTrigger =
           el.getAttribute("aria-haspopup") === "dialog" || el.getAttribute("command") === "show-modal";
-        if (!allowModalTrigger || el.hasAttribute("data-kiku-ignore")) return;
+        if (!allowModalTrigger) return;
       }
       if (el.getAttribute("type") === "submit") return;
       seen.add(el);
@@ -2241,7 +2294,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const clsStr = typeof el.className === "string" ? el.className : "";
       const sigSrc = srcHint ? srcHint.replace(/^stack:/, "").replace(/\\?[^:#]+(?=(?::\\d+){1,2}$)/, "") : null;
       const hasLineHint = Boolean(sigSrc && /:\\d+$/.test(sigSrc));
-      const sig = explicitSrc || (hasLineHint ? kind + "|" + sigSrc : kind + "|" + el.tagName + "|" + clsStr + "|" + (el.parentElement?.tagName || "") + "|" + (el.getAttribute("aria-haspopup") || ""));
+      const rootPrefix = typeof ShadowRoot !== "undefined" && el.getRootNode?.() instanceof ShadowRoot ? buildSelector(el.getRootNode().host) + "|" : "";
+      const sig = explicitSrc || (hasLineHint ? kind + "|" + sigSrc : rootPrefix + kind + "|" + el.tagName + "|" + clsStr + "|" + (el.parentElement?.tagName || "") + "|" + (el.getAttribute("aria-haspopup") || ""));
       rawWidgets.push({
         id,
         kind,
@@ -2258,7 +2312,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
 
     // 1. contract
-    for (const el of scope.querySelectorAll('[data-role] [data-slot="trigger"]')) {
+    for (const el of queryScope('[data-role] [data-slot="trigger"]')) {
       const role = el.closest("[data-role]")?.getAttribute("data-role") || "popover";
       const kind =
         role === "dialog"
@@ -2272,41 +2326,41 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
 
     // 2. ark-zag
-    for (const el of scope.querySelectorAll('[data-scope][data-part="trigger"]')) {
+    for (const el of queryScope('[data-scope][data-part="trigger"]')) {
       const sc = el.getAttribute("data-scope") || "popover";
       const kind = sc.includes("dialog") ? "dialog" : sc.includes("menu") ? "menu" : "popover";
       tryAdd(el, "ark-zag", kind, kind === "dialog");
     }
 
     // 3. base-ui
-    for (const el of scope.querySelectorAll('[data-base-ui-trigger], [data-popup-open], [aria-haspopup][data-base-ui]')) {
+    for (const el of queryScope('[data-base-ui-trigger], [data-popup-open], [aria-haspopup][data-base-ui]')) {
       const hp = el.getAttribute("aria-haspopup");
       const kind = hp === "dialog" ? "dialog" : hp === "menu" || hp === "listbox" ? "menu" : "popover";
       tryAdd(el, "base-ui", kind, kind === "dialog");
     }
 
     // 4. radix
-    for (const el of scope.querySelectorAll('[aria-haspopup][data-state]')) {
+    for (const el of queryScope('[aria-haspopup][data-state]')) {
       const hp = el.getAttribute("aria-haspopup");
       const kind = hp === "dialog" ? "dialog" : hp === "menu" || hp === "listbox" ? "menu" : "popover";
       tryAdd(el, "radix", kind, kind === "dialog");
     }
 
     // 5. native
-    for (const el of scope.querySelectorAll('[commandfor][command]')) {
+    for (const el of queryScope('[commandfor][command]')) {
       const cmd = (el.getAttribute("command") || "").toLowerCase();
       if (cmd === "show-modal") tryAdd(el, "native", "dialog", true);
       else if (cmd.includes("popover")) tryAdd(el, "native", "popover", false);
     }
-    for (const el of scope.querySelectorAll("[popovertarget]")) {
+    for (const el of queryScope("[popovertarget]")) {
       tryAdd(el, "native", "popover", false);
     }
-    for (const el of scope.querySelectorAll("details > summary")) {
+    for (const el of queryScope("details > summary")) {
       tryAdd(el, "native", "disclosure", false);
     }
 
     // 6. aria-generic
-    for (const el of scope.querySelectorAll('[aria-haspopup], [aria-expanded][aria-controls], [role="tab"]')) {
+    for (const el of queryScope('[aria-haspopup], [aria-expanded][aria-controls], [role="tab"]')) {
       const roleAttr = el.getAttribute("role");
       const hp = el.getAttribute("aria-haspopup");
       if (roleAttr === "tab") {
@@ -2344,17 +2398,35 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function queryComposedSelector(sel) {
     if (!sel) return null;
-    if (!sel.includes(" >>> ")) return document.querySelector(sel);
-    const parts = sel.split(" >>> ");
-    let root = document;
-    let el = null;
-    for (let i = 0; i < parts.length; i++) {
-      if (!root) return null;
-      el = root.querySelector(parts[i]);
-      if (!el) return null;
-      if (i < parts.length - 1) root = el.shadowRoot;
+    if (sel.includes(" >>> ")) {
+      const parts = sel.split(" >>> ");
+      let root = document;
+      let el = null;
+      for (let i = 0; i < parts.length; i++) {
+        if (!root) return null;
+        el = root.querySelector(parts[i]);
+        if (!el) return null;
+        if (i < parts.length - 1) root = el.shadowRoot;
+      }
+      return el;
     }
-    return el;
+    const widMatch = /^\\[data-kiku-wid="([^"]+)"\\]$/.exec(sel);
+    if (widMatch) {
+      const cached = widgetById.get(widMatch[1]);
+      if (cached && cached.isConnected && cached.getAttribute("data-kiku-wid") === widMatch[1]) {
+        return cached;
+      }
+    }
+    const direct = document.querySelector(sel);
+    if (direct) return direct;
+    for (const r of collectShadowRoots(document, false)) {
+      if (r === document) continue;
+      try {
+        const hit = r.querySelector(sel);
+        if (hit) return hit;
+      } catch {}
+    }
+    return null;
   }
 
   function inspectOpenPanel(triggerSelector, adapter, kind, isMobile, contrastOpts) {
@@ -2411,7 +2483,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       !isFloating(panel);
     if (kind === "tabs" && panel.matches('[role="tabpanel"]')) {
       isInFlowDisclosure = true;
-      for (let el = panel; el; el = el.parentElement) {
+      for (let el = panel; el; el = composedParentOf(el)) {
         if (isFloating(el)) { isInFlowDisclosure = false; break; }
       }
     }
@@ -2443,7 +2515,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!isTopLayer) {
       const posStyle = getComputedStyle(posEl);
       const isFixed = posStyle.position === "fixed";
-      let cur = posEl.parentElement;
+      let cur = composedParentOf(posEl);
       let fixedBroken = false;
       while (cur && cur !== document.body && cur !== document.documentElement) {
         const cst = getComputedStyle(cur);
@@ -2486,7 +2558,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             }
           }
         }
-        cur = cur.parentElement;
+        cur = composedParentOf(cur);
       }
     }
 
@@ -2506,11 +2578,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
     for (const [px, py] of samplePoints) {
       if (px < 0 || py < 0 || px > window.innerWidth || py > window.innerHeight) continue;
-      const stack = document.elementsFromPoint(px, py);
-      const topEl = stack[0];
+      const topEl = deepElementFromPoint(px, py) || document.elementsFromPoint(px, py)[0];
       if (!topEl) continue;
-      const insidePanel = panel === topEl || panel.contains(topEl) || posEl.contains(topEl);
-      const isToast = Boolean(topEl.closest('[data-layer="toast"], [role="status"], [aria-live]'));
+      const insidePanel = panel === topEl || composedContains(panel, topEl) || composedContains(posEl, topEl);
+      const isToast = hasComposedAncestor(topEl, '[data-layer="toast"], [role="status"], [aria-live]');
       if (!insidePanel && !isToast) {
         findings.push({
           code: "OVERLAY_OCCLUDED",
@@ -2585,7 +2656,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function getMenuHighlightState(triggerSelector, adapter, kind) {
-    const trigger = document.querySelector(triggerSelector);
+    const trigger = queryComposedSelector(triggerSelector);
     if (!trigger) return { panelFound: false, itemCount: 0, sig: "" };
     const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
     if (!panel) return { panelFound: false, itemCount: 0, sig: "" };
@@ -2595,7 +2666,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       panel.querySelector('[data-highlighted]') ||
       panel.querySelector('[data-active]') ||
       panel.querySelector('[aria-selected="true"]');
-    const activeEl = document.activeElement;
+    const activeEl = resolveDeepActiveElement() || document.activeElement;
     const activeIdx = activeEl ? itemsList.indexOf(activeEl) : -1;
     const hiIdx = highlighted ? itemsList.indexOf(highlighted) : -1;
     const activeDesc =
@@ -2614,7 +2685,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   const tabGroups = new WeakMap();
   let nextTabGroup = 1;
   function getTabSelectionState(triggerSelector) {
-    const trigger = document.querySelector(triggerSelector);
+    const trigger = queryComposedSelector(triggerSelector);
     if (!trigger) return { group: 0, tabCount: 0, selectedSig: "" };
     const list = trigger.closest('[role="tablist"]') || trigger.parentElement;
     if (list && !tabGroups.has(list)) tabGroups.set(list, nextTabGroup++);
@@ -2632,11 +2703,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
+  let nextFallbackCloseId = 0;
   function getFallbackCloseSelector(panelSelector, triggerSelector) {
-    const panel = panelSelector ? document.querySelector(panelSelector) : null;
+    const panel = panelSelector ? queryComposedSelector(panelSelector) : null;
     if (panel) {
       const btn = panel.querySelector('[data-slot="close"], [aria-label*="Close"], [aria-label*="close"], [aria-label*="閉"]');
-      if (btn && isVisible(btn)) return buildSelector(btn);
+      if (btn && isVisible(btn) && isComposedVisible(btn)) {
+        if (typeof ShadowRoot !== "undefined" && btn.getRootNode?.() instanceof ShadowRoot) {
+          let cid = btn.getAttribute("data-kiku-close");
+          if (!cid) {
+            cid = "c-" + ++nextFallbackCloseId;
+            btn.setAttribute("data-kiku-close", cid);
+          }
+          return '[data-kiku-close="' + cid + '"]';
+        }
+        return buildSelector(btn);
+      }
     }
     return triggerSelector || null;
   }
@@ -2654,76 +2736,222 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function isStillOpen(triggerSelector, adapter, kind) {
-    const trigger = document.querySelector(triggerSelector);
+    const trigger = queryComposedSelector(triggerSelector);
     if (!trigger) return false;
     return isWidgetOpen(trigger, adapter, kind);
   }
 
-  function focusVisualSig(el) {
+  function captureFocusVisualState(el) {
     const st = getComputedStyle(el);
-    const parts = [
-      st.outlineStyle,
-      st.outlineWidth,
-      st.outlineColor,
-      st.boxShadow,
-      st.borderColor,
-      st.backgroundColor,
-      st.textDecorationColor,
-      st.stroke,
-      st.strokeWidth,
-    ];
+    const childParts = [];
     // Child focus indicator (e.g. SVG \`a:focus-visible .rx-box { stroke: var(--focus); stroke-width: 3 }\`)
     // Every shape is read: the ring can follow any number of icon paths. The signature stays in the page.
     const childIndicators = el.querySelectorAll("rect, circle, ellipse, path, polygon, line, polyline, g, [data-focus-ring]");
     for (let i = 0; i < childIndicators.length; i++) {
       const cst = getComputedStyle(childIndicators[i]);
-      parts.push("c" + i + ":" + [cst.outlineStyle, cst.outlineWidth, cst.outlineColor, cst.boxShadow, cst.borderColor, cst.stroke, cst.strokeWidth, cst.fill].join(","));
+      childParts.push("c" + i + ":" + [cst.outlineStyle, cst.outlineWidth, cst.outlineColor, cst.boxShadow, cst.borderColor, cst.stroke, cst.strokeWidth, cst.fill].join(","));
     }
+    let parentSig = "";
     // Immediate parent focus-within / :has(:focus-visible) wrapper (e.g. \`label:has(input:focus-visible)\`)
     const parent = el.parentElement;
     if (parent && parent !== document.body && parent !== document.documentElement) {
       const pst = getComputedStyle(parent);
-      parts.push("p:" + [pst.outlineStyle, pst.outlineWidth, pst.outlineColor, pst.boxShadow, pst.borderColor].join(","));
+      parentSig = "p:" + [pst.outlineStyle, pst.outlineWidth, pst.outlineColor, pst.boxShadow, pst.borderColor].join(",");
     }
-    return parts.join("|");
+    const childSig = childParts.join("|");
+    const nonRingSig = [
+      st.borderColor,
+      st.backgroundColor,
+      st.textDecorationColor,
+      st.stroke,
+      st.strokeWidth,
+      childSig,
+      parentSig,
+    ].join("|");
+    const sig = [
+      st.outlineStyle,
+      st.outlineWidth,
+      st.outlineColor,
+      st.boxShadow,
+      nonRingSig,
+    ].join("|");
+    return {
+      sig,
+      nonRingSig,
+      outlineStyle: st.outlineStyle,
+      outlineWidthPx: parseFloat(st.outlineWidth) || 0,
+      outlineColor: st.outlineColor,
+      outlineOffsetPx: parseFloat(st.outlineOffset) || 0,
+      boxShadow: st.boxShadow,
+      color: st.color,
+    };
   }
 
-  const preFocusSigs = new Map();
+  function parseBoxShadowLayers(raw, fallbackColorCss) {
+    if (!raw || raw === "none") return [];
+    const chunks = [];
+    let cur = "";
+    let depth = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (ch === "(") depth++;
+      else if (ch === ")" && depth > 0) depth--;
+      if (ch === "," && depth === 0) {
+        if (cur.trim()) chunks.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) chunks.push(cur.trim());
 
-  function composedParentOf(node) {
-    if (!node) return null;
-    if (node.assignedSlot) return node.assignedSlot;
-    if (node.parentElement) return node.parentElement;
-    if (typeof ShadowRoot !== "undefined" && node.parentNode instanceof ShadowRoot) return node.parentNode.host;
+    const layers = [];
+    for (const chunk of chunks) {
+      const tokens = [];
+      let tok = "";
+      let d = 0;
+      for (let i = 0; i < chunk.length; i++) {
+        const ch = chunk[i];
+        if (ch === "(") d++;
+        else if (ch === ")" && d > 0) d--;
+        if (/\\s/.test(ch) && d === 0) {
+          if (tok) tokens.push(tok);
+          tok = "";
+        } else {
+          tok += ch;
+        }
+      }
+      if (tok) tokens.push(tok);
+      let inset = false;
+      const lengths = [];
+      let colorToken = null;
+      for (const t of tokens) {
+        if (t === "inset") {
+          inset = true;
+        } else if (/^-?(?:\\d+\\.?\\d*|\\.\\d+)(?:px|em|rem)?$/.test(t)) {
+          lengths.push(parseFloat(t) || 0);
+        } else {
+          colorToken = colorToken ? colorToken + " " + t : t;
+        }
+      }
+      const css = colorToken || fallbackColorCss;
+      const parsed = parseRgba(css);
+      if (!parsed) return null;
+      layers.push({
+        raw: chunk,
+        inset,
+        offsetX: lengths[0] || 0,
+        offsetY: lengths[1] || 0,
+        blur: lengths[2] || 0,
+        spread: lengths[3] || 0,
+        colorCss: css,
+        color: parsed,
+      });
+    }
+    return layers;
+  }
+
+  function rgbCss(c) {
+    return "rgb(" + Math.round(c.r) + ", " + Math.round(c.g) + ", " + Math.round(c.b) + ")";
+  }
+
+  function evaluateFocusRingContrast(el, before, after) {
+    // If any non-ring property changed (border, background, underline, child SVG, parent wrapper),
+    // focus has another visible visual cue — skip conservatively for 0% FP.
+    if (before.nonRingSig !== after.nonRingSig) return null;
+
+    const outlineActive = after.outlineStyle !== "none" && after.outlineWidthPx >= 1;
+    // Skip browser UA auto focus rings (dual-tone high-contrast halo rendered by the browser engine).
+    if (outlineActive && after.outlineStyle === "auto") return null;
+
+    const shadowChanged = after.boxShadow !== before.boxShadow && after.boxShadow !== "none";
+    if (!outlineActive && !shadowChanged) return null;
+
+    const parentEl = composedParentOf(el);
+    const parentBg = parentEl ? effectiveBackground(parentEl) : effectiveBackground(el);
+    const selfBg = effectiveBackground(el);
+
+    let bestRatio = -1;
+    let bestRingColor = "";
+    let bestAdjBg = "";
+    let bestKind = outlineActive ? "outline" : "box-shadow";
+
+    if (outlineActive) {
+      const ringColor = parseRgba(after.outlineColor);
+      if (!ringColor) return null;
+      if (after.outlineOffsetPx > 0) {
+        if (parentBg.complex || !parentBg.color) return null;
+        const r = contrast(ringColor, parentBg.color);
+        if (r > bestRatio) {
+          bestRatio = r;
+          bestRingColor = after.outlineColor;
+          bestAdjBg = rgbCss(parentBg.color);
+          bestKind = "outline";
+        }
+      } else if (after.outlineOffsetPx < 0) {
+        if (selfBg.complex || !selfBg.color) return null;
+        const r = contrast(ringColor, selfBg.color);
+        if (r > bestRatio) {
+          bestRatio = r;
+          bestRingColor = after.outlineColor;
+          bestAdjBg = rgbCss(selfBg.color);
+          bestKind = "outline";
+        }
+      } else {
+        // Flush outline borders both the element and its parent; pass if it contrasts with either edge.
+        if (parentBg.complex || selfBg.complex || !parentBg.color || !selfBg.color) return null;
+        const rParent = contrast(ringColor, parentBg.color);
+        const rSelf = contrast(ringColor, selfBg.color);
+        const useSelf = rSelf > rParent;
+        const r = useSelf ? rSelf : rParent;
+        if (r > bestRatio) {
+          bestRatio = r;
+          bestRingColor = after.outlineColor;
+          bestAdjBg = rgbCss(useSelf ? selfBg.color : parentBg.color);
+          bestKind = "outline";
+        }
+      }
+    }
+
+    if (shadowChanged) {
+      const afterLayers = parseBoxShadowLayers(after.boxShadow, after.color);
+      if (!afterLayers || afterLayers.length === 0) return null;
+      const beforeLayers = parseBoxShadowLayers(before.boxShadow, before.color) || [];
+      const beforeSet = new Set(beforeLayers.map((l) => l.raw));
+      const newLayers = afterLayers.filter((l) => !beforeSet.has(l.raw));
+      const evalLayers = newLayers.length > 0 ? newLayers : afterLayers;
+      let checkedAnyCrisp = false;
+      for (const layer of evalLayers) {
+        // Soft blurred glows have spatially varying contrast — skip conservatively for 0% FP.
+        if (layer.blur > 0.5) return null;
+        if (layer.spread <= 0 && Math.abs(layer.offsetX) < 1 && Math.abs(layer.offsetY) < 1) continue;
+        checkedAnyCrisp = true;
+        const targetBg = layer.inset ? selfBg : parentBg;
+        if (targetBg.complex || !targetBg.color) return null;
+        const r = contrast(layer.color, targetBg.color);
+        if (r > bestRatio) {
+          bestRatio = r;
+          bestRingColor = layer.colorCss;
+          bestAdjBg = rgbCss(targetBg.color);
+          bestKind = "box-shadow";
+        }
+      }
+      if (!checkedAnyCrisp && !outlineActive) return null;
+    }
+
+    if (bestRatio >= 0 && bestRatio < 3.0) {
+      return {
+        ringContrastRatio: bestRatio,
+        required: 3,
+        ringColor: bestRingColor,
+        adjacentBg: bestAdjBg,
+        indicatorKind: bestKind,
+      };
+    }
     return null;
   }
 
-  function composedContains(ancestor, node) {
-    let cur = node;
-    while (cur) {
-      if (cur === ancestor) return true;
-      cur = composedParentOf(cur);
-    }
-    return false;
-  }
-
-  function deepElementFromPoint(x, y) {
-    let hit = document.elementFromPoint(x, y);
-    while (hit && hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === "function") {
-      const inner = hit.shadowRoot.elementFromPoint(x, y);
-      if (!inner || inner === hit) break;
-      hit = inner;
-    }
-    return hit;
-  }
-
-  function resolveDeepActiveElement() {
-    let cur = document.activeElement;
-    while (cur && cur.shadowRoot && cur.shadowRoot.activeElement) {
-      cur = cur.shadowRoot.activeElement;
-    }
-    return cur;
-  }
+  const preFocusStates = new Map();
 
   function effectiveComposedOpacity(el) {
     let op = 1;
@@ -2898,12 +3126,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!el || el === document.body || el === document.documentElement) return null;
     const deepEl = resolveDeepActiveElement() || el;
     const selector = buildSelector(deepEl);
-    const before = preFocusSigs.get(selector);
+    const before = preFocusStates.get(selector);
+    const after = captureFocusVisualState(deepEl);
+    const unchanged = before !== undefined && before.sig === after.sig;
+    const lowContrastRing =
+      before !== undefined && !unchanged ? evaluateFocusRingContrast(deepEl, before, after) : null;
     const hasFloating = hasVisibleFloatingLayerInViewport();
     return {
       selector,
       meta: targetMeta(deepEl),
-      unchanged: before !== undefined && before === focusVisualSig(deepEl),
+      unchanged,
+      lowContrastRing,
       obscured: hasFloating ? detectFocusObscured(deepEl) : null,
       hasFloatingLayer: hasFloating,
       scrollY: Math.round(window.scrollY),
@@ -2913,20 +3146,271 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function listFocusablePreFocus() {
     _floatingCandidates = collectFloatingCandidates();
     _floatingRescannedOnScroll = false;
-    const nodes = Array.from(
-      document.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]')
-    )
-      .filter((el) => isVisible(el) && !el.closest("[data-kiku-ignore]"))
-      .slice(0, 25);
+    const focusableQuery = 'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]';
+    const nodes = [];
+    for (const r of collectShadowRoots(document, true)) {
+      for (const el of r.querySelectorAll(focusableQuery)) {
+        if (nodes.length >= 25) break;
+        if (!isVisible(el) || !isComposedVisible(el) || hasComposedAncestor(el, "[data-kiku-ignore]")) continue;
+        nodes.push(el);
+      }
+      if (nodes.length >= 25) break;
+    }
 
-    preFocusSigs.clear();
-    for (const el of nodes) preFocusSigs.set(buildSelector(el), focusVisualSig(el));
-    return preFocusSigs.size;
+    preFocusStates.clear();
+    for (const el of nodes) preFocusStates.set(buildSelector(el), captureFocusVisualState(el));
+    return preFocusStates.size;
+  }
+
+  let hoverProbeStyles = [];
+  const hoverTargets = new Map();
+
+  function clearHoverProbeAttrs() {
+    for (const el of hoverTargets.values()) {
+      try { el.removeAttribute("data-kiku-hover-id"); } catch {}
+    }
+    hoverTargets.clear();
+    for (const stEl of hoverProbeStyles) {
+      try { stEl.remove(); } catch {}
+    }
+    hoverProbeStyles = [];
+  }
+
+  function setHoverProbeInstant(active) {
+    for (const stEl of hoverProbeStyles) {
+      try { stEl.remove(); } catch {}
+    }
+    hoverProbeStyles = [];
+    if (!active) return;
+    const cssText = "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; }";
+    const roots = collectShadowRoots(document, true);
+    for (const r of roots) {
+      const targetContainer = r === document ? (document.head || document.documentElement) : r;
+      if (!targetContainer) continue;
+      const stEl = document.createElement("style");
+      stEl.setAttribute("data-kiku-hover-probe", "1");
+      stEl.textContent = cssText;
+      targetContainer.appendChild(stEl);
+      hoverProbeStyles.push(stEl);
+    }
+  }
+
+  function getHoverTextNodes(el) {
+    const out = [];
+    const check = (node) => {
+      if (!isVisible(node) || !isComposedVisible(node)) return;
+      if (hasComposedAncestor(node, '[aria-hidden="true"], [data-kiku-ignore]')) return;
+      if (getDirectTextRects(node).length > 0) out.push(node);
+    };
+    check(el);
+    for (const child of el.querySelectorAll("*")) {
+      if (out.length >= 4) break;
+      check(child);
+    }
+    return out;
+  }
+
+  function collectHoverColorRuleInfo(roots) {
+    const colorPropRe = /(?:^|[{;\\s])(?:color|background(?:-color|-image)?|opacity|-webkit-text-fill-color|--[a-z0-9_-]+)\\s*:/i;
+    const baseSelectors = new Set();
+    let hasOpaqueSheet = false;
+    let hasBroadRule = false;
+
+    const inspectRuleList = (rules, parentSelector) => {
+      if (!rules) return;
+      for (let i = 0; i < rules.length; i++) {
+        const rule = rules[i];
+        if (!rule) continue;
+        if (rule.cssRules && rule.cssRules.length > 0 && !rule.selectorText) {
+          inspectRuleList(rule.cssRules, parentSelector);
+          continue;
+        }
+        const selText = rule.selectorText;
+        if (selText && selText.includes(":hover")) {
+          const cssText = rule.cssText || "";
+          if (colorPropRe.test(cssText)) {
+            for (const part of selText.split(",")) {
+              if (!part.includes(":hover")) continue;
+              const expanded = part.includes("&") && parentSelector ? part.replace(/&/g, parentSelector) : part;
+              const cleaned = expanded
+                .replace(/:hover\\b/g, "")
+                .replace(/::[a-zA-Z0-9_-]+(?:\\([^)]*\\))?/g, "")
+                .trim();
+              if (!cleaned || cleaned === "*" || cleaned.includes("&") || /^[:\\s>+~]+$/.test(cleaned)) {
+                hasBroadRule = true;
+              } else {
+                baseSelectors.add(cleaned);
+              }
+            }
+          }
+        }
+        if (rule.cssRules && rule.cssRules.length > 0) {
+          inspectRuleList(rule.cssRules, selText || parentSelector);
+        }
+      }
+    };
+
+    for (const r of roots) {
+      const sheets = [];
+      if (r.styleSheets) {
+        for (let i = 0; i < r.styleSheets.length; i++) sheets.push(r.styleSheets[i]);
+      }
+      if (r.adoptedStyleSheets) {
+        for (let i = 0; i < r.adoptedStyleSheets.length; i++) sheets.push(r.adoptedStyleSheets[i]);
+      }
+      for (const sheet of sheets) {
+        try {
+          inspectRuleList(sheet.cssRules, "");
+        } catch {
+          hasOpaqueSheet = true;
+        }
+      }
+    }
+
+    return {
+      hasOpaqueSheet,
+      hasBroadRule,
+      baseSelectors: Array.from(baseSelectors),
+    };
+  }
+
+  function listHoverContrastCandidates(contrastOpts) {
+    clearHoverProbeAttrs();
+    const roots = collectShadowRoots(document, true);
+    const hoverInfo = collectHoverColorRuleInfo(roots);
+    if (!hoverInfo.hasOpaqueSheet && !hoverInfo.hasBroadRule && hoverInfo.baseSelectors.length === 0) {
+      return [];
+    }
+    const matchesHoverColorRule = (el) => {
+      if (hoverInfo.hasOpaqueSheet || hoverInfo.hasBroadRule) return true;
+      for (const s of hoverInfo.baseSelectors) {
+        try {
+          if (el.matches(s) || el.closest(s) || el.querySelector(s)) return true;
+        } catch {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const normalMin = contrastOpts?.normalTextMin ?? 4.5;
+    const largeMin = contrastOpts?.largeTextMin ?? 3.0;
+    const sel = 'button:not(:disabled), a[href], [role="button"], [role="link"]';
+    const seenSigs = new Set();
+    const candidates = [];
+    let idx = 0;
+
+    for (const r of roots) {
+      for (const el of r.querySelectorAll(sel)) {
+        if (candidates.length >= 10) break;
+        if (!matchesHoverColorRule(el)) continue;
+        if (!isVisible(el) || !isComposedVisible(el)) continue;
+        if (hasComposedAncestor(el, '[data-kiku-ignore], [aria-hidden="true"], [inert], :disabled, [aria-disabled="true"]')) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 8 || rect.height < 8) continue;
+        const st = getComputedStyle(el);
+        if (st.pointerEvents === "none") continue;
+        const textEls = getHoverTextNodes(el);
+        if (textEls.length === 0) continue;
+
+        let allRestPass = true;
+        let hasSolidText = false;
+        const restState = [];
+        for (const te of textEls) {
+          const tst = getComputedStyle(te);
+          if (hasComplexTextEffect(te, tst)) continue;
+          const fg = parseRgba(tst.color);
+          const bgRes = effectiveBackground(te);
+          if (!fg || bgRes.complex || !bgRes.color) continue;
+          const fontSize = parseFloat(tst.fontSize) || 16;
+          const fontWeight = parseInt(tst.fontWeight, 10) || 400;
+          const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
+          const req = isLarge ? largeMin : normalMin;
+          const ratio = contrast(fg, bgRes.color);
+          if (ratio < req) {
+            allRestPass = false;
+            break;
+          }
+          hasSolidText = true;
+          restState.push({ color: tst.color, bg: rgbCss(bgRes.color) });
+        }
+        if (!allRestPass || !hasSolidText) continue;
+
+        const cls = Array.from(el.classList || []).sort().join(" ");
+        const styleSig = (el.id ? "#" + el.id + "|" : "") + el.tagName + "|" + cls + "|" + st.color + "|" + st.backgroundColor + "|" + (el.getAttribute("style") || "");
+        if (seenSigs.has(styleSig)) continue;
+        seenSigs.add(styleSig);
+
+        const hid = "h-" + ++idx;
+        el.setAttribute("data-kiku-hover-id", hid);
+        hoverTargets.set(hid, el);
+        candidates.push({
+          id: hid,
+          selector: '[data-kiku-hover-id="' + hid + '"]',
+          readableSelector: buildSelector(el),
+          restState,
+        });
+      }
+      if (candidates.length >= 10) break;
+    }
+    return candidates;
+  }
+
+  function evalHoverContrast(hoverId, restState, contrastOpts) {
+    const el = hoverTargets.get(hoverId);
+    if (!el || !el.isConnected) return null;
+    try {
+      if (!el.matches(":hover")) return null;
+    } catch {
+      return null;
+    }
+    if (!isVisible(el) || !isComposedVisible(el)) return null;
+    const normalMin = contrastOpts?.normalTextMin ?? 4.5;
+    const largeMin = contrastOpts?.largeTextMin ?? 3.0;
+    const textEls = getHoverTextNodes(el);
+    for (let i = 0; i < textEls.length; i++) {
+      const te = textEls[i];
+      const tst = getComputedStyle(te);
+      if (hasComplexTextEffect(te, tst)) continue;
+      const fg = parseRgba(tst.color);
+      const bgRes = effectiveBackground(te);
+      if (!fg || bgRes.complex || !bgRes.color) continue;
+      const bgCssStr = rgbCss(bgRes.color);
+      const prev = restState && restState[i];
+      if (prev && prev.color === tst.color && prev.bg === bgCssStr) continue;
+      const fontSize = parseFloat(tst.fontSize) || 16;
+      const fontWeight = parseInt(tst.fontWeight, 10) || 400;
+      const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
+      const req = isLarge ? largeMin : normalMin;
+      const ratio = contrast(fg, bgRes.color);
+      if (ratio < req) {
+        return {
+          code: "COMPUTED_CONTRAST_FAIL",
+          severity: "error",
+          target: targetMeta(te),
+          measured: {
+            ratio,
+            required: req,
+            color: tst.color,
+            effectiveBg: bgCssStr,
+            fontSizePx: Math.round(fontSize),
+            interactionState: "hover",
+          },
+          cause: "Rendered :hover text contrast ratio " + ratio + ":1 is below WCAG AA " + req + ":1",
+        };
+      }
+    }
+    return null;
   }
 
   function getReadableSelector(sel) {
     const el = queryComposedSelector(sel);
     return el ? buildSelector(el) : sel;
+  }
+
+  function isDeepActive(sel) {
+    const el = queryComposedSelector(sel);
+    return Boolean(el && resolveDeepActiveElement() === el);
   }
 
   window.__kikuProbe = {
@@ -2938,6 +3422,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     setComplexTextMask,
     clearComplexTextMask,
     discoverWidgets,
+    queryComposed: queryComposedSelector,
+    isDeepActive,
     inspectOpenPanel,
     scanPanelContrast,
     getMenuHighlightState,
@@ -2949,6 +3435,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     isStillOpen,
     captureActiveFocusVisual,
     listFocusablePreFocus,
+    listHoverContrastCandidates,
+    setHoverProbeInstant,
+    evalHoverContrast,
+    clearHoverProbeAttrs,
   };
 })();
 `;
