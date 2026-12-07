@@ -2341,10 +2341,40 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     );
   }
 
+  let _hasFloatingLayer = null;
+  let _floatingScanScrollY = -1;
+
+  function hasVisibleFloatingLayer() {
+    const sy = Math.round(window.scrollY);
+    if (_hasFloatingLayer !== null && _floatingScanScrollY === sy) return _hasFloatingLayer;
+    _floatingScanScrollY = sy;
+    const queue = [document];
+    while (queue.length > 0) {
+      const r = queue.shift();
+      for (const node of r.querySelectorAll("*")) {
+        if (node.shadowRoot) queue.push(node.shadowRoot);
+        const st = getComputedStyle(node);
+        if (
+          (st.position === "fixed" || st.position === "sticky") &&
+          st.display !== "none" &&
+          st.visibility !== "hidden" &&
+          st.visibility !== "collapse" &&
+          parseFloat(st.opacity || "1") >= 0.85
+        ) {
+          _hasFloatingLayer = true;
+          return true;
+        }
+      }
+    }
+    _hasFloatingLayer = false;
+    return false;
+  }
+
   // WCAG 2.2 SC 2.4.11 (Focus Not Obscured - Minimum): report only when a visually opaque,
   // non-clipped, unrelated position:fixed or position:sticky painter strictly covers 100% of
   // the focused element's visible bounding rect (zero false positives on transparent wrappers or partial overlap).
   function detectFocusObscured(el) {
+    if (!hasVisibleFloatingLayer()) return null;
     if (!el || !(el instanceof Element) || el.closest("[data-kiku-ignore]")) return null;
     if (!isVisible(el)) return null;
     const r = el.getBoundingClientRect();
@@ -2417,16 +2447,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const deepEl = resolveDeepActiveElement() || el;
     const selector = buildSelector(deepEl);
     const before = preFocusSigs.get(selector);
+    const hasFloating = hasVisibleFloatingLayer();
     return {
       selector,
       meta: targetMeta(deepEl),
       unchanged: before !== undefined && before === focusVisualSig(deepEl),
-      obscured: detectFocusObscured(deepEl),
+      obscured: hasFloating ? detectFocusObscured(deepEl) : null,
+      hasFloatingLayer: hasFloating,
       scrollY: Math.round(window.scrollY),
     };
   }
 
   function listFocusablePreFocus() {
+    _hasFloatingLayer = null;
+    _floatingScanScrollY = -1;
+    hasVisibleFloatingLayer();
     const nodes = Array.from(
       document.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]')
     )

@@ -1210,6 +1210,7 @@ export class KikuOracleEngine {
             targetTop: number;
             targetBottom: number;
           } | null;
+          hasFloatingLayer: boolean;
           scrollY: number;
         };
         const savedScroll = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
@@ -1218,6 +1219,7 @@ export class KikuOracleEngine {
         const checkedSelectors = new Set<string>();
         const reportedObscured = new Set<string>();
         let maxScrollY = savedScroll.y;
+        let hasFloatingLayer = false;
 
         const confirmAndReportObscured = async (snap: FocusVisualSnapshot, stepLabel: string) => {
           if (!snap.obscured || reportedObscured.has(snap.selector)) return;
@@ -1259,6 +1261,7 @@ export class KikuOracleEngine {
             window.__kikuProbe.captureActiveFocusVisual()
           )) as FocusVisualSnapshot | null;
           if (!after) continue;
+          if (after.hasFloatingLayer) hasFloatingLayer = true;
           if (after.scrollY > maxScrollY) maxScrollY = after.scrollY;
           if (!checkedSelectors.has(after.selector)) {
             checkedSelectors.add(after.selector);
@@ -1279,8 +1282,9 @@ export class KikuOracleEngine {
           await confirmAndReportObscured(after, `Tab(${i + 1})`);
         }
 
-        // If downward Tabbing scrolled the page, walk back up via Shift+Tab to catch sticky-header focus obscuration.
-        if (maxScrollY > savedScroll.y && checkedSelectors.size > 1) {
+        // If downward Tabbing scrolled a page with fixed/sticky layers, walk back up via Shift+Tab
+        // to catch sticky-header focus obscuration without wasting round trips on static-flow pages.
+        if (hasFloatingLayer && maxScrollY > savedScroll.y && checkedSelectors.size > 1) {
           const backSteps = Math.min(checkedSelectors.size - 1, 8);
           for (let j = 0; j < backSteps; j++) {
             if (performance.now() - probeStart > budgetMs) break;
@@ -1296,7 +1300,7 @@ export class KikuOracleEngine {
         await page.evaluate(
           ({ x, y, scrolled }) => {
             if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-            if (scrolled) window.scrollTo(x, y);
+            if (scrolled) window.scrollTo({ left: x, top: y, behavior: "instant" });
           },
           { x: savedScroll.x, y: savedScroll.y, scrolled: maxScrollY > savedScroll.y }
         );
@@ -1495,7 +1499,8 @@ export class KikuOracleEngine {
               return;
             }
           }
-          await trigger.click({ timeout: Math.max(1, Math.min(500, remaining())) });
+          const clickTimeoutMs = Math.max(500, Math.min(1500, Math.floor(budgetMs * 0.15)));
+          await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
         };
         try {
           await click();
@@ -2587,6 +2592,7 @@ declare global {
           targetTop: number;
           targetBottom: number;
         } | null;
+        hasFloatingLayer: boolean;
         scrollY: number;
       } | null;
       listFocusablePreFocus: () => number;
