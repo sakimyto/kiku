@@ -312,16 +312,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         if (!loc || loc.length > 512) continue;
         if (SOURCE_INTERNAL_RE.test(loc)) continue;
-        const m = /^(.+?):(\\d+)(?::\\d+)?$/.exec(loc);
+        const m = /^(.+?):(\\d+)(?::(\\d+))?$/.exec(loc);
         if (!m || !m[1] || !m[2]) continue;
         if (!m[1].includes("/") && !m[1].includes("\\\\") && !/\\.[a-z0-9]+$/i.test(m[1].split("?")[0])) continue;
         const ln = parseInt(m[2], 10);
         if (!Number.isInteger(ln) || ln < 1) continue;
+        const col = m[3] ? parseInt(m[3], 10) : null;
         const sm = /^[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\//.exec(m[1]);
         if (sm && !m[1].slice(sm[0].length).includes("/")) continue;
-        const cleanBase = m[1].split("#")[0].split("?")[0];
-        if (!cleanBase) continue;
-        return cleanBase + ":" + ln;
+        const cleanUrl = m[1].split("#")[0];
+        if (!cleanUrl) continue;
+        return "stack:" + cleanUrl + ":" + ln + (col && Number.isInteger(col) && col >= 1 ? ":" + col : "");
       }
     } catch {}
     return null;
@@ -2054,8 +2055,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const explicitSrc = el.getAttribute("data-kiku-src") || null;
       const srcHint = explicitSrc || extractSourceHint(el);
       const clsStr = typeof el.className === "string" ? el.className : "";
-      const hasLineHint = Boolean(srcHint && /:\\d+$/.test(srcHint));
-      const sig = explicitSrc || (hasLineHint ? kind + "|" + srcHint : kind + "|" + el.tagName + "|" + clsStr + "|" + (el.parentElement?.tagName || "") + "|" + (el.getAttribute("aria-haspopup") || ""));
+      const sigSrc = srcHint ? srcHint.replace(/^stack:/, "").replace(/\\?[^:#]+(?=(?::\\d+){1,2}$)/, "") : null;
+      const hasLineHint = Boolean(sigSrc && /:\\d+$/.test(sigSrc));
+      const sig = explicitSrc || (hasLineHint ? kind + "|" + sigSrc : kind + "|" + el.tagName + "|" + clsStr + "|" + (el.parentElement?.tagName || "") + "|" + (el.getAttribute("aria-haspopup") || ""));
       rawWidgets.push({
         id,
         kind,

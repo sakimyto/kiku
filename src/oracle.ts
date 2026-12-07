@@ -6,7 +6,12 @@ import type { Browser, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { buildRootCauseGroups, selectPrioritizedViolations } from "./root-causes.ts";
-import { createSourceRootContext, normalizeSourceHint } from "./source-attribution.ts";
+import {
+  createSourceRootContext,
+  normalizeSourceHint,
+  resolveStackSourceHint,
+  type CachedSourceMapEntry,
+} from "./source-attribution.ts";
 import {
   VIOLATION_TO_INVARIANT,
   type AestheticsContract,
@@ -827,6 +832,7 @@ export class KikuOracleEngine {
     const blockedMutationsLog: string[] = [];
 
     const sourceRootCtx = createSourceRootContext(process.cwd());
+    const pendingStackHints = new WeakMap<OracleViolation, string>();
     const recordFinding = (
       destination: OracleViolation[],
       f: RawFinding,
@@ -834,9 +840,10 @@ export class KikuOracleEngine {
       statePath: readonly string[]
     ) => {
       const id = stableViolationId(f.code, f.target.selector, viewport, routeKey);
+      const rawHint = f.code !== "ANTI_HACK_REGRESSION" ? f.target.sourceHint : null;
       const normalizedTarget =
-        f.code !== "ANTI_HACK_REGRESSION" && f.target.sourceHint
-          ? { ...f.target, sourceHint: normalizeSourceHint(f.target.sourceHint, sourceRootCtx) }
+        rawHint
+          ? { ...f.target, sourceHint: normalizeSourceHint(rawHint, sourceRootCtx) }
           : f.target;
       const v: OracleViolation = {
         id,
@@ -850,6 +857,9 @@ export class KikuOracleEngine {
         occurrences: 1,
         fixHint: buildFixHints(f.code, f.cause, options.contract, f.measured, statePath),
       };
+      if (rawHint && rawHint.trim().startsWith("stack:")) {
+        pendingStackHints.set(v, rawHint);
+      }
       destination.push(v);
     };
 
@@ -2520,6 +2530,65 @@ export class KikuOracleEngine {
         probeStart = performance.now();
         const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx === 0, createdPages[idx]!)));
         for (const result of results) if (result.status === "rejected") throw result.reason;
+      }
+
+      // Resolve generated JS stack coordinates (e.g. React 19 _debugStack) through same-origin source maps.
+      // When no map is available or budget is exhausted, violations retain safe file-only attribution.
+      const stackIndices: number[] = [];
+      for (let i = 0; i < rawViolations.length; i++) {
+        if (pendingStackHints.has(rawViolations[i]!)) stackIndices.push(i);
+      }
+      if (stackIndices.length > 0 && probeStart + budgetMs - performance.now() > 0) {
+        const allowedOrigins = new Set<string>();
+        for (const candidateUrl of [options.url, finalUrl]) {
+          if (!candidateUrl) continue;
+          try {
+            const parsed = new URL(candidateUrl);
+            if (parsed.protocol === "http:" || parsed.protocol === "https:") allowedOrigins.add(parsed.origin);
+          } catch {}
+        }
+        const MAX_SOURCEMAP_BYTES = 5 * 1024 * 1024;
+        const mapCache = new Map<string, CachedSourceMapEntry | null>();
+        const resolvedCache = new Map<string, string | null>();
+        const fetchModule = async (url: string): Promise<{ text: string; sourceMapHeader: string | null } | null> => {
+          const leftMs = probeStart + budgetMs - performance.now();
+          if (leftMs <= 0) return null;
+          const resp = await context.request.get(url, {
+            timeout: Math.min(400, Math.max(50, Math.floor(leftMs))),
+          }).catch(() => null);
+          if (!resp || !resp.ok()) return null;
+          const body = await resp.body().catch(() => null);
+          if (!body || body.byteLength > MAX_SOURCEMAP_BYTES) return null;
+          const headers = resp.headers();
+          return {
+            text: body.toString("utf8"),
+            sourceMapHeader: headers["sourcemap"] || headers["x-sourcemap"] || null,
+          };
+        };
+
+        for (const idx of stackIndices) {
+          const v = rawViolations[idx]!;
+          const rawStack = pendingStackHints.get(v);
+          if (!rawStack) continue;
+          let resolved: string | null;
+          if (resolvedCache.has(rawStack)) {
+            resolved = resolvedCache.get(rawStack) ?? null;
+          } else {
+            resolved = await resolveStackSourceHint(rawStack, {
+              rootCtx: sourceRootCtx,
+              allowedOrigins,
+              fetchModule,
+              mapCache,
+            });
+            resolvedCache.set(rawStack, resolved);
+          }
+          if (resolved !== v.target.sourceHint) {
+            rawViolations[idx] = {
+              ...v,
+              target: { ...v.target, sourceHint: resolved },
+            };
+          }
+        }
       }
     } finally {
       await context.close();

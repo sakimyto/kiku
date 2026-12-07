@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { createSourceRootContext, normalizeSourceHint } from "../src/source-attribution.ts";
+import {
+  createSourceRootContext,
+  extractSourceMappingUrl,
+  normalizeSourceHint,
+  parseInlineSourceMap,
+  resolveSourceMapPosition,
+  resolveStackSourceHint,
+  type CachedSourceMapEntry,
+  type SourceMapV3,
+} from "../src/source-attribution.ts";
 
 describe("normalizeSourceHint", () => {
   const posixCtx = createSourceRootContext("/Users/alice/work/my-app");
@@ -61,5 +70,101 @@ describe("normalizeSourceHint", () => {
     expect(normalizeSourceHint("chrome-extension://abcdef/content.js:5", posixCtx)).toBeNull();
     expect(normalizeSourceHint("", posixCtx)).toBeNull();
     expect(normalizeSourceHint(null, posixCtx)).toBeNull();
+  });
+
+  test("degrades raw stack: hints to file-only synchronously and resolves generated coordinates through source maps", async () => {
+    // Synchronous fallback MUST NOT present generated line 7 as original TSX line 7
+    expect(
+      normalizeSourceHint("stack:http://localhost:5173/src/components/IconButton.tsx?t=123:7:12", posixCtx)
+    ).toBe("src/components/IconButton.tsx");
+    expect(
+      normalizeSourceHint("stack:webpack-internal:///(app-pages-browser)/./src/app/(admin)/DeleteModal.tsx:30:9", posixCtx)
+    ).toBe("src/app/(admin)/DeleteModal.tsx");
+
+    // Source Map v3 VLQ: generated line 7 col 12 (0-based 6, 11) -> original line 2 col 5 (0-based 1, 4)
+    const map: SourceMapV3 = {
+      version: 3,
+      sources: ["IconButton.tsx"],
+      mappings: ";;;;;;WACI",
+    };
+    expect(resolveSourceMapPosition(map, 7, 12)).toEqual({
+      source: "IconButton.tsx",
+      line: 2,
+      column: 5,
+    });
+    // Position before first mapped segment on line 7 (unmapped generated preamble) returns null
+    expect(resolveSourceMapPosition(map, 7, 4)).toBeNull();
+
+    // Indexed source map (sections)
+    const indexedMap: SourceMapV3 = {
+      version: 3,
+      sections: [
+        { offset: { line: 0, column: 0 }, map: { version: 3, sources: ["Header.tsx"], mappings: "AAAA" } },
+        { offset: { line: 5, column: 0 }, map: { version: 3, sources: ["IconButton.tsx"], mappings: ";WACI" } },
+      ],
+    };
+    expect(resolveSourceMapPosition(indexedMap, 7, 12)).toEqual({
+      source: "IconButton.tsx",
+      line: 2,
+      column: 5,
+    });
+
+    // Inline base64 data URI extraction + parsing
+    const inlineUri = `data:application/json;charset=utf-8;base64,${Buffer.from(JSON.stringify(map)).toString("base64")}`;
+    const transformedJs = `import { jsxDEV } from "react/jsx-dev-runtime";\nexport function IconButton() {}\n//# sourceMappingURL=${inlineUri}\n`;
+    const directive = extractSourceMappingUrl(transformedJs);
+    expect(directive).toBe(inlineUri);
+    expect(parseInlineSourceMap(directive!)).toEqual(map);
+
+    // End-to-end resolveStackSourceHint with inline map resolves generated line 7 -> original line 2
+    const mapCache = new Map<string, CachedSourceMapEntry | null>();
+    const resolvedInline = await resolveStackSourceHint(
+      "stack:http://localhost:5173/src/components/IconButton.tsx?t=123:7:12",
+      {
+        rootCtx: posixCtx,
+        allowedOrigins: new Set(["http://localhost:5173"]),
+        mapCache,
+        fetchModule: async (url) =>
+          url === "http://localhost:5173/src/components/IconButton.tsx?t=123"
+            ? { text: transformedJs, sourceMapHeader: null }
+            : null,
+      }
+    );
+    expect(resolvedInline).toBe("src/components/IconButton.tsx:2");
+
+    // External .map file via SourceMap response header
+    const externalCache = new Map<string, CachedSourceMapEntry | null>();
+    const resolvedExternal = await resolveStackSourceHint(
+      "stack:http://localhost:5173/src/components/IconButton.tsx:7:12",
+      {
+        rootCtx: posixCtx,
+        allowedOrigins: new Set(["http://localhost:5173"]),
+        mapCache: externalCache,
+        fetchModule: async (url) => {
+          if (url === "http://localhost:5173/src/components/IconButton.tsx") {
+            return { text: "export function IconButton() {}", sourceMapHeader: "IconButton.tsx.map" };
+          }
+          if (url === "http://localhost:5173/src/components/IconButton.tsx.map") {
+            return { text: JSON.stringify(map), sourceMapHeader: null };
+          }
+          return null;
+        },
+      }
+    );
+    expect(resolvedExternal).toBe("src/components/IconButton.tsx:2");
+
+    // Cross-origin or missing source map degrades strictly to file-only attribution (never emits generated line 7)
+    const unmapped = await resolveStackSourceHint(
+      "stack:http://evil.example/src/components/IconButton.tsx:7:12",
+      {
+        rootCtx: posixCtx,
+        allowedOrigins: new Set(["http://localhost:5173"]),
+        mapCache: new Map(),
+        fetchModule: async () => {
+          throw new Error("cross-origin URL must never be fetched");
+        },
+      }
+    );
+    expect(unmapped).toBe("src/components/IconButton.tsx");
   });
 });

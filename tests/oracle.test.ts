@@ -87,6 +87,30 @@ beforeAll(async () => {
           setTimeout(() => resolve(Response.json({ ready: true })), 60)
         );
       }
+      if (url.pathname === "/src/components/IconButton.tsx") {
+        // Simulate transformed React 19 dev JS where JSX originally on TSX line 2 compiles onto JS line 7 col 12.
+        const sourceMap = {
+          version: 3,
+          sources: ["IconButton.tsx"],
+          mappings: ";;;;;;WACI",
+        };
+        const dataUri = `data:application/json;base64,${Buffer.from(JSON.stringify(sourceMap)).toString("base64")}`;
+        const compiledJs = [
+          'import { jsxDEV } from "react/jsx-dev-runtime";',
+          "export function IconButton() {",
+          "  // transformed wrapper lines",
+          "  const props = { id: 'react19-icon-btn', type: 'button' };",
+          "  const child = jsxDEV('svg', { width: 16, height: 16 });",
+          "  return (",
+          "           jsxDEV('button', { ...props, children: child })",
+          "  );",
+          "}",
+          `//# sourceMappingURL=${dataUri}`,
+        ].join("\n");
+        return new Response(compiledJs, {
+          headers: { "content-type": "application/javascript; charset=utf-8" },
+        });
+      }
       if (url.pathname === "/broken") {
         return new Response(readFileSync(join(FIXTURES, "broken-app", "index.html"), "utf8"), {
           headers: { "content-type": "text/html; charset=utf-8" },
@@ -1304,10 +1328,11 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
           enumerable: true,
           get() { throw new Error("hostile fiber getter"); }
         });
-        // React 19 _debugStack on an icon button missing accessible name (zero-config propose-fix target)
+        // React 19 _debugStack on an icon button missing accessible name:
+        // stack reports generated JS line 7 col 12, which maps via inline source map back to original TSX line 2.
         document.getElementById("react19-icon-btn").__reactFiber$btn = {
           _debugStack: {
-            stack: "Error: react-stack-top-frame\\n    at jsxDEV (http://localhost:5173/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=123:250:30)\\n    at IconButton (http://localhost:5173/src/components/IconButton.tsx?t=1733552100:3:10)"
+            stack: "Error: react-stack-top-frame\\n    at jsxDEV (" + location.origin + "/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=123:250:30)\\n    at IconButton (" + location.origin + "/src/components/IconButton.tsx?t=1733552100:7:12)"
           }
         };
       </script>
@@ -1324,31 +1349,30 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(bySelector.get("#astro-el")?.target.sourceHint).toBe("src/layouts/Hero.astro:27");
     expect(bySelector.get("#svelte-el")?.target.sourceHint).toBe("src/routes/[slug]/+page.svelte:14");
     expect(bySelector.get("#react18-el")?.target.sourceHint).toBe("src/components/Card.tsx:42");
-    expect(bySelector.get("#react19-owner-el")?.target.sourceHint).toBe("src/app/(admin)/DeleteModal.tsx:30");
+    // Unmapped webpack-internal React 19 _debugStack degrades cleanly to file-only (never fabricates generated line 30)
+    expect(bySelector.get("#react19-owner-el")?.target.sourceHint).toBe("src/app/(admin)/DeleteModal.tsx");
     expect(bySelector.get("#vue3-el")?.target.sourceHint).toBe("src/components/Drawer.vue");
     expect(bySelector.get("#generic-loc-el")?.target.sourceHint).toBe("src/Generic.tsx:64");
     expect(bySelector.get("#hostile-el")?.code).toBe("COMPUTED_CONTRAST_FAIL");
     expect(bySelector.get("#hostile-el")?.target.sourceHint).toBeNull();
 
-    // Verify full zero-config chain: React 19 _debugStack -> SARIF location -> deterministic propose-fix patch
+    // Verify full zero-config chain: React 19 _debugStack (gen line 7) -> source map -> TSX line 2 -> SARIF -> propose-fix patch
     const iconViolation = bySelector.get("#react19-icon-btn");
     expect(iconViolation?.code).toBe("MISSING_ACCESSIBLE_NAME");
-    expect(iconViolation?.target.sourceHint).toBe("src/components/IconButton.tsx:3");
+    expect(iconViolation?.target.sourceHint).toBe("src/components/IconButton.tsx:2");
 
     const sarif = JSON.parse(formatOracleSarif(report)) as {
       runs: Array<{ results: Array<{ ruleId: string; locations: Array<{ physicalLocation: { artifactLocation: { uri: string }; region: { startLine: number } } }> }> }>;
     };
     const sarifIcon = sarif.runs[0]!.results.find((r) => r.ruleId === "MISSING_ACCESSIBLE_NAME");
     expect(sarifIcon?.locations[0]!.physicalLocation.artifactLocation.uri).toBe("src/components/IconButton.tsx");
-    expect(sarifIcon?.locations[0]!.physicalLocation.region.startLine).toBe(3);
+    expect(sarifIcon?.locations[0]!.physicalLocation.region.startLine).toBe(2);
 
     const parsed = parseSourceHint(iconViolation!.target.sourceHint);
-    expect(parsed).toEqual({ file: "src/components/IconButton.tsx", line: 3 });
+    expect(parsed).toEqual({ file: "src/components/IconButton.tsx", line: 2 });
     const sampleComponent = [
       "export function IconButton() {",
-      "  return (",
-      '    <button id="react19-icon-btn" type="button"><svg /></button>',
-      "  );",
+      '  return <button id="react19-icon-btn" type="button"><svg /></button>;',
       "}",
     ].join("\n");
     const { proposal } = proposeRuntimeFixFromText({
@@ -1359,7 +1383,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     });
     expect(proposal.patchAvailable).toBe(true);
     expect(proposal.file).toBe("src/components/IconButton.tsx");
-    expect(proposal.line).toBe(3);
+    expect(proposal.line).toBe(2);
     expect(proposal.unifiedDiff).toContain("aria-label=");
   });
 });
