@@ -2265,19 +2265,229 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   const preFocusSigs = new Map();
 
+  function composedParentOf(node) {
+    if (!node) return null;
+    if (node.assignedSlot) return node.assignedSlot;
+    if (node.parentElement) return node.parentElement;
+    if (typeof ShadowRoot !== "undefined" && node.parentNode instanceof ShadowRoot) return node.parentNode.host;
+    return null;
+  }
+
+  function composedContains(ancestor, node) {
+    let cur = node;
+    while (cur) {
+      if (cur === ancestor) return true;
+      cur = composedParentOf(cur);
+    }
+    return false;
+  }
+
+  function deepElementFromPoint(x, y) {
+    let hit = document.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === "function") {
+      const inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit;
+  }
+
+  function resolveDeepActiveElement() {
+    let cur = document.activeElement;
+    while (cur && cur.shadowRoot && cur.shadowRoot.activeElement) {
+      cur = cur.shadowRoot.activeElement;
+    }
+    return cur;
+  }
+
+  function effectiveComposedOpacity(el) {
+    let op = 1;
+    for (let cur = el; cur && cur.nodeType === 1; cur = composedParentOf(cur)) {
+      const v = parseFloat(getComputedStyle(cur).opacity);
+      if (Number.isFinite(v)) op *= v;
+    }
+    return op;
+  }
+
+  function isOpaqueVisualPainter(el) {
+    const st = getComputedStyle(el);
+    if (st.pointerEvents === "none" || st.visibility === "hidden" || st.visibility === "collapse") return false;
+    if (st.clipPath && st.clipPath !== "none") return false;
+    const effOp = effectiveComposedOpacity(el);
+    if (effOp < 0.85) return false;
+    const bg = parseRgba(st.backgroundColor);
+    if (bg && bg.a * effOp >= 0.85) return true;
+    const tag = el.tagName ? el.tagName.toLowerCase() : "";
+    if (tag === "img" || tag === "canvas" || tag === "video" || tag === "iframe") return true;
+    return false;
+  }
+
+  function painterCoversRect(painter, left, top, right, bottom) {
+    const pr = painter.getBoundingClientRect();
+    const st = getComputedStyle(painter);
+    const maxRadius = Math.max(
+      parseFloat(st.borderTopLeftRadius) || 0,
+      parseFloat(st.borderTopRightRadius) || 0,
+      parseFloat(st.borderBottomLeftRadius) || 0,
+      parseFloat(st.borderBottomRightRadius) || 0
+    );
+    // Inset containment conservatively when border-radius curves painter corners.
+    const pad = maxRadius > 0 ? maxRadius : 0;
+    return (
+      pr.left + pad <= left + 0.5 &&
+      pr.top + pad <= top + 0.5 &&
+      pr.right - pad >= right - 0.5 &&
+      pr.bottom - pad >= bottom - 0.5
+    );
+  }
+
+  let _floatingCandidates = null;
+  let _floatingRescannedOnScroll = false;
+
+  function collectFloatingCandidates() {
+    const found = [];
+    const queue = [document];
+    while (queue.length > 0) {
+      const r = queue.shift();
+      for (const node of r.querySelectorAll("*")) {
+        if (node.shadowRoot) queue.push(node.shadowRoot);
+        const pos = getComputedStyle(node).position;
+        if (pos === "fixed" || pos === "sticky") found.push(node);
+      }
+    }
+    return found;
+  }
+
+  function hasVisibleFloatingLayerInViewport() {
+    if (_floatingCandidates === null) _floatingCandidates = collectFloatingCandidates();
+    const checkList = (nodes) => {
+      for (const node of nodes) {
+        if (!node.isConnected) continue;
+        const st = getComputedStyle(node);
+        if (
+          (st.position !== "fixed" && st.position !== "sticky") ||
+          st.display === "none" ||
+          st.visibility === "hidden" ||
+          st.visibility === "collapse" ||
+          parseFloat(st.opacity || "1") < 0.85
+        ) {
+          continue;
+        }
+        const nr = node.getBoundingClientRect();
+        if (
+          nr.width > 0 &&
+          nr.height > 0 &&
+          nr.bottom > 0 &&
+          nr.top < window.innerHeight &&
+          nr.right > 0 &&
+          nr.left < window.innerWidth
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+    if (checkList(_floatingCandidates)) return true;
+    // Catch JS-toggled scroll-activated fixed headers at most once after the page scrolls down.
+    if (!_floatingRescannedOnScroll && window.scrollY > 0) {
+      _floatingRescannedOnScroll = true;
+      _floatingCandidates = collectFloatingCandidates();
+      return checkList(_floatingCandidates);
+    }
+    return false;
+  }
+
+  // WCAG 2.2 SC 2.4.11 (Focus Not Obscured - Minimum): report only when a visually opaque,
+  // non-clipped, unrelated position:fixed or position:sticky painter strictly covers 100% of
+  // the focused element's visible bounding rect (zero false positives on transparent wrappers or partial overlap).
+  function detectFocusObscured(el) {
+    if (!hasVisibleFloatingLayerInViewport()) return null;
+    if (!el || !(el instanceof Element) || el.closest("[data-kiku-ignore]")) return null;
+    if (!isVisible(el)) return null;
+    const r = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (r.width < 4 || r.height < 4 || r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) return null;
+    const left = Math.max(0, r.left);
+    const right = Math.min(vw, r.right);
+    const top = Math.max(0, r.top);
+    const bottom = Math.min(vh, r.bottom);
+    const w = right - left;
+    const h = bottom - top;
+    if (w < 2 || h < 2) return null;
+
+    const clampX = (x) => Math.min(vw - 1, Math.max(0, x));
+    const clampY = (y) => Math.min(vh - 1, Math.max(0, y));
+    // Sample center plus all four perimeter corners inset by 0.5px so even 1-3px visible edges escape false positives.
+    const points = [
+      [clampX(left + w * 0.5), clampY(top + h * 0.5)],
+      [clampX(left + 0.5), clampY(top + 0.5)],
+      [clampX(right - 0.5), clampY(top + 0.5)],
+      [clampX(left + 0.5), clampY(bottom - 0.5)],
+      [clampX(right - 0.5), clampY(bottom - 0.5)],
+    ];
+
+    const labels = "labels" in el && el.labels ? Array.from(el.labels) : [];
+    let primaryLayer = null;
+    let primaryPainter = null;
+    for (let i = 0; i < points.length; i++) {
+      const hit = deepElementFromPoint(points[i][0], points[i][1]);
+      if (!hit) return null;
+      if (hit === el || composedContains(el, hit) || composedContains(hit, el)) return null;
+      if (labels.some((lbl) => composedContains(lbl, hit))) return null;
+
+      let layer = null;
+      let painter = null;
+      for (let cur = hit; cur && cur.nodeType === 1; cur = composedParentOf(cur)) {
+        if (!painter && isOpaqueVisualPainter(cur) && painterCoversRect(cur, left, top, right, bottom)) {
+          painter = cur;
+        }
+        const pos = getComputedStyle(cur).position;
+        if (pos === "fixed" || pos === "sticky") {
+          layer = cur;
+          break;
+        }
+      }
+      if (!layer || !painter || composedContains(layer, el)) return null;
+      if (i === 0) {
+        primaryLayer = layer;
+        primaryPainter = painter;
+      } else if (!composedContains(primaryPainter, hit) && !composedContains(primaryLayer, hit)) {
+        return null;
+      }
+    }
+
+    if (!primaryLayer || !primaryPainter) return null;
+    const pRect = primaryPainter.getBoundingClientRect();
+    return {
+      obscuredBy: buildSelector(primaryPainter),
+      obscurerPosition: getComputedStyle(primaryLayer).position,
+      obscurerHeight: Math.round(pRect.height),
+      targetTop: Math.round(r.top),
+      targetBottom: Math.round(r.bottom),
+    };
+  }
+
   function captureActiveFocusVisual() {
     const el = document.activeElement;
     if (!el || el === document.body || el === document.documentElement) return null;
-    const selector = buildSelector(el);
+    const deepEl = resolveDeepActiveElement() || el;
+    const selector = buildSelector(deepEl);
     const before = preFocusSigs.get(selector);
+    const hasFloating = hasVisibleFloatingLayerInViewport();
     return {
       selector,
-      meta: targetMeta(el),
-      unchanged: before !== undefined && before === focusVisualSig(el),
+      meta: targetMeta(deepEl),
+      unchanged: before !== undefined && before === focusVisualSig(deepEl),
+      obscured: hasFloating ? detectFocusObscured(deepEl) : null,
+      hasFloatingLayer: hasFloating,
+      scrollY: Math.round(window.scrollY),
     };
   }
 
   function listFocusablePreFocus() {
+    _floatingCandidates = collectFloatingCandidates();
+    _floatingRescannedOnScroll = false;
     const nodes = Array.from(
       document.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]')
     )
@@ -2287,6 +2497,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     preFocusSigs.clear();
     for (const el of nodes) preFocusSigs.set(buildSelector(el), focusVisualSig(el));
     return preFocusSigs.size;
+  }
+
+  function getReadableSelector(sel) {
+    const el = document.querySelector(sel);
+    return el ? buildSelector(el) : sel;
   }
 
   window.__kikuProbe = {
@@ -2300,6 +2515,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     getMenuHighlightState,
     getTabSelectionState,
     getFallbackCloseSelector,
+    getReadableSelector,
     isFocusInside,
     isFocusOnTrigger,
     isStillOpen,
