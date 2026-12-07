@@ -224,15 +224,17 @@ function percentile(sorted: readonly number[], p: number): number {
 }
 
 /**
- * Evaluate rendered background pixels underneath a text element with a complex CSS background
- * (`linear-gradient`, `radial-gradient`, `background-image`, `backdrop-filter`).
+ * Evaluate rendered background pixels underneath actual non-whitespace glyph-run rects
+ * for a text element over a complex CSS background (`linear-gradient`, `radial-gradient`,
+ * `background-image`, `backdrop-filter`).
  *
  * Strict 0% false-positive policy:
- * - Passes when >= 90% of sampled background pixels meet `required` contrast.
- * - Fails only when either (a) >= 95% of sampled background pixels fail WCAG AA (uniformly unreadable),
- *   or (b) the background is smooth (gradient / frosted glass, low adjacent luminance variance) and
- *   at least 25% of the text box is strictly unreadable (`< required - 0.3`).
- * - High-frequency / photographic mixed-contrast backgrounds return `"skip"` (0% FP).
+ * - Each rect in `candidate.rects` represents a tight non-whitespace glyph run and is evaluated independently.
+ * - Fails only when a glyph run is uniformly unreadable (`p95 < required` across the pixels directly behind
+ *   those glyphs), AND when some runs pass while others fail, requires smooth background curvature
+ *   (`p90Curvature <= 0.12`) so high-frequency photographic / checkerboard noise never false-positives.
+ * - Passes when every sampled glyph run has `p10 >= required`.
+ * - Mixed / high-frequency backgrounds where glyph unreadability is not established return `"skip"` (0% FP).
  */
 export function evaluateComplexContrastCandidate(
   png: DecodedPng,
@@ -246,8 +248,16 @@ export function evaluateComplexContrastCandidate(
 
   const scaleX = png.width / viewportWidth;
   const scaleY = png.height / viewportHeight;
-  const samples: Array<{ ratio: number; r: number; g: number; b: number; lum: number }> = [];
   const secondDiffs: number[] = [];
+
+  interface RunVerdict {
+    readonly status: "pass" | "fail" | "skip";
+    readonly ratio: number;
+    readonly worstRatio: number;
+    readonly effectiveBg: string;
+  }
+
+  const runVerdicts: RunVerdict[] = [];
 
   for (const rect of candidate.rects) {
     const padX = rect.width >= 6 ? 1 : 0;
@@ -263,6 +273,7 @@ export function evaluateComplexContrastCandidate(
     const cols = Math.min(20, Math.max(3, Math.round(spanX / 6) + 1));
     const rows = Math.min(10, Math.max(3, Math.round(spanY / 4) + 1));
     const rowLums: number[][] = [];
+    const runSamples: Array<{ ratio: number; r: number; g: number; b: number }> = [];
 
     for (let ry = 0; ry < rows; ry++) {
       const py = rows === 1 ? y0 : Math.min(y1, Math.round(y0 + (spanY * ry) / (rows - 1)));
@@ -276,7 +287,7 @@ export function evaluateComplexContrastCandidate(
         const bg: RgbaColor = { r, g, b, a: 1 };
         const ratio = contrastRatio(candidate.fg, bg);
         const lum = relativeLuminance(bg);
-        samples.push({ ratio, r, g, b, lum });
+        runSamples.push({ ratio, r, g, b });
         curRow.push(lum);
         if (cx >= 2) {
           secondDiffs.push(Math.abs(curRow[cx]! - 2 * curRow[cx - 1]! + curRow[cx - 2]!));
@@ -287,48 +298,64 @@ export function evaluateComplexContrastCandidate(
       }
       rowLums.push(curRow);
     }
+
+    if (runSamples.length < 4) continue;
+    runSamples.sort((a, b) => a.ratio - b.ratio);
+    const ratios = runSamples.map((s) => s.ratio);
+    const p10 = percentile(ratios, 0.1);
+    const p50Sample = runSamples[Math.floor((runSamples.length - 1) * 0.5)]!;
+    const p95 = percentile(ratios, 0.95);
+
+    if (p10 >= candidate.required) {
+      runVerdicts.push({
+        status: "pass",
+        ratio: p50Sample.ratio,
+        worstRatio: ratios[0]!,
+        effectiveBg: `rgb(${p50Sample.r}, ${p50Sample.g}, ${p50Sample.b})`,
+      });
+    } else if (p95 < candidate.required) {
+      // Virtually every background pixel directly underneath this glyph run fails WCAG AA.
+      runVerdicts.push({
+        status: "fail",
+        ratio: p50Sample.ratio,
+        worstRatio: ratios[0]!,
+        effectiveBg: `rgb(${p50Sample.r}, ${p50Sample.g}, ${p50Sample.b})`,
+      });
+    } else {
+      runVerdicts.push({
+        status: "skip",
+        ratio: p50Sample.ratio,
+        worstRatio: ratios[0]!,
+        effectiveBg: `rgb(${p50Sample.r}, ${p50Sample.g}, ${p50Sample.b})`,
+      });
+    }
   }
 
-  if (samples.length < 4) return { status: "skip" };
+  if (runVerdicts.length === 0) return { status: "skip" };
 
-  const sortedByRatio = [...samples].sort((a, b) => a.ratio - b.ratio);
-  const ratios = sortedByRatio.map((s) => s.ratio);
-  const p10 = percentile(ratios, 0.1);
-  const p25 = percentile(ratios, 0.25);
-  const p50Idx = Math.floor((sortedByRatio.length - 1) * 0.5);
-  const p50Sample = sortedByRatio[p50Idx]!;
-  const p95 = percentile(ratios, 0.95);
-
-  if (p10 >= candidate.required) {
+  if (runVerdicts.every((v) => v.status === "pass")) {
     return { status: "pass" };
   }
 
-  // Case 1: Uniformly unreadable across virtually the entire text bounding box (even best pixels fail).
-  if (p95 < candidate.required) {
+  const failingRuns = runVerdicts.filter((v) => v.status === "fail");
+  if (failingRuns.length > 0) {
+    const allFailed = failingRuns.length === runVerdicts.length;
+    if (!allFailed) {
+      // Partial-run failure: confirm smooth background (gradient / frosted glass) so a single tiny word
+      // landing inside one bright tile of a busy checkerboard/photo does not false-positive.
+      secondDiffs.sort((a, b) => a - b);
+      const p90Curvature = secondDiffs.length > 0 ? percentile(secondDiffs, 0.9) : Infinity;
+      if (p90Curvature > 0.12) return { status: "skip" };
+    }
+    failingRuns.sort((a, b) => a.ratio - b.ratio);
+    const worst = failingRuns[0]!;
     return {
       status: "fail",
-      ratio: p50Sample.ratio,
-      worstRatio: ratios[0]!,
-      effectiveBg: `rgb(${p50Sample.r}, ${p50Sample.g}, ${p50Sample.b})`,
+      ratio: worst.ratio,
+      worstRatio: worst.worstRatio,
+      effectiveBg: worst.effectiveBg,
     };
   }
 
-  // Case 2: Smooth gradient / frosted glass (low discrete second derivative, unlike noisy photos/checkerboards)
-  // with a substantial unreadable band (>= 25% of text box strictly below WCAG AA).
-  secondDiffs.sort((a, b) => a - b);
-  const p90Curvature = secondDiffs.length > 0 ? percentile(secondDiffs, 0.9) : Infinity;
-  const isSmoothBackground = p90Curvature <= 0.08;
-  if (isSmoothBackground && p25 < candidate.required - 0.3) {
-    const repIdx = Math.floor((sortedByRatio.length - 1) * 0.15);
-    const rep = sortedByRatio[repIdx]!;
-    return {
-      status: "fail",
-      ratio: rep.ratio,
-      worstRatio: ratios[0]!,
-      effectiveBg: `rgb(${rep.r}, ${rep.g}, ${rep.b})`,
-    };
-  }
-
-  // Mixed / high-frequency background (e.g. busy photo or high-contrast pattern): stay conservative (0% FP).
   return { status: "skip" };
 }

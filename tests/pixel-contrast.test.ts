@@ -158,21 +158,56 @@ describe("pixel-contrast PNG decoder & complex-background evaluator", () => {
       expect(pastelRes.ratio).toBeLessThan(1.5);
     }
 
-    // 3. Smooth split gradient (dark navy -> pure white) + white text -> FAIL on unreadable right band
+    // 3. Smooth split gradient (dark navy -> pure white) with glyph runs on both ends -> FAIL on unreadable right glyph run
     const splitGrad = buildPng((x) => {
       const t = x / (w - 1);
       return [Math.round(15 + 240 * t), Math.round(23 + 232 * t), Math.round(42 + 213 * t)];
     });
-    const splitRes = evaluateComplexContrastCandidate(splitGrad, w, h, makeCandidate([255, 255, 255]));
+    const splitCandidate: ComplexContrastCandidate = {
+      ...makeCandidate([255, 255, 255]),
+      rects: [
+        { x: 4, y: 8, width: 40, height: 20 },
+        { x: 150, y: 8, width: 44, height: 20 },
+      ],
+    };
+    const splitRes = evaluateComplexContrastCandidate(splitGrad, w, h, splitCandidate);
     expect(splitRes.status).toBe("fail");
 
-    // 4. High-frequency noisy checkerboard (#000 / #fff alternating blocks) + white text -> SKIP (0% FP)
+    // 4. Preserved-whitespace counterexample: black -> white (40%-60%) -> black.
+    //    - A single pooled bounding box spanning whitespace must NOT fail (conservatively skipped).
+    //    - Tight glyph-run rects strictly on the black ends PASS with 0% FP.
+    const blackWhiteBlack = buildPng((x) => {
+      const t = x / (w - 1);
+      if (t <= 0.4) {
+        const u = t / 0.4;
+        const c = Math.round(255 * u);
+        return [c, c, c];
+      }
+      if (t <= 0.6) return [255, 255, 255];
+      const u = (1 - t) / 0.4;
+      const c = Math.round(255 * u);
+      return [c, c, c];
+    });
+    expect(
+      evaluateComplexContrastCandidate(blackWhiteBlack, w, h, makeCandidate([255, 255, 255]))
+    ).toEqual({ status: "skip" });
+    expect(
+      evaluateComplexContrastCandidate(blackWhiteBlack, w, h, {
+        ...makeCandidate([255, 255, 255]),
+        rects: [
+          { x: 2, y: 8, width: 12, height: 20 },
+          { x: 186, y: 8, width: 12, height: 20 },
+        ],
+      })
+    ).toEqual({ status: "pass" });
+
+    // 5. High-frequency noisy checkerboard (#000 / #fff alternating blocks) + white text -> SKIP (0% FP)
     const noisy = buildPng((x, y) => ((Math.floor(x / 6) + Math.floor(y / 6)) % 2 === 0 ? [0, 0, 0] : [255, 255, 255]));
     expect(evaluateComplexContrastCandidate(noisy, w, h, makeCandidate([255, 255, 255]))).toEqual({
       status: "skip",
     });
 
-    // 5. Retina 2x DPR scaling maps logical viewport rect cleanly
+    // 6. Retina 2x DPR scaling maps logical viewport rect cleanly
     const res2x = evaluateComplexContrastCandidate(pastelGrad, w / 2, h / 2, makeCandidate([255, 255, 255], w / 2, h / 2));
     expect(res2x.status).toBe("fail");
   });

@@ -748,6 +748,46 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return new Promise((r) => requestAnimationFrame(() => r(null)));
   }
 
+  function getGlyphRunRects(el, st) {
+    const rects = [];
+    const fontSize = parseFloat(st.fontSize) || 16;
+    const letterSpacing = parseFloat(st.letterSpacing) || 0;
+    const maxChunkChars = letterSpacing > fontSize * 0.4 ? 1 : 5;
+    const MAX_RUNS = 24;
+    for (const node of el.childNodes) {
+      if (node.nodeType !== 3) continue;
+      const text = node.textContent || "";
+      if (!text.trim()) continue;
+      const wordRe = /\\S+/g;
+      let m;
+      while ((m = wordRe.exec(text)) !== null) {
+        const word = m[0];
+        const base = m.index;
+        // Split long words / CJK runs into compact glyph chunks so each rect tightly bounds visible glyphs.
+        let offset = 0;
+        const cps = Array.from(word);
+        for (let ci = 0; ci < cps.length && rects.length < MAX_RUNS; ci += maxChunkChars) {
+          const sliceStr = cps.slice(ci, ci + maxChunkChars).join("");
+          const start = base + offset;
+          const end = start + sliceStr.length;
+          offset += sliceStr.length;
+          const range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, end);
+          for (const r of range.getClientRects()) {
+            if (r.width >= 3 && r.height >= 4) {
+              rects.push(r);
+              if (rects.length >= MAX_RUNS) break;
+            }
+          }
+        }
+        if (rects.length >= MAX_RUNS) break;
+      }
+      if (rects.length >= MAX_RUNS) break;
+    }
+    return rects;
+  }
+
   function scanGeometry(opts) {
     const root = opts?.rootSelector ? document.querySelector(opts.rootSelector) : document.body;
     if (!root) {
@@ -927,8 +967,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             const fillCss = st.webkitTextFillColor && st.webkitTextFillColor !== st.color ? st.webkitTextFillColor : st.color;
             const pixelFg = parseRgba(fillCss) || fg;
             if (collectComplex && pixelFg && pixelFg.a > 0 && complexCandidates.length < MAX_COMPLEX_CANDIDATES && !hasComplexTextEffect(el, st)) {
+              const glyphRects = getGlyphRunRects(el, st);
               const visibleBoxes = [];
-              for (const tr of textRects) {
+              for (const tr of glyphRects) {
                 const clipped = clipRectToVisibleViewport(el, tr);
                 if (clipped && isRectUnobstructed(el, st, clipped)) {
                   visibleBoxes.push(clipped);
@@ -948,7 +989,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   colorCss: fillCss,
                   fontSizePx: Math.round(fontSize),
                   required: req,
-                  rects: visibleBoxes.slice(0, 6),
+                  rects: visibleBoxes.slice(0, 24),
                 });
                 queued = true;
               }

@@ -1401,6 +1401,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       #good-dark-glass { background: rgba(15, 23, 42, 0.8); backdrop-filter: blur(12px); color: #f8fafc; padding: 12px 16px; }
       #shadow-protected { background: linear-gradient(135deg, #e0f2fe, #f0f9ff); color: #ffffff; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9); }
       #noisy-photo { background: repeating-conic-gradient(#000000 0 25%, #ffffff 0 50%) 0 / 12px 12px; color: #ffffff; }
+      #preserved-space { background: linear-gradient(90deg, #000000, #ffffff 40%, #ffffff 60%, #000000); color: #ffffff; white-space: pre; width: fit-content; padding: 12px 4px; font-family: monospace; }
       #grad-text { background: linear-gradient(90deg, #1d4ed8, #7c3aed); -webkit-background-clip: text; background-clip: text; color: transparent; font-weight: 700; }
     </style></head><body>
       <main>
@@ -1412,6 +1413,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
         <div id="good-dark-glass-wrap"><p id="good-dark-glass">Crisp light copy inside dark frosted glass</p></div>
         <p id="shadow-protected" class="card">Protected by strong text-shadow halo</p>
         <p id="noisy-photo" class="card">Mixed high-frequency checkerboard backdrop</p>
+        <p id="preserved-space" class="card">I                  I</p>
         <p id="grad-text" class="card">Intentional gradient text fill</p>
       </main>
     </body></html>`;
