@@ -69,6 +69,7 @@
     "test": "bun test",
     "bench": "bun run scripts/benchmark.ts",
     "bench:repair": "bun run scripts/repair-benchmark.ts",
+    "bench:corpus": "bun run scripts/corpus-benchmark.ts",
     "site:build": "bun run site/build.ts",
     "kiku": "bun run src/cli.ts"
   },

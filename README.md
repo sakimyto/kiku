@@ -55,7 +55,9 @@ Native class extraction resolves imports through `paths`, `baseUrl` and `extends
 
 The oracle discovers widgets across viewport sizes, including mobile-only drawers. With `--allow-redirects` it waits for navigation to settle before probing the destination. Dense reports shorten `fixHint` at word boundaries to fit the estimated 2,000-token budget. SARIF uses RFC 8089 file URIs.
 
-`bun run bench` detected 13/13 seeded runtime bug classes. The clean fixture produced zero errors and zero warnings (0% false positives). The broken fixture’s report used an estimated 1,964 tokens. In `bun run bench:repair`, one repair iteration reduced runtime errors from 8 to 0, with no new runtime findings.
+`bun run bench` detected 13/13 seeded runtime bug classes (0% false positives, `skippedComplexBackgroundCount: 0`). In `bun run bench:repair`, one repair iteration reduced runtime errors from 12 to 0 with no new findings. `bun run bench:corpus` verifies **0.0% false positives** across 6 realistic multi-state framework archetypes (**React 19 + Radix + Vite `.map`**, **Next.js App Router + glassmorphism**, **Vue 3 SFC 3-step `Tabs -> Modal -> Popover`**, **Astro + gradient + 200% zoom reflow**, **Svelte 5 + form validation + `:hover`**, and **Lit/Shoelace open Shadow DOM**) while catching 100% of seeded dynamic bugs.
+
+`--report-html` and `--format sarif` map every finding to **WCAG 2.2 (Level A & AA)**, **EU EAA / EN 301 549**, and **JIS X 8341-3:2016** clauses, with 1-click **Copy AI Fix Prompt**, formula-safe **Compliance CSV** download, and an embeddable **Verified by Kiku** badge snippet.
 
 ## Official GitHub Action
 
@@ -118,3 +120,19 @@ Tailwind v4 coexistence is the default. The `kiku-native` compiler backend is ex
 ## Reference system and site
 
 [Kiku Reference](design-system/) is the MIT, zero-Tailwind design system used on the official site: **100 verified components** (**65 Zero-JS native HTML/CSS** + **35 opt-in zero-dependency JS extensions**) and **1,414 audited light/dark contrast checks**. Open the [portable starter](design-system/starter/) without npm, query all 100 verified HTML snippets offline through `kiku mcp` (`kiku://components`), or fetch them at [`https://kiku.sakimyto.com/data/components.json`](https://kiku.sakimyto.com/data/components.json). Run `bun run site:build` to generate and check all English and Japanese routes in Chromium. The [build report](https://kiku.sakimyto.com/report/) describes what the probes cover.
+
+## Verified badge & OSS sponsorship
+
+Repositories passing `kiku verify` with 0 static and runtime UI state bugs can display the zero-dependency CDN badge:
+
+```md
+[![Verified by Kiku](https://kiku.sakimyto.com/badge/verified.svg)](https://kiku.sakimyto.com)
+```
+
+Corporate sponsors keep `kiku` 100% MIT open-source and fund real-browser dynamic oracle & WCAG 2.2 / EU EAA / JIS compliance engineering via [GitHub Sponsors](https://github.com/sponsors/sakimyto):
+
+| Tier | Contribution | Deliverables |
+| --- | --- | --- |
+| **Gold** | $1,000 / mo | Logo on `kiku.sakimyto.com` & `README`, 24h false-positive priority SLA, quarterly design-contract & EAA/WCAG review |
+| **Silver** | $300 / mo | Logo in `README` & release notes, priority issue triage for framework/component adapters |
+| **Supporter** | $25 / mo | GitHub Sponsors badge & release recognition |

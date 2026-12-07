@@ -1,3 +1,4 @@
+import { getSarifComplianceTags } from "./compliance.ts";
 import type { KikuOracleReport, MultiRouteVerifyReport, StaticCheckResult } from "./types.ts";
 import { KIKU_VERSION } from "./version.ts";
 
@@ -48,12 +49,17 @@ export function formatStaticPretty(result: StaticCheckResult): string {
 }
 
 export function formatStaticSarif(result: StaticCheckResult, version = KIKU_VERSION): string {
-  const rulesMap = new Map<string, { id: string; shortDescription: { text: string } }>();
+  const rulesMap = new Map<
+    string,
+    { id: string; shortDescription: { text: string }; properties?: { tags: string[] } }
+  >();
   for (const d of result.diagnostics) {
     if (!rulesMap.has(d.code)) {
+      const tags = getSarifComplianceTags(d.code);
       rulesMap.set(d.code, {
         id: d.code,
         shortDescription: { text: `kiku static invariant: ${d.code}` },
+        ...(tags.length > 0 ? { properties: { tags } } : {}),
       });
     }
   }
@@ -151,12 +157,17 @@ function parseSourceHint(
 }
 
 export function formatOracleSarif(report: KikuOracleReport, version = KIKU_VERSION): string {
-  const rulesMap = new Map<string, { id: string; shortDescription: { text: string } }>();
+  const rulesMap = new Map<
+    string,
+    { id: string; shortDescription: { text: string }; properties?: { tags: string[] } }
+  >();
   for (const v of report.violations) {
     if (!rulesMap.has(v.code)) {
+      const tags = getSarifComplianceTags(v.code);
       rulesMap.set(v.code, {
         id: v.code,
         shortDescription: { text: `${v.invariantId} (${v.code})` },
+        ...(tags.length > 0 ? { properties: { tags } } : {}),
       });
     }
   }
@@ -230,15 +241,20 @@ export function formatMultiRouteSarif(
   report: MultiRouteVerifyReport,
   version = KIKU_VERSION
 ): string {
-  const rulesMap = new Map<string, { id: string; shortDescription: { text: string } }>();
+  const rulesMap = new Map<
+    string,
+    { id: string; shortDescription: { text: string }; properties?: { tags: string[] } }
+  >();
   const results: Array<Record<string, unknown>> = [];
 
   for (const entry of report.routes) {
     for (const v of entry.report.violations) {
       if (!rulesMap.has(v.code)) {
+        const tags = getSarifComplianceTags(v.code);
         rulesMap.set(v.code, {
           id: v.code,
           shortDescription: { text: `${v.invariantId} (${v.code})` },
+          ...(tags.length > 0 ? { properties: { tags } } : {}),
         });
       }
       const loc = parseSourceHint(v.target.sourceHint, entry.url);

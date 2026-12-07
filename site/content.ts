@@ -88,7 +88,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         ["check", t("Fix HTML / JSX", "コードを検査・一括修正")],
         ["palette", t("Build AA Palette", "1 色から AA 配色を作成")],
         ["convert", t("Convert Tokens", "CSS / DTCG / Figma 変換")],
-        ["live", t("Live Page Auditor", "ブックマーク 1 発で実画面監査")],
+        ["live", t("Audit Any URL & Live HUD", "URL 即時診断・実画面 HUD")],
       ] as const;
       const zeroJsCount = catalog("zero-js").length;
       const contrastPass = data.contrast.filter((row) => row.ratio >= row.minRatio).length;
@@ -180,6 +180,12 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         ["CI workflow", t("Run static check + Chromium oracle on every PR", "PR ごとに静的検査と実ブラウザ検査を実行")],
       ] as const;
       const command = githubInstall + '\ncd /path/to/your-app && node "$KIKU_CLI" check src';
+      const verifiedBadgeSnippet = `[![Verified by Kiku](${ORIGIN}/badge/verified.svg)](${ORIGIN})`;
+      const sponsorTiers = [
+        ["Gold ($1,000/mo)", t("Logo on site & README, 24h false-positive SLA, quarterly EAA/WCAG review", "サイト＆README ロゴ掲載・誤検出 24h 優先対応・四半期 EAA/WCAG 契約レビュー")],
+        ["Silver ($300/mo)", t("Logo in README & releases, priority framework adapter triage", "README＆リリース掲載・アダプター優先トリアージ")],
+        ["Supporter ($25/mo)", t("GitHub Sponsors badge & release notes recognition", "GitHub Sponsors バッジ＆リリース謝辞掲載")],
+      ] as const;
       const finale = `<div class="compare-grid setup-finale">
         <article class="feature-card finale-copy">
           <div class="card-head"><h3>${t("Guided setup", "設定ファイル生成")}</h3>${badge(t("60 seconds", "60 秒"), "accent")}</div>
@@ -196,6 +202,25 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           <div class="code-card">
             ${code(noHexEsc(command))}
             ${copyButton("quickstart-copy", t("Copy quickstart", "手順をコピー"), command)}
+          </div>
+        </article>
+      </div>
+      <div id="sponsors" class="compare-grid">
+        <article class="feature-card">
+          <div class="card-head"><h3>${t("Verified by Kiku Badge", "Verified by Kiku バッジ")}</h3>${badge("WCAG 2.2 · EAA · JIS", "success")}</div>
+          <p class="prose">${t("Pass kiku verify with 0 static and runtime UI state bugs, then embed the zero-dependency CDN badge in your README.", "kiku verify をエラー・警告 0 で通過したリポジトリ向けに、外部依存ゼロの公式 SVG バッジを提供しています。")}</p>
+          <div class="code-card card-foot">
+            ${code(noHexEsc(verifiedBadgeSnippet))}
+            ${copyButton("verified-badge-copy", t("Copy README badge", "バッジ Markdown をコピー"), verifiedBadgeSnippet)}
+          </div>
+        </article>
+        <article class="feature-card">
+          <div class="card-head"><h3>${t("OSS Corporate Sponsorship", "OSS 法人スポンサー")}</h3>${badge("MIT OSS", "accent")}</div>
+          <p class="prose">${t("Keep kiku 100% MIT open-source while funding real-browser state oracle & accessibility compliance engineering.", "kiku の MIT オープンソース開発と、実ブラウザ動的オラクル・WCAG/EAA/JIS 適合検証の継続を支援いただけます。")}</p>
+          <ul class="setup-checklist" role="list">${sponsorTiers.map(([tier, desc]) =>
+            `<li><code>${esc(tier)}</code><span class="muted">${esc(desc)}</span></li>`).join("")}</ul>
+          <div class="hero-actions card-foot">
+            <a class="${button("secondary")} btn-link" href="https://github.com/sponsors/sakimyto">${t("Sponsor on GitHub", "GitHub Sponsors で支援")}</a>
           </div>
         </article>
       </div>

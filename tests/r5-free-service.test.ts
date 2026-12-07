@@ -450,6 +450,15 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("#kiku-live-auditor-host .card").isVisible()).toBe(true);
       await page.keyboard.press("Escape");
       expect(await page.locator("#kiku-live-auditor-host").count()).toBe(0);
+      await page.locator("#audit-target-url").fill("https://example.com/app'x?q=$(whoami)");
+      expect(await page.locator("#url-launchpad-files pre").textContent()).toContain(
+        "kiku verify 'https://example.com/app'\\''x?q=$(whoami)'"
+      );
+      await page.locator("#audit-target-url").fill("javascript:alert(1)");
+      expect(await page.locator("#url-launchpad-files pre").count()).toBe(0);
+      await page.locator("#audit-target-url").fill(base + "/demo-broken.html");
+      await click("audit-url-run");
+      await page.waitForFunction(() => (document.querySelector("#audit-url-status")?.textContent || "").includes("127.0.0.1"));
       await page.goto(base + prefix + "/lab/");
       expect(await page.locator("#exhibits button").allTextContents()).toEqual((prefix
         ? ["はみ出し", "コントラスト", "フォーカス", "タップ領域", "ボタン被り", "横はみ出し", "文字切れ", "無反応", "モーション", "重なり順", "クラス競合", "無効CSS", "色ロール誤用", "グリッド崩れ", "画像崩れ", "ボタン密集", "ラベル欠落", "壊れた参照", "入れ子ボタン", "不正な ARIA"]

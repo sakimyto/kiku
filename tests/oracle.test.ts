@@ -1540,11 +1540,20 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       #good-transition-btn { transition: color 300ms ease, background-color 300ms ease; }
       #good-transition-btn:hover { background: #111111; color: #ffffff; }
       #grad-hover-btn:hover { background: linear-gradient(90deg, #0f172a, #1d4ed8); color: #ffffff; }
+      .safe-zone .ctx-btn:hover { background: #0f172a; color: #ffffff; }
+      .unsafe-zone .ctx-btn:hover { background: #ffffff; color: #f1f5f9; }
+      .var-safe { --hover-ink: #ffffff; --hover-bg: #0f172a; }
+      .var-unsafe { --hover-ink: #f8fafc; --hover-bg: #e2e8f0; }
+      .var-btn:hover { background: var(--hover-bg); color: var(--hover-ink); }
     </style></head><body>
       <main>
         <h1>Hover Contrast</h1>
         <button id="bad-hover-btn" type="button">Fades On Hover</button>
         <button id="bad-hover-span-btn" type="button"><span>Nested Span Fades</span></button>
+        <div class="safe-zone"><button id="ctx-safe" class="ctx-btn" type="button">Safe Context First</button></div>
+        <div class="unsafe-zone"><button id="ctx-unsafe" class="ctx-btn" type="button">Unsafe Context Second</button></div>
+        <div class="var-safe"><button id="var-safe-btn" class="var-btn" type="button">Safe Var First</button></div>
+        <div class="var-unsafe"><button id="var-unsafe-btn" class="var-btn" type="button">Unsafe Var Second</button></div>
         <button id="good-transition-btn" type="button">Slow Transition Swaps Cleanly</button>
         <button id="grad-hover-btn" type="button">Gradient Hover</button>
       </main>
@@ -1570,6 +1579,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(hoverFails.map((v) => v.target.selector).sort()).toEqual([
       "#bad-hover-btn",
       "#bad-hover-span-btn > span",
+      "#ctx-unsafe",
+      "#var-unsafe-btn",
     ]);
     for (const v of hoverFails) {
       expect(v.statePath.some((s) => s.startsWith("hover("))).toBe(true);

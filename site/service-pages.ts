@@ -53,7 +53,16 @@ export function studioPage(t: Translate) {
     </div><div class="studio-pane">
     ${status("convert-status")}${slot("convert-files", "convert-files")}
     </div></div>${slot("convert-alerts")}${slot("convert-swatches", "swatch-grid")}`;
-  const live = `${row(
+  const live = `<section id="url-launchpad" class="${card("default")} stack stack-tight" aria-label="${t("Audit any URL launchpad", "URL 即時診断ランチパッド")}">
+    <label for="audit-target-url">${t("Target URL (public page, staging, or localhost)", "検査したい URL（公開ページ・検証環境・localhost）")}</label>
+    ${row(
+      `<input type="url" id="audit-target-url" class="${inputClass}" value="http://localhost:3000" placeholder="https://example.com or http://localhost:3000">`,
+      action("audit-url-run", t("Generate & Check URL", "URL 診断・コマンド生成")),
+    )}
+    ${status("audit-url-status")}
+    ${slot("url-launchpad-files", "convert-files")}
+  </section>
+  ${row(
     action("audit-sample", t("Audit broken sample", "壊れた画面で実測を見る"), true),
     action("launch", t("Audit this page", "このページを検査")),
     `<a class="${button("secondary")} btn-link" href="#live-bookmarklet" draggable="true" id="live-bookmarklet">${t("⋮⋮ kiku Live Audit", "⋮⋮ kiku 実測")}</a>`,
