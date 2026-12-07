@@ -387,6 +387,16 @@ export interface OracleViolation {
   };
 }
 
+export interface RootCauseGroup {
+  readonly key: string;
+  readonly code: ViolationCode;
+  readonly severity: "error" | "warn";
+  readonly count: number;
+  readonly sharedTarget: string;
+  readonly affectedSelectors: readonly string[];
+  readonly suggestedAction: string;
+}
+
 export interface KikuOracleReport {
   /** Main-document navigation for the first requested viewport. */
   readonly httpStatus?: number;
@@ -409,6 +419,7 @@ export interface KikuOracleReport {
     readonly skippedComplexBackgroundCount: number;
   };
   readonly violations: readonly OracleViolation[];
+  readonly rootCauses?: readonly RootCauseGroup[];
   readonly delta?: {
     readonly fixed: readonly string[];
     readonly remaining: readonly string[];

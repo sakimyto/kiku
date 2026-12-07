@@ -55,6 +55,7 @@ export type {
   ReplacementHint,
   RgbaColor,
   RoleRecipe,
+  RootCauseGroup,
   SafeAnimProp,
   SlotContract,
   StaticCheckResult,

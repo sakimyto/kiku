@@ -995,5 +995,54 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(cleanReport.violations.filter((v) => v.code === "NESTED_ESCAPE_CLOSED_PARENT")).toEqual([]);
     expect(cleanReport.violations.filter((v) => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
     expect(cleanReport.violations.filter((v) => v.code === "FOCUS_NOT_RESTORED")).toEqual([]);
+    expect(cleanReport.rootCauses).toBeUndefined();
+  });
+
+  test("groups repeated contrast and FOCUS_OBSCURED root causes without starving distinct causes within token budget", async () => {
+    const notes = Array.from(
+      { length: 25 },
+      (_, i) => `<p id="muted-${i + 1}" class="muted">Repeated low-contrast row ${i + 1}</p>`
+    ).join("\n");
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Root Cause Grouping</title><style>
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
+      #sticky-hdr { position: sticky; top: 0; height: 120px; background: #0f172a; color: #ffffff; padding: 16px; z-index: 50; }
+      main { padding: 0 16px 16px; }
+      .muted { color: #b4b4b4; font-size: 14px; margin: 4px 0; line-height: 20px; }
+      #badge-distinct { display: inline-block; padding: 4px 10px; background: #fef9c3; color: #ca8a04; font-size: 14px; }
+      .btn { display: block; margin: 8px 0; height: 40px; min-width: 140px; padding: 8px 14px; background: #1d4ed8; color: #ffffff; border: none; }
+      .btn:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+    </style></head><body>
+      <header id="sticky-hdr">Sticky Nav</header>
+      <main>
+        <button id="top-btn-1" class="btn" type="button">Action 1</button>
+        <button id="top-btn-2" class="btn" type="button">Action 2</button>
+        ${notes}
+        <span id="badge-distinct">Distinct contrast bug</span>
+        <button id="bottom-btn" class="btn" type="button">Bottom Action</button>
+      </main>
+    </body></html>`;
+
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=root-cause-grouping`,
+      viewports: ["1280x800"],
+    });
+
+    // Strict token budget invariant holds even with 25+ repeated findings + rootCauses summary.
+    expect(JSON.stringify(report).length).toBeLessThanOrEqual(7880);
+
+    // Anti-starvation: BOTH distinct contrast root causes appear in violations[] on Turn 1.
+    const contrastViolations = report.violations.filter((v) => v.code === "COMPUTED_CONTRAST_FAIL");
+    expect(contrastViolations.some((v) => v.target.selector === "#muted-1")).toBe(true);
+    expect(contrastViolations.some((v) => v.target.selector === "#badge-distinct")).toBe(true);
+
+    // Root-cause summary captures the full 25-item contrast group and multi-target sticky header group.
+    expect(report.rootCauses).toBeDefined();
+    const contrastGroup = report.rootCauses?.find((g) => g.code === "COMPUTED_CONTRAST_FAIL");
+    expect(contrastGroup?.count).toBe(25);
+    expect(contrastGroup?.affectedSelectors.length).toBeGreaterThanOrEqual(3);
+    const obscuredGroup = report.rootCauses?.find((g) => g.code === "FOCUS_OBSCURED");
+    expect(obscuredGroup?.sharedTarget).toBe("#sticky-hdr");
+    expect(obscuredGroup?.count).toBeGreaterThanOrEqual(2);
   });
 });
