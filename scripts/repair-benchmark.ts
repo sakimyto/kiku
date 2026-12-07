@@ -12,15 +12,18 @@ const FIXTURES = join(ROOT, "fixtures");
 
 interface RepairState {
   contrastFixed: boolean;
+  badgeContrastFixed: boolean;
   tapFixed: boolean;
   focusRingFixed: boolean;
   clipFixed: boolean;
   zIndexFixed: boolean;
   focusTrapFixed: boolean;
+  nestedEscapeFixed: boolean;
 }
 
 function renderInteractiveBuggyHtml(state: RepairState): string {
-  const noteColor = state.contrastFixed ? "#09090b" : "#a1a1aa"; // #a1a1aa on #f4f4f5 fails 4.5:1
+  const noteColor = state.contrastFixed ? "#09090b" : "#a1a1aa"; // #a1a1aa on #f4f4f5 fails 4.5:1 (22 repeated instances)
+  const badgeColor = state.badgeContrastFixed ? "#09090b" : "#ca8a04"; // #ca8a04 on #fef9c3 fails 4.5:1 (2nd distinct root cause)
   const tinyStyle = state.tapFixed
     ? "min-width: 44px; min-height: 44px; padding: 10px 14px; font-size: 14px; background: #fff; color: #09090b; border: 1px solid #52525b;"
     : "width: 16px; height: 16px; padding: 0; font-size: 10px; background: #fff; color: #09090b; border: 1px solid #52525b;";
@@ -31,6 +34,7 @@ function renderInteractiveBuggyHtml(state: RepairState): string {
   const dialogZ = state.zIndexFixed ? 50 : 10;
   const cardOverflow = state.clipFixed ? "visible" : "hidden";
   const popoverPos = state.clipFixed ? "fixed; top: 140px; left: 16px" : "absolute; top: 40px; left: 8px";
+  const nestedStopProp = state.nestedEscapeFixed ? "e.stopPropagation();" : "";
 
   const dialogScript = state.focusTrapFixed
     ? `
@@ -46,9 +50,13 @@ function renderInteractiveBuggyHtml(state: RepairState): string {
           dlgBtn.setAttribute("aria-expanded", "false");
           dlgBtn.focus();
         } else if (e.key === "Tab") {
-          const items = [document.getElementById("dlg-inner"), document.getElementById("dlg-close")];
-          if (e.shiftKey && document.activeElement === items[0]) { e.preventDefault(); items[1].focus(); }
-          else if (!e.shiftKey && document.activeElement === items[1]) { e.preventDefault(); items[0].focus(); }
+          const items = [
+            document.getElementById("dlg-inner"),
+            document.getElementById("dlg-nested-btn"),
+            document.getElementById("dlg-close"),
+          ];
+          if (e.shiftKey && document.activeElement === items[0]) { e.preventDefault(); items[items.length - 1].focus(); }
+          else if (!e.shiftKey && document.activeElement === items[items.length - 1]) { e.preventDefault(); items[0].focus(); }
         }
       });
       document.getElementById("dlg-close").addEventListener("click", () => {
@@ -69,6 +77,28 @@ function renderInteractiveBuggyHtml(state: RepairState): string {
         }
       });`;
 
+  const nestedPopScript = `
+      const nestedBtn = document.getElementById("dlg-nested-btn");
+      const nestedPanel = document.getElementById("dlg-nested-panel");
+      nestedBtn.addEventListener("click", () => {
+        const open = nestedPanel.hasAttribute("data-open");
+        if (open) { nestedPanel.removeAttribute("data-open"); nestedBtn.setAttribute("aria-expanded", "false"); }
+        else { nestedPanel.setAttribute("data-open", ""); nestedBtn.setAttribute("aria-expanded", "true"); nestedPanel.focus(); }
+      });
+      nestedPanel.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && nestedPanel.hasAttribute("data-open")) {
+          ${nestedStopProp}
+          nestedPanel.removeAttribute("data-open");
+          nestedBtn.setAttribute("aria-expanded", "false");
+          nestedBtn.focus();
+        }
+      });`;
+
+  const repeatedNotes = Array.from(
+    { length: 22 },
+    (_, i) => `    <p id="note-${i + 1}" class="note">Notification rule ${i + 1} synced from workspace.</p>`
+  ).join("\n");
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -82,6 +112,7 @@ function renderInteractiveBuggyHtml(state: RepairState): string {
     main { padding: 16px; display: flex; flex-direction: column; gap: 16px; }
     h1 { font-size: 24px; margin: 0; }
     .note { color: ${noteColor}; font-size: 14px; margin: 0; max-width: 39em; }
+    .warn-badge { display: inline-block; padding: 4px 10px; border-radius: 6px; background: #fef9c3; color: ${badgeColor}; font-size: 14px; }
     .action-btn { min-height: 44px; min-width: 44px; padding: 10px 14px; background: #1d4ed8; color: #fff; border: none; border-radius: 8px; }
     ${ringCss}
     .tiny-trigger { ${tinyStyle} }
@@ -92,6 +123,8 @@ function renderInteractiveBuggyHtml(state: RepairState): string {
     .pop-panel[data-open] { display: block; }
     .dlg-panel { display: none; position: fixed; top: 10px; left: 20px; width: 280px; background: #fff; border: 1px solid #18181b; padding: 16px; z-index: ${dialogZ}; }
     .dlg-panel[data-open] { display: block; }
+    .dlg-nested-panel { display: none; position: fixed; top: 180px; left: 36px; width: 220px; background: #fff; border: 1px solid #18181b; padding: 10px; z-index: 80; }
+    .dlg-nested-panel[data-open] { display: block; }
     .dlg-btn { min-height: 44px; min-width: 44px; padding: 8px 12px; }
     .dlg-btn:focus-visible { outline: 2px solid #1d4ed8; }
     @media (prefers-reduced-motion: reduce) {
@@ -103,7 +136,8 @@ function renderInteractiveBuggyHtml(state: RepairState): string {
   <header>Repair Benchmark Header</header>
   <main>
     <h1>Account Settings</h1>
-    <p class="note">Billing notification preferences synced from your workspace.</p>
+${repeatedNotes}
+    <div><span id="warn-badge" class="warn-badge">Expiring soon</span></div>
     <div style="display:flex; gap:12px; align-items:center;">
       <button id="save-btn" class="action-btn">Save</button>
       <button id="tiny-btn" class="tiny-trigger" aria-label="Help">?</button>
@@ -117,6 +151,8 @@ function renderInteractiveBuggyHtml(state: RepairState): string {
       <div id="dlg-panel" class="dlg-panel" data-slot="panel" role="dialog" aria-modal="true" tabindex="-1">
         <h2>Confirm Action</h2>
         <button id="dlg-inner" class="dlg-btn">Confirm</button>
+        <button id="dlg-nested-btn" class="dlg-btn" aria-haspopup="true" aria-controls="dlg-nested-panel" aria-expanded="false">Details</button>
+        <div id="dlg-nested-panel" class="dlg-nested-panel" tabindex="-1">Nested popover info</div>
         <button id="dlg-close" class="dlg-btn" data-slot="close" aria-label="Close">Close</button>
       </div>
     </div>
@@ -139,18 +175,23 @@ function renderInteractiveBuggyHtml(state: RepairState): string {
     const dlgBtn = document.getElementById("dlg-trigger");
     const dlg = document.getElementById("dlg-panel");
     ${dialogScript}
+    ${nestedPopScript}
   </script>
 </body>
 </html>`;
 }
 
-/** Deterministic closed-loop agent simulator reading ONLY KikuOracleReport violations & suggestedActions. */
+/** Deterministic closed-loop agent simulator reading ONLY KikuOracleReport violations & rootCauses. */
 function patchFromOracleReport(report: KikuOracleReport, state: RepairState): void {
   for (const v of report.violations) {
     switch (v.code) {
       case "COMPUTED_CONTRAST_FAIL":
         if (v.fixHint.suggestedActions.some((a) => a.includes("text-ink-"))) {
-          state.contrastFixed = true;
+          if (v.target.selector === "#warn-badge" || v.measured.effectiveBg === "rgb(254, 249, 195)") {
+            state.badgeContrastFixed = true;
+          } else {
+            state.contrastFixed = true;
+          }
         }
         break;
       case "TAP_TARGET_TOO_SMALL":
@@ -171,6 +212,9 @@ function patchFromOracleReport(report: KikuOracleReport, state: RepairState): vo
       case "ESCAPE_NOT_CLOSED":
         state.focusTrapFixed = true;
         break;
+      case "NESTED_ESCAPE_CLOSED_PARENT":
+        state.nestedEscapeFixed = true;
+        break;
     }
   }
 }
@@ -179,11 +223,13 @@ export async function runClosedLoopRepairBenchmark() {
   const tmp = mkdtempSync(join(tmpdir(), "kiku-repair-bench-"));
   let currentState: RepairState = {
     contrastFixed: false,
+    badgeContrastFixed: false,
     tapFixed: false,
     focusRingFixed: false,
     clipFixed: false,
     zIndexFixed: false,
     focusTrapFixed: false,
+    nestedEscapeFixed: false,
   };
 
   const server = Bun.serve({
@@ -237,6 +283,7 @@ export async function runClosedLoopRepairBenchmark() {
       turn: number;
       errorCount: number;
       violationCodes: string[];
+      rootCauseCount: number;
       fixedCount: number;
       newlyIntroducedCount: number;
       reportTokens: number;
@@ -263,6 +310,7 @@ export async function runClosedLoopRepairBenchmark() {
         turn,
         errorCount: report.summary.errorCount,
         violationCodes: report.violations.map((v) => v.code),
+        rootCauseCount: report.rootCauses?.length ?? 0,
         fixedCount: report.delta?.fixed.length ?? 0,
         newlyIntroducedCount: newlyCount,
         reportTokens,
@@ -287,6 +335,7 @@ export async function runClosedLoopRepairBenchmark() {
       },
       runtimeClosedLoop: {
         initialErrors: turns[0]?.errorCount ?? 0,
+        initialRootCauses: turns[0]?.rootCauseCount ?? 0,
         finalErrors: turns[turns.length - 1]?.errorCount ?? -1,
         repairIterations: Math.max(0, turnCount - 1),
         totalVerifyCalls: turnCount,
@@ -295,7 +344,12 @@ export async function runClosedLoopRepairBenchmark() {
         totalOracleTokensAcrossAllTurns: totalOracleTokens,
         sampleFixtureHtmlTokens: Math.ceil(initialHtmlChars / 4),
         turns,
-        pass: convergedToZero && newlyIntroducedTotal === 0 && turnCount <= 3,
+        pass:
+          convergedToZero &&
+          newlyIntroducedTotal === 0 &&
+          turnCount === 2 &&
+          (turns[0]?.rootCauseCount ?? 0) >= 1 &&
+          (turns[0]?.reportTokens ?? 9999) <= 2000,
       },
     };
   } finally {

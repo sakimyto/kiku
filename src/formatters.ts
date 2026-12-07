@@ -121,6 +121,14 @@ export function formatOraclePretty(report: KikuOracleReport): string {
       lines.push(`  fix: ${v.fixHint.suggestedActions.join("; ")}`);
     }
   }
+  if (report.rootCauses && report.rootCauses.length > 0) {
+    lines.push("Root causes (fix once to clear repeated findings):");
+    for (const group of report.rootCauses) {
+      const sample = group.affectedSelectors.length > 0 ? ` (e.g. ${group.affectedSelectors.join(", ")})` : "";
+      lines.push(`  [${group.severity}] ${group.code} x${group.count} — ${group.sharedTarget}${sample}`);
+      lines.push(`    fix: ${group.suggestedAction}`);
+    }
+  }
   lines.push(
     `kiku verify: ${verificationStatus(report.summary.passed, report.partial)} (${report.summary.errorCount} errors, ${report.summary.warningCount} warnings, ${report.summary.widgetsDiscovered} widgets, ${report.durationMs}ms)`
   );

@@ -5,6 +5,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import type { Browser, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
+import { buildRootCauseGroups, selectPrioritizedViolations } from "./root-causes.ts";
 import {
   VIOLATION_TO_INVARIANT,
   type AestheticsContract,
@@ -15,6 +16,7 @@ import {
   type MultiRouteVerifyEntry,
   type MultiRouteVerifyReport,
   type OracleViolation,
+  type RootCauseGroup,
   type ThemeId,
   type ViolationCode,
 } from "./types.ts";
@@ -451,7 +453,8 @@ function buildFixHints(
         ],
       };
     case "COMPUTED_CONTRAST_FAIL": {
-      const theme = statePath?.includes("theme:dark") ? "dark" : "light";
+      const explicitTheme = statePath?.find((step) => step.startsWith("theme:"))?.slice("theme:".length).trim();
+      const theme = explicitTheme || contract?.visual.defaultTheme || "light";
       const ranked = findRuntimeContrastSuggestions(measured, contract, theme);
       if (ranked.length > 0) {
         return {
@@ -2302,22 +2305,17 @@ export class KikuOracleEngine {
       }
     }
 
-    // Prioritize distinct violation codes first (errors before warns), enforce <= 2,000 token budget
+    // Prioritize distinct violation codes and distinct root causes first (errors before warns),
+    // enforcing <= 2,000 token budget so high-frequency duplicates never starve distinct causes.
+    const defaultTheme = options.contract?.visual.defaultTheme ?? "light";
     const allDeduped = Array.from(deduped.values()).sort((a, b) =>
       a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1
     );
-    const firstPerCode: OracleViolation[] = [];
-    const overflowPool: OracleViolation[] = [];
-    const seenCodes = new Set<string>();
-    for (const v of allDeduped) {
-      if (!seenCodes.has(v.code)) {
-        seenCodes.add(v.code);
-        firstPerCode.push(v);
-      } else {
-        overflowPool.push(v);
-      }
-    }
-    const orderedCandidates = [...firstPerCode, ...overflowPool].slice(0, 20);
+    const { ordered: orderedCandidates, uniqueRootCount } = selectPrioritizedViolations(
+      allDeduped,
+      20,
+      defaultTheme
+    );
     const MAX_REPORT_CHARS = 7880;
     const selectViolations = (causeLimit: number, actionLimit: number) => orderedCandidates.map(v => ({
       ...v,
@@ -2335,7 +2333,11 @@ export class KikuOracleEngine {
     if (pageErrors.size) partialReasons.add("page-error");
     const formatPageErrors = (limit: number, maxItems: number) =>
       [...pageErrors].slice(0, maxItems).map(err => truncateWords(err, limit));
-    const makeReport = (sortedViolations: OracleViolation[], pageErrorList: string[]): KikuOracleReport => {
+    const makeReport = (
+      sortedViolations: OracleViolation[],
+      pageErrorList: string[],
+      rootCauseList: RootCauseGroup[]
+    ): KikuOracleReport => {
       const currentIds = sortedViolations.map(v => v.id);
       let delta: KikuOracleReport["delta"];
       if (previousIds) {
@@ -2372,37 +2374,62 @@ export class KikuOracleEngine {
           skippedComplexBackgroundCount: totalSkippedComplexBg,
         },
         violations: sortedViolations,
+        ...(rootCauseList.length ? { rootCauses: rootCauseList } : {}),
         ...(delta ? { delta } : {}),
       };
     };
 
     let boundedPageErrors = formatPageErrors(400, 10);
-    let report = makeReport(selectViolations(160, 180), boundedPageErrors);
+    let boundedRootCauses = buildRootCauseGroups(allDeduped, {
+      maxGroups: 8,
+      maxSelectors: 5,
+      actionLimit: 180,
+      defaultTheme,
+      truncate: truncateWords,
+    });
+    let report = makeReport(selectViolations(160, 180), boundedPageErrors, boundedRootCauses);
     if (JSON.stringify(report).length > MAX_REPORT_CHARS) {
       boundedPageErrors = formatPageErrors(160, 5);
+      boundedRootCauses = buildRootCauseGroups(allDeduped, {
+        maxGroups: 4,
+        maxSelectors: 3,
+        actionLimit: 56,
+        defaultTheme,
+        truncate: truncateWords,
+      });
       const compact = selectViolations(42, 56);
-      report = makeReport(compact, boundedPageErrors);
+      report = makeReport(compact, boundedPageErrors, boundedRootCauses);
+      // Drop overflow duplicates first while retaining rootCauses and all unique root-cause representatives.
+      while (compact.length > Math.max(1, uniqueRootCount) && JSON.stringify(report).length > MAX_REPORT_CHARS) {
+        compact.pop();
+        report = makeReport(compact, boundedPageErrors, boundedRootCauses);
+      }
+      // Drop rootCauses summary before sacrificing any unique root-cause violation.
+      while (boundedRootCauses.length > 0 && JSON.stringify(report).length > MAX_REPORT_CHARS) {
+        boundedRootCauses.pop();
+        report = makeReport(compact, boundedPageErrors, boundedRootCauses);
+      }
       while (compact.length > 1 && JSON.stringify(report).length > MAX_REPORT_CHARS) {
         compact.pop();
-        report = makeReport(compact, boundedPageErrors);
+        report = makeReport(compact, boundedPageErrors, boundedRootCauses);
       }
       if (JSON.stringify(report).length > MAX_REPORT_CHARS && boundedPageErrors.length) {
         boundedPageErrors = formatPageErrors(80, 3);
-        report = makeReport(compact, boundedPageErrors);
+        report = makeReport(compact, boundedPageErrors, boundedRootCauses);
         while (boundedPageErrors.length > 1 && JSON.stringify(report).length > MAX_REPORT_CHARS) {
           boundedPageErrors.pop();
-          report = makeReport(compact, boundedPageErrors);
+          report = makeReport(compact, boundedPageErrors, boundedRootCauses);
         }
         if (JSON.stringify(report).length > MAX_REPORT_CHARS && boundedPageErrors.length === 1) {
           const over = JSON.stringify(report).length - MAX_REPORT_CHARS;
           const nextLen = boundedPageErrors[0]!.length - over - 4;
           boundedPageErrors = nextLen >= 8 ? [truncateWords(boundedPageErrors[0]!, nextLen)] : [];
-          report = makeReport(compact, boundedPageErrors);
+          report = makeReport(compact, boundedPageErrors, boundedRootCauses);
         }
       }
       if (JSON.stringify(report).length > MAX_REPORT_CHARS && compact.length > 0) {
         compact.pop();
-        report = makeReport(compact, boundedPageErrors);
+        report = makeReport(compact, boundedPageErrors, boundedRootCauses);
       }
     }
     const currentIds = report.violations.map(v => v.id);
