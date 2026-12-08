@@ -2485,6 +2485,34 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN checks in-flow pseudo-element paint before reporting card corners", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:24px }
+      .card { display:block; box-sizing:border-box; width:240px; height:80px; padding:16px; background:#f66; border-radius:24px }
+      .relative::after { content:""; display:block; position:relative; left:-16px; top:-16px; width:240px; height:80px; background:white }
+      .static::before { content:""; display:block; margin:-16px 0 0 -16px; width:240px; height:80px; background:white }
+      .uncovered::after { left:20px; top:20px; width:60px; height:16px }
+      .clear::after { background:transparent }
+      .slot { position:relative; isolation:isolate; height:80px; box-sizing:border-box; background:#f66 }
+      .slot::before { content:""; position:relative; display:block; width:240px; height:80px; background:white }
+      .slot .card { position:absolute; z-index:1; inset:0; background:white }
+    </style><main>
+      <article class="card relative" id="relative-cover"></article>
+      <article class="card static" id="static-cover"></article>
+      <article class="card relative uncovered" id="exposed-relative"></article>
+      <article class="card relative clear" id="transparent-relative"></article>
+      <div class="slot"><article class="card" id="relative-backdrop">White on white generated paint</article></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=in-flow-pseudo-paint`, viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort())
+      .toEqual(["#exposed-relative", "#transparent-relative"]);
+  });
+
   test("AI_SLOP_PATTERN rejects paint hidden by descendant borders", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
