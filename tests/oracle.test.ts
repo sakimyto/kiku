@@ -2108,6 +2108,36 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .toEqual(["#no-stroke", "#plain"]);
   });
 
+  test("AI_SLOP_PATTERN excludes heading inks behind thick line-through paint", async () => {
+    const pair = `<span class="red">MMMM</span><span class="blue">MMMM</span>`;
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      h1 { font:40px/1.5 monospace; margin:16px 0; width:max-content }
+      .red { color:#c00 } .blue { color:#009 }
+      .strike { text-decoration:line-through 100px white }
+      .percent { text-decoration-thickness:250% }
+      .thin { text-decoration-thickness:1px }
+      .clear { text-decoration-color:transparent }
+      .underline { text-decoration-line:underline }
+      .atomic { display:inline-block }
+    </style><main>
+      <h1 id="owner" class="strike">${pair}</h1>
+      <section class="strike"><h1 id="ancestor">${pair}</h1></section>
+      <h1 id="child"><span class="strike percent">${pair}</span></h1>
+      <h1 id="thin" class="strike thin">${pair}</h1>
+      <h1 id="transparent" class="strike clear">${pair}</h1>
+      <h1 id="underline" class="strike underline">${pair}</h1>
+      <h1 id="separate-box" class="strike"><span class="atomic">${pair}</span></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=heading-line-through`, viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort())
+      .toEqual(["#separate-box", "#thin", "#transparent", "#underline"]);
+  });
+
   test("AI_SLOP_PATTERN checks ordinary text effects over heading ink", async () => {
     const pair = `<span class="red">MMMM</span><span class="blue">MMMM</span>`;
     const stroke = (kind: string) => `<i class="stroke ${kind}">I</i>`;
