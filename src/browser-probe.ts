@@ -796,14 +796,29 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return covered;
   }
 
-  function hasVisiblePaintSample(el, box, textRun = false) {
+  function isPaintUncovered(el, x, y, rejectCover = false) {
+    const hit = deepElementFromPoint(x, y);
+    return Boolean(hit && composedContains(el, hit) && (!rejectCover || !descendantPaintCovers(hit, el, x, y)));
+  }
+
+  function hasVisiblePaintSample(el, box, rejectCover = false) {
     for (const fx of [0.2, 0.5, 0.8]) {
       for (const fy of [0.3, 0.7]) {
-        const x = box.x + box.width * fx;
-        const y = box.y + box.height * fy;
-        const hit = deepElementFromPoint(x, y);
-        if (hit && composedContains(el, hit) && (!textRun || !descendantPaintCovers(hit, el, x, y))) return true;
+        if (isPaintUncovered(el, box.x + box.width * fx, box.y + box.height * fy, rejectCover)) return true;
       }
+    }
+    return false;
+  }
+
+  function isVisibleCardCorner(el, rect, visible, index, rx, ry, rejectCover) {
+    const right = index === 1 || index === 2;
+    const bottom = index >= 2;
+    for (const [fx, fy] of [[0.30, 0.30], [0.20, 0.45], [0.45, 0.20], [0.40, 0.40]]) {
+      const x = right ? rect.right - rx * fx : rect.left + rx * fx;
+      const y = bottom ? rect.bottom - ry * fy : rect.top + ry * fy;
+      if (x >= visible.x && x < visible.x + visible.width &&
+          y >= visible.y && y < visible.y + visible.height &&
+          isPaintUncovered(el, x, y, rejectCover)) return true;
     }
     return false;
   }
@@ -869,16 +884,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return !["absolute", "fixed"].includes(style.position) && hasPadding(style);
       })
     )) return 0;
-    if (!hasSurfacePaint(el, st, true) && !hasVisibleOuterShadow(el, st)) return 0;
+    const outerShadow = hasVisibleOuterShadow(el, st);
+    if (!outerShadow && !hasSurfacePaint(el, st, true)) return 0;
 
     const withinViewport = rect.top < window.innerHeight;
     const pageHeight = document.documentElement.scrollHeight - window.scrollY;
-    const clipped = clipRectToVisibleViewport(el, rect, { pageHeight });
-    if (!clipped) return 0;
-    if (withinViewport) {
-      const visible = clipRectToVisibleViewport(el, rect);
-      if (!visible || !hasVisiblePaintSample(el, visible)) return 0;
-    }
+    if (!clipRectToVisibleViewport(el, rect, { pageHeight })) return 0;
+    const visible = withinViewport ? clipRectToVisibleViewport(el, rect) : null;
+    if (withinViewport && !visible) return 0;
+    const clipsContent = st.overflowX !== "visible" && st.overflowY !== "visible";
+    const rejectCover = !outerShadow && !clipsContent;
 
     for (let ancestor = el; ancestor; ancestor = composedParentOf(ancestor)) {
       const style = ancestor === el ? st : getComputedStyle(ancestor);
@@ -894,10 +909,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const scaleY = rect.height / el.offsetHeight;
     const radiusPx = Math.max(...[
       st.borderTopLeftRadius, st.borderTopRightRadius, st.borderBottomRightRadius, st.borderBottomLeftRadius,
-    ].map(value => {
+    ].map((value, index) => {
       const [x, y = x] = value.split(" ");
       const rx = parseFloat(x) * (x.endsWith("%") ? rect.width / 100 : scaleX);
       const ry = parseFloat(y) * (y.endsWith("%") ? rect.height / 100 : scaleY);
+      if (visible && !isVisibleCardCorner(el, rect, visible, index, rx, ry, rejectCover)) return 0;
       return Math.min(rx, ry);
     }));
     return radiusPx < Math.min(rect.width, rect.height) * 0.45 ? radiusPx : 0;
@@ -983,8 +999,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         for (const fy of [0.25, 0.75]) {
           const x = box.x + box.width * fx;
           const y = box.y + box.height * fy;
-          const hit = deepElementFromPoint(x, y);
-          if (!hit || !composedContains(owner, hit) || descendantPaintCovers(hit, owner, x, y)) continue;
+          if (!isPaintUncovered(owner, x, y, true)) continue;
           const localX = (x - rect.left) / scaleX - el.clientLeft;
           const localY = (y - rect.top) / scaleY - el.clientTop;
           if (localX < 0 || localX >= el.clientWidth || localY < 0 || localY >= el.clientHeight) continue;

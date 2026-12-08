@@ -2121,6 +2121,31 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(findings.find(v => v.target.selector === "#visible-badge")?.measured.count).toBe(1);
   });
 
+  test("AI_SLOP_PATTERN requires a visible oversized corner on a card", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      .card { position:relative; width:240px; height:65px; padding:12px; margin:8px; background:#b91c1c; color:white; border-radius:24px }
+      .cover { position:absolute; inset:0; background:white; color:black }
+    </style><main>
+      <article class="card" id="covered-card">Covered<span class="cover">Square cover</span></article>
+      <article class="card" id="visible-corner">Inset<span class="cover" style="inset:14px">Visible corners</span></article>
+      <article class="card" id="visible-through-alpha">Alpha<span class="cover" style="opacity:.5">Translucent cover</span></article>
+      <article class="card" id="clips-child" style="overflow:hidden">Clipping<span class="cover">Clipped child</span></article>
+      <article class="card" id="visible-shadow" style="box-shadow:0 0 12px #334155">Shadow<span class="cover">Square cover</span></article>
+      <article class="card" id="single-corner-covered" style="border-radius:24px 4px 4px 4px">
+        One rounded corner<span class="cover" style="width:38px;height:38px;right:auto;bottom:auto">Cover</span>
+      </article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=card-corner-paint`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#clips-child", "#visible-corner", "#visible-shadow", "#visible-through-alpha",
+    ]);
+  });
+
   test("AI_SLOP_PATTERN counts painted badges once and reports visible card radii across the page", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin: 24px; background: white; color: black }
