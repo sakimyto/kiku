@@ -19,6 +19,16 @@ export default defineContract({
   surfaces, inks, borders,
   layers: layers.order.light,
   motion: { tokens: { snap: motion.snap.light, overlay: motion.overlay.light }, reducedMotion: motion.reducedMotion.light },
+  aesthetics: {
+    enabled: true,
+    maxSurfaceNestingDepth: 2,
+    maxPrimaryCtaPerViewport: 2,
+    minHeadingBodyRatio: 1.35,
+    maxProseLineWidthCh: 75,
+    disallowSplitColorHeading: true,
+    disallowCenteredHero: true,
+    maxCardBorderRadiusPx: 6,
+  },
   interactions: {
     // Native dialog closes immediately; there is no animated closing state.
     dialog: { slots: { panel: { required: true, requiredStyleStates: ["open"] } } },

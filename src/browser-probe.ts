@@ -948,6 +948,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let maxHeadingPx = 0;
     const bodySizes = [];
     const primaryCtas = [];
+    const viewportBadges = [];
+    let reportedCenteredHero = false;
+    let reportedOversizedRadius = false;
 
     for (const el of allEls) {
       if (hasAncestor(el, "[data-kiku-ignore]")) {
@@ -1134,6 +1137,121 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
 
         if (
+          !contrastOnly &&
+          !reportedOversizedRadius &&
+          typeof aesthetics.maxCardBorderRadiusPx === "number" &&
+          isDistinctCardBox(el) &&
+          (el.tagName === "ARTICLE" || el.tagName === "SECTION" || el.tagName === "DIV" || el.tagName === "ASIDE") &&
+          rect.width >= 120 &&
+          rect.height >= 60 &&
+          !hasAncestor(el, "table, pre, code, dialog, [popover]")
+        ) {
+          const allFourBorders =
+            parseFloat(st.borderTopWidth) >= 1 &&
+            parseFloat(st.borderRightWidth) >= 1 &&
+            parseFloat(st.borderBottomWidth) >= 1 &&
+            parseFloat(st.borderLeftWidth) >= 1 &&
+            st.borderTopStyle !== "none" &&
+            st.borderRightStyle !== "none";
+          let distinctSurface = false;
+          if (!allFourBorders && el.parentElement) {
+            const bg = parseRgba(st.backgroundColor);
+            if (bg && bg.a > 0.9) {
+              const pBg = effectiveBackground(el.parentElement);
+              distinctSurface = Boolean(!pBg.complex && pBg.color && rgbDiff(bg, pBg.color) > 15);
+            }
+          }
+          if (allFourBorders || distinctSurface) {
+            const radiusPx = parseFloat(st.borderTopLeftRadius) || 0;
+            if (radiusPx > aesthetics.maxCardBorderRadiusPx && radiusPx < Math.min(rect.width, rect.height) * 0.45) {
+              reportedOversizedRadius = true;
+              findings.push({
+                code: "AI_SLOP_PATTERN",
+                severity: "warn",
+                target: targetMeta(el),
+                measured: {
+                  pattern: "oversized-card-radius",
+                  radiusPx: Math.round(radiusPx),
+                  maxAllowedPx: aesthetics.maxCardBorderRadiusPx,
+                },
+                cause:
+                  "Card border-radius " +
+                  Math.round(radiusPx) +
+                  "px exceeds contract max " +
+                  aesthetics.maxCardBorderRadiusPx +
+                  "px",
+              });
+            }
+          }
+        }
+
+        if (
+          !contrastOnly &&
+          el.tagName !== "OUTPUT" &&
+          el.matches('.k-badge, [data-kiku-role="badge"], .badge') &&
+          rect.top < window.innerHeight &&
+          rect.bottom > 0 &&
+          !hasAncestor(el, 'table, pre, code, dialog, [popover], output, [role="log"], [role="status"], [aria-live]')
+        ) {
+          viewportBadges.push(el);
+        }
+
+        if (!contrastOnly && el.tagName === "H1" && (el.textContent || "").trim().length > 0) {
+          if (aesthetics.disallowSplitColorHeading) {
+            const h1Clip = (st.backgroundClip || st.webkitBackgroundClip || "").toLowerCase();
+            let splitColor = h1Clip.includes("text") && Boolean(st.backgroundImage && st.backgroundImage !== "none");
+            if (!splitColor) {
+              const h1Color = parseRgba(st.color);
+              for (const sub of el.querySelectorAll("span, mark, em, strong, b")) {
+                if (!(sub instanceof HTMLElement) || !isVisible(sub) || !(sub.textContent || "").trim()) continue;
+                const subSt = getComputedStyle(sub);
+                const subClip = (subSt.backgroundClip || subSt.webkitBackgroundClip || "").toLowerCase();
+                if (subClip.includes("text") && subSt.backgroundImage && subSt.backgroundImage !== "none") {
+                  splitColor = true;
+                  break;
+                }
+                const subColor = parseRgba(subSt.color);
+                if (h1Color && subColor && rgbDiff(h1Color, subColor) > 24) {
+                  splitColor = true;
+                  break;
+                }
+              }
+            }
+            if (splitColor) {
+              findings.push({
+                code: "AI_SLOP_PATTERN",
+                severity: "warn",
+                target: targetMeta(el),
+                measured: { pattern: "split-color-heading" },
+                cause: "H1 uses split multi-color or gradient highlight phrase prohibited by aesthetics.disallowSplitColorHeading",
+              });
+            }
+          }
+          if (
+            aesthetics.disallowCenteredHero &&
+            !reportedCenteredHero &&
+            rect.top < window.innerHeight &&
+            rect.bottom > 0
+          ) {
+            const heroBox = el.closest("header") || el.parentElement;
+            const heroSt = heroBox ? getComputedStyle(heroBox) : null;
+            const isCentered =
+              st.textAlign === "center" ||
+              (heroSt && (heroSt.textAlign === "center" || heroSt.justifyItems === "center" || heroSt.alignItems === "center" && heroSt.flexDirection === "column"));
+            if (isCentered) {
+              reportedCenteredHero = true;
+              findings.push({
+                code: "AI_SLOP_PATTERN",
+                severity: "warn",
+                target: targetMeta(heroBox || el),
+                measured: { pattern: "centered-hero-cliche", textAlign: st.textAlign },
+                cause: "Hero section uses centered SaaS-template alignment prohibited by aesthetics.disallowCenteredHero",
+              });
+            }
+          }
+        }
+
+        if (
           el.matches('.k-button--variant-primary, [data-kiku-variant="primary"], .primary-btn') &&
           rect.top < window.innerHeight &&
           rect.bottom > 0
@@ -1202,6 +1320,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             maxAllowed: aesthetics.maxPrimaryCtaPerViewport,
           },
           cause: primaryCtas.length + " primary CTAs in viewport exceed max " + aesthetics.maxPrimaryCtaPerViewport,
+        });
+      }
+
+      if (typeof aesthetics.maxBadgesPerViewport === "number" && viewportBadges.length > aesthetics.maxBadgesPerViewport) {
+        const extraBadge = viewportBadges[aesthetics.maxBadgesPerViewport];
+        findings.push({
+          code: "AI_SLOP_PATTERN",
+          severity: "warn",
+          target: targetMeta(extraBadge),
+          measured: {
+            pattern: "excessive-badge-clutter",
+            count: viewportBadges.length,
+            maxAllowed: aesthetics.maxBadgesPerViewport,
+          },
+          cause: viewportBadges.length + " decorative badges in viewport exceed max " + aesthetics.maxBadgesPerViewport,
         });
       }
 

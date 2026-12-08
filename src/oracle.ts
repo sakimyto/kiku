@@ -555,6 +555,13 @@ function buildFixHints(
           "Wrap sibling columns in symmetric card containers with align-items: stretch, align paired footers on a shared baseline, and balance column content to avoid large dead vertical voids",
         ],
       };
+    case "AI_SLOP_PATTERN":
+      return {
+        cause,
+        suggestedActions: [
+          "Use flush-left single-color editorial headings, replace decorative pill-badge clutter with plain typographic metadata, and tighten card corner radii to match the contract's architectural tokens",
+        ],
+      };
     case "BROKEN_MEDIA":
       return {
         cause,

@@ -204,6 +204,14 @@ export const COMPLIANCE_CLAUSE_MAP: Readonly<
     en301549: null,
     jisX8341: null,
   },
+  AI_SLOP_PATTERN: {
+    category: "design-contract",
+    wcagSc: null,
+    wcagLevel: null,
+    wcagTitle: null,
+    en301549: null,
+    jisX8341: null,
+  },
   BROKEN_MEDIA: {
     category: "accessibility",
     wcagSc: "1.1.1",

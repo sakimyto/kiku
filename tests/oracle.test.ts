@@ -1908,4 +1908,112 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(report.violations.some((v) => v.statePath.includes("submit(#clean-form)"))).toBe(false);
     expect(report.violations.some((v) => v.statePath.includes("submit(#prefilled-form)"))).toBe(false);
   });
+
+  test("detects AI_SLOP_PATTERN cliches when enabled in aesthetics contract with zero false positives on architectural layouts", async () => {
+    const slopAesthetics = {
+      enabled: true,
+      maxSurfaceNestingDepth: 2,
+      maxPrimaryCtaPerViewport: 2,
+      minHeadingBodyRatio: 1.35,
+      maxProseLineWidthCh: 75,
+      disallowSplitColorHeading: true,
+      disallowCenteredHero: true,
+      maxBadgesPerViewport: 3,
+      maxCardBorderRadiusPx: 6,
+    } as const;
+
+    // 1. Slop fixture: centered hero, two-tone split-color H1, puffy 20px card radius, and 4 decorative badges
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>AI Slop SaaS</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #f8fafc; color: #0f172a; }
+      header.hero { display: grid; justify-items: center; text-align: center; gap: 12px; padding: 32px 16px; }
+      h1 { font-size: 40px; margin: 0; color: #0f172a; }
+      h1 .accent { color: #6d28d9; }
+      .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 24px; }
+      .puffy-card { padding: 20px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 20px; min-height: 110px; }
+      .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: #e2e8f0; color: #0f172a; font-size: 12px; }
+    </style></head><body>
+      <main>
+        <header class="hero">
+          <span class="badge">AI-Powered v2.0</span>
+          <h1>Ship faster with <span class="accent">autonomous magic</span></h1>
+          <p>Generic centered template copy with rainbow highlight span and puffy rounded cards.</p>
+        </header>
+        <section class="grid">
+          <article class="puffy-card"><span class="badge">Fast</span><h2>Feature One</h2><p>Card copy one.</p></article>
+          <article class="puffy-card"><span class="badge">Secure</span><span class="badge">SOC2</span><h2>Feature Two</h2><p>Card copy two.</p></article>
+        </section>
+      </main>
+    </body></html>`;
+
+    // Default contract (anti-slop flags unset) stays backward-compatible (0 AI_SLOP_PATTERN)
+    const defaultReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ai-slop-default`,
+      viewports: ["1280x800"],
+    });
+    expect(defaultReport.violations.filter((v) => v.code === "AI_SLOP_PATTERN")).toEqual([]);
+
+    // Contract with anti-slop aesthetics catches all 4 patterns
+    const slopReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ai-slop-enforced`,
+      viewports: ["1280x800"],
+      aesthetics: slopAesthetics,
+    });
+    const slopPatterns = slopReport.violations
+      .filter((v) => v.code === "AI_SLOP_PATTERN")
+      .map((v) => v.measured["pattern"])
+      .sort();
+    expect(slopPatterns).toEqual([
+      "centered-hero-cliche",
+      "excessive-badge-clutter",
+      "oversized-card-radius",
+      "split-color-heading",
+    ]);
+
+    // 2. Clean architectural editorial layout (flush-left masthead, single-color H1, 2px sharp compartments,
+    //    plus semantic badges inside <table> and <output aria-live="polite">): 0 false positives
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Editorial Precision</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #f4f1e9; color: #18201d; }
+      header.masthead { display: grid; justify-items: start; text-align: start; gap: 12px; padding-bottom: 24px; border-bottom: 1px solid #716e66; }
+      h1 { font-size: 40px; margin: 0; color: #18201d; }
+      p { max-width: 62ch; font-size: 16px; line-height: 1.6; }
+      .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 24px; }
+      .compartment { padding: 20px; border: 1px solid #716e66; border-radius: 2px; min-height: 110px; }
+      .k-badge { display: inline-block; padding: 2px 8px; border-radius: 2px; border: 1px solid #716e66; font-family: monospace; font-size: 12px; }
+      table { margin-top: 24px; border-collapse: collapse; }
+      td, th { border: 1px solid #716e66; padding: 8px 12px; }
+    </style></head><body>
+      <main>
+        <header class="masthead">
+          <span class="k-badge">MIT</span>
+          <h1>Deterministic UI State Verification</h1>
+          <p>Flush-left editorial hierarchy on warm paper with hairline compartments and tabular data.</p>
+        </header>
+        <section class="grid">
+          <article class="compartment"><h2>Static Contract</h2><p>Zero runtime CSS conflicts or token drift.</p></article>
+          <article class="compartment"><h2>Browser Oracle</h2><p>Probes modals, menus, contrast, and keyboard traps.</p></article>
+        </section>
+        <div aria-live="polite">
+          <span class="k-badge">LIVE 1</span><span class="k-badge">LIVE 2</span><span class="k-badge">LIVE 3</span><span class="k-badge">LIVE 4</span>
+        </div>
+        <table>
+          <thead><tr><th scope="col">Item</th><th scope="col">Status</th></tr></thead>
+          <tbody>
+            <tr><td>Row 1</td><td><span class="k-badge">PASS</span></td></tr>
+            <tr><td>Row 2</td><td><span class="k-badge">PASS</span></td></tr>
+            <tr><td>Row 3</td><td><span class="k-badge">PASS</span></td></tr>
+            <tr><td>Row 4</td><td><span class="k-badge">PASS</span></td></tr>
+          </tbody>
+        </table>
+      </main>
+    </body></html>`;
+
+    const cleanReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=editorial-clean`,
+      viewports: ["1280x800"],
+      aesthetics: slopAesthetics,
+    });
+    expect(cleanReport.violations.filter((v) => v.code === "AI_SLOP_PATTERN")).toEqual([]);
+    expect(cleanReport.summary.errorCount).toBe(0);
+    expect(cleanReport.summary.warningCount).toBe(0);
+  });
 });

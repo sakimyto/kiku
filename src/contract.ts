@@ -1606,6 +1606,18 @@ export async function parseContractBoundary(
     maxPrimaryCtaPerViewport: contractInput.aesthetics?.maxPrimaryCtaPerViewport ?? 2,
     minHeadingBodyRatio: contractInput.aesthetics?.minHeadingBodyRatio ?? 1.25,
     maxProseLineWidthCh: contractInput.aesthetics?.maxProseLineWidthCh ?? 75,
+    ...(contractInput.aesthetics?.disallowSplitColorHeading !== undefined
+      ? { disallowSplitColorHeading: contractInput.aesthetics.disallowSplitColorHeading }
+      : {}),
+    ...(contractInput.aesthetics?.disallowCenteredHero !== undefined
+      ? { disallowCenteredHero: contractInput.aesthetics.disallowCenteredHero }
+      : {}),
+    ...(contractInput.aesthetics?.maxBadgesPerViewport !== undefined
+      ? { maxBadgesPerViewport: contractInput.aesthetics.maxBadgesPerViewport }
+      : {}),
+    ...(contractInput.aesthetics?.maxCardBorderRadiusPx !== undefined
+      ? { maxCardBorderRadiusPx: contractInput.aesthetics.maxCardBorderRadiusPx }
+      : {}),
   };
 
   const contrast = {

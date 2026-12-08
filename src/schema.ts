@@ -81,6 +81,10 @@ export function generateContractJsonSchema(): Record<string, unknown> {
           maxPrimaryCtaPerViewport: { type: "integer", minimum: 1 },
           minHeadingBodyRatio: { type: "number", minimum: 1 },
           maxProseLineWidthCh: { type: "integer", minimum: 20 },
+          disallowSplitColorHeading: { type: "boolean" },
+          disallowCenteredHero: { type: "boolean" },
+          maxBadgesPerViewport: { type: "integer", minimum: 0 },
+          maxCardBorderRadiusPx: { type: "number", minimum: 0 },
         },
       },
       contrast: {

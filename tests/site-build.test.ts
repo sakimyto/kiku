@@ -105,6 +105,7 @@ describe("Kiku Reference and bilingual website", () => {
         expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${ORIGIN}${route.markdown}" />`);
         expect(read(route.markdown.slice(1))).toContain(`Source: ${ORIGIN}${route.path}`);
         expect(html).not.toMatch(/<[a-z][^<>]*\s(?:style|data-kiku-ignore|data-allow-overflow)(?:\s*=|[\s>])/i);
+        expect(html).not.toMatch(/hero-centered|hero-pill|accent-text/);
         expect(html).not.toMatch(HEX);
         expect(html).toContain(LAB);
         for (const [lang, path] of Object.entries(route.alternates)) {
