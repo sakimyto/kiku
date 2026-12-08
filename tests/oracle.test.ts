@@ -2267,6 +2267,41 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN checks sibling paint before using an ancestor backdrop", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,260px); gap:16px }
+      .slot { position:relative; isolation:isolate; padding:8px; background:#b91c1c }
+      .layer { position:absolute; inset:0; z-index:0; background:white }
+      .card,.badge { position:relative; z-index:1; background:white }
+      .card { box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px }
+      .badge { display:inline-block; padding:8px 16px; border-radius:999px }
+    </style><main>
+      <div class="slot"><span class="layer"></span><article id="white-on-sibling" class="card">White on white</article></div>
+      <div class="slot"><span class="layer" style="pointer-events:none"></span><article id="white-on-click-through" class="card">White on white</article></div>
+      <div class="slot"><span class="layer" style="background:linear-gradient(white,white)"></span><article id="image-backed-sibling" class="card">Backdrop not known</article></div>
+      <div class="slot"><span class="layer" style="background:transparent"></span><article id="over-clear-layer" class="card">White on red</article></div>
+      <div class="slot"><span class="layer" style="background:#b91c1c"></span><article id="over-matching-layer" class="card">White on red</article></div>
+      <div class="slot"><article id="plain-backed" class="card">White on red</article></div>
+      <div class="slot"><span class="layer" style="border-radius:48px"></span><article id="irregular-sibling" class="card">Backdrop is not uniform</article></div>
+      <div class="slot"><span class="layer"></span><span id="white-badge-on-sibling" class="badge">White on white</span></div>
+      <div class="slot"><span id="white-badge-on-parent" class="badge">White on red</span></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=sibling-surface-backdrop`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx ?? null]).sort()).toEqual([
+      ["excessive-badge-clutter", "#white-badge-on-parent", 1],
+      ["oversized-card-radius", "#over-clear-layer", 24],
+      ["oversized-card-radius", "#over-matching-layer", 24],
+      ["oversized-card-radius", "#plain-backed", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN distinguishes the body box from its propagated canvas background", async () => {
     const base = (rootStyle: string) => `<!doctype html><style>
       html { ${rootStyle} }
