@@ -1157,9 +1157,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (const { el, rect, outsets } of backdropLayers) {
       const boxOverlaps = rect.left < area.right && rect.right > area.left && rect.top < area.bottom && rect.bottom > area.top;
       if (!boxOverlaps && !(checkOutsets && outsets.length)) continue;
-      if (composedContains(owner, el) || composedContains(el, owner)) continue;
+      if (composedContains(owner, el)) continue;
       if (checkOutsets && outsets.length && outsetMayPaintArea(el, rect, outsets, area)) return true;
-      if (!boxOverlaps) continue;
+      if (!boxOverlaps || composedContains(el, owner)) continue;
       const style = getComputedStyle(el);
       const { colorClip, imageClips } = backgroundLayerInfo(style);
       const fill = parseRgba(style.backgroundColor);
@@ -1202,7 +1202,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function surfacePaintContext(el, rect) {
     const backdrop = surfaceBackdrop(el, rect, false);
     const nearby = backdrop ? backdropLayers.filter(layer => layer.outsets.length &&
-      !composedContains(el, layer.el) && !composedContains(layer.el, el) &&
+      !composedContains(el, layer.el) &&
       outsetMayPaintArea(layer.el, layer.rect, layer.outsets, rect)) : [];
     return {
       backdrop, opacity: effectiveComposedOpacity(el),
