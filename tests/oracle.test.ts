@@ -3323,6 +3323,41 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN distinguishes a matching ancestor pseudo cover from its backdrop", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,280px); gap:16px }
+      .slot { position:relative; isolation:isolate; min-height:90px; padding:8px; background:white }
+      .slot::after { content:""; position:absolute; inset:0; background:white; pointer-events:none; z-index:1 }
+      .card { box-sizing:border-box; width:240px; height:80px; padding:12px; background:red; border-radius:24px }
+      .badge { display:inline-block; padding:8px 16px; background:red }
+      .above { position:relative; z-index:2 }
+      .away::after { width:4px; right:auto }
+      .transparent::after { opacity:0 }
+      .nested { position:relative; z-index:0 }
+    </style><main>
+      <div class="slot"><article id="card-covered" class="card">Covered</article></div>
+      <div class="slot"><div class="nested"><article id="card-nested" class="card above">Covered inside lower group</article></div></div>
+      <div class="slot"><article id="card-in-front" class="card above">Visible above pseudo-element</article></div>
+      <div class="slot away"><article id="card-away" class="card">Pseudo-element is outside the card</article></div>
+      <div class="slot transparent"><article id="card-transparent-cover" class="card">Transparent overlay</article></div>
+      <div class="slot"><span id="badge-covered" class="badge">Covered badge</span></div>
+      <div class="slot"><span id="badge-in-front" class="badge above">Visible badge</span></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ancestor-pseudo-cover`, viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector]).sort()).toEqual([
+      ["excessive-badge-clutter", "#badge-in-front"],
+      ["oversized-card-radius", "#card-away"],
+      ["oversized-card-radius", "#card-in-front"],
+      ["oversized-card-radius", "#card-transparent-cover"],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN includes ancestor pseudo-element borders as backdrop paint", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
