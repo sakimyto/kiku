@@ -92,7 +92,7 @@ Phase 0 の静的 HTML 実証から実戦 SPA へ踏み出すため、5 つの�
    - `EXCESSIVE_PRIMARY_CTA`: `maxPrimaryCtaPerViewport`（既定 2）超えの主 CTA 乱立
    - `FLAT_TYPE_HIERARCHY`: `minHeadingBodyRatio`（既定 1.25）未満の見出し・本文サイズ比
    - `EXCESSIVE_PROSE_MEASURE`: `maxProseLineWidthCh`（既定 75）超えの過長本文行
-   - `AI_SLOP_PATTERN` は指定された項目だけを検査する。`disallowSplitColorHeading` は画面に描画された H1 の色、`disallowCenteredHero` は見出しの行位置、`maxBadgesPerViewport` は画面上の装飾バッジ数、`maxCardBorderRadiusPx` は本文内のカードの角丸を対象とする。単色の文字塗りに加え、位置と色を解決できる線形グラデーションを単語の描画範囲内で比較する。色分けと中央揃えは同じ描画判定を使う。透明な文字や背景と同色の文字は除外し、フィルター・マスク・ブレンドなどで描画を確定できない要素は、見出し・バッジ・カードの判定対象から外す。カードは背景が塗られるボックスか、見える罫線・影の角丸を測る。文字だけにクリップされた背景は面の根拠に含めない。初期ビューポート内では覆われた角も除外する。4 項目は `kiku context` の先頭付近に出力される。
+   - `AI_SLOP_PATTERN` は指定された項目だけを検査する。`disallowSplitColorHeading` は画面に描画された H1 の色、`disallowCenteredHero` は見出しの行位置、`maxBadgesPerViewport` は画面上の装飾バッジ数、`maxCardBorderRadiusPx` は本文内のカードの角丸を対象とする。単色の文字塗りに加え、位置と色を解決できる線形グラデーションを単語の描画範囲内で比較する。色分けと中央揃えは同じ描画判定を使う。透明な文字や背景と同色の文字は除外し、フィルター・マスク・ブレンドなどで描画を確定できない要素は、見出し・バッジ・カードの判定対象から外す。カードは背景が塗られるボックスか、見える罫線・影の角丸を測る。文字だけにクリップされた背景や、表示結果を確定できない画像レイヤーの下地色は面の根拠に含めない。初期ビューポート内では覆われた角も除外する。4 項目は `kiku context` の先頭付近に出力される。
    - `KEYBOARD_NAV_BROKEN`: `menu` / `tabs` の矢印キー操作無反応
 
 ---

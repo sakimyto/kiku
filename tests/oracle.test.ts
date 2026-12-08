@@ -2178,6 +2178,34 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(findings.find(v => v.target.selector === "#surface-badge")?.measured.count).toBe(1);
   });
 
+  test("AI_SLOP_PATTERN verifies that image layers cannot hide a fallback surface color", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      article { width:240px; height:80px; padding:12px; margin:8px; border-radius:24px; background-color:red }
+      .covered { background-image:linear-gradient(white,white) }
+      .badge { display:inline-block; padding:4px 12px; background-color:red; border-radius:999px }
+    </style><main>
+      <article id="covered" class="covered">Flat white background</article>
+      <article id="outlined" class="covered" style="border:2px solid #334155">Visible rounded border</article>
+      <article id="shadowed" class="covered" style="box-shadow:0 0 10px #334155">Visible rounded shadow</article>
+      <article id="text-image" style="background-image:linear-gradient(white,white),none;background-clip:text,border-box">
+        Image paints only text
+      </article>
+      <span id="hidden-badge" class="badge covered">White on white</span>
+      <span id="visible-badge" class="badge">Solid surface</span>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=card-image-layers`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6, maxBadgesPerViewport: 0 },
+    });
+    const findings = report.violations.filter(v => v.code === "AI_SLOP_PATTERN");
+    expect(findings.map(v => v.target.selector).sort()).toEqual([
+      "#outlined", "#shadowed", "#text-image", "#visible-badge",
+    ]);
+    expect(findings.find(v => v.target.selector === "#visible-badge")?.measured.count).toBe(1);
+  });
+
   test("AI_SLOP_PATTERN counts painted badges once and reports visible card radii across the page", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin: 24px; background: white; color: black }

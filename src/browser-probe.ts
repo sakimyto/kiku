@@ -496,16 +496,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let hops = 0;
     while (cur && cur.nodeType === 1 && hops++ < 64) {
       const st = getComputedStyle(cur);
-      const textClipped = ignoreTextClipped && backgroundColorClip(st) === "text";
-      const textOnlyImage = ignoreTextClipped &&
-        (st.backgroundClip || st.webkitBackgroundClip).split(",").every(clip => clip.trim() === "text");
-      if (
-        (!textOnlyImage && st.backgroundImage && st.backgroundImage !== "none") ||
-        (st.backdropFilter && st.backdropFilter !== "none")
-      ) {
+      const paint = ignoreTextClipped ? backgroundLayerInfo(st) : null;
+      const hasImage = paint ? paint.hasBoxImage : st.backgroundImage && st.backgroundImage !== "none";
+      if (hasImage || (st.backdropFilter && st.backdropFilter !== "none")) {
         return { complex: true, color: null };
       }
-      const bg = textClipped ? null : parseRgba(st.backgroundColor);
+      const bg = paint?.colorClip === "text" ? null : parseRgba(st.backgroundColor);
       if (bg && bg.a > 0) {
         layers.push(bg);
         if (bg.a >= 0.999) break;
@@ -784,8 +780,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let covered = false;
     for (let current = hit; current && current !== owner; current = composedParentOf(current)) {
       const style = getComputedStyle(current);
-      const clip = backgroundColorClip(style);
-      if (style.visibility === "visible" && clip === "border-box" &&
+      const { colorClip } = backgroundLayerInfo(style);
+      if (style.visibility === "visible" && colorClip === "border-box" &&
           parseRgba(style.backgroundColor)?.a >= 0.999 &&
           Array.from(current.getClientRects()).some(rect =>
             x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)) {
@@ -829,19 +825,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   const nonCardContexts = 'table, pre, code, dialog, [popover], [role~="table"], [role~="grid"], [role~="dialog"], [role~="alertdialog"], [role~="menu"], [role~="listbox"], [role~="tooltip"]';
   const badgeContexts = nonCardContexts + ', output, dl, li, [role~="listitem"], [role~="log"], [role~="status"], [role~="alert"]';
 
-  function backgroundColorClip(style) {
+  function backgroundLayerInfo(style) {
     const clips = splitCssLayers(style.backgroundClip || style.webkitBackgroundClip || "border-box");
-    const layers = splitCssLayers(style.backgroundImage || "none");
-    return clips[(layers.length - 1) % clips.length];
+    const images = splitCssLayers(style.backgroundImage || "none");
+    return {
+      colorClip: clips[(images.length - 1) % clips.length],
+      hasBoxImage: images.some((image, index) => image !== "none" && clips[index % clips.length] !== "text"),
+    };
   }
 
   function surfacePaint(el, st) {
     const bg = parseRgba(st.backgroundColor);
     const parent = composedParentOf(el);
     const backdrop = parent && effectiveBackground(parent, true).color;
-    const clip = backgroundColorClip(st);
-    const background = ["border-box", "padding-box", "content-box"].includes(clip) &&
-      bg?.a > 0.05 && backdrop && rgbDiff(composite(bg, backdrop), backdrop) > 15 ? clip : null;
+    const { colorClip, hasBoxImage } = backgroundLayerInfo(st);
+    const background = !hasBoxImage && ["border-box", "padding-box", "content-box"].includes(colorClip) &&
+      bg?.a > 0.05 && backdrop && rgbDiff(composite(bg, backdrop), backdrop) > 15 ? colorClip : null;
     const borders = ["Top", "Right", "Bottom", "Left"].map(side => {
       const color = parseRgba(st["border" + side + "Color"]);
       if (!(color?.a > 0.05) || parseFloat(st["border" + side + "Width"]) < 1 ||
