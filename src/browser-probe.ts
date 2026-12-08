@@ -1017,15 +1017,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       !paintMayCoverSample(hit, el, x, y) && !hasClickThroughCover(el, hit, x, y));
   }
 
-  function hasVisiblePaintSample(el, box, verticalSamples = [0.3, 0.7], acceptsPaint = null) {
+  function* paintSamplePoints(box, verticalSamples = [0.3, 0.7]) {
     for (const fx of [0.2, 0.5, 0.8]) {
       for (const fy of verticalSamples) {
-        const x = box.x + box.width * fx;
-        const y = box.y + box.height * fy;
-        if ((!acceptsPaint || acceptsPaint(x, y)) && isPaintUncovered(el, x, y)) return true;
+        yield [box.x + box.width * fx, box.y + box.height * fy];
       }
     }
-    return false;
   }
 
   function boxContainsPoint(box, x, y) {
@@ -1256,8 +1253,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const insets = backgroundInsets(st, background, borders).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
       const painted = clipRectToVisibleViewport(el, insetRect(rect, insets));
       const acceptsPaint = surfaceBackgroundTest(el, st, rect, context, parseBoxShadowLayers(st.boxShadow, st.color));
-      if (painted && hasVisiblePaintSample(el, painted, [0.15, 0.5, 0.85], (x, y) =>
-        (!acceptsPaint || acceptsPaint(x, y)) && context.hasClearBackdrop(x, y))) return true;
+      if (painted && Array.from(paintSamplePoints(painted, [0.15, 0.5, 0.85])).some(([x, y]) =>
+        (!acceptsPaint || acceptsPaint(x, y)) && context.hasClearBackdrop(x, y) && isPaintUncovered(el, x, y))) return true;
     }
     return hasVisibleBadgeBorder(el, st, rect, box, borders, scaleX, scaleY, context.hasClearBackdrop);
   }
@@ -1750,7 +1747,47 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { radians: angle * Math.PI / 180, stops };
   }
 
-  function gradientInksAtRun(layer, owner, boxes, fill) {
+  function headingInkCover(heading, owner, x, y) {
+    // Null is a clear sample. Undefined means the text is hidden or the covering paint is unresolved.
+    const hit = deepElementFromPoint(x, y);
+    if (!hit || !composedContains(owner, hit)) return undefined;
+    let cover = null;
+    const addCover = (el, style) => {
+      if (isIntrinsicPainter(el)) return false;
+      let alpha = backgroundOpacityAtPoint(el, style, x, y, true);
+      if (alpha <= 0) return true;
+      if (cover || style.backgroundImage !== "none") return false;
+      for (let cur = el; cur && !composedContains(cur, owner); cur = composedParentOf(cur)) {
+        const cs = cur === el ? style : getComputedStyle(cur);
+        if (hasUnresolvedCompositing(cs)) return false;
+        alpha *= Number(cs.opacity);
+      }
+      if (alpha >= 0.999) return false;
+      if (alpha > 0) cover = { ...parseRgba(style.backgroundColor), a: alpha };
+      return true;
+    };
+    let withinOwner = true;
+    for (let el = hit; el; el = composedParentOf(el)) {
+      if (el === owner) withinOwner = false;
+      const style = getComputedStyle(el);
+      if (Number(style.opacity) > 0) {
+        if (pseudoCoverOpacity(el, style, "::before", x, y) > 0 || pseudoCoverOpacity(el, style, "::after", x, y) > 0) return undefined;
+        if (withinOwner && !addCover(el, style)) return undefined;
+      }
+      if (el === heading) break;
+    }
+    for (const { el, rect } of backdropLayers) {
+      if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom || composedContains(el, hit)) continue;
+      const style = getComputedStyle(el);
+      if (style.pointerEvents !== "none" ||
+          (!isIntrinsicPainter(el) && backgroundOpacityAtPoint(el, style, x, y, true) <= 0)) continue;
+      const order = nativePaintOrder(el, owner, hit, x, y);
+      if (order === "unknown" || (order === "front" && !addCover(el, style))) return undefined;
+    }
+    return cover;
+  }
+
+  function gradientInksAtRun(layer, owner, boxes, fill, coverAt) {
     const { el, style } = layer;
     if (splitCssLayers(style.backgroundImage).length !== 1) return [];
     const firstLayer = value => splitCssLayers(value)[0];
@@ -1778,25 +1815,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         for (const fy of [0.25, 0.75]) {
           const x = box.x + box.width * fx;
           const y = box.y + box.height * fy;
-          if (!isPaintUncovered(owner, x, y)) continue;
+          const cover = coverAt(x, y);
+          if (cover === undefined) continue;
           const localX = (x - rect.left) / scaleX - el.clientLeft;
           const localY = (y - rect.top) / scaleY - el.clientTop;
           if (localX < 0 || localX >= el.clientWidth || localY < 0 || localY >= el.clientHeight) continue;
           const t = 0.5 + (dx * (localX - el.clientWidth / 2) + dy * (localY - el.clientHeight / 2)) / length;
           const index = stops.findIndex(stop => t < stop.t);
           if (index === 0 || index === -1) {
-            inks.push(composite(fill, stops[index === 0 ? 0 : stops.length - 1].color));
+            inks.push({ color: composite(fill, stops[index === 0 ? 0 : stops.length - 1].color), cover });
             continue;
           }
           const before = stops[index - 1];
           const after = stops[index];
           const f = (t - before.t) / (after.t - before.t);
-          inks.push(composite(fill, {
+          inks.push({ color: composite(fill, {
             r: before.color.r + (after.color.r - before.color.r) * f,
             g: before.color.g + (after.color.g - before.color.g) * f,
             b: before.color.b + (after.color.b - before.color.b) * f,
             a: 1,
-          }));
+          }), cover });
         }
       }
       return { box, inks };
@@ -1860,31 +1898,56 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (ignored || opacity <= 0.05) continue;
 
       range.selectNodeContents(node);
-      const visibleBoxes = () => Array.from(range.getClientRects(), rect => clipRectToVisibleViewport(owner, rect, { includeSelf: true }))
-        .filter(box => box && hasVisiblePaintSample(boxOwner, box));
+      const coverAt = (x, y) => headingInkCover(heading, boxOwner, x, y);
+      const visibleBoxes = () => Array.from(range.getClientRects()).flatMap(rect => {
+        const box = clipRectToVisibleViewport(owner, rect, { includeSelf: true });
+        if (!box) return [];
+        const covers = [];
+        for (const [x, y] of paintSamplePoints(box)) {
+          const cover = coverAt(x, y);
+          if (cover === null) {
+            covers.push(null);
+            break;
+          }
+          if (cover && !covers.some(prev => prev.a === cover.a && rgbDiff(prev, cover) === 0)) covers.push(cover);
+        }
+        return covers.length ? [{ box, covers }] : [];
+      });
       const boxes = visibleBoxes();
       if (!boxes.length) continue;
       if (unresolvedPaint) return [];
 
       const simpleInk = textBackground?.color ? composite(fill, textBackground.color) : fill;
-      let samples = boxes.map(box => ({ box, inks: [simpleInk] }));
+      let samples = boxes.map(({ box, covers }) => ({ box, inks: covers.map(cover => ({ color: simpleInk, cover })) }));
       if (textBackground && textBackground.style.backgroundImage !== "none") {
         const wordBoxes = [];
         for (const word of node.nodeValue.matchAll(/\\S+/g)) {
           range.setStart(node, word.index);
           range.setEnd(node, word.index + word[0].length);
-          wordBoxes.push(...visibleBoxes());
+          wordBoxes.push(...visibleBoxes().map(({ box }) => box));
         }
-        samples = gradientInksAtRun(textBackground, boxOwner, wordBoxes, fill);
+        samples = gradientInksAtRun(textBackground, boxOwner, wordBoxes, fill, coverAt);
         if (wordBoxes.length && !samples.some(sample => sample.inks.length)) return [];
       }
       for (const { box, inks: colors } of samples) {
-        const foregrounds = colors.map(color => ({ ...color, a: color.a * opacity })).filter(color => color.a > 0.05);
-        if (!foregrounds.length) continue;
+        if (!colors.some(({ color }) => color.a * opacity > 0.05)) continue;
         const backdrop = paintedBackdrop(boxOwner, rectFromTextBox(box), owner);
         if (!backdrop) return [];
-        const inks = foregrounds.map(color => composite(color, backdrop)).filter(color => rgbDiff(color, backdrop) > 0);
-        if (inks.length) runs.push({ owner, style, backdrop, box, inks, text: node.nodeValue });
+        const uncoveredInks = [];
+        for (const { color, cover } of colors) {
+          if (color.a * opacity <= 0.05) continue;
+          const ink = composite({ ...color, a: color.a * opacity }, backdrop);
+          if (!cover) {
+            if (rgbDiff(ink, backdrop) > 0) uncoveredInks.push(ink);
+            continue;
+          }
+          const coveredInk = composite(cover, ink);
+          const coveredBackdrop = composite(cover, backdrop);
+          if (rgbDiff(coveredInk, coveredBackdrop) > 15) {
+            runs.push({ owner, style, backdrop: coveredBackdrop, box, inks: [coveredInk], text: node.nodeValue });
+          }
+        }
+        if (uncoveredInks.length) runs.push({ owner, style, backdrop, box, inks: uncoveredInks, text: node.nodeValue });
       }
     }
     return runs;
