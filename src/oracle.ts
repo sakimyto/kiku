@@ -2254,6 +2254,9 @@ export class KikuOracleEngine {
             !afterClickSwitch.disabled &&
             afterClickSwitch.checked !== preSwitchState.checked
           ) {
+            if (activeBrowser === "webkit") {
+              await page.bringToFront().catch(() => {});
+            }
             const focusedSwitch = await page.evaluate((sel) => {
               const el = window.__kikuProbe.queryComposed(sel);
               if (!(el instanceof HTMLElement)) return null;
@@ -2587,9 +2590,31 @@ export class KikuOracleEngine {
               )) as { panelFound: boolean; itemCount: number; sig: string };
               // A valid non-wrapping combobox/menu opened on its last item will not advance on ArrowDown;
               // verify ArrowUp before reporting keyboard navigation as broken (0% FP).
+              if (beforeHighlight.sig === afterHighlight.sig && activeBrowser === "webkit" && remaining() > 50) {
+                await page.evaluate(
+                  () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+                );
+                if (!(await onWidgetDocument())) return;
+                afterHighlight = (await page.evaluate(
+                  ({ sel, adapter, kind }) =>
+                    window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
+                  { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+                )) as { panelFound: boolean; itemCount: number; sig: string };
+              }
               if (beforeHighlight.sig === afterHighlight.sig) {
                 await page.keyboard.press("ArrowUp");
                 await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+                afterHighlight = (await page.evaluate(
+                  ({ sel, adapter, kind }) =>
+                    window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
+                  { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+                )) as { panelFound: boolean; itemCount: number; sig: string };
+              }
+              if (beforeHighlight.sig === afterHighlight.sig && activeBrowser === "webkit" && remaining() > 50) {
+                await page.evaluate(
+                  () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+                );
+                if (!(await onWidgetDocument())) return;
                 afterHighlight = (await page.evaluate(
                   ({ sel, adapter, kind }) =>
                     window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
@@ -2628,6 +2653,16 @@ export class KikuOracleEngine {
           }
 
           if (w.kind === "dialog" && inspection.panelSelector) {
+            if (!inspection.focusInsidePanel && activeBrowser === "webkit" && remaining() > 50) {
+              await page.evaluate(
+                () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+              );
+              if (!(await onWidgetDocument())) return;
+              inspection.focusInsidePanel = await page.evaluate(
+                (ps) => window.__kikuProbe.isFocusInside(ps),
+                inspection.panelSelector
+              );
+            }
             if (!inspection.focusInsidePanel) {
               record(
                 {
@@ -2759,6 +2794,17 @@ export class KikuOracleEngine {
                 window.__kikuProbe.isStillOpen(sel, adapter, kind),
               { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
             );
+            if (stillOpen && activeBrowser === "webkit" && remaining() > 50) {
+              await page.evaluate(
+                () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+              );
+              if (parentOverlay && !(await onWidgetDocument())) return;
+              stillOpen = await page.evaluate(
+                ({ sel, adapter, kind }) =>
+                  window.__kikuProbe.isStillOpen(sel, adapter, kind),
+                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
+              );
+            }
 
             if (stillOpen) {
               const escFinding: RawFinding = {

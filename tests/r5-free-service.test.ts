@@ -258,45 +258,42 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       const nav = page.getByRole("navigation");
       const navPaths = await nav.getByRole("link").evaluateAll(links => links.map(link => (link as HTMLAnchorElement).pathname));
       expect(navPaths).toEqual(["/studio/", "/lab/", "/design-system/", "/docs/"].map(path => prefix + path));
+      expect(await nav.getByRole("link").allTextContents()).toEqual(
+        prefix ? ["Webで試す", "20のバグ例", "部品一覧", "使い方"] : ["Try Live", "20 UI Bugs", "Components", "Docs"],
+      );
       const hero = page.locator("main > header");
       expect((await hero.getByRole("heading", { level: 1 }).innerText()).replace(/\s+/g, " "))
-        .toBe(prefix ? "AI の UI を、壊さず届ける基盤。" : "The Verification Layer for Modern UI");
+        .toBe(prefix ? "開いた後に崩れる UI を、自動で見つける。" : "Catch UI bugs that only appear after you click.");
       expect(await hero.getByRole("link").evaluateAll(links => links.map(link => (link as HTMLAnchorElement).pathname)))
-        .toEqual(["/studio/", "/studio/", "/design-system/"].map(path => prefix + path));
+        .toEqual(["/report/", "/studio/", "/lab/"].map(path => prefix + path));
       expect(await hero.locator("input, button, select, details, pre, [role=menu]").count()).toBe(0);
       expect(await page.locator("main > section").count()).toBe(2);
-      const bento = page.locator("main > .bento-grid");
-      const lint = bento.locator("#hero-lint-output");
-      expect(await lint.getAttribute("data-state")).toBe("fail");
-      await bento.getByLabel(prefix ? "クラスを書き換えて試す：" : "Edit classes:").fill("flex gap-4");
-      expect(await lint.getAttribute("data-state")).toBe("pass");
+      const compare = page.locator("main > .home-compare");
+      expect(await compare.locator(".home-before iframe").getAttribute("src")).toBe("/demo-broken.html");
+      expect(await compare.locator(".home-kpi-row .metric-value").allTextContents()).toEqual(["0.0%", "32", "0"]);
 
-      const modalTrigger = bento.getByRole("button", { name: prefix ? "モーダルを開く" : "Open modal", exact: true });
+      const modalTrigger = compare.getByRole("button", { name: prefix ? "モーダルを開く" : "Open modal", exact: true });
       await modalTrigger.click();
-      const modal = bento.getByRole("dialog", { name: prefix ? "モーダルを開く" : "Open modal" });
+      const modal = compare.getByRole("dialog", { name: prefix ? "モーダルを開く" : "Open modal" });
       await modal.getByRole("button", { name: prefix ? "閉じる" : "Close", exact: true }).click();
       await modal.waitFor({ state: "hidden" });
       expect(await modalTrigger.evaluate(node => document.activeElement === node)).toBe(true);
-      await bento.getByRole("button", { name: prefix ? "ポップオーバーを開く" : "Show popover", exact: true }).click();
-      const popover = bento.getByText(prefix ? "Esc キーか外側のクリックで閉じます。" : "Press Escape or click outside to close.", { exact: true });
+      await compare.getByRole("button", { name: prefix ? "ポップオーバーを開く" : "Show popover", exact: true }).click();
+      const popover = compare.getByText(prefix ? "Esc キーか外側のクリックで閉じます。" : "Press Escape or click outside to close.", { exact: true });
       await popover.waitFor();
       await page.keyboard.press("Escape");
       await popover.waitFor({ state: "hidden" });
-      await bento.getByRole("button", { name: prefix ? "通知を出す" : "Show toast", exact: true }).click();
-      await bento.getByText(prefix ? "変更を保存しました。" : "Changes saved.", { exact: true }).waitFor();
 
-      const tools = bento.locator(".bento-links").getByRole("link");
-      for (const [index, tab] of ["check", "palette", "convert", "live"].entries()) {
-        if (index > 0) await page.goto(base + prefix + "/");
-        await tools.nth(index).click();
+      for (const [index, tab] of ["check", "live", "palette", "convert"].entries()) {
+        await page.goto(`${base}${prefix}/studio/#tab=${tab}`);
         await page.waitForFunction(id => document.querySelector('[role=tab][aria-selected=true]')?.id === id,
           "studio-tab-" + index);
         expect(new URL(page.url()).pathname + new URL(page.url()).hash).toBe(prefix + "/studio/#tab=" + tab);
       }
       await page.goto(base + prefix + "/");
-      await page.getByRole("button", { name: prefix ? "手順をコピー" : "Copy quickstart", exact: true }).click();
+      await page.getByRole("button", { name: prefix ? "コマンドをコピー" : "Copy commands", exact: true }).click();
       await page.waitForFunction(() => document.getElementById("quickstart-copy")?.textContent === "Copied to clipboard.");
-      expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('node "$KIKU_CLI" check src');
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("verify http://localhost:3000 --crawl");
       await page.getByRole("link", { name: prefix ? "60 秒導入ジェネレーター" : "60-second setup generator", exact: true }).click();
       expect(new URL(page.url()).pathname + new URL(page.url()).hash).toBe(prefix + "/lab/#setup");
       await page.locator("#setup #setup-summary").waitFor();
@@ -309,8 +306,8 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       const snippet = page.locator("#snippet");
       const preview = page.frameLocator("#studio-preview-frame");
       expect(await page.getByRole("tab").allTextContents()).toEqual(prefix
-        ? ["直す", "配色", "変換", "画面実測"]
-        : ["Fix", "Palette", "Convert", "Audit"]);
+        ? ["1. コードを検査", "2. URLを検査", "AA配色を作成", "トークン変換"]
+        : ["1. Check Code", "2. Check a URL", "AA Palette", "Convert Tokens"]);
       const panel = preview.locator("section");
       const startColor = await panel.evaluate(el => getComputedStyle(el).backgroundColor);
       expect(await panel.evaluate(el => getComputedStyle(el).zIndex)).toBe("50");
@@ -322,6 +319,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("#changes output").innerText()).toMatch(prefix ? /エラー [1-9]\d* 件 → 0 件/ : /[1-9]\d* errors → 0 errors/);
       expect(await page.locator("#analysis").getAttribute("data-errors")).toBe("0");
       const code = await page.locator("#snippet").inputValue();
+      await page.locator("#check-more-tools > summary").click();
       await click("share");
       expect(page.url()).toContain("#s=");
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(page.url());
@@ -352,7 +350,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await preview.locator("br").count()).toBe(1);
       expect(await preview.locator("[onerror], noscript").count()).toBe(0);
       expect(await preview.locator("style").count()).toBe(1);
-      await click("contrastZIndex");
+      await page.locator("#studio-scenario").selectOption("contrastZIndex");
       const text = preview.getByText("Account settings");
       await text.waitFor();
       const start = await text.evaluate(el => ({ color: getComputedStyle(el).color, layer: getComputedStyle(el).zIndex }));
@@ -372,7 +370,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
           expect(await page.locator("#studio-health").getAttribute("data-score")).toBe("100");
         }
       }
-      await click("studio-tab-1");
+      await click("studio-tab-2");
       await page.locator("#hex").fill("#764322");
       expect(await page.locator("#palette-status").textContent()).toContain("AA ✓");
       for (const siteTheme of ["light", "dark"]) {
@@ -401,10 +399,11 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       await page.reload();
       expect(page.url()).toBe(paletteUrl);
       expect(await page.locator("#hex").inputValue()).toBe("#764322");
-      expect(await page.locator("#studio-tab-1").getAttribute("aria-selected")).toBe("true");
+      expect(await page.locator("#studio-tab-2").getAttribute("aria-selected")).toBe("true");
+      await page.locator("#palette-advanced > summary").click();
       await page.locator("#palette-files select").selectOption("swiftUi");
       expect(await page.locator("#palette-files pre").textContent()).toContain("SwiftUI");
-      await click("studio-tab-2");
+      await click("studio-tab-3");
       await click("figmaJson");
       expect(await page.locator("#convert-status").textContent()).toContain("FIGMA · 2");
       for (const [key, marker] of [
@@ -414,10 +413,10 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
         await page.locator("#convert-files select").selectOption(key);
         expect(await page.locator("#convert-files pre").textContent()).toContain(marker);
       }
-      await click("studio-tab-3");
+      await click("studio-tab-1");
       await page.locator('#live-bookmarklet[href^="javascript:"]').waitFor();
       const bookmarklet = page.locator("#live-bookmarklet");
-      expect(await bookmarklet.innerText()).toBe(prefix ? "⋮⋮ kiku 実測" : "⋮⋮ kiku Live Audit");
+      expect(await bookmarklet.innerText()).toBe(prefix ? "⋮⋮ kiku 画面検査" : "⋮⋮ kiku Live Check");
       expect(await bookmarklet.evaluate(node => getComputedStyle(node).cursor)).toBe("grab");
       expect(await bookmarklet.getAttribute("draggable")).toBe("true");
       const consoleButtons = page.locator("#console-snippets").getByRole("button");
@@ -522,11 +521,9 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
           };
 
           await open("/");
-          const column = (index: number) => `.bento-grid > .bento-col:nth-child(${index})`;
-          expect(await page.locator(".bento-grid > .bento-col").count()).toBe(3);
-          await alignedPair(column(1), column(2), desktop);
-          await alignedPair(column(2), column(3), desktop);
-          if (desktop) await alignedPair(column(1), column(3), true);
+          expect(await page.locator(".home-compare > .feature-card").count()).toBe(2);
+          await alignedPair(".home-compare > .home-before", ".home-compare > .home-after", desktop);
+          await alignedPair(".setup-finale .finale-code", ".setup-finale .finale-copy", desktop);
           if (desktop) {
             const nav = page.getByRole("navigation");
             expect(await nav.evaluate(node => [...node.children].every(link => {
@@ -534,27 +531,16 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
               const rect = link.getBoundingClientRect();
               return rect.left >= bounds.left && rect.right <= bounds.right;
             }))).toBe(true);
-            await alignedPair(".setup-finale .finale-copy", ".setup-finale .finale-code", true);
-            const lastCards = await page.locator(".bento-col > .bento-card:last-child").evaluateAll(cards =>
-              cards.map(card => card.getBoundingClientRect().bottom),
+            const [beforeFoot, afterFoot] = await Promise.all(
+              [".home-before .card-foot", ".home-after .card-foot"].map(selector => page.locator(selector).boundingBox()),
             );
-            expect(Math.max(...lastCards) - Math.min(...lastCards)).toBeLessThanOrEqual(2);
+            expect(Math.abs(beforeFoot!.y - afterFoot!.y)).toBeLessThanOrEqual(2);
+            expect(Math.abs(beforeFoot!.y + beforeFoot!.height - afterFoot!.y - afterFoot!.height)).toBeLessThanOrEqual(2);
             const [actions, copy] = await Promise.all(
               [".finale-copy .hero-actions", '[data-copy-status="quickstart-copy"]'].map(selector => page.locator(selector).boundingBox()),
             );
             expect(Math.abs(actions!.y - copy!.y)).toBeLessThanOrEqual(2);
             expect(Math.abs(actions!.y + actions!.height - copy!.y - copy!.height)).toBeLessThanOrEqual(2);
-            const barChecks = await page.locator(".bento-bar-track").evaluateAll((tracks) =>
-              tracks.map((track) => {
-                const bar = track.querySelector(".bento-bar") as HTMLElement;
-                return {
-                  pct: Number(bar.dataset.pct),
-                  ratio: (bar.getBoundingClientRect().height / track.getBoundingClientRect().height) * 100,
-                };
-              }),
-            );
-            expect(barChecks).toHaveLength(5);
-            for (const { pct, ratio } of barChecks) expect(Math.abs(ratio - pct)).toBeLessThanOrEqual(1);
           }
 
           await open("/studio/");
@@ -564,7 +550,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
             const fix = (await page.locator("#fix").boundingBox())!;
             expect(fix.y + fix.height).toBeLessThan(800);
             const toolbar = await Promise.all(
-              ["#brokenModal", "#contrastZIndex", "#conflictingFlex", "#load-file"].map(selector => page.locator(selector).boundingBox()),
+              ["#studio-scenario", "#load-file"].map(selector => page.locator(selector).boundingBox()),
             );
             expect(toolbar.every(box => Math.abs(box!.y - toolbar[0]!.y) <= 2)).toBe(true);
             await alignedPair("#findings > :first-child", "#findings > :nth-child(2)", true);
@@ -824,6 +810,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(afterLiveFix).toContain('aria-expanded="true"');
     expect(afterLiveFix).not.toBe(beforeLiveFix);
     await page.locator("#copy-diff").waitFor({ state: "visible" });
+    await page.locator("#check-more-tools > summary").click();
     await page.locator("#peek-before").waitFor({ state: "visible" });
     await page.locator("#peek-before").click();
     expect(await page.locator("#peek-before").getAttribute("aria-pressed")).toBe("true");
@@ -839,9 +826,23 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("<svg");
     await page.locator("#studio-scenario").selectOption("darkCardContrast");
     await page.waitForFunction(() => (document.querySelector("#snippet") as HTMLTextAreaElement)?.value.includes("bg-gray-800"));
+    // Regression test for PR #38 Codex P2: unified #analysis badge propagates pending & unavailable live audit states (never false green)
+    await page.locator("#snippet").fill('<button type="button" class="min-h-11 min-w-11">Clean control</button>');
+    await page.waitForFunction(() => document.querySelector("#analysis")?.getAttribute("data-live-state") === "ready");
+    expect(await page.locator("#analysis").textContent()).toBe("0 issues ✓");
+    await page.route("**/kiku-auditor.js", (route) => route.abort());
+    try {
+      await page.locator("#snippet").fill('<button type="button" class="min-h-11 min-w-11">Offline control</button>');
+      await page.waitForFunction(() => document.querySelector("#analysis")?.getAttribute("data-live-state") === "unavailable");
+      expect(await page.locator("#analysis").textContent()).toBe("Live check unavailable");
+      expect(await page.locator("#analysis").getAttribute("class")).toContain("k-badge--tone-warning");
+    } finally {
+      await page.unroute("**/kiku-auditor.js");
+    }
 
     // Palette Studio 2.0 + 2.1 + 3.0: CVD simulation + APCA Lc + Live App Preview + OKLCH Contrast Pair Solver
-    await page.locator("#studio-tab-1").click();
+    await page.locator("#studio-tab-2").click();
+    await page.locator("#palette-advanced > summary").click();
     await page.locator('#cvd-controls [data-cvd-mode="deuteranopia"]').click();
     expect(await page.locator('[data-palette-theme="light"]').getAttribute("data-cvd-mode")).toBe("deuteranopia");
     expect(await page.locator('[data-palette-theme="light"]').innerText()).toContain("Lc ");
@@ -854,7 +855,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(await page.locator("#pair-status").innerText()).toContain("AA ✓");
 
     // Token Converter 2.0: live swatch grid
-    await page.locator("#studio-tab-2").click();
+    await page.locator("#studio-tab-3").click();
     expect(await page.locator("#convert-swatches .swatch-chip").count()).toBeGreaterThanOrEqual(2);
 
     // Bug Lab 2.0: category filter + Next + Open in Studio unlocked for runtime exhibits
