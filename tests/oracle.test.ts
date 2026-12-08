@@ -2535,6 +2535,41 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN requires visible corner paint on cards below the fold", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      html { scroll-behavior:smooth }
+      body { margin:24px; background:white; color:black }
+      .row { display:flex; gap:16px }
+      .slot,.card { position:relative; width:240px }
+      .card { box-sizing:border-box; height:80px; padding:12px; border-radius:24px; background:red }
+      .cover { position:absolute; inset:0; background:white }
+      .pass-through { z-index:1; pointer-events:none }
+      .inset { inset:15px }
+      .space { height:920px }
+    </style><main>
+      <article id="visible-initial" class="card">Initial viewport</article>
+      <div class="space"></div>
+      <div class="row">
+        <article id="covered-below" class="card">Hidden<span class="cover"></span></article>
+        <div class="slot"><article id="pass-through-below" class="card">Hidden</article><span class="cover pass-through"></span></div>
+        <article id="exposed-below" class="card">Visible corners<span class="cover inset"></span></article>
+      </div>
+      <div class="space"></div>
+      <article id="exposed-last" class="card">Visible on a later screen</article>
+      <article id="offscreen-fixed" class="card" style="position:fixed;top:1000px;left:24px">Never enters the viewport</article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=below-fold-corner-paint`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.target.selector, v.measured.radiusPx]).sort()).toEqual([
+      ["#exposed-below", 24], ["#exposed-last", 24], ["#visible-initial", 24],
+    ]);
+  });
+
   test("detects AI_SLOP_PATTERN cliches when enabled in aesthetics contract with zero false positives on architectural layouts", async () => {
     const slopAesthetics = {
       enabled: true,
