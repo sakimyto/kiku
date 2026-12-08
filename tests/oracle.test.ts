@@ -3517,7 +3517,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .generated::after { position:absolute; inset:0; content:${image(240,80)} }
       .badge.generated::after { content:${image(156,48)} }
       .small::after { inset:28px auto auto 100px; width:40px; height:24px; overflow:hidden; content:${image(40,24)} }
-      .quoted::after { content:"literal url(example.svg)" }
+      .generated.quoted::after { content:"literal url(example.svg)" }
       .image-list::after { content:"" ${image(240,80)} }
       .hidden-image::after { opacity:0 }
       .click-through::after { pointer-events:none }
