@@ -4478,6 +4478,32 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN uses the nearest live region for badges across shadow roots and slots", async () => {
+    const badge = `<span class="badge">Updated status</span>`;
+    const css = `.badge { display:inline-block; padding:8px 14px; background:#881111; color:white }`;
+    const scenarios = [
+      ["light-region", `<div aria-live="polite">${badge}</div>`, "", false],
+      ["shadow-in-polite", `<div aria-live="polite"><div id="host"></div></div>`, badge, false],
+      ["shadow-in-assertive", `<div id="host" aria-live="assertive"></div>`, badge, false],
+      ["slotted-region", `<div id="host">${badge}</div>`, `<div aria-live="assertive"><slot></slot></div>`, false],
+      ["inside-shadow-off", `<div aria-live="polite"><div id="host"></div></div>`, `<div aria-live="off">${badge}</div>`, true],
+      ["outside-shadow-off", `<div aria-live="assertive"><div id="host" aria-live="off"></div></div>`, badge, true],
+      ["shadow-without-region", `<div id="host"></div>`, badge, true],
+    ] as const;
+    const results = [];
+    for (const [name, body, shadow] of scenarios) {
+      dynamicPageHtml = `<!doctype html><style>body{margin:24px;background:white}${css}</style><main>${body}</main>` +
+        (shadow ? `<script>document.getElementById("host").attachShadow({mode:"open"}).innerHTML = ${JSON.stringify(`<style>${css}</style>${shadow}`)};</script>` : "");
+      const report = await engine.verify({
+        url: `${baseUrl}/dynamic?case=live-badge-${name}`, viewports: ["1280x800"],
+        aesthetics: { maxBadgesPerViewport: 0 },
+      });
+      expect(report.partial, name).toBe(false);
+      results.push([name, report.violations.some(v => v.code === "AI_SLOP_PATTERN" && v.measured.pattern === "excessive-badge-clutter")]);
+    }
+    expect(results).toEqual(scenarios.map(([name, , , counted]) => [name, counted]));
+  });
+
   test("AI_SLOP_PATTERN counts painted badges once and reports visible card radii across the page", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin: 24px; background: white; color: black }
