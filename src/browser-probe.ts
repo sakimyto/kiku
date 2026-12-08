@@ -508,10 +508,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return { complex: true, color: null };
       }
       const bg = paint?.colorClip === "text" ? null : parseRgba(st.backgroundColor);
-      if (area && cur !== canvasSource && ["Top", "Right", "Bottom", "Left"].some(side =>
-        parseFloat(st["border" + side + "Width"]) > 0 &&
-        (st.borderImageSource !== "none" || parseRgba(st["border" + side + "Color"])?.a > 0),
-      ) && coverage("border-box") !== "none" && coverage("padding-box") !== "full") {
+      if (area && cur !== canvasSource && hasPaintedBorder(st) &&
+          coverage("border-box") !== "none" && coverage("padding-box") !== "full") {
         return { complex: true, color: null };
       }
       if (bg && bg.a > 0) {
@@ -864,6 +862,31 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   let clickThroughCovers = [];
+  let backdropLayers = [];
+
+  function hasPaintedBorder(st) {
+    return ["Top", "Right", "Bottom", "Left"].some(side =>
+      parseFloat(st["border" + side + "Width"]) > 0 &&
+      (st.borderImageSource !== "none" || parseRgba(st["border" + side + "Color"])?.a > 0),
+    );
+  }
+
+  function isIntrinsicPainter(el) {
+    return el.matches("img, svg, canvas, video, iframe, object, embed");
+  }
+
+  function collectBackdropLayers(elements) {
+    const layers = [];
+    for (const el of elements) {
+      const st = getComputedStyle(el);
+      if (st.visibility !== "visible" || (parseRgba(st.backgroundColor)?.a <= 0 &&
+          st.backgroundImage === "none" && !hasPaintedBorder(st) && !isIntrinsicPainter(el))) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < window.innerWidth &&
+          effectiveComposedOpacity(el) > 0) layers.push({ el, rect });
+    }
+    return layers;
+  }
 
   function collectClickThroughCovers(elements) {
     const covers = [];
@@ -889,14 +912,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return null;
   }
 
-  function clickThroughPaintIsInFront(el, owner, hit, x, y) {
+  function nativePaintOrder(el, owner, hit, x, y) {
     let animation;
     try {
-      // Use the native hit stack without changing the page's inline styles or layout.
-      animation = el.animate({ pointerEvents: ["auto", "auto"] }, { duration: 1, fill: "both" });
-      animation.pause();
-      animation.currentTime = 0;
-      if (getComputedStyle(el).pointerEvents === "none") return true;
+      if (getComputedStyle(el).pointerEvents === "none") {
+        // Let click-through painters enter the native hit stack without changing inline styles.
+        animation = el.animate({ pointerEvents: ["auto", "auto"] }, { duration: 1, fill: "both" });
+        animation.pause();
+        animation.currentTime = 0;
+        if (getComputedStyle(el).pointerEvents === "none") return "unknown";
+      }
       let root = el.getRootNode();
       let cover = el;
       let target = elementSeenFromRoot(owner, root);
@@ -905,27 +930,29 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         root = cover.getRootNode();
         target = elementSeenFromRoot(owner, root);
       }
-      if (!target || target === cover || typeof root.elementsFromPoint !== "function") return true;
+      if (!target || target === cover || typeof root.elementsFromPoint !== "function") return "unknown";
       const stack = root.elementsFromPoint(x, y);
       const coverIndex = stack.indexOf(cover);
-      if (coverIndex < 0) return false;
+      if (coverIndex < 0) return "absent";
       const ownerIndex = stack.indexOf(target);
       const targetIndex = ownerIndex < 0 ? stack.indexOf(elementSeenFromRoot(hit, root)) : ownerIndex;
-      return targetIndex < 0 || coverIndex < targetIndex;
+      if (targetIndex < 0) return "unknown";
+      return coverIndex < targetIndex ? "front" : "behind";
     } catch {
-      return true;
+      return "unknown";
     } finally {
       animation?.cancel();
     }
   }
 
   function hasClickThroughCover(owner, hit, x, y, coverMode) {
-    return clickThroughCovers.some(({ el, clip, rect }) =>
-      x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom &&
-      !composedContains(el, owner) && (coverMode === "all" || !composedContains(owner, el)) &&
-      descendantBackgroundContainsPoint(el, getComputedStyle(el), clip, x, y) &&
-      clickThroughPaintIsInFront(el, owner, hit, x, y),
-    );
+    return clickThroughCovers.some(({ el, clip, rect }) => {
+      if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
+          composedContains(el, owner) || (coverMode !== "all" && composedContains(owner, el)) ||
+          !descendantBackgroundContainsPoint(el, getComputedStyle(el), clip, x, y)) return false;
+      const order = nativePaintOrder(el, owner, hit, x, y);
+      return order === "front" || order === "unknown";
+    });
   }
 
   function isPaintUncovered(el, x, y, coverMode = "all") {
@@ -980,7 +1007,32 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function surfaceBackdrop(el, rect) {
     const parent = composedParentOf(el);
-    return parent && effectiveBackground(parent, true, rect).color;
+    const color = parent && effectiveBackground(parent, true, rect).color;
+    if (!color || rect.bottom <= 0 || rect.top >= window.innerHeight) return color;
+    return mayAlterBackdrop(el, rect, color) ? null : color;
+  }
+
+  function mayAlterBackdrop(owner, area, color) {
+    const ownerBox = owner.getBoundingClientRect();
+    for (const { el, rect } of backdropLayers) {
+      if (rect.left >= area.right || rect.right <= area.left || rect.top >= area.bottom || rect.bottom <= area.top ||
+          composedContains(owner, el) || composedContains(el, owner)) continue;
+      const style = getComputedStyle(el);
+      const { colorClip, imageClips } = backgroundLayerInfo(style);
+      const fill = parseRgba(style.backgroundColor);
+      const hasDifferentFill = colorClip !== "text" && fill?.a > 0 && rgbDiff(fill, color) > 0 &&
+        backgroundBoxCoverage(el, style, colorClip, area) !== "none";
+      const hasImage = imageClips.some(clip => backgroundBoxCoverage(el, style, clip, area) !== "none");
+      const hasBorder = hasPaintedBorder(style) && backgroundBoxCoverage(el, style, "padding-box", area) !== "full";
+      if (!hasDifferentFill && !hasImage && !hasBorder && !isIntrinsicPainter(el)) continue;
+      const left = Math.max(0, ownerBox.left, area.left, rect.left);
+      const top = Math.max(0, ownerBox.top, area.top, rect.top);
+      const right = Math.min(window.innerWidth, ownerBox.right, area.right, rect.right);
+      const bottom = Math.min(window.innerHeight, ownerBox.bottom, area.bottom, rect.bottom);
+      if (left >= right || top >= bottom) return true;
+      if (nativePaintOrder(el, owner, owner, (left + right) / 2, (top + bottom) / 2) !== "front") return true;
+    }
+    return false;
   }
 
   function surfacePaintContext(el, rect) {
@@ -1111,7 +1163,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function exposedShadowArea(el, rect, layer) {
+  function exposedShadowAreas(el, rect, layer) {
     const scaleX = rect.width / el.offsetWidth;
     const scaleY = rect.height / el.offsetHeight;
     const reach = layer.spread + layer.blur / 2;
@@ -1123,19 +1175,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
     const pageHeight = document.documentElement.scrollHeight - window.scrollY;
     const visible = clipRectToVisibleViewport(el, shadow, { pageHeight, clipPaddingBox: true });
-    if (!visible) return null;
+    if (!visible) return [];
     const right = visible.x + visible.width;
     const bottom = visible.y + visible.height;
-    const hasCornerSpan = (from, to, start, end) => {
-      const corner = (end - start) / 4;
-      return Math.min(to, start + corner) - Math.max(from, start) > 1 ||
-        Math.min(to, end) - Math.max(from, end - corner) > 1;
+    const areas = [];
+    const addBand = (left, top, endX, endY) => {
+      left = Math.max(left, visible.x);
+      top = Math.max(top, visible.y);
+      endX = Math.min(endX, right);
+      endY = Math.min(endY, bottom);
+      if (endX - left > 1 && endY - top > 1) areas.push({ left, top, right: endX, bottom: endY });
     };
-    const exposed = ((visible.x < rect.left - 1 || right > rect.right + 1) &&
-        hasCornerSpan(visible.y, bottom, rect.top, rect.bottom)) ||
-      ((visible.y < rect.top - 1 || bottom > rect.bottom + 1) &&
-        hasCornerSpan(visible.x, right, rect.left, rect.right));
-    return exposed ? { left: visible.x, top: visible.y, right, bottom } : null;
+    for (const [x, w] of [[rect.left, rect.width / 4], [rect.right - rect.width / 4, rect.width / 4]]) {
+      addBand(x, visible.y, x + w, rect.top);
+      addBand(x, rect.bottom, x + w, bottom);
+    }
+    for (const [y, h] of [[rect.top, rect.height / 4], [rect.bottom - rect.height / 4, rect.height / 4]]) {
+      addBand(visible.x, y, rect.left, y + h);
+      addBand(rect.right, y, right, y + h);
+    }
+    return areas;
   }
 
   function hasVisibleOuterShadow(el, st, rect, opacity) {
@@ -1143,8 +1202,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!layers?.length) return false;
     return layers.some(layer => {
       if (layer.inset || layer.color.a <= 0.05) return false;
-      const area = exposedShadowArea(el, rect, layer);
-      return area && hasVisibleSurfaceColor(layer.color, { backdrop: surfaceBackdrop(el, area), opacity });
+      return exposedShadowAreas(el, rect, layer).some(area =>
+        hasVisibleSurfaceColor(layer.color, { backdrop: surfaceBackdrop(el, area), opacity }),
+      );
     });
   }
 
@@ -1249,6 +1309,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!cards.length) return;
     const original = { left: window.scrollX, top: window.scrollY, behavior: "instant" };
     const originalCovers = clickThroughCovers;
+    const originalBackdropLayers = backdropLayers;
     const deadline = performance.now() + 120;
     cards.sort((a, b) => a.top - b.top);
     try {
@@ -1260,6 +1321,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           window.scrollTo({ ...original, top: previousY + rect.top - window.innerHeight / 4 });
           if (window.scrollY !== previousY) {
             clickThroughCovers = originalCovers.map(cover => ({ ...cover, rect: cover.el.getBoundingClientRect() }));
+            backdropLayers = originalBackdropLayers.map(layer => ({ ...layer, rect: layer.el.getBoundingClientRect() }));
             rect = el.getBoundingClientRect();
           }
         }
@@ -1269,6 +1331,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     } finally {
       if (window.scrollX !== original.left || window.scrollY !== original.top) window.scrollTo(original);
       clickThroughCovers = originalCovers;
+      backdropLayers = originalBackdropLayers;
     }
   }
 
@@ -1594,6 +1657,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function scanGeometry(opts) {
     clickThroughCovers = [];
+    backdropLayers = [];
     const root = opts?.rootSelector ? queryComposedSelector(opts.rootSelector) : document.body;
     if (!root) {
       return { findings: [], suppressedCount: 0, skippedComplexBackgroundCount: 0, complexCandidates: [], antiHackCounts: { ignore: 0, allowOverflow: 0 } };
@@ -1675,6 +1739,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         (aesthetics.disallowSplitColorHeading || aesthetics.disallowCenteredHero ||
           typeof aesthetics.maxCardBorderRadiusPx === "number" || typeof aesthetics.maxBadgesPerViewport === "number")) {
       clickThroughCovers = collectClickThroughCovers(allEls);
+      if (typeof aesthetics.maxCardBorderRadiusPx === "number" || typeof aesthetics.maxBadgesPerViewport === "number") {
+        backdropLayers = collectBackdropLayers(allEls);
+      }
     }
     const textBoxes = [];
     const interactiveSelectors = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="switch"]';
