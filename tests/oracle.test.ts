@@ -3435,6 +3435,42 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN accounts for outset shadows on generated covers", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,256px); gap:12px }
+      .slot { isolation:isolate; overflow:hidden; padding:8px }
+      .card,.badge { position:relative; box-sizing:border-box; padding:12px; background:#f77 }
+      .card { width:240px; height:80px; border-radius:24px }
+      .badge { display:inline-block; width:156px; height:48px }
+      .generated::after { content:""; position:absolute; left:120px; top:40px; width:1px; height:1px; box-shadow:0 0 0 200px white }
+      .weak::after { opacity:.25 }
+      .small::after { box-shadow:0 0 0 8px white }
+      .clear::after { box-shadow:0 0 0 200px transparent }
+      .click-through::after { pointer-events:none }
+    </style><main>
+      <div class="slot"><article id="covered-card" class="card generated">Shadow hides the corners</article></div>
+      <div class="slot"><article id="covered-click-through" class="card generated click-through">Shadow still hides the corners</article></div>
+      <div class="slot"><article id="weak-shadow" class="card generated weak">Corners remain visible</article></div>
+      <div class="slot"><article id="small-shadow" class="card generated small">Shadow stays away from the corners</article></div>
+      <div class="slot"><article id="transparent-shadow" class="card generated clear">Transparent shadow</article></div>
+      <div class="slot"><span id="covered-badge" class="badge generated">Shadow hides the badge</span></div>
+      <div class="slot"><span id="visible-badge" class="badge generated small">Part of the fill remains</span></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=pseudo-outset-shadow-cover`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6, maxBadgesPerViewport: 0 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#visible-badge", 1],
+      ["oversized-card-radius", "#small-shadow", 24], ["oversized-card-radius", "#transparent-shadow", 24],
+      ["oversized-card-radius", "#weak-shadow", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN tests positioned pseudo-element covers without hiding exposed paint", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
