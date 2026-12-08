@@ -769,11 +769,32 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
 
-  function hasVisiblePaintSample(el, box) {
+  function descendantPaintCovers(hit, owner, x, y) {
+    let covered = false;
+    for (let current = hit; current && current !== owner; current = composedParentOf(current)) {
+      const style = getComputedStyle(current);
+      const clip = style.backgroundClip.split(",").pop().trim();
+      if (style.visibility === "visible" && clip === "border-box" &&
+          parseRgba(style.backgroundColor)?.a >= 0.999 &&
+          Array.from(current.getClientRects()).some(rect =>
+            x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)) {
+        covered = true;
+      }
+      if (Number(style.opacity) < 0.999 || style.mixBlendMode !== "normal" ||
+          style.filter !== "none" || (style.maskImage && style.maskImage !== "none")) {
+        covered = false;
+      }
+    }
+    return covered;
+  }
+
+  function hasVisiblePaintSample(el, box, textRun = false) {
     for (const fx of [0.2, 0.5, 0.8]) {
       for (const fy of [0.3, 0.7]) {
-        const hit = deepElementFromPoint(box.x + box.width * fx, box.y + box.height * fy);
-        if (hit && composedContains(el, hit)) return true;
+        const x = box.x + box.width * fx;
+        const y = box.y + box.height * fy;
+        const hit = deepElementFromPoint(x, y);
+        if (hit && composedContains(el, hit) && (!textRun || !descendantPaintCovers(hit, el, x, y))) return true;
       }
     }
     return false;
@@ -913,7 +934,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
       range.selectNodeContents(node);
       const boxes = Array.from(range.getClientRects(), rect => clipRectToVisibleViewport(owner, rect, { includeSelf: true }))
-        .filter(box => box && hasVisiblePaintSample(boxOwner, box));
+        .filter(box => box && hasVisiblePaintSample(boxOwner, box, true));
       if (!boxes.length) continue;
       runs.push({ owner, style, opacity, gradientColors, boxes, text: node.nodeValue });
     }

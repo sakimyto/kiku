@@ -1999,6 +1999,28 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN ignores heading text under an opaque descendant surface", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      h1 { position:relative; font:32px/44px sans-serif; color:black }
+      .layer { position:absolute; inset:0; color:#b91c1c; padding-left:350px }
+      .ink { display:block }
+    </style><main>
+      <h1 id="covered">Hidden base<span class="layer" style="background:white"><span class="ink">Visible title</span></span></h1>
+      <h1 id="directly-covered">Hidden base<span class="layer" style="background:white;padding:0">Visible title</span></h1>
+      <h1 id="partially-covered">Some of this heading remains visible<span class="layer" style="background:white;width:100px;padding:0">Accent</span></h1>
+      <h1 id="transparent">Visible base<span class="layer"><span class="ink">Visible accent</span></span></h1>
+      <h1 id="translucent">Visible base<span class="layer" style="background:white;opacity:.6"><span class="ink">Visible accent</span></span></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=descendant-heading-overlay`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    const warnings = report.violations.filter(v => v.code === "AI_SLOP_PATTERN");
+    expect(warnings.map(v => v.target.selector).sort()).toEqual(["#partially-covered", "#translucent", "#transparent"]);
+  });
+
   test("AI_SLOP_PATTERN counts painted badges once and reports visible card radii across the page", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin: 24px; background: white; color: black }
