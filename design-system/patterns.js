@@ -246,10 +246,14 @@ function optionPopup(owner, list, focusTarget = owner) {
       option.dataset.highlighted = "true";
       focusTarget.setAttribute("aria-activedescendant", option.id);
       if (list.scrollHeight > list.clientHeight) {
-        const top = option.offsetTop;
-        const bottom = top + option.offsetHeight;
-        if (top < list.scrollTop) list.scrollTop = top;
-        else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+        const listBox = list.getBoundingClientRect();
+        const optionBox = option.getBoundingClientRect();
+        const scaleY = list.offsetHeight ? listBox.height / list.offsetHeight : 1;
+        if (scaleY <= 0) return;
+        const top = listBox.top + list.clientTop * scaleY;
+        const bottom = top + list.clientHeight * scaleY;
+        if (optionBox.top < top) list.scrollTop += (optionBox.top - top) / scaleY;
+        else if (optionBox.bottom > bottom) list.scrollTop += (optionBox.bottom - bottom) / scaleY;
       }
     } else {
       focusTarget.removeAttribute("aria-activedescendant");
