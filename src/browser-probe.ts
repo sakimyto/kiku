@@ -496,9 +496,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let hops = 0;
     while (cur && cur.nodeType === 1 && hops++ < 64) {
       const st = getComputedStyle(cur);
-      const textClipped = ignoreTextClipped && (st.backgroundClip || st.webkitBackgroundClip) === "text";
+      const textClipped = ignoreTextClipped && backgroundColorClip(st) === "text";
+      const textOnlyImage = ignoreTextClipped &&
+        (st.backgroundClip || st.webkitBackgroundClip).split(",").every(clip => clip.trim() === "text");
       if (
-        (!textClipped && st.backgroundImage && st.backgroundImage !== "none") ||
+        (!textOnlyImage && st.backgroundImage && st.backgroundImage !== "none") ||
         (st.backdropFilter && st.backdropFilter !== "none")
       ) {
         return { complex: true, color: null };
@@ -782,7 +784,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let covered = false;
     for (let current = hit; current && current !== owner; current = composedParentOf(current)) {
       const style = getComputedStyle(current);
-      const clip = style.backgroundClip.split(",").pop().trim();
+      const clip = backgroundColorClip(style);
       if (style.visibility === "visible" && clip === "border-box" &&
           parseRgba(style.backgroundColor)?.a >= 0.999 &&
           Array.from(current.getClientRects()).some(rect =>
@@ -827,19 +829,34 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   const nonCardContexts = 'table, pre, code, dialog, [popover], [role~="table"], [role~="grid"], [role~="dialog"], [role~="alertdialog"], [role~="menu"], [role~="listbox"], [role~="tooltip"]';
   const badgeContexts = nonCardContexts + ', output, dl, li, [role~="listitem"], [role~="log"], [role~="status"], [role~="alert"]';
 
-  function hasSurfacePaint(el, st, sidesRequired) {
+  function backgroundColorClip(style) {
+    const clips = splitCssLayers(style.backgroundClip || style.webkitBackgroundClip || "border-box");
+    const layers = splitCssLayers(style.backgroundImage || "none");
+    return clips[(layers.length - 1) % clips.length];
+  }
+
+  function surfacePaint(el, st) {
     const bg = parseRgba(st.backgroundColor);
     const parent = composedParentOf(el);
-    const backdrop = parent && effectiveBackground(parent);
-    if (bg?.a > 0.05 && backdrop?.color &&
-        rgbDiff(composite(bg, backdrop.color), backdrop.color) > 15) return true;
-    const edges = ["Top", "Right", "Bottom", "Left"].map(side => {
+    const backdrop = parent && effectiveBackground(parent, true).color;
+    const clip = backgroundColorClip(st);
+    const background = ["border-box", "padding-box", "content-box"].includes(clip) &&
+      bg?.a > 0.05 && backdrop && rgbDiff(composite(bg, backdrop), backdrop) > 15 ? clip : null;
+    const borders = ["Top", "Right", "Bottom", "Left"].map(side => {
       const color = parseRgba(st["border" + side + "Color"]);
       if (!(color?.a > 0.05) || parseFloat(st["border" + side + "Width"]) < 1 ||
           ["none", "hidden"].includes(st["border" + side + "Style"])) return false;
-      return !backdrop?.color || rgbDiff(composite(color, backdrop.color), backdrop.color) > 15;
+      return !backdrop || rgbDiff(composite(color, backdrop), backdrop) > 15;
     });
-    return sidesRequired ? edges.every(Boolean) : edges.some(Boolean);
+    return { background, borders };
+  }
+
+  function backgroundInsets(st, clip) {
+    return ["Top", "Right", "Bottom", "Left"].map(side => {
+      if (clip === "border-box") return 0;
+      const border = parseFloat(st["border" + side + "Width"]);
+      return clip === "padding-box" ? border : border + parseFloat(st["padding" + side]);
+    });
   }
 
   function isPaintedDecorativeBadge(el, st, rect, counted) {
@@ -848,7 +865,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         /^\\d+(?:[.,]\\d+)?%?$/.test(el.textContent.trim()) ||
         hasComposedAncestor(el, badgeContexts + ', button, a[href], label, [aria-pressed], [aria-current]') ||
         counted.some(parent => composedContains(parent, el)) ||
-        !isComposedVisible(el, true) || !hasSurfacePaint(el, st, false)) return false;
+        !isComposedVisible(el, true)) return false;
+    const { background, borders } = surfacePaint(el, st);
+    if (!background && !borders.some(Boolean)) return false;
     const liveRegion = el.closest("[aria-live]");
     if (liveRegion && ["polite", "assertive"].includes(liveRegion.getAttribute("aria-live"))) return false;
     const box = clipRectToVisibleViewport(el, rect);
@@ -859,7 +878,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const layers = parseBoxShadowLayers(st.boxShadow, st.color);
     if (!layers?.length) return false;
     const parent = composedParentOf(el);
-    const backdrop = parent && effectiveBackground(parent).color;
+    const backdrop = parent && effectiveBackground(parent, true).color;
     return layers.some(({ inset, offsetX, offsetY, blur, spread, color }) =>
       !inset && color.a > 0.05 && Math.max(Math.abs(offsetX), Math.abs(offsetY)) + blur + spread > 0 &&
       (!backdrop || rgbDiff(composite(color, backdrop), backdrop) > 15),
@@ -885,7 +904,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       })
     )) return 0;
     const outerShadow = hasVisibleOuterShadow(el, st);
-    if (!outerShadow && !hasSurfacePaint(el, st, true)) return 0;
+    const { background, borders } = surfacePaint(el, st);
+    const outerPaint = outerShadow || borders.every(Boolean);
+    if (!outerPaint && !background) return 0;
 
     const withinViewport = rect.top < window.innerHeight;
     const pageHeight = document.documentElement.scrollHeight - window.scrollY;
@@ -907,16 +928,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
     const scaleX = rect.width / el.offsetWidth;
     const scaleY = rect.height / el.offsetHeight;
+    const [top, right, bottom, left] = backgroundInsets(st, outerPaint ? "border-box" : background)
+      .map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+    const paintBox = { left: rect.left + left, right: rect.right - right, top: rect.top + top, bottom: rect.bottom - bottom };
+    const paintMinSide = Math.min(paintBox.right - paintBox.left, paintBox.bottom - paintBox.top);
     const radiusPx = Math.max(...[
       st.borderTopLeftRadius, st.borderTopRightRadius, st.borderBottomRightRadius, st.borderBottomLeftRadius,
     ].map((value, index) => {
       const [x, y = x] = value.split(" ");
-      const rx = parseFloat(x) * (x.endsWith("%") ? rect.width / 100 : scaleX);
-      const ry = parseFloat(y) * (y.endsWith("%") ? rect.height / 100 : scaleY);
-      if (visible && !isVisibleCardCorner(el, rect, visible, index, rx, ry, rejectCover)) return 0;
+      const horizontalInset = index === 1 || index === 2 ? right : left;
+      const verticalInset = index < 2 ? top : bottom;
+      const rx = parseFloat(x) * (x.endsWith("%") ? rect.width / 100 : scaleX) - horizontalInset;
+      const ry = parseFloat(y) * (y.endsWith("%") ? rect.height / 100 : scaleY) - verticalInset;
+      if (!(rx > 0 && ry > 0)) return 0;
+      if (visible && !isVisibleCardCorner(el, paintBox, visible, index, rx, ry, rejectCover)) return 0;
       return Math.min(rx, ry);
     }));
-    return radiusPx < Math.min(rect.width, rect.height) * 0.45 ? radiusPx : 0;
+    return radiusPx < paintMinSide * 0.45 ? radiusPx : 0;
   }
 
   function readLinearStops(image) {

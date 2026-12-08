@@ -2146,6 +2146,38 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN measures the box that actually paints the card background", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      .cards { display:grid; grid-template-columns:repeat(3,300px); gap:24px }
+      article { width:215px; height:70px; padding:12px; background:#b91c1c; border-radius:24px }
+      .text-only { background-clip:text }
+      .badge { display:inline-block; padding:4px 12px; background:#ccc; border-radius:999px }
+    </style><main><div class="cards">
+      <article id="text-only" class="text-only">Text clipping does not paint corners</article>
+      <article id="extra-clip" style="background-clip:text,border-box">Extra clip with only one layer</article>
+      <article id="with-border" class="text-only" style="border:2px solid #334155">Rounded border</article>
+      <article id="with-shadow" class="text-only" style="box-shadow:0 0 10px #334155">Rounded shadow</article>
+      <article id="square-content" style="background-clip:content-box;padding:24px">Square inner background</article>
+      <article id="square-padding" style="background-clip:padding-box;border:24px solid transparent">Square padding background</article>
+      <article id="rounded-content" style="background-clip:content-box">Rounded inner background</article>
+    </div>
+      <span class="badge" id="text-badge" style="background-clip:text">Text only</span>
+      <span class="badge" id="surface-badge">Painted badge</span>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=card-background-clip`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6, maxBadgesPerViewport: 0 },
+    });
+    const findings = report.violations.filter(v => v.code === "AI_SLOP_PATTERN");
+    expect(findings.map(v => v.target.selector).sort()).toEqual([
+      "#rounded-content", "#surface-badge", "#with-border", "#with-shadow",
+    ]);
+    expect(findings.find(v => v.target.selector === "#rounded-content")?.measured.radiusPx).toBe(12);
+    expect(findings.find(v => v.target.selector === "#surface-badge")?.measured.count).toBe(1);
+  });
+
   test("AI_SLOP_PATTERN counts painted badges once and reports visible card radii across the page", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin: 24px; background: white; color: black }
