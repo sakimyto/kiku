@@ -3929,6 +3929,43 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN screens ordinary glyph fills before accepting surface paint", async () => {
+    const glyph = (kind: string) => `<span class="glyph ${kind}">█</span>`;
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:16px }
+      section { position:relative; contain:paint }
+      .card,.badge { position:relative; box-sizing:border-box; padding:12px; background:red }
+      .card { width:240px; height:80px; border-radius:24px }
+      .badge { width:156px; height:48px; display:inline-block }
+      .glyph { position:absolute; left:-10px; top:-170px; font:500px/1 monospace; color:white; z-index:1; pointer-events:none }
+      .transparent { -webkit-text-fill-color:transparent }
+      .clipped { left:50%; top:40%; width:4px; height:4px; overflow:hidden }
+      .small { left:50%; top:40%; font-size:12px }
+      .hidden { opacity:0 }
+      .shadow-shell { padding:20px; height:120px; box-sizing:border-box }
+      .shadow-card { width:200px; background:transparent; box-shadow:0 0 0 14px red }
+    </style><main>
+      <section><article id="glyph-covered" class="card">Covered${glyph("")}</article></section>
+      <section><article id="sibling-glyph-covered" class="card">Covered by sibling</article>${glyph("")}</section>
+      <section><article id="transparent-glyph" class="card">Transparent fill${glyph("transparent")}</article></section>
+      <section><article id="clipped-glyph" class="card">Corners outside clip${glyph("clipped")}</article></section>
+      <section><article id="small-glyph" class="card">Corners exposed${glyph("small")}</article></section>
+      <section><article id="hidden-glyph" class="card">Transparent group${glyph("hidden")}</article></section>
+      <section><span id="badge-glyph-covered" class="badge">Covered badge${glyph("")}</span></section>
+      <section class="shadow-shell"><article id="outer-shadow-glyph-covered" class="card shadow-card">Covered shadow${glyph("")}</article></section>
+      <section class="shadow-shell"><article id="outer-shadow-glyph-visible" class="card shadow-card">Visible shadow${glyph("small")}</article></section>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ordinary-glyph-surface-cover`, viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#clipped-glyph", "#hidden-glyph", "#outer-shadow-glyph-visible", "#small-glyph", "#transparent-glyph",
+    ]);
+  });
+
   test("AI_SLOP_PATTERN tests positioned pseudo-element covers without hiding exposed paint", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
