@@ -1677,12 +1677,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return Math.min(rgbDiff(painted, backdrop), rgbDiff(painted, withoutLayer));
   }
 
+  function isNonPillRadius(radius, minSide) {
+    return radius > 0 && radius < minSide * 0.45;
+  }
+
   function paintedShadowRadius(el, rect, { st, shadows, opacity }) {
     let radius = 0;
     for (const [index, { radii, minSide, color, sampleBox, sampleRadii }] of shadows.entries()) {
       for (const area of exposedShadowAreas(el, rect, sampleBox)) {
         const candidate = Math.min(...radii[area.corner]);
-        if (candidate <= radius || candidate >= minSide * 0.45) continue;
+        if (candidate <= radius || !isNonPillRadius(candidate, minSide)) continue;
         const backdrop = surfaceBackdrop(el, area);
         if (!hasVisibleSurfaceColor(color, { backdrop, opacity })) continue;
         if ([0.25, 0.5, 0.75].some(fx => [0.25, 0.5, 0.75].some(fy => {
@@ -1786,17 +1790,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const visible = clipRectToVisibleViewport(el, rect);
     if (!visible) return 0;
     const surfaceRadius = surface ? Math.max(...radii.map(([rx, ry], index) => {
-      if (!(rx > 0 && ry > 0)) return 0;
+      const radius = Math.min(rx, ry);
+      if (!isNonPillRadius(radius, paintMinSide)) return 0;
       if (!isVisibleCardCorner(el, paintBox, visible, index, rx, ry, acceptsPaint, hasClearBackdrop)) return 0;
-      return Math.min(rx, ry);
+      return radius;
     })) : 0;
-    return Math.max(surfaceRadius < paintMinSide * 0.45 ? surfaceRadius : 0, paintedShadowRadius(el, rect, candidate));
+    return Math.max(surfaceRadius, paintedShadowRadius(el, rect, candidate));
   }
 
   function hasOversizedCardCorner({ surface, radii, paintMinSide, shadows }, maxAllowedPx) {
     const exceeds = (corners, minSide) => corners.some(([rx, ry]) => {
       const radius = Math.min(rx, ry);
-      return radius > maxAllowedPx && Math.round(radius) > maxAllowedPx && radius < minSide * 0.45;
+      return isNonPillRadius(radius, minSide) && radius > maxAllowedPx && Math.round(radius) > maxAllowedPx;
     });
     return (surface && exceeds(radii, paintMinSide)) ||
       shadows.some(shadow => exceeds(shadow.radii, shadow.minSide));
