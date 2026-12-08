@@ -3811,6 +3811,42 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN does not infer paint under generated text effects", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:16px }
+      .card,.badge { position:relative; box-sizing:border-box; padding:12px; background:red }
+      .card { width:240px; height:80px; border-radius:24px }
+      .badge { width:156px; height:48px; display:inline-block }
+      .stroked::after { content:"."; position:absolute; left:55%; top:45%; font:1px/1 monospace;
+        -webkit-text-stroke:500px white }
+      .empty::after { content:"" }
+      .transparent::after { -webkit-text-stroke-color:transparent }
+      .clipped::after { width:4px; height:4px; overflow:hidden }
+      .plain::after { -webkit-text-stroke-width:0 }
+      .click-through::after { pointer-events:none }
+      .shell { position:relative }
+      .shell::after { z-index:1 }
+    </style><main>
+      <article id="text-covered" class="card stroked">Covered</article>
+      <article id="click-through-stroke" class="card stroked click-through">Covered by paint</article>
+      <article id="empty-generated-text" class="card stroked empty">No generated glyph</article>
+      <article id="transparent-stroke" class="card stroked transparent">No visible stroke</article>
+      <article id="clipped-stroke" class="card stroked clipped">Corners outside the clip</article>
+      <article id="plain-generated-text" class="card stroked plain">No effect</article>
+      <div class="shell stroked click-through"><article id="ancestor-text" class="card">Under ancestor text</article></div>
+      <div><span id="badge-text-covered" class="badge stroked">Covered badge</span></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=generated-text-effect-cover`, viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#clipped-stroke", "#empty-generated-text", "#plain-generated-text", "#transparent-stroke",
+    ]);
+  });
+
   test("AI_SLOP_PATTERN tests positioned pseudo-element covers without hiding exposed paint", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
