@@ -2954,6 +2954,38 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN screens filter-only layers before comparing surface paint", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,260px); gap:16px }
+      .slot { position:relative; isolation:isolate; padding:8px; background:white }
+      .layer,.slot.generated::before { position:absolute; inset:0; z-index:0; -webkit-backdrop-filter:invert(1); backdrop-filter:invert(1) }
+      .slot.generated::before { content:"" }
+      .card,.badge { position:relative; z-index:1; background:black; color:white; border-radius:24px; box-sizing:border-box }
+      .card { width:240px; height:80px; padding:12px }
+      .badge { display:inline-block; padding:8px 16px }
+    </style><main>
+      <div class="slot"><span class="layer"></span><article id="filtered-card" class="card">Black on filtered black</article></div>
+      <div class="slot"><span class="layer" style="pointer-events:none"></span><article id="filtered-click-through" class="card">Black on filtered black</article></div>
+      <div class="slot"><span class="layer"></span><span id="filtered-badge" class="badge">Black on filtered black</span></div>
+      <div class="slot"><span class="layer" style="width:4px"></span><article id="filter-away" class="card">Black on white</article></div>
+      <div class="slot"><span class="layer" style="opacity:0"></span><article id="filter-transparent" class="card">Black on white</article></div>
+      <div class="slot"><span id="plain-badge" class="badge">Black on white</span></div>
+      <div class="slot generated"><article id="generated-filter" class="card">Black on filtered black</article></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=filter-only-backdrop`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6, maxBadgesPerViewport: 0 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#plain-badge", 1],
+      ["oversized-card-radius", "#filter-away", 24], ["oversized-card-radius", "#filter-transparent", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN accounts for positioned ancestor pseudo-element backdrops", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
