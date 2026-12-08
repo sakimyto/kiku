@@ -1271,24 +1271,29 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function surfacePaint(st, context) {
+    const { backdrop, opacity } = context;
     const { colorClip, imageClips } = backgroundLayerInfo(st);
     const fill = parseRgba(st.backgroundColor);
     const background = !imageClips.length && backgroundBoxes.includes(colorClip) &&
       hasVisibleSurfaceColor(fill, context) ? colorClip : null;
-    const underBorder = colorClip === "border-box" && context.backdrop && fill
-      ? composite(fill, context.backdrop) : context.backdrop;
+    const underBorder = backdrop && !imageClips.includes("border-box") &&
+      (colorClip === "border-box" ? fill && composite(fill, backdrop) :
+        ["padding-box", "content-box", "text"].includes(colorClip) ? backdrop : null);
     const borders = ["Top", "Right", "Bottom", "Left"].map(side => {
       const color = parseRgba(st["border" + side + "Color"]);
       const style = st["border" + side + "Style"];
       const width = parseFloat(st["border" + side + "Width"]);
-      const borderPaint = st.borderImageSource === "none" && width > 0 && !["none", "hidden"].includes(style);
-      const visible = borderPaint && width >= 1 && hasVisibleSurfaceColor(color, context);
+      const borderPaint = st.borderImageSource === "none" && width > 0 && color?.a > 0 && !["none", "hidden"].includes(style);
+      const uniformInk = ["solid", "double", "dotted", "dashed"].includes(style);
+      const base = color?.a >= 0.999 ? backdrop : underBorder;
+      const finishedInk = borderPaint && uniformInk && base ? composite(color, base) : null;
+      const visibleInk = finishedInk && rgbDiff(finishedInk, backdrop) * opacity > 15;
       return {
-        visible,
-        contrastColor: visible && style === "solid" && (color.a >= 0.999 || !imageClips.includes("border-box"))
-          ? composite(color, underBorder) : null,
-        opaque: borderPaint && style === "solid" && color?.a >= 0.999,
-        doublePaint: borderPaint && style === "double" && color?.a > 0,
+        visible: borderPaint && width >= 1 &&
+          (uniformInk ? color.a > 0.05 && visibleInk : hasVisibleSurfaceColor(color, context)),
+        contrastColor: style === "solid" ? finishedInk : null,
+        hidesBackground: borderPaint && style === "solid" && (color.a >= 0.999 || finishedInk && !visibleInk),
+        doublePaint: borderPaint && style === "double",
       };
     });
     return { background, borders };
@@ -1297,7 +1302,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function backgroundInsets(st, clip, borders) {
     return ["Top", "Right", "Bottom", "Left"].map((side, index) => {
       const border = parseFloat(st["border" + side + "Width"]);
-      if (clip === "border-box") return borders?.[index].opaque ? border : 0;
+      if (clip === "border-box") return borders?.[index].hidesBackground ? border : 0;
       return clip === "padding-box" ? border : border + parseFloat(st["padding" + side]);
     });
   }
