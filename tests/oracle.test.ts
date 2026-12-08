@@ -2276,8 +2276,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       <article id="covered" class="covered">Flat white background</article>
       <article id="outlined" class="covered" style="border:2px solid #334155">Visible rounded border</article>
       <article id="shadowed" class="covered" style="box-shadow:0 0 10px #334155">Visible rounded shadow</article>
-      <article id="text-image" style="background-image:linear-gradient(white,white),none;background-clip:text,border-box">
-        Image paints only text
+      <article id="text-image">
+        <span style="background-image:linear-gradient(white,white);background-clip:text">Image paints only text</span>
       </article>
       <span id="hidden-badge" class="badge covered">White on white</span>
       <span id="visible-badge" class="badge">Solid surface</span>
@@ -2306,7 +2306,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .edge { border:2px solid white }
       .shadow { box-shadow:0 0 12px white }
       .white-ink { color:white }
-      .text-image { background-image:linear-gradient(white,white),none; background-clip:text,border-box }
+      .text-image { background-image:linear-gradient(white,white); background-clip:text }
+      .mixed-clips { background-image:linear-gradient(white,white),none; background-clip:text,border-box }
     </style><main>
       <section class="image">
         <div class="cards">
@@ -2317,10 +2318,16 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
         <span id="image-backed-badge" class="badge fill">White badge</span>
         <span id="image-backed-badge-border" class="badge edge">White badge border</span>
         <h1 id="image-backed-heading">Visible <span class="white-ink">Invisible</span></h1>
+        <h1 id="image-backed-labels"><span style="color:white;background:black">Label</span> <span style="color:#b91c1c;background:white">Label</span></h1>
       </section>
-      <section class="text-image">
-        <article id="text-image-backed-card" class="card fill">White on red</article>
-        <span id="text-image-backed-badge" class="badge fill">White on red</span>
+      <section class="mixed-clips">
+        <article id="mixed-clip-backed-card" class="card fill">Backdrop varies by browser</article>
+      </section>
+      <section>
+        <div class="text-image">
+          <article id="text-image-backed-card" class="card fill">White on red</article>
+          <span id="text-image-backed-badge" class="badge fill">White on red</span>
+        </div>
       </section>
       <h1 id="plain-heading">Two <span style="color:#b91c1c">inks</span></h1>
     </main>`;
