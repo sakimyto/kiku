@@ -2178,7 +2178,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
-  test("AI_SLOP_PATTERN compares clipped heading gradients after inset shadow paint", async () => {
+  test("AI_SLOP_PATTERN compares text-clipped heading paint after inset shadows", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
       main { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:16px }
@@ -2187,6 +2187,9 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .covered { box-shadow:inset 0 0 0 1000px white }
       .solid { color:red }
       .solid span { color:blue }
+      .clipped span { display:inline-block; background-clip:text; color:transparent; background-color:red }
+      .clipped span + span { background-color:blue }
+      .masked span { box-shadow:inset 0 0 0 1000px white }
     </style><main>
       <h1 id="gradient-covered" class="gradient covered">MMMMMMMM</h1>
       <h1 id="nested-covered" class="gradient covered"><span>MMMMMMMM</span></h1>
@@ -2196,6 +2199,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       <h1 id="near-opaque-shadow" class="gradient" style="box-shadow:inset 0 0 0 1000px rgb(255 255 255 / .99)">MMMMMMMM</h1>
       <h1 id="transparent-shadow" class="gradient" style="box-shadow:inset 0 0 0 1000px transparent">MMMMMMMM</h1>
       <h1 id="no-shadow" class="gradient">MMMMMMMM</h1>
+      <h1 id="clipped-covered" class="clipped masked"><span>MMMM</span><span>MMMM</span></h1>
+      <h1 id="clipped-visible" class="clipped"><span>MMMM</span><span>MMMM</span></h1>
     </main>`;
     const report = await engine.verify({
       url: `${baseUrl}/dynamic?case=heading-inset-shadow`,
@@ -2204,7 +2209,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     });
     expect(report.partial).toBe(false);
     expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
-      "#faint-shadow", "#no-shadow", "#partial-shadow", "#solid-visible", "#transparent-shadow",
+      "#clipped-visible", "#faint-shadow", "#no-shadow", "#partial-shadow", "#solid-visible", "#transparent-shadow",
     ]);
   });
 
