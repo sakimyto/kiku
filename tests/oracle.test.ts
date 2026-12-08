@@ -2053,6 +2053,40 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN resolves heading ink against the visible text box backdrop", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      header,.slot { position:relative; box-sizing:border-box; width:850px; height:124px; background:#b91c1c }
+      .clip { padding-top:60px; background-clip:content-box }
+      h1 { font:32px/44px sans-serif; margin:0 }
+      .offset { position:absolute; top:8px; left:0; right:0 }
+      .center { text-align:center; color:white }
+      .in-content { top:64px }
+      .white { color:white }
+      .red { color:#b91c1c }
+      .behind { position:absolute; inset:0; background:white; pointer-events:none }
+      .over { z-index:1 }
+    </style><main>
+      <header id="hero-in-padding" class="clip"><h1 class="offset center">Invisible centered title</h1></header>
+      <header id="hero-in-content" class="clip"><h1 class="offset in-content center">Visible centered title</h1></header>
+      <header id="hero-over-sibling"><span class="behind"></span><h1 class="offset center over">Invisible over white</h1></header>
+      <div class="slot clip"><h1 id="split-invisible" class="offset">One <span class="white">invisible accent</span></h1></div>
+      <div class="slot clip"><h1 id="split-visible" class="offset">Two <span class="red">visible inks</span></h1></div>
+      <div class="slot clip"><h1 id="same-ink-two-backdrops" class="offset" style="color:rgba(0,0,0,.5)">Same ink<span style="display:block;margin-top:12px">Same ink</span></h1></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=heading-backdrop-geometry`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true, disallowCenteredHero: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector]).sort()).toEqual([
+      ["centered-hero-cliche", "#hero-in-content"],
+      ["split-color-heading", "#split-visible"],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN leaves headings with unresolved text strokes unclassified", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
