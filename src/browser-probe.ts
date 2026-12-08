@@ -1640,6 +1640,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return covers;
   }
 
+  function inwardOutlineCover(el, st, rect) {
+    const outline = outlinePaintLayer(st);
+    if (!outline || outline.knockout) return null;
+    const color = st.outlineStyle === "solid" ? outline.color : null;
+    let clear = null;
+    let orientable = el.getClientRects().length === 1 && el.offsetWidth > 0 && el.offsetHeight > 0;
+    for (let ancestor = el; orientable && ancestor; ancestor = composedParentOf(ancestor)) {
+      orientable = keepsCornerOrientation(ancestor === el ? st : getComputedStyle(ancestor));
+    }
+    if (orientable && (!st.cornerShape || st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)"))) {
+      const scaleX = rect.width / el.offsetWidth;
+      const scaleY = rect.height / el.offsetHeight;
+      const radii = borderBoxRadii(st, rect, scaleX, scaleY);
+      const depth = -parseFloat(st.outlineOffset);
+      const hole = insetRect(rect, [depth * scaleY, depth * scaleX, depth * scaleY, depth * scaleX]);
+      // Keep the original radii as a conservative bound on the outline's clear interior.
+      if (radii) clear = (x, y) => roundedShapeContains(hole, radii, x, y);
+    }
+    return { color, alpha: outline.color.a, covers: (x, y) => !clear || !clear(x, y) };
+  }
+
   function surfaceCoverTest(owner, st, rect, { backdrop, opacity }) {
     const covers = owner.children.length || owner.shadowRoot ? backdropLayers.flatMap(({ el, rect: coverRect }) => {
       if (el === owner || coverRect.left >= rect.right || coverRect.right <= rect.left ||
@@ -1655,7 +1676,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return alpha > 0 ? [{ el, rect: coverRect, style, clip: colorClip, color, alpha }] : [];
     }) : [];
     const pseudoCovers = surfacePseudoCovers(owner, st);
-    if (!covers.length && !pseudoCovers.length) return null;
+    const inwardOutline = inwardOutlineCover(owner, st, rect);
+    if (!covers.length && !pseudoCovers.length && !inwardOutline) return null;
     return (paint, x, y) => {
       const channels = ["r", "g", "b"];
       const contrast = paint && channels.map(k => paint[k] - backdrop[k]);
@@ -1683,6 +1705,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!cover) continue;
         if (!knownPaint || !cover.color) return false;
         includeCover(cover.color, cover.alpha * alpha);
+      }
+      if (inwardOutline?.covers(x, y)) {
+        if (!inwardOutline.color) return false;
+        includeCover(inwardOutline.color, inwardOutline.alpha);
       }
       if (!contrast) return transmission === 1;
       return opacity * contrast.reduce((sum, diff, i) => sum + Math.max(0, Math.abs(diff) * transmission - cancellation[i]), 0) > 15;

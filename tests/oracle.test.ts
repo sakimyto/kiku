@@ -2831,8 +2831,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .border-only { background:transparent; border:24px solid #f77 }
       .faint { outline-color:rgba(255,255,255,.25) }
       .transparent { outline-color:transparent }
-      .outward { outline-offset:0 }
       .thin { outline-width:2px; outline-offset:-2px }
+      .outward { outline-offset:0 }
     </style>
     <div><span class="badge inward thin" id="visible-badge">Visible center</span></div>
     <main>
