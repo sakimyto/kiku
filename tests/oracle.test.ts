@@ -2756,6 +2756,42 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN requires a border to remain visible under translucent cover paint", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:rgb(100,100,100); color:white }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:16px }
+      .badge,.card { position:relative; box-sizing:border-box; padding:12px; border:24px solid rgb(200,0,0); border-radius:24px }
+      .badge { display:inline-block; width:156px; min-height:64px; border-width:8px }
+      .card { width:240px; height:160px }
+      .cover { position:absolute; inset:-24px; border-radius:24px; background:rgba(0,200,200,.5) }
+      .badge .cover { inset:-8px }
+      .weak .cover { opacity:.5 }
+      .half .cover { right:50% }
+    </style><div>
+      <span id="cancelled-badge" class="badge">No border color<span class="cover"></span></span>
+      <span id="weak-badge" class="badge weak">Visible border<span class="cover"></span></span>
+      <span id="clear-badge" class="badge">Uncovered border</span>
+    </div><main>
+      <article id="cancelled-card" class="card">No curved color<span class="cover"></span></article>
+      <article id="click-through-card" class="card">No curved color<span class="cover" style="pointer-events:none"></span></article>
+      <article id="weak-card" class="card weak">Visible border<span class="cover"></span></article>
+      <article id="half-card" class="card half">Visible corners<span class="cover"></span></article>
+      <article id="clear-card" class="card" style="border-width:3px">Thin uncovered border</article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=translucent-border-cancellation`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#weak-badge", 2],
+      ["oversized-card-radius", "#clear-card", 24], ["oversized-card-radius", "#half-card", 24],
+      ["oversized-card-radius", "#weak-card", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN accounts for sibling shadow paint beyond the caster box", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
