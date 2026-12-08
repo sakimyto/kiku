@@ -2718,6 +2718,44 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN rejects surfaces when translucent pseudo-elements cancel the visible color", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:rgb(100,100,100); color:white }
+      .badge,.card,.holder { position:relative; box-sizing:border-box }
+      .badge,.card { background:rgb(200,0,0); padding:12px }
+      .badge { display:inline-block; width:156px; height:48px; border-radius:16px }
+      .card { width:240px; height:80px; border-radius:24px; margin:12px }
+      .holder { position:absolute; inset:0; opacity:.5 }
+      .after::after,.before::before { content:""; position:absolute; inset:0; background:rgba(0,200,200,.5) }
+      .before::before,.click-through::after { pointer-events:none }
+      .holder::before { background:rgb(0,200,200) }
+      .weak::after { opacity:.5 }
+      .partial::after { right:50% }
+      .not-generated::after { content:none }
+    </style><main>
+      <span class="badge after" id="cancelled-after">Cancels</span>
+      <span class="badge before" id="cancelled-before">Cancels</span>
+      <span class="badge" id="cancelled-nested">Cancels<span class="holder before"></span></span>
+      <span class="badge after weak" id="visible-badge">Still visible</span>
+      <span class="badge after partial" id="partial-badge">Part remains</span>
+      <span class="badge after not-generated" id="no-generated-cover">Still visible</span>
+      <article class="card after click-through" id="cancelled-card">Cancels</article>
+      <article class="card after weak" id="visible-card">Still visible</article>
+      <article class="card after partial" id="partial-card">Part remains</article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=translucent-pseudo-surface-cancellation`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#visible-badge", 3],
+      ["oversized-card-radius", "#partial-card", 24], ["oversized-card-radius", "#visible-card", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN accounts for sibling shadow paint beyond the caster box", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
