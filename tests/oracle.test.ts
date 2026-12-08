@@ -2453,6 +2453,49 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN checks paint order for click-through covers", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      .row { display:flex; flex-wrap:wrap; gap:8px }
+      .slot { position:relative; isolation:isolate; width:max-content }
+      .badge { display:inline-block; position:relative; pointer-events:auto; width:144px; height:48px; line-height:48px; background:red; text-align:center }
+      .card { box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; background:red }
+      .cover { position:absolute; z-index:1; inset:0; pointer-events:none; background:white }
+      .clear { position:absolute; inset:0; z-index:2 }
+      .behind { z-index:-1 }
+      .partial { inset:12px }
+      .alpha { opacity:.5 }
+      .ancestor { pointer-events:none; background:white }
+      h1 { font:32px/44px sans-serif }
+      .accent { color:#b91c1c }
+    </style><main>
+      <div class="row">
+        <div class="slot"><span id="front-cover" class="badge">Hidden<span class="clear"></span></span><i class="cover"></i></div>
+        <div class="slot"><span id="behind-cover" class="badge">Visible</span><i class="cover behind"></i></div>
+        <div class="slot"><span id="partial-cover" class="badge">Visible</span><i class="cover partial"></i></div>
+        <div class="slot"><span id="alpha-cover" class="badge">Visible</span><i class="cover alpha"></i></div>
+        <div class="slot"><span id="important-cover" class="badge">Hidden</span><i class="cover" style="pointer-events:none!important"></i></div>
+        <div class="slot ancestor"><span id="ancestor-background" class="badge">Visible</span></div>
+      </div>
+      <div class="slot"><article id="covered-click-through-card" class="card">Hidden</article><i class="cover"></i></div>
+      <div class="slot"><article id="partially-covered-card" class="card">Visible</article><i class="cover partial"></i></div>
+      <div class="slot"><h1 id="covered-click-through-heading">Hidden <span class="accent">inks</span></h1><i class="cover"></i></div>
+      <h1 id="visible-heading">Two <span class="accent">inks</span></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=click-through-covers`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6, disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx ?? null]).sort()).toEqual([
+      ["excessive-badge-clutter", "#behind-cover", 4],
+      ["oversized-card-radius", "#partially-covered-card", 24],
+      ["split-color-heading", "#visible-heading", null],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN counts painted badges once and reports visible card radii across the page", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin: 24px; background: white; color: black }
