@@ -2537,6 +2537,59 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN rejects surfaces when translucent descendants cancel the visible color", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:rgb(100,100,100); color:white }
+      .badge,.card { position:relative; box-sizing:border-box; background:rgb(200,0,0); padding:12px }
+      .badge { display:inline-block; width:156px; height:48px; border-radius:16px }
+      .card { width:240px; height:80px; border-radius:24px; margin:12px }
+      .cover { position:absolute; inset:0; background:rgba(0,200,200,.5) }
+    </style><div>
+      <span class="badge" id="cancelled-badge">Cancels<span class="cover"></span></span>
+      <span class="badge" id="click-through-cancelled">Cancels<span class="cover" style="pointer-events:none"></span></span>
+      <span class="badge" id="visible-badge">Still visible<span class="cover" style="background:rgba(0,200,200,.25)"></span></span>
+      <span class="badge" id="partial-badge">Part remains<span class="cover" style="right:50%"></span></span>
+    </div><main>
+      <article class="card" id="cancelled-card">Cancels<span class="cover"></span></article>
+      <article class="card" id="visible-card">Still visible<span class="cover" style="opacity:.5"></span></article>
+      <article class="card" id="partial-card">Part remains<span class="cover" style="left:50%"></span></article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=translucent-surface-cancellation`, viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#visible-badge", 2],
+      ["oversized-card-radius", "#partial-card", 24], ["oversized-card-radius", "#visible-card", 24],
+    ]);
+  });
+
+  test("AI_SLOP_PATTERN accounts for sibling shadow paint beyond the caster box", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,280px); gap:24px }
+      .slot { position:relative; isolation:isolate; overflow:hidden; padding:20px; background:#f66 }
+      .caster { position:absolute; z-index:0; left:2px; top:2px; width:8px; height:8px; box-shadow:0 0 0 500px white }
+      .card { position:relative; z-index:1; box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; background:white }
+      .clip { position:absolute; inset:0 auto auto 0; width:12px; height:12px; overflow:hidden }
+    </style><main>
+      <div class="slot"><span class="caster"></span><article class="card" id="shadow-backdrop">White on shadow</article></div>
+      <div class="slot"><span class="caster" style="left:-30px"></span><article class="card" id="offscreen-caster">Caster outside the slot still paints inside</article></div>
+      <div class="slot"><span class="caster" style="box-shadow:0 0 0 500px transparent"></span><article class="card" id="transparent-caster">White on red</article></div>
+      <div class="slot"><span class="caster" style="box-shadow:0 -80px 0 10px white"></span><article class="card" id="distant-shadow">White on red</article></div>
+      <div class="slot"><div class="clip"><span class="caster"></span></div><article class="card" id="clipped-shadow">White on red</article></div>
+      <div class="slot"><span class="caster" style="inset:0;width:auto;height:auto"></span><article class="card" id="inside-caster">No outer shadow inside the caster</article></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=sibling-outset-backdrop`, viewports: ["1280x800"], aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort())
+      .toEqual(["#clipped-shadow", "#distant-shadow", "#inside-caster", "#transparent-caster"]);
+  });
+
   test("AI_SLOP_PATTERN checks sibling paint before using an ancestor backdrop", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
