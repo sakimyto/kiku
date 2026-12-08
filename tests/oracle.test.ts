@@ -2459,6 +2459,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .badge .frame { border-width:20px }
       .thin .frame { border-width:2px }
       .pointerless .frame { pointer-events:none }
+      .pseudo-border::after { content:""; position:absolute; inset:0; box-sizing:border-box; border:40px solid white; pointer-events:none }
       .title .frame { border-width:24px }
       .ink { display:inline-block; color:blue }
     </style><main>
@@ -2466,6 +2467,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       <span class="badge thin" id="exposed-badge">Visible<span class="frame"></span></span>
       <article class="card" id="covered-card-border">Hidden<span class="frame"></span></article>
       <article class="card pointerless" id="pointerless-card-border">Hidden<span class="frame"></span></article>
+      <article class="card pseudo-border" id="pseudo-card-border">Hidden by generated border</article>
       <article class="card thin" id="exposed-card-border">Visible<span class="frame"></span></article>
       <article class="card" id="clear-card-border">Visible<span class="frame" style="border-color:transparent"></span></article>
       <h1 class="title pointerless" id="covered-heading-border">Visible <span class="ink">Covered ink<span class="frame"></span></span></h1>

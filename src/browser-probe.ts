@@ -859,7 +859,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!pseudo) return 0;
     const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
     const fill = backgroundBoxes.includes(colorClip) && parseRgba(pseudo.backgroundColor);
-    if (!imageClips.length && !(fill?.a > 0)) return 0;
+    const border = hasPaintedBorder(pseudo);
+    if (!border && !imageClips.length && !(fill?.a > 0)) return 0;
     const box = positionedPseudoBox(el, style, pseudo);
     const contains = clip => {
       if (!box) return true;
@@ -867,7 +868,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const insets = backgroundInsets(pseudo, clip).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
       return pointInBackgroundClip(rect, pseudo, insets, scaleX, scaleY, x, y);
     };
-    const alpha = imageClips.some(contains) ? 1 : (fill?.a > 0 && contains(colorClip) ? fill.a : 0);
+    const borderMayCover = border && (!box || (contains("border-box") && !contains("padding-box")));
+    const alpha = borderMayCover || imageClips.some(contains) ? 1 : (fill?.a > 0 && contains(colorClip) ? fill.a : 0);
     return alpha * Number(pseudo.opacity);
   }
 
@@ -879,6 +881,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         covered = true;
       }
       if (current === owner) return covered;
+      if (borderMayCoverPoint(current, style, x, y) && effectiveComposedOpacity(current) > 0) return true;
       const coverClip = backgroundCoverClip(style) || (isIntrinsicPainter(current) ? "border-box" : null);
       if (style.visibility === "visible" && coverClip && descendantBackgroundContainsPoint(current, style, coverClip, x, y)) {
         covered = true;
@@ -948,11 +951,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (const el of elements) {
       const st = getComputedStyle(el);
       if (st.pointerEvents !== "none" || st.visibility !== "visible") continue;
-      const clip = backgroundCoverClip(st) || (isIntrinsicPainter(el) ? "border-box" : null);
-      if (!clip || effectiveComposedOpacity(el) < 0.999) continue;
+      const opacity = effectiveComposedOpacity(el);
+      if (opacity <= 0) continue;
+      const clip = opacity >= 0.999 ? backgroundCoverClip(st) || (isIntrinsicPainter(el) ? "border-box" : null) : null;
+      const border = hasPaintedBorder(st);
+      if (!clip && !border) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < window.innerWidth) {
-        covers.push({ el, clip, rect });
+        covers.push({ el, clip, border, rect });
       }
     }
     return covers;
@@ -1001,11 +1007,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function hasClickThroughCover(owner, hit, x, y, descendantsOnly = false) {
-    return clickThroughCovers.some(({ el, clip, rect }) => {
+    return clickThroughCovers.some(({ el, clip, border, rect }) => {
       if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
           composedContains(el, owner) ||
-          (descendantsOnly && !composedContains(owner, el)) ||
-          !descendantBackgroundContainsPoint(el, getComputedStyle(el), clip, x, y)) return false;
+          (descendantsOnly && !composedContains(owner, el))) return false;
+      const style = getComputedStyle(el);
+      if (!(clip && descendantBackgroundContainsPoint(el, style, clip, x, y)) &&
+          !(border && borderMayCoverPoint(el, style, x, y))) return false;
       const order = nativePaintOrder(el, owner, hit, x, y);
       return order === "front" || order === "unknown";
     });
@@ -1314,6 +1322,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return fill?.a > 0 && contains(colorClip) ? fill.a : 0;
   }
 
+  function borderMayCoverPoint(el, st, x, y) {
+    return st.visibility === "visible" && hasPaintedBorder(st) &&
+      descendantBackgroundContainsPoint(el, st, "border-box", x, y, true) &&
+      !descendantBackgroundContainsPoint(el, st, "padding-box", x, y, true);
+  }
+
   function exteriorCoverTransmission(owner, ownerBox, x, y) {
     let transmission = 1;
     for (const { el, rect } of backdropLayers) {
@@ -1322,9 +1336,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const clipped = clipRectToVisibleViewport(el, rect, { clipPaddingBox: true, minimumSize: 0.01 });
       if (!clipped || !boxContainsPoint(clipped, x, y)) continue;
       const style = getComputedStyle(el);
-      const border = hasPaintedBorder(style) && descendantBackgroundContainsPoint(el, style, "border-box", x, y, true) &&
-        !descendantBackgroundContainsPoint(el, style, "padding-box", x, y, true);
-      let cover = border || isIntrinsicPainter(el) ? 1 : backgroundOpacityAtPoint(el, style, x, y, true);
+      let cover = borderMayCoverPoint(el, style, x, y) || isIntrinsicPainter(el) ? 1 : backgroundOpacityAtPoint(el, style, x, y, true);
       if (cover <= 0) continue;
       // The owner is not in the hit stack outside its box. Prove that the painter is behind
       // at a point shared by both boxes, otherwise do not assume the exterior is uncovered.
@@ -1355,7 +1367,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       transmission *= (1 - pseudoCoverOpacity(cur, style, "::before", x, y)) *
         (1 - pseudoCoverOpacity(cur, style, "::after", x, y));
       if (cur === el) return transmission * exterior;
-      transmission *= 1 - backgroundOpacityAtPoint(cur, style, x, y);
+      transmission *= 1 - (borderMayCoverPoint(cur, style, x, y) ? 1 : backgroundOpacityAtPoint(cur, style, x, y));
       transmission = 1 - ((1 - transmission) * Number(style.opacity));
     }
     return 0;
@@ -1753,7 +1765,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!hit || !composedContains(owner, hit)) return undefined;
     let cover = null;
     const addCover = (el, style) => {
-      if (isIntrinsicPainter(el)) return false;
+      if (isIntrinsicPainter(el) || borderMayCoverPoint(el, style, x, y)) return false;
       let alpha = backgroundOpacityAtPoint(el, style, x, y, true);
       if (alpha <= 0) return true;
       if (cover || style.backgroundImage !== "none") return false;
@@ -1780,7 +1792,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom || composedContains(el, hit)) continue;
       const style = getComputedStyle(el);
       if (style.pointerEvents !== "none" ||
-          (!isIntrinsicPainter(el) && backgroundOpacityAtPoint(el, style, x, y, true) <= 0)) continue;
+          (!isIntrinsicPainter(el) && !borderMayCoverPoint(el, style, x, y) && backgroundOpacityAtPoint(el, style, x, y, true) <= 0)) continue;
       const order = nativePaintOrder(el, owner, hit, x, y);
       if (order === "unknown" || (order === "front" && !addCover(el, style))) return undefined;
     }
