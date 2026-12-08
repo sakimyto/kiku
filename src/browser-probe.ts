@@ -1144,15 +1144,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           (el.tagName === "ARTICLE" || el.tagName === "SECTION" || el.tagName === "DIV" || el.tagName === "ASIDE") &&
           rect.width >= 120 &&
           rect.height >= 60 &&
+          clipRectToVisibleViewport(el, rect) !== null &&
           !hasAncestor(el, "table, pre, code, dialog, [popover]")
         ) {
+          const visibleBorderColor = (c) => {
+            const p = parseRgba(c);
+            return Boolean(p && p.a > 0.05);
+          };
           const allFourBorders =
+            visibleBorderColor(st.borderTopColor) &&
+            visibleBorderColor(st.borderRightColor) &&
+            visibleBorderColor(st.borderBottomColor) &&
+            visibleBorderColor(st.borderLeftColor) &&
             parseFloat(st.borderTopWidth) >= 1 &&
             parseFloat(st.borderRightWidth) >= 1 &&
             parseFloat(st.borderBottomWidth) >= 1 &&
             parseFloat(st.borderLeftWidth) >= 1 &&
             st.borderTopStyle !== "none" &&
-            st.borderRightStyle !== "none";
+            st.borderRightStyle !== "none" &&
+            st.borderBottomStyle !== "none" &&
+            st.borderLeftStyle !== "none";
           let distinctSurface = false;
           if (!allFourBorders && el.parentElement) {
             const bg = parseRgba(st.backgroundColor);
@@ -1162,8 +1173,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             }
           }
           if (allFourBorders || distinctSurface) {
-            const radiusPx = parseFloat(st.borderTopLeftRadius) || 0;
-            if (radiusPx > aesthetics.maxCardBorderRadiusPx && radiusPx < Math.min(rect.width, rect.height) * 0.45) {
+            const minDim = Math.min(rect.width, rect.height);
+            const parseCornerPx = (val) => {
+              if (!val) return 0;
+              const parts = String(val).trim().split(/\s+/);
+              const p0 = parts[0] || "0";
+              const p1 = parts[1] || p0;
+              const rx = p0.endsWith("%") ? ((parseFloat(p0) || 0) / 100) * rect.width : parseFloat(p0) || 0;
+              const ry = p1.endsWith("%") ? ((parseFloat(p1) || 0) / 100) * rect.height : parseFloat(p1) || 0;
+              return Math.min(rx, ry);
+            };
+            const radiusPx = Math.max(
+              parseCornerPx(st.borderTopLeftRadius),
+              parseCornerPx(st.borderTopRightRadius),
+              parseCornerPx(st.borderBottomRightRadius),
+              parseCornerPx(st.borderBottomLeftRadius),
+            );
+            if (radiusPx > aesthetics.maxCardBorderRadiusPx && radiusPx < minDim * 0.45) {
               reportedOversizedRadius = true;
               findings.push({
                 code: "AI_SLOP_PATTERN",
@@ -1189,8 +1215,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           !contrastOnly &&
           el.tagName !== "OUTPUT" &&
           el.matches('.k-badge, [data-kiku-role="badge"], .badge') &&
-          rect.top < window.innerHeight &&
-          rect.bottom > 0 &&
+          clipRectToVisibleViewport(el, rect) !== null &&
           !hasAncestor(el, 'table, pre, code, dialog, [popover], output, [role="log"], [role="status"], [aria-live]')
         ) {
           viewportBadges.push(el);
@@ -1198,24 +1223,58 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
         if (!contrastOnly && el.tagName === "H1" && (el.textContent || "").trim().length > 0) {
           if (aesthetics.disallowSplitColorHeading) {
-            const h1Clip = (st.backgroundClip || st.webkitBackgroundClip || "").toLowerCase();
-            let splitColor = h1Clip.includes("text") && Boolean(st.backgroundImage && st.backgroundImage !== "none");
-            if (!splitColor) {
-              const h1Color = parseRgba(st.color);
-              for (const sub of el.querySelectorAll("span, mark, em, strong, b")) {
-                if (!(sub instanceof HTMLElement) || !isVisible(sub) || !(sub.textContent || "").trim()) continue;
-                const subSt = getComputedStyle(sub);
-                const subClip = (subSt.backgroundClip || subSt.webkitBackgroundClip || "").toLowerCase();
-                if (subClip.includes("text") && subSt.backgroundImage && subSt.backgroundImage !== "none") {
-                  splitColor = true;
-                  break;
-                }
-                const subColor = parseRgba(subSt.color);
-                if (h1Color && subColor && rgbDiff(h1Color, subColor) > 24) {
-                  splitColor = true;
-                  break;
+            let splitColor = false;
+            const renderedRunColors = [];
+            const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            let tNode = tw.nextNode();
+            while (tNode && !splitColor) {
+              if ((tNode.nodeValue || "").trim().length > 0) {
+                const owner = tNode.parentElement;
+                if (owner && isVisible(owner) && !owner.closest('[aria-hidden="true"], [data-kiku-ignore]')) {
+                  const oSt = owner === el ? st : getComputedStyle(owner);
+                  let srClipped = false;
+                  let runGrad = false;
+                  let cur = owner;
+                  while (cur && el.contains(cur)) {
+                    const cSt = cur === el ? st : cur === owner ? oSt : getComputedStyle(cur);
+                    const cRect = cur.getBoundingClientRect();
+                    if (
+                      (cRect.width <= 2 && cRect.height <= 2 && (cSt.overflowX !== "visible" || cSt.overflowY !== "visible")) ||
+                      (cSt.clipPath && cSt.clipPath !== "none" && (cRect.width <= 2 || cSt.clipPath.includes("inset(50%"))) ||
+                      (cSt.clip && cSt.clip !== "auto" && cRect.width <= 2)
+                    ) {
+                      srClipped = true;
+                      break;
+                    }
+                    const cClip = (cSt.backgroundClip || cSt.webkitBackgroundClip || "").toLowerCase();
+                    if (cClip.includes("text") && cSt.backgroundImage && cSt.backgroundImage !== "none") {
+                      runGrad = true;
+                    }
+                    cur = cur === el ? null : cur.parentElement;
+                  }
+                  if (!srClipped) {
+                    if (runGrad) {
+                      splitColor = true;
+                      break;
+                    }
+                    if (!splitColor) {
+                      const fillCss =
+                        oSt.webkitTextFillColor && oSt.webkitTextFillColor !== oSt.color
+                          ? oSt.webkitTextFillColor
+                          : oSt.color;
+                      const runColor = parseRgba(fillCss) || parseRgba(oSt.color);
+                      if (runColor && runColor.a > 0.05) {
+                        if (renderedRunColors.some((prev) => rgbDiff(prev, runColor) > 24)) {
+                          splitColor = true;
+                        } else if (!renderedRunColors.some((prev) => rgbDiff(prev, runColor) <= 24)) {
+                          renderedRunColors.push(runColor);
+                        }
+                      }
+                    }
+                  }
                 }
               }
+              tNode = tw.nextNode();
             }
             if (splitColor) {
               findings.push({
@@ -1230,13 +1289,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           if (
             aesthetics.disallowCenteredHero &&
             !reportedCenteredHero &&
-            rect.top < window.innerHeight &&
-            rect.bottom > 0
+            clipRectToVisibleViewport(el, rect) !== null
           ) {
             const heroBox = el.closest("header") || el.parentElement;
             const heroSt = heroBox ? getComputedStyle(heroBox) : null;
             const heroRect = heroBox ? heroBox.getBoundingClientRect() : null;
-            const explicitStartText = st.textAlign === "start" || st.textAlign === "left";
+            const isRtl = heroSt?.direction === "rtl" || st.direction === "rtl";
+            const explicitStartText = st.textAlign === "start" || (isRtl ? st.textAlign === "right" : st.textAlign === "left");
             let boxCenteredInHero = false;
             if (!explicitStartText && heroSt && heroRect) {
               const isGridHero = /^(?:inline-)?grid$/.test(heroSt.display);

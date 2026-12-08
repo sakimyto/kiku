@@ -2058,5 +2058,37 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       });
       expect(overrideReport.violations.filter((v) => v.code === "AI_SLOP_PATTERN"), caseId).toEqual([]);
     }
+
+    // 5. Single-color wrapper spans inside H1 (unused parent H1 color + sr-only label) AND horizontally clipped
+    //    badges inside an overflow-x: auto strip must NOT false-positive (0% FP)
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Rendered Runs & Clipped Strip</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #f4f1e9; color: #18201d; }
+      header { display: grid; justify-items: start; text-align: start; gap: 12px; }
+      h1 { font-size: 36px; margin: 0; color: #000000; }
+      h1 .brand { color: #0f3d2e; }
+      .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); color: #b91c1c; }
+      .badge-strip { display: flex; gap: 24px; width: 220px; overflow-x: auto; white-space: nowrap; }
+      .badge { flex: 0 0 96px; display: inline-block; padding: 4px 8px; border: 1px solid #716e66; border-radius: 2px; font-size: 12px; }
+    </style></head><body>
+      <main>
+        <header>
+          <h1><span class="brand">Entire heading in one rendered ink</span><span class="sr-only"> — hidden context</span></h1>
+        </header>
+        <div class="badge-strip">
+          <span class="badge">Visible 1</span>
+          <span class="badge">Visible 2</span>
+          <span class="badge">Clipped 3</span>
+          <span class="badge">Clipped 4</span>
+          <span class="badge">Clipped 5</span>
+        </div>
+      </main>
+    </body></html>`;
+
+    const renderedAndClippedReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ai-slop-rendered-and-clipped`,
+      viewports: ["1280x800"],
+      aesthetics: slopAesthetics,
+    });
+    expect(renderedAndClippedReport.violations.filter((v) => v.code === "AI_SLOP_PATTERN")).toEqual([]);
   });
 });
