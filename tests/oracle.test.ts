@@ -2820,6 +2820,43 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .toEqual(["#clipped-shadow", "#distant-shadow", "#inside-caster", "#transparent-caster"]);
   });
 
+  test("AI_SLOP_PATTERN checks inward outlines on the surface being measured", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(4,240px); gap:12px }
+      .card,.badge { box-sizing:border-box; padding:12px; background:#f77; border-radius:24px }
+      .card { width:240px; height:160px }
+      .badge { display:inline-block; width:156px; height:72px; border-radius:10px }
+      .inward { outline:40px solid white; outline-offset:-40px }
+      .border-only { background:transparent; border:24px solid #f77 }
+      .faint { outline-color:rgba(255,255,255,.25) }
+      .transparent { outline-color:transparent }
+      .outward { outline-offset:0 }
+      .thin { outline-width:2px; outline-offset:-2px }
+    </style>
+    <div><span class="badge inward thin" id="visible-badge">Visible center</span></div>
+    <main>
+      <article class="card inward" id="covered-background">Square interior</article>
+      <article class="card inward border-only" id="covered-border">Border covered</article>
+      <article class="card inward faint" id="faint-outline">Still visible</article>
+      <article class="card inward transparent" id="transparent-outline">Still visible</article>
+      <article class="card inward thin outward" id="outward-outline">Outline does not cover the fill</article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=owner-inward-outline`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#visible-badge", 1],
+      ["oversized-card-radius", "#faint-outline", 24],
+      ["oversized-card-radius", "#outward-outline", 24],
+      ["oversized-card-radius", "#transparent-outline", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN checks outline paint beyond the hit-test box", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
