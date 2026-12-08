@@ -2116,6 +2116,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return cover;
   }
 
+  function gradientColorAt(stops, t) {
+    const index = stops.findIndex(stop => t < stop.t);
+    if (index === 0 || index === -1) return stops[index === 0 ? 0 : stops.length - 1].color;
+    const before = stops[index - 1];
+    const after = stops[index];
+    const f = (t - before.t) / (after.t - before.t);
+    return {
+      r: before.color.r + (after.color.r - before.color.r) * f,
+      g: before.color.g + (after.color.g - before.color.g) * f,
+      b: before.color.b + (after.color.b - before.color.b) * f,
+      a: 1,
+    };
+  }
+
+  const inkChannels = ["r", "g", "b"];
+
   function gradientInksAtRun(layer, owner, boxes, fill, coverAt) {
     const { el, style } = layer;
     if (splitCssLayers(style.backgroundImage).length !== 1) return [];
@@ -2140,32 +2156,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!(length > 0 && scaleX > 0 && scaleY > 0)) return [];
     return boxes.map(box => {
       const inks = [];
+      const left = (box.x - rect.left) / scaleX - el.clientLeft;
+      const right = left + box.width / scaleX;
+      const top = (box.y - rect.top) / scaleY - el.clientTop;
+      const bottom = top + box.height / scaleY;
+      if (right <= 0 || left >= el.clientWidth || bottom <= 0 || top >= el.clientHeight) return { box, inks };
+      const project = (x, y) => 0.5 + (dx * (x - el.clientWidth / 2) + dy * (y - el.clientHeight / 2)) / length;
+      const positions = [project(left, top), project(left, bottom), project(right, top), project(right, bottom)];
+      const first = Math.min(...positions);
+      const last = Math.max(...positions);
+      const colors = [gradientColorAt(stops, first), gradientColorAt(stops, last),
+        ...stops.filter(stop => stop.t >= first && stop.t <= last).map(stop => stop.color)];
+      const bound = fn => composite(fill, {
+        ...Object.fromEntries(inkChannels.map(k => [k, fn(...colors.map(color => color[k]))])), a: 1,
+      });
+      const cover = coverAt(box.x + box.width / 2, box.y + box.height / 2);
+      if (cover === undefined) return { box, inks };
       for (const fx of [0.15, 0.5, 0.85]) {
         for (const fy of [0.25, 0.75]) {
-          const x = box.x + box.width * fx;
-          const y = box.y + box.height * fy;
-          const cover = coverAt(x, y);
-          if (cover === undefined) continue;
-          const localX = (x - rect.left) / scaleX - el.clientLeft;
-          const localY = (y - rect.top) / scaleY - el.clientTop;
-          if (localX < 0 || localX >= el.clientWidth || localY < 0 || localY >= el.clientHeight) continue;
-          const t = 0.5 + (dx * (localX - el.clientWidth / 2) + dy * (localY - el.clientHeight / 2)) / length;
-          const index = stops.findIndex(stop => t < stop.t);
-          if (index === 0 || index === -1) {
-            inks.push({ color: composite(fill, stops[index === 0 ? 0 : stops.length - 1].color), cover });
-            continue;
-          }
-          const before = stops[index - 1];
-          const after = stops[index];
-          const f = (t - before.t) / (after.t - before.t);
-          inks.push({ color: composite(fill, {
-            r: before.color.r + (after.color.r - before.color.r) * f,
-            g: before.color.g + (after.color.g - before.color.g) * f,
-            b: before.color.b + (after.color.b - before.color.b) * f,
-            a: 1,
-          }), cover });
+          const at = coverAt(box.x + box.width * fx, box.y + box.height * fy);
+          if (at !== cover && (!at || !cover || at.a !== cover.a || rgbDiff(at, cover) > 0)) return { box, inks };
         }
       }
+      // Bound the entire fragment instead of using individual colors that could lie in a glyph gap.
+      inks.push({ color: bound(Math.min), high: bound(Math.max), cover });
       return { box, inks };
     });
   }
@@ -2178,6 +2192,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const range = document.createRange();
     const runs = [];
     const queue = [heading];
+    let graphemes;
     while (queue.length) {
       const node = queue.pop();
       if (node.nodeType === Node.ELEMENT_NODE) {
@@ -2249,31 +2264,41 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const simpleInk = textBackground?.color ? composite(fill, textBackground.color) : fill;
       let samples = boxes.map(({ box, covers }) => ({ box, inks: covers.map(cover => ({ color: simpleInk, cover })) }));
       if (textBackground && textBackground.style.backgroundImage !== "none") {
-        const wordBoxes = [];
-        for (const word of node.nodeValue.matchAll(/\\S+/g)) {
-          range.setStart(node, word.index);
-          range.setEnd(node, word.index + word[0].length);
-          wordBoxes.push(...visibleBoxes().map(({ box }) => box));
+        if (typeof Intl.Segmenter !== "function") return [];
+        graphemes ||= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+        const glyphBoxes = [];
+        for (const { segment, index } of graphemes.segment(node.nodeValue)) {
+          if (!/[\\p{L}\\p{N}]/u.test(segment)) continue;
+          range.setStart(node, index);
+          range.setEnd(node, index + segment.length);
+          for (const rect of range.getClientRects()) {
+            const box = clipRectToVisibleViewport(owner, rect, { includeSelf: true });
+            if (box && box.width >= rect.width - 0.01 && box.height >= rect.height - 0.01) glyphBoxes.push(box);
+          }
         }
-        samples = gradientInksAtRun(textBackground, boxOwner, wordBoxes, fill, coverAt);
-        if (wordBoxes.length && !samples.some(sample => sample.inks.length)) return [];
+        samples = gradientInksAtRun(textBackground, boxOwner, glyphBoxes, fill, coverAt);
+        if (!samples.some(sample => sample.inks.length)) return [];
       }
       for (const { box, inks: colors } of samples) {
         if (!colors.some(({ color }) => color.a * opacity > 0.05)) continue;
         const backdrop = paintedBackdrop(boxOwner, rectFromTextBox(box), owner);
         if (!backdrop) return [];
         const uncoveredInks = [];
-        for (const { color, cover } of colors) {
+        for (const { color, high: upperColor = color, cover } of colors) {
           if (color.a * opacity <= 0.05) continue;
-          const ink = composite({ ...color, a: color.a * opacity }, backdrop);
+          const lowInk = composite({ ...color, a: color.a * opacity }, backdrop);
+          const highInk = upperColor === color ? lowInk : composite({ ...upperColor, a: upperColor.a * opacity }, backdrop);
           if (!cover) {
-            if (rgbDiff(ink, backdrop) > 0) uncoveredInks.push(ink);
+            if (minimumInkContrast(lowInk, highInk, backdrop) > (upperColor === color ? 0 : 15)) {
+              uncoveredInks.push({ low: lowInk, high: highInk });
+            }
             continue;
           }
-          const coveredInk = composite(cover, ink);
+          const low = composite(cover, lowInk);
+          const high = composite(cover, highInk);
           const coveredBackdrop = composite(cover, backdrop);
-          if (rgbDiff(coveredInk, coveredBackdrop) > 15) {
-            runs.push({ owner, style, backdrop: coveredBackdrop, box, inks: [coveredInk], text: node.nodeValue });
+          if (minimumInkContrast(low, high, coveredBackdrop) > 15) {
+            runs.push({ owner, style, backdrop: coveredBackdrop, box, inks: [{ low, high }], text: node.nodeValue });
           }
         }
         if (uncoveredInks.length) runs.push({ owner, style, backdrop, box, inks: uncoveredInks, text: node.nodeValue });
@@ -2282,12 +2307,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return runs;
   }
 
-  function visiblyDifferentInks(a, b) {
-    const aL = luminance(a) + 0.05;
-    const bL = luminance(b) + 0.05;
-    const channels = [a.r - b.r, a.g - b.g, a.b - b.b];
-    return Math.max(aL, bL) / Math.min(aL, bL) >= 1.5 ||
-      Math.max(...channels) - Math.min(...channels) >= 48;
+  function minimumInkContrast(low, high, backdrop) {
+    return inkChannels.reduce((sum, k) => sum + Math.max(0, low[k] - backdrop[k], backdrop[k] - high[k]), 0);
+  }
+
+  function definitelyDifferentInks(a, b) {
+    if ((luminance(a.low) + 0.05) / (luminance(b.high) + 0.05) >= 1.5 ||
+        (luminance(b.low) + 0.05) / (luminance(a.high) + 0.05) >= 1.5) return true;
+    // Each difference between two channels has its own low and high bound.
+    return [["r", "g"], ["r", "b"], ["g", "b"]].some(([j, k]) =>
+      (a.low[j] - a.high[k]) - (b.high[j] - b.low[k]) >= 48 ||
+      (b.low[j] - b.high[k]) - (a.high[j] - a.low[k]) >= 48);
   }
 
   function hasSplitHeadingColor(heading, runs) {
@@ -2304,8 +2334,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const headingBackdrop = owner === heading ? backdrop : paintedBackdrop(heading, rectFromTextBox(box));
       if (!headingBackdrop || rgbDiff(backdrop, headingBackdrop) > 15) continue;
       for (const ink of runInks) {
-        if (inks.some(prev => rgbDiff(prev.backdrop, backdrop) <= 15 && visiblyDifferentInks(prev.ink, ink))) return true;
-        if (!inks.some(prev => rgbDiff(prev.backdrop, backdrop) === 0 && rgbDiff(prev.ink, ink) === 0)) {
+        if (inks.some(prev => rgbDiff(prev.backdrop, backdrop) <= 15 && definitelyDifferentInks(prev.ink, ink))) return true;
+        if (!inks.some(prev => rgbDiff(prev.backdrop, backdrop) === 0 &&
+            rgbDiff(prev.ink.low, ink.low) === 0 && rgbDiff(prev.ink.high, ink.high) === 0)) {
           inks.push({ ink, backdrop });
         }
       }
