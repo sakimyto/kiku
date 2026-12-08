@@ -87,11 +87,12 @@ Phase 0 の静的 HTML 実証から実戦 SPA へ踏み出すため、5 つの�
 
 1. **前回比 `delta` 差分返却。** `KikuOracleReport` に `delta: { fixed, remaining, newlyIntroduced }` を持たせ、修正によるリグレッション（モグラ叩き）を 1 ターンで検知させる。
 2. **MCP Resource `kiku://contract/compact`（300 トークン以下）。** `kiku context` CLI および MCP Resource で利用可能な `surfaces` / `inks` / `layers` / `motion` / `roles` / `aesthetics` 上限を圧縮配信し、事後修正の前に初回生成精度を上げる。
-3. **AI スロップ 5 規約（オプトイン `aesthetics` 契約）。** 主観的な装飾論ではなく、AI が量産する 5 つの構造破綻だけを既定有効で検査する。
+3. **構造と見た目の規約。** `aesthetics` の基本チェックに加え、指定されたスタイル規約を実ブラウザで検査する。
    - `DEEP_CARD_NESTING`: `maxSurfaceNestingDepth`（既定 2）超えのカード多重入れ子
    - `EXCESSIVE_PRIMARY_CTA`: `maxPrimaryCtaPerViewport`（既定 2）超えの主 CTA 乱立
    - `FLAT_TYPE_HIERARCHY`: `minHeadingBodyRatio`（既定 1.25）未満の見出し・本文サイズ比
    - `EXCESSIVE_PROSE_MEASURE`: `maxProseLineWidthCh`（既定 75）超えの過長本文行
+   - `AI_SLOP_PATTERN` は指定された項目だけを検査する。`disallowSplitColorHeading` は画面に描画された H1 の色、`disallowCenteredHero` は見出しの行位置、`maxBadgesPerViewport` は画面上の装飾バッジ数、`maxCardBorderRadiusPx` は本文内のカードの角丸を対象とする。4 項目は `kiku context` の先頭付近に出力される。
    - `KEYBOARD_NAV_BROKEN`: `menu` / `tabs` の矢印キー操作無反応
 
 ---
@@ -137,4 +138,5 @@ Phase 0 の静的 HTML 実証から実戦 SPA へ踏み出すため、5 つの�
 | `aesthetics-primary-cta-budget` | `EXCESSIVE_PRIMARY_CTA` |
 | `aesthetics-type-hierarchy` | `FLAT_TYPE_HIERARCHY` |
 | `aesthetics-prose-measure` | `EXCESSIVE_PROSE_MEASURE` |
+| `aesthetics-no-ai-slop` | `AI_SLOP_PATTERN` |
 | `keyboard-navigation-works` | `KEYBOARD_NAV_BROKEN` |

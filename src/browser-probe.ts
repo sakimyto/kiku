@@ -724,16 +724,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function clipRectToVisibleViewport(el, r) {
+  function clipRectToVisibleViewport(el, r, { includeSelf = false, pageHeight = window.innerHeight } = {}) {
     let left = Math.max(0, r.left);
     let top = Math.max(0, r.top);
     let right = Math.min(window.innerWidth, r.right);
-    let bottom = Math.min(window.innerHeight, r.bottom);
-    let cur = composedParentOf(el);
+    let bottom = Math.min(pageHeight, r.bottom);
+    let cur = includeSelf ? el : composedParentOf(el);
     let hops = 0;
     while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && hops++ < 64) {
       const cst = getComputedStyle(cur);
-      if (cst.overflowX !== "visible" || cst.overflowY !== "visible") {
+      if ((!includeSelf || (cst.display !== "contents" && cst.display !== "inline")) &&
+          (cst.overflowX !== "visible" || cst.overflowY !== "visible")) {
         const cr = cur.getBoundingClientRect();
         if (cst.overflowX !== "visible") {
           left = Math.max(left, cr.left);
@@ -765,6 +766,227 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!ok) return false;
     }
     return true;
+  }
+
+
+  function hasVisiblePaintSample(el, box) {
+    for (const fx of [0.2, 0.5, 0.8]) {
+      for (const fy of [0.3, 0.7]) {
+        const hit = deepElementFromPoint(box.x + box.width * fx, box.y + box.height * fy);
+        if (hit && composedContains(el, hit)) return true;
+      }
+    }
+    return false;
+  }
+
+
+  const nonCardContexts = 'table, pre, code, dialog, [popover], [role~="table"], [role~="grid"], [role~="dialog"], [role~="alertdialog"], [role~="menu"], [role~="listbox"], [role~="tooltip"]';
+  const badgeContexts = nonCardContexts + ', output, dl, li, [role~="listitem"], [role~="log"], [role~="status"], [role~="alert"]';
+
+  function hasSurfacePaint(el, st, sidesRequired) {
+    const bg = parseRgba(st.backgroundColor);
+    const parent = composedParentOf(el);
+    const backdrop = parent && effectiveBackground(parent);
+    if (bg?.a > 0.05 && backdrop?.color &&
+        rgbDiff(composite(bg, backdrop.color), backdrop.color) > 15) return true;
+    const edges = ["Top", "Right", "Bottom", "Left"].map(side => {
+      const color = parseRgba(st["border" + side + "Color"]);
+      if (!(color?.a > 0.05) || parseFloat(st["border" + side + "Width"]) < 1 ||
+          ["none", "hidden"].includes(st["border" + side + "Style"])) return false;
+      return !backdrop?.color || rgbDiff(composite(color, backdrop.color), backdrop.color) > 15;
+    });
+    return sidesRequired ? edges.every(Boolean) : edges.some(Boolean);
+  }
+
+  function isPaintedDecorativeBadge(el, st, rect, counted) {
+    if (!el.matches('.k-badge, [data-kiku-role="badge"], .badge') ||
+        !(el instanceof HTMLElement) || !el.textContent.trim() ||
+        /^\\d+(?:[.,]\\d+)?%?$/.test(el.textContent.trim()) ||
+        hasComposedAncestor(el, badgeContexts + ', button, a[href], label, [aria-pressed], [aria-current]') ||
+        counted.some(parent => composedContains(parent, el)) ||
+        !isComposedVisible(el) || !hasSurfacePaint(el, st, false)) return false;
+    const liveRegion = el.closest("[aria-live]");
+    if (liveRegion && ["polite", "assertive"].includes(liveRegion.getAttribute("aria-live"))) return false;
+    const box = clipRectToVisibleViewport(el, rect);
+    return Boolean(box && hasVisiblePaintSample(el, box));
+  }
+
+  function paintedCardRadius(el, st, rect) {
+    if (!el.matches("article,section,div,aside,a,li,details,figure,dl,form") ||
+        rect.width < 120 || rect.height < 60 ||
+        !isComposedVisible(el) || hasComposedAncestor(el, nonCardContexts) ||
+        el.matches('[role~="textbox"], [role~="searchbox"], [role~="combobox"], [role~="button"], [role~="status"], [role~="alert"], [role~="log"], [contenteditable=true], [contenteditable=""]') ||
+        st.borderImageSource !== "none" || (st.cornerShape && !st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)"))) return 0;
+
+    const paddingTop = parseFloat(st.paddingTop);
+    const paddingBottom = parseFloat(st.paddingBottom);
+    if (el.clientHeight - paddingTop - paddingBottom <= 1) return 0;
+    const hasPadding = s => Math.max(parseFloat(s.paddingTop), parseFloat(s.paddingBottom),
+      parseFloat(s.paddingLeft), parseFloat(s.paddingRight)) >= 8;
+    if (!hasPadding(st) && !(
+      /hidden|clip/.test(st.overflow) && Array.from(el.children).some(child => {
+        const style = getComputedStyle(child);
+        return !["absolute", "fixed"].includes(style.position) && hasPadding(style);
+      })
+    )) return 0;
+    if (!hasSurfacePaint(el, st, true) &&
+        (st.boxShadow === "none" || st.boxShadow.includes("inset"))) return 0;
+
+    const withinViewport = rect.top < window.innerHeight;
+    const pageHeight = document.documentElement.scrollHeight - window.scrollY;
+    const clipped = clipRectToVisibleViewport(el, rect, { pageHeight });
+    if (!clipped) return 0;
+    if (withinViewport) {
+      const visible = clipRectToVisibleViewport(el, rect);
+      if (!visible || !hasVisiblePaintSample(el, visible)) return 0;
+    }
+
+    for (let ancestor = el; ancestor; ancestor = composedParentOf(ancestor)) {
+      const style = ancestor === el ? st : getComputedStyle(ancestor);
+      if (style.rotate && style.rotate !== "none") return 0;
+      if (style.transform !== "none") {
+        const matrix = new DOMMatrixReadOnly(style.transform);
+        if (!matrix.is2D || Math.abs(matrix.b) > 0.001 || Math.abs(matrix.c) > 0.001) return 0;
+      }
+      if (style.clipPath !== "none" || style.clip !== "auto") return 0;
+    }
+
+    const scaleX = rect.width / el.offsetWidth;
+    const scaleY = rect.height / el.offsetHeight;
+    const radiusPx = Math.max(...[
+      st.borderTopLeftRadius, st.borderTopRightRadius, st.borderBottomRightRadius, st.borderBottomLeftRadius,
+    ].map(value => {
+      const [x, y = x] = value.split(" ");
+      const rx = parseFloat(x) * (x.endsWith("%") ? rect.width / 100 : scaleX);
+      const ry = parseFloat(y) * (y.endsWith("%") ? rect.height / 100 : scaleY);
+      return Math.min(rx, ry);
+    }));
+    return radiusPx < Math.min(rect.width, rect.height) * 0.45 ? radiusPx : 0;
+  }
+
+  function paintedHeadingRuns(heading) {
+    const range = document.createRange();
+    const runs = [];
+    const queue = [heading];
+    while (queue.length) {
+      const node = queue.pop();
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.matches("script, style, template, [data-kiku-ignore]")) continue;
+        const children = node.tagName === "SLOT" && node.assignedNodes().length
+          ? node.assignedNodes()
+          : (node.shadowRoot || node).childNodes;
+        for (let i = children.length - 1; i >= 0; i--) queue.push(children[i]);
+        continue;
+      }
+      if (node.nodeType !== Node.TEXT_NODE || !(node.nodeValue || "").trim()) continue;
+      const owner = composedParentOf(node);
+      if (!owner) continue;
+      const style = getComputedStyle(owner);
+      if (style.visibility !== "visible") continue;
+
+      let opacity = 1;
+      let gradientColors = null;
+      let boxOwner = owner;
+      let current = owner;
+      let ignored = false;
+      while (current) {
+        const cs = current === owner ? style : getComputedStyle(current);
+        if (cs.display === "none" || cs.contentVisibility === "hidden") {
+          opacity = 0;
+          break;
+        }
+        if (current.hasAttribute("data-kiku-ignore")) {
+          ignored = true;
+          break;
+        }
+        if (getComputedStyle(boxOwner).display === "contents" && cs.display !== "contents") boxOwner = current;
+        opacity *= Number(cs.opacity);
+        if (!gradientColors &&
+            (cs.backgroundClip || cs.webkitBackgroundClip || "").includes("text") &&
+            /(?:-webkit-gradient|(?:linear|radial|conic)-gradient)[(]/i.test(cs.backgroundImage)) {
+          gradientColors = (cs.backgroundImage.match(/(?:rgba?|color|oklch|oklab|lab|lch)\\([^()]+\\)|#[0-9a-f]{3,8}\\b|\\btransparent\\b/gi) || [])
+            .map(parseRgba).filter(Boolean);
+        }
+        current = composedParentOf(current);
+      }
+      if (ignored || opacity <= 0.05) continue;
+
+      range.selectNodeContents(node);
+      const boxes = Array.from(range.getClientRects(), rect => clipRectToVisibleViewport(owner, rect, { includeSelf: true }))
+        .filter(box => box && hasVisiblePaintSample(boxOwner, box));
+      if (!boxes.length) continue;
+      runs.push({ owner, style, opacity, gradientColors, boxes, text: node.nodeValue });
+    }
+    return runs;
+  }
+
+  function visiblyDifferentInks(a, b) {
+    const aL = luminance(a) + 0.05;
+    const bL = luminance(b) + 0.05;
+    const channels = [a.r - b.r, a.g - b.g, a.b - b.b];
+    return Math.max(aL, bL) / Math.min(aL, bL) >= 1.5 ||
+      Math.max(...channels) - Math.min(...channels) >= 48;
+  }
+
+  function hasSplitHeadingColor(heading, runs) {
+    const headingBackground = effectiveBackground(heading).color;
+    const words = runs.filter(({ owner, text, style }) =>
+      /[\\p{L}\\p{N}]/u.test(text) &&
+      !["super", "sub"].includes(style.verticalAlign) &&
+      !hasComposedAncestor(owner, "sup, sub, small, button, input, select, textarea, kbd, [role=button]") &&
+      !(hasComposedAncestor(owner, "a[href]") && style.textDecorationLine.includes("underline")),
+    );
+    const maxSize = Math.max(0, ...words.map(({ style }) => parseFloat(style.fontSize)));
+    const inks = [];
+    for (const { owner, style, opacity, gradientColors } of words) {
+      if (parseFloat(style.fontSize) < maxSize * 0.8) continue;
+      const background = owner === heading ? headingBackground : effectiveBackground(owner).color;
+      if (background && headingBackground && rgbDiff(background, headingBackground) > 15) continue;
+      const fill = parseRgba(style.webkitTextFillColor || style.color);
+      if (!fill) continue;
+      const gradient = gradientColors?.length && fill.a < 0.95;
+      const colors = gradient ? gradientColors.map(stop => composite(fill, stop)) : [fill];
+      for (const ink of colors) {
+        const painted = { ...ink, a: ink.a * opacity };
+        if (painted.a <= 0.05) continue;
+        if (painted.a < 0.999) {
+          if (!background) continue;
+          Object.assign(painted, composite(painted, background));
+        }
+        if (inks.some(prev => visiblyDifferentInks(prev, painted))) return true;
+        if (!inks.some(prev => rgbDiff(prev, painted) === 0)) inks.push(painted);
+      }
+    }
+    return false;
+  }
+
+  function centeredHero(heading, runs) {
+    if (!runs.length || hasComposedAncestor(heading, 'nav, aside, footer, form, table, dialog, [popover], [role~="dialog"], [role~="alertdialog"], [role~="menu"], [role~="table"], [role~="complementary"]')) return null;
+    const hero = heading.closest("header") || composedParentOf(heading);
+    if (!hero) return null;
+    const parent = composedParentOf(heading);
+    if (!getComputedStyle(heading).textAlign.includes("center") &&
+        !(parent && /grid|flex/.test(getComputedStyle(parent).display))) return null;
+    const bounds = hero.getBoundingClientRect();
+    if (bounds.width < window.innerWidth * 0.5) return null;
+    const lines = [];
+    for (const { boxes } of runs) {
+      for (const box of boxes) {
+        const centerY = box.y + box.height / 2;
+        const line = lines.find(line => Math.abs(line.centerY - centerY) < box.height / 3);
+        if (line) {
+          line.left = Math.min(line.left, box.x);
+          line.right = Math.max(line.right, box.x + box.width);
+        } else {
+          lines.push({ centerY, left: box.x, right: box.x + box.width });
+        }
+      }
+    }
+    return lines.every(line => {
+      const left = line.left - bounds.left;
+      const right = bounds.right - line.right;
+      return Math.min(left, right) >= 12 && Math.abs(left - right) <= 12;
+    }) ? hero : null;
   }
 
   function clearComplexTextMask() {
@@ -955,6 +1177,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         suppressedCount++;
         continue;
       }
+      if (el.tagName === "H1" && !contrastOnly && !skipDocScroll && opts?.mode !== "component" && aesthetics?.enabled) {
+        if (aesthetics.disallowSplitColorHeading || aesthetics.disallowCenteredHero) {
+          const runs = paintedHeadingRuns(el);
+          if (aesthetics.disallowSplitColorHeading && hasSplitHeadingColor(el, runs)) {
+            findings.push({
+              code: "AI_SLOP_PATTERN",
+              severity: "warn",
+              target: targetMeta(el),
+              measured: { pattern: "split-color-heading" },
+              cause: "H1 uses split multi-color or gradient highlight phrase prohibited by aesthetics.disallowSplitColorHeading",
+            });
+          }
+          const hero = aesthetics.disallowCenteredHero && centeredHero(el, runs);
+          if (hero) {
+            findings.push({
+              code: "AI_SLOP_PATTERN",
+              severity: "warn",
+              target: targetMeta(hero),
+              measured: { pattern: "centered-hero-cliche", textAlign: getComputedStyle(el).textAlign },
+              cause: "Hero section uses centered SaaS-template alignment prohibited by aesthetics.disallowCenteredHero",
+            });
+          }
+        }
+      }
       if (!isVisible(el)) continue;
       if (hasShadow && !isComposedVisible(el)) continue;
 
@@ -1134,203 +1380,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
         }
 
-        if (
-          !contrastOnly &&
-          typeof aesthetics.maxCardBorderRadiusPx === "number" &&
-          isDistinctCardBox(el) &&
-          (el.tagName === "ARTICLE" || el.tagName === "SECTION" || el.tagName === "DIV" || el.tagName === "ASIDE") &&
-          rect.width >= 120 &&
-          rect.height >= 60 &&
-          isComposedVisible(el) &&
-          clipRectToVisibleViewport(el, rect) !== null &&
-          !hasAncestor(el, "table, pre, code, dialog, [popover]")
-        ) {
-          const visibleBorderColor = (c) => {
-            const p = parseRgba(c);
-            return Boolean(p && p.a > 0.05);
-          };
-          const allFourBorders =
-            visibleBorderColor(st.borderTopColor) &&
-            visibleBorderColor(st.borderRightColor) &&
-            visibleBorderColor(st.borderBottomColor) &&
-            visibleBorderColor(st.borderLeftColor) &&
-            parseFloat(st.borderTopWidth) >= 1 &&
-            parseFloat(st.borderRightWidth) >= 1 &&
-            parseFloat(st.borderBottomWidth) >= 1 &&
-            parseFloat(st.borderLeftWidth) >= 1 &&
-            st.borderTopStyle !== "none" &&
-            st.borderRightStyle !== "none" &&
-            st.borderBottomStyle !== "none" &&
-            st.borderLeftStyle !== "none";
-          let distinctSurface = false;
-          if (!allFourBorders && el.parentElement) {
-            const bg = parseRgba(st.backgroundColor);
-            if (bg && bg.a > 0.9) {
-              const pBg = effectiveBackground(el.parentElement);
-              distinctSurface = Boolean(!pBg.complex && pBg.color && rgbDiff(bg, pBg.color) > 15);
-            }
-          }
-          if (allFourBorders || distinctSurface) {
-            const minDim = Math.min(rect.width, rect.height);
-            const parseCornerPx = (val) => {
-              if (!val) return 0;
-              const parts = String(val).trim().split(" ").filter(Boolean);
-              const p0 = parts[0] || "0";
-              const p1 = parts[1] || p0;
-              const rx = p0.endsWith("%") ? ((parseFloat(p0) || 0) / 100) * rect.width : parseFloat(p0) || 0;
-              const ry = p1.endsWith("%") ? ((parseFloat(p1) || 0) / 100) * rect.height : parseFloat(p1) || 0;
-              return Math.min(rx, ry);
-            };
-            const radiusPx = Math.max(
-              parseCornerPx(st.borderTopLeftRadius),
-              parseCornerPx(st.borderTopRightRadius),
-              parseCornerPx(st.borderBottomRightRadius),
-              parseCornerPx(st.borderBottomLeftRadius),
-            );
-            if (radiusPx > aesthetics.maxCardBorderRadiusPx && radiusPx < minDim * 0.45) {
-              findings.push({
-                code: "AI_SLOP_PATTERN",
-                severity: "warn",
-                target: targetMeta(el),
-                measured: {
-                  pattern: "oversized-card-radius",
-                  radiusPx: Math.round(radiusPx),
-                  maxAllowedPx: aesthetics.maxCardBorderRadiusPx,
-                },
-                cause:
-                  "Card border-radius " +
-                  Math.round(radiusPx) +
-                  "px exceeds contract max " +
-                  aesthetics.maxCardBorderRadiusPx +
-                  "px",
-              });
-            }
+        if (!contrastOnly && typeof aesthetics.maxCardBorderRadiusPx === "number") {
+          const maxAllowedPx = aesthetics.maxCardBorderRadiusPx;
+          const radiusPx = paintedCardRadius(el, st, rect);
+          if (radiusPx > maxAllowedPx && Math.round(radiusPx) > maxAllowedPx) {
+            findings.push({
+              code: "AI_SLOP_PATTERN",
+              severity: "warn",
+              target: targetMeta(el),
+              measured: { pattern: "oversized-card-radius", radiusPx: Math.round(radiusPx), maxAllowedPx },
+              cause: "Card border-radius " + Math.round(radiusPx) + "px exceeds contract max " + maxAllowedPx + "px",
+            });
           }
         }
 
-        if (
-          !contrastOnly &&
-          el.tagName !== "OUTPUT" &&
-          el.matches('.k-badge, [data-kiku-role="badge"], .badge') &&
-          isComposedVisible(el) &&
-          clipRectToVisibleViewport(el, rect) !== null &&
-          !hasAncestor(el, 'table, pre, code, dialog, [popover], output, [role="log"], [role="status"], [aria-live]')
-        ) {
+        if (!contrastOnly && typeof aesthetics.maxBadgesPerViewport === "number" &&
+            isPaintedDecorativeBadge(el, st, rect, viewportBadges)) {
           viewportBadges.push(el);
-        }
-
-        if (!contrastOnly && el.tagName === "H1" && (el.textContent || "").trim().length > 0 && isComposedVisible(el)) {
-          if (aesthetics.disallowSplitColorHeading) {
-            let splitColor = false;
-            const renderedRunColors = [];
-            const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-            let tNode = tw.nextNode();
-            while (tNode && !splitColor) {
-              if ((tNode.nodeValue || "").trim().length > 0) {
-                const owner = tNode.parentElement;
-                if (
-                  owner &&
-                  isVisible(owner) &&
-                  isComposedVisible(owner) &&
-                  !owner.closest('[aria-hidden="true"], [data-kiku-ignore]')
-                ) {
-                  const oSt = owner === el ? st : getComputedStyle(owner);
-                  let srClipped = false;
-                  let runGrad = false;
-                  let cur = owner;
-                  while (cur && el.contains(cur)) {
-                    const cSt = cur === el ? st : cur === owner ? oSt : getComputedStyle(cur);
-                    const cRect = cur.getBoundingClientRect();
-                    if (
-                      (cRect.width <= 2 && cRect.height <= 2 && (cSt.overflowX !== "visible" || cSt.overflowY !== "visible")) ||
-                      (cSt.clipPath && cSt.clipPath !== "none" && (cRect.width <= 2 || cSt.clipPath.includes("inset(50%"))) ||
-                      (cSt.clip && cSt.clip !== "auto" && cRect.width <= 2)
-                    ) {
-                      srClipped = true;
-                      break;
-                    }
-                    const cClip = (cSt.backgroundClip || cSt.webkitBackgroundClip || "").toLowerCase();
-                    if (
-                      cClip.includes("text") &&
-                      cSt.backgroundImage &&
-                      /(?:linear|radial|conic)-gradient[(]/i.test(cSt.backgroundImage)
-                    ) {
-                      runGrad = true;
-                    }
-                    cur = cur === el ? null : cur.parentElement;
-                  }
-                  if (!srClipped) {
-                    const fillCss =
-                      oSt.webkitTextFillColor && oSt.webkitTextFillColor !== oSt.color
-                        ? oSt.webkitTextFillColor
-                        : oSt.color;
-                    const runColor = parseRgba(fillCss) || parseRgba(oSt.color);
-                    if (runGrad && (!runColor || runColor.a < 0.95)) {
-                      splitColor = true;
-                      break;
-                    }
-                    if (runColor && runColor.a > 0.05) {
-                      if (renderedRunColors.some((prev) => rgbDiff(prev, runColor) > 24)) {
-                        splitColor = true;
-                      } else if (!renderedRunColors.some((prev) => rgbDiff(prev, runColor) <= 24)) {
-                        renderedRunColors.push(runColor);
-                      }
-                    }
-                  }
-                }
-              }
-              tNode = tw.nextNode();
-            }
-            if (splitColor) {
-              findings.push({
-                code: "AI_SLOP_PATTERN",
-                severity: "warn",
-                target: targetMeta(el),
-                measured: { pattern: "split-color-heading" },
-                cause: "H1 uses split multi-color or gradient highlight phrase prohibited by aesthetics.disallowSplitColorHeading",
-              });
-            }
-          }
-          if (
-            aesthetics.disallowCenteredHero &&
-            clipRectToVisibleViewport(el, rect) !== null
-          ) {
-            const heroBox = el.closest("header") || el.parentElement;
-            const heroSt = heroBox ? getComputedStyle(heroBox) : null;
-            const heroRect = heroBox ? heroBox.getBoundingClientRect() : null;
-            const isRtl = heroSt?.direction === "rtl" || st.direction === "rtl";
-            const explicitStartText = st.textAlign === "start" || (isRtl ? st.textAlign === "right" : st.textAlign === "left");
-            let boxCenteredInHero = false;
-            if (!explicitStartText && heroSt && heroRect) {
-              const isGridHero = /^(?:inline-)?grid$/.test(heroSt.display);
-              const isColFlexHero =
-                /^(?:inline-)?flex$/.test(heroSt.display) && heroSt.flexDirection.startsWith("column");
-              const gridCentered =
-                isGridHero &&
-                (st.justifySelf === "center" ||
-                  (heroSt.justifyItems === "center" &&
-                    (st.justifySelf === "auto" || st.justifySelf === "normal")));
-              const flexCentered =
-                isColFlexHero &&
-                (st.alignSelf === "center" ||
-                  (heroSt.alignItems === "center" &&
-                    (st.alignSelf === "auto" || st.alignSelf === "normal")));
-              const geomCentered =
-                heroRect.width - rect.width >= 24 &&
-                Math.abs(rect.left - heroRect.left - (heroRect.right - rect.right)) <= 12;
-              boxCenteredInHero = (gridCentered || flexCentered) && geomCentered;
-            }
-            const isCentered = st.textAlign === "center" || boxCenteredInHero;
-            if (isCentered) {
-              findings.push({
-                code: "AI_SLOP_PATTERN",
-                severity: "warn",
-                target: targetMeta(heroBox || el),
-                measured: { pattern: "centered-hero-cliche", textAlign: st.textAlign },
-                cause: "Hero section uses centered SaaS-template alignment prohibited by aesthetics.disallowCenteredHero",
-              });
-            }
-          }
         }
 
         if (

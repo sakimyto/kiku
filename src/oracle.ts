@@ -5,6 +5,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import type { Browser, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
+import { validateAntiSlopOptions } from "./contract.ts";
 import {
   decodePngRgba,
   evaluateComplexContrastCandidate,
@@ -555,13 +556,22 @@ function buildFixHints(
           "Wrap sibling columns in symmetric card containers with align-items: stretch, align paired footers on a shared baseline, and balance column content to avoid large dead vertical voids",
         ],
       };
-    case "AI_SLOP_PATTERN":
-      return {
-        cause,
-        suggestedActions: [
-          "Use flush-left single-color editorial headings, replace decorative pill-badge clutter with plain typographic metadata, and tighten card corner radii to match the contract's architectural tokens",
-        ],
-      };
+    case "AI_SLOP_PATTERN": {
+      const pattern = measured?.pattern;
+      if (pattern === "oversized-card-radius") {
+        return { cause, suggestedActions: [`Reduce the card radius to ${measured?.maxAllowedPx}px or less`] };
+      }
+      if (pattern === "excessive-badge-clutter") {
+        return { cause, suggestedActions: ["Replace surplus decorative badges with plain text"] };
+      }
+      if (pattern === "split-color-heading") {
+        return { cause, suggestedActions: ["Use one text color for the heading"] };
+      }
+      if (pattern === "centered-hero-cliche") {
+        return { cause, suggestedActions: ["Align the hero heading to the start edge"] };
+      }
+      return { cause, suggestedActions: ["Match the layout to the aesthetics contract"] };
+    }
     case "BROKEN_MEDIA":
       return {
         cause,
@@ -866,6 +876,7 @@ export class KikuOracleEngine {
       ...(options.contract?.aesthetics ?? {}),
       ...(options.aesthetics ?? {}),
     };
+    validateAntiSlopOptions(aesthetics);
     requireHttpUrl(options.url);
     if (options.viewports?.length === 0) throw new Error("Verification requires at least one viewport");
     const viewports = (options.viewports ?? ["1280x800", "375x812"]).map(parseViewport);
@@ -1389,6 +1400,24 @@ export class KikuOracleEngine {
       const baselineReflowKeys = new Set<string>();
       let baselineHadHorizontalScroll = false;
       if (!options.targetSelector) {
+        if (mode === "route" && aesthetics.enabled &&
+            (aesthetics.disallowSplitColorHeading || aesthetics.disallowCenteredHero ||
+              aesthetics.maxBadgesPerViewport !== undefined || aesthetics.maxCardBorderRadiusPx !== undefined)) {
+          const waitMs = Math.max(0, Math.min(500, remaining() - 500));
+          if (waitMs) await page.evaluate(async (limit) => {
+            const animations = document.getAnimations().filter(animation => {
+              if (animation.playState !== "running" || !(animation.effect instanceof KeyframeEffect)) return false;
+              if (!Number.isFinite(animation.effect.getComputedTiming().endTime)) return false;
+              const target = animation.effect.target;
+              if (!target || getComputedStyle(target).opacity !== "0") return false;
+              return animation.effect.getKeyframes().some(frame => "opacity" in frame && Number(frame.opacity) > 0);
+            });
+            const deadline = performance.now() + limit;
+            while (animations.some(animation => animation.playState === "running") && performance.now() < deadline) {
+              await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+            }
+          }, waitMs);
+        }
         const baseline = await page.evaluate(
           ({ isMobile, normalTextMin, largeTextMin, mode, aesthetics }) => {
             return window.__kikuProbe.scanGeometry({

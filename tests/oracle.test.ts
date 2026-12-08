@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseContractBoundary } from "../src/contract.ts";
+import { formatCompactContract, parseContractBoundary } from "../src/contract.ts";
 import { formatOracleSarif } from "../src/formatters.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { parseSourceHint, proposeRuntimeFixFromText } from "../src/propose-fix.ts";
@@ -1907,6 +1907,135 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     // Clean form and prefilled form must produce 0 violations
     expect(report.violations.some((v) => v.statePath.includes("submit(#clean-form)"))).toBe(false);
     expect(report.violations.some((v) => v.statePath.includes("submit(#prefilled-form)"))).toBe(false);
+  });
+
+  test("rejects malformed anti-slop limits before browser inspection and exposes valid settings in compact context", async () => {
+    for (const [field, value] of [
+      ["maxBadgesPerViewport", -1],
+      ["maxBadgesPerViewport", 2.5],
+      ["maxCardBorderRadiusPx", "6"],
+      ["maxCardBorderRadiusPx", Infinity],
+      ["disallowCenteredHero", "false"],
+      ["disallowSplitColorHeading", null],
+    ] as const) {
+      const aesthetics = { [field]: value };
+      const message = `aesthetics.${field}`;
+      await expect(parseContractBoundary({ contractInput: { aesthetics } })).rejects.toThrow(message);
+      await expect(engine.verify({ url: baseUrl, aesthetics })).rejects.toThrow(message);
+    }
+
+    const contract = await parseContractBoundary({ contractInput: {
+      aesthetics: {
+        disallowSplitColorHeading: true, disallowCenteredHero: false,
+        maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6.5,
+      },
+      roles: Object.fromEntries(Array.from({ length: 80 }, (_, i) => [
+        `extended-contract-role-${i}`, { base: ["block"], ownedProperties: ["display"] },
+      ])),
+    } });
+    const context = formatCompactContract(contract);
+    expect(context).toContain("disallowSplitColorHeading=true, disallowCenteredHero=false, maxBadgesPerViewport=0, maxCardBorderRadiusPx=6.5");
+    expect(context.length).toBeLessThanOrEqual(1200);
+  });
+
+  test("AI_SLOP_PATTERN checks a heading after its brief entrance animation", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      @keyframes enter { from { opacity:0 } to { opacity:1 } }
+      .entrance { animation: enter 40ms 350ms both }
+      h1 { color: #111 } .accent { color:#b91c1c }
+    </style><main>
+      <div class="entrance"><h1 id="entrance">A rendered <span class="accent">accent</span></h1></div>
+      <h1 id="hidden" style="opacity:0">A hidden <span class="accent">accent</span></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=heading-entrance`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector)).toEqual(["#entrance"]);
+  });
+
+  test("AI_SLOP_PATTERN compares only painted heading text and the position of actual hero text", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin: 24px; background: white; color: black }
+      h1 { font: 32px/44px sans-serif; margin: 0 }
+      .clip { height: 44px; overflow: hidden }
+      .accent { color: #b91c1c }
+      .overlay { position: absolute; background: white; inset: 0 }
+    </style><main>
+      <h1 id="clipped" class="clip">Visible line<span class="accent" style="display:block">Clipped line</span></h1>
+      <h1 id="partly-clipped" class="clip" style="height:69px">Visible line<span class="accent" style="display:block">Visible part of the second line</span></h1>
+      <h1 id="covered">Plain <span style="position:relative"><span class="accent">Covered</span><span class="overlay"></span></span></h1>
+      <h1 id="offscreen">Plain <span class="accent" style="position:absolute;left:200vw">Offscreen</span></h1>
+      <h1 id="same-ink" style="color:#111827">One <span style="color:#1f2937">dark ink</span></h1>
+      <h1 id="blended" style="color:#808080">Same <span style="color:rgba(0,0,0,.5)">painted ink</span></h1>
+      <h1 id="annotations">Words <a href="#annotations" class="accent">#</a> <sup class="accent">1</sup> <small class="accent">aside</small></h1>
+      <h1 id="gradient-flat" style="background:linear-gradient(#123,#123);background-clip:text;color:transparent">Flat ink</h1>
+      <h1 id="composed">Painted <span style="display:contents" class="accent">accent</span></h1>
+      <h1 id="revealed">Painted <span style="visibility:hidden"><span class="accent" style="visibility:visible">accent</span></span></h1>
+      <h1 id="decorative">Painted <span class="accent" aria-hidden="true">accent</span></h1>
+      <h1 id="chip">Heading <span style="color:white;background:black">BETA</span></h1>
+      <div style="background:linear-gradient(to right,#b91c1c,#1d4ed8);background-clip:text;color:transparent">
+        <h1 id="gradient-parent">Painted gradient</h1>
+      </div>
+      <header id="start"><h1 style="display:table;text-align:center">Heading actually starts at the left</h1></header>
+      <header id="center"><h1 style="text-align:center">Centered hero text</h1></header>
+      <dialog open style="width:480px;text-align:center"><h1 id="dialog-title">Dialog title</h1></dialog>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=painted-aesthetics`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true, disallowCenteredHero: true },
+    });
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v =>
+      [v.measured.pattern, v.target.selector],
+    ).sort()).toEqual([
+      ["centered-hero-cliche", "#center"],
+      ["split-color-heading", "#composed"],
+      ["split-color-heading", "#decorative"],
+      ["split-color-heading", "#gradient-parent"],
+      ["split-color-heading", "#partly-clipped"],
+      ["split-color-heading", "#revealed"],
+    ]);
+  });
+
+  test("AI_SLOP_PATTERN counts painted badges once and reports visible card radii across the page", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin: 24px; background: white; color: black }
+      .pill { display:inline-block; padding:4px 12px; border-radius:999px; background:#ccc }
+      .card { width:240px; height:85px; padding:12px; border:1px solid #888; border-radius:24px }
+    </style><main>
+      <span id="pill" class="badge pill">Decorative <span class="badge pill">nested label</span></span>
+      <span class="badge">Plain text</span>
+      <span class="badge pill" style="clip-path:inset(50%)">Clipped badge</span>
+      <div role="table"><div role="row"><div role="cell"><span class="badge pill">Ready</span></div></div></div>
+      <span id="off" class="badge pill" aria-live="off">Decorative</span>
+      <div id="modal" role="dialog" class="card">An overlay</div>
+      <article id="fraction" class="card" style="border-radius:6.4px">Fractional radius</article>
+      <article id="near" class="card" style="border-radius:6.8px">Above the limit</article>
+      <article id="scaled" class="card" style="border-radius:12px;transform:scale(.4);transform-origin:top left">Small painted radius</article>
+      <article id="media" class="card" style="position:relative;height:0;padding:25% 0 0">
+        <svg style="position:absolute;inset:0;width:100%;height:100%" aria-label="Picture"></svg>
+      </article>
+      <div style="height:850px"></div>
+      <a id="below" class="card" href="/other" style="display:block">Card below the fold</a>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=painted-badges-and-cards`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 1, maxCardBorderRadiusPx: 6 },
+    });
+    const findings = report.violations.filter(v => v.code === "AI_SLOP_PATTERN");
+    expect(findings.map(v => [v.measured.pattern, v.target.selector]).sort()).toEqual([
+      ["excessive-badge-clutter", "#off"],
+      ["oversized-card-radius", "#below"],
+      ["oversized-card-radius", "#near"],
+    ]);
+    expect(findings.find(v => v.target.selector === "#off")?.measured.count).toBe(2);
+    expect(findings.find(v => v.target.selector === "#near")?.measured.radiusPx).toBe(7);
+    expect(findings.find(v => v.target.selector === "#near")?.fixHint.suggestedActions).toEqual([
+      "Reduce the card radius to 6px or less",
+    ]);
   });
 
   test("detects AI_SLOP_PATTERN cliches when enabled in aesthetics contract with zero false positives on architectural layouts", async () => {
