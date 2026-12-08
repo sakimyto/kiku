@@ -2136,6 +2136,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   const inkChannels = ["r", "g", "b"];
 
+  function textClippedInsetPaint({ el, style }, box) {
+    return style.boxShadow.includes("inset") ? insetBackdropColors(el, style, rectFromTextBox(box)) : [];
+  }
+
+  function textClippedInk(fill, color, insets) {
+    // Inset shadows paint above the clipped background and below the text fill.
+    // The backdrop already includes the shadows, so retain the clipped paint's alpha.
+    const ink = insets.reduceRight((base, shadow) => composite(shadow, base), { ...color, a: 1 });
+    return composite(fill, { ...ink, a: color.a });
+  }
+
   function gradientInksAtRun(layer, owner, boxes, fill, coverAt) {
     const { el, style } = layer;
     if (splitCssLayers(style.backgroundImage).length !== 1) return [];
@@ -2160,6 +2171,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!(length > 0 && scaleX > 0 && scaleY > 0)) return [];
     return boxes.map(box => {
       const inks = [];
+      const insetPaint = textClippedInsetPaint(layer, box);
+      if (!insetPaint) return { box, inks };
       const left = (box.x - rect.left) / scaleX - el.clientLeft;
       const right = left + box.width / scaleX;
       const top = (box.y - rect.top) / scaleY - el.clientTop;
@@ -2171,9 +2184,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const last = Math.max(...positions);
       const colors = [gradientColorAt(stops, first), gradientColorAt(stops, last),
         ...stops.filter(stop => stop.t >= first && stop.t <= last).map(stop => stop.color)];
-      const bound = fn => composite(fill, {
+      const bound = fn => textClippedInk(fill, {
         ...Object.fromEntries(inkChannels.map(k => [k, fn(...colors.map(color => color[k]))])), a: 1,
-      });
+      }, insetPaint);
       const cover = coverAt(box.x + box.width / 2, box.y + box.height / 2);
       if (cover === undefined) return { box, inks };
       for (const fx of [0.15, 0.5, 0.85]) {
@@ -2265,8 +2278,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!boxes.length) continue;
       if (unresolvedPaint) return [];
 
-      const simpleInk = textBackground?.color ? composite(fill, textBackground.color) : fill;
-      let samples = boxes.map(({ box, covers }) => ({ box, inks: covers.map(cover => ({ color: simpleInk, cover })) }));
+      let samples;
       if (textBackground && textBackground.style.backgroundImage !== "none") {
         if (typeof Intl.Segmenter !== "function") return [];
         graphemes ||= new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -2282,6 +2294,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         samples = gradientInksAtRun(textBackground, boxOwner, glyphBoxes, fill, coverAt);
         if (!samples.some(sample => sample.inks.length)) return [];
+      } else {
+        samples = boxes.flatMap(({ box, covers }) => {
+          const insetPaint = textBackground ? textClippedInsetPaint(textBackground, box) : [];
+          if (!insetPaint) return [];
+          const color = textBackground?.color ? textClippedInk(fill, textBackground.color, insetPaint) : fill;
+          return [{ box, inks: covers.map(cover => ({ color, cover })) }];
+        });
       }
       for (const { box, inks: colors } of samples) {
         if (!colors.some(({ color }) => color.a * opacity > 0.05)) continue;
