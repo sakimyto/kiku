@@ -2422,6 +2422,29 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN does not sample unreflected corner positions on transformed cards", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:24px }
+      .card { position:relative; box-sizing:border-box; width:240px; height:80px; padding:12px; background:#f66; border-radius:24px 0 0 0 }
+      .cover { position:absolute; left:0; top:0; width:32px; height:32px; background:white }
+    </style><main>
+      <article class="card" id="matrix-flip" style="transform:scaleX(-1)">The rounded corner is hidden<span class="cover"></span></article>
+      <div style="transform:scaleY(-1)"><article class="card" id="ancestor-flip">The rounded corner is hidden<span class="cover"></span></article></div>
+      <article class="card" id="scale-flip" style="scale:-1 1">The rounded corner is hidden<span class="cover"></span></article>
+      <article class="card" id="plain">The rounded corner is visible</article>
+      <article class="card" id="scaled" style="transform:scaleX(1.1)">The rounded corner is visible</article>
+      <article class="card" id="plain-covered">The rounded corner is hidden<span class="cover"></span></article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=reflected-card-corners`, viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.target.selector, v.measured.radiusPx]).sort()).toEqual([["#plain", 24], ["#scaled", 24]]);
+  });
+
   test("AI_SLOP_PATTERN applies element and ancestor opacity to surface paint", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
