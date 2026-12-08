@@ -972,7 +972,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const uncertain = [{ color: null, bounds: clipped }];
     if (hasGeneratedTextEffects(pseudo, source)) return uncertain;
     const fontSize = parseFloat(pseudo.fontSize);
-    const ink = parseRgba(pseudo.webkitTextFillColor || pseudo.color)?.a !== 0;
+    const ink = parseRgba(pseudo.webkitTextFillColor || pseudo.color)?.a !== 0 ||
+      Boolean(textClippedBackgroundPaint(pseudo)) ||
+      (!["absolute", "fixed"].includes(pseudo.position) && Boolean(textClippedBackgroundFor(el, style)));
     const decorations = textDecorationBands(pseudo).filter(band => substantialTextDecoration(band, fontSize));
     if (!ink && !decorations.length) return [];
     // Keep displaced ink as uncertain, without treating ordinary stationary labels as full-box overlays.
@@ -1276,8 +1278,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function directGlyphPaintLayer(el, st) {
     const nodes = directTextNodes(el);
     if (!nodes.length) return null;
-    const color = parseRgba(st.webkitTextFillColor || st.color);
-    if (color?.a === 0) return null;
+    const fill = parseRgba(st.webkitTextFillColor || st.color);
+    const clipped = fill && fill.a < 0.999 ? textClippedBackgroundFor(el, st) : null;
+    if (fill?.a === 0 && !clipped) return null;
+    const color = !clipped ? fill : fill.a === 0 && clipped.color?.a >= 0.999 ? clipped.color : null;
     const fragments = directTextFragments(nodes);
     if (!fragments.length) return null;
     const overhang = (parseFloat(st.fontSize) || 0) / 4;
@@ -1517,6 +1521,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const mixedTextClips = clips.includes("text") && clips.some(clip => clip !== "text");
     return {
       colorClip: clips[(images.length - 1) % clips.length],
+      hasTextImage: images.some((image, index) => image !== "none" && clips[index % clips.length] === "text"),
       imageClips: images.flatMap((image, index) => {
         const clip = clips[index % clips.length];
         // Browsers disagree on whether a mixed text/box clip can paint outside the glyphs.
@@ -1524,6 +1529,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return [backgroundBoxes.includes(clip) ? clip : "border-box"];
       }),
     };
+  }
+
+  function textClippedBackgroundPaint(style) {
+    if (style.visibility !== "visible" || !(style.backgroundClip || style.webkitBackgroundClip || "").includes("text")) return null;
+    const { colorClip, hasTextImage } = backgroundLayerInfo(style);
+    const color = colorClip === "text" ? parseRgba(style.backgroundColor) : null;
+    if (hasTextImage) return { color: null };
+    return color?.a > 0 ? { color } : null;
+  }
+
+  function textClippedBackgroundFor(el, style) {
+    for (let cur = el; cur; cur = composedParentOf(cur)) {
+      const paint = textClippedBackgroundPaint(cur === el ? style : getComputedStyle(cur));
+      if (paint) return paint;
+    }
+    return null;
   }
 
   function surfaceBackdrop(el, rect, checkOutsets = true) {
@@ -1587,8 +1608,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function glyphMayChangeHeadingBackdrop(heading, owner, area, backdrop, opaqueSource) {
-    const x = (area.left + area.right) / 2;
-    const y = (area.top + area.bottom) / 2;
+    const samples = [...headingInkSamplePoints({
+      x: area.left, y: area.top, width: area.right - area.left, height: area.bottom - area.top,
+    })];
     for (const { el, bounds, color } of glyphPaintLayers) {
       if (!textPaintMayReach(el, bounds, area) || el === owner) continue;
       if (composedContains(heading, el)) {
@@ -1606,6 +1628,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         if (plainColor) continue;
       }
+      // Use the same interior samples as the foreground test. Adjacent Range boxes can overlap in the font's leading.
+      const overlap = samples.find(([x, y]) => textPaintMayReach(el, bounds, {
+        left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02,
+      }));
+      if (!overlap) continue;
+      const [x, y] = overlap;
       const order = nativePaintOrder(el, owner, owner, x, y);
       if (order === "front") continue;
       if (opaqueSource && !composedContains(opaqueSource, el) && effectiveComposedOpacity(opaqueSource) >= 0.999 &&
@@ -2619,16 +2647,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { left: x, top: y, right: x + width, bottom: y + height };
   }
 
+  function* headingInkSamplePoints(box) {
+    for (const fx of [0.15, 0.5, 0.85]) {
+      for (const fy of [0.25, 0.5, 0.75]) yield [box.x + box.width * fx, box.y + box.height * fy];
+    }
+  }
+
   function consistentGlyphCover(boxes, coverAt) {
     let cover;
     for (const box of boxes) {
-      for (const fx of [0.15, 0.5, 0.85]) {
-        for (const fy of [0.25, 0.5, 0.75]) {
-          const at = coverAt(box.x + box.width * fx, box.y + box.height * fy);
-          if (at === undefined) return undefined;
-          if (cover === undefined) cover = at;
-          else if (at !== cover && (!at || !cover || at.a !== cover.a || rgbDiff(at, cover) > 0)) return undefined;
-        }
+      for (const [x, y] of headingInkSamplePoints(box)) {
+        const at = coverAt(x, y);
+        if (at === undefined) return undefined;
+        if (cover === undefined) cover = at;
+        else if (at !== cover && (!at || !cover || at.a !== cover.a || rgbDiff(at, cover) > 0)) return undefined;
       }
     }
     return cover;
