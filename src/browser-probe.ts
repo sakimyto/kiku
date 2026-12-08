@@ -832,6 +832,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return Boolean(box && hasVisiblePaintSample(el, box));
   }
 
+  function hasVisibleOuterShadow(el, st) {
+    const layers = parseBoxShadowLayers(st.boxShadow, st.color);
+    if (!layers?.length) return false;
+    const parent = composedParentOf(el);
+    const backdrop = parent && effectiveBackground(parent).color;
+    return layers.some(({ inset, offsetX, offsetY, blur, spread, color }) =>
+      !inset && color.a > 0.05 && Math.max(Math.abs(offsetX), Math.abs(offsetY)) + blur + spread > 0 &&
+      (!backdrop || rgbDiff(composite(color, backdrop), backdrop) > 15),
+    );
+  }
+
   function paintedCardRadius(el, st, rect) {
     if (!el.matches("article,section,div,aside,a,li,details,figure,dl,form") ||
         rect.width < 120 || rect.height < 60 ||
@@ -850,8 +861,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return !["absolute", "fixed"].includes(style.position) && hasPadding(style);
       })
     )) return 0;
-    if (!hasSurfacePaint(el, st, true) &&
-        (st.boxShadow === "none" || st.boxShadow.includes("inset"))) return 0;
+    if (!hasSurfacePaint(el, st, true) && !hasVisibleOuterShadow(el, st)) return 0;
 
     const withinViewport = rect.top < window.innerHeight;
     const pageHeight = document.documentElement.scrollHeight - window.scrollY;
@@ -885,6 +895,113 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return radiusPx < Math.min(rect.width, rect.height) * 0.45 ? radiusPx : 0;
   }
 
+  function readLinearStops(image) {
+    const legacy = image.startsWith("-webkit-gradient(");
+    if (!legacy && !image.startsWith("linear-gradient(")) return null;
+    const values = splitCssLayers(image.slice(image.indexOf("(") + 1, -1));
+    let angle = 180;
+    if (legacy) {
+      if (values.shift() !== "linear") return null;
+      const from = values.shift();
+      const to = values.shift();
+      if ((from === "left top" || from === "0% 0%") && (to === "right top" || to === "100% 0%")) {
+        angle = 90;
+      } else {
+        return null;
+      }
+    } else {
+      const directions = { "to top": 0, "to right": 90, "to bottom": 180, "to left": 270 };
+      if (Object.hasOwn(directions, values[0])) {
+        angle = directions[values.shift()];
+      } else if (/^-?[\\d.]+deg$/.test(values[0])) {
+        angle = parseFloat(values.shift());
+      }
+    }
+    const stops = [];
+    const colorStop = /^(rgba?\\([^()]+\\)|#[0-9a-f]{3,8})(?:\\s+(-?[\\d.]+)%(?:\\s+(-?[\\d.]+)%)?)?$/i;
+    for (const value of values) {
+      if (legacy) {
+        const endpoint = value.match(/^(from|to)\\((.+)\\)$/);
+        const stop = value.match(/^color-stop\\(\\s*([\\d.]+)(%?),\\s*(.+)\\)$/);
+        const color = endpoint ? parseRgba(endpoint[2]) : stop ? parseRgba(stop[3]) : null;
+        if (!color || color.a < 0.999) return null;
+        stops.push({ color, t: endpoint ? Number(endpoint[1] === "to") : Number(stop[1]) / (stop[2] ? 100 : 1) });
+      } else {
+        const match = value.match(colorStop);
+        if (!match) return null;
+        const color = parseRgba(match[1]);
+        if (!color || color.a < 0.999) return null;
+        stops.push({ color, t: match[2] === undefined ? null : Number(match[2]) / 100 });
+        if (match[3] !== undefined) stops.push({ color, t: Number(match[3]) / 100 });
+      }
+    }
+    if (stops.length < 2) return null;
+    if (stops[0].t === null) stops[0].t = 0;
+    if (stops[stops.length - 1].t === null) stops[stops.length - 1].t = 1;
+    let previous = 0;
+    for (let i = 1; i < stops.length; i++) {
+      if (stops[i].t === null) continue;
+      const start = stops[previous].t;
+      const end = Math.max(start, stops[i].t);
+      for (let j = previous + 1; j <= i; j++) stops[j].t = start + (end - start) * (j - previous) / (i - previous);
+      previous = i;
+    }
+    return { radians: angle * Math.PI / 180, stops };
+  }
+
+  function gradientInksAtRun(layer, owner, boxes, fill) {
+    if (fill.a >= 0.95) return [fill];
+    const { el, style } = layer;
+    if (!["0% 0%", "0px 0px"].includes(style.backgroundPosition) ||
+        !["auto", "auto auto"].includes(style.backgroundSize) || style.backgroundAttachment !== "scroll") return [];
+    if (splitCssLayers(style.backgroundImage).length !== 1) return [];
+    if (style.backgroundOrigin !== "padding-box" || !el.offsetWidth || !el.offsetHeight || el.getClientRects().length !== 1) return [];
+    for (let current = owner; current; current = composedParentOf(current)) {
+      const cs = current === el ? style : getComputedStyle(current);
+      if (cs.transform !== "none" || (cs.rotate && cs.rotate !== "none")) return [];
+    }
+    const gradient = readLinearStops(style.backgroundImage);
+    if (!gradient) return [];
+    const { radians, stops } = gradient;
+    const rect = el.getBoundingClientRect();
+    const scaleX = rect.width / el.offsetWidth;
+    const scaleY = rect.height / el.offsetHeight;
+    const dx = Math.sin(radians);
+    const dy = -Math.cos(radians);
+    const length = Math.abs(dx) * el.clientWidth + Math.abs(dy) * el.clientHeight;
+    if (!(length > 0 && scaleX > 0 && scaleY > 0)) return [];
+    const inks = [];
+    for (const box of boxes) {
+      for (const fx of [0.15, 0.5, 0.85]) {
+        for (const fy of [0.25, 0.75]) {
+          const x = box.x + box.width * fx;
+          const y = box.y + box.height * fy;
+          const hit = deepElementFromPoint(x, y);
+          if (!hit || !composedContains(owner, hit) || descendantPaintCovers(hit, owner, x, y)) continue;
+          const localX = (x - rect.left) / scaleX - el.clientLeft;
+          const localY = (y - rect.top) / scaleY - el.clientTop;
+          if (localX < 0 || localX >= el.clientWidth || localY < 0 || localY >= el.clientHeight) continue;
+          const t = 0.5 + (dx * (localX - el.clientWidth / 2) + dy * (localY - el.clientHeight / 2)) / length;
+          const index = stops.findIndex(stop => t < stop.t);
+          if (index === 0 || index === -1) {
+            inks.push(composite(fill, stops[index === 0 ? 0 : stops.length - 1].color));
+            continue;
+          }
+          const before = stops[index - 1];
+          const after = stops[index];
+          const f = (t - before.t) / (after.t - before.t);
+          inks.push(composite(fill, {
+            r: before.color.r + (after.color.r - before.color.r) * f,
+            g: before.color.g + (after.color.g - before.color.g) * f,
+            b: before.color.b + (after.color.b - before.color.b) * f,
+            a: 1,
+          }));
+        }
+      }
+    }
+    return inks;
+  }
+
   function paintedHeadingRuns(heading) {
     const range = document.createRange();
     const runs = [];
@@ -906,7 +1023,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (style.visibility !== "visible") continue;
 
       let opacity = 1;
-      let gradientColors = null;
+      let gradientLayer = null;
       let boxOwner = owner;
       let current = owner;
       let ignored = false;
@@ -922,21 +1039,29 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         if (getComputedStyle(boxOwner).display === "contents" && cs.display !== "contents") boxOwner = current;
         opacity *= Number(cs.opacity);
-        if (!gradientColors &&
+        if (!gradientLayer &&
             (cs.backgroundClip || cs.webkitBackgroundClip || "").includes("text") &&
-            /(?:-webkit-gradient|(?:linear|radial|conic)-gradient)[(]/i.test(cs.backgroundImage)) {
-          gradientColors = (cs.backgroundImage.match(/(?:rgba?|color|oklch|oklab|lab|lch)\\([^()]+\\)|#[0-9a-f]{3,8}\\b|\\btransparent\\b/gi) || [])
-            .map(parseRgba).filter(Boolean);
+            cs.backgroundImage !== "none") {
+          gradientLayer = { el: current, style: cs };
         }
         current = composedParentOf(current);
       }
       if (ignored || opacity <= 0.05) continue;
 
       range.selectNodeContents(node);
-      const boxes = Array.from(range.getClientRects(), rect => clipRectToVisibleViewport(owner, rect, { includeSelf: true }))
+      const visibleBoxes = () => Array.from(range.getClientRects(), rect => clipRectToVisibleViewport(owner, rect, { includeSelf: true }))
         .filter(box => box && hasVisiblePaintSample(boxOwner, box, true));
+      const boxes = visibleBoxes();
       if (!boxes.length) continue;
-      runs.push({ owner, style, opacity, gradientColors, boxes, text: node.nodeValue });
+      const gradientBoxes = [];
+      if (gradientLayer) {
+        for (const word of node.nodeValue.matchAll(/\\S+/g)) {
+          range.setStart(node, word.index);
+          range.setEnd(node, word.index + word[0].length);
+          gradientBoxes.push(...visibleBoxes());
+        }
+      }
+      runs.push({ owner, boxOwner, style, opacity, gradientLayer, boxes, gradientBoxes, text: node.nodeValue });
     }
     return runs;
   }
@@ -959,14 +1084,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     );
     const maxSize = Math.max(0, ...words.map(({ style }) => parseFloat(style.fontSize)));
     const inks = [];
-    for (const { owner, style, opacity, gradientColors } of words) {
+    for (const { owner, boxOwner, style, opacity, gradientLayer, gradientBoxes } of words) {
       if (parseFloat(style.fontSize) < maxSize * 0.8) continue;
       const background = owner === heading ? headingBackground : effectiveBackground(owner).color;
       if (background && headingBackground && rgbDiff(background, headingBackground) > 15) continue;
       const fill = parseRgba(style.webkitTextFillColor || style.color);
       if (!fill) continue;
-      const gradient = gradientColors?.length && fill.a < 0.95;
-      const colors = gradient ? gradientColors.map(stop => composite(fill, stop)) : [fill];
+      const colors = gradientLayer ? gradientInksAtRun(gradientLayer, boxOwner, gradientBoxes, fill) : [fill];
       for (const ink of colors) {
         const painted = { ...ink, a: ink.a * opacity };
         if (painted.a <= 0.05) continue;
@@ -3230,8 +3354,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
-  function parseBoxShadowLayers(raw, fallbackColorCss) {
-    if (!raw || raw === "none") return [];
+  function splitCssLayers(raw) {
     const chunks = [];
     let cur = "";
     let depth = 0;
@@ -3247,6 +3370,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     if (cur.trim()) chunks.push(cur.trim());
+    return chunks;
+  }
+
+  function parseBoxShadowLayers(raw, fallbackColorCss) {
+    if (!raw || raw === "none") return [];
+    const chunks = splitCssLayers(raw);
 
     const layers = [];
     for (const chunk of chunks) {

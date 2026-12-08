@@ -2021,6 +2021,45 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(warnings.map(v => v.target.selector).sort()).toEqual(["#partially-covered", "#translucent", "#transparent"]);
   });
 
+  test("AI_SLOP_PATTERN compares gradient colors where heading text is visible", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      h1 { font:32px/44px sans-serif; background-clip:text; color:transparent }
+    </style><main>
+      <h1 id="outside" style="background-image:linear-gradient(90deg,red 90%,blue 90%)">Short title</h1>
+      <h1 id="space-only" style="white-space:pre;background-image:linear-gradient(90deg,red 20%,blue 20%)">Short${" ".repeat(140)}</h1>
+      <h1 id="inside" style="background-image:linear-gradient(90deg,red 10%,blue 10%)">This title visibly crosses the gradient color stop</h1>
+      <h1 id="clipped" style="height:44px;overflow:hidden;background-image:linear-gradient(red 100%,blue 100%)">Visible line<span style="display:block">Clipped line</span></h1>
+      <h1 id="legacy" style="display:inline-block;background-image:-webkit-gradient(linear,left top,right top,from(#ff8a00),to(#da1b60))">Ship faster with less</h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=heading-gradient-positions`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#inside", "#legacy",
+    ]);
+  });
+
+  test("AI_SLOP_PATTERN requires a painted outer shadow for an otherwise unpainted card", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      article { width:260px; min-height:64px; padding:12px; border-radius:24px; margin:12px }
+    </style><main>
+      <article id="transparent-shadow" style="box-shadow:0 0 6px 4px transparent">No surface</article>
+      <article id="zero-shadow" style="box-shadow:0 0 0 black">No area</article>
+      <article id="white-shadow" style="box-shadow:0 4px 8px white">Paper on paper</article>
+      <article id="outer-shadow" style="box-shadow:0 1px 8px #64748b,inset 0 0 2px #111">Visible outer shadow</article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=card-shadow-paint`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector)).toEqual(["#outer-shadow"]);
+  });
+
   test("AI_SLOP_PATTERN counts painted badges once and reports visible card radii across the page", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin: 24px; background: white; color: black }
