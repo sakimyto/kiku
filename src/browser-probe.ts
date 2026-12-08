@@ -985,6 +985,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   let clickThroughCovers = [];
   let backdropLayers = [];
+  let glyphPaintLayers = [];
   let pseudoBackdropCache = new WeakMap();
 
   function pseudoBackdropLayers(el, hostStyle) {
@@ -1090,6 +1091,29 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return el.matches("img, svg, canvas, video, iframe, object, embed");
   }
 
+  function directTextFragments(nodes) {
+    const range = document.createRange();
+    return nodes.flatMap(node => {
+      range.selectNodeContents(node);
+      return Array.from(range.getClientRects());
+    });
+  }
+
+  function directGlyphPaintAreas(el, st) {
+    const nodes = directTextNodes(el);
+    if (!nodes.length) return [];
+    const color = parseRgba(st.webkitTextFillColor || st.color);
+    if (color?.a === 0) return [];
+    const overhang = (parseFloat(st.fontSize) || 0) / 4;
+    const rect = el.getBoundingClientRect();
+    const horizontal = st.writingMode === "horizontal-tb";
+    const x = horizontal ? overhang * (el.offsetWidth ? Math.max(1, rect.width / el.offsetWidth) : 1) : 0;
+    const y = horizontal ? 0 : overhang * (el.offsetHeight ? Math.max(1, rect.height / el.offsetHeight) : 1);
+    return directTextFragments(nodes).map(box => ({
+      left: box.left - x, top: box.top - y, right: box.right + x, bottom: box.bottom + y,
+    }));
+  }
+
   function directTextEffectAreas(el, st, rect) {
     if (!hasTextPaintEffects(st)) return [];
     const nodes = directTextNodes(el);
@@ -1111,31 +1135,32 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const inlineY = horizontal ? 0 : fontSize * scaleY;
     const strokes = stroke ? [{ spread: 0, offsetX: 0, offsetY: 0, blur: 0 }] : [];
     const effects = [...strokes, ...shadows].map(layer => ({ ...layer, spread: stroke * 2 + 1 }));
-    const range = document.createRange();
-    return nodes.flatMap(node => {
-      range.selectNodeContents(node);
-      return Array.from(range.getClientRects()).flatMap(box => {
-        const inkBox = {
-          left: box.left - inlineX, top: box.top - inlineY,
-          right: box.right + inlineX, bottom: box.bottom + inlineY,
-        };
-        return effects.map(layer => outsetLayerBounds(layer, inkBox, scaleX, scaleY)).filter(Boolean);
-      });
+    return directTextFragments(nodes).flatMap(box => {
+      const inkBox = {
+        left: box.left - inlineX, top: box.top - inlineY,
+        right: box.right + inlineX, bottom: box.bottom + inlineY,
+      };
+      return effects.map(layer => outsetLayerBounds(layer, inkBox, scaleX, scaleY)).filter(Boolean);
     });
   }
 
-  function textEffectMayPaintArea(el, bounds, area) {
-    return (bounds ?? [area]).some(box => clipRectToVisibleViewport(el, {
+  function textPaintMayReach(el, bounds, area) {
+    return (bounds ?? [area]).some(box => rectIntersectionArea(box, area) > 0 && clipRectToVisibleViewport(el, {
       left: Math.max(area.left, box.left), top: Math.max(area.top, box.top),
       right: Math.min(area.right, box.right), bottom: Math.min(area.bottom, box.bottom),
     }, { includeSelf: true, clipPaddingBox: true, minimumSize: 0.001 }));
   }
 
-  function collectBackdropLayers(elements) {
+  function collectBackdropLayers(elements, collectGlyphPaint) {
     const layers = [];
+    const glyphs = [];
     for (const el of elements) {
       const st = getComputedStyle(el);
       if (st.visibility !== "visible" || st.display === "none") continue;
+      if (collectGlyphPaint) {
+        const bounds = directGlyphPaintAreas(el, st);
+        if (bounds.length && effectiveComposedOpacity(el) > 0) glyphs.push({ el, bounds });
+      }
       const outsets = (parseBoxShadowLayers(st.boxShadow, st.color) || []).filter(layer => !layer.inset && layer.color.a > 0);
       const outline = outlinePaintLayer(st);
       if (outline) outsets.push(outline);
@@ -1151,7 +1176,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         layers.push({ el, rect, outsets, hasPseudoPaint, textEffectAreas });
       }
     }
-    return layers;
+    return { layers, glyphs };
   }
 
   function collectClickThroughCovers(elements) {
@@ -1417,14 +1442,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const backdrop = surfaceBackdrop(el, rect, false);
     const nearby = backdrop ? backdropLayers.filter(layer =>
       (layer.el !== el && layer.outsets.length && outsetMayPaintArea(layer.el, layer.rect, layer.outsets, rect)) ||
-      textEffectMayPaintArea(layer.el, layer.textEffectAreas, rect),
+      textPaintMayReach(layer.el, layer.textEffectAreas, rect),
     ) : [];
+    const glyphs = backdrop ? glyphPaintLayers.filter(layer => textPaintMayReach(layer.el, layer.bounds, rect)) : [];
     return {
       backdrop, opacity: effectiveComposedOpacity(el),
       hasClearBackdrop: (x, y) => {
         const sample = { left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02 };
         return !nearby.some(layer => (layer.el !== el && layer.outsets.length && outsetMayPaintArea(layer.el, layer.rect, layer.outsets, sample)) ||
-          textEffectMayPaintArea(layer.el, layer.textEffectAreas, sample));
+          textPaintMayReach(layer.el, layer.textEffectAreas, sample)) &&
+          !glyphs.some(layer => textPaintMayReach(layer.el, layer.bounds, sample));
       },
     };
   }
@@ -1667,7 +1694,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function shadowSampleTransmission(el, rect, st, x, y) {
     const sample = { left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02 };
-    if (backdropLayers.some(layer => textEffectMayPaintArea(layer.el, layer.textEffectAreas, sample))) return 0;
+    if (backdropLayers.some(layer => textPaintMayReach(layer.el, layer.textEffectAreas, sample)) ||
+        glyphPaintLayers.some(layer => textPaintMayReach(layer.el, layer.bounds, sample))) return 0;
     const hit = deepElementFromPoint(x, y);
     if (!hit || hasClickThroughCover(el, hit, x, y, true)) return 0;
     const exterior = exteriorCoverTransmission(el, rect, x, y);
@@ -2112,6 +2140,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const original = { left: window.scrollX, top: window.scrollY, behavior: "instant" };
     const originalCovers = clickThroughCovers;
     const originalBackdropLayers = backdropLayers;
+    const originalGlyphPaintLayers = glyphPaintLayers;
     const originalPseudoBackdrops = pseudoBackdropCache;
     const deadline = performance.now() + 120;
     cards.sort((a, b) => a.top - b.top);
@@ -2130,6 +2159,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 directTextEffectAreas(layer.el, getComputedStyle(layer.el), rect);
               return { ...layer, rect, textEffectAreas };
             });
+            glyphPaintLayers = originalGlyphPaintLayers.map(({ el }) => ({ el, bounds: directGlyphPaintAreas(el, getComputedStyle(el)) }));
             pseudoBackdropCache = new WeakMap();
             rect = el.getBoundingClientRect();
           }
@@ -2141,6 +2171,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (window.scrollX !== original.left || window.scrollY !== original.top) window.scrollTo(original);
       clickThroughCovers = originalCovers;
       backdropLayers = originalBackdropLayers;
+      glyphPaintLayers = originalGlyphPaintLayers;
       pseudoBackdropCache = originalPseudoBackdrops;
     }
   }
@@ -2235,7 +2266,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     const sample = { left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02 };
     for (const { el, rect, textEffectAreas } of backdropLayers) {
-      if (el !== owner && textEffectMayPaintArea(el, textEffectAreas, sample)) return undefined;
+      if (el !== owner && textPaintMayReach(el, textEffectAreas, sample)) return undefined;
       if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom || composedContains(el, hit)) continue;
       const style = getComputedStyle(el);
       if (style.pointerEvents !== "none" ||
@@ -2635,6 +2666,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function scanGeometry(opts) {
     clickThroughCovers = [];
     backdropLayers = [];
+    glyphPaintLayers = [];
     pseudoBackdropCache = new WeakMap();
     const root = opts?.rootSelector ? queryComposedSelector(opts.rootSelector) : document.body;
     if (!root) {
@@ -2717,7 +2749,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         (aesthetics.disallowSplitColorHeading || aesthetics.disallowCenteredHero ||
           typeof aesthetics.maxCardBorderRadiusPx === "number" || typeof aesthetics.maxBadgesPerViewport === "number")) {
       clickThroughCovers = collectClickThroughCovers(allEls);
-      backdropLayers = collectBackdropLayers(allEls);
+      const { layers, glyphs } = collectBackdropLayers(allEls,
+        typeof aesthetics.maxCardBorderRadiusPx === "number" || typeof aesthetics.maxBadgesPerViewport === "number");
+      backdropLayers = layers;
+      glyphPaintLayers = glyphs;
     }
     const textBoxes = [];
     const interactiveSelectors = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="switch"]';
