@@ -2147,6 +2147,42 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector)).toEqual(["#outer-shadow"]);
   });
 
+  test("AI_SLOP_PATTERN uses only uncovered shadow paint at the measured corner", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:24px }
+      .card { position:relative; box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; box-shadow:0 0 0 4px black }
+      .cover,.pseudo::after { content:""; position:absolute; inset:-8px; background:white }
+      .inside::after { inset:0 }
+      .click-through::after { pointer-events:none }
+      .one-corner::after { inset:-8px auto auto -8px; width:90px; height:50px }
+      .large-left { border-radius:24px 4px 4px 4px }
+      .large-right { border-radius:4px 24px 4px 4px }
+      .translucent::after { opacity:.5 }
+      .nearly-opaque::after { opacity:.99 }
+    </style><main>
+      <article id="covered-shadow" class="card pseudo">Covered card and shadow</article>
+      <article id="click-through-shadow" class="card pseudo click-through">Covered by pointerless paint</article>
+      <article id="descendant-cover" class="card">Covered by a descendant<span class="cover"></span></article>
+      <article id="outside-only" class="card pseudo inside">Only the shadow stays visible</article>
+      <article id="covered-large-corner" class="card pseudo one-corner large-left">Only small corners remain</article>
+      <article id="exposed-large-corner" class="card pseudo one-corner large-right">Large corner remains visible</article>
+      <article id="under-translucent-cover" class="card pseudo translucent">Shadow seen through cover</article>
+      <article id="under-nearly-opaque-cover" class="card pseudo nearly-opaque">Shadow lost under the cover</article>
+      <article id="under-faded-descendant-cover" class="card">Shadow lost under a descendant<span class="cover" style="opacity:.99"></span></article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=shadow-corner-visibility`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.target.selector, v.measured.radiusPx]).sort()).toEqual([
+      ["#exposed-large-corner", 24], ["#outside-only", 24], ["#under-translucent-cover", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN requires outer shadow paint to survive ancestor clipping", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
