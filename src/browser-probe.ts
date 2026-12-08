@@ -2147,7 +2147,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return composite(fill, { ...ink, a: color.a });
   }
 
-  function gradientInksAtRun(layer, owner, boxes, fill, coverAt) {
+  function gradientInksAtRun(layer, owner, fragments, fill) {
     const { el, style } = layer;
     if (splitCssLayers(style.backgroundImage).length !== 1) return [];
     const firstLayer = value => splitCssLayers(value)[0];
@@ -2169,7 +2169,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const dy = -Math.cos(radians);
     const length = Math.abs(dx) * el.clientWidth + Math.abs(dy) * el.clientHeight;
     if (!(length > 0 && scaleX > 0 && scaleY > 0)) return [];
-    return boxes.map(box => {
+    return fragments.map(({ box, cover }) => {
       const inks = [];
       const insetPaint = textClippedInsetPaint(layer, box);
       if (!insetPaint) return { box, inks };
@@ -2187,14 +2187,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const bound = fn => textClippedInk(fill, {
         ...Object.fromEntries(inkChannels.map(k => [k, fn(...colors.map(color => color[k]))])), a: 1,
       }, insetPaint);
-      const cover = coverAt(box.x + box.width / 2, box.y + box.height / 2);
-      if (cover === undefined) return { box, inks };
-      for (const fx of [0.15, 0.5, 0.85]) {
-        for (const fy of [0.25, 0.75]) {
-          const at = coverAt(box.x + box.width * fx, box.y + box.height * fy);
-          if (at !== cover && (!at || !cover || at.a !== cover.a || rgbDiff(at, cover) > 0)) return { box, inks };
-        }
-      }
       // Bound the entire fragment instead of using individual colors that could lie in a glyph gap.
       inks.push({ color: bound(Math.min), high: bound(Math.max), cover });
       return { box, inks };
@@ -2203,6 +2195,80 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function rectFromTextBox({ x, y, width, height }) {
     return { left: x, top: y, right: x + width, bottom: y + height };
+  }
+
+  function consistentGlyphCover(boxes, coverAt) {
+    let cover;
+    for (const box of boxes) {
+      for (const fx of [0.15, 0.5, 0.85]) {
+        for (const fy of [0.25, 0.5, 0.75]) {
+          const at = coverAt(box.x + box.width * fx, box.y + box.height * fy);
+          if (at === undefined) return undefined;
+          if (cover === undefined) cover = at;
+          else if (at !== cover && (!at || !cover || at.a !== cover.a || rgbDiff(at, cover) > 0)) return undefined;
+        }
+      }
+    }
+    return cover;
+  }
+
+  function headingGlyphFragments(node, owner, style, range, graphemes, gradient, coverAt) {
+    const tracking = Math.max(0, parseFloat(style.letterSpacing) || 0);
+    const horizontal = style.writingMode === "horizontal-tb";
+    const start = horizontal ? "left" : "top";
+    const end = horizontal ? "right" : "bottom";
+    let spacing = tracking;
+    if (spacing) {
+      for (let el = owner; el; el = composedParentOf(el)) {
+        if (!keepsCornerOrientation(el === owner ? style : getComputedStyle(el))) return [];
+      }
+      const rect = owner.getBoundingClientRect();
+      const size = horizontal ? owner.offsetWidth : owner.offsetHeight;
+      if (size) spacing *= (rect[end] - rect[start]) / size;
+    }
+    const fragments = [];
+    for (const { segment, index } of graphemes.segment(node.nodeValue)) {
+      if (!/[\\p{L}\\p{N}]/u.test(segment)) continue;
+      range.setStart(node, index);
+      range.setEnd(node, index + segment.length);
+      const rects = Array.from(range.getClientRects(), rectFromTextBox);
+      let caretStart;
+      let caretEnd;
+      if (spacing && horizontal && style.direction === "ltr") {
+        range.collapse(true);
+        caretStart = range.getBoundingClientRect().left;
+        range.setStart(node, index + segment.length);
+        range.collapse(true);
+        caretEnd = range.getBoundingClientRect().left;
+      }
+      for (const rect of rects) {
+        const footprints = [rect];
+        if (spacing) {
+          if (rect[end] - rect[start] - spacing < 1) continue;
+          footprints[0] = { ...rect, [end]: rect[end] - spacing };
+          // Bidi and vertical runs are not guaranteed to put tracking on the same edge.
+          if (!(Math.abs(caretStart - rect.left) <= 1.5 && Math.abs(caretEnd - rect.right) <= 1.5)) {
+            footprints.push({ ...rect, [start]: rect[start] + spacing });
+          }
+        }
+        const visible = footprints.map(footprint => {
+          const box = clipRectToVisibleViewport(owner, footprint, { includeSelf: true, minimumSize: 1 });
+          if (!box) return null;
+          if (gradient) {
+            return box.width >= footprint.right - footprint.left - 0.01 &&
+              box.height >= footprint.bottom - footprint.top - 0.01 ? box : null;
+          }
+          if (boxContainsPoint(box, (footprint.left + footprint.right) / 2, (footprint.top + footprint.bottom) / 2)) return box;
+          return null;
+        });
+        if (visible.includes(null)) continue;
+        const cover = consistentGlyphCover(visible, coverAt);
+        if (cover === undefined) continue;
+        const box = visible.length === 1 ? visible[0] : clipRectToVisibleViewport(owner, rect, { includeSelf: true });
+        if (box) fragments.push({ box, cover });
+      }
+    }
+    return fragments;
   }
 
   function paintedHeadingRuns(heading) {
@@ -2258,48 +2324,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       if (ignored || opacity <= 0.05) continue;
 
-      range.selectNodeContents(node);
+      if (!textBackground && fill.a * opacity <= 0.05) continue;
       const coverAt = (x, y) => headingInkCover(heading, boxOwner, x, y);
-      const visibleBoxes = () => Array.from(range.getClientRects()).flatMap(rect => {
-        const box = clipRectToVisibleViewport(owner, rect, { includeSelf: true });
-        if (!box) return [];
-        const covers = [];
-        for (const [x, y] of paintSamplePoints(box)) {
-          const cover = coverAt(x, y);
-          if (cover === null) {
-            covers.push(null);
-            break;
-          }
-          if (cover && !covers.some(prev => prev.a === cover.a && rgbDiff(prev, cover) === 0)) covers.push(cover);
-        }
-        return covers.length ? [{ box, covers }] : [];
-      });
-      const boxes = visibleBoxes();
-      if (!boxes.length) continue;
+      if (typeof Intl.Segmenter !== "function") return [];
+      graphemes ||= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      const gradient = Boolean(textBackground && textBackground.style.backgroundImage !== "none");
+      const fragments = headingGlyphFragments(node, owner, style, range, graphemes, gradient, coverAt);
+      if (!fragments.length) continue;
       if (unresolvedPaint) return [];
 
       let samples;
-      if (textBackground && textBackground.style.backgroundImage !== "none") {
-        if (typeof Intl.Segmenter !== "function") return [];
-        graphemes ||= new Intl.Segmenter(undefined, { granularity: "grapheme" });
-        const glyphBoxes = [];
-        for (const { segment, index } of graphemes.segment(node.nodeValue)) {
-          if (!/[\\p{L}\\p{N}]/u.test(segment)) continue;
-          range.setStart(node, index);
-          range.setEnd(node, index + segment.length);
-          for (const rect of range.getClientRects()) {
-            const box = clipRectToVisibleViewport(owner, rect, { includeSelf: true });
-            if (box && box.width >= rect.width - 0.01 && box.height >= rect.height - 0.01) glyphBoxes.push(box);
-          }
-        }
-        samples = gradientInksAtRun(textBackground, boxOwner, glyphBoxes, fill, coverAt);
+      if (gradient) {
+        samples = gradientInksAtRun(textBackground, boxOwner, fragments, fill);
         if (!samples.some(sample => sample.inks.length)) return [];
       } else {
-        samples = boxes.flatMap(({ box, covers }) => {
+        samples = fragments.flatMap(({ box, cover }) => {
           const insetPaint = textBackground ? textClippedInsetPaint(textBackground, box) : [];
           if (!insetPaint) return [];
           const color = textBackground?.color ? textClippedInk(fill, textBackground.color, insetPaint) : fill;
-          return [{ box, inks: covers.map(cover => ({ color, cover })) }];
+          return [{ box, inks: [{ color, cover }] }];
         });
       }
       for (const { box, inks: colors } of samples) {

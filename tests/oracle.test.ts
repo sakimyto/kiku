@@ -2152,7 +2152,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
   });
 
   test("AI_SLOP_PATTERN requires consistent coverage at the heading glyphs, not just in spacing", async () => {
-    const pair = (kind: string) => `<span class="ink red ${kind}">I<i></i></span><span class="ink blue ${kind}">I<i></i></span>`;
+    const pair = (kind: string, glyph = "I") =>
+      `<span class="ink red ${kind}">${glyph}<i></i><i class="far"></i></span><span class="ink blue ${kind}">${glyph}<i></i><i class="far"></i></span>`;
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
       h1 { width:max-content; margin:0; font:50px/60px monospace }
@@ -2163,6 +2164,9 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .tight i { left:2px; width:24px; pointer-events:none }
       .gap i { left:48px; width:32px }
       .faint i { width:50px; opacity:.3 }
+      .far { display:none }
+      .both i { width:40px }
+      .both .far { display:block; right:0; left:auto }
       .gradient { color:transparent; background-clip:text; background-image:linear-gradient(90deg,red 50%,blue 50%) }
       header h1 { width:auto; text-align:center }
     </style><main>
@@ -2171,6 +2175,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       <h1 id="gap-covered">${pair("gap")}</h1>
       <h1 id="through-faint-cover">${pair("faint")}</h1>
       <h1 id="tracked-visible">${pair("")}</h1>
+      <h1 id="rtl-covered" dir="rtl">${pair("both", "א")}</h1>
+      <h1 id="rtl-gap-covered" dir="rtl">${pair("gap", "א")}</h1>
       <h1 id="gradient-covered" class="gradient"><span class="ink full">I<i></i></span><span class="ink full">I<i></i></span></h1>
       <header id="hidden-hero"><h1>${pair("full")}</h1></header>
     </main>`;
@@ -2184,6 +2190,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       [v.measured.pattern, v.target.selector],
     ).sort()).toEqual([
       ["split-color-heading", "#gap-covered"],
+      ["split-color-heading", "#rtl-gap-covered"],
       ["split-color-heading", "#through-faint-cover"],
       ["split-color-heading", "#tracked-visible"],
     ]);
