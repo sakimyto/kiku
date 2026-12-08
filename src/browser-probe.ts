@@ -949,8 +949,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const bodySizes = [];
     const primaryCtas = [];
     const viewportBadges = [];
-    let reportedCenteredHero = false;
-    let reportedOversizedRadius = false;
 
     for (const el of allEls) {
       if (hasAncestor(el, "[data-kiku-ignore]")) {
@@ -1138,12 +1136,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
         if (
           !contrastOnly &&
-          !reportedOversizedRadius &&
           typeof aesthetics.maxCardBorderRadiusPx === "number" &&
           isDistinctCardBox(el) &&
           (el.tagName === "ARTICLE" || el.tagName === "SECTION" || el.tagName === "DIV" || el.tagName === "ASIDE") &&
           rect.width >= 120 &&
           rect.height >= 60 &&
+          isComposedVisible(el) &&
           clipRectToVisibleViewport(el, rect) !== null &&
           !hasAncestor(el, "table, pre, code, dialog, [popover]")
         ) {
@@ -1190,7 +1188,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               parseCornerPx(st.borderBottomLeftRadius),
             );
             if (radiusPx > aesthetics.maxCardBorderRadiusPx && radiusPx < minDim * 0.45) {
-              reportedOversizedRadius = true;
               findings.push({
                 code: "AI_SLOP_PATTERN",
                 severity: "warn",
@@ -1215,13 +1212,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           !contrastOnly &&
           el.tagName !== "OUTPUT" &&
           el.matches('.k-badge, [data-kiku-role="badge"], .badge') &&
+          isComposedVisible(el) &&
           clipRectToVisibleViewport(el, rect) !== null &&
           !hasAncestor(el, 'table, pre, code, dialog, [popover], output, [role="log"], [role="status"], [aria-live]')
         ) {
           viewportBadges.push(el);
         }
 
-        if (!contrastOnly && el.tagName === "H1" && (el.textContent || "").trim().length > 0) {
+        if (!contrastOnly && el.tagName === "H1" && (el.textContent || "").trim().length > 0 && isComposedVisible(el)) {
           if (aesthetics.disallowSplitColorHeading) {
             let splitColor = false;
             const renderedRunColors = [];
@@ -1230,7 +1228,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             while (tNode && !splitColor) {
               if ((tNode.nodeValue || "").trim().length > 0) {
                 const owner = tNode.parentElement;
-                if (owner && isVisible(owner) && !owner.closest('[aria-hidden="true"], [data-kiku-ignore]')) {
+                if (
+                  owner &&
+                  isVisible(owner) &&
+                  isComposedVisible(owner) &&
+                  !owner.closest('[aria-hidden="true"], [data-kiku-ignore]')
+                ) {
                   const oSt = owner === el ? st : getComputedStyle(owner);
                   let srClipped = false;
                   let runGrad = false;
@@ -1290,7 +1293,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
           if (
             aesthetics.disallowCenteredHero &&
-            !reportedCenteredHero &&
             clipRectToVisibleViewport(el, rect) !== null
           ) {
             const heroBox = el.closest("header") || el.parentElement;
@@ -1320,7 +1322,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             }
             const isCentered = st.textAlign === "center" || boxCenteredInHero;
             if (isCentered) {
-              reportedCenteredHero = true;
               findings.push({
                 code: "AI_SLOP_PATTERN",
                 severity: "warn",

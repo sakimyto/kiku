@@ -1952,22 +1952,23 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     });
     expect(defaultReport.violations.filter((v) => v.code === "AI_SLOP_PATTERN")).toEqual([]);
 
-    // Contract with anti-slop aesthetics catches all 4 patterns
+    // Contract with anti-slop aesthetics catches all 4 patterns and reports both independent puffy cards
     const slopReport = await engine.verify({
       url: `${baseUrl}/dynamic?case=ai-slop-enforced`,
       viewports: ["1280x800"],
       aesthetics: slopAesthetics,
     });
-    const slopPatterns = slopReport.violations
-      .filter((v) => v.code === "AI_SLOP_PATTERN")
-      .map((v) => v.measured["pattern"])
-      .sort();
+    const slopViolations = slopReport.violations.filter((v) => v.code === "AI_SLOP_PATTERN");
+    const slopPatterns = [...new Set(slopViolations.map((v) => v.measured["pattern"]))].sort();
     expect(slopPatterns).toEqual([
       "centered-hero-cliche",
       "excessive-badge-clutter",
       "oversized-card-radius",
       "split-color-heading",
     ]);
+    const radiusViolations = slopViolations.filter((v) => v.measured["pattern"] === "oversized-card-radius");
+    expect(radiusViolations).toHaveLength(2);
+    expect(new Set(radiusViolations.map((v) => v.target.selector)).size).toBe(2);
 
     // 2. Clean architectural editorial layout (flush-left masthead, single-color H1, 2px sharp compartments,
     //    plus semantic badges inside <table> and <output aria-live="polite">): 0 false positives
@@ -2072,7 +2073,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     </style></head><body>
       <main>
         <header>
-          <h1><span class="brand">Entire heading in one rendered ink</span><span class="sr-only"> — hidden context</span></h1>
+          <h1><span class="brand">Entire heading in one rendered ink</span><span class="sr-only"> — hidden context</span><span style="opacity:0"><em style="color:#dc2626">Hidden alternative</em></span></h1>
         </header>
         <div class="badge-strip">
           <span class="badge">Visible 1</span>
@@ -2080,6 +2081,10 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
           <span class="badge">Clipped 3</span>
           <span class="badge">Clipped 4</span>
           <span class="badge">Clipped 5</span>
+        </div>
+        <div style="opacity:0">
+          <article style="padding:20px;border:1px solid #18201d;border-radius:24px;min-height:90px;">Hidden puffy card</article>
+          <span class="badge">Hidden B1</span><span class="badge">Hidden B2</span>
         </div>
       </main>
     </body></html>`;
