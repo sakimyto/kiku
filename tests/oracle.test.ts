@@ -3053,6 +3053,47 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN accounts for paint from pseudo-elements on unrelated boxes", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,256px); gap:12px }
+      .slot { position:relative; box-sizing:border-box; padding:8px; background:#f77 }
+      .host { position:absolute; inset:0; z-index:0 }
+      .host::before { content:""; position:absolute; inset:0; background:white }
+      .card,.badge { position:relative; z-index:1; box-sizing:border-box; padding:12px; background:white }
+      .card { width:240px; height:80px; border-radius:24px }
+      .badge { display:inline-block }
+      .matching::before { background:#f77 }
+      .away::before { width:4px }
+      .hidden::before { opacity:0 }
+      .outside-host { inset:0 auto auto 0; width:1px; height:1px }
+      .outside-host::before { inset:8px auto auto 8px; width:240px; height:80px }
+      .front { z-index:2; pointer-events:none }
+    </style><main>
+      <div class="slot"><i class="host"></i><article id="white-on-generated" class="card">White on white</article></div>
+      <div class="slot"><i class="host" style="pointer-events:none"></i><article id="click-through-generated" class="card">White on white</article></div>
+      <div class="slot"><i class="host outside-host"></i><article id="beyond-host" class="card">White beyond the generating box</article></div>
+      <div class="slot"><i class="host matching"></i><article id="matching-behind" class="card">White on pink</article></div>
+      <div class="slot"><i class="host away"></i><article id="generated-away" class="card">White on pink</article></div>
+      <div class="slot"><i class="host hidden"></i><article id="generated-hidden" class="card">White on pink</article></div>
+      <div class="slot"><i class="host matching front"></i><article id="matching-in-front" class="card">Pink cover</article></div>
+      <div class="slot"><i class="host"></i><span id="badge-on-generated" class="badge">White on white</span></div>
+      <div class="slot"><span id="plain-badge" class="badge">White on pink</span></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=unrelated-generated-backdrop`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6, maxBadgesPerViewport: 0 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#plain-badge", 1],
+      ["oversized-card-radius", "#generated-away", 24], ["oversized-card-radius", "#generated-hidden", 24],
+      ["oversized-card-radius", "#matching-behind", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN accounts for positioned ancestor pseudo-element backdrops", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
