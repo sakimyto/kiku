@@ -2714,6 +2714,41 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .toEqual(["#clipped-shadow", "#distant-shadow", "#inside-caster", "#transparent-caster"]);
   });
 
+  test("AI_SLOP_PATTERN checks ancestor outset shadows where descendants extend outside", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:#f66; color:black }
+      main { display:grid; grid-template-columns:repeat(3,288px); gap:20px }
+      .slot { position:relative; isolation:isolate; overflow:hidden; height:120px; padding:12px }
+      .caster { position:relative; width:8px; height:8px; box-shadow:0 0 0 500px white }
+      .card,.badge { position:absolute; top:12px; left:16px; box-sizing:border-box; padding:12px; background:white }
+      .card { width:240px; height:80px; border-radius:24px }
+      .badge { width:160px; height:44px; border-radius:20px }
+      .inside .caster { width:264px; height:104px }
+      .partial .caster { width:120px; height:104px }
+      .clear .caster { box-shadow:0 0 0 500px transparent }
+      .away .caster { box-shadow:0 -100px 0 10px white }
+    </style><main>
+      <div class="slot"><div class="caster"><article class="card" id="paper-on-ancestor-shadow">White on white shadow</article></div></div>
+      <div class="slot inside"><div class="caster"><article class="card" id="paper-inside-knockout">White on red inside the caster</article></div></div>
+      <div class="slot partial"><div class="caster"><article class="card" id="paper-partly-in-knockout">The left corners remain visible</article></div></div>
+      <div class="slot clear"><div class="caster"><article class="card" id="paper-on-transparent-shadow">White on red</article></div></div>
+      <div class="slot away"><div class="caster"><article class="card" id="paper-away-from-shadow">White on red outside the shadow</article></div></div>
+      <div class="slot"><div class="caster"><span class="badge" id="badge-on-ancestor-shadow">White on white</span></div></div>
+      <div class="slot inside"><div class="caster"><span class="badge" id="badge-inside-knockout">White on red</span></div></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ancestor-outset-backdrop`, viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6, maxBadgesPerViewport: 0 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#badge-inside-knockout", 1],
+      ["oversized-card-radius", "#paper-away-from-shadow", 24], ["oversized-card-radius", "#paper-inside-knockout", 24],
+      ["oversized-card-radius", "#paper-on-transparent-shadow", 24], ["oversized-card-radius", "#paper-partly-in-knockout", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN checks sibling paint before using an ancestor backdrop", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
