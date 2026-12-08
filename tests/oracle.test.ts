@@ -2264,6 +2264,43 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN checks inset paint from other elements before accepting a surface", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,264px); gap:24px }
+      .card,.badge { position:relative; box-sizing:border-box; padding:12px; background:#f66 }
+      .card { width:240px; height:80px; border-radius:24px }
+      .badge { display:inline-block; width:148px; height:40px; border-radius:16px }
+      .cover,.generated::after { content:""; position:absolute; inset:0; box-shadow:inset 0 0 0 100px white }
+      .thin .cover { box-shadow:inset 0 0 0 2px white }
+      .slot { position:relative; isolation:isolate; padding:12px; background:#f66 }
+      .slot .card { z-index:1; background:white }
+    </style><div>
+      <span class="badge" id="hidden-inset-badge">Hidden<span class="cover"></span></span>
+      <span class="badge thin" id="exposed-inset-badge">Visible<span class="cover"></span></span>
+    </div><main>
+      <article class="card" id="inset-child">Covered<span class="cover"></span></article>
+      <article class="card" id="pointerless-inset-child">Covered<span class="cover" style="pointer-events:none"></span></article>
+      <article class="card generated" id="inset-pseudo">Covered by generated paint</article>
+      <article class="card thin" id="thin-inset-child">Visible corner<span class="cover"></span></article>
+      <article class="card" id="clear-inset-child">Visible corner<span class="cover" style="box-shadow:inset 0 0 0 100px transparent"></span></article>
+      <article class="card" id="negative-inset-child">Visible corner<span class="cover" style="box-shadow:inset 0 0 0 -12px white"></span></article>
+      <div class="slot"><span class="cover"></span><article class="card" id="paper-on-inset-sibling">White on sibling inset</article></div>
+      <div class="slot thin"><span class="cover"></span><article class="card" id="paper-beside-inset-sibling">White on clear red center</article></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=foreign-inset-shadows`, viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6, maxBadgesPerViewport: 0 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#exposed-inset-badge", 1],
+      ["oversized-card-radius", "#clear-inset-child", 24], ["oversized-card-radius", "#negative-inset-child", 24],
+      ["oversized-card-radius", "#paper-beside-inset-sibling", 24], ["oversized-card-radius", "#thin-inset-child", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN checks the composite paint of overlapping shadow layers", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
