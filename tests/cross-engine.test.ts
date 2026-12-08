@@ -110,13 +110,14 @@ for (const browser of engines) {
 test("macOS WebKit recovers an overlay click when only mousedown was delivered", async () => {
   if (process.platform !== "darwin" || !existsSync(playwright.webkit.executablePath())) return;
   const engine = new KikuOracleEngine({ browser: "webkit" });
+  const deliveredClickDetail = 17;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: req => {
       const phase = new URL(req.url).pathname;
       const html = phase === "/opens-on-press" ? inputTriggerBrokenModalMarkup.replace("onclick=", "onmousedown=") :
-        inputTriggerBrokenModalMarkup.replace('onclick="', 'onclick="if (!event.isTrusted) return; ');
+        inputTriggerBrokenModalMarkup.replace('onclick="', `onclick="if (event.detail !== ${deliveredClickDetail}) return; `);
       return new Response(html, { headers: { "Content-Type": "text/html" } });
     },
   });
@@ -142,7 +143,8 @@ test("macOS WebKit recovers an overlay click when only mousedown was delivered",
               if (count === 1 || phase === "/never-arrives") {
                 return target.dispatchEvent("mousedown", { bubbles: true, button: 0 });
               }
-              return click(options);
+              // Deliver the retry explicitly here. The smoke test above exercises the native input path.
+              return target.dispatchEvent("click", { bubbles: true, composed: true, button: 0, detail: deliveredClickDetail });
             };
             return target;
           };
@@ -153,7 +155,10 @@ test("macOS WebKit recovers an overlay click when only mousedown was delivered",
     };
     const verify = (path: string) => engine.verify({ url: new URL(path, server.url).href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
     const recovered = await verify("/recovers");
-    expect(recovered.partial).toBe(false);
+    expect(recovered.partial, JSON.stringify({
+      reasons: recovered.partialReasons, attempts: attempts.get("/recovers"),
+      violations: recovered.violations.map(v => v.code),
+    })).toBe(false);
     expect(recovered.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
     expect(attempts.get("/recovers")).toBeGreaterThanOrEqual(2);
     const unresolved = await verify("/never-arrives");
