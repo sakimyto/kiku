@@ -865,7 +865,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return alpha * Number(pseudo.opacity);
   }
 
-  function paintMayCoverSample(hit, owner, x, y, coverMode) {
+  function paintMayCoverSample(hit, owner, x, y) {
     let covered = false;
     for (let current = hit; current; current = composedParentOf(current)) {
       const style = getComputedStyle(current);
@@ -873,7 +873,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         covered = true;
       }
       if (current === owner) return covered;
-      const coverClip = coverMode === "all" && backgroundCoverClip(style);
+      const coverClip = backgroundCoverClip(style) || (isIntrinsicPainter(current) ? "border-box" : null);
       if (style.visibility === "visible" && coverClip && descendantBackgroundContainsPoint(current, style, coverClip, x, y)) {
         covered = true;
       }
@@ -940,7 +940,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (const el of elements) {
       const st = getComputedStyle(el);
       if (st.pointerEvents !== "none" || st.visibility !== "visible") continue;
-      const clip = backgroundCoverClip(st);
+      const clip = backgroundCoverClip(st) || (isIntrinsicPainter(el) ? "border-box" : null);
       if (!clip || effectiveComposedOpacity(el) < 0.999) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < window.innerWidth) {
@@ -992,10 +992,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
   }
 
-  function hasClickThroughCover(owner, hit, x, y, coverMode, descendantsOnly = false) {
+  function hasClickThroughCover(owner, hit, x, y, descendantsOnly = false) {
     return clickThroughCovers.some(({ el, clip, rect }) => {
       if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
-          composedContains(el, owner) || (coverMode !== "all" && composedContains(owner, el)) ||
+          composedContains(el, owner) ||
           (descendantsOnly && !composedContains(owner, el)) ||
           !descendantBackgroundContainsPoint(el, getComputedStyle(el), clip, x, y)) return false;
       const order = nativePaintOrder(el, owner, hit, x, y);
@@ -1003,10 +1003,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     });
   }
 
-  function isPaintUncovered(el, x, y, coverMode = "all") {
+  function isPaintUncovered(el, x, y) {
     const hit = deepElementFromPoint(x, y);
     return Boolean(hit && composedContains(el, hit) &&
-      !paintMayCoverSample(hit, el, x, y, coverMode) && !hasClickThroughCover(el, hit, x, y, coverMode));
+      !paintMayCoverSample(hit, el, x, y) && !hasClickThroughCover(el, hit, x, y));
   }
 
   function hasVisiblePaintSample(el, box, verticalSamples = [0.3, 0.7], acceptsPaint = null) {
@@ -1024,17 +1024,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
   }
 
-  function isVisibleCardCorner(el, rect, visible, index, rx, ry, coverMode, acceptsPaint) {
+  function isVisibleCardCorner(el, rect, visible, index, rx, ry, acceptsPaint) {
     const right = index === 1 || index === 2;
     const bottom = index >= 2;
     const samples = acceptsPaint ? [Math.PI / 5, Math.PI / 4, Math.PI * 0.3].map(angle => [
       1 - Math.cos(angle) + Math.min(0.02, 0.5 / rx),
       1 - Math.sin(angle) + Math.min(0.02, 0.5 / ry),
-    ]) : [[0.30, 0.30], [0.20, 0.45], [0.45, 0.20], [0.40, 0.40]];
+    ]) : [[0.30, 0.30], [0.20, 0.45], [0.45, 0.20], [0.10, 0.65], [0.65, 0.10], [0.40, 0.40]];
     for (const [fx, fy] of samples) {
       const x = right ? rect.right - rx * fx : rect.left + rx * fx;
       const y = bottom ? rect.bottom - ry * fy : rect.top + ry * fy;
-      if (boxContainsPoint(visible, x, y) && (!acceptsPaint || acceptsPaint(x, y)) && isPaintUncovered(el, x, y, coverMode)) return true;
+      if (boxContainsPoint(visible, x, y) && (!acceptsPaint || acceptsPaint(x, y)) && isPaintUncovered(el, x, y)) return true;
     }
     return false;
   }
@@ -1303,7 +1303,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function shadowSampleTransmission(el, rect, st, x, y) {
     const hit = deepElementFromPoint(x, y);
-    if (!hit || hasClickThroughCover(el, hit, x, y, "all", true)) return 0;
+    if (!hit || hasClickThroughCover(el, hit, x, y, true)) return 0;
     const exterior = exteriorCoverTransmission(el, rect, x, y);
     if (!exterior) return 0;
     let transmission = 1;
@@ -1496,9 +1496,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
     const pageHeight = document.documentElement.scrollHeight - window.scrollY;
     if (!clipRectToVisibleViewport(el, rect, { pageHeight })) return null;
-    const clipsContent = st.overflowX !== "visible" && st.overflowY !== "visible";
-    const coverMode = clipsContent ? "pseudo" : "all";
-
     for (let ancestor = el; ancestor; ancestor = composedParentOf(ancestor)) {
       const style = ancestor === el ? st : getComputedStyle(ancestor);
       if (style.rotate && style.rotate !== "none") return null;
@@ -1519,17 +1516,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!radii) return null;
     const shadows = shadowLayers.map(layer => shadowPaintShape(layer, rect, radii, scaleX, scaleY)).filter(Boolean);
     return { st, paintBox, paintMinSide, radii: insetCornerRadii(radii, insets),
-      surface, coverMode, shadows, opacity: context.opacity,
+      surface, shadows, opacity: context.opacity,
       acceptsPaint: background && !outerBorder ? insetSurfacePaint(el, st, rect, context, layers) : null };
   }
 
   function paintedCardRadius(el, rect, candidate) {
-    const { paintBox, paintMinSide, radii, coverMode, surface, acceptsPaint } = candidate;
+    const { paintBox, paintMinSide, radii, surface, acceptsPaint } = candidate;
     const visible = clipRectToVisibleViewport(el, rect);
     if (!visible) return 0;
     const surfaceRadius = surface ? Math.max(...radii.map(([rx, ry], index) => {
       if (!(rx > 0 && ry > 0)) return 0;
-      if (!isVisibleCardCorner(el, paintBox, visible, index, rx, ry, coverMode, acceptsPaint)) return 0;
+      if (!isVisibleCardCorner(el, paintBox, visible, index, rx, ry, acceptsPaint)) return 0;
       return Math.min(rx, ry);
     })) : 0;
     return Math.max(surfaceRadius < paintMinSide * 0.45 ? surfaceRadius : 0, paintedShadowRadius(el, rect, candidate));
