@@ -2129,6 +2129,36 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN checks inward outlines on heading text", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:16px }
+      h1 { margin:0; width:240px; height:64px; font:bold 32px/64px sans-serif; white-space:nowrap }
+      .gradient { background:linear-gradient(90deg,red,blue); background-clip:text; color:transparent }
+      .covered { outline:40px solid white; outline-offset:-40px }
+      .faint { outline-color:rgba(255,255,255,.2) }
+      .thin { outline:2px solid white; outline-offset:-2px }
+      .outward { outline-offset:0 }
+      .red { color:red } .blue { color:blue }
+    </style><main>
+      <h1 id="covered-gradient" class="gradient covered">Two color title</h1>
+      <h1 id="covered-spans" class="covered"><span class="red">Left type</span> <span class="blue">Right</span></h1>
+      <h1 id="faint-outline" class="gradient covered faint">Two color title</h1>
+      <h1 id="thin-outline" class="gradient thin">Two color title</h1>
+      <h1 id="outward-outline" class="gradient thin outward">Two color title</h1>
+      <h1 id="plain-heading" class="gradient">Two color title</h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=heading-inward-outline`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#faint-outline", "#outward-outline", "#plain-heading", "#thin-outline",
+    ]);
+  });
+
   test("AI_SLOP_PATTERN does not compare heading inks behind translucent paint", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
