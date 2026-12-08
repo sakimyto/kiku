@@ -2113,6 +2113,27 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector)).toEqual(["#outer-shadow"]);
   });
 
+  test("AI_SLOP_PATTERN requires outer shadow paint to survive ancestor clipping", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      .card { width:240px; height:80px; padding:12px; border-radius:24px; box-shadow:0 0 12px #334155 }
+      .clip { width:264px; height:104px; overflow:hidden; border-radius:24px; margin:24px 0 }
+    </style><main>
+      <div class="clip"><article id="fully-clipped" class="card">Covered shadow</article></div>
+      <div class="clip" style="border:8px solid transparent"><article id="border-clipped" class="card">Clipped at the padding edge</article></div>
+      <div class="clip" style="overflow:visible;contain:paint"><article id="contained" class="card">Paint containment</article></div>
+      <div class="clip" style="width:300px"><article id="exposed-side" class="card">Shadow visible to the right</article></div>
+      <article id="exposed" class="card">Unclipped shadow</article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=outer-shadow-clipping`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort())
+      .toEqual(["#exposed", "#exposed-side"]);
+  });
+
   test("AI_SLOP_PATTERN skips card and badge surfaces under unresolved paint effects", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }

@@ -734,7 +734,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function clipRectToVisibleViewport(el, r, { includeSelf = false, pageHeight = window.innerHeight } = {}) {
+  function clipRectToVisibleViewport(el, r, { includeSelf = false, pageHeight = window.innerHeight, clipPaddingBox = false } = {}) {
     let left = Math.max(0, r.left);
     let top = Math.max(0, r.top);
     let right = Math.min(window.innerWidth, r.right);
@@ -743,16 +743,28 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let hops = 0;
     while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && hops++ < 64) {
       const cst = getComputedStyle(cur);
-      if ((!includeSelf || (cst.display !== "contents" && cst.display !== "inline")) &&
-          (cst.overflowX !== "visible" || cst.overflowY !== "visible")) {
+      const paintContained = clipPaddingBox && /\\b(?:paint|strict|content)\\b/.test(cst.contain);
+      const clipsX = paintContained || cst.overflowX !== "visible";
+      const clipsY = paintContained || cst.overflowY !== "visible";
+      if ((includeSelf || clipPaddingBox) && (cst.display === "contents" || cst.display === "inline")) {
+        cur = composedParentOf(cur);
+        continue;
+      }
+      if (clipsX || clipsY) {
         const cr = cur.getBoundingClientRect();
-        if (cst.overflowX !== "visible") {
-          left = Math.max(left, cr.left);
-          right = Math.min(right, cr.right);
+        const scaleX = clipPaddingBox && cur.offsetWidth ? cr.width / cur.offsetWidth : 1;
+        const scaleY = clipPaddingBox && cur.offsetHeight ? cr.height / cur.offsetHeight : 1;
+        const clipLeft = clipPaddingBox ? cr.left + cur.clientLeft * scaleX : cr.left;
+        const clipTop = clipPaddingBox ? cr.top + cur.clientTop * scaleY : cr.top;
+        const clipRight = clipPaddingBox ? clipLeft + cur.clientWidth * scaleX : cr.right;
+        const clipBottom = clipPaddingBox ? clipTop + cur.clientHeight * scaleY : cr.bottom;
+        if (clipsX) {
+          left = Math.max(left, clipLeft);
+          right = Math.min(right, clipRight);
         }
-        if (cst.overflowY !== "visible") {
-          top = Math.max(top, cr.top);
-          bottom = Math.min(bottom, cr.bottom);
+        if (clipsY) {
+          top = Math.max(top, clipTop);
+          bottom = Math.min(bottom, clipBottom);
         }
       }
       cur = composedParentOf(cur);
@@ -910,14 +922,41 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function hasVisibleOuterShadow(el, st) {
+  function hasExposedShadowCorner(el, rect, layer) {
+    const scaleX = rect.width / el.offsetWidth;
+    const scaleY = rect.height / el.offsetHeight;
+    const reach = layer.spread + layer.blur / 2;
+    const shadow = {
+      left: rect.left + (layer.offsetX - reach) * scaleX,
+      right: rect.right + (layer.offsetX + reach) * scaleX,
+      top: rect.top + (layer.offsetY - reach) * scaleY,
+      bottom: rect.bottom + (layer.offsetY + reach) * scaleY,
+    };
+    const pageHeight = document.documentElement.scrollHeight - window.scrollY;
+    const visible = clipRectToVisibleViewport(el, shadow, { pageHeight, clipPaddingBox: true });
+    if (!visible) return false;
+    const right = visible.x + visible.width;
+    const bottom = visible.y + visible.height;
+    const hasCornerSpan = (from, to, start, end) => {
+      const corner = (end - start) / 4;
+      return Math.min(to, start + corner) - Math.max(from, start) > 1 ||
+        Math.min(to, end) - Math.max(from, end - corner) > 1;
+    };
+    return ((visible.x < rect.left - 1 || right > rect.right + 1) &&
+        hasCornerSpan(visible.y, bottom, rect.top, rect.bottom)) ||
+      ((visible.y < rect.top - 1 || bottom > rect.bottom + 1) &&
+        hasCornerSpan(visible.x, right, rect.left, rect.right));
+  }
+
+  function hasVisibleOuterShadow(el, st, rect) {
     const layers = parseBoxShadowLayers(st.boxShadow, st.color);
     if (!layers?.length) return false;
     const parent = composedParentOf(el);
     const backdrop = parent && effectiveBackground(parent, true).color;
-    return layers.some(({ inset, offsetX, offsetY, blur, spread, color }) =>
-      !inset && color.a > 0.05 && Math.max(Math.abs(offsetX), Math.abs(offsetY)) + blur + spread > 0 &&
-      (!backdrop || rgbDiff(composite(color, backdrop), backdrop) > 15),
+    return layers.some(layer =>
+      !layer.inset && layer.color.a > 0.05 &&
+      (!backdrop || rgbDiff(composite(layer.color, backdrop), backdrop) > 15) &&
+      hasExposedShadowCorner(el, rect, layer),
     );
   }
 
@@ -939,7 +978,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return !["absolute", "fixed"].includes(style.position) && hasPadding(style);
       })
     )) return 0;
-    const outerShadow = hasVisibleOuterShadow(el, st);
+    const outerShadow = hasVisibleOuterShadow(el, st, rect);
     const { background, borders } = surfacePaint(el, st);
     const outerPaint = outerShadow || borders.every(border => border.visible);
     if (!outerPaint && !background) return 0;
