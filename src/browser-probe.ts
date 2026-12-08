@@ -832,6 +832,24 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return /(?:^|\\s)(?:-(?:moz|webkit)-)?(?:url|image|image-set|cross-fade|element|paint|(?:repeating-)?(?:linear|radial|conic)-gradient)\\(/i.test(content);
   }
 
+  function hasGeneratedTextEffects(pseudo) {
+    if (!hasTextPaintEffects(pseudo)) return false;
+    const content = pseudo.content.trim();
+    if (/^(?:"\\s*"|'\\s*')(?:\\s*\\/.*)?$/.test(content) ||
+        !/^(?:["']|counters?\\(|(?:open|close)-quote\\b)/i.test(content)) return false;
+    const stroke = parseRgba(pseudo.webkitTextStrokeColor || pseudo.color);
+    if (parseFloat(pseudo.webkitTextStrokeWidth || "0") > 0 && (!stroke || stroke.a > 0)) return true;
+    if (!pseudo.textShadow || pseudo.textShadow === "none") return false;
+    const shadows = parseBoxShadowLayers(pseudo.textShadow, pseudo.color);
+    return !shadows || shadows.some(layer => layer.color.a > 0);
+  }
+
+  function clippedGeneratedTextBounds(pseudo, box) {
+    // Ink such as strokes and text shadows can extend beyond the pseudo-element's hit box.
+    const clips = value => value === "hidden" || value === "clip";
+    return box && clips(pseudo.overflowX) && clips(pseudo.overflowY) ? box.rect : null;
+  }
+
   function pseudoPaintStyle(el, name) {
     const pseudo = getComputedStyle(el, name);
     if (!hasGeneratedBox(pseudo) || pseudo.visibility !== "visible" || Number(pseudo.opacity) <= 0) return null;
@@ -893,6 +911,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
     const unresolvedClips = hasBackdropFilter(pseudo) ? ["border-box"] : imageClips;
     const generatedImage = hasGeneratedImage(pseudo);
+    const textEffects = hasGeneratedTextEffects(pseudo);
     const fill = backgroundBoxes.includes(colorClip) && parseRgba(pseudo.backgroundColor);
     const border = hasPaintedBorder(pseudo);
     const shadows = parseBoxShadowLayers(pseudo.boxShadow, pseudo.color)?.filter(layer => layer.color.a > 0);
@@ -900,8 +919,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const outsets = shadows?.filter(layer => !layer.inset);
     const hasInset = !insets || insets.length > 0;
     const outline = outlinePaintLayer(pseudo);
-    if (!border && !hasInset && !outsets?.length && !outline && !generatedImage && !unresolvedClips.length && !(fill?.a > 0)) return null;
+    if (!border && !hasInset && !outsets?.length && !outline && !generatedImage && !textEffects && !unresolvedClips.length && !(fill?.a > 0)) return null;
     const box = pseudoPaintBox(el, style, pseudo, name);
+    const textBounds = textEffects ? clippedGeneratedTextBounds(pseudo, box) : null;
     const outsetPaint = !outsets ? [{ color: null, bounds: null }] :
       outsets.length ? pseudoShadowBackdropLayers(pseudo, box, outsets) : [];
     const opacity = Number(pseudo.opacity);
@@ -922,7 +942,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         (!outline.knockout || !contains("border-box"))));
       const imageMayCover = generatedImage && (!box ||
         (x >= box.rect.left && x < box.rect.right && y >= box.rect.top && y < box.rect.bottom));
-      if (borderMayCover || insetMayCover || outlineMayCover || imageMayCover || unresolvedClips.some(contains)) {
+      const textMayCover = textEffects && (!textBounds ||
+        (x >= textBounds.left && x < textBounds.right && y >= textBounds.top && y < textBounds.bottom));
+      if (borderMayCover || insetMayCover || outlineMayCover || imageMayCover || textMayCover || unresolvedClips.some(contains)) {
         return { color: null, alpha: opacity };
       }
       if (fill?.a > 0 && contains(colorClip)) return { color: knownPaint ? fill : null, alpha: fill.a * opacity };
@@ -970,14 +992,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
       const fill = colorClip !== "text" && parseRgba(pseudo.backgroundColor);
       const sources = imageClips.map(clip => ({ clip, color: null }));
+      const textEffects = hasGeneratedTextEffects(pseudo);
       if (hasBackdropFilter(pseudo) || hasGeneratedImage(pseudo)) sources.push({ clip: "border-box", color: null });
       if (fill?.a > 0) sources.push({ clip: colorClip, color: hasUnresolvedCompositing(pseudo) ? null : fill });
       const border = hasPaintedBorder(pseudo);
       const shadows = parseBoxShadowLayers(pseudo.boxShadow, pseudo.color)?.filter(layer => layer.color.a > 0);
       const outline = outlinePaintLayer(pseudo);
       if (outline) shadows?.push(outline);
-      if (!sources.length && !border && shadows?.length === 0) continue;
+      if (!sources.length && !border && !textEffects && shadows?.length === 0) continue;
       const box = pseudoPaintBox(el, hostStyle || getComputedStyle(el), pseudo, name);
+      if (textEffects) layers.push({ color: null, bounds: clippedGeneratedTextBounds(pseudo, box) });
       for (const { clip, color } of sources) {
         const bounds = box && insetRect(box.rect,
           backgroundInsets(pseudo, backgroundBoxes.includes(clip) ? clip : "border-box")

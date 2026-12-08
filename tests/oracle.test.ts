@@ -3818,24 +3818,27 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .card,.badge { position:relative; box-sizing:border-box; padding:12px; background:red }
       .card { width:240px; height:80px; border-radius:24px }
       .badge { width:156px; height:48px; display:inline-block }
-      .stroked::after { content:"."; position:absolute; left:55%; top:45%; font:1px/1 monospace;
+      .stroked::after { content:"I"; position:absolute; left:50%; top:40%; font:40px/1 monospace;
         -webkit-text-stroke:500px white }
       .empty::after { content:"" }
       .transparent::after { -webkit-text-stroke-color:transparent }
       .clipped::after { width:4px; height:4px; overflow:hidden }
       .plain::after { -webkit-text-stroke-width:0 }
       .click-through::after { pointer-events:none }
-      .shell { position:relative }
+      .shell { position:relative; contain:paint }
       .shell::after { z-index:1 }
+      .shadow::after { content:"█"; left:-10px; top:-170px; font:500px/1 monospace;
+        color:transparent; -webkit-text-stroke-width:0; text-shadow:0 0 white }
     </style><main>
-      <article id="text-covered" class="card stroked">Covered</article>
-      <article id="click-through-stroke" class="card stroked click-through">Covered by paint</article>
-      <article id="empty-generated-text" class="card stroked empty">No generated glyph</article>
-      <article id="transparent-stroke" class="card stroked transparent">No visible stroke</article>
-      <article id="clipped-stroke" class="card stroked clipped">Corners outside the clip</article>
-      <article id="plain-generated-text" class="card stroked plain">No effect</article>
+      <div class="shell"><article id="text-covered" class="card stroked">Covered</article></div>
+      <div class="shell"><article id="click-through-stroke" class="card stroked click-through">Covered by paint</article></div>
+      <div class="shell"><article id="empty-generated-text" class="card stroked empty">No generated glyph</article></div>
+      <div class="shell"><article id="transparent-stroke" class="card stroked transparent">No visible stroke</article></div>
+      <div class="shell"><article id="clipped-stroke" class="card stroked clipped">Corners outside the clip</article></div>
+      <div class="shell"><article id="plain-generated-text" class="card stroked plain">No effect</article></div>
       <div class="shell stroked click-through"><article id="ancestor-text" class="card">Under ancestor text</article></div>
-      <div><span id="badge-text-covered" class="badge stroked">Covered badge</span></div>
+      <div class="shell"><span id="badge-text-covered" class="badge stroked">Covered badge</span></div>
+      <div class="shell"><article id="shadow-covered" class="card stroked shadow">Covered by text shadow</article></div>
     </main>`;
     const report = await engine.verify({
       url: `${baseUrl}/dynamic?case=generated-text-effect-cover`, viewports: ["1280x800"],
