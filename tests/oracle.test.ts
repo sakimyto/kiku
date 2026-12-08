@@ -2151,6 +2151,44 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN requires consistent coverage at the heading glyphs, not just in spacing", async () => {
+    const pair = (kind: string) => `<span class="ink red ${kind}">I<i></i></span><span class="ink blue ${kind}">I<i></i></span>`;
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      h1 { width:max-content; margin:0; font:50px/60px monospace }
+      .ink { display:inline-block; position:relative; letter-spacing:100px }
+      .red { color:red } .blue { color:blue }
+      i { position:absolute; inset:0 auto 0 0; background:white }
+      .full i { width:50px }
+      .tight i { left:2px; width:24px; pointer-events:none }
+      .gap i { left:48px; width:32px }
+      .faint i { width:50px; opacity:.3 }
+      .gradient { color:transparent; background-clip:text; background-image:linear-gradient(90deg,red 50%,blue 50%) }
+      header h1 { width:auto; text-align:center }
+    </style><main>
+      <h1 id="spacing-covered">${pair("full")}</h1>
+      <h1 id="tight-covered">${pair("tight")}</h1>
+      <h1 id="gap-covered">${pair("gap")}</h1>
+      <h1 id="through-faint-cover">${pair("faint")}</h1>
+      <h1 id="tracked-visible">${pair("")}</h1>
+      <h1 id="gradient-covered" class="gradient"><span class="ink full">I<i></i></span><span class="ink full">I<i></i></span></h1>
+      <header id="hidden-hero"><h1>${pair("full")}</h1></header>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=heading-letter-spacing-cover`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true, disallowCenteredHero: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v =>
+      [v.measured.pattern, v.target.selector],
+    ).sort()).toEqual([
+      ["split-color-heading", "#gap-covered"],
+      ["split-color-heading", "#through-faint-cover"],
+      ["split-color-heading", "#tracked-visible"],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN excludes heading ink behind filter-only layers", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
