@@ -3850,6 +3850,44 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN screens ordinary text effects outside the glyph box", async () => {
+    const stroke = (kind: string) => `<span class="stroke ${kind}">I</span>`;
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:16px }
+      section { position:relative; contain:paint }
+      .card,.badge { position:relative; box-sizing:border-box; padding:12px; background:red }
+      .card { width:240px; height:80px; border-radius:24px }
+      .badge { width:156px; height:48px; display:inline-block }
+      .stroke { position:absolute; left:50%; top:40%; font:40px/1 monospace; -webkit-text-stroke:500px white }
+      .click-through { z-index:1; pointer-events:none }
+      .transparent { -webkit-text-stroke-color:transparent }
+      .clipped { width:4px; height:4px; overflow:hidden }
+      .thin { -webkit-text-stroke-width:1px; font-size:8px }
+      .hidden { opacity:0 }
+      .shadow { left:-10px; top:-170px; font:500px/1 monospace;
+        color:transparent; -webkit-text-stroke-width:0; text-shadow:0 0 white }
+    </style><main>
+      <section><article id="stroke-covered" class="card">Covered${stroke("")}</article></section>
+      <section><article id="click-through-covered" class="card">Covered${stroke("click-through")}</article></section>
+      <section><article id="sibling-covered" class="card">Covered by sibling</article>${stroke("click-through")}</section>
+      <section><article id="transparent-stroke" class="card">Transparent stroke${stroke("transparent")}</article></section>
+      <section><article id="clipped-stroke" class="card">Corners outside the clip${stroke("clipped")}</article></section>
+      <section><article id="thin-stroke" class="card">Corners exposed${stroke("thin")}</article></section>
+      <section><article id="hidden-stroke" class="card">Transparent group${stroke("hidden")}</article></section>
+      <section><article id="text-shadow-covered" class="card">Covered by shadow<span class="stroke shadow">█</span></article></section>
+      <section><span id="badge-stroke-covered" class="badge">Covered badge${stroke("")}</span></section>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ordinary-text-effect-cover`, viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#clipped-stroke", "#hidden-stroke", "#thin-stroke", "#transparent-stroke",
+    ]);
+  });
+
   test("AI_SLOP_PATTERN tests positioned pseudo-element covers without hiding exposed paint", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
