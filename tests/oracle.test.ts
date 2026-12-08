@@ -2129,6 +2129,28 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN does not count gradient colors confined to gaps between glyphs", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      h1 { margin:0; width:max-content; font:50px/60px monospace; color:transparent; background-clip:text }
+      .tracking { letter-spacing:100px }
+    </style><main>
+      <h1 id="tracked-gap" class="tracking" style="background-image:linear-gradient(90deg,blue 13%,red 13%,red 17%,blue 17%)">IIII</h1>
+      <h1 id="plain-gap" style="background-image:linear-gradient(90deg,blue 49%,red 49%,red 51%,blue 51%)">IIII</h1>
+      <h1 id="tracked-split" class="tracking" style="background-image:linear-gradient(90deg,blue 45%,red 45%)">IIII</h1>
+      <h1 id="smooth-split" style="background-image:linear-gradient(90deg,blue,red)">MMMM</h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=gradient-glyph-gaps`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#smooth-split", "#tracked-split",
+    ]);
+  });
+
   test("AI_SLOP_PATTERN does not sample heading gradients through reflected scales", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
