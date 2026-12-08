@@ -874,34 +874,40 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function pseudoCoverOpacity(el, style, name, x, y) {
+    return pseudoCoverSampler(el, style, name)?.(x, y)?.alpha ?? 0;
+  }
+
+  function pseudoCoverSampler(el, style, name) {
     const pseudo = pseudoPaintStyle(el, name);
-    if (!pseudo) return 0;
+    if (!pseudo) return null;
     const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
     const fill = backgroundBoxes.includes(colorClip) && parseRgba(pseudo.backgroundColor);
     const border = hasPaintedBorder(pseudo);
     const insets = visibleInsetShadows(pseudo);
     const hasInset = !insets || insets.length > 0;
     const outline = outlinePaintLayer(pseudo);
-    if (!border && !hasInset && !outline && !imageClips.length && !(fill?.a > 0)) return 0;
+    if (!border && !hasInset && !outline && !imageClips.length && !(fill?.a > 0)) return null;
     const box = pseudoPaintBox(el, style, pseudo, name);
-    const contains = clip => {
-      if (!box) return true;
-      const { rect, scaleX, scaleY } = box;
-      const insets = backgroundInsets(pseudo, clip).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
-      return pointInBackgroundClip(rect, pseudo, insets, scaleX, scaleY, x, y);
+    const opacity = Number(pseudo.opacity);
+    const knownFill = box && !hasUnresolvedCompositing(pseudo) && pseudo.clipPath === "none" && pseudo.clip === "auto";
+    return (x, y) => {
+      const contains = clip => {
+        if (!box) return true;
+        const { rect, scaleX, scaleY } = box;
+        const clipInsets = backgroundInsets(pseudo, clip).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+        return pointInBackgroundClip(rect, pseudo, clipInsets, scaleX, scaleY, x, y);
+      };
+      const borderMayCover = border && (!box || (contains("border-box") && !contains("padding-box")));
+      const insetMayCover = hasInset && contains("padding-box") && (!box || !insets ||
+        insetGeometryMayCoverPoint(insetShadowsForBox(pseudo, box.rect, box.scaleX, box.scaleY, insets), x, y));
+      const bounds = outline && box && outsetLayerBounds(outline, box.rect, box.scaleX, box.scaleY);
+      const outlineMayCover = outline && (!box || (bounds &&
+        x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom &&
+        (!outline.knockout || !contains("border-box"))));
+      if (borderMayCover || insetMayCover || outlineMayCover || imageClips.some(contains)) return { color: null, alpha: opacity };
+      if (fill?.a > 0 && contains(colorClip)) return { color: knownFill ? fill : null, alpha: fill.a * opacity };
+      return null;
     };
-    const borderMayCover = border && (!box || (contains("border-box") && !contains("padding-box")));
-    const insetMayCover = hasInset && contains("padding-box") && (!box || !insets ||
-      insetGeometryMayCoverPoint(insetShadowsForBox(pseudo, box.rect, box.scaleX, box.scaleY, insets), x, y));
-    let outlineMayCover = false;
-    if (outline) {
-      const bounds = box && outsetLayerBounds(outline, box.rect, box.scaleX, box.scaleY);
-      outlineMayCover = !box || (bounds && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom &&
-        (!outline.knockout || !contains("border-box")));
-    }
-    const alpha = borderMayCover || insetMayCover || outlineMayCover || imageClips.some(contains) ? 1 :
-      (fill?.a > 0 && contains(colorClip) ? fill.a : 0);
-    return alpha * Number(pseudo.opacity);
   }
 
   function paintMayCoverSample(hit, owner, x, y) {
@@ -1603,6 +1609,29 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
+  function surfacePseudoCovers(owner, ownerStyle) {
+    const covers = [];
+    const stack = [{ el: owner, opacity: 1, known: true }];
+    while (stack.length) {
+      const { el, opacity, known } = stack.pop();
+      const style = el === owner ? ownerStyle : getComputedStyle(el);
+      if (style.display === "none" || style.contentVisibility === "hidden") continue;
+      const alpha = el === owner ? opacity : opacity * Number(style.opacity);
+      if (alpha <= 0) continue;
+      const knownPaint = known && !hasUnresolvedCompositing(style);
+      for (const name of ["::before", "::after"]) {
+        const sample = pseudoCoverSampler(el, style, name);
+        if (sample) covers.push({ sample, alpha, knownPaint });
+      }
+      const children = el.localName === "slot" && el.assignedNodes ?
+        el.assignedNodes({ flatten: true }) : (el.shadowRoot || el).children;
+      for (const child of children) {
+        if (child.nodeType === Node.ELEMENT_NODE) stack.push({ el: child, opacity: alpha, known: knownPaint });
+      }
+    }
+    return covers;
+  }
+
   function surfaceBackgroundTest(owner, st, rect, { backdrop, opacity }, layers) {
     const paint = composite(parseRgba(st.backgroundColor), backdrop);
     const insetColor = insetSurfaceColor(owner, st, rect, paint, layers);
@@ -1619,7 +1648,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       return alpha > 0 ? [{ el, rect: coverRect, style, clip: colorClip, color, alpha }] : [];
     }) : [];
-    if (!insetColor && !covers.length) return null;
+    const pseudoCovers = surfacePseudoCovers(owner, st);
+    if (!insetColor && !covers.length && !pseudoCovers.length) return null;
     return (x, y) => {
       const color = insetColor ? insetColor(x, y) : paint;
       if (!color) return false;
@@ -1627,16 +1657,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const contrast = channels.map(k => color[k] - backdrop[k]);
       const cancellation = [0, 0, 0];
       let transmission = 1;
-      for (const cover of covers) {
-        const { el, rect, style, clip, color, alpha } = cover;
-        if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
-            !descendantBackgroundContainsPoint(el, style, clip, x, y, true)) continue;
-        if (hasUnresolvedCompositing(style)) return false;
+      function includeCover(color, alpha) {
         transmission *= 1 - alpha;
         // Bound how much contrast can be cancelled without assuming a paint order.
         for (const [i, k] of channels.entries()) {
           cancellation[i] += alpha * Math.max(0, Math.sign(contrast[i]) * (backdrop[k] - color[k]));
         }
+      }
+      for (const cover of covers) {
+        const { el, rect, style, clip, color, alpha } = cover;
+        if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
+            !descendantBackgroundContainsPoint(el, style, clip, x, y, true)) continue;
+        if (hasUnresolvedCompositing(style)) return false;
+        includeCover(color, alpha);
+      }
+      for (const { sample, alpha, knownPaint } of pseudoCovers) {
+        const cover = sample(x, y);
+        if (!cover) continue;
+        if (!knownPaint || !cover.color) return false;
+        includeCover(cover.color, cover.alpha * alpha);
       }
       return opacity * contrast.reduce((sum, diff, i) => sum + Math.max(0, Math.abs(diff) * transmission - cancellation[i]), 0) > 15;
     };
