@@ -3020,6 +3020,39 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN does not use a surface hidden by filter-only children", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:16px }
+      .card,.badge { position:relative; box-sizing:border-box; padding:12px; background:#f77 }
+      .card { width:240px; height:80px; border-radius:24px }
+      .badge { display:inline-block; width:156px; height:48px }
+      .layer,.with-pseudo::after { position:absolute; inset:0; -webkit-backdrop-filter:brightness(0) invert(1); backdrop-filter:brightness(0) invert(1) }
+      .with-pseudo::after { content:""; pointer-events:none }
+    </style><main>
+      <article id="filtered-card" class="card">Covered<em class="layer"></em></article>
+      <article id="click-through-filter" class="card">Covered<em class="layer" style="pointer-events:none"></em></article>
+      <article id="generated-filter" class="card with-pseudo">Covered</article>
+      <article id="small-filter" class="card">Corners remain<em class="layer" style="inset:24px"></em></article>
+      <article id="transparent-filter" class="card">Corners remain<em class="layer" style="opacity:0"></em></article>
+      <article id="filter-disabled" class="card">Corners remain<em class="layer" style="-webkit-backdrop-filter:none;backdrop-filter:none"></em></article>
+      <div><span id="filtered-badge" class="badge">Covered<em class="layer" style="pointer-events:none"></em></span></div>
+      <div><span id="visible-badge" class="badge">Fill remains<em class="layer" style="right:80%"></em></span></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=filter-only-surface-cover`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6, maxBadgesPerViewport: 0 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#visible-badge", 1],
+      ["oversized-card-radius", "#filter-disabled", 24], ["oversized-card-radius", "#small-filter", 24],
+      ["oversized-card-radius", "#transparent-filter", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN accounts for positioned ancestor pseudo-element backdrops", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
