@@ -1295,8 +1295,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     });
   }
 
-  function textPaintMayReach(el, bounds, area, includeUnderText = true) {
-    return (bounds ?? [area]).some(box => (includeUnderText || !box.underText) &&
+  function textPaintMayReach(el, bounds, area, kind = "any") {
+    return (bounds ?? [area]).some(box => (kind === "any" || Boolean(box.underText) === (kind === "under-text")) &&
       rectIntersectionArea(box, area) > 0 && clipRectToVisibleViewport(el, {
       left: Math.max(area.left, box.left), top: Math.max(area.top, box.top),
       right: Math.min(area.right, box.right), bottom: Math.min(area.bottom, box.bottom),
@@ -1389,6 +1389,38 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     } finally {
       animation?.cancel();
     }
+  }
+
+  function hasOnlyNormalPaintOrder(el, other) {
+    for (let cur = el; cur && !composedContains(cur, other); cur = composedParentOf(cur)) {
+      const style = getComputedStyle(cur);
+      if (style.position !== "static" || style.cssFloat !== "none" || style.order !== "0" ||
+          style.zIndex !== "auto" || style.isolation !== "auto" || style.contain !== "none" ||
+          style.willChange !== "auto" || Number(style.opacity) !== 1 || hasUnresolvedCompositing(style) ||
+          style.perspective !== "none" || style.transform !== "none" ||
+          [style.rotate, style.scale, style.translate].some(value => value && value !== "none")) return false;
+    }
+    return true;
+  }
+
+  function decorationMayPaintOverInk(el, rect, heading, owner, hit, x, y) {
+    const order = nativePaintOrder(el, owner, hit, x, y);
+    if (order !== "absent") return order !== "behind";
+    // Decorative ink can overflow a box that is absent from elementsFromPoint at the sample.
+    const target = hasOnlyNormalPaintOrder(owner, heading) ? heading : owner;
+    const ink = target.getBoundingClientRect();
+    const left = Math.max(0, rect.left, ink.left);
+    const right = Math.min(window.innerWidth, rect.right, ink.right);
+    const top = Math.max(0, rect.top, ink.top);
+    const bottom = Math.min(window.innerHeight, rect.bottom, ink.bottom);
+    if (left < right && top < bottom) {
+      const inBox = nativePaintOrder(el, target, target, (left + right) / 2, (top + bottom) / 2);
+      if (inBox === "front" || inBox === "behind") return inBox === "front";
+    }
+    // A preceding unpositioned branch with no separate stacking context paints under later in-flow ink.
+    return el.getRootNode() !== owner.getRootNode() ||
+      !(el.compareDocumentPosition(owner) & Node.DOCUMENT_POSITION_FOLLOWING) ||
+      !hasOnlyNormalPaintOrder(el, owner) || !hasOnlyNormalPaintOrder(owner, el);
   }
 
   function hasClickThroughCover(owner, hit, x, y, descendantsOnly = false) {
@@ -2427,8 +2459,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (order === "front" || order === "unknown" || (order === "absent" && textPaintMayReach(el, overflow, sample))) return undefined;
     }
     for (const { el, rect, textEffectAreas } of backdropLayers) {
-      // Underlines and overlines aren't by themselves evidence of paint over a heading's glyphs.
-      if (el !== owner && textPaintMayReach(el, textEffectAreas, sample, false)) return undefined;
+      if (el !== owner && textPaintMayReach(el, textEffectAreas, sample, "other")) return undefined;
+      if (!composedContains(el, owner) && textPaintMayReach(el, textEffectAreas, sample, "under-text") &&
+          decorationMayPaintOverInk(el, rect, heading, owner, hit, x, y)) return undefined;
       if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom || composedContains(el, hit)) continue;
       const style = getComputedStyle(el);
       if (style.pointerEvents !== "none" ||
