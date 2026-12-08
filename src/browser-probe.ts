@@ -959,7 +959,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   let backdropLayers = [];
   let pseudoBackdropCache = new WeakMap();
 
-  function ancestorPseudoBackdropLayers(el) {
+  function pseudoBackdropLayers(el, hostStyle) {
     const cached = pseudoBackdropCache.get(el);
     if (cached) return cached;
     const layers = [];
@@ -970,13 +970,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const fill = colorClip !== "text" && parseRgba(pseudo.backgroundColor);
       const sources = imageClips.map(clip => ({ clip, color: null }));
       if (hasBackdropFilter(pseudo) || hasGeneratedImage(pseudo)) sources.push({ clip: "border-box", color: null });
-      if (fill?.a > 0) sources.push({ clip: colorClip, color: fill });
+      if (fill?.a > 0) sources.push({ clip: colorClip, color: hasUnresolvedCompositing(pseudo) ? null : fill });
       const border = hasPaintedBorder(pseudo);
       const shadows = parseBoxShadowLayers(pseudo.boxShadow, pseudo.color)?.filter(layer => layer.color.a > 0);
       const outline = outlinePaintLayer(pseudo);
       if (outline) shadows?.push(outline);
       if (!sources.length && !border && shadows?.length === 0) continue;
-      const box = pseudoPaintBox(el, getComputedStyle(el), pseudo, name);
+      const box = pseudoPaintBox(el, hostStyle || getComputedStyle(el), pseudo, name);
       for (const { clip, color } of sources) {
         const bounds = box && insetRect(box.rect,
           backgroundInsets(pseudo, backgroundBoxes.includes(clip) ? clip : "border-box")
@@ -1062,15 +1062,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const layers = [];
     for (const el of elements) {
       const st = getComputedStyle(el);
-      if (st.visibility !== "visible") continue;
+      if (st.visibility !== "visible" || st.display === "none") continue;
       const outsets = (parseBoxShadowLayers(st.boxShadow, st.color) || []).filter(layer => !layer.inset && layer.color.a > 0);
       const outline = outlinePaintLayer(st);
       if (outline) outsets.push(outline);
-      if (!outsets.length && !st.boxShadow.includes("inset") && parseRgba(st.backgroundColor)?.a <= 0 && st.backgroundImage === "none" &&
+      const hasPseudoPaint = pseudoBackdropLayers(el, st).length > 0;
+      if (!hasPseudoPaint && !outsets.length && !st.boxShadow.includes("inset") && parseRgba(st.backgroundColor)?.a <= 0 && st.backgroundImage === "none" &&
           !hasPaintedBorder(st) && !hasBackdropFilter(st) && !isIntrinsicPainter(el)) continue;
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0 && (outsets.length || (rect.right > 0 && rect.left < window.innerWidth)) &&
-          effectiveComposedOpacity(el) > 0) layers.push({ el, rect, outsets });
+      const hasVisibleBox = rect.width > 0 && rect.height > 0 && (outsets.length || (rect.right > 0 && rect.left < window.innerWidth));
+      if ((hasPseudoPaint || hasVisibleBox) && effectiveComposedOpacity(el) > 0) layers.push({ el, rect, outsets, hasPseudoPaint });
     }
     return layers;
   }
@@ -1220,21 +1221,37 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const color = backgroundStart && effectiveBackground(backgroundStart, true, rect).color;
     if (!color || rect.bottom <= 0 || rect.top >= window.innerHeight) return color;
     for (let ancestor = composedParentOf(el); ancestor; ancestor = composedParentOf(ancestor)) {
-      if (ancestorPseudoBackdropLayers(ancestor).some(layer =>
+      if (pseudoBackdropLayers(ancestor).some(layer =>
         (!layer.color || rgbDiff(layer.color, color) > 0) && intersectsPseudoBackdrop(layer, rect),
       )) return null;
     }
     return mayAlterBackdrop(el, rect, color, checkOutsets) ? null : color;
   }
 
+  function foreignPseudoPaintMayMatter(el, hostRect, owner, area, color) {
+    return pseudoBackdropLayers(el).some(layer => {
+      const bounds = layer.bounds || hostRect;
+      const overlap = clipRectToVisibleViewport(el, {
+        left: Math.max(bounds.left, area.left), top: Math.max(bounds.top, area.top),
+        right: Math.min(bounds.right, area.right), bottom: Math.min(bounds.bottom, area.bottom),
+      }, { includeSelf: true, clipPaddingBox: true, minimumSize: 0.01 });
+      if (!overlap || !intersectsPseudoBackdrop(layer, rectFromTextBox(overlap))) return false;
+      if (!layer.color || rgbDiff(layer.color, color) > 0) return true;
+      return hasUnresolvedCompositing(getComputedStyle(el)) ||
+        nativePaintOrder(el, owner, owner, overlap.x + overlap.width / 2, overlap.y + overlap.height / 2) !== "behind";
+    });
+  }
+
   function mayAlterBackdrop(owner, area, color, checkOutsets) {
     const ownerBox = owner.getBoundingClientRect();
-    for (const { el, rect, outsets } of backdropLayers) {
+    for (const { el, rect, outsets, hasPseudoPaint } of backdropLayers) {
       const boxOverlaps = rect.left < area.right && rect.right > area.left && rect.top < area.bottom && rect.bottom > area.top;
-      if (!boxOverlaps && !(checkOutsets && outsets.length)) continue;
+      if (!boxOverlaps && !hasPseudoPaint && !(checkOutsets && outsets.length)) continue;
       if (el === owner) continue;
       if (checkOutsets && outsets.length && outsetMayPaintArea(el, rect, outsets, area)) return true;
-      if (!boxOverlaps || composedContains(el, owner) || composedContains(owner, el)) continue;
+      if (composedContains(el, owner) || composedContains(owner, el)) continue;
+      if (hasPseudoPaint && foreignPseudoPaintMayMatter(el, rect, owner, area, color)) return true;
+      if (!boxOverlaps) continue;
       const style = getComputedStyle(el);
       if (hasBackdropFilter(style) && backgroundBoxCoverage(el, style, "border-box", area) !== "none") return true;
       const { colorClip, imageClips } = backgroundLayerInfo(style);
