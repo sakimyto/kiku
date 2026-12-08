@@ -2821,6 +2821,35 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .toEqual(["#inside-pseudo-border", "#same-pseudo-border", "#transparent-pseudo-border"]);
   });
 
+  test("AI_SLOP_PATTERN checks ancestor pseudo-element shadow backdrops", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,288px); gap:20px }
+      .slot { position:relative; isolation:isolate; overflow:hidden; box-sizing:border-box; width:288px; padding:24px; background:#f66 }
+      .slot::before { content:""; position:absolute; inset:0; box-shadow:inset 0 0 0 1000px white }
+      .thin::before { box-shadow:inset 0 0 0 3px white }
+      .transparent::before { box-shadow:inset 0 0 0 1000px transparent }
+      .same::before { box-shadow:inset 0 0 0 1000px #f66 }
+      .outset::before { right:auto; bottom:auto; width:8px; height:8px; box-shadow:0 0 0 500px white }
+      .knockout::before { box-shadow:0 0 0 500px white }
+      .card { position:relative; z-index:1; box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; background:white }
+    </style><main>
+      <div class="slot"><article class="card" id="paper-on-pseudo-inset">White on white inset paint</article></div>
+      <div class="slot thin"><article class="card" id="paper-away-from-pseudo-inset">White on the red center</article></div>
+      <div class="slot transparent"><article class="card" id="paper-on-transparent-inset">White on red</article></div>
+      <div class="slot same"><article class="card" id="paper-on-red-inset">White on red</article></div>
+      <div class="slot outset"><article class="card" id="paper-on-pseudo-outset">White on the spread shadow</article></div>
+      <div class="slot knockout"><article class="card" id="paper-inside-pseudo-knockout">White on red inside the caster box</article></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ancestor-pseudo-shadow-backdrop`, viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort())
+      .toEqual(["#paper-away-from-pseudo-inset", "#paper-inside-pseudo-knockout", "#paper-on-red-inset", "#paper-on-transparent-inset"]);
+  });
+
   test("AI_SLOP_PATTERN distinguishes the body box from its propagated canvas background", async () => {
     const base = (rootStyle: string) => `<!doctype html><style>
       html { ${rootStyle} }
