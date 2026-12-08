@@ -881,7 +881,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const border = hasPaintedBorder(pseudo);
     const insets = visibleInsetShadows(pseudo);
     const hasInset = !insets || insets.length > 0;
-    if (!border && !hasInset && !imageClips.length && !(fill?.a > 0)) return 0;
+    const outline = outlinePaintLayer(pseudo);
+    if (!border && !hasInset && !outline && !imageClips.length && !(fill?.a > 0)) return 0;
     const box = pseudoPaintBox(el, style, pseudo, name);
     const contains = clip => {
       if (!box) return true;
@@ -892,7 +893,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const borderMayCover = border && (!box || (contains("border-box") && !contains("padding-box")));
     const insetMayCover = hasInset && contains("padding-box") && (!box || !insets ||
       insetGeometryMayCoverPoint(insetShadowsForBox(pseudo, box.rect, box.scaleX, box.scaleY, insets), x, y));
-    const alpha = borderMayCover || insetMayCover || imageClips.some(contains) ? 1 : (fill?.a > 0 && contains(colorClip) ? fill.a : 0);
+    let outlineMayCover = false;
+    if (outline) {
+      const bounds = box && outsetLayerBounds(outline, box.rect, box.scaleX, box.scaleY);
+      outlineMayCover = !box || (bounds && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom &&
+        (!outline.knockout || !contains("border-box")));
+    }
+    const alpha = borderMayCover || insetMayCover || outlineMayCover || imageClips.some(contains) ? 1 :
+      (fill?.a > 0 && contains(colorClip) ? fill.a : 0);
     return alpha * Number(pseudo.opacity);
   }
 
@@ -931,6 +939,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (fill?.a > 0) sources.push({ clip: colorClip, color: fill });
       const border = hasPaintedBorder(pseudo);
       const shadows = parseBoxShadowLayers(pseudo.boxShadow, pseudo.color)?.filter(layer => layer.color.a > 0);
+      const outline = outlinePaintLayer(pseudo);
+      if (outline) shadows?.push(outline);
       if (!sources.length && !border && shadows?.length === 0) continue;
       const box = pseudoPaintBox(el, getComputedStyle(el), pseudo, name);
       for (const { clip, color } of sources) {
@@ -986,7 +996,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const clear = { hole: { ...rect, radii }, blurX: 0, blurY: 0 };
         for (const layer of outsets) {
           const shadow = shadowPaintShape(layer, rect, radii, scaleX, scaleY);
-          if (shadow) layers.push({ color: layer.color, bounds: shadow.blurBounds || shadow.sampleBox, clear });
+          if (shadow) layers.push({ color: layer.color, bounds: shadow.blurBounds || shadow.sampleBox,
+            clear: layer.knockout === false ? null : clear });
         }
       }
     }
@@ -1000,6 +1011,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     );
   }
 
+  function outlinePaintLayer(st) {
+    if (["none", "hidden"].includes(st.outlineStyle)) return null;
+    const width = parseFloat(st.outlineWidth);
+    const offset = parseFloat(st.outlineOffset);
+    const color = parseRgba(st.outlineColor);
+    return width > 0 && Number.isFinite(offset) && color?.a > 0 ?
+      { inset: false, offsetX: 0, offsetY: 0, spread: width + offset, blur: 0, color, knockout: offset >= 0 } : null;
+  }
+
   function isIntrinsicPainter(el) {
     return el.matches("img, svg, canvas, video, iframe, object, embed");
   }
@@ -1010,6 +1030,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const st = getComputedStyle(el);
       if (st.visibility !== "visible") continue;
       const outsets = (parseBoxShadowLayers(st.boxShadow, st.color) || []).filter(layer => !layer.inset && layer.color.a > 0);
+      const outline = outlinePaintLayer(st);
+      if (outline) outsets.push(outline);
       if (!outsets.length && !st.boxShadow.includes("inset") && parseRgba(st.backgroundColor)?.a <= 0 && st.backgroundImage === "none" &&
           !hasPaintedBorder(st) && !isIntrinsicPainter(el)) continue;
       const rect = el.getBoundingClientRect();
@@ -1176,9 +1198,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (const { el, rect, outsets } of backdropLayers) {
       const boxOverlaps = rect.left < area.right && rect.right > area.left && rect.top < area.bottom && rect.bottom > area.top;
       if (!boxOverlaps && !(checkOutsets && outsets.length)) continue;
-      if (composedContains(owner, el)) continue;
+      if (el === owner) continue;
       if (checkOutsets && outsets.length && outsetMayPaintArea(el, rect, outsets, area)) return true;
-      if (!boxOverlaps || composedContains(el, owner)) continue;
+      if (!boxOverlaps || composedContains(el, owner) || composedContains(owner, el)) continue;
       const style = getComputedStyle(el);
       const { colorClip, imageClips } = backgroundLayerInfo(style);
       const fill = parseRgba(style.backgroundColor);
@@ -1199,29 +1221,37 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
+  function outsetLayerBounds(layer, rect, scaleX, scaleY) {
+    if (rect.width + 2 * layer.spread * scaleX <= 0 || rect.height + 2 * layer.spread * scaleY <= 0) return null;
+    const reach = layer.spread + layer.blur * 1.5;
+    return {
+      left: rect.left + (layer.offsetX - reach) * scaleX,
+      right: rect.right + (layer.offsetX + reach) * scaleX,
+      top: rect.top + (layer.offsetY - reach) * scaleY,
+      bottom: rect.bottom + (layer.offsetY + reach) * scaleY,
+    };
+  }
+
   function outsetMayPaintArea(el, rect, outsets, area) {
     const scaleX = el.offsetWidth ? rect.width / el.offsetWidth : 1;
     const scaleY = el.offsetHeight ? rect.height / el.offsetHeight : 1;
     for (const layer of outsets) {
-      const reach = layer.spread + layer.blur * 1.5;
-      if (rect.width + 2 * layer.spread * scaleX <= 0 || rect.height + 2 * layer.spread * scaleY <= 0) continue;
+      const painted = outsetLayerBounds(layer, rect, scaleX, scaleY);
+      if (!painted) continue;
       const bounds = {
-        left: Math.max(area.left, rect.left + (layer.offsetX - reach) * scaleX),
-        right: Math.min(area.right, rect.right + (layer.offsetX + reach) * scaleX),
-        top: Math.max(area.top, rect.top + (layer.offsetY - reach) * scaleY),
-        bottom: Math.min(area.bottom, rect.bottom + (layer.offsetY + reach) * scaleY),
+        left: Math.max(area.left, painted.left), right: Math.min(area.right, painted.right),
+        top: Math.max(area.top, painted.top), bottom: Math.min(area.bottom, painted.bottom),
       };
       if (bounds.left >= bounds.right || bounds.top >= bounds.bottom ||
           !clipRectToVisibleViewport(el, bounds, { clipPaddingBox: true, minimumSize: 0.01 })) continue;
-      if (backgroundBoxCoverage(el, getComputedStyle(el), "border-box", bounds) !== "full") return true;
+      if (layer.knockout === false || backgroundBoxCoverage(el, getComputedStyle(el), "border-box", bounds) !== "full") return true;
     }
     return false;
   }
 
   function surfacePaintContext(el, rect) {
     const backdrop = surfaceBackdrop(el, rect, false);
-    const nearby = backdrop ? backdropLayers.filter(layer => layer.outsets.length &&
-      !composedContains(el, layer.el) &&
+    const nearby = backdrop ? backdropLayers.filter(layer => layer.outsets.length && layer.el !== el &&
       outsetMayPaintArea(layer.el, layer.rect, layer.outsets, rect)) : [];
     return {
       backdrop, opacity: effectiveComposedOpacity(el),
