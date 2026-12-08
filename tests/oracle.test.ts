@@ -2379,6 +2379,11 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       <article class="card" id="visible-corner">Inset<span class="cover" style="inset:14px">Visible corners</span></article>
       <article class="card" id="visible-through-alpha">Alpha<span class="cover" style="opacity:.5">Translucent cover</span></article>
       <article class="card" id="clips-child" style="overflow:hidden">Clipping<span class="cover">Clipped child</span></article>
+      <article class="card" id="clips-click-through" style="overflow:hidden">Clipping<span class="cover" style="pointer-events:none">Clipped click-through child</span></article>
+      <article class="card" id="clips-image" style="overflow:hidden">Clipping<svg aria-hidden="true" style="position:absolute;inset:0;width:100%;height:100%"><rect width="100%" height="100%" fill="white"/></svg></article>
+      <article class="card" id="clips-click-through-image" style="overflow:hidden">Clipping<svg aria-hidden="true" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"><rect width="100%" height="100%" fill="white"/></svg></article>
+      <article class="card" id="clips-inset" style="overflow:clip">Visible arc<span class="cover" style="inset:14px">Inset child</span></article>
+      <article class="card" id="clips-border" style="overflow:hidden;border:4px solid #334155">Visible border<span class="cover">Clipped child</span></article>
       <article class="card" id="visible-shadow" style="box-shadow:0 0 12px #334155">Shadow<span class="cover">Square cover</span></article>
       <article class="card" id="single-corner-covered" style="border-radius:24px 4px 4px 4px">
         One rounded corner<span class="cover" style="width:38px;height:38px;right:auto;bottom:auto">Cover</span>
@@ -2390,7 +2395,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       aesthetics: { maxCardBorderRadiusPx: 6 },
     });
     expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
-      "#clips-child", "#visible-corner", "#visible-shadow", "#visible-through-alpha",
+      "#clips-border", "#clips-inset", "#visible-corner", "#visible-shadow", "#visible-through-alpha",
     ]);
   });
 
