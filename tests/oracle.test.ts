@@ -3504,6 +3504,52 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN treats generated image content as possible cover paint", async () => {
+    const image = (width: number, height: number) => `url("data:image/svg+xml,${encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="white"/></svg>`,
+    )}")`;
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:16px }
+      .card,.badge { position:relative; box-sizing:border-box; padding:12px; background:#f77 }
+      .card { width:240px; height:80px; border-radius:24px }
+      .badge { display:inline-block; width:156px; height:48px }
+      .generated::after { position:absolute; inset:0; content:${image(240,80)} }
+      .badge.generated::after { content:${image(156,48)} }
+      .small::after { inset:28px auto auto 100px; width:40px; height:24px; overflow:hidden; content:${image(40,24)} }
+      .quoted::after { content:"literal url(example.svg)" }
+      .image-list::after { content:"" ${image(240,80)} }
+      .hidden-image::after { opacity:0 }
+      .click-through::after { pointer-events:none }
+      .backdrop { position:relative; background:#f77 }
+      .paper { background:white; z-index:1 }
+    </style><main>
+      <article id="image-covered" class="card generated">White image</article>
+      <article id="click-through-image" class="card generated click-through">White image</article>
+      <article id="small-image" class="card generated small">Corners visible</article>
+      <article id="text-content" class="card generated quoted">Text is not an image</article>
+      <article id="transparent-image" class="card generated hidden-image">No cover paint</article>
+      <div><span id="image-badge" class="badge generated">White image</span></div>
+      <div><span id="text-badge" class="badge generated quoted">Fill remains</span></div>
+      <article id="image-in-content-list" class="card generated image-list">White image after text</article>
+      <div class="backdrop generated"><article id="image-backed-card" class="card paper">White on white</article></div>
+      <div class="backdrop"><article id="plain-backed-card" class="card paper">White on red</article></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=generated-image-cover`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6, maxBadgesPerViewport: 0 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#text-badge", 1],
+      ["oversized-card-radius", "#plain-backed-card", 24], ["oversized-card-radius", "#small-image", 24],
+      ["oversized-card-radius", "#text-content", 24],
+      ["oversized-card-radius", "#transparent-image", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN tests positioned pseudo-element covers without hiding exposed paint", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
