@@ -2178,6 +2178,36 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN checks the composite paint of overlapping shadow layers", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,264px); gap:24px }
+      .slot { padding:12px }
+      .gray { background:#808080 }
+      .card { box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px }
+    </style><main>
+      <div class="slot"><article class="card" id="under-paper" style="box-shadow:0 0 0 8px white,0 0 0 4px black">Hidden shadow</article></div>
+      <div class="slot"><article class="card" id="visible-front" style="box-shadow:0 0 0 4px black,0 0 0 8px white">Visible foreground</article></div>
+      <div class="slot"><article class="card" id="exposed-edge" style="box-shadow:0 0 0 2px white,0 0 0 4px black">Visible outer edge</article></div>
+      <div class="slot"><article class="card" id="under-translucent" style="box-shadow:0 0 0 8px rgb(255 255 255/.5),0 0 0 4px black">Visible through the foreground</article></div>
+      <div class="slot"><article class="card" id="under-stacked" style="box-shadow:0 0 0 8px rgb(255 255 255/.8),0 0 0 6px rgb(255 255 255/.8),0 0 0 4px black">Contrast lost through two layers</article></div>
+      <div class="slot gray"><article class="card" id="matching-composite" style="box-shadow:0 0 0 4px rgb(255 255 255/.5),0 0 0 4px black">The combined paint matches the background</article></div>
+      <div class="slot"><article class="card" id="wide-front" style="box-shadow:0 0 0 8px #444,0 0 0 4px black">Only the larger foreground counts</article></div>
+      <div class="slot"><article class="card" id="blurred-cover" style="box-shadow:0 0 4px 12px white,0 0 0 4px black">Shadow lost under overlapping blur</article></div>
+      <div class="slot"><article class="card" id="blurred-away" style="box-shadow:0 190px 4px white,0 0 0 4px black">Disjoint blur leaves the dark shadow visible</article></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=overlapping-shadow-layers`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.target.selector, v.measured.radiusPx]).sort()).toEqual([
+      ["#blurred-away", 28], ["#exposed-edge", 28], ["#under-translucent", 28], ["#visible-front", 28], ["#wide-front", 32],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN uses only uncovered shadow paint at the measured corner", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
