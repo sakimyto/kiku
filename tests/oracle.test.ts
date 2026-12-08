@@ -4249,6 +4249,39 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN screens displaced normal-flow generated glyphs", async () => {
+    const style = `<!doctype html><style>
+      body { margin:24px; background:white }
+      .card { width:240px; height:80px; box-sizing:border-box; padding:12px; background:red;
+        border-radius:24px; position:relative }
+      .card::after { content:"█"; display:block; position:relative; font:1000px/1 monospace; color:white; pointer-events:none }
+      .transform::after { transform:translate(-100px,-420px) }
+      .translate::after { translate:-100px -420px }
+      .relative::after { left:-100px; top:-420px }
+      .margin::after { margin-left:-100px; margin-top:-420px }
+      .clipped { display:flow-root }
+      .clipped::after { left:100px; top:-400px; width:4px; height:4px; overflow:hidden }
+      .label::after { content:"New"; font:12px/1 sans-serif; color:black; left:0; top:0 }
+      .clear::after { color:transparent }
+      .hidden::after { opacity:0 }
+    </style>`;
+    const scenarios = [
+      ["transform", false], ["translate", false], ["relative", false], ["margin", false],
+      ["clipped", true], ["label", true], ["transform clear", true], ["transform hidden", true],
+    ] as const;
+    const results = [];
+    for (const [kind] of scenarios) {
+      dynamicPageHtml = `${style}<main><article class="card ${kind}">Card text</article></main>`;
+      const report = await engine.verify({
+        url: `${baseUrl}/dynamic?case=displaced-flow-glyph-${encodeURIComponent(kind)}`, viewports: ["1280x800"],
+        aesthetics: { maxCardBorderRadiusPx: 6 },
+      });
+      expect(report.partial, kind).toBe(false);
+      results.push([kind, report.violations.some(v => v.code === "AI_SLOP_PATTERN")]);
+    }
+    expect(results).toEqual(scenarios.map(([kind, visible]) => [kind, visible]));
+  });
+
   test("AI_SLOP_PATTERN screens generated glyph fills before accepting heading inks", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
