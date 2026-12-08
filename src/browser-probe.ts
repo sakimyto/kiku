@@ -928,18 +928,54 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return text.trim() ? { text } : null;
   }
 
+  function hasCssTransform(style) {
+    return [style.transform, style.translate, style.rotate, style.scale].some(value => value && value !== "none");
+  }
+
+  function generatedTextMayLeaveFlow(pseudo) {
+    const moves = value => value !== "auto" && parseFloat(value) !== 0;
+    return hasCssTransform(pseudo) || ["absolute", "fixed", "sticky"].includes(pseudo.position) ||
+      (pseudo.position === "relative" && [pseudo.top, pseudo.right, pseudo.bottom, pseudo.left].some(moves)) ||
+      [pseudo.marginTop, pseudo.marginRight, pseudo.marginBottom, pseudo.marginLeft].some(value => parseFloat(value) < 0);
+  }
+
+  function clippedFlowTextColumn(el, style, pseudo) {
+    // In an independent block flow, the horizontal position of a clipped block can be known
+    // even if preceding content makes its vertical position unknown.
+    if (style.display !== "flow-root" || style.writingMode !== "horizontal-tb" || style.direction !== "ltr" ||
+        pseudo.display !== "block" || pseudo.cssFloat !== "none" ||
+        !["relative", "static"].includes(pseudo.position) || !el.offsetWidth || hasCssTransform(pseudo) ||
+        pseudo.overflowX !== "hidden") return null;
+    for (let cur = el; cur; cur = composedParentOf(cur)) {
+      if (hasCssTransform(cur === el ? style : getComputedStyle(cur))) return null;
+    }
+    const px = value => value.endsWith("px") ? parseFloat(value) : NaN;
+    let offset = 0;
+    if (pseudo.position === "relative") {
+      offset = pseudo.left !== "auto" ? px(pseudo.left) : pseudo.right !== "auto" ? -px(pseudo.right) : 0;
+    }
+    const [, rightInset, , leftInset] = backgroundInsets(pseudo, "content-box");
+    const width = px(pseudo.width) + (pseudo.boxSizing === "border-box" ? 0 : rightInset + leftInset);
+    const start = el.clientLeft - el.scrollLeft + px(style.paddingLeft) + px(pseudo.marginLeft) + offset;
+    if (!Number.isFinite(start) || !Number.isFinite(width)) return null;
+    const rect = el.getBoundingClientRect();
+    const scale = rect.width / el.offsetWidth;
+    const left = rect.left + start * scale;
+    return { left, right: left + width * scale, top: -Infinity, bottom: Infinity };
+  }
+
   let generatedTextMetrics = null;
-  function generatedTextPaintLayers(pseudo, box, source) {
+  function generatedTextPaintLayers(el, style, pseudo, box, source) {
     if (!source) return [];
-    const clipped = clippedGeneratedTextBounds(pseudo, box);
+    const clipped = clippedGeneratedTextBounds(pseudo, box) || (!box && clippedFlowTextColumn(el, style, pseudo)) || null;
     const uncertain = [{ color: null, bounds: clipped }];
     if (hasGeneratedTextEffects(pseudo, source)) return uncertain;
     const fontSize = parseFloat(pseudo.fontSize);
     const ink = parseRgba(pseudo.webkitTextFillColor || pseudo.color)?.a !== 0;
     const decorations = textDecorationBands(pseudo).filter(band => substantialTextDecoration(band, fontSize));
     if (!ink && !decorations.length) return [];
-    // Unresolved normal-flow labels have no reliable bounds. Do not treat each label as a full-box overlay.
-    if (!box && !decorations.length && !["absolute", "fixed"].includes(pseudo.position)) return [];
+    // Keep displaced ink as uncertain, without treating ordinary stationary labels as full-box overlays.
+    if (!box && !decorations.length && !generatedTextMayLeaveFlow(pseudo)) return [];
     const text = source.text;
     if (!box || !text || pseudo.writingMode !== "horizontal-tb" || pseudo.direction !== "ltr" ||
         pseudo.textTransform !== "none" || parseFloat(pseudo.textIndent) !== 0 || pseudo.textAlignLast !== "auto" ||
@@ -1002,11 +1038,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function pseudoPaintBox(el, style, pseudo, name) {
     if (!(el instanceof HTMLElement) || ["inline", "contents"].includes(style.display) ||
         !el.offsetWidth || !el.offsetHeight) return null;
-    const transformed = cs => cs.transform !== "none" ||
-      [cs.rotate, cs.translate, cs.scale].some(value => value && value !== "none");
-    if (transformed(pseudo)) return null;
+    if (hasCssTransform(pseudo)) return null;
     for (let cur = el; cur; cur = composedParentOf(cur)) {
-      if (transformed(cur === el ? style : getComputedStyle(cur))) return null;
+      if (hasCssTransform(cur === el ? style : getComputedStyle(cur))) return null;
     }
     const px = value => value.endsWith("px") ? parseFloat(value) : NaN;
     const [width, height, marginTop, marginLeft] = [pseudo.width, pseudo.height, pseudo.marginTop, pseudo.marginLeft].map(px);
@@ -1065,7 +1099,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!border && !hasInset && !outsets?.length && !outline && !generatedImage && !textSource &&
         !unresolvedClips.length && !(fill?.a > 0)) return null;
     const box = pseudoPaintBox(el, style, pseudo, name);
-    const textPaint = generatedTextPaintLayers(pseudo, box, textSource);
+    const textPaint = generatedTextPaintLayers(el, style, pseudo, box, textSource);
     const outsetPaint = !outsets ? [{ color: null, bounds: null }] :
       outsets.length ? pseudoShadowBackdropLayers(pseudo, box, outsets) : [];
     const opacity = Number(pseudo.opacity);
@@ -1145,8 +1179,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const outline = outlinePaintLayer(pseudo);
       if (outline) shadows?.push(outline);
       if (!sources.length && !border && !textSource && shadows?.length === 0) continue;
-      const box = pseudoPaintBox(el, hostStyle || getComputedStyle(el), pseudo, name);
-      layers.push(...generatedTextPaintLayers(pseudo, box, textSource));
+      const style = hostStyle || getComputedStyle(el);
+      const box = pseudoPaintBox(el, style, pseudo, name);
+      layers.push(...generatedTextPaintLayers(el, style, pseudo, box, textSource));
       for (const { clip, color } of sources) {
         const bounds = box && insetRect(box.rect,
           backgroundInsets(pseudo, backgroundBoxes.includes(clip) ? clip : "border-box")
