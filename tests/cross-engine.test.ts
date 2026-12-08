@@ -9,7 +9,7 @@ const engines: BrowserEngine[] = ["chromium", "firefox", "webkit"];
 const starterDir = join(import.meta.dir, "../design-system/starter");
 const markup = '<!doctype html><html lang="en"><title>Cross-engine fixture</title><main id="card">Card</main></html>';
 const noFocusRingMarkup = '<!doctype html><html lang="en"><head><title>No ring</title><style>button{min-width:48px;min-height:48px;background:#111;color:#fff;border:1px solid #111}button:focus,button:focus-visible{outline:none !important;box-shadow:none !important}</style></head><body><main><button type="button">Save</button></main></body></html>';
-const inputTriggerBrokenModalMarkup = '<!doctype html><html lang="en"><head><title>Input modal</title><style>input{min-width:120px;min-height:48px;border:1px solid #111}input:focus,input:focus-visible{outline:2px solid #005fcc;outline-offset:2px}#dlg{display:none;position:fixed;inset:20px;background:#fff;color:#111;border:1px solid #111}#dlg.open{display:block}</style></head><body><main><input type="text" readonly value="Open" aria-label="Open picker" aria-haspopup="dialog" aria-controls="dlg" onclick="document.getElementById(\'dlg\').classList.add(\'open\')"><div id="dlg" role="dialog" aria-modal="true"><p>Broken modal</p><button type="button">OK</button></div></main></body></html>';
+const inputTriggerBrokenModalMarkup = '<!doctype html><html lang="en"><head><title>Input modal</title><style>input{min-width:120px;min-height:48px;border:1px solid #111}input:focus,input:focus-visible{outline:2px solid #005fcc;outline-offset:2px}#dlg{display:none;position:fixed;inset:20px;background:#fff;color:#111;border:1px solid #111}#dlg.open{display:block}</style></head><body><main><input id="picker" type="text" readonly value="Open" aria-label="Open picker" aria-haspopup="dialog" aria-controls="dlg" onclick="document.getElementById(\'dlg\').classList.add(\'open\')"><div id="dlg" role="dialog" aria-modal="true"><p>Broken modal</p><button type="button">OK</button></div></main></body></html>';
 const parityFixture = {
   html: markup,
   baselineCss: "#card { color: red }",
@@ -106,6 +106,51 @@ for (const browser of engines) {
     }
   }, runsViewportsSequentially ? 60_000 : 45_000);
 }
+
+test("macOS WebKit recovers an overlay click when only mousedown was delivered", async () => {
+  if (process.platform !== "darwin" || !existsSync(playwright.webkit.executablePath())) return;
+  const engine = new KikuOracleEngine({ browser: "webkit" });
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response(inputTriggerBrokenModalMarkup, { headers: { "Content-Type": "text/html" } }),
+  });
+  let attempts = 0;
+  try {
+    const browser = await engine.ensureBrowser<playwright.Browser>();
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async options => {
+      const context = await newContext(options);
+      context.on("page", page => {
+        const locate = page.locator.bind(page);
+        page.locator = (selector, options) => {
+          const locator = locate(selector, options);
+          const first = locator.first.bind(locator);
+          locator.first = () => {
+            const target = first();
+            const click = target.click.bind(target);
+            target.click = async options => {
+              if (await target.getAttribute("id") === "picker" && ++attempts === 1) {
+                await target.dispatchEvent("mousedown", { bubbles: true, button: 0 });
+              }
+              else await click(options);
+            };
+            return target;
+          };
+          return locator;
+        };
+      });
+      return context;
+    };
+    const report = await engine.verify({ url: server.url.href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+    expect(report.partial).toBe(false);
+    expect(report.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
+    expect(attempts).toBe(2);
+  } finally {
+    await engine.close();
+    server.stop(true);
+  }
+}, 20_000);
 
 test("verify and compile --compare-css reject unknown browser names", () => {
   const cli = join(import.meta.dir, "../src/cli.ts");
