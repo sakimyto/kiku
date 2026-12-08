@@ -2230,6 +2230,65 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN compares surface paint with the backdrop at its drawn location", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      .parent { position:relative; width:850px; height:112px; padding:100px 16px 16px; background:#b91c1c; background-clip:content-box }
+      .narrow { position:relative; width:130px; height:100px; background:#b91c1c; margin-top:24px }
+      .card { position:absolute; box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; background:white }
+      .badge { position:absolute; padding:8px 16px; border-radius:999px; background:white }
+      .active { background:red }
+    </style><main>
+      <section class="parent">
+        <article id="paper-in-padding" class="card" style="top:8px;left:16px">White on white padding</article>
+        <article id="red-in-padding" class="card active" style="top:8px;left:278px">Red on white padding</article>
+        <span id="paper-badge-in-padding" class="badge" style="top:10px;left:550px">White on white padding</span>
+        <article id="mixed-backdrop" class="card" style="top:64px;left:550px">Spans two background colors</article>
+        <article id="paper-in-content" class="card" style="top:108px;left:16px">White on red content</article>
+        <span id="paper-badge-in-content" class="badge" style="top:112px;left:278px">White on red content</span>
+      </section>
+      <section class="narrow">
+        <article id="paper-outside-parent" class="card" style="top:8px;left:170px">White outside red box</article>
+        <article id="red-outside-parent" class="card active" style="top:8px;left:436px">Red outside red box</article>
+      </section>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=surface-backdrop-geometry`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx ?? null]).sort()).toEqual([
+      ["excessive-badge-clutter", "#paper-badge-in-content", 1],
+      ["oversized-card-radius", "#paper-in-content", 24],
+      ["oversized-card-radius", "#red-in-padding", 24],
+      ["oversized-card-radius", "#red-outside-parent", 24],
+    ]);
+  });
+
+  test("AI_SLOP_PATTERN distinguishes the body box from its propagated canvas background", async () => {
+    const base = (rootStyle: string) => `<!doctype html><style>
+      html { ${rootStyle} }
+      body { position:relative; width:100px; margin:24px; height:150px; background:red; color:black }
+      .card { position:absolute; top:12px; box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px }
+    </style><main>
+      <article class="card" id="white-card" style="left:130px;background:white">White card</article>
+      <article class="card" id="red-card" style="left:390px;background:red">Red card</article>
+    </main>`;
+    for (const [rootStyle, visibleCard] of [["", "#white-card"], ["background:white", "#red-card"]] as const) {
+      dynamicPageHtml = base(rootStyle);
+      const report = await engine.verify({
+        url: `${baseUrl}/dynamic?case=surface-canvas-${visibleCard.slice(1)}`,
+        viewports: ["1280x800"],
+        aesthetics: { maxCardBorderRadiusPx: 6 },
+      });
+      expect(report.partial).toBe(false);
+      expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector))
+        .toEqual([visibleCard]);
+    }
+  });
+
   test("AI_SLOP_PATTERN measures the box that actually paints the card background", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
