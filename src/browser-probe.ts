@@ -1701,6 +1701,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       orientable = keepsCornerOrientation(ancestor === el ? st : getComputedStyle(ancestor));
     }
     if (orientable && (!st.cornerShape || st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)"))) {
+      rect ||= el.getBoundingClientRect();
       const scaleX = rect.width / el.offsetWidth;
       const scaleY = rect.height / el.offsetHeight;
       const radii = borderBoxRadii(st, rect, scaleX, scaleY);
@@ -2094,6 +2095,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (el === owner) withinOwner = false;
       const style = getComputedStyle(el);
       if (Number(style.opacity) > 0) {
+        const outline = inwardOutlineCover(el, style);
+        if (outline?.covers(x, y)) {
+          if (!outline.color || outline.alpha >= 0.999 || cover || effectiveComposedOpacity(el) < 0.999) return undefined;
+          cover = { ...outline.color, a: outline.alpha };
+        }
         if (pseudoCoverOpacity(el, style, "::before", x, y) > 0 || pseudoCoverOpacity(el, style, "::after", x, y) > 0) return undefined;
         if (withinOwner && !addCover(el, style)) return undefined;
       }
