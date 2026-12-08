@@ -2147,6 +2147,36 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector)).toEqual(["#outer-shadow"]);
   });
 
+  test("AI_SLOP_PATTERN measures the spread-adjusted corner of a visible shadow", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:60px 40px }
+      .card { box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px }
+      .expanded { border-radius:4px; box-shadow:0 0 0 4px black }
+    </style><main>
+      <article class="card" id="square-shadow" style="box-shadow:0 40px 0 -24px black">Square shadow</article>
+      <article class="card" id="at-limit" style="box-shadow:0 40px 0 -18px black">Six pixel shadow</article>
+      <article class="card" id="reduced" style="box-shadow:0 40px 0 -16px black">Eight pixel shadow</article>
+      <article class="card expanded" id="expanded">Eight pixel shadow</article>
+      <article class="card" id="blurred" style="box-shadow:0 1px 8px #64748b">Blur does not change the radius</article>
+      <article class="card" id="painted-card" style="background:#b91c1c;color:white;box-shadow:0 40px 0 -24px black">Only the fill has a curved corner</article>
+      <article class="card" id="cubic-adjustment" style="border-radius:3px;box-shadow:0 0 0 6px black">Small corner with a large spread</article>
+      <article class="card" id="no-shadow-shape" style="box-shadow:0 65px 8px -44px black">The shadow collapses</article>
+      <article class="card" id="zero-spread-offset" style="box-shadow:0 20px 0 black">Offset alone does not change the radius</article>
+    </main><div style="height:940px"></div><article class="card expanded" id="expanded-below">Eight pixel shadow below the fold</article><div style="height:150px"></div>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=card-shadow-spread`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.target.selector, v.measured.radiusPx]).sort()).toEqual([
+      ["#blurred", 24], ["#cubic-adjustment", 8], ["#expanded", 8], ["#expanded-below", 8],
+      ["#painted-card", 24], ["#reduced", 8], ["#zero-spread-offset", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN uses only uncovered shadow paint at the measured corner", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
