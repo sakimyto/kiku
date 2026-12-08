@@ -497,7 +497,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     while (cur && cur.nodeType === 1 && hops++ < 64) {
       const st = getComputedStyle(cur);
       const paint = ignoreTextClipped ? backgroundLayerInfo(st) : null;
-      const hasImage = paint ? paint.hasBoxImage : st.backgroundImage && st.backgroundImage !== "none";
+      const hasImage = paint ? paint.imageClips.length > 0 : st.backgroundImage && st.backgroundImage !== "none";
       if (hasImage || (st.backdropFilter && st.backdropFilter !== "none")) {
         return { complex: true, color: null };
       }
@@ -867,7 +867,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const borderPaint = st.borderImageSource === "none" && width > 0 && !["none", "hidden"].includes(style);
       return {
         visible: borderPaint && width >= 1 && color?.a > 0.05 &&
-          (!backdrop || rgbDiff(composite(color, backdrop), backdrop) > 15),
+          backdrop && rgbDiff(composite(color, backdrop), backdrop) > 15,
         opaque: borderPaint && style === "solid" && color?.a >= 0.999,
       };
     });
@@ -979,9 +979,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!layers?.length) return false;
     const parent = composedParentOf(el);
     const backdrop = parent && effectiveBackground(parent, true).color;
+    if (!backdrop) return false;
     return layers.some(layer =>
       !layer.inset && layer.color.a > 0.05 &&
-      (!backdrop || rgbDiff(composite(layer.color, backdrop), backdrop) > 15) &&
+      rgbDiff(composite(layer.color, backdrop), backdrop) > 15 &&
       hasExposedShadowCorner(el, rect, layer),
     );
   }
@@ -1231,6 +1232,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       let boxes = visibleBoxes();
       if (!boxes.length) continue;
       if (unresolvedPaint) return [];
+      const backdrop = effectiveBackground(owner, true).color;
+      if (!backdrop) return [];
 
       let colors = [fill];
       if (textBackground && textBackground.style.backgroundImage !== "none") {
@@ -1246,17 +1249,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       } else if (textBackground?.color) {
         colors = [composite(fill, textBackground.color)];
       }
-      const backdrop = effectiveBackground(owner, true).color;
       const inks = [];
       for (const color of colors) {
         const foreground = { ...color, a: color.a * opacity };
         if (foreground.a <= 0.05) continue;
-        if (backdrop) {
-          const painted = composite(foreground, backdrop);
-          if (rgbDiff(painted, backdrop) > 0) inks.push(painted);
-        } else if (foreground.a >= 0.999) {
-          inks.push(foreground);
-        }
+        const painted = composite(foreground, backdrop);
+        if (rgbDiff(painted, backdrop) > 0) inks.push(painted);
       }
       if (inks.length) runs.push({ owner, style, backdrop, boxes, inks, text: node.nodeValue });
     }
