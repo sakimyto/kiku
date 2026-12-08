@@ -714,11 +714,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return hit;
   }
 
+  function hasTextPaintEffects(st) {
+    return Boolean(st.textShadow && st.textShadow !== "none") || parseFloat(st.webkitTextStrokeWidth || "0") > 0;
+  }
+
   function hasComplexTextEffect(el, st) {
-    if (st.textShadow && st.textShadow !== "none") return true;
+    if (hasTextPaintEffects(st)) return true;
     const bgClip = (st.backgroundClip || st.webkitBackgroundClip || "").toLowerCase();
     if (bgClip.includes("text")) return true;
-    if (parseFloat(st.webkitTextStrokeWidth || "0") > 0) return true;
     let cur = el;
     let hops = 0;
     while (cur && cur.nodeType === 1 && hops++ < 64) {
@@ -1105,7 +1108,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!fill) continue;
       let opacity = 1;
       let textBackground = null;
-      let unresolvedPaint = false;
+      let unresolvedPaint = hasTextPaintEffects(style);
       let boxOwner = owner;
       let current = owner;
       let ignored = false;

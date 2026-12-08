@@ -2053,6 +2053,27 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN leaves headings with unresolved text strokes unclassified", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      h1 { font:36px/56px sans-serif }
+      .accent { color:#b91c1c }
+      .stroked { paint-order:fill stroke; -webkit-text-stroke:18px black }
+    </style><main>
+      <h1 id="stroked" class="stroked">Same painted <span class="accent">ink</span></h1>
+      <section class="stroked"><h1 id="inherited">Same painted <span class="accent">ink</span></h1></section>
+      <section class="stroked"><h1 id="no-stroke" style="-webkit-text-stroke-width:0">Two visible <span class="accent">inks</span></h1></section>
+      <h1 id="plain">Two visible <span class="accent">inks</span></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=stroked-heading-inks`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort())
+      .toEqual(["#no-stroke", "#plain"]);
+  });
+
   test("AI_SLOP_PATTERN compares gradient colors where heading text is visible", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
