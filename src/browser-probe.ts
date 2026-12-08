@@ -795,11 +795,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let covered = false;
     for (let current = hit; current && current !== owner; current = composedParentOf(current)) {
       const style = getComputedStyle(current);
-      const { colorClip, hasBoxImage } = backgroundLayerInfo(style);
-      const opaqueFill = colorClip === "border-box" && parseRgba(style.backgroundColor)?.a >= 0.999;
-      if (style.visibility === "visible" && (opaqueFill || hasBoxImage) &&
-          Array.from(current.getClientRects()).some(rect =>
-            x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)) {
+      const { colorClip, imageClips } = backgroundLayerInfo(style);
+      const opaqueClip = parseRgba(style.backgroundColor)?.a >= 0.999 ? colorClip : null;
+      const coverClip = backgroundBoxes.find(box => box === opaqueClip || imageClips.includes(box));
+      if (style.visibility === "visible" && coverClip && descendantBackgroundContainsPoint(current, style, coverClip, x, y)) {
         covered = true;
       }
       if (Number(style.opacity) < 0.999) covered = false;
@@ -839,13 +838,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   const nonCardContexts = 'table, pre, code, dialog, [popover], [role~="table"], [role~="grid"], [role~="dialog"], [role~="alertdialog"], [role~="menu"], [role~="listbox"], [role~="tooltip"]';
   const badgeContexts = nonCardContexts + ', output, dl, li, [role~="listitem"], [role~="log"], [role~="status"], [role~="alert"]';
+  const backgroundBoxes = ["border-box", "padding-box", "content-box"];
 
   function backgroundLayerInfo(style) {
     const clips = splitCssLayers(style.backgroundClip || style.webkitBackgroundClip || "border-box");
     const images = splitCssLayers(style.backgroundImage || "none");
     return {
       colorClip: clips[(images.length - 1) % clips.length],
-      hasBoxImage: images.some((image, index) => image !== "none" && clips[index % clips.length] !== "text"),
+      imageClips: images.flatMap((image, index) => {
+        const clip = clips[index % clips.length];
+        if (image === "none" || clip === "text") return [];
+        return [backgroundBoxes.includes(clip) ? clip : "border-box"];
+      }),
     };
   }
 
@@ -853,8 +857,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const bg = parseRgba(st.backgroundColor);
     const parent = composedParentOf(el);
     const backdrop = parent && effectiveBackground(parent, true).color;
-    const { colorClip, hasBoxImage } = backgroundLayerInfo(st);
-    const background = !hasBoxImage && ["border-box", "padding-box", "content-box"].includes(colorClip) &&
+    const { colorClip, imageClips } = backgroundLayerInfo(st);
+    const background = !imageClips.length && backgroundBoxes.includes(colorClip) &&
       bg?.a > 0.05 && backdrop && rgbDiff(composite(bg, backdrop), backdrop) > 15 ? colorClip : null;
     const borders = ["Top", "Right", "Bottom", "Left"].map(side => {
       const color = parseRgba(st["border" + side + "Color"]);
@@ -873,13 +877,35 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function backgroundInsets(st, clip, borders) {
     return ["Top", "Right", "Bottom", "Left"].map((side, index) => {
       const border = parseFloat(st["border" + side + "Width"]);
-      if (clip === "border-box") return borders[index].opaque ? border : 0;
+      if (clip === "border-box") return borders?.[index].opaque ? border : 0;
       return clip === "padding-box" ? border : border + parseFloat(st["padding" + side]);
     });
   }
 
   function insetRect(rect, [top, right, bottom, left]) {
     return { left: rect.left + left, right: rect.right - right, top: rect.top + top, bottom: rect.bottom - bottom };
+  }
+
+  function descendantBackgroundContainsPoint(el, st, clip, x, y) {
+    const insets = backgroundInsets(st, clip);
+    const rects = Array.from(el.getClientRects());
+    if (insets.every(inset => inset === 0)) {
+      return rects.some(rect => x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom);
+    }
+    const bounds = el.getBoundingClientRect();
+    const scaleX = el.offsetWidth ? bounds.width / el.offsetWidth : 1;
+    const scaleY = el.offsetHeight ? bounds.height / el.offsetHeight : 1;
+    const scaledInsets = insets.map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+    return rects.some(rect => {
+      const paint = insetRect(rect, scaledInsets);
+      if (x < paint.left || x >= paint.right || y < paint.top || y >= paint.bottom) return false;
+      const radii = borderBoxRadii(st, rect, scaleX, scaleY);
+      return !radii || insetCornerRadii(radii, scaledInsets).every(([rx, ry], index) => {
+        const dx = index === 1 || index === 2 ? paint.right - x : x - paint.left;
+        const dy = index >= 2 ? paint.bottom - y : y - paint.top;
+        return dx >= rx || dy >= ry || ((rx - dx) / rx) ** 2 + ((ry - dy) / ry) ** 2 <= 1;
+      });
+    });
   }
 
   function isPaintedDecorativeBadge(el, st, rect, counted) {
@@ -960,6 +986,31 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     );
   }
 
+  function borderBoxRadii(st, rect, scaleX, scaleY) {
+    const radii = [
+      st.borderTopLeftRadius, st.borderTopRightRadius, st.borderBottomRightRadius, st.borderBottomLeftRadius,
+    ].map(value => {
+      const [x, y = x] = value.split(" ");
+      return [
+        parseFloat(x) * (x.endsWith("%") ? rect.width / 100 : scaleX),
+        parseFloat(y) * (y.endsWith("%") ? rect.height / 100 : scaleY),
+      ];
+    });
+    const [tl, tr, br, bl] = radii;
+    const overlapFactor = Math.min(1,
+      rect.width / Math.max(tl[0] + tr[0], bl[0] + br[0]),
+      rect.height / Math.max(tl[1] + bl[1], tr[1] + br[1]),
+    );
+    return Number.isFinite(overlapFactor) ? radii.map(([x, y]) => [x * overlapFactor, y * overlapFactor]) : null;
+  }
+
+  function insetCornerRadii(radii, [top, right, bottom, left]) {
+    return radii.map(([x, y], index) => [
+      Math.max(0, x - (index === 1 || index === 2 ? right : left)),
+      Math.max(0, y - (index < 2 ? top : bottom)),
+    ]);
+  }
+
   function paintedCardRadius(el, st, rect) {
     if (!el.matches("article,section,div,aside,a,li,details,figure,dl,form") ||
         rect.width < 120 || rect.height < 60 ||
@@ -1005,29 +1056,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const scaleY = rect.height / el.offsetHeight;
     const insets = outerPaint ? [0, 0, 0, 0] : backgroundInsets(st, background, borders)
       .map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
-    const [top, right, bottom, left] = insets;
     const paintBox = insetRect(rect, insets);
     const paintMinSide = Math.min(paintBox.right - paintBox.left, paintBox.bottom - paintBox.top);
-    const radii = [
-      st.borderTopLeftRadius, st.borderTopRightRadius, st.borderBottomRightRadius, st.borderBottomLeftRadius,
-    ].map(value => {
-      const [x, y = x] = value.split(" ");
-      return [
-        parseFloat(x) * (x.endsWith("%") ? rect.width / 100 : scaleX),
-        parseFloat(y) * (y.endsWith("%") ? rect.height / 100 : scaleY),
-      ];
-    });
-    const [tl, tr, br, bl] = radii;
-    const overlapFactor = Math.min(1,
-      rect.width / Math.max(tl[0] + tr[0], bl[0] + br[0]),
-      rect.height / Math.max(tl[1] + bl[1], tr[1] + br[1]),
-    );
-    if (!Number.isFinite(overlapFactor)) return 0;
-    const radiusPx = Math.max(...radii.map(([x, y], index) => {
-      const horizontalInset = index === 1 || index === 2 ? right : left;
-      const verticalInset = index < 2 ? top : bottom;
-      const rx = x * overlapFactor - horizontalInset;
-      const ry = y * overlapFactor - verticalInset;
+    const radii = borderBoxRadii(st, rect, scaleX, scaleY);
+    if (!radii) return 0;
+    const radiusPx = Math.max(...insetCornerRadii(radii, insets).map(([rx, ry], index) => {
       if (!(rx > 0 && ry > 0)) return 0;
       if (visible && !isVisibleCardCorner(el, paintBox, visible, index, rx, ry, rejectCover)) return 0;
       return Math.min(rx, ry);
