@@ -113,9 +113,14 @@ test("macOS WebKit recovers an overlay click when only mousedown was delivered",
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: () => new Response(inputTriggerBrokenModalMarkup, { headers: { "Content-Type": "text/html" } }),
+    fetch: req => {
+      const phase = new URL(req.url).pathname;
+      const html = phase === "/opens-on-press" ? inputTriggerBrokenModalMarkup.replace("onclick=", "onmousedown=") :
+        inputTriggerBrokenModalMarkup.replace('onclick="', 'onclick="if (!event.isTrusted) return; ');
+      return new Response(html, { headers: { "Content-Type": "text/html" } });
+    },
   });
-  let attempts = 0;
+  const attempts = new Map<string, number>();
   try {
     const browser = await engine.ensureBrowser<playwright.Browser>();
     const newContext = browser.newContext.bind(browser);
@@ -130,10 +135,14 @@ test("macOS WebKit recovers an overlay click when only mousedown was delivered",
             const target = first();
             const click = target.click.bind(target);
             target.click = async options => {
-              if (await target.getAttribute("id") === "picker" && ++attempts === 1) {
-                await target.dispatchEvent("mousedown", { bubbles: true, button: 0 });
+              if (await target.getAttribute("id") !== "picker") return click(options);
+              const phase = new URL(page.url()).pathname;
+              const count = (attempts.get(phase) ?? 0) + 1;
+              attempts.set(phase, count);
+              if (count === 1 || phase === "/never-arrives") {
+                return target.dispatchEvent("mousedown", { bubbles: true, button: 0 });
               }
-              else await click(options);
+              return click(options);
             };
             return target;
           };
@@ -142,10 +151,18 @@ test("macOS WebKit recovers an overlay click when only mousedown was delivered",
       });
       return context;
     };
-    const report = await engine.verify({ url: server.url.href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
-    expect(report.partial).toBe(false);
-    expect(report.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
-    expect(attempts).toBe(2);
+    const verify = (path: string) => engine.verify({ url: new URL(path, server.url).href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+    const recovered = await verify("/recovers");
+    expect(recovered.partial).toBe(false);
+    expect(recovered.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
+    expect(attempts.get("/recovers")).toBeGreaterThanOrEqual(2);
+    const unresolved = await verify("/never-arrives");
+    expect(unresolved.partialReasons).toContain("trigger-click-failed");
+    expect(unresolved.violations.map(v => v.code)).not.toContain("ESCAPE_NOT_CLOSED");
+    expect(attempts.get("/never-arrives")).toBe(2);
+    const openedOnPress = await verify("/opens-on-press");
+    expect(openedOnPress.partial).toBe(false);
+    expect(openedOnPress.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
   } finally {
     await engine.close();
     server.stop(true);
