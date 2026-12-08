@@ -742,11 +742,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return Boolean(st.textShadow && st.textShadow !== "none") || parseFloat(st.webkitTextStrokeWidth || "0") > 0;
   }
 
-  function lineThroughThickness(st) {
-    if (st.display === "contents" || !st.textDecorationLine.split(/\\s+/).includes("line-through") ||
-        parseRgba(st.textDecorationColor)?.a === 0) return 0;
-    const value = st.textDecorationThickness;
-    return parseFloat(value) * (value.endsWith("%") ? parseFloat(st.fontSize) / 100 : 1) || 0;
+  function textDecorationBands(st) {
+    if (st.display === "contents" || st.textDecorationLine === "none" ||
+        parseRgba(st.textDecorationColor)?.a === 0) return [];
+    const fontSize = parseFloat(st.fontSize);
+    const length = value => parseFloat(value) * (value.endsWith("%") ? fontSize / 100 : 1);
+    const thickness = length(st.textDecorationThickness);
+    const offset = st.textUnderlineOffset === "auto" ? 0 : length(st.textUnderlineOffset);
+    const spread = st.textDecorationStyle === "double" || st.textDecorationStyle === "wavy" ? 3 : 1;
+    if (!(thickness > 0)) return [];
+    return st.textDecorationLine.split(/\\s+/)
+      .filter(line => ["underline", "overline", "line-through"].includes(line))
+      .map(line => ({ line, thickness, offset, fontSize, spread }));
   }
 
   function receivesAncestorDecoration(st) {
@@ -754,19 +761,46 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       !["inline-block", "inline-flex", "inline-grid", "inline-table"].includes(st.display);
   }
 
-  function appliedLineThroughThickness(el, cache, st) {
+  function appliedTextDecorations(el, cache, st) {
     if (cache.has(el)) return cache.get(el);
     st ||= getComputedStyle(el);
     const parent = composedParentOf(el);
-    const inherited = parent && receivesAncestorDecoration(st) ? appliedLineThroughThickness(parent, cache) : 0;
-    const thickness = Math.max(inherited, lineThroughThickness(st));
-    cache.set(el, thickness);
-    return thickness;
+    const inherited = parent && receivesAncestorDecoration(st) ? appliedTextDecorations(parent, cache) : [];
+    const own = textDecorationBands(st);
+    const decorations = own.length && inherited.length ? [...own, ...inherited] : own.length ? own : inherited;
+    cache.set(el, decorations);
+    return decorations;
   }
 
-  function lineThroughMayObscureInk(thickness, fontSize) {
-    // The browser doesn't expose the painted strike position. A line approaching glyph height makes the fill uncertain.
-    return thickness >= fontSize / 2 && thickness > 0;
+  function substantialTextDecoration(band, fontSize) {
+    return band.thickness * band.spread >= fontSize / 2;
+  }
+
+  function textDecorationBounds(band, box, horizontal, scale, runFontSize) {
+    // Text decorations follow the advance. Their block-axis placement depends on native font metrics.
+    const { line, thickness, offset, fontSize, spread } = band;
+    const height = thickness * spread * scale;
+    const em = Math.max(runFontSize, fontSize) * scale;
+    if (!horizontal) {
+      const reach = height + em + (line === "underline" ? Math.abs(offset * scale) : 0);
+      return { ...box, left: box.left - (reach || Infinity), right: box.right + (reach || Infinity) };
+    }
+    let top;
+    let bottom;
+    if (line === "underline") {
+      const origin = box.bottom + offset * scale;
+      top = Number.isFinite(origin) ? origin - em / 2 : -Infinity;
+      bottom = Number.isFinite(origin) ? origin + height + em / 2 : Infinity;
+    } else if (line === "overline") {
+      top = box.top - height - em / 4;
+      bottom = box.top + em / 4;
+    } else {
+      const middle = (box.top + box.bottom) / 2;
+      const half = height / 2 + em / 4;
+      top = middle - half;
+      bottom = middle + half;
+    }
+    return { left: box.left, right: box.right, top, bottom };
   }
 
   function visibleTextStrokeWidth(st) {
@@ -895,13 +929,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   let generatedTextMetrics = null;
-  function generatedTextPaintLayer(pseudo, box, source) {
+  function generatedTextPaintLayers(pseudo, box, source) {
+    if (!source) return [];
     const clipped = clippedGeneratedTextBounds(pseudo, box);
-    if (hasGeneratedTextEffects(pseudo, source)) return { color: null, bounds: clipped };
-    if (!source || parseRgba(pseudo.webkitTextFillColor || pseudo.color)?.a === 0) return null;
+    const uncertain = [{ color: null, bounds: clipped }];
+    if (hasGeneratedTextEffects(pseudo, source)) return uncertain;
+    const fontSize = parseFloat(pseudo.fontSize);
+    const ink = parseRgba(pseudo.webkitTextFillColor || pseudo.color)?.a !== 0;
+    const decorations = textDecorationBands(pseudo).filter(band => substantialTextDecoration(band, fontSize));
+    if (!ink && !decorations.length) return [];
     // Unresolved normal-flow labels have no reliable bounds. Do not treat each label as a full-box overlay.
-    if (!box && !["absolute", "fixed"].includes(pseudo.position)) return null;
-    const uncertain = { color: null, bounds: clipped };
+    if (!box && !decorations.length && !["absolute", "fixed"].includes(pseudo.position)) return [];
     const text = source.text;
     if (!box || !text || pseudo.writingMode !== "horizontal-tb" || pseudo.direction !== "ltr" ||
         pseudo.textTransform !== "none" || parseFloat(pseudo.textIndent) !== 0 || pseudo.textAlignLast !== "auto" ||
@@ -933,14 +971,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       pseudo.textAlign === "center" ? (content.left + content.right - advance) / 2 : content.left;
     const baseline = content.top + ((lineHeight - height) / 2 + m.fontBoundingBoxAscent) * scaleY;
     // Metrics bound possible ink, not individual pixels. Allow font fallback/raster rounding at the edge.
-    const pad = Math.max(1, parseFloat(pseudo.fontSize) / 16);
-    const bounds = {
-      left: Math.max(clipped?.left ?? -Infinity, start - (m.actualBoundingBoxLeft + pad) * scaleX),
-      right: Math.min(clipped?.right ?? Infinity, start + (m.actualBoundingBoxRight + pad) * scaleX),
-      top: Math.max(clipped?.top ?? -Infinity, baseline - (m.actualBoundingBoxAscent + pad) * scaleY),
-      bottom: Math.min(clipped?.bottom ?? Infinity, baseline + (m.actualBoundingBoxDescent + pad) * scaleY),
+    const pad = Math.max(1, fontSize / 16);
+    const glyph = {
+      left: start - (m.actualBoundingBoxLeft + pad) * scaleX,
+      right: start + (m.actualBoundingBoxRight + pad) * scaleX,
+      top: baseline - (m.actualBoundingBoxAscent + pad) * scaleY,
+      bottom: baseline + (m.actualBoundingBoxDescent + pad) * scaleY,
     };
-    return bounds.right > bounds.left && bounds.bottom > bounds.top ? { color: null, bounds } : null;
+    const run = {
+      left: start, right: start + advance,
+      top: baseline - m.fontBoundingBoxAscent * scaleY, bottom: baseline + m.fontBoundingBoxDescent * scaleY,
+    };
+    return [
+      ...(ink ? [glyph] : []), ...decorations.map(band => textDecorationBounds(band, run, true, scaleY, fontSize)),
+    ].flatMap(area => {
+      const bounds = clipped ? {
+        left: Math.max(area.left, clipped.left), right: Math.min(area.right, clipped.right),
+        top: Math.max(area.top, clipped.top), bottom: Math.min(area.bottom, clipped.bottom),
+      } : area;
+      return bounds.right > bounds.left && bounds.bottom > bounds.top ? [{ color: null, bounds }] : [];
+    });
   }
 
   function pseudoPaintStyle(el, name) {
@@ -1015,7 +1065,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!border && !hasInset && !outsets?.length && !outline && !generatedImage && !textSource &&
         !unresolvedClips.length && !(fill?.a > 0)) return null;
     const box = pseudoPaintBox(el, style, pseudo, name);
-    const textPaint = generatedTextPaintLayer(pseudo, box, textSource);
+    const textPaint = generatedTextPaintLayers(pseudo, box, textSource);
     const outsetPaint = !outsets ? [{ color: null, bounds: null }] :
       outsets.length ? pseudoShadowBackdropLayers(pseudo, box, outsets) : [];
     const opacity = Number(pseudo.opacity);
@@ -1036,8 +1086,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         (!outline.knockout || !contains("border-box"))));
       const imageMayCover = generatedImage && (!box ||
         (x >= box.rect.left && x < box.rect.right && y >= box.rect.top && y < box.rect.bottom));
-      const textMayCover = textPaint && (!textPaint.bounds ||
-        (x >= textPaint.bounds.left && x < textPaint.bounds.right && y >= textPaint.bounds.top && y < textPaint.bounds.bottom));
+      const textMayCover = textPaint.some(({ bounds }) =>
+        !bounds || (x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom));
       if (borderMayCover || insetMayCover || outlineMayCover || imageMayCover || textMayCover || unresolvedClips.some(contains)) {
         return { color: null, alpha: opacity };
       }
@@ -1096,8 +1146,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (outline) shadows?.push(outline);
       if (!sources.length && !border && !textSource && shadows?.length === 0) continue;
       const box = pseudoPaintBox(el, hostStyle || getComputedStyle(el), pseudo, name);
-      const textPaint = generatedTextPaintLayer(pseudo, box, textSource);
-      if (textPaint) layers.push(textPaint);
+      layers.push(...generatedTextPaintLayers(pseudo, box, textSource));
       for (const { clip, color } of sources) {
         const bounds = box && insetRect(box.rect,
           backgroundInsets(pseudo, backgroundBoxes.includes(clip) ? clip : "border-box")
@@ -1209,16 +1258,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { el, bounds, overflow };
   }
 
-  function directTextEffectAreas(el, st, rect, lineThrough) {
-    if (!lineThrough && !hasTextPaintEffects(st)) return [];
+  function directTextEffectAreas(el, st, rect, decorations) {
+    if (!decorations.length && !hasTextPaintEffects(st)) return [];
     const nodes = directTextNodes(el);
     if (!nodes.length) return [];
     const stroke = visibleTextStrokeWidth(st);
     const shadows = visibleTextShadows(st);
     if (!shadows) return null;
     const fontSize = parseFloat(st.fontSize);
-    const strike = lineThroughMayObscureInk(lineThrough, fontSize) ? lineThrough : 0;
-    if (!stroke && !shadows.length && !strike) return [];
+    const bands = decorations.filter(band => substantialTextDecoration(band, fontSize));
+    if (!stroke && !shadows.length && !bands.length) return [];
     for (let cur = el; cur; cur = composedParentOf(cur)) {
       if (!keepsCornerOrientation(cur === el ? st : getComputedStyle(cur))) return null;
     }
@@ -1236,24 +1285,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         left: box.left - inlineX, top: box.top - inlineY,
         right: box.right + inlineX, bottom: box.bottom + inlineY,
       };
-      const bounds = effects.map(layer => outsetLayerBounds(layer, inkBox, scaleX, scaleY)).filter(Boolean);
-      if (strike) {
-        // The strike follows the advance. Allow for font-dependent placement around the middle of the Range.
-        const halfBand = strike / 2 + fontSize / 4;
-        const x = (box.left + box.right) / 2;
-        const y = (box.top + box.bottom) / 2;
-        bounds.push(horizontal ? {
-          left: box.left, right: box.right, top: y - halfBand * scaleY, bottom: y + halfBand * scaleY,
-        } : {
-          left: x - halfBand * scaleX, right: x + halfBand * scaleX, top: box.top, bottom: box.bottom,
-        });
-      }
-      return bounds;
+      return [
+        ...effects.map(layer => outsetLayerBounds(layer, inkBox, scaleX, scaleY)).filter(Boolean),
+        ...bands.map(band => ({
+          ...textDecorationBounds(band, box, horizontal, horizontal ? scaleY : scaleX, fontSize),
+          underText: band.line !== "line-through",
+        })),
+      ];
     });
   }
 
-  function textPaintMayReach(el, bounds, area) {
-    return (bounds ?? [area]).some(box => rectIntersectionArea(box, area) > 0 && clipRectToVisibleViewport(el, {
+  function textPaintMayReach(el, bounds, area, includeUnderText = true) {
+    return (bounds ?? [area]).some(box => (includeUnderText || !box.underText) &&
+      rectIntersectionArea(box, area) > 0 && clipRectToVisibleViewport(el, {
       left: Math.max(area.left, box.left), top: Math.max(area.top, box.top),
       right: Math.min(area.right, box.right), bottom: Math.min(area.bottom, box.bottom),
     }, { includeSelf: true, clipPaddingBox: true, minimumSize: 0.001 }));
@@ -1262,7 +1306,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function collectBackdropLayers(elements) {
     const layers = [];
     const glyphs = [];
-    const lineThrough = new WeakMap();
+    const decorationCache = new WeakMap();
     for (const el of elements) {
       const st = getComputedStyle(el);
       if (st.visibility !== "visible" || st.display === "none") continue;
@@ -1272,9 +1316,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const outline = outlinePaintLayer(st);
       if (outline) outsets.push(outline);
       const hasPseudoPaint = pseudoBackdropLayers(el, st).length > 0;
-      const strike = appliedLineThroughThickness(el, lineThrough, st);
-      let rect = strike || hasTextPaintEffects(st) ? el.getBoundingClientRect() : null;
-      const textEffectAreas = rect ? directTextEffectAreas(el, st, rect, strike) : [];
+      const decorations = appliedTextDecorations(el, decorationCache, st);
+      let rect = decorations.length || hasTextPaintEffects(st) ? el.getBoundingClientRect() : null;
+      const textEffectAreas = rect ? directTextEffectAreas(el, st, rect, decorations) : [];
       const hasTextEffects = !textEffectAreas || textEffectAreas.length > 0;
       if (!hasPseudoPaint && !hasTextEffects && !outsets.length && !st.boxShadow.includes("inset") && parseRgba(st.backgroundColor)?.a <= 0 && st.backgroundImage === "none" &&
           !hasPaintedBorder(st) && !hasBackdropFilter(st) && !isIntrinsicPainter(el)) continue;
@@ -2261,13 +2305,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           window.scrollTo({ ...original, top: previousY + rect.top - window.innerHeight / 4 });
           if (window.scrollY !== previousY) {
             clickThroughCovers = originalCovers.map(cover => ({ ...cover, rect: cover.el.getBoundingClientRect() }));
-            const lineThrough = new WeakMap();
+            const decorationCache = new WeakMap();
             backdropLayers = originalBackdropLayers.map(layer => {
               const rect = layer.el.getBoundingClientRect();
               let textEffectAreas = layer.textEffectAreas;
               if (textEffectAreas?.length !== 0) {
                 const st = getComputedStyle(layer.el);
-                textEffectAreas = directTextEffectAreas(layer.el, st, rect, appliedLineThroughThickness(layer.el, lineThrough, st));
+                textEffectAreas = directTextEffectAreas(layer.el, st, rect, appliedTextDecorations(layer.el, decorationCache, st));
               }
               return { ...layer, rect, textEffectAreas };
             });
@@ -2383,7 +2427,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (order === "front" || order === "unknown" || (order === "absent" && textPaintMayReach(el, overflow, sample))) return undefined;
     }
     for (const { el, rect, textEffectAreas } of backdropLayers) {
-      if (el !== owner && textPaintMayReach(el, textEffectAreas, sample)) return undefined;
+      // Underlines and overlines aren't by themselves evidence of paint over a heading's glyphs.
+      if (el !== owner && textPaintMayReach(el, textEffectAreas, sample, false)) return undefined;
       if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom || composedContains(el, hit)) continue;
       const style = getComputedStyle(el);
       if (style.pointerEvents !== "none" ||
@@ -2590,7 +2635,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         opacity *= Number(cs.opacity);
         unresolvedPaint ||= Boolean(hasUnresolvedCompositing(cs));
         if (receivesLineThrough) {
-          unresolvedPaint ||= lineThroughMayObscureInk(lineThroughThickness(cs), fontSize);
+          unresolvedPaint ||= textDecorationBands(cs).some(band => band.line === "line-through" && substantialTextDecoration(band, fontSize));
           receivesLineThrough = receivesAncestorDecoration(cs);
         }
         if (fill.a < 0.95 && !textBackground && cs.visibility === "visible" &&
