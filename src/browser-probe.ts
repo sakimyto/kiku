@@ -857,7 +857,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const clip = backgroundCoverClip(st);
       if (!clip || effectiveComposedOpacity(el) < 0.999) continue;
       const rect = el.getBoundingClientRect();
-      if (rect.right > 0 && rect.left < window.innerWidth && rect.bottom > 0 && rect.top < window.innerHeight) {
+      if (rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < window.innerWidth) {
         covers.push({ el, clip, rect });
       }
     }
@@ -1123,16 +1123,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     ]);
   }
 
-  function paintedCardRadius(el, st, rect) {
+  function cardPaintCandidate(el, st, rect) {
     if (!el.matches("article,section,div,aside,a,li,details,figure,dl,form") ||
         rect.width < 120 || rect.height < 60 ||
         !isComposedVisible(el, true) || hasComposedAncestor(el, nonCardContexts) ||
         el.matches('[role~="textbox"], [role~="searchbox"], [role~="combobox"], [role~="button"], [role~="status"], [role~="alert"], [role~="log"], [contenteditable=true], [contenteditable=""]') ||
-        st.borderImageSource !== "none" || (st.cornerShape && !st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)"))) return 0;
+        st.borderImageSource !== "none" || (st.cornerShape && !st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)"))) return null;
 
     const paddingTop = parseFloat(st.paddingTop);
     const paddingBottom = parseFloat(st.paddingBottom);
-    if (el.clientHeight - paddingTop - paddingBottom <= 1) return 0;
+    if (el.clientHeight - paddingTop - paddingBottom <= 1) return null;
     const hasPadding = s => Math.max(parseFloat(s.paddingTop), parseFloat(s.paddingBottom),
       parseFloat(s.paddingLeft), parseFloat(s.paddingRight)) >= 8;
     if (!hasPadding(st) && !(
@@ -1140,28 +1140,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const style = getComputedStyle(child);
         return !["absolute", "fixed"].includes(style.position) && hasPadding(style);
       })
-    )) return 0;
+    )) return null;
     const outerShadow = hasVisibleOuterShadow(el, st, rect);
     const { background, borders } = surfacePaint(el, st);
     const outerPaint = outerShadow || borders.every(border => border.visible);
-    if (!outerPaint && !background) return 0;
+    if (!outerPaint && !background) return null;
 
-    const withinViewport = rect.top < window.innerHeight;
     const pageHeight = document.documentElement.scrollHeight - window.scrollY;
-    if (!clipRectToVisibleViewport(el, rect, { pageHeight })) return 0;
-    const visible = withinViewport ? clipRectToVisibleViewport(el, rect) : null;
-    if (withinViewport && !visible) return 0;
+    if (!clipRectToVisibleViewport(el, rect, { pageHeight })) return null;
     const clipsContent = st.overflowX !== "visible" && st.overflowY !== "visible";
     const coverMode = outerShadow ? "none" : clipsContent ? "pseudo" : "all";
 
     for (let ancestor = el; ancestor; ancestor = composedParentOf(ancestor)) {
       const style = ancestor === el ? st : getComputedStyle(ancestor);
-      if (style.rotate && style.rotate !== "none") return 0;
+      if (style.rotate && style.rotate !== "none") return null;
       if (style.transform !== "none") {
         const matrix = new DOMMatrixReadOnly(style.transform);
-        if (!matrix.is2D || Math.abs(matrix.b) > 0.001 || Math.abs(matrix.c) > 0.001) return 0;
+        if (!matrix.is2D || Math.abs(matrix.b) > 0.001 || Math.abs(matrix.c) > 0.001) return null;
       }
-      if (style.clipPath !== "none" || style.clip !== "auto") return 0;
+      if (style.clipPath !== "none" || style.clip !== "auto") return null;
     }
 
     const scaleX = rect.width / el.offsetWidth;
@@ -1171,13 +1168,57 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const paintBox = insetRect(rect, insets);
     const paintMinSide = Math.min(paintBox.right - paintBox.left, paintBox.bottom - paintBox.top);
     const radii = borderBoxRadii(st, rect, scaleX, scaleY);
-    if (!radii) return 0;
-    const radiusPx = Math.max(...insetCornerRadii(radii, insets).map(([rx, ry], index) => {
+    if (!radii) return null;
+    return { paintBox, paintMinSide, radii: insetCornerRadii(radii, insets), coverMode };
+  }
+
+  function paintedCardRadius(el, rect, { paintBox, paintMinSide, radii, coverMode }) {
+    const visible = clipRectToVisibleViewport(el, rect);
+    if (!visible) return 0;
+    const radiusPx = Math.max(...radii.map(([rx, ry], index) => {
       if (!(rx > 0 && ry > 0)) return 0;
-      if (visible && !isVisibleCardCorner(el, paintBox, visible, index, rx, ry, coverMode)) return 0;
+      if (!isVisibleCardCorner(el, paintBox, visible, index, rx, ry, coverMode)) return 0;
       return Math.min(rx, ry);
     }));
     return radiusPx < paintMinSide * 0.45 ? radiusPx : 0;
+  }
+
+  function addCardRadiusFinding(findings, el, radiusPx, maxAllowedPx) {
+    if (radiusPx <= maxAllowedPx || Math.round(radiusPx) <= maxAllowedPx) return;
+    findings.push({
+      code: "AI_SLOP_PATTERN",
+      severity: "warn",
+      target: targetMeta(el),
+      measured: { pattern: "oversized-card-radius", radiusPx: Math.round(radiusPx), maxAllowedPx },
+      cause: "Card border-radius " + Math.round(radiusPx) + "px exceeds contract max " + maxAllowedPx + "px",
+    });
+  }
+
+  function sampleDeferredCardCorners(cards, findings, maxAllowedPx) {
+    if (!cards.length) return;
+    const original = { left: window.scrollX, top: window.scrollY, behavior: "instant" };
+    const originalCovers = clickThroughCovers;
+    const deadline = performance.now() + 120;
+    cards.sort((a, b) => a.top - b.top);
+    try {
+      for (const { el } of cards) {
+        if (performance.now() >= deadline) break;
+        let rect = el.getBoundingClientRect();
+        if (rect.top >= window.innerHeight || rect.bottom <= 0) {
+          const previousY = window.scrollY;
+          window.scrollTo({ ...original, top: previousY + rect.top - window.innerHeight / 4 });
+          if (window.scrollY !== previousY) {
+            clickThroughCovers = originalCovers.map(cover => ({ ...cover, rect: cover.el.getBoundingClientRect() }));
+            rect = el.getBoundingClientRect();
+          }
+        }
+        const candidate = cardPaintCandidate(el, getComputedStyle(el), rect);
+        if (candidate) addCardRadiusFinding(findings, el, paintedCardRadius(el, rect, candidate), maxAllowedPx);
+      }
+    } finally {
+      if (window.scrollX !== original.left || window.scrollY !== original.top) window.scrollTo(original);
+      clickThroughCovers = originalCovers;
+    }
   }
 
   function readLinearStops(image) {
@@ -1619,6 +1660,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const bodySizes = [];
     const primaryCtas = [];
     const viewportBadges = [];
+    const deferredCards = [];
 
     for (const el of allEls) {
       if (hasAncestor(el, "[data-kiku-ignore]")) {
@@ -1830,15 +1872,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
         if (!contrastOnly && typeof aesthetics.maxCardBorderRadiusPx === "number") {
           const maxAllowedPx = aesthetics.maxCardBorderRadiusPx;
-          const radiusPx = paintedCardRadius(el, st, rect);
-          if (radiusPx > maxAllowedPx && Math.round(radiusPx) > maxAllowedPx) {
-            findings.push({
-              code: "AI_SLOP_PATTERN",
-              severity: "warn",
-              target: targetMeta(el),
-              measured: { pattern: "oversized-card-radius", radiusPx: Math.round(radiusPx), maxAllowedPx },
-              cause: "Card border-radius " + Math.round(radiusPx) + "px exceeds contract max " + maxAllowedPx + "px",
-            });
+          const candidate = cardPaintCandidate(el, st, rect);
+          if (candidate) {
+            if (rect.top < window.innerHeight) {
+              addCardRadiusFinding(findings, el, paintedCardRadius(el, rect, candidate), maxAllowedPx);
+            } else if (st.position !== "fixed" && candidate.radii.some(([rx, ry]) => {
+              const radius = Math.min(rx, ry);
+              return radius > maxAllowedPx && Math.round(radius) > maxAllowedPx && radius < candidate.paintMinSide * 0.45;
+            })) {
+              deferredCards.push({ el, top: rect.top });
+            }
           }
         }
 
@@ -2918,6 +2961,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
 
+    sampleDeferredCardCorners(deferredCards, findings, aesthetics?.maxCardBorderRadiusPx);
     return {
       findings,
       suppressedCount,
