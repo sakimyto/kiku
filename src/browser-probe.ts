@@ -482,19 +482,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
-  function effectiveBackground(el) {
+  function effectiveBackground(el, ignoreTextClipped = false) {
     const layers = [];
     let cur = el;
     let hops = 0;
     while (cur && cur.nodeType === 1 && hops++ < 64) {
       const st = getComputedStyle(cur);
+      const textClipped = ignoreTextClipped && (st.backgroundClip || st.webkitBackgroundClip) === "text";
       if (
-        (st.backgroundImage && st.backgroundImage !== "none") ||
+        (!textClipped && st.backgroundImage && st.backgroundImage !== "none") ||
         (st.backdropFilter && st.backdropFilter !== "none")
       ) {
         return { complex: true, color: null };
       }
-      const bg = parseRgba(st.backgroundColor);
+      const bg = textClipped ? null : parseRgba(st.backgroundColor);
       if (bg && bg.a > 0) {
         layers.push(bg);
         if (bg.a >= 0.999) break;
@@ -780,8 +781,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)) {
         covered = true;
       }
-      if (Number(style.opacity) < 0.999 || style.mixBlendMode !== "normal" ||
-          style.filter !== "none" || (style.maskImage && style.maskImage !== "none")) {
+      if (Number(style.opacity) < 0.999 || hasUnresolvedHeadingPaint(style)) {
         covered = false;
       }
     }
@@ -950,7 +950,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function gradientInksAtRun(layer, owner, boxes, fill) {
-    if (fill.a >= 0.95) return [fill];
     const { el, style } = layer;
     if (!["0% 0%", "0px 0px"].includes(style.backgroundPosition) ||
         !["auto", "auto auto"].includes(style.backgroundSize) || style.backgroundAttachment !== "scroll") return [];
@@ -1002,6 +1001,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return inks;
   }
 
+  function hasUnresolvedHeadingPaint(style) {
+    return style.mixBlendMode !== "normal" || style.filter !== "none" ||
+      (style.maskImage && style.maskImage !== "none") ||
+      (style.maskBorderSource && style.maskBorderSource !== "none") ||
+      (style.webkitMaskBoxImageSource && style.webkitMaskBoxImageSource !== "none");
+  }
+
   function paintedHeadingRuns(heading) {
     const range = document.createRange();
     const runs = [];
@@ -1022,8 +1028,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const style = getComputedStyle(owner);
       if (style.visibility !== "visible") continue;
 
+      const fill = parseRgba(style.webkitTextFillColor || style.color);
+      if (!fill) continue;
       let opacity = 1;
-      let gradientLayer = null;
+      let textBackground = null;
+      let unresolvedPaint = false;
       let boxOwner = owner;
       let current = owner;
       let ignored = false;
@@ -1039,10 +1048,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         if (getComputedStyle(boxOwner).display === "contents" && cs.display !== "contents") boxOwner = current;
         opacity *= Number(cs.opacity);
-        if (!gradientLayer &&
-            (cs.backgroundClip || cs.webkitBackgroundClip || "").includes("text") &&
-            cs.backgroundImage !== "none") {
-          gradientLayer = { el: current, style: cs };
+        unresolvedPaint ||= Boolean(hasUnresolvedHeadingPaint(cs));
+        if (fill.a < 0.95 && !textBackground && cs.visibility === "visible" &&
+            (cs.backgroundClip || cs.webkitBackgroundClip || "").includes("text")) {
+          const color = parseRgba(cs.backgroundColor);
+          if (cs.backgroundImage !== "none" || color?.a > 0.05) {
+            textBackground = { el: current, style: cs, color };
+          }
         }
         current = composedParentOf(current);
       }
@@ -1051,17 +1063,37 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       range.selectNodeContents(node);
       const visibleBoxes = () => Array.from(range.getClientRects(), rect => clipRectToVisibleViewport(owner, rect, { includeSelf: true }))
         .filter(box => box && hasVisiblePaintSample(boxOwner, box, true));
-      const boxes = visibleBoxes();
+      let boxes = visibleBoxes();
       if (!boxes.length) continue;
-      const gradientBoxes = [];
-      if (gradientLayer) {
+      if (unresolvedPaint) return [];
+
+      let colors = [fill];
+      if (textBackground && textBackground.style.backgroundImage !== "none") {
+        const wordBoxes = [];
         for (const word of node.nodeValue.matchAll(/\\S+/g)) {
           range.setStart(node, word.index);
           range.setEnd(node, word.index + word[0].length);
-          gradientBoxes.push(...visibleBoxes());
+          wordBoxes.push(...visibleBoxes());
+        }
+        boxes = wordBoxes;
+        colors = gradientInksAtRun(textBackground, boxOwner, boxes, fill);
+        if (boxes.length && !colors.length) return [];
+      } else if (textBackground?.color) {
+        colors = [composite(fill, textBackground.color)];
+      }
+      const backdrop = effectiveBackground(owner, true).color;
+      const inks = [];
+      for (const color of colors) {
+        const foreground = { ...color, a: color.a * opacity };
+        if (foreground.a <= 0.05) continue;
+        if (backdrop) {
+          const painted = composite(foreground, backdrop);
+          if (rgbDiff(painted, backdrop) > 0) inks.push(painted);
+        } else if (foreground.a >= 0.999) {
+          inks.push(foreground);
         }
       }
-      runs.push({ owner, boxOwner, style, opacity, gradientLayer, boxes, gradientBoxes, text: node.nodeValue });
+      if (inks.length) runs.push({ owner, style, backdrop, boxes, inks, text: node.nodeValue });
     }
     return runs;
   }
@@ -1075,7 +1107,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function hasSplitHeadingColor(heading, runs) {
-    const headingBackground = effectiveBackground(heading).color;
+    const headingBackground = effectiveBackground(heading, true).color;
     const words = runs.filter(({ owner, text, style }) =>
       /[\\p{L}\\p{N}]/u.test(text) &&
       !["super", "sub"].includes(style.verticalAlign) &&
@@ -1084,22 +1116,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     );
     const maxSize = Math.max(0, ...words.map(({ style }) => parseFloat(style.fontSize)));
     const inks = [];
-    for (const { owner, boxOwner, style, opacity, gradientLayer, gradientBoxes } of words) {
+    for (const { style, backdrop, inks: runInks } of words) {
       if (parseFloat(style.fontSize) < maxSize * 0.8) continue;
-      const background = owner === heading ? headingBackground : effectiveBackground(owner).color;
-      if (background && headingBackground && rgbDiff(background, headingBackground) > 15) continue;
-      const fill = parseRgba(style.webkitTextFillColor || style.color);
-      if (!fill) continue;
-      const colors = gradientLayer ? gradientInksAtRun(gradientLayer, boxOwner, gradientBoxes, fill) : [fill];
-      for (const ink of colors) {
-        const painted = { ...ink, a: ink.a * opacity };
-        if (painted.a <= 0.05) continue;
-        if (painted.a < 0.999) {
-          if (!background) continue;
-          Object.assign(painted, composite(painted, background));
-        }
-        if (inks.some(prev => visiblyDifferentInks(prev, painted))) return true;
-        if (!inks.some(prev => rgbDiff(prev, painted) === 0)) inks.push(painted);
+      if (backdrop && headingBackground && rgbDiff(backdrop, headingBackground) > 15) continue;
+      for (const ink of runInks) {
+        if (inks.some(prev => visiblyDifferentInks(prev, ink))) return true;
+        if (!inks.some(prev => rgbDiff(prev, ink) === 0)) inks.push(ink);
       }
     }
     return false;

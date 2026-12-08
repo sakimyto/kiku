@@ -2021,6 +2021,38 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(warnings.map(v => v.target.selector).sort()).toEqual(["#partially-covered", "#translucent", "#transparent"]);
   });
 
+  test("AI_SLOP_PATTERN shares visible ink evidence between heading checks", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      h1 { font:32px/44px sans-serif; color:black; margin:4px 0 }
+      header h1 { text-align:center }
+      .red { color:#b91c1c }
+    </style><main>
+      <header id="transparent"><h1 style="color:transparent">Invisible centered title</h1></header>
+      <header id="transparent-fill"><h1 style="-webkit-text-fill-color:transparent">Invisible fill</h1></header>
+      <header id="same-backdrop"><h1 style="color:white">Paper-colored centered title</h1></header>
+      <header id="solid-clip"><h1 style="color:transparent;background-color:black;background-clip:text">Visible centered title</h1></header>
+      <header id="gradient-clip"><h1 style="color:transparent;background:linear-gradient(90deg,#ef4444 50%,#2563eb 50%);background-clip:text">Visible gradient</h1></header>
+      <header id="masked"><h1 style="mask-image:linear-gradient(transparent,transparent)">Invisible under a mask</h1></header>
+      <h1 id="filtered" style="filter:brightness(0)">One <span class="red">ink</span></h1>
+      <div style="filter:brightness(0)"><h1 id="filtered-wrapper">One <span class="red">ink</span></h1></div>
+      <div style="background:black"><h1 id="blended" style="mix-blend-mode:multiply;color:white">Multiplied <span class="red">ink</span></h1></div>
+      <h1 id="plain">Two <span class="red">inks</span></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=heading-ink-evidence`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true, disallowCenteredHero: true },
+    });
+    const findings = report.violations.filter(v => v.code === "AI_SLOP_PATTERN");
+    expect(findings.map(v => [v.measured.pattern, v.target.selector]).sort()).toEqual([
+      ["centered-hero-cliche", "#gradient-clip"],
+      ["centered-hero-cliche", "#solid-clip"],
+      ["split-color-heading", "#gradient-clip > h1"],
+      ["split-color-heading", "#plain"],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN compares gradient colors where heading text is visible", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
