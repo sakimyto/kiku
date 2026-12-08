@@ -2151,6 +2151,33 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN excludes heading ink behind filter-only layers", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      main { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:16px }
+      h1 { position:relative; width:max-content; margin:0; font:48px/56px monospace; color:red }
+      .gradient { color:transparent; background-clip:text; background-image:linear-gradient(90deg,red 50%,blue 50%) }
+      .solid span { color:blue }
+      .layer { position:absolute; inset:0; -webkit-backdrop-filter:brightness(0) invert(1); backdrop-filter:brightness(0) invert(1) }
+    </style><main>
+      <h1 id="gradient-covered" class="gradient">MMMMMMMM<i class="layer"></i></h1>
+      <h1 id="click-through-cover" class="gradient">MMMMMMMM<i class="layer" style="pointer-events:none"></i></h1>
+      <h1 id="solid-covered" class="solid">MMMM<span>MMMM</span><i class="layer"></i></h1>
+      <h1 id="filter-away" class="gradient">MMMMMMMM<i class="layer" style="right:auto;width:12px"></i></h1>
+      <h1 id="filter-transparent" class="gradient">MMMMMMMM<i class="layer" style="opacity:0"></i></h1>
+      <h1 id="filter-disabled" class="gradient">MMMMMMMM<i class="layer" style="-webkit-backdrop-filter:none;backdrop-filter:none"></i></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=filter-only-heading-cover`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#filter-away", "#filter-disabled", "#filter-transparent",
+    ]);
+  });
+
   test("AI_SLOP_PATTERN does not sample heading gradients through reflected scales", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
