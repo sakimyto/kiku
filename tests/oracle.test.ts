@@ -2242,6 +2242,30 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN measures used corner radii after CSS overlap reduction", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:12px }
+      article { box-sizing:border-box; width:240px; height:80px; padding:12px; background:#b91c1c; color:white }
+      .half { border-radius:24px 0 0 1px / 24px 0 0 136px }
+    </style><main>
+      <article id="fits-height" style="border-radius:24px 0 0 1px / 24px 0 0 1000px">Reduced to 1.875px</article>
+      <article id="fits-width" style="border-radius:10% 500% 0 0 / 30% 1px 0 0">Reduced by the top edge</article>
+      <article id="fits-remote-edge" style="border-radius:24px 1px 1px 0 / 24px 500px 500px 0">Reduced by the right edge</article>
+      <article id="fits-padding" class="half" style="border:8px solid white;background-clip:padding-box">Reduced to 4px inside</article>
+      <article id="still-rounded" class="half">Reduced to 12px</article>
+      <article id="unreduced" style="border-radius:24px">Unchanged at 24px</article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=overlapping-card-radii`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => [v.target.selector, v.measured.radiusPx]).sort())
+      .toEqual([["#still-rounded", 12], ["#unreduced", 24]]);
+  });
+
   test("AI_SLOP_PATTERN verifies that image layers cannot hide a fallback surface color", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
