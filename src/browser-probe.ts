@@ -742,6 +742,33 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return Boolean(st.textShadow && st.textShadow !== "none") || parseFloat(st.webkitTextStrokeWidth || "0") > 0;
   }
 
+  function lineThroughThickness(st) {
+    if (st.display === "contents" || !st.textDecorationLine.split(/\\s+/).includes("line-through") ||
+        parseRgba(st.textDecorationColor)?.a === 0) return 0;
+    const value = st.textDecorationThickness;
+    return parseFloat(value) * (value.endsWith("%") ? parseFloat(st.fontSize) / 100 : 1) || 0;
+  }
+
+  function receivesAncestorDecoration(st) {
+    return !["absolute", "fixed"].includes(st.position) && st.cssFloat === "none" &&
+      !["inline-block", "inline-flex", "inline-grid", "inline-table"].includes(st.display);
+  }
+
+  function appliedLineThroughThickness(el, cache, st) {
+    if (cache.has(el)) return cache.get(el);
+    st ||= getComputedStyle(el);
+    const parent = composedParentOf(el);
+    const inherited = parent && receivesAncestorDecoration(st) ? appliedLineThroughThickness(parent, cache) : 0;
+    const thickness = Math.max(inherited, lineThroughThickness(st));
+    cache.set(el, thickness);
+    return thickness;
+  }
+
+  function lineThroughMayObscureInk(thickness, fontSize) {
+    // The browser doesn't expose the painted strike position. A line approaching glyph height makes the fill uncertain.
+    return thickness >= fontSize / 2 && thickness > 0;
+  }
+
   function visibleTextStrokeWidth(st) {
     const width = parseFloat(st.webkitTextStrokeWidth || "0");
     const color = parseRgba(st.webkitTextStrokeColor || st.color);
@@ -1182,20 +1209,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { el, bounds, overflow };
   }
 
-  function directTextEffectAreas(el, st, rect) {
-    if (!hasTextPaintEffects(st)) return [];
+  function directTextEffectAreas(el, st, rect, lineThrough) {
+    if (!lineThrough && !hasTextPaintEffects(st)) return [];
     const nodes = directTextNodes(el);
     if (!nodes.length) return [];
     const stroke = visibleTextStrokeWidth(st);
     const shadows = visibleTextShadows(st);
     if (!shadows) return null;
-    if (!stroke && !shadows.length) return [];
+    const fontSize = parseFloat(st.fontSize);
+    const strike = lineThroughMayObscureInk(lineThrough, fontSize) ? lineThrough : 0;
+    if (!stroke && !shadows.length && !strike) return [];
     for (let cur = el; cur; cur = composedParentOf(cur)) {
       if (!keepsCornerOrientation(cur === el ? st : getComputedStyle(cur))) return null;
     }
     const scaleX = el.offsetWidth ? Math.max(1, rect.width / el.offsetWidth) : 1;
     const scaleY = el.offsetHeight ? Math.max(1, rect.height / el.offsetHeight) : 1;
-    const fontSize = parseFloat(st.fontSize);
     if (!Number.isFinite(fontSize)) return null;
     // Range boxes already include the font's block-axis metrics. Allow overhang along the advance axis.
     const horizontal = st.writingMode === "horizontal-tb";
@@ -1208,7 +1236,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         left: box.left - inlineX, top: box.top - inlineY,
         right: box.right + inlineX, bottom: box.bottom + inlineY,
       };
-      return effects.map(layer => outsetLayerBounds(layer, inkBox, scaleX, scaleY)).filter(Boolean);
+      const bounds = effects.map(layer => outsetLayerBounds(layer, inkBox, scaleX, scaleY)).filter(Boolean);
+      if (strike) {
+        // The strike follows the advance. Allow for font-dependent placement around the middle of the Range.
+        const halfBand = strike / 2 + fontSize / 4;
+        const x = (box.left + box.right) / 2;
+        const y = (box.top + box.bottom) / 2;
+        bounds.push(horizontal ? {
+          left: box.left, right: box.right, top: y - halfBand * scaleY, bottom: y + halfBand * scaleY,
+        } : {
+          left: x - halfBand * scaleX, right: x + halfBand * scaleX, top: box.top, bottom: box.bottom,
+        });
+      }
+      return bounds;
     });
   }
 
@@ -1222,6 +1262,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function collectBackdropLayers(elements) {
     const layers = [];
     const glyphs = [];
+    const lineThrough = new WeakMap();
     for (const el of elements) {
       const st = getComputedStyle(el);
       if (st.visibility !== "visible" || st.display === "none") continue;
@@ -1231,8 +1272,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const outline = outlinePaintLayer(st);
       if (outline) outsets.push(outline);
       const hasPseudoPaint = pseudoBackdropLayers(el, st).length > 0;
-      let rect = hasTextPaintEffects(st) ? el.getBoundingClientRect() : null;
-      const textEffectAreas = rect ? directTextEffectAreas(el, st, rect) : [];
+      const strike = appliedLineThroughThickness(el, lineThrough, st);
+      let rect = strike || hasTextPaintEffects(st) ? el.getBoundingClientRect() : null;
+      const textEffectAreas = rect ? directTextEffectAreas(el, st, rect, strike) : [];
       const hasTextEffects = !textEffectAreas || textEffectAreas.length > 0;
       if (!hasPseudoPaint && !hasTextEffects && !outsets.length && !st.boxShadow.includes("inset") && parseRgba(st.backgroundColor)?.a <= 0 && st.backgroundImage === "none" &&
           !hasPaintedBorder(st) && !hasBackdropFilter(st) && !isIntrinsicPainter(el)) continue;
@@ -2219,10 +2261,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           window.scrollTo({ ...original, top: previousY + rect.top - window.innerHeight / 4 });
           if (window.scrollY !== previousY) {
             clickThroughCovers = originalCovers.map(cover => ({ ...cover, rect: cover.el.getBoundingClientRect() }));
+            const lineThrough = new WeakMap();
             backdropLayers = originalBackdropLayers.map(layer => {
               const rect = layer.el.getBoundingClientRect();
-              const textEffectAreas = layer.textEffectAreas?.length === 0 ? [] :
-                directTextEffectAreas(layer.el, getComputedStyle(layer.el), rect);
+              let textEffectAreas = layer.textEffectAreas;
+              if (textEffectAreas?.length !== 0) {
+                const st = getComputedStyle(layer.el);
+                textEffectAreas = directTextEffectAreas(layer.el, st, rect, appliedLineThroughThickness(layer.el, lineThrough, st));
+              }
               return { ...layer, rect, textEffectAreas };
             });
             glyphPaintLayers = originalGlyphPaintLayers.map(({ el }) => directGlyphPaintLayer(el, getComputedStyle(el))).filter(Boolean);
@@ -2499,15 +2545,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return fragments;
   }
 
-  function lineThroughMayObscureInk(style, fontSize) {
-    if (style.display === "contents" || !style.textDecorationLine.split(/\\s+/).includes("line-through")) return false;
-    const value = style.textDecorationThickness;
-    const thickness = parseFloat(value) * (value.endsWith("%") ? parseFloat(style.fontSize) / 100 : 1);
-    // The browser doesn't expose the painted strike position. A line approaching glyph height makes the fill uncertain.
-    if (!(thickness >= fontSize / 2 && thickness > 0)) return false;
-    return parseRgba(style.textDecorationColor)?.a !== 0;
-  }
-
   function paintedHeadingRuns(heading) {
     const range = document.createRange();
     const runs = [];
@@ -2553,10 +2590,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         opacity *= Number(cs.opacity);
         unresolvedPaint ||= Boolean(hasUnresolvedCompositing(cs));
         if (receivesLineThrough) {
-          unresolvedPaint ||= lineThroughMayObscureInk(cs, fontSize);
-          // A decoration originates on this box but does not cross into out-of-flow or atomic inline contents.
-          receivesLineThrough = !["absolute", "fixed"].includes(cs.position) && cs.cssFloat === "none" &&
-            !["inline-block", "inline-flex", "inline-grid", "inline-table"].includes(cs.display);
+          unresolvedPaint ||= lineThroughMayObscureInk(lineThroughThickness(cs), fontSize);
+          receivesLineThrough = receivesAncestorDecoration(cs);
         }
         if (fill.a < 0.95 && !textBackground && cs.visibility === "visible" &&
             (cs.backgroundClip || cs.webkitBackgroundClip || "").includes("text")) {
