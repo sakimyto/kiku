@@ -228,7 +228,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function isComposedVisible(node) {
+  function hasUnresolvedCompositing(style) {
+    return style.mixBlendMode !== "normal" || style.filter !== "none" ||
+      (style.maskImage && style.maskImage !== "none") ||
+      (style.maskBorderSource && style.maskBorderSource !== "none") ||
+      (style.webkitMaskBoxImageSource && style.webkitMaskBoxImageSource !== "none");
+  }
+
+  function isComposedVisible(node, requireKnownPaint = false) {
     let cur = node;
     let hops = 0;
     while (cur && cur.nodeType === 1 && hops++ < 64) {
@@ -239,7 +246,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         cs.visibility === "hidden" ||
         cs.visibility === "collapse" ||
         cs.contentVisibility === "hidden" ||
-        parseFloat(cs.opacity) === 0
+        parseFloat(cs.opacity) === 0 ||
+        (requireKnownPaint && hasUnresolvedCompositing(cs))
       ) {
         return false;
       }
@@ -781,7 +789,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)) {
         covered = true;
       }
-      if (Number(style.opacity) < 0.999 || hasUnresolvedHeadingPaint(style)) {
+      if (Number(style.opacity) < 0.999 || hasUnresolvedCompositing(style)) {
         covered = false;
       }
     }
@@ -825,7 +833,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         /^\\d+(?:[.,]\\d+)?%?$/.test(el.textContent.trim()) ||
         hasComposedAncestor(el, badgeContexts + ', button, a[href], label, [aria-pressed], [aria-current]') ||
         counted.some(parent => composedContains(parent, el)) ||
-        !isComposedVisible(el) || !hasSurfacePaint(el, st, false)) return false;
+        !isComposedVisible(el, true) || !hasSurfacePaint(el, st, false)) return false;
     const liveRegion = el.closest("[aria-live]");
     if (liveRegion && ["polite", "assertive"].includes(liveRegion.getAttribute("aria-live"))) return false;
     const box = clipRectToVisibleViewport(el, rect);
@@ -846,7 +854,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function paintedCardRadius(el, st, rect) {
     if (!el.matches("article,section,div,aside,a,li,details,figure,dl,form") ||
         rect.width < 120 || rect.height < 60 ||
-        !isComposedVisible(el) || hasComposedAncestor(el, nonCardContexts) ||
+        !isComposedVisible(el, true) || hasComposedAncestor(el, nonCardContexts) ||
         el.matches('[role~="textbox"], [role~="searchbox"], [role~="combobox"], [role~="button"], [role~="status"], [role~="alert"], [role~="log"], [contenteditable=true], [contenteditable=""]') ||
         st.borderImageSource !== "none" || (st.cornerShape && !st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)"))) return 0;
 
@@ -1001,13 +1009,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return inks;
   }
 
-  function hasUnresolvedHeadingPaint(style) {
-    return style.mixBlendMode !== "normal" || style.filter !== "none" ||
-      (style.maskImage && style.maskImage !== "none") ||
-      (style.maskBorderSource && style.maskBorderSource !== "none") ||
-      (style.webkitMaskBoxImageSource && style.webkitMaskBoxImageSource !== "none");
-  }
-
   function paintedHeadingRuns(heading) {
     const range = document.createRange();
     const runs = [];
@@ -1048,7 +1049,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         if (getComputedStyle(boxOwner).display === "contents" && cs.display !== "contents") boxOwner = current;
         opacity *= Number(cs.opacity);
-        unresolvedPaint ||= Boolean(hasUnresolvedHeadingPaint(cs));
+        unresolvedPaint ||= Boolean(hasUnresolvedCompositing(cs));
         if (fill.a < 0.95 && !textBackground && cs.visibility === "visible" &&
             (cs.backgroundClip || cs.webkitBackgroundClip || "").includes("text")) {
           const color = parseRgba(cs.backgroundColor);

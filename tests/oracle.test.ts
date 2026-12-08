@@ -2092,6 +2092,35 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector)).toEqual(["#outer-shadow"]);
   });
 
+  test("AI_SLOP_PATTERN skips card and badge surfaces under unresolved paint effects", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      .card { width:240px; height:80px; padding:12px; background:#b91c1c; color:white; border-radius:24px }
+      .badge { display:inline-block; padding:4px 12px; background:#ccc; color:black; border-radius:999px }
+    </style><main>
+      <article class="card" id="hidden-card" style="filter:opacity(0)">Invisible card</article>
+      <span class="badge" id="hidden-badge" style="filter:opacity(0)">Invisible badge</span>
+      <div style="filter:opacity(0)">
+        <article class="card" id="filtered-ancestor-card">Card inside the filter</article>
+        <span class="badge" id="filtered-ancestor-badge">Badge inside the filter</span>
+      </div>
+      <div style="mask-image:linear-gradient(transparent,transparent)">
+        <article class="card" id="masked-card">Card inside the mask</article>
+        <span class="badge" id="masked-badge">Badge inside the mask</span>
+      </div>
+      <article class="card" id="visible-card">Visible card</article>
+      <span class="badge" id="visible-badge">Visible badge</span>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=filtered-card-and-badge`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6, maxBadgesPerViewport: 0 },
+    });
+    const findings = report.violations.filter(v => v.code === "AI_SLOP_PATTERN");
+    expect(findings.map(v => v.target.selector).sort()).toEqual(["#visible-badge", "#visible-card"]);
+    expect(findings.find(v => v.target.selector === "#visible-badge")?.measured.count).toBe(1);
+  });
+
   test("AI_SLOP_PATTERN counts painted badges once and reports visible card radii across the page", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin: 24px; background: white; color: black }
