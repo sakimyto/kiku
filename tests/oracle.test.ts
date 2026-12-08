@@ -2090,5 +2090,28 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       aesthetics: slopAesthetics,
     });
     expect(renderedAndClippedReport.violations.filter((v) => v.code === "AI_SLOP_PATTERN")).toEqual([]);
+
+    // 6. Visible transparent-fill gradient H1 is caught, while opaque text fill covering background-clip: text produces 0 FP
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Opaque Fill Over Clip-Text</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #f4f1e9; color: #18201d; }
+      header { display: grid; justify-items: start; text-align: start; }
+      h1 { font-size: 36px; margin: 0; background-image: linear-gradient(90deg, #ef4444, #2563eb); -webkit-background-clip: text; background-clip: text; color: #18201d; -webkit-text-fill-color: #18201d; }
+    </style></head><body><main><header><h1>Opaque fill hides gradient</h1></header></main></body></html>`;
+    const opaqueGradReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ai-slop-opaque-grad`,
+      viewports: ["1280x800"],
+      aesthetics: slopAesthetics,
+    });
+    expect(opaqueGradReport.violations.filter((v) => v.code === "AI_SLOP_PATTERN")).toEqual([]);
+
+    dynamicPageHtml = dynamicPageHtml.replace("color: #18201d; -webkit-text-fill-color: #18201d;", "color: transparent; -webkit-text-fill-color: transparent;");
+    const transparentGradReport = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ai-slop-transparent-grad`,
+      viewports: ["1280x800"],
+      aesthetics: slopAesthetics,
+    });
+    expect(
+      transparentGradReport.violations.filter((v) => v.code === "AI_SLOP_PATTERN").map((v) => v.measured["pattern"]),
+    ).toEqual(["split-color-heading"]);
   });
 });

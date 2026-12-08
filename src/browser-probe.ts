@@ -1176,7 +1176,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             const minDim = Math.min(rect.width, rect.height);
             const parseCornerPx = (val) => {
               if (!val) return 0;
-              const parts = String(val).trim().split(/\s+/);
+              const parts = String(val).trim().split(" ").filter(Boolean);
               const p0 = parts[0] || "0";
               const p1 = parts[1] || p0;
               const rx = p0.endsWith("%") ? ((parseFloat(p0) || 0) / 100) * rect.width : parseFloat(p0) || 0;
@@ -1247,28 +1247,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       break;
                     }
                     const cClip = (cSt.backgroundClip || cSt.webkitBackgroundClip || "").toLowerCase();
-                    if (cClip.includes("text") && cSt.backgroundImage && cSt.backgroundImage !== "none") {
+                    if (
+                      cClip.includes("text") &&
+                      cSt.backgroundImage &&
+                      /(?:linear|radial|conic)-gradient[(]/i.test(cSt.backgroundImage)
+                    ) {
                       runGrad = true;
                     }
                     cur = cur === el ? null : cur.parentElement;
                   }
                   if (!srClipped) {
-                    if (runGrad) {
+                    const fillCss =
+                      oSt.webkitTextFillColor && oSt.webkitTextFillColor !== oSt.color
+                        ? oSt.webkitTextFillColor
+                        : oSt.color;
+                    const runColor = parseRgba(fillCss) || parseRgba(oSt.color);
+                    if (runGrad && (!runColor || runColor.a < 0.95)) {
                       splitColor = true;
                       break;
                     }
-                    if (!splitColor) {
-                      const fillCss =
-                        oSt.webkitTextFillColor && oSt.webkitTextFillColor !== oSt.color
-                          ? oSt.webkitTextFillColor
-                          : oSt.color;
-                      const runColor = parseRgba(fillCss) || parseRgba(oSt.color);
-                      if (runColor && runColor.a > 0.05) {
-                        if (renderedRunColors.some((prev) => rgbDiff(prev, runColor) > 24)) {
-                          splitColor = true;
-                        } else if (!renderedRunColors.some((prev) => rgbDiff(prev, runColor) <= 24)) {
-                          renderedRunColors.push(runColor);
-                        }
+                    if (runColor && runColor.a > 0.05) {
+                      if (renderedRunColors.some((prev) => rgbDiff(prev, runColor) > 24)) {
+                        splitColor = true;
+                      } else if (!renderedRunColors.some((prev) => rgbDiff(prev, runColor) <= 24)) {
+                        renderedRunColors.push(runColor);
                       }
                     }
                   }
