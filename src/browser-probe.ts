@@ -1009,10 +1009,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       !paintMayCoverSample(hit, el, x, y, coverMode) && !hasClickThroughCover(el, hit, x, y, coverMode));
   }
 
-  function hasVisiblePaintSample(el, box, verticalSamples = [0.3, 0.7]) {
+  function hasVisiblePaintSample(el, box, verticalSamples = [0.3, 0.7], acceptsPaint = null) {
     for (const fx of [0.2, 0.5, 0.8]) {
       for (const fy of verticalSamples) {
-        if (isPaintUncovered(el, box.x + box.width * fx, box.y + box.height * fy)) return true;
+        const x = box.x + box.width * fx;
+        const y = box.y + box.height * fy;
+        if ((!acceptsPaint || acceptsPaint(x, y)) && isPaintUncovered(el, x, y)) return true;
       }
     }
     return false;
@@ -1022,13 +1024,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
   }
 
-  function isVisibleCardCorner(el, rect, visible, index, rx, ry, coverMode) {
+  function isVisibleCardCorner(el, rect, visible, index, rx, ry, coverMode, acceptsPaint) {
     const right = index === 1 || index === 2;
     const bottom = index >= 2;
-    for (const [fx, fy] of [[0.30, 0.30], [0.20, 0.45], [0.45, 0.20], [0.40, 0.40]]) {
+    const samples = acceptsPaint ? [Math.PI / 5, Math.PI / 4, Math.PI * 0.3].map(angle => [
+      1 - Math.cos(angle) + Math.min(0.02, 0.5 / rx),
+      1 - Math.sin(angle) + Math.min(0.02, 0.5 / ry),
+    ]) : [[0.30, 0.30], [0.20, 0.45], [0.45, 0.20], [0.40, 0.40]];
+    for (const [fx, fy] of samples) {
       const x = right ? rect.right - rx * fx : rect.left + rx * fx;
       const y = bottom ? rect.bottom - ry * fy : rect.top + ry * fy;
-      if (boxContainsPoint(visible, x, y) && isPaintUncovered(el, x, y, coverMode)) return true;
+      if (boxContainsPoint(visible, x, y) && (!acceptsPaint || acceptsPaint(x, y)) && isPaintUncovered(el, x, y, coverMode)) return true;
     }
     return false;
   }
@@ -1192,7 +1198,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         hasComposedAncestor(el, badgeContexts + ', button, a[href], label, [aria-pressed], [aria-current]') ||
         counted.some(parent => composedContains(parent, el)) ||
         !isComposedVisible(el, true)) return false;
-    const { background, borders } = surfacePaint(st, surfacePaintContext(el, rect));
+    const context = surfacePaintContext(el, rect);
+    const { background, borders } = surfacePaint(st, context);
     if (!background && !borders.some(border => border.visible)) return false;
     const liveRegion = el.closest("[aria-live]");
     if (liveRegion && ["polite", "assertive"].includes(liveRegion.getAttribute("aria-live"))) return false;
@@ -1203,7 +1210,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (background) {
       const insets = backgroundInsets(st, background, borders).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
       const painted = clipRectToVisibleViewport(el, insetRect(rect, insets));
-      if (painted && hasVisiblePaintSample(el, painted, [0.15, 0.5, 0.85])) return true;
+      if (painted && hasVisiblePaintSample(el, painted, [0.15, 0.5, 0.85],
+        insetSurfacePaint(el, st, rect, context, parseBoxShadowLayers(st.boxShadow, st.color)))) return true;
     }
     return hasVisibleBadgeBorder(el, st, rect, box, borders, scaleX, scaleY);
   }
@@ -1310,32 +1318,85 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return 0;
   }
 
-  function shadowPaintShape(layer, rect, outerRadii, scaleX, scaleY) {
-    const spreadX = layer.spread * scaleX;
-    const spreadY = layer.spread * scaleY;
-    const width = rect.width + 2 * spreadX;
-    const height = rect.height + 2 * spreadY;
+  function spreadShadowShape(layer, rect, outerRadii, scaleX, scaleY, spread) {
+    const rectWidth = rect.right - rect.left;
+    const rectHeight = rect.bottom - rect.top;
+    const spreadX = spread * scaleX;
+    const spreadY = spread * scaleY;
+    const width = rectWidth + 2 * spreadX;
+    const height = rectHeight + 2 * spreadY;
     if (width <= 0 || height <= 0) return null;
     const spreadRadius = (radius, spread, coverage) => radius >= spread ? Math.max(0, radius + spread) :
       radius + spread * (1 - (1 - radius / spread) ** 3 * (1 - coverage ** 3));
     const radii = fitCornerRadii(width, height, outerRadii.map(([rx, ry]) => {
       if (rx <= 0 || ry <= 0) return [0, 0];
-      const coverage = 2 * Math.min(rx / rect.width, ry / rect.height);
+      const coverage = 2 * Math.min(rx / rectWidth, ry / rectHeight);
       const x = spreadRadius(rx, spreadX, coverage);
       const y = spreadRadius(ry, spreadY, coverage);
       return x > 0 && y > 0 ? [x, y] : [0, 0];
     }));
-    const blurX = layer.blur / 2 * scaleX;
-    const blurY = layer.blur / 2 * scaleY;
     const left = rect.left + layer.offsetX * scaleX - spreadX;
     const top = rect.top + layer.offsetY * scaleY - spreadY;
+    return { radii, width, height, left, top, right: left + width, bottom: top + height };
+  }
+
+  function roundedShapeContains(shape, radii, x, y) {
+    return x >= shape.left && x < shape.right && y >= shape.top && y < shape.bottom &&
+      pointInRoundedCorners(shape, radii, x, y);
+  }
+
+  function insetSurfacePaint(el, st, rect, { backdrop, opacity }, layers) {
+    if (!layers) return () => false;
+    const insets = layers.filter(layer => layer.inset && layer.color.a > 0);
+    if (!insets.length) return null;
+    for (let cur = el; cur; cur = composedParentOf(cur)) {
+      const style = cur === el ? st : getComputedStyle(cur);
+      if (style.rotate && style.rotate !== "none") return () => false;
+      if (style.transform !== "none") {
+        const matrix = new DOMMatrixReadOnly(style.transform);
+        if (!matrix.is2D || matrix.a <= 0 || matrix.d <= 0 || matrix.b || matrix.c) return () => false;
+      }
+    }
+    if (st.cornerShape && !st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)")) return () => false;
+    const scaleX = rect.width / el.offsetWidth;
+    const scaleY = rect.height / el.offsetHeight;
+    const radii = borderBoxRadii(st, rect, scaleX, scaleY);
+    if (!radii) return () => false;
+    const border = backgroundInsets(st, "padding-box").map((px, index) => px * (index % 2 ? scaleX : scaleY));
+    const paddingBox = insetRect(rect, border);
+    const paddingRadii = insetCornerRadii(radii, border);
+    const paint = composite(parseRgba(st.backgroundColor), backdrop);
+    const ordered = insets.reverse().map(layer => ({
+      hole: spreadShadowShape(layer, paddingBox, paddingRadii, scaleX, scaleY, -layer.spread),
+      color: layer.color, blurX: layer.blur * scaleX * 1.5, blurY: layer.blur * scaleY * 1.5,
+    }));
+    return (x, y) => {
+      if (!roundedShapeContains(paddingBox, paddingRadii, x, y)) return true;
+      let color = paint;
+      for (const { hole, color: shadowColor, blurX, blurY } of ordered) {
+        if (hole && [x - blurX, x + blurX].every(px => [y - blurY, y + blurY].every(py =>
+          roundedShapeContains(hole, hole.radii, px, py),
+        ))) continue;
+        if (hole && (blurX || blurY)) return false;
+        color = composite(shadowColor, color);
+      }
+      return rgbDiff(color, backdrop) * opacity > 15;
+    };
+  }
+
+  function shadowPaintShape(layer, rect, outerRadii, scaleX, scaleY) {
+    const shape = spreadShadowShape(layer, rect, outerRadii, scaleX, scaleY, layer.spread);
+    if (!shape) return null;
+    const { radii, width, height, left, top, right, bottom } = shape;
+    const blurX = layer.blur / 2 * scaleX;
+    const blurY = layer.blur / 2 * scaleY;
     return {
       radii, minSide: Math.min(width, height), color: layer.color,
-      sampleBox: { left: left - blurX, right: left + width + blurX, top: top - blurY, bottom: top + height + blurY },
+      sampleBox: { left: left - blurX, right: right + blurX, top: top - blurY, bottom: bottom + blurY },
       sampleRadii: radii.map(([rx, ry]) => rx > 0 && ry > 0 ? [rx + blurX, ry + blurY] : [0, 0]),
       blurBounds: layer.blur > 0 ? {
-        left: left - 3 * blurX, right: left + width + 3 * blurX,
-        top: top - 3 * blurY, bottom: top + height + 3 * blurY,
+        left: left - 3 * blurX, right: right + 3 * blurX,
+        top: top - 3 * blurY, bottom: bottom + 3 * blurY,
       } : null,
     };
   }
@@ -1426,7 +1487,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       })
     )) return null;
     const context = surfacePaintContext(el, rect);
-    const shadowLayers = (parseBoxShadowLayers(st.boxShadow, st.color) || []).filter(layer => !layer.inset && layer.color.a > 0);
+    const layers = parseBoxShadowLayers(st.boxShadow, st.color);
+    const shadowLayers = (layers || []).filter(layer => !layer.inset && layer.color.a > 0);
     const { background, borders } = surfacePaint(st, context);
     const outerBorder = borders.every(border => border.visible);
     const surface = outerBorder || background;
@@ -1457,16 +1519,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!radii) return null;
     const shadows = shadowLayers.map(layer => shadowPaintShape(layer, rect, radii, scaleX, scaleY)).filter(Boolean);
     return { st, paintBox, paintMinSide, radii: insetCornerRadii(radii, insets),
-      surface, coverMode, shadows, opacity: context.opacity };
+      surface, coverMode, shadows, opacity: context.opacity,
+      acceptsPaint: background && !outerBorder ? insetSurfacePaint(el, st, rect, context, layers) : null };
   }
 
   function paintedCardRadius(el, rect, candidate) {
-    const { paintBox, paintMinSide, radii, coverMode, surface } = candidate;
+    const { paintBox, paintMinSide, radii, coverMode, surface, acceptsPaint } = candidate;
     const visible = clipRectToVisibleViewport(el, rect);
     if (!visible) return 0;
     const surfaceRadius = surface ? Math.max(...radii.map(([rx, ry], index) => {
       if (!(rx > 0 && ry > 0)) return 0;
-      if (!isVisibleCardCorner(el, paintBox, visible, index, rx, ry, coverMode)) return 0;
+      if (!isVisibleCardCorner(el, paintBox, visible, index, rx, ry, coverMode, acceptsPaint)) return 0;
       return Math.min(rx, ry);
     })) : 0;
     return Math.max(surfaceRadius < paintMinSide * 0.45 ? surfaceRadius : 0, paintedShadowRadius(el, rect, candidate));
