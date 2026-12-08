@@ -1148,7 +1148,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (const [fx, fy] of samples) {
       const x = right ? rect.right - rx * fx : rect.left + rx * fx;
       const y = bottom ? rect.bottom - ry * fy : rect.top + ry * fy;
-      if (boxContainsPoint(visible, x, y) && (!acceptsPaint || acceptsPaint(x, y)) &&
+      if (boxContainsPoint(visible, x, y) && (!acceptsPaint || acceptsPaint(x, y, index)) &&
           hasClearBackdrop(x, y) && isPaintUncovered(el, x, y)) return true;
     }
     return false;
@@ -1272,15 +1272,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function surfacePaint(st, context) {
     const { colorClip, imageClips } = backgroundLayerInfo(st);
+    const fill = parseRgba(st.backgroundColor);
     const background = !imageClips.length && backgroundBoxes.includes(colorClip) &&
-      hasVisibleSurfaceColor(parseRgba(st.backgroundColor), context) ? colorClip : null;
+      hasVisibleSurfaceColor(fill, context) ? colorClip : null;
+    const underBorder = colorClip === "border-box" && context.backdrop && fill
+      ? composite(fill, context.backdrop) : context.backdrop;
     const borders = ["Top", "Right", "Bottom", "Left"].map(side => {
       const color = parseRgba(st["border" + side + "Color"]);
       const style = st["border" + side + "Style"];
       const width = parseFloat(st["border" + side + "Width"]);
       const borderPaint = st.borderImageSource === "none" && width > 0 && !["none", "hidden"].includes(style);
+      const visible = borderPaint && width >= 1 && hasVisibleSurfaceColor(color, context);
       return {
-        visible: borderPaint && width >= 1 && hasVisibleSurfaceColor(color, context),
+        visible,
+        contrastColor: visible && style === "solid" && (color.a >= 0.999 || !imageClips.includes("border-box"))
+          ? composite(color, underBorder) : null,
         opaque: borderPaint && style === "solid" && color?.a >= 0.999,
         doublePaint: borderPaint && style === "double" && color?.a > 0,
       };
@@ -1377,17 +1383,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!box) return false;
     const scaleX = rect.width / el.offsetWidth;
     const scaleY = rect.height / el.offsetHeight;
+    const coverTest = surfaceCoverTest(el, st, rect, context);
     if (background) {
       const insets = backgroundInsets(st, background, borders).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
       const painted = clipRectToVisibleViewport(el, insetRect(rect, insets));
-      const acceptsPaint = surfaceBackgroundTest(el, st, rect, context, parseBoxShadowLayers(st.boxShadow, st.color));
+      const acceptsPaint = surfaceBackgroundTest(el, st, rect, context, parseBoxShadowLayers(st.boxShadow, st.color), coverTest);
       if (painted && Array.from(paintSamplePoints(painted, [0.15, 0.5, 0.85])).some(([x, y]) =>
         (!acceptsPaint || acceptsPaint(x, y)) && context.hasClearBackdrop(x, y) && isPaintUncovered(el, x, y))) return true;
     }
-    return hasVisibleBadgeBorder(el, st, rect, box, borders, scaleX, scaleY, context.hasClearBackdrop);
+    return hasVisibleBadgeBorder(el, st, rect, box, borders, scaleX, scaleY, context.hasClearBackdrop, coverTest);
   }
 
-  function hasVisibleBadgeBorder(el, st, rect, visible, borders, scaleX, scaleY, hasClearBackdrop) {
+  function hasVisibleBadgeBorder(el, st, rect, visible, borders, scaleX, scaleY, hasClearBackdrop, coverTest) {
     const sides = ["Top", "Right", "Bottom", "Left"];
     for (let i = 0; i < sides.length; i++) {
       if (!borders[i].visible) continue;
@@ -1398,7 +1405,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       for (const ratio of [0.3, 0.5, 0.7]) {
         const x = horizontal ? rect.left + rect.width * ratio : edgeX;
         const y = horizontal ? edgeY : rect.top + rect.height * ratio;
-        if (boxContainsPoint(visible, x, y) && hasClearBackdrop(x, y) && isPaintUncovered(el, x, y)) return true;
+        if (boxContainsPoint(visible, x, y) && (!coverTest || coverTest(borders[i].contrastColor, x, y)) &&
+            hasClearBackdrop(x, y) && isPaintUncovered(el, x, y)) return true;
       }
     }
     return false;
@@ -1632,9 +1640,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return covers;
   }
 
-  function surfaceBackgroundTest(owner, st, rect, { backdrop, opacity }, layers) {
-    const paint = composite(parseRgba(st.backgroundColor), backdrop);
-    const insetColor = insetSurfaceColor(owner, st, rect, paint, layers);
+  function surfaceCoverTest(owner, st, rect, { backdrop, opacity }) {
     const covers = owner.children.length || owner.shadowRoot ? backdropLayers.flatMap(({ el, rect: coverRect }) => {
       if (el === owner || coverRect.left >= rect.right || coverRect.right <= rect.left ||
           coverRect.top >= rect.bottom || coverRect.bottom <= rect.top || !composedContains(owner, el)) return [];
@@ -1649,16 +1655,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return alpha > 0 ? [{ el, rect: coverRect, style, clip: colorClip, color, alpha }] : [];
     }) : [];
     const pseudoCovers = surfacePseudoCovers(owner, st);
-    if (!insetColor && !covers.length && !pseudoCovers.length) return null;
-    return (x, y) => {
-      const color = insetColor ? insetColor(x, y) : paint;
-      if (!color) return false;
+    if (!covers.length && !pseudoCovers.length) return null;
+    return (paint, x, y) => {
       const channels = ["r", "g", "b"];
-      const contrast = channels.map(k => color[k] - backdrop[k]);
+      const contrast = paint && channels.map(k => paint[k] - backdrop[k]);
       const cancellation = [0, 0, 0];
       let transmission = 1;
       function includeCover(color, alpha) {
         transmission *= 1 - alpha;
+        if (!contrast) return;
         // Bound how much contrast can be cancelled without assuming a paint order.
         for (const [i, k] of channels.entries()) {
           cancellation[i] += alpha * Math.max(0, Math.sign(contrast[i]) * (backdrop[k] - color[k]));
@@ -1668,6 +1673,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const { el, rect, style, clip, color, alpha } = cover;
         if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
             !descendantBackgroundContainsPoint(el, style, clip, x, y, true)) continue;
+        // A descendant's fill can be clipped out even inside its own rounded box.
+        if (el.getRootNode() === owner.getRootNode() && nativePaintOrder(el, owner, owner, x, y) === "absent") continue;
         if (hasUnresolvedCompositing(style)) return false;
         includeCover(color, alpha);
       }
@@ -1677,7 +1684,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!knownPaint || !cover.color) return false;
         includeCover(cover.color, cover.alpha * alpha);
       }
+      if (!contrast) return transmission === 1;
       return opacity * contrast.reduce((sum, diff, i) => sum + Math.max(0, Math.abs(diff) * transmission - cancellation[i]), 0) > 15;
+    };
+  }
+
+  function surfaceBackgroundTest(owner, st, rect, { backdrop, opacity }, layers, coverTest) {
+    const paint = composite(parseRgba(st.backgroundColor), backdrop);
+    const insetColor = insetSurfaceColor(owner, st, rect, paint, layers);
+    if (!insetColor && !coverTest) return null;
+    return (x, y) => {
+      const color = insetColor ? insetColor(x, y) : paint;
+      if (!color) return false;
+      return coverTest ? coverTest(color, x, y) : rgbDiff(color, backdrop) * opacity > 15;
     };
   }
 
@@ -1769,6 +1788,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     ]);
   }
 
+  function cardBorderTest(st, rect, radii, scaleX, scaleY, borders, coverTest) {
+    if (!coverTest) return null;
+    const insets = backgroundInsets(st, "padding-box").map((inset, i) => inset * (i % 2 ? scaleX : scaleY));
+    const inner = insetRect(rect, insets);
+    const innerRadii = insetCornerRadii(radii, insets);
+    return (x, y, corner) => !roundedShapeContains(inner, innerRadii, x, y) &&
+      coverTest(borders[corner].contrastColor, x, y) && coverTest(borders[(corner + 3) % 4].contrastColor, x, y);
+  }
+
   function cardPaintCandidate(el, st, rect) {
     if (!el.matches("article,section,div,aside,a,li,details,figure,dl,form") ||
         rect.width < 120 || rect.height < 60 ||
@@ -1819,9 +1847,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (borders[corner].doublePaint || borders[(corner + 3) % 4].doublePaint) surfaceRadii[corner] = [0, 0];
       }
     }
+    const coverTest = surface ? surfaceCoverTest(el, st, rect, context) : null;
+    const acceptsPaint = outerBorder ? cardBorderTest(st, rect, radii, scaleX, scaleY, borders, coverTest) :
+      background ? surfaceBackgroundTest(el, st, rect, context, layers, coverTest) : null;
     return { st, paintBox, paintMinSide, radii: surfaceRadii,
-      surface, shadows, opacity: context.opacity, hasClearBackdrop: context.hasClearBackdrop,
-      acceptsPaint: background && !outerBorder ? surfaceBackgroundTest(el, st, rect, context, layers) : null };
+      surface, shadows, opacity: context.opacity, hasClearBackdrop: context.hasClearBackdrop, acceptsPaint };
   }
 
   function paintedCardRadius(el, rect, candidate) {

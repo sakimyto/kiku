@@ -2763,7 +2763,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .badge,.card { position:relative; box-sizing:border-box; padding:12px; border:24px solid rgb(200,0,0); border-radius:24px }
       .badge { display:inline-block; width:156px; min-height:64px; border-width:8px }
       .card { width:240px; height:160px }
-      .cover { position:absolute; inset:-24px; border-radius:24px; background:rgba(0,200,200,.5) }
+      .cover,.pseudo-cover::after { position:absolute; inset:-24px; border-radius:24px; background:rgba(0,200,200,.5) }
+      .pseudo-cover::after { content:""; pointer-events:none }
       .badge .cover { inset:-8px }
       .weak .cover { opacity:.5 }
       .half .cover { right:50% }
@@ -2777,6 +2778,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       <article id="weak-card" class="card weak">Visible border<span class="cover"></span></article>
       <article id="half-card" class="card half">Visible corners<span class="cover"></span></article>
       <article id="clear-card" class="card" style="border-width:3px">Thin uncovered border</article>
+      <article id="clipped-cover" class="card" style="overflow:hidden">Cover clipped at the border<span class="cover"></span></article>
+      <article id="cancelled-pseudo" class="card pseudo-cover">No curved color</article>
     </main>`;
     const report = await engine.verify({
       url: `${baseUrl}/dynamic?case=translucent-border-cancellation`,
@@ -2787,7 +2790,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
       .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
       ["excessive-badge-clutter", "#weak-badge", 2],
-      ["oversized-card-radius", "#clear-card", 24], ["oversized-card-radius", "#half-card", 24],
+      ["oversized-card-radius", "#clear-card", 24], ["oversized-card-radius", "#clipped-cover", 24],
+      ["oversized-card-radius", "#half-card", 24],
       ["oversized-card-radius", "#weak-card", 24],
     ]);
   });
