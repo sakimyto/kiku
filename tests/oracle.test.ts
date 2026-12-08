@@ -2190,7 +2190,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       <div class="slot"><article class="card" id="visible-front" style="box-shadow:0 0 0 4px black,0 0 0 8px white">Visible foreground</article></div>
       <div class="slot"><article class="card" id="exposed-edge" style="box-shadow:0 0 0 2px white,0 0 0 4px black">Visible outer edge</article></div>
       <div class="slot"><article class="card" id="under-translucent" style="box-shadow:0 0 0 8px rgb(255 255 255/.5),0 0 0 4px black">Visible through the foreground</article></div>
-      <div class="slot"><article class="card" id="under-stacked" style="box-shadow:0 0 0 8px rgb(255 255 255/.8),0 0 0 6px rgb(255 255 255/.8),0 0 0 4px black">Contrast lost through two layers</article></div>
+      <div class="slot"><article class="card" id="under-stacked" style="box-shadow:0 0 0 8px rgb(255 255 255/.9),0 0 0 6px rgb(255 255 255/.9),0 0 0 4px black">Contrast lost through two layers</article></div>
       <div class="slot gray"><article class="card" id="matching-composite" style="box-shadow:0 0 0 4px rgb(255 255 255/.5),0 0 0 4px black">The combined paint matches the background</article></div>
       <div class="slot"><article class="card" id="wide-front" style="box-shadow:0 0 0 8px #444,0 0 0 4px black">Only the larger foreground counts</article></div>
       <div class="slot"><article class="card" id="blurred-cover" style="box-shadow:0 0 4px 12px white,0 0 0 4px black">Shadow lost under overlapping blur</article></div>

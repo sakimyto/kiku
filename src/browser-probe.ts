@@ -1333,12 +1333,34 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       radii, minSide: Math.min(width, height), color: layer.color,
       sampleBox: { left: left - blurX, right: left + width + blurX, top: top - blurY, bottom: top + height + blurY },
       sampleRadii: radii.map(([rx, ry]) => rx > 0 && ry > 0 ? [rx + blurX, ry + blurY] : [0, 0]),
+      blurBounds: layer.blur > 0 ? {
+        left: left - 3 * blurX, right: left + width + 3 * blurX,
+        top: top - 3 * blurY, bottom: top + height + 3 * blurY,
+      } : null,
     };
+  }
+
+  function shadowSampleContrast(shadows, cornerLayer, backdrop, x, y) {
+    let painted = backdrop;
+    let withoutLayer = backdrop;
+    // The first CSS shadow is painted on top. Composite starting at the back.
+    for (let i = shadows.length - 1; i >= 0; i--) {
+      const { blurBounds, sampleBox, sampleRadii, color } = shadows[i];
+      if (i !== cornerLayer) {
+        const bounds = blurBounds ?? sampleBox;
+        if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) continue;
+        if (blurBounds) return 0;
+        if (!pointInRoundedCorners(sampleBox, sampleRadii, x, y)) continue;
+        withoutLayer = composite(color, withoutLayer);
+      }
+      painted = composite(color, painted);
+    }
+    return Math.min(rgbDiff(painted, backdrop), rgbDiff(painted, withoutLayer));
   }
 
   function paintedShadowRadius(el, rect, { st, shadows, opacity }) {
     let radius = 0;
-    for (const { radii, minSide, color, sampleBox, sampleRadii } of shadows) {
+    for (const [index, { radii, minSide, color, sampleBox, sampleRadii }] of shadows.entries()) {
       for (const area of exposedShadowAreas(el, rect, sampleBox)) {
         const candidate = Math.min(...radii[area.corner]);
         if (candidate <= radius || candidate >= minSide * 0.45) continue;
@@ -1347,8 +1369,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if ([0.25, 0.5, 0.75].some(fx => [0.25, 0.5, 0.75].some(fy => {
           const x = area.left + (area.right - area.left) * fx;
           const y = area.top + (area.bottom - area.top) * fy;
-          return pointInRoundedCorners(sampleBox, sampleRadii, x, y) && hasVisibleSurfaceColor(color,
-            { backdrop, opacity: opacity * shadowSampleTransmission(el, rect, st, x, y) });
+          if (!pointInRoundedCorners(sampleBox, sampleRadii, x, y)) return false;
+          const contrast = shadowSampleContrast(shadows, index, backdrop, x, y) * opacity;
+          return contrast > 15 && contrast * shadowSampleTransmission(el, rect, st, x, y) > 15;
         }))) radius = candidate;
       }
     }
@@ -1403,7 +1426,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       })
     )) return null;
     const context = surfacePaintContext(el, rect);
-    const shadowLayers = (parseBoxShadowLayers(st.boxShadow, st.color) || []).filter(layer => !layer.inset && layer.color.a > 0.05);
+    const shadowLayers = (parseBoxShadowLayers(st.boxShadow, st.color) || []).filter(layer => !layer.inset && layer.color.a > 0);
     const { background, borders } = surfacePaint(st, context);
     const outerBorder = borders.every(border => border.visible);
     const surface = outerBorder || background;
