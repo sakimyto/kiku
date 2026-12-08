@@ -2129,6 +2129,32 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN does not compare heading inks behind translucent paint", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      h1 { margin:0 0 12px; font:bold 42px/1.25 sans-serif }
+      .ink { position:relative; display:inline-block; color:red }
+      .blue { color:blue }
+      .veil::after,.overlay { content:""; position:absolute; inset:0; background:rgba(255,255,255,.99); pointer-events:none }
+      .partial::after { bottom:80% }
+      .clear::after { background:transparent }
+      .gradient { position:relative; display:table; color:transparent; background:linear-gradient(90deg,red,blue); background-clip:text }
+    </style><main>
+      <h1 id="pseudo-covered-inks"><span class="ink veil">Left words</span> <span class="ink blue veil">Right words</span></h1>
+      <h1 id="descendant-covered-inks"><span class="ink">Left words<i class="overlay"></i></span> <span class="ink blue">Right words<i class="overlay"></i></span></h1>
+      <h1 id="gradient-covered-inks" class="gradient veil">Gradient from left to right</h1>
+      <h1 id="partial-inks"><span class="ink veil partial">Left words</span> <span class="ink blue veil partial">Right words</span></h1>
+      <h1 id="clear-inks"><span class="ink veil clear">Left words</span> <span class="ink blue veil clear">Right words</span></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=translucent-heading-inks`, viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort())
+      .toEqual(["#clear-inks", "#partial-inks"]);
+  });
+
   test("AI_SLOP_PATTERN does not use unblended stops as visible heading inks", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
