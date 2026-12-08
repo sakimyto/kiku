@@ -2129,6 +2129,29 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN does not use unblended stops as visible heading inks", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      section { padding:16px; background:#111827 }
+      h1 { margin:0 0 12px; font:40px/1.25 sans-serif }
+      .gradient { display:table; background-image:linear-gradient(90deg,red,blue); background-clip:text; color:transparent }
+    </style><main>
+      <section><h1 class="gradient" id="screen-on-white" style="background-color:white;background-blend-mode:screen">Color from left to right</h1></section>
+      <h1 class="gradient" id="multiply-on-black" style="background-color:black;background-blend-mode:multiply">Color from left to right</h1>
+      <h1 class="gradient" id="normal" style="background-color:white;background-blend-mode:normal">Color from left to right</h1>
+      <h1 class="gradient" id="unused-blend" style="background-color:white;background-blend-mode:normal,screen">Color from left to right</h1>
+      <h1 id="inert-blend" style="background-blend-mode:screen">Black text and <span style="color:#b91c1c">red ink</span></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=heading-background-blend`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort())
+      .toEqual(["#inert-blend", "#normal", "#unused-blend"]);
+  });
+
   test("AI_SLOP_PATTERN requires a painted outer shadow for an otherwise unpainted card", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
