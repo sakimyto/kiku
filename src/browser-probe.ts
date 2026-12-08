@@ -1509,7 +1509,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function nonBackgroundPaintMayCoverPoint(el, st, x, y) {
     if (borderMayCoverPoint(el, st, x, y)) return true;
-    if (st.visibility !== "visible" || !st.boxShadow.includes("inset")) return false;
+    if (st.visibility !== "visible") return false;
+    // A transparent filter layer can still alter the pixels beneath its rounded border box.
+    if (hasBackdropFilter(st) && effectiveComposedOpacity(el) > 0 &&
+        backgroundContainsPoint(el, st, "border-box", x, y, true)) return true;
+    if (!st.boxShadow.includes("inset")) return false;
     const rect = el.getBoundingClientRect();
     if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return false;
     const insets = visibleInsetShadows(st);
