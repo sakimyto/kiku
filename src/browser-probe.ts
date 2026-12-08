@@ -490,21 +490,37 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
-  function effectiveBackground(el, ignoreTextClipped = false) {
+  function effectiveBackground(el, ignoreTextClipped = false, area = null) {
     const layers = [];
+    const root = document.documentElement;
+    const rootStyle = area && getComputedStyle(root);
+    const canvasSource = rootStyle && rootStyle.backgroundImage === "none" &&
+      parseRgba(rootStyle.backgroundColor)?.a === 0 && document.body ? document.body : root;
     let cur = el;
     let hops = 0;
     while (cur && cur.nodeType === 1 && hops++ < 64) {
       const st = getComputedStyle(cur);
       const paint = ignoreTextClipped ? backgroundLayerInfo(st) : null;
-      const hasImage = paint ? paint.imageClips.length > 0 : st.backgroundImage && st.backgroundImage !== "none";
+      const coverage = clip => !area || cur === canvasSource ? "full" : backgroundBoxCoverage(cur, st, clip, area);
+      const hasImage = paint ? paint.imageClips.some(clip => coverage(clip) !== "none") :
+        st.backgroundImage && st.backgroundImage !== "none";
       if (hasImage || (st.backdropFilter && st.backdropFilter !== "none")) {
         return { complex: true, color: null };
       }
       const bg = paint?.colorClip === "text" ? null : parseRgba(st.backgroundColor);
+      if (area && cur !== canvasSource && ["Top", "Right", "Bottom", "Left"].some(side =>
+        parseFloat(st["border" + side + "Width"]) > 0 &&
+        (st.borderImageSource !== "none" || parseRgba(st["border" + side + "Color"])?.a > 0),
+      ) && coverage("border-box") !== "none" && coverage("padding-box") !== "full") {
+        return { complex: true, color: null };
+      }
       if (bg && bg.a > 0) {
-        layers.push(bg);
-        if (bg.a >= 0.999) break;
+        const covered = coverage(paint?.colorClip || "border-box");
+        if (covered === "partial") return { complex: true, color: null };
+        if (covered === "full") {
+          layers.push(bg);
+          if (bg.a >= 0.999) break;
+        }
       }
       let next = cur.assignedSlot || cur.parentElement;
       if (!next && typeof cur.getRootNode === "function") {
@@ -962,9 +978,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
-  function surfacePaintContext(el) {
+  function surfaceBackdrop(el, rect) {
     const parent = composedParentOf(el);
-    return { backdrop: parent && effectiveBackground(parent, true).color, opacity: effectiveComposedOpacity(el) };
+    return parent && effectiveBackground(parent, true, rect).color;
+  }
+
+  function surfacePaintContext(el, rect) {
+    return { backdrop: surfaceBackdrop(el, rect), opacity: effectiveComposedOpacity(el) };
   }
 
   function hasVisibleSurfaceColor(color, { backdrop, opacity }) {
@@ -1000,6 +1020,32 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { left: rect.left + left, right: rect.right - right, top: rect.top + top, bottom: rect.bottom - bottom };
   }
 
+  function backgroundBoxCoverage(el, st, clip, area) {
+    const bounds = el.getBoundingClientRect();
+    const matrix = st.transform !== "none" ? new DOMMatrixReadOnly(st.transform) : null;
+    const knownGeometry = backgroundBoxes.includes(clip) && !(st.rotate && st.rotate !== "none") &&
+      (!st.cornerShape || st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)")) &&
+      (!matrix || (matrix.is2D && !matrix.b && !matrix.c && matrix.a > 0 && matrix.d > 0));
+    const scaleX = el.offsetWidth ? bounds.width / el.offsetWidth : 1;
+    const scaleY = el.offsetHeight ? bounds.height / el.offsetHeight : 1;
+    const insets = backgroundInsets(st, knownGeometry ? clip : "border-box")
+      .map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+    let touches = false;
+    for (const rect of el.getClientRects()) {
+      const paint = insetRect(rect, insets);
+      if (paint.left >= area.right || paint.right <= area.left || paint.top >= area.bottom || paint.bottom <= area.top ||
+          paint.right <= paint.left || paint.bottom <= paint.top) continue;
+      touches = true;
+      if (!knownGeometry) continue;
+      const right = area.right - Math.min(0.001, (area.right - area.left) / 4);
+      const bottom = area.bottom - Math.min(0.001, (area.bottom - area.top) / 4);
+      if ([area.left, right].every(x => [area.top, bottom].every(y =>
+        pointInBackgroundClip(rect, st, insets, scaleX, scaleY, x, y, true),
+      ))) return "full";
+    }
+    return touches ? "partial" : "none";
+  }
+
   function descendantBackgroundContainsPoint(el, st, clip, x, y) {
     const insets = backgroundInsets(st, clip);
     const rects = Array.from(el.getClientRects());
@@ -1013,11 +1059,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return rects.some(rect => pointInBackgroundClip(rect, st, scaledInsets, scaleX, scaleY, x, y));
   }
 
-  function pointInBackgroundClip(rect, st, insets, scaleX, scaleY, x, y) {
+  function pointInBackgroundClip(rect, st, insets, scaleX, scaleY, x, y, requireKnownRadius = false) {
     const paint = insetRect(rect, insets);
     if (x < paint.left || x >= paint.right || y < paint.top || y >= paint.bottom) return false;
     const radii = borderBoxRadii(st, rect, scaleX, scaleY);
-    return !radii || insetCornerRadii(radii, insets).every(([rx, ry], index) => {
+    if (!radii) return !requireKnownRadius;
+    return insetCornerRadii(radii, insets).every(([rx, ry], index) => {
       const dx = index === 1 || index === 2 ? paint.right - x : x - paint.left;
       const dy = index >= 2 ? paint.bottom - y : y - paint.top;
       return dx >= rx || dy >= ry || ((rx - dx) / rx) ** 2 + ((ry - dy) / ry) ** 2 <= 1;
@@ -1031,7 +1078,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         hasComposedAncestor(el, badgeContexts + ', button, a[href], label, [aria-pressed], [aria-current]') ||
         counted.some(parent => composedContains(parent, el)) ||
         !isComposedVisible(el, true)) return false;
-    const { background, borders } = surfacePaint(st, surfacePaintContext(el));
+    const { background, borders } = surfacePaint(st, surfacePaintContext(el, rect));
     if (!background && !borders.some(border => border.visible)) return false;
     const liveRegion = el.closest("[aria-live]");
     if (liveRegion && ["polite", "assertive"].includes(liveRegion.getAttribute("aria-live"))) return false;
@@ -1064,7 +1111,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function hasExposedShadowCorner(el, rect, layer) {
+  function exposedShadowArea(el, rect, layer) {
     const scaleX = rect.width / el.offsetWidth;
     const scaleY = rect.height / el.offsetHeight;
     const reach = layer.spread + layer.blur / 2;
@@ -1076,7 +1123,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
     const pageHeight = document.documentElement.scrollHeight - window.scrollY;
     const visible = clipRectToVisibleViewport(el, shadow, { pageHeight, clipPaddingBox: true });
-    if (!visible) return false;
+    if (!visible) return null;
     const right = visible.x + visible.width;
     const bottom = visible.y + visible.height;
     const hasCornerSpan = (from, to, start, end) => {
@@ -1084,19 +1131,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return Math.min(to, start + corner) - Math.max(from, start) > 1 ||
         Math.min(to, end) - Math.max(from, end - corner) > 1;
     };
-    return ((visible.x < rect.left - 1 || right > rect.right + 1) &&
+    const exposed = ((visible.x < rect.left - 1 || right > rect.right + 1) &&
         hasCornerSpan(visible.y, bottom, rect.top, rect.bottom)) ||
       ((visible.y < rect.top - 1 || bottom > rect.bottom + 1) &&
         hasCornerSpan(visible.x, right, rect.left, rect.right));
+    return exposed ? { left: visible.x, top: visible.y, right, bottom } : null;
   }
 
-  function hasVisibleOuterShadow(el, st, rect, context) {
+  function hasVisibleOuterShadow(el, st, rect, opacity) {
     const layers = parseBoxShadowLayers(st.boxShadow, st.color);
     if (!layers?.length) return false;
-    return layers.some(layer =>
-      !layer.inset && hasVisibleSurfaceColor(layer.color, context) &&
-      hasExposedShadowCorner(el, rect, layer),
-    );
+    return layers.some(layer => {
+      if (layer.inset || layer.color.a <= 0.05) return false;
+      const area = exposedShadowArea(el, rect, layer);
+      return area && hasVisibleSurfaceColor(layer.color, { backdrop: surfaceBackdrop(el, area), opacity });
+    });
   }
 
   function borderBoxRadii(st, rect, scaleX, scaleY) {
@@ -1142,8 +1191,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return !["absolute", "fixed"].includes(style.position) && hasPadding(style);
       })
     )) return null;
-    const context = surfacePaintContext(el);
-    const outerShadow = hasVisibleOuterShadow(el, st, rect, context);
+    const context = surfacePaintContext(el, rect);
+    const outerShadow = hasVisibleOuterShadow(el, st, rect, context.opacity);
     const { background, borders } = surfacePaint(st, context);
     const outerPaint = outerShadow || borders.every(border => border.visible);
     if (!outerPaint && !background) return null;
