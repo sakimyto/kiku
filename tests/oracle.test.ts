@@ -3016,6 +3016,29 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN does not measure background under unresolved double borders", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,320px); gap:12px }
+      article { box-sizing:border-box; width:320px; height:200px; padding:12px; background:#f77; border-radius:24px }
+    </style><main>
+      <article id="white-double" style="border:60px double white">Background behind outer stripe</article>
+      <article id="visible-double" style="border:60px double #334155">Visible outer stroke</article>
+      <article id="transparent-double" style="border:60px double transparent">Uncovered background</article>
+      <article id="padding-double" style="border:12px double white;background-clip:padding-box">Clipped background</article>
+      <article id="unaffected-corner" style="border-top:60px double white;border-radius:0 0 0 24px">Only the top border is double</article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=double-card-border`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    const findings = report.violations.filter(v => v.code === "AI_SLOP_PATTERN");
+    expect(findings.map(v => [v.target.selector, v.measured.radiusPx]).sort()).toEqual([
+      ["#padding-double", 12], ["#transparent-double", 24], ["#unaffected-corner", 24], ["#visible-double", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN measures used corner radii after CSS overlap reduction", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
