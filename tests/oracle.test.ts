@@ -2239,7 +2239,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       <h1 id="gradient-covered" class="gradient covered">MMMMMMMM</h1>
       <h1 id="nested-covered" class="gradient covered"><span>MMMMMMMM</span></h1>
       <h1 id="solid-visible" class="solid covered">MMMM<span>MMMM</span></h1>
-      <h1 id="partial-shadow" class="gradient" style="box-shadow:inset 42px 0 white">MMMMMMMM</h1>
+      <h1 id="partial-shadow" class="gradient" style="line-height:70px;box-shadow:inset 42px 0 white">MMMMMMMM</h1>
       <h1 id="faint-shadow" class="gradient" style="box-shadow:inset 0 0 0 1000px rgb(255 255 255 / .2)">MMMMMMMM</h1>
       <h1 id="near-opaque-shadow" class="gradient" style="box-shadow:inset 0 0 0 1000px rgb(255 255 255 / .99)">MMMMMMMM</h1>
       <h1 id="transparent-shadow" class="gradient" style="box-shadow:inset 0 0 0 1000px transparent">MMMMMMMM</h1>

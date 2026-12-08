@@ -485,8 +485,9 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("#setup-files").textContent()).toContain(".github/workflows/kiku.yml");
       expect(await page.locator("#setup-files").textContent()).toContain("4321");
       await studioLink.click();
-      expect(new URL(page.url()).pathname).toBe(prefix + "/studio/");
-      expect(await snippet.inputValue()).toBe(BUG_MUSEUM[10]!.diffBefore);
+      await page.waitForURL(url => url.pathname === prefix + "/studio/" && new URLSearchParams(url.hash.slice(1)).has("s"));
+      await page.waitForFunction(expected => document.querySelector<HTMLTextAreaElement>("#snippet")?.value === expected,
+        BUG_MUSEUM[10]!.diffBefore);
       await click("fix");
       expect(await page.locator("#analysis").getAttribute("data-errors")).toBe("0");
       expect(await snippet.inputValue()).not.toBe(BUG_MUSEUM[10]!.diffBefore);
