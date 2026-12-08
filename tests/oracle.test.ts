@@ -2756,6 +2756,34 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN includes ancestor pseudo-element borders as backdrop paint", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,300px); gap:20px }
+      .slot { position:relative; isolation:isolate; box-sizing:border-box; width:300px; height:160px; padding:40px 30px; background:#f66 }
+      .slot::before { content:""; position:absolute; inset:0; box-sizing:border-box; border:80px solid white }
+      .thin::before { border-width:8px }
+      .clear::before { border-color:transparent }
+      .same::before { border-color:#f66 }
+      .rounded::before { border:8px solid white; border-radius:46px }
+      .card { position:relative; z-index:1; box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; background:white }
+      .rounded { padding:12px }
+    </style><main>
+      <div class="slot"><article class="card" id="paper-on-pseudo-border">White on white border</article></div>
+      <div class="slot thin"><article class="card" id="inside-pseudo-border">White inside the clear padding area</article></div>
+      <div class="slot clear"><article class="card" id="transparent-pseudo-border">White on red</article></div>
+      <div class="slot same"><article class="card" id="same-pseudo-border">White on a red border</article></div>
+      <div class="slot rounded"><article class="card" id="on-curved-pseudo-border">The border can overlap the corner</article></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ancestor-pseudo-border-backdrop`, viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort())
+      .toEqual(["#inside-pseudo-border", "#same-pseudo-border", "#transparent-pseudo-border"]);
+  });
+
   test("AI_SLOP_PATTERN distinguishes the body box from its propagated canvas background", async () => {
     const base = (rootStyle: string) => `<!doctype html><style>
       html { ${rootStyle} }
