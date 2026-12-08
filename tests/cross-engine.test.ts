@@ -155,12 +155,14 @@ test("macOS WebKit recovers an overlay click when only mousedown was delivered",
     };
     const verify = (path: string) => engine.verify({ url: new URL(path, server.url).href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
     const recovered = await verify("/recovers");
-    expect(recovered.partial, JSON.stringify({
+    const recoveryDetails = JSON.stringify({
       reasons: recovered.partialReasons, attempts: attempts.get("/recovers"),
+      widgets: recovered.summary.widgetsDiscovered, states: recovered.summary.statesExplored,
       violations: recovered.violations.map(v => v.code),
-    })).toBe(false);
-    expect(recovered.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
-    expect(attempts.get("/recovers")).toBeGreaterThanOrEqual(2);
+    });
+    expect(recovered.partial, recoveryDetails).toBe(false);
+    expect(attempts.get("/recovers"), recoveryDetails).toBeGreaterThanOrEqual(2);
+    expect(recovered.violations.map(v => v.code), recoveryDetails).toContain("ESCAPE_NOT_CLOSED");
     const unresolved = await verify("/never-arrives");
     expect(unresolved.partialReasons).toContain("trigger-click-failed");
     expect(unresolved.violations.map(v => v.code)).not.toContain("ESCAPE_NOT_CLOSED");

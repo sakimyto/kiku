@@ -2499,6 +2499,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return fragments;
   }
 
+  function lineThroughMayObscureInk(style, fontSize) {
+    if (style.display === "contents" || !style.textDecorationLine.split(/\\s+/).includes("line-through")) return false;
+    const value = style.textDecorationThickness;
+    const thickness = parseFloat(value) * (value.endsWith("%") ? parseFloat(style.fontSize) / 100 : 1);
+    // The browser doesn't expose the painted strike position. A line approaching glyph height makes the fill uncertain.
+    if (!(thickness >= fontSize / 2 && thickness > 0)) return false;
+    return parseRgba(style.textDecorationColor)?.a !== 0;
+  }
+
   function paintedHeadingRuns(heading) {
     const range = document.createRange();
     const runs = [];
@@ -2525,6 +2534,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       let opacity = 1;
       let textBackground = null;
       let unresolvedPaint = hasTextPaintEffects(style);
+      let receivesLineThrough = true;
+      const fontSize = parseFloat(style.fontSize);
       let boxOwner = owner;
       let current = owner;
       let ignored = false;
@@ -2541,6 +2552,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (getComputedStyle(boxOwner).display === "contents" && cs.display !== "contents") boxOwner = current;
         opacity *= Number(cs.opacity);
         unresolvedPaint ||= Boolean(hasUnresolvedCompositing(cs));
+        if (receivesLineThrough) {
+          unresolvedPaint ||= lineThroughMayObscureInk(cs, fontSize);
+          // A decoration originates on this box but does not cross into out-of-flow or atomic inline contents.
+          receivesLineThrough = !["absolute", "fixed"].includes(cs.position) && cs.cssFloat === "none" &&
+            !["inline-block", "inline-flex", "inline-grid", "inline-table"].includes(cs.display);
+        }
         if (fill.a < 0.95 && !textBackground && cs.visibility === "visible" &&
             (cs.backgroundClip || cs.webkitBackgroundClip || "").includes("text")) {
           const color = parseRgba(cs.backgroundColor);
