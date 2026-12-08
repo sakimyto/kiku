@@ -2108,6 +2108,43 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .toEqual(["#no-stroke", "#plain"]);
   });
 
+  test("AI_SLOP_PATTERN checks ordinary text effects over heading ink", async () => {
+    const pair = `<span class="red">MMMM</span><span class="blue">MMMM</span>`;
+    const stroke = (kind: string) => `<i class="stroke ${kind}">I</i>`;
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      .grid { display:grid; grid-template-columns:repeat(3, 320px); gap:16px }
+      .slot { position:relative; contain:paint }
+      h1 { margin:0; position:relative; font:36px/64px monospace }
+      .red { color:red } .blue { color:blue }
+      .stroke { position:absolute; left:50%; top:40%; font:normal 40px/1 monospace; color:transparent;
+        -webkit-text-stroke:500px white; z-index:1; pointer-events:none }
+      .shadow { left:-10px; top:-170px; font-size:500px; -webkit-text-stroke-width:0; text-shadow:0 0 white }
+      .transparent { -webkit-text-stroke-color:transparent }
+      .clipped { width:4px; height:4px; overflow:hidden }
+      .thin { font-size:8px; -webkit-text-stroke-width:1px }
+      .gradient { width:max-content; color:transparent; background:linear-gradient(90deg,red 50%,blue 50%); background-clip:text }
+      header h1 { text-align:center }
+    </style><main><div class="grid">
+      <section class="slot"><h1 id="stroke-covered">${pair}${stroke("")}</h1></section>
+      <section class="slot"><h1 id="sibling-covered">${pair}</h1>${stroke("")}</section>
+      <section class="slot"><h1 id="shadow-covered">${pair}<i class="stroke shadow">█</i></h1></section>
+      <section class="slot"><h1 id="clipped-stroke">${pair}${stroke("clipped")}</h1></section>
+      <section class="slot"><h1 id="transparent-stroke">${pair}${stroke("transparent")}</h1></section>
+      <section class="slot"><h1 id="thin-stroke">${pair}${stroke("thin")}</h1></section>
+      <section class="slot"><h1 id="gradient-covered" class="gradient">MMMMMMMM${stroke("")}</h1></section>
+      <section class="slot"><h1 id="gradient-clear" class="gradient">MMMMMMMM</h1></section>
+    </div><header id="centered-covered" class="slot"><h1>${pair}${stroke("")}</h1></header></main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ordinary-text-effect-heading`, viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true, disallowCenteredHero: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#clipped-stroke", "#gradient-clear", "#thin-stroke", "#transparent-stroke",
+    ]);
+  });
+
   test("AI_SLOP_PATTERN compares gradient colors where heading text is visible", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
