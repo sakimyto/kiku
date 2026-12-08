@@ -2126,7 +2126,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         firstLayer(style.backgroundOrigin) !== "padding-box" || !el.offsetWidth || !el.offsetHeight || el.getClientRects().length !== 1) return [];
     for (let current = owner; current; current = composedParentOf(current)) {
       const cs = current === el ? style : getComputedStyle(current);
-      if (cs.transform !== "none" || (cs.rotate && cs.rotate !== "none")) return [];
+      if (cs.transform !== "none" || !keepsCornerOrientation(cs)) return [];
     }
     const gradient = readLinearStops(style.backgroundImage);
     if (!gradient) return [];
