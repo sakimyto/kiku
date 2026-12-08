@@ -2188,6 +2188,48 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN applies element and ancestor opacity to surface paint", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      .grid { display:grid; grid-template-columns:repeat(3,240px); gap:20px }
+      .card { box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px }
+      .fill { background:red }
+      .border { border:3px solid red }
+      .shadow { box-shadow:0 0 6px 4px red }
+      .faint { opacity:.0001 }
+      .nested { opacity:.1 }
+      .visible { opacity:.15 }
+      .badge { display:inline-block; padding:8px 16px; border-radius:999px }
+    </style><main>
+      <div class="grid">
+        <article id="own-opacity-fill" class="card fill faint">Faint fill</article>
+        <div class="faint"><article id="ancestor-opacity-border" class="card border">Faint border</article></div>
+        <div class="faint"><article id="ancestor-opacity-shadow" class="card shadow">Faint shadow</article></div>
+        <div class="nested"><div class="nested"><article id="nested-opacity-fill" class="card fill">Faint nested fill</article></div></div>
+        <article id="subthreshold-fill" class="card" style="background:#f7f7f7;opacity:.5">Below visible paint threshold</article>
+        <article id="visible-fill" class="card fill visible">Visible fill</article>
+        <div class="visible"><article id="visible-border" class="card border">Visible border</article></div>
+        <div class="visible"><article id="visible-shadow" class="card shadow">Visible shadow</article></div>
+      </div>
+      <span id="own-opacity-badge" class="badge fill faint">Faint badge</span>
+      <span class="faint"><span id="ancestor-opacity-badge" class="badge border">Faint badge border</span></span>
+      <span id="visible-badge" class="badge fill visible">Visible badge</span>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=surface-paint-opacity`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx ?? null]).sort()).toEqual([
+      ["excessive-badge-clutter", "#visible-badge", 1],
+      ["oversized-card-radius", "#visible-border", 24],
+      ["oversized-card-radius", "#visible-fill", 24],
+      ["oversized-card-radius", "#visible-shadow", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN measures the box that actually paints the card background", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
