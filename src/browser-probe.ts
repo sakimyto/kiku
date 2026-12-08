@@ -1103,17 +1103,24 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     const scaleX = el.offsetWidth ? Math.max(1, rect.width / el.offsetWidth) : 1;
     const scaleY = el.offsetHeight ? Math.max(1, rect.height / el.offsetHeight) : 1;
-    // Range boxes bound advances, not ink. Leave room for font overhang and stroke joins.
-    const inkMargin = parseFloat(st.fontSize) + stroke * 2;
-    if (!Number.isFinite(inkMargin)) return null;
+    const fontSize = parseFloat(st.fontSize);
+    if (!Number.isFinite(fontSize)) return null;
+    // Range boxes already include the font's block-axis metrics. Allow overhang along the advance axis.
+    const horizontal = st.writingMode === "horizontal-tb";
+    const inlineX = horizontal ? fontSize * scaleX : 0;
+    const inlineY = horizontal ? 0 : fontSize * scaleY;
     const strokes = stroke ? [{ spread: 0, offsetX: 0, offsetY: 0, blur: 0 }] : [];
-    const effects = [...strokes, ...shadows].map(layer => ({ ...layer, spread: inkMargin }));
+    const effects = [...strokes, ...shadows].map(layer => ({ ...layer, spread: stroke * 2 + 1 }));
     const range = document.createRange();
     return nodes.flatMap(node => {
       range.selectNodeContents(node);
-      return Array.from(range.getClientRects()).flatMap(box =>
-        effects.map(layer => outsetLayerBounds(layer, box, scaleX, scaleY)).filter(Boolean),
-      );
+      return Array.from(range.getClientRects()).flatMap(box => {
+        const inkBox = {
+          left: box.left - inlineX, top: box.top - inlineY,
+          right: box.right + inlineX, bottom: box.bottom + inlineY,
+        };
+        return effects.map(layer => outsetLayerBounds(layer, inkBox, scaleX, scaleY)).filter(Boolean);
+      });
     });
   }
 
@@ -2226,7 +2233,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       if (el === heading) break;
     }
-    for (const { el, rect } of backdropLayers) {
+    const sample = { left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02 };
+    for (const { el, rect, textEffectAreas } of backdropLayers) {
+      if (el !== owner && textEffectMayPaintArea(el, textEffectAreas, sample)) return undefined;
       if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom || composedContains(el, hit)) continue;
       const style = getComputedStyle(el);
       if (style.pointerEvents !== "none" ||
