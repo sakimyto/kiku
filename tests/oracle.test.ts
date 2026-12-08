@@ -2478,6 +2478,42 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN resolves ancestor inset shadows in the backdrop", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,280px); gap:24px }
+      .slot { position:relative; box-sizing:border-box; padding:16px; background:#f66 }
+      .covered { box-shadow:inset 0 0 0 1000px white }
+      .card { box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; background:white }
+      .badge { display:inline-block; padding:8px 16px; border-radius:20px; background:white }
+      .blue { background:#93c5fd }
+    </style><main>
+      <div class="slot covered"><article class="card" id="paper-on-inset">Same as the inset paint</article></div>
+      <div class="slot covered"><article class="card blue" id="blue-on-inset">Different from the inset paint</article></div>
+      <div class="slot" style="box-shadow:inset 0 0 0 3px white"><article class="card" id="away-from-inset">Inset does not reach the card</article></div>
+      <div class="slot" style="box-shadow:inset 0 0 4px 2px white"><article class="card" id="away-from-blur">Blur stays at the edge</article></div>
+      <div class="slot" style="box-shadow:inset 0 0 0 20px white"><article class="card" id="mixed-backdrop">The bounds cross two colors</article></div>
+      <div class="slot" style="box-shadow:inset 0 0 0 1000px rgb(255 255 255/.5)"><article class="card" id="paper-on-composite" style="background:#ffb3b3">Same as the composite color</article></div>
+      <div class="slot covered"><div style="padding:4px;background:#f66"><article class="card" id="opaque-intermediate">A closer opaque background covers the shadow</article></div></div>
+      <div class="slot covered"><span class="badge" id="paper-badge-on-inset">Same as inset</span></div>
+      <div class="slot covered"><span class="badge blue" id="blue-badge-on-inset">Different from inset</span></div>
+      <div class="slot covered" style="height:112px"><article class="card" id="outside-inset" style="position:absolute; left:300px;background:#f66">Beyond the paint box</article></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ancestor-inset-backdrop`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#blue-badge-on-inset", 1],
+      ["oversized-card-radius", "#away-from-blur", 24], ["oversized-card-radius", "#away-from-inset", 24],
+      ["oversized-card-radius", "#blue-on-inset", 24], ["oversized-card-radius", "#opaque-intermediate", 24],
+      ["oversized-card-radius", "#outside-inset", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN checks sibling paint before using an ancestor backdrop", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
