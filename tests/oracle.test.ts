@@ -2178,6 +2178,36 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN compares clipped heading gradients after inset shadow paint", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      main { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:16px }
+      h1 { margin:0; width:max-content; font:48px/56px monospace }
+      .gradient { background:linear-gradient(90deg,red 50%,blue 50%); background-clip:text; color:transparent }
+      .covered { box-shadow:inset 0 0 0 1000px white }
+      .solid { color:red }
+      .solid span { color:blue }
+    </style><main>
+      <h1 id="gradient-covered" class="gradient covered">MMMMMMMM</h1>
+      <h1 id="nested-covered" class="gradient covered"><span>MMMMMMMM</span></h1>
+      <h1 id="solid-visible" class="solid covered">MMMM<span>MMMM</span></h1>
+      <h1 id="partial-shadow" class="gradient" style="box-shadow:inset 42px 0 white">MMMMMMMM</h1>
+      <h1 id="faint-shadow" class="gradient" style="box-shadow:inset 0 0 0 1000px rgb(255 255 255 / .2)">MMMMMMMM</h1>
+      <h1 id="near-opaque-shadow" class="gradient" style="box-shadow:inset 0 0 0 1000px rgb(255 255 255 / .99)">MMMMMMMM</h1>
+      <h1 id="transparent-shadow" class="gradient" style="box-shadow:inset 0 0 0 1000px transparent">MMMMMMMM</h1>
+      <h1 id="no-shadow" class="gradient">MMMMMMMM</h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=heading-inset-shadow`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#faint-shadow", "#no-shadow", "#partial-shadow", "#solid-visible", "#transparent-shadow",
+    ]);
+  });
+
   test("AI_SLOP_PATTERN does not sample heading gradients through reflected scales", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
