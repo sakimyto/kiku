@@ -1276,6 +1276,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return {
         visible: borderPaint && width >= 1 && hasVisibleSurfaceColor(color, context),
         opaque: borderPaint && style === "solid" && color?.a >= 0.999,
+        doublePaint: borderPaint && style === "double" && color?.a > 0,
       };
     });
     return { background, borders };
@@ -1768,7 +1769,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const radii = borderBoxRadii(st, rect, scaleX, scaleY);
     if (!radii) return null;
     const shadows = shadowLayers.map(layer => shadowPaintShape(layer, rect, radii, scaleX, scaleY)).filter(Boolean);
-    return { st, paintBox, paintMinSide, radii: insetCornerRadii(radii, insets),
+    const surfaceRadii = insetCornerRadii(radii, insets);
+    if (!outerBorder && background === "border-box") {
+      // Stripe thickness is unspecified. Do not count the underlying curve at an affected corner.
+      for (let corner = 0; corner < surfaceRadii.length; corner++) {
+        if (borders[corner].doublePaint || borders[(corner + 3) % 4].doublePaint) surfaceRadii[corner] = [0, 0];
+      }
+    }
+    return { st, paintBox, paintMinSide, radii: surfaceRadii,
       surface, shadows, opacity: context.opacity, hasClearBackdrop: context.hasClearBackdrop,
       acceptsPaint: background && !outerBorder ? surfaceBackgroundTest(el, st, rect, context, layers) : null };
   }
