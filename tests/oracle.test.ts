@@ -2742,6 +2742,33 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .toEqual(["#clipped-shadow", "#distant-shadow", "#inside-caster", "#transparent-caster"]);
   });
 
+  test("AI_SLOP_PATTERN checks outline paint beyond the hit-test box", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,264px); gap:24px }
+      .slot { position:relative; isolation:isolate; overflow:hidden; box-sizing:border-box; width:264px; height:104px; padding:12px }
+      .card { position:relative; box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; background:#f66 }
+      .pin,.generated::after { content:""; position:absolute; left:50%; top:50%; width:1px; height:1px; outline:200px solid white }
+      .inner .pin { inset:0; width:auto; height:auto; outline:40px solid white; outline-offset:-40px }
+      .backdrop { background:#f66 }
+      .backdrop .card { background:white; z-index:1 }
+    </style><main>
+      <div class="slot"><article class="card" id="outlined-cover">Hidden<span class="pin"></span></article></div>
+      <div class="slot"><article class="card" id="pointerless-outline">Hidden<span class="pin" style="pointer-events:none"></span></article></div>
+      <div class="slot"><article class="card generated" id="pseudo-outline">Hidden</article></div>
+      <div class="slot"><article class="card" id="thin-outline">Visible corner<span class="pin" style="outline-width:2px"></span></article></div>
+      <div class="slot"><article class="card" id="transparent-outline">Visible corner<span class="pin" style="outline-color:transparent"></span></article></div>
+      <div class="slot"><article class="card inner" id="inward-outline">Hidden by negative offset<span class="pin"></span></article></div>
+      <div class="slot backdrop"><span class="pin"></span><article class="card" id="outline-backdrop">White on white outline</article></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=foreign-outline-paint`, viewports: ["1280x800"], aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort())
+      .toEqual(["#thin-outline", "#transparent-outline"]);
+  });
+
   test("AI_SLOP_PATTERN checks ancestor outset shadows where descendants extend outside", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:#f66; color:black }
