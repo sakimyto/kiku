@@ -2087,6 +2087,43 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN resolves heading ink against glyph-painted backdrops", async () => {
+    const glyph = (kind = "") => `<span class="glyph ${kind}">█</span>`;
+    const style = `<!doctype html><style>
+      body { margin:24px; background:#c00 }
+      header { position:relative; isolation:isolate; width:800px; height:80px }
+      h1 { position:relative; z-index:1; margin:0; text-align:center; color:white; font:40px/80px monospace }
+      .glyph { position:absolute; left:250px; top:-170px; z-index:0; color:white; font:500px/1 monospace; pointer-events:none }
+      .matching { color:#c00 }
+      .transparent { -webkit-text-fill-color:transparent }
+      .distant { left:620px }
+      .filtered { color:#c00; filter:brightness(0) invert(1) }
+      .opaque { background:#c00 }
+      .overhang { width:4px; height:4px }
+    </style>`;
+    const scenarios = [
+      ["same-ink", `${glyph()}<h1>MMMM</h1>`, false],
+      ["same-ink-with-span", `${glyph()}<h1><span>MMMM</span></h1>`, false],
+      ["same-ink-outside-hit-box", `${glyph("overhang")}<h1>MMMM</h1>`, false],
+      ["filtered", `${glyph("filtered")}<h1>MMMM</h1>`, false],
+      ["matching-backdrop", `${glyph("matching")}<h1>MMMM</h1>`, true],
+      ["transparent-glyph", `${glyph("transparent")}<h1>MMMM</h1>`, true],
+      ["distant-glyph", `${glyph("distant")}<h1>MMMM</h1>`, true],
+      ["opaque-under-ink", `${glyph()}<h1 class="opaque">MMMM</h1>`, true],
+    ] as const;
+    const results = [];
+    for (const [name, body] of scenarios) {
+      dynamicPageHtml = `${style}<main><header>${body}</header></main>`;
+      const report = await engine.verify({
+        url: `${baseUrl}/dynamic?case=glyph-backdrop-${name}`, viewports: ["1280x800"],
+        aesthetics: { disallowCenteredHero: true },
+      });
+      expect(report.partial, name).toBe(false);
+      results.push([name, report.violations.some(v => v.code === "AI_SLOP_PATTERN" && v.measured.pattern === "centered-hero-cliche")]);
+    }
+    expect(results).toEqual(scenarios.map(([name, , visible]) => [name, visible]));
+  });
+
   test("AI_SLOP_PATTERN leaves headings with unresolved text strokes unclassified", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
