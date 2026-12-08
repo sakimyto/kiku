@@ -845,15 +845,24 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function pseudoMayCoverPoint(el, style, name, x, y) {
+    return pseudoCoverOpacity(el, style, name, x, y) >= 0.999;
+  }
+
+  function pseudoCoverOpacity(el, style, name, x, y) {
     const pseudo = positionedPseudoStyle(el, name);
-    if (!pseudo || Number(pseudo.opacity) < 0.999) return false;
-    const clip = backgroundCoverClip(pseudo);
-    if (!clip) return false;
+    if (!pseudo) return 0;
+    const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
+    const fill = backgroundBoxes.includes(colorClip) && parseRgba(pseudo.backgroundColor);
+    if (!imageClips.length && !(fill?.a > 0)) return 0;
     const box = positionedPseudoBox(el, style, pseudo);
-    if (!box) return true;
-    const { rect, scaleX, scaleY } = box;
-    const insets = backgroundInsets(pseudo, clip).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
-    return pointInBackgroundClip(rect, pseudo, insets, scaleX, scaleY, x, y);
+    const contains = clip => {
+      if (!box) return true;
+      const { rect, scaleX, scaleY } = box;
+      const insets = backgroundInsets(pseudo, clip).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+      return pointInBackgroundClip(rect, pseudo, insets, scaleX, scaleY, x, y);
+    };
+    const alpha = imageClips.some(contains) ? 1 : (fill?.a > 0 && contains(colorClip) ? fill.a : 0);
+    return alpha * Number(pseudo.opacity);
   }
 
   function paintMayCoverSample(hit, owner, x, y, coverMode) {
@@ -995,8 +1004,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function isPaintUncovered(el, x, y, coverMode = "all") {
     const hit = deepElementFromPoint(x, y);
-    return Boolean(hit && composedContains(el, hit) && (coverMode === "none" ||
-      (!paintMayCoverSample(hit, el, x, y, coverMode) && !hasClickThroughCover(el, hit, x, y, coverMode))));
+    return Boolean(hit && composedContains(el, hit) &&
+      !paintMayCoverSample(hit, el, x, y, coverMode) && !hasClickThroughCover(el, hit, x, y, coverMode));
   }
 
   function hasVisiblePaintSample(el, box, verticalSamples = [0.3, 0.7]) {
@@ -1164,9 +1173,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (x < paint.left || x >= paint.right || y < paint.top || y >= paint.bottom) return false;
     const radii = borderBoxRadii(st, rect, scaleX, scaleY);
     if (!radii) return !requireKnownRadius;
-    return insetCornerRadii(radii, insets).every(([rx, ry], index) => {
-      const dx = index === 1 || index === 2 ? paint.right - x : x - paint.left;
-      const dy = index >= 2 ? paint.bottom - y : y - paint.top;
+    return pointInRoundedCorners(paint, insetCornerRadii(radii, insets), x, y);
+  }
+
+  function pointInRoundedCorners(rect, radii, x, y) {
+    return radii.every(([rx, ry], index) => {
+      const dx = index === 1 || index === 2 ? rect.right - x : x - rect.left;
+      const dy = index >= 2 ? rect.bottom - y : y - rect.top;
       return dx >= rx || dy >= ry || ((rx - dx) / rx) ** 2 + ((ry - dy) / ry) ** 2 <= 1;
     });
   }
@@ -1211,49 +1224,79 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function exposedShadowAreas(el, rect, layer) {
-    const scaleX = rect.width / el.offsetWidth;
-    const scaleY = rect.height / el.offsetHeight;
-    const reach = layer.spread + layer.blur / 2;
-    const shadow = {
-      left: rect.left + (layer.offsetX - reach) * scaleX,
-      right: rect.right + (layer.offsetX + reach) * scaleX,
-      top: rect.top + (layer.offsetY - reach) * scaleY,
-      bottom: rect.bottom + (layer.offsetY + reach) * scaleY,
-    };
-    const pageHeight = document.documentElement.scrollHeight - window.scrollY;
-    const visible = clipRectToVisibleViewport(el, shadow, { pageHeight, clipPaddingBox: true });
+  function exposedShadowAreas(el, rect, shadow) {
+    const visible = clipRectToVisibleViewport(el, shadow, { clipPaddingBox: true });
     if (!visible) return [];
     const right = visible.x + visible.width;
     const bottom = visible.y + visible.height;
     const areas = [];
-    const addBand = (left, top, endX, endY) => {
+    const addBand = (corner, left, top, endX, endY) => {
       left = Math.max(left, visible.x);
       top = Math.max(top, visible.y);
       endX = Math.min(endX, right);
       endY = Math.min(endY, bottom);
-      if (endX - left > 1 && endY - top > 1) areas.push({ left, top, right: endX, bottom: endY });
+      if (endX - left > 1 && endY - top > 1) areas.push({ corner, left, top, right: endX, bottom: endY });
     };
-    for (const [x, w] of [[rect.left, rect.width / 4], [rect.right - rect.width / 4, rect.width / 4]]) {
-      addBand(x, visible.y, x + w, rect.top);
-      addBand(x, rect.bottom, x + w, bottom);
+    const w = rect.width / 4;
+    const h = rect.height / 4;
+    for (const [x, topCorner, bottomCorner] of [[rect.left, 0, 3], [rect.right - w, 1, 2]]) {
+      addBand(topCorner, x, visible.y, x + w, rect.top);
+      addBand(bottomCorner, x, rect.bottom, x + w, bottom);
     }
-    for (const [y, h] of [[rect.top, rect.height / 4], [rect.bottom - rect.height / 4, rect.height / 4]]) {
-      addBand(visible.x, y, rect.left, y + h);
-      addBand(rect.right, y, right, y + h);
+    for (const [y, leftCorner, rightCorner] of [[rect.top, 0, 1], [rect.bottom - h, 3, 2]]) {
+      addBand(leftCorner, visible.x, y, rect.left, y + h);
+      addBand(rightCorner, rect.right, y, right, y + h);
     }
     return areas;
   }
 
-  function hasVisibleOuterShadow(el, st, rect, opacity) {
-    const layers = parseBoxShadowLayers(st.boxShadow, st.color);
-    if (!layers?.length) return false;
-    return layers.some(layer => {
-      if (layer.inset || layer.color.a <= 0.05) return false;
-      return exposedShadowAreas(el, rect, layer).some(area =>
-        hasVisibleSurfaceColor(layer.color, { backdrop: surfaceBackdrop(el, area), opacity }),
-      );
-    });
+  function shadowSampleTransmission(el, st, x, y) {
+    const hit = deepElementFromPoint(x, y);
+    if (!hit || hasClickThroughCover(el, hit, x, y, "all")) return 0;
+    let transmission = 1;
+    for (let cur = composedContains(el, hit) ? hit : el; cur; cur = composedParentOf(cur)) {
+      const style = cur === el ? st : getComputedStyle(cur);
+      transmission *= (1 - pseudoCoverOpacity(cur, style, "::before", x, y)) *
+        (1 - pseudoCoverOpacity(cur, style, "::after", x, y));
+      if (cur === el) return transmission;
+      if (style.visibility === "visible") {
+        const { colorClip, imageClips } = backgroundLayerInfo(style);
+        const fill = backgroundBoxes.includes(colorClip) && parseRgba(style.backgroundColor);
+        const contains = clip => descendantBackgroundContainsPoint(cur, style, clip, x, y);
+        transmission *= imageClips.some(contains) ? 0 : (fill?.a > 0 && contains(colorClip) ? 1 - fill.a : 1);
+      }
+      transmission = 1 - ((1 - transmission) * Number(style.opacity));
+    }
+    return 0;
+  }
+
+  function paintedShadowRadius(el, rect, { st, outerRadii, shadowLayers, opacity, scaleX, scaleY }) {
+    const limit = Math.min(rect.width, rect.height) * 0.45;
+    let radius = 0;
+    for (const layer of shadowLayers) {
+      const reach = layer.spread + layer.blur / 2;
+      const shadow = {
+        left: rect.left + (layer.offsetX - reach) * scaleX,
+        right: rect.right + (layer.offsetX + reach) * scaleX,
+        top: rect.top + (layer.offsetY - reach) * scaleY,
+        bottom: rect.bottom + (layer.offsetY + reach) * scaleY,
+      };
+      const shadowRadii = outerRadii.map(([rx, ry]) => rx > 0 && ry > 0 ?
+        [Math.max(0, rx + reach * scaleX), Math.max(0, ry + reach * scaleY)] : [0, 0]);
+      for (const area of exposedShadowAreas(el, rect, shadow)) {
+        const candidate = Math.min(...outerRadii[area.corner]);
+        if (candidate <= radius || candidate >= limit) continue;
+        const backdrop = surfaceBackdrop(el, area);
+        if (!hasVisibleSurfaceColor(layer.color, { backdrop, opacity })) continue;
+        if ([0.25, 0.5, 0.75].some(fx => [0.25, 0.5, 0.75].some(fy => {
+          const x = area.left + (area.right - area.left) * fx;
+          const y = area.top + (area.bottom - area.top) * fy;
+          return pointInRoundedCorners(shadow, shadowRadii, x, y) && hasVisibleSurfaceColor(layer.color,
+            { backdrop, opacity: opacity * shadowSampleTransmission(el, st, x, y) });
+        }))) radius = candidate;
+      }
+    }
+    return radius;
   }
 
   function borderBoxRadii(st, rect, scaleX, scaleY) {
@@ -1300,15 +1343,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       })
     )) return null;
     const context = surfacePaintContext(el, rect);
-    const outerShadow = hasVisibleOuterShadow(el, st, rect, context.opacity);
+    const shadowLayers = (parseBoxShadowLayers(st.boxShadow, st.color) || []).filter(layer => !layer.inset && layer.color.a > 0.05);
     const { background, borders } = surfacePaint(st, context);
-    const outerPaint = outerShadow || borders.every(border => border.visible);
-    if (!outerPaint && !background) return null;
+    const outerBorder = borders.every(border => border.visible);
+    const surface = outerBorder || background;
+    if (!surface && !shadowLayers.length) return null;
 
     const pageHeight = document.documentElement.scrollHeight - window.scrollY;
     if (!clipRectToVisibleViewport(el, rect, { pageHeight })) return null;
     const clipsContent = st.overflowX !== "visible" && st.overflowY !== "visible";
-    const coverMode = outerShadow ? "none" : clipsContent ? "pseudo" : "all";
+    const coverMode = clipsContent ? "pseudo" : "all";
 
     for (let ancestor = el; ancestor; ancestor = composedParentOf(ancestor)) {
       const style = ancestor === el ? st : getComputedStyle(ancestor);
@@ -1322,24 +1366,35 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
     const scaleX = rect.width / el.offsetWidth;
     const scaleY = rect.height / el.offsetHeight;
-    const insets = outerPaint ? [0, 0, 0, 0] : backgroundInsets(st, background, borders)
+    const insets = outerBorder || !background ? [0, 0, 0, 0] : backgroundInsets(st, background, borders)
       .map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
     const paintBox = insetRect(rect, insets);
     const paintMinSide = Math.min(paintBox.right - paintBox.left, paintBox.bottom - paintBox.top);
     const radii = borderBoxRadii(st, rect, scaleX, scaleY);
     if (!radii) return null;
-    return { paintBox, paintMinSide, radii: insetCornerRadii(radii, insets), coverMode };
+    return { st, paintBox, paintMinSide, radii: insetCornerRadii(radii, insets), outerRadii: radii,
+      surface, coverMode, shadowLayers, opacity: context.opacity, scaleX, scaleY };
   }
 
-  function paintedCardRadius(el, rect, { paintBox, paintMinSide, radii, coverMode }) {
+  function paintedCardRadius(el, rect, candidate) {
+    const { paintBox, paintMinSide, radii, coverMode, surface } = candidate;
     const visible = clipRectToVisibleViewport(el, rect);
     if (!visible) return 0;
-    const radiusPx = Math.max(...radii.map(([rx, ry], index) => {
+    const surfaceRadius = surface ? Math.max(...radii.map(([rx, ry], index) => {
       if (!(rx > 0 && ry > 0)) return 0;
       if (!isVisibleCardCorner(el, paintBox, visible, index, rx, ry, coverMode)) return 0;
       return Math.min(rx, ry);
-    }));
-    return radiusPx < paintMinSide * 0.45 ? radiusPx : 0;
+    })) : 0;
+    return Math.max(surfaceRadius < paintMinSide * 0.45 ? surfaceRadius : 0, paintedShadowRadius(el, rect, candidate));
+  }
+
+  function hasOversizedCardCorner(rect, { surface, radii, paintMinSide, shadowLayers, outerRadii }, maxAllowedPx) {
+    const exceeds = (corners, minSide) => corners.some(([rx, ry]) => {
+      const radius = Math.min(rx, ry);
+      return radius > maxAllowedPx && Math.round(radius) > maxAllowedPx && radius < minSide * 0.45;
+    });
+    return (surface && exceeds(radii, paintMinSide)) ||
+      (shadowLayers.length > 0 && exceeds(outerRadii, Math.min(rect.width, rect.height)));
   }
 
   function addCardRadiusFinding(findings, el, radiusPx, maxAllowedPx) {
@@ -2040,13 +2095,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!contrastOnly && typeof aesthetics.maxCardBorderRadiusPx === "number") {
           const maxAllowedPx = aesthetics.maxCardBorderRadiusPx;
           const candidate = cardPaintCandidate(el, st, rect);
-          if (candidate) {
+          if (candidate && hasOversizedCardCorner(rect, candidate, maxAllowedPx)) {
             if (rect.top < window.innerHeight) {
               addCardRadiusFinding(findings, el, paintedCardRadius(el, rect, candidate), maxAllowedPx);
-            } else if (st.position !== "fixed" && candidate.radii.some(([rx, ry]) => {
-              const radius = Math.min(rx, ry);
-              return radius > maxAllowedPx && Math.round(radius) > maxAllowedPx && radius < candidate.paintMinSide * 0.45;
-            })) {
+            } else if (st.position !== "fixed") {
               deferredCards.push({ el, top: rect.top });
             }
           }
