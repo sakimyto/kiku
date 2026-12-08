@@ -811,26 +811,28 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return backgroundBoxes.find(box => box === opaqueClip || imageClips.includes(box));
   }
 
-  function pseudoMayCoverPoint(el, style, name, x, y) {
+  function positionedPseudoStyle(el, name) {
     const pseudo = getComputedStyle(el, name);
     if (!pseudo.content || ["none", "normal"].includes(pseudo.content) ||
         !["absolute", "fixed"].includes(pseudo.position) || pseudo.display === "none" ||
-        pseudo.visibility !== "visible" || Number(pseudo.opacity) < 0.999) return false;
-    const clip = backgroundCoverClip(pseudo);
-    if (!clip) return false;
+        pseudo.visibility !== "visible" || Number(pseudo.opacity) <= 0) return null;
+    return pseudo;
+  }
+
+  function positionedPseudoBox(el, style, pseudo) {
     if (pseudo.position === "fixed" || style.position === "static" ||
         !(el instanceof HTMLElement) || ["inline", "contents"].includes(style.display) ||
-        !el.offsetWidth || !el.offsetHeight) return true;
+        !el.offsetWidth || !el.offsetHeight) return null;
     const transformed = cs => cs.transform !== "none" ||
       [cs.rotate, cs.translate, cs.scale].some(value => value && value !== "none");
-    if (transformed(pseudo)) return true;
+    if (transformed(pseudo)) return null;
     for (let cur = el; cur; cur = composedParentOf(cur)) {
-      if (transformed(cur === el ? style : getComputedStyle(cur))) return true;
+      if (transformed(cur === el ? style : getComputedStyle(cur))) return null;
     }
     const px = value => value.endsWith("px") ? parseFloat(value) : NaN;
     const [top, left, width, height, marginTop, marginLeft] =
       [pseudo.top, pseudo.left, pseudo.width, pseudo.height, pseudo.marginTop, pseudo.marginLeft].map(px);
-    if (![top, left, width, height, marginTop, marginLeft].every(Number.isFinite)) return true;
+    if (![top, left, width, height, marginTop, marginLeft].every(Number.isFinite)) return null;
     const [pt, pr, pb, pl] = pseudo.boxSizing === "border-box" ? [0, 0, 0, 0] : backgroundInsets(pseudo, "content-box");
     const bounds = el.getBoundingClientRect();
     const scaleX = bounds.width / el.offsetWidth;
@@ -839,9 +841,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const t = bounds.top + (el.clientTop - el.scrollTop + top + marginTop) * scaleY;
     const w = (width + pl + pr) * scaleX;
     const h = (height + pt + pb) * scaleY;
+    return { rect: { left: l, top: t, right: l + w, bottom: t + h, width: w, height: h }, scaleX, scaleY };
+  }
+
+  function pseudoMayCoverPoint(el, style, name, x, y) {
+    const pseudo = positionedPseudoStyle(el, name);
+    if (!pseudo || Number(pseudo.opacity) < 0.999) return false;
+    const clip = backgroundCoverClip(pseudo);
+    if (!clip) return false;
+    const box = positionedPseudoBox(el, style, pseudo);
+    if (!box) return true;
+    const { rect, scaleX, scaleY } = box;
     const insets = backgroundInsets(pseudo, clip).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
-    return pointInBackgroundClip({ left: l, top: t, right: l + w, bottom: t + h, width: w, height: h },
-      pseudo, insets, scaleX, scaleY, x, y);
+    return pointInBackgroundClip(rect, pseudo, insets, scaleX, scaleY, x, y);
   }
 
   function paintMayCoverSample(hit, owner, x, y, coverMode) {
@@ -863,6 +875,32 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   let clickThroughCovers = [];
   let backdropLayers = [];
+  let pseudoBackdropCache = new WeakMap();
+
+  function positionedPseudoBackdropLayers(el) {
+    const cached = pseudoBackdropCache.get(el);
+    if (cached) return cached;
+    const layers = [];
+    for (const name of ["::before", "::after"]) {
+      const pseudo = positionedPseudoStyle(el, name);
+      if (!pseudo) continue;
+      const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
+      const fill = colorClip !== "text" && parseRgba(pseudo.backgroundColor);
+      const sources = imageClips.map(clip => ({ clip, color: null }));
+      if (fill?.a > 0) sources.push({ clip: colorClip, color: fill });
+      if (!sources.length) continue;
+      const box = positionedPseudoBox(el, getComputedStyle(el), pseudo);
+      for (const { clip, color } of sources) {
+        const bounds = box && insetRect(box.rect,
+          backgroundInsets(pseudo, backgroundBoxes.includes(clip) ? clip : "border-box")
+            .map((inset, index) => inset * (index % 2 ? box.scaleX : box.scaleY)),
+        );
+        if (!bounds || (bounds.right > bounds.left && bounds.bottom > bounds.top)) layers.push({ color, bounds });
+      }
+    }
+    pseudoBackdropCache.set(el, layers);
+    return layers;
+  }
 
   function hasPaintedBorder(st) {
     return ["Top", "Right", "Bottom", "Left"].some(side =>
@@ -1012,6 +1050,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function paintedBackdrop(el, rect, backgroundStart = el) {
     const color = backgroundStart && effectiveBackground(backgroundStart, true, rect).color;
     if (!color || rect.bottom <= 0 || rect.top >= window.innerHeight) return color;
+    for (let ancestor = composedParentOf(el); ancestor; ancestor = composedParentOf(ancestor)) {
+      if (positionedPseudoBackdropLayers(ancestor).some(layer =>
+        (!layer.color || rgbDiff(layer.color, color) > 0) &&
+        (!layer.bounds || (layer.bounds.left < rect.right && layer.bounds.right > rect.left &&
+          layer.bounds.top < rect.bottom && layer.bounds.bottom > rect.top)),
+      )) return null;
+    }
     return mayAlterBackdrop(el, rect, color) ? null : color;
   }
 
@@ -1313,6 +1358,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const original = { left: window.scrollX, top: window.scrollY, behavior: "instant" };
     const originalCovers = clickThroughCovers;
     const originalBackdropLayers = backdropLayers;
+    const originalPseudoBackdrops = pseudoBackdropCache;
     const deadline = performance.now() + 120;
     cards.sort((a, b) => a.top - b.top);
     try {
@@ -1325,6 +1371,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           if (window.scrollY !== previousY) {
             clickThroughCovers = originalCovers.map(cover => ({ ...cover, rect: cover.el.getBoundingClientRect() }));
             backdropLayers = originalBackdropLayers.map(layer => ({ ...layer, rect: layer.el.getBoundingClientRect() }));
+            pseudoBackdropCache = new WeakMap();
             rect = el.getBoundingClientRect();
           }
         }
@@ -1335,6 +1382,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (window.scrollX !== original.left || window.scrollY !== original.top) window.scrollTo(original);
       clickThroughCovers = originalCovers;
       backdropLayers = originalBackdropLayers;
+      pseudoBackdropCache = originalPseudoBackdrops;
     }
   }
 
@@ -1660,6 +1708,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function scanGeometry(opts) {
     clickThroughCovers = [];
     backdropLayers = [];
+    pseudoBackdropCache = new WeakMap();
     const root = opts?.rootSelector ? queryComposedSelector(opts.rootSelector) : document.body;
     if (!root) {
       return { findings: [], suppressedCount: 0, skippedComplexBackgroundCount: 0, complexCandidates: [], antiHackCounts: { ignore: 0, allowOverflow: 0 } };
