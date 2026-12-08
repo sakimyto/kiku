@@ -235,6 +235,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       (style.webkitMaskBoxImageSource && style.webkitMaskBoxImageSource !== "none");
   }
 
+  function hasBackdropFilter(style) {
+    return (style.backdropFilter && style.backdropFilter !== "none") ||
+      (style.webkitBackdropFilter && style.webkitBackdropFilter !== "none");
+  }
+
   function isComposedVisible(node, requireKnownPaint = false) {
     let cur = node;
     let hops = 0;
@@ -510,7 +515,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       const hasImage = paint ? paint.imageClips.some(clip => coverage(clip) !== "none") :
         st.backgroundImage && st.backgroundImage !== "none";
-      if (hasImage || (st.backdropFilter && st.backdropFilter !== "none")) {
+      if (hasImage || hasBackdropFilter(st)) {
         return { complex: true, color: null };
       }
       const bg = paint?.colorClip === "text" ? null : parseRgba(st.backgroundColor);
@@ -582,7 +587,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         (ast.transform && ast.transform !== "none") ||
         (ast.filter && ast.filter !== "none") ||
         (ast.perspective && ast.perspective !== "none") ||
-        (ast.backdropFilter && ast.backdropFilter !== "none") ||
+        hasBackdropFilter(ast) ||
         (ast.contain && /\\b(?:paint|layout|strict|content)\\b/.test(ast.contain));
       const isAbsCB = ast.position !== "static" || isFixedCB;
       if ((!inFixed && (!inAbs || isAbsCB)) || (inFixed && isFixedCB)) {
@@ -942,6 +947,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
       const fill = colorClip !== "text" && parseRgba(pseudo.backgroundColor);
       const sources = imageClips.map(clip => ({ clip, color: null }));
+      if (hasBackdropFilter(pseudo)) sources.push({ clip: "border-box", color: null });
       if (fill?.a > 0) sources.push({ clip: colorClip, color: fill });
       const border = hasPaintedBorder(pseudo);
       const shadows = parseBoxShadowLayers(pseudo.boxShadow, pseudo.color)?.filter(layer => layer.color.a > 0);
@@ -1039,7 +1045,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const outline = outlinePaintLayer(st);
       if (outline) outsets.push(outline);
       if (!outsets.length && !st.boxShadow.includes("inset") && parseRgba(st.backgroundColor)?.a <= 0 && st.backgroundImage === "none" &&
-          !hasPaintedBorder(st) && !isIntrinsicPainter(el)) continue;
+          !hasPaintedBorder(st) && !hasBackdropFilter(st) && !isIntrinsicPainter(el)) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0 && (outsets.length || (rect.right > 0 && rect.left < window.innerWidth)) &&
           effectiveComposedOpacity(el) > 0) layers.push({ el, rect, outsets });
@@ -1208,6 +1214,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (checkOutsets && outsets.length && outsetMayPaintArea(el, rect, outsets, area)) return true;
       if (!boxOverlaps || composedContains(el, owner) || composedContains(owner, el)) continue;
       const style = getComputedStyle(el);
+      if (hasBackdropFilter(style) && backgroundBoxCoverage(el, style, "border-box", area) !== "none") return true;
       const { colorClip, imageClips } = backgroundLayerInfo(style);
       const fill = parseRgba(style.backgroundColor);
       const hasDifferentFill = colorClip !== "text" && fill?.a > 0 && rgbDiff(fill, color) > 0 &&

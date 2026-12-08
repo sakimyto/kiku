@@ -2958,7 +2958,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
       main { display:grid; grid-template-columns:repeat(3,260px); gap:16px }
-      .slot { position:relative; isolation:isolate; padding:8px; background:white }
+      .slot { position:relative; padding:8px; background:white }
       .layer,.slot.generated::before { position:absolute; inset:0; z-index:0; -webkit-backdrop-filter:invert(1); backdrop-filter:invert(1) }
       .slot.generated::before { content:"" }
       .card,.badge { position:relative; z-index:1; background:black; color:white; border-radius:24px; box-sizing:border-box }
