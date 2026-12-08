@@ -846,17 +846,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       bg?.a > 0.05 && backdrop && rgbDiff(composite(bg, backdrop), backdrop) > 15 ? colorClip : null;
     const borders = ["Top", "Right", "Bottom", "Left"].map(side => {
       const color = parseRgba(st["border" + side + "Color"]);
-      if (!(color?.a > 0.05) || parseFloat(st["border" + side + "Width"]) < 1 ||
-          ["none", "hidden"].includes(st["border" + side + "Style"])) return false;
-      return !backdrop || rgbDiff(composite(color, backdrop), backdrop) > 15;
+      const style = st["border" + side + "Style"];
+      const width = parseFloat(st["border" + side + "Width"]);
+      const borderPaint = st.borderImageSource === "none" && width > 0 && !["none", "hidden"].includes(style);
+      return {
+        visible: borderPaint && width >= 1 && color?.a > 0.05 &&
+          (!backdrop || rgbDiff(composite(color, backdrop), backdrop) > 15),
+        opaque: borderPaint && style === "solid" && color?.a >= 0.999,
+      };
     });
     return { background, borders };
   }
 
-  function backgroundInsets(st, clip) {
-    return ["Top", "Right", "Bottom", "Left"].map(side => {
-      if (clip === "border-box") return 0;
+  function backgroundInsets(st, clip, borders) {
+    return ["Top", "Right", "Bottom", "Left"].map((side, index) => {
       const border = parseFloat(st["border" + side + "Width"]);
+      if (clip === "border-box") return borders[index].opaque ? border : 0;
       return clip === "padding-box" ? border : border + parseFloat(st["padding" + side]);
     });
   }
@@ -873,7 +878,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         counted.some(parent => composedContains(parent, el)) ||
         !isComposedVisible(el, true)) return false;
     const { background, borders } = surfacePaint(el, st);
-    if (!background && !borders.some(Boolean)) return false;
+    if (!background && !borders.some(border => border.visible)) return false;
     const liveRegion = el.closest("[aria-live]");
     if (liveRegion && ["polite", "assertive"].includes(liveRegion.getAttribute("aria-live"))) return false;
     const box = clipRectToVisibleViewport(el, rect);
@@ -881,7 +886,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const scaleX = rect.width / el.offsetWidth;
     const scaleY = rect.height / el.offsetHeight;
     if (background) {
-      const insets = backgroundInsets(st, background).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+      const insets = backgroundInsets(st, background, borders).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
       const painted = clipRectToVisibleViewport(el, insetRect(rect, insets));
       if (painted && hasVisiblePaintSample(el, painted, [0.15, 0.5, 0.85])) return true;
     }
@@ -891,7 +896,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function hasVisibleBadgeBorder(el, st, rect, visible, borders, scaleX, scaleY) {
     const sides = ["Top", "Right", "Bottom", "Left"];
     for (let i = 0; i < sides.length; i++) {
-      if (!borders[i]) continue;
+      if (!borders[i].visible) continue;
       const horizontal = i % 2 === 0;
       const halfWidth = parseFloat(st["border" + sides[i] + "Width"]) * (horizontal ? scaleY : scaleX) / 2;
       const edgeX = i === 1 ? rect.right - halfWidth : rect.left + halfWidth;
@@ -936,7 +941,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     )) return 0;
     const outerShadow = hasVisibleOuterShadow(el, st);
     const { background, borders } = surfacePaint(el, st);
-    const outerPaint = outerShadow || borders.every(Boolean);
+    const outerPaint = outerShadow || borders.every(border => border.visible);
     if (!outerPaint && !background) return 0;
 
     const withinViewport = rect.top < window.innerHeight;
@@ -959,7 +964,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
     const scaleX = rect.width / el.offsetWidth;
     const scaleY = rect.height / el.offsetHeight;
-    const insets = backgroundInsets(st, outerPaint ? "border-box" : background)
+    const insets = outerPaint ? [0, 0, 0, 0] : backgroundInsets(st, background, borders)
       .map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
     const [top, right, bottom, left] = insets;
     const paintBox = insetRect(rect, insets);

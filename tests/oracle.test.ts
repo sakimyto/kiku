@@ -2199,6 +2199,28 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(findings.find(v => v.target.selector === "#surface-badge")?.measured.count).toBe(1);
   });
 
+  test("AI_SLOP_PATTERN measures background corners inside opaque borders", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,320px); gap:12px }
+      article { width:240px; height:80px; padding:12px; background:red; border-radius:24px }
+    </style><main>
+      <article id="square-inner" style="border:24px solid white">Square red interior</article>
+      <article id="round-inner" style="border:12px solid white">Rounded red interior</article>
+      <article id="visible-edge" style="border:24px solid #334155">Rounded outer border</article>
+      <article id="translucent-edge" style="border:24px solid rgba(255,255,255,.45)">Red corner shows through</article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=opaque-card-border`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    const findings = report.violations.filter(v => v.code === "AI_SLOP_PATTERN");
+    expect(findings.map(v => [v.target.selector, v.measured.radiusPx]).sort()).toEqual([
+      ["#round-inner", 12], ["#translucent-edge", 24], ["#visible-edge", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN verifies that image layers cannot hide a fallback surface color", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
