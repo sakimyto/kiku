@@ -2129,6 +2129,32 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN does not sample heading gradients through reflected scales", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      main,section { width:800px }
+      h1 { margin:0; width:800px; font:100px/110px monospace; text-align:right;
+        color:transparent; background-clip:text; background-image:linear-gradient(90deg,red 15%,blue 15%) }
+      .reflect { scale:-1 1 }
+      .split { background-image:linear-gradient(90deg,red 80%,blue 80%) }
+    </style><main>
+      <h1 id="reflected-heading" class="reflect">MMMM</h1>
+      <section class="reflect"><h1 id="reflected-ancestor">MMMM</h1></section>
+      <h1 id="plain-single-color">MMMM</h1>
+      <h1 id="positive-scale" class="split" style="scale:.85 1">MMMM</h1>
+      <h1 id="plain-split" class="split">MMMM</h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=reflected-gradient-heading`,
+      viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#plain-split", "#positive-scale",
+    ]);
+  });
+
   test("AI_SLOP_PATTERN checks inward outlines on heading text", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
