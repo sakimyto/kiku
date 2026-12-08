@@ -4013,6 +4013,68 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN screens generated glyph fills before accepting surface paint", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:16px }
+      section { position:relative; contain:paint }
+      .card,.badge { position:relative; box-sizing:border-box; padding:12px; background:red }
+      .card { width:240px; height:80px; border-radius:24px }
+      .badge { width:156px; height:48px; display:inline-block }
+      .glyph::after { content:"█"; position:absolute; left:-100px; top:-400px; font:1000px/1 monospace;
+        color:white; pointer-events:none; z-index:1 }
+      .clear::after { -webkit-text-fill-color:transparent }
+      .small::after { left:50%; top:40%; font-size:12px }
+      .clipped::after { left:50%; top:40%; width:4px; height:4px; overflow:hidden }
+      .sibling { position:absolute; inset:0; pointer-events:none }
+    </style><main>
+      <section><article id="own-glyph" class="card glyph">Under generated ink</article></section>
+      <section class="glyph"><article id="ancestor-glyph" class="card">Under ancestor ink</article></section>
+      <section><article id="sibling-glyph" class="card">Under sibling ink</article><div class="sibling glyph"></div></section>
+      <section><article id="clear-glyph" class="card glyph clear">Transparent generated ink</article></section>
+      <section><article id="small-glyph" class="card glyph small">Corners remain visible</article></section>
+      <section><article id="clipped-glyph" class="card glyph clipped">Ink cannot reach the corners</article></section>
+      <section><span id="covered-badge" class="badge glyph">Under generated ink</span></section>
+      <section><span id="visible-badge" class="badge glyph small">Fill remains visible</span></section>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=generated-glyph-surface-cover`, viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#clear-glyph", "#clipped-glyph", "#small-glyph", "#visible-badge",
+    ]);
+  });
+
+  test("AI_SLOP_PATTERN screens generated glyph fills before accepting heading inks", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white }
+      main { display:grid; grid-template-columns:repeat(2,280px); gap:16px }
+      section,h1 { position:relative }
+      section { contain:paint }
+      h1 { margin:0; font:700 36px/1.6 sans-serif; color:#c00 }
+      h1 span { color:#009 }
+      .glyph::after { content:"█"; position:absolute; left:-100px; top:-400px; font:1000px/1 monospace;
+        color:white; pointer-events:none; z-index:1 }
+      .clear::after { color:transparent }
+      .label::after { content:"new"; left:230px; top:8px; font:12px/1 sans-serif; color:black }
+    </style><main>
+      <section><h1 id="own-heading" class="glyph">Red <span>blue</span></h1></section>
+      <section class="glyph"><h1 id="ancestor-heading">Red <span>blue</span></h1></section>
+      <section><h1 id="clear-heading" class="glyph clear">Red <span>blue</span></h1></section>
+      <section><h1 id="label-heading" class="glyph label">Red <span>blue</span></h1></section>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=generated-glyph-heading-cover`, viewports: ["1280x800"],
+      aesthetics: { disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
+      "#clear-heading", "#label-heading",
+    ]);
+  });
+
   test("AI_SLOP_PATTERN tests positioned pseudo-element covers without hiding exposed paint", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
