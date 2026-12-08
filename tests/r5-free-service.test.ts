@@ -826,6 +826,19 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("<svg");
     await page.locator("#studio-scenario").selectOption("darkCardContrast");
     await page.waitForFunction(() => (document.querySelector("#snippet") as HTMLTextAreaElement)?.value.includes("bg-gray-800"));
+    // Regression test for PR #38 Codex P2: unified #analysis badge propagates pending & unavailable live audit states (never false green)
+    await page.locator("#snippet").fill('<button type="button" class="min-h-11 min-w-11">Clean control</button>');
+    await page.waitForFunction(() => document.querySelector("#analysis")?.getAttribute("data-live-state") === "ready");
+    expect(await page.locator("#analysis").textContent()).toBe("0 issues ✓");
+    await page.route("**/kiku-auditor.js", (route) => route.abort());
+    try {
+      await page.locator("#snippet").fill('<button type="button" class="min-h-11 min-w-11">Offline control</button>');
+      await page.waitForFunction(() => document.querySelector("#analysis")?.getAttribute("data-live-state") === "unavailable");
+      expect(await page.locator("#analysis").textContent()).toBe("Live check unavailable");
+      expect(await page.locator("#analysis").getAttribute("class")).toContain("k-badge--tone-warning");
+    } finally {
+      await page.unroute("**/kiku-auditor.js");
+    }
 
     // Palette Studio 2.0 + 2.1 + 3.0: CVD simulation + APCA Lc + Live App Preview + OKLCH Contrast Pair Solver
     await page.locator("#studio-tab-2").click();

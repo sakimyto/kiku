@@ -197,5 +197,5 @@ export function snippetAuditPreview(
   const nonce = randomNonce();
   return `<!doctype html><html lang="${document.documentElement.lang}"${themeAttr}><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; form-action 'none'">
-    <style>${previewCss}${extraCss}</style><body>${html}<script nonce="${nonce}" src="${auditorUrl}" data-kiku-studio-audit="${safeId}"></script></body></html>`;
+    <style>${previewCss}${extraCss}</style><body>${html}<script nonce="${nonce}">addEventListener("error",function(e){if(e.target&&e.target.tagName==="SCRIPT")parent.postMessage({type:"kiku-studio-audit",auditId:"${safeId}",error:true},"*")},true)</script><script nonce="${nonce}" src="${auditorUrl}" data-kiku-studio-audit="${safeId}"></script></body></html>`;
 }

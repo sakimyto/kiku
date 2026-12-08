@@ -91,6 +91,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let previewXray = false;
   let auditSeq = 0;
   let activeAuditId = "";
+  let liveAuditState: "pending" | "ready" | "unavailable" = "pending";
   let liveViolations: LiveViolation[] = [];
   let highlightedSelector = "";
   let highlightedKey = "";
@@ -110,14 +111,34 @@ document.addEventListener("DOMContentLoaded", () => {
     const totalIssues = errorCount + warningCount + liveViolations.length;
     const hasError = errorCount > 0 || liveViolations.length > 0;
     analysisBadge.dataset.errors = String(errorCount);
-    analysisBadge.className =
-      "k-badge k-badge--tone-" + (hasError ? "danger" : warningCount > 0 ? "warning" : "success");
-    analysisBadge.textContent = totalIssues
-      ? t(
-          `${totalIssues} issue${totalIssues === 1 ? "" : "s"} found`,
-          `問題 ${totalIssues} 件`,
-        )
-      : t("0 issues ✓", "問題なし ✓");
+    analysisBadge.dataset.liveState = liveAuditState;
+    if (totalIssues > 0) {
+      analysisBadge.className = "k-badge k-badge--tone-" + (hasError ? "danger" : "warning");
+      analysisBadge.textContent =
+        liveAuditState === "pending"
+          ? t(
+              `${totalIssues} issue${totalIssues === 1 ? "" : "s"} · checking…`,
+              `問題 ${totalIssues} 件・検査中…`,
+            )
+          : liveAuditState === "unavailable"
+            ? t(
+                `${totalIssues} static · live check unavailable`,
+                `問題 ${totalIssues} 件（実測不可）`,
+              )
+            : t(
+                `${totalIssues} issue${totalIssues === 1 ? "" : "s"} found`,
+                `問題 ${totalIssues} 件`,
+              );
+    } else if (liveAuditState === "pending") {
+      analysisBadge.className = "k-badge k-badge--tone-neutral";
+      analysisBadge.textContent = t("Checking…", "検査中…");
+    } else if (liveAuditState === "unavailable") {
+      analysisBadge.className = "k-badge k-badge--tone-warning";
+      analysisBadge.textContent = t("Live check unavailable", "実測不可");
+    } else {
+      analysisBadge.className = "k-badge k-badge--tone-success";
+      analysisBadge.textContent = t("0 issues ✓", "問題なし ✓");
+    }
     fix.disabled = !lastDiagnostics.length && !liveViolations.length;
   }
 
@@ -219,8 +240,11 @@ document.addEventListener("DOMContentLoaded", () => {
       liveStatus.dataset.errors = "";
       liveStatus.className = "k-badge k-badge--tone-warning";
       liveStatus.textContent = t("Live audit unavailable", "実測不可");
+      liveAuditState = "unavailable";
+      updateHealthBadge();
       return;
     }
+    liveAuditState = "ready";
     const list = Array.isArray(data.report?.violations) ? (data.report.violations as LiveViolation[]) : [];
     renderLiveReport(list);
   });
@@ -239,11 +263,13 @@ document.addEventListener("DOMContentLoaded", () => {
   function runLivePreviewAndAudit() {
     peekingBefore = false;
     peekBeforeBtn.setAttribute("aria-pressed", "false");
+    liveAuditState = "pending";
     liveViolations = [];
     liveFindingsEl.replaceChildren();
     liveStatus.dataset.errors = "";
     liveStatus.className = "k-badge k-badge--tone-neutral";
     liveStatus.textContent = t("Measuring…", "実測中…");
+    updateHealthBadge();
     previewFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
     auditFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
     syncAuditDimensions();
@@ -264,11 +290,13 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!activeAuditId) return;
         syncAuditDimensions();
         activeAuditId = `a${++auditSeq}-${Date.now().toString(36)}`;
+        liveAuditState = "pending";
         liveViolations = [];
         liveFindingsEl.replaceChildren();
         liveStatus.dataset.errors = "";
         liveStatus.className = "k-badge k-badge--tone-neutral";
         liveStatus.textContent = t("Measuring…", "実測中…");
+        updateHealthBadge();
         auditFrame.srcdoc = snippetAuditPreview(snippet.value, previewTheme, auditorUrl, activeAuditId);
       }, 120);
     }).observe(previewFrame);
