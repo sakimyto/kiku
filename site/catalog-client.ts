@@ -364,7 +364,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const studioHref = (lang === "ja" ? "/ja/studio/" : "/studio/") + (encoded ? `#s=${encoded}` : "");
     const studioLink = el(
       "a",
-      t("Open in Studio ↗", "スタジオで試す ↗"),
+      t("Try in Browser ↗", "Webで試す ↗"),
       "k-button k-button--variant-secondary k-button--size-md btn-link hover:underline focus-visible:outline-2",
     );
     studioLink.href = studioHref;

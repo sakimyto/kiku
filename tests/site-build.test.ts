@@ -162,8 +162,10 @@ describe("Kiku Reference and bilingual website", () => {
       const verifiedBadge = read("badge/verified.svg");
       expect(verifiedBadge).toContain("0 UI state bugs");
       expect(read("_headers")).toContain("/badge/*\n  Access-Control-Allow-Origin: *");
-      expect(read("index.html")).toContain('id="sponsors"');
-      expect(read("ja/index.html")).toContain('id="sponsors"');
+      expect(read("index.html")).toContain('class="compare-grid home-compare"');
+      expect(read("ja/index.html")).toContain('class="compare-grid home-compare"');
+      expect(read("index.html")).not.toContain('id="sponsors"');
+      expect(read("ja/index.html")).not.toContain('id="sponsors"');
       const favicon = read("favicon.svg");
       expect(favicon).toContain(brandInner!);
       expect(favicon).toContain("prefers-color-scheme:dark");

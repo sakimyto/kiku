@@ -12,82 +12,88 @@ const status = (id: string) => `<output id="${id}" aria-live="polite"></output>`
 
 export function studioPage(t: Translate) {
   const check = `<div class="studio-toolbar">
-    ${row(action("brokenModal", t("Broken Modal", "壊れたモーダル")), action("contrastZIndex", t("Contrast & Z-Index", "色と重なり順")), action("conflictingFlex", t("Conflicting Flex", "競合する Flex")))}
-    ${row(action("load-file", t("Load file", "ファイルを読み込む")),
-      `<select id="studio-scenario" class="${inputClass}" aria-label="${t("More live scenarios", "追加シナリオ")}">
-        <option value="">${t("More scenarios…", "追加シナリオ…")}</option>
-        <option value="aiFormA11y">${t("AI Form A11y (4 live checks)", "フォーム A11y（実測4件）")}</option>
-        <option value="mobileTapOverflow">${t("Mobile Tap & Overflow", "モバイル幅＆タップ領域")}</option>
-        <option value="darkCardContrast">${t("Dark Card Contrast", "ダーク背景コントラスト")}</option>
-      </select>`,
-      `<input type="file" id="snippet-file" class="${inputClass}" accept=".html,.htm,.jsx,.tsx,.vue,.svelte,.astro,.txt" hidden>
-      <p id="snippet-file-status" aria-live="polite"></p>`)}
-    </div><div class="studio-split fix-split"><div class="studio-pane">
-    ${editor("snippet", t("HTML or JSX", "HTML または JSX"))}
     ${row(
-      action("fix", t("Fix all", "一括修正"), true),
+      `<label for="studio-scenario">${t("Sample", "サンプル")}</label>`,
+      `<select id="studio-scenario" class="${inputClass}">
+        <option value="brokenModal">${t("Broken Modal (z-index & contrast)", "壊れたモーダル（重なり順・文字色）")}</option>
+        <option value="contrastZIndex">${t("Low Contrast & Z-Index", "薄い文字色と重なり順")}</option>
+        <option value="conflictingFlex">${t("Conflicting Flex / Block", "競合する Flex / Block")}</option>
+        <option value="aiFormA11y">${t("Form Accessibility (4 bugs)", "フォームのラベル・ARIA不備")}</option>
+        <option value="mobileTapOverflow">${t("Mobile Overflow & Small Tap", "スマホ幅はみ出し・小さいボタン")}</option>
+        <option value="darkCardContrast">${t("Unreadable Dark Card", "ダーク背景での文字潰れ")}</option>
+      </select>`,
+    )}
+    ${row(
+      action("load-file", t("Load file", "ファイル読込")),
+      `<input type="file" id="snippet-file" class="${inputClass}" accept=".html,.htm,.jsx,.tsx,.vue,.svelte,.astro,.txt" hidden>`,
+      `<p id="snippet-file-status" aria-live="polite"></p>`,
+    )}
+    </div><div class="studio-split fix-split"><div class="studio-pane">
+    ${editor("snippet", t("Paste HTML or JSX", "HTML・JSX コードを貼り付け"))}
+    ${row(
+      action("fix", t("Auto-fix all", "一括で自動修正"), true),
       `<button type="button" class="${button("secondary")}" id="undo-fix" hidden>${t("Undo", "元に戻す")}</button>`,
-      `<button type="button" class="${button("secondary")}" id="peek-before" aria-pressed="false" hidden>${t("Peek before", "修正前を見る")}</button>`,
-      action("prompt", t("Copy AI prompt", "AI 指示をコピー")),
-      action("share", t("Copy share URL", "共有 URL")),
-      action("export-report", t("Report .md", "レポート保存")),
+      action("prompt", t("Copy AI prompt", "AI修正指示をコピー")),
     )}
     </div><div class="studio-pane">
-    <div class="card-head"><h2>${t("Live Preview", "ライブプレビュー")}</h2><div class="tool-row">${status("analysis")}${status("studio-health")}</div></div>
+    <div class="card-head"><h2>${t("Preview", "プレビュー")}</h2><div class="tool-row">${status("analysis")}<output id="live-analysis" aria-live="polite" hidden></output><output id="studio-health" aria-live="polite" hidden></output></div></div>
     <iframe id="studio-preview-frame" sandbox="" title="${t("Live snippet preview", "入力コードのプレビュー")}"></iframe>
     ${row(
-      `<button type="button" class="${button("secondary", "sm")}" id="preview-mobile" aria-pressed="false">${t("375px", "375px")}</button>`,
-      `<button type="button" class="${button("secondary", "sm")}" id="preview-dark" aria-pressed="false">${t("Dark", "ダーク")}</button>`,
-      `<button type="button" class="${button("secondary", "sm")}" id="preview-xray" aria-pressed="false">${t("X-Ray", "X線")}</button>`,
-      `<button type="button" class="${button("secondary", "sm")}" id="copy-badge">${t("Badge", "バッジ")}</button>`,
-      status("live-analysis"),
+      `<button type="button" class="${button("secondary", "sm")}" id="preview-mobile" aria-pressed="false">${t("Mobile (375px)", "スマホ幅")}</button>`,
+      `<button type="button" class="${button("secondary", "sm")}" id="preview-dark" aria-pressed="false">${t("Dark mode", "ダーク表示")}</button>`,
+      `<button type="button" class="${button("secondary", "sm")}" id="preview-xray" aria-pressed="false">${t("Focus order", "フォーカス順")}</button>`,
     )}
-    </div></div>${slot("changes")}${slot("findings", "findings-grid")}${slot("live-findings", "findings-grid")}<iframe id="studio-audit-frame" class="studio-audit-frame" sandbox="allow-scripts" inert aria-hidden="true" tabindex="-1" title="${t("Isolated live audit runner", "隔離されたライブ実測ランナー")}"></iframe>`;
-  const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`, action("copy-palette-css", t("Copy :root CSS", ":root CSS をコピー"), true), action("share-palette", t("Copy palette URL", "配色 URL をコピー")))}
-    ${status("palette-status")}<div id="cvd-controls" class="tool-row" role="group" aria-label="${t("Color vision simulation", "色覚シミュレーション")}"></div>${slot("palette-preview")}<section id="palette-live-app" class="${card("default")} stack stack-tight" aria-label="${t("Live app preview", "実アプリプレビュー")}"></section>${slot("palette-matrix")}<section id="contrast-lab" class="${card("default")} stack stack-tight" aria-label="${t("Contrast pair solver", "コントラスト自動補正")}"></section>${slot("palette-files")}`;
+    </div></div>${slot("changes")}${slot("findings", "findings-grid")}${slot("live-findings", "findings-grid")}<details class="k-disclosure" id="check-more-tools"><summary>${t("Share & export (URL, Markdown report, SVG badge)", "共有・書き出し（URL共有・レポート保存・バッジ）")}</summary><div class="tool-row"><button type="button" class="${button("secondary")}" id="peek-before" aria-pressed="false" hidden>${t("Compare before fix", "修正前と比較")}</button>${action("share", t("Copy share URL", "共有URLをコピー"))}${action("export-report", t("Download report (.md)", "レポート保存 (.md)"))}${action("copy-badge", t("Copy SVG badge", "SVGバッジをコピー"))}</div></details><iframe id="studio-audit-frame" class="studio-audit-frame" sandbox="allow-scripts" inert aria-hidden="true" tabindex="-1" title="${t("Isolated live audit runner", "隔離されたライブ実測ランナー")}"></iframe>`;
+  const live = `<section id="url-launchpad" class="${card("default")} stack stack-tight" aria-label="${t("Check any URL via CLI", "コマンド1行でURLを検査")}">
+    <h3>${t("Option 1: Check any URL or localhost with 1 CLI command", "方法1：コマンド1行で URL・localhost を全自動検査")}</h3>
+    <p class="prose muted">${t("Opens modals, menus, forms, and dark mode automatically in Chromium.", "モーダル・メニュー・フォーム・ダークモードまで実ブラウザで自動操作して検査します。")}</p>
+    <label for="audit-target-url">${t("Your URL", "検査したい URL")}</label>
+    ${row(
+      `<input type="url" id="audit-target-url" class="${inputClass}" value="http://localhost:3000" placeholder="https://example.com or http://localhost:3000">`,
+      action("audit-url-run", t("Fetch HTML into editor", "HTMLを取得して検査")),
+    )}
+    ${status("audit-url-status")}
+    ${slot("url-launchpad-files", "convert-files")}
+  </section>
+  <section class="${card("default")} stack stack-tight" aria-label="${t("Inspect an open page in browser", "開いている画面をその場で検査")}">
+    <h3>${t("Option 2: No install — inspect an open page in your browser", "方法2：インストール不要・開いている画面をその場で検査")}</h3>
+    <p class="prose muted">${t("Try the live overlay on a broken sample, or drag the button to your bookmarks bar to inspect any site locally.", "壊れたサンプル画面で動きを試すか、ボタンをブックマークバーへドラッグして任意のサイトで使えます。")}</p>
+    ${row(
+      action("audit-sample", t("See demo on broken modal", "壊れたサンプル画面で試す"), true),
+      `<a class="${button("secondary")} btn-link" href="#live-bookmarklet" draggable="true" id="live-bookmarklet">${t("⋮⋮ kiku Live Check", "⋮⋮ kiku 画面検査")}</a>`,
+      action("launch", t("Check this page", "このページを検査")),
+    )}
+    <iframe id="live-demo-frame" sandbox="allow-scripts" title="${t("Broken modal with Live Auditor", "ページ実測付きの壊れたモーダル")}" hidden></iframe>
+  </section>
+  <details class="k-disclosure"><summary>${t("Or paste 1 line in DevTools Console", "または開発者コンソールに1行貼って実行")}</summary>${slot("console-snippets")}</details>`;
+  const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`, action("copy-palette-css", t("Copy :root CSS", ":root CSS をコピー"), true), action("share-palette", t("Copy share URL", "共有URLをコピー")))}
+    ${status("palette-status")}${slot("palette-preview")}<details class="k-disclosure" id="palette-advanced"><summary>${t("Advanced: color-blindness check, 2-color fixer & Tailwind / SwiftUI export", "詳細ツール：色覚確認・2色コントラスト補正・Tailwind / SwiftUI 出力")}</summary><div class="stack"><div id="cvd-controls" class="tool-row" role="group" aria-label="${t("Color vision simulation", "色覚シミュレーション")}"></div><section id="palette-live-app" class="stack stack-tight" aria-label="${t("Live app preview", "実アプリプレビュー")}"></section>${slot("palette-matrix")}<section id="contrast-lab" class="stack stack-tight" aria-label="${t("Contrast pair solver", "コントラスト自動補正")}"></section>${slot("palette-files")}</div></details>`;
   const convert = `<div class="studio-toolbar">
     ${row(action("cssVars", "CSS Variables"), action("dtcgJson", "W3C DTCG"), action("figmaJson", "Figma Variables"))}
-    ${row(`<label for="format">${t("Source format", "入力形式")}</label><select class="${inputClass}" id="format">${["auto", "css", "dtcg", "figma"].map((v) => `<option value="${v}">${v.toUpperCase()}</option>`).join("")}</select>`, action("share-convert", t("Copy share URL", "共有 URL をコピー")))}
+    ${row(`<label for="format">${t("Source format", "入力形式")}</label><select class="${inputClass}" id="format">${["auto", "css", "dtcg", "figma"].map((v) => `<option value="${v}">${v.toUpperCase()}</option>`).join("")}</select>`, action("share-convert", t("Copy share URL", "共有URLをコピー")))}
     </div><div class="studio-split convert-split"><div class="studio-pane">
     ${editor("tokens", t("Design tokens", "デザイントークン"))}
     </div><div class="studio-pane">
     ${status("convert-status")}${slot("convert-files", "convert-files")}
     </div></div>${slot("convert-alerts")}${slot("convert-swatches", "swatch-grid")}`;
-  const live = `<section id="url-launchpad" class="${card("default")} stack stack-tight" aria-label="${t("Audit any URL launchpad", "URL 即時診断ランチパッド")}">
-    <label for="audit-target-url">${t("Target URL (public page, staging, or localhost)", "検査したい URL（公開ページ・検証環境・localhost）")}</label>
-    ${row(
-      `<input type="url" id="audit-target-url" class="${inputClass}" value="http://localhost:3000" placeholder="https://example.com or http://localhost:3000">`,
-      action("audit-url-run", t("Generate & Check URL", "URL 診断・コマンド生成")),
-    )}
-    ${status("audit-url-status")}
-    ${slot("url-launchpad-files", "convert-files")}
-  </section>
-  ${row(
-    action("audit-sample", t("Audit broken sample", "壊れた画面で実測を見る"), true),
-    action("launch", t("Audit this page", "このページを検査")),
-    `<a class="${button("secondary")} btn-link" href="#live-bookmarklet" draggable="true" id="live-bookmarklet">${t("⋮⋮ kiku Live Audit", "⋮⋮ kiku 実測")}</a>`,
-  )}
-    <p>${t("Drag kiku Live Audit to your bookmarks to inspect another page. Measurements run entirely in your browser. No page content or findings are sent to a server.", "別のページを調べるには「kiku 実測」をブックマークバーへドラッグしてください。測定はブラウザ内で完結し、ページ内容や結果をサーバーに送りません。")}</p>
-    <iframe id="live-demo-frame" sandbox="allow-scripts" title="${t("Broken modal with Live Auditor", "ページ実測付きの壊れたモーダル")}" hidden></iframe>
-    <details class="k-disclosure"><summary>${t("Or run from DevTools Console", "または開発者コンソールから実行")}</summary>${slot("console-snippets")}</details>`;
   const entries = [
-    [t("Fix", "直す"), check],
-    [t("Palette", "配色"), palette],
-    [t("Convert", "変換"), convert],
-    [t("Audit", "画面実測"), live],
+    [t("1. Check Code", "1. コードを検査"), check],
+    [t("2. Check a URL", "2. URLを検査"), live],
+    [t("AA Palette", "AA配色を作成"), palette],
+    [t("Convert Tokens", "トークン変換"), convert],
   ] as const;
   return [
-    t("Studio", "スタジオ"),
+    t("Try in Browser", "Webで試す"),
     t(
-      "No account. Everything runs locally in your browser.",
-      "登録不要。すべてブラウザ内で完結します。",
+      "Paste HTML/JSX to find and auto-fix UI bugs, or enter a URL. Everything runs locally in your browser.",
+      "コードを貼ってその場で検査・自動修正するか、URLから検査コマンドを作成できます。入力内容はサーバーへ送信されません。",
     ),
     `<div class="tool-workspace">${tabs(
       "studio",
-      t("Free tools", "無料ツール"),
+      t("Browser tools", "ブラウザ検査ツール"),
       entries.map(([name, panel]) => [name, `<div class="stack">${panel}</div>`]),
     )}</div>`,
-    entries.map(([name], i) => `- [${name}](#tab=${["check", "palette", "convert", "live"][i]})`).join("\n"),
+    entries.map(([name], i) => `- [${name}](#tab=${["check", "live", "palette", "convert"][i]})`).join("\n"),
   ] as const;
 }
 
@@ -95,12 +101,12 @@ export function labSections(t: Translate) {
   return [
     [
       undefined,
-      t("20 AI UI bugs", "AI が見落とす20の UI バグ"),
+      t("20 UI bugs that appear on interaction", "操作した後に現れる20の UI バグ"),
       `<div class="tool-workspace stack">
     ${slot("lab-filters", "tool-row")}${slot("exhibits")}<div class="studio-split"><div class="${card("default")} lab-card lab-stage">
     ${row(action("broken", t("Broken", "修正前")), action("fixed", t("Fixed", "修正後")), status("metric"))}
     <iframe id="lab-preview-frame" sandbox="allow-scripts" title="${t("Interactive exhibit", "操作できる展示例")}"></iframe></div>
-    <article class="${card("default")} lab-card lab-explanation" aria-labelledby="exhibit-title"><h3 id="exhibit-title"></h3><p id="exhibit-code"></p><p id="why"></p>${slot("diff")}${row(action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー")), `<a id="lab-studio" class="${button("secondary")} btn-link" hidden>${t("Open in Studio", "スタジオで試す")}</a>`)}</article></div></div>`,
+    <article class="${card("default")} lab-card lab-explanation" aria-labelledby="exhibit-title"><h3 id="exhibit-title"></h3><p id="exhibit-code"></p><p id="why"></p>${slot("diff")}${row(action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー")), `<a id="lab-studio" class="${button("secondary")} btn-link" hidden>${t("Try in Browser", "Webで試す")}</a>`)}</article></div></div>`,
     ],
     [
       "setup",

@@ -76,6 +76,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const previewDarkBtn = byId<HTMLButtonElement>("preview-dark");
   const previewXrayBtn = byId<HTMLButtonElement>("preview-xray");
   const copyBadgeBtn = byId<HTMLButtonElement>("copy-badge");
+  const analysisBadge = byId("analysis");
   const liveStatus = byId("live-analysis");
   const healthBadge = byId("studio-health");
   const liveFindingsEl = byId("live-findings");
@@ -106,6 +107,17 @@ document.addEventListener("DOMContentLoaded", () => {
       `Score ${health.score}/100 (${health.grade})`,
       `スコア ${health.score}/100 (${health.grade})`,
     );
+    const totalIssues = errorCount + warningCount + liveViolations.length;
+    const hasError = errorCount > 0 || liveViolations.length > 0;
+    analysisBadge.dataset.errors = String(errorCount);
+    analysisBadge.className =
+      "k-badge k-badge--tone-" + (hasError ? "danger" : warningCount > 0 ? "warning" : "success");
+    analysisBadge.textContent = totalIssues
+      ? t(
+          `${totalIssues} issue${totalIssues === 1 ? "" : "s"} found`,
+          `問題 ${totalIssues} 件`,
+        )
+      : t("0 issues ✓", "問題なし ✓");
     fix.disabled = !lastDiagnostics.length && !liveViolations.length;
   }
 
@@ -290,18 +302,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const result = analyzeSnippet(snippet.value, lang);
     lastDiagnostics = result.diagnostics;
     byId("changes").replaceChildren();
-    const status = byId("analysis");
     errorCount = result.errors;
     warningCount = result.warnings;
-    status.dataset.errors = String(errorCount);
-    status.className =
-      "k-badge k-badge--tone-" + (result.errors ? "danger" : result.warnings ? "warning" : "success");
-    status.textContent = result.diagnostics.length
-      ? t(
-          `${result.errors} errors · ${result.warnings} warnings`,
-          `エラー ${result.errors} 件・警告 ${result.warnings} 件`,
-        )
-      : t("All clear", "指摘なし");
     updateHealthBadge();
     byId("findings").replaceChildren(
       ...result.diagnostics.map((d) => {
@@ -329,21 +331,16 @@ document.addEventListener("DOMContentLoaded", () => {
     peekingBefore = false;
     peekBeforeBtn.setAttribute("aria-pressed", "false");
   }
-  for (const key of ["brokenModal", "contrastZIndex", "conflictingFlex"] as const)
-    byId(key).onclick = () => {
-      resetUndoHistory();
-      snippet.value = samples[key];
-      scenarioSelect.value = "";
-      if (previewMobile) {
-        previewMobile = false;
-        previewMobileBtn.setAttribute("aria-pressed", "false");
-      }
-      check();
-    };
   const scenarioSelect = byId<HTMLSelectElement>("studio-scenario");
   scenarioSelect.onchange = () => {
-    const key = scenarioSelect.value as "aiFormA11y" | "mobileTapOverflow" | "darkCardContrast" | "";
-    if (!key) return;
+    const key = scenarioSelect.value as
+      | "brokenModal"
+      | "contrastZIndex"
+      | "conflictingFlex"
+      | "aiFormA11y"
+      | "mobileTapOverflow"
+      | "darkCardContrast";
+    if (!key || !(key in samples)) return;
     resetUndoHistory();
     snippet.value = samples[key];
     previewMobile = key === "mobileTapOverflow";
@@ -881,7 +878,7 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   tokens.oninput = format.onchange = convert;
 
-  const tabNames = ["check", "palette", "convert", "live"];
+  const tabNames = ["check", "live", "palette", "convert"];
   const tabButtons = tabNames.map((_, i) => byId("studio-tab-" + i));
   function restore() {
     const hash = new URLSearchParams(location.hash.slice(1));
@@ -1054,8 +1051,8 @@ document.addEventListener("DOMContentLoaded", () => {
       snippet.value = htmlText;
       check();
       urlStatus.textContent = t(
-        `Loaded ${parsed.host} HTML into Fix sandbox (${errorCount} errors, ${warningCount} warnings). Use CLI below for full multi-step interaction probing.`,
-        `${parsed.host} の HTML を「直す」タブへ読み込みました（エラー ${errorCount} 件・警告 ${warningCount} 件）。開いた状態やフォーカス遷移の全検査には下の CLI をお使いください。`,
+        `Loaded ${parsed.host} HTML into 1. Check Code (${errorCount} errors, ${warningCount} warnings). Use CLI below for full multi-step interaction probing.`,
+        `${parsed.host} の HTML を「1. コードを検査」タブへ読み込みました（エラー ${errorCount} 件・警告 ${warningCount} 件）。開いた状態やフォーカス遷移の全検査には下の CLI をお使いください。`,
       );
     } catch {
       clearTimeout(timer);
