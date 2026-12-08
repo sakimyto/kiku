@@ -545,13 +545,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { complex: false, color: acc };
   }
 
+  function directTextNodes(el) {
+    return Array.from(el.childNodes).filter(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
+  }
+
   function getDirectTextRects(el) {
-    const textNodes = [];
-    for (const node of el.childNodes) {
-      if (node.nodeType === 3 && node.textContent && node.textContent.trim().length > 0) {
-        textNodes.push(node);
-      }
-    }
+    const textNodes = directTextNodes(el);
     if (textNodes.length === 0) return [];
     const rects = [];
     const st = getComputedStyle(el);
@@ -743,6 +742,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return Boolean(st.textShadow && st.textShadow !== "none") || parseFloat(st.webkitTextStrokeWidth || "0") > 0;
   }
 
+  function visibleTextStrokeWidth(st) {
+    const width = parseFloat(st.webkitTextStrokeWidth || "0");
+    const color = parseRgba(st.webkitTextStrokeColor || st.color);
+    return width > 0 && (!color || color.a > 0) ? width : 0;
+  }
+
+  function visibleTextShadows(st) {
+    return parseBoxShadowLayers(st.textShadow, st.color)?.filter(layer => layer.color.a > 0) ?? null;
+  }
+
   function hasComplexTextEffect(el, st) {
     if (hasTextPaintEffects(st)) return true;
     const bgClip = (st.backgroundClip || st.webkitBackgroundClip || "").toLowerCase();
@@ -837,11 +846,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const content = pseudo.content.trim();
     if (/^(?:"\\s*"|'\\s*')(?:\\s*\\/.*)?$/.test(content) ||
         !/^(?:["']|counters?\\(|(?:open|close)-quote\\b)/i.test(content)) return false;
-    const stroke = parseRgba(pseudo.webkitTextStrokeColor || pseudo.color);
-    if (parseFloat(pseudo.webkitTextStrokeWidth || "0") > 0 && (!stroke || stroke.a > 0)) return true;
-    if (!pseudo.textShadow || pseudo.textShadow === "none") return false;
-    const shadows = parseBoxShadowLayers(pseudo.textShadow, pseudo.color);
-    return !shadows || shadows.some(layer => layer.color.a > 0);
+    const shadows = visibleTextShadows(pseudo);
+    return visibleTextStrokeWidth(pseudo) > 0 || !shadows || shadows.length > 0;
   }
 
   function clippedGeneratedTextBounds(pseudo, box) {
@@ -1084,6 +1090,40 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return el.matches("img, svg, canvas, video, iframe, object, embed");
   }
 
+  function directTextEffectAreas(el, st, rect) {
+    if (!hasTextPaintEffects(st)) return [];
+    const nodes = directTextNodes(el);
+    if (!nodes.length) return [];
+    const stroke = visibleTextStrokeWidth(st);
+    const shadows = visibleTextShadows(st);
+    if (!shadows) return null;
+    if (!stroke && !shadows.length) return [];
+    for (let cur = el; cur; cur = composedParentOf(cur)) {
+      if (!keepsCornerOrientation(cur === el ? st : getComputedStyle(cur))) return null;
+    }
+    const scaleX = el.offsetWidth ? Math.max(1, rect.width / el.offsetWidth) : 1;
+    const scaleY = el.offsetHeight ? Math.max(1, rect.height / el.offsetHeight) : 1;
+    // Range boxes bound advances, not ink. Leave room for font overhang and stroke joins.
+    const inkMargin = parseFloat(st.fontSize) + stroke * 2;
+    if (!Number.isFinite(inkMargin)) return null;
+    const strokes = stroke ? [{ spread: 0, offsetX: 0, offsetY: 0, blur: 0 }] : [];
+    const effects = [...strokes, ...shadows].map(layer => ({ ...layer, spread: inkMargin }));
+    const range = document.createRange();
+    return nodes.flatMap(node => {
+      range.selectNodeContents(node);
+      return Array.from(range.getClientRects()).flatMap(box =>
+        effects.map(layer => outsetLayerBounds(layer, box, scaleX, scaleY)).filter(Boolean),
+      );
+    });
+  }
+
+  function textEffectMayPaintArea(el, bounds, area) {
+    return (bounds ?? [area]).some(box => clipRectToVisibleViewport(el, {
+      left: Math.max(area.left, box.left), top: Math.max(area.top, box.top),
+      right: Math.min(area.right, box.right), bottom: Math.min(area.bottom, box.bottom),
+    }, { includeSelf: true, clipPaddingBox: true, minimumSize: 0.001 }));
+  }
+
   function collectBackdropLayers(elements) {
     const layers = [];
     for (const el of elements) {
@@ -1093,11 +1133,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const outline = outlinePaintLayer(st);
       if (outline) outsets.push(outline);
       const hasPseudoPaint = pseudoBackdropLayers(el, st).length > 0;
-      if (!hasPseudoPaint && !outsets.length && !st.boxShadow.includes("inset") && parseRgba(st.backgroundColor)?.a <= 0 && st.backgroundImage === "none" &&
+      let rect = hasTextPaintEffects(st) ? el.getBoundingClientRect() : null;
+      const textEffectAreas = rect ? directTextEffectAreas(el, st, rect) : [];
+      const hasTextEffects = !textEffectAreas || textEffectAreas.length > 0;
+      if (!hasPseudoPaint && !hasTextEffects && !outsets.length && !st.boxShadow.includes("inset") && parseRgba(st.backgroundColor)?.a <= 0 && st.backgroundImage === "none" &&
           !hasPaintedBorder(st) && !hasBackdropFilter(st) && !isIntrinsicPainter(el)) continue;
-      const rect = el.getBoundingClientRect();
+      rect ||= el.getBoundingClientRect();
       const hasVisibleBox = rect.width > 0 && rect.height > 0 && (outsets.length || (rect.right > 0 && rect.left < window.innerWidth));
-      if ((hasPseudoPaint || hasVisibleBox) && effectiveComposedOpacity(el) > 0) layers.push({ el, rect, outsets, hasPseudoPaint });
+      if ((hasPseudoPaint || hasVisibleBox || hasTextEffects) && effectiveComposedOpacity(el) > 0) {
+        layers.push({ el, rect, outsets, hasPseudoPaint, textEffectAreas });
+      }
     }
     return layers;
   }
@@ -1304,8 +1349,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function mayAlterBackdrop(owner, area, color, checkOutsets) {
     const ownerBox = owner.getBoundingClientRect();
-    for (const { el, rect, outsets, hasPseudoPaint } of backdropLayers) {
+    for (const { el, rect, outsets, hasPseudoPaint, textEffectAreas } of backdropLayers) {
       const boxOverlaps = rect.left < area.right && rect.right > area.left && rect.top < area.bottom && rect.bottom > area.top;
+      if (checkOutsets && textEffectMayPaintArea(el, textEffectAreas, area)) return true;
       if (!boxOverlaps && !hasPseudoPaint && !(checkOutsets && outsets.length)) continue;
       if (el === owner) continue;
       if (checkOutsets && outsets.length && outsetMayPaintArea(el, rect, outsets, area)) return true;
@@ -1363,12 +1409,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function surfacePaintContext(el, rect) {
     const backdrop = surfaceBackdrop(el, rect, false);
-    const nearby = backdrop ? backdropLayers.filter(layer => layer.outsets.length && layer.el !== el &&
-      outsetMayPaintArea(layer.el, layer.rect, layer.outsets, rect)) : [];
+    const nearby = backdrop ? backdropLayers.filter(layer =>
+      (layer.el !== el && layer.outsets.length && outsetMayPaintArea(layer.el, layer.rect, layer.outsets, rect)) ||
+      textEffectMayPaintArea(layer.el, layer.textEffectAreas, rect),
+    ) : [];
     return {
       backdrop, opacity: effectiveComposedOpacity(el),
-      hasClearBackdrop: (x, y) => !nearby.some(layer => outsetMayPaintArea(layer.el, layer.rect, layer.outsets,
-        { left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02 })),
+      hasClearBackdrop: (x, y) => {
+        const sample = { left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02 };
+        return !nearby.some(layer => (layer.el !== el && layer.outsets.length && outsetMayPaintArea(layer.el, layer.rect, layer.outsets, sample)) ||
+          textEffectMayPaintArea(layer.el, layer.textEffectAreas, sample));
+      },
     };
   }
 
@@ -2065,7 +2116,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           window.scrollTo({ ...original, top: previousY + rect.top - window.innerHeight / 4 });
           if (window.scrollY !== previousY) {
             clickThroughCovers = originalCovers.map(cover => ({ ...cover, rect: cover.el.getBoundingClientRect() }));
-            backdropLayers = originalBackdropLayers.map(layer => ({ ...layer, rect: layer.el.getBoundingClientRect() }));
+            backdropLayers = originalBackdropLayers.map(layer => {
+              const rect = layer.el.getBoundingClientRect();
+              const textEffectAreas = layer.textEffectAreas?.length === 0 ? [] :
+                directTextEffectAreas(layer.el, getComputedStyle(layer.el), rect);
+              return { ...layer, rect, textEffectAreas };
+            });
             pseudoBackdropCache = new WeakMap();
             rect = el.getBoundingClientRect();
           }
