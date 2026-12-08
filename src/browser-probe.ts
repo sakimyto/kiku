@@ -932,11 +932,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const layers = [];
     for (const el of elements) {
       const st = getComputedStyle(el);
-      if (st.visibility !== "visible" || (parseRgba(st.backgroundColor)?.a <= 0 &&
-          st.backgroundImage === "none" && !hasPaintedBorder(st) && !isIntrinsicPainter(el))) continue;
+      if (st.visibility !== "visible") continue;
+      const outsets = (parseBoxShadowLayers(st.boxShadow, st.color) || []).filter(layer => !layer.inset && layer.color.a > 0);
+      if (!outsets.length && parseRgba(st.backgroundColor)?.a <= 0 && st.backgroundImage === "none" &&
+          !hasPaintedBorder(st) && !isIntrinsicPainter(el)) continue;
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < window.innerWidth &&
-          effectiveComposedOpacity(el) > 0) layers.push({ el, rect });
+      if (rect.width > 0 && rect.height > 0 && (outsets.length || (rect.right > 0 && rect.left < window.innerWidth)) &&
+          effectiveComposedOpacity(el) > 0) layers.push({ el, rect, outsets });
     }
     return layers;
   }
@@ -1030,7 +1032,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
   }
 
-  function isVisibleCardCorner(el, rect, visible, index, rx, ry, acceptsPaint) {
+  function isVisibleCardCorner(el, rect, visible, index, rx, ry, acceptsPaint, hasClearBackdrop) {
     const right = index === 1 || index === 2;
     const bottom = index >= 2;
     const samples = acceptsPaint ? [Math.PI / 5, Math.PI / 4, Math.PI * 0.3].map(angle => [
@@ -1040,7 +1042,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (const [fx, fy] of samples) {
       const x = right ? rect.right - rx * fx : rect.left + rx * fx;
       const y = bottom ? rect.bottom - ry * fy : rect.top + ry * fy;
-      if (boxContainsPoint(visible, x, y) && (!acceptsPaint || acceptsPaint(x, y)) && isPaintUncovered(el, x, y)) return true;
+      if (boxContainsPoint(visible, x, y) && (!acceptsPaint || acceptsPaint(x, y)) &&
+          hasClearBackdrop(x, y) && isPaintUncovered(el, x, y)) return true;
     }
     return false;
   }
@@ -1065,11 +1068,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
-  function surfaceBackdrop(el, rect) {
-    return paintedBackdrop(el, rect, composedParentOf(el));
+  function surfaceBackdrop(el, rect, checkOutsets = true) {
+    return paintedBackdrop(el, rect, composedParentOf(el), checkOutsets);
   }
 
-  function paintedBackdrop(el, rect, backgroundStart = el) {
+  function paintedBackdrop(el, rect, backgroundStart = el, checkOutsets = true) {
     const color = backgroundStart && effectiveBackground(backgroundStart, true, rect).color;
     if (!color || rect.bottom <= 0 || rect.top >= window.innerHeight) return color;
     for (let ancestor = composedParentOf(el); ancestor; ancestor = composedParentOf(ancestor)) {
@@ -1079,14 +1082,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           layer.bounds.top < rect.bottom && layer.bounds.bottom > rect.top)),
       )) return null;
     }
-    return mayAlterBackdrop(el, rect, color) ? null : color;
+    return mayAlterBackdrop(el, rect, color, checkOutsets) ? null : color;
   }
 
-  function mayAlterBackdrop(owner, area, color) {
+  function mayAlterBackdrop(owner, area, color, checkOutsets) {
     const ownerBox = owner.getBoundingClientRect();
-    for (const { el, rect } of backdropLayers) {
-      if (rect.left >= area.right || rect.right <= area.left || rect.top >= area.bottom || rect.bottom <= area.top ||
-          composedContains(owner, el) || composedContains(el, owner)) continue;
+    for (const { el, rect, outsets } of backdropLayers) {
+      const boxOverlaps = rect.left < area.right && rect.right > area.left && rect.top < area.bottom && rect.bottom > area.top;
+      if (!boxOverlaps && !(checkOutsets && outsets.length)) continue;
+      if (composedContains(owner, el) || composedContains(el, owner)) continue;
+      if (checkOutsets && outsets.length && outsetMayPaintArea(el, rect, outsets, area)) return true;
+      if (!boxOverlaps) continue;
       const style = getComputedStyle(el);
       const { colorClip, imageClips } = backgroundLayerInfo(style);
       const fill = parseRgba(style.backgroundColor);
@@ -1105,8 +1111,35 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
+  function outsetMayPaintArea(el, rect, outsets, area) {
+    const scaleX = el.offsetWidth ? rect.width / el.offsetWidth : 1;
+    const scaleY = el.offsetHeight ? rect.height / el.offsetHeight : 1;
+    for (const layer of outsets) {
+      const reach = layer.spread + layer.blur * 1.5;
+      if (rect.width + 2 * layer.spread * scaleX <= 0 || rect.height + 2 * layer.spread * scaleY <= 0) continue;
+      const bounds = {
+        left: Math.max(area.left, rect.left + (layer.offsetX - reach) * scaleX),
+        right: Math.min(area.right, rect.right + (layer.offsetX + reach) * scaleX),
+        top: Math.max(area.top, rect.top + (layer.offsetY - reach) * scaleY),
+        bottom: Math.min(area.bottom, rect.bottom + (layer.offsetY + reach) * scaleY),
+      };
+      if (bounds.left >= bounds.right || bounds.top >= bounds.bottom ||
+          !clipRectToVisibleViewport(el, bounds, { clipPaddingBox: true, minimumSize: 0.01 })) continue;
+      if (backgroundBoxCoverage(el, getComputedStyle(el), "border-box", bounds) !== "full") return true;
+    }
+    return false;
+  }
+
   function surfacePaintContext(el, rect) {
-    return { backdrop: surfaceBackdrop(el, rect), opacity: effectiveComposedOpacity(el) };
+    const backdrop = surfaceBackdrop(el, rect, false);
+    const nearby = backdrop ? backdropLayers.filter(layer => layer.outsets.length &&
+      !composedContains(el, layer.el) && !composedContains(layer.el, el) &&
+      outsetMayPaintArea(layer.el, layer.rect, layer.outsets, rect)) : [];
+    return {
+      backdrop, opacity: effectiveComposedOpacity(el),
+      hasClearBackdrop: (x, y) => !nearby.some(layer => outsetMayPaintArea(layer.el, layer.rect, layer.outsets,
+        { left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02 })),
+    };
   }
 
   function hasVisibleSurfaceColor(color, { backdrop, opacity }) {
@@ -1216,13 +1249,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (background) {
       const insets = backgroundInsets(st, background, borders).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
       const painted = clipRectToVisibleViewport(el, insetRect(rect, insets));
-      if (painted && hasVisiblePaintSample(el, painted, [0.15, 0.5, 0.85],
-        insetSurfacePaint(el, st, rect, context, parseBoxShadowLayers(st.boxShadow, st.color)))) return true;
+      const acceptsPaint = surfaceBackgroundTest(el, st, rect, context, parseBoxShadowLayers(st.boxShadow, st.color));
+      if (painted && hasVisiblePaintSample(el, painted, [0.15, 0.5, 0.85], (x, y) =>
+        (!acceptsPaint || acceptsPaint(x, y)) && context.hasClearBackdrop(x, y))) return true;
     }
-    return hasVisibleBadgeBorder(el, st, rect, box, borders, scaleX, scaleY);
+    return hasVisibleBadgeBorder(el, st, rect, box, borders, scaleX, scaleY, context.hasClearBackdrop);
   }
 
-  function hasVisibleBadgeBorder(el, st, rect, visible, borders, scaleX, scaleY) {
+  function hasVisibleBadgeBorder(el, st, rect, visible, borders, scaleX, scaleY, hasClearBackdrop) {
     const sides = ["Top", "Right", "Bottom", "Left"];
     for (let i = 0; i < sides.length; i++) {
       if (!borders[i].visible) continue;
@@ -1233,7 +1267,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       for (const ratio of [0.3, 0.5, 0.7]) {
         const x = horizontal ? rect.left + rect.width * ratio : edgeX;
         const y = horizontal ? edgeY : rect.top + rect.height * ratio;
-        if (boxContainsPoint(visible, x, y) && isPaintUncovered(el, x, y)) return true;
+        if (boxContainsPoint(visible, x, y) && hasClearBackdrop(x, y) && isPaintUncovered(el, x, y)) return true;
       }
     }
     return false;
@@ -1405,24 +1439,62 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return colors;
   }
 
-  function insetSurfacePaint(el, st, rect, { backdrop, opacity }, layers) {
-    if (!layers) return () => false;
+  function insetSurfaceColor(el, st, rect, paint, layers) {
+    if (!layers) return () => null;
     const insets = layers.filter(layer => layer.inset && layer.color.a > 0);
     if (!insets.length) return null;
     const geometry = insetShadowGeometry(el, st, rect, insets);
-    if (!geometry) return () => false;
+    if (!geometry) return () => null;
     const { paddingBox, paddingRadii, shadows } = geometry;
-    const paint = composite(parseRgba(st.backgroundColor), backdrop);
     const ordered = shadows.reverse();
     return (x, y) => {
-      if (!roundedShapeContains(paddingBox, paddingRadii, x, y)) return true;
+      if (!roundedShapeContains(paddingBox, paddingRadii, x, y)) return paint;
       let color = paint;
       for (const layer of ordered) {
         if (insetHoleContains(layer, x, y, x, y)) continue;
-        if (layer.hole && (layer.blurX || layer.blurY)) return false;
+        if (layer.hole && (layer.blurX || layer.blurY)) return null;
         color = composite(layer.color, color);
       }
-      return rgbDiff(color, backdrop) * opacity > 15;
+      return color;
+    };
+  }
+
+  function surfaceBackgroundTest(owner, st, rect, { backdrop, opacity }, layers) {
+    const paint = composite(parseRgba(st.backgroundColor), backdrop);
+    const insetColor = insetSurfaceColor(owner, st, rect, paint, layers);
+    const covers = owner.children.length || owner.shadowRoot ? backdropLayers.flatMap(({ el, rect: coverRect }) => {
+      if (el === owner || coverRect.left >= rect.right || coverRect.right <= rect.left ||
+          coverRect.top >= rect.bottom || coverRect.bottom <= rect.top || !composedContains(owner, el)) return [];
+      const style = getComputedStyle(el);
+      const { colorClip } = backgroundLayerInfo(style);
+      const color = parseRgba(style.backgroundColor);
+      if (!backgroundBoxes.includes(colorClip) || !(color?.a > 0)) return [];
+      let alpha = color.a;
+      for (let cur = el; cur && cur !== owner; cur = composedParentOf(cur)) {
+        alpha *= Number(getComputedStyle(cur).opacity);
+      }
+      return alpha > 0 ? [{ el, rect: coverRect, style, clip: colorClip, color, alpha }] : [];
+    }) : [];
+    if (!insetColor && !covers.length) return null;
+    return (x, y) => {
+      const color = insetColor ? insetColor(x, y) : paint;
+      if (!color) return false;
+      const channels = ["r", "g", "b"];
+      const contrast = channels.map(k => color[k] - backdrop[k]);
+      const cancellation = [0, 0, 0];
+      let transmission = 1;
+      for (const cover of covers) {
+        const { el, rect, style, clip, color, alpha } = cover;
+        if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
+            !descendantBackgroundContainsPoint(el, style, clip, x, y, true)) continue;
+        if (hasUnresolvedCompositing(style)) return false;
+        transmission *= 1 - alpha;
+        // Bound how much contrast can be cancelled without assuming a paint order.
+        for (const [i, k] of channels.entries()) {
+          cancellation[i] += alpha * Math.max(0, Math.sign(contrast[i]) * (backdrop[k] - color[k]));
+        }
+      }
+      return opacity * contrast.reduce((sum, diff, i) => sum + Math.max(0, Math.abs(diff) * transmission - cancellation[i]), 0) > 15;
     };
   }
 
@@ -1558,17 +1630,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!radii) return null;
     const shadows = shadowLayers.map(layer => shadowPaintShape(layer, rect, radii, scaleX, scaleY)).filter(Boolean);
     return { st, paintBox, paintMinSide, radii: insetCornerRadii(radii, insets),
-      surface, shadows, opacity: context.opacity,
-      acceptsPaint: background && !outerBorder ? insetSurfacePaint(el, st, rect, context, layers) : null };
+      surface, shadows, opacity: context.opacity, hasClearBackdrop: context.hasClearBackdrop,
+      acceptsPaint: background && !outerBorder ? surfaceBackgroundTest(el, st, rect, context, layers) : null };
   }
 
   function paintedCardRadius(el, rect, candidate) {
-    const { paintBox, paintMinSide, radii, surface, acceptsPaint } = candidate;
+    const { paintBox, paintMinSide, radii, surface, acceptsPaint, hasClearBackdrop } = candidate;
     const visible = clipRectToVisibleViewport(el, rect);
     if (!visible) return 0;
     const surfaceRadius = surface ? Math.max(...radii.map(([rx, ry], index) => {
       if (!(rx > 0 && ry > 0)) return 0;
-      if (!isVisibleCardCorner(el, paintBox, visible, index, rx, ry, acceptsPaint)) return 0;
+      if (!isVisibleCardCorner(el, paintBox, visible, index, rx, ry, acceptsPaint, hasClearBackdrop)) return 0;
       return Math.min(rx, ry);
     })) : 0;
     return Math.max(surfaceRadius < paintMinSide * 0.45 ? surfaceRadius : 0, paintedShadowRadius(el, rect, candidate));
