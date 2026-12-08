@@ -2407,6 +2407,52 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN tests positioned pseudo-element covers without hiding exposed paint", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      .badge { display:inline-block; box-sizing:border-box; width:142px; height:48px; line-height:44px; text-align:center; background:red }
+      .card { box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; background:red }
+      .badge,.card,.accent { position:relative }
+      .after::after,.before::before { content:""; position:absolute; inset:0; background:white }
+      .before::before { pointer-events:none }
+      .partial::after { inset:12px }
+      .translucent::after { opacity:.5 }
+      .not-generated::after { content:none }
+      .text-clip::after { background-clip:text }
+      .visible-border { border:2px solid #334155 }
+      .nested { position:absolute; inset:0 }
+      .accent { display:inline-block; color:#b91c1c }
+    </style><main>
+      <span id="after-covered" class="badge after">Covered</span>
+      <span id="before-covered" class="badge before">Covered</span>
+      <span id="nested-covered" class="badge">Covered<span class="nested after"></span></span>
+      <span id="partially-exposed" class="badge after partial">Visible rim</span>
+      <span id="translucent-cover" class="badge after translucent">Visible fill</span>
+      <span id="not-generated" class="badge after not-generated">Visible fill</span>
+      <span id="text-clipped-cover" class="badge after text-clip">Visible fill</span>
+      <span id="visible-border" class="badge after visible-border">Visible border</span>
+      <article id="pseudo-covered-card" class="card after">Hidden corners</article>
+      <article id="pseudo-clipped-card" class="card after" style="overflow:hidden">Also hidden</article>
+      <article id="pseudo-exposed-card" class="card after partial">Visible corners</article>
+      <article id="pseudo-visible-shadow" class="card after" style="box-shadow:0 0 12px #334155">Visible shadow</article>
+      <h1 id="pseudo-covered-heading">Visible <span class="accent after">hidden</span></h1>
+      <h1 id="pseudo-visible-heading">Two <span class="accent">inks</span></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=pseudo-cover-paint`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6, disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx ?? null]).sort()).toEqual([
+      ["excessive-badge-clutter", "#partially-exposed", 5],
+      ["oversized-card-radius", "#pseudo-exposed-card", 24],
+      ["oversized-card-radius", "#pseudo-visible-shadow", 24],
+      ["split-color-heading", "#pseudo-visible-heading", null],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN counts painted badges once and reports visible card radii across the page", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin: 24px; background: white; color: black }
