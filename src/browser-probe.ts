@@ -1238,15 +1238,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       endY = Math.min(endY, bottom);
       if (endX - left > 1 && endY - top > 1) areas.push({ corner, left, top, right: endX, bottom: endY });
     };
-    const w = rect.width / 4;
-    const h = rect.height / 4;
-    for (const [x, topCorner, bottomCorner] of [[rect.left, 0, 3], [rect.right - w, 1, 2]]) {
-      addBand(topCorner, x, visible.y, x + w, rect.top);
-      addBand(bottomCorner, x, rect.bottom, x + w, bottom);
-    }
-    for (const [y, leftCorner, rightCorner] of [[rect.top, 0, 1], [rect.bottom - h, 3, 2]]) {
-      addBand(leftCorner, visible.x, y, rect.left, y + h);
-      addBand(rightCorner, rect.right, y, right, y + h);
+    const w = (shadow.right - shadow.left) / 4;
+    const h = (shadow.bottom - shadow.top) / 4;
+    for (let corner = 0; corner < 4; corner++) {
+      const x = corner === 1 || corner === 2 ? shadow.right - w : shadow.left;
+      const y = corner >= 2 ? shadow.bottom - h : shadow.top;
+      const endX = x + w;
+      const endY = y + h;
+      // CSS clips outer shadows out of the owner's border box.
+      addBand(corner, x, y, Math.min(endX, rect.left), endY);
+      addBand(corner, Math.max(x, rect.right), y, endX, endY);
+      addBand(corner, Math.max(x, rect.left), y, Math.min(endX, rect.right), Math.min(endY, rect.top));
+      addBand(corner, Math.max(x, rect.left), Math.max(y, rect.bottom), Math.min(endX, rect.right), endY);
     }
     return areas;
   }
@@ -1307,28 +1310,44 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return 0;
   }
 
-  function paintedShadowRadius(el, rect, { st, outerRadii, shadowLayers, opacity, scaleX, scaleY }) {
-    const limit = Math.min(rect.width, rect.height) * 0.45;
+  function shadowPaintShape(layer, rect, outerRadii, scaleX, scaleY) {
+    const spreadX = layer.spread * scaleX;
+    const spreadY = layer.spread * scaleY;
+    const width = rect.width + 2 * spreadX;
+    const height = rect.height + 2 * spreadY;
+    if (width <= 0 || height <= 0) return null;
+    const spreadRadius = (radius, spread, coverage) => radius >= spread ? Math.max(0, radius + spread) :
+      radius + spread * (1 - (1 - radius / spread) ** 3 * (1 - coverage ** 3));
+    const radii = fitCornerRadii(width, height, outerRadii.map(([rx, ry]) => {
+      if (rx <= 0 || ry <= 0) return [0, 0];
+      const coverage = 2 * Math.min(rx / rect.width, ry / rect.height);
+      const x = spreadRadius(rx, spreadX, coverage);
+      const y = spreadRadius(ry, spreadY, coverage);
+      return x > 0 && y > 0 ? [x, y] : [0, 0];
+    }));
+    const blurX = layer.blur / 2 * scaleX;
+    const blurY = layer.blur / 2 * scaleY;
+    const left = rect.left + layer.offsetX * scaleX - spreadX;
+    const top = rect.top + layer.offsetY * scaleY - spreadY;
+    return {
+      radii, minSide: Math.min(width, height), color: layer.color,
+      sampleBox: { left: left - blurX, right: left + width + blurX, top: top - blurY, bottom: top + height + blurY },
+      sampleRadii: radii.map(([rx, ry]) => rx > 0 && ry > 0 ? [rx + blurX, ry + blurY] : [0, 0]),
+    };
+  }
+
+  function paintedShadowRadius(el, rect, { st, shadows, opacity }) {
     let radius = 0;
-    for (const layer of shadowLayers) {
-      const reach = layer.spread + layer.blur / 2;
-      const shadow = {
-        left: rect.left + (layer.offsetX - reach) * scaleX,
-        right: rect.right + (layer.offsetX + reach) * scaleX,
-        top: rect.top + (layer.offsetY - reach) * scaleY,
-        bottom: rect.bottom + (layer.offsetY + reach) * scaleY,
-      };
-      const shadowRadii = outerRadii.map(([rx, ry]) => rx > 0 && ry > 0 ?
-        [Math.max(0, rx + reach * scaleX), Math.max(0, ry + reach * scaleY)] : [0, 0]);
-      for (const area of exposedShadowAreas(el, rect, shadow)) {
-        const candidate = Math.min(...outerRadii[area.corner]);
-        if (candidate <= radius || candidate >= limit) continue;
+    for (const { radii, minSide, color, sampleBox, sampleRadii } of shadows) {
+      for (const area of exposedShadowAreas(el, rect, sampleBox)) {
+        const candidate = Math.min(...radii[area.corner]);
+        if (candidate <= radius || candidate >= minSide * 0.45) continue;
         const backdrop = surfaceBackdrop(el, area);
-        if (!hasVisibleSurfaceColor(layer.color, { backdrop, opacity })) continue;
+        if (!hasVisibleSurfaceColor(color, { backdrop, opacity })) continue;
         if ([0.25, 0.5, 0.75].some(fx => [0.25, 0.5, 0.75].some(fy => {
           const x = area.left + (area.right - area.left) * fx;
           const y = area.top + (area.bottom - area.top) * fy;
-          return pointInRoundedCorners(shadow, shadowRadii, x, y) && hasVisibleSurfaceColor(layer.color,
+          return pointInRoundedCorners(sampleBox, sampleRadii, x, y) && hasVisibleSurfaceColor(color,
             { backdrop, opacity: opacity * shadowSampleTransmission(el, rect, st, x, y) });
         }))) radius = candidate;
       }
@@ -1346,12 +1365,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         parseFloat(y) * (y.endsWith("%") ? rect.height / 100 : scaleY),
       ];
     });
+    return radii.every(pair => pair.every(Number.isFinite)) ? fitCornerRadii(rect.width, rect.height, radii) : null;
+  }
+
+  function fitCornerRadii(width, height, radii) {
     const [tl, tr, br, bl] = radii;
     const overlapFactor = Math.min(1,
-      rect.width / Math.max(tl[0] + tr[0], bl[0] + br[0]),
-      rect.height / Math.max(tl[1] + bl[1], tr[1] + br[1]),
+      width / Math.max(tl[0] + tr[0], bl[0] + br[0]),
+      height / Math.max(tl[1] + bl[1], tr[1] + br[1]),
     );
-    return Number.isFinite(overlapFactor) ? radii.map(([x, y]) => [x * overlapFactor, y * overlapFactor]) : null;
+    return radii.map(([x, y]) => [x * overlapFactor, y * overlapFactor]);
   }
 
   function insetCornerRadii(radii, [top, right, bottom, left]) {
@@ -1409,8 +1432,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const paintMinSide = Math.min(paintBox.right - paintBox.left, paintBox.bottom - paintBox.top);
     const radii = borderBoxRadii(st, rect, scaleX, scaleY);
     if (!radii) return null;
-    return { st, paintBox, paintMinSide, radii: insetCornerRadii(radii, insets), outerRadii: radii,
-      surface, coverMode, shadowLayers, opacity: context.opacity, scaleX, scaleY };
+    const shadows = shadowLayers.map(layer => shadowPaintShape(layer, rect, radii, scaleX, scaleY)).filter(Boolean);
+    return { st, paintBox, paintMinSide, radii: insetCornerRadii(radii, insets),
+      surface, coverMode, shadows, opacity: context.opacity };
   }
 
   function paintedCardRadius(el, rect, candidate) {
@@ -1425,13 +1449,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return Math.max(surfaceRadius < paintMinSide * 0.45 ? surfaceRadius : 0, paintedShadowRadius(el, rect, candidate));
   }
 
-  function hasOversizedCardCorner(rect, { surface, radii, paintMinSide, shadowLayers, outerRadii }, maxAllowedPx) {
+  function hasOversizedCardCorner({ surface, radii, paintMinSide, shadows }, maxAllowedPx) {
     const exceeds = (corners, minSide) => corners.some(([rx, ry]) => {
       const radius = Math.min(rx, ry);
       return radius > maxAllowedPx && Math.round(radius) > maxAllowedPx && radius < minSide * 0.45;
     });
     return (surface && exceeds(radii, paintMinSide)) ||
-      (shadowLayers.length > 0 && exceeds(outerRadii, Math.min(rect.width, rect.height)));
+      shadows.some(shadow => exceeds(shadow.radii, shadow.minSide));
   }
 
   function addCardRadiusFinding(findings, el, radiusPx, maxAllowedPx) {
@@ -1441,7 +1465,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       severity: "warn",
       target: targetMeta(el),
       measured: { pattern: "oversized-card-radius", radiusPx: Math.round(radiusPx), maxAllowedPx },
-      cause: "Card border-radius " + Math.round(radiusPx) + "px exceeds contract max " + maxAllowedPx + "px",
+      cause: "Painted card corner radius " + Math.round(radiusPx) + "px exceeds contract max " + maxAllowedPx + "px",
     });
   }
 
@@ -2132,7 +2156,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!contrastOnly && typeof aesthetics.maxCardBorderRadiusPx === "number") {
           const maxAllowedPx = aesthetics.maxCardBorderRadiusPx;
           const candidate = cardPaintCandidate(el, st, rect);
-          if (candidate && hasOversizedCardCorner(rect, candidate, maxAllowedPx)) {
+          if (candidate && hasOversizedCardCorner(candidate, maxAllowedPx)) {
             if (rect.top < window.innerHeight) {
               addCardRadiusFinding(findings, el, paintedCardRadius(el, rect, candidate), maxAllowedPx);
             } else if (st.position !== "fixed") {

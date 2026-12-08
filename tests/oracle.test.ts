@@ -2163,6 +2163,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       <article class="card" id="cubic-adjustment" style="border-radius:3px;box-shadow:0 0 0 6px black">Small corner with a large spread</article>
       <article class="card" id="no-shadow-shape" style="box-shadow:0 65px 8px -44px black">The shadow collapses</article>
       <article class="card" id="zero-spread-offset" style="box-shadow:0 20px 0 black">Offset alone does not change the radius</article>
+      <article class="card" id="asymmetric-offset" style="border-radius:24px 0 0;box-shadow:0 90px 0 black">The top corner of the shifted shadow is curved</article>
     </main><div style="height:940px"></div><article class="card expanded" id="expanded-below">Eight pixel shadow below the fold</article><div style="height:150px"></div>`;
     const report = await engine.verify({
       url: `${baseUrl}/dynamic?case=card-shadow-spread`,
@@ -2172,7 +2173,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(report.partial).toBe(false);
     expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
       .map(v => [v.target.selector, v.measured.radiusPx]).sort()).toEqual([
-      ["#blurred", 24], ["#cubic-adjustment", 8], ["#expanded", 8], ["#expanded-below", 8],
+      ["#asymmetric-offset", 24], ["#blurred", 24], ["#cubic-adjustment", 8], ["#expanded", 8], ["#expanded-below", 8],
       ["#painted-card", 24], ["#reduced", 8], ["#zero-spread-offset", 24],
     ]);
   });
@@ -2186,8 +2187,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .inside::after { inset:0 }
       .click-through::after { pointer-events:none }
       .one-corner::after { inset:-8px auto auto -8px; width:90px; height:50px }
-      .large-left { border-radius:24px 4px 4px 4px }
-      .large-right { border-radius:4px 24px 4px 4px }
+      .large-left { border-radius:24px 1px 1px 1px }
+      .large-right { border-radius:1px 24px 1px 1px }
       .translucent::after { opacity:.5 }
       .nearly-opaque::after { opacity:.99 }
     </style><main>
@@ -2209,7 +2210,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(report.partial).toBe(false);
     expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
       .map(v => [v.target.selector, v.measured.radiusPx]).sort()).toEqual([
-      ["#exposed-large-corner", 24], ["#outside-only", 24], ["#under-translucent-cover", 24],
+      ["#exposed-large-corner", 28], ["#outside-only", 28], ["#under-translucent-cover", 28],
     ]);
   });
 
@@ -2247,7 +2248,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(report.partial).toBe(false);
     expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
       .map(v => [v.target.selector, v.measured.radiusPx]).sort()).toEqual([
-      ["#click-through-behind", 24], ["#sibling-behind", 24], ["#sibling-covers-one-edge", 24], ["#translucent-sibling", 24],
+      ["#click-through-behind", 28], ["#sibling-behind", 28], ["#sibling-covers-one-edge", 28], ["#translucent-sibling", 28],
     ]);
   });
 
@@ -2364,7 +2365,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       ["excessive-badge-clutter", "#visible-badge", 1],
       ["oversized-card-radius", "#visible-border", 24],
       ["oversized-card-radius", "#visible-fill", 24],
-      ["oversized-card-radius", "#visible-shadow", 24],
+      ["oversized-card-radius", "#visible-shadow", 28],
     ]);
   });
 
