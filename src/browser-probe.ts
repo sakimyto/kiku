@@ -843,11 +843,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function backgroundLayerInfo(style) {
     const clips = splitCssLayers(style.backgroundClip || style.webkitBackgroundClip || "border-box");
     const images = splitCssLayers(style.backgroundImage || "none");
+    const mixedTextClips = clips.includes("text") && clips.some(clip => clip !== "text");
     return {
       colorClip: clips[(images.length - 1) % clips.length],
       imageClips: images.flatMap((image, index) => {
         const clip = clips[index % clips.length];
-        if (image === "none" || clip === "text") return [];
+        // Browsers disagree on whether a mixed text/box clip can paint outside the glyphs.
+        if (image === "none" || (clip === "text" && !mixedTextClips)) return [];
         return [backgroundBoxes.includes(clip) ? clip : "border-box"];
       }),
     };
@@ -1271,6 +1273,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function hasSplitHeadingColor(heading, runs) {
     const headingBackground = effectiveBackground(heading, true).color;
+    if (!headingBackground) return false;
     const words = runs.filter(({ owner, text, style }) =>
       /[\\p{L}\\p{N}]/u.test(text) &&
       !["super", "sub"].includes(style.verticalAlign) &&
@@ -1281,7 +1284,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const inks = [];
     for (const { style, backdrop, inks: runInks } of words) {
       if (parseFloat(style.fontSize) < maxSize * 0.8) continue;
-      if (backdrop && headingBackground && rgbDiff(backdrop, headingBackground) > 15) continue;
+      if (rgbDiff(backdrop, headingBackground) > 15) continue;
       for (const ink of runInks) {
         if (inks.some(prev => visiblyDifferentInks(prev, ink))) return true;
         if (!inks.some(prev => rgbDiff(prev, ink) === 0)) inks.push(ink);
