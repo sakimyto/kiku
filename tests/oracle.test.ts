@@ -2315,6 +2315,47 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(warnings.map(v => [v.target.selector, v.measured.count])).toEqual([["#visible-border", 3]]);
   });
 
+  test("AI_SLOP_PATTERN tests descendant covers against the painted background clip", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      .badge { display:inline-block; width:144px; height:48px; line-height:48px; text-align:center; background:red }
+      .card { box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; background:red }
+      .badge,.card,h1 { position:relative }
+      .cover { position:absolute; inset:0; background:white; background-clip:padding-box }
+      .content { background-clip:content-box }
+      .border { border:16px solid transparent }
+      .padding { padding:12px }
+      .rounded { border:4px solid transparent; border-radius:24px }
+      h1 { font:32px/44px sans-serif }
+      .accent { color:#b91c1c; display:inline-block; position:relative }
+    </style><main>
+      <span id="padding-cover-badge" class="badge">Hidden<span class="cover"></span></span>
+      <span id="content-cover-badge" class="badge">Hidden<span class="cover content"></span></span>
+      <span id="image-cover-badge" class="badge">Hidden<span class="cover" style="background-color:transparent;background-image:linear-gradient(white,white)"></span></span>
+      <span id="exposed-border-band" class="badge">Visible<span class="cover border"></span></span>
+      <span id="exposed-padding-band" class="badge">Visible<span class="cover content padding"></span></span>
+      <span id="exposed-image-band" class="badge">Visible<span class="cover border" style="background-color:transparent;background-image:linear-gradient(white,white)"></span></span>
+      <article id="padding-cover-card" class="card">Hidden<span class="cover"></span></article>
+      <article id="exposed-card-corners" class="card">Visible<span class="cover border"></span></article>
+      <article id="exposed-rounded-clip" class="card">Visible<span class="cover rounded"></span></article>
+      <h1 id="padding-cover-heading">Visible <span class="accent">ink<span class="cover"></span></span></h1>
+      <h1 id="visible-heading">Visible <span class="accent">ink</span></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=descendant-background-clip`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6, disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx ?? null]).sort()).toEqual([
+      ["excessive-badge-clutter", "#exposed-border-band", 3],
+      ["oversized-card-radius", "#exposed-card-corners", 24],
+      ["oversized-card-radius", "#exposed-rounded-clip", 24],
+      ["split-color-heading", "#visible-heading", null],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN counts painted badges once and reports visible card radii across the page", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin: 24px; background: white; color: black }
