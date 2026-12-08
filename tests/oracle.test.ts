@@ -2148,7 +2148,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
   test("AI_SLOP_PATTERN distinguishes ordinary foreground glyphs from heading ink", async () => {
     const pair = `<span class="red">MMMM</span><span class="blue">MMMM</span>`;
     const glyph = (kind: string) => `<i class="glyph ${kind}">█</i>`;
-    dynamicPageHtml = `<!doctype html><style>
+    const style = `<!doctype html><style>
       body { margin:24px; background:white }
       .grid { display:grid; grid-template-columns:repeat(3, 320px); gap:16px }
       .slot { position:relative; contain:paint }
@@ -2164,25 +2164,32 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .gradient { width:max-content; color:transparent; background:linear-gradient(90deg,red 50%,blue 50%); background-clip:text }
       header h1 { text-align:center }
       header .glyph { left:calc(50% - 135px) }
-    </style><main><div class="grid">
+    </style>`;
+    const covered = `<div class="grid">
       <section class="slot"><h1 id="glyph-covered">${pair}</h1>${glyph("")}</section>
       <section class="slot"><h1 id="child-glyph-covered">${pair}${glyph("")}</h1></section>
       <section class="slot"><h1 id="gradient-covered" class="gradient">MMMMMMMM</h1>${glyph("")}</section>
       <section class="slot"><h1 id="glyph-overhang">${pair}</h1>${glyph("overhang")}</section>
+    </div><header id="centered-covered" class="slot"><h1>${pair}</h1>${glyph("")}</header>`;
+    const visible = `<div class="grid">
       <section class="slot"><h1 id="behind-glyph">${pair}</h1>${glyph("behind")}</section>
       <section class="slot"><h1 id="transparent-glyph">${pair}</h1>${glyph("transparent")}</section>
       <section class="slot"><h1 id="clipped-glyph">${pair}</h1>${glyph("clipped")}</section>
       <section class="slot"><h1 id="small-glyph">${pair}</h1>${glyph("small")}</section>
       <section class="slot"><h1 id="adjacent-ink">${pair}</h1></section>
-    </div><header id="centered-covered" class="slot"><h1>${pair}</h1>${glyph("")}</header></main>`;
-    const report = await engine.verify({
-      url: `${baseUrl}/dynamic?case=ordinary-glyph-heading-cover`, viewports: ["1280x800"],
-      aesthetics: { disallowSplitColorHeading: true, disallowCenteredHero: true },
-    });
-    expect(report.partial).toBe(false);
-    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
-      "#adjacent-ink", "#behind-glyph", "#clipped-glyph", "#small-glyph", "#transparent-glyph",
-    ]);
+    </div>`;
+    for (const [id, content, expected] of [
+      ["covered", covered, []],
+      ["visible", visible, ["#adjacent-ink", "#behind-glyph", "#clipped-glyph", "#small-glyph", "#transparent-glyph"]],
+    ] as const) {
+      dynamicPageHtml = style + "<main>" + content + "</main>";
+      const report = await engine.verify({
+        url: `${baseUrl}/dynamic?case=ordinary-glyph-heading-${id}`, viewports: ["1280x800"],
+        aesthetics: { disallowSplitColorHeading: true, disallowCenteredHero: true },
+      });
+      expect(report.partial).toBe(false);
+      expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([...expected]);
+    }
   });
 
   test("AI_SLOP_PATTERN compares gradient colors where heading text is visible", async () => {

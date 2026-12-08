@@ -1099,19 +1099,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     });
   }
 
-  function directGlyphPaintAreas(el, st) {
+  function directGlyphPaintLayer(el, st) {
     const nodes = directTextNodes(el);
-    if (!nodes.length) return [];
+    if (!nodes.length) return null;
     const color = parseRgba(st.webkitTextFillColor || st.color);
-    if (color?.a === 0) return [];
+    if (color?.a === 0) return null;
+    const fragments = directTextFragments(nodes);
+    if (!fragments.length) return null;
     const overhang = (parseFloat(st.fontSize) || 0) / 4;
     const rect = el.getBoundingClientRect();
     const horizontal = st.writingMode === "horizontal-tb";
     const x = horizontal ? overhang * (el.offsetWidth ? Math.max(1, rect.width / el.offsetWidth) : 1) : 0;
     const y = horizontal ? 0 : overhang * (el.offsetHeight ? Math.max(1, rect.height / el.offsetHeight) : 1);
-    return directTextFragments(nodes).map(box => ({
+    const bounds = fragments.map(box => ({
       left: box.left - x, top: box.top - y, right: box.right + x, bottom: box.bottom + y,
     }));
+    const overflow = st.display === "contents" ? [] : fragments.filter(box =>
+      box.left < rect.left - 1 || box.right > rect.right + 1 || box.top < rect.top - 1 || box.bottom > rect.bottom + 1,
+    );
+    return { el, bounds, overflow };
   }
 
   function directTextEffectAreas(el, st, rect) {
@@ -1151,16 +1157,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }, { includeSelf: true, clipPaddingBox: true, minimumSize: 0.001 }));
   }
 
-  function collectBackdropLayers(elements, collectGlyphPaint) {
+  function collectBackdropLayers(elements) {
     const layers = [];
     const glyphs = [];
     for (const el of elements) {
       const st = getComputedStyle(el);
       if (st.visibility !== "visible" || st.display === "none") continue;
-      if (collectGlyphPaint) {
-        const bounds = directGlyphPaintAreas(el, st);
-        if (bounds.length && effectiveComposedOpacity(el) > 0) glyphs.push({ el, bounds });
-      }
+      const glyphsOnElement = directGlyphPaintLayer(el, st);
+      if (glyphsOnElement && effectiveComposedOpacity(el) > 0) glyphs.push(glyphsOnElement);
       const outsets = (parseBoxShadowLayers(st.boxShadow, st.color) || []).filter(layer => !layer.inset && layer.color.a > 0);
       const outline = outlinePaintLayer(st);
       if (outline) outsets.push(outline);
@@ -2159,7 +2163,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 directTextEffectAreas(layer.el, getComputedStyle(layer.el), rect);
               return { ...layer, rect, textEffectAreas };
             });
-            glyphPaintLayers = originalGlyphPaintLayers.map(({ el }) => ({ el, bounds: directGlyphPaintAreas(el, getComputedStyle(el)) }));
+            glyphPaintLayers = originalGlyphPaintLayers.map(({ el }) => directGlyphPaintLayer(el, getComputedStyle(el))).filter(Boolean);
             pseudoBackdropCache = new WeakMap();
             rect = el.getBoundingClientRect();
           }
@@ -2265,6 +2269,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (el === heading) break;
     }
     const sample = { left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02 };
+    for (const { el, bounds, overflow } of glyphPaintLayers) {
+      if (!textPaintMayReach(el, bounds, sample) || composedContains(el, owner)) continue;
+      const order = nativePaintOrder(el, owner, hit, x, y);
+      if (order === "front" || order === "unknown" || (order === "absent" && textPaintMayReach(el, overflow, sample))) return undefined;
+    }
     for (const { el, rect, textEffectAreas } of backdropLayers) {
       if (el !== owner && textPaintMayReach(el, textEffectAreas, sample)) return undefined;
       if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom || composedContains(el, hit)) continue;
@@ -2749,8 +2758,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         (aesthetics.disallowSplitColorHeading || aesthetics.disallowCenteredHero ||
           typeof aesthetics.maxCardBorderRadiusPx === "number" || typeof aesthetics.maxBadgesPerViewport === "number")) {
       clickThroughCovers = collectClickThroughCovers(allEls);
-      const { layers, glyphs } = collectBackdropLayers(allEls,
-        typeof aesthetics.maxCardBorderRadiusPx === "number" || typeof aesthetics.maxBadgesPerViewport === "number");
+      const { layers, glyphs } = collectBackdropLayers(allEls);
       backdropLayers = layers;
       glyphPaintLayers = glyphs;
     }
