@@ -906,7 +906,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const fill = colorClip !== "text" && parseRgba(pseudo.backgroundColor);
       const sources = imageClips.map(clip => ({ clip, color: null }));
       if (fill?.a > 0) sources.push({ clip: colorClip, color: fill });
-      if (!sources.length) continue;
+      const border = hasPaintedBorder(pseudo);
+      if (!sources.length && !border) continue;
       const box = positionedPseudoBox(el, getComputedStyle(el), pseudo);
       for (const { clip, color } of sources) {
         const bounds = box && insetRect(box.rect,
@@ -914,6 +915,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             .map((inset, index) => inset * (index % 2 ? box.scaleX : box.scaleY)),
         );
         if (!bounds || (bounds.right > bounds.left && bounds.bottom > bounds.top)) layers.push({ color, bounds });
+      }
+      if (border) {
+        const colors = ["Top", "Right", "Bottom", "Left"].flatMap(side => {
+          const color = parseRgba(pseudo["border" + side + "Color"]);
+          return parseFloat(pseudo["border" + side + "Width"]) > 0 && color?.a > 0 ? [color] : [];
+        });
+        const borderImage = pseudo.borderImageSource !== "none";
+        const uniformColor = !borderImage && colors.length && colors.every(color => rgbDiff(color, colors[0]) === 0) ? colors[0] : null;
+        let padding = null;
+        if (box && !borderImage && (!pseudo.cornerShape || pseudo.cornerShape.split(" ").every(
+          shape => shape === "round" || shape === "superellipse(1)",
+        ))) {
+          const insets = backgroundInsets(pseudo, "padding-box").map((inset, i) => inset * (i % 2 ? box.scaleX : box.scaleY));
+          const radii = borderBoxRadii(pseudo, box.rect, box.scaleX, box.scaleY);
+          if (radii) padding = { rect: insetRect(box.rect, insets), radii: insetCornerRadii(radii, insets) };
+        }
+        layers.push({ color: uniformColor, bounds: borderImage ? null : box?.rect, padding });
       }
     }
     pseudoBackdropCache.set(el, layers);
@@ -1077,14 +1095,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return paintedBackdrop(el, rect, composedParentOf(el), checkOutsets);
   }
 
+  function intersectsPseudoBackdrop(layer, rect) {
+    if (!layer.bounds) return true;
+    const left = Math.max(rect.left, layer.bounds.left);
+    const right = Math.min(rect.right, layer.bounds.right);
+    const top = Math.max(rect.top, layer.bounds.top);
+    const bottom = Math.min(rect.bottom, layer.bounds.bottom);
+    if (left >= right || top >= bottom) return false;
+    const padding = layer.padding;
+    return !padding || ![left, right].every(x => [top, bottom].every(y =>
+      roundedShapeContains(padding.rect, padding.radii, x, y),
+    ));
+  }
+
   function paintedBackdrop(el, rect, backgroundStart = el, checkOutsets = true) {
     const color = backgroundStart && effectiveBackground(backgroundStart, true, rect).color;
     if (!color || rect.bottom <= 0 || rect.top >= window.innerHeight) return color;
     for (let ancestor = composedParentOf(el); ancestor; ancestor = composedParentOf(ancestor)) {
       if (positionedPseudoBackdropLayers(ancestor).some(layer =>
-        (!layer.color || rgbDiff(layer.color, color) > 0) &&
-        (!layer.bounds || (layer.bounds.left < rect.right && layer.bounds.right > rect.left &&
-          layer.bounds.top < rect.bottom && layer.bounds.bottom > rect.top)),
+        (!layer.color || rgbDiff(layer.color, color) > 0) && intersectsPseudoBackdrop(layer, rect),
       )) return null;
     }
     return mayAlterBackdrop(el, rect, color, checkOutsets) ? null : color;
