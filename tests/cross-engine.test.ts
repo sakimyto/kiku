@@ -19,6 +19,7 @@ const parityFixture = {
 };
 
 for (const browser of engines) {
+  const runsViewportsSequentially = browser === "webkit" && process.platform === "darwin";
   test(`Oracle verification and CSS parity use ${browser} when installed`, async () => {
     const engine = new KikuOracleEngine({ browser });
     const server = Bun.serve({
@@ -75,7 +76,8 @@ for (const browser of engines) {
         browser,
         contract,
         viewports: ["375x812", "1280x800"],
-        timeoutBudgetMs: 15_000,
+        // macOS WebKit serializes viewport probes to preserve keyboard focus.
+        timeoutBudgetMs: runsViewportsSequentially ? 30_000 : 15_000,
       });
       expect(starter.partial, JSON.stringify({
         browser, durationMs: starter.durationMs, reasons: starter.partialReasons, summary: starter.summary,
@@ -102,7 +104,7 @@ for (const browser of engines) {
       await engine.close();
       await server.stop(true);
     }
-  }, 45_000);
+  }, runsViewportsSequentially ? 60_000 : 45_000);
 }
 
 test("verify and compile --compare-css reject unknown browser names", () => {
