@@ -3131,6 +3131,32 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN measures the border and background after they are composited", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:rgb(100,100,100); color:white }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:16px }
+      .card { box-sizing:border-box; width:240px; height:160px; padding:12px; background:rgb(200,0,0);
+        border:24px solid rgba(0,200,200,.5); border-radius:24px }
+    </style><main>
+      <article class="card" id="cancelled-border">Square red interior</article>
+      <article class="card" id="rounded-inner" style="border-width:12px">Rounded red interior</article>
+      <article class="card" id="clipped-fill" style="background-clip:padding-box">Visible border against the page</article>
+      <article class="card" id="visible-blend" style="border-color:rgba(0,200,200,.25)">Visible border against the fill</article>
+      <article class="card" id="unknown-border-paint" style="background-image:linear-gradient(rgb(200,0,0),rgb(200,0,0))">Image under the border</article>
+      <article class="card" id="image-clipped-away" style="background-image:linear-gradient(red,red);background-clip:padding-box">Image does not reach the border</article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=border-color-over-owner-background`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    const findings = report.violations.filter(v => v.code === "AI_SLOP_PATTERN");
+    expect(findings.map(v => [v.target.selector, v.measured.radiusPx]).sort()).toEqual([
+      ["#clipped-fill", 24], ["#image-clipped-away", 24], ["#rounded-inner", 12], ["#visible-blend", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN does not measure background under unresolved double borders", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
