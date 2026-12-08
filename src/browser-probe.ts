@@ -1848,11 +1848,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         hasComposedAncestor(el, badgeContexts + ', button, a[href], label, [aria-pressed], [aria-current]') ||
         counted.some(parent => composedContains(parent, el)) ||
         !isComposedVisible(el, true)) return false;
+    let liveRegion = el;
+    while (liveRegion && !liveRegion.hasAttribute("aria-live")) liveRegion = composedParentOf(liveRegion);
+    if (liveRegion && ["polite", "assertive"].includes(liveRegion.getAttribute("aria-live"))) return false;
     const context = surfacePaintContext(el, rect);
     const { background, borders } = surfacePaint(st, context);
     if (!background && !borders.some(border => border.visible)) return false;
-    const liveRegion = el.closest("[aria-live]");
-    if (liveRegion && ["polite", "assertive"].includes(liveRegion.getAttribute("aria-live"))) return false;
     const box = clipRectToVisibleViewport(el, rect);
     if (!box) return false;
     const scaleX = rect.width / el.offsetWidth;
