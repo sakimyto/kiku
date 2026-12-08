@@ -748,7 +748,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function clipRectToVisibleViewport(el, r, { includeSelf = false, pageHeight = window.innerHeight, clipPaddingBox = false } = {}) {
+  function clipRectToVisibleViewport(el, r, { includeSelf = false, pageHeight = window.innerHeight, clipPaddingBox = false, minimumSize = 4 } = {}) {
     let left = Math.max(0, r.left);
     let top = Math.max(0, r.top);
     let right = Math.min(window.innerWidth, r.right);
@@ -785,7 +785,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     const width = right - left;
     const height = bottom - top;
-    if (width < 4 || height < 4) return null;
+    if (width < minimumSize || height < minimumSize) return null;
     return { x: left, y: top, width, height };
   }
 
@@ -992,10 +992,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
   }
 
-  function hasClickThroughCover(owner, hit, x, y, coverMode) {
+  function hasClickThroughCover(owner, hit, x, y, coverMode, descendantsOnly = false) {
     return clickThroughCovers.some(({ el, clip, rect }) => {
       if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
           composedContains(el, owner) || (coverMode !== "all" && composedContains(owner, el)) ||
+          (descendantsOnly && !composedContains(owner, el)) ||
           !descendantBackgroundContainsPoint(el, getComputedStyle(el), clip, x, y)) return false;
       const order = nativePaintOrder(el, owner, hit, x, y);
       return order === "front" || order === "unknown";
@@ -1155,10 +1156,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return touches ? "partial" : "none";
   }
 
-  function descendantBackgroundContainsPoint(el, st, clip, x, y) {
+  function descendantBackgroundContainsPoint(el, st, clip, x, y, respectRadii = false) {
     const insets = backgroundInsets(st, clip);
     const rects = Array.from(el.getClientRects());
-    if (insets.every(inset => inset === 0)) {
+    if (!respectRadii && insets.every(inset => inset === 0)) {
       return rects.some(rect => x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom);
     }
     const bounds = el.getBoundingClientRect();
@@ -1250,21 +1251,57 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return areas;
   }
 
-  function shadowSampleTransmission(el, st, x, y) {
+  function backgroundOpacityAtPoint(el, st, x, y, respectRadii) {
+    if (st.visibility !== "visible") return 0;
+    const { colorClip, imageClips } = backgroundLayerInfo(st);
+    const contains = clip => descendantBackgroundContainsPoint(el, st, clip, x, y, respectRadii);
+    if (imageClips.some(contains)) return 1;
+    const fill = backgroundBoxes.includes(colorClip) && parseRgba(st.backgroundColor);
+    return fill?.a > 0 && contains(colorClip) ? fill.a : 0;
+  }
+
+  function exteriorCoverTransmission(owner, ownerBox, x, y) {
+    let transmission = 1;
+    for (const { el, rect } of backdropLayers) {
+      if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
+          composedContains(owner, el) || composedContains(el, owner)) continue;
+      const clipped = clipRectToVisibleViewport(el, rect, { clipPaddingBox: true, minimumSize: 0.01 });
+      if (!clipped || !boxContainsPoint(clipped, x, y)) continue;
+      const style = getComputedStyle(el);
+      const border = hasPaintedBorder(style) && descendantBackgroundContainsPoint(el, style, "border-box", x, y, true) &&
+        !descendantBackgroundContainsPoint(el, style, "padding-box", x, y, true);
+      let cover = border || isIntrinsicPainter(el) ? 1 : backgroundOpacityAtPoint(el, style, x, y, true);
+      if (cover <= 0) continue;
+      // The owner is not in the hit stack outside its box. Prove that the painter is behind
+      // at a point shared by both boxes, otherwise do not assume the exterior is uncovered.
+      const left = Math.max(ownerBox.left, clipped.x);
+      const top = Math.max(ownerBox.top, clipped.y);
+      const right = Math.min(ownerBox.right, clipped.x + clipped.width);
+      const bottom = Math.min(ownerBox.bottom, clipped.y + clipped.height);
+      if (left < right && top < bottom &&
+          nativePaintOrder(el, owner, owner, (left + right) / 2, (top + bottom) / 2) === "behind") continue;
+      // Shared ancestor opacity is applied to the whole group after the cover paints.
+      for (let cur = el; cur && !composedContains(cur, owner); cur = composedParentOf(cur)) {
+        cover *= Number(getComputedStyle(cur).opacity);
+      }
+      transmission *= 1 - cover;
+      if (transmission <= 0) return 0;
+    }
+    return transmission;
+  }
+
+  function shadowSampleTransmission(el, rect, st, x, y) {
     const hit = deepElementFromPoint(x, y);
-    if (!hit || hasClickThroughCover(el, hit, x, y, "all")) return 0;
+    if (!hit || hasClickThroughCover(el, hit, x, y, "all", true)) return 0;
+    const exterior = exteriorCoverTransmission(el, rect, x, y);
+    if (!exterior) return 0;
     let transmission = 1;
     for (let cur = composedContains(el, hit) ? hit : el; cur; cur = composedParentOf(cur)) {
       const style = cur === el ? st : getComputedStyle(cur);
       transmission *= (1 - pseudoCoverOpacity(cur, style, "::before", x, y)) *
         (1 - pseudoCoverOpacity(cur, style, "::after", x, y));
-      if (cur === el) return transmission;
-      if (style.visibility === "visible") {
-        const { colorClip, imageClips } = backgroundLayerInfo(style);
-        const fill = backgroundBoxes.includes(colorClip) && parseRgba(style.backgroundColor);
-        const contains = clip => descendantBackgroundContainsPoint(cur, style, clip, x, y);
-        transmission *= imageClips.some(contains) ? 0 : (fill?.a > 0 && contains(colorClip) ? 1 - fill.a : 1);
-      }
+      if (cur === el) return transmission * exterior;
+      transmission *= 1 - backgroundOpacityAtPoint(cur, style, x, y);
       transmission = 1 - ((1 - transmission) * Number(style.opacity));
     }
     return 0;
@@ -1292,7 +1329,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const x = area.left + (area.right - area.left) * fx;
           const y = area.top + (area.bottom - area.top) * fy;
           return pointInRoundedCorners(shadow, shadowRadii, x, y) && hasVisibleSurfaceColor(layer.color,
-            { backdrop, opacity: opacity * shadowSampleTransmission(el, st, x, y) });
+            { backdrop, opacity: opacity * shadowSampleTransmission(el, rect, st, x, y) });
         }))) radius = candidate;
       }
     }
