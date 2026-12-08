@@ -791,13 +791,54 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
 
-  function descendantPaintCovers(hit, owner, x, y) {
+  function backgroundCoverClip(style) {
+    const { colorClip, imageClips } = backgroundLayerInfo(style);
+    const opaqueClip = parseRgba(style.backgroundColor)?.a >= 0.999 ? colorClip : null;
+    return backgroundBoxes.find(box => box === opaqueClip || imageClips.includes(box));
+  }
+
+  function pseudoMayCoverPoint(el, style, name, x, y) {
+    const pseudo = getComputedStyle(el, name);
+    if (!pseudo.content || ["none", "normal"].includes(pseudo.content) ||
+        !["absolute", "fixed"].includes(pseudo.position) || pseudo.display === "none" ||
+        pseudo.visibility !== "visible" || Number(pseudo.opacity) < 0.999) return false;
+    const clip = backgroundCoverClip(pseudo);
+    if (!clip) return false;
+    if (pseudo.position === "fixed" || style.position === "static" ||
+        !(el instanceof HTMLElement) || ["inline", "contents"].includes(style.display) ||
+        !el.offsetWidth || !el.offsetHeight) return true;
+    const transformed = cs => cs.transform !== "none" ||
+      [cs.rotate, cs.translate, cs.scale].some(value => value && value !== "none");
+    if (transformed(pseudo)) return true;
+    for (let cur = el; cur; cur = composedParentOf(cur)) {
+      if (transformed(cur === el ? style : getComputedStyle(cur))) return true;
+    }
+    const px = value => value.endsWith("px") ? parseFloat(value) : NaN;
+    const [top, left, width, height, marginTop, marginLeft] =
+      [pseudo.top, pseudo.left, pseudo.width, pseudo.height, pseudo.marginTop, pseudo.marginLeft].map(px);
+    if (![top, left, width, height, marginTop, marginLeft].every(Number.isFinite)) return true;
+    const [pt, pr, pb, pl] = pseudo.boxSizing === "border-box" ? [0, 0, 0, 0] : backgroundInsets(pseudo, "content-box");
+    const bounds = el.getBoundingClientRect();
+    const scaleX = bounds.width / el.offsetWidth;
+    const scaleY = bounds.height / el.offsetHeight;
+    const l = bounds.left + (el.clientLeft - el.scrollLeft + left + marginLeft) * scaleX;
+    const t = bounds.top + (el.clientTop - el.scrollTop + top + marginTop) * scaleY;
+    const w = (width + pl + pr) * scaleX;
+    const h = (height + pt + pb) * scaleY;
+    const insets = backgroundInsets(pseudo, clip).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+    return pointInBackgroundClip({ left: l, top: t, right: l + w, bottom: t + h, width: w, height: h },
+      pseudo, insets, scaleX, scaleY, x, y);
+  }
+
+  function paintMayCoverSample(hit, owner, x, y, coverMode) {
     let covered = false;
-    for (let current = hit; current && current !== owner; current = composedParentOf(current)) {
+    for (let current = hit; current; current = composedParentOf(current)) {
       const style = getComputedStyle(current);
-      const { colorClip, imageClips } = backgroundLayerInfo(style);
-      const opaqueClip = parseRgba(style.backgroundColor)?.a >= 0.999 ? colorClip : null;
-      const coverClip = backgroundBoxes.find(box => box === opaqueClip || imageClips.includes(box));
+      if (pseudoMayCoverPoint(current, style, "::before", x, y) || pseudoMayCoverPoint(current, style, "::after", x, y)) {
+        covered = true;
+      }
+      if (current === owner) return covered;
+      const coverClip = coverMode === "all" && backgroundCoverClip(style);
       if (style.visibility === "visible" && coverClip && descendantBackgroundContainsPoint(current, style, coverClip, x, y)) {
         covered = true;
       }
@@ -806,15 +847,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return covered;
   }
 
-  function isPaintUncovered(el, x, y, rejectCover = false) {
+  function isPaintUncovered(el, x, y, coverMode = "all") {
     const hit = deepElementFromPoint(x, y);
-    return Boolean(hit && composedContains(el, hit) && (!rejectCover || !descendantPaintCovers(hit, el, x, y)));
+    return Boolean(hit && composedContains(el, hit) && (coverMode === "none" || !paintMayCoverSample(hit, el, x, y, coverMode)));
   }
 
   function hasVisiblePaintSample(el, box, verticalSamples = [0.3, 0.7]) {
     for (const fx of [0.2, 0.5, 0.8]) {
       for (const fy of verticalSamples) {
-        if (isPaintUncovered(el, box.x + box.width * fx, box.y + box.height * fy, true)) return true;
+        if (isPaintUncovered(el, box.x + box.width * fx, box.y + box.height * fy)) return true;
       }
     }
     return false;
@@ -824,13 +865,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
   }
 
-  function isVisibleCardCorner(el, rect, visible, index, rx, ry, rejectCover) {
+  function isVisibleCardCorner(el, rect, visible, index, rx, ry, coverMode) {
     const right = index === 1 || index === 2;
     const bottom = index >= 2;
     for (const [fx, fy] of [[0.30, 0.30], [0.20, 0.45], [0.45, 0.20], [0.40, 0.40]]) {
       const x = right ? rect.right - rx * fx : rect.left + rx * fx;
       const y = bottom ? rect.bottom - ry * fy : rect.top + ry * fy;
-      if (boxContainsPoint(visible, x, y) && isPaintUncovered(el, x, y, rejectCover)) return true;
+      if (boxContainsPoint(visible, x, y) && isPaintUncovered(el, x, y, coverMode)) return true;
     }
     return false;
   }
@@ -898,15 +939,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const scaleX = el.offsetWidth ? bounds.width / el.offsetWidth : 1;
     const scaleY = el.offsetHeight ? bounds.height / el.offsetHeight : 1;
     const scaledInsets = insets.map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
-    return rects.some(rect => {
-      const paint = insetRect(rect, scaledInsets);
-      if (x < paint.left || x >= paint.right || y < paint.top || y >= paint.bottom) return false;
-      const radii = borderBoxRadii(st, rect, scaleX, scaleY);
-      return !radii || insetCornerRadii(radii, scaledInsets).every(([rx, ry], index) => {
-        const dx = index === 1 || index === 2 ? paint.right - x : x - paint.left;
-        const dy = index >= 2 ? paint.bottom - y : y - paint.top;
-        return dx >= rx || dy >= ry || ((rx - dx) / rx) ** 2 + ((ry - dy) / ry) ** 2 <= 1;
-      });
+    return rects.some(rect => pointInBackgroundClip(rect, st, scaledInsets, scaleX, scaleY, x, y));
+  }
+
+  function pointInBackgroundClip(rect, st, insets, scaleX, scaleY, x, y) {
+    const paint = insetRect(rect, insets);
+    if (x < paint.left || x >= paint.right || y < paint.top || y >= paint.bottom) return false;
+    const radii = borderBoxRadii(st, rect, scaleX, scaleY);
+    return !radii || insetCornerRadii(radii, insets).every(([rx, ry], index) => {
+      const dx = index === 1 || index === 2 ? paint.right - x : x - paint.left;
+      const dy = index >= 2 ? paint.bottom - y : y - paint.top;
+      return dx >= rx || dy >= ry || ((rx - dx) / rx) ** 2 + ((ry - dy) / ry) ** 2 <= 1;
     });
   }
 
@@ -944,7 +987,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       for (const ratio of [0.3, 0.5, 0.7]) {
         const x = horizontal ? rect.left + rect.width * ratio : edgeX;
         const y = horizontal ? edgeY : rect.top + rect.height * ratio;
-        if (boxContainsPoint(visible, x, y) && isPaintUncovered(el, x, y, true)) return true;
+        if (boxContainsPoint(visible, x, y) && isPaintUncovered(el, x, y)) return true;
       }
     }
     return false;
@@ -1043,7 +1086,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const visible = withinViewport ? clipRectToVisibleViewport(el, rect) : null;
     if (withinViewport && !visible) return 0;
     const clipsContent = st.overflowX !== "visible" && st.overflowY !== "visible";
-    const rejectCover = !outerShadow && !clipsContent;
+    const coverMode = outerShadow ? "none" : clipsContent ? "pseudo" : "all";
 
     for (let ancestor = el; ancestor; ancestor = composedParentOf(ancestor)) {
       const style = ancestor === el ? st : getComputedStyle(ancestor);
@@ -1065,7 +1108,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!radii) return 0;
     const radiusPx = Math.max(...insetCornerRadii(radii, insets).map(([rx, ry], index) => {
       if (!(rx > 0 && ry > 0)) return 0;
-      if (visible && !isVisibleCardCorner(el, paintBox, visible, index, rx, ry, rejectCover)) return 0;
+      if (visible && !isVisibleCardCorner(el, paintBox, visible, index, rx, ry, coverMode)) return 0;
       return Math.min(rx, ry);
     }));
     return radiusPx < paintMinSide * 0.45 ? radiusPx : 0;
@@ -1151,7 +1194,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         for (const fy of [0.25, 0.75]) {
           const x = box.x + box.width * fx;
           const y = box.y + box.height * fy;
-          if (!isPaintUncovered(owner, x, y, true)) continue;
+          if (!isPaintUncovered(owner, x, y)) continue;
           const localX = (x - rect.left) / scaleX - el.clientLeft;
           const localY = (y - rect.top) / scaleY - el.clientTop;
           if (localX < 0 || localX >= el.clientWidth || localY < 0 || localY >= el.clientHeight) continue;
