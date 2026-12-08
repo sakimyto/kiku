@@ -817,17 +817,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return backgroundBoxes.find(box => box === opaqueClip || imageClips.includes(box));
   }
 
-  function positionedPseudoStyle(el, name) {
+  function hasGeneratedBox(pseudo) {
+    return Boolean(pseudo.content && !["none", "normal"].includes(pseudo.content) &&
+      !["none", "contents"].includes(pseudo.display));
+  }
+
+  function pseudoPaintStyle(el, name) {
     const pseudo = getComputedStyle(el, name);
-    if (!pseudo.content || ["none", "normal"].includes(pseudo.content) ||
-        !["absolute", "fixed"].includes(pseudo.position) || pseudo.display === "none" ||
-        pseudo.visibility !== "visible" || Number(pseudo.opacity) <= 0) return null;
+    if (!hasGeneratedBox(pseudo) || pseudo.visibility !== "visible" || Number(pseudo.opacity) <= 0) return null;
     return pseudo;
   }
 
-  function positionedPseudoBox(el, style, pseudo) {
-    if (pseudo.position === "fixed" || style.position === "static" ||
-        !(el instanceof HTMLElement) || ["inline", "contents"].includes(style.display) ||
+  function pseudoPaintBox(el, style, pseudo, name) {
+    if (!(el instanceof HTMLElement) || ["inline", "contents"].includes(style.display) ||
         !el.offsetWidth || !el.offsetHeight) return null;
     const transformed = cs => cs.transform !== "none" ||
       [cs.rotate, cs.translate, cs.scale].some(value => value && value !== "none");
@@ -836,8 +838,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (transformed(cur === el ? style : getComputedStyle(cur))) return null;
     }
     const px = value => value.endsWith("px") ? parseFloat(value) : NaN;
-    const [top, left, width, height, marginTop, marginLeft] =
-      [pseudo.top, pseudo.left, pseudo.width, pseudo.height, pseudo.marginTop, pseudo.marginLeft].map(px);
+    const [width, height, marginTop, marginLeft] = [pseudo.width, pseudo.height, pseudo.marginTop, pseudo.marginLeft].map(px);
+    let top;
+    let left;
+    if (pseudo.position === "absolute" && style.position !== "static") {
+      top = px(pseudo.top);
+      left = px(pseudo.left);
+    } else if (["relative", "static"].includes(pseudo.position)) {
+      // Only a lone block in ordinary flow has a position independent of other content.
+      if (!["block", "flow-root"].includes(style.display) || pseudo.display !== "block" ||
+          style.writingMode !== "horizontal-tb" || style.direction !== "ltr" || pseudo.cssFloat !== "none" || pseudo.clear !== "none" ||
+          Array.from(el.childNodes).some(node => node.nodeType === Node.ELEMENT_NODE ||
+            (node.nodeType === Node.TEXT_NODE && node.nodeValue.trim())) ||
+          hasGeneratedBox(getComputedStyle(el, name === "::before" ? "::after" : "::before"))) return null;
+      const padTop = px(style.paddingTop);
+      if (marginTop && el.clientTop + padTop <= 0) return null;
+      const offset = (start, end) => start === "auto" ? (end === "auto" ? 0 : -px(end)) : px(start);
+      top = padTop + (pseudo.position === "relative" ? offset(pseudo.top, pseudo.bottom) : 0);
+      left = px(style.paddingLeft) + (pseudo.position === "relative" ? offset(pseudo.left, pseudo.right) : 0);
+    } else return null;
     if (![top, left, width, height, marginTop, marginLeft].every(Number.isFinite)) return null;
     const [pt, pr, pb, pl] = pseudo.boxSizing === "border-box" ? [0, 0, 0, 0] : backgroundInsets(pseudo, "content-box");
     const bounds = el.getBoundingClientRect();
@@ -855,7 +874,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function pseudoCoverOpacity(el, style, name, x, y) {
-    const pseudo = positionedPseudoStyle(el, name);
+    const pseudo = pseudoPaintStyle(el, name);
     if (!pseudo) return 0;
     const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
     const fill = backgroundBoxes.includes(colorClip) && parseRgba(pseudo.backgroundColor);
@@ -863,7 +882,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const insets = visibleInsetShadows(pseudo);
     const hasInset = !insets || insets.length > 0;
     if (!border && !hasInset && !imageClips.length && !(fill?.a > 0)) return 0;
-    const box = positionedPseudoBox(el, style, pseudo);
+    const box = pseudoPaintBox(el, style, pseudo, name);
     const contains = clip => {
       if (!box) return true;
       const { rect, scaleX, scaleY } = box;
@@ -899,12 +918,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   let backdropLayers = [];
   let pseudoBackdropCache = new WeakMap();
 
-  function positionedPseudoBackdropLayers(el) {
+  function ancestorPseudoBackdropLayers(el) {
     const cached = pseudoBackdropCache.get(el);
     if (cached) return cached;
     const layers = [];
     for (const name of ["::before", "::after"]) {
-      const pseudo = positionedPseudoStyle(el, name);
+      const pseudo = pseudoPaintStyle(el, name);
       if (!pseudo) continue;
       const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
       const fill = colorClip !== "text" && parseRgba(pseudo.backgroundColor);
@@ -913,7 +932,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const border = hasPaintedBorder(pseudo);
       const shadows = parseBoxShadowLayers(pseudo.boxShadow, pseudo.color)?.filter(layer => layer.color.a > 0);
       if (!sources.length && !border && shadows?.length === 0) continue;
-      const box = positionedPseudoBox(el, getComputedStyle(el), pseudo);
+      const box = pseudoPaintBox(el, getComputedStyle(el), pseudo, name);
       for (const { clip, color } of sources) {
         const bounds = box && insetRect(box.rect,
           backgroundInsets(pseudo, backgroundBoxes.includes(clip) ? clip : "border-box")
@@ -1145,7 +1164,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const color = backgroundStart && effectiveBackground(backgroundStart, true, rect).color;
     if (!color || rect.bottom <= 0 || rect.top >= window.innerHeight) return color;
     for (let ancestor = composedParentOf(el); ancestor; ancestor = composedParentOf(ancestor)) {
-      if (positionedPseudoBackdropLayers(ancestor).some(layer =>
+      if (ancestorPseudoBackdropLayers(ancestor).some(layer =>
         (!layer.color || rgbDiff(layer.color, color) > 0) && intersectsPseudoBackdrop(layer, rect),
       )) return null;
     }
