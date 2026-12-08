@@ -847,9 +847,75 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return covered;
   }
 
+  let clickThroughCovers = [];
+
+  function collectClickThroughCovers(elements) {
+    const covers = [];
+    for (const el of elements) {
+      const st = getComputedStyle(el);
+      if (st.pointerEvents !== "none" || st.visibility !== "visible") continue;
+      const clip = backgroundCoverClip(st);
+      if (!clip || effectiveComposedOpacity(el) < 0.999) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.right > 0 && rect.left < window.innerWidth && rect.bottom > 0 && rect.top < window.innerHeight) {
+        covers.push({ el, clip, rect });
+      }
+    }
+    return covers;
+  }
+
+  function elementSeenFromRoot(el, root) {
+    while (el) {
+      const localRoot = el.getRootNode();
+      if (localRoot === root) return el;
+      el = localRoot.host;
+    }
+    return null;
+  }
+
+  function clickThroughPaintIsInFront(el, owner, hit, x, y) {
+    let animation;
+    try {
+      // Use the native hit stack without changing the page's inline styles or layout.
+      animation = el.animate({ pointerEvents: ["auto", "auto"] }, { duration: 1, fill: "both" });
+      animation.pause();
+      animation.currentTime = 0;
+      if (getComputedStyle(el).pointerEvents === "none") return true;
+      let root = el.getRootNode();
+      let cover = el;
+      let target = elementSeenFromRoot(owner, root);
+      while (!target && root.host) {
+        cover = root.host;
+        root = cover.getRootNode();
+        target = elementSeenFromRoot(owner, root);
+      }
+      if (!target || target === cover || typeof root.elementsFromPoint !== "function") return true;
+      const stack = root.elementsFromPoint(x, y);
+      const coverIndex = stack.indexOf(cover);
+      if (coverIndex < 0) return false;
+      const ownerIndex = stack.indexOf(target);
+      const targetIndex = ownerIndex < 0 ? stack.indexOf(elementSeenFromRoot(hit, root)) : ownerIndex;
+      return targetIndex < 0 || coverIndex < targetIndex;
+    } catch {
+      return true;
+    } finally {
+      animation?.cancel();
+    }
+  }
+
+  function hasClickThroughCover(owner, hit, x, y, coverMode) {
+    return clickThroughCovers.some(({ el, clip, rect }) =>
+      x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom &&
+      !composedContains(el, owner) && (coverMode === "all" || !composedContains(owner, el)) &&
+      descendantBackgroundContainsPoint(el, getComputedStyle(el), clip, x, y) &&
+      clickThroughPaintIsInFront(el, owner, hit, x, y),
+    );
+  }
+
   function isPaintUncovered(el, x, y, coverMode = "all") {
     const hit = deepElementFromPoint(x, y);
-    return Boolean(hit && composedContains(el, hit) && (coverMode === "none" || !paintMayCoverSample(hit, el, x, y, coverMode)));
+    return Boolean(hit && composedContains(el, hit) && (coverMode === "none" ||
+      (!paintMayCoverSample(hit, el, x, y, coverMode) && !hasClickThroughCover(el, hit, x, y, coverMode))));
   }
 
   function hasVisiblePaintSample(el, box, verticalSamples = [0.3, 0.7]) {
@@ -1435,6 +1501,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function scanGeometry(opts) {
+    clickThroughCovers = [];
     const root = opts?.rootSelector ? queryComposedSelector(opts.rootSelector) : document.body;
     if (!root) {
       return { findings: [], suppressedCount: 0, skippedComplexBackgroundCount: 0, complexCandidates: [], antiHackCounts: { ignore: 0, allowOverflow: 0 } };
@@ -1512,6 +1579,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     const hasAncestor = (el, sel) => (hasShadow ? hasComposedAncestor(el, sel) : Boolean(el.closest(sel)));
+    if (!contrastOnly && !skipDocScroll && opts?.mode !== "component" && aesthetics?.enabled &&
+        (aesthetics.disallowSplitColorHeading || aesthetics.disallowCenteredHero ||
+          typeof aesthetics.maxCardBorderRadiusPx === "number" || typeof aesthetics.maxBadgesPerViewport === "number")) {
+      clickThroughCovers = collectClickThroughCovers(allEls);
+    }
     const textBoxes = [];
     const interactiveSelectors = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="switch"]';
     const tapTargets = new Map();
