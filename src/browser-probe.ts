@@ -1008,14 +1008,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const [top, right, bottom, left] = insets;
     const paintBox = insetRect(rect, insets);
     const paintMinSide = Math.min(paintBox.right - paintBox.left, paintBox.bottom - paintBox.top);
-    const radiusPx = Math.max(...[
+    const radii = [
       st.borderTopLeftRadius, st.borderTopRightRadius, st.borderBottomRightRadius, st.borderBottomLeftRadius,
-    ].map((value, index) => {
+    ].map(value => {
       const [x, y = x] = value.split(" ");
+      return [
+        parseFloat(x) * (x.endsWith("%") ? rect.width / 100 : scaleX),
+        parseFloat(y) * (y.endsWith("%") ? rect.height / 100 : scaleY),
+      ];
+    });
+    const [tl, tr, br, bl] = radii;
+    const overlapFactor = Math.min(1,
+      rect.width / Math.max(tl[0] + tr[0], bl[0] + br[0]),
+      rect.height / Math.max(tl[1] + bl[1], tr[1] + br[1]),
+    );
+    if (!Number.isFinite(overlapFactor)) return 0;
+    const radiusPx = Math.max(...radii.map(([x, y], index) => {
       const horizontalInset = index === 1 || index === 2 ? right : left;
       const verticalInset = index < 2 ? top : bottom;
-      const rx = parseFloat(x) * (x.endsWith("%") ? rect.width / 100 : scaleX) - horizontalInset;
-      const ry = parseFloat(y) * (y.endsWith("%") ? rect.height / 100 : scaleY) - verticalInset;
+      const rx = x * overlapFactor - horizontalInset;
+      const ry = y * overlapFactor - verticalInset;
       if (!(rx > 0 && ry > 0)) return 0;
       if (visible && !isVisibleCardCorner(el, paintBox, visible, index, rx, ry, rejectCover)) return 0;
       return Math.min(rx, ry);
