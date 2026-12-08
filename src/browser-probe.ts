@@ -2418,7 +2418,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { radians: angle * Math.PI / 180, stops };
   }
 
-  function headingInkCover(heading, owner, x, y) {
+  function headingInkCover(heading, owner, x, y, fromClippedBackground) {
     // Null is a clear sample. Undefined means the text is hidden or the covering paint is unresolved.
     const hit = deepElementFromPoint(x, y);
     if (!hit || !composedContains(owner, hit)) return undefined;
@@ -2460,8 +2460,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     for (const { el, rect, textEffectAreas } of backdropLayers) {
       if (el !== owner && textPaintMayReach(el, textEffectAreas, sample, "other")) return undefined;
-      if (!composedContains(el, owner) && textPaintMayReach(el, textEffectAreas, sample, "under-text") &&
-          decorationMayPaintOverInk(el, rect, heading, owner, hit, x, y)) return undefined;
+      if (textPaintMayReach(el, textEffectAreas, sample, "under-text")) {
+        const decoratesOwner = composedContains(el, owner);
+        // An owner's underline is under its glyph fill, but can paint over its text-clipped background.
+        if (decoratesOwner ? fromClippedBackground : decorationMayPaintOverInk(el, rect, heading, owner, hit, x, y)) return undefined;
+      }
       if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom || composedContains(el, hit)) continue;
       const style = getComputedStyle(el);
       if (style.pointerEvents !== "none" ||
@@ -2683,7 +2686,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (ignored || opacity <= 0.05) continue;
 
       if (!textBackground && fill.a * opacity <= 0.05) continue;
-      const coverAt = (x, y) => headingInkCover(heading, boxOwner, x, y);
+      const coverAt = (x, y) => headingInkCover(heading, boxOwner, x, y, textBackground !== null);
       if (typeof Intl.Segmenter !== "function") return [];
       graphemes ||= new Intl.Segmenter(undefined, { granularity: "grapheme" });
       const gradient = Boolean(textBackground && textBackground.style.backgroundImage !== "none");
