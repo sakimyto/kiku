@@ -860,7 +860,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
     const fill = backgroundBoxes.includes(colorClip) && parseRgba(pseudo.backgroundColor);
     const border = hasPaintedBorder(pseudo);
-    if (!border && !imageClips.length && !(fill?.a > 0)) return 0;
+    const insets = visibleInsetShadows(pseudo);
+    const hasInset = !insets || insets.length > 0;
+    if (!border && !hasInset && !imageClips.length && !(fill?.a > 0)) return 0;
     const box = positionedPseudoBox(el, style, pseudo);
     const contains = clip => {
       if (!box) return true;
@@ -869,7 +871,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return pointInBackgroundClip(rect, pseudo, insets, scaleX, scaleY, x, y);
     };
     const borderMayCover = border && (!box || (contains("border-box") && !contains("padding-box")));
-    const alpha = borderMayCover || imageClips.some(contains) ? 1 : (fill?.a > 0 && contains(colorClip) ? fill.a : 0);
+    const insetMayCover = hasInset && contains("padding-box") && (!box || !insets ||
+      insetGeometryMayCoverPoint(insetShadowsForBox(pseudo, box.rect, box.scaleX, box.scaleY, insets), x, y));
+    const alpha = borderMayCover || insetMayCover || imageClips.some(contains) ? 1 : (fill?.a > 0 && contains(colorClip) ? fill.a : 0);
     return alpha * Number(pseudo.opacity);
   }
 
@@ -881,7 +885,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         covered = true;
       }
       if (current === owner) return covered;
-      if (borderMayCoverPoint(current, style, x, y) && effectiveComposedOpacity(current) > 0) return true;
+      if (nonBackgroundPaintMayCoverPoint(current, style, x, y) && effectiveComposedOpacity(current) > 0) return true;
       const coverClip = backgroundCoverClip(style) || (isIntrinsicPainter(current) ? "border-box" : null);
       if (style.visibility === "visible" && coverClip && descendantBackgroundContainsPoint(current, style, coverClip, x, y)) {
         covered = true;
@@ -955,7 +959,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const st = getComputedStyle(el);
       if (st.visibility !== "visible") continue;
       const outsets = (parseBoxShadowLayers(st.boxShadow, st.color) || []).filter(layer => !layer.inset && layer.color.a > 0);
-      if (!outsets.length && parseRgba(st.backgroundColor)?.a <= 0 && st.backgroundImage === "none" &&
+      if (!outsets.length && !st.boxShadow.includes("inset") && parseRgba(st.backgroundColor)?.a <= 0 && st.backgroundImage === "none" &&
           !hasPaintedBorder(st) && !isIntrinsicPainter(el)) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0 && (outsets.length || (rect.right > 0 && rect.left < window.innerWidth)) &&
@@ -972,11 +976,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const opacity = effectiveComposedOpacity(el);
       if (opacity <= 0) continue;
       const clip = opacity >= 0.999 ? backgroundCoverClip(st) || (isIntrinsicPainter(el) ? "border-box" : null) : null;
-      const border = hasPaintedBorder(st);
-      if (!clip && !border) continue;
+      const otherPaint = hasPaintedBorder(st) || st.boxShadow.includes("inset");
+      if (!clip && !otherPaint) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < window.innerWidth) {
-        covers.push({ el, clip, border, rect });
+        covers.push({ el, clip, otherPaint, rect });
       }
     }
     return covers;
@@ -1025,13 +1029,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function hasClickThroughCover(owner, hit, x, y, descendantsOnly = false) {
-    return clickThroughCovers.some(({ el, clip, border, rect }) => {
+    return clickThroughCovers.some(({ el, clip, otherPaint, rect }) => {
       if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
           composedContains(el, owner) ||
           (descendantsOnly && !composedContains(owner, el))) return false;
       const style = getComputedStyle(el);
       if (!(clip && descendantBackgroundContainsPoint(el, style, clip, x, y)) &&
-          !(border && borderMayCoverPoint(el, style, x, y))) return false;
+          !(otherPaint && nonBackgroundPaintMayCoverPoint(el, style, x, y))) return false;
       const order = nativePaintOrder(el, owner, hit, x, y);
       return order === "front" || order === "unknown";
     });
@@ -1134,7 +1138,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         backgroundBoxCoverage(el, style, colorClip, area) !== "none";
       const hasImage = imageClips.some(clip => backgroundBoxCoverage(el, style, clip, area) !== "none");
       const hasBorder = hasPaintedBorder(style) && backgroundBoxCoverage(el, style, "padding-box", area) !== "full";
-      if (!hasDifferentFill && !hasImage && !hasBorder && !isIntrinsicPainter(el)) continue;
+      const insets = style.boxShadow.includes("inset") ? insetBackdropColors(el, style, area) : [];
+      const hasDifferentInset = !insets || insets.some(ink => rgbDiff(ink, color) > 0);
+      if (!hasDifferentFill && !hasImage && !hasBorder && !hasDifferentInset && !isIntrinsicPainter(el)) continue;
       const left = Math.max(0, ownerBox.left, area.left, rect.left);
       const top = Math.max(0, ownerBox.top, area.top, rect.top);
       const right = Math.min(window.innerWidth, ownerBox.right, area.right, rect.right);
@@ -1357,6 +1363,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       !descendantBackgroundContainsPoint(el, st, "padding-box", x, y, true);
   }
 
+  function nonBackgroundPaintMayCoverPoint(el, st, x, y) {
+    if (borderMayCoverPoint(el, st, x, y)) return true;
+    if (st.visibility !== "visible" || !st.boxShadow.includes("inset")) return false;
+    const rect = el.getBoundingClientRect();
+    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return false;
+    const insets = visibleInsetShadows(st);
+    return !insets || (insets.length > 0 && insetGeometryMayCoverPoint(insetShadowGeometry(el, st, rect, insets), x, y));
+  }
+
   function exteriorCoverTransmission(owner, ownerBox, x, y) {
     let transmission = 1;
     for (const { el, rect } of backdropLayers) {
@@ -1365,7 +1380,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const clipped = clipRectToVisibleViewport(el, rect, { clipPaddingBox: true, minimumSize: 0.01 });
       if (!clipped || !boxContainsPoint(clipped, x, y)) continue;
       const style = getComputedStyle(el);
-      let cover = borderMayCoverPoint(el, style, x, y) || isIntrinsicPainter(el) ? 1 : backgroundOpacityAtPoint(el, style, x, y, true);
+      let cover = nonBackgroundPaintMayCoverPoint(el, style, x, y) || isIntrinsicPainter(el) ? 1 : backgroundOpacityAtPoint(el, style, x, y, true);
       if (cover <= 0) continue;
       // The owner is not in the hit stack outside its box. Prove that the painter is behind
       // at a point shared by both boxes, otherwise do not assume the exterior is uncovered.
@@ -1396,7 +1411,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       transmission *= (1 - pseudoCoverOpacity(cur, style, "::before", x, y)) *
         (1 - pseudoCoverOpacity(cur, style, "::after", x, y));
       if (cur === el) return transmission * exterior;
-      transmission *= 1 - (borderMayCoverPoint(cur, style, x, y) ? 1 : backgroundOpacityAtPoint(cur, style, x, y));
+      transmission *= 1 - (nonBackgroundPaintMayCoverPoint(cur, style, x, y) ? 1 : backgroundOpacityAtPoint(cur, style, x, y));
       transmission = 1 - ((1 - transmission) * Number(style.opacity));
     }
     return 0;
@@ -1434,9 +1449,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (let cur = el; cur; cur = composedParentOf(cur)) {
       if (!keepsCornerOrientation(cur === el ? st : getComputedStyle(cur))) return null;
     }
+    return insetShadowsForBox(st, rect, rect.width / el.offsetWidth, rect.height / el.offsetHeight, insets);
+  }
+
+  function insetShadowsForBox(st, rect, scaleX, scaleY, insets) {
     if (st.cornerShape && !st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)")) return null;
-    const scaleX = rect.width / el.offsetWidth;
-    const scaleY = rect.height / el.offsetHeight;
     const radii = borderBoxRadii(st, rect, scaleX, scaleY);
     if (!radii) return null;
     const border = backgroundInsets(st, "padding-box").map((px, index) => px * (index % 2 ? scaleX : scaleY));
@@ -1455,12 +1472,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     ));
   }
 
+  function visibleInsetShadows(st) {
+    if (!st.boxShadow.includes("inset")) return [];
+    return parseBoxShadowLayers(st.boxShadow, st.color)?.filter(layer => layer.inset && layer.color.a > 0) ?? null;
+  }
+
+  function insetGeometryMayCoverPoint(geometry, x, y) {
+    return !geometry || (roundedShapeContains(geometry.paddingBox, geometry.paddingRadii, x, y) &&
+      geometry.shadows.some(layer => !insetHoleContains(layer, x, y, x, y)));
+  }
+
   function insetBackdropColors(el, st, area) {
     const coverage = backgroundBoxCoverage(el, st, "padding-box", area);
     if (coverage === "none") return [];
-    const layers = parseBoxShadowLayers(st.boxShadow, st.color);
-    if (!layers) return null;
-    const insets = layers.filter(layer => layer.inset && layer.color.a > 0);
+    const insets = visibleInsetShadows(st);
+    if (!insets) return null;
     if (!insets.length) return [];
     const geometry = insetShadowGeometry(el, st, el.getBoundingClientRect(), insets);
     if (!geometry) return null;
@@ -1794,7 +1820,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!hit || !composedContains(owner, hit)) return undefined;
     let cover = null;
     const addCover = (el, style) => {
-      if (isIntrinsicPainter(el) || borderMayCoverPoint(el, style, x, y)) return false;
+      if (isIntrinsicPainter(el) || nonBackgroundPaintMayCoverPoint(el, style, x, y)) return false;
       let alpha = backgroundOpacityAtPoint(el, style, x, y, true);
       if (alpha <= 0) return true;
       if (cover || style.backgroundImage !== "none") return false;
@@ -1821,7 +1847,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom || composedContains(el, hit)) continue;
       const style = getComputedStyle(el);
       if (style.pointerEvents !== "none" ||
-          (!isIntrinsicPainter(el) && !borderMayCoverPoint(el, style, x, y) && backgroundOpacityAtPoint(el, style, x, y, true) <= 0)) continue;
+          (!isIntrinsicPainter(el) && !nonBackgroundPaintMayCoverPoint(el, style, x, y) && backgroundOpacityAtPoint(el, style, x, y, true) <= 0)) continue;
       const order = nativePaintOrder(el, owner, hit, x, y);
       if (order === "unknown" || (order === "front" && !addCover(el, style))) return undefined;
     }
