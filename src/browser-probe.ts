@@ -497,6 +497,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function effectiveBackground(el, ignoreTextClipped = false, area = null) {
     const layers = [];
+    let opaqueSource = null;
     const root = document.documentElement;
     const rootStyle = area && getComputedStyle(root);
     const canvasSource = rootStyle && rootStyle.backgroundImage === "none" &&
@@ -528,7 +529,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (covered === "partial") return { complex: true, color: null };
         if (covered === "full") {
           layers.push(bg);
-          if (bg.a >= 0.999) break;
+          if (bg.a >= 0.999) { opaqueSource = cur; break; }
         }
       }
       let next = cur.assignedSlot || cur.parentElement;
@@ -542,7 +543,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (let i = layers.length - 1; i >= 0; i--) {
       acc = composite(layers[i], acc);
     }
-    return { complex: false, color: acc };
+    return { complex: false, color: acc, opaqueSource };
   }
 
   function directTextNodes(el) {
@@ -932,7 +933,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return [style.transform, style.translate, style.rotate, style.scale].some(value => value && value !== "none");
   }
 
-  function generatedTextMayLeaveFlow(pseudo) {
+  function textMayLeaveFlow(pseudo) {
     const moves = value => value !== "auto" && parseFloat(value) !== 0;
     return hasCssTransform(pseudo) || ["absolute", "fixed", "sticky"].includes(pseudo.position) ||
       (pseudo.position === "relative" && [pseudo.top, pseudo.right, pseudo.bottom, pseudo.left].some(moves)) ||
@@ -975,7 +976,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const decorations = textDecorationBands(pseudo).filter(band => substantialTextDecoration(band, fontSize));
     if (!ink && !decorations.length) return [];
     // Keep displaced ink as uncertain, without treating ordinary stationary labels as full-box overlays.
-    if (!box && !decorations.length && !generatedTextMayLeaveFlow(pseudo)) return [];
+    if (!box && !decorations.length && !textMayLeaveFlow(pseudo)) return [];
     const text = source.text;
     if (!box || !text || pseudo.writingMode !== "horizontal-tb" || pseudo.direction !== "ltr" ||
         pseudo.textTransform !== "none" || parseFloat(pseudo.textIndent) !== 0 || pseudo.textAlignLast !== "auto" ||
@@ -1290,7 +1291,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const overflow = st.display === "contents" ? [] : fragments.filter(box =>
       box.left < rect.left - 1 || box.right > rect.right + 1 || box.top < rect.top - 1 || box.bottom > rect.bottom + 1,
     );
-    return { el, bounds, overflow };
+    return { el, bounds, overflow, color };
   }
 
   function directTextEffectAreas(el, st, rect, decorations) {
@@ -1574,14 +1575,45 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
   }
 
-  function paintedBackdrop(el, rect, backgroundStart = el, checkOutsets = true) {
-    const color = backgroundStart && effectiveBackground(backgroundStart, true, rect).color;
+  function paintedBackdrop(el, rect, backgroundStart = el, checkOutsets = true, heading = null) {
+    const { color, opaqueSource } = backgroundStart ? effectiveBackground(backgroundStart, true, rect) : { color: null };
     if (!color || rect.bottom <= 0 || rect.top >= window.innerHeight) return color;
     for (let ancestor = composedParentOf(el); ancestor; ancestor = composedParentOf(ancestor)) {
       if (pseudoBackdropLayers(ancestor).some(layer => intersectsPseudoBackdrop(layer, rect) &&
         (!layer.color || rgbDiff(layer.color, color) > 0 || !ancestorPseudoPaintsBehind(ancestor, layer, el, rect)))) return null;
     }
+    if (heading && glyphMayChangeHeadingBackdrop(heading, el, rect, color, opaqueSource)) return null;
     return mayAlterBackdrop(el, rect, color, checkOutsets) ? null : color;
+  }
+
+  function glyphMayChangeHeadingBackdrop(heading, owner, area, backdrop, opaqueSource) {
+    const x = (area.left + area.right) / 2;
+    const y = (area.top + area.bottom) / 2;
+    for (const { el, bounds, color } of glyphPaintLayers) {
+      if (!textPaintMayReach(el, bounds, area) || el === owner) continue;
+      if (composedContains(heading, el)) {
+        // Ordinary runs of this heading aren't a backdrop layer. A displaced child can be one.
+        let displaced = false;
+        for (let cur = el; cur !== heading && !displaced; cur = composedParentOf(cur)) {
+          displaced = textMayLeaveFlow(getComputedStyle(cur));
+        }
+        if (composedContains(el, owner) || !displaced) continue;
+      }
+      if (color && rgbDiff(color, backdrop) === 0) {
+        let plainColor = true;
+        for (let cur = el; cur && plainColor; cur = composedParentOf(cur)) {
+          plainColor = !hasUnresolvedCompositing(getComputedStyle(cur));
+        }
+        if (plainColor) continue;
+      }
+      const order = nativePaintOrder(el, owner, owner, x, y);
+      if (order === "front") continue;
+      if (opaqueSource && !composedContains(opaqueSource, el) && effectiveComposedOpacity(opaqueSource) >= 0.999 &&
+          (opaqueSource === owner ? order : nativePaintOrder(el, opaqueSource, opaqueSource, x, y)) === "behind") continue;
+      // The position of individual painted glyph pixels is not exposed by the Range bounds.
+      return true;
+    }
+    return false;
   }
 
   function foreignPseudoPaintMayMatter(el, hostRect, owner, area, color) {
@@ -2743,7 +2775,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       for (const { box, inks: colors } of samples) {
         if (!colors.some(({ color }) => color.a * opacity > 0.05)) continue;
-        const backdrop = paintedBackdrop(boxOwner, rectFromTextBox(box), owner);
+        const backdrop = paintedBackdrop(boxOwner, rectFromTextBox(box), owner, true, heading);
         if (!backdrop) return [];
         const uncoveredInks = [];
         for (const { color, high: upperColor = color, cover } of colors) {
