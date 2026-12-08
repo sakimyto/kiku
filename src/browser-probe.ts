@@ -780,16 +780,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let covered = false;
     for (let current = hit; current && current !== owner; current = composedParentOf(current)) {
       const style = getComputedStyle(current);
-      const { colorClip } = backgroundLayerInfo(style);
-      if (style.visibility === "visible" && colorClip === "border-box" &&
-          parseRgba(style.backgroundColor)?.a >= 0.999 &&
+      const { colorClip, hasBoxImage } = backgroundLayerInfo(style);
+      const opaqueFill = colorClip === "border-box" && parseRgba(style.backgroundColor)?.a >= 0.999;
+      if (style.visibility === "visible" && (opaqueFill || hasBoxImage) &&
           Array.from(current.getClientRects()).some(rect =>
             x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)) {
         covered = true;
       }
-      if (Number(style.opacity) < 0.999 || hasUnresolvedCompositing(style)) {
-        covered = false;
-      }
+      if (Number(style.opacity) < 0.999) covered = false;
     }
     return covered;
   }
@@ -799,13 +797,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return Boolean(hit && composedContains(el, hit) && (!rejectCover || !descendantPaintCovers(hit, el, x, y)));
   }
 
-  function hasVisiblePaintSample(el, box, rejectCover = false) {
+  function hasVisiblePaintSample(el, box, verticalSamples = [0.3, 0.7]) {
     for (const fx of [0.2, 0.5, 0.8]) {
-      for (const fy of [0.3, 0.7]) {
-        if (isPaintUncovered(el, box.x + box.width * fx, box.y + box.height * fy, rejectCover)) return true;
+      for (const fy of verticalSamples) {
+        if (isPaintUncovered(el, box.x + box.width * fx, box.y + box.height * fy, true)) return true;
       }
     }
     return false;
+  }
+
+  function boxContainsPoint(box, x, y) {
+    return x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
   }
 
   function isVisibleCardCorner(el, rect, visible, index, rx, ry, rejectCover) {
@@ -814,9 +816,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (const [fx, fy] of [[0.30, 0.30], [0.20, 0.45], [0.45, 0.20], [0.40, 0.40]]) {
       const x = right ? rect.right - rx * fx : rect.left + rx * fx;
       const y = bottom ? rect.bottom - ry * fy : rect.top + ry * fy;
-      if (x >= visible.x && x < visible.x + visible.width &&
-          y >= visible.y && y < visible.y + visible.height &&
-          isPaintUncovered(el, x, y, rejectCover)) return true;
+      if (boxContainsPoint(visible, x, y) && isPaintUncovered(el, x, y, rejectCover)) return true;
     }
     return false;
   }
@@ -858,6 +858,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     });
   }
 
+  function insetRect(rect, [top, right, bottom, left]) {
+    return { left: rect.left + left, right: rect.right - right, top: rect.top + top, bottom: rect.bottom - bottom };
+  }
+
   function isPaintedDecorativeBadge(el, st, rect, counted) {
     if (!el.matches('.k-badge, [data-kiku-role="badge"], .badge') ||
         !(el instanceof HTMLElement) || !el.textContent.trim() ||
@@ -870,7 +874,32 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const liveRegion = el.closest("[aria-live]");
     if (liveRegion && ["polite", "assertive"].includes(liveRegion.getAttribute("aria-live"))) return false;
     const box = clipRectToVisibleViewport(el, rect);
-    return Boolean(box && hasVisiblePaintSample(el, box));
+    if (!box) return false;
+    const scaleX = rect.width / el.offsetWidth;
+    const scaleY = rect.height / el.offsetHeight;
+    if (background) {
+      const insets = backgroundInsets(st, background).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+      const painted = clipRectToVisibleViewport(el, insetRect(rect, insets));
+      if (painted && hasVisiblePaintSample(el, painted, [0.15, 0.5, 0.85])) return true;
+    }
+    return hasVisibleBadgeBorder(el, st, rect, box, borders, scaleX, scaleY);
+  }
+
+  function hasVisibleBadgeBorder(el, st, rect, visible, borders, scaleX, scaleY) {
+    const sides = ["Top", "Right", "Bottom", "Left"];
+    for (let i = 0; i < sides.length; i++) {
+      if (!borders[i]) continue;
+      const horizontal = i % 2 === 0;
+      const halfWidth = parseFloat(st["border" + sides[i] + "Width"]) * (horizontal ? scaleY : scaleX) / 2;
+      const edgeX = i === 1 ? rect.right - halfWidth : rect.left + halfWidth;
+      const edgeY = i === 0 ? rect.top + halfWidth : rect.bottom - halfWidth;
+      for (const ratio of [0.3, 0.5, 0.7]) {
+        const x = horizontal ? rect.left + rect.width * ratio : edgeX;
+        const y = horizontal ? edgeY : rect.top + rect.height * ratio;
+        if (boxContainsPoint(visible, x, y) && isPaintUncovered(el, x, y, true)) return true;
+      }
+    }
+    return false;
   }
 
   function hasVisibleOuterShadow(el, st) {
@@ -927,9 +956,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
     const scaleX = rect.width / el.offsetWidth;
     const scaleY = rect.height / el.offsetHeight;
-    const [top, right, bottom, left] = backgroundInsets(st, outerPaint ? "border-box" : background)
+    const insets = backgroundInsets(st, outerPaint ? "border-box" : background)
       .map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
-    const paintBox = { left: rect.left + left, right: rect.right - right, top: rect.top + top, bottom: rect.bottom - bottom };
+    const [top, right, bottom, left] = insets;
+    const paintBox = insetRect(rect, insets);
     const paintMinSide = Math.min(paintBox.right - paintBox.left, paintBox.bottom - paintBox.top);
     const radiusPx = Math.max(...[
       st.borderTopLeftRadius, st.borderTopRightRadius, st.borderBottomRightRadius, st.borderBottomLeftRadius,
@@ -1105,7 +1135,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
       range.selectNodeContents(node);
       const visibleBoxes = () => Array.from(range.getClientRects(), rect => clipRectToVisibleViewport(owner, rect, { includeSelf: true }))
-        .filter(box => box && hasVisiblePaintSample(boxOwner, box, true));
+        .filter(box => box && hasVisiblePaintSample(boxOwner, box));
       let boxes = visibleBoxes();
       if (!boxes.length) continue;
       if (unresolvedPaint) return [];

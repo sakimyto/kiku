@@ -2206,6 +2206,27 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(findings.find(v => v.target.selector === "#visible-badge")?.measured.count).toBe(1);
   });
 
+  test("AI_SLOP_PATTERN counts only uncovered decorative badge paint", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      .badge { display:inline-block; position:relative; padding:8px 16px; margin:4px; background:red; border-radius:999px }
+      .cover { position:absolute; inset:0; background:white }
+    </style><main>
+      <span id="covered" class="badge">Hidden<span class="cover">White cover</span></span>
+      <span id="image-cover" class="badge">Hidden<span class="cover" style="background:linear-gradient(white,white)">Image cover</span></span>
+      <span id="visible-border" class="badge" style="border:2px solid #334155">Border<span class="cover">White cover</span></span>
+      <span id="visible-fill" class="badge">Fill<span class="cover" style="opacity:.5">Alpha cover</span></span>
+      <span id="visible-rim" class="badge">Rim<span class="cover" style="inset:7px">Inset cover</span></span>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=badge-covered-paint`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0 },
+    });
+    const warnings = report.violations.filter(v => v.code === "AI_SLOP_PATTERN");
+    expect(warnings.map(v => [v.target.selector, v.measured.count])).toEqual([["#visible-border", 3]]);
+  });
+
   test("AI_SLOP_PATTERN counts painted badges once and reports visible card radii across the page", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin: 24px; background: white; color: black }
