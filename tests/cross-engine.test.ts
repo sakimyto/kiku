@@ -80,7 +80,9 @@ for (const browser of engines) {
       expect(starter.partial, JSON.stringify({
         browser, durationMs: starter.durationMs, reasons: starter.partialReasons, summary: starter.summary,
       })).toBe(false);
-      expect(starter.summary).toMatchObject({ passed: true, errorCount: 0, warningCount: 0, skippedComplexBackgroundCount: 0 });
+      expect(starter.summary, JSON.stringify(starter.violations)).toMatchObject({
+        passed: true, errorCount: 0, warningCount: 0, skippedComplexBackgroundCount: 0,
+      });
       expect(starter.summary.widgetsDiscovered).toBeGreaterThanOrEqual(15);
 
       expect(await compareCssParity({ ...parityFixture, browser })).toMatchObject({
