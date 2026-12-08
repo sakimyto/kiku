@@ -4083,6 +4083,57 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(results).toEqual(scenarios.map(([name, , visible]) => [name, visible]));
   });
 
+  test("AI_SLOP_PATTERN screens overlapping underlines and overlines as surface paint", async () => {
+    const text = "MMMMMMMMMMMM";
+    const cover = (kind: string, content = text) => `<span class="mark ${kind}">${content}</span>`;
+    const style = `<!doctype html><style>
+      body { margin:24px; background:white }
+      section { position:relative; width:244px; padding:20px }
+      .card,.badge { position:relative; box-sizing:border-box; padding:12px; background:red }
+      .card { width:240px; height:80px; border-radius:24px }
+      .badge { width:156px; height:48px; display:inline-block }
+      .mark,.generated::after { position:absolute; left:0; top:0; font:40px/80px monospace; color:transparent;
+        text-decoration:underline 200px white; text-underline-offset:-100px; text-decoration-skip-ink:none;
+        white-space:nowrap; z-index:1; pointer-events:none }
+      .generated::after { content:"${text}" }
+      .sibling { left:20px; top:20px }
+      .overline { text-decoration-line:overline; top:80px }
+      .overline-partial { top:0 }
+      .distant,.generated-distant::after { text-underline-offset:150px }
+      .transparent,.generated-transparent::after { text-decoration-color:transparent }
+      .thin { text-decoration-thickness:1px; text-underline-offset:-20px }
+      .clipped,.generated-clipped::after { left:50%; top:40%; width:4px; height:4px; overflow:hidden }
+      .short { left:50% }
+    </style>`;
+    const scenarios = [
+      ["underline", `<article class="card">Covered${cover("")}</article>`, false],
+      ["overline", `<article class="card">Covered${cover("overline")}</article>`, false],
+      ["overline-partial", `<article class="card">Lower corners visible${cover("overline overline-partial")}</article>`, true],
+      ["propagated", `<article class="card">Covered<span class="mark"><span>${text}</span></span></article>`, false],
+      ["sibling-badge", `<span class="badge">Covered</span>${cover("sibling")}`, false],
+      ["distant", `<article class="card">Visible${cover("distant")}</article>`, true],
+      ["thin", `<article class="card">Visible${cover("thin")}</article>`, true],
+      ["transparent", `<article class="card">Visible${cover("transparent")}</article>`, true],
+      ["clipped", `<article class="card">Visible${cover("clipped")}</article>`, true],
+      ["short", `<article class="card">Visible${cover("short", "MM")}</article>`, true],
+      ["generated", `<article class="card generated">Covered</article>`, false],
+      ["generated-distant", `<article class="card generated generated-distant">Visible</article>`, true],
+      ["generated-transparent", `<article class="card generated generated-transparent">Visible</article>`, true],
+      ["generated-clipped", `<article class="card generated generated-clipped">Visible</article>`, true],
+    ] as const;
+    const results = [];
+    for (const [name, body] of scenarios) {
+      dynamicPageHtml = `${style}<main><section>${body}</section></main>`;
+      const report = await engine.verify({
+        url: `${baseUrl}/dynamic?case=decoration-surface-${name}`, viewports: ["1280x800"],
+        aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+      });
+      expect(report.partial, name).toBe(false);
+      results.push([name, report.violations.some(v => v.code === "AI_SLOP_PATTERN")]);
+    }
+    expect(results).toEqual(scenarios.map(([name, , visible]) => [name, visible]));
+  });
+
   test("AI_SLOP_PATTERN screens generated glyph fills before accepting surface paint", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
