@@ -98,7 +98,7 @@ export const KIKU_MCP_TOOLS = [
   {
     name: "kiku_audit",
     description:
-      "Run static contract checks and live 30-invariant real-browser UI verification together in one call.",
+      "Run static contract checks and live real-browser UI verification together in one call.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

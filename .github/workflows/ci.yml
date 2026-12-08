@@ -48,6 +48,11 @@ jobs:
       - name: Run benchmarks and repair convergence checks
         run: bun run bench && bun run bench:repair
 
+      # deploy-site.yml verifies the site with these system fonts installed. Without them the Japanese routes
+      # render with fallback glyphs and wrap differently, so a layout that breaks at deploy time passes here.
+      - name: Install the fonts the deploy workflow renders with
+        run: bunx playwright-core install --with-deps chromium
+
       - name: Build and self-verify kiku.sakimyto.com site
         run: bun run site:build
 

@@ -87,6 +87,10 @@ export interface AestheticsContract {
   readonly maxPrimaryCtaPerViewport: number;
   readonly minHeadingBodyRatio: number;
   readonly maxProseLineWidthCh: number;
+  readonly disallowSplitColorHeading?: boolean;
+  readonly disallowCenteredHero?: boolean;
+  readonly maxBadgesPerViewport?: number;
+  readonly maxCardBorderRadiusPx?: number;
 }
 
 export type InvariantId =
@@ -111,6 +115,7 @@ export type InvariantId =
   | "aesthetics-type-hierarchy"
   | "aesthetics-prose-measure"
   | "aesthetics-grid-balance"
+  | "aesthetics-no-ai-slop"
   | "media-integrity"
   | "a11y-touch-spacing"
   | "a11y-heading-structure"
@@ -145,6 +150,7 @@ export type ViolationCode =
   | "FLAT_TYPE_HIERARCHY"
   | "EXCESSIVE_PROSE_MEASURE"
   | "UNBALANCED_GRID_ROW"
+  | "AI_SLOP_PATTERN"
   | "BROKEN_MEDIA"
   | "TOUCH_TARGET_CROWDING"
   | "HEADING_HIERARCHY_BROKEN"
@@ -177,6 +183,7 @@ export const INVARIANT_TO_VIOLATIONS = {
   "aesthetics-type-hierarchy": ["FLAT_TYPE_HIERARCHY"],
   "aesthetics-prose-measure": ["EXCESSIVE_PROSE_MEASURE"],
   "aesthetics-grid-balance": ["UNBALANCED_GRID_ROW"],
+  "aesthetics-no-ai-slop": ["AI_SLOP_PATTERN"],
   "media-integrity": ["BROKEN_MEDIA"],
   "a11y-touch-spacing": ["TOUCH_TARGET_CROWDING"],
   "a11y-heading-structure": ["HEADING_HIERARCHY_BROKEN"],
@@ -212,6 +219,7 @@ export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>
   FLAT_TYPE_HIERARCHY: "aesthetics-type-hierarchy",
   EXCESSIVE_PROSE_MEASURE: "aesthetics-prose-measure",
   UNBALANCED_GRID_ROW: "aesthetics-grid-balance",
+  AI_SLOP_PATTERN: "aesthetics-no-ai-slop",
   BROKEN_MEDIA: "media-integrity",
   TOUCH_TARGET_CROWDING: "a11y-touch-spacing",
   HEADING_HIERARCHY_BROKEN: "a11y-heading-structure",

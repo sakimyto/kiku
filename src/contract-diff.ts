@@ -284,6 +284,10 @@ export function diffContracts(
     "maxPrimaryCtaPerViewport",
     "minHeadingBodyRatio",
     "maxProseLineWidthCh",
+    "disallowSplitColorHeading",
+    "disallowCenteredHero",
+    "maxBadgesPerViewport",
+    "maxCardBorderRadiusPx",
   ] as const;
   for (const key of aestheticsKeys) {
     const bv = before.aesthetics[key];

@@ -9,7 +9,7 @@ const engines: BrowserEngine[] = ["chromium", "firefox", "webkit"];
 const starterDir = join(import.meta.dir, "../design-system/starter");
 const markup = '<!doctype html><html lang="en"><title>Cross-engine fixture</title><main id="card">Card</main></html>';
 const noFocusRingMarkup = '<!doctype html><html lang="en"><head><title>No ring</title><style>button{min-width:48px;min-height:48px;background:#111;color:#fff;border:1px solid #111}button:focus,button:focus-visible{outline:none !important;box-shadow:none !important}</style></head><body><main><button type="button">Save</button></main></body></html>';
-const inputTriggerBrokenModalMarkup = '<!doctype html><html lang="en"><head><title>Input modal</title><style>input{min-width:120px;min-height:48px;border:1px solid #111}input:focus,input:focus-visible{outline:2px solid #005fcc;outline-offset:2px}#dlg{display:none;position:fixed;inset:20px;background:#fff;color:#111;border:1px solid #111}#dlg.open{display:block}</style></head><body><main><input type="text" readonly value="Open" aria-label="Open picker" aria-haspopup="dialog" aria-controls="dlg" onclick="document.getElementById(\'dlg\').classList.add(\'open\')"><div id="dlg" role="dialog" aria-modal="true"><p>Broken modal</p><button type="button">OK</button></div></main></body></html>';
+const inputTriggerBrokenModalMarkup = '<!doctype html><html lang="en"><head><title>Input modal</title><style>input{min-width:120px;min-height:48px;border:1px solid #111}input:focus,input:focus-visible{outline:2px solid #005fcc;outline-offset:2px}#dlg{display:none;position:fixed;inset:20px;background:#fff;color:#111;border:1px solid #111}#dlg.open{display:block}</style></head><body><main><input id="picker" type="text" readonly value="Open" aria-label="Open picker" aria-haspopup="dialog" aria-controls="dlg" onclick="document.getElementById(\'dlg\').classList.add(\'open\')"><div id="dlg" role="dialog" aria-modal="true"><p>Broken modal</p><button type="button">OK</button></div></main></body></html>';
 const parityFixture = {
   html: markup,
   baselineCss: "#card { color: red }",
@@ -19,6 +19,7 @@ const parityFixture = {
 };
 
 for (const browser of engines) {
+  const runsViewportsSequentially = browser === "webkit" && process.platform === "darwin";
   test(`Oracle verification and CSS parity use ${browser} when installed`, async () => {
     const engine = new KikuOracleEngine({ browser });
     const server = Bun.serve({
@@ -75,7 +76,8 @@ for (const browser of engines) {
         browser,
         contract,
         viewports: ["375x812", "1280x800"],
-        timeoutBudgetMs: 15_000,
+        // macOS WebKit serializes viewport probes to preserve keyboard focus.
+        timeoutBudgetMs: runsViewportsSequentially ? 30_000 : 15_000,
       });
       expect(starter.partial, JSON.stringify({
         browser, durationMs: starter.durationMs, reasons: starter.partialReasons, summary: starter.summary,
@@ -102,8 +104,77 @@ for (const browser of engines) {
       await engine.close();
       await server.stop(true);
     }
-  }, 45_000);
+  }, runsViewportsSequentially ? 60_000 : 45_000);
 }
+
+test("macOS WebKit recovers an overlay click when only mousedown was delivered", async () => {
+  if (process.platform !== "darwin" || !existsSync(playwright.webkit.executablePath())) return;
+  const engine = new KikuOracleEngine({ browser: "webkit" });
+  const deliveredClickDetail = 17;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: req => {
+      const phase = new URL(req.url).pathname;
+      const html = phase === "/opens-on-press" ? inputTriggerBrokenModalMarkup.replace("onclick=", "onmousedown=") :
+        inputTriggerBrokenModalMarkup.replace('onclick="', `onclick="if (event.detail !== ${deliveredClickDetail}) return; `);
+      return new Response(html, { headers: { "Content-Type": "text/html" } });
+    },
+  });
+  const attempts = new Map<string, number>();
+  try {
+    const browser = await engine.ensureBrowser<playwright.Browser>();
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async options => {
+      const context = await newContext(options);
+      context.on("page", page => {
+        const locate = page.locator.bind(page);
+        page.locator = (selector, options) => {
+          const locator = locate(selector, options);
+          const first = locator.first.bind(locator);
+          locator.first = () => {
+            const target = first();
+            const click = target.click.bind(target);
+            target.click = async options => {
+              if (await target.getAttribute("id") !== "picker") return click(options);
+              const phase = new URL(page.url()).pathname;
+              const count = (attempts.get(phase) ?? 0) + 1;
+              attempts.set(phase, count);
+              if (count === 1 || phase === "/never-arrives") {
+                return target.dispatchEvent("mousedown", { bubbles: true, button: 0 });
+              }
+              // Deliver the retry explicitly here. The smoke test above exercises the native input path.
+              return target.dispatchEvent("click", { bubbles: true, composed: true, button: 0, detail: deliveredClickDetail });
+            };
+            return target;
+          };
+          return locator;
+        };
+      });
+      return context;
+    };
+    const verify = (path: string) => engine.verify({ url: new URL(path, server.url).href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+    const recovered = await verify("/recovers");
+    const recoveryDetails = JSON.stringify({
+      reasons: recovered.partialReasons, attempts: attempts.get("/recovers"),
+      widgets: recovered.summary.widgetsDiscovered, states: recovered.summary.statesExplored,
+      violations: recovered.violations.map(v => v.code),
+    });
+    expect(recovered.partial, recoveryDetails).toBe(false);
+    expect(attempts.get("/recovers"), recoveryDetails).toBeGreaterThanOrEqual(2);
+    expect(recovered.violations.map(v => v.code), recoveryDetails).toContain("ESCAPE_NOT_CLOSED");
+    const unresolved = await verify("/never-arrives");
+    expect(unresolved.partialReasons).toContain("trigger-click-failed");
+    expect(unresolved.violations.map(v => v.code)).not.toContain("ESCAPE_NOT_CLOSED");
+    expect(attempts.get("/never-arrives")).toBe(2);
+    const openedOnPress = await verify("/opens-on-press");
+    expect(openedOnPress.partial).toBe(false);
+    expect(openedOnPress.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
+  } finally {
+    await engine.close();
+    server.stop(true);
+  }
+}, 20_000);
 
 test("verify and compile --compare-css reject unknown browser names", () => {
   const cli = join(import.meta.dir, "../src/cli.ts");

@@ -228,7 +228,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function isComposedVisible(node) {
+  function hasUnresolvedCompositing(style) {
+    return style.mixBlendMode !== "normal" || style.filter !== "none" ||
+      (style.maskImage && style.maskImage !== "none") ||
+      (style.maskBorderSource && style.maskBorderSource !== "none") ||
+      (style.webkitMaskBoxImageSource && style.webkitMaskBoxImageSource !== "none");
+  }
+
+  function hasBackdropFilter(style) {
+    return (style.backdropFilter && style.backdropFilter !== "none") ||
+      (style.webkitBackdropFilter && style.webkitBackdropFilter !== "none");
+  }
+
+  function isComposedVisible(node, requireKnownPaint = false) {
     let cur = node;
     let hops = 0;
     while (cur && cur.nodeType === 1 && hops++ < 64) {
@@ -239,7 +251,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         cs.visibility === "hidden" ||
         cs.visibility === "collapse" ||
         cs.contentVisibility === "hidden" ||
-        parseFloat(cs.opacity) === 0
+        parseFloat(cs.opacity) === 0 ||
+        (requireKnownPaint && hasUnresolvedCompositing(cs))
       ) {
         return false;
       }
@@ -482,22 +495,42 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
-  function effectiveBackground(el) {
+  function effectiveBackground(el, ignoreTextClipped = false, area = null) {
     const layers = [];
+    let opaqueSource = null;
+    const root = document.documentElement;
+    const rootStyle = area && getComputedStyle(root);
+    const canvasSource = rootStyle && rootStyle.backgroundImage === "none" &&
+      parseRgba(rootStyle.backgroundColor)?.a === 0 && document.body ? document.body : root;
     let cur = el;
     let hops = 0;
     while (cur && cur.nodeType === 1 && hops++ < 64) {
       const st = getComputedStyle(cur);
-      if (
-        (st.backgroundImage && st.backgroundImage !== "none") ||
-        (st.backdropFilter && st.backdropFilter !== "none")
-      ) {
+      const paint = ignoreTextClipped ? backgroundLayerInfo(st) : null;
+      const coverage = clip => !area || cur === canvasSource ? "full" : backgroundBoxCoverage(cur, st, clip, area);
+      if (area && st.boxShadow.includes("inset")) {
+        const insets = insetBackdropColors(cur, st, area);
+        if (!insets) return { complex: true, color: null };
+        layers.push(...insets);
+        if (insets.at(-1)?.a >= 0.999) break;
+      }
+      const hasImage = paint ? paint.imageClips.some(clip => coverage(clip) !== "none") :
+        st.backgroundImage && st.backgroundImage !== "none";
+      if (hasImage || hasBackdropFilter(st)) {
         return { complex: true, color: null };
       }
-      const bg = parseRgba(st.backgroundColor);
+      const bg = paint?.colorClip === "text" ? null : parseRgba(st.backgroundColor);
+      if (area && cur !== canvasSource && hasPaintedBorder(st) &&
+          coverage("border-box") !== "none" && coverage("padding-box") !== "full") {
+        return { complex: true, color: null };
+      }
       if (bg && bg.a > 0) {
-        layers.push(bg);
-        if (bg.a >= 0.999) break;
+        const covered = coverage(paint?.colorClip || "border-box");
+        if (covered === "partial") return { complex: true, color: null };
+        if (covered === "full") {
+          layers.push(bg);
+          if (bg.a >= 0.999) { opaqueSource = cur; break; }
+        }
       }
       let next = cur.assignedSlot || cur.parentElement;
       if (!next && typeof cur.getRootNode === "function") {
@@ -510,16 +543,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (let i = layers.length - 1; i >= 0; i--) {
       acc = composite(layers[i], acc);
     }
-    return { complex: false, color: acc };
+    return { complex: false, color: acc, opaqueSource };
+  }
+
+  function directTextNodes(el) {
+    return Array.from(el.childNodes).filter(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
   }
 
   function getDirectTextRects(el) {
-    const textNodes = [];
-    for (const node of el.childNodes) {
-      if (node.nodeType === 3 && node.textContent && node.textContent.trim().length > 0) {
-        textNodes.push(node);
-      }
-    }
+    const textNodes = directTextNodes(el);
     if (textNodes.length === 0) return [];
     const rects = [];
     const st = getComputedStyle(el);
@@ -555,7 +587,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         (ast.transform && ast.transform !== "none") ||
         (ast.filter && ast.filter !== "none") ||
         (ast.perspective && ast.perspective !== "none") ||
-        (ast.backdropFilter && ast.backdropFilter !== "none") ||
+        hasBackdropFilter(ast) ||
         (ast.contain && /\\b(?:paint|layout|strict|content)\\b/.test(ast.contain));
       const isAbsCB = ast.position !== "static" || isFixedCB;
       if ((!inFixed && (!inAbs || isAbsCB)) || (inFixed && isFixedCB)) {
@@ -707,11 +739,85 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return hit;
   }
 
+  function hasTextPaintEffects(st) {
+    return Boolean(st.textShadow && st.textShadow !== "none") || parseFloat(st.webkitTextStrokeWidth || "0") > 0;
+  }
+
+  function textDecorationBands(st) {
+    if (st.display === "contents" || st.textDecorationLine === "none" ||
+        parseRgba(st.textDecorationColor)?.a === 0) return [];
+    const fontSize = parseFloat(st.fontSize);
+    const length = value => parseFloat(value) * (value.endsWith("%") ? fontSize / 100 : 1);
+    const thickness = length(st.textDecorationThickness);
+    const offset = st.textUnderlineOffset === "auto" ? 0 : length(st.textUnderlineOffset);
+    const spread = st.textDecorationStyle === "double" || st.textDecorationStyle === "wavy" ? 3 : 1;
+    if (!(thickness > 0)) return [];
+    return st.textDecorationLine.split(/\\s+/)
+      .filter(line => ["underline", "overline", "line-through"].includes(line))
+      .map(line => ({ line, thickness, offset, fontSize, spread }));
+  }
+
+  function receivesAncestorDecoration(st) {
+    return !["absolute", "fixed"].includes(st.position) && st.cssFloat === "none" &&
+      !["inline-block", "inline-flex", "inline-grid", "inline-table"].includes(st.display);
+  }
+
+  function appliedTextDecorations(el, cache, st) {
+    if (cache.has(el)) return cache.get(el);
+    st ||= getComputedStyle(el);
+    const parent = composedParentOf(el);
+    const inherited = parent && receivesAncestorDecoration(st) ? appliedTextDecorations(parent, cache) : [];
+    const own = textDecorationBands(st);
+    const decorations = own.length && inherited.length ? [...own, ...inherited] : own.length ? own : inherited;
+    cache.set(el, decorations);
+    return decorations;
+  }
+
+  function substantialTextDecoration(band, fontSize) {
+    return band.thickness * band.spread >= fontSize / 2;
+  }
+
+  function textDecorationBounds(band, box, horizontal, scale, runFontSize) {
+    // Text decorations follow the advance. Their block-axis placement depends on native font metrics.
+    const { line, thickness, offset, fontSize, spread } = band;
+    const height = thickness * spread * scale;
+    const em = Math.max(runFontSize, fontSize) * scale;
+    if (!horizontal) {
+      const reach = height + em + (line === "underline" ? Math.abs(offset * scale) : 0);
+      return { ...box, left: box.left - (reach || Infinity), right: box.right + (reach || Infinity) };
+    }
+    let top;
+    let bottom;
+    if (line === "underline") {
+      const origin = box.bottom + offset * scale;
+      top = Number.isFinite(origin) ? origin - em / 2 : -Infinity;
+      bottom = Number.isFinite(origin) ? origin + height + em / 2 : Infinity;
+    } else if (line === "overline") {
+      top = box.top - height - em / 4;
+      bottom = box.top + em / 4;
+    } else {
+      const middle = (box.top + box.bottom) / 2;
+      const half = height / 2 + em / 4;
+      top = middle - half;
+      bottom = middle + half;
+    }
+    return { left: box.left, right: box.right, top, bottom };
+  }
+
+  function visibleTextStrokeWidth(st) {
+    const width = parseFloat(st.webkitTextStrokeWidth || "0");
+    const color = parseRgba(st.webkitTextStrokeColor || st.color);
+    return width > 0 && (!color || color.a > 0) ? width : 0;
+  }
+
+  function visibleTextShadows(st) {
+    return parseBoxShadowLayers(st.textShadow, st.color)?.filter(layer => layer.color.a > 0) ?? null;
+  }
+
   function hasComplexTextEffect(el, st) {
-    if (st.textShadow && st.textShadow !== "none") return true;
+    if (hasTextPaintEffects(st)) return true;
     const bgClip = (st.backgroundClip || st.webkitBackgroundClip || "").toLowerCase();
     if (bgClip.includes("text")) return true;
-    if (parseFloat(st.webkitTextStrokeWidth || "0") > 0) return true;
     let cur = el;
     let hops = 0;
     while (cur && cur.nodeType === 1 && hops++ < 64) {
@@ -724,31 +830,44 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function clipRectToVisibleViewport(el, r) {
+  function clipRectToVisibleViewport(el, r, { includeSelf = false, pageHeight = window.innerHeight, clipPaddingBox = false, minimumSize = 4 } = {}) {
     let left = Math.max(0, r.left);
     let top = Math.max(0, r.top);
     let right = Math.min(window.innerWidth, r.right);
-    let bottom = Math.min(window.innerHeight, r.bottom);
-    let cur = composedParentOf(el);
+    let bottom = Math.min(pageHeight, r.bottom);
+    let cur = includeSelf ? el : composedParentOf(el);
     let hops = 0;
     while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && hops++ < 64) {
       const cst = getComputedStyle(cur);
-      if (cst.overflowX !== "visible" || cst.overflowY !== "visible") {
+      const paintContained = clipPaddingBox && /\\b(?:paint|strict|content)\\b/.test(cst.contain);
+      const clipsX = paintContained || cst.overflowX !== "visible";
+      const clipsY = paintContained || cst.overflowY !== "visible";
+      if ((includeSelf || clipPaddingBox) && (cst.display === "contents" || cst.display === "inline")) {
+        cur = composedParentOf(cur);
+        continue;
+      }
+      if (clipsX || clipsY) {
         const cr = cur.getBoundingClientRect();
-        if (cst.overflowX !== "visible") {
-          left = Math.max(left, cr.left);
-          right = Math.min(right, cr.right);
+        const scaleX = clipPaddingBox && cur.offsetWidth ? cr.width / cur.offsetWidth : 1;
+        const scaleY = clipPaddingBox && cur.offsetHeight ? cr.height / cur.offsetHeight : 1;
+        const clipLeft = clipPaddingBox ? cr.left + cur.clientLeft * scaleX : cr.left;
+        const clipTop = clipPaddingBox ? cr.top + cur.clientTop * scaleY : cr.top;
+        const clipRight = clipPaddingBox ? clipLeft + cur.clientWidth * scaleX : cr.right;
+        const clipBottom = clipPaddingBox ? clipTop + cur.clientHeight * scaleY : cr.bottom;
+        if (clipsX) {
+          left = Math.max(left, clipLeft);
+          right = Math.min(right, clipRight);
         }
-        if (cst.overflowY !== "visible") {
-          top = Math.max(top, cr.top);
-          bottom = Math.min(bottom, cr.bottom);
+        if (clipsY) {
+          top = Math.max(top, clipTop);
+          bottom = Math.min(bottom, clipBottom);
         }
       }
       cur = composedParentOf(cur);
     }
     const width = right - left;
     const height = bottom - top;
-    if (width < 4 || height < 4) return null;
+    if (width < minimumSize || height < minimumSize) return null;
     return { x: left, y: top, width, height };
   }
 
@@ -765,6 +884,2018 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!ok) return false;
     }
     return true;
+  }
+
+
+  function backgroundCoverClip(style) {
+    const { colorClip, imageClips } = backgroundLayerInfo(style);
+    const opaqueClip = parseRgba(style.backgroundColor)?.a >= 0.999 ? colorClip : null;
+    return backgroundBoxes.find(box => box === opaqueClip || imageClips.includes(box));
+  }
+
+  function hasGeneratedBox(pseudo) {
+    return Boolean(pseudo.content && !["none", "normal"].includes(pseudo.content) &&
+      !["none", "contents"].includes(pseudo.display));
+  }
+
+  function hasGeneratedImage(pseudo) {
+    const content = pseudo.content.replace(/"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'/g, "");
+    return /(?:^|\\s)(?:-(?:moz|webkit)-)?(?:url|image|image-set|cross-fade|element|paint|(?:repeating-)?(?:linear|radial|conic)-gradient)\\(/i.test(content);
+  }
+
+  function hasGeneratedTextEffects(pseudo, source) {
+    if (!source || !hasTextPaintEffects(pseudo)) return false;
+    const shadows = visibleTextShadows(pseudo);
+    return visibleTextStrokeWidth(pseudo) > 0 || !shadows || shadows.length > 0;
+  }
+
+  function clippedGeneratedTextBounds(pseudo, box) {
+    // Ink such as strokes and text shadows can extend beyond the pseudo-element's hit box.
+    const clips = value => value === "hidden" || value === "clip";
+    return box && clips(pseudo.overflowX) && clips(pseudo.overflowY) ? box.rect : null;
+  }
+
+  function generatedTextSource(pseudo) {
+    const content = pseudo.content.trim();
+    if (!/^(?:["']|counters?\\(|(?:open|close)-quote\\b)/i.test(content)) return null;
+    // CSSOM supplies a CSS string, not JSON. Do not read the speech alternative after the slash as paint.
+    const literal = content.match(/^"((?:\\\\.|[^"\\\\])*)"(?:\\s*\\/.*)?$|^'((?:\\\\.|[^'\\\\])*)'(?:\\s*\\/.*)?$/);
+    if (!literal) return { text: null };
+    const text = (literal[1] ?? literal[2]).replace(/\\\\(?:([a-f\\d]{1,6})\\s?|(.)?)/gi, (_, hex, escaped) => {
+      if (!hex) return escaped ?? "";
+      const code = parseInt(hex, 16);
+      return String.fromCodePoint(code && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? code : 0xfffd);
+    });
+    return text.trim() ? { text } : null;
+  }
+
+  function hasCssTransform(style) {
+    return [style.transform, style.translate, style.rotate, style.scale].some(value => value && value !== "none");
+  }
+
+  function textMayLeaveFlow(pseudo) {
+    const moves = value => value !== "auto" && parseFloat(value) !== 0;
+    return hasCssTransform(pseudo) || ["absolute", "fixed", "sticky"].includes(pseudo.position) ||
+      (pseudo.position === "relative" && [pseudo.top, pseudo.right, pseudo.bottom, pseudo.left].some(moves)) ||
+      [pseudo.marginTop, pseudo.marginRight, pseudo.marginBottom, pseudo.marginLeft].some(value => parseFloat(value) < 0);
+  }
+
+  function clippedFlowTextColumn(el, style, pseudo) {
+    // In an independent block flow, the horizontal position of a clipped block can be known
+    // even if preceding content makes its vertical position unknown.
+    if (style.display !== "flow-root" || style.writingMode !== "horizontal-tb" || style.direction !== "ltr" ||
+        pseudo.display !== "block" || pseudo.cssFloat !== "none" ||
+        !["relative", "static"].includes(pseudo.position) || !el.offsetWidth || hasCssTransform(pseudo) ||
+        pseudo.overflowX !== "hidden") return null;
+    for (let cur = el; cur; cur = composedParentOf(cur)) {
+      if (hasCssTransform(cur === el ? style : getComputedStyle(cur))) return null;
+    }
+    const px = value => value.endsWith("px") ? parseFloat(value) : NaN;
+    let offset = 0;
+    if (pseudo.position === "relative") {
+      offset = pseudo.left !== "auto" ? px(pseudo.left) : pseudo.right !== "auto" ? -px(pseudo.right) : 0;
+    }
+    const [, rightInset, , leftInset] = backgroundInsets(pseudo, "content-box");
+    const width = px(pseudo.width) + (pseudo.boxSizing === "border-box" ? 0 : rightInset + leftInset);
+    const start = el.clientLeft - el.scrollLeft + px(style.paddingLeft) + px(pseudo.marginLeft) + offset;
+    if (!Number.isFinite(start) || !Number.isFinite(width)) return null;
+    const rect = el.getBoundingClientRect();
+    const scale = rect.width / el.offsetWidth;
+    const left = rect.left + start * scale;
+    return { left, right: left + width * scale, top: -Infinity, bottom: Infinity };
+  }
+
+  let generatedTextMetrics = null;
+  function generatedTextPaintLayers(el, style, pseudo, box, source) {
+    if (!source) return [];
+    const clipped = clippedGeneratedTextBounds(pseudo, box) || (!box && clippedFlowTextColumn(el, style, pseudo)) || null;
+    const uncertain = [{ color: null, bounds: clipped }];
+    if (hasGeneratedTextEffects(pseudo, source)) return uncertain;
+    const fontSize = parseFloat(pseudo.fontSize);
+    const ink = parseRgba(pseudo.webkitTextFillColor || pseudo.color)?.a !== 0 ||
+      Boolean(textClippedBackgroundPaint(pseudo)) ||
+      (!["absolute", "fixed"].includes(pseudo.position) && Boolean(textClippedBackgroundFor(el, style)));
+    const decorations = textDecorationBands(pseudo).filter(band => substantialTextDecoration(band, fontSize));
+    if (!ink && !decorations.length) return [];
+    // Keep displaced ink as uncertain, without treating ordinary stationary labels as full-box overlays.
+    if (!box && !decorations.length && !textMayLeaveFlow(pseudo)) return [];
+    const text = source.text;
+    if (!box || !text || pseudo.writingMode !== "horizontal-tb" || pseudo.direction !== "ltr" ||
+        pseudo.textTransform !== "none" || parseFloat(pseudo.textIndent) !== 0 || pseudo.textAlignLast !== "auto" ||
+        (pseudo.fontVariantCaps && pseudo.fontVariantCaps !== "normal") ||
+        (pseudo.fontStretch && !["normal", "100%"].includes(pseudo.fontStretch)) ||
+        !["normal", "nowrap"].includes(pseudo.whiteSpace) ||
+        !["left", "right", "start", "end", "center", "justify"].includes(pseudo.textAlign) ||
+        ["flex", "grid", "table"].some(layout => pseudo.display.includes(layout))) return uncertain;
+    generatedTextMetrics ||= document.createElement("canvas").getContext("2d");
+    if (!generatedTextMetrics) return uncertain;
+    const ctx = generatedTextMetrics;
+    ctx.font = "10px sans-serif";
+    ctx.font = [pseudo.fontStyle, pseudo.fontWeight, pseudo.fontSize, pseudo.fontFamily].join(" ");
+    ctx.direction = "ltr";
+    if ("letterSpacing" in ctx) ctx.letterSpacing = pseudo.letterSpacing === "normal" ? "0px" : pseudo.letterSpacing;
+    else if (parseFloat(pseudo.letterSpacing)) return uncertain;
+    if ("wordSpacing" in ctx) ctx.wordSpacing = pseudo.wordSpacing === "normal" ? "0px" : pseudo.wordSpacing;
+    else if (parseFloat(pseudo.wordSpacing)) return uncertain;
+    const m = ctx.measureText(text.trim().replace(/\\s+/g, " "));
+    const { rect, scaleX, scaleY } = box;
+    const content = insetRect(rect, backgroundInsets(pseudo, "content-box")
+      .map((inset, index) => inset * (index % 2 ? scaleX : scaleY)));
+    const height = m.fontBoundingBoxAscent + m.fontBoundingBoxDescent;
+    const lineHeight = pseudo.lineHeight === "normal" ? height : parseFloat(pseudo.lineHeight);
+    const advance = m.width * scaleX;
+    if (![height, lineHeight, advance].every(Number.isFinite) ||
+        (advance > content.right - content.left + 1 && pseudo.whiteSpace !== "nowrap" && /\\s/.test(text.trim()))) return uncertain;
+    const start = pseudo.textAlign === "right" || pseudo.textAlign === "end" ? content.right - advance :
+      pseudo.textAlign === "center" ? (content.left + content.right - advance) / 2 : content.left;
+    const baseline = content.top + ((lineHeight - height) / 2 + m.fontBoundingBoxAscent) * scaleY;
+    // Metrics bound possible ink, not individual pixels. Allow font fallback/raster rounding at the edge.
+    const pad = Math.max(1, fontSize / 16);
+    const glyph = {
+      left: start - (m.actualBoundingBoxLeft + pad) * scaleX,
+      right: start + (m.actualBoundingBoxRight + pad) * scaleX,
+      top: baseline - (m.actualBoundingBoxAscent + pad) * scaleY,
+      bottom: baseline + (m.actualBoundingBoxDescent + pad) * scaleY,
+    };
+    const run = {
+      left: start, right: start + advance,
+      top: baseline - m.fontBoundingBoxAscent * scaleY, bottom: baseline + m.fontBoundingBoxDescent * scaleY,
+    };
+    return [
+      ...(ink ? [glyph] : []), ...decorations.map(band => textDecorationBounds(band, run, true, scaleY, fontSize)),
+    ].flatMap(area => {
+      const bounds = clipped ? {
+        left: Math.max(area.left, clipped.left), right: Math.min(area.right, clipped.right),
+        top: Math.max(area.top, clipped.top), bottom: Math.min(area.bottom, clipped.bottom),
+      } : area;
+      return bounds.right > bounds.left && bounds.bottom > bounds.top ? [{ color: null, bounds }] : [];
+    });
+  }
+
+  function pseudoPaintStyle(el, name) {
+    const pseudo = getComputedStyle(el, name);
+    if (!hasGeneratedBox(pseudo) || pseudo.visibility !== "visible" || Number(pseudo.opacity) <= 0) return null;
+    return pseudo;
+  }
+
+  function pseudoPaintBox(el, style, pseudo, name) {
+    if (!(el instanceof HTMLElement) || ["inline", "contents"].includes(style.display) ||
+        !el.offsetWidth || !el.offsetHeight) return null;
+    if (hasCssTransform(pseudo)) return null;
+    for (let cur = el; cur; cur = composedParentOf(cur)) {
+      if (hasCssTransform(cur === el ? style : getComputedStyle(cur))) return null;
+    }
+    const px = value => value.endsWith("px") ? parseFloat(value) : NaN;
+    const [width, height, marginTop, marginLeft] = [pseudo.width, pseudo.height, pseudo.marginTop, pseudo.marginLeft].map(px);
+    let top;
+    let left;
+    if (pseudo.position === "absolute" && style.position !== "static") {
+      top = px(pseudo.top);
+      left = px(pseudo.left);
+    } else if (["relative", "static"].includes(pseudo.position)) {
+      // Only a lone block in ordinary flow has a position independent of other content.
+      if (!["block", "flow-root"].includes(style.display) || pseudo.display !== "block" ||
+          style.writingMode !== "horizontal-tb" || style.direction !== "ltr" || pseudo.cssFloat !== "none" || pseudo.clear !== "none" ||
+          Array.from(el.childNodes).some(node => node.nodeType === Node.ELEMENT_NODE ||
+            (node.nodeType === Node.TEXT_NODE && node.nodeValue.trim())) ||
+          hasGeneratedBox(getComputedStyle(el, name === "::before" ? "::after" : "::before"))) return null;
+      const padTop = px(style.paddingTop);
+      if (marginTop && el.clientTop + padTop <= 0) return null;
+      const offset = (start, end) => start === "auto" ? (end === "auto" ? 0 : -px(end)) : px(start);
+      top = padTop + (pseudo.position === "relative" ? offset(pseudo.top, pseudo.bottom) : 0);
+      left = px(style.paddingLeft) + (pseudo.position === "relative" ? offset(pseudo.left, pseudo.right) : 0);
+    } else return null;
+    if (![top, left, width, height, marginTop, marginLeft].every(Number.isFinite)) return null;
+    const [pt, pr, pb, pl] = pseudo.boxSizing === "border-box" ? [0, 0, 0, 0] : backgroundInsets(pseudo, "content-box");
+    const bounds = el.getBoundingClientRect();
+    const scaleX = bounds.width / el.offsetWidth;
+    const scaleY = bounds.height / el.offsetHeight;
+    const l = bounds.left + (el.clientLeft - el.scrollLeft + left + marginLeft) * scaleX;
+    const t = bounds.top + (el.clientTop - el.scrollTop + top + marginTop) * scaleY;
+    const w = (width + pl + pr) * scaleX;
+    const h = (height + pt + pb) * scaleY;
+    return { rect: { left: l, top: t, right: l + w, bottom: t + h, width: w, height: h }, scaleX, scaleY };
+  }
+
+  function pseudoMayCoverPoint(el, style, name, x, y) {
+    return pseudoCoverOpacity(el, style, name, x, y) >= 0.999;
+  }
+
+  function pseudoCoverOpacity(el, style, name, x, y) {
+    return pseudoCoverSampler(el, style, name)?.(x, y)?.alpha ?? 0;
+  }
+
+  function pseudoCoverSampler(el, style, name) {
+    const pseudo = pseudoPaintStyle(el, name);
+    if (!pseudo) return null;
+    const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
+    const unresolvedClips = hasBackdropFilter(pseudo) ? ["border-box"] : imageClips;
+    const generatedImage = hasGeneratedImage(pseudo);
+    const textSource = generatedTextSource(pseudo);
+    const fill = backgroundBoxes.includes(colorClip) && parseRgba(pseudo.backgroundColor);
+    const border = hasPaintedBorder(pseudo);
+    const shadows = parseBoxShadowLayers(pseudo.boxShadow, pseudo.color)?.filter(layer => layer.color.a > 0);
+    const insets = shadows?.filter(layer => layer.inset);
+    const outsets = shadows?.filter(layer => !layer.inset);
+    const hasInset = !insets || insets.length > 0;
+    const outline = outlinePaintLayer(pseudo);
+    if (!border && !hasInset && !outsets?.length && !outline && !generatedImage && !textSource &&
+        !unresolvedClips.length && !(fill?.a > 0)) return null;
+    const box = pseudoPaintBox(el, style, pseudo, name);
+    const textPaint = generatedTextPaintLayers(el, style, pseudo, box, textSource);
+    const outsetPaint = !outsets ? [{ color: null, bounds: null }] :
+      outsets.length ? pseudoShadowBackdropLayers(pseudo, box, outsets) : [];
+    const opacity = Number(pseudo.opacity);
+    const knownPaint = box && !hasUnresolvedCompositing(pseudo) && pseudo.clipPath === "none" && pseudo.clip === "auto";
+    return (x, y) => {
+      const contains = clip => {
+        if (!box) return true;
+        const { rect, scaleX, scaleY } = box;
+        const clipInsets = backgroundInsets(pseudo, clip).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+        return pointInBackgroundClip(rect, pseudo, clipInsets, scaleX, scaleY, x, y);
+      };
+      const borderMayCover = border && (!box || (contains("border-box") && !contains("padding-box")));
+      const insetMayCover = hasInset && contains("padding-box") && (!box || !insets ||
+        insetGeometryMayCoverPoint(insetShadowsForBox(pseudo, box.rect, box.scaleX, box.scaleY, insets), x, y));
+      const bounds = outline && box && outsetLayerBounds(outline, box.rect, box.scaleX, box.scaleY);
+      const outlineMayCover = outline && (!box || (bounds &&
+        x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom &&
+        (!outline.knockout || !contains("border-box"))));
+      const imageMayCover = generatedImage && (!box ||
+        (x >= box.rect.left && x < box.rect.right && y >= box.rect.top && y < box.rect.bottom));
+      const textMayCover = textPaint.some(({ bounds }) =>
+        !bounds || (x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom));
+      if (borderMayCover || insetMayCover || outlineMayCover || imageMayCover || textMayCover || unresolvedClips.some(contains)) {
+        return { color: null, alpha: opacity };
+      }
+      if (fill?.a > 0 && contains(colorClip)) return { color: knownPaint ? fill : null, alpha: fill.a * opacity };
+      if (!outsetPaint.length) return null;
+      const point = { left: x - 0.01, top: y - 0.01, right: x + 0.01, bottom: y + 0.01 };
+      const coveringShadows = outsetPaint.filter(layer => intersectsPseudoBackdrop(layer, point));
+      if (coveringShadows.length) {
+        const color = knownPaint && coveringShadows.length === 1 ? coveringShadows[0].color : null;
+        return { color, alpha: (color?.a ?? 1) * opacity };
+      }
+      return null;
+    };
+  }
+
+  function paintMayCoverSample(hit, owner, x, y) {
+    let covered = false;
+    for (let current = hit; current; current = composedParentOf(current)) {
+      const style = getComputedStyle(current);
+      if (pseudoMayCoverPoint(current, style, "::before", x, y) || pseudoMayCoverPoint(current, style, "::after", x, y)) {
+        covered = true;
+      }
+      if (current === owner) return covered;
+      if (nonBackgroundPaintMayCoverPoint(current, style, x, y) && effectiveComposedOpacity(current) > 0) return true;
+      const coverClip = backgroundCoverClip(style) || (isIntrinsicPainter(current) ? "border-box" : null);
+      if (style.visibility === "visible" && coverClip && backgroundContainsPoint(current, style, coverClip, x, y)) {
+        covered = true;
+      }
+      if (Number(style.opacity) < 0.999) covered = false;
+    }
+    return covered;
+  }
+
+  let clickThroughCovers = [];
+  let backdropLayers = [];
+  let glyphPaintLayers = [];
+  let pseudoBackdropCache = new WeakMap();
+
+  function pseudoBackdropLayers(el, hostStyle) {
+    const cached = pseudoBackdropCache.get(el);
+    if (cached) return cached;
+    const layers = [];
+    for (const name of ["::before", "::after"]) {
+      const pseudo = pseudoPaintStyle(el, name);
+      if (!pseudo) continue;
+      const firstLayer = layers.length;
+      const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
+      const fill = colorClip !== "text" && parseRgba(pseudo.backgroundColor);
+      const sources = imageClips.map(clip => ({ clip, color: null }));
+      const textSource = generatedTextSource(pseudo);
+      if (hasBackdropFilter(pseudo) || hasGeneratedImage(pseudo)) sources.push({ clip: "border-box", color: null });
+      if (fill?.a > 0) sources.push({ clip: colorClip, color: hasUnresolvedCompositing(pseudo) ? null : fill });
+      const border = hasPaintedBorder(pseudo);
+      const shadows = parseBoxShadowLayers(pseudo.boxShadow, pseudo.color)?.filter(layer => layer.color.a > 0);
+      const outline = outlinePaintLayer(pseudo);
+      if (outline) shadows?.push(outline);
+      if (!sources.length && !border && !textSource && shadows?.length === 0) continue;
+      const style = hostStyle || getComputedStyle(el);
+      const box = pseudoPaintBox(el, style, pseudo, name);
+      layers.push(...generatedTextPaintLayers(el, style, pseudo, box, textSource));
+      for (const { clip, color } of sources) {
+        const bounds = box && insetRect(box.rect,
+          backgroundInsets(pseudo, backgroundBoxes.includes(clip) ? clip : "border-box")
+            .map((inset, index) => inset * (index % 2 ? box.scaleX : box.scaleY)),
+        );
+        if (!bounds || (bounds.right > bounds.left && bounds.bottom > bounds.top)) layers.push({ color, bounds });
+      }
+      if (border) {
+        const colors = ["Top", "Right", "Bottom", "Left"].flatMap(side => {
+          const color = parseRgba(pseudo["border" + side + "Color"]);
+          return parseFloat(pseudo["border" + side + "Width"]) > 0 && color?.a > 0 ? [color] : [];
+        });
+        const borderImage = pseudo.borderImageSource !== "none";
+        const uniformColor = !borderImage && colors.length && colors.every(color => rgbDiff(color, colors[0]) === 0) ? colors[0] : null;
+        let clear = null;
+        if (box && !borderImage && (!pseudo.cornerShape || pseudo.cornerShape.split(" ").every(
+          shape => shape === "round" || shape === "superellipse(1)",
+        ))) {
+          const insets = backgroundInsets(pseudo, "padding-box").map((inset, i) => inset * (i % 2 ? box.scaleX : box.scaleY));
+          const radii = borderBoxRadii(pseudo, box.rect, box.scaleX, box.scaleY);
+          if (radii) clear = {
+            hole: { ...insetRect(box.rect, insets), radii: insetCornerRadii(radii, insets) }, blurX: 0, blurY: 0,
+          };
+        }
+        layers.push({ color: uniformColor, bounds: borderImage ? null : box?.rect, clear });
+      }
+      if (!shadows) layers.push({ color: null, bounds: null });
+      if (shadows?.length) layers.push(...pseudoShadowBackdropLayers(pseudo, box, shadows));
+      for (let i = firstLayer; i < layers.length; i++) layers[i].name = name;
+    }
+    pseudoBackdropCache.set(el, layers);
+    return layers;
+  }
+
+  function pseudoShadowBackdropLayers(style, box, shadows) {
+    if (hasUnresolvedCompositing(style) || !box) return [{ color: null, bounds: null }];
+    const layers = [];
+    const { rect, scaleX, scaleY } = box;
+    const insets = shadows.filter(layer => layer.inset);
+    if (insets.length) {
+      const geometry = insetShadowsForBox(style, rect, scaleX, scaleY, insets);
+      if (geometry) {
+        for (const layer of geometry.shadows) layers.push({ color: layer.color, bounds: geometry.paddingBox, clear: layer });
+      } else layers.push({ color: null, bounds: rect });
+    }
+    const outsets = shadows.filter(layer => !layer.inset);
+    if (outsets.length) {
+      const radii = borderBoxRadii(style, rect, scaleX, scaleY);
+      const round = !style.cornerShape || style.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)");
+      if (!radii || !round) layers.push({ color: null, bounds: null });
+      else {
+        const clear = { hole: { ...rect, radii }, blurX: 0, blurY: 0 };
+        for (const layer of outsets) {
+          const shadow = shadowPaintShape(layer, rect, radii, scaleX, scaleY);
+          if (shadow) layers.push({ color: layer.color, bounds: shadow.blurBounds || shadow.sampleBox,
+            clear: layer.knockout === false ? null : clear });
+        }
+      }
+    }
+    return layers;
+  }
+
+  function hasPaintedBorder(st) {
+    return ["Top", "Right", "Bottom", "Left"].some(side =>
+      parseFloat(st["border" + side + "Width"]) > 0 &&
+      (st.borderImageSource !== "none" || parseRgba(st["border" + side + "Color"])?.a > 0),
+    );
+  }
+
+  function outlinePaintLayer(st) {
+    if (["none", "hidden"].includes(st.outlineStyle)) return null;
+    const width = parseFloat(st.outlineWidth);
+    const offset = parseFloat(st.outlineOffset);
+    const color = parseRgba(st.outlineColor);
+    return width > 0 && Number.isFinite(offset) && color?.a > 0 ?
+      { inset: false, offsetX: 0, offsetY: 0, spread: width + offset, blur: 0, color, knockout: offset >= 0 } : null;
+  }
+
+  function isIntrinsicPainter(el) {
+    return el.matches("img, svg, canvas, video, iframe, object, embed");
+  }
+
+  function directTextFragments(nodes) {
+    const range = document.createRange();
+    return nodes.flatMap(node => {
+      range.selectNodeContents(node);
+      return Array.from(range.getClientRects());
+    });
+  }
+
+  function directGlyphPaintLayer(el, st) {
+    const nodes = directTextNodes(el);
+    if (!nodes.length) return null;
+    const fill = parseRgba(st.webkitTextFillColor || st.color);
+    const clipped = fill && fill.a < 0.999 ? textClippedBackgroundFor(el, st) : null;
+    if (fill?.a === 0 && !clipped) return null;
+    const color = !clipped ? fill : fill.a === 0 && clipped.color?.a >= 0.999 ? clipped.color : null;
+    const fragments = directTextFragments(nodes);
+    if (!fragments.length) return null;
+    const overhang = (parseFloat(st.fontSize) || 0) / 4;
+    const rect = el.getBoundingClientRect();
+    const horizontal = st.writingMode === "horizontal-tb";
+    const x = horizontal ? overhang * (el.offsetWidth ? Math.max(1, rect.width / el.offsetWidth) : 1) : 0;
+    const y = horizontal ? 0 : overhang * (el.offsetHeight ? Math.max(1, rect.height / el.offsetHeight) : 1);
+    const bounds = fragments.map(box => ({
+      left: box.left - x, top: box.top - y, right: box.right + x, bottom: box.bottom + y,
+    }));
+    const overflow = st.display === "contents" ? [] : fragments.filter(box =>
+      box.left < rect.left - 1 || box.right > rect.right + 1 || box.top < rect.top - 1 || box.bottom > rect.bottom + 1,
+    );
+    return { el, bounds, overflow, color };
+  }
+
+  function directTextEffectAreas(el, st, rect, decorations) {
+    if (!decorations.length && !hasTextPaintEffects(st)) return [];
+    const nodes = directTextNodes(el);
+    if (!nodes.length) return [];
+    const stroke = visibleTextStrokeWidth(st);
+    const shadows = visibleTextShadows(st);
+    if (!shadows) return null;
+    const fontSize = parseFloat(st.fontSize);
+    const bands = decorations.filter(band => substantialTextDecoration(band, fontSize));
+    if (!stroke && !shadows.length && !bands.length) return [];
+    for (let cur = el; cur; cur = composedParentOf(cur)) {
+      if (!keepsCornerOrientation(cur === el ? st : getComputedStyle(cur))) return null;
+    }
+    const scaleX = el.offsetWidth ? Math.max(1, rect.width / el.offsetWidth) : 1;
+    const scaleY = el.offsetHeight ? Math.max(1, rect.height / el.offsetHeight) : 1;
+    if (!Number.isFinite(fontSize)) return null;
+    // Range boxes already include the font's block-axis metrics. Allow overhang along the advance axis.
+    const horizontal = st.writingMode === "horizontal-tb";
+    const inlineX = horizontal ? fontSize * scaleX : 0;
+    const inlineY = horizontal ? 0 : fontSize * scaleY;
+    const strokes = stroke ? [{ spread: 0, offsetX: 0, offsetY: 0, blur: 0 }] : [];
+    const effects = [...strokes, ...shadows].map(layer => ({ ...layer, spread: stroke * 2 + 1 }));
+    return directTextFragments(nodes).flatMap(box => {
+      const inkBox = {
+        left: box.left - inlineX, top: box.top - inlineY,
+        right: box.right + inlineX, bottom: box.bottom + inlineY,
+      };
+      return [
+        ...effects.map(layer => outsetLayerBounds(layer, inkBox, scaleX, scaleY)).filter(Boolean),
+        ...bands.map(band => ({
+          ...textDecorationBounds(band, box, horizontal, horizontal ? scaleY : scaleX, fontSize),
+          underText: band.line !== "line-through",
+        })),
+      ];
+    });
+  }
+
+  function textPaintMayReach(el, bounds, area, kind = "any") {
+    return (bounds ?? [area]).some(box => (kind === "any" || Boolean(box.underText) === (kind === "under-text")) &&
+      rectIntersectionArea(box, area) > 0 && clipRectToVisibleViewport(el, {
+      left: Math.max(area.left, box.left), top: Math.max(area.top, box.top),
+      right: Math.min(area.right, box.right), bottom: Math.min(area.bottom, box.bottom),
+    }, { includeSelf: true, clipPaddingBox: true, minimumSize: 0.001 }));
+  }
+
+  function collectBackdropLayers(elements) {
+    const layers = [];
+    const glyphs = [];
+    const decorationCache = new WeakMap();
+    for (const el of elements) {
+      const st = getComputedStyle(el);
+      if (st.visibility !== "visible" || st.display === "none") continue;
+      const glyphsOnElement = directGlyphPaintLayer(el, st);
+      if (glyphsOnElement && effectiveComposedOpacity(el) > 0) glyphs.push(glyphsOnElement);
+      const outsets = (parseBoxShadowLayers(st.boxShadow, st.color) || []).filter(layer => !layer.inset && layer.color.a > 0);
+      const outline = outlinePaintLayer(st);
+      if (outline) outsets.push(outline);
+      const hasPseudoPaint = pseudoBackdropLayers(el, st).length > 0;
+      const decorations = appliedTextDecorations(el, decorationCache, st);
+      let rect = decorations.length || hasTextPaintEffects(st) ? el.getBoundingClientRect() : null;
+      const textEffectAreas = rect ? directTextEffectAreas(el, st, rect, decorations) : [];
+      const hasTextEffects = !textEffectAreas || textEffectAreas.length > 0;
+      if (!hasPseudoPaint && !hasTextEffects && !outsets.length && !st.boxShadow.includes("inset") && parseRgba(st.backgroundColor)?.a <= 0 && st.backgroundImage === "none" &&
+          !hasPaintedBorder(st) && !hasBackdropFilter(st) && !isIntrinsicPainter(el)) continue;
+      rect ||= el.getBoundingClientRect();
+      const hasVisibleBox = rect.width > 0 && rect.height > 0 && (outsets.length || (rect.right > 0 && rect.left < window.innerWidth));
+      if ((hasPseudoPaint || hasVisibleBox || hasTextEffects) && effectiveComposedOpacity(el) > 0) {
+        layers.push({ el, rect, outsets, hasPseudoPaint, textEffectAreas });
+      }
+    }
+    return { layers, glyphs };
+  }
+
+  function collectClickThroughCovers(elements) {
+    const covers = [];
+    for (const el of elements) {
+      const st = getComputedStyle(el);
+      if (st.pointerEvents !== "none" || st.visibility !== "visible") continue;
+      const opacity = effectiveComposedOpacity(el);
+      if (opacity <= 0) continue;
+      const clip = opacity >= 0.999 ? backgroundCoverClip(st) || (isIntrinsicPainter(el) ? "border-box" : null) : null;
+      const otherPaint = hasPaintedBorder(st) || st.boxShadow.includes("inset");
+      if (!clip && !otherPaint) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < window.innerWidth) {
+        covers.push({ el, clip, otherPaint, rect });
+      }
+    }
+    return covers;
+  }
+
+  function elementSeenFromRoot(el, root) {
+    while (el) {
+      const localRoot = el.getRootNode();
+      if (localRoot === root) return el;
+      el = localRoot.host;
+    }
+    return null;
+  }
+
+  function nativePaintOrder(el, owner, hit, x, y) {
+    let animation;
+    try {
+      if (getComputedStyle(el).pointerEvents === "none") {
+        // Let click-through painters enter the native hit stack without changing inline styles.
+        animation = el.animate({ pointerEvents: ["auto", "auto"] }, { duration: 1, fill: "both" });
+        animation.pause();
+        animation.currentTime = 0;
+        if (getComputedStyle(el).pointerEvents === "none") return "unknown";
+      }
+      let root = el.getRootNode();
+      let cover = el;
+      let target = elementSeenFromRoot(owner, root);
+      while (!target && root.host) {
+        cover = root.host;
+        root = cover.getRootNode();
+        target = elementSeenFromRoot(owner, root);
+      }
+      if (!target || target === cover || typeof root.elementsFromPoint !== "function") return "unknown";
+      const stack = root.elementsFromPoint(x, y);
+      const coverIndex = stack.indexOf(cover);
+      if (coverIndex < 0) return "absent";
+      const ownerIndex = stack.indexOf(target);
+      const targetIndex = ownerIndex < 0 ? stack.indexOf(elementSeenFromRoot(hit, root)) : ownerIndex;
+      if (targetIndex < 0) return "unknown";
+      return coverIndex < targetIndex ? "front" : "behind";
+    } catch {
+      return "unknown";
+    } finally {
+      animation?.cancel();
+    }
+  }
+
+  function hasOnlyNormalPaintOrder(el, other) {
+    for (let cur = el; cur && !composedContains(cur, other); cur = composedParentOf(cur)) {
+      const style = getComputedStyle(cur);
+      if (style.position !== "static" || style.cssFloat !== "none" || style.order !== "0" ||
+          style.zIndex !== "auto" || style.isolation !== "auto" || style.contain !== "none" ||
+          style.willChange !== "auto" || Number(style.opacity) !== 1 || hasUnresolvedCompositing(style) ||
+          style.perspective !== "none" || style.transform !== "none" ||
+          [style.rotate, style.scale, style.translate].some(value => value && value !== "none")) return false;
+    }
+    return true;
+  }
+
+  function decorationMayPaintOverInk(el, rect, heading, owner, hit, x, y) {
+    const order = nativePaintOrder(el, owner, hit, x, y);
+    if (order !== "absent") return order !== "behind";
+    // Decorative ink can overflow a box that is absent from elementsFromPoint at the sample.
+    const target = hasOnlyNormalPaintOrder(owner, heading) ? heading : owner;
+    const ink = target.getBoundingClientRect();
+    const left = Math.max(0, rect.left, ink.left);
+    const right = Math.min(window.innerWidth, rect.right, ink.right);
+    const top = Math.max(0, rect.top, ink.top);
+    const bottom = Math.min(window.innerHeight, rect.bottom, ink.bottom);
+    if (left < right && top < bottom) {
+      const inBox = nativePaintOrder(el, target, target, (left + right) / 2, (top + bottom) / 2);
+      if (inBox === "front" || inBox === "behind") return inBox === "front";
+    }
+    // A preceding unpositioned branch with no separate stacking context paints under later in-flow ink.
+    return el.getRootNode() !== owner.getRootNode() ||
+      !(el.compareDocumentPosition(owner) & Node.DOCUMENT_POSITION_FOLLOWING) ||
+      !hasOnlyNormalPaintOrder(el, owner) || !hasOnlyNormalPaintOrder(owner, el);
+  }
+
+  function hasClickThroughCover(owner, hit, x, y, descendantsOnly = false) {
+    return clickThroughCovers.some(({ el, clip, otherPaint, rect }) => {
+      if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
+          composedContains(el, owner) ||
+          (descendantsOnly && !composedContains(owner, el))) return false;
+      const style = getComputedStyle(el);
+      if (!(clip && backgroundContainsPoint(el, style, clip, x, y)) &&
+          !(otherPaint && nonBackgroundPaintMayCoverPoint(el, style, x, y))) return false;
+      const order = nativePaintOrder(el, owner, hit, x, y);
+      return order === "front" || order === "unknown";
+    });
+  }
+
+  function isPaintUncovered(el, x, y) {
+    const hit = deepElementFromPoint(x, y);
+    return Boolean(hit && composedContains(el, hit) &&
+      !paintMayCoverSample(hit, el, x, y) && !hasClickThroughCover(el, hit, x, y));
+  }
+
+  function* paintSamplePoints(box, verticalSamples = [0.3, 0.7]) {
+    for (const fx of [0.2, 0.5, 0.8]) {
+      for (const fy of verticalSamples) {
+        yield [box.x + box.width * fx, box.y + box.height * fy];
+      }
+    }
+  }
+
+  function boxContainsPoint(box, x, y) {
+    return x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
+  }
+
+  function isVisibleCardCorner(el, rect, visible, index, rx, ry, acceptsPaint, hasClearBackdrop) {
+    const right = index === 1 || index === 2;
+    const bottom = index >= 2;
+    const samples = acceptsPaint ? [Math.PI / 5, Math.PI / 4, Math.PI * 0.3].map(angle => [
+      1 - Math.cos(angle) + Math.min(0.02, 0.5 / rx),
+      1 - Math.sin(angle) + Math.min(0.02, 0.5 / ry),
+    ]) : [[0.30, 0.30], [0.20, 0.45], [0.45, 0.20], [0.10, 0.65], [0.65, 0.10], [0.40, 0.40]];
+    for (const [fx, fy] of samples) {
+      const x = right ? rect.right - rx * fx : rect.left + rx * fx;
+      const y = bottom ? rect.bottom - ry * fy : rect.top + ry * fy;
+      if (boxContainsPoint(visible, x, y) && (!acceptsPaint || acceptsPaint(x, y, index)) &&
+          hasClearBackdrop(x, y) && isPaintUncovered(el, x, y)) return true;
+    }
+    return false;
+  }
+
+
+  const nonCardContexts = 'table, pre, code, dialog, [popover], [role~="table"], [role~="grid"], [role~="dialog"], [role~="alertdialog"], [role~="menu"], [role~="listbox"], [role~="tooltip"]';
+  const badgeContexts = nonCardContexts + ', output, dl, li, [role~="listitem"], [role~="log"], [role~="status"], [role~="alert"]';
+  const backgroundBoxes = ["border-box", "padding-box", "content-box"];
+
+  function backgroundLayerInfo(style) {
+    const clips = splitCssLayers(style.backgroundClip || style.webkitBackgroundClip || "border-box");
+    const images = splitCssLayers(style.backgroundImage || "none");
+    const mixedTextClips = clips.includes("text") && clips.some(clip => clip !== "text");
+    return {
+      colorClip: clips[(images.length - 1) % clips.length],
+      hasTextImage: images.some((image, index) => image !== "none" && clips[index % clips.length] === "text"),
+      imageClips: images.flatMap((image, index) => {
+        const clip = clips[index % clips.length];
+        // Browsers disagree on whether a mixed text/box clip can paint outside the glyphs.
+        if (image === "none" || (clip === "text" && !mixedTextClips)) return [];
+        return [backgroundBoxes.includes(clip) ? clip : "border-box"];
+      }),
+    };
+  }
+
+  function textClippedBackgroundPaint(style) {
+    if (style.visibility !== "visible" || !(style.backgroundClip || style.webkitBackgroundClip || "").includes("text")) return null;
+    const { colorClip, hasTextImage } = backgroundLayerInfo(style);
+    const color = colorClip === "text" ? parseRgba(style.backgroundColor) : null;
+    if (hasTextImage) return { color: null };
+    return color?.a > 0 ? { color } : null;
+  }
+
+  function textClippedBackgroundFor(el, style) {
+    for (let cur = el; cur; cur = composedParentOf(cur)) {
+      const paint = textClippedBackgroundPaint(cur === el ? style : getComputedStyle(cur));
+      if (paint) return paint;
+    }
+    return null;
+  }
+
+  function surfaceBackdrop(el, rect, checkOutsets = true) {
+    return paintedBackdrop(el, rect, composedParentOf(el), checkOutsets);
+  }
+
+  function intersectsPseudoBackdrop(layer, rect) {
+    if (!layer.bounds) return true;
+    const left = Math.max(rect.left, layer.bounds.left);
+    const right = Math.min(rect.right, layer.bounds.right);
+    const top = Math.max(rect.top, layer.bounds.top);
+    const bottom = Math.min(rect.bottom, layer.bounds.bottom);
+    if (left >= right || top >= bottom) return false;
+    return !layer.clear || !shadowHoleContainsArea(layer.clear, left, top, right, bottom);
+  }
+
+  function ancestorPseudoPaintsBehind(host, layer, owner, area) {
+    const root = host.getRootNode();
+    if (root !== owner.getRootNode() || typeof root.elementsFromPoint !== "function") return false;
+    const bounds = layer.bounds || area;
+    const left = Math.max(area.left, bounds.left, 0);
+    const top = Math.max(area.top, bounds.top, 0);
+    const right = Math.min(area.right, bounds.right, window.innerWidth);
+    const bottom = Math.min(area.bottom, bounds.bottom, window.innerHeight);
+    if (left >= right || top >= bottom) return false;
+
+    const animations = [];
+    const setHitTarget = (el, pseudo, value) => {
+      if (getComputedStyle(el, pseudo).pointerEvents !== value) {
+        const animation = el.animate({ pointerEvents: [value, value] }, { duration: 1, fill: "both", pseudoElement: pseudo });
+        animations.push(animation);
+        animation.pause();
+        animation.currentTime = 0;
+      }
+      return getComputedStyle(el, pseudo).pointerEvents === value;
+    };
+    try {
+      // The native stack names the host for a pseudo-element. Isolate that entry from the host's box and its other pseudo-element.
+      const other = layer.name === "::before" ? "::after" : "::before";
+      if (!setHitTarget(host, null, "none") || !setHitTarget(host, other, "none") ||
+          !setHitTarget(host, layer.name, "auto") || !setHitTarget(owner, null, "auto")) return false;
+      const stack = root.elementsFromPoint((left + right) / 2, (top + bottom) / 2);
+      const ownerIndex = stack.indexOf(owner);
+      return ownerIndex >= 0 && stack.indexOf(host) > ownerIndex;
+    } catch {
+      return false;
+    } finally {
+      for (const animation of animations) animation.cancel();
+    }
+  }
+
+  function paintedBackdrop(el, rect, backgroundStart = el, checkOutsets = true, heading = null) {
+    const { color, opaqueSource } = backgroundStart ? effectiveBackground(backgroundStart, true, rect) : { color: null };
+    if (!color || rect.bottom <= 0 || rect.top >= window.innerHeight) return color;
+    for (let ancestor = composedParentOf(el); ancestor; ancestor = composedParentOf(ancestor)) {
+      if (pseudoBackdropLayers(ancestor).some(layer => intersectsPseudoBackdrop(layer, rect) &&
+        (!layer.color || rgbDiff(layer.color, color) > 0 || !ancestorPseudoPaintsBehind(ancestor, layer, el, rect)))) return null;
+    }
+    if (heading && glyphMayChangeHeadingBackdrop(heading, el, rect, color, opaqueSource)) return null;
+    return mayAlterBackdrop(el, rect, color, checkOutsets) ? null : color;
+  }
+
+  function glyphMayChangeHeadingBackdrop(heading, owner, area, backdrop, opaqueSource) {
+    const samples = [...headingInkSamplePoints({
+      x: area.left, y: area.top, width: area.right - area.left, height: area.bottom - area.top,
+    })];
+    for (const { el, bounds, color } of glyphPaintLayers) {
+      if (!textPaintMayReach(el, bounds, area) || el === owner) continue;
+      if (composedContains(heading, el)) {
+        // Ordinary runs of this heading aren't a backdrop layer. A displaced child can be one.
+        let displaced = false;
+        for (let cur = el; cur !== heading && !displaced; cur = composedParentOf(cur)) {
+          displaced = textMayLeaveFlow(getComputedStyle(cur));
+        }
+        if (composedContains(el, owner) || !displaced) continue;
+      }
+      if (color && rgbDiff(color, backdrop) === 0) {
+        let plainColor = true;
+        for (let cur = el; cur && plainColor; cur = composedParentOf(cur)) {
+          plainColor = !hasUnresolvedCompositing(getComputedStyle(cur));
+        }
+        if (plainColor) continue;
+      }
+      // Use the same interior samples as the foreground test. Adjacent Range boxes can overlap in the font's leading.
+      const overlap = samples.find(([x, y]) => textPaintMayReach(el, bounds, {
+        left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02,
+      }));
+      if (!overlap) continue;
+      const [x, y] = overlap;
+      const order = nativePaintOrder(el, owner, owner, x, y);
+      if (order === "front") continue;
+      if (opaqueSource && !composedContains(opaqueSource, el) && effectiveComposedOpacity(opaqueSource) >= 0.999 &&
+          (opaqueSource === owner ? order : nativePaintOrder(el, opaqueSource, opaqueSource, x, y)) === "behind") continue;
+      // The position of individual painted glyph pixels is not exposed by the Range bounds.
+      return true;
+    }
+    return false;
+  }
+
+  function foreignPseudoPaintMayMatter(el, hostRect, owner, area, color) {
+    return pseudoBackdropLayers(el).some(layer => {
+      const bounds = layer.bounds || hostRect;
+      const overlap = clipRectToVisibleViewport(el, {
+        left: Math.max(bounds.left, area.left), top: Math.max(bounds.top, area.top),
+        right: Math.min(bounds.right, area.right), bottom: Math.min(bounds.bottom, area.bottom),
+      }, { includeSelf: true, clipPaddingBox: true, minimumSize: 0.01 });
+      if (!overlap || !intersectsPseudoBackdrop(layer, rectFromTextBox(overlap))) return false;
+      if (!layer.color || rgbDiff(layer.color, color) > 0) return true;
+      return hasUnresolvedCompositing(getComputedStyle(el)) ||
+        nativePaintOrder(el, owner, owner, overlap.x + overlap.width / 2, overlap.y + overlap.height / 2) !== "behind";
+    });
+  }
+
+  function mayAlterBackdrop(owner, area, color, checkOutsets) {
+    const ownerBox = owner.getBoundingClientRect();
+    for (const { el, rect, outsets, hasPseudoPaint } of backdropLayers) {
+      const boxOverlaps = rect.left < area.right && rect.right > area.left && rect.top < area.bottom && rect.bottom > area.top;
+      if (!boxOverlaps && !hasPseudoPaint && !(checkOutsets && outsets.length)) continue;
+      if (el === owner) continue;
+      if (checkOutsets && outsets.length && outsetMayPaintArea(el, rect, outsets, area)) return true;
+      if (composedContains(el, owner) || composedContains(owner, el)) continue;
+      if (hasPseudoPaint && foreignPseudoPaintMayMatter(el, rect, owner, area, color)) return true;
+      if (!boxOverlaps) continue;
+      const style = getComputedStyle(el);
+      if (hasBackdropFilter(style) && backgroundBoxCoverage(el, style, "border-box", area) !== "none") return true;
+      const { colorClip, imageClips } = backgroundLayerInfo(style);
+      const fill = parseRgba(style.backgroundColor);
+      const hasDifferentFill = colorClip !== "text" && fill?.a > 0 && rgbDiff(fill, color) > 0 &&
+        backgroundBoxCoverage(el, style, colorClip, area) !== "none";
+      const hasImage = imageClips.some(clip => backgroundBoxCoverage(el, style, clip, area) !== "none");
+      const hasBorder = hasPaintedBorder(style) && backgroundBoxCoverage(el, style, "padding-box", area) !== "full";
+      const insets = style.boxShadow.includes("inset") ? insetBackdropColors(el, style, area) : [];
+      const hasDifferentInset = !insets || insets.some(ink => rgbDiff(ink, color) > 0);
+      if (!hasDifferentFill && !hasImage && !hasBorder && !hasDifferentInset && !isIntrinsicPainter(el)) continue;
+      const left = Math.max(0, ownerBox.left, area.left, rect.left);
+      const top = Math.max(0, ownerBox.top, area.top, rect.top);
+      const right = Math.min(window.innerWidth, ownerBox.right, area.right, rect.right);
+      const bottom = Math.min(window.innerHeight, ownerBox.bottom, area.bottom, rect.bottom);
+      if (left >= right || top >= bottom) return true;
+      if (nativePaintOrder(el, owner, owner, (left + right) / 2, (top + bottom) / 2) !== "front") return true;
+    }
+    return false;
+  }
+
+  function outsetLayerBounds(layer, rect, scaleX, scaleY) {
+    if (rect.width + 2 * layer.spread * scaleX <= 0 || rect.height + 2 * layer.spread * scaleY <= 0) return null;
+    const reach = layer.spread + layer.blur * 1.5;
+    return {
+      left: rect.left + (layer.offsetX - reach) * scaleX,
+      right: rect.right + (layer.offsetX + reach) * scaleX,
+      top: rect.top + (layer.offsetY - reach) * scaleY,
+      bottom: rect.bottom + (layer.offsetY + reach) * scaleY,
+    };
+  }
+
+  function outsetMayPaintArea(el, rect, outsets, area) {
+    const scaleX = el.offsetWidth ? rect.width / el.offsetWidth : 1;
+    const scaleY = el.offsetHeight ? rect.height / el.offsetHeight : 1;
+    for (const layer of outsets) {
+      const painted = outsetLayerBounds(layer, rect, scaleX, scaleY);
+      if (!painted) continue;
+      const bounds = {
+        left: Math.max(area.left, painted.left), right: Math.min(area.right, painted.right),
+        top: Math.max(area.top, painted.top), bottom: Math.min(area.bottom, painted.bottom),
+      };
+      if (bounds.left >= bounds.right || bounds.top >= bounds.bottom ||
+          !clipRectToVisibleViewport(el, bounds, { clipPaddingBox: true, minimumSize: 0.01 })) continue;
+      if (layer.knockout === false || backgroundBoxCoverage(el, getComputedStyle(el), "border-box", bounds) !== "full") return true;
+    }
+    return false;
+  }
+
+  function surfacePaintContext(el, rect) {
+    const backdrop = surfaceBackdrop(el, rect, false);
+    const nearby = backdrop ? backdropLayers.filter(layer =>
+      (layer.el !== el && layer.outsets.length && outsetMayPaintArea(layer.el, layer.rect, layer.outsets, rect)) ||
+      textPaintMayReach(layer.el, layer.textEffectAreas, rect),
+    ) : [];
+    const glyphs = backdrop ? glyphPaintLayers.filter(layer => textPaintMayReach(layer.el, layer.bounds, rect)) : [];
+    return {
+      backdrop, opacity: effectiveComposedOpacity(el),
+      hasClearBackdrop: (x, y) => {
+        const sample = { left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02 };
+        return !nearby.some(layer => (layer.el !== el && layer.outsets.length && outsetMayPaintArea(layer.el, layer.rect, layer.outsets, sample)) ||
+          textPaintMayReach(layer.el, layer.textEffectAreas, sample)) &&
+          !glyphs.some(layer => textPaintMayReach(layer.el, layer.bounds, sample));
+      },
+    };
+  }
+
+  function hasVisibleSurfaceColor(color, { backdrop, opacity }) {
+    return color?.a > 0.05 && backdrop && rgbDiff(composite(color, backdrop), backdrop) * opacity > 15;
+  }
+
+  function surfacePaint(st, context) {
+    const { backdrop, opacity } = context;
+    const { colorClip, imageClips } = backgroundLayerInfo(st);
+    const fill = parseRgba(st.backgroundColor);
+    const background = !imageClips.length && backgroundBoxes.includes(colorClip) &&
+      hasVisibleSurfaceColor(fill, context) ? colorClip : null;
+    const underBorder = backdrop && !imageClips.includes("border-box") &&
+      (colorClip === "border-box" ? fill && composite(fill, backdrop) :
+        ["padding-box", "content-box", "text"].includes(colorClip) ? backdrop : null);
+    const borders = ["Top", "Right", "Bottom", "Left"].map(side => {
+      const color = parseRgba(st["border" + side + "Color"]);
+      const style = st["border" + side + "Style"];
+      const width = parseFloat(st["border" + side + "Width"]);
+      const borderPaint = st.borderImageSource === "none" && width > 0 && color?.a > 0 && !["none", "hidden"].includes(style);
+      const uniformInk = ["solid", "double", "dotted", "dashed"].includes(style);
+      const base = color?.a >= 0.999 ? backdrop : underBorder;
+      const finishedInk = borderPaint && uniformInk && base ? composite(color, base) : null;
+      const visibleInk = finishedInk && rgbDiff(finishedInk, backdrop) * opacity > 15;
+      return {
+        visible: borderPaint && width >= 1 &&
+          (uniformInk ? color.a > 0.05 && visibleInk : hasVisibleSurfaceColor(color, context)),
+        contrastColor: style === "solid" ? finishedInk : null,
+        hidesBackground: borderPaint && style === "solid" && (color.a >= 0.999 || finishedInk && !visibleInk),
+        doublePaint: borderPaint && style === "double",
+      };
+    });
+    return { background, borders };
+  }
+
+  function backgroundInsets(st, clip, borders) {
+    return ["Top", "Right", "Bottom", "Left"].map((side, index) => {
+      const border = parseFloat(st["border" + side + "Width"]);
+      if (clip === "border-box") return borders?.[index].hidesBackground ? border : 0;
+      return clip === "padding-box" ? border : border + parseFloat(st["padding" + side]);
+    });
+  }
+
+  function insetRect(rect, [top, right, bottom, left]) {
+    return { left: rect.left + left, right: rect.right - right, top: rect.top + top, bottom: rect.bottom - bottom };
+  }
+
+  function keepsCornerOrientation(style) {
+    if (style.rotate && style.rotate !== "none") return false;
+    if (style.scale && style.scale !== "none" && style.scale.split(/\\s+/).some(value => !(parseFloat(value) > 0))) return false;
+    if (style.transform === "none") return true;
+    const matrix = new DOMMatrixReadOnly(style.transform);
+    return matrix.is2D && matrix.b === 0 && matrix.c === 0 && matrix.a > 0 && matrix.d > 0;
+  }
+
+  function backgroundBoxCoverage(el, st, clip, area) {
+    const bounds = el.getBoundingClientRect();
+    const knownGeometry = backgroundBoxes.includes(clip) && keepsCornerOrientation(st) &&
+      (!st.cornerShape || st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)"));
+    const scaleX = el.offsetWidth ? bounds.width / el.offsetWidth : 1;
+    const scaleY = el.offsetHeight ? bounds.height / el.offsetHeight : 1;
+    const insets = backgroundInsets(st, knownGeometry ? clip : "border-box")
+      .map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+    let touches = false;
+    for (const rect of el.getClientRects()) {
+      const paint = insetRect(rect, insets);
+      if (paint.left >= area.right || paint.right <= area.left || paint.top >= area.bottom || paint.bottom <= area.top ||
+          paint.right <= paint.left || paint.bottom <= paint.top) continue;
+      touches = true;
+      if (!knownGeometry) continue;
+      const right = area.right - Math.min(0.001, (area.right - area.left) / 4);
+      const bottom = area.bottom - Math.min(0.001, (area.bottom - area.top) / 4);
+      if ([area.left, right].every(x => [area.top, bottom].every(y =>
+        pointInBackgroundClip(rect, st, insets, scaleX, scaleY, x, y, true),
+      ))) return "full";
+    }
+    return touches ? "partial" : "none";
+  }
+
+  function backgroundContainsPoint(el, st, clip, x, y, respectRadii = false) {
+    const insets = backgroundInsets(st, clip);
+    const rects = Array.from(el.getClientRects());
+    if (!respectRadii && insets.every(inset => inset === 0)) {
+      return rects.some(rect => x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom);
+    }
+    const bounds = el.getBoundingClientRect();
+    const scaleX = el.offsetWidth ? bounds.width / el.offsetWidth : 1;
+    const scaleY = el.offsetHeight ? bounds.height / el.offsetHeight : 1;
+    const scaledInsets = insets.map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+    return rects.some(rect => pointInBackgroundClip(rect, st, scaledInsets, scaleX, scaleY, x, y));
+  }
+
+  function pointInBackgroundClip(rect, st, insets, scaleX, scaleY, x, y, requireKnownRadius = false) {
+    const paint = insetRect(rect, insets);
+    if (x < paint.left || x >= paint.right || y < paint.top || y >= paint.bottom) return false;
+    const radii = borderBoxRadii(st, rect, scaleX, scaleY);
+    if (!radii) return !requireKnownRadius;
+    return pointInRoundedCorners(paint, insetCornerRadii(radii, insets), x, y);
+  }
+
+  function pointInRoundedCorners(rect, radii, x, y) {
+    return radii.every(([rx, ry], index) => {
+      const dx = index === 1 || index === 2 ? rect.right - x : x - rect.left;
+      const dy = index >= 2 ? rect.bottom - y : y - rect.top;
+      return dx >= rx || dy >= ry || ((rx - dx) / rx) ** 2 + ((ry - dy) / ry) ** 2 <= 1;
+    });
+  }
+
+  function isPaintedDecorativeBadge(el, st, rect, counted) {
+    if (!el.matches('.k-badge, [data-kiku-role="badge"], .badge') ||
+        !(el instanceof HTMLElement) || !el.textContent.trim() ||
+        /^\\d+(?:[.,]\\d+)?%?$/.test(el.textContent.trim()) ||
+        hasComposedAncestor(el, badgeContexts + ', button, a[href], label, [aria-pressed], [aria-current]') ||
+        counted.some(parent => composedContains(parent, el)) ||
+        !isComposedVisible(el, true)) return false;
+    let liveRegion = el;
+    while (liveRegion && !liveRegion.hasAttribute("aria-live")) liveRegion = composedParentOf(liveRegion);
+    if (liveRegion && ["polite", "assertive"].includes(liveRegion.getAttribute("aria-live"))) return false;
+    const context = surfacePaintContext(el, rect);
+    const { background, borders } = surfacePaint(st, context);
+    if (!background && !borders.some(border => border.visible)) return false;
+    const box = clipRectToVisibleViewport(el, rect);
+    if (!box) return false;
+    const scaleX = rect.width / el.offsetWidth;
+    const scaleY = rect.height / el.offsetHeight;
+    const coverTest = surfaceCoverTest(el, st, rect, context);
+    if (background) {
+      const insets = backgroundInsets(st, background, borders).map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+      const painted = clipRectToVisibleViewport(el, insetRect(rect, insets));
+      const acceptsPaint = surfaceBackgroundTest(el, st, rect, context, parseBoxShadowLayers(st.boxShadow, st.color), coverTest);
+      if (painted && Array.from(paintSamplePoints(painted, [0.15, 0.5, 0.85])).some(([x, y]) =>
+        (!acceptsPaint || acceptsPaint(x, y)) && context.hasClearBackdrop(x, y) && isPaintUncovered(el, x, y))) return true;
+    }
+    return hasVisibleBadgeBorder(el, st, rect, box, borders, scaleX, scaleY, context.hasClearBackdrop, coverTest);
+  }
+
+  function hasVisibleBadgeBorder(el, st, rect, visible, borders, scaleX, scaleY, hasClearBackdrop, coverTest) {
+    const sides = ["Top", "Right", "Bottom", "Left"];
+    for (let i = 0; i < sides.length; i++) {
+      if (!borders[i].visible) continue;
+      const horizontal = i % 2 === 0;
+      const halfWidth = parseFloat(st["border" + sides[i] + "Width"]) * (horizontal ? scaleY : scaleX) / 2;
+      const edgeX = i === 1 ? rect.right - halfWidth : rect.left + halfWidth;
+      const edgeY = i === 0 ? rect.top + halfWidth : rect.bottom - halfWidth;
+      for (const ratio of [0.3, 0.5, 0.7]) {
+        const x = horizontal ? rect.left + rect.width * ratio : edgeX;
+        const y = horizontal ? edgeY : rect.top + rect.height * ratio;
+        if (boxContainsPoint(visible, x, y) && (!coverTest || coverTest(borders[i].contrastColor, x, y)) &&
+            hasClearBackdrop(x, y) && isPaintUncovered(el, x, y)) return true;
+      }
+    }
+    return false;
+  }
+
+  function exposedShadowAreas(el, rect, shadow) {
+    const visible = clipRectToVisibleViewport(el, shadow, { clipPaddingBox: true });
+    if (!visible) return [];
+    const right = visible.x + visible.width;
+    const bottom = visible.y + visible.height;
+    const areas = [];
+    const addBand = (corner, left, top, endX, endY) => {
+      left = Math.max(left, visible.x);
+      top = Math.max(top, visible.y);
+      endX = Math.min(endX, right);
+      endY = Math.min(endY, bottom);
+      if (endX - left > 1 && endY - top > 1) areas.push({ corner, left, top, right: endX, bottom: endY });
+    };
+    const w = (shadow.right - shadow.left) / 4;
+    const h = (shadow.bottom - shadow.top) / 4;
+    for (let corner = 0; corner < 4; corner++) {
+      const x = corner === 1 || corner === 2 ? shadow.right - w : shadow.left;
+      const y = corner >= 2 ? shadow.bottom - h : shadow.top;
+      const endX = x + w;
+      const endY = y + h;
+      // CSS clips outer shadows out of the owner's border box.
+      addBand(corner, x, y, Math.min(endX, rect.left), endY);
+      addBand(corner, Math.max(x, rect.right), y, endX, endY);
+      addBand(corner, Math.max(x, rect.left), y, Math.min(endX, rect.right), Math.min(endY, rect.top));
+      addBand(corner, Math.max(x, rect.left), Math.max(y, rect.bottom), Math.min(endX, rect.right), endY);
+    }
+    return areas;
+  }
+
+  function backgroundOpacityAtPoint(el, st, x, y, respectRadii) {
+    if (st.visibility !== "visible") return 0;
+    const { colorClip, imageClips } = backgroundLayerInfo(st);
+    const contains = clip => backgroundContainsPoint(el, st, clip, x, y, respectRadii);
+    if (imageClips.some(contains)) return 1;
+    const fill = backgroundBoxes.includes(colorClip) && parseRgba(st.backgroundColor);
+    return fill?.a > 0 && contains(colorClip) ? fill.a : 0;
+  }
+
+  function borderMayCoverPoint(el, st, x, y) {
+    return st.visibility === "visible" && hasPaintedBorder(st) &&
+      backgroundContainsPoint(el, st, "border-box", x, y, true) &&
+      !backgroundContainsPoint(el, st, "padding-box", x, y, true);
+  }
+
+  function nonBackgroundPaintMayCoverPoint(el, st, x, y) {
+    if (borderMayCoverPoint(el, st, x, y)) return true;
+    if (st.visibility !== "visible") return false;
+    // A transparent filter layer can still alter the pixels beneath its rounded border box.
+    if (hasBackdropFilter(st) && effectiveComposedOpacity(el) > 0 &&
+        backgroundContainsPoint(el, st, "border-box", x, y, true)) return true;
+    if (!st.boxShadow.includes("inset")) return false;
+    const rect = el.getBoundingClientRect();
+    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return false;
+    const insets = visibleInsetShadows(st);
+    return !insets || (insets.length > 0 && insetGeometryMayCoverPoint(insetShadowGeometry(el, st, rect, insets), x, y));
+  }
+
+  function exteriorCoverTransmission(owner, ownerBox, x, y) {
+    let transmission = 1;
+    for (const { el, rect } of backdropLayers) {
+      if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
+          composedContains(owner, el) || composedContains(el, owner)) continue;
+      const clipped = clipRectToVisibleViewport(el, rect, { clipPaddingBox: true, minimumSize: 0.01 });
+      if (!clipped || !boxContainsPoint(clipped, x, y)) continue;
+      const style = getComputedStyle(el);
+      let cover = nonBackgroundPaintMayCoverPoint(el, style, x, y) || isIntrinsicPainter(el) ? 1 : backgroundOpacityAtPoint(el, style, x, y, true);
+      if (cover <= 0) continue;
+      // The owner is not in the hit stack outside its box. Prove that the painter is behind
+      // at a point shared by both boxes, otherwise do not assume the exterior is uncovered.
+      const left = Math.max(ownerBox.left, clipped.x);
+      const top = Math.max(ownerBox.top, clipped.y);
+      const right = Math.min(ownerBox.right, clipped.x + clipped.width);
+      const bottom = Math.min(ownerBox.bottom, clipped.y + clipped.height);
+      if (left < right && top < bottom &&
+          nativePaintOrder(el, owner, owner, (left + right) / 2, (top + bottom) / 2) === "behind") continue;
+      // Shared ancestor opacity is applied to the whole group after the cover paints.
+      for (let cur = el; cur && !composedContains(cur, owner); cur = composedParentOf(cur)) {
+        cover *= Number(getComputedStyle(cur).opacity);
+      }
+      transmission *= 1 - cover;
+      if (transmission <= 0) return 0;
+    }
+    return transmission;
+  }
+
+  function shadowSampleTransmission(el, rect, st, x, y) {
+    const sample = { left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02 };
+    if (backdropLayers.some(layer => textPaintMayReach(layer.el, layer.textEffectAreas, sample)) ||
+        glyphPaintLayers.some(layer => textPaintMayReach(layer.el, layer.bounds, sample))) return 0;
+    const hit = deepElementFromPoint(x, y);
+    if (!hit || hasClickThroughCover(el, hit, x, y, true)) return 0;
+    const exterior = exteriorCoverTransmission(el, rect, x, y);
+    if (!exterior) return 0;
+    let transmission = 1;
+    for (let cur = composedContains(el, hit) ? hit : el; cur; cur = composedParentOf(cur)) {
+      const style = cur === el ? st : getComputedStyle(cur);
+      transmission *= (1 - pseudoCoverOpacity(cur, style, "::before", x, y)) *
+        (1 - pseudoCoverOpacity(cur, style, "::after", x, y));
+      if (cur === el) return transmission * exterior;
+      transmission *= 1 - (nonBackgroundPaintMayCoverPoint(cur, style, x, y) ? 1 : backgroundOpacityAtPoint(cur, style, x, y));
+      transmission = 1 - ((1 - transmission) * Number(style.opacity));
+    }
+    return 0;
+  }
+
+  function spreadShadowShape(layer, rect, outerRadii, scaleX, scaleY, spread) {
+    const rectWidth = rect.right - rect.left;
+    const rectHeight = rect.bottom - rect.top;
+    const spreadX = spread * scaleX;
+    const spreadY = spread * scaleY;
+    const width = rectWidth + 2 * spreadX;
+    const height = rectHeight + 2 * spreadY;
+    if (width <= 0 || height <= 0) return null;
+    const spreadRadius = (radius, spread, coverage) => radius >= spread ? Math.max(0, radius + spread) :
+      radius + spread * (1 - (1 - radius / spread) ** 3 * (1 - coverage ** 3));
+    const radii = fitCornerRadii(width, height, outerRadii.map(([rx, ry]) => {
+      if (rx <= 0 || ry <= 0) return [0, 0];
+      const coverage = 2 * Math.min(rx / rectWidth, ry / rectHeight);
+      const x = spreadRadius(rx, spreadX, coverage);
+      const y = spreadRadius(ry, spreadY, coverage);
+      return x > 0 && y > 0 ? [x, y] : [0, 0];
+    }));
+    const left = rect.left + layer.offsetX * scaleX - spreadX;
+    const top = rect.top + layer.offsetY * scaleY - spreadY;
+    return { radii, width, height, left, top, right: left + width, bottom: top + height };
+  }
+
+  function roundedShapeContains(shape, radii, x, y) {
+    return x >= shape.left && x < shape.right && y >= shape.top && y < shape.bottom &&
+      pointInRoundedCorners(shape, radii, x, y);
+  }
+
+  function insetShadowGeometry(el, st, rect, insets) {
+    if (!(el.offsetWidth > 0 && el.offsetHeight > 0)) return null;
+    for (let cur = el; cur; cur = composedParentOf(cur)) {
+      if (!keepsCornerOrientation(cur === el ? st : getComputedStyle(cur))) return null;
+    }
+    return insetShadowsForBox(st, rect, rect.width / el.offsetWidth, rect.height / el.offsetHeight, insets);
+  }
+
+  function insetShadowsForBox(st, rect, scaleX, scaleY, insets) {
+    if (st.cornerShape && !st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)")) return null;
+    const radii = borderBoxRadii(st, rect, scaleX, scaleY);
+    if (!radii) return null;
+    const border = backgroundInsets(st, "padding-box").map((px, index) => px * (index % 2 ? scaleX : scaleY));
+    const paddingBox = insetRect(rect, border);
+    const paddingRadii = insetCornerRadii(radii, border);
+    const shadows = insets.map(layer => ({
+      hole: spreadShadowShape(layer, paddingBox, paddingRadii, scaleX, scaleY, -layer.spread),
+      color: layer.color, blurX: layer.blur * scaleX * 1.5, blurY: layer.blur * scaleY * 1.5,
+    }));
+    return { paddingBox, paddingRadii, shadows };
+  }
+
+  function shadowHoleContainsArea({ hole, blurX, blurY }, left, top, right, bottom) {
+    return hole && [left - blurX, right + blurX].every(x => [top - blurY, bottom + blurY].every(y =>
+      roundedShapeContains(hole, hole.radii, x, y),
+    ));
+  }
+
+  function visibleInsetShadows(st) {
+    if (!st.boxShadow.includes("inset")) return [];
+    return parseBoxShadowLayers(st.boxShadow, st.color)?.filter(layer => layer.inset && layer.color.a > 0) ?? null;
+  }
+
+  function insetGeometryMayCoverPoint(geometry, x, y) {
+    return !geometry || (roundedShapeContains(geometry.paddingBox, geometry.paddingRadii, x, y) &&
+      geometry.shadows.some(layer => !shadowHoleContainsArea(layer, x, y, x, y)));
+  }
+
+  function insetBackdropColors(el, st, area) {
+    const coverage = backgroundBoxCoverage(el, st, "padding-box", area);
+    if (coverage === "none") return [];
+    const insets = visibleInsetShadows(st);
+    if (!insets) return null;
+    if (!insets.length) return [];
+    const geometry = insetShadowGeometry(el, st, el.getBoundingClientRect(), insets);
+    if (!geometry) return null;
+    const colors = [];
+    const { left, top, right, bottom } = area;
+    for (const layer of geometry.shadows) {
+      if (shadowHoleContainsArea(layer, left, top, right, bottom)) continue;
+      const { hole, blurX, blurY, color } = layer;
+      if (coverage !== "full" || Number(st.opacity) < 0.999 ||
+          (hole && left < hole.right + blurX && right > hole.left - blurX &&
+            top < hole.bottom + blurY && bottom > hole.top - blurY)) return null;
+      colors.push(color);
+      if (color.a >= 0.999) break;
+    }
+    return colors;
+  }
+
+  function insetSurfaceColor(el, st, rect, paint, layers) {
+    if (!layers) return () => null;
+    const insets = layers.filter(layer => layer.inset && layer.color.a > 0);
+    if (!insets.length) return null;
+    const geometry = insetShadowGeometry(el, st, rect, insets);
+    if (!geometry) return () => null;
+    const { paddingBox, paddingRadii, shadows } = geometry;
+    const ordered = shadows.reverse();
+    return (x, y) => {
+      if (!roundedShapeContains(paddingBox, paddingRadii, x, y)) return paint;
+      let color = paint;
+      for (const layer of ordered) {
+        if (shadowHoleContainsArea(layer, x, y, x, y)) continue;
+        if (layer.hole && (layer.blurX || layer.blurY)) return null;
+        color = composite(layer.color, color);
+      }
+      return color;
+    };
+  }
+
+  function surfacePseudoCovers(owner, ownerStyle) {
+    const covers = [];
+    const stack = [{ el: owner, opacity: 1, known: true }];
+    while (stack.length) {
+      const { el, opacity, known } = stack.pop();
+      const style = el === owner ? ownerStyle : getComputedStyle(el);
+      if (style.display === "none" || style.contentVisibility === "hidden") continue;
+      const alpha = el === owner ? opacity : opacity * Number(style.opacity);
+      if (alpha <= 0) continue;
+      const knownPaint = known && !hasUnresolvedCompositing(style);
+      for (const name of ["::before", "::after"]) {
+        const sample = pseudoCoverSampler(el, style, name);
+        if (sample) covers.push({ sample, alpha, knownPaint });
+      }
+      const children = el.localName === "slot" && el.assignedNodes ?
+        el.assignedNodes({ flatten: true }) : (el.shadowRoot || el).children;
+      for (const child of children) {
+        if (child.nodeType === Node.ELEMENT_NODE) stack.push({ el: child, opacity: alpha, known: knownPaint });
+      }
+    }
+    return covers;
+  }
+
+  function inwardOutlineCover(el, st, rect) {
+    const outline = outlinePaintLayer(st);
+    if (!outline || outline.knockout) return null;
+    const color = st.outlineStyle === "solid" ? outline.color : null;
+    let clear = null;
+    let orientable = el.getClientRects().length === 1 && el.offsetWidth > 0 && el.offsetHeight > 0;
+    for (let ancestor = el; orientable && ancestor; ancestor = composedParentOf(ancestor)) {
+      orientable = keepsCornerOrientation(ancestor === el ? st : getComputedStyle(ancestor));
+    }
+    if (orientable && (!st.cornerShape || st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)"))) {
+      rect ||= el.getBoundingClientRect();
+      const scaleX = rect.width / el.offsetWidth;
+      const scaleY = rect.height / el.offsetHeight;
+      const radii = borderBoxRadii(st, rect, scaleX, scaleY);
+      const depth = -parseFloat(st.outlineOffset);
+      const hole = insetRect(rect, [depth * scaleY, depth * scaleX, depth * scaleY, depth * scaleX]);
+      // Keep the original radii as a conservative bound on the outline's clear interior.
+      if (radii) clear = (x, y) => roundedShapeContains(hole, radii, x, y);
+    }
+    return { color, alpha: outline.color.a, covers: (x, y) => !clear || !clear(x, y) };
+  }
+
+  function surfaceCoverTest(owner, st, rect, { backdrop, opacity }) {
+    const ownerPath = new Set();
+    for (let cur = owner; cur; cur = composedParentOf(cur)) ownerPath.add(cur);
+    const covers = backdropLayers.flatMap(({ el, rect: coverRect }) => {
+      if (ownerPath.has(el) || coverRect.left >= rect.right || coverRect.right <= rect.left ||
+          coverRect.top >= rect.bottom || coverRect.bottom <= rect.top) return [];
+      const style = getComputedStyle(el);
+      const descendant = composedContains(owner, el);
+      if (!descendant && style.pointerEvents !== "none") return [];
+      const { colorClip, imageClips } = backgroundLayerInfo(style);
+      const unresolvedClips = hasBackdropFilter(style) ? ["border-box"] : imageClips;
+      const color = backgroundBoxes.includes(colorClip) ? parseRgba(style.backgroundColor) : null;
+      if (!(color?.a > 0) && !unresolvedClips.length) return [];
+      let coverOpacity = 1;
+      let knownPaint = true;
+      let common = el;
+      for (; common && !ownerPath.has(common); common = composedParentOf(common)) {
+        const cs = common === el ? style : getComputedStyle(common);
+        coverOpacity *= Number(cs.opacity);
+        knownPaint &&= !hasUnresolvedCompositing(cs);
+      }
+      // Shared group opacity applies after the cover and surface are composited.
+      if (!descendant && (!common || opacity < effectiveComposedOpacity(common) * 0.999)) knownPaint = false;
+      return coverOpacity > 0 ? [{
+        el, rect: coverRect, style, colorClip, color, unresolvedClips, coverOpacity, descendant, knownPaint,
+      }] : [];
+    });
+    const pseudoCovers = surfacePseudoCovers(owner, st);
+    const inwardOutline = inwardOutlineCover(owner, st, rect);
+    if (!covers.length && !pseudoCovers.length && !inwardOutline) return null;
+    return (paint, x, y) => {
+      const channels = ["r", "g", "b"];
+      const contrast = paint && channels.map(k => paint[k] - backdrop[k]);
+      const cancellation = [0, 0, 0];
+      let transmission = 1;
+      function includeCover(color, alpha) {
+        transmission *= 1 - alpha;
+        if (!contrast) return;
+        // Bound how much contrast can be cancelled without assuming a paint order.
+        for (const [i, k] of channels.entries()) {
+          cancellation[i] += alpha * Math.max(0, Math.sign(contrast[i]) * (backdrop[k] - color[k]));
+        }
+      }
+      for (const cover of covers) {
+        const { el, rect, style, colorClip, color, unresolvedClips, coverOpacity, descendant, knownPaint } = cover;
+        if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) continue;
+        const unresolvedPaint = unresolvedClips.some(clip => backgroundContainsPoint(el, style, clip, x, y, true));
+        if (!unresolvedPaint && (!(color?.a > 0) || !backgroundContainsPoint(el, style, colorClip, x, y, true))) continue;
+        if (!descendant) {
+          const order = nativePaintOrder(el, owner, owner, x, y);
+          if (order === "unknown") return false;
+          if (order !== "front") continue;
+        } else if (el.getRootNode() === owner.getRootNode() && nativePaintOrder(el, owner, owner, x, y) === "absent") {
+          continue;
+        }
+        if (!knownPaint || unresolvedPaint) return false;
+        includeCover(color, color.a * coverOpacity);
+      }
+      for (const { sample, alpha, knownPaint } of pseudoCovers) {
+        const cover = sample(x, y);
+        if (!cover) continue;
+        if (!knownPaint || !cover.color) return false;
+        includeCover(cover.color, cover.alpha * alpha);
+      }
+      if (inwardOutline?.covers(x, y)) {
+        if (!inwardOutline.color) return false;
+        includeCover(inwardOutline.color, inwardOutline.alpha);
+      }
+      if (!contrast) return transmission === 1;
+      return opacity * contrast.reduce((sum, diff, i) => sum + Math.max(0, Math.abs(diff) * transmission - cancellation[i]), 0) > 15;
+    };
+  }
+
+  function surfaceBackgroundTest(owner, st, rect, { backdrop, opacity }, layers, coverTest) {
+    const paint = composite(parseRgba(st.backgroundColor), backdrop);
+    const insetColor = insetSurfaceColor(owner, st, rect, paint, layers);
+    if (!insetColor && !coverTest) return null;
+    return (x, y) => {
+      const color = insetColor ? insetColor(x, y) : paint;
+      if (!color) return false;
+      return coverTest ? coverTest(color, x, y) : rgbDiff(color, backdrop) * opacity > 15;
+    };
+  }
+
+  function shadowPaintShape(layer, rect, outerRadii, scaleX, scaleY) {
+    const shape = spreadShadowShape(layer, rect, outerRadii, scaleX, scaleY, layer.spread);
+    if (!shape) return null;
+    const { radii, width, height, left, top, right, bottom } = shape;
+    const blurX = layer.blur / 2 * scaleX;
+    const blurY = layer.blur / 2 * scaleY;
+    return {
+      radii, minSide: Math.min(width, height), color: layer.color,
+      sampleBox: { left: left - blurX, right: right + blurX, top: top - blurY, bottom: bottom + blurY },
+      sampleRadii: radii.map(([rx, ry]) => rx > 0 && ry > 0 ? [rx + blurX, ry + blurY] : [0, 0]),
+      blurBounds: layer.blur > 0 ? {
+        left: left - 3 * blurX, right: right + 3 * blurX,
+        top: top - 3 * blurY, bottom: bottom + 3 * blurY,
+      } : null,
+    };
+  }
+
+  function shadowSampleContrast(shadows, cornerLayer, backdrop, x, y) {
+    let painted = backdrop;
+    let withoutLayer = backdrop;
+    // The first CSS shadow is painted on top. Composite starting at the back.
+    for (let i = shadows.length - 1; i >= 0; i--) {
+      const { blurBounds, sampleBox, sampleRadii, color } = shadows[i];
+      if (i !== cornerLayer) {
+        const bounds = blurBounds ?? sampleBox;
+        if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) continue;
+        if (blurBounds) return 0;
+        if (!pointInRoundedCorners(sampleBox, sampleRadii, x, y)) continue;
+        withoutLayer = composite(color, withoutLayer);
+      }
+      painted = composite(color, painted);
+    }
+    return Math.min(rgbDiff(painted, backdrop), rgbDiff(painted, withoutLayer));
+  }
+
+  function isNonPillRadius(radius, minSide) {
+    return radius > 0 && radius < minSide * 0.45;
+  }
+
+  function paintedShadowRadius(el, rect, { st, shadows, opacity }) {
+    let radius = 0;
+    for (const [index, { radii, minSide, color, sampleBox, sampleRadii }] of shadows.entries()) {
+      for (const area of exposedShadowAreas(el, rect, sampleBox)) {
+        const candidate = Math.min(...radii[area.corner]);
+        if (candidate <= radius || !isNonPillRadius(candidate, minSide)) continue;
+        const backdrop = surfaceBackdrop(el, area);
+        if (!hasVisibleSurfaceColor(color, { backdrop, opacity })) continue;
+        if ([0.25, 0.5, 0.75].some(fx => [0.25, 0.5, 0.75].some(fy => {
+          const x = area.left + (area.right - area.left) * fx;
+          const y = area.top + (area.bottom - area.top) * fy;
+          if (!pointInRoundedCorners(sampleBox, sampleRadii, x, y)) return false;
+          const contrast = shadowSampleContrast(shadows, index, backdrop, x, y) * opacity;
+          return contrast > 15 && contrast * shadowSampleTransmission(el, rect, st, x, y) > 15;
+        }))) radius = candidate;
+      }
+    }
+    return radius;
+  }
+
+  function borderBoxRadii(st, rect, scaleX, scaleY) {
+    const radii = [
+      st.borderTopLeftRadius, st.borderTopRightRadius, st.borderBottomRightRadius, st.borderBottomLeftRadius,
+    ].map(value => {
+      const [x, y = x] = value.split(" ");
+      return [
+        parseFloat(x) * (x.endsWith("%") ? rect.width / 100 : scaleX),
+        parseFloat(y) * (y.endsWith("%") ? rect.height / 100 : scaleY),
+      ];
+    });
+    return radii.every(pair => pair.every(Number.isFinite)) ? fitCornerRadii(rect.width, rect.height, radii) : null;
+  }
+
+  function fitCornerRadii(width, height, radii) {
+    const [tl, tr, br, bl] = radii;
+    const overlapFactor = Math.min(1,
+      width / Math.max(tl[0] + tr[0], bl[0] + br[0]),
+      height / Math.max(tl[1] + bl[1], tr[1] + br[1]),
+    );
+    return radii.map(([x, y]) => [x * overlapFactor, y * overlapFactor]);
+  }
+
+  function insetCornerRadii(radii, [top, right, bottom, left]) {
+    return radii.map(([x, y], index) => [
+      Math.max(0, x - (index === 1 || index === 2 ? right : left)),
+      Math.max(0, y - (index < 2 ? top : bottom)),
+    ]);
+  }
+
+  function cardBorderTest(st, rect, radii, scaleX, scaleY, borders, coverTest) {
+    if (!coverTest) return null;
+    const insets = backgroundInsets(st, "padding-box").map((inset, i) => inset * (i % 2 ? scaleX : scaleY));
+    const inner = insetRect(rect, insets);
+    const innerRadii = insetCornerRadii(radii, insets);
+    return (x, y, corner) => !roundedShapeContains(inner, innerRadii, x, y) &&
+      coverTest(borders[corner].contrastColor, x, y) && coverTest(borders[(corner + 3) % 4].contrastColor, x, y);
+  }
+
+  function cardPaintCandidate(el, st, rect) {
+    if (!el.matches("article,section,div,aside,a,li,details,figure,dl,form") ||
+        rect.width < 120 || rect.height < 60 ||
+        !isComposedVisible(el, true) || hasComposedAncestor(el, nonCardContexts) ||
+        el.matches('[role~="textbox"], [role~="searchbox"], [role~="combobox"], [role~="button"], [role~="status"], [role~="alert"], [role~="log"], [contenteditable=true], [contenteditable=""]') ||
+        st.borderImageSource !== "none" || (st.cornerShape && !st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)"))) return null;
+
+    const paddingTop = parseFloat(st.paddingTop);
+    const paddingBottom = parseFloat(st.paddingBottom);
+    if (el.clientHeight - paddingTop - paddingBottom <= 1) return null;
+    const hasPadding = s => Math.max(parseFloat(s.paddingTop), parseFloat(s.paddingBottom),
+      parseFloat(s.paddingLeft), parseFloat(s.paddingRight)) >= 8;
+    if (!hasPadding(st) && !(
+      /hidden|clip/.test(st.overflow) && Array.from(el.children).some(child => {
+        const style = getComputedStyle(child);
+        return !["absolute", "fixed"].includes(style.position) && hasPadding(style);
+      })
+    )) return null;
+    const context = surfacePaintContext(el, rect);
+    const layers = parseBoxShadowLayers(st.boxShadow, st.color);
+    const shadowLayers = (layers || []).filter(layer => !layer.inset && layer.color.a > 0);
+    const { background, borders } = surfacePaint(st, context);
+    const outerBorder = borders.every(border => border.visible);
+    const surface = outerBorder || background;
+    if (!surface && !shadowLayers.length) return null;
+
+    const pageHeight = document.documentElement.scrollHeight - window.scrollY;
+    if (!clipRectToVisibleViewport(el, rect, { pageHeight })) return null;
+    for (let ancestor = el; ancestor; ancestor = composedParentOf(ancestor)) {
+      const style = ancestor === el ? st : getComputedStyle(ancestor);
+      if (!keepsCornerOrientation(style)) return null;
+      if (style.clipPath !== "none" || style.clip !== "auto") return null;
+    }
+
+    const scaleX = rect.width / el.offsetWidth;
+    const scaleY = rect.height / el.offsetHeight;
+    const insets = outerBorder || !background ? [0, 0, 0, 0] : backgroundInsets(st, background, borders)
+      .map((inset, index) => inset * (index % 2 ? scaleX : scaleY));
+    const paintBox = insetRect(rect, insets);
+    const paintMinSide = Math.min(paintBox.right - paintBox.left, paintBox.bottom - paintBox.top);
+    const radii = borderBoxRadii(st, rect, scaleX, scaleY);
+    if (!radii) return null;
+    const shadows = shadowLayers.map(layer => shadowPaintShape(layer, rect, radii, scaleX, scaleY)).filter(Boolean);
+    const surfaceRadii = insetCornerRadii(radii, insets);
+    if (!outerBorder && background === "border-box") {
+      // Stripe thickness is unspecified. Do not count the underlying curve at an affected corner.
+      for (let corner = 0; corner < surfaceRadii.length; corner++) {
+        if (borders[corner].doublePaint || borders[(corner + 3) % 4].doublePaint) surfaceRadii[corner] = [0, 0];
+      }
+    }
+    const coverTest = surface ? surfaceCoverTest(el, st, rect, context) : null;
+    const acceptsPaint = outerBorder ? cardBorderTest(st, rect, radii, scaleX, scaleY, borders, coverTest) :
+      background ? surfaceBackgroundTest(el, st, rect, context, layers, coverTest) : null;
+    return { st, paintBox, paintMinSide, radii: surfaceRadii,
+      surface, shadows, opacity: context.opacity, hasClearBackdrop: context.hasClearBackdrop, acceptsPaint };
+  }
+
+  function paintedCardRadius(el, rect, candidate) {
+    const { paintBox, paintMinSide, radii, surface, acceptsPaint, hasClearBackdrop } = candidate;
+    const visible = clipRectToVisibleViewport(el, rect);
+    if (!visible) return 0;
+    const surfaceRadius = surface ? Math.max(...radii.map(([rx, ry], index) => {
+      const radius = Math.min(rx, ry);
+      if (!isNonPillRadius(radius, paintMinSide)) return 0;
+      if (!isVisibleCardCorner(el, paintBox, visible, index, rx, ry, acceptsPaint, hasClearBackdrop)) return 0;
+      return radius;
+    })) : 0;
+    return Math.max(surfaceRadius, paintedShadowRadius(el, rect, candidate));
+  }
+
+  function hasOversizedCardCorner({ surface, radii, paintMinSide, shadows }, maxAllowedPx) {
+    const exceeds = (corners, minSide) => corners.some(([rx, ry]) => {
+      const radius = Math.min(rx, ry);
+      return isNonPillRadius(radius, minSide) && radius > maxAllowedPx && Math.round(radius) > maxAllowedPx;
+    });
+    return (surface && exceeds(radii, paintMinSide)) ||
+      shadows.some(shadow => exceeds(shadow.radii, shadow.minSide));
+  }
+
+  function addCardRadiusFinding(findings, el, radiusPx, maxAllowedPx) {
+    if (radiusPx <= maxAllowedPx || Math.round(radiusPx) <= maxAllowedPx) return;
+    findings.push({
+      code: "AI_SLOP_PATTERN",
+      severity: "warn",
+      target: targetMeta(el),
+      measured: { pattern: "oversized-card-radius", radiusPx: Math.round(radiusPx), maxAllowedPx },
+      cause: "Painted card corner radius " + Math.round(radiusPx) + "px exceeds contract max " + maxAllowedPx + "px",
+    });
+  }
+
+  function sampleDeferredCardCorners(cards, findings, maxAllowedPx) {
+    if (!cards.length) return;
+    const original = { left: window.scrollX, top: window.scrollY, behavior: "instant" };
+    const originalCovers = clickThroughCovers;
+    const originalBackdropLayers = backdropLayers;
+    const originalGlyphPaintLayers = glyphPaintLayers;
+    const originalPseudoBackdrops = pseudoBackdropCache;
+    const deadline = performance.now() + 120;
+    cards.sort((a, b) => a.top - b.top);
+    try {
+      for (const { el } of cards) {
+        if (performance.now() >= deadline) break;
+        let rect = el.getBoundingClientRect();
+        if (rect.top >= window.innerHeight || rect.bottom <= 0) {
+          const previousY = window.scrollY;
+          window.scrollTo({ ...original, top: previousY + rect.top - window.innerHeight / 4 });
+          if (window.scrollY !== previousY) {
+            clickThroughCovers = originalCovers.map(cover => ({ ...cover, rect: cover.el.getBoundingClientRect() }));
+            const decorationCache = new WeakMap();
+            backdropLayers = originalBackdropLayers.map(layer => {
+              const rect = layer.el.getBoundingClientRect();
+              let textEffectAreas = layer.textEffectAreas;
+              if (textEffectAreas?.length !== 0) {
+                const st = getComputedStyle(layer.el);
+                textEffectAreas = directTextEffectAreas(layer.el, st, rect, appliedTextDecorations(layer.el, decorationCache, st));
+              }
+              return { ...layer, rect, textEffectAreas };
+            });
+            glyphPaintLayers = originalGlyphPaintLayers.map(({ el }) => directGlyphPaintLayer(el, getComputedStyle(el))).filter(Boolean);
+            pseudoBackdropCache = new WeakMap();
+            rect = el.getBoundingClientRect();
+          }
+        }
+        const candidate = cardPaintCandidate(el, getComputedStyle(el), rect);
+        if (candidate) addCardRadiusFinding(findings, el, paintedCardRadius(el, rect, candidate), maxAllowedPx);
+      }
+    } finally {
+      if (window.scrollX !== original.left || window.scrollY !== original.top) window.scrollTo(original);
+      clickThroughCovers = originalCovers;
+      backdropLayers = originalBackdropLayers;
+      glyphPaintLayers = originalGlyphPaintLayers;
+      pseudoBackdropCache = originalPseudoBackdrops;
+    }
+  }
+
+  function readLinearStops(image) {
+    const legacy = image.startsWith("-webkit-gradient(");
+    if (!legacy && !image.startsWith("linear-gradient(")) return null;
+    const values = splitCssLayers(image.slice(image.indexOf("(") + 1, -1));
+    let angle = 180;
+    if (legacy) {
+      if (values.shift() !== "linear") return null;
+      const from = values.shift();
+      const to = values.shift();
+      if ((from === "left top" || from === "0% 0%") && (to === "right top" || to === "100% 0%")) {
+        angle = 90;
+      } else {
+        return null;
+      }
+    } else {
+      const directions = { "to top": 0, "to right": 90, "to bottom": 180, "to left": 270 };
+      if (Object.hasOwn(directions, values[0])) {
+        angle = directions[values.shift()];
+      } else if (/^-?[\\d.]+deg$/.test(values[0])) {
+        angle = parseFloat(values.shift());
+      }
+    }
+    const stops = [];
+    const colorStop = /^(rgba?\\([^()]+\\)|#[0-9a-f]{3,8})(?:\\s+(-?[\\d.]+)%(?:\\s+(-?[\\d.]+)%)?)?$/i;
+    for (const value of values) {
+      if (legacy) {
+        const endpoint = value.match(/^(from|to)\\((.+)\\)$/);
+        const stop = value.match(/^color-stop\\(\\s*([\\d.]+)(%?),\\s*(.+)\\)$/);
+        const color = endpoint ? parseRgba(endpoint[2]) : stop ? parseRgba(stop[3]) : null;
+        if (!color || color.a < 0.999) return null;
+        stops.push({ color, t: endpoint ? Number(endpoint[1] === "to") : Number(stop[1]) / (stop[2] ? 100 : 1) });
+      } else {
+        const match = value.match(colorStop);
+        if (!match) return null;
+        const color = parseRgba(match[1]);
+        if (!color || color.a < 0.999) return null;
+        stops.push({ color, t: match[2] === undefined ? null : Number(match[2]) / 100 });
+        if (match[3] !== undefined) stops.push({ color, t: Number(match[3]) / 100 });
+      }
+    }
+    if (stops.length < 2) return null;
+    if (stops[0].t === null) stops[0].t = 0;
+    if (stops[stops.length - 1].t === null) stops[stops.length - 1].t = 1;
+    let previous = 0;
+    for (let i = 1; i < stops.length; i++) {
+      if (stops[i].t === null) continue;
+      const start = stops[previous].t;
+      const end = Math.max(start, stops[i].t);
+      for (let j = previous + 1; j <= i; j++) stops[j].t = start + (end - start) * (j - previous) / (i - previous);
+      previous = i;
+    }
+    return { radians: angle * Math.PI / 180, stops };
+  }
+
+  function headingInkCover(heading, owner, x, y, fromClippedBackground) {
+    // Null is a clear sample. Undefined means the text is hidden or the covering paint is unresolved.
+    const hit = deepElementFromPoint(x, y);
+    if (!hit || !composedContains(owner, hit)) return undefined;
+    let cover = null;
+    const addCover = (el, style) => {
+      if (isIntrinsicPainter(el) || nonBackgroundPaintMayCoverPoint(el, style, x, y)) return false;
+      let alpha = backgroundOpacityAtPoint(el, style, x, y, true);
+      if (alpha <= 0) return true;
+      if (cover || style.backgroundImage !== "none") return false;
+      for (let cur = el; cur && !composedContains(cur, owner); cur = composedParentOf(cur)) {
+        const cs = cur === el ? style : getComputedStyle(cur);
+        if (hasUnresolvedCompositing(cs)) return false;
+        alpha *= Number(cs.opacity);
+      }
+      if (alpha >= 0.999) return false;
+      if (alpha > 0) cover = { ...parseRgba(style.backgroundColor), a: alpha };
+      return true;
+    };
+    let withinOwner = true;
+    for (let el = hit; el; el = composedParentOf(el)) {
+      if (el === owner) withinOwner = false;
+      const style = getComputedStyle(el);
+      if (Number(style.opacity) > 0) {
+        const outline = inwardOutlineCover(el, style);
+        if (outline?.covers(x, y)) {
+          if (!outline.color || outline.alpha >= 0.999 || cover || effectiveComposedOpacity(el) < 0.999) return undefined;
+          cover = { ...outline.color, a: outline.alpha };
+        }
+        if (pseudoCoverOpacity(el, style, "::before", x, y) > 0 || pseudoCoverOpacity(el, style, "::after", x, y) > 0) return undefined;
+        if (withinOwner && !addCover(el, style)) return undefined;
+      }
+      if (el === heading) break;
+    }
+    const sample = { left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02 };
+    for (const { el, bounds, overflow } of glyphPaintLayers) {
+      if (!textPaintMayReach(el, bounds, sample) || composedContains(el, owner)) continue;
+      const order = nativePaintOrder(el, owner, hit, x, y);
+      if (order === "front" || order === "unknown" || (order === "absent" && textPaintMayReach(el, overflow, sample))) return undefined;
+    }
+    for (const { el, rect, textEffectAreas } of backdropLayers) {
+      if (el !== owner && textPaintMayReach(el, textEffectAreas, sample, "other")) return undefined;
+      if (textPaintMayReach(el, textEffectAreas, sample, "under-text")) {
+        const decoratesOwner = composedContains(el, owner);
+        // An owner's underline is under its glyph fill, but can paint over its text-clipped background.
+        if (decoratesOwner ? fromClippedBackground : decorationMayPaintOverInk(el, rect, heading, owner, hit, x, y)) return undefined;
+      }
+      if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom || composedContains(el, hit)) continue;
+      const style = getComputedStyle(el);
+      if (style.pointerEvents !== "none" ||
+          (!isIntrinsicPainter(el) && !nonBackgroundPaintMayCoverPoint(el, style, x, y) && backgroundOpacityAtPoint(el, style, x, y, true) <= 0)) continue;
+      const order = nativePaintOrder(el, owner, hit, x, y);
+      if (order === "unknown" || (order === "front" && !addCover(el, style))) return undefined;
+    }
+    return cover;
+  }
+
+  function gradientColorAt(stops, t) {
+    const index = stops.findIndex(stop => t < stop.t);
+    if (index === 0 || index === -1) return stops[index === 0 ? 0 : stops.length - 1].color;
+    const before = stops[index - 1];
+    const after = stops[index];
+    const f = (t - before.t) / (after.t - before.t);
+    return {
+      r: before.color.r + (after.color.r - before.color.r) * f,
+      g: before.color.g + (after.color.g - before.color.g) * f,
+      b: before.color.b + (after.color.b - before.color.b) * f,
+      a: 1,
+    };
+  }
+
+  const inkChannels = ["r", "g", "b"];
+
+  function textClippedInsetPaint({ el, style }, box) {
+    return style.boxShadow.includes("inset") ? insetBackdropColors(el, style, rectFromTextBox(box)) : [];
+  }
+
+  function textClippedInk(fill, color, insets) {
+    // Inset shadows paint above the clipped background and below the text fill.
+    // The backdrop already includes the shadows, so retain the clipped paint's alpha.
+    const ink = insets.reduceRight((base, shadow) => composite(shadow, base), { ...color, a: 1 });
+    return composite(fill, { ...ink, a: color.a });
+  }
+
+  function gradientInksAtRun(layer, owner, fragments, fill) {
+    const { el, style } = layer;
+    if (splitCssLayers(style.backgroundImage).length !== 1) return [];
+    const firstLayer = value => splitCssLayers(value)[0];
+    if (firstLayer(style.backgroundBlendMode || "normal") !== "normal" ||
+        !["0% 0%", "0px 0px"].includes(firstLayer(style.backgroundPosition)) ||
+        !["auto", "auto auto"].includes(firstLayer(style.backgroundSize)) || firstLayer(style.backgroundAttachment) !== "scroll" ||
+        firstLayer(style.backgroundOrigin) !== "padding-box" || !el.offsetWidth || !el.offsetHeight || el.getClientRects().length !== 1) return [];
+    for (let current = owner; current; current = composedParentOf(current)) {
+      const cs = current === el ? style : getComputedStyle(current);
+      if (cs.transform !== "none" || !keepsCornerOrientation(cs)) return [];
+    }
+    const gradient = readLinearStops(style.backgroundImage);
+    if (!gradient) return [];
+    const { radians, stops } = gradient;
+    const rect = el.getBoundingClientRect();
+    const scaleX = rect.width / el.offsetWidth;
+    const scaleY = rect.height / el.offsetHeight;
+    const dx = Math.sin(radians);
+    const dy = -Math.cos(radians);
+    const length = Math.abs(dx) * el.clientWidth + Math.abs(dy) * el.clientHeight;
+    if (!(length > 0 && scaleX > 0 && scaleY > 0)) return [];
+    return fragments.map(({ box, cover }) => {
+      const inks = [];
+      const insetPaint = textClippedInsetPaint(layer, box);
+      if (!insetPaint) return { box, inks };
+      const left = (box.x - rect.left) / scaleX - el.clientLeft;
+      const right = left + box.width / scaleX;
+      const top = (box.y - rect.top) / scaleY - el.clientTop;
+      const bottom = top + box.height / scaleY;
+      if (right <= 0 || left >= el.clientWidth || bottom <= 0 || top >= el.clientHeight) return { box, inks };
+      const project = (x, y) => 0.5 + (dx * (x - el.clientWidth / 2) + dy * (y - el.clientHeight / 2)) / length;
+      const positions = [project(left, top), project(left, bottom), project(right, top), project(right, bottom)];
+      const first = Math.min(...positions);
+      const last = Math.max(...positions);
+      const colors = [gradientColorAt(stops, first), gradientColorAt(stops, last),
+        ...stops.filter(stop => stop.t >= first && stop.t <= last).map(stop => stop.color)];
+      const bound = fn => textClippedInk(fill, {
+        ...Object.fromEntries(inkChannels.map(k => [k, fn(...colors.map(color => color[k]))])), a: 1,
+      }, insetPaint);
+      // Bound the entire fragment instead of using individual colors that could lie in a glyph gap.
+      inks.push({ color: bound(Math.min), high: bound(Math.max), cover });
+      return { box, inks };
+    });
+  }
+
+  function rectFromTextBox({ x, y, width, height }) {
+    return { left: x, top: y, right: x + width, bottom: y + height };
+  }
+
+  function* headingInkSamplePoints(box) {
+    for (const fx of [0.15, 0.5, 0.85]) {
+      for (const fy of [0.25, 0.5, 0.75]) yield [box.x + box.width * fx, box.y + box.height * fy];
+    }
+  }
+
+  function consistentGlyphCover(boxes, coverAt) {
+    let cover;
+    for (const box of boxes) {
+      for (const [x, y] of headingInkSamplePoints(box)) {
+        const at = coverAt(x, y);
+        if (at === undefined) return undefined;
+        if (cover === undefined) cover = at;
+        else if (at !== cover && (!at || !cover || at.a !== cover.a || rgbDiff(at, cover) > 0)) return undefined;
+      }
+    }
+    return cover;
+  }
+
+  function headingGlyphFragments(node, owner, style, range, graphemes, gradient, coverAt) {
+    const tracking = Math.max(0, parseFloat(style.letterSpacing) || 0);
+    const horizontal = style.writingMode === "horizontal-tb";
+    const start = horizontal ? "left" : "top";
+    const end = horizontal ? "right" : "bottom";
+    let spacing = tracking;
+    if (spacing) {
+      for (let el = owner; el; el = composedParentOf(el)) {
+        if (!keepsCornerOrientation(el === owner ? style : getComputedStyle(el))) return [];
+      }
+      const rect = owner.getBoundingClientRect();
+      const size = horizontal ? owner.offsetWidth : owner.offsetHeight;
+      if (size) spacing *= (rect[end] - rect[start]) / size;
+    }
+    const fragments = [];
+    for (const { segment, index } of graphemes.segment(node.nodeValue)) {
+      if (!/[\\p{L}\\p{N}]/u.test(segment)) continue;
+      range.setStart(node, index);
+      range.setEnd(node, index + segment.length);
+      const rects = Array.from(range.getClientRects(), rectFromTextBox);
+      let caretStart;
+      let caretEnd;
+      if (spacing && horizontal && style.direction === "ltr") {
+        range.collapse(true);
+        caretStart = range.getBoundingClientRect().left;
+        range.setStart(node, index + segment.length);
+        range.collapse(true);
+        caretEnd = range.getBoundingClientRect().left;
+      }
+      for (const rect of rects) {
+        const footprints = [rect];
+        if (spacing) {
+          if (rect[end] - rect[start] - spacing < 1) continue;
+          footprints[0] = { ...rect, [end]: rect[end] - spacing };
+          // Bidi and vertical runs are not guaranteed to put tracking on the same edge.
+          if (!(Math.abs(caretStart - rect.left) <= 1.5 && Math.abs(caretEnd - rect.right) <= 1.5)) {
+            footprints.push({ ...rect, [start]: rect[start] + spacing });
+          }
+        }
+        const visible = footprints.map(footprint => {
+          const box = clipRectToVisibleViewport(owner, footprint, { includeSelf: true, minimumSize: 1 });
+          if (!box) return null;
+          if (gradient) {
+            return box.width >= footprint.right - footprint.left - 0.01 &&
+              box.height >= footprint.bottom - footprint.top - 0.01 ? box : null;
+          }
+          if (boxContainsPoint(box, (footprint.left + footprint.right) / 2, (footprint.top + footprint.bottom) / 2)) return box;
+          return null;
+        });
+        if (visible.includes(null)) continue;
+        const cover = consistentGlyphCover(visible, coverAt);
+        if (cover === undefined) continue;
+        const box = visible.length === 1 ? visible[0] : clipRectToVisibleViewport(owner, rect, { includeSelf: true });
+        if (box) fragments.push({ box, cover });
+      }
+    }
+    return fragments;
+  }
+
+  function paintedHeadingRuns(heading) {
+    const range = document.createRange();
+    const runs = [];
+    const queue = [heading];
+    let graphemes;
+    while (queue.length) {
+      const node = queue.pop();
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.matches("script, style, template, [data-kiku-ignore]")) continue;
+        const children = node.tagName === "SLOT" && node.assignedNodes().length
+          ? node.assignedNodes()
+          : (node.shadowRoot || node).childNodes;
+        for (let i = children.length - 1; i >= 0; i--) queue.push(children[i]);
+        continue;
+      }
+      if (node.nodeType !== Node.TEXT_NODE || !(node.nodeValue || "").trim()) continue;
+      const owner = composedParentOf(node);
+      if (!owner) continue;
+      const style = getComputedStyle(owner);
+      if (style.visibility !== "visible") continue;
+
+      const fill = parseRgba(style.webkitTextFillColor || style.color);
+      if (!fill) continue;
+      let opacity = 1;
+      let textBackground = null;
+      let unresolvedPaint = hasTextPaintEffects(style);
+      let receivesLineThrough = true;
+      const fontSize = parseFloat(style.fontSize);
+      let boxOwner = owner;
+      let current = owner;
+      let ignored = false;
+      while (current) {
+        const cs = current === owner ? style : getComputedStyle(current);
+        if (cs.display === "none" || cs.contentVisibility === "hidden") {
+          opacity = 0;
+          break;
+        }
+        if (current.hasAttribute("data-kiku-ignore")) {
+          ignored = true;
+          break;
+        }
+        if (getComputedStyle(boxOwner).display === "contents" && cs.display !== "contents") boxOwner = current;
+        opacity *= Number(cs.opacity);
+        unresolvedPaint ||= Boolean(hasUnresolvedCompositing(cs));
+        if (receivesLineThrough) {
+          unresolvedPaint ||= textDecorationBands(cs).some(band => band.line === "line-through" && substantialTextDecoration(band, fontSize));
+          receivesLineThrough = receivesAncestorDecoration(cs);
+        }
+        if (fill.a < 0.95 && !textBackground && cs.visibility === "visible" &&
+            (cs.backgroundClip || cs.webkitBackgroundClip || "").includes("text")) {
+          const color = parseRgba(cs.backgroundColor);
+          if (cs.backgroundImage !== "none" || color?.a > 0.05) {
+            textBackground = { el: current, style: cs, color };
+          }
+        }
+        current = composedParentOf(current);
+      }
+      if (ignored || opacity <= 0.05) continue;
+
+      if (!textBackground && fill.a * opacity <= 0.05) continue;
+      const coverAt = (x, y) => headingInkCover(heading, boxOwner, x, y, textBackground !== null);
+      if (typeof Intl.Segmenter !== "function") return [];
+      graphemes ||= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      const gradient = Boolean(textBackground && textBackground.style.backgroundImage !== "none");
+      const fragments = headingGlyphFragments(node, owner, style, range, graphemes, gradient, coverAt);
+      if (!fragments.length) continue;
+      if (unresolvedPaint) return [];
+
+      let samples;
+      if (gradient) {
+        samples = gradientInksAtRun(textBackground, boxOwner, fragments, fill);
+        if (!samples.some(sample => sample.inks.length)) return [];
+      } else {
+        samples = fragments.flatMap(({ box, cover }) => {
+          const insetPaint = textBackground ? textClippedInsetPaint(textBackground, box) : [];
+          if (!insetPaint) return [];
+          const color = textBackground?.color ? textClippedInk(fill, textBackground.color, insetPaint) : fill;
+          return [{ box, inks: [{ color, cover }] }];
+        });
+      }
+      for (const { box, inks: colors } of samples) {
+        if (!colors.some(({ color }) => color.a * opacity > 0.05)) continue;
+        const backdrop = paintedBackdrop(boxOwner, rectFromTextBox(box), owner, true, heading);
+        if (!backdrop) return [];
+        const uncoveredInks = [];
+        for (const { color, high: upperColor = color, cover } of colors) {
+          if (color.a * opacity <= 0.05) continue;
+          const lowInk = composite({ ...color, a: color.a * opacity }, backdrop);
+          const highInk = upperColor === color ? lowInk : composite({ ...upperColor, a: upperColor.a * opacity }, backdrop);
+          if (!cover) {
+            if (minimumInkContrast(lowInk, highInk, backdrop) > (upperColor === color ? 0 : 15)) {
+              uncoveredInks.push({ low: lowInk, high: highInk });
+            }
+            continue;
+          }
+          const low = composite(cover, lowInk);
+          const high = composite(cover, highInk);
+          const coveredBackdrop = composite(cover, backdrop);
+          if (minimumInkContrast(low, high, coveredBackdrop) > 15) {
+            runs.push({ owner, style, backdrop: coveredBackdrop, box, inks: [{ low, high }], text: node.nodeValue });
+          }
+        }
+        if (uncoveredInks.length) runs.push({ owner, style, backdrop, box, inks: uncoveredInks, text: node.nodeValue });
+      }
+    }
+    return runs;
+  }
+
+  function minimumInkContrast(low, high, backdrop) {
+    return inkChannels.reduce((sum, k) => sum + Math.max(0, low[k] - backdrop[k], backdrop[k] - high[k]), 0);
+  }
+
+  function definitelyDifferentInks(a, b) {
+    if ((luminance(a.low) + 0.05) / (luminance(b.high) + 0.05) >= 1.5 ||
+        (luminance(b.low) + 0.05) / (luminance(a.high) + 0.05) >= 1.5) return true;
+    // Each difference between two channels has its own low and high bound.
+    return [["r", "g"], ["r", "b"], ["g", "b"]].some(([j, k]) =>
+      (a.low[j] - a.high[k]) - (b.high[j] - b.low[k]) >= 48 ||
+      (b.low[j] - b.high[k]) - (a.high[j] - a.low[k]) >= 48);
+  }
+
+  function hasSplitHeadingColor(heading, runs) {
+    const words = runs.filter(({ owner, text, style }) =>
+      /[\\p{L}\\p{N}]/u.test(text) &&
+      !["super", "sub"].includes(style.verticalAlign) &&
+      !hasComposedAncestor(owner, "sup, sub, small, button, input, select, textarea, kbd, [role=button]") &&
+      !(hasComposedAncestor(owner, "a[href]") && style.textDecorationLine.includes("underline")),
+    );
+    const maxSize = Math.max(0, ...words.map(({ style }) => parseFloat(style.fontSize)));
+    const inks = [];
+    for (const { owner, style, backdrop, box, inks: runInks } of words) {
+      if (parseFloat(style.fontSize) < maxSize * 0.8) continue;
+      const headingBackdrop = owner === heading ? backdrop : paintedBackdrop(heading, rectFromTextBox(box));
+      if (!headingBackdrop || rgbDiff(backdrop, headingBackdrop) > 15) continue;
+      for (const ink of runInks) {
+        if (inks.some(prev => rgbDiff(prev.backdrop, backdrop) <= 15 && definitelyDifferentInks(prev.ink, ink))) return true;
+        if (!inks.some(prev => rgbDiff(prev.backdrop, backdrop) === 0 &&
+            rgbDiff(prev.ink.low, ink.low) === 0 && rgbDiff(prev.ink.high, ink.high) === 0)) {
+          inks.push({ ink, backdrop });
+        }
+      }
+    }
+    return false;
+  }
+
+  function centeredHero(heading, runs) {
+    if (!runs.length || hasComposedAncestor(heading, 'nav, aside, footer, form, table, dialog, [popover], [role~="dialog"], [role~="alertdialog"], [role~="menu"], [role~="table"], [role~="complementary"]')) return null;
+    const hero = heading.closest("header") || composedParentOf(heading);
+    if (!hero) return null;
+    const parent = composedParentOf(heading);
+    if (!getComputedStyle(heading).textAlign.includes("center") &&
+        !(parent && /grid|flex/.test(getComputedStyle(parent).display))) return null;
+    const bounds = hero.getBoundingClientRect();
+    if (bounds.width < window.innerWidth * 0.5) return null;
+    const lines = [];
+    for (const { box } of runs) {
+      const centerY = box.y + box.height / 2;
+      const line = lines.find(line => Math.abs(line.centerY - centerY) < box.height / 3);
+      if (line) {
+        line.left = Math.min(line.left, box.x);
+        line.right = Math.max(line.right, box.x + box.width);
+      } else {
+        lines.push({ centerY, left: box.x, right: box.x + box.width });
+      }
+    }
+    return lines.every(line => {
+      const left = line.left - bounds.left;
+      const right = bounds.right - line.right;
+      return Math.min(left, right) >= 12 && Math.abs(left - right) <= 12;
+    }) ? hero : null;
   }
 
   function clearComplexTextMask() {
@@ -837,6 +2968,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function scanGeometry(opts) {
+    clickThroughCovers = [];
+    backdropLayers = [];
+    glyphPaintLayers = [];
+    pseudoBackdropCache = new WeakMap();
     const root = opts?.rootSelector ? queryComposedSelector(opts.rootSelector) : document.body;
     if (!root) {
       return { findings: [], suppressedCount: 0, skippedComplexBackgroundCount: 0, complexCandidates: [], antiHackCounts: { ignore: 0, allowOverflow: 0 } };
@@ -914,6 +3049,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     const hasAncestor = (el, sel) => (hasShadow ? hasComposedAncestor(el, sel) : Boolean(el.closest(sel)));
+    if (!contrastOnly && !skipDocScroll && opts?.mode !== "component" && aesthetics?.enabled &&
+        (aesthetics.disallowSplitColorHeading || aesthetics.disallowCenteredHero ||
+          typeof aesthetics.maxCardBorderRadiusPx === "number" || typeof aesthetics.maxBadgesPerViewport === "number")) {
+      clickThroughCovers = collectClickThroughCovers(allEls);
+      const { layers, glyphs } = collectBackdropLayers(allEls);
+      backdropLayers = layers;
+      glyphPaintLayers = glyphs;
+    }
     const textBoxes = [];
     const interactiveSelectors = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="switch"]';
     const tapTargets = new Map();
@@ -948,11 +3091,37 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let maxHeadingPx = 0;
     const bodySizes = [];
     const primaryCtas = [];
+    const viewportBadges = [];
+    const deferredCards = [];
 
     for (const el of allEls) {
       if (hasAncestor(el, "[data-kiku-ignore]")) {
         suppressedCount++;
         continue;
+      }
+      if (el.tagName === "H1" && !contrastOnly && !skipDocScroll && opts?.mode !== "component" && aesthetics?.enabled) {
+        if (aesthetics.disallowSplitColorHeading || aesthetics.disallowCenteredHero) {
+          const runs = paintedHeadingRuns(el);
+          if (aesthetics.disallowSplitColorHeading && hasSplitHeadingColor(el, runs)) {
+            findings.push({
+              code: "AI_SLOP_PATTERN",
+              severity: "warn",
+              target: targetMeta(el),
+              measured: { pattern: "split-color-heading" },
+              cause: "H1 uses split multi-color or gradient highlight phrase prohibited by aesthetics.disallowSplitColorHeading",
+            });
+          }
+          const hero = aesthetics.disallowCenteredHero && centeredHero(el, runs);
+          if (hero) {
+            findings.push({
+              code: "AI_SLOP_PATTERN",
+              severity: "warn",
+              target: targetMeta(hero),
+              measured: { pattern: "centered-hero-cliche", textAlign: getComputedStyle(el).textAlign },
+              cause: "Hero section uses centered SaaS-template alignment prohibited by aesthetics.disallowCenteredHero",
+            });
+          }
+        }
       }
       if (!isVisible(el)) continue;
       if (hasShadow && !isComposedVisible(el)) continue;
@@ -1133,6 +3302,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
         }
 
+        if (!contrastOnly && typeof aesthetics.maxCardBorderRadiusPx === "number") {
+          const maxAllowedPx = aesthetics.maxCardBorderRadiusPx;
+          const candidate = cardPaintCandidate(el, st, rect);
+          if (candidate && hasOversizedCardCorner(candidate, maxAllowedPx)) {
+            if (rect.top < window.innerHeight) {
+              addCardRadiusFinding(findings, el, paintedCardRadius(el, rect, candidate), maxAllowedPx);
+            } else if (st.position !== "fixed") {
+              deferredCards.push({ el, top: rect.top });
+            }
+          }
+        }
+
+        if (!contrastOnly && typeof aesthetics.maxBadgesPerViewport === "number" &&
+            isPaintedDecorativeBadge(el, st, rect, viewportBadges)) {
+          viewportBadges.push(el);
+        }
+
         if (
           el.matches('.k-button--variant-primary, [data-kiku-variant="primary"], .primary-btn') &&
           rect.top < window.innerHeight &&
@@ -1202,6 +3388,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             maxAllowed: aesthetics.maxPrimaryCtaPerViewport,
           },
           cause: primaryCtas.length + " primary CTAs in viewport exceed max " + aesthetics.maxPrimaryCtaPerViewport,
+        });
+      }
+
+      if (typeof aesthetics.maxBadgesPerViewport === "number" && viewportBadges.length > aesthetics.maxBadgesPerViewport) {
+        const extraBadge = viewportBadges[aesthetics.maxBadgesPerViewport];
+        findings.push({
+          code: "AI_SLOP_PATTERN",
+          severity: "warn",
+          target: targetMeta(extraBadge),
+          measured: {
+            pattern: "excessive-badge-clutter",
+            count: viewportBadges.length,
+            maxAllowed: aesthetics.maxBadgesPerViewport,
+          },
+          cause: viewportBadges.length + " decorative badges in viewport exceed max " + aesthetics.maxBadgesPerViewport,
         });
       }
 
@@ -2189,6 +4390,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
 
+    sampleDeferredCardCorners(deferredCards, findings, aesthetics?.maxCardBorderRadiusPx);
     return {
       findings,
       suppressedCount,
@@ -2928,8 +5130,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
-  function parseBoxShadowLayers(raw, fallbackColorCss) {
-    if (!raw || raw === "none") return [];
+  function splitCssLayers(raw) {
     const chunks = [];
     let cur = "";
     let depth = 0;
@@ -2945,6 +5146,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     if (cur.trim()) chunks.push(cur.trim());
+    return chunks;
+  }
+
+  function parseBoxShadowLayers(raw, fallbackColorCss) {
+    if (!raw || raw === "none") return [];
+    const chunks = splitCssLayers(raw);
 
     const layers = [];
     for (const chunk of chunks) {

@@ -73,9 +73,9 @@ input:is([type="date"], [type="time"]):is(:focus, :focus-within) {
   font-weight: var(--ds-type-title-fontWeight);
 }
 .k-badge {
-  padding: var(--ds-spacing-1) var(--ds-spacing-3);
-  border-radius: var(--ds-radii-full);
-  font: var(--ds-type-heading-fontWeight) var(--ds-type-caption-size)/var(--ds-type-caption-lineHeight) var(--ds-support-sans);
+  padding: var(--ds-spacing-1) var(--ds-spacing-2);
+  border-radius: var(--ds-radii-sm);
+  font: var(--ds-type-heading-fontWeight) var(--ds-type-caption-size)/var(--ds-type-caption-lineHeight) var(--ds-support-mono);
   letter-spacing: var(--ds-type-caption-letterSpacing);
   white-space: nowrap;
 }
@@ -111,7 +111,8 @@ input:is([type="date"], [type="time"]):is(:focus, :focus-within) {
 .k-input:disabled { border-style: dashed; cursor: not-allowed; }
 .k-input::placeholder { color: var(--kiku-ink-secondary); opacity: 1; }
 .k-table { overflow: auto; box-shadow: var(--ds-elevation-card); border-color: var(--kiku-border-subtle); }
-.k-table table { inline-size: 100%; border-collapse: collapse; text-align: start; font-variant-numeric: tabular-nums; }
+.k-table table { inline-size: 100%; border-collapse: collapse; text-align: start; }
+:where(.k-table table, .k-badge, dl, output) { font-variant-numeric: tabular-nums; }
 .k-table :is(caption, th, td) { padding: var(--ds-spacing-3) var(--ds-spacing-4); text-align: start; }
 .k-table th { background: var(--kiku-surface-sunken); font-weight: var(--ds-type-heading-fontWeight); }
 .k-table :is(th, td) { border-block-start: var(--ds-support-borderWidth) solid var(--kiku-border-subtle); }
@@ -428,9 +429,9 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
 .k-progress {
   display: block;
   inline-size: min(100%, var(--ds-support-column));
-  block-size: var(--ds-spacing-4);
+  block-size: var(--ds-spacing-2);
   border: 0;
-  border-radius: var(--ds-radii-full);
+  border-radius: var(--ds-radii-sm);
   overflow: hidden;
   background: var(--kiku-surface-sunken);
   color: var(--kiku-surface-accent);

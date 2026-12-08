@@ -5,7 +5,8 @@ type Translate = (en: string, ja: string) => string;
 const action = (id: string, label: string, primary = false) =>
   `<button type="button" class="${button(primary ? "primary" : "secondary")}" id="${id}">${label}</button>`;
 const row = (...items: string[]) => `<div class="tool-row">${items.join("")}</div>`;
-const slot = (id: string, classes = "stack stack-tight") => `<div id="${id}" class="${classes}"></div>`;
+const slot = (id: string, classes = "stack stack-tight", live = false) =>
+  `<div id="${id}" class="${classes}"${live ? ' aria-live="polite"' : ""}></div>`;
 const editor = (id: string, label: string) =>
   `<label for="${id}">${label}</label><textarea id="${id}" spellcheck="false" class="${inputClass} tool-editor"></textarea>`;
 const status = (id: string) => `<output id="${id}" aria-live="polite"></output>`;
@@ -43,7 +44,7 @@ export function studioPage(t: Translate) {
       `<button type="button" class="${button("secondary", "sm")}" id="preview-dark" aria-pressed="false">${t("Dark mode", "ダーク表示")}</button>`,
       `<button type="button" class="${button("secondary", "sm")}" id="preview-xray" aria-pressed="false">${t("Focus order", "フォーカス順")}</button>`,
     )}
-    </div></div>${slot("changes")}${slot("findings", "findings-grid")}${slot("live-findings", "findings-grid")}<details class="k-disclosure" id="check-more-tools"><summary>${t("Share & export (URL, Markdown report, SVG badge)", "共有・書き出し（URL共有・レポート保存・バッジ）")}</summary><div class="tool-row"><button type="button" class="${button("secondary")}" id="peek-before" aria-pressed="false" hidden>${t("Compare before fix", "修正前と比較")}</button>${action("share", t("Copy share URL", "共有URLをコピー"))}${action("export-report", t("Download report (.md)", "レポート保存 (.md)"))}${action("copy-badge", t("Copy SVG badge", "SVGバッジをコピー"))}</div></details><iframe id="studio-audit-frame" class="studio-audit-frame" sandbox="allow-scripts" inert aria-hidden="true" tabindex="-1" title="${t("Isolated live audit runner", "隔離されたライブ実測ランナー")}"></iframe>`;
+    </div></div>${slot("changes")}${slot("findings", "findings-grid", true)}${slot("live-findings", "findings-grid", true)}<details class="k-disclosure" id="check-more-tools"><summary>${t("Share & export (URL, Markdown report, SVG badge)", "共有・書き出し（URL共有・レポート保存・バッジ）")}</summary><div class="tool-row"><button type="button" class="${button("secondary")}" id="peek-before" aria-pressed="false" hidden>${t("Compare before fix", "修正前と比較")}</button>${action("share", t("Copy share URL", "共有URLをコピー"))}${action("export-report", t("Download report (.md)", "レポート保存 (.md)"))}${action("copy-badge", t("Copy SVG badge", "SVGバッジをコピー"))}</div></details><iframe id="studio-audit-frame" class="studio-audit-frame" sandbox="allow-scripts" inert aria-hidden="true" tabindex="-1" title="${t("Isolated live audit runner", "隔離されたライブ実測ランナー")}"></iframe>`;
   const live = `<section id="url-launchpad" class="${card("default")} stack stack-tight" aria-label="${t("Check any URL via CLI", "コマンド1行でURLを検査")}">
     <h3>${t("Option 1: Check any URL or localhost with 1 CLI command", "方法1：コマンド1行で URL・localhost を全自動検査")}</h3>
     <p class="prose muted">${t("Opens modals, menus, forms, and dark mode automatically in Chromium.", "モーダル・メニュー・フォーム・ダークモードまで実ブラウザで自動操作して検査します。")}</p>

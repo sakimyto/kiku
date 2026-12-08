@@ -7,6 +7,8 @@ Kiku Reference is an MIT-licensed design system for plain HTML. The public site 
 - **Layer 0 uses no JavaScript.** Start with [the native examples](starter/patterns.html#zero-js) and `kiku.css`. Prefer native controls, radio groups, disclosures, popovers, and dialog commands when their semantics fit.
 - **Layer 1 adds one dependency-free script.** Use [the extension examples](starter/patterns.html#js-extension) and load `patterns.js` with `defer`. Use true ARIA tabs when you need a tablist, and keep normal radio semantics for the CSS-only panels. Use a native `select` when you do not need a custom listbox.
 
+The custom select and combobox keep the active option visible by scrolling their option list, not the page. This also works without native popovers.
+
 ## Use the catalog
 
 Import `catalog` or `componentIndex` from `patterns.ts`. Each entry supplies a stable `id`, `name`, `layer`, `category`, `ariaPattern`, English and Japanese descriptions, and a runnable HTML `snippet`. Use `catalog("zero-js")` or `catalog("js-extension")` to filter by layer. `gallery()` renders the full starter. `showcase(ja)` remains the concise 11-role specimen for existing site consumers.

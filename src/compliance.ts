@@ -19,7 +19,7 @@ type AnyDiagnosticCode = ViolationCode | StaticDiagnosticCode;
 export const COMPLIANCE_CLAUSE_MAP: Readonly<
   Record<AnyDiagnosticCode, ComplianceClauseMapping>
 > = {
-  // Runtime Oracle ViolationCodes (32)
+  // Runtime Oracle ViolationCodes
   HTTP_STATUS_ERROR: {
     category: "design-contract",
     wcagSc: null,
@@ -198,6 +198,14 @@ export const COMPLIANCE_CLAUSE_MAP: Readonly<
   },
   UNBALANCED_GRID_ROW: {
     category: "visual-geometry",
+    wcagSc: null,
+    wcagLevel: null,
+    wcagTitle: null,
+    en301549: null,
+    jisX8341: null,
+  },
+  AI_SLOP_PATTERN: {
+    category: "design-contract",
     wcagSc: null,
     wcagLevel: null,
     wcagTitle: null,

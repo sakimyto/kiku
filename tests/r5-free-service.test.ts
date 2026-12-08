@@ -265,12 +265,13 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect((await hero.getByRole("heading", { level: 1 }).innerText()).replace(/\s+/g, " "))
         .toBe(prefix ? "開いた後に崩れる UI を、自動で見つける。" : "Catch UI bugs that only appear after you click.");
       expect(await hero.getByRole("link").evaluateAll(links => links.map(link => (link as HTMLAnchorElement).pathname)))
-        .toEqual(["/report/", "/studio/", "/lab/"].map(path => prefix + path));
+        .toEqual(["/studio/", "/lab/", "/report/"].map(path => prefix + path));
       expect(await hero.locator("input, button, select, details, pre, [role=menu]").count()).toBe(0);
+      expect(await hero.locator(".spec-ledger .metric-value").allTextContents()).toEqual(["0.0%", "33", "0"]);
       expect(await page.locator("main > section").count()).toBe(2);
       const compare = page.locator("main > .home-compare");
       expect(await compare.locator(".home-before iframe").getAttribute("src")).toBe("/demo-broken.html");
-      expect(await compare.locator(".home-kpi-row .metric-value").allTextContents()).toEqual(["0.0%", "32", "0"]);
+      expect(await compare.locator(".home-kpi-row .metric-value").allTextContents()).toEqual(["18/18", "1,414", "38"]);
 
       const modalTrigger = compare.getByRole("button", { name: prefix ? "モーダルを開く" : "Open modal", exact: true });
       await modalTrigger.click();
@@ -484,8 +485,9 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("#setup-files").textContent()).toContain(".github/workflows/kiku.yml");
       expect(await page.locator("#setup-files").textContent()).toContain("4321");
       await studioLink.click();
-      expect(new URL(page.url()).pathname).toBe(prefix + "/studio/");
-      expect(await snippet.inputValue()).toBe(BUG_MUSEUM[10]!.diffBefore);
+      await page.waitForURL(url => url.pathname === prefix + "/studio/" && new URLSearchParams(url.hash.slice(1)).has("s"));
+      await page.waitForFunction(expected => document.querySelector<HTMLTextAreaElement>("#snippet")?.value === expected,
+        BUG_MUSEUM[10]!.diffBefore);
       await click("fix");
       expect(await page.locator("#analysis").getAttribute("data-errors")).toBe("0");
       expect(await snippet.inputValue()).not.toBe(BUG_MUSEUM[10]!.diffBefore);

@@ -1294,6 +1294,23 @@ export interface BoundarySources {
   readonly contractInput?: ContractInput;
 }
 
+export function validateAntiSlopOptions(aesthetics: Partial<AestheticsContract> | undefined): void {
+  if (!aesthetics) return;
+  for (const key of ["disallowSplitColorHeading", "disallowCenteredHero"] as const) {
+    const value = aesthetics[key];
+    if (value !== undefined && typeof value !== "boolean") {
+      throw new Error(`aesthetics.${key} must be a boolean`);
+    }
+  }
+  const { maxBadgesPerViewport, maxCardBorderRadiusPx } = aesthetics;
+  if (maxBadgesPerViewport !== undefined && (!Number.isInteger(maxBadgesPerViewport) || maxBadgesPerViewport < 0)) {
+    throw new Error("aesthetics.maxBadgesPerViewport must be a non-negative integer");
+  }
+  if (maxCardBorderRadiusPx !== undefined && (!Number.isFinite(maxCardBorderRadiusPx) || maxCardBorderRadiusPx < 0)) {
+    throw new Error("aesthetics.maxCardBorderRadiusPx must be a finite non-negative number");
+  }
+}
+
 export async function parseContractBoundary(
   sources: BoundarySources
 ): Promise<CompiledContract> {
@@ -1315,6 +1332,7 @@ export async function parseContractBoundary(
     ? (await loadExtendedContract(resolve(sources.contractPath), visited, presetAssets)).input
     : await resolveContractExtends(sources.contractInput ?? {}, process.cwd(), visited, presetAssets, new Set());
 
+  validateAntiSlopOptions(contractInput.aesthetics);
   const design = parseDesignMd(designMdText);
   const presetDesigns = presetAssets.designMds.map(parseDesignMd);
   const tokensJsonText =
@@ -1606,6 +1624,18 @@ export async function parseContractBoundary(
     maxPrimaryCtaPerViewport: contractInput.aesthetics?.maxPrimaryCtaPerViewport ?? 2,
     minHeadingBodyRatio: contractInput.aesthetics?.minHeadingBodyRatio ?? 1.25,
     maxProseLineWidthCh: contractInput.aesthetics?.maxProseLineWidthCh ?? 75,
+    ...(contractInput.aesthetics?.disallowSplitColorHeading !== undefined
+      ? { disallowSplitColorHeading: contractInput.aesthetics.disallowSplitColorHeading }
+      : {}),
+    ...(contractInput.aesthetics?.disallowCenteredHero !== undefined
+      ? { disallowCenteredHero: contractInput.aesthetics.disallowCenteredHero }
+      : {}),
+    ...(contractInput.aesthetics?.maxBadgesPerViewport !== undefined
+      ? { maxBadgesPerViewport: contractInput.aesthetics.maxBadgesPerViewport }
+      : {}),
+    ...(contractInput.aesthetics?.maxCardBorderRadiusPx !== undefined
+      ? { maxCardBorderRadiusPx: contractInput.aesthetics.maxCardBorderRadiusPx }
+      : {}),
   };
 
   const contrast = {
@@ -1665,6 +1695,13 @@ export function formatCompactContract(contract: CompiledContract): string {
   const lines: string[] = [];
   lines.push(`# kiku compact contract (${contract.contractHash})`);
   lines.push(`themes: ${contract.visual.themes.join(",")} (${contract.visual.themeSwitchStrategy})`);
+
+  const antiSlop = [
+    "disallowSplitColorHeading", "disallowCenteredHero", "maxBadgesPerViewport", "maxCardBorderRadiusPx",
+  ] as const;
+  const limits = antiSlop.flatMap(key => contract.aesthetics[key] === undefined
+    ? [] : [`${key}=${contract.aesthetics[key]}`]);
+  if (limits.length) lines.push(`anti-slop: ${limits.join(", ")}`);
 
   const surf = Object.keys(contract.visual.surfaces).map((k) => `bg-surface-${k}`);
   const inks = Object.keys(contract.visual.inks).map((k) => `text-ink-${k}`);

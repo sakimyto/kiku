@@ -124,7 +124,7 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
   </nav>
   <div class="header-tools">
     <a class="k-nav-link" href="${ja ? route.alternates.en : route.alternates.ja}" hreflang="${ja ? "en" : "ja"}" lang="${ja ? "en" : "ja"}">${ja ? "EN" : "日本語"}</a>
-    <button type="button" class="k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed" data-theme-toggle data-dark-label="${ja ? "ダーク" : "Dark"}" data-light-label="${ja ? "ライト" : "Light"}" aria-pressed="false">${ja ? "ダーク" : "Dark"}</button>
+    <button type="button" class="k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed" data-theme-toggle data-dark-label="${ja ? "ダーク" : "Dark"}" data-light-label="${ja ? "ライト" : "Light"}" aria-pressed="false">${ja ? "ダーク" : "Dark"}</button>
   </div>
 </div></header>
 <main id="main" class="shell site-main stack stack-roomy${route.page === "studio" ? " site-main--studio" : ""}">${renderBody(value)}</main>
@@ -289,10 +289,10 @@ export async function buildAndVerifySite(dist = defaultDist) {
           name === "home-ja" ? "ja" : "en", evidence);
         await social.setContent(`<!doctype html><html lang="${name === "home-ja" ? "ja" : "en"}"><head>
           <meta charset="utf-8"><link rel="stylesheet" href="${base}/kiku.css"><link rel="stylesheet" href="${base}/site.css"></head>
-          <body><main class="shell social-preview"><section class="k-card k-card--variant-raised stack">
+          <body><main class="shell social-preview"><section class="page-masthead">
           <div class="social-brand">${brandMark("brand-mark social-mark")}<p class="eyebrow">${esc(value.eyebrow)}</p></div>
           <h1>${esc(value.title)}</h1><p class="lede">${esc(value.description)}</p>
-          <p class="muted">kiku / 規矩 · kiku.sakimyto.com</p></section></main></body></html>`, { waitUntil: "load" });
+          <p class="mono-meta">kiku / 規矩 · kiku.sakimyto.com</p></section></main></body></html>`, { waitUntil: "load" });
         await social.evaluate(() => document.fonts.ready.then(() => undefined));
         await social.screenshot({ path: join(dist, "og", `${name}.png`), animations: "disabled" });
       }
@@ -312,7 +312,10 @@ export async function buildAndVerifySite(dist = defaultDist) {
     const checks: { theme: "light" | "dark"; path: string; report: KikuOracleReport }[] = [];
     for (const theme of ["light", "dark"] as const) {
       for (const route of [...indexable, { page: "reference" as const, path: `/${downloadDir}/patterns.html` }]) {
-        const report = normalize(await engine.verify({ ...options, url: base + route.path + (theme === "dark" ? "?verify-theme=dark" : "") }));
+        const routeOptions = route.page === "reference"
+          ? options
+          : { ...options, aesthetics: { ...contract.aesthetics, maxBadgesPerViewport: 3 } };
+        const report = normalize(await engine.verify({ ...routeOptions, url: base + route.path + (theme === "dark" ? "?verify-theme=dark" : "") }));
         assertClean(report, `${route.path} (${theme})`, minimum(route.page));
         if (route.page === "reference") await verifyReferenceKeyboard(browser, base + route.path, theme);
         checks.push({ theme, path: route.path, report });

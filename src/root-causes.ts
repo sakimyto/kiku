@@ -107,6 +107,20 @@ export function classifyRootCause(v: OracleViolation, defaultTheme = "light"): C
         sharedTarget: parent,
       };
     }
+    case "AI_SLOP_PATTERN": {
+      const pattern = asNonEmptyString(m.pattern);
+      if (!pattern) return null;
+      if (classSig) {
+        return {
+          key: `ai-slop|${pattern}|${classSig}`,
+          sharedTarget: `${classSig} (${pattern})`,
+        };
+      }
+      return {
+        key: `ai-slop|${pattern}`,
+        sharedTarget: pattern,
+      };
+    }
     case "BROKEN_MEDIA": {
       const reason = asNonEmptyString(m.reason);
       if (!reason) return null;

@@ -53,9 +53,13 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
   switch (page) {
     case "studio": {
       const [title, description, html, markdown] = studioPage(t);
-      return { ...summary(title, description, "kiku"), lead: custom(html, markdown) };
+      const eyebrow = t("kiku / 規矩 · Browser Workspace · Local Execution", "kiku / 規矩 · ブラウザ検査ワークスペース · ローカル実行");
+      return { ...summary(title, description, eyebrow), lead: custom(html, markdown) };
     }
-    case "lab": return summary(t("20 UI Bugs", "20のバグ例"), t("Compare broken UI states against their fixes, then set up your project.", "崩れた画面と修正結果を見比べて、自分のプロジェクトにも検査を導入できます。"), "kiku",
+    case "lab": return summary(
+      t("20 UI Bugs", "20のバグ例"),
+      t("Compare broken UI states against their fixes, then set up your project.", "崩れた画面と修正結果を見比べて、自分のプロジェクトにも検査を導入できます。"),
+      t("kiku / 規矩 · Interactive Defect Specimens · 20 Cases", "kiku / 規矩 · 対話型 UI 不具合標本 · 全 20 例"),
       ...labSections(t).map(([id, title, html]) => ({ id, title, blocks: [custom(html, "")] })));
     case "home": {
       const studio = routePath("studio", lang);
@@ -71,25 +75,37 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         "Kiku opens modals, menus, forms, and dark mode in a real browser to find clipping, unreadable text, and broken keyboard navigation—with zero test code.",
         "テストコードは不要。モーダル・メニュー・フォーム・ダークモードを実ブラウザで自動操作し、はみ出し・文字の潰れ・キーボード操作不能を見つけます。",
       );
-      const eyebrow = t("kiku · Real-Browser UI State Checker · 0.0% False Positives", "kiku · テスト不要の実ブラウザ UI 状態チェッカー · 誤検出 0.0%");
-      const heroHtml = `<header class="hero-centered">
-        <a class="hero-pill" href="${reportPath}">${t("MIT Open Source · 0.0% False Positives across 6 Frameworks →", "MIT オープンソース · 6 フレームワークで誤検出 0.0% →")}</a>
-        <h1>${t('Catch UI bugs that <span class="accent-text">only appear after you click.</span>', '開いた後に崩れる UI を、<span class="accent-text">自動で見つける。</span>')}</h1>
-        <p class="lede hero-lede">${lede}</p>
-        <div class="hero-actions">
-          <a class="${button("primary")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す（無料）")}</a>
-          <a class="${button("secondary")} btn-link" href="${lab}">${t("See 20 UI Bugs", "20のバグ例を見る")}</a>
+      const eyebrow = t("kiku / 規矩 · Real-Browser UI State Checker · MIT", "kiku / 規矩 · 実ブラウザ UI 状態チェッカー · MIT");
+      const homeKpis = [
+        [t("False positives", "誤検出"), "0.0%"],
+        [t("Browser checks", "自動検査項目"), "33"],
+        [t("Test code", "手書きテスト"), "0"],
+      ] as const;
+      const siteAuditKpis = [
+        [t("Routes passed", "検査ページ"), `${indexable.length}/${indexable.length}`],
+        [t("Contrast pairs", "配色監査"), data.contrast.length.toLocaleString("en-US")],
+        [t("Light & Dark", "明暗プローブ"), String((indexable.length + 1) * 2)],
+      ] as const;
+      const heroHtml = `<header class="home-masthead">
+        <div class="masthead-main">
+          <p class="eyebrow">${esc(eyebrow)}</p>
+          <h1>${t("Catch UI bugs that only appear after you click.", "開いた後に崩れる UI&nbsp;を、自動で見つける。")}</h1>
+          <p class="lede hero-lede">${esc(lede)}</p>
+          <div class="hero-actions">
+            <a class="${button("primary")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す（無料）")}</a>
+            <a class="${button("secondary")} btn-link" href="${lab}">${t("See 20 UI Bugs", "20のバグ例を見る")}</a>
+          </div>
         </div>
+        <aside class="masthead-aside" aria-label="${t("Verification baseline", "検証スペック")}">
+          <dl class="spec-ledger">${homeKpis.map(([k, v]) =>
+            `<div class="spec-row"><dt class="mono-meta">${esc(k)}</dt><dd class="metric-value">${esc(v)}</dd></div>`).join("")}</dl>
+          <a class="k-nav-link" href="${reportPath}">${t(`Self-audit ${indexable.length}/${indexable.length} PASS · 6 frameworks →`, `自己検証 ${indexable.length}/${indexable.length} 合格 · 6 フレームワーク実証 →`)}</a>
+        </aside>
       </header>`;
 
       const demoErrors = data.demo?.summary.errorCount ?? 7;
       const beforeTitle = t("Before: Broken when opened", "開くと壊れる UI の例");
       const afterTitle = t("After: Verified by Kiku", "Kiku で検証済みの UI");
-      const homeKpis = [
-        [t("False positives", "誤検出"), "0.0%"],
-        [t("Browser checks", "自動検査項目"), "32"],
-        [t("Test code", "手書きテスト"), "0"],
-      ] as const;
       const verifiedChecks = [
         ["Viewport", t("Fits 375px mobile & 1280px desktop without clipping", "スマホ幅・PC幅とも画面外へのはみ出しゼロ")],
         ["Contrast", t("Passes WCAG AA contrast in both Light and Dark modes", "ライト・ダーク両方で文字コントラスト AA 合格")],
@@ -113,7 +129,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             </div>
             <ul class="setup-checklist" role="list">${verifiedChecks.map(([tag, desc]) =>
               `<li><code>✓ ${esc(tag)}</code><span class="muted">${esc(desc)}</span></li>`).join("")}</ul>
-            <dl class="home-kpi-row">${homeKpis.map(([k, v]) =>
+            <dl class="home-kpi-row">${siteAuditKpis.map(([k, v]) =>
               `<div class="home-kpi-item"><dt class="mono-meta">${esc(k)}</dt><dd class="metric-value">${esc(v)}</dd></div>`).join("")}</dl>
           </div>
           <a class="k-nav-link card-foot" href="${reportPath}">${t(`See this site's self-audit (${indexable.length}/${indexable.length} PASS) →`, `このサイトの自己検証結果（${indexable.length}/${indexable.length} 合格）→`)}</a>
@@ -143,14 +159,14 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       ].join("\n");
       const finale = `<div class="compare-grid setup-finale">
         <article class="feature-card finale-code">
-          <div class="card-head"><h3>${t("Run from terminal", "ターミナルで実行")}</h3>${badge("Node 20+", "info")}</div>
+          <div class="card-head"><h3>${t("Run from terminal", "ターミナルで実行")}</h3><span class="mono-meta">Node 20+</span></div>
           <div class="code-card">
             ${code(noHexEsc(command))}
             ${copyButton("quickstart-copy", t("Copy commands", "コマンドをコピー"), command)}
           </div>
         </article>
         <article class="feature-card finale-copy">
-          <div class="card-head"><h3>${t("Connect AI agents &amp; CI", "AI エージェント・CI 連携")}</h3>${badge(t("60 seconds", "60 秒"), "accent")}</div>
+          <div class="card-head"><h3>${t("Connect AI agents &amp; CI", "AI エージェント・CI 連携")}</h3><span class="mono-meta">MCP · Skills · CI</span></div>
           <p class="prose">${setupNote}</p>
           <ul class="setup-checklist" role="list">${setupItems.map(([file, desc]) =>
             `<li><code>${file}</code><span class="muted">${desc}</span></li>`).join("")}</ul>
@@ -181,11 +197,11 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         `An MIT-licensed, zero-Tailwind design system with ${componentIndex.length} verified components (${zeroJs.length} zero-JS native HTML/CSS + ${jsExt.length} optional JS extensions) and ${contrast.length} audited light/dark contrast checks.`,
         `Tailwind 不使用の MIT デザインシステム。全 ${componentIndex.length} コンポーネント（Zero-JS ${zeroJs.length} 種＋オプトイン JS 拡張 ${jsExt.length} 種）と明暗 ${contrast.length} 通りのコントラストを検証済みです。`,
       );
-      const eyebrow = t(`Open-source design system · ${componentIndex.length} verified components`, `オープンソースデザインシステム · 全 ${componentIndex.length} コンポーネント`);
+      const eyebrow = t(`kiku / 規矩 · MIT Design System · ${componentIndex.length} Verified Components`, `kiku / 規矩 · MIT デザインシステム · 全 ${componentIndex.length} コンポーネント`);
       const studioPalette = `${routePath("studio", lang)}#tab=palette`;
-      const heroHtml = `<header class="hero-centered">
-        <a class="hero-pill" href="/${downloadDir}/patterns.html">${t(`MIT · Zero Tailwind · Live ${componentIndex.length}-Component Playground →`, `MIT · Tailwind ゼロ · 全 ${componentIndex.length} 種のフル実動デモ →`)}</a>
-        <h1>${t(`Kiku Reference · <span class="accent-text">${componentIndex.length} Components</span>`, `Kiku Reference · <span class="accent-text">全 ${componentIndex.length} 部品</span>`)}</h1>
+      const heroHtml = `<header class="page-masthead">
+        <p class="eyebrow">${esc(eyebrow)}</p>
+        <h1>${esc(t(`Kiku Reference · ${componentIndex.length} Components`, `Kiku Reference · 全 ${componentIndex.length} 部品`))}</h1>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="/${downloadDir}/patterns.html">${t(`Open ${componentIndex.length}-Component Playground`, `全 ${componentIndex.length} 種のフルデモを開く`)}</a>
@@ -194,13 +210,13 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         </div>
       </header>`;
       const kpis = [
-        [t("COMPONENTS", "検証済み部品"), String(componentIndex.length), t("MIT · Zero Tailwind", "MIT・Tailwind ゼロ"), badge("MIT", "accent")],
-        [t("LAYER 0", "Zero-JS 層"), String(zeroJs.length), t("Works with JS disabled", "JS 無効でも動作"), badge("0 JS", "success")],
-        [t("LAYER 1", "JS 拡張層"), String(jsExt.length), t("0-dep WAI-ARIA widgets", "0 依存 WAI-ARIA 拡張"), badge("Opt-in", "info")],
-        [t("CONTRAST", "明暗コントラスト"), contrast.length.toLocaleString("en-US"), t("100% AA · AAA verified", "明暗全件自動合格"), badge(t("PASS", "合格"), "success")],
+        [t("COMPONENTS", "検証済み部品"), String(componentIndex.length), t("MIT · Zero Tailwind", "MIT・Tailwind ゼロ")],
+        [t("LAYER 0", "Zero-JS 層"), String(zeroJs.length), t("Works with JS disabled", "JS 無効でも動作")],
+        [t("LAYER 1", "JS 拡張層"), String(jsExt.length), t("0-dep WAI-ARIA widgets", "0 依存 WAI-ARIA 拡張")],
+        [t("CONTRAST", "明暗コントラスト"), contrast.length.toLocaleString("en-US"), t("100% AA · AAA verified", "明暗全件自動合格")],
       ] as const;
-      const kpiHtml = `<section class="kpi-strip" aria-label="${t("Design system summary", "デザインシステム概要")}">${kpis.map(([k, v, d, b]) =>
-        `<article class="kpi-tile"><div class="card-head"><span class="mono-meta">${esc(k)}</span>${b}</div><strong class="metric-value">${esc(v)}</strong><span class="muted">${esc(d)}</span></article>`).join("")}</section>`;
+      const kpiHtml = `<section class="kpi-strip" aria-label="${t("Design system summary", "デザインシステム概要")}">${kpis.map(([k, v, d]) =>
+        `<article class="kpi-tile"><span class="mono-meta">${esc(k)}</span><strong class="metric-value">${esc(v)}</strong><span class="muted">${esc(d)}</span></article>`).join("")}</section>`;
       const categoryLabels: Record<string, readonly [string, string]> = {
         controls: ["Controls", "操作コントロール"],
         navigation: ["Navigation", "ナビゲーション"],
@@ -243,12 +259,12 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         `<article class="type-specimen-card"><span class="mono-meta">tokens.typography.${esc(n)}</span><p class="spec-${n}">${t("The interface responds", "画面サイズになじむ読みやすさ")}</p></article>`).join("")}</div>`;
       const starterBlock = `<div class="compare-grid">
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Copy into any project", "1 コマンドでプロジェクトへ複製")}</h3>${badge("MIT", "success")}</div>
+          <div class="card-head"><h3>${t("Copy into any project", "1 コマンドでプロジェクトへ複製")}</h3><span class="mono-meta">MIT · Zero-Build</span></div>
           <p class="muted">${t(`Put these files in one folder and open patterns.html directly—no npm or build step required.`, `ファイルを同じフォルダに置いて patterns.html を開くだけで全 ${componentIndex.length} 種が動きます（npm・ビルド不要）。`)}</p>
           <div class="code-card">${code(noHexEsc(degitCmd))}${copyButton("ref-copy-starter", t("Copy degit command", "取得コマンドをコピー"), degitCmd)}</div>
         </article>
         <article class="feature-card">
-          <div class="card-head"><h3>${t(`Starter files (${starterFiles.length})`, `スターター同梱ファイル（${starterFiles.length} 件）`)}</h3>${badge("SHA-256", "info")}</div>
+          <div class="card-head"><h3>${t(`Starter files (${starterFiles.length})`, `スターター同梱ファイル（${starterFiles.length} 件）`)}</h3><span class="mono-meta">SHA-256</span></div>
           <ul class="file-grid" role="list">${starterFiles.map((file) =>
             `<li><a class="file-pill" href="/${downloadDir}/${esc(file)}"><span>${esc(file)}</span><span aria-hidden="true">↓</span></a></li>`).join("")}</ul>
         </article>
@@ -282,16 +298,17 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
     }
 
     case "docs": {
-      const title = t("Practical guide", "使い方ガイド");
+      const title = t("Practical CLI & MCP Guide", "使い方ガイド");
       const description = t(
         "Run check and verify, adopt contracts alongside Tailwind v4, and connect the MCP server over stdio.",
         "コード検査 (check)、実ブラウザ検証 (verify)、Tailwind v4 との共存、AI 向け MCP 接続までを簡潔にまとめています。",
       );
       const studio = routePath("studio", lang);
       const setup = `${routePath("lab", lang)}#setup`;
-      const heroHtml = `<header class="hero-centered">
-        <a class="hero-pill" href="${setup}">${t("Need config files fast? Open the 60-second setup generator →", "設定ファイルをすぐ作るなら 60 秒導入ジェネレーター →")}</a>
-        <h1>${t('Practical <span class="accent-text">CLI &amp; MCP Guide</span>', '<span class="accent-text">使い方</span>ガイド')}</h1>
+      const eyebrow = t("kiku / 規矩 · CLI · Vite · MCP · GitHub Actions", "kiku / 規矩 · CLI · Vite · MCP · GitHub Actions");
+      const heroHtml = `<header class="page-masthead">
+        <p class="eyebrow">${esc(eyebrow)}</p>
+        <h1>${esc(title)}</h1>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す")}</a>
@@ -300,33 +317,33 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         </div>
       </header>`;
       const workflows = [
-        ["docs-copy-check", t("Static bug check", "静的コード検査"), badge("0 Browser", "success"),
+        ["docs-copy-check", t("Static bug check", "静的コード検査"), "0 Browser",
           t("Catch class conflicts, inert CSS, and Tailwind v4 token drift in milliseconds.", "クラス衝突・効かない CSS・Tailwind v4 トークン逸脱を数ミリ秒で検出。"),
           "kiku check src --format pretty"],
-        ["docs-copy-verify", t("Live browser oracle", "実ブラウザ状態検査"), badge("Chromium", "accent"),
+        ["docs-copy-verify", t("Live browser oracle", "実ブラウザ状態検査"), "Chromium",
           t("Auto-open dialogs, tabs, and menus to check clipping, contrast, and focus traps.", "モーダル・タブ・メニューを自動操作し、見切れ・配色・フォーカスを検証。"),
           "kiku verify http://localhost:5173 --routes /,/settings --budget 5000"],
-        ["docs-copy-audit", t("Tailwind v4 audit", "Tailwind v4 候補監査"), badge("Coexist", "info"),
+        ["docs-copy-audit", t("Tailwind v4 audit", "Tailwind v4 候補監査"), "Coexist",
           t("Inspect kiku-native candidate emission coverage without writing files.", "ファイルを書き換えずに kiku-native の出力率と未対応候補を監査。"),
           "kiku compile src --backend kiku-native --theme src/styles/app.css --audit"],
-        ["docs-copy-mcp", t("AI agent MCP server", "AI エージェント MCP 接続"), badge("stdio", "neutral"),
-          t(`Expose 4 verification tools and all ${componentIndex.length} verified components to Claude, Codex, and Cursor.`, `検証ツール 4 種と検証済み ${componentIndex.length} 部品を AI エージェントへ直接供給。`),
+        ["docs-copy-mcp", t("AI agent MCP server", "AI エージェント MCP 接続"), "stdio",
+          t(`Expose 8 verification tools and all ${componentIndex.length} verified components to Claude, Codex, and Cursor.`, `検証ツール 8 種と検証済み ${componentIndex.length} 部品を AI エージェントへ直接供給。`),
           "kiku init --mcp"],
       ] as const;
       const workflowsHtml = `<section class="card-grid-2" aria-label="${t("Four ways to run kiku", "kiku の 4 つの実行モード")}">${workflows.map(([id, heading, tag, summaryText, cmd]) =>
         `<article class="feature-card">
-          <div class="card-head"><h2>${esc(heading)}</h2>${tag}</div>
+          <div class="card-head"><h2>${esc(heading)}</h2><span class="mono-meta">${esc(tag)}</span></div>
           <p class="muted">${esc(summaryText)}</p>
           <div class="code-card">${code(noHexEsc(cmd))}${copyButton(id, t("Copy command", "コマンドをコピー"), cmd)}</div>
         </article>`).join("")}</section>`;
       const buildGrid = `<div class="compare-grid">
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Step A · Build CLI from GitHub", "手順 A · GitHub からビルド")}</h3>${badge("Node 20+", "info")}</div>
+          <div class="card-head"><h3>${t("Step A · Build CLI from GitHub", "手順 A · GitHub からビルド")}</h3><span class="mono-meta">Node 20+</span></div>
           <p class="muted">${esc(install)}</p>
           <div class="code-card">${code(noHexEsc(githubInstall))}${copyButton("docs-copy-clone", t("Copy build steps", "ビルド手順をコピー"), githubInstall)}</div>
         </article>
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Step B · Run on your app", "手順 B · 自分のアプリで実行")}</h3>${badge("Local", "success")}</div>
+          <div class="card-head"><h3>${t("Step B · Run on your app", "手順 B · 自分のアプリで実行")}</h3><span class="mono-meta">Local</span></div>
           <p class="muted">${esc(t("Run the built CLI against your app directory and replace localhost with any running site you control.", "ビルドした CLI を自分のアプリに向けて実行します。localhost の部分は、手元で起動している開発サーバーに置き換えてください。"))}</p>
           <div class="code-card">${code(noHexEsc(quickstart))}${copyButton("docs-copy-run", t("Copy run steps", "実行手順をコピー"), quickstart)}</div>
         </article>
@@ -337,29 +354,29 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const verifyDesc = t("Start your app first. Pass comma-separated paths in --routes, per-route milliseconds in --budget, and optionally --browser chromium|firefox|webkit. Check partial and partialReasons if a heavy route hits the time budget; confirmed errors always take priority.", "アプリを起動した状態で実行します。--routes で対象ページ、--budget で 1 ページあたりの上限ミリ秒、必要に応じて --browser chromium|firefox|webkit を指定できます。時間切れで回りきれなかった場合は partial と partialReasons に理由が出ます。");
       const coreGrid = `<div class="compare-grid">
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Source check (kiku check)", "コードのバグ検査 (kiku check)")}</h3>${badge("Static", "success")}</div>
+          <div class="card-head"><h3>${t("Source check (kiku check)", "コードのバグ検査 (kiku check)")}</h3><span class="mono-meta">Static</span></div>
           <p class="muted">${esc(checkDesc)}</p>
           <div class="code-card">${code(noHexEsc(checkCmd))}${copyButton("docs-copy-flags-check", t("Copy check flags", "check コマンドをコピー"), checkCmd)}</div>
         </article>
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Live browser check (kiku verify)", "実ブラウザ検査 (kiku verify)")}</h3>${badge("Oracle", "accent")}</div>
+          <div class="card-head"><h3>${t("Live browser check (kiku verify)", "実ブラウザ検査 (kiku verify)")}</h3><span class="mono-meta">Oracle</span></div>
           <p class="muted">${esc(verifyDesc)}</p>
           <div class="code-card">${code(noHexEsc(verifyCmd))}${copyButton("docs-copy-flags-verify", t("Copy verify flags", "verify コマンドをコピー"), verifyCmd)}</div>
         </article>
       </div>`;
       const exitCodes = [
-        ["0", badge("PASS", "success"), t("Clean pass", "問題なし（合格）")],
-        ["1", badge("ERROR", "danger"), t("Confirmed error or route failed to open", "不具合を検出、またはページ表示に失敗")],
-        ["2", badge("USAGE", "warning"), t("Invalid arguments or command error", "引数ミス、またはコマンド実行エラー")],
-        ["3", badge("PARTIAL", "info"), t("Timed out / incomplete, with no confirmed error", "確定エラーはないが検査が未完了")],
+        ["0", "PASS", t("Clean pass", "問題なし（合格）")],
+        ["1", "ERROR", t("Confirmed error or route failed to open", "不具合を検出、またはページ表示に失敗")],
+        ["2", "USAGE", t("Invalid arguments or command error", "引数ミス、またはコマンド実行エラー")],
+        ["3", "PARTIAL", t("Timed out / incomplete, with no confirmed error", "確定エラーはないが検査が未完了")],
       ] as const;
       const exitStrip = `<div class="kpi-strip">${exitCodes.map(([n, tag, meaning]) =>
-        `<article class="kpi-tile"><div class="card-head"><span class="mono-meta">${t("EXIT CODE", "終了コード")}</span>${tag}</div><strong class="metric-value">${n}</strong><span class="muted">${esc(meaning)}</span></article>`).join("")}</div>`;
+        `<article class="kpi-tile"><span class="mono-meta">${t("EXIT", "終了コード")} · ${esc(tag)}</span><strong class="metric-value">${n}</strong><span class="muted">${esc(meaning)}</span></article>`).join("")}</div>`;
       const viteSnippet = "import { kikuVitePlugin } from '@sakimyto/kiku/vite';\n// In vite.config.ts plugins:\nkikuVitePlugin({ backend: 'tailwind-v4', scope: '.kiku-pilot' })\n\n// Audit CLI-extracted native candidate coverage without writing files:\nkiku compile src --backend kiku-native --theme src/styles/app.css --audit\n\n// Diff computed styles (including ::before/::after) and write an HTML migration report:\nkiku compile src --backend kiku-native --theme src/styles/app.css \\\n  --compare-css dist/tailwind.css --compare-url http://localhost:5173/ \\\n  --browser chromium --compare-report-html parity-report.html";
       const mcpSnippet = JSON.stringify({ mcpServers: { kiku: { command: "node", args: ["/absolute/path/to/kiku/dist/cli.js", "mcp"] } } }, null, 2);
       const ghaSnippet = "- uses: sakimyto/kiku@v0.1.0\n  with:\n    mode: check";
       const viteDesc = t("Keep Tailwind v4 via @sakimyto/kiku/vite with a scoped root, run kiku compile --backend kiku-native --audit to inspect CLI-extracted candidate coverage (including local class variables, maps, and helper returns), or pass --compare-css with --compare-url / --compare-html (plus optional --browser and --compare-report-html) to diff computed styles including ::before/::after.", "既存 Tailwind v4 は Vite プラグインの scope 指定で共存できます。--backend kiku-native --audit でファイルを書かずに CLI 抽出候補（ローカル変数・マップ・ヘルパー戻り値を含む）の出力可否を監査し、--compare-css と --compare-url / --compare-html（さらに --browser・--compare-report-html）で ::before/::after を含む計算済みスタイル差分も検証できます。");
-      const mcpDesc = t(`Run kiku init --mcp to write .mcp.json, or point your MCP client at kiku mcp over stdio (stdout is reserved for JSON-RPC). Eight first-class tools cover the closed AI UI loop: kiku_generate_palette (WCAG AA/AAA OKLCH tokens), kiku_find_component (all ${componentIndex.length} verified components in HTML, React TSX, or Vue), kiku_check (static contract), kiku_verify (30-invariant live oracle), kiku_audit (unified static + live), kiku_propose_fix (deterministic unified diff patches from runtime violations), kiku_probe_widget (<500ms self-repair), and kiku_inspect_violation, alongside contract and kiku://components resources.`, `kiku init --mcp で .mcp.json を生成するか、MCP クライアントから kiku mcp を stdio 起動できます。設計〜生成〜検証〜自動パッチ提案〜再確認を閉じる 8 つのツール（kiku_generate_palette・kiku_find_component［全 ${componentIndex.length} 部品を HTML/React TSX/Vue で取得］・kiku_check・kiku_verify［30 実ブラウザ不変条件］・kiku_audit［静的＋実画面一括］・kiku_propose_fix［実画面違反からの決定論 diff 提案］・kiku_probe_widget・kiku_inspect_violation）と契約・kiku://components リソースを利用できます。`);
+      const mcpDesc = t(`Run kiku init --mcp to write .mcp.json, or point your MCP client at kiku mcp over stdio (stdout is reserved for JSON-RPC). Eight first-class tools cover the closed AI UI loop: kiku_generate_palette (WCAG AA/AAA OKLCH tokens), kiku_find_component (all ${componentIndex.length} verified components in HTML, React TSX, or Vue), kiku_check (static contract), kiku_verify (30-invariant live oracle), kiku_audit (unified static + live), kiku_propose_fix (deterministic unified diff patches from runtime violations), kiku_probe_widget (<500ms self-repair), and kiku_inspect_violation, alongside contract and kiku://components resources.`, `kiku init --mcp で .mcp.json を生成するか、MCP クライアントから kiku mcp を stdio 起動できます。設計〜生成〜検証〜自動パッチ提案〜再確認を閉じる 8 つのツール（kiku_generate_palette・kiku_find_component［全 ${componentIndex.length} 部品を HTML/React TSX/Vue で取得］・kiku_check・kiku_verify［実ブラウザ不変条件］・kiku_audit［静的＋実画面一括］・kiku_propose_fix［実画面違反からの決定論 diff 提案］・kiku_probe_widget・kiku_inspect_violation）と契約・kiku://components リソースを利用できます。`);
       const ghaDesc = t("After the v0.1.0 tag and matching npm package are published, add this step after checkout. It writes kiku-results.sarif and a GitHub Step Summary. For a combined static and live check, start the app first and set mode: audit and url to its running address.", "v0.1.0 タグと同じバージョンの npm パッケージの公開後、チェックアウトの後に次のステップを追加できます。結果は kiku-results.sarif と GitHub の Step Summary に出力されます。静的検査とブラウザ検査をまとめるには、先にアプリを起動し、mode: audit と url に起動先の URL を指定します。");
       const integrationsTabs = tabs("docs-integrate", t("Integrations", "連携設定"), [
         [t("Tailwind v4 + Vite", "Tailwind v4 共存"),
@@ -375,32 +392,32 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const benchDesc2 = t("bun run bench detected 13/13 seeded runtime bug classes. The clean fixture produced zero errors and zero warnings (0% false positives). The broken fixture’s report used an estimated 1,964 tokens. In bun run bench:repair, one repair iteration reduced runtime errors from 8 to 0, with no new runtime findings.", "bun run bench では、仕込んだ実行時不具合13種類をすべて検出しました。正常なフィクスチャはエラー・警告ともに0件（誤検出率0%）、不具合を含むフィクスチャのレポートは推定1,964トークンでした。bun run bench:repair では1回の修復で実行時エラーが8件から0件になり、新たな実行時の指摘は0件でした。");
       const envAndBench = `<div class="compare-grid">
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Supported environments & CI", "動作環境とマルチ OS CI")}</h3>${badge("3 OS · 3 Engines", "info")}</div>
+          <div class="card-head"><h3>${t("Supported environments & CI", "動作環境とマルチ OS CI")}</h3><span class="mono-meta">3 OS · 3 Engines</span></div>
           <p class="muted">${esc(envDesc1)}</p>
           <p class="muted">${esc(envDesc2)}</p>
         </article>
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Responsive oracle & 13/13 benchmarks", "画面幅別 Oracle ＆ 13/13 ベンチマーク")}</h3>${badge("0% FP", "success")}</div>
+          <div class="card-head"><h3>${t("Responsive oracle & 13/13 benchmarks", "画面幅別 Oracle ＆ 13/13 ベンチマーク")}</h3><span class="mono-meta">0% FP</span></div>
           <p class="muted">${esc(benchDesc1)}</p>
           <p class="muted">${esc(benchDesc2)}</p>
         </article>
       </div>`;
       const examples = [
-        [t("Zero-Tailwind showcase", "Tailwind を使わないショーケース"), badge("Zero-Tailwind", "accent"),
+        [t("Zero-Tailwind showcase", "Tailwind を使わないショーケース"), "Zero-Tailwind",
           t("Full app styled solely with kiku contracts and tokens.", "kiku の契約とトークンだけで構築した Tailwind 不使用アプリ。"),
           `${REPO}/tree/main/examples/showcase-app`],
-        ["Vite + React", badge("Vite", "info"),
+        ["Vite + React", "Vite",
           t("Scoped Vite plugin setup alongside React components.", "React + Vite に kikuVitePlugin を組み込んだ最小構成。"),
           `${REPO}/tree/main/examples/vite-react`],
-        ["Next.js", badge("App Router", "neutral"),
+        ["Next.js", "App Router",
           t("Design-contract verification wired into a Next.js app.", "Next.js アプリに kiku 契約検査を組み込んだ構成。"),
           `${REPO}/tree/main/examples/nextjs-app`],
-        [t("Tailwind migration & style diff", "Tailwind 移行時の計算スタイル比較"), badge("--compare-css", "success"),
+        [t("Tailwind migration & style diff", "Tailwind 移行時の計算スタイル比較"), "--compare-css",
           t("Compare Tailwind output against kiku-native in Chromium.", "Tailwind 出力と kiku-native の計算済みスタイルを実ブラウザで比較。"),
           `${REPO}/tree/main/examples/tailwind-migration-parity`],
       ] as const;
       const examplesGrid = `<div class="card-grid-2">${examples.map(([name, tag, desc, url]) =>
-        `<article class="feature-card"><div class="card-head"><h3>${esc(name)}</h3>${tag}</div><p class="muted">${esc(desc)}</p><a class="k-nav-link card-foot" href="${esc(url)}">${t("View example on GitHub →", "GitHub でサンプルを見る →")}</a></article>`).join("")}</div>`;
+        `<article class="feature-card"><div class="card-head"><h3>${esc(name)}</h3><span class="mono-meta">${esc(tag)}</span></div><p class="muted">${esc(desc)}</p><a class="k-nav-link card-foot" href="${esc(url)}">${t("View example on GitHub →", "GitHub でサンプルを見る →")}</a></article>`).join("")}</div>`;
       const coreMd = [
         `### ${t("Source check (kiku check)", "コードのバグ検査 (kiku check)")}\n\n${checkDesc}\n\n${pre(checkCmd).md}`,
         `### ${t("Live browser check (kiku verify)", "実ブラウザ検査 (kiku verify)")}\n\n${verifyDesc}\n\n${pre(verifyCmd).md}`,
@@ -432,15 +449,15 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
     }
 
     case "case": {
-      const title = t("sakimyto.com pilot", "sakimyto.com 導入事例");
+      const title = t("sakimyto.com Case Study", "sakimyto.com 導入事例");
       const description = t(
         "Two snapshots of a production Tailwind app show what static check, live verification, and scoped Vite coexistence measured.",
         "本番運用の Tailwind サイトへ導入し、コード検査・実ブラウザ検証・Vite 共存の効果と課題を 2 時点で実測しました。",
       );
-      const eyebrow = t("Real-world proof & limits", "実サイトでの検証記録");
-      const heroHtml = `<header class="hero-centered">
-        <a class="hero-pill" href="/data/case-sakimyto-com.json">${t(`Production Tailwind ${earlier.native.tailwind} · ${latest.files} Files · Verified JSON →`, `本番 Tailwind ${earlier.native.tailwind} · ${latest.files} ファイル · 出典付き JSON →`)}</a>
-        <h1>${t('sakimyto.com <span class="accent-text">Case Study</span>', 'sakimyto.com <span class="accent-text">導入事例</span>')}</h1>
+      const eyebrow = t(`kiku / 規矩 · Production Pilot · Tailwind ${earlier.native.tailwind} · ${latest.files} Files`, `kiku / 規矩 · 本番サイト検証記録 · Tailwind ${earlier.native.tailwind} · ${latest.files} ファイル`);
+      const heroHtml = `<header class="page-masthead">
+        <p class="eyebrow">${esc(eyebrow)}</p>
+        <h1>${esc(title)}</h1>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="${routePath("lab", lang)}">${t("Try 20 AI UI Bugs", "20 種のバグを体験する")}</a>
@@ -448,29 +465,29 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         </div>
       </header>`;
       const kpis = [
-        [t("STATIC CHECK", "静的バグ検出"), `${latest.static.before} → ${latest.static.afterFix}`, t(`${latest.static.afterDiscovery} real bugs fixed in ${latest.static.fixLines} lines`, `実バグ ${latest.static.afterDiscovery} 件を ${latest.static.fixLines} 行で修正`), badge(t("Handoff", "引継実測"), "success")],
-        [t("CLI NATIVE CSS", "CLI 候補出力率"), `${latest.nativeParity.cliTailwindPct}%`, t(`${latest.nativeParity.cliTailwindAfter}/${latest.nativeParity.cliTailwindTotal} Tailwind 4.3 classes`, `Tailwind 4.3 候補 ${latest.nativeParity.cliTailwindAfter}/${latest.nativeParity.cliTailwindTotal}`), badge(latest.nativeParity.targetCommit, "accent")],
-        [t("APP.CSS DIFF", "既存 CSS 差分"), String(latest.coexistence.globalStyleDiff), t(`Identical ${latest.coexistence.hashAlgorithm} · Vite ${earlier.coexistence.viteMajor}`, `${latest.coexistence.hashAlgorithm} 完全一致・Vite ${earlier.coexistence.viteMajor}`), badge("0 Drift", "success")],
-        [t("LIVE ORACLE", "実ブラウザエラー"), `${latest.live.before} → ${latest.live.after}`, t(`Remaining: ${latest.live.remaining}`, `残り ${latest.live.after} 件: ${latest.live.remaining}`), badge(t("Honest", "未完了明記"), "warning")],
+        [t("STATIC CHECK", "静的バグ検出"), `${latest.static.before} → ${latest.static.afterFix}`, t(`${latest.static.afterDiscovery} real bugs fixed in ${latest.static.fixLines} lines`, `実バグ ${latest.static.afterDiscovery} 件を ${latest.static.fixLines} 行で修正`)],
+        [t("CLI NATIVE CSS", "CLI 候補出力率"), `${latest.nativeParity.cliTailwindPct}%`, t(`${latest.nativeParity.cliTailwindAfter}/${latest.nativeParity.cliTailwindTotal} Tailwind 4.3 classes`, `Tailwind 4.3 候補 ${latest.nativeParity.cliTailwindAfter}/${latest.nativeParity.cliTailwindTotal}`)],
+        [t("APP.CSS DIFF", "既存 CSS 差分"), String(latest.coexistence.globalStyleDiff), t(`Identical ${latest.coexistence.hashAlgorithm} · Vite ${earlier.coexistence.viteMajor}`, `${latest.coexistence.hashAlgorithm} 完全一致・Vite ${earlier.coexistence.viteMajor}`)],
+        [t("LIVE ORACLE", "実ブラウザエラー"), `${latest.live.before} → ${latest.live.after}`, t(`Remaining: ${latest.live.remaining}`, `残り ${latest.live.after} 件: ${latest.live.remaining}`)],
       ] as const;
-      const kpiHtml = `<section class="kpi-strip" aria-label="${t("Case study highlights", "導入事例の主要指標")}">${kpis.map(([k, v, d, b]) =>
-        `<article class="kpi-tile"><div class="card-head"><span class="mono-meta">${esc(k)}</span>${b}</div><strong class="metric-value">${esc(v)}</strong><span class="muted">${esc(d)}</span></article>`).join("")}</section>`;
+      const kpiHtml = `<section class="kpi-strip" aria-label="${t("Case study highlights", "導入事例の主要指標")}">${kpis.map(([k, v, d]) =>
+        `<article class="kpi-tile"><span class="mono-meta">${esc(k)}</span><strong class="metric-value">${esc(v)}</strong><span class="muted">${esc(d)}</span></article>`).join("")}</section>`;
       const meters = [
         [t(`Initial sample (Tailwind ${earlier.native.tailwind})`, `初期サンプル (Tailwind ${earlier.native.tailwind})`), `${earlier.native.ceiling}%`,
-          `${earlier.native.supported} / ${earlier.native.total}`, earlier.native.ceiling, badge(earlier.targetCommit, "neutral")],
+          `${earlier.native.supported} / ${earlier.native.total}`, earlier.native.ceiling, earlier.targetCommit],
         [t("CLI extraction · before hardening", "CLI 一発抽出 · 強化前"), `${latest.nativeParity.cliTailwindBeforePct}%`,
-          `${latest.nativeParity.cliTailwindBefore} / ${latest.nativeParity.cliTailwindTotal}`, latest.nativeParity.cliTailwindBeforePct, badge("Before", "info")],
+          `${latest.nativeParity.cliTailwindBefore} / ${latest.nativeParity.cliTailwindTotal}`, latest.nativeParity.cliTailwindBeforePct, "Before"],
         [t("CLI extraction · after hardening", "CLI 一発抽出 · 強化後"), `${latest.nativeParity.cliTailwindPct}%`,
-          `${latest.nativeParity.cliTailwindAfter} / ${latest.nativeParity.cliTailwindTotal}`, latest.nativeParity.cliTailwindPct, badge(latest.nativeParity.targetCommit, "accent")],
+          `${latest.nativeParity.cliTailwindAfter} / ${latest.nativeParity.cliTailwindTotal}`, latest.nativeParity.cliTailwindPct, latest.nativeParity.targetCommit],
         [t("Direct compiler emission (3a4bdf57)", "コンパイラ直接入力 (3a4bdf57)"), `${latest.nativeParity.compilerTailwindPct}%`,
-          `${latest.nativeParity.compilerTailwindAfter} / ${latest.nativeParity.compilerTailwindTotal}`, latest.nativeParity.compilerTailwindPct, badge("100%", "success")],
+          `${latest.nativeParity.compilerTailwindAfter} / ${latest.nativeParity.compilerTailwindTotal}`, latest.nativeParity.compilerTailwindPct, "100%"],
       ] as const;
       const parityCmd = `${latest.nativeParity.auditCommand}\n${latest.nativeParity.compareCommand}`;
       const parityNote = t(`All CLI-extracted candidates: ${latest.nativeParity.cliRawAfter}/${latest.nativeParity.cliRawTotal} (${latest.nativeParity.cliRawPct}%). These figures measure CSS rule emission rather than full visual parity across every screen; use --compare-css to diff computed styles in Chromium route by route.`, `全抽出候補では ${latest.nativeParity.cliRawAfter}/${latest.nativeParity.cliRawTotal}（${latest.nativeParity.cliRawPct}%）です。これらは CSS ルールの出力率であり、画面全体の見た目は --compare-css でルート単位の計算済みスタイル差分を検証できます。`);
       const parityHtml = `<div class="stack">
         <div class="card-grid-2">${meters.map(([labelText, pctText, ratio, val, tag]) =>
           `<article class="feature-card meter-card">
-            <div class="card-head"><span class="mono-meta">${esc(labelText)}</span>${tag}</div>
+            <div class="card-head"><span class="mono-meta">${esc(labelText)}</span><span class="mono-meta">${esc(tag)}</span></div>
             <div class="card-head"><strong class="metric-value">${esc(pctText)}</strong><span class="muted">${esc(ratio)}</span></div>
             <progress class="k-progress" value="${val}" max="100" aria-label="${esc(labelText)}">${esc(pctText)}</progress>
           </article>`).join("")}</div>
@@ -503,13 +520,13 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const provenanceNote2 = t(`The latest command examples are reproduction templates; exact route lists, raw logs, digests, and the two static fix diffs live in the sakimyto.com repository.`, `最新のコマンド例は再現用のひな形です。詳細なルート一覧・生ログ・ダイジェスト・2 件の静的修正差分は sakimyto.com 側リポジトリで管理しています。`);
       const coexistenceCards = `<div class="compare-grid">
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Zero-drift Vite coexistence", "既存 CSS 差分ゼロの Vite 共存")}</h3>${badge(latest.coexistence.hashAlgorithm, "success")}</div>
+          <div class="card-head"><h3>${t("Zero-drift Vite coexistence", "既存 CSS 差分ゼロの Vite 共存")}</h3><span class="mono-meta">${esc(latest.coexistence.hashAlgorithm)}</span></div>
           <p class="muted">${esc(coexistNote1)}</p>
           <p class="muted">${esc(coexistNote2)}</p>
           <a class="k-nav-link card-foot" href="${routePath("docs", lang)}">${t("Read Vite coexistence guide →", "Vite 共存ガイドを読む →")}</a>
         </article>
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Provenance & honest boundaries", "出典区分と再現範囲")}</h3>${badge("JSON", "info")}</div>
+          <div class="card-head"><h3>${t("Provenance & honest boundaries", "出典区分と再現範囲")}</h3><span class="mono-meta">JSON</span></div>
           <p class="muted">${esc(provenanceNote1)}</p>
           <p class="muted">${esc(provenanceNote2)}</p>
           <a class="k-nav-link card-foot" href="/data/case-sakimyto-com.json">${t("Machine-readable case data (JSON) →", "出典区分付きの事例データ (JSON) →")}</a>
@@ -536,16 +553,17 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
 
     case "invariants": {
       const { totals, areas, source, nonPublic, publicSubpaths } = data.invariants;
-      const title = t("Invariants and counterexamples", "検証済みルールと反例");
+      const title = t("Invariants & Counterexamples", "検証済みルールと反例");
       const description = t(
         "Live ledger generated from repository invariant documents, separating proven, sampled, and refuted properties.",
         "kiku が何を保証し、どこに限界や反例があるのかをリポジトリの台帳から自動生成して公開しています。",
       );
       const verifiedTotal = totals.proved + totals.tested;
       const verifiedRatePct = totals.rows > 0 ? ((verifiedTotal / totals.rows) * 100).toFixed(1) : "0.0";
-      const heroHtml = `<header class="hero-centered">
-        <a class="hero-pill" href="/data/invariants.json">${t(`Generated Live from docs/invariants/ · ${verifiedTotal}/${totals.rows} (${verifiedRatePct}%) Verified →`, `リポジトリ台帳から自動生成 · ${verifiedTotal}/${totals.rows} 件（${verifiedRatePct}%）検証済み →`)}</a>
-        <h1>${t('Invariants &amp; <span class="accent-text">Counterexamples</span>', '検証済みルールと<span class="accent-text">反例</span>')}</h1>
+      const eyebrow = t(`kiku / 規矩 · Formal Ledger · ${verifiedTotal}/${totals.rows} (${verifiedRatePct}%) Verified`, `kiku / 規矩 · 検証台帳 · ${verifiedTotal}/${totals.rows} 件（${verifiedRatePct}%）検証済み`);
+      const heroHtml = `<header class="page-masthead">
+        <p class="eyebrow">${esc(eyebrow)}</p>
+        <h1>${esc(title)}</h1>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="${esc(source)}">${t("Source Index on GitHub", "GitHub で原典を見る")}</a>
@@ -553,20 +571,20 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         </div>
       </header>`;
       const kpis = [
-        [t("VERIFIED RATE", "検証達成率"), `${verifiedRatePct}%`, t(`${verifiedTotal} of ${totals.rows} properties hold`, `${totals.rows} 件中 ${verifiedTotal} 件が成立`), badge("Live", "accent")],
-        [t("PROVED", "証明済み"), String(totals.proved), t("Deductive or exhaustive", "論理的・全件チェックで成立"), badge("Proved", "success")],
-        [t("TESTED", "テスト合格"), String(totals.tested), t("Property & stateful histories", "性質テスト・状態履歴テスト合格"), badge("Tested", "info")],
-        [t("COUNTEREXAMPLE", "既知の反例"), String(totals.counterexample), t("Openly tracked limits", "成立しない境界を隠さず記録"), badge("Open", "warning")],
+        [t("VERIFIED RATE", "検証達成率"), `${verifiedRatePct}%`, t(`${verifiedTotal} of ${totals.rows} properties hold`, `${totals.rows} 件中 ${verifiedTotal} 件が成立`)],
+        [t("PROVED", "証明済み"), String(totals.proved), t("Deductive or exhaustive", "論理的・全件チェックで成立")],
+        [t("TESTED", "テスト合格"), String(totals.tested), t("Property & stateful histories", "性質テスト・状態履歴テスト合格")],
+        [t("COUNTEREXAMPLE", "既知の反例"), String(totals.counterexample), t("Openly tracked limits", "成立しない境界を隠さず記録")],
       ] as const;
-      const kpiHtml = `<section class="kpi-strip" aria-label="${t("Invariant verdict totals", "検証状況の集計")}">${kpis.map(([k, v, d, b]) =>
-        `<article class="kpi-tile"><div class="card-head"><span class="mono-meta">${esc(k)}</span>${b}</div><strong class="metric-value">${esc(v)}</strong><span class="muted">${esc(d)}</span></article>`).join("")}</section>`;
+      const kpiHtml = `<section class="kpi-strip" aria-label="${t("Invariant verdict totals", "検証状況の集計")}">${kpis.map(([k, v, d]) =>
+        `<article class="kpi-tile"><span class="mono-meta">${esc(k)}</span><strong class="metric-value">${esc(v)}</strong><span class="muted">${esc(d)}</span></article>`).join("")}</section>`;
       const areaCards = `<div class="card-grid-3">${areas.map((a) => {
         const verifiedPct = a.rows > 0 ? Math.round(((a.proved + a.tested) / a.rows) * 100) : 0;
         const progressMax = a.rows > 0 ? a.rows : 1;
         const progressLabel = t(`${a.area} proved or tested share`, `${a.area} の証明・テスト済み割合`);
         return `<article class="feature-card meter-card">
-          <div class="card-head"><h3>${esc(a.area)}</h3>${badge(`${a.rows} rows`, "neutral")}</div>
-          <div class="cluster">${badge(`Proved ${a.proved}`, "success")}${badge(`Tested ${a.tested}`, "info")}${badge(`Refuted ${a.counterexample}`, "warning")}</div>
+          <div class="card-head"><h3>${esc(a.area)}</h3><span class="mono-meta">${a.rows} rows</span></div>
+          <p class="mono-meta">Proved ${a.proved} · Tested ${a.tested} · Refuted ${a.counterexample}</p>
           <div class="stack stack-tight card-foot">
             <progress class="k-progress" value="${a.proved + a.tested}" max="${progressMax}" aria-label="${esc(progressLabel)}">${verifiedPct}%</progress>
             <a class="k-nav-link" href="${esc(a.source)}">${t("Full source & evidence →", "根拠と反例の原典 →")}</a>
@@ -589,18 +607,18 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const internalNote = t("Internal modules are not public entry points even if present in the package tarball.", "パッケージ内にあっても内部モジュールは直接 import する対象ではありません。");
       const boundaryCards = `<div class="compare-grid">
         <article class="feature-card">
-          <div class="card-head"><h3>${t(`Public entry points (${publicSubpaths.length})`, `正式な公開 API（${publicSubpaths.length} 口）`)}</h3>${badge("Supported", "success")}</div>
-          <div class="cluster">${publicSubpaths.map((sp) => badge(sp, "accent")).join("")}</div>
+          <div class="card-head"><h3>${t(`Public entry points (${publicSubpaths.length})`, `正式な公開 API（${publicSubpaths.length} 口）`)}</h3><span class="mono-meta">Supported</span></div>
           <p class="muted">${esc(publicNote)}</p>
+          <div class="card-foot">${code(noHexEsc(publicSubpaths.join("\n")))}</div>
         </article>
         <article class="feature-card">
-          <div class="card-head"><h3>${t(`Internal modules (${nonPublic.modules.length})`, `内部モジュール（${nonPublic.modules.length} 件）`)}</h3>${badge("Not Public", "warning")}</div>
+          <div class="card-head"><h3>${t(`Internal modules (${nonPublic.modules.length})`, `内部モジュール（${nonPublic.modules.length} 件）`)}</h3><span class="mono-meta">Not Public</span></div>
           <p class="muted">${esc(internalNote)}</p>
           <div class="card-foot">${code(noHexEsc(nonPublic.modules.join(", ")))}</div>
         </article>
       </div>`;
       return {
-        title, description, eyebrow: "kiku · Evidence", heroHtml,
+        title, description, eyebrow, heroHtml,
         lead: custom(kpiHtml, `${kpis.map(([k, v, d]) => `- **${v}** · ${k} · ${d}`).join("\n")}\n\n[${t("Source index", "台帳の原典を見る")}](${source}) · [invariants.json](${ORIGIN}/data/invariants.json)`),
         sections: [
           s(t("Coverage by area", "領域ごとの検証状況"),
@@ -616,7 +634,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
 
     case "report": {
       const { report } = data;
-      const title = t("Site self-audit", "サイトの自己検証");
+      const title = t("Site Self-Audit", "サイトの自己検証");
       const description = t(
         "Every generated English and Japanese route is checked in Chromium before publishing this report.",
         "このサイト自身もビルドのたびに全ページを Chromium で自動検査し、その結果をそのまま公開しています。",
@@ -630,9 +648,10 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const warningsClean = totalWarnings === 0;
       const allClean = routesClean && errorsClean && warningsClean;
       const heroStatus = allClean ? t("PASS", "合格") : t("FAIL", "要確認");
-      const heroHtml = `<header class="hero-centered">
-        <a class="hero-pill" href="/report/verify.json">${esc(t(`${heroStatus} · ${routesChecked}/${indexable.length} Routes · ${followupProbes} Light & Dark Probes →`, `${heroStatus} · 全 ${routesChecked}/${indexable.length} ページ · 明暗 ${followupProbes} 検査 →`))}</a>
-        <h1>${t('Site <span class="accent-text">Self-Audit</span>', 'サイトの<span class="accent-text">自己検証</span>')}</h1>
+      const eyebrow = t(`kiku verify · ${heroStatus} · ${routesChecked}/${indexable.length} Routes · ${followupProbes} Light & Dark Probes`, `kiku verify · ${heroStatus} · 全 ${routesChecked}/${indexable.length} ページ · 明暗 ${followupProbes} 検査`);
+      const heroHtml = `<header class="page-masthead">
+        <p class="eyebrow">${esc(eyebrow)}</p>
+        <h1>${esc(title)}</h1>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="/report/verify.json">${t("Raw Verification JSON", "全検査結果の生 JSON")}</a>
@@ -640,36 +659,36 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         </div>
       </header>`;
       const kpis = [
-        [t("ROUTES", "検査ルート"), `${routesChecked} / ${indexable.length}`, t("All EN & JA pages", "日英すべてのページ"), badge(routesClean ? t("PASS", "合格") : t("PARTIAL", "未完了"), routesClean ? "success" : "warning")],
-        [t("ERRORS", "確定エラー"), String(totalErrors), errorsClean ? t("Zero runtime defects", "全ビューポートで 0 件") : t(`${totalErrors} confirmed errors`, `${totalErrors} 件の確定エラー`), badge(String(totalErrors), errorsClean ? "success" : "danger")],
-        [t("WARNINGS", "警告・スキップ"), String(totalWarnings), warningsClean ? t("Zero complex-bg skips", "警告・複雑背景スキップ 0") : t(`${totalWarnings} warnings reported`, `${totalWarnings} 件の警告`), badge(String(totalWarnings), warningsClean ? "success" : "warning")],
-        [t("FOLLOW-UP", "明暗再検査"), String(followupProbes), t("Light & Dark + Starter", "明暗＋単体スターター"), badge("Chromium", "info")],
+        [t("ROUTES", "検査ルート"), `${routesChecked} / ${indexable.length}`, t("All EN & JA pages", "日英すべてのページ")],
+        [t("ERRORS", "確定エラー"), String(totalErrors), errorsClean ? t("Zero runtime defects", "全ビューポートで 0 件") : t(`${totalErrors} confirmed errors`, `${totalErrors} 件の確定エラー`)],
+        [t("WARNINGS", "警告・スキップ"), String(totalWarnings), warningsClean ? t("Zero complex-bg skips", "警告・複雑背景スキップ 0") : t(`${totalWarnings} warnings reported`, `${totalWarnings} 件の警告`)],
+        [t("FOLLOW-UP", "明暗再検査"), String(followupProbes), t("Light & Dark + Starter", "明暗＋単体スターター")],
       ] as const;
-      const kpiHtml = `<section class="kpi-strip" aria-label="${t("Self-audit summary", "自己検証サマリー")}">${kpis.map(([k, v, d, b]) =>
-        `<article class="kpi-tile"><div class="card-head"><span class="mono-meta">${esc(k)}</span>${b}</div><strong class="metric-value">${esc(v)}</strong><span class="muted">${esc(d)}</span></article>`).join("")}</section>`;
+      const kpiHtml = `<section class="kpi-strip" aria-label="${t("Self-audit summary", "自己検証サマリー")}">${kpis.map(([k, v, d]) =>
+        `<article class="kpi-tile"><span class="mono-meta">${esc(k)}</span><strong class="metric-value">${esc(v)}</strong><span class="muted">${esc(d)}</span></article>`).join("")}</section>`;
       const demoErrorCount = data.demo?.summary.errorCount ?? 7;
       const verifyArtifactDesc = t(`Pass 1 across all ${indexable.length} routes plus ${followupProbes} Light/Dark follow-up probes in JSON.`, `全 ${indexable.length} ページの 1 回目検査と明暗 ${followupProbes} 検査の全結果を収録した生 JSON。`);
       const auditArtifactDesc = t("Self-contained build audit report generated directly by kiku verify in HTML.", "ビルド時に kiku verify が直接出力する、単体 HTML 形式の監査レポート。");
       const demoArtifactDesc = t(`Proves the broken dialog still triggers clipping, contrast, and focus-trap failures (${demoErrorCount} errors).`, `壊れたデモで見切れ・配色・フォーカストラップの ${demoErrorCount} 件を検出する陰性対照 JSON。`);
       const artifacts = `<div class="card-grid-3">
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Raw Oracle JSON", "全検査結果の生 JSON")}</h3>${badge("verify.json", "success")}</div>
+          <div class="card-head"><h3>${t("Raw Oracle JSON", "全検査結果の生 JSON")}</h3><span class="mono-meta">verify.json</span></div>
           <p class="muted">${esc(verifyArtifactDesc)}</p>
           <a class="k-nav-link card-foot" href="/report/verify.json">${t("Open /report/verify.json →", "/report/verify.json を開く →")}</a>
         </article>
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Audit HTML", "監査レポート HTML")}</h3>${badge("audit.html", "info")}</div>
+          <div class="card-head"><h3>${t("Audit HTML", "監査レポート HTML")}</h3><span class="mono-meta">audit.html</span></div>
           <p class="muted">${esc(auditArtifactDesc)}</p>
           <a class="k-nav-link card-foot" href="/report/audit.html">${t("Open /report/audit.html →", "/report/audit.html を開く →")}</a>
         </article>
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Negative control", "陰性対照デモ")}</h3>${badge(`${demoErrorCount} ERRORS`, "danger")}</div>
+          <div class="card-head"><h3>${t("Negative control", "陰性対照デモ")}</h3><span class="k-badge k-badge--tone-danger">${demoErrorCount} ERRORS</span></div>
           <p class="muted">${esc(demoArtifactDesc)}</p>
           <a class="k-nav-link card-foot" href="/report/demo.json">${t("Open /report/demo.json →", "/report/demo.json を開く →")}</a>
         </article>
       </div>`;
       return {
-        title, description, eyebrow: "kiku verify", heroHtml,
+        title, description, eyebrow, heroHtml,
         lead: custom(kpiHtml, kpis.map(([k, v, d]) => `- **${v}** · ${k} · ${d}`).join("\n")),
         sections: [
           s(t("Two-pass verification by route", "ページ別の 2 段階自動検査"),
@@ -704,9 +723,10 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const studio = routePath("studio", lang);
       const lab = routePath("lab", lang);
       const casePath = routePath("case", lang);
-      const heroHtml = `<header class="hero-centered">
-        <a class="hero-pill" href="${studio}">${t("No install required · Try in your browser first →", "インストール不要・まずはブラウザで試す →")}</a>
-        <h1>${t('Frequently Asked <span class="accent-text">Questions</span>', 'よくある<span class="accent-text">質問</span>')}</h1>
+      const eyebrow = t("kiku / 規矩 · Scope · Limits · Benchmarks", "kiku / 規矩 · 適用範囲 · 限界 · ベンチマーク");
+      const heroHtml = `<header class="page-masthead">
+        <p class="eyebrow">${esc(eyebrow)}</p>
+        <h1>${esc(t("Frequently Asked Questions", "よくある質問"))}</h1>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す")}</a>
@@ -716,23 +736,23 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const accordionHtml = `<div class="faq-wrap">${accordion("kiku-faq", title, faq, true).replace("<details ", "<details open ")}</div>`;
       const nextCards = `<div class="card-grid-3">
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Try in Browser", "Webで試す（無料）")}</h3>${badge("0 Install", "success")}</div>
+          <div class="card-head"><h3>${t("Try in Browser", "Webで試す（無料）")}</h3><span class="mono-meta">0 Install</span></div>
           <p class="muted">${t("Paste broken HTML/JSX, preview live, autofix, build AA palettes, or convert tokens.", "壊れたコードを貼るだけで即時診断・一括修正・AA 配色・トークン変換を試せます。")}</p>
           <a class="k-nav-link card-foot" href="${studio}">${t("Try in Browser →", "Webで試す →")}</a>
         </article>
         <article class="feature-card">
-          <div class="card-head"><h3>${t("sakimyto.com Case Study", "sakimyto.com 導入事例")}</h3>${badge(`${latest.nativeParity.cliTailwindPct}%`, "accent")}</div>
+          <div class="card-head"><h3>${t("sakimyto.com Case Study", "sakimyto.com 導入事例")}</h3><span class="mono-meta">${latest.nativeParity.cliTailwindPct}%</span></div>
           <p class="muted">${t("See real production Tailwind 4.3 metrics, Vite coexistence, and honest partial limits.", "本番 Tailwind 4.3 サイトでの実測データ・Vite 共存・残課題を確認できます。")}</p>
           <a class="k-nav-link card-foot" href="${casePath}">${t("Read Case Study →", "導入事例を読む →")}</a>
         </article>
         <article class="feature-card">
-          <div class="card-head"><h3>${t("Benchmarks JSON", "ベンチマークデータ")}</h3>${badge(`${benchmarks.detection.found}/${benchmarks.detection.total}`, "info")}</div>
+          <div class="card-head"><h3>${t("Benchmarks JSON", "ベンチマークデータ")}</h3><span class="mono-meta">${benchmarks.detection.found}/${benchmarks.detection.total}</span></div>
           <p class="muted">${t("Inspect the exact seeded defect suite, 0% false-positive control, and reproduction commands.", "仕込んだ 13 種のバグ検出と誤検出 0% の対照結果、再現コマンドをそのまま公開しています。")}</p>
           <a class="k-nav-link card-foot" href="/data/benchmarks.json">${t("Open /data/benchmarks.json →", "/data/benchmarks.json を開く →")}</a>
         </article>
       </div>`;
       return {
-        title, description, eyebrow: "kiku", heroHtml, faq,
+        title, description, eyebrow, heroHtml, faq,
         sections: [
           s(t("Questions & answers", "質問と回答"),
             custom(accordionHtml, faq.map(([q, a]) => `### ${q}\n\n${a}`).join("\n\n"))),
@@ -748,7 +768,7 @@ const show = (value: unknown) => typeof value === "string" ? value : JSON.string
 export function renderBody(value: Content): string {
   const header = value.heroHtml
     ? `${value.heroHtml}${value.lead?.html ?? ""}`
-    : `<header class="stack"><p class="eyebrow">${esc(value.eyebrow)}</p><h1>${esc(value.title)}</h1><p class="lede">${esc(value.description)}</p></header>${value.lead?.html ?? ""}`;
+    : `<header class="page-masthead"><p class="eyebrow">${esc(value.eyebrow)}</p><h1>${esc(value.title)}</h1><p class="lede hero-lede">${esc(value.description)}</p></header>${value.lead?.html ?? ""}`;
   return header + value.sections.map(({ id, title, subtitle, blocks }) =>
     `<section${id ? ` id="${esc(id)}"` : ""} class="stack lp-section"><div class="section-head"><h2>${esc(title)}</h2>${subtitle ? `<p class="lede">${esc(subtitle)}</p>` : ""}</div>${blocks.map((b) => b.html).join("\n")}</section>`).join("\n");
 }

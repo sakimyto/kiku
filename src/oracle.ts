@@ -5,6 +5,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import type { Browser, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
+import { validateAntiSlopOptions } from "./contract.ts";
 import {
   decodePngRgba,
   evaluateComplexContrastCandidate,
@@ -555,6 +556,22 @@ function buildFixHints(
           "Wrap sibling columns in symmetric card containers with align-items: stretch, align paired footers on a shared baseline, and balance column content to avoid large dead vertical voids",
         ],
       };
+    case "AI_SLOP_PATTERN": {
+      const pattern = measured?.pattern;
+      if (pattern === "oversized-card-radius") {
+        return { cause, suggestedActions: [`Reduce the card radius to ${measured?.maxAllowedPx}px or less`] };
+      }
+      if (pattern === "excessive-badge-clutter") {
+        return { cause, suggestedActions: ["Replace surplus decorative badges with plain text"] };
+      }
+      if (pattern === "split-color-heading") {
+        return { cause, suggestedActions: ["Use one text color for the heading"] };
+      }
+      if (pattern === "centered-hero-cliche") {
+        return { cause, suggestedActions: ["Align the hero heading to the start edge"] };
+      }
+      return { cause, suggestedActions: ["Match the layout to the aesthetics contract"] };
+    }
     case "BROKEN_MEDIA":
       return {
         cause,
@@ -652,6 +669,12 @@ function canonicalRouteKey(url: string): string {
   } catch {
     return url;
   }
+}
+
+function violationSubKey(code: string, measured: Readonly<Record<string, unknown>>): string {
+  return code === "AI_SLOP_PATTERN" && typeof measured["pattern"] === "string"
+    ? `${code}:${measured["pattern"]}`
+    : code;
 }
 
 function stableViolationId(code: string, selector: string, viewport: string, routeKey = ""): string {
@@ -853,6 +876,7 @@ export class KikuOracleEngine {
       ...(options.contract?.aesthetics ?? {}),
       ...(options.aesthetics ?? {}),
     };
+    validateAntiSlopOptions(aesthetics);
     requireHttpUrl(options.url);
     if (options.viewports?.length === 0) throw new Error("Verification requires at least one viewport");
     const viewports = (options.viewports ?? ["1280x800", "375x812"]).map(parseViewport);
@@ -924,7 +948,7 @@ export class KikuOracleEngine {
       viewport: string,
       statePath: readonly string[]
     ) => {
-      const id = stableViolationId(f.code, f.target.selector, viewport, routeKey);
+      const id = stableViolationId(violationSubKey(f.code, f.measured), f.target.selector, viewport, routeKey);
       const rawHint = f.code !== "ANTI_HACK_REGRESSION" ? f.target.sourceHint : null;
       const normalizedTarget =
         rawHint
@@ -1285,7 +1309,7 @@ export class KikuOracleEngine {
 
       const captureEvidence = async (f: RawFinding) => {
         if (!wantEvidence || capturingDedupKeys.size >= 6 || remaining() <= 120) return;
-        const dedupKey = `${f.code}|${f.target.selector}`;
+        const dedupKey = `${violationSubKey(f.code, f.measured)}|${f.target.selector}`;
         if (capturingDedupKeys.has(dedupKey)) return;
         capturingDedupKeys.add(dedupKey);
         let pngBuf: Buffer | null = null;
@@ -1376,6 +1400,24 @@ export class KikuOracleEngine {
       const baselineReflowKeys = new Set<string>();
       let baselineHadHorizontalScroll = false;
       if (!options.targetSelector) {
+        if (mode === "route" && aesthetics.enabled &&
+            (aesthetics.disallowSplitColorHeading || aesthetics.disallowCenteredHero ||
+              aesthetics.maxBadgesPerViewport !== undefined || aesthetics.maxCardBorderRadiusPx !== undefined)) {
+          const waitMs = Math.max(0, Math.min(500, remaining() - 500));
+          if (waitMs) await page.evaluate(async (limit) => {
+            const animations = document.getAnimations().filter(animation => {
+              if (animation.playState !== "running" || !(animation.effect instanceof KeyframeEffect)) return false;
+              if (!Number.isFinite(animation.effect.getComputedTiming().endTime)) return false;
+              const target = animation.effect.target;
+              if (!target || getComputedStyle(target).opacity !== "0") return false;
+              return animation.effect.getKeyframes().some(frame => "opacity" in frame && Number(frame.opacity) > 0);
+            });
+            const deadline = performance.now() + limit;
+            while (animations.some(animation => animation.playState === "running") && performance.now() < deadline) {
+              await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+            }
+          }, waitMs);
+        }
         const baseline = await page.evaluate(
           ({ isMobile, normalTextMin, largeTextMin, mode, aesthetics }) => {
             return window.__kikuProbe.scanGeometry({
@@ -2151,58 +2193,61 @@ export class KikuOracleEngine {
           const clickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
           if (activeBrowser === "webkit" && process.platform === "darwin") {
             const armed = await page
-              .evaluate(() => {
-                const win = window as unknown as {
-                  __kikuPointerSeen?: boolean;
-                  __kikuPointerListener?: () => void;
+              .evaluate(sel => {
+                const target = window.__kikuProbe.queryComposed(sel);
+                if (!(target instanceof HTMLElement)) return false;
+                const delivery = {
+                  target, pointer: false, click: false,
+                  listener: (event: Event) => {
+                    if (event.type === "click") delivery.click = true;
+                    else delivery.pointer = true;
+                  },
                 };
-                win.__kikuPointerSeen = false;
-                const onPointer = () => {
-                  win.__kikuPointerSeen = true;
-                };
-                win.__kikuPointerListener = onPointer;
-                window.addEventListener("pointerdown", onPointer, { capture: true });
-                window.addEventListener("mousedown", onPointer, { capture: true });
-                window.addEventListener("click", onPointer, { capture: true });
+                window.__kikuClickDelivery = delivery;
+                for (const type of ["pointerdown", "mousedown", "click"]) {
+                  window.addEventListener(type, delivery.listener, { capture: true });
+                }
                 return true;
-              })
+              }, w.triggerSelector)
               .catch(() => false);
+            const readDelivery = () => page.evaluate(({ sel, adapter, kind, overlay }) => {
+              const delivery = window.__kikuClickDelivery;
+              if (!delivery) return null;
+              const target = window.__kikuProbe.queryComposed(sel);
+              return {
+                pointer: delivery.pointer, click: delivery.click,
+                canRetry: target === delivery.target && !target?.closest(':disabled, [inert], [aria-disabled="true"]') &&
+                  (!overlay || !window.__kikuProbe.isStillOpen(sel, adapter, kind)),
+              };
+            }, { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, overlay }).catch(() => null);
+            const needsClick = (delivery: Awaited<ReturnType<typeof readDelivery>>) =>
+              Boolean(delivery?.canRetry && !delivery.click && (!delivery.pointer || overlay));
             try {
               await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
-              if (armed && (await onWidgetDocument())) {
-                const seen = await page
-                  .evaluate(() => Boolean((window as unknown as { __kikuPointerSeen?: boolean }).__kikuPointerSeen))
-                  .catch(() => true);
-                if (!seen) {
-                  // macOS headless WebKit NSWindow can drop synthetic pointer events while Playwright resolves click().
-                  await page.bringToFront().catch(() => {});
-                  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null)))).catch(() => {});
-                  await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
-                  if (await onWidgetDocument()) {
-                    const seenRetry = await page
-                      .evaluate(() => Boolean((window as unknown as { __kikuPointerSeen?: boolean }).__kikuPointerSeen))
-                      .catch(() => true);
-                    if (!seenRetry) {
-                      await page
-                        .evaluate((sel) => {
-                          const el = window.__kikuProbe.queryComposed(sel);
-                          if (el instanceof HTMLElement) el.click();
-                        }, w.triggerSelector)
-                        .catch(() => {});
-                    }
-                  }
-                }
+              if (!armed || !(await onWidgetDocument()) || !needsClick(await readDelivery())) return;
+              // WebKit can deliver the press without the click, even when Playwright resolves click().
+              await page.bringToFront().catch(() => {});
+              await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null)))).catch(() => {});
+              if (!(await onWidgetDocument()) || !needsClick(await readDelivery())) return;
+              await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
+              if (!(await onWidgetDocument())) return;
+              const delivery = await readDelivery();
+              if (!delivery?.canRetry || delivery.click) return;
+              if (!delivery.pointer) {
+                await page.evaluate(() => window.__kikuClickDelivery?.target.click()).catch(() => {});
+              } else if (overlay) {
+                partialReasons.add("trigger-click-failed");
               }
             } finally {
               if (armed) {
                 await page
                   .evaluate(() => {
-                    const win = window as unknown as { __kikuPointerListener?: () => void };
-                    if (win.__kikuPointerListener) {
-                      window.removeEventListener("pointerdown", win.__kikuPointerListener, { capture: true });
-                      window.removeEventListener("mousedown", win.__kikuPointerListener, { capture: true });
-                      window.removeEventListener("click", win.__kikuPointerListener, { capture: true });
-                      delete win.__kikuPointerListener;
+                    const delivery = window.__kikuClickDelivery;
+                    if (delivery) {
+                      for (const type of ["pointerdown", "mousedown", "click"]) {
+                        window.removeEventListener(type, delivery.listener, { capture: true });
+                      }
+                      delete window.__kikuClickDelivery;
                     }
                   })
                   .catch(() => {});
@@ -3571,7 +3616,8 @@ export class KikuOracleEngine {
       return oa - ob;
     });
     for (const v of orderedRawViolations) {
-      const dedupKey = `${v.code}|${v.target.selector}`;
+      const subKey = violationSubKey(v.code, v.measured);
+      const dedupKey = `${subKey}|${v.target.selector}`;
       const existing = deduped.get(dedupKey);
       if (existing) {
         const vpSet = new Set(existing.viewport.split(","));
@@ -3581,14 +3627,14 @@ export class KikuOracleEngine {
           .join(",");
         deduped.set(dedupKey, {
           ...existing,
-          id: stableViolationId(existing.code, existing.target.selector, mergedViewport, routeKey),
+          id: stableViolationId(subKey, existing.target.selector, mergedViewport, routeKey),
           viewport: mergedViewport,
           occurrences: existing.occurrences + 1,
         });
       } else {
         deduped.set(dedupKey, {
           ...v,
-          id: stableViolationId(v.code, v.target.selector, v.viewport, routeKey),
+          id: stableViolationId(subKey, v.target.selector, v.viewport, routeKey),
         });
       }
     }
@@ -4022,6 +4068,7 @@ declare global {
     __kikuInitialTriggers?: WeakSet<Element>;
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
     __kikuKeyProbeControl?: (action: "start" | "read" | "stop") => { scheduled: number; pending: number };
+    __kikuClickDelivery?: { target: HTMLElement; pointer: boolean; click: boolean; listener: (event: Event) => void };
     __kikuLastMutationTs?: number;
     __kikuProbe: {
       readLoadState: (seal?: boolean) => PageLoadState;

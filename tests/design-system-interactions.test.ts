@@ -242,6 +242,73 @@ describe("Kiku Reference compiled starter", () => {
       await page.getByRole("dialog", { name: "Open command palette" }).waitFor({ state: "hidden" });
     }), 15_000);
 
+  test("overflowing fallback option lists reveal the active option without scrolling the page", () =>
+    withPage({}, async (page) => {
+      const verifyActive = async (list: Locator, id: string | null) => {
+        expect(id).not.toBeNull();
+        const state = await list.evaluate((el, id) => {
+          const option = document.getElementById(id ?? "");
+          const rect = el.getBoundingClientRect();
+          const activeRect = option?.getBoundingClientRect();
+          const top = rect.top + el.clientTop;
+          return {
+            overflow: el.scrollHeight > el.clientHeight,
+            visible: !!activeRect && activeRect.top >= top - 1 && activeRect.bottom <= top + el.clientHeight + 1,
+            scrollTop: el.scrollTop,
+          };
+        }, id);
+        expect(state.overflow).toBe(true);
+        expect(state.visible, `The active option ${id} is clipped at scrollTop=${state.scrollTop}`).toBe(true);
+        return state.scrollTop;
+      };
+
+      const select = page.locator("#priority-trigger");
+      const options = page.locator("#priority-list");
+      await select.press("ArrowDown");
+      expect(await options.getAttribute("aria-activedescendant")).toBe("priority-list-row-0");
+      expect(await verifyActive(options, await options.getAttribute("aria-activedescendant"))).toBe(0);
+      const selectPageY = await page.evaluate(() => window.scrollY);
+      await page.keyboard.press("End");
+      expect(await options.getAttribute("aria-activedescendant")).toBe("priority-list-row-23");
+      expect(await verifyActive(options, await options.getAttribute("aria-activedescendant"))).toBeGreaterThan(0);
+      await page.keyboard.press("Home");
+      expect(await options.getAttribute("aria-activedescendant")).toBe("priority-list-row-0");
+      await verifyActive(options, await options.getAttribute("aria-activedescendant"));
+      expect(await page.evaluate(() => window.scrollY)).toBe(selectPageY);
+      await page.keyboard.press("Escape");
+
+      const combo = page.locator("#project-input");
+      const results = page.locator("#project-list");
+      await combo.press("ArrowDown");
+      expect(await combo.getAttribute("aria-activedescendant")).toBe("project-list-row-0");
+      expect(await verifyActive(results, await combo.getAttribute("aria-activedescendant"))).toBe(0);
+      const comboPageY = await page.evaluate(() => window.scrollY);
+      await page.keyboard.press("ArrowUp");
+      expect(await combo.getAttribute("aria-activedescendant")).toBe("project-list-row-23");
+      expect(await verifyActive(results, await combo.getAttribute("aria-activedescendant"))).toBeGreaterThan(0);
+      await page.keyboard.press("ArrowDown");
+      expect(await combo.getAttribute("aria-activedescendant")).toBe("project-list-row-0");
+      await verifyActive(results, await combo.getAttribute("aria-activedescendant"));
+      expect(await focused(combo)).toBe(true);
+      expect(await page.evaluate(() => window.scrollY)).toBe(comboPageY);
+    }, () => {
+      document.addEventListener("readystatechange", () => {
+        for (const id of ["priority-list", "project-list"]) {
+          const list = document.getElementById(id)!;
+          list.removeAttribute("popover");
+          list.replaceChildren(...Array.from({ length: 24 }, (_, i) => {
+            const option = document.createElement("div");
+            option.className = "k-menuitem";
+            option.id = `${id}-row-${i}`;
+            option.setAttribute("role", "option");
+            option.setAttribute("aria-selected", "false");
+            option.textContent = `Option ${i + 1}`;
+            return option;
+          }));
+        }
+      }, { once: true });
+    }), 15_000);
+
   test("dialog fallback, focus loop, and Escape restore focus without stealing it", () =>
     withPage({}, async (page) => {
       const trigger = page.getByRole("button", { name: "Try dialog" });

@@ -83,7 +83,7 @@ for (const menuRoot of document.querySelectorAll("[data-reference-menu]")) {
       if (i === index) item.setAttribute("data-highlighted", "true");
       else item.removeAttribute("data-highlighted");
     });
-    items[index]?.focus();
+    items[index]?.focus({ preventScroll: true });
   };
   const close = (restoreFocus) => {
     menu.hidden = true;
@@ -92,7 +92,7 @@ for (const menuRoot of document.querySelectorAll("[data-reference-menu]")) {
       item.tabIndex = -1;
       item.removeAttribute("data-highlighted");
     });
-    if (restoreFocus) trigger.focus();
+    if (restoreFocus) trigger.focus({ preventScroll: true });
   };
   const open = (index = 0) => {
     menu.hidden = false;
@@ -245,7 +245,16 @@ function optionPopup(owner, list, focusTarget = owner) {
     if (option) {
       option.dataset.highlighted = "true";
       focusTarget.setAttribute("aria-activedescendant", option.id);
-      option.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (list.scrollHeight > list.clientHeight) {
+        const listBox = list.getBoundingClientRect();
+        const optionBox = option.getBoundingClientRect();
+        const scaleY = list.offsetHeight ? listBox.height / list.offsetHeight : 1;
+        if (scaleY <= 0) return;
+        const top = listBox.top + list.clientTop * scaleY;
+        const bottom = top + list.clientHeight * scaleY;
+        if (optionBox.top < top) list.scrollTop += (optionBox.top - top) / scaleY;
+        else if (optionBox.bottom > bottom) list.scrollTop += (optionBox.bottom - bottom) / scaleY;
+      }
     } else {
       focusTarget.removeAttribute("aria-activedescendant");
     }
@@ -353,11 +362,11 @@ for (const root of document.querySelectorAll("[data-reference-select]")) {
   const popup = optionPopup(trigger, list, list);
   const close = (restore) => {
     popup.show(false);
-    if (restore) trigger.focus();
+    if (restore) trigger.focus({ preventScroll: true });
   };
   const open = (key = "Home") => {
     popup.show(true);
-    list.focus();
+    list.focus({ preventScroll: true });
     const selected = popup.options.find((option) => option.getAttribute("aria-selected") === "true");
     if (selected) popup.highlight(selected);
     else popup.move(key);
@@ -369,7 +378,7 @@ for (const root of document.querySelectorAll("[data-reference-select]")) {
     }
     trigger.textContent = option.textContent.trim();
     popup.select(option);
-    trigger.focus();
+    trigger.focus({ preventScroll: true });
   };
   trigger.addEventListener("click", () => { if (list.hidden) open(); else close(true); });
   trigger.addEventListener("keydown", (event) => {
