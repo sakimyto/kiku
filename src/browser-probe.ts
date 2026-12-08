@@ -1349,9 +1349,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function mayAlterBackdrop(owner, area, color, checkOutsets) {
     const ownerBox = owner.getBoundingClientRect();
-    for (const { el, rect, outsets, hasPseudoPaint, textEffectAreas } of backdropLayers) {
+    for (const { el, rect, outsets, hasPseudoPaint } of backdropLayers) {
       const boxOverlaps = rect.left < area.right && rect.right > area.left && rect.top < area.bottom && rect.bottom > area.top;
-      if (checkOutsets && textEffectMayPaintArea(el, textEffectAreas, area)) return true;
       if (!boxOverlaps && !hasPseudoPaint && !(checkOutsets && outsets.length)) continue;
       if (el === owner) continue;
       if (checkOutsets && outsets.length && outsetMayPaintArea(el, rect, outsets, area)) return true;
@@ -1660,6 +1659,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function shadowSampleTransmission(el, rect, st, x, y) {
+    const sample = { left: x - 0.02, top: y - 0.02, right: x + 0.02, bottom: y + 0.02 };
+    if (backdropLayers.some(layer => textEffectMayPaintArea(layer.el, layer.textEffectAreas, sample))) return 0;
     const hit = deepElementFromPoint(x, y);
     if (!hit || hasClickThroughCover(el, hit, x, y, true)) return 0;
     const exterior = exteriorCoverTransmission(el, rect, x, y);

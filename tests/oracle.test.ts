@@ -3867,6 +3867,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       .hidden { opacity:0 }
       .shadow { left:-10px; top:-170px; font:500px/1 monospace;
         color:transparent; -webkit-text-stroke-width:0; text-shadow:0 0 white }
+      .shadow-shell { padding:20px; height:120px; box-sizing:border-box }
+      .shadow-card { width:200px; background:transparent; box-shadow:0 0 0 14px red }
     </style><main>
       <section><article id="stroke-covered" class="card">Covered${stroke("")}</article></section>
       <section><article id="click-through-covered" class="card">Covered${stroke("click-through")}</article></section>
@@ -3877,6 +3879,8 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
       <section><article id="hidden-stroke" class="card">Transparent group${stroke("hidden")}</article></section>
       <section><article id="text-shadow-covered" class="card">Covered by shadow<span class="stroke shadow">█</span></article></section>
       <section><span id="badge-stroke-covered" class="badge">Covered badge${stroke("")}</span></section>
+      <section class="shadow-shell"><article id="outer-shadow-covered" class="card shadow-card">Covered shadow${stroke("")}</article></section>
+      <section class="shadow-shell"><article id="outer-shadow-visible" class="card shadow-card">Visible shadow${stroke("thin")}</article></section>
     </main>`;
     const report = await engine.verify({
       url: `${baseUrl}/dynamic?case=ordinary-text-effect-cover`, viewports: ["1280x800"],
@@ -3884,7 +3888,7 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     });
     expect(report.partial).toBe(false);
     expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN").map(v => v.target.selector).sort()).toEqual([
-      "#clipped-stroke", "#hidden-stroke", "#thin-stroke", "#transparent-stroke",
+      "#clipped-stroke", "#hidden-stroke", "#outer-shadow-visible", "#thin-stroke", "#transparent-stroke",
     ]);
   });
 
