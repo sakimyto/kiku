@@ -2590,7 +2590,7 @@ export class KikuOracleEngine {
               )) as { panelFound: boolean; itemCount: number; sig: string };
               // A valid non-wrapping combobox/menu opened on its last item will not advance on ArrowDown;
               // verify ArrowUp before reporting keyboard navigation as broken (0% FP).
-              if (beforeHighlight.sig === afterHighlight.sig && remaining() > 50) {
+              if (beforeHighlight.sig === afterHighlight.sig && activeBrowser === "webkit" && remaining() > 50) {
                 await page.evaluate(
                   () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
                 );
@@ -2610,7 +2610,7 @@ export class KikuOracleEngine {
                   { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
                 )) as { panelFound: boolean; itemCount: number; sig: string };
               }
-              if (beforeHighlight.sig === afterHighlight.sig && remaining() > 50) {
+              if (beforeHighlight.sig === afterHighlight.sig && activeBrowser === "webkit" && remaining() > 50) {
                 await page.evaluate(
                   () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
                 );
@@ -2653,7 +2653,7 @@ export class KikuOracleEngine {
           }
 
           if (w.kind === "dialog" && inspection.panelSelector) {
-            if (!inspection.focusInsidePanel && remaining() > 50) {
+            if (!inspection.focusInsidePanel && activeBrowser === "webkit" && remaining() > 50) {
               await page.evaluate(
                 () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
               );
@@ -2794,7 +2794,7 @@ export class KikuOracleEngine {
                 window.__kikuProbe.isStillOpen(sel, adapter, kind),
               { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
             );
-            if (stillOpen && remaining() > 50) {
+            if (stillOpen && activeBrowser === "webkit" && remaining() > 50) {
               await page.evaluate(
                 () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
               );
