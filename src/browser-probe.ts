@@ -911,7 +911,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const sources = imageClips.map(clip => ({ clip, color: null }));
       if (fill?.a > 0) sources.push({ clip: colorClip, color: fill });
       const border = hasPaintedBorder(pseudo);
-      if (!sources.length && !border) continue;
+      const shadows = parseBoxShadowLayers(pseudo.boxShadow, pseudo.color)?.filter(layer => layer.color.a > 0);
+      if (!sources.length && !border && shadows?.length === 0) continue;
       const box = positionedPseudoBox(el, getComputedStyle(el), pseudo);
       for (const { clip, color } of sources) {
         const bounds = box && insetRect(box.rect,
@@ -927,18 +928,49 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         });
         const borderImage = pseudo.borderImageSource !== "none";
         const uniformColor = !borderImage && colors.length && colors.every(color => rgbDiff(color, colors[0]) === 0) ? colors[0] : null;
-        let padding = null;
+        let clear = null;
         if (box && !borderImage && (!pseudo.cornerShape || pseudo.cornerShape.split(" ").every(
           shape => shape === "round" || shape === "superellipse(1)",
         ))) {
           const insets = backgroundInsets(pseudo, "padding-box").map((inset, i) => inset * (i % 2 ? box.scaleX : box.scaleY));
           const radii = borderBoxRadii(pseudo, box.rect, box.scaleX, box.scaleY);
-          if (radii) padding = { rect: insetRect(box.rect, insets), radii: insetCornerRadii(radii, insets) };
+          if (radii) clear = {
+            hole: { ...insetRect(box.rect, insets), radii: insetCornerRadii(radii, insets) }, blurX: 0, blurY: 0,
+          };
         }
-        layers.push({ color: uniformColor, bounds: borderImage ? null : box?.rect, padding });
+        layers.push({ color: uniformColor, bounds: borderImage ? null : box?.rect, clear });
       }
+      if (!shadows) layers.push({ color: null, bounds: null });
+      if (shadows?.length) layers.push(...pseudoShadowBackdropLayers(pseudo, box, shadows));
     }
     pseudoBackdropCache.set(el, layers);
+    return layers;
+  }
+
+  function pseudoShadowBackdropLayers(style, box, shadows) {
+    if (hasUnresolvedCompositing(style) || !box) return [{ color: null, bounds: null }];
+    const layers = [];
+    const { rect, scaleX, scaleY } = box;
+    const insets = shadows.filter(layer => layer.inset);
+    if (insets.length) {
+      const geometry = insetShadowsForBox(style, rect, scaleX, scaleY, insets);
+      if (geometry) {
+        for (const layer of geometry.shadows) layers.push({ color: layer.color, bounds: geometry.paddingBox, clear: layer });
+      } else layers.push({ color: null, bounds: rect });
+    }
+    const outsets = shadows.filter(layer => !layer.inset);
+    if (outsets.length) {
+      const radii = borderBoxRadii(style, rect, scaleX, scaleY);
+      const round = !style.cornerShape || style.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)");
+      if (!radii || !round) layers.push({ color: null, bounds: null });
+      else {
+        const clear = { hole: { ...rect, radii }, blurX: 0, blurY: 0 };
+        for (const layer of outsets) {
+          const shadow = shadowPaintShape(layer, rect, radii, scaleX, scaleY);
+          if (shadow) layers.push({ color: layer.color, bounds: shadow.blurBounds || shadow.sampleBox, clear });
+        }
+      }
+    }
     return layers;
   }
 
@@ -1106,10 +1138,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const top = Math.max(rect.top, layer.bounds.top);
     const bottom = Math.min(rect.bottom, layer.bounds.bottom);
     if (left >= right || top >= bottom) return false;
-    const padding = layer.padding;
-    return !padding || ![left, right].every(x => [top, bottom].every(y =>
-      roundedShapeContains(padding.rect, padding.radii, x, y),
-    ));
+    return !layer.clear || !shadowHoleContainsArea(layer.clear, left, top, right, bottom);
   }
 
   function paintedBackdrop(el, rect, backgroundStart = el, checkOutsets = true) {
@@ -1466,7 +1495,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { paddingBox, paddingRadii, shadows };
   }
 
-  function insetHoleContains({ hole, blurX, blurY }, left, top, right, bottom) {
+  function shadowHoleContainsArea({ hole, blurX, blurY }, left, top, right, bottom) {
     return hole && [left - blurX, right + blurX].every(x => [top - blurY, bottom + blurY].every(y =>
       roundedShapeContains(hole, hole.radii, x, y),
     ));
@@ -1479,7 +1508,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function insetGeometryMayCoverPoint(geometry, x, y) {
     return !geometry || (roundedShapeContains(geometry.paddingBox, geometry.paddingRadii, x, y) &&
-      geometry.shadows.some(layer => !insetHoleContains(layer, x, y, x, y)));
+      geometry.shadows.some(layer => !shadowHoleContainsArea(layer, x, y, x, y)));
   }
 
   function insetBackdropColors(el, st, area) {
@@ -1493,7 +1522,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const colors = [];
     const { left, top, right, bottom } = area;
     for (const layer of geometry.shadows) {
-      if (insetHoleContains(layer, left, top, right, bottom)) continue;
+      if (shadowHoleContainsArea(layer, left, top, right, bottom)) continue;
       const { hole, blurX, blurY, color } = layer;
       if (coverage !== "full" || Number(st.opacity) < 0.999 ||
           (hole && left < hole.right + blurX && right > hole.left - blurX &&
@@ -1516,7 +1545,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!roundedShapeContains(paddingBox, paddingRadii, x, y)) return paint;
       let color = paint;
       for (const layer of ordered) {
-        if (insetHoleContains(layer, x, y, x, y)) continue;
+        if (shadowHoleContainsArea(layer, x, y, x, y)) continue;
         if (layer.hole && (layer.blurX || layer.blurY)) return null;
         color = composite(layer.color, color);
       }
