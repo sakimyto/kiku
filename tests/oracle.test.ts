@@ -2336,6 +2336,50 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN accounts for positioned ancestor pseudo-element backdrops", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      .row { display:grid; grid-template-columns:repeat(3,280px); gap:16px }
+      .slot { position:relative; isolation:isolate; padding:8px; background:#b91c1c }
+      .before::before,.after::after { content:""; position:absolute; inset:0; z-index:0; background:white }
+      .after::after { pointer-events:none; background:linear-gradient(white,white) }
+      .side::before { width:30px; right:auto }
+      .same::before { background:#b91c1c }
+      .transparent::before { opacity:0 }
+      .card,.badge,h1 { position:relative; z-index:1 }
+      .card { box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; background:white }
+      .shifted { margin-left:32px }
+      .badge { display:inline-block; padding:8px 16px; border-radius:999px; background:white }
+      h1 { font:32px/44px sans-serif; color:white; text-align:center }
+    </style><main>
+      <div class="row">
+        <div class="slot before"><article id="paper-on-before" class="card">White on white</article></div>
+        <div class="slot after"><article id="paper-on-after" class="card">Image under card</article></div>
+        <div class="slot before side"><article id="paper-beside-before" class="card shifted">White on red</article></div>
+        <div class="slot before same"><article id="paper-on-same-color" class="card">White on red</article></div>
+        <div class="slot before transparent"><article id="paper-on-transparent" class="card">White on red</article></div>
+        <div class="slot before"><span id="badge-on-before" class="badge">White on white</span></div>
+        <div class="slot"><span id="badge-on-red" class="badge">White on red</span></div>
+      </div>
+      <header id="heading-on-before" class="slot before"><h1>Invisible centered title</h1></header>
+      <header id="heading-on-red" class="slot"><h1>Visible centered title</h1></header>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ancestor-pseudo-backdrops`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6, disallowCenteredHero: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector]).sort()).toEqual([
+      ["centered-hero-cliche", "#heading-on-red"],
+      ["excessive-badge-clutter", "#badge-on-red"],
+      ["oversized-card-radius", "#paper-beside-before"],
+      ["oversized-card-radius", "#paper-on-same-color"],
+      ["oversized-card-radius", "#paper-on-transparent"],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN distinguishes the body box from its propagated canvas background", async () => {
     const base = (rootStyle: string) => `<!doctype html><style>
       html { ${rootStyle} }
