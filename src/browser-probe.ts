@@ -1175,12 +1175,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { left: rect.left + left, right: rect.right - right, top: rect.top + top, bottom: rect.bottom - bottom };
   }
 
+  function keepsCornerOrientation(style) {
+    if (style.rotate && style.rotate !== "none") return false;
+    if (style.scale && style.scale !== "none" && style.scale.split(/\\s+/).some(value => !(parseFloat(value) > 0))) return false;
+    if (style.transform === "none") return true;
+    const matrix = new DOMMatrixReadOnly(style.transform);
+    return matrix.is2D && matrix.b === 0 && matrix.c === 0 && matrix.a > 0 && matrix.d > 0;
+  }
+
   function backgroundBoxCoverage(el, st, clip, area) {
     const bounds = el.getBoundingClientRect();
-    const matrix = st.transform !== "none" ? new DOMMatrixReadOnly(st.transform) : null;
-    const knownGeometry = backgroundBoxes.includes(clip) && !(st.rotate && st.rotate !== "none") &&
-      (!st.cornerShape || st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)")) &&
-      (!matrix || (matrix.is2D && !matrix.b && !matrix.c && matrix.a > 0 && matrix.d > 0));
+    const knownGeometry = backgroundBoxes.includes(clip) && keepsCornerOrientation(st) &&
+      (!st.cornerShape || st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)"));
     const scaleX = el.offsetWidth ? bounds.width / el.offsetWidth : 1;
     const scaleY = el.offsetHeight ? bounds.height / el.offsetHeight : 1;
     const insets = backgroundInsets(st, knownGeometry ? clip : "border-box")
@@ -1388,12 +1394,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function insetShadowGeometry(el, st, rect, insets) {
     if (!(el.offsetWidth > 0 && el.offsetHeight > 0)) return null;
     for (let cur = el; cur; cur = composedParentOf(cur)) {
-      const style = cur === el ? st : getComputedStyle(cur);
-      if (style.rotate && style.rotate !== "none") return null;
-      if (style.transform !== "none") {
-        const matrix = new DOMMatrixReadOnly(style.transform);
-        if (!matrix.is2D || matrix.a <= 0 || matrix.d <= 0 || matrix.b || matrix.c) return null;
-      }
+      if (!keepsCornerOrientation(cur === el ? st : getComputedStyle(cur))) return null;
     }
     if (st.cornerShape && !st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)")) return null;
     const scaleX = rect.width / el.offsetWidth;
@@ -1612,11 +1613,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!clipRectToVisibleViewport(el, rect, { pageHeight })) return null;
     for (let ancestor = el; ancestor; ancestor = composedParentOf(ancestor)) {
       const style = ancestor === el ? st : getComputedStyle(ancestor);
-      if (style.rotate && style.rotate !== "none") return null;
-      if (style.transform !== "none") {
-        const matrix = new DOMMatrixReadOnly(style.transform);
-        if (!matrix.is2D || Math.abs(matrix.b) > 0.001 || Math.abs(matrix.c) > 0.001) return null;
-      }
+      if (!keepsCornerOrientation(style)) return null;
       if (style.clipPath !== "none" || style.clip !== "auto") return null;
     }
 
