@@ -2222,6 +2222,49 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     }
   });
 
+  test("AI_SLOP_PATTERN verifies the paint order of decorations over heading inks", async () => {
+    const pair = `<span class="red">MMMM</span><span class="blue">MMMM</span>`;
+    const painter = (kind = "") => `<span class="underline ${kind}">MMMMMMMMMMMM</span>`;
+    const style = `<!doctype html><style>
+      body { margin:24px; background:white }
+      section { position:relative; isolation:isolate; width:280px }
+      h1 { position:relative; margin:0; font:40px/80px monospace }
+      .red { color:#c00 } .blue { color:#009 }
+      .underline,.own { text-decoration:underline 200px white; text-underline-offset:-100px; text-decoration-skip-ink:none }
+      .underline { position:absolute; left:0; top:0; font:40px/80px monospace; color:transparent;
+        white-space:nowrap; pointer-events:none; z-index:1 }
+      .behind { z-index:-1 }
+      .overhang { width:4px; height:4px }
+      .clipped { width:4px; height:4px; overflow:hidden }
+      .transparent { text-decoration-color:transparent }
+      .overline { text-decoration-line:overline; top:80px }
+      .gradient { width:max-content; color:transparent; background:linear-gradient(90deg,red 50%,blue 50%); background-clip:text }
+    </style>`;
+    const scenarios = [
+      ["foreground", `<h1>${pair}</h1>${painter()}`, false],
+      ["overhang", `<h1>${pair}</h1>${painter("overhang")}`, false],
+      ["earlier-overhang", `${painter("overhang")}<h1>${pair}</h1>`, false],
+      ["overline", `<h1>${pair}</h1>${painter("overline")}`, false],
+      ["gradient", `<h1 class="gradient">MMMMMMMM</h1>${painter()}`, false],
+      ["background", `<h1>${pair}</h1>${painter("behind")}`, true],
+      ["background-overhang", `<h1>${pair}</h1>${painter("behind overhang")}`, true],
+      ["own", `<h1 class="own">${pair}</h1>`, true],
+      ["transparent", `<h1>${pair}</h1>${painter("transparent")}`, true],
+      ["clipped", `<h1>${pair}</h1>${painter("clipped")}`, true],
+    ] as const;
+    const results = [];
+    for (const [name, body] of scenarios) {
+      dynamicPageHtml = `${style}<main><section>${body}</section></main>`;
+      const report = await engine.verify({
+        url: `${baseUrl}/dynamic?case=decorated-heading-${name}`, viewports: ["1280x800"],
+        aesthetics: { disallowSplitColorHeading: true },
+      });
+      expect(report.partial, name).toBe(false);
+      results.push([name, report.violations.some(v => v.code === "AI_SLOP_PATTERN")]);
+    }
+    expect(results).toEqual(scenarios.map(([name, , visible]) => [name, visible]));
+  });
+
   test("AI_SLOP_PATTERN compares gradient colors where heading text is visible", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
