@@ -2015,5 +2015,48 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(cleanReport.violations.filter((v) => v.code === "AI_SLOP_PATTERN")).toEqual([]);
     expect(cleanReport.summary.errorCount).toBe(0);
     expect(cleanReport.summary.warningCount).toBe(0);
+
+    // 3. Same-target deduplication preserves distinct AI_SLOP_PATTERN patterns (div hero with both 24px radius + centered H1)
+    dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Same Target Multi-Slop</title><style>
+      body { margin: 24px; font-family: system-ui, sans-serif; background: #f8fafc; color: #0f172a; }
+      #hero-box { padding: 32px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 24px; text-align: center; min-height: 120px; }
+      h1 { font-size: 36px; margin: 0; }
+    </style></head><body>
+      <main><div id="hero-box"><h1>Centered inside puffy div</h1><p>Both patterns target #hero-box.</p></div></main>
+    </body></html>`;
+
+    const multiSameTarget = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ai-slop-same-target`,
+      viewports: ["1280x800"],
+      aesthetics: slopAesthetics,
+    });
+    const sameTargetSlop = multiSameTarget.violations.filter((v) => v.code === "AI_SLOP_PATTERN");
+    expect(sameTargetSlop.map((v) => v.measured["pattern"]).sort()).toEqual([
+      "centered-hero-cliche",
+      "oversized-card-radius",
+    ]);
+    expect(new Set(sameTargetSlop.map((v) => v.id)).size).toBe(2);
+
+    // 4. Heading alignment overrides (text-align: start on H1 inside centered header, inert justify-items on block header,
+    //    or justify-self: start override inside centered grid header) must NOT false-positive
+    for (const [caseId, headerCss, h1Css] of [
+      ["text-override", "text-align: center;", "text-align: start;"],
+      ["inert-block-justify", "display: block; justify-items: center; align-items: center;", ""],
+      ["grid-self-override", "display: grid; justify-items: center;", "justify-self: start; text-align: start;"],
+    ] as const) {
+      dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Override ${caseId}</title><style>
+        body { margin: 24px; font-family: system-ui, sans-serif; background: #f4f1e9; color: #18201d; }
+        header { ${headerCss} padding-bottom: 16px; }
+        h1 { font-size: 36px; margin: 0; ${h1Css} }
+      </style></head><body>
+        <main><header><h1>Flush-left override</h1><p style="text-align:start;">Body copy.</p></header></main>
+      </body></html>`;
+      const overrideReport = await engine.verify({
+        url: `${baseUrl}/dynamic?case=ai-slop-${caseId}`,
+        viewports: ["1280x800"],
+        aesthetics: slopAesthetics,
+      });
+      expect(overrideReport.violations.filter((v) => v.code === "AI_SLOP_PATTERN"), caseId).toEqual([]);
+    }
   });
 });

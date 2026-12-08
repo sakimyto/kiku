@@ -1235,9 +1235,29 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           ) {
             const heroBox = el.closest("header") || el.parentElement;
             const heroSt = heroBox ? getComputedStyle(heroBox) : null;
-            const isCentered =
-              st.textAlign === "center" ||
-              (heroSt && (heroSt.textAlign === "center" || heroSt.justifyItems === "center" || heroSt.alignItems === "center" && heroSt.flexDirection === "column"));
+            const heroRect = heroBox ? heroBox.getBoundingClientRect() : null;
+            const explicitStartText = st.textAlign === "start" || st.textAlign === "left";
+            let boxCenteredInHero = false;
+            if (!explicitStartText && heroSt && heroRect) {
+              const isGridHero = /^(?:inline-)?grid$/.test(heroSt.display);
+              const isColFlexHero =
+                /^(?:inline-)?flex$/.test(heroSt.display) && heroSt.flexDirection.startsWith("column");
+              const gridCentered =
+                isGridHero &&
+                (st.justifySelf === "center" ||
+                  (heroSt.justifyItems === "center" &&
+                    (st.justifySelf === "auto" || st.justifySelf === "normal")));
+              const flexCentered =
+                isColFlexHero &&
+                (st.alignSelf === "center" ||
+                  (heroSt.alignItems === "center" &&
+                    (st.alignSelf === "auto" || st.alignSelf === "normal")));
+              const geomCentered =
+                heroRect.width - rect.width >= 24 &&
+                Math.abs(rect.left - heroRect.left - (heroRect.right - rect.right)) <= 12;
+              boxCenteredInHero = (gridCentered || flexCentered) && geomCentered;
+            }
+            const isCentered = st.textAlign === "center" || boxCenteredInHero;
             if (isCentered) {
               reportedCenteredHero = true;
               findings.push({

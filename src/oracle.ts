@@ -661,6 +661,12 @@ function canonicalRouteKey(url: string): string {
   }
 }
 
+function violationSubKey(code: string, measured: Readonly<Record<string, unknown>>): string {
+  return code === "AI_SLOP_PATTERN" && typeof measured["pattern"] === "string"
+    ? `${code}:${measured["pattern"]}`
+    : code;
+}
+
 function stableViolationId(code: string, selector: string, viewport: string, routeKey = ""): string {
   const payload = routeKey ? `${routeKey}|${code}|${selector}|${viewport}` : `${code}|${selector}|${viewport}`;
   return createHash("sha256")
@@ -931,7 +937,7 @@ export class KikuOracleEngine {
       viewport: string,
       statePath: readonly string[]
     ) => {
-      const id = stableViolationId(f.code, f.target.selector, viewport, routeKey);
+      const id = stableViolationId(violationSubKey(f.code, f.measured), f.target.selector, viewport, routeKey);
       const rawHint = f.code !== "ANTI_HACK_REGRESSION" ? f.target.sourceHint : null;
       const normalizedTarget =
         rawHint
@@ -1292,7 +1298,7 @@ export class KikuOracleEngine {
 
       const captureEvidence = async (f: RawFinding) => {
         if (!wantEvidence || capturingDedupKeys.size >= 6 || remaining() <= 120) return;
-        const dedupKey = `${f.code}|${f.target.selector}`;
+        const dedupKey = `${violationSubKey(f.code, f.measured)}|${f.target.selector}`;
         if (capturingDedupKeys.has(dedupKey)) return;
         capturingDedupKeys.add(dedupKey);
         let pngBuf: Buffer | null = null;
@@ -3578,7 +3584,8 @@ export class KikuOracleEngine {
       return oa - ob;
     });
     for (const v of orderedRawViolations) {
-      const dedupKey = `${v.code}|${v.target.selector}`;
+      const subKey = violationSubKey(v.code, v.measured);
+      const dedupKey = `${subKey}|${v.target.selector}`;
       const existing = deduped.get(dedupKey);
       if (existing) {
         const vpSet = new Set(existing.viewport.split(","));
@@ -3588,14 +3595,14 @@ export class KikuOracleEngine {
           .join(",");
         deduped.set(dedupKey, {
           ...existing,
-          id: stableViolationId(existing.code, existing.target.selector, mergedViewport, routeKey),
+          id: stableViolationId(subKey, existing.target.selector, mergedViewport, routeKey),
           viewport: mergedViewport,
           occurrences: existing.occurrences + 1,
         });
       } else {
         deduped.set(dedupKey, {
           ...v,
-          id: stableViolationId(v.code, v.target.selector, v.viewport, routeKey),
+          id: stableViolationId(subKey, v.target.selector, v.viewport, routeKey),
         });
       }
     }
