@@ -925,7 +925,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (current === owner) return covered;
       if (nonBackgroundPaintMayCoverPoint(current, style, x, y) && effectiveComposedOpacity(current) > 0) return true;
       const coverClip = backgroundCoverClip(style) || (isIntrinsicPainter(current) ? "border-box" : null);
-      if (style.visibility === "visible" && coverClip && descendantBackgroundContainsPoint(current, style, coverClip, x, y)) {
+      if (style.visibility === "visible" && coverClip && backgroundContainsPoint(current, style, coverClip, x, y)) {
         covered = true;
       }
       if (Number(style.opacity) < 0.999) covered = false;
@@ -1119,7 +1119,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           composedContains(el, owner) ||
           (descendantsOnly && !composedContains(owner, el))) return false;
       const style = getComputedStyle(el);
-      if (!(clip && descendantBackgroundContainsPoint(el, style, clip, x, y)) &&
+      if (!(clip && backgroundContainsPoint(el, style, clip, x, y)) &&
           !(otherPaint && nonBackgroundPaintMayCoverPoint(el, style, x, y))) return false;
       const order = nativePaintOrder(el, owner, hit, x, y);
       return order === "front" || order === "unknown";
@@ -1350,7 +1350,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return touches ? "partial" : "none";
   }
 
-  function descendantBackgroundContainsPoint(el, st, clip, x, y, respectRadii = false) {
+  function backgroundContainsPoint(el, st, clip, x, y, respectRadii = false) {
     const insets = backgroundInsets(st, clip);
     const rects = Array.from(el.getClientRects());
     if (!respectRadii && insets.every(inset => inset === 0)) {
@@ -1456,7 +1456,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function backgroundOpacityAtPoint(el, st, x, y, respectRadii) {
     if (st.visibility !== "visible") return 0;
     const { colorClip, imageClips } = backgroundLayerInfo(st);
-    const contains = clip => descendantBackgroundContainsPoint(el, st, clip, x, y, respectRadii);
+    const contains = clip => backgroundContainsPoint(el, st, clip, x, y, respectRadii);
     if (imageClips.some(contains)) return 1;
     const fill = backgroundBoxes.includes(colorClip) && parseRgba(st.backgroundColor);
     return fill?.a > 0 && contains(colorClip) ? fill.a : 0;
@@ -1464,8 +1464,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function borderMayCoverPoint(el, st, x, y) {
     return st.visibility === "visible" && hasPaintedBorder(st) &&
-      descendantBackgroundContainsPoint(el, st, "border-box", x, y, true) &&
-      !descendantBackgroundContainsPoint(el, st, "padding-box", x, y, true);
+      backgroundContainsPoint(el, st, "border-box", x, y, true) &&
+      !backgroundContainsPoint(el, st, "padding-box", x, y, true);
   }
 
   function nonBackgroundPaintMayCoverPoint(el, st, x, y) {
@@ -1674,19 +1674,31 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function surfaceCoverTest(owner, st, rect, { backdrop, opacity }) {
-    const covers = owner.children.length || owner.shadowRoot ? backdropLayers.flatMap(({ el, rect: coverRect }) => {
-      if (el === owner || coverRect.left >= rect.right || coverRect.right <= rect.left ||
-          coverRect.top >= rect.bottom || coverRect.bottom <= rect.top || !composedContains(owner, el)) return [];
+    const ownerPath = new Set();
+    for (let cur = owner; cur; cur = composedParentOf(cur)) ownerPath.add(cur);
+    const covers = backdropLayers.flatMap(({ el, rect: coverRect }) => {
+      if (ownerPath.has(el) || coverRect.left >= rect.right || coverRect.right <= rect.left ||
+          coverRect.top >= rect.bottom || coverRect.bottom <= rect.top) return [];
       const style = getComputedStyle(el);
-      const { colorClip } = backgroundLayerInfo(style);
-      const color = parseRgba(style.backgroundColor);
-      if (!backgroundBoxes.includes(colorClip) || !(color?.a > 0)) return [];
-      let alpha = color.a;
-      for (let cur = el; cur && cur !== owner; cur = composedParentOf(cur)) {
-        alpha *= Number(getComputedStyle(cur).opacity);
+      const descendant = composedContains(owner, el);
+      if (!descendant && style.pointerEvents !== "none") return [];
+      const { colorClip, imageClips } = backgroundLayerInfo(style);
+      const color = backgroundBoxes.includes(colorClip) ? parseRgba(style.backgroundColor) : null;
+      if (!(color?.a > 0) && !imageClips.length) return [];
+      let coverOpacity = 1;
+      let knownPaint = true;
+      let common = el;
+      for (; common && !ownerPath.has(common); common = composedParentOf(common)) {
+        const cs = common === el ? style : getComputedStyle(common);
+        coverOpacity *= Number(cs.opacity);
+        knownPaint &&= !hasUnresolvedCompositing(cs);
       }
-      return alpha > 0 ? [{ el, rect: coverRect, style, clip: colorClip, color, alpha }] : [];
-    }) : [];
+      // Shared group opacity applies after the cover and surface are composited.
+      if (!descendant && (!common || opacity < effectiveComposedOpacity(common) * 0.999)) knownPaint = false;
+      return coverOpacity > 0 ? [{
+        el, rect: coverRect, style, colorClip, color, imageClips, coverOpacity, descendant, knownPaint,
+      }] : [];
+    });
     const pseudoCovers = surfacePseudoCovers(owner, st);
     const inwardOutline = inwardOutlineCover(owner, st, rect);
     if (!covers.length && !pseudoCovers.length && !inwardOutline) return null;
@@ -1704,13 +1716,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
       for (const cover of covers) {
-        const { el, rect, style, clip, color, alpha } = cover;
-        if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom ||
-            !descendantBackgroundContainsPoint(el, style, clip, x, y, true)) continue;
-        // A descendant's fill can be clipped out even inside its own rounded box.
-        if (el.getRootNode() === owner.getRootNode() && nativePaintOrder(el, owner, owner, x, y) === "absent") continue;
-        if (hasUnresolvedCompositing(style)) return false;
-        includeCover(color, alpha);
+        const { el, rect, style, colorClip, color, imageClips, coverOpacity, descendant, knownPaint } = cover;
+        if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) continue;
+        const imagePaint = imageClips.some(clip => backgroundContainsPoint(el, style, clip, x, y, true));
+        if (!imagePaint && (!(color?.a > 0) || !backgroundContainsPoint(el, style, colorClip, x, y, true))) continue;
+        if (!descendant) {
+          const order = nativePaintOrder(el, owner, owner, x, y);
+          if (order === "unknown") return false;
+          if (order !== "front") continue;
+        } else if (el.getRootNode() === owner.getRootNode() && nativePaintOrder(el, owner, owner, x, y) === "absent") {
+          continue;
+        }
+        if (!knownPaint || imagePaint) return false;
+        includeCover(color, color.a * coverOpacity);
       }
       for (const { sample, alpha, knownPaint } of pseudoCovers) {
         const cover = sample(x, y);
