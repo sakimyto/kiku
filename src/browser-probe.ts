@@ -1683,10 +1683,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function gradientInksAtRun(layer, owner, boxes, fill) {
     const { el, style } = layer;
-    if (!["0% 0%", "0px 0px"].includes(style.backgroundPosition) ||
-        !["auto", "auto auto"].includes(style.backgroundSize) || style.backgroundAttachment !== "scroll") return [];
     if (splitCssLayers(style.backgroundImage).length !== 1) return [];
-    if (style.backgroundOrigin !== "padding-box" || !el.offsetWidth || !el.offsetHeight || el.getClientRects().length !== 1) return [];
+    const firstLayer = value => splitCssLayers(value)[0];
+    if (firstLayer(style.backgroundBlendMode || "normal") !== "normal" ||
+        !["0% 0%", "0px 0px"].includes(firstLayer(style.backgroundPosition)) ||
+        !["auto", "auto auto"].includes(firstLayer(style.backgroundSize)) || firstLayer(style.backgroundAttachment) !== "scroll" ||
+        firstLayer(style.backgroundOrigin) !== "padding-box" || !el.offsetWidth || !el.offsetHeight || el.getClientRects().length !== 1) return [];
     for (let current = owner; current; current = composedParentOf(current)) {
       const cs = current === el ? style : getComputedStyle(current);
       if (cs.transform !== "none" || (cs.rotate && cs.rotate !== "none")) return [];
