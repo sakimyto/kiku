@@ -2954,6 +2954,40 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN accounts for translucent foreground siblings when measuring a surface", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:rgb(100,100,100); color:white }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:16px }
+      .slot { position:relative }
+      .badge,.card { position:relative; z-index:1; display:block; box-sizing:border-box; padding:12px; background:rgb(200,0,0) }
+      .badge { height:48px }
+      .card { height:80px; border-radius:24px }
+      .layer { position:absolute; inset:0; z-index:2; pointer-events:none; background:rgba(0,200,200,.5) }
+      .rounded { border-radius:24px }
+    </style><main>
+      <div class="slot"><span id="cancelled-badge" class="badge">Invisible fill</span><i class="layer"></i></div>
+      <div class="slot"><span id="visible-badge" class="badge">Faint cover</span><i class="layer" style="opacity:.5"></i></div>
+      <div class="slot"><span id="partial-badge" class="badge">Part of the badge remains</span><i class="layer" style="right:55%"></i></div>
+      <div class="slot"><span id="layer-behind" class="badge">Layer behind the badge</span><i class="layer" style="z-index:0;background:rgb(100 100 100/.97)"></i></div>
+      <div class="slot" style="opacity:.8"><span id="shared-opacity" class="badge">Both under the same opacity</span><i class="layer"></i></div>
+      <div class="slot"><span id="surface-opacity" class="badge" style="opacity:.5">Opacity on the badge alone</span><i class="layer" style="background:rgb(0 200 200/.33333)"></i></div>
+      <div class="slot"><article id="cancelled-card" class="card">Invisible rounded fill</article><i class="layer rounded"></i></div>
+      <div class="slot"><article id="visible-card" class="card">Visible rounded fill</article><i class="layer rounded" style="opacity:.5"></i></div>
+      <div class="slot"><span id="image-cover" class="badge">No solid cover color</span><i class="layer" style="background:linear-gradient(rgb(0,200,200),rgb(0,200,200));opacity:.5"></i></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=translucent-foreground-sibling`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#visible-badge", 3],
+      ["oversized-card-radius", "#visible-card", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN screens filter-only layers before comparing surface paint", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
