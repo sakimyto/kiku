@@ -2265,6 +2265,44 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(results).toEqual(scenarios.map(([name, , visible]) => [name, visible]));
   });
 
+  test("AI_SLOP_PATTERN excludes text-clipped heading colors behind their own decorations", async () => {
+    const pair = `<span class="red">MMMM</span><span class="blue">MMMM</span>`;
+    const style = `<!doctype html><style>
+      body { margin:24px; background:white }
+      h1 { font:40px/80px monospace; margin:0; width:max-content }
+      .gradient,.solid-clip span { color:transparent; background-clip:text }
+      .gradient { background-image:linear-gradient(90deg,red 50%,blue 50%) }
+      .underline { text-decoration:underline 200px white; text-underline-offset:-100px; text-decoration-skip-ink:none }
+      .thin { text-decoration-thickness:1px; text-underline-offset:-20px }
+      .distant { text-underline-offset:150px }
+      .clear { text-decoration-color:transparent }
+      .overline { text-decoration-line:overline }
+      .red { color:#c00 } .blue { color:#009 }
+      .solid-clip .red { background-color:#c00 } .solid-clip .blue { background-color:#009 }
+    </style>`;
+    const scenarios = [
+      ["own", `<h1 class="gradient underline">MMMMMMMM</h1>`, false],
+      ["ancestor", `<section class="underline"><h1 class="gradient">MMMMMMMM</h1></section>`, false],
+      ["solid-clip", `<h1 class="solid-clip underline">${pair}</h1>`, false],
+      ["ordinary-fill", `<h1 class="underline">${pair}</h1>`, true],
+      ["thin", `<h1 class="gradient underline thin">MMMMMMMM</h1>`, true],
+      ["distant", `<h1 class="gradient underline distant">MMMMMMMM</h1>`, true],
+      ["transparent", `<h1 class="gradient underline clear">MMMMMMMM</h1>`, true],
+      ["overline", `<h1 class="gradient underline overline">MMMMMMMM</h1>`, true],
+    ] as const;
+    const results = [];
+    for (const [name, body] of scenarios) {
+      dynamicPageHtml = `${style}<main>${body}</main>`;
+      const report = await engine.verify({
+        url: `${baseUrl}/dynamic?case=own-decorated-heading-${name}`, viewports: ["1280x800"],
+        aesthetics: { disallowSplitColorHeading: true },
+      });
+      expect(report.partial, name).toBe(false);
+      results.push([name, report.violations.some(v => v.code === "AI_SLOP_PATTERN")]);
+    }
+    expect(results).toEqual(scenarios.map(([name, , visible]) => [name, visible]));
+  });
+
   test("AI_SLOP_PATTERN compares gradient colors where heading text is visible", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white }
