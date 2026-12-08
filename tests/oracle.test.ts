@@ -2448,6 +2448,42 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN rejects paint hidden by descendant borders", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      .card,.badge,.ink,.title { position:relative }
+      .card,.badge { box-sizing:border-box; background:#f66; padding:12px }
+      .card { width:240px; height:80px; border-radius:24px; margin:12px }
+      .badge { display:inline-block; width:148px; height:40px; border-radius:16px }
+      .frame { position:absolute; inset:0; box-sizing:border-box; border:40px solid white }
+      .badge .frame { border-width:20px }
+      .thin .frame { border-width:2px }
+      .pointerless .frame { pointer-events:none }
+      .title .frame { border-width:24px }
+      .ink { display:inline-block; color:blue }
+    </style><main>
+      <span class="badge" id="hidden-badge">Hidden<span class="frame"></span></span>
+      <span class="badge thin" id="exposed-badge">Visible<span class="frame"></span></span>
+      <article class="card" id="covered-card-border">Hidden<span class="frame"></span></article>
+      <article class="card pointerless" id="pointerless-card-border">Hidden<span class="frame"></span></article>
+      <article class="card thin" id="exposed-card-border">Visible<span class="frame"></span></article>
+      <article class="card" id="clear-card-border">Visible<span class="frame" style="border-color:transparent"></span></article>
+      <h1 class="title pointerless" id="covered-heading-border">Visible <span class="ink">Covered ink<span class="frame"></span></span></h1>
+      <h1 id="exposed-heading-border">Visible <span class="ink">Visible ink</span></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=descendant-border-paint`, viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6, maxBadgesPerViewport: 0, disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx ?? null]).sort()).toEqual([
+      ["excessive-badge-clutter", "#exposed-badge", 1],
+      ["oversized-card-radius", "#clear-card-border", 24], ["oversized-card-radius", "#exposed-card-border", 24],
+      ["split-color-heading", "#exposed-heading-border", null],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN does not sample unreflected corner positions on transformed cards", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
