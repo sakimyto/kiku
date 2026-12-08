@@ -2183,6 +2183,44 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN checks overlapping sibling paint at exterior shadow samples", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:24px }
+      .slot { position:relative; isolation:isolate }
+      .card { position:relative; z-index:1; box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; box-shadow:0 0 0 4px black }
+      .cover { position:absolute; z-index:2; inset:-8px; background:white }
+      .behind { z-index:0 }
+      .click-through { pointer-events:none }
+      .north,.south { height:8px }
+      .north { bottom:auto }
+      .south { top:auto }
+      .west,.east { width:8px }
+      .west { right:auto }
+      .east { left:auto }
+    </style><main>
+      <div class="slot"><article class="card" id="sibling-covers-all">Hidden shadow</article><span class="cover"></span></div>
+      <div class="slot"><article class="card" id="sibling-covers-exterior">Only shadow hidden</article><span class="cover north"></span><span class="cover south"></span><span class="cover west"></span><span class="cover east"></span></div>
+      <div class="slot"><article class="card" id="click-through-front">Hidden shadow</article><span class="cover click-through"></span></div>
+      <div class="slot"><article class="card" id="sibling-behind">Visible shadow</article><span class="cover behind"></span></div>
+      <div class="slot"><article class="card" id="click-through-behind">Visible shadow</article><span class="cover behind click-through"></span></div>
+      <div class="slot"><article class="card" id="sibling-covers-one-edge">Rest of shadow visible</article><span class="cover north"></span></div>
+      <div class="slot"><article class="card" id="almost-opaque-sibling">Shadow lost</article><span class="cover" style="opacity:.99"></span></div>
+      <div class="slot"><article class="card" id="translucent-sibling">Shadow visible through cover</article><span class="cover" style="opacity:.5"></span></div>
+      <div class="slot" style="opacity:.5"><article class="card" id="shared-opacity">Hidden shadow</article><span class="cover"></span></div>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=exterior-shadow-sibling-cover`,
+      viewports: ["1280x800"],
+      aesthetics: { maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.target.selector, v.measured.radiusPx]).sort()).toEqual([
+      ["#click-through-behind", 24], ["#sibling-behind", 24], ["#sibling-covers-one-edge", 24], ["#translucent-sibling", 24],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN requires outer shadow paint to survive ancestor clipping", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
