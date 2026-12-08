@@ -888,13 +888,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
     const fill = backgroundBoxes.includes(colorClip) && parseRgba(pseudo.backgroundColor);
     const border = hasPaintedBorder(pseudo);
-    const insets = visibleInsetShadows(pseudo);
+    const shadows = parseBoxShadowLayers(pseudo.boxShadow, pseudo.color)?.filter(layer => layer.color.a > 0);
+    const insets = shadows?.filter(layer => layer.inset);
+    const outsets = shadows?.filter(layer => !layer.inset);
     const hasInset = !insets || insets.length > 0;
     const outline = outlinePaintLayer(pseudo);
-    if (!border && !hasInset && !outline && !imageClips.length && !(fill?.a > 0)) return null;
+    if (!border && !hasInset && !outsets?.length && !outline && !imageClips.length && !(fill?.a > 0)) return null;
     const box = pseudoPaintBox(el, style, pseudo, name);
+    const outsetPaint = !outsets ? [{ color: null, bounds: null }] :
+      outsets.length ? pseudoShadowBackdropLayers(pseudo, box, outsets) : [];
     const opacity = Number(pseudo.opacity);
-    const knownFill = box && !hasUnresolvedCompositing(pseudo) && pseudo.clipPath === "none" && pseudo.clip === "auto";
+    const knownPaint = box && !hasUnresolvedCompositing(pseudo) && pseudo.clipPath === "none" && pseudo.clip === "auto";
     return (x, y) => {
       const contains = clip => {
         if (!box) return true;
@@ -910,7 +914,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom &&
         (!outline.knockout || !contains("border-box"))));
       if (borderMayCover || insetMayCover || outlineMayCover || imageClips.some(contains)) return { color: null, alpha: opacity };
-      if (fill?.a > 0 && contains(colorClip)) return { color: knownFill ? fill : null, alpha: fill.a * opacity };
+      if (fill?.a > 0 && contains(colorClip)) return { color: knownPaint ? fill : null, alpha: fill.a * opacity };
+      if (!outsetPaint.length) return null;
+      const point = { left: x - 0.01, top: y - 0.01, right: x + 0.01, bottom: y + 0.01 };
+      const coveringShadows = outsetPaint.filter(layer => intersectsPseudoBackdrop(layer, point));
+      if (coveringShadows.length) {
+        const color = knownPaint && coveringShadows.length === 1 ? coveringShadows[0].color : null;
+        return { color, alpha: (color?.a ?? 1) * opacity };
+      }
       return null;
     };
   }
