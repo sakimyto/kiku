@@ -962,21 +962,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
-  function surfacePaint(el, st) {
-    const bg = parseRgba(st.backgroundColor);
+  function surfacePaintContext(el) {
     const parent = composedParentOf(el);
-    const backdrop = parent && effectiveBackground(parent, true).color;
+    return { backdrop: parent && effectiveBackground(parent, true).color, opacity: effectiveComposedOpacity(el) };
+  }
+
+  function hasVisibleSurfaceColor(color, { backdrop, opacity }) {
+    return color?.a > 0.05 && backdrop && rgbDiff(composite(color, backdrop), backdrop) * opacity > 15;
+  }
+
+  function surfacePaint(st, context) {
     const { colorClip, imageClips } = backgroundLayerInfo(st);
     const background = !imageClips.length && backgroundBoxes.includes(colorClip) &&
-      bg?.a > 0.05 && backdrop && rgbDiff(composite(bg, backdrop), backdrop) > 15 ? colorClip : null;
+      hasVisibleSurfaceColor(parseRgba(st.backgroundColor), context) ? colorClip : null;
     const borders = ["Top", "Right", "Bottom", "Left"].map(side => {
       const color = parseRgba(st["border" + side + "Color"]);
       const style = st["border" + side + "Style"];
       const width = parseFloat(st["border" + side + "Width"]);
       const borderPaint = st.borderImageSource === "none" && width > 0 && !["none", "hidden"].includes(style);
       return {
-        visible: borderPaint && width >= 1 && color?.a > 0.05 &&
-          backdrop && rgbDiff(composite(color, backdrop), backdrop) > 15,
+        visible: borderPaint && width >= 1 && hasVisibleSurfaceColor(color, context),
         opaque: borderPaint && style === "solid" && color?.a >= 0.999,
       };
     });
@@ -1026,7 +1031,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         hasComposedAncestor(el, badgeContexts + ', button, a[href], label, [aria-pressed], [aria-current]') ||
         counted.some(parent => composedContains(parent, el)) ||
         !isComposedVisible(el, true)) return false;
-    const { background, borders } = surfacePaint(el, st);
+    const { background, borders } = surfacePaint(st, surfacePaintContext(el));
     if (!background && !borders.some(border => border.visible)) return false;
     const liveRegion = el.closest("[aria-live]");
     if (liveRegion && ["polite", "assertive"].includes(liveRegion.getAttribute("aria-live"))) return false;
@@ -1085,15 +1090,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         hasCornerSpan(visible.x, right, rect.left, rect.right));
   }
 
-  function hasVisibleOuterShadow(el, st, rect) {
+  function hasVisibleOuterShadow(el, st, rect, context) {
     const layers = parseBoxShadowLayers(st.boxShadow, st.color);
     if (!layers?.length) return false;
-    const parent = composedParentOf(el);
-    const backdrop = parent && effectiveBackground(parent, true).color;
-    if (!backdrop) return false;
     return layers.some(layer =>
-      !layer.inset && layer.color.a > 0.05 &&
-      rgbDiff(composite(layer.color, backdrop), backdrop) > 15 &&
+      !layer.inset && hasVisibleSurfaceColor(layer.color, context) &&
       hasExposedShadowCorner(el, rect, layer),
     );
   }
@@ -1141,8 +1142,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return !["absolute", "fixed"].includes(style.position) && hasPadding(style);
       })
     )) return null;
-    const outerShadow = hasVisibleOuterShadow(el, st, rect);
-    const { background, borders } = surfacePaint(el, st);
+    const context = surfacePaintContext(el);
+    const outerShadow = hasVisibleOuterShadow(el, st, rect, context);
+    const { background, borders } = surfacePaint(st, context);
     const outerPaint = outerShadow || borders.every(border => border.visible);
     if (!outerPaint && !background) return null;
 
