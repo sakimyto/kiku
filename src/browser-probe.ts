@@ -1006,8 +1006,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function surfaceBackdrop(el, rect) {
-    const parent = composedParentOf(el);
-    const color = parent && effectiveBackground(parent, true, rect).color;
+    return paintedBackdrop(el, rect, composedParentOf(el));
+  }
+
+  function paintedBackdrop(el, rect, backgroundStart = el) {
+    const color = backgroundStart && effectiveBackground(backgroundStart, true, rect).color;
     if (!color || rect.bottom <= 0 || rect.top >= window.innerHeight) return color;
     return mayAlterBackdrop(el, rect, color) ? null : color;
   }
@@ -1409,8 +1412,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const dy = -Math.cos(radians);
     const length = Math.abs(dx) * el.clientWidth + Math.abs(dy) * el.clientHeight;
     if (!(length > 0 && scaleX > 0 && scaleY > 0)) return [];
-    const inks = [];
-    for (const box of boxes) {
+    return boxes.map(box => {
+      const inks = [];
       for (const fx of [0.15, 0.5, 0.85]) {
         for (const fy of [0.25, 0.75]) {
           const x = box.x + box.width * fx;
@@ -1436,8 +1439,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }));
         }
       }
-    }
-    return inks;
+      return { box, inks };
+    });
+  }
+
+  function rectFromTextBox({ x, y, width, height }) {
+    return { left: x, top: y, right: x + width, bottom: y + height };
   }
 
   function paintedHeadingRuns(heading) {
@@ -1495,13 +1502,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       range.selectNodeContents(node);
       const visibleBoxes = () => Array.from(range.getClientRects(), rect => clipRectToVisibleViewport(owner, rect, { includeSelf: true }))
         .filter(box => box && hasVisiblePaintSample(boxOwner, box));
-      let boxes = visibleBoxes();
+      const boxes = visibleBoxes();
       if (!boxes.length) continue;
       if (unresolvedPaint) return [];
-      const backdrop = effectiveBackground(owner, true).color;
-      if (!backdrop) return [];
 
-      let colors = [fill];
+      const simpleInk = textBackground?.color ? composite(fill, textBackground.color) : fill;
+      let samples = boxes.map(box => ({ box, inks: [simpleInk] }));
       if (textBackground && textBackground.style.backgroundImage !== "none") {
         const wordBoxes = [];
         for (const word of node.nodeValue.matchAll(/\\S+/g)) {
@@ -1509,20 +1515,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           range.setEnd(node, word.index + word[0].length);
           wordBoxes.push(...visibleBoxes());
         }
-        boxes = wordBoxes;
-        colors = gradientInksAtRun(textBackground, boxOwner, boxes, fill);
-        if (boxes.length && !colors.length) return [];
-      } else if (textBackground?.color) {
-        colors = [composite(fill, textBackground.color)];
+        samples = gradientInksAtRun(textBackground, boxOwner, wordBoxes, fill);
+        if (wordBoxes.length && !samples.some(sample => sample.inks.length)) return [];
       }
-      const inks = [];
-      for (const color of colors) {
-        const foreground = { ...color, a: color.a * opacity };
-        if (foreground.a <= 0.05) continue;
-        const painted = composite(foreground, backdrop);
-        if (rgbDiff(painted, backdrop) > 0) inks.push(painted);
+      for (const { box, inks: colors } of samples) {
+        const foregrounds = colors.map(color => ({ ...color, a: color.a * opacity })).filter(color => color.a > 0.05);
+        if (!foregrounds.length) continue;
+        const backdrop = paintedBackdrop(boxOwner, rectFromTextBox(box), owner);
+        if (!backdrop) return [];
+        const inks = foregrounds.map(color => composite(color, backdrop)).filter(color => rgbDiff(color, backdrop) > 0);
+        if (inks.length) runs.push({ owner, style, backdrop, box, inks, text: node.nodeValue });
       }
-      if (inks.length) runs.push({ owner, style, backdrop, boxes, inks, text: node.nodeValue });
     }
     return runs;
   }
@@ -1536,8 +1539,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function hasSplitHeadingColor(heading, runs) {
-    const headingBackground = effectiveBackground(heading, true).color;
-    if (!headingBackground) return false;
     const words = runs.filter(({ owner, text, style }) =>
       /[\\p{L}\\p{N}]/u.test(text) &&
       !["super", "sub"].includes(style.verticalAlign) &&
@@ -1546,12 +1547,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     );
     const maxSize = Math.max(0, ...words.map(({ style }) => parseFloat(style.fontSize)));
     const inks = [];
-    for (const { style, backdrop, inks: runInks } of words) {
+    for (const { owner, style, backdrop, box, inks: runInks } of words) {
       if (parseFloat(style.fontSize) < maxSize * 0.8) continue;
-      if (rgbDiff(backdrop, headingBackground) > 15) continue;
+      const headingBackdrop = owner === heading ? backdrop : paintedBackdrop(heading, rectFromTextBox(box));
+      if (!headingBackdrop || rgbDiff(backdrop, headingBackdrop) > 15) continue;
       for (const ink of runInks) {
-        if (inks.some(prev => visiblyDifferentInks(prev, ink))) return true;
-        if (!inks.some(prev => rgbDiff(prev, ink) === 0)) inks.push(ink);
+        if (inks.some(prev => rgbDiff(prev.backdrop, backdrop) <= 15 && visiblyDifferentInks(prev.ink, ink))) return true;
+        if (!inks.some(prev => rgbDiff(prev.backdrop, backdrop) === 0 && rgbDiff(prev.ink, ink) === 0)) {
+          inks.push({ ink, backdrop });
+        }
       }
     }
     return false;
@@ -1567,16 +1571,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const bounds = hero.getBoundingClientRect();
     if (bounds.width < window.innerWidth * 0.5) return null;
     const lines = [];
-    for (const { boxes } of runs) {
-      for (const box of boxes) {
-        const centerY = box.y + box.height / 2;
-        const line = lines.find(line => Math.abs(line.centerY - centerY) < box.height / 3);
-        if (line) {
-          line.left = Math.min(line.left, box.x);
-          line.right = Math.max(line.right, box.x + box.width);
-        } else {
-          lines.push({ centerY, left: box.x, right: box.x + box.width });
-        }
+    for (const { box } of runs) {
+      const centerY = box.y + box.height / 2;
+      const line = lines.find(line => Math.abs(line.centerY - centerY) < box.height / 3);
+      if (line) {
+        line.left = Math.min(line.left, box.x);
+        line.right = Math.max(line.right, box.x + box.width);
+      } else {
+        lines.push({ centerY, left: box.x, right: box.x + box.width });
       }
     }
     return lines.every(line => {
@@ -1739,9 +1741,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         (aesthetics.disallowSplitColorHeading || aesthetics.disallowCenteredHero ||
           typeof aesthetics.maxCardBorderRadiusPx === "number" || typeof aesthetics.maxBadgesPerViewport === "number")) {
       clickThroughCovers = collectClickThroughCovers(allEls);
-      if (typeof aesthetics.maxCardBorderRadiusPx === "number" || typeof aesthetics.maxBadgesPerViewport === "number") {
-        backdropLayers = collectBackdropLayers(allEls);
-      }
+      backdropLayers = collectBackdropLayers(allEls);
     }
     const textBoxes = [];
     const interactiveSelectors = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="switch"]';
