@@ -502,6 +502,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const st = getComputedStyle(cur);
       const paint = ignoreTextClipped ? backgroundLayerInfo(st) : null;
       const coverage = clip => !area || cur === canvasSource ? "full" : backgroundBoxCoverage(cur, st, clip, area);
+      if (area && st.boxShadow.includes("inset")) {
+        const insets = insetBackdropColors(cur, st, area);
+        if (!insets) return { complex: true, color: null };
+        layers.push(...insets);
+        if (insets.at(-1)?.a >= 0.999) break;
+      }
       const hasImage = paint ? paint.imageClips.some(clip => coverage(clip) !== "none") :
         st.backgroundImage && st.backgroundImage !== "none";
       if (hasImage || (st.backdropFilter && st.backdropFilter !== "none")) {
@@ -1345,40 +1351,76 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       pointInRoundedCorners(shape, radii, x, y);
   }
 
+  function insetShadowGeometry(el, st, rect, insets) {
+    if (!(el.offsetWidth > 0 && el.offsetHeight > 0)) return null;
+    for (let cur = el; cur; cur = composedParentOf(cur)) {
+      const style = cur === el ? st : getComputedStyle(cur);
+      if (style.rotate && style.rotate !== "none") return null;
+      if (style.transform !== "none") {
+        const matrix = new DOMMatrixReadOnly(style.transform);
+        if (!matrix.is2D || matrix.a <= 0 || matrix.d <= 0 || matrix.b || matrix.c) return null;
+      }
+    }
+    if (st.cornerShape && !st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)")) return null;
+    const scaleX = rect.width / el.offsetWidth;
+    const scaleY = rect.height / el.offsetHeight;
+    const radii = borderBoxRadii(st, rect, scaleX, scaleY);
+    if (!radii) return null;
+    const border = backgroundInsets(st, "padding-box").map((px, index) => px * (index % 2 ? scaleX : scaleY));
+    const paddingBox = insetRect(rect, border);
+    const paddingRadii = insetCornerRadii(radii, border);
+    const shadows = insets.map(layer => ({
+      hole: spreadShadowShape(layer, paddingBox, paddingRadii, scaleX, scaleY, -layer.spread),
+      color: layer.color, blurX: layer.blur * scaleX * 1.5, blurY: layer.blur * scaleY * 1.5,
+    }));
+    return { paddingBox, paddingRadii, shadows };
+  }
+
+  function insetHoleContains({ hole, blurX, blurY }, left, top, right, bottom) {
+    return hole && [left - blurX, right + blurX].every(x => [top - blurY, bottom + blurY].every(y =>
+      roundedShapeContains(hole, hole.radii, x, y),
+    ));
+  }
+
+  function insetBackdropColors(el, st, area) {
+    const coverage = backgroundBoxCoverage(el, st, "padding-box", area);
+    if (coverage === "none") return [];
+    const layers = parseBoxShadowLayers(st.boxShadow, st.color);
+    if (!layers) return null;
+    const insets = layers.filter(layer => layer.inset && layer.color.a > 0);
+    if (!insets.length) return [];
+    const geometry = insetShadowGeometry(el, st, el.getBoundingClientRect(), insets);
+    if (!geometry) return null;
+    const colors = [];
+    const { left, top, right, bottom } = area;
+    for (const layer of geometry.shadows) {
+      if (insetHoleContains(layer, left, top, right, bottom)) continue;
+      const { hole, blurX, blurY, color } = layer;
+      if (coverage !== "full" || Number(st.opacity) < 0.999 ||
+          (hole && left < hole.right + blurX && right > hole.left - blurX &&
+            top < hole.bottom + blurY && bottom > hole.top - blurY)) return null;
+      colors.push(color);
+      if (color.a >= 0.999) break;
+    }
+    return colors;
+  }
+
   function insetSurfacePaint(el, st, rect, { backdrop, opacity }, layers) {
     if (!layers) return () => false;
     const insets = layers.filter(layer => layer.inset && layer.color.a > 0);
     if (!insets.length) return null;
-    for (let cur = el; cur; cur = composedParentOf(cur)) {
-      const style = cur === el ? st : getComputedStyle(cur);
-      if (style.rotate && style.rotate !== "none") return () => false;
-      if (style.transform !== "none") {
-        const matrix = new DOMMatrixReadOnly(style.transform);
-        if (!matrix.is2D || matrix.a <= 0 || matrix.d <= 0 || matrix.b || matrix.c) return () => false;
-      }
-    }
-    if (st.cornerShape && !st.cornerShape.split(" ").every(shape => shape === "round" || shape === "superellipse(1)")) return () => false;
-    const scaleX = rect.width / el.offsetWidth;
-    const scaleY = rect.height / el.offsetHeight;
-    const radii = borderBoxRadii(st, rect, scaleX, scaleY);
-    if (!radii) return () => false;
-    const border = backgroundInsets(st, "padding-box").map((px, index) => px * (index % 2 ? scaleX : scaleY));
-    const paddingBox = insetRect(rect, border);
-    const paddingRadii = insetCornerRadii(radii, border);
+    const geometry = insetShadowGeometry(el, st, rect, insets);
+    if (!geometry) return () => false;
+    const { paddingBox, paddingRadii, shadows } = geometry;
     const paint = composite(parseRgba(st.backgroundColor), backdrop);
-    const ordered = insets.reverse().map(layer => ({
-      hole: spreadShadowShape(layer, paddingBox, paddingRadii, scaleX, scaleY, -layer.spread),
-      color: layer.color, blurX: layer.blur * scaleX * 1.5, blurY: layer.blur * scaleY * 1.5,
-    }));
+    const ordered = shadows.reverse();
     return (x, y) => {
       if (!roundedShapeContains(paddingBox, paddingRadii, x, y)) return true;
       let color = paint;
-      for (const { hole, color: shadowColor, blurX, blurY } of ordered) {
-        if (hole && [x - blurX, x + blurX].every(px => [y - blurY, y + blurY].every(py =>
-          roundedShapeContains(hole, hole.radii, px, py),
-        ))) continue;
-        if (hole && (blurX || blurY)) return false;
-        color = composite(shadowColor, color);
+      for (const layer of ordered) {
+        if (insetHoleContains(layer, x, y, x, y)) continue;
+        if (layer.hole && (layer.blurX || layer.blurY)) return false;
+        color = composite(layer.color, color);
       }
       return rgbDiff(color, backdrop) * opacity > 15;
     };
