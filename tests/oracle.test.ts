@@ -2178,6 +2178,43 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN checks the visible background under inset shadows", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      main { display:grid; grid-template-columns:repeat(3,240px); gap:24px }
+      .card { box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px; background:#f66 }
+      .badge { display:inline-block; width:100px; height:40px; border-radius:20px; background:#f66 }
+    </style><section>
+      <span id="badge-hidden" class="badge" style="box-shadow:inset 0 0 0 100px white">Covered</span>
+      <span id="badge-border" class="badge" style="box-shadow:inset 0 0 0 100px white;border:2px solid #111">Border remains</span>
+      <span id="badge-partial" class="badge" style="box-shadow:inset 0 0 0 4px white">Visible center</span>
+      <span id="badge-blur" class="badge" style="box-shadow:inset 0 0 2px white">Visible center through shallow blur</span>
+    </section><main>
+      <article class="card" id="full-cover" style="box-shadow:inset 0 0 0 100px white">Covered background</article>
+      <article class="card" id="covered-edge" style="box-shadow:inset 0 0 0 4px white">The outer arc is hidden even though the center remains</article>
+      <article class="card" id="partial-cover" style="box-shadow:inset 0 0 0 100px rgb(255 255 255/.5)">The outer arc remains visible</article>
+      <article class="card" id="full-color" style="box-shadow:inset 0 0 0 100px #1648a5">The replacement color still paints the arc</article>
+      <article class="card" id="visible-border" style="box-shadow:inset 0 0 0 100px white;border:3px solid #111">The border still paints the arc</article>
+      <article class="card" id="no-inset-paint" style="box-shadow:inset 0 0 0 -12px white">The shadow does not reach the arc</article>
+      <article class="card" id="visible-outset" style="box-shadow:inset 0 0 0 100px white,0 0 0 4px black">An independent outer shadow remains</article>
+      <article class="card" id="blurred-cover" style="box-shadow:inset 0 0 4px 100px white">Blurred fill covers the background</article>
+      <article class="card" id="shifted-cover" style="border-radius:24px 0 0;box-shadow:inset 24px 0 0 white">Only the rounded corner is covered</article>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=inset-shadow-background`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx]).sort()).toEqual([
+      ["excessive-badge-clutter", "#badge-border", 3],
+      ["oversized-card-radius", "#full-color", 24], ["oversized-card-radius", "#no-inset-paint", 24],
+      ["oversized-card-radius", "#partial-cover", 24], ["oversized-card-radius", "#visible-border", 24],
+      ["oversized-card-radius", "#visible-outset", 28],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN checks the composite paint of overlapping shadow layers", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
