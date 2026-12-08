@@ -886,6 +886,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const pseudo = pseudoPaintStyle(el, name);
     if (!pseudo) return null;
     const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
+    const unresolvedClips = hasBackdropFilter(pseudo) ? ["border-box"] : imageClips;
     const fill = backgroundBoxes.includes(colorClip) && parseRgba(pseudo.backgroundColor);
     const border = hasPaintedBorder(pseudo);
     const shadows = parseBoxShadowLayers(pseudo.boxShadow, pseudo.color)?.filter(layer => layer.color.a > 0);
@@ -893,7 +894,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const outsets = shadows?.filter(layer => !layer.inset);
     const hasInset = !insets || insets.length > 0;
     const outline = outlinePaintLayer(pseudo);
-    if (!border && !hasInset && !outsets?.length && !outline && !imageClips.length && !(fill?.a > 0)) return null;
+    if (!border && !hasInset && !outsets?.length && !outline && !unresolvedClips.length && !(fill?.a > 0)) return null;
     const box = pseudoPaintBox(el, style, pseudo, name);
     const outsetPaint = !outsets ? [{ color: null, bounds: null }] :
       outsets.length ? pseudoShadowBackdropLayers(pseudo, box, outsets) : [];
@@ -913,7 +914,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const outlineMayCover = outline && (!box || (bounds &&
         x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom &&
         (!outline.knockout || !contains("border-box"))));
-      if (borderMayCover || insetMayCover || outlineMayCover || imageClips.some(contains)) return { color: null, alpha: opacity };
+      if (borderMayCover || insetMayCover || outlineMayCover || unresolvedClips.some(contains)) return { color: null, alpha: opacity };
       if (fill?.a > 0 && contains(colorClip)) return { color: knownPaint ? fill : null, alpha: fill.a * opacity };
       if (!outsetPaint.length) return null;
       const point = { left: x - 0.01, top: y - 0.01, right: x + 0.01, bottom: y + 0.01 };
@@ -1694,8 +1695,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const descendant = composedContains(owner, el);
       if (!descendant && style.pointerEvents !== "none") return [];
       const { colorClip, imageClips } = backgroundLayerInfo(style);
+      const unresolvedClips = hasBackdropFilter(style) ? ["border-box"] : imageClips;
       const color = backgroundBoxes.includes(colorClip) ? parseRgba(style.backgroundColor) : null;
-      if (!(color?.a > 0) && !imageClips.length) return [];
+      if (!(color?.a > 0) && !unresolvedClips.length) return [];
       let coverOpacity = 1;
       let knownPaint = true;
       let common = el;
@@ -1707,7 +1709,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       // Shared group opacity applies after the cover and surface are composited.
       if (!descendant && (!common || opacity < effectiveComposedOpacity(common) * 0.999)) knownPaint = false;
       return coverOpacity > 0 ? [{
-        el, rect: coverRect, style, colorClip, color, imageClips, coverOpacity, descendant, knownPaint,
+        el, rect: coverRect, style, colorClip, color, unresolvedClips, coverOpacity, descendant, knownPaint,
       }] : [];
     });
     const pseudoCovers = surfacePseudoCovers(owner, st);
@@ -1727,10 +1729,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
       for (const cover of covers) {
-        const { el, rect, style, colorClip, color, imageClips, coverOpacity, descendant, knownPaint } = cover;
+        const { el, rect, style, colorClip, color, unresolvedClips, coverOpacity, descendant, knownPaint } = cover;
         if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) continue;
-        const imagePaint = imageClips.some(clip => backgroundContainsPoint(el, style, clip, x, y, true));
-        if (!imagePaint && (!(color?.a > 0) || !backgroundContainsPoint(el, style, colorClip, x, y, true))) continue;
+        const unresolvedPaint = unresolvedClips.some(clip => backgroundContainsPoint(el, style, clip, x, y, true));
+        if (!unresolvedPaint && (!(color?.a > 0) || !backgroundContainsPoint(el, style, colorClip, x, y, true))) continue;
         if (!descendant) {
           const order = nativePaintOrder(el, owner, owner, x, y);
           if (order === "unknown") return false;
@@ -1738,7 +1740,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         } else if (el.getRootNode() === owner.getRootNode() && nativePaintOrder(el, owner, owner, x, y) === "absent") {
           continue;
         }
-        if (!knownPaint || imagePaint) return false;
+        if (!knownPaint || unresolvedPaint) return false;
         includeCover(color, color.a * coverOpacity);
       }
       for (const { sample, alpha, knownPaint } of pseudoCovers) {
