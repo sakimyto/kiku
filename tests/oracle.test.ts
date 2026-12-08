@@ -2294,6 +2294,50 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(findings.find(v => v.target.selector === "#visible-badge")?.measured.count).toBe(1);
   });
 
+  test("AI_SLOP_PATTERN does not use an ancestor's fallback color through a box image", async () => {
+    dynamicPageHtml = `<!doctype html><style>
+      body { margin:24px; background:white; color:black }
+      section { padding:12px; background-color:#b91c1c }
+      .image { background-image:linear-gradient(white,white) }
+      .cards { display:flex; gap:16px }
+      .card { box-sizing:border-box; width:240px; height:80px; padding:12px; border-radius:24px }
+      .badge { display:inline-block; padding:8px 16px; border-radius:999px }
+      .fill { background:white }
+      .edge { border:2px solid white }
+      .shadow { box-shadow:0 0 12px white }
+      .white-ink { color:white }
+      .text-image { background-image:linear-gradient(white,white),none; background-clip:text,border-box }
+    </style><main>
+      <section class="image">
+        <div class="cards">
+          <article id="image-backed-fill" class="card fill">White fill</article>
+          <article id="image-backed-border" class="card edge">White border</article>
+          <article id="image-backed-shadow" class="card shadow">White shadow</article>
+        </div>
+        <span id="image-backed-badge" class="badge fill">White badge</span>
+        <span id="image-backed-badge-border" class="badge edge">White badge border</span>
+        <h1 id="image-backed-heading">Visible <span class="white-ink">Invisible</span></h1>
+      </section>
+      <section class="text-image">
+        <article id="text-image-backed-card" class="card fill">White on red</article>
+        <span id="text-image-backed-badge" class="badge fill">White on red</span>
+      </section>
+      <h1 id="plain-heading">Two <span style="color:#b91c1c">inks</span></h1>
+    </main>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=ancestor-box-image`,
+      viewports: ["1280x800"],
+      aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6, disallowSplitColorHeading: true },
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.filter(v => v.code === "AI_SLOP_PATTERN")
+      .map(v => [v.measured.pattern, v.target.selector, v.measured.count ?? v.measured.radiusPx ?? null]).sort()).toEqual([
+      ["excessive-badge-clutter", "#text-image-backed-badge", 1],
+      ["oversized-card-radius", "#text-image-backed-card", 24],
+      ["split-color-heading", "#plain-heading", null],
+    ]);
+  });
+
   test("AI_SLOP_PATTERN counts only uncovered decorative badge paint", async () => {
     dynamicPageHtml = `<!doctype html><style>
       body { margin:24px; background:white; color:black }
