@@ -966,6 +966,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (const name of ["::before", "::after"]) {
       const pseudo = pseudoPaintStyle(el, name);
       if (!pseudo) continue;
+      const firstLayer = layers.length;
       const { colorClip, imageClips } = backgroundLayerInfo(pseudo);
       const fill = colorClip !== "text" && parseRgba(pseudo.backgroundColor);
       const sources = imageClips.map(clip => ({ clip, color: null }));
@@ -1005,6 +1006,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       if (!shadows) layers.push({ color: null, bounds: null });
       if (shadows?.length) layers.push(...pseudoShadowBackdropLayers(pseudo, box, shadows));
+      for (let i = firstLayer; i < layers.length; i++) layers[i].name = name;
     }
     pseudoBackdropCache.set(el, layers);
     return layers;
@@ -1217,13 +1219,47 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return !layer.clear || !shadowHoleContainsArea(layer.clear, left, top, right, bottom);
   }
 
+  function ancestorPseudoPaintsBehind(host, layer, owner, area) {
+    const root = host.getRootNode();
+    if (root !== owner.getRootNode() || typeof root.elementsFromPoint !== "function") return false;
+    const bounds = layer.bounds || area;
+    const left = Math.max(area.left, bounds.left, 0);
+    const top = Math.max(area.top, bounds.top, 0);
+    const right = Math.min(area.right, bounds.right, window.innerWidth);
+    const bottom = Math.min(area.bottom, bounds.bottom, window.innerHeight);
+    if (left >= right || top >= bottom) return false;
+
+    const animations = [];
+    const setHitTarget = (el, pseudo, value) => {
+      if (getComputedStyle(el, pseudo).pointerEvents !== value) {
+        const animation = el.animate({ pointerEvents: [value, value] }, { duration: 1, fill: "both", pseudoElement: pseudo });
+        animations.push(animation);
+        animation.pause();
+        animation.currentTime = 0;
+      }
+      return getComputedStyle(el, pseudo).pointerEvents === value;
+    };
+    try {
+      // The native stack names the host for a pseudo-element. Isolate that entry from the host's box and its other pseudo-element.
+      const other = layer.name === "::before" ? "::after" : "::before";
+      if (!setHitTarget(host, null, "none") || !setHitTarget(host, other, "none") ||
+          !setHitTarget(host, layer.name, "auto") || !setHitTarget(owner, null, "auto")) return false;
+      const stack = root.elementsFromPoint((left + right) / 2, (top + bottom) / 2);
+      const ownerIndex = stack.indexOf(owner);
+      return ownerIndex >= 0 && stack.indexOf(host) > ownerIndex;
+    } catch {
+      return false;
+    } finally {
+      for (const animation of animations) animation.cancel();
+    }
+  }
+
   function paintedBackdrop(el, rect, backgroundStart = el, checkOutsets = true) {
     const color = backgroundStart && effectiveBackground(backgroundStart, true, rect).color;
     if (!color || rect.bottom <= 0 || rect.top >= window.innerHeight) return color;
     for (let ancestor = composedParentOf(el); ancestor; ancestor = composedParentOf(ancestor)) {
-      if (pseudoBackdropLayers(ancestor).some(layer =>
-        (!layer.color || rgbDiff(layer.color, color) > 0) && intersectsPseudoBackdrop(layer, rect),
-      )) return null;
+      if (pseudoBackdropLayers(ancestor).some(layer => intersectsPseudoBackdrop(layer, rect) &&
+        (!layer.color || rgbDiff(layer.color, color) > 0 || !ancestorPseudoPaintsBehind(ancestor, layer, el, rect)))) return null;
     }
     return mayAlterBackdrop(el, rect, color, checkOutsets) ? null : color;
   }
