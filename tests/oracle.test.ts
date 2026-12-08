@@ -4161,6 +4161,48 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     ]);
   });
 
+  test("AI_SLOP_PATTERN screens text-clipped background paint as glyph cover", async () => {
+    const paint = (kind = "", body = "█") => `<span class="paint ${kind}">${body}</span>`;
+    const style = `<!doctype html><style>
+      body { margin:24px; background:white }
+      section { position:relative; width:240px }
+      .card,.badge { position:relative; box-sizing:border-box; padding:12px; background:red }
+      .card { width:240px; height:80px; border-radius:24px }
+      .badge { display:inline-block; width:156px; height:48px }
+      .paint,.generated::after { position:absolute; left:-10px; top:-170px; font:500px/1 monospace;
+        color:transparent; background:white; background-clip:text; pointer-events:none; z-index:1 }
+      .generated::after { content:"█" }
+      .image { background-image:linear-gradient(white,white); background-color:transparent }
+      .transparent,.generated-transparent::after { background-color:transparent }
+      .clipped { left:50%; top:40%; width:4px; height:4px; overflow:hidden }
+      .small { left:50%; top:40%; font-size:12px }
+      .distant { left:700px }
+    </style>`;
+    const scenarios = [
+      ["solid", `<article class="card">Covered${paint()}</article>`, false],
+      ["image", `<article class="card">Covered${paint("image")}</article>`, false],
+      ["ancestor-clip", `<article class="card">Covered${paint("", "<span>█</span>")}</article>`, false],
+      ["generated", `<article class="card generated">Covered</article>`, false],
+      ["badge", `<span class="badge">Covered</span>${paint()}`, false],
+      ["transparent", `<article class="card">Visible${paint("transparent")}</article>`, true],
+      ["clipped", `<article class="card">Visible${paint("clipped")}</article>`, true],
+      ["small", `<article class="card">Visible${paint("small")}</article>`, true],
+      ["distant", `<article class="card">Visible${paint("distant")}</article>`, true],
+      ["generated-transparent", `<article class="card generated generated-transparent">Visible</article>`, true],
+    ] as const;
+    const results = [];
+    for (const [name, body] of scenarios) {
+      dynamicPageHtml = `${style}<main><section>${body}</section></main>`;
+      const report = await engine.verify({
+        url: `${baseUrl}/dynamic?case=text-clip-surface-${name}`, viewports: ["1280x800"],
+        aesthetics: { maxBadgesPerViewport: 0, maxCardBorderRadiusPx: 6 },
+      });
+      expect(report.partial, name).toBe(false);
+      results.push([name, report.violations.some(v => v.code === "AI_SLOP_PATTERN")]);
+    }
+    expect(results).toEqual(scenarios.map(([name, , visible]) => [name, visible]));
+  });
+
   test("AI_SLOP_PATTERN screens line-through paint before accepting surface curvature", async () => {
     const cover = (kind = "") => `<span class="strike ${kind}">MMMMMMMMMMMM</span>`;
     const style = `<!doctype html><style>
