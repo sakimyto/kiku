@@ -1,5 +1,5 @@
 import type { KikuOracleReport, MultiRouteVerifyReport } from "../src/index.ts";
-import { defaultRunner, installCommand, KIKU_VERSION, kikuCommand, pendingNote, runnerPending, runners, runnerLabel } from "./install.ts";
+import { defaultRunner, installCommand, KIKU_VERSION, kikuCommand, kikuLiveCommand, pendingNote, runnerPending, runners, runnerLabel } from "./install.ts";
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
 import { accordion, badge, button, catalog, code, componentIndex, copyButton, dialog, disclosure, popover, showcase, table, tabs } from "../design-system/patterns.ts";
@@ -204,7 +204,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const command = [
         installCommand(defaultRunner),
         "npx playwright-core install chromium",
-        kikuCommand(defaultRunner, "verify http://localhost:3000 --crawl"),
+        kikuLiveCommand(defaultRunner, "verify http://localhost:3000 --crawl"),
       ].join("\n");
       const finale = `<div class="compare-grid setup-finale">
         <article class="feature-card finale-code">
@@ -361,7 +361,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         ["3", "PARTIAL", t("Timed out / incomplete, with no confirmed error", "確定エラーはないが検査が未完了")],
       ] as const;
       const viteSnippet = "import { kikuVitePlugin } from '@sakimyto/kiku/vite';\n// In vite.config.ts plugins:\nkikuVitePlugin({ backend: 'tailwind-v4', scope: '.kiku-pilot' })\n\n// Audit CLI-extracted native candidate coverage without writing files:\nkiku compile src --backend kiku-native --theme src/styles/app.css --audit\n\n// Diff computed styles (including ::before/::after) and write an HTML migration report:\nkiku compile src --backend kiku-native --theme src/styles/app.css \\\n  --compare-css dist/tailwind.css --compare-url http://localhost:5173/ \\\n  --browser chromium --compare-report-html parity-report.html";
-      const mcpSnippet = JSON.stringify({ mcpServers: { kiku: { command: "npx", args: ["-y", "@sakimyto/kiku", "mcp"] } } }, null, 2);
+      const mcpSnippet = JSON.stringify({ mcpServers: { kiku: { command: "npx", args: ["-y", "-p", "@sakimyto/kiku", "-p", "playwright-core", "kiku", "mcp"] } } }, null, 2);
       const ghaSnippet = "- uses: sakimyto/kiku@v0.1.0\n  with:\n    mode: check";
       const viteDesc = t("Keep Tailwind v4 via @sakimyto/kiku/vite with a scoped root, run kiku compile --backend kiku-native --audit to inspect CLI-extracted candidate coverage (including local class variables, maps, and helper returns), or pass --compare-css with --compare-url / --compare-html (plus optional --browser and --compare-report-html) to diff computed styles including ::before/::after.", "既存 Tailwind v4 は Vite プラグインの scope 指定で共存できます。--backend kiku-native --audit でファイルを書かずに CLI 抽出候補（ローカル変数・マップ・ヘルパー戻り値を含む）の出力可否を監査し、--compare-css と --compare-url / --compare-html（さらに --browser・--compare-report-html）で ::before/::after を含む計算済みスタイル差分も検証できます。");
       const mcpDesc = t(`Run kiku init --mcp to write .mcp.json, or point your MCP client at kiku mcp over stdio (stdout is reserved for JSON-RPC). Eight first-class tools cover the closed AI UI loop: kiku_generate_palette (WCAG AA/AAA OKLCH tokens), kiku_find_component (all ${componentIndex.length} verified components in HTML, React TSX, or Vue), kiku_check (static contract), kiku_verify (30-invariant live oracle), kiku_audit (unified static + live), kiku_propose_fix (deterministic unified diff patches from runtime violations), kiku_probe_widget (<500ms self-repair), and kiku_inspect_violation, alongside contract and kiku://components resources.`, `kiku init --mcp で .mcp.json を生成するか、MCP クライアントから kiku mcp を stdio 起動できます。設計〜生成〜検証〜自動パッチ提案〜再確認を閉じる 8 つのツール（kiku_generate_palette・kiku_find_component［全 ${componentIndex.length} 部品を HTML/React TSX/Vue で取得］・kiku_check・kiku_verify［実ブラウザ不変条件］・kiku_audit［静的＋実画面一括］・kiku_propose_fix［実画面違反からの決定論 diff 提案］・kiku_probe_widget・kiku_inspect_violation）と契約・kiku://components リソースを利用できます。`);
@@ -402,7 +402,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         step("first-check", t("Run a static check", "静的検査を実行する"), p(checkDesc),
           codePanel("docs-copy-check", t("In your app directory", "アプリのディレクトリで実行"), `cd /path/to/your-app\n${cli("check src --format pretty")}`, lang)),
         step("verify", t("Verify live UI states", "実ブラウザで UI の状態を検証する"), p(verifyDesc),
-          codePanel("docs-copy-flags-verify", "Chromium", `bunx playwright-core install chromium\n${cli("verify http://localhost:5173 --routes /,/settings --budget 5000 --browser chromium --report-html audit.html")}`, lang)),
+          codePanel("docs-copy-flags-verify", "Chromium", `npx playwright-core install chromium\n${kikuLiveCommand(defaultRunner, "verify http://localhost:5173 --routes /,/settings --budget 5000 --browser chromium --report-html audit.html")}`, lang)),
         step("exit-codes", t("Read results and exit codes", "結果と終了コードを読む"), grid(t("Exit codes", "終了コード"), [t("Code", "コード"), t("Status", "状態"), t("Meaning", "意味")], exitCodes)),
         step("add", t("Add verified components", "検証済みの部品を追加する"), p(addDesc),
           codePanel("docs-copy-add", t("In your app directory", "アプリのディレクトリで実行"), cli("add buttons modal"), lang),

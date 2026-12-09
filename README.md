@@ -21,7 +21,7 @@ Run `@sakimyto/kiku` with Node.js 20+ to boot your dev server, crawl same-origin
 
 ```sh
 npx playwright-core install chromium
-npx @sakimyto/kiku verify http://localhost:3000 \
+npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:3000 \
   --cmd "npm run dev" \
   --crawl \
   --screenshots-dir .kiku/shots \
@@ -42,8 +42,8 @@ Everything runs locally in your browser with zero login and zero server requests
 Install `@sakimyto/kiku` as a dev dependency or run it directly with `npx` from your app's root directory so it automatically discovers your app's `kiku.contract.*`, `theme.css`, and `tsconfig.json`.
 
 ```sh
-npm i -D @sakimyto/kiku
-npx @sakimyto/kiku check src --format pretty
+npm i -D @sakimyto/kiku playwright-core
+npx kiku check src --format pretty
 ```
 
 Or build from a GitHub checkout with Bun:
@@ -64,7 +64,7 @@ For live checks, install Chromium and point kiku at an already running app—or 
 
 ```sh
 npx playwright-core install chromium
-npx @sakimyto/kiku verify http://localhost:5173 --cmd "npm run dev" --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
+npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:5173 --cmd "npm run dev" --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
 ```
 
 The oracle probes recognized UI states and measures outcomes such as keyboard focus, clipping, contrast and touch target size. The budget is in milliseconds per route. Use JSON (default) for automation, `--format pretty` for a terminal, or `--format sarif` for code scanning.

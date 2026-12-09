@@ -114,8 +114,8 @@ export function generateSetupKit(options: { stack: SetupStack; tool: SetupTool; 
   }
   const release = NPM_PUBLISHED
     ? t(
-      `Uses ${KIKU_PACKAGE_NAME}@${KIKU_VERSION} from npm with Node 20+.`,
-      `Node 20 以上で npm の ${KIKU_PACKAGE_NAME}@${KIKU_VERSION} を直接実行します。`,
+      `Uses ${KIKU_PACKAGE_NAME} from npm with Node 20+ (including playwright-core for live verification).`,
+      `Node 20 以上で npm の ${KIKU_PACKAGE_NAME} を直接実行します（実ブラウザ検証用に playwright-core も同梱実行）。`,
     )
     : t(pendingNote("en"), pendingNote("ja"));
   const startNote = t("Start the app in a second terminal from the same app root", "同じアプリのルートで別のターミナルを開き、開発サーバーを起動");
@@ -126,7 +126,7 @@ npx -y ${KIKU_PACKAGE_NAME} check ${stack.target} --format pretty
 # ${startNote}:
 # ${stack.start}
 npx -y playwright-core install chromium
-npx -y ${KIKU_PACKAGE_NAME} verify ${url} --viewports 375x812,1280x800
+npx -y -p ${KIKU_PACKAGE_NAME} -p playwright-core kiku verify ${url} --viewports 375x812,1280x800
 `
     : `# ${t("Run from your app root with Bun and Node 20+ installed.", "BunとNode 20以上を用意し、アプリのルートで実行。")}
 git clone https://github.com/sakimyto/kiku.git ../kiku
@@ -142,7 +142,7 @@ node ../kiku/dist/cli.js verify ${url} --viewports 375x812,1280x800
 
   const mergeNote = t("Merge this snippet into any existing file.", "既存ファイルがあれば該当部分を追記してください。");
   const mcpNote = NPM_PUBLISHED
-    ? t("Runs kiku mcp over stdio via npx (Node 20+).", "Node 20 以上で npx 経由の kiku mcp を stdio 起動します。")
+    ? t("Runs kiku mcp over stdio via npx with playwright-core (Node 20+).", "Node 20 以上で npx 経由の kiku mcp を playwright-core 同梱で stdio 起動します。")
     : t("Launch from the app root, or replace the relative CLI path with its absolute path.", "アプリのルートから起動するか、CLIのパスを絶対パスに置き換えてください。");
   const rule = t(
     `For UI changes, run kiku_check on ${stack.target} and kiku_verify on the running app at ${url}.\nFix the reported element and rerun the failing check at 375×812 and 1280×800.`,
@@ -151,8 +151,8 @@ node ../kiku/dist/cli.js verify ${url} --viewports 375x812,1280x800
   if (tool === "github-actions") {
     add("workflow", ".github/workflows/kiku.yml", t("Check pull requests", "PRを検査"), "yaml", workflow(stack, options.stack === "html"), NPM_PUBLISHED
       ? t(
-        `Uses sakimyto/kiku@v${KIKU_VERSION} and ${KIKU_PACKAGE_NAME}@${KIKU_VERSION}. Framework jobs assume npm ci and a dev script.`,
-        `sakimyto/kiku@v${KIKU_VERSION} と ${KIKU_PACKAGE_NAME}@${KIKU_VERSION} を使います。フレームワーク用ジョブは npm ci と dev スクリプトを前提とします。`,
+        `Uses sakimyto/kiku@v${KIKU_VERSION} (provisions ${KIKU_PACKAGE_NAME}@${KIKU_VERSION} and playwright-core). Framework jobs assume npm ci and a dev script.`,
+        `sakimyto/kiku@v${KIKU_VERSION}（${KIKU_PACKAGE_NAME}@${KIKU_VERSION} と playwright-core を自動取得）を使います。フレームワーク用ジョブは npm ci と dev スクリプトを前提とします。`,
       )
       : t(
         "Use v0.1.0 once tagged. Until then replace every v0.1.0 (including KIKU_REF) with the same reviewed full commit SHA. Framework jobs assume npm ci and a dev script.",
@@ -161,7 +161,9 @@ node ../kiku/dist/cli.js verify ${url} --viewports 375x812,1280x800
   } else {
     const cursor = tool === "cursor";
     const mcpCommand = NPM_PUBLISHED ? "npx" : "node";
-    const mcpArgs = NPM_PUBLISHED ? ["-y", KIKU_PACKAGE_NAME, "mcp"] : ["../kiku/dist/cli.js", "mcp"];
+    const mcpArgs = NPM_PUBLISHED
+      ? ["-y", "-p", KIKU_PACKAGE_NAME, "-p", "playwright-core", "kiku", "mcp"]
+      : ["../kiku/dist/cli.js", "mcp"];
     if (tool === "codex") {
       add("mcp", "~/.codex/config.toml", "Codex MCP", "toml", `[mcp_servers.kiku]\ncommand = "${mcpCommand}"\nargs = ${JSON.stringify(mcpArgs)}`, mergeNote + " " + mcpNote);
     } else {

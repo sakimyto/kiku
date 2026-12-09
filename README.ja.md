@@ -21,7 +21,7 @@ Node.js 20 以上があれば、`npx @sakimyto/kiku` で開発サーバーの自
 
 ```sh
 npx playwright-core install chromium
-npx @sakimyto/kiku verify http://localhost:3000 \
+npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:3000 \
   --cmd "npm run dev" \
   --crawl \
   --screenshots-dir .kiku/shots \
@@ -42,8 +42,8 @@ npx @sakimyto/kiku verify http://localhost:3000 \
 対象アプリのルートディレクトリから `@sakimyto/kiku` を導入するか `npx` で直接実行してください（アプリの `kiku.contract.*`・`theme.css`・`tsconfig.json` を自動で読み込みます）。
 
 ```sh
-npm i -D @sakimyto/kiku
-npx @sakimyto/kiku check src --format pretty
+npm i -D @sakimyto/kiku playwright-core
+npx kiku check src --format pretty
 ```
 
 GitHub から取得して Bun でローカルビルドすることもできます。
@@ -64,7 +64,7 @@ node "$KIKU_CLI" check src --format pretty
 
 ```sh
 npx playwright-core install chromium
-npx @sakimyto/kiku verify http://localhost:5173 --cmd "npm run dev" --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
+npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:5173 --cmd "npm run dev" --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
 ```
 
 `--budget <ms>` は 1 ルートあたりの検査予算です。出力は JSON が既定で、端末向けの `--format pretty` とコードスキャン向けの `--format sarif` も使えます。操作可能な要素を実際に動かし、フォーカス、はみ出し、コントラスト、タップ領域などを測ります。

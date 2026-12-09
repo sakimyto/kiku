@@ -991,8 +991,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const safeShellUrl = posixQuote(parsed.href);
     const isLocalTarget = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
     const cliCommand = isLocalTarget
-      ? `npx -p @sakimyto/kiku kiku verify ${safeShellUrl} --cmd "npm run dev" --crawl --budget 4000 --screenshots-dir .kiku/shots --report-html kiku-audit.html`
-      : `npx -p @sakimyto/kiku kiku verify ${safeShellUrl} --crawl --budget 4000 --screenshots-dir .kiku/shots --report-html kiku-audit.html`;
+      ? `npx -y -p @sakimyto/kiku -p playwright-core kiku verify ${safeShellUrl} --cmd "npm run dev" --crawl --budget 4000 --screenshots-dir .kiku/shots --report-html kiku-audit.html`
+      : `npx -y -p @sakimyto/kiku -p playwright-core kiku verify ${safeShellUrl} --crawl --budget 4000 --screenshots-dir .kiku/shots --report-html kiku-audit.html`;
     const outputs: Record<string, readonly [string, string, string]> = {
       cli: [
         t("1-Command Crawl + Visual Evidence HTML Report (WCAG 2.2 / EAA / JIS)", "1コマンド自動巡回＋証跡画像入り適合 HTML レポート（WCAG 2.2 / EAA / JIS）"),
@@ -1007,7 +1007,7 @@ document.addEventListener("DOMContentLoaded", () => {
       gha: [
         t("GitHub Actions PR Gate (.github/workflows/kiku.yml)", "GitHub Actions PR 自動検査 (.github/workflows/kiku.yml)"),
         "kiku.yml",
-        `name: kiku UI State Oracle\non: [pull_request]\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npx playwright install --with-deps chromium\n      - run: npx -p @sakimyto/kiku kiku verify ${safeShellUrl} --format sarif > kiku-results.sarif\n`,
+        `name: kiku UI State Oracle\non: [pull_request]\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npx -y playwright-core install --with-deps chromium\n      - run: npx -y -p @sakimyto/kiku -p playwright-core kiku verify ${safeShellUrl} --format sarif > kiku-results.sarif\n`,
       ],
     };
 
