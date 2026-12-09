@@ -1,3 +1,5 @@
+import { defaultRunner, runners, type Runner } from "./install.ts";
+
 export const lang = document.documentElement.lang === "ja" ? "ja" : "en";
 export const t = (en: string, ja: string) => (lang === "ja" ? ja : en);
 export const byId = <E extends HTMLElement = HTMLElement>(id: string) =>
@@ -79,4 +81,44 @@ export function choices<T extends string>(
     b.setAttribute("aria-pressed", String(!row.children.length));
     row.append(b);
   }
+}
+
+export const ghostClass = "k-button k-button--variant-ghost k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed";
+
+
+export function preference<T extends string>(key: string, values: readonly T[], fallback: T) {
+  return {
+    get(): T {
+      try { return values.find(value => value === localStorage.getItem(key)) ?? fallback; }
+      catch { return fallback; }
+    },
+    set(value: T) {
+      try { localStorage.setItem(key, value); } catch {}
+    },
+  };
+}
+export const runnerPref = preference<Runner>("kiku.runner", runners, defaultRunner);
+
+export function syncPressed(buttons: Iterable<HTMLButtonElement>, active: HTMLButtonElement | undefined) {
+  for (const button of buttons) button.setAttribute("aria-pressed", String(button === active));
+}
+export function segmented<T extends string>(
+  group: HTMLElement,
+  label: string,
+  items: readonly (readonly [T, string])[],
+  onSelect: (key: T) => void,
+) {
+  group.classList.add("seg");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", label);
+  const buttons = new Map<T, HTMLButtonElement>();
+  for (const [key, text] of items) {
+    const button = el("button", text, ghostClass);
+    button.type = "button";
+    button.onclick = () => { syncPressed(buttons.values(), button); onSelect(key); };
+    buttons.set(key, button);
+    group.append(button);
+  }
+  syncPressed(buttons.values(), buttons.values().next().value);
+  return buttons;
 }

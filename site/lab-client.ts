@@ -1,12 +1,17 @@
 import { card } from "../design-system/patterns.ts";
 import { BUG_MUSEUM, studioSpecimenFor } from "./bug-museum-data.ts";
 import { exhibitHash } from "./catalog-links.ts";
+import { defaultRunner, kikuCommand } from "./install.ts";
 import { routePath } from "./routes.ts";
 import { encodeShareState } from "./studio-engine.ts";
 import { generateSetupKit, type SetupStack, type SetupTool } from "./setup-generator.ts";
-import { bindCopy, byId, choices, codeBlock, el, fileActions, lang, replacePreview, t } from "./service-ui.ts";
+import { bindCopy, byId, choices, codeBlock, el, fileActions, lang, replacePreview, segmented, syncPressed, t } from "./service-ui.ts";
 
 document.addEventListener("DOMContentLoaded", () => {
+  const ordered = [...BUG_MUSEUM].sort((a, b) => Number(a.category === "static") - Number(b.category === "static") || a.number - b.number);
+  const categories = ["all", "runtime", "static"] as const;
+  const labels = { all: t("All", "すべて"), runtime: t("Runtime", "実行時"), static: t("Static", "静的検査") };
+  const categoryCount = (key: typeof categories[number]) => ordered.filter(item => item.category === key).length;
   const exhibitForHash = (hash: string) => BUG_MUSEUM.find(item => exhibitHash(item.id) === hash);
   let exhibit = exhibitForHash(location.hash) ?? BUG_MUSEUM[0]!;
   let fixed = false;
@@ -22,7 +27,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function filteredExhibits() {
     const words = search.value.trim().normalize("NFKC").toLowerCase().split(/\s+/);
-    return BUG_MUSEUM.filter(item => {
+    return ordered.filter(item => {
       const text = [item.title[lang], item.shortLabel[lang], item.code, item.whyMissed[lang]].join(" ").normalize("NFKC").toLowerCase();
       return (activeCategory === "all" || item.category === activeCategory) && words.every(word => text.includes(word));
     });
@@ -48,7 +53,12 @@ document.addEventListener("DOMContentLoaded", () => {
       if (replaceFilteredHash) history.replaceState(null, "", exhibitHash(exhibit.id));
     }
     root.replaceChildren();
+    let previousCategory = "";
     for (const item of list) {
+      if (item.category !== previousCategory) {
+        root.append(el("p", `${labels[item.category]} · ${categoryCount(item.category)}`, "side-group-label mono-meta"));
+        previousCategory = item.category;
+      }
       const btn = el(
         "button",
         item.shortLabel[lang],
@@ -60,7 +70,7 @@ document.addEventListener("DOMContentLoaded", () => {
       btn.onclick = () => {
         selectExhibit(item);
         const title = byId("exhibit-title");
-        viewer.scrollIntoView({ block: "start" });
+        title.scrollIntoView({ block: "start" });
         title.focus({ preventScroll: true });
       };
       root.append(btn);
@@ -76,37 +86,14 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   const exploredBadge = el("span", "", "k-badge k-badge--tone-info");
-  const categories = ["all", ...new Set(BUG_MUSEUM.map((e) => e.category))];
-  const catLabels: Record<string, readonly [string, string]> = {
-    all: ["All", "すべて"],
-    static: ["Static", "静的検査"],
-    runtime: ["Runtime", "実行時"],
-  };
-  const catButtons = new Map<string, HTMLButtonElement>();
-  for (const cat of categories) {
-    const count = cat === "all" ? BUG_MUSEUM.length : BUG_MUSEUM.filter((e) => e.category === cat).length;
-    const labelPair = catLabels[cat];
-    const text =
-      cat === "all"
-        ? t(labelPair![0], labelPair![1])
-        : `${labelPair ? t(labelPair[0], labelPair[1]) : cat} (${count})`;
-    const btn = el(
-      "button",
-      text,
-      "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
-    );
-    btn.type = "button";
-    btn.dataset.labCategory = cat;
-    btn.setAttribute("aria-pressed", String(cat === activeCategory));
-    btn.onclick = () => {
-      activeCategory = cat;
-      for (const [k, b] of catButtons) b.setAttribute("aria-pressed", String(k === cat));
+  const catButtons = segmented(byId("lab-categories"), t("Check type", "検査の種類"),
+    categories.map(key => [key, key === "all" ? labels[key] : `${labels[key]} (${categoryCount(key)})`] as const),
+    key => {
+      activeCategory = key;
       renderExhibitButtons(true);
       display();
-    };
-    catButtons.set(cat, btn);
-    byId("lab-categories").append(btn);
-  }
+    });
+  for (const [key, button] of catButtons) button.dataset.labCategory = key;
   const prevBtn = el(
     "button",
     t("← Prev", "← 前へ"),
@@ -149,10 +136,11 @@ document.addEventListener("DOMContentLoaded", () => {
     } else {
       studio.removeAttribute("href");
     }
-    byId("diff").replaceChildren(
-      el("h3", t("Before / After", "変更差分")),
-      codeBlock("− " + exhibit.diffBefore + "\n+ " + exhibit.diffAfter),
-    );
+    const diff = el("figure", "", "code-panel");
+    const diffCode = codeBlock("");
+    diffCode.append(el("span", "− " + exhibit.diffBefore, "diff-del"), el("span", "+ " + exhibit.diffAfter, "diff-add"));
+    diff.append(el("figcaption", t("Diff", "変更差分"), "code-panel-head mono-meta"), diffCode);
+    byId("diff").replaceChildren(diff);
     const notes = document.querySelector<HTMLTemplateElement>(`template[data-related-case="${exhibit.id}"]`);
     related.replaceChildren();
     if (notes) related.append(notes.content.cloneNode(true));
@@ -170,7 +158,7 @@ document.addEventListener("DOMContentLoaded", () => {
     exhibit = selected ?? BUG_MUSEUM[0]!;
     search.value = "";
     activeCategory = "all";
-    for (const [key, btn] of catButtons) btn.setAttribute("aria-pressed", String(key === "all"));
+    syncPressed(catButtons.values(), catButtons.get("all"));
     fixed = false;
     renderExhibitButtons();
     display();
@@ -190,15 +178,15 @@ document.addEventListener("DOMContentLoaded", () => {
   let stack: SetupStack = "nextjs",
     tool: SetupTool = "claude-code";
   const setupCliMap: Readonly<Record<SetupTool, string>> = {
-    "claude-code": "npx @sakimyto/kiku init --mcp --ai claude",
-    codex: "npx @sakimyto/kiku init --mcp --ai agents",
-    cursor: "npx @sakimyto/kiku init --mcp --ai cursor",
-    "github-actions": "npx @sakimyto/kiku init --ci",
+    "claude-code": "init --mcp --ai claude",
+    codex: "init --mcp --ai agents",
+    cursor: "init --mcp --ai cursor",
+    "github-actions": "init --ci",
   };
   function setup() {
     const kit = generateSetupKit({ stack, tool, lang });
     byId("setup-summary").textContent = kit.summary;
-    const cliCmd = setupCliMap[tool];
+    const cliCmd = kikuCommand(defaultRunner, setupCliMap[tool]);
     const cliCode = el("code", cliCmd, "mono-meta");
     const copyCliBtn = el(
       "button",
