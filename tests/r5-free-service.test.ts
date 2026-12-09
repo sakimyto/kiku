@@ -224,6 +224,28 @@ test("20 numbered bilingual exhibits and 40 localized setup combinations", () =>
           true,
         );
         expect(kit.files.every((f) => f.content && f.note && f.filename)).toBe(true);
+        const quickstart = kit.files.find((f) => f.id === "quickstart")!;
+        expect(quickstart.content).toContain("npx -y -p @sakimyto/kiku -p playwright-core kiku verify");
+        if (tool === "github-actions") {
+          const parsed = Bun.YAML.parse(kit.files.find((f) => f.id === "workflow")!.content) as {
+            jobs: Record<string, { steps: Record<string, unknown>[] }>;
+          };
+          expect(Object.keys(parsed.jobs).sort()).toEqual(["check", "verify"]);
+          for (const job of Object.values(parsed.jobs)) {
+            expect(Array.isArray(job.steps)).toBe(true);
+            expect(job.steps.every((step) => step && typeof step === "object" && !Array.isArray(step))).toBe(true);
+          }
+        } else {
+          const mcpFile = kit.files.find((f) => f.id === "mcp")!;
+          if (tool === "codex") {
+            expect(mcpFile.content).toContain('command = "npx"');
+            expect(mcpFile.content).toContain('"-p","playwright-core","kiku","mcp"');
+          } else {
+            const parsed = JSON.parse(mcpFile.content) as { mcpServers: { kiku: { command: string; args: string[] } } };
+            expect(parsed.mcpServers.kiku.command).toBe("npx");
+            expect(parsed.mcpServers.kiku.args).toEqual(["-y", "-p", "@sakimyto/kiku", "-p", "playwright-core", "kiku", "mcp"]);
+          }
+        }
       }
 });
 
@@ -478,7 +500,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("#kiku-live-auditor-host").count()).toBe(0);
       await page.locator("#audit-target-url").fill("https://example.com/app'x?q=$(whoami)");
       expect(await page.locator("#url-launchpad-files pre").textContent()).toContain(
-        "kiku verify 'https://example.com/app'\\''x?q=$(whoami)'"
+        "npx -y -p @sakimyto/kiku -p playwright-core kiku verify 'https://example.com/app'\\''x?q=$(whoami)'"
       );
       await page.locator("#audit-target-url").fill("javascript:alert(1)");
       expect(await page.locator("#url-launchpad-files pre").count()).toBe(0);
@@ -948,9 +970,16 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await inspector.locator("#catalog-code [data-dynamic-copy]").click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("<template>");
     await inspector.locator("[data-runner=npm]").click();
-    expect(await inspector.locator("#catalog-install[data-runner-pending] pre").textContent()).toBe(kikuCommand("npm", "add buttons --format vue"));
-    expect(await page.locator("#catalog-kit-bar[data-runner-pending] code").textContent()).toBe(kikuCommand("npm", "add buttons --format vue"));
+    expect(await inspector.locator("#catalog-install pre").textContent()).toBe(kikuCommand("npm", "add buttons --format vue"));
+    expect(await inspector.locator("#catalog-install").getAttribute("data-runner-pending")).toBeNull();
+    expect(await page.locator("#catalog-kit-bar code").textContent()).toBe(kikuCommand("npm", "add buttons --format vue"));
+    expect(await page.locator("#catalog-kit-bar").getAttribute("data-runner-pending")).toBeNull();
+    await inspector.locator("[data-runner=pnpm]").click();
+    expect(await inspector.locator("#catalog-install pre").textContent()).toBe(kikuCommand("pnpm", "add buttons --format vue"));
+    expect(await page.locator("#catalog-kit-bar code").textContent()).toBe(kikuCommand("pnpm", "add buttons --format vue"));
     await inspector.locator("[data-runner=github]").click();
+    expect(await inspector.locator("#catalog-install pre").textContent()).toBe(kikuCommand("github", "add buttons --format vue"));
+    await inspector.locator("[data-runner=npm]").click();
     expect(await inspector.locator('a[href*="/studio/#s="]').count()).toBe(1);
     await inspector.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Components" }).click();
     await inspector.waitFor({ state: "hidden" });

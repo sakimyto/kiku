@@ -17,11 +17,11 @@
 
 ## 1 コマンド・ゼロ設定の動的 UI 監査
 
-`@sakimyto/kiku` の導入（または下記のローカルビルド）後、開発サーバーの自動起動・同一オリジン全ルートの自動巡回・動的 UI 状態プローブ・証跡画像入り HTML 適合レポート出力までを 1 コマンドで完結できます。
+Node.js 20 以上があれば、`npx @sakimyto/kiku` で開発サーバーの自動起動・同一オリジン全ルートの自動巡回・動的 UI 状態プローブ・証跡画像入り HTML 適合レポート出力までを 1 コマンドで完結できます。
 
 ```sh
 npx playwright-core install chromium
-npx -p @sakimyto/kiku kiku verify http://localhost:3000 \
+npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:3000 \
   --cmd "npm run dev" \
   --crawl \
   --screenshots-dir .kiku/shots \
@@ -39,7 +39,14 @@ npx -p @sakimyto/kiku kiku verify http://localhost:3000 \
 
 ## 既存アプリで試す
 
-GitHub から kiku を取得して Bun でビルドし、対象アプリのルートディレクトリからビルド済み CLI を実行してください（アプリの `kiku.contract.*`・`theme.css`・`tsconfig.json` を自動で読み込みます）。
+対象アプリのルートディレクトリから `@sakimyto/kiku` を導入するか `npx` で直接実行してください（アプリの `kiku.contract.*`・`theme.css`・`tsconfig.json` を自動で読み込みます）。
+
+```sh
+npm i -D @sakimyto/kiku playwright-core
+npx kiku check src --format pretty
+```
+
+GitHub から取得して Bun でローカルビルドすることもできます。
 
 ```sh
 git clone https://github.com/sakimyto/kiku.git
@@ -56,8 +63,8 @@ node "$KIKU_CLI" check src --format pretty
 実行時検査では、起動済みの環境を指定するほか、`--cmd` で開発サーバーの自動起動・終了を任せ、`--crawl` で同一オリジン内のリンクを追加ロードなしで自動巡回できます。
 
 ```sh
-bunx playwright-core install chromium
-node "$KIKU_CLI" verify http://localhost:5173 --cmd "npm run dev" --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
+npx playwright-core install chromium
+npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:5173 --cmd "npm run dev" --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
 ```
 
 `--budget <ms>` は 1 ルートあたりの検査予算です。出力は JSON が既定で、端末向けの `--format pretty` とコードスキャン向けの `--format sarif` も使えます。操作可能な要素を実際に動かし、フォーカス、はみ出し、コントラスト、タップ領域などを測ります。
@@ -78,7 +85,7 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 
 ## 公式 GitHub Action
 
-`v0.1.0` タグと同じバージョンの npm パッケージの公開後、チェックアウトの後に次のステップを追加できます。結果は `kiku-results.sarif` と GitHub の Step Summary に出力されます。静的検査とブラウザ検査をまとめるには、先にアプリを起動し、`mode: audit` と `url` に起動先の URL を指定します。
+チェックアウトの後に次のステップを追加します。結果は `kiku-results.sarif` と GitHub の Step Summary に出力されます。静的検査とブラウザ検査をまとめるには、先にアプリを起動し、`mode: audit` と `url` に起動先の URL を指定します。
 
 ```yaml
 - uses: sakimyto/kiku@v0.1.0

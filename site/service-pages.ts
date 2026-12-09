@@ -133,7 +133,7 @@ export function labSections(t: Translate, lang: Locale) {
           <div class="stack stack-tight"><h3>${t("Stack", "開発環境")}</h3>${slot("stacks")}</div>
           <div class="stack stack-tight"><h3>${t("Tool", "検査ツール")}</h3>${slot("tools")}</div>
         </div>
-        ${status("setup-summary")}<div id="setup-cli" class="tool-row"></div><p><a class="k-nav-link" href="${routePath("docs", lang)}#docs-install">${t("Build kiku from GitHub first →", "先に GitHub から kiku をビルド →")}</a></p>${slot("setup-files", "setup-grid")}
+        ${status("setup-summary")}<div id="setup-cli" class="tool-row"></div><p><a class="k-nav-link" href="${routePath("docs", lang)}#docs-install">${t("See install options in Docs →", "詳しいインストール手順を見る →")}</a></p>${slot("setup-files", "setup-grid")}
       </div>`,
     ],
   ] as const;

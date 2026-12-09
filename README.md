@@ -17,11 +17,11 @@ Static linters and initial-DOM snapshots miss the UI bugs AI agents actually shi
 
 ## 1-Command Zero-Test Dynamic Audit
 
-Once `@sakimyto/kiku` is installed (or built locally below), boot your dev server, crawl same-origin routes, probe dynamic UI states, and write an offline HTML compliance report with embedded visual failure evidence in a single command:
+Run `@sakimyto/kiku` with Node.js 20+ to boot your dev server, crawl same-origin routes, probe dynamic UI states, and write an offline HTML compliance report with embedded visual failure evidence in a single command:
 
 ```sh
 npx playwright-core install chromium
-npx -p @sakimyto/kiku kiku verify http://localhost:3000 \
+npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:3000 \
   --cmd "npm run dev" \
   --crawl \
   --screenshots-dir .kiku/shots \
@@ -39,7 +39,14 @@ Everything runs locally in your browser with zero login and zero server requests
 
 ## Try it on an existing app
 
-Build kiku from its GitHub checkout with Bun, then run the built CLI from your app's root directory so it automatically discovers your app's `kiku.contract.*`, `theme.css`, and `tsconfig.json`.
+Install `@sakimyto/kiku` as a dev dependency or run it directly with `npx` from your app's root directory so it automatically discovers your app's `kiku.contract.*`, `theme.css`, and `tsconfig.json`.
+
+```sh
+npm i -D @sakimyto/kiku playwright-core
+npx kiku check src --format pretty
+```
+
+Or build from a GitHub checkout with Bun:
 
 ```sh
 git clone https://github.com/sakimyto/kiku.git
@@ -56,8 +63,8 @@ Without a `kiku.contract.ts` or `kiku.contract.json`, `check` reports bugs such 
 For live checks, install Chromium and point kiku at an already running app—or pass `--cmd` to start and tear down your dev server automatically and `--crawl` to discover same-origin routes without extra page loads.
 
 ```sh
-bunx playwright-core install chromium
-node "$KIKU_CLI" verify http://localhost:5173 --cmd "npm run dev" --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
+npx playwright-core install chromium
+npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:5173 --cmd "npm run dev" --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
 ```
 
 The oracle probes recognized UI states and measures outcomes such as keyboard focus, clipping, contrast and touch target size. The budget is in milliseconds per route. Use JSON (default) for automation, `--format pretty` for a terminal, or `--format sarif` for code scanning.
@@ -78,7 +85,7 @@ The oracle discovers widgets across viewport sizes, including mobile-only drawer
 
 ## Official GitHub Action
 
-After the `v0.1.0` tag and matching npm package are published, add this step after checkout. It writes `kiku-results.sarif` and a GitHub Step Summary. For a combined static and live check, start the app first and set `mode: audit` and `url` to its running address.
+Add this step after checkout. It writes `kiku-results.sarif` and a GitHub Step Summary. For a combined static and live check, start the app first and set `mode: audit` and `url` to its running address.
 
 ```yaml
 - uses: sakimyto/kiku@v0.1.0
