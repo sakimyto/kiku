@@ -998,6 +998,26 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       await page.reload();
       expect(await page.locator('#exhibits [data-key="zindex-arms-race"]').getAttribute("aria-pressed")).toBe("true");
     }
+
+    // The skip link queues a hashchange; a search in the same task replaces the URL first.
+    for (const [path, ready, selector, value, hash] of [
+      ["/design-system/#component-modal", "#catalog-inspector-title", '.catalog-explorer input[type="search"]', "pop", "#component-catalog"],
+      ["/lab/#bug=focus-escape", "#exhibits [aria-pressed=true]", "#lab-search", "TAP_TARGET_TOO_SMALL", "#bug=tap-target"],
+    ] as const) {
+      await page.goto(base + path);
+      await page.locator(ready).waitFor();
+      const afterEvent = await page.evaluate(({ selector, value }) => new Promise(resolve => {
+        const search = document.querySelector<HTMLInputElement>(selector)!;
+        window.addEventListener("hashchange", () => resolve({
+          value: search.value, focused: document.activeElement === search, hash: location.hash,
+        }), { once: true });
+        document.querySelector<HTMLAnchorElement>('a.skip[href="#main"]')!.click();
+        search.focus();
+        search.value = value;
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      }), { selector, value });
+      expect(afterEvent).toEqual({ value, focused: true, hash });
+    }
     expect(errors).toEqual([]);
   } finally {
     await engine.close();

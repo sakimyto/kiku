@@ -425,8 +425,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   search.addEventListener("input", browse);
   layer.addEventListener("change", browse);
-  window.addEventListener("hashchange", () => {
-    const hash = location.hash;
+  window.addEventListener("hashchange", ({ newURL }) => {
+    if (newURL !== location.href) return;
+    const hash = new URL(newURL).hash;
     if (!hash || rowsByHash.has(hash) || categoryLinksByHash.has(hash)) showLocation(hash, true);
   });
   explorer.addEventListener("click", (event) => {

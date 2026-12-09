@@ -7,8 +7,8 @@ import { generateSetupKit, type SetupStack, type SetupTool } from "./setup-gener
 import { bindCopy, byId, choices, codeBlock, el, fileActions, lang, replacePreview, t } from "./service-ui.ts";
 
 document.addEventListener("DOMContentLoaded", () => {
-  const exhibitAtLocation = () => BUG_MUSEUM.find(item => exhibitHash(item.id) === location.hash);
-  let exhibit = exhibitAtLocation() ?? BUG_MUSEUM[0]!;
+  const exhibitForHash = (hash: string) => BUG_MUSEUM.find(item => exhibitHash(item.id) === hash);
+  let exhibit = exhibitForHash(location.hash) ?? BUG_MUSEUM[0]!;
   let fixed = false;
   let activeCategory = "all";
   const explored = new Set<string>([exhibit.id]);
@@ -162,9 +162,11 @@ document.addEventListener("DOMContentLoaded", () => {
     renderExhibitButtons(true);
     display();
   });
-  window.addEventListener("hashchange", () => {
-    const selected = exhibitAtLocation();
-    if (!selected && location.hash) return;
+  window.addEventListener("hashchange", ({ newURL }) => {
+    if (newURL !== location.href) return;
+    const hash = new URL(newURL).hash;
+    const selected = exhibitForHash(hash);
+    if (!selected && hash) return;
     exhibit = selected ?? BUG_MUSEUM[0]!;
     search.value = "";
     activeCategory = "all";
