@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2] - 2026-12-09
+
+### Fixes & Release Infrastructure
+- **Kiku Reference `copy-code-block` sample & migration guide**: update the `copy-code-block` snippet in `design-system/patterns.ts` (plus starter `patterns.html` and catalog data) and `docs/migration-from-tailwind.md` to include `playwright-core` for live `verify` runs, and expand the regression guard to scan `${downloadDir}/patterns.html`, `data/components.json`, and built client bundles.
+- **Versioned download redirects**: emit Cloudflare `_redirects` (`301`) from `/downloads/v0.1.0/*` and `/downloads/v0.1.1/*` to `/downloads/v0.1.2/:splat` so older links never 404 across patch releases.
+- **Tokenless npm Trusted Publishing (OIDC)**: first release published directly via GitHub Actions OIDC (`id-token: write`, no `NPM_TOKEN` secret).
+
 ## [0.1.1] - 2026-12-09
 
 ### Fixes & Onboarding

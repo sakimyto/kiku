@@ -1,6 +1,6 @@
 {
   "name": "@sakimyto/kiku",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "MIT",
   "description": "Zero-test live UI state oracle and design-contract checker for Tailwind CSS and AI-built interfaces.",
   "author": "sakimyto",

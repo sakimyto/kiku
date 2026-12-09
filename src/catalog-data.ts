@@ -1674,6 +1674,6 @@ export const catalogData: readonly CatalogComponent[] = [
       "k-button--size-md",
       "k-code-block"
     ],
-    "html": "<div class=\"k-copy-code\" data-copy-code-block><div class=\"k-copy-code-head\"><span>bash</span><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" data-copy-code-btn>Copy snippet</button></div><pre class=\"k-code-block\"><code data-copy-code-src>bunx @sakimyto/kiku verify http://127.0.0.1:4173</code></pre><p role=\"status\" aria-live=\"polite\"></p></div>"
+    "html": "<div class=\"k-copy-code\" data-copy-code-block><div class=\"k-copy-code-head\"><span>bash</span><button type=\"button\" class=\"k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed\" data-copy-code-btn>Copy snippet</button></div><pre class=\"k-code-block\"><code data-copy-code-src>npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://127.0.0.1:4173</code></pre><p role=\"status\" aria-live=\"polite\"></p></div>"
   }
 ];

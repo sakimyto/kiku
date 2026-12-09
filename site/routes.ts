@@ -28,7 +28,8 @@ export const indexable = pageIds.flatMap((page) => locales.map((lang) => {
     alternates: { en: routePath(page, "en"), ja: routePath(page, "ja"), "x-default": routePath(page, "en") } };
 }));
 export type Route = typeof indexable[number];
-export const downloadDir = "downloads/v0.1.1";
+export const downloadDir = "downloads/v0.1.2";
+export const previousDownloadDirs = ["downloads/v0.1.0", "downloads/v0.1.1"] as const;
 export const registry = [
   ...indexable,
   { kind: "404", path: "/404.html", file: "404.html" },

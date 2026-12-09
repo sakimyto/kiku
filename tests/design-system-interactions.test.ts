@@ -1208,7 +1208,7 @@ describe("Kiku Reference compiled starter", () => {
       await status.filter({ hasText: "Copied snippet" }).waitFor();
       expect(await status.textContent()).toBe("Copied snippet");
       const clip = await page.evaluate(() => navigator.clipboard.readText());
-      expect(clip).toContain("@sakimyto/kiku verify");
+      expect(clip).toContain("npx -y -p @sakimyto/kiku -p playwright-core kiku verify");
     }));
 
   for (const theme of ["light", "dark"] as const) {
