@@ -1,11 +1,10 @@
 # Changelog
 
-## [0.1.2] - 2026-12-09
+## [0.1.3] - 2026-12-09
 
-### Fixes & Release Infrastructure
-- **Kiku Reference `copy-code-block` sample & migration guide**: update the `copy-code-block` snippet in `design-system/patterns.ts` (plus starter `patterns.html` and catalog data) and `docs/migration-from-tailwind.md` to include `playwright-core` for live `verify` runs, and expand the regression guard to scan `${downloadDir}/patterns.html`, `data/components.json`, and built client bundles.
-- **Versioned download redirects**: emit Cloudflare `_redirects` (`301`) from `/downloads/v0.1.0/*` and `/downloads/v0.1.1/*` to `/downloads/v0.1.2/:splat` so older links never 404 across patch releases.
-- **Tokenless npm Trusted Publishing (OIDC)**: first release published directly via GitHub Actions OIDC (`id-token: write`, no `NPM_TOKEN` secret).
+### Release Infrastructure & Fixes
+- **Tokenless OIDC Staged Publishing (`release.yml`)**: switch tokenless Trusted Publishing runs (when `NPM_TOKEN` is unset) to `npm stage publish .release/*.tgz --provenance --access public` with an explicit `npm >= 11.15.0` version check and GitHub Step Summary 2FA approval instructions, matching npm's recommended proof-of-presence security posture.
+- **Includes all `0.1.2` site & starter fixes** (PR #47 / `v0.1.2` was deployed to `kiku.sakimyto.com` from `main` but not published to npm because direct OIDC `npm publish` was intentionally disabled in favor of staged publishing): `copy-code-block` `playwright-core` snippet + starter/catalog sync, `docs/migration-from-tailwind.md` update, and Cloudflare `_redirects` (`301`) from `/downloads/v0.1.0/*`, `/downloads/v0.1.1/*`, and `/downloads/v0.1.2/*` to `/downloads/v0.1.3/:splat`.
 
 ## [0.1.1] - 2026-12-09
 

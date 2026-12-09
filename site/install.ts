@@ -1,7 +1,7 @@
 import { REPO, type Locale } from "./routes.ts";
 
 export const KIKU_PACKAGE_NAME = "@sakimyto/kiku";
-export const KIKU_VERSION = "0.1.2";
+export const KIKU_VERSION = "0.1.3";
 export const NPM_PUBLISHED = true;
 export const runners = ["npm", "pnpm", "bun", "github"] as const;
 export type Runner = typeof runners[number];
