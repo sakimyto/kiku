@@ -88,7 +88,7 @@ The oracle discovers widgets across viewport sizes, including mobile-only drawer
 Add this step after checkout. It writes `kiku-results.sarif` and a GitHub Step Summary. For a combined static and live check, start the app first and set `mode: audit` and `url` to its running address.
 
 ```yaml
-- uses: sakimyto/kiku@v0.1.1
+- uses: sakimyto/kiku@v0.1.2
   with:
     mode: check
 ```

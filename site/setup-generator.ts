@@ -155,8 +155,8 @@ node ../kiku/dist/cli.js verify ${url} --viewports 375x812,1280x800
         `sakimyto/kiku@v${KIKU_VERSION}（${KIKU_PACKAGE_NAME}@${KIKU_VERSION} と playwright-core を自動取得）を使います。フレームワーク用ジョブは npm ci と dev スクリプトを前提とします。`,
       )
       : t(
-        "Use v0.1.0 once tagged. Until then replace every v0.1.0 (including KIKU_REF) with the same reviewed full commit SHA. Framework jobs assume npm ci and a dev script.",
-        "v0.1.0はタグ作成後に使えます。それまではKIKU_REFを含むすべてのv0.1.0を確認済みの同一コミットの完全なSHAに置き換えてください。フレームワーク用ジョブはnpm ciとdevスクリプトを前提とします。",
+        `Use v${KIKU_VERSION} once tagged. Until then replace every v${KIKU_VERSION} (including KIKU_REF) with the same reviewed full commit SHA. Framework jobs assume npm ci and a dev script.`,
+        `v${KIKU_VERSION}はタグ作成後に使えます。それまではKIKU_REFを含むすべてのv${KIKU_VERSION}を確認済みの同一コミットの完全なSHAに置き換えてください。フレームワーク用ジョブはnpm ciとdevスクリプトを前提とします。`,
       ));
   } else {
     const cursor = tool === "cursor";

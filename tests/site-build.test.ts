@@ -13,7 +13,7 @@ import { KIKU_PACKAGE_NAME, KIKU_VERSION, NPM_PUBLISHED, defaultRunner, installC
 import type { SearchIndex } from "../site/search-index.ts";
 import * as version from "../src/version.ts";
 import { starterFiles } from "../site/content.ts";
-import { downloadDir, indexable, LAB, OG_NAMES, ORIGIN, registry, REPO, routePath } from "../site/routes.ts";
+import { downloadDir, indexable, LAB, OG_NAMES, ORIGIN, previousDownloadDirs, registry, REPO, routePath } from "../site/routes.ts";
 import type { KikuOracleReport, RoleRecipe } from "../src/index.ts";
 
 function walk(dir: string): string[] {
@@ -78,7 +78,7 @@ test("browser install metadata matches the CLI and live npm commands include pla
     "pnpm dlx @sakimyto/kiku verify",
     "bunx @sakimyto/kiku mcp",
   ]);
-  for (const doc of ["README.md", "README.ja.md", "site/studio-client.ts", "skills/kiku/SKILL.md", "src/ai-rules.ts"]) {
+  for (const doc of ["README.md", "README.ja.md", "docs/migration-from-tailwind.md", "site/studio-client.ts", "skills/kiku/SKILL.md", "src/ai-rules.ts"]) {
     expect(liveRegistryCommandsMissingPlaywright(readFileSync(join(import.meta.dir, "..", doc), "utf8"))).toEqual([]);
   }
 });
@@ -280,6 +280,13 @@ describe("Kiku Reference and bilingual website", () => {
       expect(read("llms-full.txt")).toContain(`${ORIGIN}/data/benchmarks.json`);
       expect(read("_headers")).toContain("X-Robots-Tag: noindex, nofollow");
       expect(read("_headers")).toContain(`/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8`);
+      const redirects = read("_redirects");
+      for (const oldDir of previousDownloadDirs) {
+        expect(redirects).toContain(`/${oldDir}/* /${downloadDir}/:splat 301`);
+      }
+      for (const builtAsset of [`${downloadDir}/patterns.html`, "data/components.json", "lab.js", "catalog.js", "studio.js"]) {
+        expect(liveRegistryCommandsMissingPlaywright(read(builtAsset))).toEqual([]);
+      }
       const verify = read("report/verify.json");
       const report = JSON.parse(verify);
       expect(report.baseUrl).toBe(ORIGIN);
