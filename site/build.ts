@@ -194,7 +194,7 @@ function discovery(write: (file: string, data: string) => void, evidence: Eviden
   ).join("\n---\n\n"));
   write("_headers", `/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/badge/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
   write("_redirects", previousDownloadDirs.flatMap((dir) => [
-    `/${dir} /${downloadDir}/ 301`,
+    `/${dir} /${downloadDir}/patterns.html 301`,
     `/${dir}/* /${downloadDir}/:splat 301`,
   ]).join("\n") + "\n");
   write("favicon.svg", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><style>:root{color:${tokens.surfaces.accent.light}}@media(prefers-color-scheme:dark){:root{color:${tokens.surfaces.accent.dark}}}</style>${brandMarkInner}</svg>\n`);

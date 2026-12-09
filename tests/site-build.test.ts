@@ -55,6 +55,7 @@ test("browser install metadata matches the CLI and live npm commands include pla
   expect(KIKU_PACKAGE_NAME).toBe(version.KIKU_PACKAGE_NAME);
   expect(KIKU_VERSION).toBe(version.KIKU_VERSION);
   expect(downloadDir).toBe(`downloads/v${KIKU_VERSION}`);
+  expect(previousDownloadDirs).not.toContain(downloadDir as typeof previousDownloadDirs[number]);
   const changelogVersions = [...readFileSync(join(import.meta.dir, "../CHANGELOG.md"), "utf8").matchAll(/^## \[(\d+\.\d+\.\d+)\]/gm)]
     .map(match => match[1]!);
   expect(changelogVersions).toContain(KIKU_VERSION);
@@ -290,7 +291,7 @@ describe("Kiku Reference and bilingual website", () => {
       expect(read("_headers")).toContain(`/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8`);
       const redirects = read("_redirects");
       for (const oldDir of previousDownloadDirs) {
-        expect(redirects).toContain(`/${oldDir} /${downloadDir}/ 301`);
+        expect(redirects).toContain(`/${oldDir} /${downloadDir}/patterns.html 301`);
         expect(redirects).toContain(`/${oldDir}/* /${downloadDir}/:splat 301`);
       }
       for (const builtAsset of [`${downloadDir}/patterns.html`, "data/components.json", "lab.js", "catalog.js", "studio.js"]) {
