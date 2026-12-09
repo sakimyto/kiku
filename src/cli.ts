@@ -7,7 +7,7 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateAiRules, writeAiRulesFiles, type AiRulesTarget } from "./ai-rules.ts";
 import { analyzeProject, formatAnalyzePretty } from "./analyze.ts";
@@ -48,6 +48,7 @@ import {
 import { generatePlaygroundHtml } from "./playground.ts";
 import { type KikuPresetName, scaffoldProject } from "./presets.ts";
 import { resolveProjectSources } from "./project-sources.ts";
+import { detectStack } from "./project-stack.ts";
 import { generateAuditReportHtml } from "./report-html.ts";
 import { generateContractJsonSchema, generateDtcgJsonSchema } from "./schema.ts";
 import { withManagedServer } from "./server-runner.ts";
@@ -122,7 +123,7 @@ const aiTargets = ["agents", "claude", "cursor", "copilot"] as const;
 const commands: Readonly<Record<string, CommandFlags>> = {
   version: {}, "-v": {}, "--version": {}, "-h": {}, "--help": {},
   init: { preset: ["minimal", "editorial", "industrial"], brand: value, "high-contrast": bool, mcp: bool, ci: bool, force: bool, ai: [...aiTargets, "all"] },
-  add: { format: ["html", "react", "vue"], out: value, list: bool, "dry-run": bool, force: bool, layer: ["zero-js", "js-extension"], category: value },
+  add: { format: ["html", "react", "vue"], out: value, "no-assets": bool, list: bool, "dry-run": bool, force: bool, layer: ["zero-js", "js-extension"], category: value },
   palette: { brand: value, name: value, "high-contrast": bool, out: value,
     format: ["summary", "contract-json", "contract-ts", "design-md", "dtcg", "css", "css-vars", "figma-variables", "tailwind-v4", "ts"] },
   fmt: { check: bool, write: bool },
@@ -190,8 +191,9 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
       throw new Error(`Invalid ${flag}: ${raw}. Expected ${spec.join(", ")}`);
     }
   }
-  const maxArgs = ["version", "-v", "--version", "mcp", "lsp", "schema", "export", "playground"].includes(cmd)
-    ? 0 : cmd === "diff" ? 2 : 1;
+  const maxArgs = cmd === "add" ? Infinity
+    : ["version", "-v", "--version", "mcp", "lsp", "schema", "export", "playground"].includes(cmd)
+      ? 0 : cmd === "diff" ? 2 : 1;
   if (positionals.length > maxArgs) throw new Error(`Unexpected argument for ${cmd}: ${positionals[maxArgs]}`);
   if (seen.has("--budget") && seen.has("--timeout-budget-ms")) {
     throw new Error("--budget and --timeout-budget-ms cannot be used together");
@@ -270,7 +272,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "",
         "Commands:",
         "  kiku init [dir] [--preset minimal|editorial|industrial]  Scaffold a project contract",
-        "  kiku add <id...> [--format html|react|vue] [--out dir] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
+        "  kiku add <id...> [--format html|react|vue (default: detected from package.json)] [--out dir] [--no-assets] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif]  Check source",
         "  kiku verify <url> [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path]  Probe live UI states",
         "  kiku audit [target] --url <url> [--cmd \"npm run dev\"] [--crawl] [--include-tests] [--browser chromium|firefox|webkit] [--allow-redirects] [--format json|pretty|sarif] [--screenshots-dir dir] [--report-html path]  Run static and live checks together",
@@ -353,6 +355,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         skippedFiles.push(...aiRes.skippedFiles);
       }
 
+      const detectedStack = detectStack(dir);
+      const nextSteps = [
+        "kiku add buttons modal (" + (detectedStack ? "detected format: " + detectedStack.format : "default format: react") + ")",
+        "kiku check src --format pretty",
+        "npx playwright-core install chromium",
+        "kiku verify " + (detectedStack?.devUrl ?? "http://localhost:3000") + " --crawl",
+      ];
+      if (includeMcp) nextSteps.push("Restart your MCP client so it loads .mcp.json");
+
       console.log(
         JSON.stringify(
           {
@@ -367,6 +378,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             ...(includeMcp && process.platform === "win32" ? {
               mcpLaunchHint: "If your MCP client cannot launch npx on Windows, set command to cmd.exe and prepend /d, /c, npx to args.",
             } : {}),
+            detectedStack,
+            nextSteps,
           },
           null,
           2
@@ -376,7 +389,6 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "add") {
-      const formatArg = (getFlag(rest, "--format") ?? "react") as ComponentCodeFormat;
       const listMode = hasFlag(rest, "--list") || positionals.length === 0;
       const layerArg = getFlag(rest, "--layer") as "zero-js" | "js-extension" | undefined;
       const categoryArg = getFlag(rest, "--category");
@@ -414,11 +426,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return 2;
       }
 
+      const detectedStack = detectStack(cwd);
+      const requestedFormat = getFlag(rest, "--format") as ComponentCodeFormat | undefined;
+      const format = requestedFormat ?? detectedStack?.format ?? "react";
+      const formatSource = requestedFormat ? "flag" : detectedStack ? "detected" : "default";
       const files: { id: string; path: string; status: "written" | "dry-run" | "skipped"; layer: string }[] = [];
       for (const id of uniqueIds) {
         const entry = getCatalogComponentById(id)!;
-        const filePath = join(outDir, componentFileName(entry.id, formatArg));
-        const code = formatComponentCode(entry, formatArg);
+        const filePath = join(outDir, componentFileName(entry.id, format));
+        const code = formatComponentCode(entry, format);
         if (existsSync(filePath) && !force) {
           files.push({ id: entry.id, path: filePath, status: "skipped", layer: entry.layer });
           continue;
@@ -429,7 +445,46 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         }
         files.push({ id: entry.id, path: filePath, status: dryRun ? "dry-run" : "written", layer: entry.layer });
       }
-      console.log(JSON.stringify({ format: formatArg, outDir, dryRun, files }, null, 2));
+      const needsPatterns = files.some(file => file.layer === "js-extension");
+      const assets: { name: string; path: string; status: "written" | "exists" | "dry-run" }[] = [];
+      if (!hasFlag(rest, "--no-assets")) {
+        const names: ("kiku.css" | "theme.js" | "patterns.js")[] = ["kiku.css", "theme.js"];
+        if (needsPatterns) names.push("patterns.js");
+        if (dryRun) {
+          for (const name of names) assets.push({ name, path: join(outDir, name), status: "dry-run" });
+        } else {
+          const { referenceAssets } = await import("./reference-assets.ts");
+          for (const name of names) {
+            const path = join(outDir, name);
+            try {
+              writeFileSync(path, referenceAssets[name], { encoding: "utf8", flag: "wx" });
+              assets.push({ name, path, status: "written" });
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+              assets.push({ name, path, status: "exists" });
+            }
+          }
+        }
+      }
+
+      const relRaw = (name: string) => relative(cwd, join(outDir, name));
+      const rel = (name: string) => relRaw(name).split(sep).join("/");
+      const stylesheetRaw = relRaw("kiku.css");
+      const stylesheet = stylesheetRaw.split(sep).join("/");
+      const importPath = isAbsolute(stylesheetRaw) || stylesheet.startsWith("../") ? stylesheet : "./" + stylesheet;
+      const nextSteps = [
+        format === "html"
+          ? `Add <link rel="stylesheet" href="${stylesheet}"> to <head>`
+          : `Import the stylesheet once in your entry (path relative to app root; adjust from src/main.tsx, app/layout.tsx or src/main.ts): import "${importPath}";`,
+        `Dark mode follows [data-theme] on <html>. Load ${rel("theme.js")} in <head> or set data-theme yourself.`,
+        "kiku.css declares @layer kiku.reset … kiku.unsafe, including a global reset and [hidden]{display:none !important}. Load it before your app CSS; with layered frameworks such as Tailwind v4, layer order follows first declaration, so import kiku.css first.",
+      ];
+      if (needsPatterns) nextSteps.push(format === "html"
+        ? `Load ${rel("patterns.js")} with defer to enable JS-extension behaviour.`
+        : "patterns.js enhances components already in the DOM when it runs; it does not re-bind components mounted later. For client-rendered routes prefer Zero-JS components (kiku add --list --layer zero-js) or load patterns.js after mount.");
+      if (detectedStack?.devUrl) nextSteps.push(`Verify the result: kiku verify ${detectedStack.devUrl} --crawl`);
+
+      console.log(JSON.stringify({ format, outDir, dryRun, files, formatSource, detectedStack, assets, nextSteps }, null, 2));
       return 0;
     }
 
