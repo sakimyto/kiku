@@ -4,7 +4,7 @@ import { exhibitHash } from "./catalog-links.ts";
 import { routePath } from "./routes.ts";
 import { encodeShareState } from "./studio-engine.ts";
 import { generateSetupKit, type SetupStack, type SetupTool } from "./setup-generator.ts";
-import { bindCopy, byId, choices, codeBlock, el, fileActions, lang, t } from "./service-ui.ts";
+import { bindCopy, byId, choices, codeBlock, el, fileActions, lang, replacePreview, t } from "./service-ui.ts";
 
 document.addEventListener("DOMContentLoaded", () => {
   const exhibitAtLocation = () => BUG_MUSEUM.find(item => exhibitHash(item.id) === location.hash);
@@ -36,14 +36,16 @@ document.addEventListener("DOMContentLoaded", () => {
     display();
   }
 
-  function renderExhibitButtons() {
+  function renderExhibitButtons(replaceFilteredHash = false) {
     const list = filteredExhibits();
     empty.hidden = list.length !== 0;
     viewer.hidden = list.length === 0;
     prevBtn.disabled = nextBtn.disabled = list.length < 2;
-    if (!list.some((e) => e.id === exhibit.id)) {
-      exhibit = list[0] ?? BUG_MUSEUM[0]!;
+    const first = list[0];
+    if (first && !list.some((e) => e.id === exhibit.id)) {
+      exhibit = first;
       fixed = false;
+      if (replaceFilteredHash) history.replaceState(null, "", exhibitHash(exhibit.id));
     }
     root.replaceChildren();
     for (const item of list) {
@@ -99,7 +101,7 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.onclick = () => {
       activeCategory = cat;
       for (const [k, b] of catButtons) b.setAttribute("aria-pressed", String(k === cat));
-      renderExhibitButtons();
+      renderExhibitButtons(true);
       display();
     };
     catButtons.set(cat, btn);
@@ -136,7 +138,7 @@ document.addEventListener("DOMContentLoaded", () => {
     byId("why").textContent = exhibit.whyMissed[lang];
     byId("broken").setAttribute("aria-pressed", String(!fixed));
     byId("fixed").setAttribute("aria-pressed", String(fixed));
-    byId<HTMLIFrameElement>("lab-preview-frame").srcdoc = fixed ? exhibit.fixedDoc : exhibit.brokenDoc;
+    replacePreview(byId<HTMLIFrameElement>("lab-preview-frame"), fixed ? exhibit.fixedDoc : exhibit.brokenDoc);
     byId("metric").textContent = (fixed ? exhibit.measuredAfter : exhibit.measuredBefore)[lang];
     byId("metric").className = "k-badge k-badge--tone-" + (fixed ? "success" : "danger");
     const specimen = studioSpecimenFor(exhibit);
@@ -157,16 +159,16 @@ document.addEventListener("DOMContentLoaded", () => {
     related.hidden = !notes;
   }
   search.addEventListener("input", () => {
-    renderExhibitButtons();
+    renderExhibitButtons(true);
     display();
   });
   window.addEventListener("hashchange", () => {
-    exhibit = exhibitAtLocation() ?? BUG_MUSEUM[0]!;
-    if (exhibitAtLocation()) {
-      search.value = "";
-      activeCategory = "all";
-      for (const [key, btn] of catButtons) btn.setAttribute("aria-pressed", String(key === "all"));
-    }
+    const selected = exhibitAtLocation();
+    if (!selected && location.hash) return;
+    exhibit = selected ?? BUG_MUSEUM[0]!;
+    search.value = "";
+    activeCategory = "all";
+    for (const [key, btn] of catButtons) btn.setAttribute("aria-pressed", String(key === "all"));
     fixed = false;
     renderExhibitButtons();
     display();

@@ -2,7 +2,7 @@ import { componentGroups, componentHash } from "./catalog-links.ts";
 import type { ComponentEntry } from "../design-system/patterns.ts";
 import { formatComponentCode, type ComponentCodeFormat } from "../src/catalog-format.ts";
 import { encodeShareState } from "./studio-engine.ts";
-import { bindCopy, codeBlock, el, lang, t } from "./service-ui.ts";
+import { bindCopy, codeBlock, el, lang, replacePreview, t } from "./service-ui.ts";
 
 interface ComponentsPayload {
   total: number;
@@ -27,7 +27,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const explorer = root;
 
   let cachePromise: Promise<Map<string, ComponentEntry>> | null = null;
-  let openSeq = 0;
   let previewTheme: "light" | "dark" =
     document.documentElement.dataset.theme === "dark" ? "dark" : "light";
   let previewMobile = false;
@@ -41,9 +40,11 @@ document.addEventListener("DOMContentLoaded", () => {
   const rows = [...index.querySelectorAll<HTMLElement>("[data-component]")];
   const rowsByHash = new Map(rows.map(row => [componentHash(row.dataset.component!), row]));
   const searchText = new Map(rows.map(row => [
-    row, row.querySelector(".catalog-row-copy")!.textContent!.normalize("NFKC").toLowerCase(),
+    row, [row.querySelector(".catalog-row-copy")!.textContent, row.dataset.catalogKeywords]
+      .join(" ").normalize("NFKC").toLowerCase(),
   ]));
   const categoryLinks = [...explorer.querySelectorAll<HTMLAnchorElement>("[data-group-link]")];
+  const categoryLinksByHash = new Map(categoryLinks.map(link => [link.hash, link]));
   const status = index.querySelector<HTMLElement>('[role="status"]')!;
   const empty = index.querySelector<HTMLElement>("[data-catalog-empty]")!;
   controls.hidden = false;
@@ -214,7 +215,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const desc = el("p", lang === "ja" ? entry.descriptionJa : entry.descriptionEn, "muted");
 
-    const frame = document.createElement("iframe");
+    let frame = document.createElement("iframe");
     frame.id = "catalog-inspector-frame";
     frame.className = "catalog-inspector-frame";
     frame.dataset.viewport = previewMobile ? "mobile" : "desktop";
@@ -231,7 +232,7 @@ document.addEventListener("DOMContentLoaded", () => {
     themeBtn.onclick = () => {
       previewTheme = previewTheme === "dark" ? "light" : "dark";
       themeBtn.setAttribute("aria-pressed", String(previewTheme === "dark"));
-      frame.srcdoc = specimenDoc(entry, previewTheme, origin);
+      frame = replacePreview(frame, specimenDoc(entry, previewTheme, origin));
     };
 
     const formatBar = el("div", "", "tool-row");
@@ -338,14 +339,16 @@ document.addEventListener("DOMContentLoaded", () => {
     if (related) inspector.append(related.content.cloneNode(true));
   }
 
+  let selectedGroup = "";
+  let openRow: HTMLElement | undefined;
+
   function filterIndex() {
     const query = search.value.trim().normalize("NFKC").toLowerCase().split(/\s+/);
-    const selected = groups.find(group => "#" + group.id === location.hash)?.dataset.catalogGroup ?? "";
     let count = 0;
     for (const group of groups) {
       let groupCount = 0;
       for (const row of group.querySelectorAll<HTMLElement>("[data-component]")) {
-        const match = (!selected || selected === group.dataset.catalogGroup) &&
+        const match = (!selectedGroup || selectedGroup === group.dataset.catalogGroup) &&
           (!layer.value || layer.value === row.dataset.layer) &&
           query.every(word => searchText.get(row)!.includes(word));
         row.hidden = !match;
@@ -355,7 +358,7 @@ document.addEventListener("DOMContentLoaded", () => {
       count += groupCount;
     }
     for (const link of categoryLinks) {
-      const active = link.dataset.groupLink === selected;
+      const active = link.dataset.groupLink === selectedGroup;
       if (active) link.setAttribute("aria-current", "true");
       else link.removeAttribute("aria-current");
     }
@@ -364,17 +367,25 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   let viewSequence = 0;
-  function showLocation(focus = false) {
+  function showLocation(hash: string, focus = false, sidebarLink?: HTMLAnchorElement) {
     const sequence = ++viewSequence;
-    const row = rowsByHash.get(location.hash);
+    const previousRow = openRow;
+    const row = openRow = rowsByHash.get(hash);
     if (!row) {
+      const categoryLink = categoryLinksByHash.get(hash);
+      selectedGroup = categoryLink?.dataset.groupLink ?? "";
       inspector.hidden = true;
       inspector.replaceChildren();
       index.hidden = false;
       filterIndex();
       if (focus) {
-        explorer.scrollIntoView({ block: "start" });
-        search.focus({ preventScroll: true });
+        const origin = previousRow?.querySelector<HTMLAnchorElement>("[data-inspect-id]");
+        if (!sidebarLink && origin && !origin.closest("[hidden]")) {
+          origin.focus();
+        } else {
+          explorer.scrollIntoView({ block: "start" });
+          (sidebarLink ?? categoryLink ?? categoryLinks[0])?.focus({ preventScroll: true });
+        }
       }
       return;
     }
@@ -398,15 +409,15 @@ document.addEventListener("DOMContentLoaded", () => {
       const retry = el("button", t("Retry", "再試行"),
         "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed");
       retry.type = "button";
-      retry.onclick = () => showLocation(true);
+      retry.onclick = () => showLocation(hash, true);
       inspector.replaceChildren(el("p", t("Could not load this component.", "部品を読み込めませんでした。")), retry);
     });
   }
 
   function browse() {
-    if (rowsByHash.has(location.hash)) {
+    if (openRow) {
       history.replaceState(null, "", "#component-catalog");
-      showLocation();
+      showLocation("#component-catalog");
     } else {
       filterIndex();
     }
@@ -414,15 +425,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
   search.addEventListener("input", browse);
   layer.addEventListener("change", browse);
-  window.addEventListener("hashchange", () => showLocation(rowsByHash.has(location.hash) ||
-    categoryLinks.some(link => link.hash === location.hash)));
+  window.addEventListener("hashchange", () => {
+    const hash = location.hash;
+    if (!hash || rowsByHash.has(hash) || categoryLinksByHash.has(hash)) showLocation(hash, true);
+  });
   explorer.addEventListener("click", (event) => {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[data-catalog-nav]") : null;
     if (!link) return;
     event.preventDefault();
     if (location.hash !== link.hash) history.pushState(null, "", link.hash);
-    showLocation(true);
+    showLocation(link.hash, true, link.hasAttribute("data-group-link") ? link : undefined);
   });
-  showLocation();
+  showLocation(location.hash);
 });

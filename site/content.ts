@@ -5,12 +5,11 @@ import { tokens } from "../design-system/tokens.ts";
 import { accordion, badge, button, catalog, code, componentIndex, copyButton, dialog, disclosure, popover, showcase, table, tabs } from "../design-system/patterns.ts";
 import { BUG_MUSEUM } from "./bug-museum-data.ts";
 import { caseLinks, componentGroups, componentHash, exhibitHash, useCaseLinks } from "./catalog-links.ts";
+import { esc } from "./html.ts";
 import { studioPage, labSections } from "./service-pages.ts";
 import { benchmarks, caseData, invariantData } from "./data.ts";
 import { downloadDir, indexable, ORIGIN, REPO, routePath, type Locale, type PageId } from "./routes.ts";
 
-export const esc = (s: unknown) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
-  .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const pipe = (s: unknown) => String(s).replaceAll("|", "\\|").replaceAll("\n", " ");
 const noHexEsc = (s: unknown) => esc(s).replace(/(^|[^&])#(?=[\da-f]{3,8}\b)/gi, "$1&#35;");
 export const starterFiles = ["README.md", "LICENSE", "kiku.contract.ts", "tokens.ts", "tokens.json", "kiku.css", "patterns.html", "patterns.js", "theme.js", "sha256sums.txt"] as const;
@@ -239,7 +238,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           ${cases.length ? `<section class="catalog-related"><h4>${t("Related defects", "関連するバグの再現例")}</h4><ul>${cases.join("")}</ul></section>` : ""}
         </template>` : "";
       };
-      const entryRow = (c: (typeof componentIndex)[number]) => `<li class="catalog-row" id="${componentHash(c.id).slice(1)}" data-component="${esc(c.id)}" data-layer="${c.layer}">
+      const entryRow = (c: (typeof componentIndex)[number]) => `<li class="catalog-row" id="${componentHash(c.id).slice(1)}" data-component="${esc(c.id)}" data-layer="${c.layer}" data-catalog-keywords="${esc([c.id, c.category, componentGroups[c.category][lang], c.ariaPattern].join(" "))}">
         <div class="catalog-row-copy">
           <a data-catalog-nav data-inspect-id="${esc(c.id)}" class="k-nav-link" href="${componentHash(c.id)}">${esc(c.name)}</a>
           <p class="muted">${esc(ja ? c.descriptionJa : c.descriptionEn)}</p>

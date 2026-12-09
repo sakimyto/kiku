@@ -18,6 +18,14 @@ export function codeBlock(value: string) {
   const pre = el("pre", value, "k-code-block tool-code");
   return pre;
 }
+export function replacePreview(frame: HTMLIFrameElement, document: string): HTMLIFrameElement {
+  if (frame.srcdoc === document) return frame;
+  // A new browsing context keeps preview changes out of the page's Back history.
+  const next = frame.cloneNode(false) as HTMLIFrameElement;
+  next.srcdoc = document;
+  frame.replaceWith(next);
+  return next;
+}
 export async function copy(text: string, button: HTMLElement) {
   try {
     await navigator.clipboard.writeText(text);

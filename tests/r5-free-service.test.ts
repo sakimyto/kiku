@@ -639,6 +639,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
           expect(catalogBox!.y).toBeLessThan(patternsBox!.y);
           await page.locator('[data-group-link="overlays"]').press("Enter");
           expect(await page.locator('[data-group-link="overlays"]').getAttribute("aria-current")).toBe("true");
+          expect(await page.locator('[data-group-link="overlays"]').evaluate(el => document.activeElement === el)).toBe(true);
           expect(await page.locator('[data-catalog-group="controls"]').isVisible()).toBe(false);
           expect(await page.locator('[data-catalog-group="overlays"]').isVisible()).toBe(true);
 
@@ -896,6 +897,10 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await explorer.locator("select[data-layer-filter]").selectOption("");
     await explorer.locator('input[type="search"]').fill("live");
     expect(Number((await explorer.getByRole("status").textContent())!.split(" ")[0])).toBeLessThan(20);
+    await explorer.locator('input[type="search"]').fill("listbox");
+    expect(await explorer.getByRole("status").textContent()).toBe("3 components");
+    await explorer.locator('input[type="search"]').fill("overlays");
+    expect(await explorer.getByRole("status").textContent()).toBe("12 components");
     await explorer.locator('input[type="search"]').fill("button");
     // Wave 12: 100-Component Kit Builder Basket + bulk CLI command
     await explorer.locator('[data-kit-id="buttons"]').click();
@@ -913,16 +918,41 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     expect(await inspector.locator("pre").textContent()).toContain("className=");
     await inspector.getByRole("button", { name: "375px Mobile" }).click();
     expect(await inspector.locator("#catalog-inspector-frame").getAttribute("data-viewport")).toBe("mobile");
+    const entriesBeforePreview = await page.evaluate(() => history.length);
+    await inspector.getByRole("button", { name: "Dark preview" }).click();
+    await inspector.frameLocator("iframe").getByRole("button", { name: "Primary", exact: true }).waitFor();
+    expect(await page.evaluate(() => history.length)).toBe(entriesBeforePreview);
     await inspector.locator('[data-code-format="vue"]').click();
     expect(await inspector.locator("pre").textContent()).toContain("<template>");
     expect(await inspector.locator('a[href*="/studio/#s="]').count()).toBe(1);
     await inspector.getByRole("link", { name: "Back to components" }).click();
     await inspector.waitFor({ state: "hidden" });
     expect(await explorer.locator('input[type="search"]').inputValue()).toBe("button");
+    expect(await page.evaluate(() => (document.activeElement as HTMLElement)?.dataset.inspectId)).toBe("buttons");
+
+    await page.goto(base + "/design-system/#category-overlays");
+    await page.locator('a[href="#roles"]').press("Enter");
+    await page.waitForURL("**/#roles");
+    await explorer.locator('input[type="search"]').fill("modal");
+    expect(await page.locator('[data-group-link="overlays"]').getAttribute("aria-current")).toBe("true");
+    expect(await page.locator('[data-catalog-group="controls"]').isVisible()).toBe(false);
+    await explorer.locator('[data-inspect-id="modal"]').click();
+    await inspector.getByRole("heading", { name: "Invoker modal", exact: true }).waitFor();
+    await page.goto(base + "/design-system/#category-overlays");
+    await explorer.locator('[data-inspect-id="modal"]').click();
+    await inspector.getByRole("heading", { name: "Invoker modal", exact: true }).waitFor();
+    await page.goBack();
+    await page.waitForFunction(() => (document.activeElement as HTMLElement)?.dataset.inspectId === "modal");
 
     // Shared hashes open the actual specimen and survive round-trips in either locale.
     for (const prefix of ["", "/ja"]) {
       await page.goto(base + prefix + "/design-system/#component-modal");
+      await inspector.getByRole("heading", { name: "Invoker modal", exact: true }).waitFor();
+      await page.locator('a.skip[href="#main"]').press("Enter");
+      await page.waitForURL("**/#main");
+      expect(await inspector.isVisible()).toBe(true);
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe("main");
+      await page.goBack();
       await inspector.getByRole("heading", { name: "Invoker modal", exact: true }).waitFor();
       await inspector.locator('[data-code-format="html"]').click();
       const specimen = inspector.frameLocator("iframe");
@@ -946,6 +976,27 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       await page.locator('#lab-related a[href$="/design-system/#component-modal"]').click();
       await inspector.getByRole("heading", { name: "Invoker modal", exact: true }).waitFor();
       expect(new URL(page.url()).pathname).toBe(prefix + "/design-system/");
+
+      await page.goto(base + prefix + "/lab/#bug=focus-escape");
+      await page.locator('a.skip[href="#main"]').press("Enter");
+      await page.waitForURL("**/#main");
+      expect(await page.locator('#exhibits [data-key="focus-escape"]').getAttribute("aria-pressed")).toBe("true");
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe("main");
+      const entriesBeforeFilters = await page.evaluate(() => history.length);
+      await page.locator("#lab-search").fill("TAP_TARGET_TOO_SMALL");
+      expect(new URL(page.url()).hash).toBe("#bug=tap-target");
+      expect(await page.locator('#exhibits [data-key="tap-target"]').getAttribute("aria-pressed")).toBe("true");
+      await page.locator("#lab-search").fill("no matching exhibit");
+      expect(await page.locator("#lab-empty").isVisible()).toBe(true);
+      expect(new URL(page.url()).hash).toBe("#bug=tap-target");
+      await page.locator("#lab-search").fill("");
+      await page.locator('#lab-categories [data-lab-category="static"]').click();
+      expect(new URL(page.url()).hash).toBe("#bug=zindex-arms-race");
+      await page.locator("#fixed").click();
+      await page.frameLocator("#lab-preview-frame").locator("body").waitFor();
+      expect(await page.evaluate(() => history.length)).toBe(entriesBeforeFilters);
+      await page.reload();
+      expect(await page.locator('#exhibits [data-key="zindex-arms-race"]').getAttribute("aria-pressed")).toBe("true");
     }
     expect(errors).toEqual([]);
   } finally {

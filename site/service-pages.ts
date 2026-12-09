@@ -1,5 +1,6 @@
 import { button, card, componentIndex, tabs } from "../design-system/patterns.ts";
 import { caseLinks, componentHash } from "./catalog-links.ts";
+import { esc } from "./html.ts";
 import { routePath, type Locale } from "./routes.ts";
 
 const inputClass = "k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger";
@@ -104,7 +105,7 @@ export function labSections(t: Translate, lang: Locale) {
   const cases = new Set(Object.values(caseLinks).flat());
   const related = [...cases].map(id => `<template data-related-case="${id}"><h4>${t("Try the reference components", "対応する部品を試す")}</h4><ul>${componentIndex
     .filter(entry => caseLinks[entry.id]?.includes(id))
-    .map(entry => `<li><a class="k-nav-link" href="${routePath("reference", lang)}${componentHash(entry.id)}">${entry.name}</a></li>`).join("")}</ul></template>`).join("");
+    .map(entry => `<li><a class="k-nav-link" href="${routePath("reference", lang)}${esc(componentHash(entry.id))}">${esc(entry.name)}</a></li>`).join("")}</ul></template>`).join("");
   return [
     [
       undefined,
