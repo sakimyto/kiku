@@ -120,6 +120,7 @@ function render() {
 
 function navigate(node: HTMLElement) {
   const url = new URL(node.dataset.href!, location.href);
+  if (url.origin !== location.origin) return;
   dialog.close();
   if (url.pathname !== location.pathname) location.assign(url);
   else if (url.hash === location.hash && url.hash) document.getElementById(url.hash.slice(1))?.scrollIntoView();
@@ -187,6 +188,9 @@ if (toc) {
     const line = padding + margin + 2;
     let id = steps[0]?.id;
     for (const step of steps) if (step.getBoundingClientRect().top <= line) id = step.id;
+    if (steps.length && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2) {
+      id = steps[steps.length - 1]!.id;
+    }
     for (const link of links) {
       if (link.hash === "#" + id) link.setAttribute("aria-current", "location");
       else link.removeAttribute("aria-current");

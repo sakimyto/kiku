@@ -417,6 +417,17 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("#hex").inputValue()).toBe("#764322");
       expect(await page.locator("#studio-tab-2").getAttribute("aria-selected")).toBe("true");
       await page.locator("#palette-advanced > summary").click();
+      const cvdVisual = await page.locator("#cvd-controls").evaluate(group => {
+        const pressed = group.querySelector<HTMLElement>('button[aria-pressed="true"]')!;
+        const unpressed = group.querySelector<HTMLElement>('button[aria-pressed="false"]')!;
+        return {
+          before: getComputedStyle(pressed, "::before").content,
+          pressedWeight: Number(getComputedStyle(pressed).fontWeight),
+          unpressedWeight: Number(getComputedStyle(unpressed).fontWeight),
+        };
+      });
+      expect(cvdVisual.before).toContain("✓");
+      expect(cvdVisual.pressedWeight).toBeGreaterThan(cvdVisual.unpressedWeight);
       await page.locator("#palette-files select").selectOption("swiftUi");
       expect(await page.locator("#palette-files pre").textContent()).toContain("SwiftUI");
       await click("studio-tab-3");
@@ -1033,7 +1044,10 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
         search.dispatchEvent(new Event("input", { bubbles: true }));
       }), { selector, value });
       expect(afterEvent).toEqual({ value, focused: true, hash });
-      if (path.startsWith("/design-system")) expect(await inspector.isVisible()).toBe(true);
+      if (path.startsWith("/design-system")) {
+        expect(await inspector.isVisible()).toBe(true);
+        expect(await page.locator('[data-sidebar-id="popover"]').isVisible()).toBe(true);
+      }
     }
     for (const width of [375, 1280]) {
       await page.setViewportSize({ width, height: 812 });

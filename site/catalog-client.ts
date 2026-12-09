@@ -223,6 +223,11 @@ function filter() {
     count += visible;
   }
   for (const link of sideLinks) link.parentElement!.hidden = !matches.has(rowsByHash.get(link.hash)!);
+  const filtered = Boolean(search.value.trim() || layer.value);
+  explorer.dataset.filtered = String(filtered);
+  for (const sideGroup of explorer.querySelectorAll<HTMLElement>("[data-sidebar-group]")) {
+    sideGroup.hidden = filtered && !sideGroup.querySelector("li:not([hidden])");
+  }
   status.textContent = t(count === 1 ? "1 component" : `${count} components`, `${count} 件`);
   control("[data-catalog-empty]").hidden = count > 0;
 }

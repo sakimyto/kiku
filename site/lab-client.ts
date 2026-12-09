@@ -56,7 +56,8 @@ document.addEventListener("DOMContentLoaded", () => {
     let previousCategory = "";
     for (const item of list) {
       if (item.category !== previousCategory) {
-        root.append(el("p", `${labels[item.category]} · ${categoryCount(item.category)}`, "side-group-label mono-meta"));
+        const visibleCount = list.filter((e) => e.category === item.category).length;
+        root.append(el("p", `${labels[item.category]} · ${visibleCount}`, "side-group-label mono-meta"));
         previousCategory = item.category;
       }
       const btn = el(
