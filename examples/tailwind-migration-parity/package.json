@@ -7,7 +7,7 @@
     "parity": "kiku compile src/Card.tsx --backend kiku-native --compare-css baseline.css --compare-html fixture.html --viewports 375x812"
   },
   "dependencies": {
-    "@sakimyto/kiku": "0.1.0",
+    "@sakimyto/kiku": "0.1.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

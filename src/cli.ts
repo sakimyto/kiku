@@ -332,7 +332,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const createdFiles = [...scaffolded.createdFiles];
       const skippedFiles = [...scaffolded.skippedFiles];
 
-      const mcpConfig = { mcpServers: { kiku: { command: "npx", args: ["-p", KIKU_PACKAGE_NAME, "kiku", "mcp"] } } };
+      const mcpConfig = {
+        mcpServers: {
+          kiku: { command: "npx", args: ["-y", "-p", KIKU_PACKAGE_NAME, "-p", "playwright-core", "kiku", "mcp"] },
+        },
+      };
       if (includeMcp) {
         const file = join(dir, ".mcp.json");
         try {

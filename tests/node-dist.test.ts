@@ -57,9 +57,13 @@ describe("Node.js dist build and zero-browser core boundary", () => {
     try {
       const init = spawnSync("node", [DIST_CLI, "init", "--mcp"], { cwd: tmp, encoding: "utf8" });
       expect(init.status).toBe(0);
-      expect(JSON.parse(init.stdout).mcpConfig).toEqual({
-        mcpServers: { kiku: { command: "npx", args: ["-p", "@sakimyto/kiku", "kiku", "mcp"] } },
-      });
+      const expectedMcpConfig = {
+        mcpServers: {
+          kiku: { command: "npx", args: ["-y", "-p", "@sakimyto/kiku", "-p", "playwright-core", "kiku", "mcp"] },
+        },
+      };
+      expect(JSON.parse(init.stdout).mcpConfig).toEqual(expectedMcpConfig);
+      expect(JSON.parse(readFileSync(join(tmp, ".mcp.json"), "utf8"))).toEqual(expectedMcpConfig);
       const contractPath = join(tmp, "kiku.contract.ts");
       const scopedContract = readFileSync(contractPath, "utf8");
       expect(scopedContract).toContain('import { defineContract } from "@sakimyto/kiku";');

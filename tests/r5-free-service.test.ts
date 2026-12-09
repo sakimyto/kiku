@@ -238,8 +238,11 @@ test("20 numbered bilingual exhibits and 40 localized setup combinations", () =>
         } else {
           const mcpFile = kit.files.find((f) => f.id === "mcp")!;
           if (tool === "codex") {
-            expect(mcpFile.content).toContain('command = "npx"');
-            expect(mcpFile.content).toContain('"-p","playwright-core","kiku","mcp"');
+            const parsed = Bun.TOML.parse(mcpFile.content) as {
+              mcp_servers: { kiku: { command: string; args: string[] } };
+            };
+            expect(parsed.mcp_servers.kiku.command).toBe("npx");
+            expect(parsed.mcp_servers.kiku.args).toEqual(["-y", "-p", "@sakimyto/kiku", "-p", "playwright-core", "kiku", "mcp"]);
           } else {
             const parsed = JSON.parse(mcpFile.content) as { mcpServers: { kiku: { command: string; args: string[] } } };
             expect(parsed.mcpServers.kiku.command).toBe("npx");
