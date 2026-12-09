@@ -7,7 +7,7 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateAiRules, writeAiRulesFiles, type AiRulesTarget } from "./ai-rules.ts";
 import { analyzeProject, formatAnalyzePretty } from "./analyze.ts";
@@ -467,13 +467,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         }
       }
 
-      const rel = (name: string) => relative(cwd, join(outDir, name)).split(sep).join("/");
-      const stylesheet = rel("kiku.css");
-      const importPath = stylesheet.startsWith("../") ? stylesheet : "./" + stylesheet;
+      const relRaw = (name: string) => relative(cwd, join(outDir, name));
+      const rel = (name: string) => relRaw(name).split(sep).join("/");
+      const stylesheetRaw = relRaw("kiku.css");
+      const stylesheet = stylesheetRaw.split(sep).join("/");
+      const importPath = isAbsolute(stylesheetRaw) || stylesheet.startsWith("../") ? stylesheet : "./" + stylesheet;
       const nextSteps = [
         format === "html"
           ? `Add <link rel="stylesheet" href="${stylesheet}"> to <head>`
-          : `Import the stylesheet once in your entry (src/main.tsx, app/layout.tsx or src/main.ts): import "${importPath}";`,
+          : `Import the stylesheet once in your entry (path relative to app root; adjust from src/main.tsx, app/layout.tsx or src/main.ts): import "${importPath}";`,
         `Dark mode follows [data-theme] on <html>. Load ${rel("theme.js")} in <head> or set data-theme yourself.`,
         "kiku.css declares @layer kiku.reset … kiku.unsafe, including a global reset and [hidden]{display:none !important}. Load it before your app CSS; with layered frameworks such as Tailwind v4, layer order follows first declaration, so import kiku.css first.",
       ];

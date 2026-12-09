@@ -28,7 +28,7 @@ export function detectStack(cwd: string): DetectedStack | null {
   const packageJson = resolve(cwd, "package.json");
   let manifest: unknown;
   try {
-    manifest = JSON.parse(readFileSync(packageJson, "utf8"));
+    manifest = JSON.parse(readFileSync(packageJson, "utf8").replace(/^\uFEFF/, ""));
   } catch {
     return null;
   }

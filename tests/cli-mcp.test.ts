@@ -134,6 +134,8 @@ describe("CLI onboarding", () => {
     expect(detectStack(child)).toBeNull();
     expect(stack(null)).toBeNull();
     expect(stack({ dependencies: null, devDependencies: ["vue"] })).toMatchObject({ framework: "html", devUrl: null });
+    writeFileSync(manifest, "\uFEFF" + JSON.stringify({ dependencies: { vue: "^3" } }));
+    expect(detectStack(dir)).toMatchObject({ framework: "vue", format: "vue", devUrl: "http://localhost:5173" });
   }));
 
   test.each([
