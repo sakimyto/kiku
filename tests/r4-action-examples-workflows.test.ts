@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const root = join(import.meta.dir, "..");
 const runner = join(root, "scripts/action-run.mjs");
@@ -109,6 +109,9 @@ test("action and workflows pin dependencies and limit input and permission scope
   const uploadStep = site.jobs["verify-site"]!.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")) as { with?: Record<string, unknown> } | undefined;
   expect(uploadStep?.with?.["include-hidden-files"]).toBe(true);
 
+  const verifyEvidenceStep = site.jobs["verify-site"]!.steps.find(step => step.name === "Verify generated pages and audit evidence")!;
+  expect(verifyEvidenceStep.run).not.toMatch(/test -s[^\n]*&&/);
+
   const deploySteps = site.jobs.deploy!.steps;
   const configStep = deploySteps.find(step => step.id === "config")!;
   expect(configStep.env).toEqual({
@@ -120,6 +123,7 @@ test("action and workflows pin dependencies and limit input and permission scope
 
   const deployStep = deploySteps.find(step => step.id === "deploy")!;
   expect(deployStep.if).toBe("steps.config.outputs.enabled == 'true'");
+  expect(deployStep.run).toContain("WRANGLER_OUTPUT_FILE_PATH=");
   expect(deployStep.run).toContain("version_id=");
   expect(deployStep.run).not.toMatch(/\$\{\{/);
 
@@ -129,35 +133,164 @@ test("action and workflows pin dependencies and limit input and permission scope
   expect(verifyLiveStep.run).toContain("wrangler deployments list --json");
   expect(verifyLiveStep.run).toContain("v.percentage === 100");
   expect(verifyLiveStep.run).not.toMatch(/\$\{\{/);
-
-  if (process.platform !== "win32") {
-    const runConfigCheck = (overrides: Record<string, string>) => {
-      const outPath = join(temp, `github-output-${Math.random().toString(36).slice(2)}`);
-      writeFileSync(outPath, "");
-      const res = spawnSync("bash", ["-c", configStep.run!], {
-        cwd: temp,
-        encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "", GITHUB_OUTPUT: outPath, ...overrides },
-      });
-      return { status: res.status, stdout: res.stdout, output: read(outPath).trim() };
-    };
-    const missingToken = runConfigCheck({ REPOSITORY: "sakimyto/kiku", TOKEN: "", ACCOUNT_ID: "acct" });
-    expect(missingToken.status).toBe(1);
-    expect(missingToken.stdout).toContain("::error::");
-    expect(missingToken.stdout).toContain("secrets.CLOUDFLARE_API_TOKEN");
-
-    const missingAccount = runConfigCheck({ REPOSITORY: "sakimyto/kiku", TOKEN: "tok", ACCOUNT_ID: "" });
-    expect(missingAccount.status).toBe(1);
-    expect(missingAccount.stdout).toContain("::error::");
-    expect(missingAccount.stdout).toContain("vars.CLOUDFLARE_ACCOUNT_ID");
-
-    const forkSkip = runConfigCheck({ REPOSITORY: "contributor/kiku", TOKEN: "", ACCOUNT_ID: "" });
-    expect(forkSkip.status).toBe(0);
-    expect(forkSkip.stdout).toContain("::notice::Skipping site deployment");
-    expect(forkSkip.output).toBe("");
-
-    const configured = runConfigCheck({ REPOSITORY: "sakimyto/kiku", TOKEN: "tok", ACCOUNT_ID: "acct" });
-    expect(configured.status).toBe(0);
-    expect(configured.output).toBe("enabled=true");
-  }
 });
+
+test("deploy-site workflow verifies artifacts, fails closed on missing config, and validates 100% rollout", () => {
+  if (process.platform === "win32") return;
+  const site = Bun.YAML.parse(read(join(root, ".github/workflows/deploy-site.yml"))) as Workflow;
+  const verifyEvidenceStep = site.jobs["verify-site"]!.steps.find(step => step.name === "Verify generated pages and audit evidence")!;
+  const deploySteps = site.jobs.deploy!.steps;
+  const configStep = deploySteps.find(step => step.id === "config")!;
+  const deployStep = deploySteps.find(step => step.id === "deploy")!;
+  const verifyLiveStep = deploySteps.find(step => step.name === "Verify live deployment")!;
+
+  const runEvidenceCheck = (omit?: string) => {
+    const dir = mkdtempSync(join(temp, "evidence-"));
+    const files: Record<string, string> = {
+      "site/dist/index.html": "<!doctype html><main>kiku</main>",
+      "site/dist/report/audit.html": "<!doctype html><main>audit</main>",
+      "site/dist/.well-known/llms.txt": "# kiku\n",
+      "site/dist/report/check.json": JSON.stringify({ errors: 0 }),
+      "site/dist/report/verify.json": JSON.stringify({ routes: [{ route: "/" }] }),
+    };
+    for (const [rel, body] of Object.entries(files)) {
+      if (rel === omit) continue;
+      const full = join(dir, rel);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, body);
+    }
+    return spawnSync("bash", ["-e", "-c", verifyEvidenceStep.run!], { cwd: dir, encoding: "utf8" });
+  };
+  expect(runEvidenceCheck().status).toBe(0);
+  for (const requiredFile of ["site/dist/index.html", "site/dist/report/audit.html", "site/dist/.well-known/llms.txt"]) {
+    expect(runEvidenceCheck(requiredFile).status).not.toBe(0);
+  }
+
+  const runConfigCheck = (overrides: Record<string, string>) => {
+    const outPath = join(temp, `github-output-${Math.random().toString(36).slice(2)}`);
+    writeFileSync(outPath, "");
+    const res = spawnSync("bash", ["-c", configStep.run!], {
+      cwd: temp,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "", GITHUB_OUTPUT: outPath, ...overrides },
+    });
+    return { status: res.status, stdout: res.stdout, output: read(outPath).trim() };
+  };
+  const missingToken = runConfigCheck({ REPOSITORY: "sakimyto/kiku", TOKEN: "", ACCOUNT_ID: "acct" });
+  expect(missingToken.status).toBe(1);
+  expect(missingToken.stdout).toContain("::error::");
+  expect(missingToken.stdout).toContain("secrets.CLOUDFLARE_API_TOKEN");
+
+  const missingAccount = runConfigCheck({ REPOSITORY: "sakimyto/kiku", TOKEN: "tok", ACCOUNT_ID: "" });
+  expect(missingAccount.status).toBe(1);
+  expect(missingAccount.stdout).toContain("::error::");
+  expect(missingAccount.stdout).toContain("vars.CLOUDFLARE_ACCOUNT_ID");
+
+  const forkSkip = runConfigCheck({ REPOSITORY: "contributor/kiku", TOKEN: "", ACCOUNT_ID: "" });
+  expect(forkSkip.status).toBe(0);
+  expect(forkSkip.stdout).toContain("::notice::Skipping site deployment");
+  expect(forkSkip.output).toBe("");
+
+  const configured = runConfigCheck({ REPOSITORY: "sakimyto/kiku", TOKEN: "tok", ACCOUNT_ID: "acct" });
+  expect(configured.status).toBe(0);
+  expect(configured.output).toBe("enabled=true");
+
+  const runStubbedStep = (script: string, npmStubBody: string, extraEnv: Record<string, string> = {}) => {
+    const caseDir = mkdtempSync(join(temp, "deploy-step-"));
+    const binDir = join(caseDir, "bin");
+    const runnerTemp = join(caseDir, "runner-temp");
+    const outPath = join(caseDir, "github-output");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(runnerTemp, { recursive: true });
+    writeFileSync(outPath, "");
+    const stubPath = join(binDir, "npm");
+    writeFileSync(stubPath, `#!/usr/bin/env bash\nset -euo pipefail\n${npmStubBody}\n`);
+    chmodSync(stubPath, 0o755);
+    const res = spawnSync("bash", ["-c", script], {
+      cwd: caseDir,
+      encoding: "utf8",
+      env: {
+        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_OUTPUT: outPath,
+        DEPLOY_VERIFY_DELAY_SECONDS: "0",
+        ...extraEnv,
+      },
+    });
+    return { status: res.status, stdout: res.stdout, stderr: res.stderr, output: read(outPath).trim() };
+  };
+
+  const validUuid = "5b6a5839-b0d5-439d-920f-78423766b86a";
+  const otherUuid = "9d8a1aa9-4b6a-49ac-b661-89f1e21e221f";
+
+  const deployOk = runStubbedStep(
+    deployStep.run!,
+    `printf '%s\n' '{"type":"wrangler-session","version":1}' '{"type":"deploy","version":1,"worker_name":"kiku-site","version_id":"${validUuid}"}' > "$WRANGLER_OUTPUT_FILE_PATH"`,
+  );
+  expect(deployOk.status).toBe(0);
+  expect(deployOk.output).toBe(`version_id=${validUuid}`);
+
+  for (const badPayload of [
+    `{"type":"deploy","version":1,"worker_name":"kiku-site","version_id":"-"}`,
+    `{"type":"deploy","version":1,"worker_name":"kiku-site","version_id":null}`,
+    `{"type":"deploy","version":1,"worker_name":"other-worker","version_id":"${validUuid}"}`,
+    `{"type":"wrangler-session","version":1}`,
+  ]) {
+    const deployBad = runStubbedStep(deployStep.run!, `printf '%s\n' '${badPayload}' > "$WRANGLER_OUTPUT_FILE_PATH"`);
+    expect(deployBad.status).toBe(1);
+    expect(deployBad.stderr).toContain("::error::");
+    expect(deployBad.output).toBe("");
+  }
+
+  const deployCliFail = runStubbedStep(
+    deployStep.run!,
+    `printf '%s\n' '{"type":"deploy","version":1,"worker_name":"kiku-site","version_id":"${validUuid}"}' > "$WRANGLER_OUTPUT_FILE_PATH"\nexit 1`,
+  );
+  expect(deployCliFail.status).toBe(1);
+  expect(deployCliFail.output).toBe("");
+
+  const verifyLiveOk = runStubbedStep(
+    verifyLiveStep.run!,
+    `printf '%s' '${JSON.stringify([
+      { created_on: "2026-12-09T03:00:00Z", versions: [{ version_id: otherUuid, percentage: 100 }] },
+      { created_on: "2026-12-09T04:11:31.329205Z", versions: [{ version_id: validUuid, percentage: 100 }] },
+    ])}'`,
+    { EXPECTED_VERSION_ID: validUuid },
+  );
+  expect(verifyLiveOk.status).toBe(0);
+  expect(verifyLiveOk.stdout).toContain(`Verified live deployment 100%: ${validUuid}`);
+
+  const verifyRolledBack = runStubbedStep(
+    verifyLiveStep.run!,
+    `printf '%s' '${JSON.stringify([
+      { created_on: "2026-12-09T04:11:31Z", versions: [{ version_id: validUuid, percentage: 100 }] },
+      { created_on: "2026-12-09T04:12:00Z", versions: [{ version_id: otherUuid, percentage: 100 }] },
+    ])}'`,
+    { EXPECTED_VERSION_ID: validUuid },
+  );
+  expect(verifyRolledBack.status).toBe(1);
+  expect(verifyRolledBack.stdout).toContain("::error::");
+
+  const verifyPartialPct = runStubbedStep(
+    verifyLiveStep.run!,
+    `printf '%s' '${JSON.stringify([
+      { created_on: "2026-12-09T04:11:31Z", versions: [{ version_id: validUuid, percentage: 99 }, { version_id: otherUuid, percentage: 1 }] },
+    ])}'`,
+    { EXPECTED_VERSION_ID: validUuid },
+  );
+  expect(verifyPartialPct.status).toBe(1);
+  expect(verifyPartialPct.stdout).toContain("::error::");
+
+  const verifyRetrySuccess = runStubbedStep(
+    verifyLiveStep.run!,
+    `count_file="$RUNNER_TEMP/attempts"
+n=$(cat "$count_file" 2>/dev/null || echo 0)
+n=$((n + 1))
+printf '%s' "$n" > "$count_file"
+if (( n == 1 )); then exit 1; fi
+printf '%s' '${JSON.stringify({ deployments: [{ created_on: "2026-12-09T04:11:31Z", versions: [{ version_id: validUuid, percentage: 100 }] }] })}'`,
+    { EXPECTED_VERSION_ID: validUuid },
+  );
+  expect(verifyRetrySuccess.status).toBe(0);
+  expect(verifyRetrySuccess.stdout).toContain(`Verified live deployment 100%: ${validUuid}`);
+}, 20_000);
