@@ -122,7 +122,7 @@ describe("MCP component catalog", () => {
 
   test("ships every current reference entry without changing its HTML", () => {
     const check = Bun.spawnSync([process.execPath, "run", "scripts/sync-catalog.ts", "--check"], { cwd: root });
-    expect(check.exitCode, check.stderr.toString()).toBe(0);
+    expect(check.exitCode, "Generated catalog or reference assets are out of date.\n" + check.stderr.toString()).toBe(0);
     const entries = getCatalogComponents();
     expect(entries.map(({ id }) => id)).toEqual(source.map(({ id }) => id));
     for (const [i, entry] of source.entries()) {

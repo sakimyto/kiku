@@ -72,6 +72,17 @@ try {
   assert.equal(npm(["exec", "--offline", "--", "kiku", "--version"]).trim(), pkg.version);
   assert.equal(cli("--version").trim(), pkg.version);
   cli("init");
+  // Run the lazy asset import from the installed tarball without the source checkout or Bun.
+  const scaffold = JSON.parse(cli("add", "buttons", "aria-tabs", "--out", "reference"));
+  assert.equal(scaffold.format, "html");
+  assert.equal(scaffold.formatSource, "detected");
+  assert.deepEqual(scaffold.assets.map(({ name, status }) => [name, status]), [
+    ["kiku.css", "written"], ["theme.js", "written"], ["patterns.js", "written"],
+  ]);
+  for (const { name, path } of scaffold.assets) {
+    assert.equal(readFileSync(path, "utf8"), readFileSync(join(root, "design-system/starter", name), "utf8"));
+  }
+  rmSync(join(consumer, "reference"), { recursive: true });
   writeFileSync(join(consumer, "index.html"), "<main>Hello Kiku</main>\n");
   cli("check");
   cli("compile", "--backend", "kiku-native", "--audit");

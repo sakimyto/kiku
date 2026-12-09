@@ -52,6 +52,21 @@ kiku does not replace Tailwind, your framework, your business-logic tests or an 
 
 [Adopting kiku alongside Tailwind](migration-from-tailwind.md)
 
+## Copy a verified component
+
+Run these commands from your app root.
+
+```sh
+npx kiku add buttons modal --dry-run
+npx kiku add buttons modal
+```
+
+By default, Kiku reads the root `package.json` to select HTML, React, or Vue. If there is no readable manifest, it falls back to React. Use `--format html|react|vue` to override detection or `--out` to change the default output directory, `src/components/kiku`.
+
+Along with the components, Kiku copies `kiku.css` and `theme.js`. It adds `patterns.js` only for JS-extension components. These assets are never overwritten, even with `--force`. Use `--no-assets` to supply the assets yourself or `--dry-run` to preview the output without writing files.
+
+Follow the `nextSteps` in the command's JSON output. The suggested paths are relative to the app root. Adjust the stylesheet import to be relative to your entry file. Load `kiku.css` before your app's stylesheet because it includes a global reset and declares CSS layers. The optional `theme.js` sets `data-theme` on the root element. `patterns.js` enhances only the elements present when it runs. For React or Vue routes that mount later, choose a Zero-JS component (`npx kiku add --list --layer zero-js`) or load the script after mount.
+
 ## Native extraction and CLI diagnostics
 
 Run `kiku compile src --backend kiku-native --audit --strict` to check which class values the extractor can follow. It reads relative project imports reached from class expressions, including named and default exports. The audit reports each unresolved file and line, plus counts in `unresolvedByReason`.

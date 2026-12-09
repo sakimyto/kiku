@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../src/cli.ts";
@@ -9,10 +10,186 @@ import { handleMcpRequest, KIKU_MCP_RESOURCES, KIKU_MCP_TOOLS } from "../src/mcp
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { parseSourceHint, proposeRuntimeFixFromText } from "../src/propose-fix.ts";
 import { createKikuUi } from "../src/ui.ts";
+import { detectStack } from "../src/project-stack.ts";
+import { referenceAssets, referenceAssetSha256 } from "../src/reference-assets.ts";
+import { generateSetupKit, type SetupStack } from "../site/setup-generator.ts";
 import ts from "typescript";
 
 const ROOT = join(import.meta.dir, "..");
 const FIXTURES = join(ROOT, "fixtures");
+
+function withTempProject(check: (dir: string) => void): void {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "kiku-onboarding-"));
+  try {
+    check(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function onboardingCli(dir: string, ...args: string[]): string {
+  const result = Bun.spawnSync([process.execPath, join(ROOT, "src", "cli.ts"), ...args], { cwd: dir });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  return result.stdout.toString();
+}
+
+describe("CLI onboarding", () => {
+  test("copies the reference assets once, even when components are forced", () => withTempProject(dir => {
+    writeFileSync(join(dir, "package.json"), '{"dependencies":{"vue":"^3"}}');
+    const add = (...args: string[]) => JSON.parse(onboardingCli(dir, "add", "buttons", "--out", "components", ...args));
+    const result = add("--format", "react");
+    expect(Object.keys(result).slice(0, 4)).toEqual(["format", "outDir", "dryRun", "files"]);
+    expect(result).toMatchObject({
+      format: "react", formatSource: "flag", detectedStack: { framework: "vue", format: "vue" },
+    });
+    const out = join(dir, "components");
+    expect(result.assets).toEqual(["kiku.css", "theme.js"].map(name => ({ name, path: join(out, name), status: "written" })));
+    for (const name of ["kiku.css", "theme.js"] as const) {
+      expect(readFileSync(join(out, name), "utf8")).toBe(referenceAssets[name]);
+    }
+    expect(existsSync(join(out, "patterns.js"))).toBe(false);
+    expect(result.nextSteps[0]).toContain('import "./components/kiku.css";');
+    expect(result.nextSteps.at(-1)).toBe("Verify the result: kiku verify http://localhost:5173 --crawl");
+    const css = join(out, "kiku.css");
+    writeFileSync(css, "/* custom styles */");
+    expect(add("--format", "vue").assets.map((asset: { status: string }) => asset.status)).toEqual(["exists", "exists"]);
+    writeFileSync(join(out, "KikuButtons.vue"), "custom component");
+    const forced = add("--format", "vue", "--force");
+    expect(forced.files[0].status).toBe("written");
+    expect(forced.assets.map((asset: { status: string }) => asset.status)).toEqual(["exists", "exists"]);
+    expect(readFileSync(css, "utf8")).toBe("/* custom styles */");
+    expect(readFileSync(join(out, "KikuButtons.vue"), "utf8")).toContain("<template>");
+  }));
+
+  test("ships patterns only for JS extensions and explains when they bind", () => withTempProject(dir => {
+    const { id } = getCatalogComponents({ layer: "js-extension" })[0]!;
+    for (const format of ["html", "react", "vue"]) {
+      const result = JSON.parse(onboardingCli(dir, "add", "buttons", id, "--format", format, "--out", format));
+      const path = join(dir, format, "patterns.js");
+      expect(result.assets.at(-1)).toEqual({ name: "patterns.js", path, status: "written" });
+      expect(readFileSync(path, "utf8")).toBe(referenceAssets["patterns.js"]);
+      if (format === "html") {
+        expect(result.nextSteps[0]).toBe('Add <link rel="stylesheet" href="html/kiku.css"> to <head>');
+        expect(result.nextSteps).toContain("Load html/patterns.js with defer to enable JS-extension behaviour.");
+      } else {
+        expect(result.nextSteps.join("\n")).toContain("it does not re-bind components mounted later");
+      }
+    }
+    for (const [name, contents] of Object.entries(referenceAssets)) {
+      expect(createHash("sha256").update(contents).digest("hex")).toBe(referenceAssetSha256[name as keyof typeof referenceAssets]);
+    }
+  }));
+
+  test("--no-assets writes only components and --dry-run creates nothing", () => withTempProject(dir => {
+    const { id } = getCatalogComponents({ layer: "js-extension" })[0]!;
+    const dryRun = JSON.parse(onboardingCli(dir, "add", "buttons", id, "--out", "components", "--dry-run"));
+    expect(dryRun.files.map((file: { status: string }) => file.status)).toEqual(["dry-run", "dry-run"]);
+    expect(dryRun.assets.map((asset: { status: string }) => asset.status)).toEqual(["dry-run", "dry-run", "dry-run"]);
+    expect(readdirSync(dir)).toEqual([]);
+
+    const noAssets = JSON.parse(onboardingCli(dir, "add", "buttons", "--out", "components", "--no-assets"));
+    expect(noAssets.assets).toEqual([]);
+    expect(readdirSync(join(dir, "components"))).toEqual(["KikuButtons.tsx"]);
+    const noAssetsDryRun = JSON.parse(onboardingCli(dir, "add", "buttons", "--out", "unused", "--no-assets", "--dry-run"));
+    expect(noAssetsDryRun.assets).toEqual([]);
+    expect(existsSync(join(dir, "unused"))).toBe(false);
+  }));
+
+  test.each([
+    ['{"dependencies":{"vue":"^3"}}', "KikuButtons.vue", "detected", "vue"],
+    ['{"dependencies":{"next":"15"}}', "KikuButtons.tsx", "detected", "next"],
+    ["{}", "kiku-buttons.html", "detected", "html"],
+    [null, "KikuButtons.tsx", "default", null],
+    ["{ broken", "KikuButtons.tsx", "default", null],
+  ])("chooses the scaffold format for manifest %s", (manifest, filename, formatSource, framework) => withTempProject(dir => {
+    if (manifest !== null) writeFileSync(join(dir, "package.json"), manifest);
+    const result = JSON.parse(onboardingCli(dir, "add", "buttons"));
+    expect(result.formatSource).toBe(formatSource);
+    expect(result.detectedStack?.framework ?? null).toBe(framework);
+    expect(existsSync(join(dir, "src", "components", "kiku", filename))).toBe(true);
+  }));
+
+  test("detects dependency precedence and package managers without searching parent directories", () => withTempProject(dir => {
+    const manifest = join(dir, "package.json");
+    const stack = (data: unknown) => {
+      writeFileSync(manifest, JSON.stringify(data));
+      return detectStack(dir);
+    };
+    writeFileSync(join(dir, "bun.lockb"), "");
+    expect(stack({})?.packageManager).toBe("bun");
+    writeFileSync(join(dir, "bun.lock"), "");
+    rmSync(join(dir, "bun.lockb"));
+    expect(detectStack(dir)?.packageManager).toBe("bun");
+    writeFileSync(join(dir, "yarn.lock"), "");
+    expect(detectStack(dir)?.packageManager).toBe("yarn");
+    writeFileSync(join(dir, "pnpm-lock.yaml"), "");
+    expect(detectStack(dir)?.packageManager).toBe("pnpm");
+    expect(stack({ packageManager: "npm@11.0.0" })?.packageManager).toBe("npm");
+    expect(stack({ packageManager: "unknown@1" })?.packageManager).toBe("pnpm");
+    expect(stack({ dependencies: { vite: "*" }, devDependencies: { vue: "*" }, peerDependencies: { next: "*" } })).toEqual({
+      framework: "next", format: "react", packageJson: manifest, packageManager: "pnpm", devUrl: "http://localhost:3000",
+    });
+    const child = join(dir, "nested");
+    mkdirSync(child);
+    expect(detectStack(child)).toBeNull();
+    expect(stack(null)).toBeNull();
+    expect(stack({ dependencies: null, devDependencies: ["vue"] })).toMatchObject({ framework: "html", devUrl: null });
+  }));
+
+  test.each([
+    [["nuxt", "vue"], "nuxt", "vue", 3000],
+    [["astro", "@astrojs/react", "@astrojs/vue"], "astro", "react", 4321],
+    [["astro", "@astrojs/vue"], "astro", "vue", 4321],
+    [["astro"], "astro", "html", 4321],
+    [["@sveltejs/kit", "react", "vite"], "svelte", "html", 5173],
+    [["svelte", "vue"], "svelte", "html", 5173],
+    [["vue", "react"], "vue", "vue", 5173],
+    [["react"], "react", "react", 3000],
+    [["preact", "vite"], "react", "react", 5173],
+    [["vite"], "vite", "html", 5173],
+  ] as const)("detects %j dependencies", (names, framework, format, port) => withTempProject(dir => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: Object.fromEntries(names.map(name => [name, "*"])) }));
+    expect(detectStack(dir)).toMatchObject({ framework, format, devUrl: "http://localhost:" + port, packageManager: "npm" });
+  }));
+
+  test.each([
+    ["next", "nextjs"], ["vite", "vite"], ["astro", "astro"], ["vue", "vue-svelte"], ["svelte", "vue-svelte"],
+  ] satisfies [string, SetupStack][])("uses the setup kit port for %s", (dependency, stack) => withTempProject(dir => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { [dependency]: "*" } }));
+    const kit = generateSetupKit({ stack, tool: "codex", lang: "en" });
+    const detected = detectStack(dir);
+    expect(detected?.devUrl).toBeTruthy();
+    expect(kit.summary.match(/port (\d+)/)?.[1]).toBe(new URL(detected!.devUrl!).port);
+  }));
+
+  test("init detects the target project's stack without scaffolding reference assets", () => withTempProject(dir => {
+    const target = join(dir, "app");
+    mkdirSync(target);
+    writeFileSync(join(dir, "package.json"), '{"dependencies":{"next":"*"}}');
+    writeFileSync(join(target, "package.json"), '{"dependencies":{"vue":"*"}}');
+    const result = JSON.parse(onboardingCli(dir, "init", target, "--mcp"));
+    expect(Object.keys(result).slice(0, 4)).toEqual(["status", "contractPath", "createdFiles", "skippedFiles"]);
+    expect(result).toMatchObject({
+      status: "initialized", contractPath: join(target, "kiku.contract.ts"),
+      detectedStack: { framework: "vue", devUrl: "http://localhost:5173" },
+      nextSteps: [
+        "kiku add buttons modal (detected format: vue)", "kiku check src --format pretty",
+        "npx playwright-core install chromium", "kiku verify http://localhost:5173 --crawl",
+        "Restart your MCP client so it loads .mcp.json",
+      ],
+    });
+    expect(readdirSync(target).sort()).toEqual([".mcp.json", "kiku.contract.ts", "package.json"]);
+    const fallback = JSON.parse(onboardingCli(dir, "init", "plain"));
+    expect(fallback.detectedStack).toBeNull();
+    expect(fallback.nextSteps[0]).toBe("kiku add buttons modal (default format: react)");
+    expect(fallback.nextSteps.at(-1)).toBe("kiku verify http://localhost:3000 --crawl");
+    expect(readdirSync(join(dir, "plain"))).toEqual(["kiku.contract.ts"]);
+  }));
+
+  test("help advertises --no-assets", () => withTempProject(dir => {
+    expect(onboardingCli(dir, "--help")).toContain("--no-assets");
+  }));
+});
 
 let server: ReturnType<typeof Bun.serve>;
 let baseUrl = "";
