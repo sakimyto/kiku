@@ -51,11 +51,13 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # deploy-site.yml verifies the site with these system fonts installed. Without them the Japanese routes
+      # render with fallback glyphs and wrap differently, so a layout that passes or fails diverges from deploy.
       - name: Install Playwright Chromium
-        run: bunx playwright-core install chromium
+        run: bunx playwright-core install --with-deps chromium
 
-      - name: Build, hygiene, invariants summary, typecheck, test, and verify benchmarks
-        run: bun run build && python3 scripts/check-agent-docs-hygiene.py && bun run scripts/audit/invariants-summary.ts --check && bun run typecheck && bun test && bun run bench && bun run bench:repair
+      - name: Build, hygiene, invariants summary, catalog sync, typecheck, test, and verify benchmarks
+        run: bun run build && python3 scripts/check-agent-docs-hygiene.py && bun run scripts/audit/invariants-summary.ts --check && bun run scripts/sync-catalog.ts --check && bun run typecheck && bun test && bun run bench && bun run bench:repair
 
       - name: Build and self-verify kiku.sakimyto.com site
         run: bun run site:build
@@ -215,12 +217,18 @@ jobs:
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" ".release/kiku-reference-${RELEASE_TAG}.tar.gz" ".release/kiku-reference-${RELEASE_TAG}.sha256" --clobber
-            gh release edit "$RELEASE_TAG" --draft=false --latest
+            gh release edit "$RELEASE_TAG" \
+              --title "@sakimyto/kiku ${RELEASE_TAG}" \
+              --notes-file CHANGELOG.md \
+              --draft=false \
+              --latest \
+              --verify-tag
           else
             gh release create "$RELEASE_TAG" \
               ".release/kiku-reference-${RELEASE_TAG}.tar.gz" \
               ".release/kiku-reference-${RELEASE_TAG}.sha256" \
               --title "@sakimyto/kiku ${RELEASE_TAG}" \
               --notes-file CHANGELOG.md \
-              --latest
+              --latest \
+              --verify-tag
           fi

@@ -133,6 +133,20 @@ test("action and workflows pin dependencies and limit input and permission scope
   expect(verifyLiveStep.run).toContain("wrangler deployments list --json");
   expect(verifyLiveStep.run).toContain("v.percentage === 100");
   expect(verifyLiveStep.run).not.toMatch(/\$\{\{/);
+
+  const releaseVerifySteps = release.jobs.verify!.steps;
+  const releasePlaywrightStep = releaseVerifySteps.find(step => step.name === "Install Playwright Chromium")!;
+  expect(releasePlaywrightStep.run).toContain("playwright-core install --with-deps chromium");
+  const releaseCheckStep = releaseVerifySteps.find(step => step.run?.includes("invariants-summary.ts --check"))!;
+  expect(releaseCheckStep.run).toContain("bun run scripts/sync-catalog.ts --check");
+  const releaseGhStep = publish.steps.find(step => step.name === "Publish GitHub Release")!;
+  expect(releaseGhStep.run).toContain("gh release edit \"$RELEASE_TAG\"");
+  expect(releaseGhStep.run).toContain("--notes-file CHANGELOG.md");
+  expect(releaseGhStep.run).toContain("--verify-tag");
+  const editBranch = releaseGhStep.run!.split("else")[0]!;
+  expect(editBranch).toContain("--title \"@sakimyto/kiku ${RELEASE_TAG}\"");
+  expect(editBranch).toContain("--notes-file CHANGELOG.md");
+  expect(editBranch).toContain("--verify-tag");
 });
 
 test("deploy-site workflow verifies artifacts, fails closed on missing config, and validates 100% rollout", () => {
