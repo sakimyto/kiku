@@ -176,6 +176,48 @@ test("macOS WebKit recovers an overlay click when only mousedown was delivered",
   }
 }, 20_000);
 
+test("same-document verification survives WebKit-style performance.timeOrigin jitter while still catching same-URL reloads", async () => {
+  const jitterScript = '<script>let __n=0;Object.defineProperty(performance,"timeOrigin",{configurable:true,get(){return 1700000000000+(++__n%2);}});</script>';
+  const jitterModalHtml = inputTriggerBrokenModalMarkup.replace("<head>", `<head>${jitterScript}`);
+  const sameUrlReloadHtml = '<!doctype html><html lang="en"><head><title>Same-URL reload</title><style>button{min-width:120px;min-height:48px;border:1px solid #111;background:#fff;color:#111}button:focus,button:focus-visible{outline:2px solid #005fcc;outline-offset:2px}#dlg{display:none;position:fixed;inset:20px;background:#fff;color:#111;border:1px solid #111}#dlg.open{display:block}</style></head><body><main><button id="reloader" type="button" aria-haspopup="dialog" aria-controls="ghost" onclick="location.reload()">Reload</button><div id="ghost" role="dialog" aria-modal="true" hidden><button type="button">Close</button></div><button id="broken" type="button" aria-haspopup="dialog" aria-controls="dlg" onclick="document.getElementById(\'dlg\').classList.add(\'open\')">Broken</button><div id="dlg" role="dialog" aria-modal="true"><p>Broken modal</p><button type="button">OK</button></div></main></body></html>';
+  let reloadHits = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const pathname = new URL(req.url).pathname;
+      if (pathname === "/reload-first") {
+        reloadHits++;
+        return new Response(sameUrlReloadHtml, { headers: { "Content-Type": "text/html" } });
+      }
+      return new Response(jitterModalHtml, { headers: { "Content-Type": "text/html" } });
+    },
+  });
+  const targetBrowsers: BrowserEngine[] = ["chromium"];
+  if (existsSync(playwright.webkit.executablePath())) targetBrowsers.push("webkit");
+  try {
+    for (const browser of targetBrowsers) {
+      const engine = new KikuOracleEngine({ browser });
+      try {
+        const jitter = await engine.verify({ url: `${server.url.href}jitter-modal`, browser, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+        expect(jitter.partial).toBe(false);
+        expect(jitter.summary.errorCount).toBeGreaterThanOrEqual(2);
+        expect(jitter.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
+
+        const hitsBefore = reloadHits;
+        const reloaded = await engine.verify({ url: `${server.url.href}reload-first`, browser, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+        expect(reloadHits).toBeGreaterThan(hitsBefore + 1);
+        expect(reloaded.partial).toBe(false);
+        expect(reloaded.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
+      } finally {
+        await engine.close();
+      }
+    }
+  } finally {
+    await server.stop(true);
+  }
+}, 45_000);
+
 test("verify and compile --compare-css reject unknown browser names", () => {
   const cli = join(import.meta.dir, "../src/cli.ts");
   for (const args of [

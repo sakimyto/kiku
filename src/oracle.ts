@@ -33,6 +33,8 @@ import {
   type ViolationCode,
 } from "./types.ts";
 
+let nextDocumentId = 0;
+
 interface RawFinding {
   code: ViolationCode;
   severity: "error" | "warn";
@@ -1740,8 +1742,12 @@ export class KikuOracleEngine {
 
       // Phase 1: Widget discovery (with structural representative sampling)
       const discover = (recovery: boolean) => page.evaluate(
-        ({ recovery, selector }) => {
+        ({ recovery, selector, proposedDocumentId }) => {
           if (recovery) window.__kikuBlockWs = true;
+          // Stamp an immutable per-document ID instead of reading performance.timeOrigin:
+          // WebKit recomputes timeOrigin via MonotonicTime::approximate<WallTime>() on every read,
+          // which can flip by ±1ms mid-document and falsely trigger navigation detection.
+          const documentId = (window.__kikuDocumentId ??= proposedDocumentId);
           let widgets = window.__kikuProbe.discoverWidgets();
           const nodes = widgets.map(w => window.__kikuProbe.queryComposed(w.triggerSelector));
           const first = window.__kikuInitialTriggers ??= new WeakSet(nodes.filter((el): el is Element => el !== null));
@@ -1750,9 +1756,9 @@ export class KikuOracleEngine {
             const matched = window.__kikuProbe.queryComposed(selector)?.getAttribute("data-kiku-wid");
             widgets = widgets.filter(w => w.id === matched);
           }
-          return { url: location.href, documentTimeOrigin: performance.timeOrigin, widgets, loading: window.__kikuProbe.readLoadState(recovery || widgets.length > 0) };
+          return { url: location.href, documentId, widgets, loading: window.__kikuProbe.readLoadState(recovery || widgets.length > 0) };
         },
-        { recovery, selector: options.targetSelector }
+        { recovery, selector: options.targetSelector, proposedDocumentId: ++nextDocumentId }
       );
       const initial = await discover(false);
       const widgetUrl = initial.url;
@@ -1761,7 +1767,7 @@ export class KikuOracleEngine {
         const current = new URL(url);
         return current.origin === origin && current.pathname === pathname;
       };
-      let widgetDocumentTimeOrigin = initial.documentTimeOrigin;
+      let widgetDocumentId = initial.documentId;
       let widgets = initial.widgets;
       const nextTimer = Math.min(initial.loading.nextStartupTimerMs ?? Infinity, initial.loading.nextRecurringTimerMs ?? Infinity);
       const startupTimerDue = nextTimer < remaining();
@@ -1851,8 +1857,8 @@ export class KikuOracleEngine {
         try {
           return await page.evaluate(
             ({ origin, pathname, stamp }) => location.origin === origin && location.pathname === pathname &&
-              performance.timeOrigin === stamp && Boolean(window.__kikuProbe),
-            { origin, pathname, stamp: widgetDocumentTimeOrigin }
+              window.__kikuDocumentId === stamp && Boolean(window.__kikuProbe),
+            { origin, pathname, stamp: widgetDocumentId }
           );
         } catch (error) {
           if (error instanceof Error && /navigation|Execution context was destroyed|frame was detached/i.test(error.message)) return false;
@@ -1877,7 +1883,7 @@ export class KikuOracleEngine {
           await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
           restored = await discover(true);
           if (!widgetPath(restored.url)) return false;
-          widgetDocumentTimeOrigin = restored.documentTimeOrigin;
+          widgetDocumentId = restored.documentId;
           visitedNestedWidgetIds.clear();
           for (const rw of restored.widgets) visitedNestedWidgetIds.add(rw.id);
           restoreCostMs = Math.max(restoreCostMs, performance.now() - started);
@@ -1894,7 +1900,7 @@ export class KikuOracleEngine {
       const resolveWidget = async (widget: DiscoveredWidgetDto, pass: Pass) => {
         if (!restored) return { target: widget, complete: true };
         if (pass === "render") restored = await discover(true);
-        while (widgetPath(restored.url) && restored.documentTimeOrigin === widgetDocumentTimeOrigin) {
+        while (widgetPath(restored.url) && restored.documentId === widgetDocumentId) {
           const match = findRestoredWidget(widget, restored.widgets);
           const remainingMs = readyDeadline - performance.now();
           if (pass === "initial" || match?.complete || remainingMs <= 0) return match;
@@ -2561,7 +2567,7 @@ export class KikuOracleEngine {
           const before = await page.evaluate(({ selector, baseline }) => ({
             selected: window.__kikuProbe.getTabSelectionState(selector).selectedSig,
             load: window.__kikuProbe.readLoadState(),
-            document: performance.timeOrigin,
+            document: window.__kikuDocumentId ?? 0,
             loading: baseline && window.__kikuProbe.hasNewLoad(baseline),
           }), { selector, baseline });
           let responded = before.selected !== (await pressTabArrow(page, selector)).selectedSig;
@@ -2974,7 +2980,7 @@ export class KikuOracleEngine {
           // Keep every observed failure unless a real keypress succeeds on its original node.
           // A long-poll cannot spend any of the time reserved for the regular widget pass.
           while (lateTabs.size && performance.now() < startupDeadline() && await onWidgetDocument()) {
-            const now = await page.evaluate(() => ({ document: performance.timeOrigin, load: window.__kikuProbe.readLoadState() }));
+            const now = await page.evaluate(() => ({ document: window.__kikuDocumentId ?? 0, load: window.__kikuProbe.readLoadState() }));
             for (const [check, args] of lateTabs) {
               if (check.document !== now.document) {
                 addFinding(...args);
@@ -3190,7 +3196,7 @@ export class KikuOracleEngine {
               while (unvisited.size && performance.now() < startupDeadline() && await onWidgetDocument()) {
                 const current = await discover(true);
                 restored = current;
-                if (!widgetPath(current.url) || current.documentTimeOrigin !== widgetDocumentTimeOrigin) break;
+                if (!widgetPath(current.url) || current.documentId !== widgetDocumentId) break;
                 const ready = new Set<DiscoveredWidgetDto>();
                 for (const hint of unvisited) {
                   const match = matchLateWidget(hint, current.widgets);
@@ -4062,6 +4068,7 @@ export class KikuOracleEngine {
 declare global {
   interface Window {
     __kikuBlockWs?: boolean;
+    __kikuDocumentId?: number;
     __kikuPendingGets?: Map<string, number>;
     __kikuCompletedTasks: number;
     __kikuInputReserveMs?: number;
