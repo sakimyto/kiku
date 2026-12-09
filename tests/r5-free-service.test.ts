@@ -948,9 +948,16 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await inspector.locator("#catalog-code [data-dynamic-copy]").click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("<template>");
     await inspector.locator("[data-runner=npm]").click();
-    expect(await inspector.locator("#catalog-install[data-runner-pending] pre").textContent()).toBe(kikuCommand("npm", "add buttons --format vue"));
-    expect(await page.locator("#catalog-kit-bar[data-runner-pending] code").textContent()).toBe(kikuCommand("npm", "add buttons --format vue"));
+    expect(await inspector.locator("#catalog-install pre").textContent()).toBe(kikuCommand("npm", "add buttons --format vue"));
+    expect(await inspector.locator("#catalog-install").getAttribute("data-runner-pending")).toBeNull();
+    expect(await page.locator("#catalog-kit-bar code").textContent()).toBe(kikuCommand("npm", "add buttons --format vue"));
+    expect(await page.locator("#catalog-kit-bar").getAttribute("data-runner-pending")).toBeNull();
+    await inspector.locator("[data-runner=pnpm]").click();
+    expect(await inspector.locator("#catalog-install pre").textContent()).toBe(kikuCommand("pnpm", "add buttons --format vue"));
+    expect(await page.locator("#catalog-kit-bar code").textContent()).toBe(kikuCommand("pnpm", "add buttons --format vue"));
     await inspector.locator("[data-runner=github]").click();
+    expect(await inspector.locator("#catalog-install pre").textContent()).toBe(kikuCommand("github", "add buttons --format vue"));
+    await inspector.locator("[data-runner=npm]").click();
     expect(await inspector.locator('a[href*="/studio/#s="]').count()).toBe(1);
     await inspector.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Components" }).click();
     await inspector.waitFor({ state: "hidden" });

@@ -45,10 +45,12 @@ function unmarkedRegistryCommands(html: string) {
   return errors;
 }
 
-test("browser install metadata matches the CLI and unpublished runners are opt-in", () => {
+test("browser install metadata matches the CLI and default runner reflects publication state", () => {
   expect(KIKU_PACKAGE_NAME).toBe(version.KIKU_PACKAGE_NAME);
   expect(KIKU_VERSION).toBe(version.KIKU_VERSION);
-  if (!NPM_PUBLISHED) expect(kikuCommand(defaultRunner, "version")).toBe('node "$KIKU_CLI" version');
+  expect(NPM_PUBLISHED).toBe(true);
+  expect(defaultRunner).toBe("npm");
+  expect(kikuCommand(defaultRunner, "version")).toBe("npx @sakimyto/kiku version");
   expect(unmarkedRegistryCommands('<p><span data-runner-pending>npx @sakimyto/kiku</span> bunx @sakimyto/kiku</p>'))
     .toEqual(["bunx @sakimyto/kiku"]);
 });

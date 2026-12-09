@@ -143,10 +143,16 @@ test("action and workflows pin dependencies and limit input and permission scope
   expect(releaseGhStep.run).toContain("gh release edit \"$RELEASE_TAG\"");
   expect(releaseGhStep.run).toContain("--notes-file CHANGELOG.md");
   expect(releaseGhStep.run).toContain("--verify-tag");
-  const editBranch = releaseGhStep.run!.split("else")[0]!;
+  const [editBranch, createBranch] = releaseGhStep.run!.split("else");
   expect(editBranch).toContain("--title \"@sakimyto/kiku ${RELEASE_TAG}\"");
   expect(editBranch).toContain("--notes-file CHANGELOG.md");
+  expect(editBranch).toContain("--draft=false");
+  expect(editBranch).toContain("--latest");
   expect(editBranch).toContain("--verify-tag");
+  expect(createBranch).toContain("--title \"@sakimyto/kiku ${RELEASE_TAG}\"");
+  expect(createBranch).toContain("--notes-file CHANGELOG.md");
+  expect(createBranch).toContain("--latest");
+  expect(createBranch).toContain("--verify-tag");
 });
 
 test("deploy-site workflow verifies artifacts, fails closed on missing config, and validates 100% rollout", () => {
