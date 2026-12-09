@@ -1,4 +1,7 @@
-import { button, card, tabs } from "../design-system/patterns.ts";
+import { button, card, componentIndex, tabs } from "../design-system/patterns.ts";
+import { caseLinks, componentHash } from "./catalog-links.ts";
+import { esc } from "./html.ts";
+import { routePath, type Locale } from "./routes.ts";
 
 const inputClass = "k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger";
 type Translate = (en: string, ja: string) => string;
@@ -98,16 +101,25 @@ export function studioPage(t: Translate) {
   ] as const;
 }
 
-export function labSections(t: Translate) {
+export function labSections(t: Translate, lang: Locale) {
+  const cases = new Set(Object.values(caseLinks).flat());
+  const related = [...cases].map(id => `<template data-related-case="${id}"><h4>${t("Try the reference components", "対応する部品を試す")}</h4><ul>${componentIndex
+    .filter(entry => caseLinks[entry.id]?.includes(id))
+    .map(entry => `<li><a class="k-nav-link" href="${routePath("reference", lang)}${esc(componentHash(entry.id))}">${esc(entry.name)}</a></li>`).join("")}</ul></template>`).join("");
   return [
     [
       undefined,
-      t("20 UI bugs that appear on interaction", "操作した後に現れる20の UI バグ"),
-      `<div class="tool-workspace stack">
-    ${slot("lab-filters", "tool-row")}${slot("exhibits")}<div class="studio-split"><div class="${card("default")} lab-card lab-stage">
+      t("Browse reproductions", "再現例を探す"),
+      `<div class="tool-workspace catalog-layout">
+    <aside class="catalog-rail stack"><label class="k-native-field">${t("Search for a symptom or code", "症状・診断コードで検索")}<input id="lab-search" type="search" class="${inputClass}" placeholder="${t("Focus, clipping, ARIA…", "フォーカス、はみ出し、ARIA…")}"></label>
+    ${slot("lab-categories", "tool-row")}
+    <nav id="exhibits" class="lab-exhibit-list" aria-label="${t("Reproductions", "再現例")}"></nav>
+    <a class="k-nav-link" href="${routePath("invariants", lang)}">${t("Rules and verification", "検査ルールと検証結果")}</a></aside>
+    <div class="catalog-content stack">${slot("lab-filters", "tool-row")}<p id="lab-empty" role="status" hidden>${t("No cases match. Try another term or switch check types.", "一致する再現例がありません。検索語や検査の種類を変えてください。")}</p>
+    <div id="lab-case" class="stack"><div class="lab-workspace-detail"><div class="${card("default")} lab-card lab-stage">
     ${row(action("broken", t("Broken", "修正前")), action("fixed", t("Fixed", "修正後")), status("metric"))}
     <iframe id="lab-preview-frame" sandbox="allow-scripts" title="${t("Interactive exhibit", "操作できる展示例")}"></iframe></div>
-    <article class="${card("default")} lab-card lab-explanation" aria-labelledby="exhibit-title"><h3 id="exhibit-title"></h3><p id="exhibit-code"></p><p id="why"></p>${slot("diff")}${row(action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー")), `<a id="lab-studio" class="${button("secondary")} btn-link" hidden>${t("Try in Browser", "Webで試す")}</a>`)}</article></div></div>`,
+    <article class="stack lab-explanation" aria-labelledby="exhibit-title"><h3 id="exhibit-title" tabindex="-1"></h3><p id="exhibit-code"></p><p id="why"></p>${slot("diff")}${row(action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー")), `<a id="lab-studio" class="${button("secondary")} btn-link" hidden>${t("Try in Browser", "Webで試す")}</a>`)}</article></div><section id="lab-related" class="catalog-related" hidden></section></div>${related}</div></div>`,
     ],
     [
       "setup",

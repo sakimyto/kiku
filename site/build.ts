@@ -12,7 +12,8 @@ import { tokens } from "../design-system/tokens.ts";
 import { componentIndex, table } from "../design-system/patterns.ts";
 import { verifyReferenceKeyboard } from "./keyboard.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
-import { content, esc, renderBody, renderMarkdown, type Content, type Evidence } from "./content.ts";
+import { content, renderBody, renderMarkdown, type Content, type Evidence } from "./content.ts";
+import { esc } from "./html.ts";
 import { benchmarks, caseData, invariantData } from "./data.ts";
 import { downloadDir, headerPages, indexable, label, LAB, OG_NAMES, ORIGIN, registry, REPO, routePath, type PageId, type Route } from "./routes.ts";
 
@@ -127,7 +128,7 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
     <button type="button" class="k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed" data-theme-toggle data-dark-label="${ja ? "ダーク" : "Dark"}" data-light-label="${ja ? "ライト" : "Light"}" aria-pressed="false">${ja ? "ダーク" : "Dark"}</button>
   </div>
 </div></header>
-<main id="main" class="shell site-main stack stack-roomy${route.page === "studio" ? " site-main--studio" : ""}">${renderBody(value)}</main>
+<main id="main" tabindex="-1" class="shell site-main stack stack-roomy${route.page === "studio" ? " site-main--studio" : ""}${route.page === "reference" || route.page === "lab" ? " site-main--catalog" : ""}">${renderBody(value)}</main>
 <footer class="site-footer"><div class="shell footer-bar">
   <div class="footer-brand">
     <strong class="brand">${brandMark()}<span>kiku / 規矩</span></strong>

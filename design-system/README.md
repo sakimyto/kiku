@@ -11,6 +11,8 @@ The custom select and combobox keep the active option visible by scrolling their
 
 ## Use the catalog
 
+On the site, browse Components by purpose or combine keyword search with the implementation filter. Open a component for its live preview, code formats, and related examples. The address fragment (`#component-modal`, for example) links directly to that component. Bug Lab cases use `#bug=...` fragments and link back to the relevant reference components. The site keeps these relationships in [`site/catalog-links.ts`](../site/catalog-links.ts), without duplicating the portable snippets.
+
 Import `catalog` or `componentIndex` from `patterns.ts`. Each entry supplies a stable `id`, `name`, `layer`, `category`, `ariaPattern`, English and Japanese descriptions, and a runnable HTML `snippet`. Use `catalog("zero-js")` or `catalog("js-extension")` to filter by layer. `gallery()` renders the full starter. `showcase(ja)` remains the concise 11-role specimen for existing site consumers.
 
 The snippets have fixed example IDs and form control names. When repeating a specimen on a page, use a unique prefix for each instance. Change the IDs, ID references, and radio or accordion group names together. Pass trusted HTML to builders that accept markup, such as `dialog`, `disclosure`, and `tabs`.
