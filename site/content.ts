@@ -3,6 +3,8 @@ import { KIKU_VERSION } from "../src/index.ts";
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
 import { accordion, badge, button, catalog, code, componentIndex, copyButton, dialog, disclosure, popover, showcase, table, tabs } from "../design-system/patterns.ts";
+import { BUG_MUSEUM } from "./bug-museum-data.ts";
+import { caseLinks, componentGroups, componentHash, exhibitHash, useCaseLinks } from "./catalog-links.ts";
 import { studioPage, labSections } from "./service-pages.ts";
 import { benchmarks, caseData, invariantData } from "./data.ts";
 import { downloadDir, indexable, ORIGIN, REPO, routePath, type Locale, type PageId } from "./routes.ts";
@@ -57,10 +59,10 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       return { ...summary(title, description, eyebrow), lead: custom(html, markdown) };
     }
     case "lab": return summary(
-      t("20 UI Bugs", "20のバグ例"),
-      t("Compare broken UI states against their fixes, then set up your project.", "崩れた画面と修正結果を見比べて、自分のプロジェクトにも検査を導入できます。"),
-      t("kiku / 規矩 · Interactive Defect Specimens · 20 Cases", "kiku / 規矩 · 対話型 UI 不具合標本 · 全 20 例"),
-      ...labSections(t).map(([id, title, html]) => ({ id, title, blocks: [custom(html, "")] })));
+      t("Bug Lab", "UIバグ図鑑"),
+      t(`Try ${BUG_MUSEUM.length} reproductions, compare the fixes, and see how Kiku checks your own project.`, `${BUG_MUSEUM.length}件の再現例を操作し、修正前後を比べる。自分のプロジェクトに使える検査方法も確認できます。`),
+      t("kiku / 規矩 · UI correctness", "kiku / 規矩 · UI のふるまいを検査"),
+      ...labSections(t, lang).map(([id, title, html]) => ({ id, title, blocks: [custom(html, id ? "" : BUG_MUSEUM.map(exhibit => `- [${exhibit.title[lang]}](${ORIGIN}${routePath("lab", lang)}${exhibitHash(exhibit.id)}) · ${exhibit.code}`).join("\n"))] })));
     case "home": {
       const studio = routePath("studio", lang);
       const lab = routePath("lab", lang);
@@ -93,7 +95,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           <p class="lede hero-lede">${esc(lede)}</p>
           <div class="hero-actions">
             <a class="${button("primary")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す（無料）")}</a>
-            <a class="${button("secondary")} btn-link" href="${lab}">${t("See 20 UI Bugs", "20のバグ例を見る")}</a>
+            <a class="${button("secondary")} btn-link" href="${lab}">${t("Explore Bug Lab", "UIバグ図鑑を見る")}</a>
           </div>
         </div>
         <aside class="masthead-aside" aria-label="${t("Verification baseline", "検証スペック")}">
@@ -198,15 +200,14 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         `Tailwind 不使用の MIT デザインシステム。全 ${componentIndex.length} コンポーネント（Zero-JS ${zeroJs.length} 種＋オプトイン JS 拡張 ${jsExt.length} 種）と明暗 ${contrast.length} 通りのコントラストを検証済みです。`,
       );
       const eyebrow = t(`kiku / 規矩 · MIT Design System · ${componentIndex.length} Verified Components`, `kiku / 規矩 · MIT デザインシステム · 全 ${componentIndex.length} コンポーネント`);
-      const studioPalette = `${routePath("studio", lang)}#tab=palette`;
       const heroHtml = `<header class="page-masthead">
         <p class="eyebrow">${esc(eyebrow)}</p>
-        <h1>${esc(t(`Kiku Reference · ${componentIndex.length} Components`, `Kiku Reference · 全 ${componentIndex.length} 部品`))}</h1>
-        <p class="lede hero-lede">${esc(description)}</p>
-        <div class="hero-actions">
-          <a class="${button("primary")} btn-link" href="/${downloadDir}/patterns.html">${t(`Open ${componentIndex.length}-Component Playground`, `全 ${componentIndex.length} 種のフルデモを開く`)}</a>
-          <a class="${button("secondary")} btn-link" href="/data/components.json">${t("AI JSON Catalog", "AI 向け JSON カタログ")}</a>
-          <a class="${button("ghost")} btn-link" href="${studioPalette}">${t("AA Palette Lab", "AA 配色ラボ")}</a>
+        <h1>${esc(t("Components", "コンポーネント"))}</h1>
+        <p class="lede hero-lede">${t("Find a pattern, try it in the browser, and see the UI states Kiku can check.", "用途に合う部品を探し、その場で試す。Kikuが見つけられる不具合も確認できます。")}</p>
+        <div class="hero-actions catalog-utilities">
+          <a class="k-nav-link" href="/${downloadDir}/patterns.html">${t("Standalone demos", "単体デモ集")}</a>
+          <a class="k-nav-link" href="/data/components.json">${t("Catalog JSON", "カタログの JSON")}</a>
+          <a class="k-nav-link" href="${routePath("lab", lang)}">${t("Bug Lab", "UIバグ図鑑")}</a>
         </div>
       </header>`;
       const kpis = [
@@ -217,35 +218,56 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       ] as const;
       const kpiHtml = `<section class="kpi-strip" aria-label="${t("Design system summary", "デザインシステム概要")}">${kpis.map(([k, v, d]) =>
         `<article class="kpi-tile"><span class="mono-meta">${esc(k)}</span><strong class="metric-value">${esc(v)}</strong><span class="muted">${esc(d)}</span></article>`).join("")}</section>`;
-      const categoryLabels: Record<string, readonly [string, string]> = {
-        controls: ["Controls", "操作コントロール"],
-        navigation: ["Navigation", "ナビゲーション"],
-        surfaces: ["Surfaces", "サーフェス・カード"],
-        overlays: ["Overlays", "オーバーレイ"],
-        data: ["Data", "データ表示"],
-        feedback: ["Feedback", "フィードバック"],
+      const groups = Object.entries(componentGroups).map(([key, names]) => ({
+        key, label: names[lang], entries: componentIndex.filter((entry) => entry.category === key),
+      }));
+      const entries = new Map(componentIndex.map((entry) => [entry.id, entry]));
+      const exhibits = new Map(BUG_MUSEUM.map((exhibit) => [exhibit.id, exhibit]));
+      const notes = (id: string) => {
+        const cases = (caseLinks[id] ?? []).map((key) => {
+          const exhibit = exhibits.get(key);
+          if (!exhibit) throw new Error("Unknown Lab exhibit: " + key);
+          return `<li><a class="k-nav-link" href="${routePath("lab", lang)}${exhibitHash(exhibit.id)}">${esc(exhibit.title[lang])}</a></li>`;
+        });
+        const uses = (useCaseLinks[id] ?? []).map((key) => {
+          const entry = entries.get(key);
+          if (!entry) throw new Error("Unknown catalog component: " + key);
+          return `<li><a class="k-nav-link" data-catalog-nav href="${componentHash(entry.id)}">${esc(entry.name)}</a></li>`;
+        });
+        return cases.length || uses.length ? `<template data-component-notes="${esc(id)}">
+          ${uses.length ? `<section class="catalog-related"><h4>${t("Related patterns", "関連する実装パターン")}</h4><ul>${uses.join("")}</ul></section>` : ""}
+          ${cases.length ? `<section class="catalog-related"><h4>${t("Related defects", "関連するバグの再現例")}</h4><ul>${cases.join("")}</ul></section>` : ""}
+        </template>` : "";
       };
-      const categories = [...new Set(componentIndex.map((c) => c.category))];
-      const explorerRows = componentIndex.map((c) => {
-        const desc = ja ? c.descriptionJa : c.descriptionEn;
-        const layerBadge = c.layer === "zero-js" ? badge("Zero-JS", "success") : badge("JS", "info");
-        return `<tr data-status="${esc(c.category)}" data-layer="${esc(c.layer)}"><th scope="row">${esc(c.name)}</th><td data-search-exclude>${layerBadge}</td><td>${esc(c.category)}</td><td>${esc(c.ariaPattern)}</td><td>${esc(desc)}</td><td data-search-exclude><span class="catalog-row-actions"><button type="button" class="${button("secondary", "sm")} catalog-inspect-btn" data-inspect-id="${esc(c.id)}" aria-label="${esc(c.name)} — ${t("Inspect code & live preview", "コードと実物プレビューを見る")}">${t("Code", "コード")}</button><a class="k-nav-link" href="/${downloadDir}/patterns.html#example-${esc(c.id)}" aria-label="${esc(c.name)} — ${t("Live demo", "実物デモ")}">${t("Live ↗", "実物 ↗")}</a></span></td></tr>`;
-      }).join("");
-      const explorerHtml = `<div class="stack catalog-explorer" data-table-filter data-unit-singular="${t("component", "件")}" data-unit-plural="${t("components", "件")}">
-        <div class="catalog-filter-bar">
-          <label class="k-native-field">${t(`Search ${componentIndex.length} components`, `${componentIndex.length} 部品を検索`)}<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="search" placeholder="${t("dialog, table, stepper, pricing…", "dialog, table, stepper, pricing…")}"></label>
-          <label class="k-native-field">${t("Layer", "レイヤー")}<select class="k-input k-native-select focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" data-layer-filter><option value="">${t(`All layers (${componentIndex.length})`, `すべて (${componentIndex.length})`)}</option><option value="zero-js">${t(`Zero-JS (${zeroJs.length})`, `Zero-JS (${zeroJs.length})`)}</option><option value="js-extension">${t(`JS Extension (${jsExt.length})`, `JS 拡張 (${jsExt.length})`)}</option></select></label>
-          <label class="k-native-field">${t("Category", "分類")}<select class="k-input k-native-select focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger"><option value="">${t("All categories", "すべての分類")}</option>${categories.map((cat) => `<option value="${esc(cat)}">${esc(ja ? (categoryLabels[cat]?.[1] ?? cat) : (categoryLabels[cat]?.[0] ?? cat))}</option>`).join("")}</select></label>
+      const entryRow = (c: (typeof componentIndex)[number]) => `<li class="catalog-row" id="${componentHash(c.id).slice(1)}" data-component="${esc(c.id)}" data-layer="${c.layer}">
+        <div class="catalog-row-copy">
+          <a data-catalog-nav data-inspect-id="${esc(c.id)}" class="k-nav-link" href="${componentHash(c.id)}">${esc(c.name)}</a>
+          <p class="muted">${esc(ja ? c.descriptionJa : c.descriptionEn)}</p>
         </div>
-        <p role="status">${componentIndex.length} ${t("components", "件")}</p>
-        <div class="k-table" tabindex="0" role="region" aria-label="${t(`All ${componentIndex.length} verified components`, `全 ${componentIndex.length} 検証済みコンポーネント`)}"><table><caption>${t(`All ${componentIndex.length} verified components`, `全 ${componentIndex.length} 検証済みコンポーネント`)}</caption><thead><tr><th scope="col">${t("Component", "コンポーネント")}</th><th scope="col">${t("Layer", "層")}</th><th scope="col">${t("Category", "分類")}</th><th scope="col">${t("WAI-ARIA / Platform", "標準仕様")}</th><th scope="col">${t("What it does", "概要")}</th><th scope="col">${t("Demo", "実物")}</th></tr></thead><tbody>${explorerRows}<tr data-empty-row hidden><td colspan="6">${t("No components match your filter.", "条件に一致するコンポーネントがありません。")}</td></tr></tbody></table></div>
+        <div class="catalog-row-actions"><span class="mono-meta">${c.layer === "zero-js" ? "Zero-JS" : t("JS extension", "JS 拡張")}</span><a class="k-nav-link catalog-starter-demo" href="/${downloadDir}/patterns.html#example-${esc(c.id)}" aria-label="${esc(c.name)} — ${t("Starter demo", "スターターデモ")}">${t("Starter", "スターター")}</a></div>
+        ${notes(c.id)}
+      </li>`;
+      const explorerHtml = `<div id="component-catalog" class="catalog-explorer catalog-layout">
+        <aside class="catalog-rail">
+          <nav aria-label="${t("Component categories", "コンポーネントの分類")}" class="catalog-rail-nav">
+            <a class="k-nav-link" data-catalog-nav data-group-link="" href="#component-catalog" aria-current="true">${t("All components", "すべての部品")} <span>${componentIndex.length}</span></a>
+            ${groups.map(({ key, label, entries }) => `<a class="k-nav-link" data-catalog-nav data-group-link="${key}" href="#category-${key}">${esc(label)} <span>${entries.length}</span></a>`).join("")}
+          </nav>
+        </aside>
+        <div class="catalog-content stack">
+          <div class="catalog-filter-bar" data-catalog-controls hidden>
+            <label class="k-native-field">${t("Search", "検索")}<input class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" type="search" placeholder="${t("Dialog, table, stepper…", "Dialog、テーブル、入力…")}"></label>
+            <label class="k-native-field">${t("Layer", "実装方式")}<select class="k-input k-native-select focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" data-layer-filter><option value="">${t("All layers", "すべて")}</option><option value="zero-js">Zero-JS (${zeroJs.length})</option><option value="js-extension">${t("JS extension", "JS 拡張")} (${jsExt.length})</option></select></label>
+          </div>
+          <div class="stack" data-catalog-index>
+            <p class="mono-meta" role="status">${componentIndex.length} ${t("components", "件")}</p>
+            <p class="muted" data-catalog-empty hidden>${t("No components match. Try a shorter search or another category.", "一致する部品がありません。検索語を短くするか、分類を切り替えてください。")}</p>
+            ${groups.map(({ key, label, entries }) => `<section class="catalog-group" data-catalog-group="${key}" id="category-${key}"><h3>${esc(label)}</h3><ul>${entries.map(entryRow).join("")}</ul></section>`).join("")}
+          </div>
+          <article id="catalog-inspector" class="catalog-inspector stack" aria-labelledby="catalog-inspector-title" hidden></article>
+        </div>
       </div>`;
-      const zeroJsTable = grid(t(`Layer 0 · Zero-JS Native HTML/CSS (${zeroJs.length})`, `Layer 0 · Zero-JS 標準 HTML/CSS（${zeroJs.length} 種）`),
-        [t("Component", "コンポーネント"), t("Category", "分類"), t("WAI-ARIA / Platform", "標準仕様"), t("What it does", "概要")],
-        zeroJs.map((c) => [c.name, c.category, c.ariaPattern, ja ? c.descriptionJa : c.descriptionEn]));
-      const jsExtTable = grid(t(`Layer 1 · Opt-in Zero-Dep JS Extensions (${jsExt.length})`, `Layer 1 · オプトイン 0 依存 JS 拡張（${jsExt.length} 種）`),
-        [t("Component", "コンポーネント"), t("Category", "分類"), t("WAI-ARIA / Pattern", "パターン"), t("What it does", "概要")],
-        jsExt.map((c) => [c.name, c.category, c.ariaPattern, ja ? c.descriptionJa : c.descriptionEn]));
+      const componentMarkdown = groups.map(({ label, entries }) => `### ${label}\n\n${entries.map((c) => `- [${c.name}](${ORIGIN}${routePath("reference", lang)}${componentHash(c.id)}) · ${ja ? c.descriptionJa : c.descriptionEn}`).join("\n")}`).join("\n\n");
       const contrastTable = grid(t("Contrast summary by role", "ロール別コントラスト集計"), ["Role", "Checks", "Min required", "Lowest ratio", "Status"],
         [...new Set(contrast.map((r) => r.role))].map((role) => {
           const items = contrast.filter((r) => r.role === role);
@@ -271,18 +293,13 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       </div>`;
       return {
         title, description, eyebrow, heroHtml,
-        lead: custom(kpiHtml, kpis.map(([k, v, d]) => `- **${v}** · ${k} · ${d}`).join("\n")),
+        lead: custom("", kpis.map(([k, v, d]) => `- **${v}** · ${k} · ${d}`).join("\n")),
         sections: [
-          s(t("Try live components right here", "この場で触れるライブ実物デモ"),
-            custom(`<div id="patterns" class="showcase-frame">${showcase(ja)}</div>`, t("Patterns demonstrate button, nav-link, badge, card, callout, input, table, code-block, tabs, dialog and disclosure.", "button、nav-link、badge、card、callout、input、table、code-block、tabs、dialog、disclosure を操作できます。")),
-            p(t("Tabs support Left, Right, Home and End with roving focus. A native dialog loops Tab and Shift+Tab, closes with Escape and returns focus to its opener.", "タブは左右キー・Home・End で移動できます。モーダルは Tab / Shift+Tab を内部に留め、Escape で閉じると元のボタンへフォーカスが戻ります。"))),
-          s(t(`Interactive component explorer (${componentIndex.length})`, `全 ${componentIndex.length} コンポーネント検索・一覧`),
-            p(t(`Search by keyword or filter by Layer (${zeroJs.length} Zero-JS + ${jsExt.length} opt-in JS) and category. Every row links straight to its live interactive specimen.`, `キーワード検索やレイヤー（Zero-JS ${zeroJs.length} 種・JS 拡張 ${jsExt.length} 種）・分類で即座に絞り込み、各部品の実物デモへ直接飛べます。`)),
-            custom(`<div class="catalog-tabs">${tabs("ref-catalog", t("Component layers", "コンポーネント層"), [
-              [t(`Search all (${componentIndex.length})`, `全 ${componentIndex.length} 部品を検索`), explorerHtml],
-              [t(`Layer 0 · Zero-JS (${zeroJs.length})`, `Layer 0 · Zero-JS (${zeroJs.length})`), zeroJsTable.html],
-              [t(`Layer 1 · Opt-in JS (${jsExt.length})`, `Layer 1 · 拡張 JS (${jsExt.length})`), jsExtTable.html],
-            ])}</div>`, `${zeroJsTable.md}\n\n${jsExtTable.md}`)),
+          s(t("Browse components", "コンポーネントを探す"),
+            custom(explorerHtml, componentMarkdown)),
+          s(t("Try the core patterns", "基本のパターンを試す"),
+            custom(kpiHtml, ""),
+            custom(`<div id="patterns" class="showcase-frame">${showcase(ja)}</div>`, t("Try the core patterns in the starter.", "スターターで基本のパターンを試せます。"))),
           s(t("Fluid type specimen", "画面幅になじむ文字サイズ見本"),
             custom(typeCards, Object.keys(tokens.typography).join(", "))),
           s(t(`WCAG contrast (${contrast.length} PASS) & design tokens`, `WCAG コントラスト（${contrast.length} 件合格）＆ 全トークン`),
@@ -730,7 +747,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す")}</a>
-          <a class="${button("secondary")} btn-link" href="${lab}">${t("See 20 UI Bugs", "20のバグ例を見る")}</a>
+          <a class="${button("secondary")} btn-link" href="${lab}">${t("Explore Bug Lab", "UIバグ図鑑を見る")}</a>
         </div>
       </header>`;
       const accordionHtml = `<div class="faq-wrap">${accordion("kiku-faq", title, faq, true).replace("<details ", "<details open ")}</div>`;

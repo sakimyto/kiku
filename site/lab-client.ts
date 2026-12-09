@@ -1,50 +1,65 @@
 import { card } from "../design-system/patterns.ts";
 import { BUG_MUSEUM, studioSpecimenFor } from "./bug-museum-data.ts";
+import { exhibitHash } from "./catalog-links.ts";
 import { routePath } from "./routes.ts";
 import { encodeShareState } from "./studio-engine.ts";
 import { generateSetupKit, type SetupStack, type SetupTool } from "./setup-generator.ts";
 import { bindCopy, byId, choices, codeBlock, el, fileActions, lang, t } from "./service-ui.ts";
 
 document.addEventListener("DOMContentLoaded", () => {
-  let exhibit = BUG_MUSEUM[0]!;
+  const exhibitAtLocation = () => BUG_MUSEUM.find(item => exhibitHash(item.id) === location.hash);
+  let exhibit = exhibitAtLocation() ?? BUG_MUSEUM[0]!;
   let fixed = false;
   let activeCategory = "all";
   const explored = new Set<string>([exhibit.id]);
   const studio = byId<HTMLAnchorElement>("lab-studio");
   const filterBar = byId("lab-filters");
+  const search = byId<HTMLInputElement>("lab-search");
+  const root = byId("exhibits");
+  const empty = byId("lab-empty");
+  const viewer = byId("lab-case");
+  const related = byId("lab-related");
 
   function filteredExhibits() {
-    return activeCategory === "all"
-      ? BUG_MUSEUM
-      : BUG_MUSEUM.filter((e) => e.category === activeCategory);
+    const words = search.value.trim().normalize("NFKC").toLowerCase().split(/\s+/);
+    return BUG_MUSEUM.filter(item => {
+      const text = [item.title[lang], item.shortLabel[lang], item.code, item.whyMissed[lang]].join(" ").normalize("NFKC").toLowerCase();
+      return (activeCategory === "all" || item.category === activeCategory) && words.every(word => text.includes(word));
+    });
+  }
+
+  function selectExhibit(item: typeof exhibit) {
+    exhibit = item;
+    fixed = false;
+    if (location.hash !== exhibitHash(item.id)) history.pushState(null, "", exhibitHash(item.id));
+    renderExhibitButtons();
+    display();
   }
 
   function renderExhibitButtons() {
     const list = filteredExhibits();
+    empty.hidden = list.length !== 0;
+    viewer.hidden = list.length === 0;
+    prevBtn.disabled = nextBtn.disabled = list.length < 2;
     if (!list.some((e) => e.id === exhibit.id)) {
       exhibit = list[0] ?? BUG_MUSEUM[0]!;
       fixed = false;
     }
-    const root = byId("exhibits");
-    root.className = "tool-row";
     root.replaceChildren();
     for (const item of list) {
       const btn = el(
         "button",
         item.shortLabel[lang],
-        "k-button k-button--variant-secondary k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed",
+        "k-button k-button--variant-ghost k-button--size-md hover:underline focus-visible:outline-2 disabled:border-dashed",
       );
       btn.type = "button";
       btn.dataset.key = item.id;
       btn.setAttribute("aria-pressed", String(item.id === exhibit.id));
       btn.onclick = () => {
-        exhibit = item;
-        fixed = false;
-        explored.add(item.id);
-        for (const child of Array.from(root.children)) {
-          child.setAttribute("aria-pressed", String((child as HTMLElement).dataset.key === item.id));
-        }
-        display();
+        selectExhibit(item);
+        const title = byId("exhibit-title");
+        viewer.scrollIntoView({ block: "start" });
+        title.focus({ preventScroll: true });
       };
       root.append(btn);
     }
@@ -55,22 +70,15 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!list.length) return;
     const idx = list.findIndex((e) => e.id === exhibit.id);
     const nextIdx = (idx + delta + list.length) % list.length;
-    exhibit = list[nextIdx]!;
-    fixed = false;
-    explored.add(exhibit.id);
-    renderExhibitButtons();
-    display();
+    selectExhibit(list[nextIdx]!);
   }
 
   const exploredBadge = el("span", "", "k-badge k-badge--tone-info");
   const categories = ["all", ...new Set(BUG_MUSEUM.map((e) => e.category))];
   const catLabels: Record<string, readonly [string, string]> = {
-    all: [`All (${BUG_MUSEUM.length})`, `すべて (${BUG_MUSEUM.length})`],
+    all: ["All", "すべて"],
     static: ["Static", "静的検査"],
     runtime: ["Runtime", "実行時"],
-    a11y: ["A11y", "アクセシビリティ"],
-    layout: ["Layout", "レイアウト"],
-    aria: ["WAI-ARIA", "WAI-ARIA"],
   };
   const catButtons = new Map<string, HTMLButtonElement>();
   for (const cat of categories) {
@@ -95,7 +103,7 @@ document.addEventListener("DOMContentLoaded", () => {
       display();
     };
     catButtons.set(cat, btn);
-    filterBar.append(btn);
+    byId("lab-categories").append(btn);
   }
   const prevBtn = el(
     "button",
@@ -116,6 +124,7 @@ document.addEventListener("DOMContentLoaded", () => {
   filterBar.append(prevBtn, nextBtn, exploredBadge);
 
   function display() {
+    if (viewer.hidden) return;
     explored.add(exhibit.id);
     exploredBadge.textContent = t(
       `${explored.size} / ${BUG_MUSEUM.length} explored`,
@@ -123,7 +132,7 @@ document.addEventListener("DOMContentLoaded", () => {
     );
     byId("exhibit-title").textContent = exhibit.title[lang];
     byId("exhibit-code").textContent = exhibit.category + " · " + exhibit.code;
-    byId("exhibit-code").className = "k-badge";
+    byId("exhibit-code").className = "mono-meta";
     byId("why").textContent = exhibit.whyMissed[lang];
     byId("broken").setAttribute("aria-pressed", String(!fixed));
     byId("fixed").setAttribute("aria-pressed", String(fixed));
@@ -142,7 +151,26 @@ document.addEventListener("DOMContentLoaded", () => {
       el("h3", t("Before / After", "変更差分")),
       codeBlock("− " + exhibit.diffBefore + "\n+ " + exhibit.diffAfter),
     );
+    const notes = document.querySelector<HTMLTemplateElement>(`template[data-related-case="${exhibit.id}"]`);
+    related.replaceChildren();
+    if (notes) related.append(notes.content.cloneNode(true));
+    related.hidden = !notes;
   }
+  search.addEventListener("input", () => {
+    renderExhibitButtons();
+    display();
+  });
+  window.addEventListener("hashchange", () => {
+    exhibit = exhibitAtLocation() ?? BUG_MUSEUM[0]!;
+    if (exhibitAtLocation()) {
+      search.value = "";
+      activeCategory = "all";
+      for (const [key, btn] of catButtons) btn.setAttribute("aria-pressed", String(key === "all"));
+    }
+    fixed = false;
+    renderExhibitButtons();
+    display();
+  });
   renderExhibitButtons();
   byId("broken").onclick = () => {
     fixed = false;

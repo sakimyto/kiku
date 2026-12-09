@@ -6,7 +6,7 @@ export type Locale = typeof locales[number];
 export const pages = {
   home: { suffix: "", label: ["Home", "ホーム"], image: null },
   studio: { suffix: "studio/", label: ["Try Live", "Webで試す"], image: "studio" },
-  lab: { suffix: "lab/", label: ["20 UI Bugs", "20のバグ例"], image: "lab" },
+  lab: { suffix: "lab/", label: ["Bug Lab", "UIバグ図鑑"], image: "lab" },
   reference: { suffix: "design-system/", label: ["Components", "部品一覧"], image: "design-system" },
   docs: { suffix: "docs/", label: ["Docs", "使い方"], image: null },
   case: { suffix: "case/sakimyto-com/", label: ["Case study", "導入事例"], image: "case-sakimyto-com" },

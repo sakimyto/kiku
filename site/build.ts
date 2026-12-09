@@ -127,7 +127,7 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
     <button type="button" class="k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed" data-theme-toggle data-dark-label="${ja ? "ダーク" : "Dark"}" data-light-label="${ja ? "ライト" : "Light"}" aria-pressed="false">${ja ? "ダーク" : "Dark"}</button>
   </div>
 </div></header>
-<main id="main" class="shell site-main stack stack-roomy${route.page === "studio" ? " site-main--studio" : ""}">${renderBody(value)}</main>
+<main id="main" class="shell site-main stack stack-roomy${route.page === "studio" ? " site-main--studio" : ""}${route.page === "reference" || route.page === "lab" ? " site-main--catalog" : ""}">${renderBody(value)}</main>
 <footer class="site-footer"><div class="shell footer-bar">
   <div class="footer-brand">
     <strong class="brand">${brandMark()}<span>kiku / 規矩</span></strong>

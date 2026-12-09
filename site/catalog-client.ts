@@ -1,3 +1,4 @@
+import { componentGroups, componentHash } from "./catalog-links.ts";
 import type { ComponentEntry } from "../design-system/patterns.ts";
 import { formatComponentCode, type ComponentCodeFormat } from "../src/catalog-format.ts";
 import { encodeShareState } from "./studio-engine.ts";
@@ -8,16 +9,6 @@ interface ComponentsPayload {
   zeroJs: number;
   jsExtension: number;
   components: ComponentEntry[];
-}
-
-function extractClasses(html: string): string[] {
-  const seen = new Set<string>();
-  for (const match of html.matchAll(/\bclass="([^"]+)"/g)) {
-    for (const token of match[1]!.split(/\s+/)) {
-      if (token) seen.add(token);
-    }
-  }
-  return [...seen];
 }
 
 function specimenDoc(entry: ComponentEntry, theme: "light" | "dark", origin: string) {
@@ -31,22 +22,35 @@ function specimenDoc(entry: ComponentEntry, theme: "light" | "dark", origin: str
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  const explorer = document.querySelector(".catalog-explorer");
-  if (!explorer) return;
+  const root = document.querySelector<HTMLElement>(".catalog-explorer");
+  if (!root) return;
+  const explorer = root;
 
   let cachePromise: Promise<Map<string, ComponentEntry>> | null = null;
-  let dialog: HTMLDialogElement | null = null;
-  let opener: HTMLElement | null = null;
   let openSeq = 0;
   let previewTheme: "light" | "dark" =
     document.documentElement.dataset.theme === "dark" ? "dark" : "light";
   let previewMobile = false;
   let codeFormat: ComponentCodeFormat = "html";
-  let activeEntry: ComponentEntry | null = null;
+  const index = explorer.querySelector<HTMLElement>("[data-catalog-index]")!;
+  const inspector = explorer.querySelector<HTMLElement>("#catalog-inspector")!;
+  const controls = explorer.querySelector<HTMLElement>("[data-catalog-controls]")!;
+  const search = controls.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const layer = controls.querySelector<HTMLSelectElement>("[data-layer-filter]")!;
+  const groups = [...index.querySelectorAll<HTMLElement>("[data-catalog-group]")];
+  const rows = [...index.querySelectorAll<HTMLElement>("[data-component]")];
+  const rowsByHash = new Map(rows.map(row => [componentHash(row.dataset.component!), row]));
+  const searchText = new Map(rows.map(row => [
+    row, row.querySelector(".catalog-row-copy")!.textContent!.normalize("NFKC").toLowerCase(),
+  ]));
+  const categoryLinks = [...explorer.querySelectorAll<HTMLAnchorElement>("[data-group-link]")];
+  const status = index.querySelector<HTMLElement>('[role="status"]')!;
+  const empty = index.querySelector<HTMLElement>("[data-catalog-empty]")!;
+  controls.hidden = false;
   const kitIds = new Set<string>();
   const kitRowButtons = new Map<string, HTMLButtonElement>();
 
-  // Progressive Kit Builder bar right above the catalog table (hidden when empty)
+  // Keep the selected kit available in both views.
   const kitBar = el("div", "", "catalog-kit-bar");
   kitBar.id = "catalog-kit-bar";
   kitBar.setAttribute("role", "region");
@@ -88,10 +92,7 @@ document.addEventListener("DOMContentLoaded", () => {
   kitClearBtn.id = "catalog-kit-clear";
   kitBar.append(kitCount, kitFormatSelect, kitCmd, kitCopyBtn, kitClearBtn);
 
-  const tableWrap = explorer.querySelector(".k-table");
-  if (tableWrap?.parentElement) {
-    tableWrap.parentElement.insertBefore(kitBar, tableWrap);
-  }
+  index.before(kitBar);
 
   function syncKitUi() {
     const count = kitIds.size;
@@ -124,7 +125,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   for (const inspectBtn of explorer.querySelectorAll<HTMLElement>("[data-inspect-id]")) {
     const id = inspectBtn.dataset.inspectId;
-    if (!id || !inspectBtn.parentElement) continue;
+    const actions = inspectBtn.closest("[data-component]")?.querySelector(".catalog-row-actions");
+    if (!id || !actions) continue;
     const addBtn = el(
       "button",
       t("+ Kit", "+ キット"),
@@ -135,7 +137,7 @@ document.addEventListener("DOMContentLoaded", () => {
     addBtn.setAttribute("aria-pressed", "false");
     addBtn.onclick = () => toggleKitId(id);
     kitRowButtons.set(id, addBtn);
-    inspectBtn.parentElement.append(addBtn);
+    actions.append(addBtn);
   }
 
   function loadCatalog() {
@@ -152,31 +154,6 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
     return cachePromise;
-  }
-
-  function ensureDialog() {
-    if (dialog) return dialog;
-    const dlg = document.createElement("dialog");
-    dlg.id = "catalog-inspector-dialog";
-    dlg.className = "k-dialog catalog-inspector-dialog";
-    dlg.setAttribute("aria-labelledby", "catalog-inspector-title");
-    dlg.addEventListener("click", (event) => {
-      if (event.target !== dlg) return;
-      if (event.clientX === 0 && event.clientY === 0) return;
-      const rect = dlg.getBoundingClientRect();
-      const outside =
-        event.clientX < rect.left ||
-        event.clientX > rect.right ||
-        event.clientY < rect.top ||
-        event.clientY > rect.bottom;
-      if (outside) dlg.close();
-    });
-    dlg.addEventListener("close", () => {
-      opener?.focus();
-    });
-    document.body.append(dlg);
-    dialog = dlg;
-    return dlg;
   }
 
   function formattedCode(entry: ComponentEntry, format: ComponentCodeFormat) {
@@ -204,50 +181,36 @@ document.addEventListener("DOMContentLoaded", () => {
     ].join("\n");
   }
 
-  function renderDialog(entry: ComponentEntry) {
-    activeEntry = entry;
-    const dlg = ensureDialog();
+  function renderDetail(entry: ComponentEntry, row: HTMLElement) {
     const origin = location.origin;
-    const title = el("h2", entry.name);
+    const title = el("h3", entry.name);
     title.id = "catalog-inspector-title";
+    title.tabIndex = -1;
 
-    const layerBadge = el(
-      "span",
-      entry.layer === "zero-js" ? "Zero-JS" : t("JS Extension", "JS 拡張"),
-      "k-badge k-badge--tone-" + (entry.layer === "zero-js" ? "success" : "info"),
-    );
-    const ariaBadge = el("span", entry.ariaPattern, "k-badge k-badge--tone-neutral");
+    const meta = el("p", [
+      componentGroups[entry.category][lang],
+      entry.layer === "zero-js" ? "Zero-JS" : t("JS extension", "JS 拡張"),
+      entry.ariaPattern,
+    ].join(" / "), "mono-meta");
 
-    const mobileBtn = el(
-      "button",
-      t("375px Mobile", "375px モバイル"),
-      "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
-    );
+    const back = el("a", t("Back to components", "部品一覧に戻る"), "k-nav-link");
+    const group = row.closest<HTMLElement>("[data-catalog-group]");
+    back.href = group ? "#" + group.id : "#component-catalog";
+    back.dataset.catalogNav = "";
+    const mobileBtn = el("button", "375px",
+      "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed");
     mobileBtn.type = "button";
+    mobileBtn.setAttribute("aria-label", t("375px Mobile", "375px モバイル"));
     mobileBtn.setAttribute("aria-pressed", String(previewMobile));
 
-    const themeBtn = el(
-      "button",
-      t("Dark preview", "ダーク表示"),
-      "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
-    );
+    const themeBtn = el("button", t("Dark", "ダーク"),
+      "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed");
     themeBtn.type = "button";
+    themeBtn.setAttribute("aria-label", t("Dark preview", "ダーク表示"));
     themeBtn.setAttribute("aria-pressed", String(previewTheme === "dark"));
 
-    const closeBtn = el(
-      "button",
-      t("Close", "閉じる"),
-      "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
-    );
-    closeBtn.type = "button";
-    closeBtn.onclick = () => dlg.close();
-
-    const head = el("div", "", "card-head");
-    const titleGroup = el("div", "", "tool-row");
-    titleGroup.append(title, layerBadge, ariaBadge);
-    const headControls = el("div", "", "tool-row");
-    headControls.append(mobileBtn, themeBtn, closeBtn);
-    head.append(titleGroup, headControls);
+    const head = el("header", "", "catalog-detail-heading");
+    head.append(back, meta, title);
 
     const desc = el("p", lang === "ja" ? entry.descriptionJa : entry.descriptionEn, "muted");
 
@@ -268,14 +231,8 @@ document.addEventListener("DOMContentLoaded", () => {
     themeBtn.onclick = () => {
       previewTheme = previewTheme === "dark" ? "light" : "dark";
       themeBtn.setAttribute("aria-pressed", String(previewTheme === "dark"));
-      if (activeEntry) frame.srcdoc = specimenDoc(activeEntry, previewTheme, origin);
+      frame.srcdoc = specimenDoc(entry, previewTheme, origin);
     };
-
-    const classes = extractClasses(entry.snippet);
-    const classRow = el("div", "", "tool-row");
-    for (const cls of classes.slice(0, 10)) {
-      classRow.append(el("code", `.${cls}`));
-    }
 
     const formatBar = el("div", "", "tool-row");
     formatBar.setAttribute("role", "group");
@@ -370,30 +327,102 @@ document.addEventListener("DOMContentLoaded", () => {
     studioLink.href = studioHref;
     actions.append(studioLink);
 
-    const body = el("div", "", "stack");
-    body.append(head, desc, frame);
-    if (classes.length) body.append(classRow);
-    body.append(formatBar, codePre, actions);
-    dlg.replaceChildren(body);
-    if (!dlg.open) dlg.showModal();
-    closeBtn.focus();
+    const preview = el("section", "", "catalog-preview stack");
+    const previewBar = el("div", "", "tool-row");
+    previewBar.append(el("h4", t("Live preview", "ライブプレビュー")), mobileBtn, themeBtn);
+    preview.append(previewBar, frame);
+    const codeSection = el("section", "", "stack");
+    codeSection.append(el("h4", t("Use this component", "この部品を使う")), formatBar, codePre, actions);
+    const related = row.querySelector<HTMLTemplateElement>("[data-component-notes]");
+    inspector.replaceChildren(head, desc, preview, codeSection);
+    if (related) inspector.append(related.content.cloneNode(true));
   }
 
+  function filterIndex() {
+    const query = search.value.trim().normalize("NFKC").toLowerCase().split(/\s+/);
+    const selected = groups.find(group => "#" + group.id === location.hash)?.dataset.catalogGroup ?? "";
+    let count = 0;
+    for (const group of groups) {
+      let groupCount = 0;
+      for (const row of group.querySelectorAll<HTMLElement>("[data-component]")) {
+        const match = (!selected || selected === group.dataset.catalogGroup) &&
+          (!layer.value || layer.value === row.dataset.layer) &&
+          query.every(word => searchText.get(row)!.includes(word));
+        row.hidden = !match;
+        if (match) groupCount++;
+      }
+      group.hidden = groupCount === 0;
+      count += groupCount;
+    }
+    for (const link of categoryLinks) {
+      const active = link.dataset.groupLink === selected;
+      if (active) link.setAttribute("aria-current", "true");
+      else link.removeAttribute("aria-current");
+    }
+    status.textContent = t(count === 1 ? "1 component" : count + " components", count + " 件");
+    empty.hidden = count !== 0;
+  }
+
+  let viewSequence = 0;
+  function showLocation(focus = false) {
+    const sequence = ++viewSequence;
+    const row = rowsByHash.get(location.hash);
+    if (!row) {
+      inspector.hidden = true;
+      inspector.replaceChildren();
+      index.hidden = false;
+      filterIndex();
+      if (focus) {
+        explorer.scrollIntoView({ block: "start" });
+        search.focus({ preventScroll: true });
+      }
+      return;
+    }
+    const category = row.closest<HTMLElement>("[data-catalog-group]")?.dataset.catalogGroup;
+    for (const link of categoryLinks) {
+      if (link.dataset.groupLink === category) link.setAttribute("aria-current", "true");
+      else link.removeAttribute("aria-current");
+    }
+    index.hidden = true;
+    inspector.hidden = false;
+    inspector.replaceChildren(el("p", t("Loading component…", "部品を読み込んでいます…"), "muted"));
+    void loadCatalog().then(map => {
+      if (sequence !== viewSequence) return;
+      const entry = map.get(row.dataset.component!);
+      if (!entry) throw new Error("Missing catalog entry");
+      renderDetail(entry, row);
+      inspector.scrollIntoView({ block: "start" });
+      if (focus) inspector.querySelector<HTMLElement>("h3")!.focus({ preventScroll: true });
+    }).catch(() => {
+      if (sequence !== viewSequence) return;
+      const retry = el("button", t("Retry", "再試行"),
+        "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed");
+      retry.type = "button";
+      retry.onclick = () => showLocation(true);
+      inspector.replaceChildren(el("p", t("Could not load this component.", "部品を読み込めませんでした。")), retry);
+    });
+  }
+
+  function browse() {
+    if (rowsByHash.has(location.hash)) {
+      history.replaceState(null, "", "#component-catalog");
+      showLocation();
+    } else {
+      filterIndex();
+    }
+  }
+
+  search.addEventListener("input", browse);
+  layer.addEventListener("change", browse);
+  window.addEventListener("hashchange", () => showLocation(rowsByHash.has(location.hash) ||
+    categoryLinks.some(link => link.hash === location.hash)));
   explorer.addEventListener("click", (event) => {
-    const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-inspect-id]") : null;
-    if (!target) return;
-    const id = target.dataset.inspectId;
-    if (!id) return;
-    opener = target;
-    const seq = ++openSeq;
-    void loadCatalog()
-      .then((map) => {
-        if (seq !== openSeq) return;
-        const entry = map.get(id);
-        if (entry) renderDialog(entry);
-      })
-      .catch(() => {
-        // Transient fetch error cleared cachePromise so the user can retry.
-      });
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[data-catalog-nav]") : null;
+    if (!link) return;
+    event.preventDefault();
+    if (location.hash !== link.hash) history.pushState(null, "", link.hash);
+    showLocation(true);
   });
+  showLocation();
 });
