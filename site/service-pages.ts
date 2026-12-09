@@ -110,16 +110,20 @@ export function labSections(t: Translate, lang: Locale) {
     [
       undefined,
       t("Browse reproductions", "再現例を探す"),
-      `<div class="tool-workspace catalog-layout">
-    <aside class="catalog-rail stack"><label class="k-native-field">${t("Search for a symptom or code", "症状・診断コードで検索")}<input id="lab-search" type="search" class="${inputClass}" placeholder="${t("Focus, clipping, ARIA…", "フォーカス、はみ出し、ARIA…")}"></label>
-    ${slot("lab-categories", "tool-row")}
-    <nav id="exhibits" class="lab-exhibit-list" aria-label="${t("Reproductions", "再現例")}"></nav>
+      `<div class="side-layout lab-layout tool-workspace">
+    <aside class="side-nav lab-side"><label class="k-native-field">${t("Search for a symptom or code", "症状・診断コードで検索")}<input id="lab-search" type="search" class="${inputClass}" placeholder="${t("Focus, clipping, ARIA…", "フォーカス、はみ出し、ARIA…")}"></label>
+    <div id="lab-categories"></div>
+    <nav id="exhibits" class="side-scroll lab-exhibit-list" aria-label="${t("Reproductions", "再現例")}"></nav>
     <a class="k-nav-link" href="${routePath("invariants", lang)}">${t("Rules and verification", "検査ルールと検証結果")}</a></aside>
-    <div class="catalog-content stack">${slot("lab-filters", "tool-row")}<p id="lab-empty" role="status" hidden>${t("No cases match. Try another term or switch check types.", "一致する再現例がありません。検索語や検査の種類を変えてください。")}</p>
+    <div class="catalog-content stack lab-main"><header class="lab-stage-head">
+      <div class="stack stack-tight"><p id="exhibit-code" class="mono-meta"></p><h3 id="exhibit-title" tabindex="-1"></h3></div>
+      ${slot("lab-filters", "tool-row")}</header><p id="lab-empty" role="status" hidden>${t("No cases match. Try another term or switch check types.", "一致する再現例がありません。検索語や検査の種類を変えてください。")}</p>
     <div id="lab-case" class="stack"><div class="lab-workspace-detail"><div class="${card("default")} lab-card lab-stage">
-    ${row(action("broken", t("Broken", "修正前")), action("fixed", t("Fixed", "修正後")), status("metric"))}
+    ${row(`<div class="seg" role="group" aria-label="${t("Version", "比較する版")}">
+      <button type="button" id="broken" class="${button("ghost", "sm")}" aria-pressed="true">${t("Broken", "修正前")}</button>
+      <button type="button" id="fixed" class="${button("ghost", "sm")}" aria-pressed="false">${t("Fixed", "修正後")}</button></div>`, status("metric"))}
     <iframe id="lab-preview-frame" sandbox="allow-scripts" title="${t("Interactive exhibit", "操作できる展示例")}"></iframe></div>
-    <article class="stack lab-explanation" aria-labelledby="exhibit-title"><h3 id="exhibit-title" tabindex="-1"></h3><p id="exhibit-code"></p><p id="why"></p>${slot("diff")}${row(action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー")), `<a id="lab-studio" class="${button("secondary")} btn-link" hidden>${t("Try in Browser", "Webで試す")}</a>`)}</article></div><section id="lab-related" class="catalog-related" hidden></section></div>${related}</div></div>`,
+    <article class="stack lab-explanation" aria-labelledby="exhibit-title"><h4>${t("Why tests miss it", "テストで見逃す理由")}</h4><p id="why"></p>${slot("diff")}${row(action("lab-prompt", t("Copy AI fix prompt", "修正指示をコピー")), `<a id="lab-studio" class="${button("secondary")} btn-link" hidden>${t("Try in Browser", "Webで試す")}</a>`)}</article></div><section id="lab-related" class="catalog-related" hidden></section></div>${related}</div></div>`,
     ],
     [
       "setup",
@@ -129,7 +133,7 @@ export function labSections(t: Translate, lang: Locale) {
           <div class="stack stack-tight"><h3>${t("Stack", "開発環境")}</h3>${slot("stacks")}</div>
           <div class="stack stack-tight"><h3>${t("Tool", "検査ツール")}</h3>${slot("tools")}</div>
         </div>
-        ${status("setup-summary")}<div id="setup-cli" class="tool-row"></div>${slot("setup-files", "setup-grid")}
+        ${status("setup-summary")}<div id="setup-cli" class="tool-row"></div><p><a class="k-nav-link" href="${routePath("docs", lang)}#docs-install">${t("Build kiku from GitHub first →", "先に GitHub から kiku をビルド →")}</a></p>${slot("setup-files", "setup-grid")}
       </div>`,
     ],
   ] as const;

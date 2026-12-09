@@ -9,13 +9,14 @@ import { KikuOracleEngine } from "../src/oracle-entry.ts";
 import { referenceCss, starterArtifacts, utilities } from "../design-system/build.ts";
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
-import { componentIndex, table } from "../design-system/patterns.ts";
+import { button, componentIndex, table } from "../design-system/patterns.ts";
 import { verifyReferenceKeyboard } from "./keyboard.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
 import { content, renderBody, renderMarkdown, type Content, type Evidence } from "./content.ts";
 import { esc } from "./html.ts";
+import { buildSearchIndex, type SearchIndex } from "./search-index.ts";
 import { benchmarks, caseData, invariantData } from "./data.ts";
-import { downloadDir, headerPages, indexable, label, LAB, OG_NAMES, ORIGIN, registry, REPO, routePath, type PageId, type Route } from "./routes.ts";
+import { downloadDir, headerPages, indexable, label, LAB, locales, OG_NAMES, ORIGIN, registry, REPO, routePath, type PageId, type Route } from "./routes.ts";
 
 const site = import.meta.dir;
 const root = resolve(site, "..");
@@ -83,7 +84,23 @@ function graph(route: Route, value: Content, date: string) {
   return { "@context": "https://schema.org", "@graph": build };
 }
 
-function layout(route: Route, value: Content, date: string): string {
+function searchDialog({ items, lang }: SearchIndex) {
+  const t = (en: string, ja: string) => lang === "ja" ? ja : en;
+  const pages = items.filter(item => item[0] === "page");
+  return `<dialog id="site-search" class="k-dialog open:block search-dialog" aria-labelledby="site-search-title">
+  <div class="search-head"><h2 id="site-search-title" class="search-title">${t("Search kiku", "kiku 内を検索")}</h2>
+  <form method="dialog"><button type="submit" class="${button("ghost", "sm")}">${t("Close", "閉じる")} <kbd class="kbd" aria-hidden="true">Esc</kbd></button></form></div>
+  <div class="search-field" data-search-field hidden><label for="site-search-input">${t("Search pages, components and bugs", "ページ、コンポーネント、バグを検索")}</label>
+  <input id="site-search-input" type="search" role="combobox" aria-expanded="false" aria-controls="site-search-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" autofocus class="k-input focus-visible:outline-2 disabled:border-dashed invalid:border-border-danger" placeholder="${t("Dialog, focus trap, verify…", "ダイアログ、フォーカス、verify…")}"></div>
+  <div id="site-search-list" class="search-results" role="listbox" aria-label="${t("Results", "検索結果")}" hidden>
+  <div role="group" aria-labelledby="site-search-g-page"><div id="site-search-g-page" class="search-group-label mono-meta">${t("Pages", "ページ")}</div>
+  ${pages.map(([, title, hint, href, keywords], i) => `<div role="option" id="site-search-p-${i}" aria-selected="false" data-href="${href}" data-keywords="${esc(keywords)}"><span class="search-opt-title">${esc(title)}</span><span class="search-opt-meta mono-meta">${esc(hint)}</span></div>`).join("")}</div></div>
+  <p class="search-status mono-meta" aria-live="polite" data-search-status></p>
+  <nav class="search-quick" aria-label="${t("Pages", "ページ")}"><ul role="list">${pages.map(([, title, , href]) => `<li><a class="k-nav-link" href="${href}">${esc(title)}</a></li>`).join("")}</ul></nav>
+  <p class="search-hints mono-meta" aria-hidden="true">${t("↑↓ Navigate · Enter Open · Esc Close", "↑↓ 移動 · Enter 開く · Esc 閉じる")}</p></dialog>`;
+}
+
+function layout(route: Route, value: Content, date: string, searchIndex: SearchIndex): string {
   const ja = route.lang === "ja";
   const url = ORIGIN + route.path;
   const image = ORIGIN + route.image;
@@ -92,6 +109,7 @@ function layout(route: Route, value: Content, date: string): string {
 <html lang="${route.lang}">
 <head>
 ${head}
+<script src="/search.js" defer></script>
 ${route.page === "studio" || route.page === "lab" ? `<script src="/${route.page}.js" defer></script>` : route.page === "reference" ? `<script src="/catalog.js" defer></script>` : ""}
 <title>${title}</title>
 <meta name="description" content="${esc(value.description)}" />
@@ -117,19 +135,24 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
 </head>
 <body>
 <a class="skip" href="#main">${ja ? "本文へ移動" : "Skip to content"}</a>
-<header class="site-header"><div class="shell header-bar">
-  <a class="k-nav-link brand" href="${routePath("home", route.lang)}"${route.page === "home" ? ' aria-current="page"' : ""}>${brandMark()}<span>kiku / 規矩</span></a>
+<header class="site-header"><div class="shell shell--wide header-bar">
+  <a class="k-nav-link brand" href="${routePath("home", route.lang)}"${route.page === "home" ? ' aria-current="page"' : ""}>${brandMark()}<span>kiku</span><span class="brand-sub"> / 規矩</span></a>
   <nav class="nav-scroll" aria-label="${ja ? "主ナビゲーション" : "Main navigation"}">
     ${headerPages.map((page) =>
       `<a class="k-nav-link" href="${routePath(page, route.lang)}"${page === route.page ? ' aria-current="page"' : ""}>${label(page, route.lang)}</a>`).join("\n")}
   </nav>
   <div class="header-tools">
+    <button type="button" id="site-search-trigger" data-search-trigger class="${button("ghost", "sm")} search-trigger" commandfor="site-search" command="show-modal" aria-haspopup="dialog" aria-controls="site-search" aria-keyshortcuts="Meta+K Control+K /" aria-label="${ja ? "検索" : "Search"}">
+      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg>
+      <span class="search-trigger-label">${ja ? "検索" : "Search"}</span><span class="search-trigger-hint">${ja ? "ドキュメント、部品、バグ…" : "docs, components, bugs…"}</span><kbd class="kbd" aria-hidden="true" data-kbd-hint>⌘K</kbd>
+    </button>
     <a class="k-nav-link" href="${ja ? route.alternates.en : route.alternates.ja}" hreflang="${ja ? "en" : "ja"}" lang="${ja ? "en" : "ja"}">${ja ? "EN" : "日本語"}</a>
     <button type="button" class="k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed" data-theme-toggle data-dark-label="${ja ? "ダーク" : "Dark"}" data-light-label="${ja ? "ライト" : "Light"}" aria-pressed="false">${ja ? "ダーク" : "Dark"}</button>
   </div>
 </div></header>
-<main id="main" tabindex="-1" class="shell site-main stack stack-roomy${route.page === "studio" ? " site-main--studio" : ""}${route.page === "reference" || route.page === "lab" ? " site-main--catalog" : ""}">${renderBody(value)}</main>
-<footer class="site-footer"><div class="shell footer-bar">
+${searchDialog(searchIndex)}
+<main id="main" tabindex="-1" class="shell site-main stack stack-roomy${route.page === "studio" ? " site-main--studio" : ""}${["reference", "lab", "docs"].includes(route.page) ? " shell--wide site-main--wide" : ""}">${renderBody(value)}</main>
+<footer class="site-footer"><div class="shell shell--wide footer-bar">
   <div class="footer-brand">
     <strong class="brand">${brandMark()}<span>kiku / 規矩</span></strong>
     <span class="muted">${ja ? "MIT オープンソース · CSS 検査 ＋ デザインシステム" : "MIT Open Source · UI State Oracle & Design System"}</span>
@@ -203,10 +226,15 @@ export async function buildAndVerifySite(dist = defaultDist) {
     if (readFileSync(join(root, "design-system", "starter", name), "utf8") !== data)
       throw new Error(`Starter drift: ${name}. Run bun run design-system/build.ts`);
   if (dist === defaultDist) rmSync(dist, { recursive: true, force: true });
+  const searchIndexes = Object.fromEntries(locales.map(lang => {
+    const index = buildSearchIndex(lang, evidence);
+    write(`data/search-${lang}.json`, JSON.stringify(index) + "\n");
+    return [lang, index];
+  })) as Record<SearchIndex["lang"], SearchIndex>;
   const render = (subset: readonly Route[] = indexable) => {
     for (const route of subset) {
       const value = content(route.page, route.lang, evidence);
-      write(route.file, layout(route, value, date));
+      write(route.file, layout(route, value, date, searchIndexes[route.lang]));
       write(route.markdown.slice(1), renderMarkdown(value, route.path));
     }
   };
@@ -222,7 +250,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
     components: componentIndex,
   }));
   for (const [name, data] of Object.entries(starter)) write(join(downloadDir, name), data);
-  for (const [entry, name] of [["studio-client", "studio"], ["lab-client", "lab"], ["catalog-client", "catalog"], ["live-auditor", "kiku-auditor"]] as const) {
+  for (const [entry, name] of [["search-client", "search"], ["studio-client", "studio"], ["lab-client", "lab"], ["catalog-client", "catalog"], ["live-auditor", "kiku-auditor"]] as const) {
     const bundle = await Bun.build({ entrypoints: [join(site, entry + ".ts")], target: "browser", format: "iife", minify: true,
       define: { KIKU_AUDITOR_STANDALONE: String(entry === "live-auditor") } });
     if (!bundle.success) throw new Error(bundle.logs.join("\n"));

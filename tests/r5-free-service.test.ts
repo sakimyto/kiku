@@ -1,3 +1,4 @@
+import { defaultRunner, kikuCommand } from "../site/install.ts";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
@@ -416,6 +417,17 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("#hex").inputValue()).toBe("#764322");
       expect(await page.locator("#studio-tab-2").getAttribute("aria-selected")).toBe("true");
       await page.locator("#palette-advanced > summary").click();
+      const cvdVisual = await page.locator("#cvd-controls").evaluate(group => {
+        const pressed = group.querySelector<HTMLElement>('button[aria-pressed="true"]')!;
+        const unpressed = group.querySelector<HTMLElement>('button[aria-pressed="false"]')!;
+        return {
+          before: getComputedStyle(pressed, "::before").content,
+          pressedWeight: Number(getComputedStyle(pressed).fontWeight),
+          unpressedWeight: Number(getComputedStyle(unpressed).fontWeight),
+        };
+      });
+      expect(cvdVisual.before).toContain("✓");
+      expect(cvdVisual.pressedWeight).toBeGreaterThan(cvdVisual.unpressedWeight);
       await page.locator("#palette-files select").selectOption("swiftUi");
       expect(await page.locator("#palette-files pre").textContent()).toContain("SwiftUI");
       await click("studio-tab-3");
@@ -474,10 +486,9 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       await click("audit-url-run");
       await page.waitForFunction(() => (document.querySelector("#audit-url-status")?.textContent || "").includes("127.0.0.1"));
       await page.goto(base + prefix + "/lab/");
-      expect(await page.locator("#exhibits button").allTextContents()).toEqual((prefix
-        ? ["はみ出し", "コントラスト", "フォーカス", "タップ領域", "ボタン被り", "横はみ出し", "文字切れ", "無反応", "モーション", "重なり順", "クラス競合", "無効CSS", "色ロール誤用", "グリッド崩れ", "画像崩れ", "ボタン密集", "ラベル欠落", "壊れた参照", "入れ子ボタン", "不正な ARIA"]
-        : ["Clipping", "Contrast", "Focus", "Tap size", "Overlap", "Overflow", "Text cut", "Dead click", "Motion", "Z-index", "Conflict", "Inert CSS", "Role swap", "Grid balance", "Media ratio", "Touch gap", "Icon label", "Broken ARIA", "Nested button", "Invalid ARIA"]
-      ).map((label, i) => String(i + 1).padStart(2, "0") + " " + label));
+      const groupedExhibits = [...BUG_MUSEUM].sort((a, b) => Number(a.category === "static") - Number(b.category === "static") || a.number - b.number);
+      expect(await page.locator("#exhibits button").allTextContents()).toEqual(groupedExhibits.map(b => b.shortLabel[prefix ? "ja" : "en"]));
+      expect(await page.locator("#exhibits .side-group-label").allTextContents()).toEqual(prefix ? ["実行時 · 16", "静的検査 · 4"] : ["Runtime · 16", "Static · 4"]);
       expect(await page.locator("#lab-prompt").evaluate(node =>
         node.getBoundingClientRect().width < node.parentElement!.getBoundingClientRect().width,
       )).toBe(true);
@@ -486,7 +497,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await studioLink.getAttribute("href")).toContain(prefix + "/studio/#s=");
       for (const i of [0, 1, 18, 19, 10]) {
         const b = BUG_MUSEUM[i]!;
-        await page.locator("#exhibits button").nth(i).click();
+        await page.locator(`#exhibits [data-key="${b.id}"]`).click();
         expect(await page.locator("#lab-preview-frame").getAttribute("srcdoc")).toBe(b.brokenDoc);
         expect(await page.locator("#metric").textContent()).toBe(b.measuredBefore[prefix ? "ja" : "en"]);
         await click("fixed");
@@ -634,7 +645,6 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
 
           await open("/design-system/");
           await noOverflow(`${prefix}/design-system/`);
-          if (desktop) await alignedRows(".kpi-strip > .kpi-tile", 4, `${prefix}/design-system/ kpi`);
           const [patternsBox, catalogBox] = await Promise.all(["#patterns", "#component-catalog"].map(s => page.locator(s).boundingBox()));
           expect(catalogBox!.y).toBeLessThan(patternsBox!.y);
           await page.locator('[data-group-link="overlays"]').press("Enter");
@@ -645,8 +655,18 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
 
           await open("/docs/");
           await noOverflow(`${prefix}/docs/`);
-          if (desktop) await alignedPair("main > section.card-grid-2 > :nth-child(1)", "main > section.card-grid-2 > :nth-child(2)", true);
-          await checkTabSwitch("docs-integrate");
+          if (desktop) {
+            const columns = await Promise.all([".docs-side", ".docs-article", ".docs-toc"]
+              .map(selector => page.locator(selector).boundingBox()));
+            for (const [a, b] of [[columns[0]!, columns[1]!], [columns[1]!, columns[2]!]] as const) {
+              expect(a.x + a.width).toBeLessThan(b.x);
+              expect(Math.abs(a.y - b.y)).toBeLessThanOrEqual(2);
+            }
+            await page.locator('#docs-mcp').evaluate(step => step.scrollIntoView());
+            await page.waitForFunction(() => document.querySelector('.docs-toc a[href="#docs-mcp"]')?.getAttribute("aria-current") === "location");
+          } else expect(await page.locator(".docs-toc").isVisible()).toBe(false);
+          await checkTabSwitch("docs-install");
+          await page.locator("#docs-install-tab-0").click();
           expect(await page.locator('[data-copy-status="docs-copy-check"]').count()).toBe(1);
 
           await open("/case/sakimyto-com/");
@@ -902,20 +922,19 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await explorer.locator('input[type="search"]').fill("overlays");
     expect(await explorer.getByRole("status").textContent()).toBe("12 components");
     await explorer.locator('input[type="search"]').fill("button");
-    // Wave 12: 100-Component Kit Builder Basket + bulk CLI command
-    await explorer.locator('[data-kit-id="buttons"]').click();
-    await page.locator("#catalog-kit-bar").waitFor({ state: "visible" });
-    expect(await page.locator("#catalog-kit-bar code").textContent()).toBe("npx @sakimyto/kiku add buttons --format react");
     await explorer.locator('[data-inspect-id="buttons"]').click();
     const inspector = page.locator("#catalog-inspector");
     await inspector.waitFor({ state: "visible" });
     await inspector.getByRole("heading", { name: "Button", exact: true }).waitFor();
     expect(new URL(page.url()).hash).toBe("#component-buttons");
     expect(await page.evaluate(() => document.activeElement?.id)).toBe("catalog-inspector-title");
-    expect(await inspector.locator("pre").textContent()).toContain("k-button");
+    await inspector.locator('[data-kit-id="buttons"]').click();
+    await page.locator("#catalog-kit-bar").waitFor({ state: "visible" });
+    expect(await page.locator("#catalog-kit-bar code").textContent()).toBe(kikuCommand(defaultRunner, "add buttons --format react"));
+    expect(await inspector.locator("#catalog-code pre").textContent()).toContain("k-button");
     await inspector.locator('[data-code-format="react"]').click();
-    expect(await inspector.locator("pre").textContent()).toContain("export function KikuButtons()");
-    expect(await inspector.locator("pre").textContent()).toContain("className=");
+    expect(await inspector.locator("#catalog-code pre").textContent()).toContain("export function KikuButtons()");
+    expect(await inspector.locator("#catalog-code pre").textContent()).toContain("className=");
     await inspector.getByRole("button", { name: "375px Mobile" }).click();
     expect(await inspector.locator("#catalog-inspector-frame").getAttribute("data-viewport")).toBe("mobile");
     const entriesBeforePreview = await page.evaluate(() => history.length);
@@ -923,9 +942,17 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
     await inspector.frameLocator("iframe").getByRole("button", { name: "Primary", exact: true }).waitFor();
     expect(await page.evaluate(() => history.length)).toBe(entriesBeforePreview);
     await inspector.locator('[data-code-format="vue"]').click();
-    expect(await inspector.locator("pre").textContent()).toContain("<template>");
+    expect(await inspector.locator("#catalog-code pre").textContent()).toContain("<template>");
+    await inspector.locator("#catalog-view-tab-1").click();
+    expect(await inspector.locator("#catalog-code pre").isVisible()).toBe(true);
+    await inspector.locator("#catalog-code [data-dynamic-copy]").click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("<template>");
+    await inspector.locator("[data-runner=npm]").click();
+    expect(await inspector.locator("#catalog-install[data-runner-pending] pre").textContent()).toBe(kikuCommand("npm", "add buttons --format vue"));
+    expect(await page.locator("#catalog-kit-bar[data-runner-pending] code").textContent()).toBe(kikuCommand("npm", "add buttons --format vue"));
+    await inspector.locator("[data-runner=github]").click();
     expect(await inspector.locator('a[href*="/studio/#s="]').count()).toBe(1);
-    await inspector.getByRole("link", { name: "Back to components" }).click();
+    await inspector.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Components" }).click();
     await inspector.waitFor({ state: "hidden" });
     expect(await explorer.locator('input[type="search"]').inputValue()).toBe("button");
     expect(await page.evaluate(() => (document.activeElement as HTMLElement)?.dataset.inspectId)).toBe("buttons");
@@ -961,7 +988,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       await specimen.getByRole("dialog").waitFor({ state: "visible" });
       await page.keyboard.press("Escape");
       await specimen.getByRole("dialog").waitFor({ state: "hidden" });
-      await inspector.locator('a[href="#component-alert-dialog"]').click();
+      await inspector.locator('[data-detail-related] a[href="#component-alert-dialog"]').click();
       await inspector.getByRole("heading", { name: "Alert dialog", exact: true }).waitFor();
       await page.goBack();
       await inspector.getByRole("heading", { name: "Invoker modal", exact: true }).waitFor();
@@ -1001,7 +1028,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
 
     // The skip link queues a hashchange; a search in the same task replaces the URL first.
     for (const [path, ready, selector, value, hash] of [
-      ["/design-system/#component-modal", "#catalog-inspector-title", '.catalog-explorer input[type="search"]', "pop", "#component-catalog"],
+      ["/design-system/#component-modal", "#catalog-inspector-title", '.catalog-explorer input[type="search"]', "pop", "#main"],
       ["/lab/#bug=focus-escape", "#exhibits [aria-pressed=true]", "#lab-search", "TAP_TARGET_TOO_SMALL", "#bug=tap-target"],
     ] as const) {
       await page.goto(base + path);
@@ -1017,6 +1044,88 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
         search.dispatchEvent(new Event("input", { bubbles: true }));
       }), { selector, value });
       expect(afterEvent).toEqual({ value, focused: true, hash });
+      if (path.startsWith("/design-system")) {
+        expect(await inspector.isVisible()).toBe(true);
+        expect(await page.locator('[data-sidebar-id="popover"]').isVisible()).toBe(true);
+      }
+    }
+    for (const width of [375, 1280]) {
+      await page.setViewportSize({ width, height: 812 });
+      for (const prefix of ["", "/ja"]) {
+        await page.goto(base + prefix + "/");
+        const trigger = page.locator("[data-search-trigger]");
+        const input = page.locator("#site-search-input");
+        await trigger.focus();
+        await page.keyboard.press("Control+k");
+        await page.locator("#site-search:modal").waitFor();
+        await input.press("ArrowDown");
+        expect(await input.getAttribute("aria-expanded")).toBe("true");
+        await input.press("Escape");
+        expect(await page.locator("#site-search:modal").isVisible()).toBe(true);
+        expect(await input.getAttribute("aria-expanded")).toBe("false");
+        expect(await input.getAttribute("aria-activedescendant")).toBeNull();
+        await input.press("Escape");
+        await page.locator("#site-search:modal").waitFor({ state: "hidden" });
+        expect(await trigger.evaluate(el => document.activeElement === el)).toBe(true);
+        await page.keyboard.press("/");
+        await input.fill("ｍｏｄａｌ");
+        await page.locator('[role="option"][data-href$="#component-modal"]').waitFor();
+        const modalId = await page.locator('[role="option"][data-href$="#component-modal"]').getAttribute("id");
+        expect(await page.locator("#site-search-g-component + [role=option]").getAttribute("id")).toBe(modalId);
+        const before = await input.getAttribute("aria-activedescendant");
+        await input.press("ArrowDown");
+        expect(await input.getAttribute("aria-activedescendant")).not.toBe(before);
+        expect(await page.locator('#site-search-list [aria-selected="true"]').count()).toBe(1);
+        const options = page.locator('#site-search-list [role="option"]');
+        for (let i = 0; i < await options.count() && await input.getAttribute("aria-activedescendant") !== modalId; i++)
+          await input.press("ArrowDown");
+        expect(await input.getAttribute("aria-activedescendant")).toBe(modalId);
+        if (prefix) {
+          await input.dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true });
+          expect(await page.locator("#site-search:modal").isVisible()).toBe(true);
+        }
+        await input.press("Enter");
+        await page.waitForURL(base + prefix + "/design-system/#component-modal");
+        await page.locator("#catalog-inspector-title").filter({ hasText: "Invoker modal" }).waitFor();
+        if (width === 1280) {
+          await page.locator('[data-sidebar-id="drawer"]').click();
+          await page.waitForFunction(() => document.querySelector("#catalog-inspector-title")?.textContent !== "Invoker modal");
+          expect(await page.locator('[data-sidebar-id="drawer"]').getAttribute("aria-current")).toBe("true");
+          expect(await page.locator('[data-catalog-index]').isVisible()).toBe(false);
+          await page.keyboard.press("Control+k");
+          await input.fill("modal");
+          await page.locator('[role="option"][data-href$="#component-modal"]').click();
+          await page.waitForURL(base + prefix + "/design-system/#component-modal");
+          await page.locator("#catalog-inspector-title").filter({ hasText: "Invoker modal" }).waitFor();
+          expect(await page.locator("#site-search").isVisible()).toBe(false);
+        }
+        await page.goto(base + prefix + "/lab/");
+        await page.locator("#lab-search").press("/");
+        expect(await page.locator("#site-search:modal").isVisible()).toBe(false);
+      }
+    }
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.route("**/data/search-*.json", route => route.abort());
+    await page.goto(base + "/");
+    await page.locator("[data-search-trigger]").click();
+    const offlineInput = page.locator("#site-search-input");
+    await offlineInput.press("ArrowDown");
+    expect(await offlineInput.getAttribute("aria-activedescendant")).toBe("site-search-p-0");
+    await offlineInput.press("ArrowUp");
+    expect(await offlineInput.getAttribute("aria-activedescendant")).toBe("site-search-p-8");
+    await offlineInput.press("ArrowDown");
+    expect(await offlineInput.getAttribute("aria-activedescendant")).toBe("site-search-p-0");
+    await page.unroute("**/data/search-*.json");
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    for (const hook of ["data-pager", "data-pager-foot"]) {
+      await page.goto(base + "/design-system/#component-buttons");
+      await page.locator("#catalog-inspector-title").waitFor();
+      const next = await page.locator('[data-sidebar-id="buttons"]').evaluate(el =>
+        el.parentElement?.nextElementSibling?.querySelector("a")?.getAttribute("href"));
+      expect(next).toBeTruthy();
+      await page.locator(`[${hook}="next"]`).click();
+      expect(new URL(page.url()).hash).toBe(next!);
     }
     expect(errors).toEqual([]);
   } finally {

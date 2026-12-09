@@ -1,3 +1,4 @@
+import { pendingNote } from "./install.ts";
 export type SetupStack = "nextjs" | "vite" | "astro" | "vue-svelte" | "html";
 export type SetupTool = "claude-code" | "codex" | "cursor" | "github-actions";
 
@@ -110,8 +111,8 @@ export function generateSetupKit(options: { stack: SetupStack; tool: SetupTool; 
     files.push({ id, filename, label, lang, content, note });
   }
   const release = t(
-    "Version 0.1.0 is not on npm yet. After publication the CLI form is npx @sakimyto/kiku.",
-    "0.1.0はnpm未公開です。公開後は npx @sakimyto/kiku でCLIを起動できます。"
+    pendingNote("en"),
+    pendingNote("ja")
   );
   const startNote = t("Start the app in a second terminal from the same app root", "同じアプリのルートで別のターミナルを開き、開発サーバーを起動");
   add("quickstart", "quickstart.sh", t("Run locally", "ローカルで実行"), "bash", `# ${t("Run from your app root with Bun and Node 20+ installed.", "BunとNode 20以上を用意し、アプリのルートで実行。")}

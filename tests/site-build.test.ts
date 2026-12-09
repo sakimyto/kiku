@@ -6,6 +6,12 @@ import { auditContrast, validateThemes } from "../design-system/contrast-pairs.t
 import reference from "../design-system/kiku.contract.ts";
 import { utilities } from "../design-system/build.ts";
 import { buildAndVerifySite } from "../site/build.ts";
+import { componentIndex } from "../design-system/patterns.ts";
+import { BUG_MUSEUM } from "../site/bug-museum-data.ts";
+import { componentHash, exhibitHash } from "../site/catalog-links.ts";
+import { KIKU_PACKAGE_NAME, KIKU_VERSION, NPM_PUBLISHED, defaultRunner, kikuCommand } from "../site/install.ts";
+import type { SearchIndex } from "../site/search-index.ts";
+import * as version from "../src/version.ts";
 import { starterFiles } from "../site/content.ts";
 import { downloadDir, indexable, LAB, OG_NAMES, ORIGIN, registry, REPO, routePath } from "../site/routes.ts";
 import type { KikuOracleReport, RoleRecipe } from "../src/index.ts";
@@ -21,6 +27,31 @@ const clean = (r: KikuOracleReport) => {
   expect(r.summary).toMatchObject({ passed: true, errorCount: 0, warningCount: 0, skippedComplexBackgroundCount: 0 });
 };
 const HEX = /#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8})\b/i;
+
+function unmarkedRegistryCommands(html: string) {
+  const stack: { tag: string; pending: boolean }[] = [];
+  const errors: string[] = [];
+  for (const token of html.matchAll(/<\/?([a-z][\w-]*)\b(?:"[^"]*"|'[^']*'|[^'">])*>|[^<]+/gi)) {
+    const [fragment, tag] = token;
+    if (tag && fragment.startsWith("</")) {
+      const i = stack.map(node => node.tag).lastIndexOf(tag);
+      if (i >= 0) stack.length = i;
+    }
+    const pending = tag === "script" || /\sdata-runner-pending(?=[\s=>])/.test(fragment) || stack.some(node => node.pending);
+    if (!pending) errors.push(...fragment.match(/(?:npx|pnpm dlx|bunx) @sakimyto\/kiku/g) ?? []);
+    if (tag && !fragment.startsWith("</") && !/^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/.test(tag) && !fragment.endsWith("/>"))
+      stack.push({ tag, pending });
+  }
+  return errors;
+}
+
+test("browser install metadata matches the CLI and unpublished runners are opt-in", () => {
+  expect(KIKU_PACKAGE_NAME).toBe(version.KIKU_PACKAGE_NAME);
+  expect(KIKU_VERSION).toBe(version.KIKU_VERSION);
+  if (!NPM_PUBLISHED) expect(kikuCommand(defaultRunner, "version")).toBe('node "$KIKU_CLI" version');
+  expect(unmarkedRegistryCommands('<p><span data-runner-pending>npx @sakimyto/kiku</span> bunx @sakimyto/kiku</p>'))
+    .toEqual(["bunx @sakimyto/kiku"]);
+});
 
 describe("Kiku Reference and bilingual website", () => {
   test("all eleven recipes have a contrast audit in both themes; missing themes are rejected", () => {
@@ -85,7 +116,20 @@ describe("Kiku Reference and bilingual website", () => {
         if (route.page === "home" || route.page === "reference")
           expect(r.report.summary.widgetsDiscovered).toBeGreaterThanOrEqual(route.page === "home" ? 3 : 4);
         const html = read(route.file);
+        expect(html.match(/<dialog id="site-search"/g)).toHaveLength(1);
+        expect(html.match(/<script src="\/search\.js" defer><\/script>/g)).toHaveLength(1);
+        expect(html.match(/id="site-search-p-\d+"/g)).toHaveLength(9);
+        const tools = /<div class="header-tools">([\s\S]*?)<\/div>/.exec(html)![1]!;
+        expect(tools.match(/<button[^>]*data-search-trigger[^>]*>/)?.[0]).toContain("k-button--variant-ghost");
+        if (!NPM_PUBLISHED) expect(unmarkedRegistryCommands(html)).toEqual([]);
+        if (route.page === "reference") {
+          expect(html.indexOf('id="patterns"')).toBeGreaterThan(-1);
+          expect(html.indexOf('id="patterns"')).toBeLessThan(html.indexOf("<details"));
+          expect(html.match(/data-inspect-id="buttons"/g)).toHaveLength(1);
+          expect(html.match(/data-sidebar-id="buttons"/g)).toHaveLength(1);
+        }
         const nav = /<nav class="nav-scroll"[^>]*>([\s\S]*?)<\/nav>/.exec(html)![1]!;
+        expect(nav).not.toContain("data-search-trigger");
         expect([...nav.matchAll(/href="([^"]+)"/g)].map(match => match[1]))
           .toEqual((["studio", "lab", "reference", "docs"] as const).map(page => routePath(page, route.lang)));
         const footer = /<footer class="site-footer">([\s\S]*?)<\/footer>/.exec(html)![1]!;
@@ -146,7 +190,31 @@ describe("Kiku Reference and bilingual website", () => {
           if (route.page === "faq") expect(nodes.FAQPage.mainEntity.length).toBeGreaterThan(0);
         }
       }
-      for (const asset of ["studio.js", "lab.js", "catalog.js", "kiku-auditor.js", "kiku-auditor.bookmarklet.txt"]) {
+      for (const lang of ["en", "ja"] as const) {
+        const search: SearchIndex = JSON.parse(read(`data/search-${lang}.json`));
+        const docs = read(routePath("docs", lang).slice(1) + "index.html");
+        const steps = [...docs.matchAll(/<section id="([^"]+)" class="docs-step/g)].map(match => match[1]!);
+        expect(steps).toHaveLength(10);
+        for (const id of steps) {
+          expect(id).toMatch(/^docs-/);
+          const toc = /<aside class="docs-toc[^"]*">([\s\S]*?)<\/aside>/.exec(docs)![1]!;
+          expect(toc).toContain(`href="#${id}"`);
+        }
+        expect(search).toMatchObject({ v: 1, lang });
+        const routes = new Set(indexable.filter(route => route.lang === lang).map(route => route.path));
+        expect(new Set(search.items.map(item => item[3])).size).toBe(search.items.length);
+        const expected = {
+          page: [...routes],
+          docs: steps.map(id => routePath("docs", lang) + "#" + id),
+          component: componentIndex.map(c => routePath("reference", lang) + componentHash(c.id)),
+          bug: BUG_MUSEUM.map(b => routePath("lab", lang) + exhibitHash(b.id)),
+        };
+        for (const group of ["page", "docs", "component", "bug"] as const)
+          expect(search.items.filter(item => item[0] === group).map(item => item[3])).toEqual(expected[group]);
+      }
+      for (const path of ["404.html", "demo-broken.html", "report/audit.html", `${downloadDir}/patterns.html`])
+        expect(read(path)).not.toContain('src="/search.js"');
+      for (const asset of ["search.js", "studio.js", "lab.js", "catalog.js", "kiku-auditor.js", "kiku-auditor.bookmarklet.txt"]) {
         expect(read(asset).length).toBeGreaterThan(100);
         expect(read(asset)).not.toMatch(/(?:from|import|require)\s*[(]?["']node:/);
       }

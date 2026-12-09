@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Add bilingual, keyboard-first site search with offline page results and direct links to documentation, components, and bug reproductions.
+- Reorganize Components, Docs, and Bug Lab into browsable sidebars with focused detail views. Installation examples default to the GitHub build until the registry package is published.
+
 ## [0.1.0] - 2026-12-07
 
 **Zero-test real-browser dynamic UI state oracle & design-contract checker for AI-built and Tailwind CSS interfaces.**
