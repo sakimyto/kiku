@@ -53,9 +53,19 @@ jobs:
         id: config
         env:
           TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          if [[ -z "$TOKEN" ]]; then
-            echo "::notice::Skipping site deployment because CLOUDFLARE_API_TOKEN is not configured."
+          set -euo pipefail
+          missing=()
+          [[ -n "$TOKEN" ]] || missing+=("secrets.CLOUDFLARE_API_TOKEN")
+          [[ -n "$ACCOUNT_ID" ]] || missing+=("vars.CLOUDFLARE_ACCOUNT_ID")
+          if (( ${#missing[@]} > 0 )); then
+            if [[ "$REPOSITORY" == "sakimyto/kiku" ]]; then
+              echo "::error::Missing required deployment configuration on $REPOSITORY: ${missing[*]}"
+              exit 1
+            fi
+            echo "::notice::Skipping site deployment on $REPOSITORY because ${missing[*]} is not configured."
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
@@ -74,8 +84,58 @@ jobs:
           node-version: "24"
           package-manager-cache: false
       - name: Deploy verified site
+        id: deploy
         if: steps.config.outputs.enabled == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: npm exec --yes --package=wrangler@4.170.0 -- wrangler deploy --config site/wrangler.jsonc
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/wrangler-deploy.log"
+          npm exec --yes --package=wrangler@4.170.0 -- wrangler deploy --config site/wrangler.jsonc | tee "$log"
+          version_id="$(node -e '
+            const fs = require("node:fs");
+            const text = fs.readFileSync(process.argv[1], "utf8").replace(/\x1b\[[0-9;]*m/g, "");
+            const matches = [...text.matchAll(/^\s*Current Version ID:\s*([0-9a-fA-F-]+)\s*$/gm)];
+            if (!matches.length) {
+              console.error("::error::Could not parse Current Version ID from wrangler deploy output.");
+              process.exit(1);
+            }
+            process.stdout.write(matches[matches.length - 1][1]);
+          ' "$log")"
+          echo "version_id=$version_id" >> "$GITHUB_OUTPUT"
+      - name: Verify live deployment
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          EXPECTED_VERSION_ID: ${{ steps.deploy.outputs.version_id }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if json="$(npm exec --yes --package=wrangler@4.170.0 -- wrangler deployments list --json --name kiku-site --config site/wrangler.jsonc)"; then
+              if printf '%s' "$json" | node -e '
+                const fs = require("node:fs");
+                const data = JSON.parse(fs.readFileSync(0, "utf8"));
+                const rows = (Array.isArray(data) ? data : data.deployments || [])
+                  .slice()
+                  .sort((a, b) => (Date.parse(b.created_on || "") || 0) - (Date.parse(a.created_on || "") || 0)
+                    || String(b.created_on || "").localeCompare(String(a.created_on || "")));
+                const latest = rows[0];
+                const ok = Boolean(latest && Array.isArray(latest.versions) && latest.versions.some(
+                  (v) => v.version_id === process.env.EXPECTED_VERSION_ID && v.percentage === 100
+                ));
+                if (!ok) process.exit(1);
+                console.log(`Verified live deployment 100%: ${process.env.EXPECTED_VERSION_ID} (${latest.created_on})`);
+              '; then
+                exit 0
+              fi
+            fi
+            if (( attempt == 5 )); then
+              echo "::error::Deployed version $EXPECTED_VERSION_ID was not observed at 100% in wrangler deployments list."
+              exit 1
+            fi
+            sleep 3
+          done

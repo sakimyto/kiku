@@ -80,7 +80,7 @@ for (const name of ["vite-react", "nextjs-app", "tailwind-migration-parity"]) {
   }, 20_000);
 }
 
-interface Step { uses?: string; run?: string; env?: Record<string, string>; if?: string }
+interface Step { id?: string; name?: string; uses?: string; run?: string; env?: Record<string, string>; if?: string }
 interface Job { steps: Step[]; permissions?: Record<string, string>; needs?: string | string[]; if?: string }
 interface Workflow { permissions: Record<string, string>; jobs: Record<string, Job> }
 
@@ -108,4 +108,56 @@ test("action and workflows pin dependencies and limit input and permission scope
   }
   const uploadStep = site.jobs["verify-site"]!.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")) as { with?: Record<string, unknown> } | undefined;
   expect(uploadStep?.with?.["include-hidden-files"]).toBe(true);
+
+  const deploySteps = site.jobs.deploy!.steps;
+  const configStep = deploySteps.find(step => step.id === "config")!;
+  expect(configStep.env).toEqual({
+    TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}",
+    ACCOUNT_ID: "${{ vars.CLOUDFLARE_ACCOUNT_ID }}",
+    REPOSITORY: "${{ github.repository }}",
+  });
+  expect(configStep.run).not.toMatch(/\$\{\{/);
+
+  const deployStep = deploySteps.find(step => step.id === "deploy")!;
+  expect(deployStep.if).toBe("steps.config.outputs.enabled == 'true'");
+  expect(deployStep.run).toContain("version_id=");
+  expect(deployStep.run).not.toMatch(/\$\{\{/);
+
+  const verifyLiveStep = deploySteps.find(step => step.name === "Verify live deployment")!;
+  expect(verifyLiveStep.if).toBe("steps.config.outputs.enabled == 'true'");
+  expect(verifyLiveStep.env?.EXPECTED_VERSION_ID).toBe("${{ steps.deploy.outputs.version_id }}");
+  expect(verifyLiveStep.run).toContain("wrangler deployments list --json");
+  expect(verifyLiveStep.run).toContain("v.percentage === 100");
+  expect(verifyLiveStep.run).not.toMatch(/\$\{\{/);
+
+  if (process.platform !== "win32") {
+    const runConfigCheck = (overrides: Record<string, string>) => {
+      const outPath = join(temp, `github-output-${Math.random().toString(36).slice(2)}`);
+      writeFileSync(outPath, "");
+      const res = spawnSync("bash", ["-c", configStep.run!], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "", GITHUB_OUTPUT: outPath, ...overrides },
+      });
+      return { status: res.status, stdout: res.stdout, output: read(outPath).trim() };
+    };
+    const missingToken = runConfigCheck({ REPOSITORY: "sakimyto/kiku", TOKEN: "", ACCOUNT_ID: "acct" });
+    expect(missingToken.status).toBe(1);
+    expect(missingToken.stdout).toContain("::error::");
+    expect(missingToken.stdout).toContain("secrets.CLOUDFLARE_API_TOKEN");
+
+    const missingAccount = runConfigCheck({ REPOSITORY: "sakimyto/kiku", TOKEN: "tok", ACCOUNT_ID: "" });
+    expect(missingAccount.status).toBe(1);
+    expect(missingAccount.stdout).toContain("::error::");
+    expect(missingAccount.stdout).toContain("vars.CLOUDFLARE_ACCOUNT_ID");
+
+    const forkSkip = runConfigCheck({ REPOSITORY: "contributor/kiku", TOKEN: "", ACCOUNT_ID: "" });
+    expect(forkSkip.status).toBe(0);
+    expect(forkSkip.stdout).toContain("::notice::Skipping site deployment");
+    expect(forkSkip.output).toBe("");
+
+    const configured = runConfigCheck({ REPOSITORY: "sakimyto/kiku", TOKEN: "tok", ACCOUNT_ID: "acct" });
+    expect(configured.status).toBe(0);
+    expect(configured.output).toBe("enabled=true");
+  }
 });
