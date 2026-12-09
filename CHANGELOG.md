@@ -1,11 +1,6 @@
 # Changelog
 
-## [Unreleased]
-
-- Add bilingual, keyboard-first site search with offline page results and direct links to documentation, components, and bug reproductions.
-- Reorganize Components, Docs, and Bug Lab into browsable sidebars with focused detail views. Installation examples default to the GitHub build until the registry package is published.
-
-## [0.1.0] - 2026-12-07
+## [0.1.0] - 2026-12-09
 
 **Zero-test real-browser dynamic UI state oracle & design-contract checker for AI-built and Tailwind CSS interfaces.**
 
@@ -14,7 +9,7 @@
 - **11 supported CLI commands**: `init`, `add`, `check`, `verify`, `audit`, `compile`, `typegen`, `context`, `mcp`, `doctor`, and `version`.
 - **Zero-setup 1-command server lifecycle & same-origin BFS route crawler**: `kiku verify` and `kiku audit` support `--cmd "<dev-command>"` (`--server-timeout <ms>`) to auto-start and cleanly tear down a detached dev-server process tree (including `SIGINT`/`SIGTERM`/`SIGHUP` signal cleanup), plus `--crawl` (`--max-routes <N>`) to discover and verify same-origin `<a href>` routes automatically without extra page navigations (skipping binary assets and destructive `/logout`/`/signout` paths).
 - **Zero-harness Agent Skill & Solid 2.0 `classList` support**: ships `skills/kiku/SKILL.md` (`npx skills add sakimyto/kiku`) in both the repository and npm package, and extends TypeScript JSX static analysis & `kiku-native` utility extraction to Solid 2.0 `classList={{ ... }}` alongside `class` and `className`.
-- **`kiku add` multi-framework 100-component scaffolding**: `kiku add <id...> [--format html|react|vue] [--out dir] [--list] [--dry-run] [--force]` emits zero-dependency **HTML**, **React (TSX)** (parsed and verified across all 100 components via TypeScript TSX AST), or **Vue SFC** components from Kiku Reference.
+- **`kiku init` & `kiku add` stack auto-detection and companion reference scaffolding**: `kiku init` reports detected framework/package manager and copyable `nextSteps` in JSON while preserving backward-compatible keys; `kiku add <id...> [--format html|react|vue] [--out dir] [--no-assets] [--list] [--dry-run] [--force]` auto-detects the target format from `package.json`, emits zero-dependency **HTML**, **React (TSX)** (parsed and verified across all 100 components via TypeScript TSX AST), or **Vue SFC** components, and writes only the needed Kiku Reference assets (`kiku.css`, `theme.js`, and `patterns.js` when a JS-extension component is requested) without overwriting existing files even under `--force`.
 - **Contract-free `check` defaults**: reports likely bugs without imposing style-state or z-index policies unless a contract is loaded or `--strict-policy` is passed. `check --fix` and `lift` exit `2` without rewriting files.
 - **Deterministic exit codes & budgets**: `0` pass, `1` findings or failed routes, `2` invalid CLI usage or command failure, `3` incomplete verification (`partial: true` with structured `partialReasons[]`). Supports `--budget <ms>`, `--browser chromium|firefox|webkit`, `--allow-redirects`, and RFC 8089 SARIF file URIs.
 - **Cross-platform hardening (Windows / macOS / Linux × Node 20 / 22 / 24)**: strips UTF-8 BOMs across `DESIGN.md`, JSON contracts, DTCG tokens, Figma JSON, and imported JSON; normalizes symlink/junction `cwd` paths in native diagnostics and `data-kiku-src`; shims `import.meta.filename` parity on Node 20; ignores non-source noise in recursive `compile --watch` and guards permission errors in nested source walks.
@@ -39,12 +34,14 @@
   - **Studio**: isolated `inert` `sandbox="allow-scripts"` real-browser live audit + Health Score (0–100) + 1-click & per-card `Fix this` across 8 live violation classes (`POSITIVE_TABINDEX`, `INVALID_ARIA_STATE`, `TAP_TARGET_TOO_SMALL`, `MISSING_ACCESSIBLE_NAME`, `COMPUTED_CONTRAST_FAIL`, `BROKEN_ARIA_REFERENCE`, `HORIZONTAL_OVERFLOW`/`VIEWPORT_CLIPPING`, and `BROKEN_MEDIA` distortion) + inherited-surface contrast repair + LCS `.diff` patch + `Peek before` A/B preview + pure-CSS A11y `X-Ray` + embeddable `Badge` SVG + Undo (`Alt+Shift+Z`).
   - **Palette & Converter**: WCAG AA Light/Dark generator + linear-RGB CVD simulator + APCA `Lc` + OKLCH Contrast Pair Solver (`#contrast-lab`) + Live SaaS Mini-App preview + Swatch Grid + `:root` CSS & AA fail alerts.
   - **Live Page Auditor & Zero-Billing URL Launchpad**: 14-check Shadow-DOM HUD (`POSITIVE_TABINDEX`, per-root `DUPLICATE_ID`, filter chips, escaped Markdown export, SPA `MutationObserver` Watch mode, `j`/`k`/`Esc` stepping, and non-destructive Landmarks + sequential Tab-Order X-Ray with single-stop native radio groups), plus an instant **Audit Any URL Launchpad** in Studio (`#url-launchpad`) generating POSIX-quoted CLI commands, 1-line DevTools Console Live HUD loaders, and GitHub Actions PR gates (with browser-local CORS HTML sandbox preview when readable), a zero-dependency `/badge/verified.svg` CDN badge, and GitHub Sponsors OSS tiers.
+  - **Bilingual keyboard-first navigation & global search**: persistent `⌘K` / `/` search dialog across all 18 EN/JA routes with offline page fallback, persistent 100-component sidebar with `Preview | Code` tabs and previous/next navigation, 3-column Docs with table-of-contents scrollspy, and grouped Bug Lab sidebar with responsive detail stage.
   - **Bug Lab & Setup**: 20 named interactive Broken ↔ Fixed exhibits with category filters & runnable Studio specimens, plus 1-line CLI guided setup (`--ai agents` for Codex).
   - All 18 localized routes pass light/dark real-browser self-verification with 0 errors and 0 warnings.
 
 ### CI & Release Infrastructure
 - 12 GitHub Actions checks (9 required): Ubuntu `verify` (full test suite + benchmarks + site self-verify), 3-engine `cross-engine` (Chromium/Firefox/WebKit), Windows/macOS `xplat-native` (including macOS WebKit parity), and 8-leg Node 20/22/24 packed-tarball `consumer-smoke` (including UTF-8 BOM and Node `--watch` checks) across Ubuntu/macOS/Windows.
-- Automated `release.yml` gated on `verify` (including docs hygiene and invariants summary checks), `cross-engine`, `consumer-smoke`, and `xplat-native` (Windows/macOS + WebKit parity), with npm provenance (`--provenance --access public`) and SHA-256 checksummed Kiku Reference starter release assets.
+- Hardened Cloudflare auto-deploy (`deploy-site.yml`): fail-closed configuration guard on `sakimyto/kiku`, independent generated-artifact existence checks, and structured Wrangler NDJSON rollout verification confirming 100% live traffic.
+- Automated `release.yml` gated on `verify` (including docs hygiene, invariants summary, catalog sync, and Ubuntu Playwright font parity), `cross-engine`, `consumer-smoke`, and `xplat-native` (Windows/macOS + WebKit parity), with npm provenance (`--provenance --access public`) and SHA-256 checksummed Kiku Reference starter release assets.
 
 ### Non-Goals
 - `kiku` does not replace your framework, component library, Tailwind, or business-logic tests, and does not guarantee full accessibility or state coverage.

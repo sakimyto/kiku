@@ -463,7 +463,10 @@ main .k-nav-link { white-space: normal; }
   border-color: var(--kiku-border-control);
   font-weight: var(--ds-type-title-fontWeight);
 }
-:is(.tool-workspace :is(#preview-mobile, #preview-dark, #preview-xray, #peek-before, #cvd-controls .k-button), #setup .k-button)[aria-pressed="true"]::before { content: "✓ " / ""; }
+:is(.tool-workspace :is(#preview-mobile, #preview-dark, #preview-xray, #peek-before, #cvd-controls .k-button), #setup .k-button)[aria-pressed="true"]::before {
+  content: "✓ ";
+  content: "✓ " / "";
+}
 .tool-workspace output { display: block; }
 .tool-workspace table { inline-size: 100%; }
 #exhibits [aria-pressed="true"] {
