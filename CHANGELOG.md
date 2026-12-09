@@ -3,8 +3,8 @@
 ## [0.1.3] - 2026-12-09
 
 ### Release Infrastructure & Fixes
-- **Tokenless OIDC Staged Publishing (`release.yml`)**: switch tokenless Trusted Publishing runs (when `NPM_TOKEN` is unset) to `npm stage publish .release/*.tgz --provenance --access public` with an explicit `npm >= 11.5.1` version check and GitHub Step Summary 2FA approval instructions, matching npm's recommended proof-of-presence security posture.
-- **Includes all `0.1.2` site & starter fixes** (tag `v0.1.2` was deployed to `kiku.sakimyto.com` but not published to npm because direct OIDC `npm publish` was intentionally disabled in favor of staged publishing): `copy-code-block` `playwright-core` snippet + starter/catalog sync, `docs/migration-from-tailwind.md` update, and Cloudflare `_redirects` (`301`) from `/downloads/v0.1.0/*`, `/downloads/v0.1.1/*`, and `/downloads/v0.1.2/*` to `/downloads/v0.1.3/:splat`.
+- **Tokenless OIDC Staged Publishing (`release.yml`)**: switch tokenless Trusted Publishing runs (when `NPM_TOKEN` is unset) to `npm stage publish .release/*.tgz --provenance --access public` with an explicit `npm >= 11.15.0` version check and GitHub Step Summary 2FA approval instructions, matching npm's recommended proof-of-presence security posture.
+- **Includes all `0.1.2` site & starter fixes** (PR #47 / `v0.1.2` was deployed to `kiku.sakimyto.com` from `main` but not published to npm because direct OIDC `npm publish` was intentionally disabled in favor of staged publishing): `copy-code-block` `playwright-core` snippet + starter/catalog sync, `docs/migration-from-tailwind.md` update, and Cloudflare `_redirects` (`301`) from `/downloads/v0.1.0/*`, `/downloads/v0.1.1/*`, and `/downloads/v0.1.2/*` to `/downloads/v0.1.3/:splat`.
 
 ## [0.1.1] - 2026-12-09
 

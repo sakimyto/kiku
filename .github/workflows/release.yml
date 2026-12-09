@@ -211,7 +211,7 @@ jobs:
             echo '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$NPM_CONFIG_USERCONFIG"
             npm publish .release/*.tgz --provenance --access public
           else
-            node -e 'const [M,m,p]=require("node:child_process").execFileSync("npm",["--version"],{encoding:"utf8"}).trim().split(".").map(Number); if(M<11||(M===11&&(m<5||(m===5&&p<1)))){console.error("npm >= 11.5.1 is required for OIDC trusted publishing"); process.exit(1);}'
+            node -e 'const v=require("node:child_process").execFileSync("npm",["--version"],{encoding:"utf8"}).trim(); const m=/^(\d+)\.(\d+)\.(\d+)$/.exec(v); if(!m){console.error("Unrecognized npm version: "+v); process.exit(1);} const [M,n]=m.slice(1).map(Number); if(M<11||(M===11&&n<15)){console.error("npm >= 11.15.0 is required for OIDC npm stage publish (got "+v+")"); process.exit(1);}'
             npm stage publish .release/*.tgz --provenance --access public
             {
               echo "### npm Staged Release (${RELEASE_TAG})"
