@@ -199,16 +199,27 @@ jobs:
           name: release-files
           path: .release
 
-      - name: Publish to npm with provenance
+      - name: Stage or publish to npm with provenance
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           if [[ -n "$NPM_TOKEN" ]]; then
             export NODE_AUTH_TOKEN="$NPM_TOKEN"
             export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/kiku-publish.npmrc"
             echo '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$NPM_CONFIG_USERCONFIG"
+            npm publish .release/*.tgz --provenance --access public
+          else
+            node -e 'const [M,m,p]=require("node:child_process").execFileSync("npm",["--version"],{encoding:"utf8"}).trim().split(".").map(Number); if(M<11||(M===11&&(m<5||(m===5&&p<1)))){console.error("npm >= 11.5.1 is required for OIDC trusted publishing"); process.exit(1);}'
+            npm stage publish .release/*.tgz --provenance --access public
+            {
+              echo "### npm Staged Release (${RELEASE_TAG})"
+              echo ""
+              echo "Staged \`@sakimyto/kiku\` via tokenless OIDC Trusted Publishing with SLSA provenance."
+              echo "Approve with 2FA to publish live: https://www.npmjs.com/package/@sakimyto/kiku (or run \`npm stage list @sakimyto/kiku\` and \`npm stage approve <stage-id>\`)."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
-          npm publish .release/*.tgz --provenance --access public
 
       - name: Publish GitHub Release
         env:
