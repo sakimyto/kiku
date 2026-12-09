@@ -26,7 +26,7 @@ export function generateAiRules(contract: CompiledContract, target: AiRulesTarge
     "4. Never add `data-kiku-ignore`, `data-allow-overflow`, or `unsafe-*` bypasses, and never delete interactive widgets to pass verification.",
     "5. Verify changes before finishing:",
     "   - Static check: `npx @sakimyto/kiku check src --format pretty`",
-    "   - Live DOM state crawl: `npx @sakimyto/kiku verify <url> --viewports 1280x800,375x812`",
+    "   - Live DOM state crawl: `npx -y -p @sakimyto/kiku -p playwright-core kiku verify <url> --viewports 1280x800,375x812`",
     "   - Contract changes: `npx @sakimyto/kiku diff <old> <new> --fail-on-breaking`",
     "   - MCP resources/tools: read `kiku://contract/compact`, then run `kiku_verify` / `kiku_probe_widget`",
     "",

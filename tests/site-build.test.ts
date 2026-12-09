@@ -45,8 +45,8 @@ function unmarkedRegistryCommands(html: string) {
   return errors;
 }
 
-function liveNpxCommandsMissingPlaywright(text: string) {
-  return [...text.matchAll(/\bnpx\b[^\n<"`']*@sakimyto\/kiku[^\n<"`']*\b(?:verify|audit|mcp)\b/g)]
+function liveRegistryCommandsMissingPlaywright(text: string) {
+  return [...text.matchAll(/\b(?:npx|pnpm dlx|bunx)\b[^\n<"`']*@sakimyto\/kiku[^\n<"`']*\b(?:verify|audit|mcp)\b/g)]
     .map(m => m[0])
     .filter(cmd => !cmd.includes("playwright-core"));
 }
@@ -54,6 +54,7 @@ function liveNpxCommandsMissingPlaywright(text: string) {
 test("browser install metadata matches the CLI and live npm commands include playwright-core", () => {
   expect(KIKU_PACKAGE_NAME).toBe(version.KIKU_PACKAGE_NAME);
   expect(KIKU_VERSION).toBe(version.KIKU_VERSION);
+  expect(downloadDir).toBe(`downloads/v${KIKU_VERSION}`);
   expect(NPM_PUBLISHED).toBe(true);
   expect(defaultRunner).toBe("npm");
   expect(kikuCommand(defaultRunner, "version")).toBe("npx @sakimyto/kiku version");
@@ -65,10 +66,20 @@ test("browser install metadata matches the CLI and live npm commands include pla
   }
   expect(unmarkedRegistryCommands('<p><span data-runner-pending>npx @sakimyto/kiku</span> bunx @sakimyto/kiku</p>'))
     .toEqual(["bunx @sakimyto/kiku"]);
-  expect(liveNpxCommandsMissingPlaywright("npx @sakimyto/kiku verify http://localhost:3000\nnpx -p @sakimyto/kiku kiku verify http://localhost:3000\nnpx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:3000"))
-    .toEqual(["npx @sakimyto/kiku verify", "npx -p @sakimyto/kiku kiku verify"]);
-  for (const doc of ["README.md", "README.ja.md", "site/studio-client.ts"]) {
-    expect(liveNpxCommandsMissingPlaywright(readFileSync(join(import.meta.dir, "..", doc), "utf8"))).toEqual([]);
+  expect(liveRegistryCommandsMissingPlaywright(
+    "npx @sakimyto/kiku verify http://localhost:3000\n"
+    + "npx -p @sakimyto/kiku kiku verify http://localhost:3000\n"
+    + "pnpm dlx @sakimyto/kiku verify http://localhost:3000\n"
+    + "bunx @sakimyto/kiku mcp\n"
+    + "npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:3000",
+  )).toEqual([
+    "npx @sakimyto/kiku verify",
+    "npx -p @sakimyto/kiku kiku verify",
+    "pnpm dlx @sakimyto/kiku verify",
+    "bunx @sakimyto/kiku mcp",
+  ]);
+  for (const doc of ["README.md", "README.ja.md", "site/studio-client.ts", "skills/kiku/SKILL.md", "src/ai-rules.ts"]) {
+    expect(liveRegistryCommandsMissingPlaywright(readFileSync(join(import.meta.dir, "..", doc), "utf8"))).toEqual([]);
   }
 });
 
@@ -141,7 +152,7 @@ describe("Kiku Reference and bilingual website", () => {
         const tools = /<div class="header-tools">([\s\S]*?)<\/div>/.exec(html)![1]!;
         expect(tools.match(/<button[^>]*data-search-trigger[^>]*>/)?.[0]).toContain("k-button--variant-ghost");
         if (!NPM_PUBLISHED) expect(unmarkedRegistryCommands(html)).toEqual([]);
-        expect(liveNpxCommandsMissingPlaywright(html)).toEqual([]);
+        expect(liveRegistryCommandsMissingPlaywright(html)).toEqual([]);
         if (route.page === "reference") {
           expect(html.indexOf('id="patterns"')).toBeGreaterThan(-1);
           expect(html.indexOf('id="patterns"')).toBeLessThan(html.indexOf("<details"));

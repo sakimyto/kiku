@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1] - 2026-12-09
+
+### Fixes & Onboarding
+- **`kiku init --mcp` live browser readiness**: `.mcp.json` and `init --mcp` JSON output now emit `npx -y -p @sakimyto/kiku -p playwright-core kiku mcp` so `kiku_verify` and `kiku_audit` resolve the optional peer dependency `playwright-core` automatically in projects that have not installed it locally.
+- **`kiku init --ai` & bundled Agent Skill (`skills/kiku/SKILL.md`)**: update live `verify` and `mcp` examples to pass `-y -p @sakimyto/kiku -p playwright-core` so copy-pasted commands work out of the box from a clean project.
+- **Website & README live npm onboarding**: switch `kiku.sakimyto.com`, the 60-second Setup Kit generator, Studio URL Launchpad, and EN/JA READMEs to live `@sakimyto/kiku` npm commands with `playwright-core` regression guards across all built HTML routes, bundled docs, and generated YAML/JSON/TOML configs.
+
 ## [0.1.0] - 2026-12-09
 
 **Zero-test real-browser dynamic UI state oracle & design-contract checker for AI-built and Tailwind CSS interfaces.**

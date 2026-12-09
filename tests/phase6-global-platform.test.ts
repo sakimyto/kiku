@@ -455,6 +455,7 @@ export function App() {
       const mdc = readFileSync(join(tmp, ".cursor", "rules", "kiku.mdc"), "utf8");
       expect(mdc).toContain("alwaysApply: true");
       expect(mdc).toContain("kiku://contract/compact");
+      expect(mdc).toContain("npx -y -p @sakimyto/kiku -p playwright-core kiku verify");
 
       const claudeCtx = spawnSync(
         "node",

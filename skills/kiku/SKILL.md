@@ -18,7 +18,7 @@ Use `kiku` to replace prose UI review checklists with deterministic verification
 
 2. **1-command real-browser dynamic state verification (zero hand-written tests):**
    ```sh
-   npx -p @sakimyto/kiku kiku verify http://localhost:3000 \
+   npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:3000 \
      --cmd "npm run dev" \
      --crawl \
      --screenshots-dir .kiku/shots \
@@ -34,7 +34,7 @@ Use `kiku` to replace prose UI review checklists with deterministic verification
 
 ## MCP Server Mode
 
-When connected over stdio (`npx -p @sakimyto/kiku kiku mcp`), prefer the typed MCP tools:
+When connected over stdio (`npx -y -p @sakimyto/kiku -p playwright-core kiku mcp`), prefer the typed MCP tools:
 - `kiku_check` / `kiku_verify` / `kiku_audit`
 - `kiku_probe_widget` (sub-500ms targeted re-check of one selector while iterating)
 - `kiku_propose_fix` (`apply: true, verify: true` applies a deterministic patch and automatically rolls back byte-for-byte if real-browser re-verification fails to clear the violation or introduces any regression)
