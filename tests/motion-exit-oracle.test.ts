@@ -1094,8 +1094,14 @@ for (const browser of ["chromium", "webkit"] as const) {
         [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div id="p1" style="position:absolute;top:150px;left:10px;animation:clip-fade 500ms linear infinite"></div></div>`, `#p1::before { content: "x"; }`],
         [`<div style="position:relative;width:200px;height:100px;overflow:hidden"><div id="p2" style="position:absolute;top:150px;left:10px"></div></div>`, `#p2::before { content: "x"; animation: clip-fade 500ms linear infinite; }`],
         [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;color:red;text-shadow:0 80px 0 red;animation:clip-fade 500ms linear infinite">Hi</div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;color:red;text-shadow:0 -220px 0 red;animation:clip-fade 500ms linear infinite">Hi</div></div>`, ""],
         [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;filter:drop-shadow(0 8px 0 red);animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;filter:drop-shadow(0 -220px 0 red);animation:clip-fade 500ms linear infinite"></div></div>`, ""],
         [`<div style="position:relative;width:100px;height:100px;border-radius:50%;overflow:clip"><div style="position:absolute;top:0;left:0;width:8px;height:8px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:100px;height:100px;border-top-left-radius:100%;overflow:clip"><div style="position:absolute;top:19px;left:19px;width:8px;height:8px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div id="p3" style="position:absolute;top:0;left:10px;height:20px"></div></div>`, `#p3::before { content: "x"; position: relative; top: 120px; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:20px;left:10px;color:transparent;text-shadow:0 200px 0 red;animation:clip-fade 500ms linear infinite">Hi</div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div id="p4" style="margin-top:0"></div></div>`, `#p4::before { content: "x"; position: absolute; top: 150px; left: 10px; color: red; animation: clip-fade 500ms linear infinite; }`],
       ] as const) {
         const clippedOut = await verify(html(bodyHtml, `@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } } ${extraCss}`));
         expect(clippedOut).toEqual([]);
@@ -1107,9 +1113,12 @@ for (const browser of ["chromium", "webkit"] as const) {
         [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;box-shadow:0 -80px 0 0 red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
         [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;outline:60px solid red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
         [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;color:red;text-shadow:0 -80px 0 red;animation:clip-fade 500ms linear infinite">Hi</div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:20px;left:10px;color:transparent;text-shadow:0 20px 0 red;animation:clip-fade 500ms linear infinite">Hi</div></div>`, ""],
         [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;filter:drop-shadow(0 -80px 0 red);animation:clip-fade 500ms linear infinite"></div></div>`, ""],
         [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;animation:clip-slide 500ms linear infinite"></div></div>`, ""],
         [`<div style="position:relative;width:100px;height:100px;border-radius:50%;overflow:clip"><div style="position:absolute;top:12px;left:12px;width:16px;height:16px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:100px;height:100px;border-top-left-radius:100%;overflow:clip"><div style="position:absolute;top:25px;left:25px;width:8px;height:8px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div id="p5" style="margin-top:120px"></div></div>`, `#p5::before { content: "x"; position: absolute; top: 10px; left: 10px; color: red; animation: clip-fade 500ms linear infinite; }`],
       ] as const) {
         const vis = await verify(html(
           wrapHtml,

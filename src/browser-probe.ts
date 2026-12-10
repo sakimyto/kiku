@@ -5652,17 +5652,76 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const hostTy = (hr.top + hr.bottom) * 0.5 - (hbMinY + hbMaxY) * 0.5;
         const hBL = parseFloat(hcs.borderLeftWidth) || 0;
         const hBT = parseFloat(hcs.borderTopWidth) || 0;
-        const relX = cs.position === "relative" ? (parseFloat(cs.left) || 0) : 0;
-        const relY = cs.position === "relative" ? (parseFloat(cs.top) || 0) : 0;
-        const pOffX = cs.position === "absolute" ? (parseFloat(cs.left) || 0) : (parseFloat(hcs.paddingLeft) || 0) + relX;
-        const pOffY = cs.position === "absolute" ? (parseFloat(cs.top) || 0) : (parseFloat(hcs.paddingTop) || 0) + relY;
+        const [relX, relY] = getRelativeOffset(cs);
+        const absL = parseFloat(cs.left);
+        const absR = parseFloat(cs.right);
+        const absT = parseFloat(cs.top);
+        const absB = parseFloat(cs.bottom);
+        let pRefMat = hMat;
+        let pRefTx = hostTx;
+        let pRefTy = hostTy;
+        let pRefBL = hBL;
+        let pRefBT = hBT;
+        let pRefW = hostW;
+        let pRefH = hostH;
+        let pRefBR = parseFloat(hcs.borderRightWidth) || 0;
+        let pRefBB = parseFloat(hcs.borderBottomWidth) || 0;
+        const hasAbsX = cs.position === "absolute" && (Number.isFinite(absL) || Number.isFinite(absR));
+        const hasAbsY = cs.position === "absolute" && (Number.isFinite(absT) || Number.isFinite(absB));
+        if (hasAbsX || hasAbsY) {
+          let cb = el;
+          let cbCs = hcs;
+          while (cb && cbCs && cbCs.position === "static" && !createsFixedContainingBlock(cb, cbCs)) {
+            cb = composedParentOf(cb);
+            cbCs = cb instanceof Element ? getComputedStyle(cb) : null;
+          }
+          if (cb && cbCs && cb !== el) {
+            const cbr = cb.getBoundingClientRect();
+            const [cbW, cbH] = resolveBorderBoxDims(cb, cbCs);
+            const cbMat = getElementLinearMatrix(cb, cbCs, null);
+            const [cbMinX, cbMaxX, cbMinY, cbMaxY] = transformLocalRectBbox(cbMat, 0, cbW, 0, cbH, 0, 0);
+            pRefMat = cbMat;
+            pRefTx = (cbr.left + cbr.right) * 0.5 - (cbMinX + cbMaxX) * 0.5;
+            pRefTy = (cbr.top + cbr.bottom) * 0.5 - (cbMinY + cbMaxY) * 0.5;
+            pRefBL = parseFloat(cbCs.borderLeftWidth) || 0;
+            pRefBT = parseFloat(cbCs.borderTopWidth) || 0;
+            pRefBR = parseFloat(cbCs.borderRightWidth) || 0;
+            pRefBB = parseFloat(cbCs.borderBottomWidth) || 0;
+            pRefW = cbW;
+            pRefH = cbH;
+          }
+        }
+        const pOffX = hasAbsX
+          ? (Number.isFinite(absL) ? absL : pRefW - pRefBL - pRefBR - pw - absR)
+          : (parseFloat(hcs.paddingLeft) || 0) + relX;
+        const pOffY = hasAbsY
+          ? (Number.isFinite(absT) ? absT : pRefH - pRefBT - pRefBB - ph - absB)
+          : (parseFloat(hcs.paddingTop) || 0) + relY;
         const pOwn = getOwnCssTransform(el, cs, pseudo);
         const pShiftX = pOwn.ox - (pOwn.mat[0] * pOwn.ox + pOwn.mat[2] * pOwn.oy) + pOwn.e;
         const pShiftY = pOwn.oy - (pOwn.mat[1] * pOwn.ox + pOwn.mat[3] * pOwn.oy) + pOwn.f;
-        const lx0 = hBL + pOffX + pShiftX;
-        const ly0 = hBT + pOffY + pShiftY;
-        const pOriginX = hMat[0] * lx0 + hMat[2] * ly0 + hostTx;
-        const pOriginY = hMat[1] * lx0 + hMat[3] * ly0 + hostTy;
+        const hLx = hBL + (parseFloat(hcs.paddingLeft) || 0) + relX;
+        const hLy = hBT + (parseFloat(hcs.paddingTop) || 0) + relY;
+        const hVpX = hMat[0] * hLx + hMat[2] * hLy + hostTx;
+        const hVpY = hMat[1] * hLx + hMat[3] * hLy + hostTy;
+        let baseVpX = hVpX;
+        let baseVpY = hVpY;
+        if (hasAbsX || hasAbsY) {
+          const cbDet = pRefMat[0] * pRefMat[3] - pRefMat[1] * pRefMat[2];
+          let cbLx = pRefBL + pOffX;
+          let cbLy = pRefBT + pOffY;
+          if ((!hasAbsX || !hasAbsY) && Math.abs(cbDet) > 1e-6) {
+            const dx = hVpX - pRefTx;
+            const dy = hVpY - pRefTy;
+            if (!hasAbsX) cbLx = (pRefMat[3] * dx - pRefMat[2] * dy) / cbDet;
+            if (!hasAbsY) cbLy = (-pRefMat[1] * dx + pRefMat[0] * dy) / cbDet;
+          }
+          baseVpX = pRefMat[0] * cbLx + pRefMat[2] * cbLy + pRefTx;
+          baseVpY = pRefMat[1] * cbLx + pRefMat[3] * cbLy + pRefTy;
+        }
+        const shiftMat = (hasAbsX || hasAbsY) ? pRefMat : hMat;
+        const pOriginX = baseVpX + shiftMat[0] * pShiftX + shiftMat[2] * pShiftY;
+        const pOriginY = baseVpY + shiftMat[1] * pShiftX + shiftMat[3] * pShiftY;
         const pMat = getElementLinearMatrix(el, cs, pseudo);
         [left, right, top, bottom] = transformLocalRectBbox(pMat, 0, pw, 0, ph, pOriginX, pOriginY);
       }
@@ -6506,22 +6565,37 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function hasVisibleTextPaint(el, cs, isPseudo = false) {
+  function hasBaseTextPaint(el, cs, isPseudo = false) {
     if ((parseFloat(cs.fontSize) || 0) === 0) return false;
     const fill = cs.webkitTextFillColor || cs.color;
     if (hasVisibleColor(fill)) return true;
     if ((parseFloat(cs.webkitTextStrokeWidth) || 0) > 0 && hasVisibleColor(cs.webkitTextStrokeColor)) return true;
-    if (hasVisibleShadow(cs.textShadow, cs.color, true)) return true;
     if (hasPropagatedTextDecoration(el, cs, isPseudo)) return true;
     return false;
   }
 
-  function getTextShadowReach(val, fallbackColor) {
-    if (!val || val === "none") return [0, 0, 0, 0];
-    let negX = 0;
-    let posX = 0;
-    let negY = 0;
-    let posY = 0;
+  function hasVisibleTextPaint(el, cs, isPseudo = false) {
+    if ((parseFloat(cs.fontSize) || 0) === 0) return false;
+    if (hasBaseTextPaint(el, cs, isPseudo)) return true;
+    if (hasVisibleShadow(cs.textShadow, cs.color, true)) return true;
+    return false;
+  }
+
+  function getRelativeOffset(cs) {
+    if (!cs || cs.position !== "relative") return [0, 0];
+    const l = parseFloat(cs.left);
+    const r = parseFloat(cs.right);
+    const t = parseFloat(cs.top);
+    const b = parseFloat(cs.bottom);
+    return [
+      Number.isFinite(l) ? l : (Number.isFinite(r) ? -r : 0),
+      Number.isFinite(t) ? t : (Number.isFinite(b) ? -b : 0),
+    ];
+  }
+
+  function getTextShadowLayers(val, fallbackColor) {
+    const out = [];
+    if (!val || val === "none") return out;
     for (const layer of splitTopLevelCommas(val)) {
       const toks = splitTopLevelTokens(layer);
       const nums = [];
@@ -6535,34 +6609,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       if (!hasVisibleColor(colorTok ?? fallbackColor)) continue;
       const [ox = 0, oy = 0, blur = 0] = nums;
-      const b = 2.5 * Math.max(0, blur);
-      negX = Math.max(negX, Math.max(0, -ox + b));
-      posX = Math.max(posX, Math.max(0, ox + b));
-      negY = Math.max(negY, Math.max(0, -oy + b));
-      posY = Math.max(posY, Math.max(0, oy + b));
+      out.push({ ox, oy, blur: 2.5 * Math.max(0, blur) });
     }
-    return [negX, posX, negY, posY];
+    return out;
   }
 
-  function getFilterPad(cs) {
+  function getFilterRegions(cs) {
     const f = cs?.filter;
-    if (!f || f === "none") return { unbounded: false, negX: 0, posX: 0, negY: 0, posY: 0 };
-    if (/url\\(/i.test(f)) return { unbounded: true, negX: 0, posX: 0, negY: 0, posY: 0 };
-    let negX = 0;
-    let posX = 0;
-    let negY = 0;
-    let posY = 0;
-    const fns = splitTopLevelTokens(f.trim());
-    for (const fn of fns) {
+    if (!f || f === "none") return { unbounded: false, regions: [{ ox: 0, oy: 0, blur: 0 }] };
+    if (/url\\(/i.test(f)) return { unbounded: true, regions: [] };
+    let regions = [{ ox: 0, oy: 0, blur: 0 }];
+    for (const fn of splitTopLevelTokens(f.trim())) {
       const lower = fn.toLowerCase();
       if (lower.startsWith("blur(") && fn.endsWith(")")) {
         const r = parseFloat(fn.slice(5, -1));
         if (Number.isFinite(r) && r > 0) {
           const pad = 3 * r;
-          negX += pad;
-          posX += pad;
-          negY += pad;
-          posY += pad;
+          regions = regions.map((reg) => ({ ox: reg.ox, oy: reg.oy, blur: reg.blur + pad }));
         }
       } else if (lower.startsWith("drop-shadow(") && fn.endsWith(")")) {
         const inner = fn.slice(12, -1).trim();
@@ -6579,14 +6642,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (hasVisibleColor(colorTok ?? cs.color)) {
           const [ox = 0, oy = 0, blur = 0] = nums;
           const b = 3 * Math.max(0, blur);
-          negX += Math.max(0, -ox + b);
-          posX += Math.max(0, ox + b);
-          negY += Math.max(0, -oy + b);
-          posY += Math.max(0, oy + b);
+          const added = regions.map((reg) => ({ ox: reg.ox + ox, oy: reg.oy + oy, blur: reg.blur + b }));
+          regions = regions.concat(added).slice(0, 32);
         }
       }
     }
-    return { unbounded: false, negX, posX, negY, posY };
+    return { unbounded: false, regions };
   }
 
   function clipPolyByRoundedClipper(poly, cl) {
@@ -6616,12 +6677,33 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const insetR = cl.ancW - cl.padR;
     const insetT = cl.padT;
     const insetB = cl.ancH - cl.padB;
-    const innerR = (r, inset, maxHalf) => (r > 0 ? Math.min(maxHalf, Math.max(0, r * f - inset)) : 0);
+    const innerR = (r, inset) => (r > 0 ? Math.max(0, r * f - inset) : 0);
+    let iTlX = innerR(tlX, insetL);
+    let iTlY = innerR(tlY, insetT);
+    if (!(iTlX > 0 && iTlY > 0)) { iTlX = 0; iTlY = 0; }
+    let iTrX = innerR(trX, insetR);
+    let iTrY = innerR(trY, insetT);
+    if (!(iTrX > 0 && iTrY > 0)) { iTrX = 0; iTrY = 0; }
+    let iBrX = innerR(brX, insetR);
+    let iBrY = innerR(brY, insetB);
+    if (!(iBrX > 0 && iBrY > 0)) { iBrX = 0; iBrY = 0; }
+    let iBlX = innerR(blX, insetL);
+    let iBlY = innerR(blY, insetB);
+    if (!(iBlX > 0 && iBlY > 0)) { iBlX = 0; iBlY = 0; }
+    let fi = 1;
+    if (iTlX + iTrX > 0) fi = Math.min(fi, padW / (iTlX + iTrX));
+    if (iBlX + iBrX > 0) fi = Math.min(fi, padW / (iBlX + iBrX));
+    if (iTlY + iBlY > 0) fi = Math.min(fi, padH / (iTlY + iBlY));
+    if (iTrY + iBrY > 0) fi = Math.min(fi, padH / (iTrY + iBrY));
+    if (fi < 1) {
+      iTlX *= fi; iTlY *= fi; iTrX *= fi; iTrY *= fi;
+      iBrX *= fi; iBrY *= fi; iBlX *= fi; iBlY *= fi;
+    }
     const corners = [
-      { rx: innerR(tlX, insetL, padW * 0.5), ry: innerR(tlY, insetT, padH * 0.5), cx: cl.padL, cy: cl.padT, sx: -1, sy: -1 },
-      { rx: innerR(trX, insetR, padW * 0.5), ry: innerR(trY, insetT, padH * 0.5), cx: cl.padR, cy: cl.padT, sx: 1, sy: -1 },
-      { rx: innerR(brX, insetR, padW * 0.5), ry: innerR(brY, insetB, padH * 0.5), cx: cl.padR, cy: cl.padB, sx: 1, sy: 1 },
-      { rx: innerR(blX, insetL, padW * 0.5), ry: innerR(blY, insetB, padH * 0.5), cx: cl.padL, cy: cl.padB, sx: -1, sy: 1 },
+      { rx: iTlX, ry: iTlY, cx: cl.padL, cy: cl.padT, sx: -1, sy: -1 },
+      { rx: iTrX, ry: iTrY, cx: cl.padR, cy: cl.padT, sx: 1, sy: -1 },
+      { rx: iBrX, ry: iBrY, cx: cl.padR, cy: cl.padB, sx: 1, sy: 1 },
+      { rx: iBlX, ry: iBlY, cx: cl.padL, cy: cl.padB, sx: -1, sy: 1 },
     ];
     if (!corners.some((cn) => cn.rx > 0 && cn.ry > 0)) return poly;
     let local = poly.map(([x, y]) => {
@@ -6666,7 +6748,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       };
     }
     if (!ancClip.hasFiniteClip) return null;
-    const fInfo = getFilterPad(cs);
+    const fInfo = getFilterRegions(cs);
     if (fInfo.unbounded) return null;
     const effW = pseudo ? Math.max(borderW, minPseudoW) : borderW;
     const effH = pseudo ? Math.max(borderH, minPseudoH) : borderH;
@@ -6690,34 +6772,38 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
     const intersectsLocal = (x0, x1, y0, y1) => {
       if (!(Number.isFinite(effW) && Number.isFinite(effH))) return true;
-      const quad = transformLocalRectQuad(
-        mat,
-        x0 - fInfo.negX,
-        x1 + fInfo.posX,
-        y0 - fInfo.negY,
-        y1 + fInfo.posY,
-        elRelTx,
-        elRelTy,
-      );
-      return clipByAnc(quad);
+      for (const reg of fInfo.regions) {
+        const quad = transformLocalRectQuad(
+          mat,
+          x0 + reg.ox - reg.blur,
+          x1 + reg.ox + reg.blur,
+          y0 + reg.oy - reg.blur,
+          y1 + reg.oy + reg.blur,
+          elRelTx,
+          elRelTy,
+        );
+        if (clipByAnc(quad)) return true;
+      }
+      return false;
     };
-    const intersectsViewportRect = (r, padL = 0, padR = 0, padT = 0, padB = 0) => {
+    const intersectsViewportRect = (r, shiftX = 0, shiftY = 0, pad = 0) => {
       if (!r || !(r.width > 0 || r.height > 0)) return false;
-      const [lMinX, lMaxX, lMinY, lMaxY] = transformLocalRectBbox(
-        mat,
-        -(padL + fInfo.negX),
-        padR + fInfo.posX,
-        -(padT + fInfo.negY),
-        padB + fInfo.posY,
-        0,
-        0,
-      );
-      const x0 = r.left - ancClip.vpLeft + lMinX;
-      const x1 = r.right - ancClip.vpLeft + lMaxX;
-      const y0 = r.top - ancClip.vpTop + lMinY;
-      const y1 = r.bottom - ancClip.vpTop + lMaxY;
-      if (!(x1 > x0 && y1 > y0)) return false;
-      return clipByAnc([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+      for (const reg of fInfo.regions) {
+        const dx = shiftX + reg.ox;
+        const dy = shiftY + reg.oy;
+        const vpDx = mat[0] * dx + mat[2] * dy;
+        const vpDy = mat[1] * dx + mat[3] * dy;
+        const p = pad + reg.blur;
+        const [pMinX, pMaxX, pMinY, pMaxY] = p > 0
+          ? transformLocalRectBbox(mat, -p, p, -p, p, 0, 0)
+          : [0, 0, 0, 0];
+        const x0 = r.left - ancClip.vpLeft + vpDx + pMinX;
+        const x1 = r.right - ancClip.vpLeft + vpDx + pMaxX;
+        const y0 = r.top - ancClip.vpTop + vpDy + pMinY;
+        const y1 = r.bottom - ancClip.vpTop + vpDy + pMaxY;
+        if (x1 > x0 && y1 > y0 && clipByAnc([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])) return true;
+      }
+      return false;
     };
     let boxIntersects = false;
     if (!pseudo && cs.display === "inline" && !isReplacedInline(el)) {
@@ -6728,7 +6814,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     } else {
       boxIntersects = intersectsLocal(0, effW, 0, effH);
       if (!boxIntersects && pseudo && cs.position !== "absolute" && cs.position !== "fixed") {
-        boxIntersects = intersectsViewportRect(el.getBoundingClientRect());
+        // Shift host fallback by the pseudo-element's relative/transform offset so displaced pseudos are not pinned to the unshifted host.
+        const [relX, relY] = getRelativeOffset(cs);
+        const pOwn = getOwnCssTransform(el, cs, pseudo);
+        const pShiftX = pOwn.ox - (pOwn.mat[0] * pOwn.ox + pOwn.mat[2] * pOwn.oy) + pOwn.e;
+        const pShiftY = pOwn.oy - (pOwn.mat[1] * pOwn.ox + pOwn.mat[3] * pOwn.oy) + pOwn.f;
+        const hcs = getComputedStyle(el);
+        const hMat = getElementLinearMatrix(el, hcs, null);
+        const lx = relX + pShiftX;
+        const ly = relY + pShiftY;
+        const vpDx = hMat[0] * lx + hMat[2] * ly;
+        const vpDy = hMat[1] * lx + hMat[3] * ly;
+        const hr = el.getBoundingClientRect();
+        const shiftedHr = {
+          left: hr.left + vpDx,
+          right: hr.right + vpDx,
+          top: hr.top + vpDy,
+          bottom: hr.bottom + vpDy,
+          width: hr.width,
+          height: hr.height,
+        };
+        boxIntersects = intersectsViewportRect(shiftedHr);
       }
     }
     return {
@@ -6759,7 +6865,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (activeChecker.emptyClip) return false;
     const fontSize = parseFloat(cs.fontSize) || 16;
     const strokePad = (parseFloat(cs.webkitTextStrokeWidth) || 0) * 0.5;
-    const [tsNegX, tsPosX, tsNegY, tsPosY] = getTextShadowReach(cs.textShadow, cs.color);
+    const hasBaseGlyph = hasBaseTextPaint(el, cs, false);
+    const tsLayers = getTextShadowLayers(cs.textShadow, cs.color);
     const basePad = strokePad + Math.max(4, fontSize * 0.25);
     const roots = el.shadowRoot ? [el, el.shadowRoot] : [el];
     let sawRect = false;
@@ -6773,13 +6880,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           for (const r of Array.from(range.getClientRects())) {
             if (r.width > 0 || r.height > 0) {
               sawRect = true;
-              if (activeChecker.intersectsViewportRect(
-                r,
-                tsNegX + basePad,
-                tsPosX + basePad,
-                tsNegY + basePad,
-                tsPosY + basePad,
-              )) return true;
+              if (hasBaseGlyph && activeChecker.intersectsViewportRect(r, 0, 0, basePad)) return true;
+              for (const sh of tsLayers) {
+                if (activeChecker.intersectsViewportRect(r, sh.ox, sh.oy, basePad + sh.blur)) return true;
+              }
             }
           }
         }
@@ -6788,7 +6892,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return true;
     }
     if (sawRect) return false;
-    return activeChecker.boxIntersects;
+    return hasBaseGlyph && activeChecker.boxIntersects;
   }
 
   function hasCssBoxPaint(cs, borderW, borderH, hostEl = null, pseudo = null, precomputedChecker = undefined) {
@@ -6866,8 +6970,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function isPseudoPainted(cs, hostEl = null, pseudo = null) {
     if (cs.content === "none" || cs.content === "normal" || cs.display === "none") return false;
     const fontSize = parseFloat(cs.fontSize) || 16;
-    const [tsNegX, tsPosX, tsNegY, tsPosY] = getTextShadowReach(cs.textShadow, cs.color);
+    const tsLayers = getTextShadowLayers(cs.textShadow, cs.color);
     const textPad = Math.max(4, fontSize * 0.5);
+    const parsedContent = parsePseudoContent(cs);
+    const hasBaseContentPaint = parsedContent.hasNonString || (
+      Boolean(parsedContent.text) && (
+        /\\S/.test(parsedContent.text)
+          ? hasBaseTextPaint(hostEl, cs, true)
+          : (IS_WEBKIT_ENGINE && preservesWhitespace(cs) && (parseFloat(cs.fontSize) || 0) !== 0 && hasPropagatedTextDecoration(hostEl, cs, true))
+      )
+    );
     const checkHostBoxFallback = () => {
       if (!hostEl) return true;
       let boxEl = hostEl;
@@ -6881,16 +6993,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const hc = getPaintClipChecker(boxEl, boxCs, null, bw, bh);
       if (!hc || !hc.hasFiniteClip) return true;
       if (hc.emptyClip) return false;
-      const relX = cs.position === "relative" ? (parseFloat(cs.left) || 0) : 0;
-      const relY = cs.position === "relative" ? (parseFloat(cs.top) || 0) : 0;
-      const pf = getFilterPad(cs);
+      const [relX, relY] = getRelativeOffset(cs);
+      const pf = getFilterRegions(cs);
       if (pf.unbounded) return true;
-      return hc.intersectsLocal(
-        relX - tsNegX - pf.negX - textPad,
-        bw + relX + tsPosX + pf.posX + textPad,
-        relY - tsNegY - pf.negY - textPad,
-        bh + relY + tsPosY + pf.posY + textPad,
-      );
+      for (const reg of pf.regions) {
+        const p = textPad + reg.blur;
+        if (hasBaseContentPaint && hc.intersectsLocal(relX + reg.ox - p, bw + relX + reg.ox + p, relY + reg.oy - p, bh + relY + reg.oy + p)) return true;
+        for (const sh of tsLayers) {
+          const sp = p + sh.blur;
+          if (hc.intersectsLocal(
+            relX + reg.ox + sh.ox - sp,
+            bw + relX + reg.ox + sh.ox + sp,
+            relY + reg.oy + sh.oy - sp,
+            bh + relY + reg.oy + sh.oy + sp,
+          )) return true;
+        }
+      }
+      return false;
     };
     if (cs.display === "contents") {
       if (cs.visibility === "hidden" || cs.visibility === "collapse" || !hasPseudoContentPaint(cs, hostEl)) return false;
@@ -6906,15 +7025,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!checkHostBoxFallback()) return false;
         return true;
       }
-      if (checker.boxIntersects) return true;
+      if (hasBaseContentPaint && checker.boxIntersects) return true;
       const effW = Math.max(w, minDim);
       const effH = Math.max(h, minDim);
-      if (checker.intersectsLocal(
-        -tsNegX - textPad,
-        effW + tsPosX + textPad,
-        -tsNegY - textPad,
-        effH + tsPosY + textPad,
-      )) return true;
+      if (hasBaseContentPaint && checker.intersectsLocal(-textPad, effW + textPad, -textPad, effH + textPad)) return true;
+      for (const sh of tsLayers) {
+        const sp = textPad + sh.blur;
+        if (checker.intersectsLocal(sh.ox - sp, effW + sh.ox + sp, sh.oy - sp, effH + sh.oy + sp)) return true;
+      }
     }
     if (!(w > 0 && h > 0)) return false;
     return hasCssBoxPaint(cs, w, h, hostEl, pseudo, checker);
