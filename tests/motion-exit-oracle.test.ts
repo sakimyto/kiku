@@ -725,6 +725,69 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(clipped).toEqual([]);
     }, 30_000);
 
+    test("does not reuse initial-page borderline shadow cache when an element moves into or out of a rotated clip before Escape", async () => {
+      // Visible at initial page -> moved out of 45deg clip before Escape (215ms delayed close must still report ESCAPE_NOT_CLOSED).
+      const visToHidden = await verify(html(`
+        <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+        <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+          <button id="inside">Continue</button>
+          <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+            <div id="mover" style="position:absolute;left:0;top:0;width:32px;height:32px;box-shadow:0 36px 0 0 red"></div>
+          </div>
+        </div>`,
+        "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+        const trigger = document.querySelector('#trigger');
+        const panel = document.querySelector('#panel');
+        const mover = document.querySelector('#mover');
+        mover.classList.add('init-anim');
+        trigger.onclick = () => {
+          trigger.setAttribute('aria-expanded', 'true');
+          mover.classList.remove('init-anim');
+          mover.style.top = '120px';
+          panel.firstElementChild.focus();
+        };
+        function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+        addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && panel.isConnected) {
+            mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 310);
+            setTimeout(() => close(), 215);
+          }
+        });
+      `));
+      expect(visToHidden.filter(v => v.code === "ESCAPE_NOT_CLOSED").length).toBe(1);
+      expect(visToHidden.filter(v => v.code === "REDUCED_MOTION_IGNORED" && v.measured.durationMs === 310)).toEqual([]);
+
+      // Hidden (0px) at initial page -> moved into 45deg clip before Escape (180ms real exit must settle cleanly).
+      const hiddenToVis = await verify(html(`
+        <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+        <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+          <button id="inside">Continue</button>
+          <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+            <div id="mover" style="position:absolute;left:0;top:120px;width:32px;height:32px;box-shadow:0 36px 0 0 red"></div>
+          </div>
+        </div>`,
+        "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+        const trigger = document.querySelector('#trigger');
+        const panel = document.querySelector('#panel');
+        const mover = document.querySelector('#mover');
+        mover.classList.add('init-anim');
+        trigger.onclick = () => {
+          trigger.setAttribute('aria-expanded', 'true');
+          mover.classList.remove('init-anim');
+          mover.style.top = '0px';
+          panel.firstElementChild.focus();
+        };
+        function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+        addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && panel.isConnected) {
+            mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());
+          }
+        });
+      `));
+      expect(hiddenToVis.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(hiddenToVis[0]?.measured.durationMs).toBe(180);
+    }, 20_000);
+
     test("does not report reduced motion for a negative-endDelay animation whose visible active slice is stationary", async () => {
       const findings = await verify(html(
         '<div id="still" class="tile"></div>',

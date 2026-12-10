@@ -5417,7 +5417,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return out;
   }
 
-  const borderlinePaintCache = new WeakMap();
+  let borderlinePaintCache = new WeakMap();
   const borderlineCandidates = new Map();
   let borderlineNextId = 1;
   let collectBorderlineShadows = false;
@@ -6702,28 +6702,32 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function inspectReducedMotionPage() {
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) return [];
-    const byTarget = new Map();
-    for (const animation of motionAt(document)) {
-      const motion = runningMotion(animation);
-      if (!motion) continue;
-      const { target, duration, activeDuration, animationType, infinite } = motion;
-      // CSSAnimation/WAAPI getAnimations() identifies actively running motion only;
-      // frozen playbackRate === 0 animations, paused/finished keyframes, and static
-      // transitions are excluded to keep 0% false positives.
-      const durationMs = infinite ? duration : activeDuration;
-      if (!Number.isFinite(durationMs) || durationMs <= 16) continue;
-      const previous = byTarget.get(target);
-      if (previous) {
-        if (Number(infinite) > Number(previous.infinite) ||
-            (infinite === previous.infinite && durationMs > previous.durationMs)) {
+    try {
+      const byTarget = new Map();
+      for (const animation of motionAt(document)) {
+        const motion = runningMotion(animation);
+        if (!motion) continue;
+        const { target, duration, activeDuration, animationType, infinite } = motion;
+        // CSSAnimation/WAAPI getAnimations() identifies actively running motion only;
+        // frozen playbackRate === 0 animations, paused/finished keyframes, and static
+        // transitions are excluded to keep 0% false positives.
+        const durationMs = infinite ? duration : activeDuration;
+        if (!Number.isFinite(durationMs) || durationMs <= 16) continue;
+        const previous = byTarget.get(target);
+        if (previous) {
+          if (Number(infinite) > Number(previous.infinite) ||
+              (infinite === previous.infinite && durationMs > previous.durationMs)) {
+            byTarget.set(target, { durationMs, animationType, infinite });
+          }
+        } else if (byTarget.size < 20 && !hasComposedAncestor(target, "[data-kiku-ignore]")) {
           byTarget.set(target, { durationMs, animationType, infinite });
         }
-      } else if (byTarget.size < 20 && !hasComposedAncestor(target, "[data-kiku-ignore]")) {
-        byTarget.set(target, { durationMs, animationType, infinite });
       }
+      return Array.from(byTarget, ([target, motion]) =>
+        motionFinding(target, motion, "Animation is still running under prefers-reduced-motion: reduce"));
+    } finally {
+      if (!collectBorderlineShadows) borderlinePaintCache = new WeakMap();
     }
-    return Array.from(byTarget, ([target, motion]) =>
-      motionFinding(target, motion, "Animation is still running under prefers-reduced-motion: reduce"));
   }
 
   function inspectOpenPanel(triggerSelector, adapter, kind, isMobile, contrastOpts) {
@@ -7067,10 +7071,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const before = new Map();
     if (scope?.isConnected) {
       for (const animation of motionAt(scope)) {
-        const target = animation.effect?.target;
-        const motion = runningMotion(animation, target === panel || target === scope);
-        if (motion && !motion.infinite) {
-          before.set(animation, [animation.startTime, animation.playbackRate, motion.activeDuration]);
+        if (animation.playState !== "running" || !(animation.effect?.target instanceof Element)) continue;
+        if (!Number.isFinite(animation.playbackRate) || animation.playbackRate === 0) continue;
+        const timing = animation.effect.getComputedTiming();
+        if (timing.iterations === Infinity) continue;
+        const { effectiveActiveDuration } = computeEffectiveTiming(timing);
+        const wallActiveDuration = typeof effectiveActiveDuration === "number"
+          ? effectiveActiveDuration / Math.abs(animation.playbackRate)
+          : NaN;
+        if (Number.isFinite(wallActiveDuration)) {
+          before.set(animation, [animation.startTime, animation.playbackRate, wallActiveDuration]);
         }
       }
     }
@@ -7103,6 +7113,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   async function probeBorderlineShadows(scopeKind, budgetMs = 350) {
+    borderlinePaintCache = new WeakMap();
     borderlineCandidates.clear();
     collectBorderlineShadows = true;
     try {
@@ -7160,35 +7171,39 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const startAt = performance.now();
     const { panel, scope, before } = escapePanel || {};
     escapePanel = undefined;
-    const root = scope?.isConnected ? scope : panel;
-    if (!root?.isConnected || !panel || budgetMs <= 0) return null;
-    let { found: animations, maxMotion: longest } = collectEscapeMotion(panel, scope, before, budgetMs);
-    // If a framework just committed a closing marker, allow one animation frame for
-    // the browser to expose the newly started transition/animation, but require
-    // actually observed running motion before waiting or reporting a violation.
-    if (!animations.length && budgetMs - (performance.now() - startAt) > 32) {
-      const hasClosingMarker = [panel, root].some(
-        (el) => el.isConnected && el.matches('[data-state="closed"], [data-closing], [data-ending-style], [aria-hidden="true"], [inert]')
-      );
-      if (hasClosingMarker) {
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-        ({ found: animations, maxMotion: longest } = collectEscapeMotion(panel, scope, before, budgetMs));
+    try {
+      const root = scope?.isConnected ? scope : panel;
+      if (!root?.isConnected || !panel || budgetMs <= 0) return null;
+      let { found: animations, maxMotion: longest } = collectEscapeMotion(panel, scope, before, budgetMs);
+      // If a framework just committed a closing marker, allow one animation frame for
+      // the browser to expose the newly started transition/animation, but require
+      // actually observed running motion before waiting or reporting a violation.
+      if (!animations.length && budgetMs - (performance.now() - startAt) > 32) {
+        const hasClosingMarker = [panel, root].some(
+          (el) => el.isConnected && el.matches('[data-state="closed"], [data-closing], [data-ending-style], [aria-hidden="true"], [inert]')
+        );
+        if (hasClosingMarker) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          ({ found: animations, maxMotion: longest } = collectEscapeMotion(panel, scope, before, budgetMs));
+        }
       }
+      if (!animations.length || !longest) return null;
+      const finding = longest.durationMs > 16 && matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? motionFinding(panel, longest, "Overlay exit motion exceeds 16ms under prefers-reduced-motion: reduce") : null;
+      const remainingBudget = Math.max(0, Math.floor(budgetMs - (performance.now() - startAt)));
+      if (remainingBudget > 0) {
+        const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        let deadline;
+        await Promise.race([
+          new Promise(resolve => { deadline = setTimeout(resolve, remainingBudget); }),
+          Promise.allSettled(animations.map(animation => animation.finished)).then(painted),
+        ]);
+        clearTimeout(deadline);
+      }
+      return { finding };
+    } finally {
+      borderlinePaintCache = new WeakMap();
     }
-    if (!animations.length || !longest) return null;
-    const finding = longest.durationMs > 16 && matchMedia("(prefers-reduced-motion: reduce)").matches
-      ? motionFinding(panel, longest, "Overlay exit motion exceeds 16ms under prefers-reduced-motion: reduce") : null;
-    const remainingBudget = Math.max(0, Math.floor(budgetMs - (performance.now() - startAt)));
-    if (remainingBudget > 0) {
-      const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      let deadline;
-      await Promise.race([
-        new Promise(resolve => { deadline = setTimeout(resolve, remainingBudget); }),
-        Promise.allSettled(animations.map(animation => animation.finished)).then(painted),
-      ]);
-      clearTimeout(deadline);
-    }
-    return { finding };
   }
 
   function captureFocusVisualState(el) {
