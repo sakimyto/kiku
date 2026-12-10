@@ -1056,5 +1056,35 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(150);
     });
+
+    test("serializes shared per-DPR isolated shadow probes across parallel viewports", async () => {
+      // Pre-warm the shared DPR=1 shadow probe, then verify two parallel same-DPR viewports whose borderline shadows disagree.
+      const visTop = browser === "webkit" ? "28.484375px" : "27.484375px";
+      const hidTop = browser === "webkit" ? "29px" : "28.5px";
+      for (let i = 0; i < 8; i++) {
+        // Unique color per iteration prevents shadowProbeCache hits so every iteration executes concurrent evaluate+screenshot calls.
+        const doc = html(`
+          <div style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+            <div style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+              <div id="mover"></div>
+            </div>
+          </div>`,
+          `@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } }
+           #mover { position:absolute; left:0; top:${visTop}; width:32px; height:32px; transform:rotate(.02deg); box-shadow:0 36px 0 0 rgb(255, 0, ${i}); animation:init-fade 500ms linear infinite; }
+           @media (max-width: 1260px) { #mover { top:${hidTop}; } }`,
+        );
+        const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(doc, { headers: { "Content-Type": "text/html; charset=utf-8" } }) });
+        try {
+          const rep = await engine.verify({ url: srv.url.href, viewports: ["1280x800", "1240x800"], timeoutBudgetMs: 12_000 });
+          expect(rep.partial, JSON.stringify(rep.partialReasons)).toBe(false);
+          const v1280 = rep.violations.filter(v => v.viewport === "1280x800" && v.code === "REDUCED_MOTION_IGNORED");
+          const v1240 = rep.violations.filter(v => v.viewport === "1240x800" && v.code === "REDUCED_MOTION_IGNORED");
+          expect(v1280.length).toBe(1);
+          expect(v1240.length).toBe(0);
+        } finally {
+          await srv.stop(true);
+        }
+      }
+    }, 25_000);
   });
 }

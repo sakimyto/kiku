@@ -814,7 +814,8 @@ export class KikuOracleEngine {
   private browser: Browser | null = null;
   private browserLaunch: { engine: BrowserEngine; promise: Promise<Browser> } | null = null;
   private closeGeneration = 0;
-  private shadowProbeContexts = new Map<number, { context: BrowserContext; page: Page; blank: Buffer }>();
+  private shadowProbeContexts = new Map<number, { context: BrowserContext; page: Page; blank: Buffer; queue: Promise<void> }>();
+  private shadowProbeLaunches = new Map<number, Promise<{ context: BrowserContext; page: Page; blank: Buffer; queue: Promise<void> }>>();
   private shadowProbeCache = new Map<string, boolean>();
   private lastViolationsById = new Map<string, OracleViolation>();
   private lastViolationContextById = new Map<string, CachedViolationContext>();
@@ -904,36 +905,54 @@ export class KikuOracleEngine {
 
   private async closeShadowProbes(): Promise<void> {
     const entries = Array.from(this.shadowProbeContexts.values());
+    const launches = Array.from(this.shadowProbeLaunches.values());
     this.shadowProbeContexts.clear();
+    this.shadowProbeLaunches.clear();
     this.shadowProbeCache.clear();
     for (const entry of entries) {
       await entry.context.close().catch(() => {});
     }
+    for (const pending of launches) {
+      await pending.then((entry) => entry.context.close().catch(() => {})).catch(() => {});
+    }
   }
 
-  private async getShadowProbe(browser: Browser, dpr: number): Promise<{ context: BrowserContext; page: Page; blank: Buffer }> {
+  private async getShadowProbe(
+    browser: Browser,
+    dpr: number,
+  ): Promise<{ context: BrowserContext; page: Page; blank: Buffer; queue: Promise<void> }> {
     const key = Math.round(dpr * 100) / 100 || 1;
     const existing = this.shadowProbeContexts.get(key);
     if (existing && !existing.page.isClosed()) return existing;
     if (existing) this.shadowProbeContexts.delete(key);
+    const inFlight = this.shadowProbeLaunches.get(key);
+    if (inFlight) return inFlight;
     const gen = this.closeGeneration;
-    const context = await browser.newContext({
-      viewport: { width: 160, height: 160 },
-      deviceScaleFactor: key,
-    });
-    const page = await context.newPage();
-    await page.setContent(
-      '<!doctype html><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style>' +
-      '<div id="root" style="position:fixed;left:0;top:0;width:160px;height:160px;overflow:hidden"></div>',
-    );
-    const blank = await page.screenshot({ omitBackground: true });
-    if (this.closeGeneration !== gen) {
-      await context.close().catch(() => {});
-      throw new Error("Oracle engine closed while creating shadow probe");
+    const launch = (async () => {
+      const context = await browser.newContext({
+        viewport: { width: 160, height: 160 },
+        deviceScaleFactor: key,
+      });
+      const page = await context.newPage();
+      await page.setContent(
+        '<!doctype html><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style>' +
+        '<div id="root" style="position:fixed;left:0;top:0;width:160px;height:160px;overflow:hidden"></div>',
+      );
+      const blank = await page.screenshot({ omitBackground: true });
+      if (this.closeGeneration !== gen) {
+        await context.close().catch(() => {});
+        throw new Error("Oracle engine closed while creating shadow probe");
+      }
+      const entry = { context, page, blank, queue: Promise.resolve() };
+      this.shadowProbeContexts.set(key, entry);
+      return entry;
+    })();
+    this.shadowProbeLaunches.set(key, launch);
+    try {
+      return await launch;
+    } finally {
+      if (this.shadowProbeLaunches.get(key) === launch) this.shadowProbeLaunches.delete(key);
     }
-    const entry = { context, page, blank };
-    this.shadowProbeContexts.set(key, entry);
-    return entry;
   }
 
   private async measureIsolatedShadowPainted(
@@ -967,13 +986,22 @@ export class KikuOracleEngine {
     if (typeof cached === "boolean") return cached;
     const timeLeft = () => (maxDeadline !== undefined ? Math.floor(maxDeadline - performance.now()) : 2000);
     if (timeLeft() <= 15) return false;
+    const gen = this.closeGeneration;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const work = (async () => {
         const probe = await this.getShadowProbe(browser, spec.dpr);
-        const leftMs = timeLeft();
-        if (leftMs <= 10) return false;
-        await probe.page.evaluate((s) => {
+        // Serialize DOM mutation through screenshot on the shared per-DPR probe page so parallel viewports cannot overwrite each other.
+        const prev = probe.queue;
+        let release!: () => void;
+        probe.queue = new Promise<void>((resolve) => { release = resolve; });
+        await prev;
+        try {
+          const cachedAfterLock = this.shadowProbeCache.get(cacheKey);
+          if (typeof cachedAfterLock === "boolean") return cachedAfterLock;
+          if (this.closeGeneration !== gen || probe.page.isClosed()) return null;
+          if (timeLeft() <= 10) return null;
+          await probe.page.evaluate((s) => {
           const formatLinear = (ma: number, mb: number, mc: number, md: number): string => {
             const sx = Math.hypot(ma, mb);
             const det = ma * md - mb * mc;
@@ -1142,16 +1170,19 @@ export class KikuOracleEngine {
           host.appendChild(el);
           void root.offsetWidth;
         }, spec);
-        const shotTimeout = Math.max(10, timeLeft());
-        const shot = await probe.page.screenshot({ omitBackground: true, timeout: shotTimeout });
-        return Buffer.compare(probe.blank, shot) !== 0;
+          const shotTimeout = Math.max(10, timeLeft());
+          const shot = await probe.page.screenshot({ omitBackground: true, timeout: shotTimeout });
+          return Buffer.compare(probe.blank, shot) !== 0;
+        } finally {
+          release();
+        }
       })().catch(() => null);
       const timeoutPromise = new Promise<boolean | null>((resolve) => {
         timer = setTimeout(() => resolve(null), Math.max(15, timeLeft()));
       });
       const result = await Promise.race([work, timeoutPromise]);
       const painted = result === true;
-      if (result !== null) {
+      if (result !== null && this.closeGeneration === gen) {
         if (this.shadowProbeCache.size >= 128) {
           const firstKey = this.shadowProbeCache.keys().next().value;
           if (firstKey !== undefined) this.shadowProbeCache.delete(firstKey);
