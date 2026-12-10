@@ -5478,6 +5478,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       right: maxRight === Infinity ? Infinity : maxRight - right,
       top: minTop === -Infinity ? Infinity : top - minTop,
       bottom: maxBottom === Infinity ? Infinity : maxBottom - bottom,
+      w: right - left,
+      h: bottom - top,
       emptyInner: minLeft >= right || maxRight <= left || minTop >= bottom || maxBottom <= top,
     };
   }
@@ -5509,6 +5511,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (const el of els) {
       const cs = getComputedStyle(el);
       if (hasNegativeBlurShadowString(cs.boxShadow)) return true;
+      if (cs.boxShadow && cs.boxShadow !== "none") {
+        const c = getAncestorShadowClip(el, cs, null);
+        if (c && (c.left < Infinity || c.right < Infinity || c.top < Infinity || c.bottom < Infinity)) return true;
+      }
       for (const extra of ["::before", "::after"]) {
         const pcs = getComputedStyle(el, extra);
         if (pcs.content !== "none" && pcs.content !== "normal" && hasNegativeBlurShadowString(pcs.boxShadow)) return true;
@@ -5600,6 +5606,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     const ancClip = !isTextShadow && hostEl && cs ? getAncestorShadowClip(hostEl, cs, pseudo) : null;
     const zeroRadius = !isTextShadow && cs ? hasZeroBorderRadius(cs) : true;
+    const hasFiniteClip = Boolean(ancClip && (
+      ancClip.left < Infinity || ancClip.right < Infinity || ancClip.top < Infinity || ancClip.bottom < Infinity
+    ));
+    const sx = ancClip && borderW > 0 ? ancClip.w / borderW : 1;
+    const sy = ancClip && borderH > 0 ? ancClip.h / borderH : 1;
+    const cMinX = !ancClip || ancClip.left === Infinity ? -Infinity : -ancClip.left;
+    const cMaxX = !ancClip || ancClip.right === Infinity ? Infinity : ancClip.w + ancClip.right;
+    const cMinY = !ancClip || ancClip.top === Infinity ? -Infinity : -ancClip.top;
+    const cMaxY = !ancClip || ancClip.bottom === Infinity ? Infinity : ancClip.h + ancClip.bottom;
+    const clipRelation = (sMinX, sMaxX, sMinY, sMaxY) => {
+      if (!ancClip) {
+        if (sMaxX <= sMinX || sMaxY <= sMinY) return "empty";
+        if (Number.isFinite(borderW) && Number.isFinite(borderH) &&
+            sMinX >= 0 && sMaxX <= borderW && sMinY >= 0 && sMaxY <= borderH) return "inside-box";
+        return "outside-box";
+      }
+      const iMinX = Math.max(sMinX, cMinX);
+      const iMaxX = Math.min(sMaxX, cMaxX);
+      const iMinY = Math.max(sMinY, cMinY);
+      const iMaxY = Math.min(sMaxY, cMaxY);
+      if (iMaxX <= iMinX || iMaxY <= iMinY) return "empty";
+      if (iMinX >= 0 && iMaxX <= ancClip.w && iMinY >= 0 && iMaxY <= ancClip.h) return "inside-box";
+      return "outside-box";
+    };
     let hasBorderline = false;
     let alignRight = false;
     let alignBottom = false;
@@ -5622,40 +5652,49 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (isInset) {
         if (Number.isFinite(padW) && Number.isFinite(padH) && (padW <= 0 || padH <= 0)) continue;
         if (ancClip && ancClip.emptyInner) continue;
-      } else {
-        if (Number.isFinite(borderW) && Number.isFinite(borderH) &&
-            (borderW + 2 * spread <= 0 || borderH + 2 * spread <= 0)) {
+        if (blur === 0 && spread <= 0 && Math.abs(ox) <= -spread && Math.abs(oy) <= -spread) continue;
+        if (blur > 0 && spread < 0 && Math.abs(ox) + 2.5 * blur <= -spread && Math.abs(oy) + 2.5 * blur <= -spread) continue;
+        if (ancClip && (ancClip.left < 0 || ancClip.right < 0 || ancClip.top < 0 || ancClip.bottom < 0)) {
+          hasBorderline = true;
           continue;
         }
-        if (ancClip && zeroRadius) {
-          const extL = Math.max(0, -ox + spread + 2.5 * blur);
-          const extR = Math.max(0, ox + spread + 2.5 * blur);
-          const extT = Math.max(0, -oy + spread + 2.5 * blur);
-          const extB = Math.max(0, oy + spread + 2.5 * blur);
-          const canPoke = (extL > 0 && ancClip.left > 0) ||
-            (extR > 0 && ancClip.right > 0) ||
-            (extT > 0 && ancClip.top > 0) ||
-            (extB > 0 && ancClip.bottom > 0);
-          if (!canPoke) continue;
-        }
+        if (blur === 0 || spread >= 0 || Math.abs(ox) > -spread || Math.abs(oy) > -spread) return true;
+        hasBorderline = true;
+        if (ox > 0) alignRight = true;
+        if (oy > 0) alignBottom = true;
+        continue;
+      }
+      if (Number.isFinite(borderW) && Number.isFinite(borderH) &&
+          (borderW + 2 * spread <= 0 || borderH + 2 * spread <= 0)) {
+        continue;
+      }
+      if (Number.isFinite(borderW) && Number.isFinite(borderH) && hasFiniteClip) {
+        const halo = 2.5 * blur;
+        const r5 = clipRelation(
+          (ox - spread - halo) * sx,
+          (borderW + ox + spread + halo) * sx,
+          (oy - spread - halo) * sy,
+          (borderH + oy + spread + halo) * sy,
+        );
+        if (r5 === "empty" || (r5 === "inside-box" && zeroRadius)) continue;
+        const r0 = clipRelation(
+          (ox - spread) * sx,
+          (borderW + ox + spread) * sx,
+          (oy - spread) * sy,
+          (borderH + oy + spread) * sy,
+        );
+        if (r0 === "outside-box") return true;
+        if (blur === 0 && (r0 === "empty" || zeroRadius)) continue;
+        hasBorderline = true;
+        if (ox > 0) alignRight = true;
+        if (oy > 0) alignBottom = true;
+        continue;
       }
       if (blur === 0) {
         if (spread <= 0 && Math.abs(ox) <= -spread && Math.abs(oy) <= -spread) continue;
-        if (!isInset && ancClip && !zeroRadius &&
-            ancClip.left <= 0 && ancClip.right <= 0 && ancClip.top <= 0 && ancClip.bottom <= 0) {
-          hasBorderline = true;
-          continue;
-        }
         return true;
       }
-      if (spread >= 0 || Math.abs(ox) > -spread || Math.abs(oy) > -spread) {
-        if (!isInset && ancClip && !zeroRadius &&
-            ancClip.left <= 0 && ancClip.right <= 0 && ancClip.top <= 0 && ancClip.bottom <= 0) {
-          hasBorderline = true;
-          continue;
-        }
-        return true;
-      }
+      if (spread >= 0 || Math.abs(ox) > -spread || Math.abs(oy) > -spread) return true;
       // Strictly beyond 5 sigma (2.5*blur) is 0px on all rasterizers and DPRs.
       if (Math.abs(ox) + 2.5 * blur <= -spread && Math.abs(oy) + 2.5 * blur <= -spread) continue;
       // Narrow engine/DPR-dependent blur tail band: verify in an isolated 160x160 probe page in oracle.ts.
