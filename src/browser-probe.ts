@@ -5311,8 +5311,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     const canOcm = (ov) => ov === "clip" || (ov === "visible" && hasPaintContain(cs));
-    const useOcmX = canOcm(cs.overflowX);
-    const useOcmY = canOcm(cs.overflowY);
+    // CSS Overflow 3 §3.2: overflow-clip-margin only applies when both axes clip with clip/paint-containment.
+    const canUseOcm = canOcm(cs.overflowX) && canOcm(cs.overflowY);
+    const useOcmX = canUseOcm;
+    const useOcmY = canUseOcm;
     const padL = useOcmX ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bL + pL : bL) - ocmLen : bL;
     const padR = ancW - (useOcmX ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bR + pR : bR) - ocmLen : bR);
     const padT = useOcmY ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bT + pT : bT) - ocmLen : bT;
@@ -5331,6 +5333,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           (fcs.fontSize || (fs + "px")) + " " +
           (fcs.fontFamily || "sans-serif")
         );
+        if ("fontVariantCaps" in sharedMetricCtx) {
+          sharedMetricCtx.fontVariantCaps = fcs.fontVariantCaps || "normal";
+        }
         return sharedMetricCtx;
       }
     } catch {}
@@ -6076,7 +6081,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               Math.abs(own.e) <= 1e-5 && Math.abs(own.f) <= 1e-5;
             if (!isIdent) {
               const [nW, nH] = resolveBorderBoxDims(node, scs);
-              if (nW > 0 && nH > 0) {
+              if (Number.isFinite(nW) && Number.isFinite(nH) && nW >= 0 && nH >= 0) {
                 const vr = node.getBoundingClientRect();
                 const vcx = (vr.left + vr.right) * 0.5 - hostTx;
                 const vcy = (vr.top + vr.bottom) * 0.5 - hostTy;
@@ -7850,12 +7855,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const ownR = (clipsOwnX && ownClip) ? ownClip.padR : Infinity;
       const ownT = (clipsOwnY && ownClip) ? ownClip.padT : -Infinity;
       const ownB = (clipsOwnY && ownClip) ? ownClip.padB : Infinity;
-      const ownClipEmpty = (clipsOwnX && ownR <= ownL) || (clipsOwnY && ownB <= ownT);
+      const ownClipEmpty = (clipsOwnX && ownR <= ownL) || (clipsOwnY && ownB <= ownT) ||
+        (IS_WEBKIT_ENGINE && (clipsOwnX || clipsOwnY) && ownClip !== null &&
+          (ownClip.padR <= ownClip.padL || ownClip.padB <= ownClip.padT));
       if (!ownClipEmpty) {
-        if (!checker) {
+        if (!checker && !(clipsOwnX || clipsOwnY)) {
           if (!checkHostBoxFallback()) return false;
           return true;
         }
+        const passesClip = (x0, x1, y0, y1) => {
+          if (!(x1 > x0 && y1 > y0)) return false;
+          return checker ? checker.intersectsLocal(x0, x1, y0, y1) : checkHostBoxFallback();
+        };
         const isHoriz = !/^(?:vertical|sideways)/.test(cs.writingMode || "");
         const isBlockTextContainer = cs.display === "block" || cs.display === "inline-block" ||
           cs.display === "flow-root" || cs.display === "list-item";
@@ -7869,19 +7880,34 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const pPL = parseFloat(cs.paddingLeft) || 0;
           const pPR = parseFloat(cs.paddingRight) || 0;
           const pPT = parseFloat(cs.paddingTop) || 0;
-          const strokePad = (parseFloat(cs.webkitTextStrokeWidth) || 0) * 0.5 + 0.5;
+          const strokePad = (parseFloat(cs.webkitTextStrokeWidth) || 0) * 0.5 + 0.25;
           let measureStr = preservesWhitespace(cs)
             ? parsedContent.text
             : parsedContent.text.trim().replace(/\\s+/g, " ");
           const tt = (cs.textTransform || "none").trim().toLowerCase();
           let unknownTextTransform = false;
           if (tt && tt !== "none") {
+            let elLang = "";
+            let lCur = hostEl;
+            while (lCur && lCur instanceof Element) {
+              const lVal = lCur.getAttribute("lang") || lCur.getAttributeNS("http://www.w3.org/XML/1998/namespace", "lang");
+              if (lVal && lVal.trim()) { elLang = lVal.trim(); break; }
+              lCur = composedParentOf(lCur);
+            }
+            const toUpper = (s) => {
+              if (elLang) { try { return s.toLocaleUpperCase(elLang); } catch {} }
+              return s.toUpperCase();
+            };
+            const toLower = (s) => {
+              if (elLang) { try { return s.toLocaleLowerCase(elLang); } catch {} }
+              return s.toLowerCase();
+            };
             const ttTokens = tt.split(/\\s+/);
             for (const tok of ttTokens) {
-              if (tok === "uppercase") measureStr = measureStr.toUpperCase();
-              else if (tok === "lowercase") measureStr = measureStr.toLowerCase();
+              if (tok === "uppercase") measureStr = toUpper(measureStr);
+              else if (tok === "lowercase") measureStr = toLower(measureStr);
               else if (tok === "capitalize") {
-                measureStr = measureStr.replace(/(^|[\\s\\p{P}])(\\p{L})/gu, (_, p1, p2) => p1 + p2.toUpperCase());
+                measureStr = measureStr.replace(/(^|[\\s\\p{P}])(\\p{L})/gu, (_, p1, p2) => p1 + toUpper(p2));
               } else if (tok === "full-width") {
                 let fw = "";
                 for (let ci = 0; ci < measureStr.length; ci++) {
@@ -7896,9 +7922,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               }
             }
           }
-          const fvc = (cs.fontVariantCaps || "normal").trim().toLowerCase();
-          const useInkMetrics = !hasPropagatedTextDecoration(hostEl, cs, true) &&
-            fvc === "normal" && !unknownTextTransform;
+          const useInkMetrics = !hasPropagatedTextDecoration(hostEl, cs, true) && !unknownTextTransform;
           let adv = fontSize * Math.max(1, measureStr.length * 0.6);
           let gAsc = pFm.asc;
           let gDesc = pFm.desc;
@@ -7944,34 +7968,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
           const baseX0 = xStart - Math.max(0, inkLeft) - strokePad;
           const baseX1 = xStart + Math.max(lineW, inkRight) + strokePad;
-          if (hasBaseContentPaint) {
-            const bx0 = Math.max(ownL, baseX0);
-            const bx1 = Math.min(ownR, baseX1);
-            const by0 = Math.max(ownT, baseY0);
-            const by1 = Math.min(ownB, baseY1);
-            if (bx1 > bx0 && by1 > by0 && checker.intersectsLocal(bx0, bx1, by0, by1)) return true;
-          }
+          if (hasBaseContentPaint && passesClip(
+            Math.max(ownL, baseX0), Math.min(ownR, baseX1),
+            Math.max(ownT, baseY0), Math.min(ownB, baseY1),
+          )) return true;
           for (const sh of tsLayers) {
-            const sx0 = Math.max(ownL, baseX0 + sh.ox - sh.blur);
-            const sx1 = Math.min(ownR, baseX1 + sh.ox + sh.blur);
-            const sy0 = Math.max(ownT, baseY0 + sh.oy - sh.blur);
-            const sy1 = Math.min(ownB, baseY1 + sh.oy + sh.blur);
-            if (sx1 > sx0 && sy1 > sy0 && checker.intersectsLocal(sx0, sx1, sy0, sy1)) return true;
+            if (passesClip(
+              Math.max(ownL, baseX0 + sh.ox - sh.blur), Math.min(ownR, baseX1 + sh.ox + sh.blur),
+              Math.max(ownT, baseY0 + sh.oy - sh.blur), Math.min(ownB, baseY1 + sh.oy + sh.blur),
+            )) return true;
           }
         } else {
-          if (hasBaseContentPaint && !(clipsOwnX || clipsOwnY) && checker.boxIntersects) return true;
-          const bx0 = Math.max(ownL, -textPad);
-          const bx1 = Math.min(ownR, effW + textPad);
-          const by0 = Math.max(ownT, -textPad);
-          const by1 = Math.min(ownB, effH + textPad);
-          if (hasBaseContentPaint && bx1 > bx0 && by1 > by0 && checker.intersectsLocal(bx0, bx1, by0, by1)) return true;
+          if (hasBaseContentPaint && !(clipsOwnX || clipsOwnY) && (!checker || checker.boxIntersects)) {
+            if (checker || checkHostBoxFallback()) return true;
+          }
+          if (hasBaseContentPaint && passesClip(
+            Math.max(ownL, -textPad), Math.min(ownR, effW + textPad),
+            Math.max(ownT, -textPad), Math.min(ownB, effH + textPad),
+          )) return true;
           for (const sh of tsLayers) {
             const sp = textPad + sh.blur;
-            const sx0 = Math.max(ownL, sh.ox - sp);
-            const sx1 = Math.min(ownR, effW + sh.ox + sp);
-            const sy0 = Math.max(ownT, sh.oy - sp);
-            const sy1 = Math.min(ownB, effH + sh.oy + sp);
-            if (sx1 > sx0 && sy1 > sy0 && checker.intersectsLocal(sx0, sx1, sy0, sy1)) return true;
+            if (passesClip(
+              Math.max(ownL, sh.ox - sp), Math.min(ownR, effW + sh.ox + sp),
+              Math.max(ownT, sh.oy - sp), Math.min(ownB, effH + sh.oy + sp),
+            )) return true;
           }
         }
       }
