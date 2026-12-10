@@ -757,7 +757,7 @@ type BorderlineShadowClip =
       points: Array<[number, number]>;
     }
   | {
-      kind: "rounded";
+      kind: "box";
       width: number;
       height: number;
       bT: number;
@@ -771,6 +771,7 @@ type BorderlineShadowClip =
       overflowX: string;
       overflowY: string;
       overflowClipMargin: string;
+      composited: boolean;
       radii: [string, string, string, string];
       mat: [number, number, number, number];
       tx: number;
@@ -794,6 +795,7 @@ interface BorderlineShadowSpec {
   borderBottomWidth: string;
   borderLeftWidth: string;
   opacity: number;
+  composited: boolean;
   matrix: [number, number, number, number];
   clips: BorderlineShadowClip[];
 }
@@ -946,6 +948,7 @@ export class KikuOracleEngine {
       spec.borderBottomWidth,
       spec.borderLeftWidth,
       spec.opacity,
+      spec.composited,
       spec.matrix,
       spec.clips,
     ]);
@@ -975,10 +978,46 @@ export class KikuOracleEngine {
             if (rx !== 1 || ry !== 1) parts.push(`scale(${rx}, ${ry})`);
             return parts.length > 0 ? parts.join(" ") : "none";
           };
+          const toLocalFrame = (
+            curMat: [number, number, number, number],
+            curTx: number,
+            curTy: number,
+            targetMat: [number, number, number, number],
+            targetTx: number,
+            targetTy: number,
+          ): { mat: [number, number, number, number]; tx: number; ty: number } => {
+            const [ca, cb, cc, cd] = curMat;
+            const det = ca * cd - cb * cc;
+            if (Math.abs(det) <= 1e-6) return { mat: targetMat, tx: targetTx - curTx, ty: targetTy - curTy };
+            const ia = cd / det;
+            const ib = -cb / det;
+            const ic = -cc / det;
+            const id = ca / det;
+            const [ta, tb, tc, td] = targetMat;
+            let ra = ia * ta + ic * tb;
+            let rb = ib * ta + id * tb;
+            let rc = ia * tc + ic * td;
+            let rd = ib * tc + id * td;
+            if (Math.abs(ra - 1) < 1e-4 && Math.abs(rb) < 1e-4 && Math.abs(rc) < 1e-4 && Math.abs(rd - 1) < 1e-4) {
+              ra = 1; rb = 0; rc = 0; rd = 1;
+            }
+            const dx = targetTx - curTx;
+            const dy = targetTy - curTy;
+            let relTx = ia * dx + ic * dy;
+            let relTy = ib * dx + id * dy;
+            if (Math.abs(relTx) < 1e-3) relTx = 0;
+            if (Math.abs(relTy) < 1e-3) relTy = 0;
+            return { mat: [ra, rb, rc, rd], tx: relTx, ty: relTy };
+          };
           const root = document.getElementById("root");
           if (!root) return;
           root.textContent = "";
           let host: HTMLElement = root;
+          let curMat: [number, number, number, number] = [1, 0, 0, 1];
+          let curTx = 0;
+          let curTy = 0;
+          let parentBL = 0;
+          let parentBT = 0;
           for (const cl of s.clips) {
             if (cl.kind === "poly") {
               const wrap = document.createElement("div");
@@ -991,10 +1030,11 @@ export class KikuOracleEngine {
               host.appendChild(wrap);
               host = wrap;
             } else {
+              const rel = toLocalFrame(curMat, curTx, curTy, cl.mat, cl.tx, cl.ty);
               const outer = document.createElement("div");
               outer.style.position = "absolute";
-              outer.style.left = "0";
-              outer.style.top = "0";
+              outer.style.left = `${rel.tx - parentBL}px`;
+              outer.style.top = `${rel.ty - parentBT}px`;
               outer.style.boxSizing = "border-box";
               outer.style.width = `${cl.width}px`;
               outer.style.height = `${cl.height}px`;
@@ -1017,31 +1057,23 @@ export class KikuOracleEngine {
               if (cl.overflowClipMargin) {
                 (outer.style as CSSStyleDeclaration & { overflowClipMargin?: string }).overflowClipMargin = cl.overflowClipMargin;
               }
+              if (cl.composited) outer.style.willChange = "opacity";
               outer.style.transformOrigin = "0 0";
-              const [ca, cb, cc, cd] = cl.mat;
-              const lin = formatLinear(ca, cb, cc, cd);
-              outer.style.transform = `translate(${cl.tx}px, ${cl.ty}px)${lin === "none" ? "" : ` ${lin}`}`;
-              const det = ca * cd - cb * cc;
-              if (Math.abs(det) > 1e-6) {
-                const invLin = formatLinear(cd / det, -cb / det, -cc / det, ca / det);
-                const inner = document.createElement("div");
-                inner.style.position = "absolute";
-                inner.style.left = `${-cl.bL}px`;
-                inner.style.top = `${-cl.bT}px`;
-                inner.style.width = "160px";
-                inner.style.height = "160px";
-                inner.style.transformOrigin = "0 0";
-                inner.style.transform = `${invLin === "none" ? "" : `${invLin} `}translate(${-cl.tx}px, ${-cl.ty}px)`;
-                outer.appendChild(inner);
-                host.appendChild(outer);
-                host = inner;
-              }
+              outer.style.transform = formatLinear(rel.mat[0], rel.mat[1], rel.mat[2], rel.mat[3]);
+              host.appendChild(outer);
+              host = outer;
+              curMat = cl.mat;
+              curTx = cl.tx;
+              curTy = cl.ty;
+              parentBL = cl.bL;
+              parentBT = cl.bT;
             }
           }
+          const elRel = toLocalFrame(curMat, curTx, curTy, s.matrix, s.elLeft, s.elTop);
           const el = document.createElement("div");
           el.style.position = "absolute";
-          el.style.left = `${s.elLeft}px`;
-          el.style.top = `${s.elTop}px`;
+          el.style.left = `${elRel.tx - parentBL}px`;
+          el.style.top = `${elRel.ty - parentBT}px`;
           el.style.boxSizing = "border-box";
           el.style.borderStyle = "solid";
           el.style.borderColor = "transparent";
@@ -1057,9 +1089,9 @@ export class KikuOracleEngine {
           el.style.borderBottomLeftRadius = s.borderBottomLeftRadius;
           el.style.boxShadow = s.boxShadow;
           el.style.opacity = String(s.opacity);
+          if (s.composited) el.style.willChange = "opacity";
           el.style.transformOrigin = "0 0";
-          const [a, b, c, d] = s.matrix;
-          el.style.transform = formatLinear(a, b, c, d);
+          el.style.transform = formatLinear(elRel.mat[0], elRel.mat[1], elRel.mat[2], elRel.mat[3]);
           host.appendChild(el);
           void root.offsetWidth;
         }, spec);

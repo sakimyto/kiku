@@ -5222,12 +5222,53 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       overflowVal === "scroll" || overflowVal === "auto" || hasPaintContain(cs);
   }
 
+  function resolveOverflowClipInfo(el, cs) {
+    const [ancW, ancH] = resolveBorderBoxDims(el, cs);
+    const bL = parseFloat(cs.borderLeftWidth) || 0;
+    const bR = parseFloat(cs.borderRightWidth) || 0;
+    const bT = parseFloat(cs.borderTopWidth) || 0;
+    const bB = parseFloat(cs.borderBottomWidth) || 0;
+    const pL = parseFloat(cs.paddingLeft) || 0;
+    const pR = parseFloat(cs.paddingRight) || 0;
+    const pT = parseFloat(cs.paddingTop) || 0;
+    const pB = parseFloat(cs.paddingBottom) || 0;
+    const rawOcm = typeof cs.overflowClipMargin === "string" ? cs.overflowClipMargin.trim() : "";
+    let ocmBox = "padding-box";
+    let ocmLen = 0;
+    if (rawOcm) {
+      for (const tok of rawOcm.split(/\\s+/)) {
+        if (tok === "content-box" || tok === "padding-box" || tok === "border-box") ocmBox = tok;
+        else {
+          const n = parseFloat(tok);
+          if (Number.isFinite(n) && n > 0) ocmLen = n;
+        }
+      }
+    }
+    const canOcm = (ov) => ov === "clip" || (ov === "visible" && hasPaintContain(cs));
+    const useOcmX = canOcm(cs.overflowX);
+    const useOcmY = canOcm(cs.overflowY);
+    const padL = useOcmX ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bL + pL : bL) - ocmLen : bL;
+    const padR = ancW - (useOcmX ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bR + pR : bR) - ocmLen : bR);
+    const padT = useOcmY ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bT + pT : bT) - ocmLen : bT;
+    const padB = ancH - (useOcmY ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bB + pB : bB) - ocmLen : bB);
+    return { ancW, ancH, bL, bR, bT, bB, pL, pR, pT, pB, rawOcm, useOcmX, useOcmY, padL, padR, padT, padB };
+  }
+
   function isZeroClipped(el, cs) {
     if (cs.display === "contents" || cs.display === "inline") return false;
+    const clipX = clipsAxis(cs.overflowX, cs);
+    const clipY = clipsAxis(cs.overflowY, cs);
+    if (!clipX && !clipY) return false;
     const rect = el.getBoundingClientRect();
     const zeroW = rect.width <= 0 || el.clientWidth <= 0;
     const zeroH = rect.height <= 0 || el.clientHeight <= 0;
-    return (zeroW && clipsAxis(cs.overflowX, cs)) || (zeroH && clipsAxis(cs.overflowY, cs));
+    if (!((zeroW && clipX) || (zeroH && clipY))) return false;
+    const info = resolveOverflowClipInfo(el, cs);
+    const mat = getElementLinearMatrix(el, cs, null);
+    if (Math.abs(mat[0] * mat[3] - mat[1] * mat[2]) <= 1e-6) return true;
+    const emptyX = clipX && (info.useOcmX ? info.padR <= info.padL : zeroW);
+    const emptyY = clipY && (info.useOcmY ? info.padB <= info.padT : zeroH);
+    return emptyX || emptyY;
   }
 
   function nextClipModeForContainer(curMode, el, cs) {
@@ -5381,7 +5422,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   let borderlineNextId = 1;
   let collectBorderlineShadows = false;
 
-  function hasRunningOpacityAnimation(el, pseudo) {
+  function hasRunningCompositedAnimation(el, pseudo, opacityOnly = false) {
     let cur = el;
     let first = true;
     while (cur && cur instanceof Element) {
@@ -5391,10 +5432,24 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const eff = anim.effect;
           if (first && pseudo && eff?.pseudoElement !== pseudo) continue;
           if (!first && eff?.pseudoElement) continue;
-          if (anim instanceof CSSTransition && anim.transitionProperty === "opacity") return true;
+          if (anim instanceof CSSTransition) {
+            const prop = anim.transitionProperty || "";
+            if (prop === "opacity") return true;
+            if (!opacityOnly && /^(?:transform|translate|scale|rotate|filter|backdrop-filter)$/.test(prop)) return true;
+          }
           if (eff && typeof eff.getKeyframes === "function") {
             const frames = eff.getKeyframes();
-            if (frames.some((f) => f && f.opacity !== undefined && f.opacity !== null)) return true;
+            if (frames.some((f) => {
+              if (!f) return false;
+              if (f.opacity !== undefined && f.opacity !== null) return true;
+              if (opacityOnly) return false;
+              return (f.transform !== undefined && f.transform !== null) ||
+                (f.translate !== undefined && f.translate !== null) ||
+                (f.scale !== undefined && f.scale !== null) ||
+                (f.rotate !== undefined && f.rotate !== null) ||
+                (f.filter !== undefined && f.filter !== null) ||
+                (f.backdropFilter !== undefined && f.backdropFilter !== null);
+            })) return true;
           }
         }
       } catch {
@@ -5404,6 +5459,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       cur = composedParentOf(cur);
     }
     return false;
+  }
+
+  function hasRunningOpacityAnimation(el, pseudo) {
+    return hasRunningCompositedAnimation(el, pseudo, true);
   }
 
   function isOrthogonalLinearMat(mat) {
@@ -5575,34 +5634,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const clipX = acs.display !== "inline" && clipsAxis(acs.overflowX, acs);
       const clipY = acs.display !== "inline" && clipsAxis(acs.overflowY, acs);
       if (clipX || clipY) {
-        const [ancW, ancH] = resolveBorderBoxDims(cur, acs);
-        const bL = parseFloat(acs.borderLeftWidth) || 0;
-        const bR = parseFloat(acs.borderRightWidth) || 0;
-        const bT = parseFloat(acs.borderTopWidth) || 0;
-        const bB = parseFloat(acs.borderBottomWidth) || 0;
-        const pL = parseFloat(acs.paddingLeft) || 0;
-        const pR = parseFloat(acs.paddingRight) || 0;
-        const pT = parseFloat(acs.paddingTop) || 0;
-        const pB = parseFloat(acs.paddingBottom) || 0;
-        const rawOcm = typeof acs.overflowClipMargin === "string" ? acs.overflowClipMargin.trim() : "";
-        let ocmBox = "padding-box";
-        let ocmLen = 0;
-        if (rawOcm) {
-          for (const tok of rawOcm.split(/\\s+/)) {
-            if (tok === "content-box" || tok === "padding-box" || tok === "border-box") ocmBox = tok;
-            else {
-              const n = parseFloat(tok);
-              if (Number.isFinite(n) && n > 0) ocmLen = n;
-            }
-          }
-        }
-        const canOcm = (ov) => ov === "clip" || (ov === "visible" && hasPaintContain(acs));
-        const useOcmX = canOcm(acs.overflowX);
-        const useOcmY = canOcm(acs.overflowY);
-        const padL = useOcmX ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bL + pL : bL) - ocmLen : bL;
-        const padR = ancW - (useOcmX ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bR + pR : bR) - ocmLen : bR);
-        const padT = useOcmY ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bT + pT : bT) - ocmLen : bT;
-        const padB = ancH - (useOcmY ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bB + pB : bB) - ocmLen : bB);
+        const {
+          ancW, ancH, bL, bR, bT, bB, pL, pR, pT, pB,
+          rawOcm, useOcmX, useOcmY, padL, padR, padT, padB,
+        } = resolveOverflowClipInfo(cur, acs);
         const aMat = getElementLinearMatrix(cur, acs, null);
         const det = aMat[0] * aMat[3] - aMat[1] * aMat[2];
         if ((clipX && padR <= padL) || (clipY && padB <= padT) || Math.abs(det) <= 1e-6) {
@@ -5628,6 +5663,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (rounded) hasRoundedClip = true;
         const repOvX = !clipX ? "visible" : (useOcmX ? "clip" : "hidden");
         const repOvY = !clipY ? "visible" : (useOcmY ? "clip" : "hidden");
+        const clComposited = acs.position === "fixed" ||
+          /opacity|transform/i.test(acs.willChange || "") ||
+          hasRunningCompositedAnimation(cur, null);
         clippers.push({
           quad,
           ortho,
@@ -5637,6 +5675,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           overflowX: repOvX,
           overflowY: repOvY,
           overflowClipMargin: (useOcmX || useOcmY) ? rawOcm : "",
+          composited: clComposited,
           ancW,
           ancH,
           bL,
@@ -5877,54 +5916,62 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     const clip = getAncestorShadowClip(el, cs, pseudo);
     if (clip && clip.emptyClip) return null;
+    const elRelTx = clip ? clip.w * 0.5 - (bMinX + bMaxX) * 0.5 : -bMinX;
+    const elRelTy = clip ? clip.h * 0.5 - (bMinY + bMaxY) * 0.5 : -bMinY;
     const probeBounds = [[-16, -16], [176, -16], [176, 176], [-16, 176]];
     const clips = [];
+    const boxClips = [];
     if (clip && clip.clippers.length) {
       let polyAcc = probeBounds;
       let hasPoly = false;
       for (const cl of clip.clippers) {
-        if (!cl.rounded) {
+        if (cl.ortho && !cl.rounded) {
           const shifted = cl.quad.map(([x, y]) => [x - camX, y - camY]);
           polyAcc = clipPolyByConvexQuad(polyAcc, shifted);
           hasPoly = true;
           if (polyArea(polyAcc) <= 1e-4) return null;
         } else {
-          clips.push({
-            kind: "rounded",
-            width: Math.round(cl.ancW * 100) / 100,
-            height: Math.round(cl.ancH * 100) / 100,
-            bT: Math.round(cl.bT * 100) / 100,
-            bR: Math.round(cl.bR * 100) / 100,
-            bB: Math.round(cl.bB * 100) / 100,
-            bL: Math.round(cl.bL * 100) / 100,
-            pT: Math.round(cl.pT * 100) / 100,
-            pR: Math.round(cl.pR * 100) / 100,
-            pB: Math.round(cl.pB * 100) / 100,
-            pL: Math.round(cl.pL * 100) / 100,
+          boxClips.push({
+            kind: "box",
+            width: cl.ancW,
+            height: cl.ancH,
+            bT: cl.bT,
+            bR: cl.bR,
+            bB: cl.bB,
+            bL: cl.bL,
+            pT: cl.pT,
+            pR: cl.pR,
+            pB: cl.pB,
+            pL: cl.pL,
             overflowX: cl.overflowX,
             overflowY: cl.overflowY,
             overflowClipMargin: cl.overflowClipMargin,
+            composited: cl.composited,
             radii: cl.radii,
             mat: snapMat(cl.mat),
-            tx: Math.round((cl.tx - camX) * 100) / 100,
-            ty: Math.round((cl.ty - camY) * 100) / 100,
+            tx: cl.tx - camX,
+            ty: cl.ty - camY,
           });
         }
       }
       if (hasPoly) {
-        clips.unshift({
+        clips.push({
           kind: "poly",
-          points: polyAcc.map(([x, y]) => [Math.round(x * 100) / 100, Math.round(y * 100) / 100]),
+          points: polyAcc.map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]),
         });
+      }
+      // Nest box clippers outermost-to-innermost so relative transforms reconstruct the exact live DOM tree.
+      for (let i = boxClips.length - 1; i >= 0; i--) {
+        clips.push(boxClips[i]);
       }
     }
     return {
       id,
       dpr: Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1,
-      width: Math.round(borderW * 100) / 100,
-      height: Math.round(borderH * 100) / 100,
-      elLeft: Math.round((-bMinX - camX) * 100) / 100,
-      elTop: Math.round((-bMinY - camY) * 100) / 100,
+      width: borderW,
+      height: borderH,
+      elLeft: elRelTx - camX,
+      elTop: elRelTy - camY,
       boxShadow: cs.boxShadow || "none",
       borderTopLeftRadius: cs.borderTopLeftRadius || "0px",
       borderTopRightRadius: cs.borderTopRightRadius || "0px",
@@ -5935,6 +5982,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       borderBottomWidth: cs.borderBottomWidth || "0px",
       borderLeftWidth: cs.borderLeftWidth || "0px",
       opacity: Math.round(opacity * 1000) / 1000,
+      composited: animOpacity || hasRunningCompositedAnimation(el, pseudo) || /opacity|transform/i.test(cs.willChange || ""),
       matrix: mat,
       clips,
     };
@@ -6040,14 +6088,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         continue;
       }
       if (Number.isFinite(borderW) && Number.isFinite(borderH) && hasFiniteClip && boxQuad) {
-        const halo = 2.5 * blur;
+        const aaPad = (!isOrthogonalMat || ancClip.hasObliqueClip) ? 1.5 : 0;
+        const halo = 2.5 * blur + aaPad;
         const s5Quad = transformLocalRectQuad(
           mat, ox - spread - halo, borderW + ox + spread + halo, oy - spread - halo, borderH + oy + spread + halo, tx, ty,
         );
         const c5 = clipByAncestors(s5Quad);
         if (polyArea(c5) <= 1e-4) continue;
         if (zeroRadius && isOrthogonalMat && !ancClip.hasObliqueClip && maxDistOutsideConvexQuad(c5, boxQuad) <= 1e-4) continue;
-        if (!ancClip.hasRoundedClip) {
+        if (!ancClip.hasRoundedClip && isOrthogonalMat && !ancClip.hasObliqueClip) {
           const s0Quad = transformLocalRectQuad(
             mat, ox - spread, borderW + ox + spread, oy - spread, borderH + oy + spread, tx, ty,
           );
@@ -6057,8 +6106,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           } else {
             const outDist0 = maxDistOutsideConvexQuad(c0, boxQuad);
             if (outDist0 <= 1e-4) {
-              if (blur === 0 && zeroRadius && isOrthogonalMat && !ancClip.hasObliqueClip) continue;
-            } else if (isOrthogonalMat && !ancClip.hasObliqueClip && outDist0 >= 1.0) {
+              if (blur === 0 && zeroRadius) continue;
+            } else if (outDist0 >= 1.0) {
               const [c0x0, c0x1, c0y0, c0y1] = polyBbox(c0);
               if (c0x1 - c0x0 >= Math.max(1.0, blur) && c0y1 - c0y0 >= Math.max(1.0, blur)) return true;
             }
@@ -6244,7 +6293,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function hasPaintedDescendants(el, depth = 0, clipMode = "none") {
-    if (depth >= 6 || clipMode === "all") return false;
+    if (depth >= 16 || clipMode === "all") return false;
     for (const extra of ["::before", "::after"]) {
       const pcs = getComputedStyle(el, extra);
       if (isPseudoPainted(pcs, el, extra) && escapesClipMode(clipMode, pcs.position)) return true;
