@@ -4855,15 +4855,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function createsFixedContainingBlock(cs) {
-    if (cs.display === "contents" || cs.display === "inline") return false;
+    if (cs.display === "contents") return false;
+    // CSS Filter Effects §2: filter and backdrop-filter establish a fixed containing block even on inline boxes.
+    if (cs.filter !== "none" ||
+        (cs.backdropFilter && cs.backdropFilter !== "none") ||
+        (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")) return true;
+    if (cs.willChange && cs.willChange !== "auto" &&
+        cs.willChange.split(",").some((p) => {
+          const t = p.trim();
+          return t === "filter" || t === "backdrop-filter" || t === "-webkit-backdrop-filter";
+        })) return true;
+    if (cs.display === "inline") return false;
     if (hasPaintContain(cs)) return true;
     if ((cs.contain || "").split(" ").some((t) => t === "layout")) return true;
-    if (cs.transform !== "none" || cs.filter !== "none" || cs.perspective !== "none") return true;
+    if (cs.transform !== "none" || cs.perspective !== "none") return true;
     if ((cs.translate && cs.translate !== "none") ||
         (cs.scale && cs.scale !== "none") ||
         (cs.rotate && cs.rotate !== "none")) return true;
-    if ((cs.backdropFilter && cs.backdropFilter !== "none") ||
-        (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")) return true;
     if (cs.willChange && cs.willChange !== "auto" &&
         cs.willChange.split(",").some((p) => FIXED_CB_WILL_CHANGE.has(p.trim()))) return true;
     return false;
@@ -4885,6 +4893,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     if (cur) out.push(cur);
     return out;
+  }
+
+  function extractShapeArgs(cp, name) {
+    const idx = cp.indexOf(name + "(");
+    if (idx < 0) return null;
+    const start = idx + name.length + 1;
+    let depth = 1;
+    for (let i = start; i < cp.length; i++) {
+      if (cp[i] === "(") depth++;
+      else if (cp[i] === ")") {
+        depth--;
+        if (depth === 0) return cp.slice(start, i);
+      }
+    }
+    return null;
   }
 
   function resolveClipLen(expr, basis) {
@@ -4909,13 +4932,87 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return NaN;
   }
 
-  function isClipPathEmpty(cs, w, h) {
+  function resolveClipRefBox(cs, borderW, borderH) {
+    const cp = (cs.clipPath || "").trim();
+    if (cp.includes("content-box")) {
+      const w = Math.max(0, borderW - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0) -
+        (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0));
+      const h = Math.max(0, borderH - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0) -
+        (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0));
+      return [w, h];
+    }
+    if (cp.includes("padding-box")) {
+      const w = Math.max(0, borderW - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0));
+      const h = Math.max(0, borderH - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0));
+      return [w, h];
+    }
+    if (cp.includes("margin-box")) {
+      const w = Math.max(0, borderW + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0));
+      const h = Math.max(0, borderH + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0));
+      return [w, h];
+    }
+    return [borderW, borderH];
+  }
+
+  function isPolygonEmpty(pts, evenodd) {
+    if (pts.length < 3) return true;
+    const ys = new Set();
+    for (const [, y] of pts) ys.add(y);
+    const n = pts.length;
+    if (n <= 32) {
+      for (let i = 0; i < n; i++) {
+        const [x1, y1] = pts[i];
+        const [x2, y2] = pts[(i + 1) % n];
+        for (let j = i + 2; j < n; j++) {
+          if (i === 0 && j === n - 1) continue;
+          const [x3, y3] = pts[j];
+          const [x4, y4] = pts[(j + 1) % n];
+          const den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+          if (Math.abs(den) < 1e-9) continue;
+          const t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / den;
+          const u = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / den;
+          if (t > 0 && t < 1 && u > 0 && u < 1) ys.add(y1 + t * (y2 - y1));
+        }
+      }
+    }
+    const sortedY = Array.from(ys).sort((a, b) => a - b);
+    if (sortedY.length < 2) return true;
+    let totalArea = 0;
+    for (let s = 0; s + 1 < sortedY.length; s++) {
+      const yA = sortedY[s];
+      const yB = sortedY[s + 1];
+      if (yB - yA < 1e-6) continue;
+      const y = (yA + yB) * 0.5;
+      const crossings = [];
+      for (let i = 0; i < n; i++) {
+        const [x1, y1] = pts[i];
+        const [x2, y2] = pts[(i + 1) % n];
+        if ((y1 < y && y2 >= y) || (y2 < y && y1 >= y)) {
+          const x = x1 + ((y - y1) / (y2 - y1)) * (x2 - x1);
+          crossings.push([x, y2 > y1 ? 1 : -1]);
+        }
+      }
+      crossings.sort((a, b) => a[0] - b[0]);
+      let covered = 0;
+      let acc = 0;
+      for (let k = 0; k + 1 < crossings.length; k++) {
+        acc += evenodd ? 1 : crossings[k][1];
+        const inside = evenodd ? (acc & 1) === 1 : acc !== 0;
+        if (inside) covered += crossings[k + 1][0] - crossings[k][0];
+      }
+      totalArea += covered * (yB - yA);
+      if (totalArea >= 0.01) return false;
+    }
+    return totalArea < 0.01;
+  }
+
+  function isClipPathEmpty(cs, borderW, borderH) {
     if (cs.clip && cs.clip !== "auto" && (cs.position === "absolute" || cs.position === "fixed")) {
       const m = /^rect\\(([^)]+)\\)$/.exec(cs.clip.trim());
       if (m) {
         const parts = m[1].split(",").map((p) => p.trim());
         if (parts.length === 4) {
-          const [t, r, b, l] = parts.map((p, idx) => resolveClipLen(p, idx % 2 === 0 ? h : w));
+          const [t, r, b, l] = parts.map((p, idx) => resolveClipLen(p, idx % 2 === 0 ? borderH : borderW));
           if ((Number.isFinite(t) && Number.isFinite(b) && b <= t) ||
               (Number.isFinite(l) && Number.isFinite(r) && r <= l)) return true;
         }
@@ -4923,67 +5020,59 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     const cp = (cs.clipPath || "").trim();
     if (!cp || cp === "none") return false;
-    if (cp.startsWith("inset(")) {
-      const end = cp.lastIndexOf(")");
-      if (end > 6) {
-        const body = cp.slice(6, end).split(/\\s+round\\b/)[0].trim();
-        const toks = splitTopLevelTokens(body);
-        if (toks.length >= 1 && toks.length <= 4) {
-          const tTok = toks[0];
-          const rTok = toks[1] ?? tTok;
-          const bTok = toks[2] ?? tTok;
-          const lTok = toks[3] ?? rTok;
-          const t = resolveClipLen(tTok, h);
-          const r = resolveClipLen(rTok, w);
-          const b = resolveClipLen(bTok, h);
-          const l = resolveClipLen(lTok, w);
-          if ((Number.isFinite(t) && Number.isFinite(b) && t + b >= h) ||
-              (Number.isFinite(l) && Number.isFinite(r) && l + r >= w)) return true;
-        }
+    const [w, h] = resolveClipRefBox(cs, borderW, borderH);
+    const insetArgs = extractShapeArgs(cp, "inset");
+    if (insetArgs !== null) {
+      const body = insetArgs.split(/\\s+round\\b/)[0].trim();
+      const toks = splitTopLevelTokens(body);
+      if (toks.length >= 1 && toks.length <= 4) {
+        const tTok = toks[0];
+        const rTok = toks[1] ?? tTok;
+        const bTok = toks[2] ?? tTok;
+        const lTok = toks[3] ?? rTok;
+        const t = resolveClipLen(tTok, h);
+        const r = resolveClipLen(rTok, w);
+        const b = resolveClipLen(bTok, h);
+        const l = resolveClipLen(lTok, w);
+        if ((Number.isFinite(t) && Number.isFinite(b) && t + b >= h) ||
+            (Number.isFinite(l) && Number.isFinite(r) && l + r >= w)) return true;
       }
-    } else if (cp.startsWith("circle(")) {
-      const end = cp.lastIndexOf(")");
-      if (end > 7) {
-        const radTok = cp.slice(7, end).split(/\\s+at\\b/)[0].trim();
-        const r = resolveClipLen(radTok, Math.hypot(w, h) / Math.SQRT2);
-        if (Number.isFinite(r) && r <= 0) return true;
+      return false;
+    }
+    const circleArgs = extractShapeArgs(cp, "circle");
+    if (circleArgs !== null) {
+      const radTok = circleArgs.split(/\\s+at\\b/)[0].trim();
+      const r = resolveClipLen(radTok, Math.hypot(w, h) / Math.SQRT2);
+      return Number.isFinite(r) && r <= 0;
+    }
+    const ellipseArgs = extractShapeArgs(cp, "ellipse");
+    if (ellipseArgs !== null) {
+      const toks = splitTopLevelTokens(ellipseArgs.split(/\\s+at\\b/)[0].trim());
+      if (toks.length >= 2) {
+        const rx = resolveClipLen(toks[0], w);
+        const ry = resolveClipLen(toks[1], h);
+        return (Number.isFinite(rx) && rx <= 0) || (Number.isFinite(ry) && ry <= 0);
       }
-    } else if (cp.startsWith("ellipse(")) {
-      const end = cp.lastIndexOf(")");
-      if (end > 8) {
-        const toks = splitTopLevelTokens(cp.slice(8, end).split(/\\s+at\\b/)[0].trim());
-        if (toks.length >= 2) {
-          const rx = resolveClipLen(toks[0], w);
-          const ry = resolveClipLen(toks[1], h);
-          if ((Number.isFinite(rx) && rx <= 0) || (Number.isFinite(ry) && ry <= 0)) return true;
-        }
+      return false;
+    }
+    const polyArgs = extractShapeArgs(cp, "polygon");
+    if (polyArgs !== null) {
+      const segs = polyArgs.split(",").map((s) => s.trim()).filter(Boolean);
+      const evenodd = segs[0] === "evenodd";
+      const startIdx = segs[0] === "nonzero" || evenodd ? 1 : 0;
+      const pts = [];
+      for (let i = startIdx; i < segs.length; i++) {
+        const pair = splitTopLevelTokens(segs[i]);
+        if (pair.length < 2) return false;
+        const x = resolveClipLen(pair[0], w);
+        const y = resolveClipLen(pair[1], h);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+        pts.push([x, y]);
       }
-    } else if (cp.startsWith("polygon(")) {
-      const end = cp.lastIndexOf(")");
-      if (end > 8) {
-        const segs = cp.slice(8, end).split(",").map((s) => s.trim()).filter(Boolean);
-        const startIdx = segs[0] === "nonzero" || segs[0] === "evenodd" ? 1 : 0;
-        const pts = [];
-        let ok = true;
-        for (let i = startIdx; i < segs.length; i++) {
-          const pair = splitTopLevelTokens(segs[i]);
-          if (pair.length < 2) { ok = false; break; }
-          const x = resolveClipLen(pair[0], w);
-          const y = resolveClipLen(pair[1], h);
-          if (!Number.isFinite(x) || !Number.isFinite(y)) { ok = false; break; }
-          pts.push([x, y]);
-        }
-        if (ok) {
-          if (pts.length < 3) return true;
-          let area2 = 0;
-          for (let i = 0; i < pts.length; i++) {
-            const [x1, y1] = pts[i];
-            const [x2, y2] = pts[(i + 1) % pts.length];
-            area2 += x1 * y2 - x2 * y1;
-          }
-          if (Math.abs(area2) * 0.5 < 0.01) return true;
-        }
-      }
+      return isPolygonEmpty(pts, evenodd);
+    }
+    if (/^(?:content-box|padding-box|border-box|margin-box)$/.test(cp)) {
+      return w <= 0 || h <= 0;
     }
     return false;
   }
@@ -4991,8 +5080,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function isElementClipPathEmpty(el, cs) {
     if (cs.display === "contents") return false;
     if ((!cs.clipPath || cs.clipPath === "none") && (!cs.clip || cs.clip === "auto")) return false;
-    const rect = el.getBoundingClientRect();
-    return isClipPathEmpty(cs, rect.width, rect.height);
+    // clip-path evaluates in untransformed local layout coordinates (CSS Masking §7.1).
+    let baseW;
+    let baseH;
+    if (el instanceof HTMLElement) {
+      baseW = el.offsetWidth;
+      baseH = el.offsetHeight;
+    } else {
+      const rect = el.getBoundingClientRect();
+      baseW = rect.width;
+      baseH = rect.height;
+    }
+    return isClipPathEmpty(cs, baseW, baseH);
   }
 
   function clipsAxis(overflowVal, cs) {
@@ -5037,9 +5136,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function pseudoBoxDims(pcs) {
-    const w = (parseFloat(pcs.width) || 0) + (parseFloat(pcs.paddingLeft) || 0) + (parseFloat(pcs.paddingRight) || 0) +
+    const rawW = parseFloat(pcs.width) || 0;
+    const rawH = parseFloat(pcs.height) || 0;
+    if (pcs.boxSizing === "border-box" && rawW > 0 && rawH > 0) return [rawW, rawH];
+    const w = rawW + (parseFloat(pcs.paddingLeft) || 0) + (parseFloat(pcs.paddingRight) || 0) +
       (parseFloat(pcs.borderLeftWidth) || 0) + (parseFloat(pcs.borderRightWidth) || 0);
-    const h = (parseFloat(pcs.height) || 0) + (parseFloat(pcs.paddingTop) || 0) + (parseFloat(pcs.paddingBottom) || 0) +
+    const h = rawH + (parseFloat(pcs.paddingTop) || 0) + (parseFloat(pcs.paddingBottom) || 0) +
       (parseFloat(pcs.borderTopWidth) || 0) + (parseFloat(pcs.borderBottomWidth) || 0);
     return [w, h];
   }
@@ -5064,7 +5166,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (cs.display === "contents" || cs.display === "none") return false;
     const rect = el.getBoundingClientRect();
     if (!(rect.width > 0 && rect.height > 0)) return false;
-    if (isClipPathEmpty(cs, rect.width, rect.height)) return false;
+    if (isElementClipPathEmpty(el, cs)) return false;
     if (rect.width <= 2 && rect.height <= 2 &&
         (clipsAxis(cs.overflowX, cs) || clipsAxis(cs.overflowY, cs) || cs.clip !== "auto")) {
       return false;
