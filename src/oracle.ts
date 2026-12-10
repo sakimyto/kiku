@@ -3844,51 +3844,62 @@ export class KikuOracleEngine {
                   { sel: tt.triggerSelector, restSig: tt.restDomSig }
                 );
                 if (jsMutated && remaining() > 100) {
-                  await page.evaluate(({ sel, panel }) => {
-                    // Hover normalization must not suppress author-defined Escape exits.
-                    window.__kikuProbe.setHoverProbeInstant(false);
-                    window.__kikuProbe.rememberEscapePanel(sel, "tooltip", "tooltip", panel);
-                    // Establish the pre-Escape style so CSS transitions can start.
-                    document.documentElement.getBoundingClientRect();
-                  }, { sel: tt.triggerSelector, panel: tipInspection.panelSelector });
-                  await page.keyboard.press("Escape");
-                  await page.evaluate(
-                    () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
-                  );
-                  if (!(await onWidgetDocument())) break;
-                  const readTipOpen = () => page.evaluate(
-                    (sel) => window.__kikuProbe.isStillOpen(sel, "tooltip", "tooltip"),
-                    tt.triggerSelector
-                  );
-                  let stillOpen = await readTipOpen();
-                  if (stillOpen && remaining() > 80) {
-                    const { sameDocument, settled } = await settleEscape();
-                    if (!sameDocument) break;
-                    if (settled) {
-                      stillOpen = await readTipOpen();
-                      const finding = newExitFinding(settled.finding, tipInspection.findings);
-                      if (finding) addFinding(finding, vp.label, [...tipStatePath, "Escape"]);
+                  let tooltipDocChanged = false;
+                  try {
+                    await page.evaluate(({ sel, panel }) => {
+                      // Hover normalization must not suppress author-defined Escape exits.
+                      window.__kikuProbe.setHoverProbeInstant(false);
+                      window.__kikuProbe.rememberEscapePanel(sel, "tooltip", "tooltip", panel);
+                      // Establish the pre-Escape style so CSS transitions can start.
+                      document.documentElement.getBoundingClientRect();
+                    }, { sel: tt.triggerSelector, panel: tipInspection.panelSelector });
+                    await page.keyboard.press("Escape");
+                    await page.evaluate(
+                      () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+                    );
+                    if (!(await onWidgetDocument())) {
+                      tooltipDocChanged = true;
+                    } else {
+                      const readTipOpen = () => page.evaluate(
+                        (sel) => window.__kikuProbe.isStillOpen(sel, "tooltip", "tooltip"),
+                        tt.triggerSelector
+                      );
+                      let stillOpen = await readTipOpen();
+                      if (stillOpen && remaining() > 80) {
+                        const { sameDocument, settled } = await settleEscape();
+                        if (!sameDocument) {
+                          tooltipDocChanged = true;
+                        } else if (settled) {
+                          stillOpen = await readTipOpen();
+                          const finding = newExitFinding(settled.finding, tipInspection.findings);
+                          if (finding) addFinding(finding, vp.label, [...tipStatePath, "Escape"]);
+                        }
+                      }
+                      if (!tooltipDocChanged && stillOpen) {
+                        const escTipFinding: RawFinding = {
+                          code: "ESCAPE_NOT_CLOSED",
+                          severity: "error",
+                          target: {
+                            selector: tipInspection.panelSelector ?? tt.tooltipSelector ?? tt.readableTrigger,
+                            role: "tooltip",
+                            textPreview: null,
+                            sourceHint: tt.sourceHint,
+                            classes: [],
+                          },
+                          measured: { stillOpenAfterEscape: 1, role: "tooltip" },
+                          cause:
+                            "Pressing Escape did not dismiss hover/focus tooltip while pointer remained on trigger (WCAG 2.2 SC 1.4.13)",
+                        };
+                        addFinding(escTipFinding, vp.label, [...tipStatePath, "Escape"]);
+                        await captureEvidence(escTipFinding);
+                      }
+                    }
+                  } finally {
+                    if (!tooltipDocChanged && (await onWidgetDocument())) {
+                      await page.evaluate(() => window.__kikuProbe.setHoverProbeInstant(true)).catch(() => {});
                     }
                   }
-                  if (stillOpen) {
-                    const escTipFinding: RawFinding = {
-                      code: "ESCAPE_NOT_CLOSED",
-                      severity: "error",
-                      target: {
-                        selector: tipInspection.panelSelector ?? tt.tooltipSelector ?? tt.readableTrigger,
-                        role: "tooltip",
-                        textPreview: null,
-                        sourceHint: tt.sourceHint,
-                        classes: [],
-                      },
-                      measured: { stillOpenAfterEscape: 1, role: "tooltip" },
-                      cause:
-                        "Pressing Escape did not dismiss hover/focus tooltip while pointer remained on trigger (WCAG 2.2 SC 1.4.13)",
-                    };
-                    addFinding(escTipFinding, vp.label, [...tipStatePath, "Escape"]);
-                    await captureEvidence(escTipFinding);
-                  }
-                  await page.evaluate(() => window.__kikuProbe.setHoverProbeInstant(true));
+                  if (tooltipDocChanged) break;
                 }
                 await page.mouse.move(0, 0).catch(() => {});
                 await page

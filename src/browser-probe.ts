@@ -4765,10 +4765,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function runningMotion(animation) {
     if (animation.playState !== "running" || !(animation.effect?.target instanceof Element)) return null;
+    if (!Number.isFinite(animation.playbackRate) || animation.playbackRate === 0) return null;
+    const rate = Math.abs(animation.playbackRate);
     const { duration, activeDuration, iterations } = animation.effect.getComputedTiming();
+    const wallDuration = typeof duration === "number" ? duration / rate : NaN;
+    const wallActiveDuration = typeof activeDuration === "number" ? activeDuration / rate : NaN;
     const animationType = animation instanceof CSSTransition ? "css-transition"
       : animation instanceof CSSAnimation ? "css-animation" : "waapi";
-    return { target: animation.effect.target, duration, activeDuration, infinite: iterations === Infinity, animationType };
+    return {
+      target: animation.effect.target,
+      duration: wallDuration,
+      activeDuration: wallActiveDuration,
+      infinite: iterations === Infinity,
+      animationType,
+    };
   }
 
   function motionFinding(el, { durationMs, animationType, infinite }, cause) {
@@ -4776,7 +4786,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       code: "REDUCED_MOTION_IGNORED",
       severity: "warn",
       target: targetMeta(el),
-      measured: { durationMs, maxAllowedMs: 16, animationType, infinite: infinite ? 1 : 0 },
+      measured: { durationMs: Math.round(durationMs), maxAllowedMs: 16, animationType, infinite: infinite ? 1 : 0 },
       cause,
     };
   }
@@ -4788,10 +4798,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const motion = runningMotion(animation);
       if (!motion) continue;
       const { target, duration, activeDuration, animationType, infinite } = motion;
-      // CSSAnimation already identifies a real, named keyframes animation. Computed
-      // styles alone would also pick up paused/finished keyframes and static transitions.
-      const durationMs = infinite || animationType === "css-animation" ? duration : activeDuration;
-      if (!(durationMs > 16 || (infinite && animationType === "waapi")) || !Number.isFinite(durationMs)) continue;
+      // CSSAnimation/WAAPI getAnimations() identifies actively running motion only;
+      // frozen playbackRate === 0 animations, paused/finished keyframes, and static
+      // transitions are excluded to keep 0% false positives.
+      const durationMs = infinite ? duration : activeDuration;
+      if (!Number.isFinite(durationMs) || durationMs <= 16) continue;
       const previous = byTarget.get(target);
       if (previous) {
         if (Number(infinite) > Number(previous.infinite) ||
@@ -5162,59 +5173,48 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     escapePanel = undefined;
     const root = scope?.isConnected ? scope : panel;
     if (!root?.isConnected || !panel) return null;
-    const animations = [];
-    let longest = null;
-    for (const animation of motionAt(root)) {
-      const motion = runningMotion(animation);
-      if (!motion || motion.infinite || !(motion.activeDuration > 0 && motion.activeDuration <= 2000)) continue;
-      // Do not mistake a still-running entrance or unrelated descendant for an exit.
-      const prior = before.get(animation);
-      if (prior && (prior[0] === null || prior[0] === animation.startTime) &&
-          prior[1] === animation.playbackRate && prior[2] === motion.activeDuration) continue;
-      animations.push(animation);
-      if (!longest || motion.activeDuration > longest.durationMs) {
-        longest = { durationMs: motion.activeDuration, animationType: motion.animationType, infinite: false };
-      }
-    }
-    // Some frameworks commit a closing marker before the browser exposes the
-    // transition. Only consider declarations on explicitly closing elements.
-    if (!longest) {
-      const toMs = (value) => (parseFloat(value) || 0) * (value.trim().endsWith("ms") ? 1 : 1000);
-      const consider = (durationMs, animationType) => {
-        if (durationMs > 16 && durationMs <= 2000 && (!longest || durationMs > longest.durationMs)) {
-          longest = { durationMs, animationType, infinite: false };
+    const collectExitAnimations = () => {
+      const found = [];
+      let maxMotion = null;
+      const activeRoot = scope?.isConnected ? scope : panel;
+      if (!activeRoot?.isConnected) return { found, maxMotion };
+      for (const animation of motionAt(activeRoot)) {
+        const motion = runningMotion(animation);
+        if (!motion || motion.infinite || !(motion.activeDuration > 0 && motion.activeDuration <= 2000)) continue;
+        // Do not mistake a still-running entrance or unrelated descendant for an exit.
+        const prior = before.get(animation);
+        if (prior && (prior[0] === null || prior[0] === animation.startTime) &&
+            prior[1] === animation.playbackRate && prior[2] === motion.activeDuration) continue;
+        found.push(animation);
+        if (!maxMotion || motion.activeDuration > maxMotion.durationMs) {
+          maxMotion = { durationMs: motion.activeDuration, animationType: motion.animationType, infinite: false };
         }
-      };
-      for (const el of new Set([panel, root])) {
-        if (!el.isConnected || !el.matches('[data-state="closed"], [data-closing], [data-ending-style], [aria-hidden="true"], [inert]')) continue;
-        const style = getComputedStyle(el);
-        const transitions = style.transitionDuration.split(",");
-        style.transitionProperty.split(",").forEach((property, i) => {
-          if (property.trim() !== "none") consider(toMs(transitions[i % transitions.length]), "css-transition");
-        });
-        const durations = style.animationDuration.split(",");
-        const iterations = style.animationIterationCount.split(",");
-        const states = style.animationPlayState.split(",");
-        style.animationName.split(",").forEach((name, i) => {
-          if (name.trim() !== "none" && states[i % states.length].trim() !== "paused") {
-            consider(toMs(durations[i % durations.length]) * Number(iterations[i % iterations.length]), "css-animation");
-          }
-        });
+      }
+      return { found, maxMotion };
+    };
+    let { found: animations, maxMotion: longest } = collectExitAnimations();
+    // If a framework just committed a closing marker, allow one animation frame for
+    // the browser to expose the newly started transition/animation, but require
+    // actually observed running motion before waiting or reporting a violation.
+    if (!animations.length && budgetMs > 32) {
+      const hasClosingMarker = [panel, root].some(
+        (el) => el.isConnected && el.matches('[data-state="closed"], [data-closing], [data-ending-style], [aria-hidden="true"], [inert]')
+      );
+      if (hasClosingMarker) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        ({ found: animations, maxMotion: longest } = collectExitAnimations());
       }
     }
-    if (!longest) return null;
+    if (!animations.length || !longest) return null;
     const finding = longest.durationMs > 16 && matchMedia("(prefers-reduced-motion: reduce)").matches
       ? motionFinding(panel, longest, "Overlay exit motion exceeds 16ms under prefers-reduced-motion: reduce") : null;
     const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     let deadline;
-    let fallback;
     await Promise.race([
       new Promise(resolve => { deadline = setTimeout(resolve, budgetMs); }),
-      (animations.length ? Promise.allSettled(animations.map(animation => animation.finished))
-        : new Promise(resolve => { fallback = setTimeout(resolve, longest.durationMs); })).then(painted),
+      Promise.allSettled(animations.map(animation => animation.finished)).then(painted),
     ]);
     clearTimeout(deadline);
-    clearTimeout(fallback);
     return { finding };
   }
 

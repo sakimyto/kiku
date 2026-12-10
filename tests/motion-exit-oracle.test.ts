@@ -73,14 +73,20 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     });
 
-    test("does not flag disabled CSS motion, static transitions, or finished one-shot entrances", async () => {
+    test("does not flag disabled CSS motion, static transitions, frozen playbackRate=0 WAAPI, zero-duration WAAPI, or finished one-shot entrances", async () => {
       expect(await verify(html(`
         <div class="tile compliant"></div><button type="button">Static transition</button>
-        <div id="entrance" class="tile"></div>`, `
+        <div id="entrance" class="tile"></div>
+        <div id="frozen" class="tile"></div>
+        <div id="zero-waapi" class="tile"></div>`, `
         .compliant { animation: spin 1s linear infinite; }
         @media (prefers-reduced-motion: reduce) { .compliant { animation: none; } }
         button { transition: color 150ms; }
         #entrance { animation: spin 180ms -1s both; }
+      `, `
+        const frozen = document.querySelector('#frozen').animate([{ opacity: 1 }, { opacity: .5 }], { duration: 1000, iterations: Infinity });
+        frozen.playbackRate = 0;
+        document.querySelector('#zero-waapi').animate([{ opacity: 1 }, { opacity: .5 }], { duration: 0, iterations: Infinity });
       `))).toEqual([]);
     });
 
@@ -152,11 +158,22 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
     });
 
-    test("uses finite exit CSS on an explicitly closing panel when the animation list is unavailable", async () => {
+    test("does not report reduced motion or wait on a closing marker with only an inert static transition declaration", async () => {
+      // Static transition: color 180ms on a [data-state="closed"] panel where Escape does not animate
+      // color must NOT emit a false REDUCED_MOTION_IGNORED or mask a broken/delayed Escape teardown.
       const findings = await verify(dialog(`
-        panel.getAnimations = () => [];
-        panel.addEventListener('animationend', () => close(), {once:true});
-        panel.setAttribute('data-ending-style', '');`, "", "#panel[data-ending-style] { animation: exit 180ms; }"));
+        panel.setAttribute('data-state', 'closed');
+        setTimeout(() => close(), 250);`, "", '#panel[data-state="closed"] { transition: color 180ms; }'));
+      expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    });
+
+    test("settles a transition that starts on the animation frame after a closing marker is committed", async () => {
+      const findings = await verify(dialog(`
+        panel.setAttribute('data-ending-style', '');
+        requestAnimationFrame(() => {
+          panel.addEventListener('animationend', () => close(), {once:true});
+          panel.classList.add('animating-out');
+        });`, "", "#panel.animating-out { animation: exit 180ms; }"));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(180);
     });
