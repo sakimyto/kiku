@@ -7,6 +7,7 @@ import { catalog } from "../design-system/patterns.ts";
 import { contrastRatio, parseCssColor } from "../src/color.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
+import { decodePngRgba } from "../src/pixel-contrast.ts";
 import { runStaticCheck } from "../src/static-check.ts";
 
 const root = join(import.meta.dir, "../design-system");
@@ -1214,7 +1215,7 @@ describe("Kiku Reference compiled starter", () => {
 
   for (const theme of ["light", "dark"] as const) {
     test(`rendered audited borders meet >= 3:1 contrast in ${theme} theme`, async () => {
-      const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, reducedMotion: "reduce" });
       try {
         const page = await context.newPage();
         page.setDefaultTimeout(2500);
@@ -1272,8 +1273,57 @@ describe("Kiku Reference compiled starter", () => {
         await page.keyboard.press("Escape");
 
         await page.locator('#example-dialog-enhancement button[command="show-modal"]').click();
-        await page.locator("#example-dialog-enhancement .k-dialog[open]").waitFor({ state: "visible" });
+        const dialogLoc = page.locator("#example-dialog-enhancement .k-dialog[open]");
+        await dialogLoc.waitFor({ state: "visible" });
         await assertBorderContrast("#example-dialog-enhancement .k-dialog");
+
+        const dialogInfo = await dialogLoc.evaluate((el) => {
+          const s = getComputedStyle(el);
+          const bd = getComputedStyle(el, "::backdrop");
+          const bodyBg = getComputedStyle(document.body).backgroundColor;
+          const r = el.getBoundingClientRect();
+          return {
+            borderColor: s.borderTopColor,
+            backdropColor: bd.backgroundColor,
+            bodyBg,
+            rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height },
+          };
+        });
+        const dialogBorder = parseCssColor(dialogInfo.borderColor).rgba;
+        const backdropFg = parseCssColor(dialogInfo.backdropColor).rgba;
+        const backdropBg = parseCssColor(dialogInfo.bodyBg).rgba;
+        const compositedBackdrop = {
+          r: backdropFg.r * backdropFg.a + backdropBg.r * (1 - backdropFg.a),
+          g: backdropFg.g * backdropFg.a + backdropBg.g * (1 - backdropFg.a),
+          b: backdropFg.b * backdropFg.a + backdropBg.b * (1 - backdropFg.a),
+          a: 1,
+        };
+        expect(
+          contrastRatio(dialogBorder, compositedBackdrop),
+          `${theme} .k-dialog border vs composited ::backdrop`,
+        ).toBeGreaterThanOrEqual(3);
+
+        const decoded = decodePngRgba(new Uint8Array(await page.screenshot({ animations: "disabled" })));
+        expect(decoded).not.toBeNull();
+        const px = (x: number, y: number) => {
+          const ix = Math.min(decoded!.width - 1, Math.max(0, Math.round(x)));
+          const iy = Math.min(decoded!.height - 1, Math.max(0, Math.round(y)));
+          const off = (iy * decoded!.width + ix) * 4;
+          return { r: decoded!.rgba[off]!, g: decoded!.rgba[off + 1]!, b: decoded!.rgba[off + 2]!, a: 1 };
+        };
+        const { rect } = dialogInfo;
+        const midX = rect.left + rect.width / 2;
+        const midY = rect.top + rect.height / 2;
+        const edges = [
+          ["top", px(midX, rect.top + 4), px(midX, rect.top - 2)],
+          ["right", px(rect.right - 4, midY), px(rect.right + 2, midY)],
+          ["bottom", px(midX, rect.bottom - 4), px(midX, rect.bottom + 2)],
+          ["left", px(rect.left + 4, midY), px(rect.left - 2, midY)],
+        ] as const;
+        for (const [edgeName, innerPixel, outerPixel] of edges) {
+          expect(contrastRatio(dialogBorder, innerPixel), `${theme} .k-dialog ${edgeName} inner pixel contrast`).toBeGreaterThanOrEqual(3);
+          expect(contrastRatio(dialogBorder, outerPixel), `${theme} .k-dialog ${edgeName} outer pixel contrast`).toBeGreaterThanOrEqual(3);
+        }
         await page.keyboard.press("Escape");
       } finally {
         await context.close();

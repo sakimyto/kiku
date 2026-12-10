@@ -61,7 +61,7 @@ const morePatterns: Rule[] = [
   ["multi-select-chips", "trigger boundary", "borders.control", "surfaces.secondary-container", 3],
   ...["split-button", "bottom-sheet"].flatMap((role): Rule[] => [
     [role, "dialog text", "inks.primary", "surfaces.raised", 7],
-    [role, "dialog boundary", "borders.default", "surfaces.raised", 3],
+    [role, "dialog boundary", "borders.control", "surfaces.raised", 3],
     [role, "close action", "inks.on-secondary-container", "surfaces.secondary-container", 7],
     [role, "close action boundary", "borders.control", "surfaces.secondary-container", 3],
   ]),
@@ -157,7 +157,7 @@ const expandedPatterns: Rule[] = [
   ["data-table-filter", "selected or highlighted option", "inks.on-accent", "surfaces.accent", 4.5],
   ...["confirm-dialog", "hotkey-help-dialog"].flatMap((role): Rule[] => [
     [role, "dialog text", "inks.primary", "surfaces.raised", 7],
-    [role, "dialog border", "borders.default", "surfaces.raised", 3],
+    [role, "dialog border", "borders.control", "surfaces.raised", 3],
   ]),
   ["date-range-presets", "invalid field inside", "borders.danger", "surfaces.raised", 3],
   ["date-range-presets", "invalid field against page", "borders.danger", "surfaces.canvas", 3],

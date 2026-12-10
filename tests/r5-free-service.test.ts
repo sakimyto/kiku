@@ -727,9 +727,57 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
             expect(forcedNav.currentDecoration, `${prefix}/docs/ forced-colors active underline`).toContain("underline");
             expect(forcedNav.inactiveDecoration, `${prefix}/docs/ forced-colors inactive underline`).toBe("none");
 
-            await page.locator('.site-header nav a[aria-current="page"]').focus();
-            const focusedOutline = await page.locator('.site-header nav a[aria-current="page"]').evaluate((node) => getComputedStyle(node).outlineStyle);
-            expect(focusedOutline).not.toBe("none");
+            const currentNavLink = page.locator('.site-header nav a[aria-current="page"]');
+            let reachedByTab = false;
+            for (let step = 0; step < 12; step++) {
+              await page.keyboard.press("Tab");
+              if (await currentNavLink.evaluate((node) => document.activeElement === node)) {
+                reachedByTab = true;
+                break;
+              }
+            }
+            expect(reachedByTab, `${prefix}/docs/ forced-colors reached current nav by Tab`).toBe(true);
+            const focusBox = await page.evaluate((isDesktop) => {
+              const header = document.querySelector<HTMLElement>(".site-header")!;
+              const nav = document.querySelector<HTMLElement>(".site-header nav")!;
+              const current = document.querySelector<HTMLElement>('.site-header nav a[aria-current="page"]')!;
+              const cs = getComputedStyle(current);
+              const ns = getComputedStyle(nav);
+              const clipHost = ns.overflowX !== "visible" || ns.overflowY !== "visible" ? nav : header;
+              const nr = clipHost.getBoundingClientRect();
+              const cr = current.getBoundingClientRect();
+              const outlineWidth = parseFloat(cs.outlineWidth) || 0;
+              const outlineOffset = parseFloat(cs.outlineOffset) || 0;
+              const halo = outlineWidth + Math.max(0, outlineOffset);
+              const clipLeft = clipHost.clientLeft;
+              const clipRight = clipLeft + clipHost.clientWidth;
+              const clipTop = clipHost.clientTop;
+              const clipBottom = clipTop + clipHost.clientHeight;
+              return {
+                isDesktop,
+                outlineStyle: cs.outlineStyle,
+                outlineWidth,
+                halo,
+                scrollWidth: nav.scrollWidth,
+                clientWidth: nav.clientWidth,
+                clipLeft: cr.left - halo < nr.left + clipLeft - 0.5,
+                clipRight: cr.right + halo > nr.left + clipRight + 0.5,
+                clipTop: cr.top - halo < nr.top + clipTop - 0.5,
+                clipBottom: cr.bottom + halo > nr.top + clipBottom + 0.5,
+                clipViewport: cr.right + halo > window.innerWidth,
+              };
+            }, desktop);
+            expect(focusBox.outlineStyle, `${prefix}/docs/ forced-colors outlineStyle`).not.toBe("none");
+            expect(focusBox.outlineWidth, `${prefix}/docs/ forced-colors outlineWidth`).toBeGreaterThanOrEqual(2);
+            expect(focusBox.clipLeft, `${prefix}/docs/ focus clipped left`).toBe(false);
+            expect(focusBox.clipRight, `${prefix}/docs/ focus clipped right`).toBe(false);
+            expect(focusBox.clipTop, `${prefix}/docs/ focus clipped top`).toBe(false);
+            expect(focusBox.clipBottom, `${prefix}/docs/ focus clipped bottom`).toBe(false);
+            expect(focusBox.clipViewport, `${prefix}/docs/ focus clipped viewport`).toBe(false);
+            if (!desktop) {
+              expect(focusBox.scrollWidth, `${prefix}/docs/ mobile nav fits without horizontal clipping`).toBeLessThanOrEqual(focusBox.clientWidth + 1);
+            }
+            await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
             await page.emulateMedia({ forcedColors: "none" });
           }
           if (desktop) {

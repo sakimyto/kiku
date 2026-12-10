@@ -89,7 +89,7 @@ input:is([type="date"], [type="time"]):is(:focus, :focus-within) {
   border-radius: var(--ds-radii-lg);
 }
 .k-dialog {
-  border: var(--ds-support-borderWidth) solid var(--kiku-border-default);
+  border: var(--ds-support-borderWidth) solid var(--kiku-border-control);
   border-radius: var(--ds-radii-xl);
 }
 .k-card {

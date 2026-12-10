@@ -115,7 +115,7 @@ export const tokens = {
     railPillHeight: both("2rem"),
     emblemSize: both("11.5rem"),
     ogCardPad: both("3.5rem"),
-    backdrop: pair("rgb(15 21 19 / 52%)", "rgb(0 0 0 / 72%)"),
+    backdrop: pair("rgb(15 21 19 / 28%)", "rgb(0 0 0 / 72%)"),
     sans: both('"Roboto Flex", system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, sans-serif'),
     mono: both('"JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace'),
   },

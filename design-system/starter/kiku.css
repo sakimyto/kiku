@@ -427,7 +427,7 @@ kiku-tooltip {
   --ds-support-railPillHeight: 2rem;
   --ds-support-emblemSize: 11.5rem;
   --ds-support-ogCardPad: 3.5rem;
-  --ds-support-backdrop: rgb(15 21 19 / 52%);
+  --ds-support-backdrop: rgb(15 21 19 / 28%);
   --ds-support-sans: "Roboto Flex", system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, sans-serif;
   --ds-support-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
@@ -532,7 +532,7 @@ input:is([type="date"], [type="time"]):is(:focus, :focus-within) {
   border-radius: var(--ds-radii-lg);
 }
 .k-dialog {
-  border: var(--ds-support-borderWidth) solid var(--kiku-border-default);
+  border: var(--ds-support-borderWidth) solid var(--kiku-border-control);
   border-radius: var(--ds-radii-xl);
 }
 .k-card {
