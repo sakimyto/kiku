@@ -1089,24 +1089,31 @@ for (const browser of ["chromium", "webkit"] as const) {
 
     test("ignores motion completely clipped by a non-zero overflow:clip ancestor while keeping visible controls, and closes failed shadow probe contexts", async () => {
       // 1. Child at top:150px inside a 100px overflow:clip ancestor paints 0px -> must not report REDUCED_MOTION_IGNORED.
-      const clippedOut = await verify(html(`
-        <div style="position:relative;width:200px;height:100px;overflow:clip">
-          <div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;animation:clip-fade 500ms linear infinite"></div>
-        </div>`,
-        "@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } }",
-      ));
-      expect(clippedOut).toEqual([]);
+      for (const [bodyHtml, extraCss] of [
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div id="p1" style="position:absolute;top:150px;left:10px;animation:clip-fade 500ms linear infinite"></div></div>`, `#p1::before { content: "x"; }`],
+        [`<div style="position:relative;width:200px;height:100px;overflow:hidden"><div id="p2" style="position:absolute;top:150px;left:10px"></div></div>`, `#p2::before { content: "x"; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;color:red;text-shadow:0 80px 0 red;animation:clip-fade 500ms linear infinite">Hi</div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;filter:drop-shadow(0 8px 0 red);animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:100px;height:100px;border-radius:50%;overflow:clip"><div style="position:absolute;top:0;left:0;width:8px;height:8px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+      ] as const) {
+        const clippedOut = await verify(html(bodyHtml, `@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } } ${extraCss}`));
+        expect(clippedOut).toEqual([]);
+      }
 
-      // Controls that DO paint inside the 100px clip (direct overlap, box-shadow reaching back, outline reaching back, or sliding into view).
-      for (const innerHtml of [
-        `<div style="position:absolute;top:80px;left:10px;width:40px;height:40px;background:red;animation:clip-fade 500ms linear infinite"></div>`,
-        `<div style="position:absolute;top:150px;left:10px;width:40px;height:40px;box-shadow:0 -80px 0 0 red;animation:clip-fade 500ms linear infinite"></div>`,
-        `<div style="position:absolute;top:150px;left:10px;width:40px;height:40px;outline:60px solid red;animation:clip-fade 500ms linear infinite"></div>`,
-        `<div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;animation:clip-slide 500ms linear infinite"></div>`,
-      ]) {
-        const vis = await verify(html(`
-          <div style="position:relative;width:200px;height:100px;overflow:clip">${innerHtml}</div>`,
-          "@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } } @keyframes clip-slide { from { transform: translateY(0px); } to { transform: translateY(-100px); } }",
+      // Controls that DO paint inside the clip (overlap, box-shadow/outline/text-shadow/drop-shadow reaching back, slide-in, and inside rounded circle).
+      for (const [wrapHtml, extraCss] of [
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:80px;left:10px;width:40px;height:40px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;box-shadow:0 -80px 0 0 red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;outline:60px solid red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;color:red;text-shadow:0 -80px 0 red;animation:clip-fade 500ms linear infinite">Hi</div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;filter:drop-shadow(0 -80px 0 red);animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;animation:clip-slide 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:100px;height:100px;border-radius:50%;overflow:clip"><div style="position:absolute;top:12px;left:12px;width:16px;height:16px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+      ] as const) {
+        const vis = await verify(html(
+          wrapHtml,
+          `@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } } @keyframes clip-slide { from { transform: translateY(0px); } to { transform: translateY(-100px); } } ${extraCss}`,
         ));
         expect(vis.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       }

@@ -5625,14 +5625,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return maxOut;
   }
 
-  function getAncestorShadowClip(el, cs, pseudo) {
+  function getAncestorShadowClip(el, cs, pseudo, minPseudoW = 0, minPseudoH = 0) {
     if (!el || !cs) return null;
     let left;
     let top;
     let right;
     let bottom;
     if (pseudo) {
-      const [pw, ph] = pseudoBoxDims(cs);
+      const [rawPw, rawPh] = pseudoBoxDims(cs);
+      const pw = Math.max(rawPw, minPseudoW);
+      const ph = Math.max(rawPh, minPseudoH);
       const hr = el.getBoundingClientRect();
       if (cs.position === "fixed") {
         const l = parseFloat(cs.left);
@@ -5767,6 +5769,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           pR,
           pT,
           pB,
+          padL,
+          padR,
+          padT,
+          padB,
           radii: [
             acs.borderTopLeftRadius || "0px",
             acs.borderTopRightRadius || "0px",
@@ -6511,9 +6517,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function getTextShadowReach(val, fallbackColor) {
-    if (!val || val === "none") return [0, 0];
-    let maxX = 0;
-    let maxY = 0;
+    if (!val || val === "none") return [0, 0, 0, 0];
+    let negX = 0;
+    let posX = 0;
+    let negY = 0;
+    let posY = 0;
     for (const layer of splitTopLevelCommas(val)) {
       const toks = splitTopLevelTokens(layer);
       const nums = [];
@@ -6527,29 +6535,126 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       if (!hasVisibleColor(colorTok ?? fallbackColor)) continue;
       const [ox = 0, oy = 0, blur = 0] = nums;
-      const rx = Math.abs(ox) + 2.5 * Math.max(0, blur);
-      const ry = Math.abs(oy) + 2.5 * Math.max(0, blur);
-      if (rx > maxX) maxX = rx;
-      if (ry > maxY) maxY = ry;
+      const b = 2.5 * Math.max(0, blur);
+      negX = Math.max(negX, Math.max(0, -ox + b));
+      posX = Math.max(posX, Math.max(0, ox + b));
+      negY = Math.max(negY, Math.max(0, -oy + b));
+      posY = Math.max(posY, Math.max(0, oy + b));
     }
-    return [maxX, maxY];
+    return [negX, posX, negY, posY];
   }
 
-  function getFilterBlurPad(cs) {
+  function getFilterPad(cs) {
     const f = cs?.filter;
-    if (!f || f === "none") return { unbounded: false, pad: 0 };
-    if (/drop-shadow|url\\(/i.test(f)) return { unbounded: true, pad: 0 };
-    let pad = 0;
-    for (const m of f.matchAll(/blur\\(\\s*(-?(?:\\d+(?:\\.\\d+)?|\\.\\d+))px\\s*\\)/gi)) {
-      const r = parseFloat(m[1]);
-      if (Number.isFinite(r) && r > 0) pad = Math.max(pad, 3 * r);
+    if (!f || f === "none") return { unbounded: false, negX: 0, posX: 0, negY: 0, posY: 0 };
+    if (/url\\(/i.test(f)) return { unbounded: true, negX: 0, posX: 0, negY: 0, posY: 0 };
+    let negX = 0;
+    let posX = 0;
+    let negY = 0;
+    let posY = 0;
+    const fns = splitTopLevelTokens(f.trim());
+    for (const fn of fns) {
+      const lower = fn.toLowerCase();
+      if (lower.startsWith("blur(") && fn.endsWith(")")) {
+        const r = parseFloat(fn.slice(5, -1));
+        if (Number.isFinite(r) && r > 0) {
+          const pad = 3 * r;
+          negX += pad;
+          posX += pad;
+          negY += pad;
+          posY += pad;
+        }
+      } else if (lower.startsWith("drop-shadow(") && fn.endsWith(")")) {
+        const inner = fn.slice(12, -1).trim();
+        const toks = splitTopLevelTokens(inner);
+        const nums = [];
+        let colorTok = null;
+        for (const tok of toks) {
+          if (/^-?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px)?$/i.test(tok)) {
+            nums.push(parseFloat(tok));
+          } else {
+            colorTok = tok;
+          }
+        }
+        if (hasVisibleColor(colorTok ?? cs.color)) {
+          const [ox = 0, oy = 0, blur = 0] = nums;
+          const b = 3 * Math.max(0, blur);
+          negX += Math.max(0, -ox + b);
+          posX += Math.max(0, ox + b);
+          negY += Math.max(0, -oy + b);
+          posY += Math.max(0, oy + b);
+        }
+      }
     }
-    return { unbounded: false, pad };
+    return { unbounded: false, negX, posX, negY, posY };
   }
 
-  function getPaintClipChecker(el, cs, pseudo, borderW, borderH) {
+  function clipPolyByRoundedClipper(poly, cl) {
+    if (!poly.length || !cl.rounded || !cl.clipX || !cl.clipY) return poly;
+    const [a, b, c, d] = cl.mat;
+    const det = a * d - b * c;
+    if (Math.abs(det) <= 1e-6) return [];
+    const parseCorner = (raw) => {
+      const toks = splitTopLevelTokens((raw || "0px").trim());
+      const rx = resolveClipLen(toks[0] || "0px", cl.ancW);
+      const ry = resolveClipLen(toks[1] || toks[0] || "0px", cl.ancH);
+      return [Number.isFinite(rx) && rx > 0 ? rx : 0, Number.isFinite(ry) && ry > 0 ? ry : 0];
+    };
+    const [tlX, tlY] = parseCorner(cl.radii[0]);
+    const [trX, trY] = parseCorner(cl.radii[1]);
+    const [brX, brY] = parseCorner(cl.radii[2]);
+    const [blX, blY] = parseCorner(cl.radii[3]);
+    let f = 1;
+    if (tlX + trX > 0) f = Math.min(f, cl.ancW / (tlX + trX));
+    if (blX + brX > 0) f = Math.min(f, cl.ancW / (blX + brX));
+    if (tlY + blY > 0) f = Math.min(f, cl.ancH / (tlY + blY));
+    if (trY + brY > 0) f = Math.min(f, cl.ancH / (trY + brY));
+    const padW = cl.padR - cl.padL;
+    const padH = cl.padB - cl.padT;
+    if (!(padW > 0 && padH > 0)) return [];
+    const insetL = cl.padL;
+    const insetR = cl.ancW - cl.padR;
+    const insetT = cl.padT;
+    const insetB = cl.ancH - cl.padB;
+    const innerR = (r, inset, maxHalf) => (r > 0 ? Math.min(maxHalf, Math.max(0, r * f - inset)) : 0);
+    const corners = [
+      { rx: innerR(tlX, insetL, padW * 0.5), ry: innerR(tlY, insetT, padH * 0.5), cx: cl.padL, cy: cl.padT, sx: -1, sy: -1 },
+      { rx: innerR(trX, insetR, padW * 0.5), ry: innerR(trY, insetT, padH * 0.5), cx: cl.padR, cy: cl.padT, sx: 1, sy: -1 },
+      { rx: innerR(brX, insetR, padW * 0.5), ry: innerR(brY, insetB, padH * 0.5), cx: cl.padR, cy: cl.padB, sx: 1, sy: 1 },
+      { rx: innerR(blX, insetL, padW * 0.5), ry: innerR(blY, insetB, padH * 0.5), cx: cl.padL, cy: cl.padB, sx: -1, sy: 1 },
+    ];
+    if (!corners.some((cn) => cn.rx > 0 && cn.ry > 0)) return poly;
+    let local = poly.map(([x, y]) => {
+      const dx = x - cl.tx;
+      const dy = y - cl.ty;
+      return [(d * dx - c * dy) / det, (-b * dx + a * dy) / det];
+    });
+    const steps = 16;
+    for (const cn of corners) {
+      if (!(cn.rx > 0 && cn.ry > 0)) continue;
+      const cx = cn.cx - cn.sx * cn.rx;
+      const cy = cn.cy - cn.sy * cn.ry;
+      for (let k = 1; k < steps && local.length; k++) {
+        const theta = (k / steps) * (Math.PI * 0.5);
+        const ct = Math.cos(theta);
+        const st = Math.sin(theta);
+        const px = cx + cn.sx * cn.rx * ct;
+        const py = cy + cn.sy * cn.ry * st;
+        const ox = (cn.sx * ct) / cn.rx;
+        const oy = (cn.sy * st) / cn.ry;
+        const len = Math.hypot(ox, oy) || 1;
+        const nx = ox / len;
+        const ny = oy / len;
+        local = clipPolyByHalfPlane(local, px, py, px - ny, py + nx);
+      }
+      if (!local.length) return [];
+    }
+    return local.map(([lx, ly]) => [a * lx + c * ly + cl.tx, b * lx + d * ly + cl.ty]);
+  }
+
+  function getPaintClipChecker(el, cs, pseudo, borderW, borderH, minPseudoW = 0, minPseudoH = 0) {
     if (!el || !cs) return null;
-    const ancClip = getAncestorShadowClip(el, cs, pseudo);
+    const ancClip = getAncestorShadowClip(el, cs, pseudo, minPseudoW, minPseudoH);
     if (!ancClip) return null;
     if (ancClip.emptyClip) {
       return {
@@ -6561,12 +6666,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       };
     }
     if (!ancClip.hasFiniteClip) return null;
-    const fInfo = getFilterBlurPad(cs);
+    const fInfo = getFilterPad(cs);
     if (fInfo.unbounded) return null;
-    const fPad = fInfo.pad;
+    const effW = pseudo ? Math.max(borderW, minPseudoW) : borderW;
+    const effH = pseudo ? Math.max(borderH, minPseudoH) : borderH;
     const mat = getElementLinearMatrix(el, cs, pseudo);
-    const [bMinX, bMaxX, bMinY, bMaxY] = Number.isFinite(borderW) && Number.isFinite(borderH)
-      ? transformLocalRectBbox(mat, 0, borderW, 0, borderH, 0, 0)
+    const [bMinX, bMaxX, bMinY, bMaxY] = Number.isFinite(effW) && Number.isFinite(effH)
+      ? transformLocalRectBbox(mat, 0, effW, 0, effH, 0, 0)
       : [0, 0, 0, 0];
     const elRelTx = ancClip.w * 0.5 - (bMinX + bMaxX) * 0.5;
     const elRelTy = ancClip.h * 0.5 - (bMinY + bMaxY) * 0.5;
@@ -6575,20 +6681,41 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       for (const cl of ancClip.clippers) {
         cur = clipPolyByConvexQuad(cur, cl.quad);
         if (!cur.length) return false;
+        if (cl.rounded && cl.clipX && cl.clipY) {
+          cur = clipPolyByRoundedClipper(cur, cl);
+          if (!cur.length) return false;
+        }
       }
       return polyArea(cur) > 1e-4;
     };
     const intersectsLocal = (x0, x1, y0, y1) => {
-      if (!(Number.isFinite(borderW) && Number.isFinite(borderH))) return true;
-      const quad = transformLocalRectQuad(mat, x0 - fPad, x1 + fPad, y0 - fPad, y1 + fPad, elRelTx, elRelTy);
+      if (!(Number.isFinite(effW) && Number.isFinite(effH))) return true;
+      const quad = transformLocalRectQuad(
+        mat,
+        x0 - fInfo.negX,
+        x1 + fInfo.posX,
+        y0 - fInfo.negY,
+        y1 + fInfo.posY,
+        elRelTx,
+        elRelTy,
+      );
       return clipByAnc(quad);
     };
-    const intersectsViewportRect = (r, padX = 0, padY = 0) => {
+    const intersectsViewportRect = (r, padL = 0, padR = 0, padT = 0, padB = 0) => {
       if (!r || !(r.width > 0 || r.height > 0)) return false;
-      const x0 = r.left - ancClip.vpLeft - padX - fPad;
-      const x1 = r.right - ancClip.vpLeft + padX + fPad;
-      const y0 = r.top - ancClip.vpTop - padY - fPad;
-      const y1 = r.bottom - ancClip.vpTop + padY + fPad;
+      const [lMinX, lMaxX, lMinY, lMaxY] = transformLocalRectBbox(
+        mat,
+        -(padL + fInfo.negX),
+        padR + fInfo.posX,
+        -(padT + fInfo.negY),
+        padB + fInfo.posY,
+        0,
+        0,
+      );
+      const x0 = r.left - ancClip.vpLeft + lMinX;
+      const x1 = r.right - ancClip.vpLeft + lMaxX;
+      const y0 = r.top - ancClip.vpTop + lMinY;
+      const y1 = r.bottom - ancClip.vpTop + lMaxY;
       if (!(x1 > x0 && y1 > y0)) return false;
       return clipByAnc([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
     };
@@ -6597,9 +6724,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const rects = Array.from(el.getClientRects());
       boxIntersects = rects.length > 0
         ? rects.some((r) => intersectsViewportRect(r))
-        : intersectsLocal(0, borderW, 0, borderH);
+        : intersectsLocal(0, effW, 0, effH);
     } else {
-      boxIntersects = intersectsLocal(0, borderW, 0, borderH);
+      boxIntersects = intersectsLocal(0, effW, 0, effH);
       if (!boxIntersects && pseudo && cs.position !== "absolute" && cs.position !== "fixed") {
         boxIntersects = intersectsViewportRect(el.getBoundingClientRect());
       }
@@ -6632,9 +6759,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (activeChecker.emptyClip) return false;
     const fontSize = parseFloat(cs.fontSize) || 16;
     const strokePad = (parseFloat(cs.webkitTextStrokeWidth) || 0) * 0.5;
-    const [tsX, tsY] = getTextShadowReach(cs.textShadow, cs.color);
-    const padX = tsX + strokePad + Math.max(4, fontSize * 0.25);
-    const padY = tsY + strokePad + Math.max(4, fontSize * 0.25);
+    const [tsNegX, tsPosX, tsNegY, tsPosY] = getTextShadowReach(cs.textShadow, cs.color);
+    const basePad = strokePad + Math.max(4, fontSize * 0.25);
     const roots = el.shadowRoot ? [el, el.shadowRoot] : [el];
     let sawRect = false;
     try {
@@ -6647,7 +6773,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           for (const r of Array.from(range.getClientRects())) {
             if (r.width > 0 || r.height > 0) {
               sawRect = true;
-              if (activeChecker.intersectsViewportRect(r, padX, padY)) return true;
+              if (activeChecker.intersectsViewportRect(
+                r,
+                tsNegX + basePad,
+                tsPosX + basePad,
+                tsNegY + basePad,
+                tsPosY + basePad,
+              )) return true;
             }
           }
         }
@@ -6733,36 +6865,58 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function isPseudoPainted(cs, hostEl = null, pseudo = null) {
     if (cs.content === "none" || cs.content === "normal" || cs.display === "none") return false;
+    const fontSize = parseFloat(cs.fontSize) || 16;
+    const [tsNegX, tsPosX, tsNegY, tsPosY] = getTextShadowReach(cs.textShadow, cs.color);
+    const textPad = Math.max(4, fontSize * 0.5);
+    const checkHostBoxFallback = () => {
+      if (!hostEl) return true;
+      let boxEl = hostEl;
+      let boxCs = getComputedStyle(hostEl);
+      while (boxEl && boxCs && boxCs.display === "contents") {
+        boxEl = composedParentOf(boxEl);
+        boxCs = boxEl instanceof Element ? getComputedStyle(boxEl) : null;
+      }
+      if (!boxEl || !boxCs) return true;
+      const [bw, bh] = resolveBorderBoxDims(boxEl, boxCs);
+      const hc = getPaintClipChecker(boxEl, boxCs, null, bw, bh);
+      if (!hc || !hc.hasFiniteClip) return true;
+      if (hc.emptyClip) return false;
+      const relX = cs.position === "relative" ? (parseFloat(cs.left) || 0) : 0;
+      const relY = cs.position === "relative" ? (parseFloat(cs.top) || 0) : 0;
+      const pf = getFilterPad(cs);
+      if (pf.unbounded) return true;
+      return hc.intersectsLocal(
+        relX - tsNegX - pf.negX - textPad,
+        bw + relX + tsPosX + pf.posX + textPad,
+        relY - tsNegY - pf.negY - textPad,
+        bh + relY + tsPosY + pf.posY + textPad,
+      );
+    };
     if (cs.display === "contents") {
       if (cs.visibility === "hidden" || cs.visibility === "collapse" || !hasPseudoContentPaint(cs, hostEl)) return false;
-      if (hostEl) {
-        let boxEl = hostEl;
-        let boxCs = getComputedStyle(hostEl);
-        while (boxEl && boxCs && boxCs.display === "contents") {
-          boxEl = composedParentOf(boxEl);
-          boxCs = boxEl instanceof Element ? getComputedStyle(boxEl) : null;
-        }
-        if (boxEl && boxCs) {
-          const [bw, bh] = resolveBorderBoxDims(boxEl, boxCs);
-          const hc = getPaintClipChecker(boxEl, boxCs, null, bw, bh);
-          if (hc && hc.hasFiniteClip) {
-            const [tsX, tsY] = getTextShadowReach(cs.textShadow, cs.color);
-            const pad = Math.max(4, (parseFloat(cs.fontSize) || 16) * 0.5);
-            if (!hc.intersectsLocal(-tsX - pad, bw + tsX + pad, -tsY - pad, bh + tsY + pad)) return false;
-          }
-        }
-      }
-      return true;
+      return checkHostBoxFallback();
     }
     if (!isElementPainted(cs) || !hasPseudoBox(cs)) return false;
     const [w, h] = pseudoBoxDims(cs);
-    const checker = hostEl ? getPaintClipChecker(hostEl, cs, pseudo, w, h) : null;
-    if (hasPseudoContentPaint(cs, hostEl)) {
-      if (!checker || checker.boxIntersects) return true;
-      const [tsX, tsY] = getTextShadowReach(cs.textShadow, cs.color);
-      const pad = Math.max(4, (parseFloat(cs.fontSize) || 16) * 0.5);
-      if (checker.intersectsLocal(-tsX - pad, w + tsX + pad, -tsY - pad, h + tsY + pad)) return true;
+    const hasContentPaint = hasPseudoContentPaint(cs, hostEl);
+    const minDim = hasContentPaint ? Math.max(1, fontSize) : 0;
+    const checker = hostEl ? getPaintClipChecker(hostEl, cs, pseudo, w, h, minDim, minDim) : null;
+    if (hasContentPaint) {
+      if (!checker) {
+        if (!checkHostBoxFallback()) return false;
+        return true;
+      }
+      if (checker.boxIntersects) return true;
+      const effW = Math.max(w, minDim);
+      const effH = Math.max(h, minDim);
+      if (checker.intersectsLocal(
+        -tsNegX - textPad,
+        effW + tsPosX + textPad,
+        -tsNegY - textPad,
+        effH + tsPosY + textPad,
+      )) return true;
     }
+    if (!(w > 0 && h > 0)) return false;
     return hasCssBoxPaint(cs, w, h, hostEl, pseudo, checker);
   }
 
