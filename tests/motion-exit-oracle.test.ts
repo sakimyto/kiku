@@ -818,6 +818,48 @@ for (const browser of ["chromium", "webkit"] as const) {
       `));
       expect(subpixelBoundary.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
       expect(subpixelBoundary.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
+
+      // Ancestor fractional layout top (120.5px on WebKit -> visible at 28.5px) and child sub-degree transform (rotate(.02deg) at 27.515625px on Chromium -> 0px).
+      if (browser === "webkit") {
+        const halfPxPanel = await verify(html(`
+          <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+          <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120.5px auto auto 32px;padding:20px;background:white">
+            <button id="inside">Continue</button>
+            <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+              <div id="mover" style="position:absolute;left:0;top:28.5px;width:32px;height:32px;box-shadow:0 36px 0 0 red"></div>
+            </div>
+          </div>`,
+          "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+          const trigger = document.querySelector('#trigger');
+          const panel = document.querySelector('#panel');
+          const mover = document.querySelector('#mover');
+          mover.classList.add('init-anim');
+          trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
+          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close()); });
+        `));
+        expect(halfPxPanel.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
+        expect(halfPxPanel.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
+      } else {
+        const microRotHidden = await verify(html(`
+          <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+          <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+            <button id="inside">Continue</button>
+            <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+              <div id="mover" style="position:absolute;left:0;top:27.515625px;width:32px;height:32px;transform:rotate(.02deg);box-shadow:0 36px 0 0 red"></div>
+            </div>
+          </div>`,
+          "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+          const trigger = document.querySelector('#trigger');
+          const panel = document.querySelector('#panel');
+          const mover = document.querySelector('#mover');
+          mover.classList.add('init-anim');
+          trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
+          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 310); setTimeout(() => close(), 215); } });
+        `));
+        expect(microRotHidden.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
     }, 20_000);
 
     test("does not report reduced motion for a negative-endDelay animation whose visible active slice is stationary", async () => {

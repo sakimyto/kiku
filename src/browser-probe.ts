@@ -5667,6 +5667,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           /opacity|transform/i.test(acs.willChange || "") ||
           hasRunningCompositedAnimation(cur, null);
         clippers.push({
+          el: cur,
           quad,
           ortho,
           rounded,
@@ -5838,6 +5839,71 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
   }
 
+  function getOwnCssTransform(node, ncs, pseudo = null) {
+    if (!ncs || ncs.display === "contents" || (!pseudo && ncs.display === "inline" && !isReplacedInline(node))) {
+      return { mat: [1, 0, 0, 1], e: 0, f: 0, ox: 0, oy: 0, hasTransform: false };
+    }
+    const m = new DOMMatrix();
+    let hasTransform = false;
+    if (ncs.translate && ncs.translate !== "none") {
+      const toks = ncs.translate.trim().split(/\\s+/);
+      const [bw, bh] = pseudo ? pseudoBoxDims(ncs) : resolveBorderBoxDims(node, ncs);
+      const tx = resolveClipLen(toks[0] || "0px", bw);
+      const ty = toks[1] ? resolveClipLen(toks[1], bh) : 0;
+      if ((Number.isFinite(tx) && tx !== 0) || (Number.isFinite(ty) && ty !== 0)) {
+        m.translateSelf(tx || 0, ty || 0);
+        hasTransform = true;
+      }
+    }
+    if (ncs.rotate && ncs.rotate !== "none") {
+      const toks = ncs.rotate.trim().split(/\\s+/);
+      const angTok = toks.length === 1 ? toks[0] : (toks.length === 4 && parseFloat(toks[0]) === 0 && parseFloat(toks[1]) === 0 ? toks[3] : null);
+      if (angTok) {
+        const val = parseFloat(angTok);
+        if (Number.isFinite(val) && val !== 0) {
+          const deg = angTok.endsWith("rad") ? (val * 180) / Math.PI
+            : angTok.endsWith("turn") ? val * 360
+            : angTok.endsWith("grad") ? val * 0.9
+            : val;
+          m.rotateSelf(deg);
+          hasTransform = true;
+        }
+      }
+    }
+    if (ncs.scale && ncs.scale !== "none") {
+      const toks = ncs.scale.trim().split(/\\s+/).map(parseFloat).filter(Number.isFinite);
+      if (toks.length >= 1) {
+        const sx = toks[0];
+        const sy = toks[1] ?? toks[0];
+        if (sx !== 1 || sy !== 1) {
+          m.scaleSelf(sx, sy);
+          hasTransform = true;
+        }
+      }
+    }
+    if (ncs.transform && ncs.transform !== "none") {
+      try {
+        const tm = new DOMMatrix(ncs.transform);
+        m.multiplySelf(new DOMMatrix([tm.a, tm.b, tm.c, tm.d, tm.e, tm.f]));
+        hasTransform = true;
+      } catch {
+        // Ignore unparseable transform strings.
+      }
+    }
+    const origParts = (ncs.transformOrigin || "0px 0px").trim().split(/\\s+/);
+    const ox = parseFloat(origParts[0]) || 0;
+    const oy = parseFloat(origParts[1]) || 0;
+    const snap = (v) => (Math.abs(v) < 1e-12 ? 0 : v);
+    return {
+      mat: [snap(m.a), snap(m.b), snap(m.c), snap(m.d)],
+      e: snap(m.e),
+      f: snap(m.f),
+      ox,
+      oy,
+      hasTransform,
+    };
+  }
+
   function getElementLinearMatrix(el, cs, pseudo) {
     const chain = [];
     let cur = pseudo ? el : composedParentOf(el);
@@ -5929,37 +5995,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const probeBounds = [[-16, -16], [176, -16], [176, 176], [-16, 176]];
     const clips = [];
     const boxClips = [];
+    const clipByEl = new Map();
     if (clip && clip.clippers.length) {
       let polyAcc = probeBounds;
       let hasPoly = false;
       for (const cl of clip.clippers) {
+        clipByEl.set(cl.el, cl);
         if (cl.ortho && !cl.rounded) {
           const shifted = cl.quad.map(([x, y]) => [x - camX, y - camY]);
           polyAcc = clipPolyByConvexQuad(polyAcc, shifted);
           hasPoly = true;
           if (polyArea(polyAcc) <= 1e-4) return null;
-        } else {
-          boxClips.push({
-            kind: "box",
-            width: cl.ancW,
-            height: cl.ancH,
-            bT: cl.bT,
-            bR: cl.bR,
-            bB: cl.bB,
-            bL: cl.bL,
-            pT: cl.pT,
-            pR: cl.pR,
-            pB: cl.pB,
-            pL: cl.pL,
-            overflowX: cl.overflowX,
-            overflowY: cl.overflowY,
-            overflowClipMargin: cl.overflowClipMargin,
-            composited: cl.composited,
-            radii: cl.radii,
-            mat: snapMat(cl.mat),
-            tx: cl.tx - camX,
-            ty: cl.ty - camY,
-          });
         }
       }
       if (hasPoly) {
@@ -5968,11 +6014,73 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           points: polyAcc.map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]),
         });
       }
-      // Nest box clippers outermost-to-innermost so relative transforms reconstruct the exact live DOM tree.
-      for (let i = boxClips.length - 1; i >= 0; i--) {
-        clips.push(boxClips[i]);
-      }
     }
+    // Walk ancestors to emit non-orthogonal/rounded clippers plus any transformed non-clipping ancestors in exact DOM order.
+    let curAnc = pseudo ? el : composedParentOf(el);
+    while (curAnc && curAnc instanceof Element) {
+      const acs = getComputedStyle(curAnc);
+      const cl = clipByEl.get(curAnc);
+      const own = getOwnCssTransform(curAnc, acs, null);
+      if (cl && (!cl.ortho || cl.rounded)) {
+        boxClips.push({
+          kind: "box",
+          width: cl.ancW,
+          height: cl.ancH,
+          bT: cl.bT,
+          bR: cl.bR,
+          bB: cl.bB,
+          bL: cl.bL,
+          pT: cl.pT,
+          pR: cl.pR,
+          pB: cl.pB,
+          pL: cl.pL,
+          overflowX: cl.overflowX,
+          overflowY: cl.overflowY,
+          overflowClipMargin: cl.overflowClipMargin,
+          composited: cl.composited,
+          radii: cl.radii,
+          mat: snapMat(cl.mat),
+          tx: cl.tx - camX,
+          ty: cl.ty - camY,
+          own: { mat: own.mat, e: own.e, f: own.f, ox: own.ox, oy: own.oy },
+        });
+      } else if (own.hasTransform) {
+        const [ancW, ancH] = resolveBorderBoxDims(curAnc, acs);
+        const aMat = snapMat(getElementLinearMatrix(curAnc, acs, null));
+        const ar = curAnc.getBoundingClientRect();
+        const [abMinX, abMaxX, abMinY, abMaxY] = transformLocalRectBbox(aMat, 0, ancW, 0, ancH, 0, 0);
+        const ancRelTx = (ar.left + ar.right) * 0.5 - vpLeft - (abMinX + abMaxX) * 0.5;
+        const ancRelTy = (ar.top + ar.bottom) * 0.5 - vpTop - (abMinY + abMaxY) * 0.5;
+        boxClips.push({
+          kind: "box",
+          width: ancW,
+          height: ancH,
+          bT: parseFloat(acs.borderTopWidth) || 0,
+          bR: parseFloat(acs.borderRightWidth) || 0,
+          bB: parseFloat(acs.borderBottomWidth) || 0,
+          bL: parseFloat(acs.borderLeftWidth) || 0,
+          pT: parseFloat(acs.paddingTop) || 0,
+          pR: parseFloat(acs.paddingRight) || 0,
+          pB: parseFloat(acs.paddingBottom) || 0,
+          pL: parseFloat(acs.paddingLeft) || 0,
+          overflowX: "visible",
+          overflowY: "visible",
+          overflowClipMargin: "",
+          composited: acs.position === "fixed" || /opacity|transform/i.test(acs.willChange || "") || hasRunningCompositedAnimation(curAnc, null),
+          radii: ["0px", "0px", "0px", "0px"],
+          mat: aMat,
+          tx: ancRelTx - camX,
+          ty: ancRelTy - camY,
+          own: { mat: own.mat, e: own.e, f: own.f, ox: own.ox, oy: own.oy },
+        });
+      }
+      curAnc = composedParentOf(curAnc);
+    }
+    // Nest box clippers outermost-to-innermost so relative transforms reconstruct the exact live DOM tree.
+    for (let i = boxClips.length - 1; i >= 0; i--) {
+      clips.push(boxClips[i]);
+    }
+    const elOwn = getOwnCssTransform(el, cs, pseudo);
     return {
       id,
       dpr,
@@ -5992,6 +6100,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       opacity: Math.round(opacity * 1000) / 1000,
       composited: animOpacity || hasRunningCompositedAnimation(el, pseudo) || /opacity|transform/i.test(cs.willChange || ""),
       matrix: mat,
+      own: { mat: elOwn.mat, e: elOwn.e, f: elOwn.f, ox: elOwn.ox, oy: elOwn.oy },
       clips,
     };
   }

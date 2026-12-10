@@ -751,6 +751,14 @@ export interface CachedViolationContext {
   readonly acceptBaseline?: boolean;
 }
 
+interface BorderlineOwnTransform {
+  mat: [number, number, number, number];
+  e: number;
+  f: number;
+  ox: number;
+  oy: number;
+}
+
 type BorderlineShadowClip =
   | {
       kind: "poly";
@@ -776,6 +784,7 @@ type BorderlineShadowClip =
       mat: [number, number, number, number];
       tx: number;
       ty: number;
+      own: BorderlineOwnTransform;
     };
 
 interface BorderlineShadowSpec {
@@ -797,6 +806,7 @@ interface BorderlineShadowSpec {
   opacity: number;
   composited: boolean;
   matrix: [number, number, number, number];
+  own: BorderlineOwnTransform;
   clips: BorderlineShadowClip[];
 }
 
@@ -950,6 +960,7 @@ export class KikuOracleEngine {
       spec.opacity,
       spec.composited,
       spec.matrix,
+      spec.own,
       spec.clips,
     ]);
     const cached = this.shadowProbeCache.get(cacheKey);
@@ -1009,17 +1020,46 @@ export class KikuOracleEngine {
             if (Math.abs(relTy) < 1e-4) relTy = 0;
             return { mat: [ra, rb, rc, rd], tx: relTx, ty: relTy };
           };
-          const placeBox = (node: HTMLElement, offX: number, offY: number, mat: [number, number, number, number]) => {
-            node.style.transformOrigin = "0 0";
-            const lin = formatLinear(mat[0], mat[1], mat[2], mat[3]);
-            if (lin === "none") {
-              node.style.left = `${Math.round(offX * 64) / 64}px`;
-              node.style.top = `${Math.round(offY * 64) / 64}px`;
-              node.style.transform = "none";
+          const placeBox = (
+            node: HTMLElement,
+            relTx: number,
+            relTy: number,
+            relMat: [number, number, number, number],
+            pBL: number,
+            pBT: number,
+            own: BorderlineOwnTransform,
+          ) => {
+            const matMatch =
+              Math.abs(relMat[0] - own.mat[0]) < 1e-3 &&
+              Math.abs(relMat[1] - own.mat[1]) < 1e-3 &&
+              Math.abs(relMat[2] - own.mat[2]) < 1e-3 &&
+              Math.abs(relMat[3] - own.mat[3]) < 1e-3;
+            if (matMatch) {
+              const [la, lb, lc, ld] = own.mat;
+              const shiftX = own.ox - (la * own.ox + lc * own.oy) + own.e;
+              const shiftY = own.oy - (lb * own.ox + ld * own.oy) + own.f;
+              const lx = Math.round((relTx - shiftX) * 64) / 64;
+              const ly = Math.round((relTy - shiftY) * 64) / 64;
+              node.style.left = `${lx - pBL}px`;
+              node.style.top = `${ly - pBT}px`;
+              node.style.transformOrigin = `${own.ox}px ${own.oy}px`;
+              const lin = formatLinear(own.mat[0], own.mat[1], own.mat[2], own.mat[3]);
+              const parts: string[] = [];
+              if (Math.abs(own.e) > 1e-4 || Math.abs(own.f) > 1e-4) parts.push(`translate(${own.e}px, ${own.f}px)`);
+              if (lin !== "none") parts.push(lin);
+              node.style.transform = parts.length > 0 ? parts.join(" ") : "none";
             } else {
-              node.style.left = "0px";
-              node.style.top = "0px";
-              node.style.transform = `translate(${offX}px, ${offY}px) ${lin}`;
+              node.style.transformOrigin = "0 0";
+              const lin = formatLinear(relMat[0], relMat[1], relMat[2], relMat[3]);
+              if (lin === "none") {
+                node.style.left = `${Math.round((relTx - pBL) * 64) / 64}px`;
+                node.style.top = `${Math.round((relTy - pBT) * 64) / 64}px`;
+                node.style.transform = "none";
+              } else {
+                node.style.left = "0px";
+                node.style.top = "0px";
+                node.style.transform = `translate(${relTx - pBL}px, ${relTy - pBT}px) ${lin}`;
+              }
             }
           };
           const root = document.getElementById("root");
@@ -1069,7 +1109,7 @@ export class KikuOracleEngine {
                 (outer.style as CSSStyleDeclaration & { overflowClipMargin?: string }).overflowClipMargin = cl.overflowClipMargin;
               }
               if (cl.composited) outer.style.willChange = "opacity";
-              placeBox(outer, rel.tx - parentBL, rel.ty - parentBT, rel.mat);
+              placeBox(outer, rel.tx, rel.ty, rel.mat, parentBL, parentBT, cl.own);
               host.appendChild(outer);
               host = outer;
               curMat = cl.mat;
@@ -1098,7 +1138,7 @@ export class KikuOracleEngine {
           el.style.boxShadow = s.boxShadow;
           el.style.opacity = String(s.opacity);
           if (s.composited) el.style.willChange = "opacity";
-          placeBox(el, elRel.tx - parentBL, elRel.ty - parentBT, elRel.mat);
+          placeBox(el, elRel.tx, elRel.ty, elRel.mat, parentBL, parentBT, s.own);
           host.appendChild(el);
           void root.offsetWidth;
         }, spec);
