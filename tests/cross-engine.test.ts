@@ -614,28 +614,31 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
   </script></body></html>`;
 
-  // Non-replaced display:inline <a> with transform: rotate(45deg) peeking ~6x2 CSS px into the
-  // bottom-right of a fixed scrollable drawer: CSS ignores transform on non-replaced inline boxes,
-  // so Phase 2d must treat it as partially visible and catch downward VIEWPORT_CLIPPING.
-  const inlineRotatedLinkDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Inline Rotated Link Drawer</title><style>
+  // Non-replaced inline boxes (display:inline <a>, display:inline list-item <a>, and text-fallback
+  // display:inline <object>) with transform: rotate(45deg) peeking ~6x2 CSS px into the bottom-right
+  // of a fixed scrollable drawer: CSS ignores transform on non-replaced inline boxes, so Phase 2d
+  // must treat them as partially visible and catch downward VIEWPORT_CLIPPING.
+  const makeInlineRotatedDrawerHtml = (title: string, displayCss: string, triggerHtml: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
     .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
     .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
     .drawer { position: fixed; top: 580px; left: 24px; width: 320px; height: 180px; overflow: auto; border: 1px solid #111; background: #fff; z-index: 5; }
     .inner { position: relative; width: 700px; height: 700px; }
-    a.tip-link { display: inline; font-size: 16px; line-height: 20px; color: #111; background: #fff; transform: rotate(45deg); white-space: nowrap; }
-    a.tip-link:focus, a.tip-link:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip-link { display: ${displayCss}; font-size: 16px; line-height: 20px; color: #111; background: #fff; transform: rotate(45deg); white-space: nowrap; }
+    .tip-link:focus, .tip-link:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
     .edge-tip { display: none; position: fixed; width: 220px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
     [hidden] { display: none !important; }
   </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="inline-drawer" class="drawer">
-    <div class="inner"><div style="padding-top: 266px; padding-left: 360px;"><a id="inline-tip-link" class="tip-link" href="#hint" aria-describedby="inline-tip">Inline Hint Link</a></div></div>
+    <div class="inner"><div style="padding-top: 266px; padding-left: 360px;">${triggerHtml}</div></div>
   </div><span id="inline-tip" class="edge-tip" role="tooltip" hidden>Overflows bottom edge</span></main><script>
     const drawer = document.getElementById("inline-drawer");
     const link = document.getElementById("inline-tip-link");
-    // Position link peeking ~6x2 CSS px into bottom-right of client box regardless of scrollbar width.
-    drawer.scrollLeft = Math.max(0, link.offsetLeft - drawer.clientWidth + 6);
-    drawer.scrollTop = Math.max(0, link.offsetTop - drawer.clientHeight + 2);
+    // Position trigger peeking ~6x2 CSS px into bottom-right of client box regardless of scrollbar width.
+    const dr = drawer.getBoundingClientRect();
+    const lr = link.getBoundingClientRect();
+    drawer.scrollLeft = Math.max(0, Math.round((lr.left - dr.left - drawer.clientLeft) - drawer.clientWidth + 6));
+    drawer.scrollTop = Math.max(0, Math.round((lr.top - dr.top - drawer.clientTop) - drawer.clientHeight + 2));
     const tip = document.getElementById("inline-tip");
     const show = () => {
       if (!tip.hidden) return;
@@ -671,7 +674,36 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
       if (pathname === "/composed-transform-drawer") return new Response(composedTransformDrawerHtml, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/rotated45-drawer") return new Response(makeStrongTransformDrawerHtml("rotate(45deg)", "Rotate 45 Drawer"), { headers: { "Content-Type": "text/html" } });
       if (pathname === "/skewed-drawer") return new Response(makeStrongTransformDrawerHtml("skewY(35deg)", "SkewY 35 Drawer"), { headers: { "Content-Type": "text/html" } });
-      if (pathname === "/inline-rotated-link-drawer") return new Response(inlineRotatedLinkDrawerHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/inline-rotated-link-drawer") {
+        return new Response(
+          makeInlineRotatedDrawerHtml(
+            "Inline Rotated Link Drawer",
+            "inline",
+            `<a id="inline-tip-link" class="tip-link" href="#hint" aria-describedby="inline-tip">Inline Hint Link</a>`
+          ),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
+      if (pathname === "/inline-list-item-rotated-drawer") {
+        return new Response(
+          makeInlineRotatedDrawerHtml(
+            "Inline List-Item Rotated Link Drawer",
+            "inline list-item",
+            `<a id="inline-tip-link" class="tip-link" href="#hint" aria-describedby="inline-tip">Inline List Item</a>`
+          ),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
+      if (pathname === "/fallback-object-rotated-drawer") {
+        return new Response(
+          makeInlineRotatedDrawerHtml(
+            "Fallback Object Rotated Drawer",
+            "inline",
+            `<object id="inline-tip-link" class="tip-link" tabindex="0" aria-describedby="inline-tip">Fallback Object</object>`
+          ),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
       return new Response(tallTooltipHtml, { headers: { "Content-Type": "text/html" } });
     },
   });
@@ -896,15 +928,22 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
           expect(strongDrawer.violations, JSON.stringify({ browserName, path, violations: strongDrawer.violations })).toEqual([]);
         }
 
-        // 13. Non-replaced display:inline <a> with transform: rotate(45deg) peeking ~6x2 CSS px into
-        // bottom-right of a fixed scrollable drawer must NOT be pre-scrolled and MUST catch VIEWPORT_CLIPPING.
-        const inlineLinkClip = await engine.verify({
-          url: `${server.url.href}inline-rotated-link-drawer`,
-          browser: browserName,
-          viewports: ["1280x800"],
-          timeoutBudgetMs: 12_000,
-        });
-        expect(inlineLinkClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
+        // 13. Non-replaced inline triggers (display:inline <a>, display:inline list-item <a>, and
+        // text-fallback display:inline <object>) with transform: rotate(45deg) peeking ~6x2 CSS px
+        // into bottom-right of a fixed scrollable drawer must NOT be pre-scrolled and MUST catch VIEWPORT_CLIPPING.
+        for (const path of [
+          "inline-rotated-link-drawer",
+          "inline-list-item-rotated-drawer",
+          "fallback-object-rotated-drawer",
+        ]) {
+          const inlineClip = await engine.verify({
+            url: `${server.url.href}${path}`,
+            browser: browserName,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 12_000,
+          });
+          expect(inlineClip.violations.map((v) => v.code), JSON.stringify({ browserName, path, violations: inlineClip.violations })).toContain("VIEWPORT_CLIPPING");
+        }
       } finally {
         await engine.close();
       }
@@ -912,7 +951,7 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
   } finally {
     await server.stop(true);
   }
-}, 75_000);
+}, 90_000);
 
 test("verify and compile --compare-css reject unknown browser names", () => {
   const cli = join(import.meta.dir, "../src/cli.ts");

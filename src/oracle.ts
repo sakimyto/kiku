@@ -3422,6 +3422,7 @@ export class KikuOracleEngine {
                     const isTransformableElement = (node: Element, ncs: CSSStyleDeclaration): boolean => {
                       const d = ncs.display;
                       if (
+                        d === "none" ||
                         d === "contents" ||
                         d === "table-column" ||
                         d === "table-column-group" ||
@@ -3433,12 +3434,34 @@ export class KikuOracleEngine {
                       ) {
                         return false;
                       }
-                      if (d === "inline") {
-                        // CSS Transforms Level 1 §2: non-replaced inline boxes are NOT transformable
+                      const tokens = d.split(/\s+/);
+                      if (
+                        tokens.includes("inline") &&
+                        tokens.every((t) => t === "inline" || t === "flow" || t === "list-item")
+                      ) {
+                        // CSS Transforms Level 1 §2 + CSS Display Level 3 §2: non-replaced inline boxes
+                        // (including inline list-item and fallback <object>/<img>) are NOT transformable
                         // even though getComputedStyle still reports a computed matrix.
+                        // CSSOM View §6 guarantees clientWidth/Height/Left/Top are all 0 for non-replaced
+                        // inline boxes, whereas replaced inline boxes expose a non-zero client box or
+                        // replaced intrinsic identity.
                         if (node instanceof SVGElement) return true;
-                        return /^(?:IMG|VIDEO|CANVAS|IFRAME|EMBED|OBJECT|AUDIO|INPUT|TEXTAREA|SELECT|BUTTON|METER|PROGRESS)$/.test(
-                          node.tagName.toUpperCase()
+                        if (node.clientWidth > 0 || node.clientHeight > 0 || node.clientLeft > 0 || node.clientTop > 0) {
+                          return true;
+                        }
+                        if (node instanceof HTMLImageElement) return node.complete && node.naturalWidth > 0;
+                        if (node instanceof HTMLObjectElement) {
+                          try {
+                            return node.contentDocument !== null;
+                          } catch {
+                            return true;
+                          }
+                        }
+                        return (
+                          node instanceof HTMLCanvasElement ||
+                          node instanceof HTMLVideoElement ||
+                          node instanceof HTMLIFrameElement ||
+                          (node instanceof HTMLAudioElement && node.controls)
                         );
                       }
                       return true;
