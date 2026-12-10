@@ -293,7 +293,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     });
 
-    test("settles a visible descendant exit through display:contents or axis-selective overflow-x:clip;overflow-y:visible", async () => {
+    test("settles a visible descendant exit through display:contents, axis-selective clip, or fixed-position escape from 0x0 overflow:hidden", async () => {
       for (const markup of [
         '<div class="wrap" style="width:0;height:0"><div style="display:contents"><div style="width:20px;height:20px;background:#dc2626"></div></div></div>',
         '<div class="wrap" style="width:20px;height:0;overflow-x:clip;overflow-y:visible"><div style="width:20px;height:20px;background:#dc2626"></div></div>',
@@ -305,9 +305,16 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
         expect(findings[0]?.measured.durationMs).toBe(180);
       }
+
+      const fixedEscape = await verify(dialog(
+        "panel.querySelector('.wrap').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+        '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></div>',
+      ));
+      expect(fixedEscape.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(fixedEscape[0]?.measured.durationMs).toBe(180);
     });
 
-    test("does not mask broken Escape closure with a hidden, opacity:0, 0x0, contain:paint, or content-visibility:hidden descendant", async () => {
+    test("does not mask broken Escape closure with a hidden, opacity:0, 0x0, contain:paint/layout clipped, or content-visibility:hidden descendant", async () => {
       for (const pseudoHide of ["visibility: hidden;", "opacity: 0;"]) {
         const hiddenPseudo = await verify(dialog(
           "panel.querySelector('.pseudo-dot').classList.add('pseudo-slide'); setTimeout(() => close(), 215);",
@@ -316,6 +323,13 @@ for (const browser of ["chromium", "webkit"] as const) {
         ));
         expect(hiddenPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
+
+      const containLayoutPseudo = await verify(dialog(
+        "panel.querySelector('.layout-clip').animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(180deg)' }], { duration: 300, pseudoElement: '::before' }); setTimeout(() => close(), 215);",
+        '<div class="layout-clip"></div>',
+        "#panel .layout-clip { width: 0; height: 0; overflow: hidden; contain: layout; } #panel .layout-clip::before { content: ''; position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; }",
+      ));
+      expect(containLayoutPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
 
       for (const extraMarkup of [
         '<span class="hidden-child" style="visibility:hidden"></span>',
@@ -331,7 +345,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     });
 
-    test("reports page-wide reduced motion for painted ::before on display:contents or visibility:hidden hosts, and ignores zero-clipped ::before", async () => {
+    test("reports page-wide reduced motion for painted ::before and fixed-escape children, and ignores zero-clipped ::before", async () => {
       for (const hostStyle of ["display: contents;", "visibility: hidden;"]) {
         const findings = await verify(html(
           '<span id="host"></span>',
@@ -339,6 +353,18 @@ for (const browser of ["chromium", "webkit"] as const) {
         ));
         expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       }
+
+      const fixedEscapePage = await verify(html(
+        '<div id="fixed-wrap"><div id="fixed-dot"></div></div>',
+        "@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #fixed-wrap { position: fixed; width: 0; height: 0; overflow: hidden; animation: fade-loop 500ms linear infinite; } #fixed-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; }",
+      ));
+      expect(fixedEscapePage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+
+      const fixedChildSpinPage = await verify(html(
+        '<div id="fixed-wrap"><div id="fixed-dot"></div></div>',
+        "#fixed-wrap { position: fixed; width: 0; height: 0; overflow: hidden; } #fixed-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; animation: spin 500ms linear infinite; }",
+      ));
+      expect(fixedChildSpinPage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
 
       const clipped = await verify(html(
         '<div id="clipped-host"></div>',

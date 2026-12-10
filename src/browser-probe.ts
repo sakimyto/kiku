@@ -4842,8 +4842,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       parseFloat(cs.opacity) > 0;
   }
 
+  const FIXED_CB_WILL_CHANGE = new Set([
+    "transform", "translate", "scale", "rotate", "perspective",
+    "filter", "backdrop-filter", "-webkit-backdrop-filter", "contain",
+  ]);
+
   function hasPaintContain(cs) {
     return (cs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict");
+  }
+
+  function createsFixedContainingBlock(cs) {
+    if ((cs.contain || "").split(" ").some((t) =>
+      t === "layout" || t === "paint" || t === "content" || t === "strict")) return true;
+    if (cs.transform !== "none" || cs.filter !== "none" || cs.perspective !== "none") return true;
+    if ((cs.translate && cs.translate !== "none") ||
+        (cs.scale && cs.scale !== "none") ||
+        (cs.rotate && cs.rotate !== "none")) return true;
+    if ((cs.backdropFilter && cs.backdropFilter !== "none") ||
+        (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")) return true;
+    if (cs.willChange && cs.willChange !== "auto" &&
+        cs.willChange.split(",").some((p) => FIXED_CB_WILL_CHANGE.has(p.trim()))) return true;
+    return false;
   }
 
   function clipsAxis(overflowVal, cs) {
@@ -4857,6 +4876,32 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const zeroW = rect.width <= 0 || el.clientWidth <= 0;
     const zeroH = rect.height <= 0 || el.clientHeight <= 0;
     return (zeroW && clipsAxis(cs.overflowX, cs)) || (zeroH && clipsAxis(cs.overflowY, cs));
+  }
+
+  function nextClipModeForContainer(curMode, el, cs) {
+    if (curMode === "all" || cs.display === "contents") return curMode;
+    let mode = curMode;
+    const fixedCB = createsFixedContainingBlock(cs);
+    const absCB = fixedCB || cs.position !== "static";
+    if (mode === "abs-or-fixed") {
+      if (fixedCB) mode = "all";
+      else if (absCB) mode = "fixed-only";
+    } else if (mode === "fixed-only") {
+      if (fixedCB) mode = "all";
+    }
+    if (mode !== "all" && isZeroClipped(el, cs)) {
+      if (fixedCB) mode = "all";
+      else if (absCB) mode = "fixed-only";
+      else if (mode === "none") mode = "abs-or-fixed";
+    }
+    return mode;
+  }
+
+  function escapesClipMode(clipMode, pos) {
+    if (clipMode === "none") return true;
+    if (clipMode === "abs-or-fixed") return pos === "absolute" || pos === "fixed";
+    if (clipMode === "fixed-only") return pos === "fixed";
+    return false;
   }
 
   function hasPseudoBox(pcs) {
@@ -4886,11 +4931,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return true;
   }
 
-  function hasPaintedDescendants(el, depth = 0) {
-    if (depth >= 6) return false;
+  function hasPaintedDescendants(el, depth = 0, clipMode = "none") {
+    if (depth >= 6 || clipMode === "all") return false;
     for (const extra of ["::before", "::after"]) {
       const pcs = getComputedStyle(el, extra);
-      if (isPseudoPainted(pcs)) return true;
+      if (isPseudoPainted(pcs) && escapesClipMode(clipMode, pcs.position)) return true;
     }
     const children = el.shadowRoot
       ? [...Array.from(el.children), ...Array.from(el.shadowRoot.children)]
@@ -4899,28 +4944,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const ccs = getComputedStyle(child);
       if (ccs.display === "none") continue;
       if (ccs.display === "contents") {
-        if (hasPaintedDescendants(child, depth + 1)) return true;
+        if (hasPaintedDescendants(child, depth + 1, clipMode)) return true;
         continue;
       }
       if (parseFloat(ccs.opacity) <= 0) continue;
-      if (ccs.visibility !== "hidden" && ccs.visibility !== "collapse" && hasOwnBox(child, ccs)) {
+      if (ccs.visibility !== "hidden" && ccs.visibility !== "collapse" &&
+          escapesClipMode(clipMode, ccs.position) && hasOwnBox(child, ccs)) {
         return true;
       }
-      if (ccs.contentVisibility !== "hidden" && !isZeroClipped(child, ccs) &&
-          hasPaintedDescendants(child, depth + 1)) {
+      const childMode = nextClipModeForContainer(clipMode, child, ccs);
+      if (childMode !== "all" && ccs.contentVisibility !== "hidden" &&
+          hasPaintedDescendants(child, depth + 1, childMode)) {
         return true;
       }
     }
     return false;
-  }
-
-  function hasPaintedBox(el, cs) {
-    if (hasOwnBox(el, cs)) return true;
-    if (cs.display === "none" || cs.display === "contents" ||
-        cs.contentVisibility === "hidden" || isZeroClipped(el, cs)) {
-      return false;
-    }
-    return hasPaintedDescendants(el, 0);
   }
 
   function isInsideClosedDetails(el) {
@@ -4936,35 +4974,40 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function hasUnpaintableAncestor(node, subjectPos = "static") {
+  function getAncestorClipMode(node) {
+    const chain = [];
     let cur = node;
-    let absBlockReached = false;
-    let fixedBlockReached = false;
     while (cur && cur instanceof Element) {
       const cs = getComputedStyle(cur);
-      if (cs.display === "none" || cs.contentVisibility === "hidden") return true;
+      if (cs.display === "none" || cs.contentVisibility === "hidden") return "all";
       // display: contents generates no box, so its opacity and overflow do not affect descendants or pseudo-elements.
-      if (cs.display !== "contents") {
-        if (parseFloat(cs.opacity) <= 0) return true;
-        const createsFixedCB = hasPaintContain(cs) || cs.transform !== "none" ||
-          cs.filter !== "none" || cs.perspective !== "none";
-        const createsAbsCB = createsFixedCB || cs.position !== "static";
-        if (createsFixedCB) fixedBlockReached = true;
-        if (createsAbsCB) absBlockReached = true;
-        if (isZeroClipped(cur, cs)) {
-          const escaped = (subjectPos === "fixed" && !fixedBlockReached) ||
-            (subjectPos === "absolute" && !absBlockReached);
-          if (!escaped) return true;
-        }
-      }
+      if (cs.display !== "contents" && parseFloat(cs.opacity) <= 0) return "all";
       const parent = cur.parentElement;
       if (parent && parent.tagName === "DETAILS" && !parent.hasAttribute("open")) {
         const firstSummary = parent.querySelector(":scope > summary");
-        if (cur !== firstSummary) return true;
+        if (cur !== firstSummary) return "all";
       }
+      chain.push([cur, cs]);
       cur = composedParentOf(cur);
     }
-    return false;
+    let mode = "none";
+    for (let i = chain.length - 1; i >= 0 && mode !== "all"; i--) {
+      mode = nextClipModeForContainer(mode, chain[i][0], chain[i][1]);
+    }
+    return mode;
+  }
+
+  function isElementOrDescendantPainted(el, cs, ancMode) {
+    if (ancMode === "all" || cs.display === "none" || cs.display === "contents" || parseFloat(cs.opacity) <= 0) {
+      return false;
+    }
+    if (cs.visibility !== "hidden" && cs.visibility !== "collapse" &&
+        escapesClipMode(ancMode, cs.position) && hasOwnBox(el, cs)) {
+      return true;
+    }
+    if (cs.contentVisibility === "hidden") return false;
+    const descMode = nextClipModeForContainer(ancMode, el, cs);
+    return descMode !== "all" && hasPaintedDescendants(el, 0, descMode);
   }
 
   function readNonCustomSnapshot(pseudo, nodes) {
@@ -4972,12 +5015,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (const node of nodes) {
       if (isInsideClosedDetails(node)) continue;
       const cs = getComputedStyle(node, pseudo);
-      const nodePainted = pseudo === "::backdrop"
-        ? isElementPainted(cs)
-        : (pseudo === "::before" || pseudo === "::after")
-          ? (!hasUnpaintableAncestor(node, cs.position) && isPseudoPainted(cs))
-          : (!hasUnpaintableAncestor(composedParentOf(node), cs.position) &&
-              isElementPainted(cs) && hasPaintedBox(node, cs));
+      let nodePainted = false;
+      if (pseudo === "::backdrop") {
+        nodePainted = isElementPainted(cs);
+      } else if (pseudo === "::before" || pseudo === "::after") {
+        const mode = getAncestorClipMode(node);
+        nodePainted = isPseudoPainted(cs) && escapesClipMode(mode, cs.position);
+      } else {
+        const ancMode = getAncestorClipMode(composedParentOf(node));
+        nodePainted = isElementOrDescendantPainted(node, cs, ancMode);
+      }
       if (nodePainted) {
         for (let i = 0; i < cs.length; i++) {
           const name = cs[i];
@@ -4986,13 +5033,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
       if (!pseudo) {
-        for (const extra of ["::before", "::after"]) {
-          const pcs = getComputedStyle(node, extra);
-          if (!isPseudoPainted(pcs) || hasUnpaintableAncestor(node, pcs.position)) continue;
-          for (let i = 0; i < pcs.length; i++) {
-            const name = pcs[i];
-            if (!name || name.startsWith("--")) continue;
-            out.push(pcs.getPropertyValue(name));
+        const hostMode = getAncestorClipMode(node);
+        if (hostMode !== "all") {
+          for (const extra of ["::before", "::after"]) {
+            const pcs = getComputedStyle(node, extra);
+            if (!isPseudoPainted(pcs) || !escapesClipMode(hostMode, pcs.position)) continue;
+            for (let i = 0; i < pcs.length; i++) {
+              const name = pcs[i];
+              if (!name || name.startsWith("--")) continue;
+              out.push(pcs.getPropertyValue(name));
+            }
           }
         }
       }
@@ -5162,13 +5212,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           let baseline = null;
           const isGeneratedPseudo = pseudo === "::before" || pseudo === "::after";
           const isBackdrop = pseudo === "::backdrop";
-          const initialPos = getComputedStyle(target, pseudo).position;
-          const ancestorHidden = isBackdrop
-            ? false
+          if (!isBackdrop && isInsideClosedDetails(target)) continue;
+          const ancMode = isBackdrop
+            ? "none"
             : isGeneratedPseudo
-              ? (isInsideClosedDetails(target) || hasUnpaintableAncestor(target, initialPos))
-              : (isInsideClosedDetails(target) || hasUnpaintableAncestor(composedParentOf(target), initialPos));
-          if (ancestorHidden) continue;
+              ? getAncestorClipMode(target)
+              : getAncestorClipMode(composedParentOf(target));
+          if (ancMode === "all") continue;
           const probe = (times) => {
             for (const t of times) {
               animation.currentTime = t;
@@ -5176,13 +5226,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               const painted = isBackdrop
                 ? isElementPainted(cs)
                 : isGeneratedPseudo
-                  ? isPseudoPainted(cs)
+                  ? (isPseudoPainted(cs) && escapesClipMode(ancMode, cs.position))
                   : ignoreSelfVisibility
                     ? cs.display !== "none"
-                    : (cs.display !== "none" && cs.display !== "contents" && parseFloat(cs.opacity) > 0 && (
-                        (cs.visibility !== "hidden" && cs.visibility !== "collapse" && hasOwnBox(target, cs)) ||
-                        (cs.contentVisibility !== "hidden" && !isZeroClipped(target, cs) && hasPaintedDescendants(target, 0))
-                      ));
+                    : isElementOrDescendantPainted(target, cs, ancMode);
               const vals = painted
                 ? standardProps.map((p) => cs.getPropertyValue(p))
                 : null;
