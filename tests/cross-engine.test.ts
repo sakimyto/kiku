@@ -494,6 +494,86 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
   </script></body></html>`;
 
+  // Rotated bordered fixed drawer (rotate(1deg) + border-bottom: 60px -> client box ends ~706px,
+  // trigger hidden behind bottom border at y~721px): must still pre-scroll cleanly with 0 false positives.
+  const rotatedBorderedDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Rotated Bordered Drawer</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 580px; left: 24px; width: 320px; height: 180px; overflow: auto; border: 1px solid #111; border-bottom-width: 60px; background: #fff; transform: rotate(1deg); z-index: 5; }
+    .top-spacer { height: 230px; }
+    .bottom-spacer { height: 400px; }
+    .drawer button { display: block; min-width: 120px; height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .edge-tip { display: none; position: fixed; width: 220px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="rot-drawer" class="drawer">
+    <div class="top-spacer"></div>
+    <button id="rot-tip-btn" type="button" aria-describedby="rot-tip">Rotated Hint</button>
+    <div class="bottom-spacer"></div>
+  </div><span id="rot-tip" class="edge-tip" role="tooltip" hidden>Safe tooltip after pre-scroll</span></main><script>
+    const drawer = document.getElementById("rot-drawer");
+    drawer.scrollTop = 90;
+    const db = document.getElementById("rot-tip-btn");
+    const dt = document.getElementById("rot-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.round(r.left) + "px";
+      dt.style.top = Math.round(r.bottom + 14) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  // Individual rotate + scale + transform composed in CSS Transforms Level 2 order:
+  // rotate: 90deg; scale: -1 1; transform: rotate(90deg) flips X ONLY (Y stays unflipped),
+  // so a 60px bottom border stays at the bottom (client box y=621..700) and a trigger hidden
+  // behind that bottom border must pre-scroll with 0 false positives.
+  const composedTransformDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Composed Transform Drawer</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 620px; left: 24px; width: 320px; height: 140px; overflow: auto; border: 1px solid #111; border-bottom-width: 60px; background: #fff; rotate: 90deg; scale: -1 1; transform: rotate(90deg); z-index: 5; }
+    .top-spacer { height: 200px; }
+    .bottom-spacer { height: 400px; }
+    .drawer button { display: block; min-width: 120px; height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .edge-tip { display: none; position: fixed; width: 220px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="comp-drawer" class="drawer">
+    <div class="top-spacer"></div>
+    <button id="comp-tip-btn" type="button" aria-describedby="comp-tip">Composed Hint</button>
+    <div class="bottom-spacer"></div>
+  </div><span id="comp-tip" class="edge-tip" role="tooltip" hidden>Safe tooltip after pre-scroll</span></main><script>
+    const drawer = document.getElementById("comp-drawer");
+    drawer.scrollTop = 90;
+    const db = document.getElementById("comp-tip-btn");
+    const dt = document.getElementById("comp-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.round(r.left) + "px";
+      dt.style.top = Math.round(r.bottom + 14) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -508,6 +588,8 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
       if (pathname === "/bordered-fixed-drawer") return new Response(borderedFixedDrawerHtml, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/partial-drawer-restore") return new Response(partialDrawerRestoreHtml, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/scaled-fixed-drawer") return new Response(scaledFixedDrawerHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/rotated-bordered-drawer") return new Response(rotatedBorderedDrawerHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/composed-transform-drawer") return new Response(composedTransformDrawerHtml, { headers: { "Content-Type": "text/html" } });
       return new Response(tallTooltipHtml, { headers: { "Content-Type": "text/html" } });
     },
   });
@@ -695,6 +777,29 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
           timeoutBudgetMs: 12_000,
         });
         expect(scaledDrawerClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
+
+        // 9. Rotated bordered fixed drawer (rotate(1deg) + border-bottom: 60px): client box projection
+        // detects the trigger hidden behind the bottom border and pre-scrolls cleanly with 0 false positives.
+        const rotatedDrawer = await engine.verify({
+          url: `${server.url.href}rotated-bordered-drawer`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(rotatedDrawer.partial, JSON.stringify({ browserName, reasons: rotatedDrawer.partialReasons })).toBe(false);
+        expect(rotatedDrawer.violations, JSON.stringify({ browserName, violations: rotatedDrawer.violations })).toEqual([]);
+
+        // 10. Individual rotate + scale + transform composed in CSS Transforms Level 2 order:
+        // rotate: 90deg; scale: -1 1; transform: rotate(90deg) flips X only (Y unflipped), so bottom
+        // border stays at bottom and the hidden trigger pre-scrolls cleanly with 0 false positives.
+        const composedDrawer = await engine.verify({
+          url: `${server.url.href}composed-transform-drawer`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(composedDrawer.partial, JSON.stringify({ browserName, reasons: composedDrawer.partialReasons })).toBe(false);
+        expect(composedDrawer.violations, JSON.stringify({ browserName, violations: composedDrawer.violations })).toEqual([]);
       } finally {
         await engine.close();
       }

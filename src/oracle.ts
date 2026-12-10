@@ -3423,34 +3423,57 @@ export class KikuOracleEngine {
                     let visBottom = Math.min(window.innerHeight, rect.bottom);
                     let visLeft = Math.max(0, rect.left);
                     let visRight = Math.min(window.innerWidth, rect.right);
+                    let clippedInLocalSpace = false;
                     for (const anc of scrollableAncestors) {
                       const ar = anc.getBoundingClientRect();
-                      // Derive viewport-space client box from border box using live DOM scale so
-                      // CSS transform/scale/zoom on the drawer or its ancestors keep coordinates in
-                      // the same viewport space as getBoundingClientRect().
+                      // Compose cumulative 2D transform in CSS Transforms Level 2 order per element:
+                      // rotate * scale * transform (translation does not affect the 2x2 linear part).
                       let mat = new DOMMatrix();
                       for (let node: Element | null = anc; node; ) {
                         const ncs = getComputedStyle(node);
+                        let nodeMat = new DOMMatrix();
+                        if (ncs.rotate && ncs.rotate !== "none") {
+                          const parts = ncs.rotate.trim().split(/\s+/);
+                          try {
+                            if (parts.length === 1) {
+                              nodeMat = nodeMat.multiply(new DOMMatrix(`rotate(${parts[0]})`));
+                            } else if (parts.length === 4) {
+                              const ax = Number(parts[0]);
+                              const ay = Number(parts[1]);
+                              const az = Number(parts[2]);
+                              if (ax === 0 && ay === 0 && Number.isFinite(az) && az !== 0) {
+                                nodeMat = nodeMat.multiply(
+                                  new DOMMatrix(`rotate(${az < 0 ? `calc(-1 * ${parts[3]})` : parts[3]})`)
+                                );
+                              } else {
+                                nodeMat = nodeMat.multiply(
+                                  new DOMMatrix(`rotate3d(${parts[0]}, ${parts[1]}, ${parts[2]}, ${parts[3]})`)
+                                );
+                              }
+                            }
+                          } catch {
+                            // Ignore unparseable rotate.
+                          }
+                        }
                         if (ncs.scale && ncs.scale !== "none") {
                           const parts = ncs.scale.trim().split(/\s+/).map(Number);
                           const sx = Number.isFinite(parts[0]) ? parts[0]! : 1;
                           const sy = Number.isFinite(parts[1]) ? parts[1]! : sx;
-                          mat = new DOMMatrix().scale(sx, sy).multiply(mat);
-                        }
-                        if (ncs.rotate && ncs.rotate !== "none") {
-                          try {
-                            mat = new DOMMatrix(`rotate(${ncs.rotate})`).multiply(mat);
-                          } catch {
-                            // Ignore complex 3D axis rotate syntax; handled below if rotated.
-                          }
+                          const sz = Number.isFinite(parts[2]) ? parts[2]! : 1;
+                          nodeMat = nodeMat.multiply(
+                            parts.length >= 3 && sz !== 1
+                              ? new DOMMatrix().scale(sx, sy, sz)
+                              : new DOMMatrix().scale(sx, sy)
+                          );
                         }
                         if (ncs.transform && ncs.transform !== "none") {
                           try {
-                            mat = new DOMMatrix(ncs.transform).multiply(mat);
+                            nodeMat = nodeMat.multiply(new DOMMatrix(ncs.transform));
                           } catch {
                             // Ignore unparseable transform.
                           }
                         }
+                        mat = nodeMat.multiply(mat);
                         const slot: HTMLSlotElement | null = (node as HTMLElement).assignedSlot;
                         if (slot) {
                           node = slot;
@@ -3461,27 +3484,83 @@ export class KikuOracleEngine {
                           node = root instanceof ShadowRoot ? root.host : null;
                         }
                       }
-                      const rotatedOrSkewed = Math.abs(mat.b) > 1e-4 || Math.abs(mat.c) > 1e-4;
                       let clipTop = ar.top;
                       let clipBottom = ar.bottom;
                       let clipLeft = ar.left;
                       let clipRight = ar.right;
-                      if (!rotatedOrSkewed) {
-                        const scaleX = anc.offsetWidth > 0 ? ar.width / anc.offsetWidth : 1;
-                        const scaleY = anc.offsetHeight > 0 ? ar.height / anc.offsetHeight : 1;
-                        if (mat.d < 0) {
-                          clipBottom = ar.bottom - anc.clientTop * scaleY;
-                          clipTop = clipBottom - anc.clientHeight * scaleY;
-                        } else {
-                          clipTop = ar.top + anc.clientTop * scaleY;
-                          clipBottom = clipTop + anc.clientHeight * scaleY;
+                      const w = anc.offsetWidth;
+                      const h = anc.offsetHeight;
+                      if (mat.is2D && w > 0 && h > 0) {
+                        const expectedW = Math.abs(mat.a) * w + Math.abs(mat.c) * h;
+                        const expectedH = Math.abs(mat.b) * w + Math.abs(mat.d) * h;
+                        const zoomX = expectedW > 1e-4 ? ar.width / expectedW : 1;
+                        const zoomY = expectedH > 1e-4 ? ar.height / expectedH : 1;
+                        const a = mat.a * zoomX;
+                        const b = mat.b * zoomY;
+                        const c = mat.c * zoomX;
+                        const d = mat.d * zoomY;
+                        const cxVp = (ar.left + ar.right) / 2;
+                        const cyVp = (ar.top + ar.bottom) / 2;
+                        const halfW = w / 2;
+                        const halfH = h / 2;
+                        const x0 = anc.clientLeft - halfW;
+                        const x1 = anc.clientLeft + anc.clientWidth - halfW;
+                        const y0 = anc.clientTop - halfH;
+                        const y1 = anc.clientTop + anc.clientHeight - halfH;
+                        const corners = [
+                          [x0, y0],
+                          [x1, y0],
+                          [x0, y1],
+                          [x1, y1],
+                        ] as const;
+                        let minX = Infinity;
+                        let maxX = -Infinity;
+                        let minY = Infinity;
+                        let maxY = -Infinity;
+                        for (const [dx, dy] of corners) {
+                          const vx = cxVp + a * dx + c * dy;
+                          const vy = cyVp + b * dx + d * dy;
+                          if (vx < minX) minX = vx;
+                          if (vx > maxX) maxX = vx;
+                          if (vy < minY) minY = vy;
+                          if (vy > maxY) maxY = vy;
                         }
-                        if (mat.a < 0) {
-                          clipRight = ar.right - anc.clientLeft * scaleX;
-                          clipLeft = clipRight - anc.clientWidth * scaleX;
-                        } else {
-                          clipLeft = ar.left + anc.clientLeft * scaleX;
-                          clipRight = clipLeft + anc.clientWidth * scaleX;
+                        clipLeft = minX;
+                        clipRight = maxX;
+                        clipTop = minY;
+                        clipBottom = maxY;
+                        // Also check exact local-space overlap so strongly rotated boxes do not
+                        // treat triggers outside the rotated client parallelogram as visible.
+                        const det = a * d - b * c;
+                        if (Math.abs(det) > 1e-6) {
+                          const rx0 = rect.left - cxVp;
+                          const rx1 = rect.right - cxVp;
+                          const ry0 = rect.top - cyVp;
+                          const ry1 = rect.bottom - cyVp;
+                          let minLx = Infinity;
+                          let maxLx = -Infinity;
+                          let minLy = Infinity;
+                          let maxLy = -Infinity;
+                          for (const [vx, vy] of [
+                            [rx0, ry0],
+                            [rx1, ry0],
+                            [rx0, ry1],
+                            [rx1, ry1],
+                          ] as const) {
+                            const lx = (d * vx - c * vy) / det + halfW;
+                            const ly = (-b * vx + a * vy) / det + halfH;
+                            if (lx < minLx) minLx = lx;
+                            if (lx > maxLx) maxLx = lx;
+                            if (ly < minLy) minLy = ly;
+                            if (ly > maxLy) maxLy = ly;
+                          }
+                          const ovX = Math.min(maxLx, anc.clientLeft + anc.clientWidth) - Math.max(minLx, anc.clientLeft);
+                          const ovY = Math.min(maxLy, anc.clientTop + anc.clientHeight) - Math.max(minLy, anc.clientTop);
+                          const scaleXNorm = Math.hypot(a, b) || 1;
+                          const scaleYNorm = Math.hypot(c, d) || 1;
+                          if (ovX * scaleXNorm < 1 || ovY * scaleYNorm < 1) {
+                            clippedInLocalSpace = true;
+                          }
                         }
                       }
                       visTop = Math.max(visTop, clipTop);
@@ -3489,7 +3568,8 @@ export class KikuOracleEngine {
                       visLeft = Math.max(visLeft, clipLeft);
                       visRight = Math.min(visRight, clipRight);
                     }
-                    const hasVisibleArea = visRight - visLeft >= 1 && visBottom - visTop >= 1;
+                    const hasVisibleArea =
+                      !clippedInLocalSpace && visRight - visLeft >= 1 && visBottom - visTop >= 1;
                     if (!hasVisibleArea) {
                       el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
                       return true;
