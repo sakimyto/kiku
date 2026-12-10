@@ -7890,8 +7890,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             let elLang = "";
             let lCur = hostEl;
             while (lCur && lCur instanceof Element) {
-              const lVal = lCur.getAttribute("lang") || lCur.getAttributeNS("http://www.w3.org/XML/1998/namespace", "lang");
-              if (lVal && lVal.trim()) { elLang = lVal.trim(); break; }
+              const hasXml = lCur.hasAttributeNS("http://www.w3.org/XML/1998/namespace", "lang");
+              const hasHtml = lCur.hasAttribute("lang");
+              if (hasXml || hasHtml) {
+                const lVal = hasXml
+                  ? (lCur.getAttributeNS("http://www.w3.org/XML/1998/namespace", "lang") || "")
+                  : (lCur.getAttribute("lang") || "");
+                elLang = lVal.trim();
+                break;
+              }
               lCur = composedParentOf(lCur);
             }
             const toUpper = (s) => {
@@ -7907,7 +7914,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               if (tok === "uppercase") measureStr = toUpper(measureStr);
               else if (tok === "lowercase") measureStr = toLower(measureStr);
               else if (tok === "capitalize") {
-                measureStr = measureStr.replace(/(^|[\\s\\p{P}])(\\p{L})/gu, (_, p1, p2) => p1 + toUpper(p2));
+                measureStr = measureStr.replace(/(^|[\\s\\p{P}])(\\p{L})/gu, (_, p1, p2) => p1 + p2.toUpperCase());
               } else if (tok === "full-width") {
                 let fw = "";
                 for (let ci = 0; ci < measureStr.length; ci++) {
