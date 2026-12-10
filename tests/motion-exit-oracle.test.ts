@@ -352,6 +352,14 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(fixedEscape[0]?.measured.durationMs).toBe(180);
       }
 
+      const paddedEmptyPseudo = await verify(dialog(
+        "panel.querySelector('.padded-empty').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' }).finished.then(() => close());",
+        '<span class="padded-empty"></span>',
+        '#panel .padded-empty::before { content: "" ""; padding-inline: 8px; background: #dc2626; }',
+      ));
+      expect(paddedEmptyPseudo.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(paddedEmptyPseudo[0]?.measured.durationMs).toBe(180);
+
       if (browser === "webkit") {
         const wsUnderline = await verify(dialog(
           "panel.querySelector('.ws-pre').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' }).finished.then(() => close());",
@@ -360,10 +368,17 @@ for (const browser of ["chromium", "webkit"] as const) {
         ));
         expect(wsUnderline.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
         expect(wsUnderline[0]?.measured.durationMs).toBe(180);
+
+        const blur1Edge = await verify(dialog(
+          "panel.querySelector('.blur-edge').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+          '<div class="blur-edge" style="width:32px;height:32px;box-shadow:0 0 1px -1px red"></div>',
+        ));
+        expect(blur1Edge.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(blur1Edge[0]?.measured.durationMs).toBe(180);
       } else {
         const blurEdge = await verify(dialog(
           "panel.querySelector('.blur-edge').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
-          '<div class="blur-edge" style="width:32px;height:32px;box-shadow:0 0 2px -2px red"></div>',
+          '<div class="blur-edge" style="width:32px;height:32px;box-shadow:0 0 2px -1.5px red"></div>',
         ));
         expect(blurEdge.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
         expect(blurEdge[0]?.measured.durationMs).toBe(180);
@@ -426,7 +441,10 @@ for (const browser of ["chromium", "webkit"] as const) {
         'content: "" "";',
         ...(browser === "webkit"
           ? ["content: ''; display: block; width: 32px; height: 32px; box-shadow: 0 0 2px -2px red;"]
-          : ['content: " "; white-space: pre; text-decoration: underline red;']),
+          : [
+            "content: ''; display: block; width: 32px; height: 32px; box-shadow: 0 0 1px -1px red;",
+            'content: " "; white-space: pre; text-decoration: underline red;',
+          ]),
       ]) {
         const emptyPseudoShadow = await verify(dialog(
           "panel.querySelector('.pseudo-shadow').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 300, pseudoElement: '::before' }); setTimeout(() => close(), 215);",
@@ -514,6 +532,10 @@ for (const browser of ["chromium", "webkit"] as const) {
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;text-decoration:underline red"><span style="display:contents;color:transparent">Hello</span></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:inline;color:transparent;text-decoration:underline red">Hello</span></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:30px 0 2px -6px red"></div></div>', ""],
+        ['<div id="fixed-wrap"><span id="pad-empty"></span></div>', '#pad-empty { position: fixed; top: 16px; left: 16px; } #pad-empty::before { content: "" ""; padding-inline: 8px; background: #dc2626; }'],
+        ...(browser === "webkit"
+          ? [['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 1px -1px red"></div></div>', ""] as const]
+          : [['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 2px -1.5px red"></div></div>', ""] as const]),
         ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', subpixelVisibleCss],
         [`<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><object id="clip-dot" data="${svgObjPageData}"></object></div></div>`, subpixelVisibleObjCss],
       ] as const) {
@@ -545,7 +567,10 @@ for (const browser of ["chromium", "webkit"] as const) {
         ['<div id="fixed-wrap"><div id="pseudo-empty2"></div></div>', '#pseudo-empty2 { position: fixed; top: 16px; left: 16px; } #pseudo-empty2::before { content: "" ""; background: #dc2626; }'],
         ...(browser === "webkit"
           ? [['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 2px -2px red"></div></div>', ""] as const]
-          : [['<div id="fixed-wrap"><div id="ws-blink"></div></div>', '#ws-blink { position: fixed; top: 16px; left: 16px; } #ws-blink::before { content: " "; white-space: pre; text-decoration: underline red; }'] as const]),
+          : [
+            ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 1px -1px red"></div></div>', ""] as const,
+            ['<div id="fixed-wrap"><div id="ws-blink"></div></div>', '#ws-blink { position: fixed; top: 16px; left: 16px; } #ws-blink::before { content: " "; white-space: pre; text-decoration: underline red; }'] as const,
+          ]),
         ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', subpixelHiddenCss],
         [`<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><object id="clipped-dot" data="${svgObjPageData}"></object></div></div>`, subpixelHiddenObjCss],
       ] as const) {

@@ -1860,11 +1860,39 @@ export class KikuOracleEngine {
       });
       await page.emulateMedia({ reducedMotion: "reduce" });
 
+      const verifyBorderlineShadows = async (
+        candidates: Array<{ id: number; clip: { x: number; y: number; width: number; height: number } }>,
+        maxDeadline?: number,
+      ) => {
+        for (const cand of candidates) {
+          if (remaining() <= 120) break;
+          if (maxDeadline !== undefined && performance.now() >= maxDeadline) break;
+          let painted = false;
+          try {
+            await page.evaluate(id => window.__kikuProbe?.toggleBorderlineShadow(id, "show"), cand.id);
+            const shotA = await page.screenshot({ clip: cand.clip });
+            await page.evaluate(id => window.__kikuProbe?.toggleBorderlineShadow(id, "hide"), cand.id);
+            const shotB = await page.screenshot({ clip: cand.clip });
+            painted = Buffer.compare(shotA, shotB) !== 0;
+          } catch {
+            painted = false;
+          } finally {
+            await page.evaluate(id => window.__kikuProbe?.toggleBorderlineShadow(id, "restore"), cand.id).catch(() => {});
+            await page.evaluate(
+              ({ id, p }) => window.__kikuProbe?.resolveBorderlineShadow(id, p),
+              { id: cand.id, p: painted },
+            ).catch(() => {});
+          }
+        }
+      };
+
       if (!options.targetSelector && mode !== "component" && remaining() > 250) {
-        const motion = await page.evaluate(async () => {
+        const borderline = await page.evaluate(async () => {
           await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-          return window.__kikuProbe?.inspectReducedMotionPage() ?? [];
+          return window.__kikuProbe?.probeBorderlineShadows("page") ?? [];
         });
+        if (borderline.length > 0) await verifyBorderlineShadows(borderline);
+        const motion = await page.evaluate(() => window.__kikuProbe?.inspectReducedMotionPage() ?? []);
         for (const finding of motion) addFinding(finding, vp.label, ["initial", "reduced-motion"]);
       }
 
@@ -1932,7 +1960,17 @@ export class KikuOracleEngine {
         if (escapeCapRemaining <= 0 || remaining() <= 80) return { sameDocument: true, settled: null };
         const maxMs = Math.min(escapeCapRemaining, Math.max(1, Math.floor(remaining() - 50)));
         try {
-          const settled = await page.evaluate(ms => window.__kikuProbe.settleEscapeMotion(ms), maxMs);
+          const borderline = await page.evaluate(
+            ms => window.__kikuProbe?.probeBorderlineShadows("escape", ms) ?? [],
+            maxMs,
+          );
+          if (borderline.length > 0) {
+            await verifyBorderlineShadows(borderline, escapeSentAt + 200);
+          }
+          const elapsedAfterVerify = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
+          const settleMs = Math.min(350 - elapsedAfterVerify, Math.max(1, Math.floor(remaining() - 50)));
+          if (settleMs <= 0) return { sameDocument: await onWidgetDocument(), settled: null };
+          const settled = await page.evaluate(ms => window.__kikuProbe.settleEscapeMotion(ms), settleMs);
           return { sameDocument: await onWidgetDocument(), settled };
         } catch (error) {
           if (!(await onWidgetDocument())) return { sameDocument: false, settled: null };
@@ -4672,6 +4710,12 @@ declare global {
       queryComposed: (selector: string) => Element | null;
       isDeepActive: (selector: string) => boolean;
       inspectReducedMotionPage: () => RawFinding[];
+      probeBorderlineShadows: (
+        scopeKind: "page" | "escape",
+        budgetMs?: number
+      ) => Promise<Array<{ id: number; clip: { x: number; y: number; width: number; height: number } }>>;
+      toggleBorderlineShadow: (id: number, mode: "show" | "hide" | "restore") => void;
+      resolveBorderlineShadow: (id: number, painted: boolean) => void;
       inspectOpenPanel: (
         triggerSelector: string,
         adapter: string,
