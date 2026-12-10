@@ -5766,6 +5766,103 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       } else if (hostDir === "rtl") {
         hostStaticX = hostW - hBR - hPR - pw;
       }
+      if (isInlinePseudo && (pseudo === "::before" || pseudo === "::after")) {
+        const findAdjacentInline = (root, fromEnd) => {
+          const nodes = root.childNodes;
+          const start = fromEnd ? nodes.length - 1 : 0;
+          const step = fromEnd ? -1 : 1;
+          for (let i = start; i >= 0 && i < nodes.length; i += step) {
+            const n = nodes[i];
+            if (n.nodeType === 3) {
+              if (!n.nodeValue) continue;
+              try {
+                const rng = document.createRange();
+                rng.selectNodeContents(n);
+                const rects = Array.from(rng.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+                if (rects.length > 0) {
+                  return { rect: fromEnd ? rects[rects.length - 1] : rects[0], mL: 0, mR: 0, mT: 0, mB: 0 };
+                }
+              } catch {}
+              continue;
+            }
+            if (n.nodeType !== 1) continue;
+            const scs = getComputedStyle(n);
+            if (scs.display === "none") continue;
+            if (scs.position === "absolute" || scs.position === "fixed") continue;
+            if (scs.float && scs.float !== "none") continue;
+            if (scs.display === "contents") {
+              const nested = findAdjacentInline(n, fromEnd);
+              if (nested !== undefined) return nested;
+              continue;
+            }
+            if (scs.display !== "inline" && !scs.display.startsWith("inline-")) return null;
+            const rects = Array.from(n.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+            if (rects.length > 0) {
+              const [sRelX, sRelY] = getRelativeOffset(scs, boxCs);
+              return {
+                rect: fromEnd ? rects[rects.length - 1] : rects[0],
+                mL: parseFloat(scs.marginLeft) || 0,
+                mR: parseFloat(scs.marginRight) || 0,
+                mT: parseFloat(scs.marginTop) || 0,
+                mB: parseFloat(scs.marginBottom) || 0,
+                relX: sRelX,
+                relY: sRelY,
+              };
+            }
+          }
+          return undefined;
+        };
+        const isAfter = pseudo === "::after";
+        const adj = findAdjacentInline(el, isAfter);
+        if (adj && adj.rect) {
+          const hDet = hMat[0] * hMat[3] - hMat[1] * hMat[2];
+          if (Math.abs(hDet) > 1e-6) {
+            const sr = adj.rect;
+            let sMinX = Infinity;
+            let sMaxX = -Infinity;
+            let sMinY = Infinity;
+            let sMaxY = -Infinity;
+            for (const [vx, vy] of [
+              [sr.left, sr.top], [sr.right, sr.top], [sr.right, sr.bottom], [sr.left, sr.bottom],
+            ]) {
+              const dx = vx - hostTx;
+              const dy = vy - hostTy;
+              const lx = (hMat[3] * dx - hMat[2] * dy) / hDet;
+              const ly = (-hMat[1] * dx + hMat[0] * dy) / hDet;
+              if (lx < sMinX) sMinX = lx;
+              if (lx > sMaxX) sMaxX = lx;
+              if (ly < sMinY) sMinY = ly;
+              if (ly > sMaxY) sMaxY = ly;
+            }
+            if (adj.relX) { sMinX -= adj.relX; sMaxX -= adj.relX; }
+            if (adj.relY) { sMinY -= adj.relY; sMaxY -= adj.relY; }
+            const pML = parseFloat(cs.marginLeft) || 0;
+            const pMR = parseFloat(cs.marginRight) || 0;
+            const pMT = parseFloat(cs.marginTop) || 0;
+            const pMB = parseFloat(cs.marginBottom) || 0;
+            if (!hostIsVert) {
+              const wrappedBelow = !isAfter && sMinY >= hBT + hPT + Math.max(ph, 1) - 0.5;
+              if (!wrappedBelow) {
+                const placeLeft = isAfter ? (hostDir === "rtl") : (hostDir !== "rtl");
+                hostStaticX = placeLeft
+                  ? sMinX - adj.mL - pMR - pw
+                  : sMaxX + adj.mR + pML;
+                hostStaticY = sMinY;
+              }
+            } else {
+              const bottomStart = (hostWM === "sideways-lr") !== (hostDir === "rtl");
+              const wrappedAcross = !isAfter && Math.abs(sMinX - hostStaticX) >= Math.max(pw, 1) - 0.5;
+              if (!wrappedAcross) {
+                const placeAbove = isAfter ? bottomStart : !bottomStart;
+                hostStaticY = placeAbove
+                  ? sMinY - adj.mT - pMB - ph
+                  : sMaxY + adj.mB + pMT;
+                hostStaticX = sMinX;
+              }
+            }
+          }
+        }
+      }
       const hLx = hostStaticX + relX;
       const hLy = hostStaticY + relY;
       const hVpX = hMat[0] * hLx + hMat[2] * hLy + hostTx;
