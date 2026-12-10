@@ -3419,6 +3419,30 @@ export class KikuOracleEngine {
                     // (rotate * scale * transform) and project exact local-box quads into viewport
                     // coordinates so Sutherland-Hodgman polygon clipping handles arbitrary rotations,
                     // skews, reflections, scales, and nested transforms without AABB over-approximation.
+                    const isTransformableElement = (node: Element, ncs: CSSStyleDeclaration): boolean => {
+                      const d = ncs.display;
+                      if (
+                        d === "contents" ||
+                        d === "table-column" ||
+                        d === "table-column-group" ||
+                        d === "ruby" ||
+                        d === "ruby-base" ||
+                        d === "ruby-text" ||
+                        d === "ruby-base-container" ||
+                        d === "ruby-text-container"
+                      ) {
+                        return false;
+                      }
+                      if (d === "inline") {
+                        // CSS Transforms Level 1 §2: non-replaced inline boxes are NOT transformable
+                        // even though getComputedStyle still reports a computed matrix.
+                        if (node instanceof SVGElement) return true;
+                        return /^(?:IMG|VIDEO|CANVAS|IFRAME|EMBED|OBJECT|AUDIO|INPUT|TEXTAREA|SELECT|BUTTON|METER|PROGRESS)$/.test(
+                          node.tagName.toUpperCase()
+                        );
+                      }
+                      return true;
+                    };
                     const projectLocalQuad = (
                       target: HTMLElement,
                       lx0: number,
@@ -3430,49 +3454,51 @@ export class KikuOracleEngine {
                       let mat = new DOMMatrix();
                       for (let node: Element | null = target; node; ) {
                         const ncs = getComputedStyle(node);
-                        let nodeMat = new DOMMatrix();
-                        if (ncs.rotate && ncs.rotate !== "none") {
-                          const parts = ncs.rotate.trim().split(/\s+/);
-                          try {
-                            if (parts.length === 1) {
-                              nodeMat = nodeMat.multiply(new DOMMatrix(`rotate(${parts[0]})`));
-                            } else if (parts.length === 4) {
-                              const ax = Number(parts[0]);
-                              const ay = Number(parts[1]);
-                              const az = Number(parts[2]);
-                              if (ax === 0 && ay === 0 && Number.isFinite(az) && az !== 0) {
-                                nodeMat = nodeMat.multiply(
-                                  new DOMMatrix(`rotate(${az < 0 ? `calc(-1 * ${parts[3]})` : parts[3]})`)
-                                );
-                              } else {
-                                nodeMat = nodeMat.multiply(
-                                  new DOMMatrix(`rotate3d(${parts[0]}, ${parts[1]}, ${parts[2]}, ${parts[3]})`)
-                                );
+                        if (isTransformableElement(node, ncs)) {
+                          let nodeMat = new DOMMatrix();
+                          if (ncs.rotate && ncs.rotate !== "none") {
+                            const parts = ncs.rotate.trim().split(/\s+/);
+                            try {
+                              if (parts.length === 1) {
+                                nodeMat = nodeMat.multiply(new DOMMatrix(`rotate(${parts[0]})`));
+                              } else if (parts.length === 4) {
+                                const ax = Number(parts[0]);
+                                const ay = Number(parts[1]);
+                                const az = Number(parts[2]);
+                                if (ax === 0 && ay === 0 && Number.isFinite(az) && az !== 0) {
+                                  nodeMat = nodeMat.multiply(
+                                    new DOMMatrix(`rotate(${az < 0 ? `calc(-1 * ${parts[3]})` : parts[3]})`)
+                                  );
+                                } else {
+                                  nodeMat = nodeMat.multiply(
+                                    new DOMMatrix(`rotate3d(${parts[0]}, ${parts[1]}, ${parts[2]}, ${parts[3]})`)
+                                  );
+                                }
                               }
+                            } catch {
+                              // Ignore unparseable rotate.
                             }
-                          } catch {
-                            // Ignore unparseable rotate.
                           }
-                        }
-                        if (ncs.scale && ncs.scale !== "none") {
-                          const parts = ncs.scale.trim().split(/\s+/).map(Number);
-                          const sx = Number.isFinite(parts[0]) ? parts[0]! : 1;
-                          const sy = Number.isFinite(parts[1]) ? parts[1]! : sx;
-                          const sz = Number.isFinite(parts[2]) ? parts[2]! : 1;
-                          nodeMat = nodeMat.multiply(
-                            parts.length >= 3 && sz !== 1
-                              ? new DOMMatrix().scale(sx, sy, sz)
-                              : new DOMMatrix().scale(sx, sy)
-                          );
-                        }
-                        if (ncs.transform && ncs.transform !== "none") {
-                          try {
-                            nodeMat = nodeMat.multiply(new DOMMatrix(ncs.transform));
-                          } catch {
-                            // Ignore unparseable transform.
+                          if (ncs.scale && ncs.scale !== "none") {
+                            const parts = ncs.scale.trim().split(/\s+/).map(Number);
+                            const sx = Number.isFinite(parts[0]) ? parts[0]! : 1;
+                            const sy = Number.isFinite(parts[1]) ? parts[1]! : sx;
+                            const sz = Number.isFinite(parts[2]) ? parts[2]! : 1;
+                            nodeMat = nodeMat.multiply(
+                              parts.length >= 3 && sz !== 1
+                                ? new DOMMatrix().scale(sx, sy, sz)
+                                : new DOMMatrix().scale(sx, sy)
+                            );
                           }
+                          if (ncs.transform && ncs.transform !== "none") {
+                            try {
+                              nodeMat = nodeMat.multiply(new DOMMatrix(ncs.transform));
+                            } catch {
+                              // Ignore unparseable transform.
+                            }
+                          }
+                          mat = nodeMat.multiply(mat);
                         }
-                        mat = nodeMat.multiply(mat);
                         const slot: HTMLSlotElement | null = (node as HTMLElement).assignedSlot;
                         if (slot) {
                           node = slot;
@@ -3485,7 +3511,7 @@ export class KikuOracleEngine {
                       }
                       const w = target.offsetWidth;
                       const h = target.offsetHeight;
-                      if (!mat.is2D || w <= 0 || h <= 0) {
+                      if (!mat.is2D || !(w > 0) || !(h > 0)) {
                         return [
                           [fallbackRect.left, fallbackRect.top],
                           [fallbackRect.right, fallbackRect.top],
