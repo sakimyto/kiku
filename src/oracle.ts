@@ -3873,9 +3873,9 @@ export class KikuOracleEngine {
         const routesMap: Record<string, string[]> = Object.create(null);
         let prevUrl: string | undefined;
         let prevViolationIds: string[] | undefined;
-        let prevWidgetsDiscovered = totalWidgets;
-        let prevBlockedMutations = blockedMutationsLog.length;
-        let prevErrorCount = report.summary.errorCount;
+        let prevWidgetsDiscovered: number | undefined;
+        let prevBlockedMutations: number | undefined;
+        let prevErrorCount: number | undefined;
         if (existsSync(snapPath)) {
           try {
             const prevSnap = JSON.parse(readFileSync(snapPath, "utf8")) as {
@@ -3909,21 +3909,29 @@ export class KikuOracleEngine {
         if (isFullRouteVerify) {
           routesMap[options.url] = currentIds;
         }
-        writeFileSync(
-          snapPath,
-          JSON.stringify(
-            {
-              url: isFullRouteVerify ? options.url : (prevUrl ?? options.url),
-              widgetsDiscovered: isFullRouteVerify ? totalWidgets : prevWidgetsDiscovered,
-              blockedMutationsCount: isFullRouteVerify ? blockedMutationsLog.length : prevBlockedMutations,
-              errorCount: isFullRouteVerify ? report.summary.errorCount : prevErrorCount,
-              violationIds: isFullRouteVerify ? currentIds : (prevViolationIds ?? currentIds),
+        const hasPrevFullRoute = typeof prevUrl === "string" && Array.isArray(prevViolationIds);
+        const snapshotPayload: Record<string, unknown> = isFullRouteVerify
+          ? {
+              url: options.url,
+              widgetsDiscovered: totalWidgets,
+              blockedMutationsCount: blockedMutationsLog.length,
+              errorCount: report.summary.errorCount,
+              violationIds: currentIds,
               routes: routesMap,
-            },
-            null,
-            2
-          )
-        );
+            }
+          : hasPrevFullRoute
+            ? {
+                url: prevUrl,
+                ...(prevWidgetsDiscovered !== undefined ? { widgetsDiscovered: prevWidgetsDiscovered } : {}),
+                ...(prevBlockedMutations !== undefined ? { blockedMutationsCount: prevBlockedMutations } : {}),
+                ...(prevErrorCount !== undefined ? { errorCount: prevErrorCount } : {}),
+                violationIds: prevViolationIds,
+                routes: routesMap,
+              }
+            : {
+                routes: routesMap,
+              };
+        writeFileSync(snapPath, JSON.stringify(snapshotPayload, null, 2));
       } catch {
         // non-fatal
       }

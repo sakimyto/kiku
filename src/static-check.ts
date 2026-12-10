@@ -509,7 +509,7 @@ interface StaticCheckCounters {
 
 interface ElementInspectionInput {
   readonly enforcePolicy: boolean;
-  readonly isJsx?: boolean;
+  readonly isCaseInsensitiveHtml?: boolean;
   readonly tagText: string;
   readonly line: number;
   readonly col: number;
@@ -543,7 +543,7 @@ interface ElementInspectionInput {
 
 function checkElement(input: ElementInspectionInput): ElementContext {
   const {
-    isJsx = false,
+    isCaseInsensitiveHtml = false,
     tagText,
     line,
     col,
@@ -1137,7 +1137,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     }
   }
 
-  const isNativeHtmlDialog = isJsx ? tagText === "dialog" : lowerTag === "dialog";
+  const isNativeHtmlDialog = isCaseInsensitiveHtml ? lowerTag === "dialog" : tagText === "dialog";
   // Native HTML implicit role detection (cannot be bypassed by deleting data-role)
   if (!role) {
     const rootTag = tagText.split(".")[0]!;
@@ -1334,6 +1334,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
 
     if (isTemplateFile(filePath)) {
       const parsed = parseTemplateFile(sourceText, filePath);
+      const isCaseInsensitiveHtml = /\.(html|htm)$/i.test(filePath);
       const emptyAdapters = new Map<
         string,
         { adapter: DomAdapterKind; role?: InteractionRole; slot?: string }
@@ -1344,6 +1345,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
           typeof rawStyle === "string" ? rawStyle : undefined
         );
         const nextCtx = checkElement({
+          isCaseInsensitiveHtml,
           tagText: node.tag,
           line: node.line,
           col: node.col,
@@ -1502,7 +1504,6 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
         }
 
         const nextCtx = checkElement({
-          isJsx: true,
           tagText,
           line,
           col,

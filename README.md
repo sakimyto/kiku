@@ -91,7 +91,7 @@ Measured locally via `bun run bench:moat` on a 2-route interactive app with 10 d
 | **Generic Browser MCP Loop** (ARIA + PNG screenshots) | `40` | Visual / manual LLM inference only (no contrast/clipping/occlusion math) | — | **`12,566` tokens** (`4,916` ARIA text + `7,650` vision tokens across 10 PNGs) |
 | **`kiku_verify` MCP** (`crawl: true`, zero test code) | **`1`** (**40× fewer**) | **`10 / 10` (`100%`)** across 2 crawled routes | **`0` (`0.0%`)** | **`2,081` tokens** (`2.4×` smaller than ARIA text alone, **`6.0×` smaller** with PNGs) + 1-turn `delta` (`11 -> 0`) |
 
-Reproduce directly: `bun run bench:moat`. Note: `estimatedVisionTokens` separates 10 tiled PNG viewport captures (`10 × 765`) from exact UTF-8 `ariaSnapshot` character-quarter text tokens (`4,916`), while `kiku` counts exact serialized JSON-RPC payload characters (`8,321` bytes).
+Reproduce directly: `bun run bench:moat`. Note: `estimatedVisionTokens` separates 10 tiled PNG viewport captures (`10 × 765`) from exact UTF-8 `ariaSnapshot` character-quarter text tokens (`4,916`), while `kiku` counts exact serialized JSON-RPC payload characters (`~8,321` bytes; ±a few bytes across runs from `durationMs` digits).
 
 `--report-html` and `--format sarif` map every finding to **WCAG 2.2 (Level A & AA)**, **EU EAA / EN 301 549**, and **JIS X 8341-3:2016** clauses, with 1-click **Copy AI Fix Prompt**, formula-safe **Compliance CSV** download, and an embeddable **Verified by Kiku** badge snippet.
 

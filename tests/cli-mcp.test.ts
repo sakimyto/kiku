@@ -1002,6 +1002,60 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
       expect(full2.structuredContent.delta?.fixed).toEqual([]);
       expect(full2.structuredContent.delta?.newlyIntroduced).toEqual([]);
       expect(full2.structuredContent.delta?.remaining.length).toBe(full1.structuredContent.violations.length);
+
+      // Initial manifest-backed widget probe must NOT write top-level url/violationIds into last-oracle.json
+      const snapDir = mkdtempSync(join(realpathSync(tmpdir()), "kiku-probe-snap-"));
+      const firstProcessEngine = new KikuOracleEngine();
+      await firstProcessEngine.ensureBrowser();
+      try {
+        const manifestPath = join(snapDir, "kiku.manifest.json");
+        const probeFirst = await firstProcessEngine.verify({
+          url: `${baseUrl}/broken`,
+          targetSelector: "#anc-pop-trigger",
+          viewports: ["1280x800"],
+          manifestPath,
+          contract,
+        });
+        expect(probeFirst.delta).toBeUndefined();
+        const snapPath = join(snapDir, "last-oracle.json");
+        const initialSnap = JSON.parse(readFileSync(snapPath, "utf8")) as {
+          url?: string;
+          violationIds?: string[];
+          routes?: Record<string, string[]>;
+        };
+        expect(initialSnap.url).toBeUndefined();
+        expect(initialSnap.violationIds).toBeUndefined();
+        expect(Object.keys(initialSnap.routes ?? {})).toEqual([`${baseUrl}/broken##target=#anc-pop-trigger`]);
+
+        // Fresh engine modeling next CLI process: first full-route verify must NOT falsely diff against widget probe baseline
+        const nextProcessEngine = new KikuOracleEngine();
+        await nextProcessEngine.ensureBrowser();
+        try {
+          const firstFullAfterProbe = await nextProcessEngine.verify({
+            url: `${baseUrl}/broken`,
+            viewports: ["1280x800"],
+            manifestPath,
+            contract,
+          });
+          expect(firstFullAfterProbe.violations.length).toBeGreaterThanOrEqual(2);
+          expect(firstFullAfterProbe.delta).toBeUndefined();
+
+          const secondProbe = await nextProcessEngine.verify({
+            url: `${baseUrl}/broken`,
+            targetSelector: "#anc-pop-trigger",
+            viewports: ["1280x800"],
+            manifestPath,
+            contract,
+          });
+          expect(secondProbe.delta).toBeDefined();
+          expect(secondProbe.delta?.newlyIntroduced).toEqual([]);
+        } finally {
+          await nextProcessEngine.close();
+        }
+      } finally {
+        await firstProcessEngine.close();
+        rmSync(snapDir, { recursive: true, force: true });
+      }
     } finally {
       await isolatedEngine.close();
     }

@@ -216,17 +216,45 @@ export function CustomPascalDialog() {
         uppercaseHtmlDialog,
         `<!doctype html><DIALOG class="k-dialog open:block"><p>Hi</p></DIALOG>\n`
       );
+      const missingOpenHtmlUpper = join(tmp, "missing-open-upper.html");
+      writeFileSync(
+        missingOpenHtmlUpper,
+        `<!doctype html><DIALOG class="k-dialog"><p>Hi</p></DIALOG>\n`
+      );
+      const bareVueDialog = join(tmp, "BareVueDialog.vue");
+      writeFileSync(
+        bareVueDialog,
+        `<template><Dialog><p>Hi</p></Dialog></template>\n`
+      );
+      const customVueDialogPanel = join(tmp, "CustomVueDialogPanel.vue");
+      writeFileSync(
+        customVueDialogPanel,
+        `<template><Dialog data-role="dialog" data-slot="panel" class="open:block"><p>Hi</p></Dialog></template>\n`
+      );
+      const nativeVueDialog = join(tmp, "NativeVueDialog.vue");
+      writeFileSync(
+        nativeVueDialog,
+        `<template><dialog class="k-dialog open:block"><p>Hi</p></dialog></template>\n`
+      );
 
-      expect(runStaticCheck({ contract, files: [cleanNative, uppercaseHtmlDialog], cwd: tmp }).diagnostics).toEqual([]);
+      expect(
+        runStaticCheck({ contract, files: [cleanNative, uppercaseHtmlDialog, bareVueDialog, nativeVueDialog], cwd: tmp }).diagnostics
+      ).toEqual([]);
 
       const openDiags = runStaticCheck({ contract, files: [missingOpenNative], cwd: tmp }).diagnostics;
       expect(openDiags.map((d) => `${d.code}:${d.context?.missingState}`)).toEqual(["MISSING_INTERACTION_STATE:open"]);
+
+      const htmlUpperOpenDiags = runStaticCheck({ contract, files: [missingOpenHtmlUpper], cwd: tmp }).diagnostics;
+      expect(htmlUpperOpenDiags.map((d) => `${d.code}:${d.context?.missingState}`)).toEqual(["MISSING_INTERACTION_STATE:open"]);
 
       const customDiags = runStaticCheck({ contract, files: [customPanel], cwd: tmp }).diagnostics;
       expect(customDiags.map((d) => `${d.code}:${d.context?.missingState}`)).toEqual(["MISSING_INTERACTION_STATE:closing"]);
 
       const pascalDiags = runStaticCheck({ contract, files: [customPascalDialog], cwd: tmp }).diagnostics;
       expect(pascalDiags.map((d) => `${d.code}:${d.context?.missingState}`)).toEqual(["MISSING_INTERACTION_STATE:closing"]);
+
+      const vuePanelDiags = runStaticCheck({ contract, files: [customVueDialogPanel], cwd: tmp }).diagnostics;
+      expect(vuePanelDiags.map((d) => `${d.code}:${d.context?.missingState}`)).toEqual(["MISSING_INTERACTION_STATE:closing"]);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
