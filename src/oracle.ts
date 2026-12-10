@@ -3415,21 +3415,20 @@ export class KikuOracleEngine {
                       }
                     }
                     const rect = el.getBoundingClientRect();
-                    // Only pre-scroll when the trigger itself has NO visible intersection with the
-                    // viewport or its scrollable ancestors' padding/client boxes. Partially visible
-                    // triggers (e.g. sitting near the bottom edge at scrollY=0) remain untouched so
-                    // genuine viewport-edge tooltip clipping is never masked.
-                    let visTop = Math.max(0, rect.top);
-                    let visBottom = Math.min(window.innerHeight, rect.bottom);
-                    let visLeft = Math.max(0, rect.left);
-                    let visRight = Math.min(window.innerWidth, rect.right);
-                    let clippedInLocalSpace = false;
-                    for (const anc of scrollableAncestors) {
-                      const ar = anc.getBoundingClientRect();
-                      // Compose cumulative 2D transform in CSS Transforms Level 2 order per element:
-                      // rotate * scale * transform (translation does not affect the 2x2 linear part).
+                    // Compose cumulative 2D transform in CSS Transforms Level 2 order per element
+                    // (rotate * scale * transform) and project exact local-box quads into viewport
+                    // coordinates so Sutherland-Hodgman polygon clipping handles arbitrary rotations,
+                    // skews, reflections, scales, and nested transforms without AABB over-approximation.
+                    const projectLocalQuad = (
+                      target: HTMLElement,
+                      lx0: number,
+                      lx1: number,
+                      ly0: number,
+                      ly1: number,
+                      fallbackRect: DOMRect
+                    ): Array<[number, number]> => {
                       let mat = new DOMMatrix();
-                      for (let node: Element | null = anc; node; ) {
+                      for (let node: Element | null = target; node; ) {
                         const ncs = getComputedStyle(node);
                         let nodeMat = new DOMMatrix();
                         if (ncs.rotate && ncs.rotate !== "none") {
@@ -3484,92 +3483,119 @@ export class KikuOracleEngine {
                           node = root instanceof ShadowRoot ? root.host : null;
                         }
                       }
-                      let clipTop = ar.top;
-                      let clipBottom = ar.bottom;
-                      let clipLeft = ar.left;
-                      let clipRight = ar.right;
-                      const w = anc.offsetWidth;
-                      const h = anc.offsetHeight;
-                      if (mat.is2D && w > 0 && h > 0) {
-                        const expectedW = Math.abs(mat.a) * w + Math.abs(mat.c) * h;
-                        const expectedH = Math.abs(mat.b) * w + Math.abs(mat.d) * h;
-                        const zoomX = expectedW > 1e-4 ? ar.width / expectedW : 1;
-                        const zoomY = expectedH > 1e-4 ? ar.height / expectedH : 1;
-                        const a = mat.a * zoomX;
-                        const b = mat.b * zoomY;
-                        const c = mat.c * zoomX;
-                        const d = mat.d * zoomY;
-                        const cxVp = (ar.left + ar.right) / 2;
-                        const cyVp = (ar.top + ar.bottom) / 2;
-                        const halfW = w / 2;
-                        const halfH = h / 2;
-                        const x0 = anc.clientLeft - halfW;
-                        const x1 = anc.clientLeft + anc.clientWidth - halfW;
-                        const y0 = anc.clientTop - halfH;
-                        const y1 = anc.clientTop + anc.clientHeight - halfH;
-                        const corners = [
-                          [x0, y0],
-                          [x1, y0],
-                          [x0, y1],
-                          [x1, y1],
-                        ] as const;
-                        let minX = Infinity;
-                        let maxX = -Infinity;
-                        let minY = Infinity;
-                        let maxY = -Infinity;
-                        for (const [dx, dy] of corners) {
-                          const vx = cxVp + a * dx + c * dy;
-                          const vy = cyVp + b * dx + d * dy;
-                          if (vx < minX) minX = vx;
-                          if (vx > maxX) maxX = vx;
-                          if (vy < minY) minY = vy;
-                          if (vy > maxY) maxY = vy;
-                        }
-                        clipLeft = minX;
-                        clipRight = maxX;
-                        clipTop = minY;
-                        clipBottom = maxY;
-                        // Also check exact local-space overlap so strongly rotated boxes do not
-                        // treat triggers outside the rotated client parallelogram as visible.
-                        const det = a * d - b * c;
-                        if (Math.abs(det) > 1e-6) {
-                          const rx0 = rect.left - cxVp;
-                          const rx1 = rect.right - cxVp;
-                          const ry0 = rect.top - cyVp;
-                          const ry1 = rect.bottom - cyVp;
-                          let minLx = Infinity;
-                          let maxLx = -Infinity;
-                          let minLy = Infinity;
-                          let maxLy = -Infinity;
-                          for (const [vx, vy] of [
-                            [rx0, ry0],
-                            [rx1, ry0],
-                            [rx0, ry1],
-                            [rx1, ry1],
-                          ] as const) {
-                            const lx = (d * vx - c * vy) / det + halfW;
-                            const ly = (-b * vx + a * vy) / det + halfH;
-                            if (lx < minLx) minLx = lx;
-                            if (lx > maxLx) maxLx = lx;
-                            if (ly < minLy) minLy = ly;
-                            if (ly > maxLy) maxLy = ly;
-                          }
-                          const ovX = Math.min(maxLx, anc.clientLeft + anc.clientWidth) - Math.max(minLx, anc.clientLeft);
-                          const ovY = Math.min(maxLy, anc.clientTop + anc.clientHeight) - Math.max(minLy, anc.clientTop);
-                          const scaleXNorm = Math.hypot(a, b) || 1;
-                          const scaleYNorm = Math.hypot(c, d) || 1;
-                          if (ovX * scaleXNorm < 1 || ovY * scaleYNorm < 1) {
-                            clippedInLocalSpace = true;
-                          }
+                      const w = target.offsetWidth;
+                      const h = target.offsetHeight;
+                      if (!mat.is2D || w <= 0 || h <= 0) {
+                        return [
+                          [fallbackRect.left, fallbackRect.top],
+                          [fallbackRect.right, fallbackRect.top],
+                          [fallbackRect.right, fallbackRect.bottom],
+                          [fallbackRect.left, fallbackRect.bottom],
+                        ];
+                      }
+                      const expectedW = Math.abs(mat.a) * w + Math.abs(mat.c) * h;
+                      const expectedH = Math.abs(mat.b) * w + Math.abs(mat.d) * h;
+                      const zoomX = expectedW > 1e-4 ? fallbackRect.width / expectedW : 1;
+                      const zoomY = expectedH > 1e-4 ? fallbackRect.height / expectedH : 1;
+                      const a = mat.a * zoomX;
+                      const b = mat.b * zoomY;
+                      const c = mat.c * zoomX;
+                      const d = mat.d * zoomY;
+                      const cxVp = (fallbackRect.left + fallbackRect.right) / 2;
+                      const cyVp = (fallbackRect.top + fallbackRect.bottom) / 2;
+                      const halfW = w / 2;
+                      const halfH = h / 2;
+                      const pt = (lx: number, ly: number): [number, number] => {
+                        const dx = lx - halfW;
+                        const dy = ly - halfH;
+                        return [cxVp + a * dx + c * dy, cyVp + b * dx + d * dy];
+                      };
+                      const quad: Array<[number, number]> = [
+                        pt(lx0, ly0),
+                        pt(lx1, ly0),
+                        pt(lx1, ly1),
+                        pt(lx0, ly1),
+                      ];
+                      // Keep positive signed area in screen coords (x-right, y-down) for clipping.
+                      const det = a * d - b * c;
+                      return det < 0 ? quad.reverse() : quad;
+                    };
+                    const clipHalfPlane = (
+                      poly: Array<[number, number]>,
+                      evalDist: (p: [number, number]) => number
+                    ): Array<[number, number]> => {
+                      if (poly.length === 0) return [];
+                      const out: Array<[number, number]> = [];
+                      for (let i = 0; i < poly.length; i++) {
+                        const cur = poly[i]!;
+                        const nxt = poly[(i + 1) % poly.length]!;
+                        const dc = evalDist(cur);
+                        const dn = evalDist(nxt);
+                        if (dc >= 0) out.push(cur);
+                        if ((dc >= 0 && dn < 0) || (dc < 0 && dn >= 0)) {
+                          const t = dc / (dc - dn);
+                          out.push([cur[0] + t * (nxt[0] - cur[0]), cur[1] + t * (nxt[1] - cur[1])]);
                         }
                       }
-                      visTop = Math.max(visTop, clipTop);
-                      visBottom = Math.min(visBottom, clipBottom);
-                      visLeft = Math.max(visLeft, clipLeft);
-                      visRight = Math.min(visRight, clipRight);
+                      return out;
+                    };
+                    let visiblePoly: Array<[number, number]> =
+                      el.getClientRects().length === 1
+                        ? projectLocalQuad(el, 0, el.offsetWidth, 0, el.offsetHeight, rect)
+                        : [
+                            [rect.left, rect.top],
+                            [rect.right, rect.top],
+                            [rect.right, rect.bottom],
+                            [rect.left, rect.bottom],
+                          ];
+                    // Clip against viewport [0..innerWidth] x [0..innerHeight].
+                    visiblePoly = clipHalfPlane(visiblePoly, ([x]) => x);
+                    visiblePoly = clipHalfPlane(visiblePoly, ([x]) => window.innerWidth - x);
+                    visiblePoly = clipHalfPlane(visiblePoly, ([, y]) => y);
+                    visiblePoly = clipHalfPlane(visiblePoly, ([, y]) => window.innerHeight - y);
+                    // Clip against each scrollable ancestor's exact client-box quad.
+                    for (const anc of scrollableAncestors) {
+                      if (visiblePoly.length < 3) break;
+                      if (anc.clientWidth <= 0 || anc.clientHeight <= 0) {
+                        visiblePoly = [];
+                        break;
+                      }
+                      const ar = anc.getBoundingClientRect();
+                      const ancQuad = projectLocalQuad(
+                        anc,
+                        anc.clientLeft,
+                        anc.clientLeft + anc.clientWidth,
+                        anc.clientTop,
+                        anc.clientTop + anc.clientHeight,
+                        ar
+                      );
+                      for (let i = 0; i < ancQuad.length; i++) {
+                        const [ax, ay] = ancQuad[i]!;
+                        const [bx, by] = ancQuad[(i + 1) % ancQuad.length]!;
+                        const ex = bx - ax;
+                        const ey = by - ay;
+                        visiblePoly = clipHalfPlane(visiblePoly, ([px, py]) => ex * (py - ay) - ey * (px - ax));
+                      }
+                    }
+                    let minVx = Infinity;
+                    let maxVx = -Infinity;
+                    let minVy = Infinity;
+                    let maxVy = -Infinity;
+                    let twiceArea = 0;
+                    for (let i = 0; i < visiblePoly.length; i++) {
+                      const [x1, y1] = visiblePoly[i]!;
+                      const [x2, y2] = visiblePoly[(i + 1) % visiblePoly.length]!;
+                      if (x1 < minVx) minVx = x1;
+                      if (x1 > maxVx) maxVx = x1;
+                      if (y1 < minVy) minVy = y1;
+                      if (y1 > maxVy) maxVy = y1;
+                      twiceArea += x1 * y2 - x2 * y1;
                     }
                     const hasVisibleArea =
-                      !clippedInLocalSpace && visRight - visLeft >= 1 && visBottom - visTop >= 1;
+                      visiblePoly.length >= 3 &&
+                      maxVx - minVx >= 1 &&
+                      maxVy - minVy >= 1 &&
+                      Math.abs(twiceArea) * 0.5 >= 1;
                     if (!hasVisibleArea) {
                       el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
                       return true;

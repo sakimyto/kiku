@@ -574,6 +574,46 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
   </script></body></html>`;
 
+  // Strongly rotated (rotate(45deg)) and skewed (skewY(35deg)) fixed drawers with a 60px bottom
+  // border: the trigger's viewport AABB overlaps the drawer's client-box AABB even though the true
+  // transformed trigger quad lies strictly behind the bottom border (local Y=140..188 vs client 1..120).
+  const makeStrongTransformDrawerHtml = (transformCss: string, title: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 558px; left: 220px; width: 320px; height: 180px; overflow: auto; border: 1px solid #111; border-bottom-width: 60px; background: #fff; transform: ${transformCss}; transform-origin: top left; z-index: 5; }
+    .top-spacer { height: 230px; }
+    .bottom-spacer { height: 400px; }
+    .drawer button { display: block; min-width: 120px; height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .edge-tip { display: none; position: fixed; width: 220px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="strong-drawer" class="drawer">
+    <div class="top-spacer"></div>
+    <button id="strong-tip-btn" type="button" aria-describedby="strong-tip">Strong Hint</button>
+    <div class="bottom-spacer"></div>
+  </div><span id="strong-tip" class="edge-tip" role="tooltip" hidden>Safe tooltip after pre-scroll</span></main><script>
+    const drawer = document.getElementById("strong-drawer");
+    drawer.scrollTop = 90;
+    const db = document.getElementById("strong-tip-btn");
+    const dt = document.getElementById("strong-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.max(8, Math.round(r.left)) + "px";
+      dt.style.top = Math.round(r.bottom + 14) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -590,6 +630,8 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
       if (pathname === "/scaled-fixed-drawer") return new Response(scaledFixedDrawerHtml, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/rotated-bordered-drawer") return new Response(rotatedBorderedDrawerHtml, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/composed-transform-drawer") return new Response(composedTransformDrawerHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/rotated45-drawer") return new Response(makeStrongTransformDrawerHtml("rotate(45deg)", "Rotate 45 Drawer"), { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/skewed-drawer") return new Response(makeStrongTransformDrawerHtml("skewY(35deg)", "SkewY 35 Drawer"), { headers: { "Content-Type": "text/html" } });
       return new Response(tallTooltipHtml, { headers: { "Content-Type": "text/html" } });
     },
   });
@@ -800,6 +842,19 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
         });
         expect(composedDrawer.partial, JSON.stringify({ browserName, reasons: composedDrawer.partialReasons })).toBe(false);
         expect(composedDrawer.violations, JSON.stringify({ browserName, violations: composedDrawer.violations })).toEqual([]);
+
+        // 11 & 12. Strongly rotated (rotate(45deg)) and skewed (skewY(35deg)) bordered drawers:
+        // exact convex polygon clipping distinguishes the hidden trigger quad from its viewport AABB.
+        for (const path of ["rotated45-drawer", "skewed-drawer"]) {
+          const strongDrawer = await engine.verify({
+            url: `${server.url.href}${path}`,
+            browser: browserName,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 12_000,
+          });
+          expect(strongDrawer.partial, JSON.stringify({ browserName, path, reasons: strongDrawer.partialReasons })).toBe(false);
+          expect(strongDrawer.violations, JSON.stringify({ browserName, path, violations: strongDrawer.violations })).toEqual([]);
+        }
       } finally {
         await engine.close();
       }
@@ -807,7 +862,7 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
   } finally {
     await server.stop(true);
   }
-}, 60_000);
+}, 75_000);
 
 test("verify and compile --compare-css reject unknown browser names", () => {
   const cli = join(import.meta.dir, "../src/cli.ts");
