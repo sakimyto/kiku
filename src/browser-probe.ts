@@ -592,8 +592,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const isAbsCB = ast.position !== "static" || isFixedCB;
       if ((!inFixed && (!inAbs || isAbsCB)) || (inFixed && isFixedCB)) {
         if (clipsEligible(ast)) {
-          const ancClipX = ast.overflowX === "auto" || ast.overflowX === "scroll";
-          const ancClipY = ast.overflowY === "auto" || ast.overflowY === "scroll";
+          const ancLineClamp = Boolean(ast.webkitLineClamp && ast.webkitLineClamp !== "none");
+          const inheritContainerClip = !clipsEligible(st);
+          const ancClipX = ast.overflowX === "auto" || ast.overflowX === "scroll" || (inheritContainerClip && ast.overflowX !== "visible");
+          const ancClipY = ast.overflowY === "auto" || ast.overflowY === "scroll" || ancLineClamp || (inheritContainerClip && ast.overflowY !== "visible");
           if (ancClipX || ancClipY) {
             applyClip(anc.getBoundingClientRect(), ancClipX, ancClipY);
           }
@@ -5101,6 +5103,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const pst = getComputedStyle(parent);
       parentSig = "p:" + [pst.outlineStyle, pst.outlineWidth, pst.outlineColor, pst.boxShadow, pst.borderColor].join(",");
     }
+    const pseudoParts = [];
+    // Pseudo-element focus indicator (e.g. stretched card link \`a:focus-visible::after { outline: 2px solid ... }\`)
+    for (const pseudo of ["::before", "::after"]) {
+      const pst = getComputedStyle(el, pseudo);
+      if (pst.content && pst.content !== "none" && pst.content !== "normal") {
+        pseudoParts.push(
+          pseudo + ":" + [pst.outlineStyle, pst.outlineWidth, pst.outlineColor, pst.boxShadow, pst.borderColor].join(",")
+        );
+      }
+    }
+    const pseudoSig = pseudoParts.join("|");
     const childSig = childParts.join("|");
     const nonRingSig = [
       st.borderColor,
@@ -5110,6 +5123,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       st.strokeWidth,
       childSig,
       parentSig,
+      pseudoSig,
     ].join("|");
     const sig = [
       st.outlineStyle,

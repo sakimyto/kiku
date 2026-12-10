@@ -924,7 +924,7 @@ export class KikuOracleEngine {
     let probeStart = performance.now();
     let httpStatus: number | undefined;
     let finalUrl: string | undefined;
-    const contextOptions = { storageState: options.storageStatePath };
+    const contextOptions = { storageState: options.storageStatePath, bypassCSP: true };
     const context = await browser.newContext(contextOptions);
 
     const rawViolations: OracleViolation[] = [];

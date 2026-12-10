@@ -319,6 +319,7 @@ function resolvePropertyGroup(base: string, contract?: CompiledContract): string
   ) {
     return "font-size";
   }
+  if (/^text-shadow-/.test(base)) return "text-shadow";
   if (/^text-/.test(base)) return "color";
   const roundedDir = base.match(/^rounded-(tl|tr|bl|br|ss|se|es|ee|t|b|l|r|s|e)(?:-|$)/);
   if (roundedDir) return `border-radius-${roundedDir[1]}`;
