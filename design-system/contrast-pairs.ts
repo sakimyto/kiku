@@ -248,6 +248,8 @@ const m3ExpressiveChecks: Rule[] = [
   ["surface-tonal", "tertiary container text", "inks.on-tertiary-container", "surfaces.tertiary-container", 7],
   ["surface-tonal", "accent container text", "inks.on-accent-container", "surfaces.accent-container", 7],
   ["surface-tonal", "secondary container text", "inks.on-secondary-container", "surfaces.secondary-container", 7],
+  ["surface-tonal", "accent fill on container-highest", "surfaces.accent", "surfaces.container-highest", 3],
+  ["surface-tonal", "control border on container-highest", "borders.control", "surfaces.container-highest", 3],
   ...tones.map((tone): Rule => ["surface-tonal", `${tone} container text`, `inks.on-${tone}-container`, `surfaces.${tone}-container`, 7]),
 ];
 const rules: Rule[] = [

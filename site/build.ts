@@ -201,7 +201,7 @@ function discovery(write: (file: string, data: string) => void, evidence: Eviden
     Object.entries({ "case-sakimyto-com": caseData, benchmarks, invariants: evidence.invariants }).map(([name, data]) =>
       `# ${name} data\n\nSource: ${ORIGIN}/data/${name}.json\n\n${json(data)}`)
   ).join("\n---\n\n"));
-  write("_headers", `/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/badge/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n/fonts/*\n  Cache-Control: public, max-age=31536000, immutable\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
+  write("_headers", `/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/badge/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n/fonts/*\n  Cache-Control: public, max-age=86400\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
   write("_redirects", previousDownloadDirs.flatMap((dir) => [
     `/${dir} /${downloadDir}/patterns.html 301`,
     `/${dir}/* /${downloadDir}/:splat 301`,

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Browser, BrowserContextOptions, Locator, Page } from "playwright-core";
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { catalog } from "../design-system/patterns.ts";
+import { contrastRatio, parseCssColor } from "../src/color.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { runStaticCheck } from "../src/static-check.ts";
@@ -1210,6 +1211,75 @@ describe("Kiku Reference compiled starter", () => {
       const clip = await page.evaluate(() => navigator.clipboard.readText());
       expect(clip).toContain("npx -y -p @sakimyto/kiku -p playwright-core kiku verify");
     }));
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`rendered audited borders meet >= 3:1 contrast in ${theme} theme`, async () => {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+      try {
+        const page = await context.newPage();
+        page.setDefaultTimeout(2500);
+        await page.goto(url(`?theme=${theme}`));
+
+        const assertBorderContrast = async (selector: string, edge: "top" | "left" = "top", innerSelector?: string) => {
+          const measured = await page.evaluate(({ selector, edge, innerSelector }) => {
+            const el = document.querySelector<HTMLElement>(selector);
+            if (!el) throw new Error(`Missing element: ${selector}`);
+            const style = getComputedStyle(el);
+            const borderWidth = parseFloat(edge === "top" ? style.borderTopWidth : style.borderLeftWidth);
+            const borderColor = edge === "top" ? style.borderTopColor : style.borderLeftColor;
+            const findOpaqueBg = (start: Element | null): string => {
+              for (let cur: Element | null = start; cur; cur = cur.parentElement) {
+                const bg = getComputedStyle(cur).backgroundColor;
+                if (!bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)") continue;
+                const rgbaMatch = bg.match(/rgba\([^)]+,\s*([0-9.]+)\)/);
+                if (rgbaMatch && parseFloat(rgbaMatch[1]!) < 0.99) continue;
+                return bg;
+              }
+              return getComputedStyle(document.body).backgroundColor;
+            };
+            const innerTarget = innerSelector ? el.querySelector(innerSelector) : el;
+            return {
+              borderWidth,
+              borderColor,
+              innerBg: findOpaqueBg(innerTarget),
+              outerBg: findOpaqueBg(el.parentElement),
+            };
+          }, { selector, edge, innerSelector });
+          expect(measured.borderWidth, `${theme} ${selector} borderWidth`).toBeGreaterThanOrEqual(1);
+          const borderRgba = parseCssColor(measured.borderColor).rgba;
+          const innerRatio = contrastRatio(borderRgba, parseCssColor(measured.innerBg).rgba);
+          const outerRatio = contrastRatio(borderRgba, parseCssColor(measured.outerBg).rgba);
+          expect(innerRatio, `${theme} ${selector} inner border contrast`).toBeGreaterThanOrEqual(3);
+          expect(outerRatio, `${theme} ${selector} outer border contrast`).toBeGreaterThanOrEqual(3);
+        };
+
+        await assertBorderContrast("#example-carousel .k-carousel", "top", ".k-slide");
+        await assertBorderContrast("#example-resizable-split-pane .k-split-panel");
+        await assertBorderContrast("#example-sticky-action-bar .k-settings-scroll");
+        await assertBorderContrast("#example-sticky-action-bar .k-sticky-actions");
+        await assertBorderContrast("#example-diff-view .k-diff");
+        await assertBorderContrast("#example-kbd-shortcut .k-chord > kbd");
+        await assertBorderContrast("#example-timeline .k-timeline", "left");
+
+        await page.locator("#example-split-button [popovertarget]").click();
+        await page.locator("#example-split-button .k-popover:popover-open").waitFor();
+        await assertBorderContrast("#example-split-button .k-popover");
+        await page.keyboard.press("Escape");
+
+        await page.locator('#example-action-menu button[aria-haspopup="menu"]').click();
+        await page.locator("#example-action-menu .k-menu").waitFor({ state: "visible" });
+        await assertBorderContrast("#example-action-menu .k-menu");
+        await page.keyboard.press("Escape");
+
+        await page.locator('#example-dialog-enhancement button[command="show-modal"]').click();
+        await page.locator("#example-dialog-enhancement .k-dialog[open]").waitFor({ state: "visible" });
+        await assertBorderContrast("#example-dialog-enhancement .k-dialog");
+        await page.keyboard.press("Escape");
+      } finally {
+        await context.close();
+      }
+    });
+  }
 
   for (const theme of ["light", "dark"] as const) {
     for (const viewport of ["375x812", "1280x800"] as const) {

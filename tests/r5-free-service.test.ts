@@ -634,6 +634,18 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
           expect(contrastRatio(foreground, background)).toBeGreaterThanOrEqual(4.5);
           expect(activeColors.textDecorationLine).toBe("none");
           if (desktop && theme === "light") {
+            const activeSeg = page.locator('#lab-categories button[aria-pressed="true"]');
+            const restSeg = await activeSeg.evaluate((node) => {
+              const s = getComputedStyle(node);
+              return { color: s.color, backgroundColor: s.backgroundColor, borderTopColor: s.borderTopColor };
+            });
+            await activeSeg.hover();
+            const hoveredSeg = await activeSeg.evaluate((node) => {
+              const s = getComputedStyle(node);
+              return { color: s.color, backgroundColor: s.backgroundColor, borderTopColor: s.borderTopColor };
+            });
+            expect(hoveredSeg).toEqual(restSeg);
+
             await page.emulateMedia({ forcedColors: "active" });
             expect(await page.locator('#exhibits [aria-pressed="true"]').evaluate(node => getComputedStyle(node).textDecorationLine)).toContain("underline");
             await page.emulateMedia({ forcedColors: "none" });
@@ -683,6 +695,43 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
 
           await open("/docs/");
           await noOverflow(`${prefix}/docs/`);
+          if (theme === "light") {
+            await page.emulateMedia({ forcedColors: "active" });
+            const forcedNav = await page.evaluate((isDesktop) => {
+              const current = document.querySelector<HTMLElement>('.site-header nav a[aria-current="page"]');
+              const inactive = document.querySelector<HTMLElement>('.site-header nav a:not([aria-current="page"])');
+              if (!current || !inactive) throw new Error("Missing main nav links on /docs/");
+              if (isDesktop) {
+                const curPill = getComputedStyle(current.querySelector(".rail-pill")!);
+                const inactPill = getComputedStyle(inactive.querySelector(".rail-pill")!);
+                const curLabel = getComputedStyle(current.querySelector(".rail-label")!);
+                const inactLabel = getComputedStyle(inactive.querySelector(".rail-label")!);
+                return {
+                  currentBorder: parseFloat(curPill.borderTopWidth),
+                  inactiveBorder: parseFloat(inactPill.borderTopWidth),
+                  currentDecoration: curLabel.textDecorationLine,
+                  inactiveDecoration: inactLabel.textDecorationLine,
+                };
+              }
+              const curStyle = getComputedStyle(current);
+              const inactStyle = getComputedStyle(inactive);
+              return {
+                currentBorder: parseFloat(curStyle.borderTopWidth),
+                inactiveBorder: parseFloat(inactStyle.borderTopWidth),
+                currentDecoration: curStyle.textDecorationLine,
+                inactiveDecoration: inactStyle.textDecorationLine,
+              };
+            }, desktop);
+            expect(forcedNav.currentBorder, `${prefix}/docs/ forced-colors active border`).toBeGreaterThanOrEqual(2);
+            expect(forcedNav.inactiveBorder, `${prefix}/docs/ forced-colors inactive border`).toBe(0);
+            expect(forcedNav.currentDecoration, `${prefix}/docs/ forced-colors active underline`).toContain("underline");
+            expect(forcedNav.inactiveDecoration, `${prefix}/docs/ forced-colors inactive underline`).toBe("none");
+
+            await page.locator('.site-header nav a[aria-current="page"]').focus();
+            const focusedOutline = await page.locator('.site-header nav a[aria-current="page"]').evaluate((node) => getComputedStyle(node).outlineStyle);
+            expect(focusedOutline).not.toBe("none");
+            await page.emulateMedia({ forcedColors: "none" });
+          }
           if (desktop) {
             const columns = await Promise.all([".docs-side", ".docs-article", ".docs-toc"]
               .map(selector => page.locator(selector).boundingBox()));
