@@ -5580,12 +5580,29 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const bR = parseFloat(acs.borderRightWidth) || 0;
         const bT = parseFloat(acs.borderTopWidth) || 0;
         const bB = parseFloat(acs.borderBottomWidth) || 0;
-        const cmX = acs.overflowX === "clip" ? Math.max(0, parseFloat(acs.overflowClipMargin) || 0) : 0;
-        const cmY = acs.overflowY === "clip" ? Math.max(0, parseFloat(acs.overflowClipMargin) || 0) : 0;
-        const padL = bL - cmX;
-        const padR = ancW - bR + cmX;
-        const padT = bT - cmY;
-        const padB = ancH - bB + cmY;
+        const pL = parseFloat(acs.paddingLeft) || 0;
+        const pR = parseFloat(acs.paddingRight) || 0;
+        const pT = parseFloat(acs.paddingTop) || 0;
+        const pB = parseFloat(acs.paddingBottom) || 0;
+        const rawOcm = typeof acs.overflowClipMargin === "string" ? acs.overflowClipMargin.trim() : "";
+        let ocmBox = "padding-box";
+        let ocmLen = 0;
+        if (rawOcm) {
+          for (const tok of rawOcm.split(/\\s+/)) {
+            if (tok === "content-box" || tok === "padding-box" || tok === "border-box") ocmBox = tok;
+            else {
+              const n = parseFloat(tok);
+              if (Number.isFinite(n) && n > 0) ocmLen = n;
+            }
+          }
+        }
+        const canOcm = (ov) => ov === "clip" || (ov === "visible" && hasPaintContain(acs));
+        const useOcmX = canOcm(acs.overflowX);
+        const useOcmY = canOcm(acs.overflowY);
+        const padL = useOcmX ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bL + pL : bL) - ocmLen : bL;
+        const padR = ancW - (useOcmX ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bR + pR : bR) - ocmLen : bR);
+        const padT = useOcmY ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bT + pT : bT) - ocmLen : bT;
+        const padB = ancH - (useOcmY ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bB + pB : bB) - ocmLen : bB);
         const aMat = getElementLinearMatrix(cur, acs, null);
         const det = aMat[0] * aMat[3] - aMat[1] * aMat[2];
         if ((clipX && padR <= padL) || (clipY && padB <= padT) || Math.abs(det) <= 1e-6) {
@@ -5609,18 +5626,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const rounded = !hasZeroBorderRadius(acs);
         if (!ortho) hasObliqueClip = true;
         if (rounded) hasRoundedClip = true;
+        const repOvX = !clipX ? "visible" : (useOcmX ? "clip" : "hidden");
+        const repOvY = !clipY ? "visible" : (useOcmY ? "clip" : "hidden");
         clippers.push({
           quad,
           ortho,
           rounded,
           clipX,
           clipY,
+          overflowX: repOvX,
+          overflowY: repOvY,
+          overflowClipMargin: (useOcmX || useOcmY) ? rawOcm : "",
           ancW,
           ancH,
           bL,
           bR,
           bT,
           bB,
+          pL,
+          pR,
+          pT,
+          pB,
           radii: [
             acs.borderTopLeftRadius || "0px",
             acs.borderTopRightRadius || "0px",
@@ -5854,15 +5880,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const probeBounds = [[-16, -16], [176, -16], [176, 176], [-16, 176]];
     const clips = [];
     if (clip && clip.clippers.length) {
-      for (const cl of clip.clippers.slice(0, 6)) {
+      let polyAcc = probeBounds;
+      let hasPoly = false;
+      for (const cl of clip.clippers) {
         if (!cl.rounded) {
           const shifted = cl.quad.map(([x, y]) => [x - camX, y - camY]);
-          const clippedPoly = clipPolyByConvexQuad(shifted, probeBounds);
-          if (polyArea(clippedPoly) <= 1e-4) return null;
-          clips.push({
-            kind: "poly",
-            points: clippedPoly.map(([x, y]) => [Math.round(x * 100) / 100, Math.round(y * 100) / 100]),
-          });
+          polyAcc = clipPolyByConvexQuad(polyAcc, shifted);
+          hasPoly = true;
+          if (polyArea(polyAcc) <= 1e-4) return null;
         } else {
           clips.push({
             kind: "rounded",
@@ -5872,14 +5897,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             bR: Math.round(cl.bR * 100) / 100,
             bB: Math.round(cl.bB * 100) / 100,
             bL: Math.round(cl.bL * 100) / 100,
-            clipX: cl.clipX,
-            clipY: cl.clipY,
+            pT: Math.round(cl.pT * 100) / 100,
+            pR: Math.round(cl.pR * 100) / 100,
+            pB: Math.round(cl.pB * 100) / 100,
+            pL: Math.round(cl.pL * 100) / 100,
+            overflowX: cl.overflowX,
+            overflowY: cl.overflowY,
+            overflowClipMargin: cl.overflowClipMargin,
             radii: cl.radii,
             mat: snapMat(cl.mat),
             tx: Math.round((cl.tx - camX) * 100) / 100,
             ty: Math.round((cl.ty - camY) * 100) / 100,
           });
         }
+      }
+      if (hasPoly) {
+        clips.unshift({
+          kind: "poly",
+          points: polyAcc.map(([x, y]) => [Math.round(x * 100) / 100, Math.round(y * 100) / 100]),
+        });
       }
     }
     return {
@@ -6010,7 +6046,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         );
         const c5 = clipByAncestors(s5Quad);
         if (polyArea(c5) <= 1e-4) continue;
-        if (zeroRadius && maxDistOutsideConvexQuad(c5, boxQuad) <= 1e-4) continue;
+        if (zeroRadius && isOrthogonalMat && !ancClip.hasObliqueClip && maxDistOutsideConvexQuad(c5, boxQuad) <= 1e-4) continue;
         if (!ancClip.hasRoundedClip) {
           const s0Quad = transformLocalRectQuad(
             mat, ox - spread, borderW + ox + spread, oy - spread, borderH + oy + spread, tx, ty,
@@ -6021,7 +6057,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           } else {
             const outDist0 = maxDistOutsideConvexQuad(c0, boxQuad);
             if (outDist0 <= 1e-4) {
-              if (blur === 0 && zeroRadius) continue;
+              if (blur === 0 && zeroRadius && isOrthogonalMat && !ancClip.hasObliqueClip) continue;
             } else if (isOrthogonalMat && !ancClip.hasObliqueClip && outDist0 >= 1.0) {
               const [c0x0, c0x1, c0y0, c0y1] = polyBbox(c0);
               if (c0x1 - c0x0 >= Math.max(1.0, blur) && c0y1 - c0y0 >= Math.max(1.0, blur)) return true;

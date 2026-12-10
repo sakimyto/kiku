@@ -764,8 +764,13 @@ type BorderlineShadowClip =
       bR: number;
       bB: number;
       bL: number;
-      clipX: boolean;
-      clipY: boolean;
+      pT: number;
+      pR: number;
+      pB: number;
+      pL: number;
+      overflowX: string;
+      overflowY: string;
+      overflowClipMargin: string;
       radii: [string, string, string, string];
       mat: [number, number, number, number];
       tx: number;
@@ -999,15 +1004,18 @@ export class KikuOracleEngine {
               outer.style.borderRightWidth = `${cl.bR}px`;
               outer.style.borderBottomWidth = `${cl.bB}px`;
               outer.style.borderLeftWidth = `${cl.bL}px`;
+              outer.style.paddingTop = `${cl.pT}px`;
+              outer.style.paddingRight = `${cl.pR}px`;
+              outer.style.paddingBottom = `${cl.pB}px`;
+              outer.style.paddingLeft = `${cl.pL}px`;
               outer.style.borderTopLeftRadius = cl.radii[0];
               outer.style.borderTopRightRadius = cl.radii[1];
               outer.style.borderBottomRightRadius = cl.radii[2];
               outer.style.borderBottomLeftRadius = cl.radii[3];
-              if (cl.clipX && cl.clipY) {
-                outer.style.overflow = "hidden";
-              } else {
-                outer.style.overflowX = cl.clipX ? "clip" : "visible";
-                outer.style.overflowY = cl.clipY ? "clip" : "visible";
+              outer.style.overflowX = cl.overflowX;
+              outer.style.overflowY = cl.overflowY;
+              if (cl.overflowClipMargin) {
+                (outer.style as CSSStyleDeclaration & { overflowClipMargin?: string }).overflowClipMargin = cl.overflowClipMargin;
               }
               outer.style.transformOrigin = "0 0";
               const [ca, cb, cc, cd] = cl.mat;
