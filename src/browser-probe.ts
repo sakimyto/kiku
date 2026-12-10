@@ -5739,6 +5739,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return {
       w,
       h,
+      vpLeft: left,
+      vpTop: top,
       clippers,
       hasFiniteClip: clippers.length > 0,
       hasObliqueClip,
@@ -5916,6 +5918,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     const clip = getAncestorShadowClip(el, cs, pseudo);
     if (clip && clip.emptyClip) return null;
+    const dpr = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    const vpLeft = clip ? clip.vpLeft : el.getBoundingClientRect().left;
+    const vpTop = clip ? clip.vpTop : el.getBoundingClientRect().top;
+    // Keep live-to-probe viewport shift an exact integer multiple of device pixels so sub-pixel raster phase matches.
+    camX = Math.round((vpLeft + camX) * dpr) / dpr - vpLeft;
+    camY = Math.round((vpTop + camY) * dpr) / dpr - vpTop;
     const elRelTx = clip ? clip.w * 0.5 - (bMinX + bMaxX) * 0.5 : -bMinX;
     const elRelTy = clip ? clip.h * 0.5 - (bMinY + bMaxY) * 0.5 : -bMinY;
     const probeBounds = [[-16, -16], [176, -16], [176, 176], [-16, 176]];
@@ -5967,7 +5975,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     return {
       id,
-      dpr: Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1,
+      dpr,
       width: borderW,
       height: borderH,
       elLeft: elRelTx - camX,

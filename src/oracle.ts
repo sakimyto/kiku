@@ -1003,8 +1003,8 @@ export class KikuOracleEngine {
             }
             const dx = targetTx - curTx;
             const dy = targetTy - curTy;
-            let relTx = ia * dx + ic * dy;
-            let relTy = ib * dx + id * dy;
+            let relTx = Math.round((ia * dx + ic * dy) * 1000) / 1000;
+            let relTy = Math.round((ib * dx + id * dy) * 1000) / 1000;
             if (Math.abs(relTx) < 1e-3) relTx = 0;
             if (Math.abs(relTy) < 1e-3) relTy = 0;
             return { mat: [ra, rb, rc, rd], tx: relTx, ty: relTy };
