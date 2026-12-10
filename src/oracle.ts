@@ -3363,45 +3363,72 @@ export class KikuOracleEngine {
             try {
               for (const tt of testableTooltips) {
                 if (remaining() <= 220 || !(await onWidgetDocument())) break;
-                // Scroll non-fixed triggers into view before focus/hover so tall pages left scrolled down
-                // by Phase 2b do not open tooltips off-screen if hover() hits its short timeout (or when
-                // JS tooltip handlers read getBoundingClientRect() during focus).
+                // Scroll non-fixed triggers (or triggers inside a scrollable container, including a
+                // self-scrollable position:fixed drawer) into view ONLY when the trigger itself is
+                // outside the viewport or clipped by a scrollable ancestor. Keeping zero extra margin
+                // preserves genuine viewport-edge clipping at y=0 / near viewport bottom, while fixing
+                // tall-page off-screen focus/hover races and JS focus-time getBoundingClientRect().
                 const scrolledBeforeFocus = await page
                   .evaluate((sel) => {
                     const el = window.__kikuProbe.queryComposed(sel);
                     if (!(el instanceof HTMLElement)) return false;
                     let fixed = false;
-                    let hasScrollableBeforeFixed = false;
+                    const scrollableAncestors: HTMLElement[] = [];
                     for (let cur: Element | null = el; cur; ) {
                       const cs = getComputedStyle(cur);
+                      if (
+                        cur !== el &&
+                        cur instanceof HTMLElement &&
+                        ((/(auto|scroll)/.test(cs.overflowY) && cur.scrollHeight > cur.clientHeight + 1) ||
+                          (/(auto|scroll)/.test(cs.overflowX) && cur.scrollWidth > cur.clientWidth + 1))
+                      ) {
+                        scrollableAncestors.push(cur);
+                      }
                       if (cs.position === "fixed") {
                         fixed = true;
                         break;
                       }
-                      if (
-                        cur !== el &&
-                        ((/(auto|scroll)/.test(cs.overflowY) && cur.scrollHeight > cur.clientHeight + 1) ||
-                          (/(auto|scroll)/.test(cs.overflowX) && cur.scrollWidth > cur.clientWidth + 1))
-                      ) {
-                        hasScrollableBeforeFixed = true;
-                      }
-                      const parent: Element | null = cur.parentElement;
-                      if (parent) {
-                        cur = parent;
+                      const slot: HTMLSlotElement | null = (cur as HTMLElement).assignedSlot;
+                      if (slot) {
+                        cur = slot;
                       } else {
-                        const root = cur.getRootNode();
-                        cur = root instanceof ShadowRoot ? root.host : null;
+                        const parent: Element | null = cur.parentElement;
+                        if (parent) {
+                          cur = parent;
+                        } else {
+                          const root = cur.getRootNode();
+                          cur = root instanceof ShadowRoot ? root.host : null;
+                        }
                       }
                     }
-                    if (fixed && !hasScrollableBeforeFixed) return false;
+                    if (fixed && scrollableAncestors.length === 0) return false;
                     const rect = el.getBoundingClientRect();
-                    const margin = Math.min(80, Math.floor(window.innerHeight * 0.25));
-                    const inView =
-                      rect.top >= margin &&
-                      rect.bottom <= window.innerHeight - margin &&
+                    const inViewport =
+                      rect.top >= 0 &&
+                      rect.bottom <= window.innerHeight &&
                       rect.left >= 0 &&
                       rect.right <= window.innerWidth;
-                    if (!inView) {
+                    let inScrollableAncestors = true;
+                    for (const anc of scrollableAncestors) {
+                      const ar = anc.getBoundingClientRect();
+                      if (
+                        rect.top < ar.top ||
+                        rect.bottom > ar.bottom ||
+                        rect.left < ar.left ||
+                        rect.right > ar.right
+                      ) {
+                        inScrollableAncestors = false;
+                        break;
+                      }
+                    }
+                    if (!inViewport || !inScrollableAncestors) {
+                      const saved = ((window as unknown as Record<string, unknown>).__kikuTipSavedAncestors ??=
+                        []) as Array<{ el: HTMLElement; left: number; top: number }>;
+                      for (const anc of scrollableAncestors) {
+                        if (!saved.some((entry) => entry.el === anc)) {
+                          saved.push({ el: anc, left: anc.scrollLeft, top: anc.scrollTop });
+                        }
+                      }
                       el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
                       return true;
                     }
@@ -3409,9 +3436,27 @@ export class KikuOracleEngine {
                   }, tt.triggerSelector)
                   .catch(() => false);
                 if (scrolledBeforeFocus) {
+                  const rafCapMs = Math.min(100, Math.max(16, Math.floor(remaining())));
                   await page
-                    .evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => r())))
+                    .evaluate(
+                      (capMs) =>
+                        new Promise<void>((resolve) => {
+                          let settled = false;
+                          const done = () => {
+                            if (settled) return;
+                            settled = true;
+                            resolve();
+                          };
+                          const timer = setTimeout(done, capMs);
+                          requestAnimationFrame(() => {
+                            clearTimeout(timer);
+                            done();
+                          });
+                        }),
+                      rafCapMs
+                    )
                     .catch(() => {});
+                  if (remaining() <= 100 || !(await onWidgetDocument())) break;
                 }
                 await page
                   .evaluate((sel) => {
@@ -3492,6 +3537,16 @@ export class KikuOracleEngine {
                   window.__kikuProbe.clearTooltipProbeState();
                   window.__kikuProbe.setHoverProbeInstant(false);
                   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+                  const savedAncestors = (window as unknown as Record<string, unknown>)
+                    .__kikuTipSavedAncestors as Array<{ el: HTMLElement; left: number; top: number }> | undefined;
+                  if (Array.isArray(savedAncestors)) {
+                    for (const entry of savedAncestors) {
+                      if (entry.el.isConnected && (entry.el.scrollLeft !== entry.left || entry.el.scrollTop !== entry.top)) {
+                        entry.el.scrollTo({ left: entry.left, top: entry.top, behavior: "instant" });
+                      }
+                    }
+                    delete (window as unknown as Record<string, unknown>).__kikuTipSavedAncestors;
+                  }
                   if (window.scrollX !== x || window.scrollY !== y) {
                     window.scrollTo({ left: x, top: y, behavior: "instant" });
                   }

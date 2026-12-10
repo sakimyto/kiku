@@ -312,6 +312,59 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     <details id="bottom-details"><summary>Toggle bottom</summary><p>Bottom content</p></details>
   </main></body></html>`;
 
+  const realBottomEdgeClipHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Bottom Edge Clip</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 0 24px; height: 900px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .spacer { height: 740px; }
+    button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip-wrap { position: relative; display: inline-block; }
+    .edge-tip { display: none; position: absolute; top: calc(100% + 6px); left: 0; width: 220px; height: 34px; padding: 6px 10px; background: #111; color: #fff; pointer-events: none; z-index: 20; }
+    .tip-wrap:hover .edge-tip, .tip-wrap:focus-within .edge-tip { display: block; }
+  </style></head><body><main><div class="spacer"></div><div class="tip-wrap" data-tooltip>
+    <button id="bottom-edge-btn" type="button" aria-describedby="bottom-edge-tip">Edge Hint</button>
+    <span id="bottom-edge-tip" class="edge-tip" role="tooltip">Overflows bottom edge by ~28px</span>
+  </div></main></body></html>`;
+
+  const fixedScrollableDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixed Scrollable Drawer</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .drawer { position: fixed; top: 120px; left: 24px; width: 320px; height: 180px; overflow: auto; padding: 12px; border: 1px solid #111; background: #fff; }
+    button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip-wrap { position: relative; display: inline-block; }
+    .drawer-tip { display: none; position: fixed; width: 220px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    .drawer-spacer { height: 1400px; }
+    details { padding: 8px; background: #f4f4f5; color: #111; border: 1px solid #111; }
+    summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; }
+    summary:focus, summary:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div id="drawer" class="drawer">
+    <div class="tip-wrap">
+      <button id="drawer-tip-btn" type="button" aria-describedby="drawer-tip">Drawer Hint</button>
+      <span id="drawer-tip" class="drawer-tip" role="tooltip" hidden>Safe fixed-drawer tooltip</span>
+    </div>
+    <div class="drawer-spacer"></div>
+    <details id="drawer-details"><summary>Bottom drawer toggle</summary><p>Drawer content</p></details>
+  </div></main><script>
+    const db = document.getElementById("drawer-tip-btn");
+    const dt = document.getElementById("drawer-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.round(r.left) + "px";
+      dt.style.top = Math.round(r.bottom + 6) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -320,6 +373,8 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
       if (pathname === "/tall-css") return new Response(tallCssOnlyTooltipHtml, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/real-top-clip") return new Response(realTopClipHtml, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/real-fixed-clip") return new Response(realFixedBottomClipHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/real-bottom-edge-clip") return new Response(realBottomEdgeClipHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/fixed-scrollable-drawer") return new Response(fixedScrollableDrawerHtml, { headers: { "Content-Type": "text/html" } });
       return new Response(tallTooltipHtml, { headers: { "Content-Type": "text/html" } });
     },
   });
@@ -398,6 +453,27 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
           timeoutBudgetMs: 10_000,
         });
         expect(fixedClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
+
+        // 4. Visible bottom-edge trigger (y=740..788 at scrollY=0) must NOT be pre-scrolled away,
+        // so genuine downward viewport clipping (~28px) is still caught.
+        const bottomEdgeClip = await engine.verify({
+          url: `${server.url.href}real-bottom-edge-clip`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10_000,
+        });
+        expect(bottomEdgeClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
+
+        // 5. Self-scrollable position:fixed drawer: Phase 2b scrolls the drawer to ~1316px,
+        // then Phase 2d scrolls the fixed drawer back to its top tooltip trigger cleanly with 0 false positives.
+        const fixedDrawer = await engine.verify({
+          url: `${server.url.href}fixed-scrollable-drawer`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(fixedDrawer.partial, JSON.stringify({ browserName, reasons: fixedDrawer.partialReasons })).toBe(false);
+        expect(fixedDrawer.violations, JSON.stringify({ browserName, violations: fixedDrawer.violations })).toEqual([]);
       } finally {
         await engine.close();
       }
