@@ -788,6 +788,36 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(hiddenToVis.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
         expect(hiddenToVis[0]?.measured.durationMs).toBe(180);
       }
+
+      // Exact 1/64px LayoutUnit boundary: 28.484375px (WebKit) / 27.484375px (Chromium) still paints inside the 45deg clip.
+      const subpixelVisibleTop = browser === "webkit" ? "28.484375px" : "27.484375px";
+      const subpixelBoundary = await verify(html(`
+        <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+        <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+          <button id="inside">Continue</button>
+          <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+            <div id="mover" style="position:absolute;left:0;top:${subpixelVisibleTop};width:32px;height:32px;box-shadow:0 36px 0 0 red"></div>
+          </div>
+        </div>`,
+        "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+        const trigger = document.querySelector('#trigger');
+        const panel = document.querySelector('#panel');
+        const mover = document.querySelector('#mover');
+        mover.classList.add('init-anim');
+        trigger.onclick = () => {
+          trigger.setAttribute('aria-expanded', 'true');
+          mover.classList.remove('init-anim');
+          panel.firstElementChild.focus();
+        };
+        function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+        addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && panel.isConnected) {
+            mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());
+          }
+        });
+      `));
+      expect(subpixelBoundary.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
+      expect(subpixelBoundary.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
     }, 20_000);
 
     test("does not report reduced motion for a negative-endDelay animation whose visible active slice is stationary", async () => {

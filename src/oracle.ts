@@ -1003,11 +1003,24 @@ export class KikuOracleEngine {
             }
             const dx = targetTx - curTx;
             const dy = targetTy - curTy;
-            let relTx = Math.round((ia * dx + ic * dy) * 1000) / 1000;
-            let relTy = Math.round((ib * dx + id * dy) * 1000) / 1000;
-            if (Math.abs(relTx) < 1e-3) relTx = 0;
-            if (Math.abs(relTy) < 1e-3) relTy = 0;
+            let relTx = ia * dx + ic * dy;
+            let relTy = ib * dx + id * dy;
+            if (Math.abs(relTx) < 1e-4) relTx = 0;
+            if (Math.abs(relTy) < 1e-4) relTy = 0;
             return { mat: [ra, rb, rc, rd], tx: relTx, ty: relTy };
+          };
+          const placeBox = (node: HTMLElement, offX: number, offY: number, mat: [number, number, number, number]) => {
+            node.style.transformOrigin = "0 0";
+            const lin = formatLinear(mat[0], mat[1], mat[2], mat[3]);
+            if (lin === "none") {
+              node.style.left = `${Math.round(offX * 64) / 64}px`;
+              node.style.top = `${Math.round(offY * 64) / 64}px`;
+              node.style.transform = "none";
+            } else {
+              node.style.left = "0px";
+              node.style.top = "0px";
+              node.style.transform = `translate(${offX}px, ${offY}px) ${lin}`;
+            }
           };
           const root = document.getElementById("root");
           if (!root) return;
@@ -1033,8 +1046,6 @@ export class KikuOracleEngine {
               const rel = toLocalFrame(curMat, curTx, curTy, cl.mat, cl.tx, cl.ty);
               const outer = document.createElement("div");
               outer.style.position = "absolute";
-              outer.style.left = `${rel.tx - parentBL}px`;
-              outer.style.top = `${rel.ty - parentBT}px`;
               outer.style.boxSizing = "border-box";
               outer.style.width = `${cl.width}px`;
               outer.style.height = `${cl.height}px`;
@@ -1058,8 +1069,7 @@ export class KikuOracleEngine {
                 (outer.style as CSSStyleDeclaration & { overflowClipMargin?: string }).overflowClipMargin = cl.overflowClipMargin;
               }
               if (cl.composited) outer.style.willChange = "opacity";
-              outer.style.transformOrigin = "0 0";
-              outer.style.transform = formatLinear(rel.mat[0], rel.mat[1], rel.mat[2], rel.mat[3]);
+              placeBox(outer, rel.tx - parentBL, rel.ty - parentBT, rel.mat);
               host.appendChild(outer);
               host = outer;
               curMat = cl.mat;
@@ -1072,8 +1082,6 @@ export class KikuOracleEngine {
           const elRel = toLocalFrame(curMat, curTx, curTy, s.matrix, s.elLeft, s.elTop);
           const el = document.createElement("div");
           el.style.position = "absolute";
-          el.style.left = `${elRel.tx - parentBL}px`;
-          el.style.top = `${elRel.ty - parentBT}px`;
           el.style.boxSizing = "border-box";
           el.style.borderStyle = "solid";
           el.style.borderColor = "transparent";
@@ -1090,8 +1098,7 @@ export class KikuOracleEngine {
           el.style.boxShadow = s.boxShadow;
           el.style.opacity = String(s.opacity);
           if (s.composited) el.style.willChange = "opacity";
-          el.style.transformOrigin = "0 0";
-          el.style.transform = formatLinear(elRel.mat[0], elRel.mat[1], elRel.mat[2], elRel.mat[3]);
+          placeBox(el, elRel.tx - parentBL, elRel.ty - parentBT, elRel.mat);
           host.appendChild(el);
           void root.offsetWidth;
         }, spec);
