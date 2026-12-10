@@ -7,6 +7,7 @@ import { catalog } from "../design-system/patterns.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { runStaticCheck } from "../src/static-check.ts";
+import { expectLatestCopyResult } from "./copy-feedback-fixture.ts";
 
 const root = join(import.meta.dir, "../design-system");
 const built = (name: string) => readFileSync(join(root, "starter", name), "utf8");
@@ -1247,6 +1248,36 @@ describe("Kiku Reference compiled starter", () => {
       expect(await measure()).toEqual(before);
       const clip = await page.evaluate(() => navigator.clipboard.readText());
       expect(clip).toContain("npx -y -p @sakimyto/kiku -p playwright-core kiku verify");
+    }));
+
+  test("copy-code-block ignores stale clipboard successes and failures", () =>
+    withPage({}, page => expectLatestCopyResult(
+      specimen(page, "copy-code-block").locator("[data-copy-code-btn]"),
+      '#example-copy-code-block [role="status"]', "Copied snippet", "Copy unavailable",
+    )));
+
+  test("starter copy paint changes are immediate before, during and after feedback", () =>
+    withPage({ reducedMotion: "no-preference", permissions: ["clipboard-read", "clipboard-write"] }, async page => {
+      const time = new Date("2026-01-01T00:00:00Z");
+      await page.clock.install({ time });
+      await page.clock.pauseAt(new Date(time.getTime() + 1000));
+      for (const [id, selector] of [["copy", "[data-copy-text]"], ["copy-code-block", "[data-copy-code-btn]"]] as const) {
+        const button = specimen(page, id).locator(selector);
+        const transition = () => button.evaluate(el => getComputedStyle(el).transitionProperty);
+        const expectMotion = async () => {
+          expect(await transition()).toBe("transform");
+          await page.emulateMedia({ reducedMotion: "reduce" });
+          expect(await transition()).toBe("none");
+          await page.emulateMedia({ reducedMotion: "no-preference" });
+        };
+        await expectMotion();
+        await button.click();
+        await button.and(page.locator('[data-copy-state="copied"]')).waitFor();
+        await expectMotion();
+        await page.clock.runFor(1800);
+        expect(await button.getAttribute("data-copy-state")).toBeNull();
+        await expectMotion();
+      }
     }));
 
   test("failed clipboard writes clear success immediately without resizing the starter widgets", () =>

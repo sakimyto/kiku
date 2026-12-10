@@ -46,6 +46,7 @@ export function clearCopyFeedback(button: HTMLElement) {
 
 export async function copyWithFeedback(button: HTMLElement, text: string,
   announce: (copied: boolean) => void, restore?: () => void) {
+  button.dataset.copyFeedback = "";
   clearCopyFeedback(button);
   const request = {};
   copyRequests.set(button, request);
@@ -66,6 +67,7 @@ export async function copyWithFeedback(button: HTMLElement, text: string,
 }
 
 export function bindCopy(button: HTMLElement, get: () => string) {
+  button.dataset.copyFeedback = "";
   const original = button.textContent ?? "";
   // All three labels share a grid cell and reserve their full size before clicking.
   const labels = el("span", "", "copy-labels");

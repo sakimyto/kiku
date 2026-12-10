@@ -247,6 +247,10 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
     box-shadow var(--kiku-motion-snap-duration) var(--kiku-motion-snap-easing),
     transform var(--kiku-motion-snap-duration) var(--kiku-motion-snap-easing);
 }
+/* Match copy controls even when feedback is absent, so clearing it cannot animate paint. */
+.k-button:is([data-copy-text], [data-copy-code-btn], [data-dynamic-copy], [data-copy-feedback], [data-copy-state="copied"]) {
+  transition: transform var(--kiku-motion-snap-duration) var(--kiku-motion-snap-easing);
+}
 @media (prefers-reduced-motion: no-preference) {
   dialog.k-dialog:not(.k-bottom-sheet)[open], dialog.k-dialog[open]::backdrop {
     transition: opacity var(--kiku-motion-snap-duration) var(--kiku-motion-snap-easing);
@@ -264,6 +268,7 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
 @media (prefers-reduced-motion: reduce) {
   /* Changing the duration alone does not cancel transitions that are already running. */
   .k-button, .k-tabs [role="tab"], .k-nav-link,
+  .k-button:is([data-copy-text], [data-copy-code-btn], [data-dynamic-copy], [data-copy-feedback], [data-copy-state="copied"]),
   dialog.k-dialog, dialog.k-dialog::backdrop, .k-disclosure > summary { transition: none; }
   .k-button:not(:disabled):active { transform: none; }
 }

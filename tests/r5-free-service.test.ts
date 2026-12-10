@@ -5,6 +5,7 @@ import { join, resolve, sep } from "node:path";
 import type { Browser, Locator, Page } from "playwright-core";
 import { KikuOracleEngine } from "../src/oracle-entry.ts";
 import { buildAndVerifySite } from "../site/build.ts";
+import { expectLatestCopyResult } from "./copy-feedback-fixture.ts";
 import {
   analyzeSnippet,
   apcaLc,
@@ -271,6 +272,14 @@ async function expectCopyFeedback(page: Page, button: Locator, waitForCopy: () =
     const { width, height } = (await button.boundingBox())!;
     return { width, height, stable: stable && await stable.boundingBox() };
   };
+  const expectCopyMotion = async () => {
+    const property = () => button.evaluate(el => getComputedStyle(el).transitionProperty);
+    expect(await property()).toBe("none");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    expect(await property()).toBe("transform");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+  };
+  await expectCopyMotion();
   const before = await layout();
   const border = await button.evaluate(el => getComputedStyle(el).borderTopColor);
   // The old confirmation is still visible on the second click. Wait for the new
@@ -290,6 +299,7 @@ async function expectCopyFeedback(page: Page, button: Locator, waitForCopy: () =
     expect(await button.getAttribute("data-copy-state")).toBe("copied");
   };
   await click(1);
+  await expectCopyMotion();
   expect(await layout()).toEqual(before);
   expect(await button.evaluate(el => getComputedStyle(el).borderTopColor)).not.toBe(border);
   await page.clock.runFor(1000);
@@ -301,6 +311,7 @@ async function expectCopyFeedback(page: Page, button: Locator, waitForCopy: () =
   expect(await button.getAttribute("data-copy-state")).toBe("copied");
   await page.clock.runFor(1);
   expect(await button.getAttribute("data-copy-state")).toBeNull();
+  await expectCopyMotion();
   expect(await layout()).toEqual(before);
 }
 
@@ -1247,6 +1258,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
           expect(await feedbackPage.locator(selector).first().evaluate(el => getComputedStyle(el).transitionProperty)).toBe("none");
         }
 
+        await expectLatestCopyResult(quickstart, "#quickstart-copy", "Copied to clipboard.", "Could not copy to clipboard.");
         const [desktopCopy, desktopActions] = await Promise.all([
           documentBox(quickstart), documentBox(feedbackPage.locator(".finale-copy .hero-actions")),
         ]);
