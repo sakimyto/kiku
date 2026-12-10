@@ -1210,6 +1210,10 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     if (slotSpec) {
       if (enforcePolicy && !(parentCtx.insideKikuElement && Boolean(dataSlot))) {
         for (const reqState of slotSpec.requiredStyleStates) {
+          // Native HTML <dialog> closes immediately without an animated closing attribute.
+          if (reqState === "closing" && adapter === "native" && lowerTag === "dialog") {
+            continue;
+          }
           if (!hasStateCoverage(tokens, reqState)) {
             diagnostics.push({
               code: "MISSING_INTERACTION_STATE",

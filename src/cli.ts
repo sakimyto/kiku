@@ -106,6 +106,53 @@ function parsePositiveIntFlag(args: readonly string[], flag: string, unitLabel =
   return parsed;
 }
 
+function editDistance(a: string, b: string): number {
+  if (Math.abs(a.length - b.length) > 2) return 3;
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  const curr = new Array<number>(b.length + 1);
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost);
+      if (curr[j]! < rowMin) rowMin = curr[j]!;
+    }
+    if (rowMin > 2) return 3;
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j]!;
+  }
+  return prev[b.length]!;
+}
+
+function suggestComponentIds(query: string): string[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const qTokens = q.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+  const scored: { id: string; score: number }[] = [];
+  for (const c of getCatalogComponents()) {
+    const id = c.id.toLowerCase();
+    const name = c.name.toLowerCase();
+    const idParts = id.split("-");
+    let score = 0;
+    if (id.includes(q)) score = 100 - (id.length - q.length);
+    else if (q.length >= 3 && q.includes(id)) score = 80;
+    else if (name.includes(q)) score = 70;
+    else if (qTokens.length > 0) {
+      const hits = qTokens.filter((t) => idParts.some((p) => p.includes(t) || t.includes(p)) || name.includes(t)).length;
+      if (hits > 0) score = 40 + hits * 10;
+    }
+    if (score === 0 && q.length >= 3) {
+      const dist = editDistance(q, id);
+      if (dist <= 2) score = 30 - dist * 5;
+    }
+    if (score > 0) scored.push({ id: c.id, score });
+  }
+  return scored
+    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+    .slice(0, 3)
+    .map((entry) => entry.id);
+}
+
 type FlagSpec = "boolean" | "value" | readonly string[];
 type CommandFlags = Readonly<Record<string, FlagSpec>>;
 const bool = "boolean";
@@ -426,7 +473,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const uniqueIds = [...new Set(positionals)];
       const unknown = uniqueIds.filter((id) => !getCatalogComponentById(id));
       if (unknown.length > 0) {
-        console.error(`Unknown component id(s): ${unknown.join(", ")}. Run \`kiku add --list\` to see all 100 IDs.`);
+        const formatted = unknown.map((id) => {
+          const suggestions = suggestComponentIds(id);
+          return suggestions.length > 0 ? `${id} (did you mean: ${suggestions.join(", ")}?)` : id;
+        });
+        console.error(`Unknown component id(s): ${formatted.join(", ")}. Run \`kiku add --list\` to see all 100 IDs.`);
         return 2;
       }
 

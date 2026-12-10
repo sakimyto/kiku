@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4] - 2026-12-10
+
+### Fixes & Onboarding DX
+- **Native `<dialog>` static-check parity (`src/static-check.ts`)**: stop requiring JS-only animated `"closing"` variants (`data-[ending-style]` / `data-[state=closed]` / `data-[closed]`) on native HTML `<dialog>` elements (which close immediately), while preserving `"open"` enforcement on native `<dialog>` and `"closing"` enforcement on custom/JS-adapter dialog panels. Fixes a day-1 onboarding failure where `kiku init` → `kiku add buttons modal` → `kiku check src` failed on Kiku's own `KikuModal` (and 8 other native dialog components); all 100 Kiku Reference components now pass `init` → `add` → `check` with 0 errors across React, Vue, and HTML.
+- **Helpful `kiku add` suggestions (`src/cli.ts`)**: unknown component IDs now suggest up to 3 closest catalog matches (e.g. `kiku add tabs` suggests `css-tabs`, `aria-tabs`) while keeping exit code `2` and clean output for unrelated inputs.
+- **WebKit document-identity stability (`src/oracle.ts`)**: replace `performance.timeOrigin` document-identity checks with an immutable per-document `window.__kikuDocumentId` counter so WebKit's `MonotonicTime::approximate<WallTime>()` `±1ms` boundary flips no longer abort click retries or panel inspection mid-document, while preserving same-URL `location.reload()` detection.
+- **Download redirects & guards (`site/build.ts`, `tests/site-build.test.ts`)**: add bare-folder `301` rules (`/downloads/v0.1.{0,1,2,3}` → `/downloads/v0.1.4/patterns.html`) alongside `/*` splat rules and guard `previousDownloadDirs` against missing `CHANGELOG.md` releases and self-redirect loops.
+
 ## [0.1.3] - 2026-12-09
 
 ### Release Infrastructure & Fixes

@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-# kiku (規矩)
+# kiku (規矩) — Zero-test UI State Oracle
 
 **テスト記述ゼロの実ブラウザ動的 UI 状態オラクル — AI 製・Tailwind CSS UI の「操作して初めて壊れるバグ」を誤検出 0.0%・正確な `file:line` 特定・1 ターン AI 収束で検出。**
 
@@ -88,7 +88,7 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 チェックアウトの後に次のステップを追加します。結果は `kiku-results.sarif` と GitHub の Step Summary に出力されます。静的検査とブラウザ検査をまとめるには、先にアプリを起動し、`mode: audit` と `url` に起動先の URL を指定します。
 
 ```yaml
-- uses: sakimyto/kiku@v0.1.3
+- uses: sakimyto/kiku@v0.1.4
   with:
     mode: check
 ```

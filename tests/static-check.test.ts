@@ -174,4 +174,43 @@ export function Sample({ alt }: { alt: boolean }) {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("native <dialog> requires open state but not JS-only closing state, while custom dialog panels still require closing", async () => {
+    const { writeFileSync } = await import("node:fs");
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-native-dialog-"));
+    try {
+      const contract = await parseContractBoundary({ contractInput: {} });
+      const cleanNative = join(tmp, "CleanNativeDialog.tsx");
+      writeFileSync(
+        cleanNative,
+        `export function CleanNativeDialog() {
+  return <dialog className="k-dialog open:block"><p>Hi</p></dialog>;
+}\n`
+      );
+      const missingOpenNative = join(tmp, "MissingOpenNativeDialog.tsx");
+      writeFileSync(
+        missingOpenNative,
+        `export function MissingOpenNativeDialog() {
+  return <dialog className="k-dialog"><p>Hi</p></dialog>;
+}\n`
+      );
+      const customPanel = join(tmp, "CustomDialogPanel.tsx");
+      writeFileSync(
+        customPanel,
+        `export function CustomDialogPanel() {
+  return <div data-role="dialog"><div data-slot="panel" className="open:block"><p>Hi</p></div></div>;
+}\n`
+      );
+
+      expect(runStaticCheck({ contract, files: [cleanNative], cwd: tmp }).diagnostics).toEqual([]);
+
+      const openDiags = runStaticCheck({ contract, files: [missingOpenNative], cwd: tmp }).diagnostics;
+      expect(openDiags.map((d) => `${d.code}:${d.context?.missingState}`)).toEqual(["MISSING_INTERACTION_STATE:open"]);
+
+      const customDiags = runStaticCheck({ contract, files: [customPanel], cwd: tmp }).diagnostics;
+      expect(customDiags.map((d) => `${d.code}:${d.context?.missingState}`)).toEqual(["MISSING_INTERACTION_STATE:closing"]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -191,6 +191,37 @@ describe("CLI onboarding", () => {
   test("help advertises --no-assets", () => withTempProject(dir => {
     expect(onboardingCli(dir, "--help")).toContain("--no-assets");
   }));
+
+  test("init -> add all 100 components -> check passes with zero errors across react, vue, and html", () => {
+    const ids = JSON.parse(onboardingCli(ROOT, "add", "--list")).components.map((c: { id: string }) => c.id);
+    expect(ids).toHaveLength(100);
+    for (const format of ["react", "vue", "html"] as const) {
+      withTempProject(dir => {
+        onboardingCli(dir, "init");
+        onboardingCli(dir, "add", ...ids, "--format", format, "--out", "src/kiku");
+        const checked = JSON.parse(onboardingCli(dir, "check", "src/kiku"));
+        expect(checked.passed, `${format}: ${JSON.stringify(checked.diagnostics)}`).toBe(true);
+        expect(checked.filesScanned).toBe(100);
+        expect(checked.diagnostics).toEqual([]);
+      });
+    }
+  });
+
+  test("add suggests close component IDs on typos and omits hints when unrelated", () => withTempProject(dir => {
+    const cliPath = join(ROOT, "src", "cli.ts");
+    const typo = Bun.spawnSync([process.execPath, cliPath, "add", "tabs"], { cwd: dir });
+    expect(typo.exitCode).toBe(2);
+    const typoErr = typo.stderr.toString();
+    expect(typoErr).toContain("Unknown component id(s): tabs (did you mean:");
+    expect(typoErr).toContain("css-tabs");
+    expect(typoErr).toContain("aria-tabs");
+
+    const unrelated = Bun.spawnSync([process.execPath, cliPath, "add", "zzzzqzx"], { cwd: dir });
+    expect(unrelated.exitCode).toBe(2);
+    const unrelatedErr = unrelated.stderr.toString();
+    expect(unrelatedErr).toContain("Unknown component id(s): zzzzqzx.");
+    expect(unrelatedErr).not.toContain("did you mean:");
+  }));
 });
 
 let server: ReturnType<typeof Bun.serve>;
