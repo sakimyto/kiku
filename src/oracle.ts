@@ -763,8 +763,7 @@ interface BorderlineShadowSpec {
   borderBottomWidth: string;
   borderLeftWidth: string;
   opacity: number;
-  scaleX: number;
-  scaleY: number;
+  matrix: [number, number, number, number];
   alignRight: boolean;
   alignBottom: boolean;
   clipLeft: number;
@@ -918,8 +917,7 @@ export class KikuOracleEngine {
       spec.borderBottomWidth,
       spec.borderLeftWidth,
       spec.opacity,
-      spec.scaleX,
-      spec.scaleY,
+      spec.matrix,
       spec.alignRight,
       spec.alignBottom,
       spec.clipLeft,
@@ -941,20 +939,27 @@ export class KikuOracleEngine {
           const clipEl = document.getElementById("clip");
           const el = document.getElementById("b");
           if (!clipEl || !el) return;
-          const scaledW = s.width * s.scaleX;
-          const scaledH = s.height * s.scaleY;
-          const boxLeft = s.alignRight ? 120 - scaledW : 40;
-          const boxTop = s.alignBottom ? 120 - scaledH : 40;
+          const [a, b, c, d] = s.matrix;
+          const xs = [0, a * s.width, a * s.width + c * s.height, c * s.height];
+          const ys = [0, b * s.width, b * s.width + d * s.height, d * s.height];
+          const minX = Math.min(...xs);
+          const maxX = Math.max(...xs);
+          const minY = Math.min(...ys);
+          const maxY = Math.max(...ys);
+          const bboxW = maxX - minX;
+          const bboxH = maxY - minY;
+          const boxLeft = s.alignRight ? 120 - bboxW : 40;
+          const boxTop = s.alignBottom ? 120 - bboxH : 40;
           const cLeft = Math.max(0, boxLeft - s.clipLeft);
           const cTop = Math.max(0, boxTop - s.clipTop);
-          const cRight = Math.min(160, boxLeft + scaledW + s.clipRight);
-          const cBottom = Math.min(160, boxTop + scaledH + s.clipBottom);
+          const cRight = Math.min(160, boxLeft + bboxW + s.clipRight);
+          const cBottom = Math.min(160, boxTop + bboxH + s.clipBottom);
           clipEl.style.left = `${cLeft}px`;
           clipEl.style.top = `${cTop}px`;
           clipEl.style.width = `${Math.max(0, cRight - cLeft)}px`;
           clipEl.style.height = `${Math.max(0, cBottom - cTop)}px`;
-          el.style.left = `${boxLeft - cLeft}px`;
-          el.style.top = `${boxTop - cTop}px`;
+          el.style.left = `${boxLeft - cLeft - minX}px`;
+          el.style.top = `${boxTop - cTop - minY}px`;
           el.style.right = "auto";
           el.style.bottom = "auto";
           el.style.width = `${s.width}px`;
@@ -967,7 +972,8 @@ export class KikuOracleEngine {
           el.style.boxShadow = s.boxShadow;
           el.style.opacity = String(s.opacity);
           el.style.transformOrigin = "0 0";
-          el.style.transform = s.scaleX !== 1 || s.scaleY !== 1 ? `scale(${s.scaleX}, ${s.scaleY})` : "none";
+          const isIdentity = a === 1 && b === 0 && c === 0 && d === 1;
+          el.style.transform = isIdentity ? "none" : `matrix(${a}, ${b}, ${c}, ${d}, 0, 0)`;
         }, spec);
         const shotTimeout = Math.max(10, timeLeft());
         const shot = await probe.page.screenshot({ omitBackground: true, timeout: shotTimeout });

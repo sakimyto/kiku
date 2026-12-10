@@ -344,6 +344,8 @@ for (const browser of ["chromium", "webkit"] as const) {
         '<div class="wrap" style="width:32px;height:32px;overflow:hidden"><div style="width:32px;height:32px;border-radius:50%;box-shadow:0 0 4px 2px red"></div></div>',
         '<div class="wrap" style="width:32px;height:32px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:inset 0 0 4px 4px red"></div></div>',
         '<div class="wrap" style="width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:0 4px 0 0 red"></div></div>',
+        '<div class="wrap" style="width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;transform:rotate(90deg);box-shadow:36px 4px 0 0 red"></div></div>',
+        '<div class="wrap" style="width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;transform:rotate(45deg);box-shadow:24px 0 0 0 red"></div></div>',
         subpixelVisibleMarkup,
         subpixelVisibleObjectMarkup,
       ]) {
@@ -457,6 +459,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         '<div style="width:32px;height:32px;overflow:hidden"><div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 2px -1.5px red"></div></div>',
         '<div style="width:32px;height:32px;overflow:hidden"><div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 6px 4px red"></div></div>',
         '<div style="width:32px;height:64px;overflow:hidden"><div class="empty-clip" style="width:32px;height:32px;box-shadow:64px 4px 0 0 red"></div></div>',
+        '<div style="width:32px;height:64px;overflow:hidden"><div class="empty-clip" style="width:32px;height:32px;transform:rotate(90deg);box-shadow:4px -64px 0 0 red"></div></div>',
         '<div style="width:32px;height:16px;overflow:hidden"><div class="empty-clip" style="width:32px;height:32px;box-shadow:inset 0 -10px 0 0 red"></div></div>',
         '<div class="empty-clip"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div>',
         subpixelHiddenMarkup,
@@ -580,6 +583,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;text-decoration:underline red"><span style="display:contents;color:transparent">Hello</span></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:inline;color:transparent;text-decoration:underline red">Hello</span></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:30px 0 2px -6px red"></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;transform:rotate(90deg);box-shadow:36px 4px 0 0 red"></div></div></div>', ""],
         ['<div id="fixed-wrap"><span id="pad-empty"></span></div>', '#pad-empty { position: fixed; top: 16px; left: 16px; } #pad-empty::before { content: "" ""; padding-inline: 8px; background: #dc2626; }'],
         ...(browser === "webkit"
           ? [['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 1px -1px red"></div></div>', ""] as const]
@@ -613,6 +617,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:0 0 2px -1.5px red"></div></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:0 0 6px 4px red"></div></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:64px 4px 0 0 red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;transform:rotate(90deg);box-shadow:4px -64px 0 0 red"></div></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:16px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:inset 0 -10px 0 0 red"></div></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div></div>', ""],
         ['<div id="fixed-wrap"><div id="pseudo-collapsed"></div></div>', "#pseudo-collapsed { position: fixed; top: 16px; left: 16px; } #pseudo-collapsed::before { content: ''; display: block; width: 32px; height: 32px; box-shadow: 30px 0 2px -20px red; }"],
