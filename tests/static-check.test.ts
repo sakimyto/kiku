@@ -259,4 +259,48 @@ export function CustomPascalDialog() {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("classifies text-shadow-* separately from text color without hiding real conflicts", async () => {
+    const { writeFileSync } = await import("node:fs");
+    const tmp = mkdtempSync(join(tmpdir(), "kiku-text-shadow-"));
+    try {
+      const contract = await parseContractBoundary({ contractInput: {} });
+      const cleanPath = join(tmp, "ShadowHeading.tsx");
+      writeFileSync(
+        cleanPath,
+        `export function ShadowHeading() {
+  return (
+    <div>
+      <h1 className="text-pop-yellow text-shadow-comic">Title</h1>
+      <p className="text-red-500 text-shadow-md">Subtitle</p>
+    </div>
+  );
+}\n`
+      );
+      const cleanDiags = runStaticCheck({ contract, files: [cleanPath], cwd: tmp }).diagnostics;
+      expect(cleanDiags.filter((d) => d.code === "CONFLICTING_UTILITY")).toEqual([]);
+
+      const brokenColorPath = join(tmp, "ConflictingColors.tsx");
+      writeFileSync(
+        brokenColorPath,
+        `export function ConflictingColors() {
+  return <p className="text-red-500 text-blue-500">Conflict</p>;
+}\n`
+      );
+      const colorDiags = runStaticCheck({ contract, files: [brokenColorPath], cwd: tmp }).diagnostics;
+      expect(colorDiags.some((d) => d.code === "CONFLICTING_UTILITY")).toBe(true);
+
+      const brokenShadowPath = join(tmp, "ConflictingShadows.tsx");
+      writeFileSync(
+        brokenShadowPath,
+        `export function ConflictingShadows() {
+  return <p className="text-shadow-sm text-shadow-lg">Conflict</p>;
+}\n`
+      );
+      const shadowDiags = runStaticCheck({ contract, files: [brokenShadowPath], cwd: tmp }).diagnostics;
+      expect(shadowDiags.some((d) => d.code === "CONFLICTING_UTILITY")).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
