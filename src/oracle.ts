@@ -767,6 +767,10 @@ interface BorderlineShadowSpec {
   scaleY: number;
   alignRight: boolean;
   alignBottom: boolean;
+  clipLeft: number;
+  clipRight: number;
+  clipTop: number;
+  clipBottom: number;
 }
 
 export class KikuOracleEngine {
@@ -883,7 +887,9 @@ export class KikuOracleEngine {
     const page = await context.newPage();
     await page.setContent(
       '<!doctype html><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style>' +
-      '<div id="b" style="position:fixed;top:40px;left:40px;box-sizing:border-box;border-style:solid;border-color:transparent"></div>',
+      '<div id="clip" style="position:fixed;inset:0;overflow:hidden">' +
+      '<div id="b" style="position:absolute;top:40px;left:40px;box-sizing:border-box;border-style:solid;border-color:transparent"></div>' +
+      '</div>',
     );
     const blank = await page.screenshot({ omitBackground: true });
     if (this.closeGeneration !== gen) {
@@ -916,6 +922,10 @@ export class KikuOracleEngine {
       spec.scaleY,
       spec.alignRight,
       spec.alignBottom,
+      spec.clipLeft,
+      spec.clipRight,
+      spec.clipTop,
+      spec.clipBottom,
     ]);
     const cached = this.shadowProbeCache.get(cacheKey);
     if (typeof cached === "boolean") return cached;
@@ -928,12 +938,25 @@ export class KikuOracleEngine {
         const leftMs = timeLeft();
         if (leftMs <= 10) return false;
         await probe.page.evaluate((s) => {
+          const clipEl = document.getElementById("clip");
           const el = document.getElementById("b");
-          if (!el) return;
-          el.style.left = s.alignRight ? "auto" : "40px";
-          el.style.right = s.alignRight ? "40px" : "auto";
-          el.style.top = s.alignBottom ? "auto" : "40px";
-          el.style.bottom = s.alignBottom ? "40px" : "auto";
+          if (!clipEl || !el) return;
+          const scaledW = s.width * s.scaleX;
+          const scaledH = s.height * s.scaleY;
+          const boxLeft = s.alignRight ? 120 - scaledW : 40;
+          const boxTop = s.alignBottom ? 120 - scaledH : 40;
+          const cLeft = Math.max(0, boxLeft - s.clipLeft);
+          const cTop = Math.max(0, boxTop - s.clipTop);
+          const cRight = Math.min(160, boxLeft + scaledW + s.clipRight);
+          const cBottom = Math.min(160, boxTop + scaledH + s.clipBottom);
+          clipEl.style.left = `${cLeft}px`;
+          clipEl.style.top = `${cTop}px`;
+          clipEl.style.width = `${Math.max(0, cRight - cLeft)}px`;
+          clipEl.style.height = `${Math.max(0, cBottom - cTop)}px`;
+          el.style.left = `${boxLeft - cLeft}px`;
+          el.style.top = `${boxTop - cTop}px`;
+          el.style.right = "auto";
+          el.style.bottom = "auto";
           el.style.width = `${s.width}px`;
           el.style.height = `${s.height}px`;
           el.style.borderTopWidth = s.borderTopWidth;
@@ -943,7 +966,7 @@ export class KikuOracleEngine {
           el.style.borderRadius = s.borderRadius;
           el.style.boxShadow = s.boxShadow;
           el.style.opacity = String(s.opacity);
-          el.style.transformOrigin = `${s.alignRight ? "100%" : "0"} ${s.alignBottom ? "100%" : "0"}`;
+          el.style.transformOrigin = "0 0";
           el.style.transform = s.scaleX !== 1 || s.scaleY !== 1 ? `scale(${s.scaleX}, ${s.scaleY})` : "none";
         }, spec);
         const shotTimeout = Math.max(10, timeLeft());
@@ -2085,10 +2108,12 @@ export class KikuOracleEngine {
             maxMs,
           );
           if (borderline.length > 0) {
-            await verifyBorderlineShadows(borderline, escapeSentAt + 200);
+            const firstDpr = Math.round((borderline[0]?.dpr ?? 1) * 100) / 100 || 1;
+            const warm = this.shadowProbeContexts.has(firstDpr);
+            await verifyBorderlineShadows(borderline, escapeSentAt + (warm ? 150 : 265));
           }
           const elapsedAfterVerify = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
-          const settleMs = Math.min(350 - elapsedAfterVerify, Math.max(1, Math.floor(remaining() - 50)));
+          const settleMs = Math.min(340 - elapsedAfterVerify, Math.max(1, Math.floor(remaining() - 50)));
           if (settleMs <= 0) return { sameDocument: await onWidgetDocument(), settled: null };
           const settled = await page.evaluate(ms => window.__kikuProbe.settleEscapeMotion(ms), settleMs);
           return { sameDocument: await onWidgetDocument(), settled };
@@ -3072,9 +3097,12 @@ export class KikuOracleEngine {
           ) {
             if (depth === 1 && !(await beforeAction("escape"))) return;
             const escapeTarget = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
-            await page.evaluate(({ sel, adapter, kind, panel }) =>
+            const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel }) =>
               window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel),
               { ...escapeTarget, panel: inspection.panelSelector });
+            if (escapeMeta?.prewarmDpr && remaining() > 350) {
+              await this.getShadowProbe(browser, escapeMeta.prewarmDpr).catch(() => {});
+            }
             const escapeSentAt = performance.now();
             await page.keyboard.press("Escape");
             await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
@@ -4007,13 +4035,17 @@ export class KikuOracleEngine {
                 if (jsMutated && remaining() > 100) {
                   let tooltipDocChanged = false;
                   try {
-                    await page.evaluate(({ sel, panel }) => {
+                    const tipEscapeMeta = await page.evaluate(({ sel, panel }) => {
                       // Hover normalization must not suppress author-defined Escape exits.
                       window.__kikuProbe.setHoverProbeInstant(false);
-                      window.__kikuProbe.rememberEscapePanel(sel, "tooltip", "tooltip", panel);
+                      const meta = window.__kikuProbe.rememberEscapePanel(sel, "tooltip", "tooltip", panel);
                       // Establish the pre-Escape style so CSS transitions can start.
                       document.documentElement.getBoundingClientRect();
+                      return meta;
                     }, { sel: tt.triggerSelector, panel: tipInspection.panelSelector });
+                    if (tipEscapeMeta?.prewarmDpr && remaining() > 350) {
+                      await this.getShadowProbe(browser, tipEscapeMeta.prewarmDpr).catch(() => {});
+                    }
                     const tipEscapeSentAt = performance.now();
                     await page.keyboard.press("Escape");
                     await page.evaluate(
@@ -4879,7 +4911,7 @@ declare global {
       isFocusInside: (panelSelector: string) => boolean;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
-      rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null) => void;
+      rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null) => { prewarmDpr: number | null };
       settleEscapeMotion: (budgetMs: number) => Promise<{ finding: RawFinding | null } | null>;
       captureActiveFocusVisual: () => {
         selector: string;

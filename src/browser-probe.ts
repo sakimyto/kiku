@@ -5406,6 +5406,129 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
+  function getAncestorShadowClip(el, cs, pseudo) {
+    if (!el || !cs) return null;
+    let left;
+    let top;
+    let right;
+    let bottom;
+    if (pseudo) {
+      const [pw, ph] = pseudoBoxDims(cs);
+      const hr = el.getBoundingClientRect();
+      if (cs.position === "fixed") {
+        const l = parseFloat(cs.left);
+        const t = parseFloat(cs.top);
+        left = Number.isFinite(l) ? l : hr.left;
+        top = Number.isFinite(t) ? t : hr.top;
+      } else {
+        left = hr.left;
+        top = hr.top;
+      }
+      right = left + pw;
+      bottom = top + ph;
+    } else {
+      const r = el.getBoundingClientRect();
+      left = r.left;
+      top = r.top;
+      right = r.right;
+      bottom = r.bottom;
+    }
+    if (!(right > left && bottom > top)) return null;
+    let minLeft = -Infinity;
+    let minTop = -Infinity;
+    let maxRight = Infinity;
+    let maxBottom = Infinity;
+    let childPos = cs.position;
+    let cur = pseudo ? el : composedParentOf(el);
+    while (cur && cur instanceof Element) {
+      const acs = getComputedStyle(cur);
+      if (acs.display === "contents") {
+        cur = composedParentOf(cur);
+        continue;
+      }
+      const fixedCB = createsFixedContainingBlock(acs);
+      if (childPos === "fixed" && !fixedCB) {
+        cur = composedParentOf(cur);
+        continue;
+      }
+      if (childPos === "absolute" && !fixedCB && acs.position === "static") {
+        cur = composedParentOf(cur);
+        continue;
+      }
+      childPos = acs.position;
+      const clipX = acs.display !== "inline" && clipsAxis(acs.overflowX, acs);
+      const clipY = acs.display !== "inline" && clipsAxis(acs.overflowY, acs);
+      if (clipX || clipY) {
+        const ar = cur.getBoundingClientRect();
+        const sx = cur instanceof HTMLElement && cur.offsetWidth > 0 ? ar.width / cur.offsetWidth : 1;
+        const sy = cur instanceof HTMLElement && cur.offsetHeight > 0 ? ar.height / cur.offsetHeight : 1;
+        if (clipX) {
+          minLeft = Math.max(minLeft, ar.left + (parseFloat(acs.borderLeftWidth) || 0) * sx);
+          maxRight = Math.min(maxRight, ar.right - (parseFloat(acs.borderRightWidth) || 0) * sx);
+        }
+        if (clipY) {
+          minTop = Math.max(minTop, ar.top + (parseFloat(acs.borderTopWidth) || 0) * sy);
+          maxBottom = Math.min(maxBottom, ar.bottom - (parseFloat(acs.borderBottomWidth) || 0) * sy);
+        }
+      }
+      cur = composedParentOf(cur);
+    }
+    return {
+      left: minLeft === -Infinity ? Infinity : left - minLeft,
+      right: maxRight === Infinity ? Infinity : maxRight - right,
+      top: minTop === -Infinity ? Infinity : top - minTop,
+      bottom: maxBottom === Infinity ? Infinity : maxBottom - bottom,
+      emptyInner: minLeft >= right || maxRight <= left || minTop >= bottom || maxBottom <= top,
+    };
+  }
+
+  function hasZeroBorderRadius(cs) {
+    return (parseFloat(cs.borderTopLeftRadius) || 0) === 0 &&
+      (parseFloat(cs.borderTopRightRadius) || 0) === 0 &&
+      (parseFloat(cs.borderBottomRightRadius) || 0) === 0 &&
+      (parseFloat(cs.borderBottomLeftRadius) || 0) === 0;
+  }
+
+  function hasNegativeBlurShadowString(val) {
+    if (!val || val === "none") return false;
+    for (const layer of splitTopLevelCommas(val)) {
+      const toks = splitTopLevelTokens(layer);
+      const nums = [];
+      for (const tok of toks) {
+        if (/^-?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px)?$/i.test(tok)) nums.push(parseFloat(tok));
+      }
+      const [, , blur = 0, spread = 0] = nums;
+      if (blur > 0 && spread < 0) return true;
+    }
+    return false;
+  }
+
+  function hasBorderlineShadowCandidateInScope(root) {
+    if (!root?.isConnected) return false;
+    const els = [root, ...Array.from(root.querySelectorAll("*")).slice(0, 64)];
+    for (const el of els) {
+      const cs = getComputedStyle(el);
+      if (hasNegativeBlurShadowString(cs.boxShadow)) return true;
+      for (const extra of ["::before", "::after"]) {
+        const pcs = getComputedStyle(el, extra);
+        if (pcs.content !== "none" && pcs.content !== "normal" && hasNegativeBlurShadowString(pcs.boxShadow)) return true;
+      }
+    }
+    try {
+      for (const sheet of Array.from(document.styleSheets)) {
+        let rules;
+        try { rules = sheet.cssRules; } catch { continue; }
+        for (const rule of Array.from(rules || [])) {
+          const text = rule.cssText || "";
+          if (/box-shadow\\s*:[^;]*-\\d/i.test(text)) return true;
+        }
+      }
+    } catch {
+      // Ignore stylesheet read errors.
+    }
+    return false;
+  }
+
   function buildBorderlineSpec(id, el, pseudo, cs, alignRight = false, alignBottom = false) {
     const [borderW, borderH] = pseudo ? pseudoBoxDims(cs) : resolveBorderBoxDims(el, cs);
     if (!(borderW > 0 && borderH > 0)) return null;
@@ -5433,6 +5556,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (Number.isFinite(sy) && sy > 0.05 && sy < 32 && Math.abs(sy - 1) > 0.02) scaleY = Math.round(sy * 100) / 100;
       }
     }
+    const clip = getAncestorShadowClip(el, cs, pseudo);
+    const clampMargin = (v) => (v === Infinity ? 40 : Math.max(-120, Math.min(40, Math.round(v * 100) / 100)));
     return {
       id,
       dpr: Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1,
@@ -5449,6 +5574,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       scaleY,
       alignRight,
       alignBottom,
+      clipLeft: clip ? clampMargin(clip.left) : 40,
+      clipRight: clip ? clampMargin(clip.right) : 40,
+      clipTop: clip ? clampMargin(clip.top) : 40,
+      clipBottom: clip ? clampMargin(clip.bottom) : 40,
     };
   }
 
@@ -5469,6 +5598,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       padW = Math.max(0, borderW - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0));
       padH = Math.max(0, borderH - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0));
     }
+    const ancClip = !isTextShadow && hostEl && cs ? getAncestorShadowClip(hostEl, cs, pseudo) : null;
+    const zeroRadius = !isTextShadow && cs ? hasZeroBorderRadius(cs) : true;
     let hasBorderline = false;
     let alignRight = false;
     let alignBottom = false;
@@ -5490,15 +5621,41 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const [ox = 0, oy = 0, blur = 0, spread = 0] = nums;
       if (isInset) {
         if (Number.isFinite(padW) && Number.isFinite(padH) && (padW <= 0 || padH <= 0)) continue;
-      } else if (Number.isFinite(borderW) && Number.isFinite(borderH) &&
-          (borderW + 2 * spread <= 0 || borderH + 2 * spread <= 0)) {
-        continue;
+        if (ancClip && ancClip.emptyInner) continue;
+      } else {
+        if (Number.isFinite(borderW) && Number.isFinite(borderH) &&
+            (borderW + 2 * spread <= 0 || borderH + 2 * spread <= 0)) {
+          continue;
+        }
+        if (ancClip && zeroRadius) {
+          const extL = Math.max(0, -ox + spread + 2.5 * blur);
+          const extR = Math.max(0, ox + spread + 2.5 * blur);
+          const extT = Math.max(0, -oy + spread + 2.5 * blur);
+          const extB = Math.max(0, oy + spread + 2.5 * blur);
+          const canPoke = (extL > 0 && ancClip.left > 0) ||
+            (extR > 0 && ancClip.right > 0) ||
+            (extT > 0 && ancClip.top > 0) ||
+            (extB > 0 && ancClip.bottom > 0);
+          if (!canPoke) continue;
+        }
       }
       if (blur === 0) {
         if (spread <= 0 && Math.abs(ox) <= -spread && Math.abs(oy) <= -spread) continue;
+        if (!isInset && ancClip && !zeroRadius &&
+            ancClip.left <= 0 && ancClip.right <= 0 && ancClip.top <= 0 && ancClip.bottom <= 0) {
+          hasBorderline = true;
+          continue;
+        }
         return true;
       }
-      if (spread >= 0 || Math.abs(ox) > -spread || Math.abs(oy) > -spread) return true;
+      if (spread >= 0 || Math.abs(ox) > -spread || Math.abs(oy) > -spread) {
+        if (!isInset && ancClip && !zeroRadius &&
+            ancClip.left <= 0 && ancClip.right <= 0 && ancClip.top <= 0 && ancClip.bottom <= 0) {
+          hasBorderline = true;
+          continue;
+        }
+        return true;
+      }
       // Strictly beyond 5 sigma (2.5*blur) is 0px on all rasterizers and DPRs.
       if (Math.abs(ox) + 2.5 * blur <= -spread && Math.abs(oy) + 2.5 * blur <= -spread) continue;
       // Narrow engine/DPR-dependent blur tail band: verify in an isolated 160x160 probe page in oracle.ts.
@@ -6447,6 +6604,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     escapePanel = { panel, scope, before };
+    const prewarmDpr = hasBorderlineShadowCandidateInScope(scope || panel)
+      ? (Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1)
+      : null;
+    return { prewarmDpr };
   }
 
   function collectEscapeMotion(panel, scope, before, budgetMs) {

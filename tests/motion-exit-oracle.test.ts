@@ -341,6 +341,8 @@ for (const browser of ["chromium", "webkit"] as const) {
         '<div class="wrap" style="text-decoration:underline red"><span style="display:contents;color:transparent">Hello</span></div>',
         '<div class="wrap"><span style="display:inline;color:transparent;text-decoration:underline red">Hello</span></div>',
         '<div class="wrap" style="width:32px;height:32px;box-shadow:30px 0 2px -6px red"></div>',
+        '<div class="wrap" style="width:32px;height:32px;overflow:hidden"><div style="width:32px;height:32px;border-radius:50%;box-shadow:0 0 4px 2px red"></div></div>',
+        '<div class="wrap" style="width:32px;height:32px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:inset 0 0 4px 4px red"></div></div>',
         subpixelVisibleMarkup,
         subpixelVisibleObjectMarkup,
       ]) {
@@ -389,6 +391,27 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(blurEdge.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
         expect(blurEdge[0]?.measured.durationMs).toBe(180);
       }
+
+      // Cold engine (no prior shadow probe warmed) must still settle a genuinely painted borderline shadow on Escape.
+      const coldEngine = new KikuOracleEngine({ browser });
+      const coldDoc = dialog(
+        "panel.querySelector('.cold-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+        '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
+      );
+      const coldServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(coldDoc, {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }) });
+      try {
+        const coldReport = await coldEngine.verify({ url: coldServer.url.href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+        expect(coldReport.partial, JSON.stringify(coldReport.partialReasons)).toBe(false);
+        const coldCodes = coldReport.violations
+          .filter(v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED")
+          .map(v => v.code);
+        expect(coldCodes).toEqual(["REDUCED_MOTION_IGNORED"]);
+      } finally {
+        await coldServer.stop(true);
+        await coldEngine.close();
+      }
     }, 30_000);
 
     test("does not mask broken Escape closure with a hidden, opacity:0, 0x0, contain:paint/layout or content-visibility:auto clipped, or content-visibility:hidden descendant", async () => {
@@ -430,6 +453,8 @@ for (const browser of ["chromium", "webkit"] as const) {
         '<div class="empty-clip" style="width:32px;height:32px;box-shadow:30px 0 2px -20px red"></div>',
         '<div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 2px -10px red"></div>',
         '<div class="empty-clip" style="width:32px;height:32px;border:16px solid transparent;box-sizing:border-box;box-shadow:inset 0 0 4px 4px red"></div>',
+        '<div style="width:32px;height:32px;overflow:hidden"><div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 2px -1.5px red"></div></div>',
+        '<div style="width:32px;height:32px;overflow:hidden"><div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 6px 4px red"></div></div>',
         '<div class="empty-clip"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div>',
         subpixelHiddenMarkup,
         subpixelHiddenObjectMarkup,
@@ -582,6 +607,8 @@ for (const browser of ["chromium", "webkit"] as const) {
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:30px 0 2px -20px red"></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 2px -10px red"></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;border:16px solid transparent;box-sizing:border-box;box-shadow:inset 0 0 4px 4px red"></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:0 0 2px -1.5px red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:0 0 6px 4px red"></div></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div></div>', ""],
         ['<div id="fixed-wrap"><div id="pseudo-collapsed"></div></div>', "#pseudo-collapsed { position: fixed; top: 16px; left: 16px; } #pseudo-collapsed::before { content: ''; display: block; width: 32px; height: 32px; box-shadow: 30px 0 2px -20px red; }"],
         ['<div id="fixed-wrap"><div id="pseudo-empty2"></div></div>', '#pseudo-empty2 { position: fixed; top: 16px; left: 16px; } #pseudo-empty2::before { content: "" ""; background: #dc2626; }'],
