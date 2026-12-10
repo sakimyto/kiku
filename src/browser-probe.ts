@@ -7108,7 +7108,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function registerBorderlineText(el, pseudo, key, camBox, textProbe) {
-    if (!collectBorderlineShadows || !el || borderlineTextCount >= 8) return;
+    if (!collectBorderlineShadows || !el || borderlineTextCount >= 32) return;
     for (const item of borderlineCandidates.values()) {
       if (item.el === el && item.key === key) return;
     }
@@ -8095,7 +8095,45 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               if (typeof cached === "boolean") {
                 if (cached) return true;
               } else {
-                if (collectBorderlineShadows) {
+                let uX0 = Infinity;
+                let uX1 = -Infinity;
+                let uY0 = Infinity;
+                let uY1 = -Infinity;
+                for (const [x0, x1, y0, y1] of boxes) {
+                  const cx0 = Math.max(ownL, x0 - padMargin);
+                  const cx1 = Math.min(ownR, x1 + padMargin);
+                  const cy0 = Math.max(ownT, y0 - padMargin);
+                  const cy1 = Math.min(ownB, y1 + padMargin);
+                  if (cx1 > cx0 && cy1 > cy0) {
+                    if (cx0 < uX0) uX0 = cx0;
+                    if (cx1 > uX1) uX1 = cx1;
+                    if (cy0 < uY0) uY0 = cy0;
+                    if (cy1 > uY1) uY1 = cy1;
+                  }
+                }
+                let camBox = null;
+                let fitsProbeFrame = true;
+                if (Number.isFinite(uX0) && Number.isFinite(uY0)) {
+                  const lcb = checker && checker.locClipBbox ? checker.locClipBbox : null;
+                  const ovX0 = lcb ? Math.max(uX0, lcb[0] - 4) : uX0;
+                  const ovX1 = lcb ? Math.min(uX1, lcb[1] + 4) : uX1;
+                  const ovY0 = lcb ? Math.max(uY0, lcb[2] - 4) : uY0;
+                  const ovY1 = lcb ? Math.min(uY1, lcb[3] + 4) : uY1;
+                  const useX0 = ovX1 > ovX0 ? ovX0 : uX0;
+                  const useX1 = ovX1 > ovX0 ? ovX1 : uX1;
+                  const useY0 = ovY1 > ovY0 ? ovY0 : uY0;
+                  const useY1 = ovY1 > ovY0 ? ovY1 : uY1;
+                  const pMat = checker && checker.mat ? checker.mat : getElementLinearMatrix(hostEl, cs, pseudo);
+                  const pW = w > 0 ? w : 1;
+                  const pH = h > 0 ? h : 1;
+                  const [eMinX, , eMinY] = transformLocalRectBbox(pMat, 0, pW, 0, pH, 0, 0);
+                  const [cMinX, cMaxX, cMinY, cMaxY] = transformLocalRectBbox(pMat, useX0, useX1, useY0, useY1, -eMinX, -eMinY);
+                  camBox = [cMinX, cMaxX, cMinY, cMaxY];
+                  fitsProbeFrame = (cMaxX - cMinX) <= 152 && (cMaxY - cMinY) <= 152;
+                }
+                if (!fitsProbeFrame) {
+                  if (analyticHit) return true;
+                } else if (collectBorderlineShadows) {
                   let decoLine = cs.textDecorationLine || "none";
                   let decoColor = cs.textDecorationColor || "";
                   let decoStyle = cs.textDecorationStyle || "";
@@ -8120,109 +8158,70 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       dc = composedParentOf(dc);
                     }
                   }
-                  let uX0 = Infinity;
-                  let uX1 = -Infinity;
-                  let uY0 = Infinity;
-                  let uY1 = -Infinity;
-                  for (const [x0, x1, y0, y1] of boxes) {
-                    const cx0 = Math.max(ownL, x0 - padMargin);
-                    const cx1 = Math.min(ownR, x1 + padMargin);
-                    const cy0 = Math.max(ownT, y0 - padMargin);
-                    const cy1 = Math.min(ownB, y1 + padMargin);
-                    if (cx1 > cx0 && cy1 > cy0) {
-                      if (cx0 < uX0) uX0 = cx0;
-                      if (cx1 > uX1) uX1 = cx1;
-                      if (cy0 < uY0) uY0 = cy0;
-                      if (cy1 > uY1) uY1 = cy1;
-                    }
-                  }
-                  let camBox = null;
-                  let fitsProbeFrame = true;
-                  if (Number.isFinite(uX0) && Number.isFinite(uY0)) {
-                    const lcb = checker && checker.locClipBbox ? checker.locClipBbox : null;
-                    const ovX0 = lcb ? Math.max(uX0, lcb[0] - 4) : uX0;
-                    const ovX1 = lcb ? Math.min(uX1, lcb[1] + 4) : uX1;
-                    const ovY0 = lcb ? Math.max(uY0, lcb[2] - 4) : uY0;
-                    const ovY1 = lcb ? Math.min(uY1, lcb[3] + 4) : uY1;
-                    const useX0 = ovX1 > ovX0 ? ovX0 : uX0;
-                    const useX1 = ovX1 > ovX0 ? ovX1 : uX1;
-                    const useY0 = ovY1 > ovY0 ? ovY0 : uY0;
-                    const useY1 = ovY1 > ovY0 ? ovY1 : uY1;
-                    const pMat = checker && checker.mat ? checker.mat : getElementLinearMatrix(hostEl, cs, pseudo);
-                    const pW = w > 0 ? w : 1;
-                    const pH = h > 0 ? h : 1;
-                    const [eMinX, , eMinY] = transformLocalRectBbox(pMat, 0, pW, 0, pH, 0, 0);
-                    const [cMinX, cMaxX, cMinY, cMaxY] = transformLocalRectBbox(pMat, useX0, useX1, useY0, useY1, -eMinX, -eMinY);
-                    camBox = [cMinX, cMaxX, cMinY, cMaxY];
-                    fitsProbeFrame = (cMaxX - cMinX) <= 152 && (cMaxY - cMinY) <= 152;
-                  }
-                  if (fitsProbeFrame) {
-                    const textProbe = {
-                      text: parsedContent.text,
-                      lang: elLang,
-                      fontStyle: cs.fontStyle || "normal",
-                      fontWeight: cs.fontWeight || "400",
-                      fontStretch: cs.fontStretch || "normal",
-                      fontSize: cs.fontSize || (fontSize + "px"),
-                      lineHeight: cs.lineHeight || "normal",
-                      fontFamily: cs.fontFamily || "sans-serif",
-                      fontVariantCaps: cs.fontVariantCaps || "normal",
-                      fontVariantLigatures: cs.fontVariantLigatures || "normal",
-                      fontVariantNumeric: cs.fontVariantNumeric || "normal",
-                      fontVariantEastAsian: cs.fontVariantEastAsian || "normal",
-                      fontVariantPosition: cs.fontVariantPosition || "normal",
-                      fontFeatureSettings: cs.fontFeatureSettings || "normal",
-                      fontVariationSettings: cs.fontVariationSettings || "normal",
-                      fontOpticalSizing: cs.fontOpticalSizing || "auto",
-                      fontSynthesis: cs.fontSynthesis || "",
-                      fontKerning: cs.fontKerning || "auto",
-                      color: hasBaseContentPaint ? (cs.color || "currentcolor") : "transparent",
-                      webkitTextFillColor: hasBaseContentPaint ? (cs.webkitTextFillColor || "") : "",
-                      textTransform: cs.textTransform || "none",
-                      textAlign: cs.textAlign || "start",
-                      textAlignLast: cs.textAlignLast || "auto",
-                      textJustify: cs.textJustify || "auto",
-                      textOverflow: cs.textOverflow || "clip",
-                      direction: cs.direction || "ltr",
-                      unicodeBidi: cs.unicodeBidi || "normal",
-                      textIndent: cs.textIndent || "0px",
-                      letterSpacing: cs.letterSpacing || "normal",
-                      wordSpacing: cs.wordSpacing || "normal",
-                      tabSize: cs.tabSize || "8",
-                      whiteSpace: cs.whiteSpace || "normal",
-                      overflowWrap: cs.overflowWrap || "normal",
-                      wordBreak: cs.wordBreak || "normal",
-                      hyphens: cs.hyphens || "manual",
-                      lineBreak: cs.lineBreak || "auto",
-                      writingMode: cs.writingMode || "horizontal-tb",
-                      textOrientation: cs.textOrientation || "mixed",
-                      textShadow: cs.textShadow || "none",
-                      textDecorationLine: decoLine,
-                      textDecorationColor: decoColor,
-                      textDecorationStyle: decoStyle,
-                      textDecorationThickness: decoThick,
-                      textDecorationSkipInk: decoSkipInk,
-                      textUnderlineOffset: decoOff,
-                      textUnderlinePosition: decoPos,
-                      textEmphasisStyle: cs.textEmphasisStyle || "none",
-                      textEmphasisColor: cs.textEmphasisColor || "",
-                      textEmphasisPosition: cs.textEmphasisPosition || "",
-                      webkitTextStrokeWidth: cs.webkitTextStrokeWidth || "0px",
-                      webkitTextStrokeColor: cs.webkitTextStrokeColor || "currentcolor",
-                      paddingTop: cs.paddingTop || "0px",
-                      paddingRight: cs.paddingRight || "0px",
-                      paddingBottom: cs.paddingBottom || "0px",
-                      paddingLeft: cs.paddingLeft || "0px",
-                      overflowX: cs.overflowX || "visible",
-                      overflowY: cs.overflowY || "visible",
-                      overflowClipMargin: typeof cs.overflowClipMargin === "string" ? cs.overflowClipMargin : "",
-                      filter: cs.filter || "none",
-                      clipPath: cs.clipPath || "none",
-                    };
-                    registerBorderlineText(hostEl, pseudo, textKey, camBox, textProbe);
-                  }
+                  const textProbe = {
+                    text: parsedContent.text,
+                    lang: elLang,
+                    fontStyle: cs.fontStyle || "normal",
+                    fontWeight: cs.fontWeight || "400",
+                    fontStretch: cs.fontStretch || "normal",
+                    fontSize: cs.fontSize || (fontSize + "px"),
+                    lineHeight: cs.lineHeight || "normal",
+                    fontFamily: cs.fontFamily || "sans-serif",
+                    fontVariantCaps: cs.fontVariantCaps || "normal",
+                    fontVariantLigatures: cs.fontVariantLigatures || "normal",
+                    fontVariantNumeric: cs.fontVariantNumeric || "normal",
+                    fontVariantEastAsian: cs.fontVariantEastAsian || "normal",
+                    fontVariantPosition: cs.fontVariantPosition || "normal",
+                    fontFeatureSettings: cs.fontFeatureSettings || "normal",
+                    fontVariationSettings: cs.fontVariationSettings || "normal",
+                    fontOpticalSizing: cs.fontOpticalSizing || "auto",
+                    fontSynthesis: cs.fontSynthesis || "",
+                    fontKerning: cs.fontKerning || "auto",
+                    color: hasBaseContentPaint ? (cs.color || "currentcolor") : "transparent",
+                    webkitTextFillColor: hasBaseContentPaint ? (cs.webkitTextFillColor || "") : "",
+                    textTransform: cs.textTransform || "none",
+                    textAlign: cs.textAlign || "start",
+                    textAlignLast: cs.textAlignLast || "auto",
+                    textJustify: cs.textJustify || "auto",
+                    textOverflow: cs.textOverflow || "clip",
+                    direction: cs.direction || "ltr",
+                    unicodeBidi: cs.unicodeBidi || "normal",
+                    textIndent: cs.textIndent || "0px",
+                    letterSpacing: cs.letterSpacing || "normal",
+                    wordSpacing: cs.wordSpacing || "normal",
+                    tabSize: cs.tabSize || "8",
+                    whiteSpace: cs.whiteSpace || "normal",
+                    overflowWrap: cs.overflowWrap || "normal",
+                    wordBreak: cs.wordBreak || "normal",
+                    hyphens: cs.hyphens || "manual",
+                    lineBreak: cs.lineBreak || "auto",
+                    writingMode: cs.writingMode || "horizontal-tb",
+                    textOrientation: cs.textOrientation || "mixed",
+                    textShadow: cs.textShadow || "none",
+                    textDecorationLine: decoLine,
+                    textDecorationColor: decoColor,
+                    textDecorationStyle: decoStyle,
+                    textDecorationThickness: decoThick,
+                    textDecorationSkipInk: decoSkipInk,
+                    textUnderlineOffset: decoOff,
+                    textUnderlinePosition: decoPos,
+                    textEmphasisStyle: cs.textEmphasisStyle || "none",
+                    textEmphasisColor: cs.textEmphasisColor || "",
+                    textEmphasisPosition: cs.textEmphasisPosition || "",
+                    webkitTextStrokeWidth: cs.webkitTextStrokeWidth || "0px",
+                    webkitTextStrokeColor: cs.webkitTextStrokeColor || "currentcolor",
+                    paddingTop: cs.paddingTop || "0px",
+                    paddingRight: cs.paddingRight || "0px",
+                    paddingBottom: cs.paddingBottom || "0px",
+                    paddingLeft: cs.paddingLeft || "0px",
+                    overflowX: cs.overflowX || "visible",
+                    overflowY: cs.overflowY || "visible",
+                    overflowClipMargin: typeof cs.overflowClipMargin === "string" ? cs.overflowClipMargin : "",
+                    filter: cs.filter || "none",
+                    clipPath: cs.clipPath || "none",
+                  };
+                  registerBorderlineText(hostEl, pseudo, textKey, camBox, textProbe);
                 }
-                if (analyticHit) return true;
               }
             } else if (analyticHit) {
               return true;

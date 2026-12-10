@@ -1390,17 +1390,36 @@ for (const browser of ["chromium", "webkit"] as const) {
         await liveBrowser.close();
       }
 
-      // R48 F1: 7 or 8 hidden text candidates must NOT exhaust the borderline shadow probe quota for a trailing visible box-shadow.
-      for (const hiddenTextCount of [7, 8] as const) {
+      // R48 F1 & R49: 7/8/9/12 hidden text candidates must NOT exhaust the shadow probe quota OR false-positive when unmeasured (page-wide and Escape).
+      for (const hiddenTextCount of [7, 8, 9, 12] as const) {
         const hiddenTexts = Array.from({ length: hiddenTextCount }, (_, i) =>
           `<div style="position:relative;width:20px;height:40px;overflow:clip"><div class="ht" id="ht${i}"></div></div>`,
         ).join("");
+        const htCss = `${fadeCss} .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 30px; font: 16px/30px monospace; color: red; animation: clip-fade 500ms linear infinite alternate; }`;
         const quotaDoc = html(
           `${hiddenTexts}<div id="vis-shadow" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red;animation:clip-fade 500ms linear infinite alternate"></div>`,
-          `${fadeCss} .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 30px; font: 16px/30px monospace; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+          htCss,
         );
         const quotaFindings = await verify(quotaDoc);
-        expect(quotaFindings.map(v => v.code), `quota-${hiddenTextCount}`).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(quotaFindings.map(v => v.code), `quota-with-shadow-${hiddenTextCount}`).toEqual(["REDUCED_MOTION_IGNORED"]);
+      }
+      for (const hiddenTextCount of [9, 34] as const) {
+        const hiddenTexts = Array.from({ length: hiddenTextCount }, (_, i) =>
+          `<div style="position:relative;width:20px;height:40px;overflow:clip"><div class="ht" id="hs${i}"></div></div>`,
+        ).join("");
+        const shadowlessPage = html(
+          hiddenTexts,
+          `${fadeCss} .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 30px; font: 16px/30px monospace; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+        );
+        expect(await verify(shadowlessPage), `shadowless-page-${hiddenTextCount}`).toEqual([]);
+        const shadowlessEscape = dialog(
+          `panel.classList.add("closing"); setTimeout(() => close(), 215);`,
+          hiddenTexts,
+          `@keyframes ht-exit { from { opacity: 1; } to { opacity: 0.1; } }
+           .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 30px; font: 16px/30px monospace; color: red; }
+           #panel.closing .ht::after { animation: ht-exit 300ms linear forwards; }`,
+        );
+        expect((await verify(shadowlessEscape)).map(v => v.code), `shadowless-escape-${hiddenTextCount}`).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
 
       // Escape parity: clipped 0px ǳ capitalize must NOT hide a 215ms delayed close (when live paint is 0px).
