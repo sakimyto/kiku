@@ -293,7 +293,21 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     });
 
-    test("does not mask broken Escape closure with a hidden, opacity:0, 0x0, or content-visibility:hidden descendant", async () => {
+    test("settles a visible descendant exit through display:contents or axis-selective overflow-x:clip;overflow-y:visible", async () => {
+      for (const markup of [
+        '<div class="wrap" style="width:0;height:0"><div style="display:contents"><div style="width:20px;height:20px;background:#dc2626"></div></div></div>',
+        '<div class="wrap" style="width:20px;height:0;overflow-x:clip;overflow-y:visible"><div style="width:20px;height:20px;background:#dc2626"></div></div>',
+      ]) {
+        const findings = await verify(dialog(
+          "panel.querySelector('.wrap').animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], 180).finished.then(() => close());",
+          markup,
+        ));
+        expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(findings[0]?.measured.durationMs).toBe(180);
+      }
+    });
+
+    test("does not mask broken Escape closure with a hidden, opacity:0, 0x0, contain:paint, or content-visibility:hidden descendant", async () => {
       for (const pseudoHide of ["visibility: hidden;", "opacity: 0;"]) {
         const hiddenPseudo = await verify(dialog(
           "panel.querySelector('.pseudo-dot').classList.add('pseudo-slide'); setTimeout(() => close(), 215);",
@@ -306,6 +320,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       for (const extraMarkup of [
         '<span class="hidden-child" style="visibility:hidden"></span>',
         '<div class="hidden-child" style="width:0;height:0"></div>',
+        '<div class="hidden-child" style="width:0;height:0;contain:paint"><div style="width:20px;height:20px;background:#dc2626"></div></div>',
         '<div style="content-visibility:hidden"><div class="hidden-child" style="width:20px;height:20px;background:#dc2626"></div></div>',
       ]) {
         const hiddenChild = await verify(dialog(
@@ -316,7 +331,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     });
 
-    test("reports page-wide reduced motion for painted ::before on display:contents or visibility:hidden hosts", async () => {
+    test("reports page-wide reduced motion for painted ::before on display:contents or visibility:hidden hosts, and ignores zero-clipped ::before", async () => {
       for (const hostStyle of ["display: contents;", "visibility: hidden;"]) {
         const findings = await verify(html(
           '<span id="host"></span>',
@@ -324,6 +339,12 @@ for (const browser of ["chromium", "webkit"] as const) {
         ));
         expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       }
+
+      const clipped = await verify(html(
+        '<div id="clipped-host"></div>',
+        "#clipped-host { width: 0; height: 0; overflow: hidden; } #clipped-host::before { content: ''; display: inline-block; width: 12px; height: 12px; background: #dc2626; animation: spin 500ms linear infinite; }",
+      ));
+      expect(clipped).toEqual([]);
     });
 
     test("does not report reduced motion for a negative-endDelay animation whose visible active slice is stationary", async () => {

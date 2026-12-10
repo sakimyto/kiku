@@ -4842,6 +4842,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       parseFloat(cs.opacity) > 0;
   }
 
+  function hasPaintContain(cs) {
+    return (cs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict");
+  }
+
+  function clipsAxis(overflowVal, cs) {
+    return overflowVal === "hidden" || overflowVal === "clip" ||
+      overflowVal === "scroll" || overflowVal === "auto" || hasPaintContain(cs);
+  }
+
+  function isZeroClipped(el, cs) {
+    if (cs.display === "contents" || cs.display === "inline") return false;
+    const rect = el.getBoundingClientRect();
+    const zeroW = rect.width <= 0 || el.clientWidth <= 0;
+    const zeroH = rect.height <= 0 || el.clientHeight <= 0;
+    return (zeroW && clipsAxis(cs.overflowX, cs)) || (zeroH && clipsAxis(cs.overflowY, cs));
+  }
+
   function hasPseudoBox(pcs) {
     if (pcs.content && pcs.content !== '""' && pcs.content !== "''") return true;
     const w = (parseFloat(pcs.width) || 0) + (parseFloat(pcs.paddingLeft) || 0) + (parseFloat(pcs.paddingRight) || 0) +
@@ -4858,35 +4875,52 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       hasPseudoBox(cs);
   }
 
-  function hasPaintedBox(el, cs, depth = 0) {
-    if (cs.display === "contents") return false;
+  function hasOwnBox(el, cs) {
+    if (cs.display === "contents" || cs.display === "none") return false;
     const rect = el.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      if (rect.width <= 2 && rect.height <= 2 &&
-          (cs.overflow === "hidden" || cs.overflow === "clip" || cs.clip !== "auto")) {
-        return false;
-      }
-      return true;
-    }
-    if (depth >= 4 ||
-        cs.overflowX === "hidden" || cs.overflowX === "clip" ||
-        cs.overflowY === "hidden" || cs.overflowY === "clip" ||
-        cs.contentVisibility === "hidden") {
+    if (!(rect.width > 0 && rect.height > 0)) return false;
+    if (rect.width <= 2 && rect.height <= 2 &&
+        (clipsAxis(cs.overflowX, cs) || clipsAxis(cs.overflowY, cs) || cs.clip !== "auto")) {
       return false;
     }
+    return true;
+  }
+
+  function hasPaintedDescendants(el, depth = 0) {
+    if (depth >= 6) return false;
     for (const extra of ["::before", "::after"]) {
       const pcs = getComputedStyle(el, extra);
       if (isPseudoPainted(pcs)) return true;
     }
-    for (const child of el.children) {
+    const children = el.shadowRoot
+      ? [...Array.from(el.children), ...Array.from(el.shadowRoot.children)]
+      : Array.from(el.children);
+    for (const child of children) {
       const ccs = getComputedStyle(child);
       if (ccs.display === "none") continue;
-      if (parseFloat(ccs.opacity) > 0 && ccs.visibility !== "hidden" && ccs.visibility !== "collapse" &&
-          hasPaintedBox(child, ccs, depth + 1)) {
+      if (ccs.display === "contents") {
+        if (hasPaintedDescendants(child, depth + 1)) return true;
+        continue;
+      }
+      if (parseFloat(ccs.opacity) <= 0) continue;
+      if (ccs.visibility !== "hidden" && ccs.visibility !== "collapse" && hasOwnBox(child, ccs)) {
+        return true;
+      }
+      if (ccs.contentVisibility !== "hidden" && !isZeroClipped(child, ccs) &&
+          hasPaintedDescendants(child, depth + 1)) {
         return true;
       }
     }
     return false;
+  }
+
+  function hasPaintedBox(el, cs) {
+    if (hasOwnBox(el, cs)) return true;
+    if (cs.display === "none" || cs.display === "contents" ||
+        cs.contentVisibility === "hidden" || isZeroClipped(el, cs)) {
+      return false;
+    }
+    return hasPaintedDescendants(el, 0);
   }
 
   function isInsideClosedDetails(el) {
@@ -4902,13 +4936,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function hasUnpaintableAncestor(node) {
+  function hasUnpaintableAncestor(node, subjectPos = "static") {
     let cur = node;
+    let absBlockReached = false;
+    let fixedBlockReached = false;
     while (cur && cur instanceof Element) {
       const cs = getComputedStyle(cur);
       if (cs.display === "none" || cs.contentVisibility === "hidden") return true;
-      // display: contents generates no box, so its opacity does not affect descendants or pseudo-elements.
-      if (cs.display !== "contents" && parseFloat(cs.opacity) <= 0) return true;
+      // display: contents generates no box, so its opacity and overflow do not affect descendants or pseudo-elements.
+      if (cs.display !== "contents") {
+        if (parseFloat(cs.opacity) <= 0) return true;
+        const createsFixedCB = hasPaintContain(cs) || cs.transform !== "none" ||
+          cs.filter !== "none" || cs.perspective !== "none";
+        const createsAbsCB = createsFixedCB || cs.position !== "static";
+        if (createsFixedCB) fixedBlockReached = true;
+        if (createsAbsCB) absBlockReached = true;
+        if (isZeroClipped(cur, cs)) {
+          const escaped = (subjectPos === "fixed" && !fixedBlockReached) ||
+            (subjectPos === "absolute" && !absBlockReached);
+          if (!escaped) return true;
+        }
+      }
       const parent = cur.parentElement;
       if (parent && parent.tagName === "DETAILS" && !parent.hasAttribute("open")) {
         const firstSummary = parent.querySelector(":scope > summary");
@@ -4922,13 +4970,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function readNonCustomSnapshot(pseudo, nodes) {
     const out = [];
     for (const node of nodes) {
-      if (isInsideClosedDetails(node) || hasUnpaintableAncestor(composedParentOf(node))) continue;
+      if (isInsideClosedDetails(node)) continue;
       const cs = getComputedStyle(node, pseudo);
       const nodePainted = pseudo === "::backdrop"
         ? isElementPainted(cs)
         : (pseudo === "::before" || pseudo === "::after")
-          ? (!hasUnpaintableAncestor(node) && isPseudoPainted(cs))
-          : (isElementPainted(cs) && hasPaintedBox(node, cs));
+          ? (!hasUnpaintableAncestor(node, cs.position) && isPseudoPainted(cs))
+          : (!hasUnpaintableAncestor(composedParentOf(node), cs.position) &&
+              isElementPainted(cs) && hasPaintedBox(node, cs));
       if (nodePainted) {
         for (let i = 0; i < cs.length; i++) {
           const name = cs[i];
@@ -4936,10 +4985,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           out.push(cs.getPropertyValue(name));
         }
       }
-      if (!pseudo && !hasUnpaintableAncestor(node)) {
+      if (!pseudo) {
         for (const extra of ["::before", "::after"]) {
           const pcs = getComputedStyle(node, extra);
-          if (!isPseudoPainted(pcs)) continue;
+          if (!isPseudoPainted(pcs) || hasUnpaintableAncestor(node, pcs.position)) continue;
           for (let i = 0; i < pcs.length; i++) {
             const name = pcs[i];
             if (!name || name.startsWith("--")) continue;
@@ -5113,11 +5162,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           let baseline = null;
           const isGeneratedPseudo = pseudo === "::before" || pseudo === "::after";
           const isBackdrop = pseudo === "::backdrop";
+          const initialPos = getComputedStyle(target, pseudo).position;
           const ancestorHidden = isBackdrop
             ? false
             : isGeneratedPseudo
-              ? (isInsideClosedDetails(target) || hasUnpaintableAncestor(target))
-              : (isInsideClosedDetails(target) || hasUnpaintableAncestor(composedParentOf(target)));
+              ? (isInsideClosedDetails(target) || hasUnpaintableAncestor(target, initialPos))
+              : (isInsideClosedDetails(target) || hasUnpaintableAncestor(composedParentOf(target), initialPos));
           if (ancestorHidden) continue;
           const probe = (times) => {
             for (const t of times) {
@@ -5129,7 +5179,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   ? isPseudoPainted(cs)
                   : ignoreSelfVisibility
                     ? cs.display !== "none"
-                    : (isElementPainted(cs) && hasPaintedBox(target, cs));
+                    : (cs.display !== "none" && cs.display !== "contents" && parseFloat(cs.opacity) > 0 && (
+                        (cs.visibility !== "hidden" && cs.visibility !== "collapse" && hasOwnBox(target, cs)) ||
+                        (cs.contentVisibility !== "hidden" && !isZeroClipped(target, cs) && hasPaintedDescendants(target, 0))
+                      ));
               const vals = painted
                 ? standardProps.map((p) => cs.getPropertyValue(p))
                 : null;
