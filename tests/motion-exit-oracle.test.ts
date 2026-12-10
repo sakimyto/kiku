@@ -1421,6 +1421,27 @@ for (const browser of ["chromium", "webkit"] as const) {
         );
         expect((await verify(shadowlessEscape)).map(v => v.code), `shadowless-escape-${hiddenTextCount}`).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
+      // R50: 32+ hidden text candidates before 1 partially visible text candidate must deduplicate identical specs and still detect/settle the visible text (page-wide and Escape).
+      {
+        const hidden34 = `<div style="display:flex;flex-wrap:wrap;width:360px">${Array.from({ length: 34 }, (_, i) =>
+          `<div style="position:relative;width:20px;height:16px;overflow:clip"><div class="ht" id="hv${i}"></div></div>`,
+        ).join("")}</div>`;
+        const trailingVis = `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="vis-tail"></div></div>`;
+        const visTailCss = `${fadeCss}
+          .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 16px; font: 16px/16px monospace; color: red; animation: clip-fade 500ms linear infinite alternate; }
+          #vis-tail::after { content: "X"; display: block; width: 28px; height: 30px; font: 20px/30px Arial; text-align: right; text-align-last: left; color: red; animation: clip-fade 500ms linear infinite alternate; }`;
+        const pageWithTrailingVis = await verify(html(`${hidden34}${trailingVis}`, visTailCss));
+        expect(pageWithTrailingVis.map(v => v.code), "r50-page-34-hidden-plus-1-visible").toEqual(["REDUCED_MOTION_IGNORED"]);
+        const escapeWithTrailingVis = dialog(
+          `panel.classList.add("closing"); setTimeout(() => close(), 180);`,
+          `${hidden34}${trailingVis}`,
+          `@keyframes ht-exit { from { opacity: 1; } to { opacity: 0.1; } }
+           .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 16px; font: 16px/16px monospace; color: red; }
+           #vis-tail::after { content: "X"; display: block; width: 28px; height: 30px; font: 20px/30px Arial; text-align: right; text-align-last: left; color: red; }
+           #panel.closing .ht::after, #panel.closing #vis-tail::after { animation: ht-exit 180ms linear forwards; }`,
+        );
+        expect((await verify(escapeWithTrailingVis)).map(v => v.code), "r50-escape-34-hidden-plus-1-visible").toEqual(["REDUCED_MOTION_IGNORED"]);
+      }
 
       // Escape parity: clipped 0px ǳ capitalize must NOT hide a 215ms delayed close (when live paint is 0px).
       if (!dzCapLive) {

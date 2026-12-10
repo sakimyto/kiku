@@ -5552,6 +5552,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   let borderlinePaintCache = new WeakMap();
   const borderlineCandidates = new Map();
+  const borderlineGroups = new Map();
   let borderlineShadowCount = 0;
   let borderlineTextCount = 0;
   let borderlineNextId = 1;
@@ -6930,7 +6931,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       anc = composedParentOf(anc);
     }
     const animOpacity = hasRunningOpacityAnimation(el, pseudo);
-    const opacity = animOpacity ? Math.min(0.95, Math.max(0.5, effOpacity)) : Math.max(0.01, Math.min(1, effOpacity));
+    const opacity = animOpacity ? 0.95 : Math.max(0.01, Math.min(1, effOpacity));
     const snapMat = (vals) => vals.map((v) => (Math.abs(v) < 1e-12 ? 0 : v));
     const mat = snapMat(getElementLinearMatrix(el, cs, pseudo));
     const probeW = textProbe && borderW <= 0 ? 1 : borderW;
@@ -7098,7 +7099,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function registerBorderlineShadow(el, pseudo, cs, camBox = null) {
-    if (!collectBorderlineShadows || !el || borderlineShadowCount >= 8) return;
+    if (!collectBorderlineShadows || !el || borderlineShadowCount >= 256) return;
     const key = (pseudo || "") + "|" + (cs.boxShadow || "");
     for (const item of borderlineCandidates.values()) {
       if (item.el === el && item.key === key) return;
@@ -7108,7 +7109,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function registerBorderlineText(el, pseudo, key, camBox, textProbe) {
-    if (!collectBorderlineShadows || !el || borderlineTextCount >= 32) return;
+    if (!collectBorderlineShadows || !el || borderlineTextCount >= 512) return;
     for (const item of borderlineCandidates.values()) {
       if (item.el === el && item.key === key) return;
     }
@@ -8598,17 +8599,34 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               ? getAncestorClipMode(target)
               : getAncestorClipMode(composedParentOf(target));
           if (ancMode === "all") continue;
+          const opacityOnly = standardProps.length === 1 && standardProps[0] === "opacity";
+          let nonZeroOpacityPainted = null;
           const probe = (times) => {
             for (const t of times) {
               animation.currentTime = t;
               const cs = getComputedStyle(target, pseudo);
-              const painted = isBackdrop
-                ? isElementPainted(cs)
-                : isGeneratedPseudo
-                  ? (isPseudoPainted(cs, target, pseudo) && escapesClipMode(ancMode, cs.position))
-                  : ignoreSelfVisibility
-                    ? cs.display !== "none"
-                    : isElementOrDescendantPainted(target, cs, ancMode);
+              let painted;
+              if (opacityOnly && !isBackdrop && !ignoreSelfVisibility) {
+                if (!(parseFloat(cs.opacity) > 0)) {
+                  painted = false;
+                } else {
+                  if (nonZeroOpacityPainted === null) {
+                    nonZeroOpacityPainted = isGeneratedPseudo
+                      ? (isPseudoPainted(cs, target, pseudo) && escapesClipMode(ancMode, cs.position))
+                      : isElementOrDescendantPainted(target, cs, ancMode);
+                  }
+                  painted = nonZeroOpacityPainted;
+                  if (!painted) return;
+                }
+              } else {
+                painted = isBackdrop
+                  ? isElementPainted(cs)
+                  : isGeneratedPseudo
+                    ? (isPseudoPainted(cs, target, pseudo) && escapesClipMode(ancMode, cs.position))
+                    : ignoreSelfVisibility
+                      ? cs.display !== "none"
+                      : isElementOrDescendantPainted(target, cs, ancMode);
+              }
               const vals = painted
                 ? standardProps.map((p) => cs.getPropertyValue(p))
                 : null;
@@ -8624,7 +8642,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             }
           };
           probe(sampleTimes);
-          if (!changed) probe(getInvertedTimes());
+          if (!changed && nonZeroOpacityPainted !== false) probe(getInvertedTimes());
           if (changed) break;
         }
       }
@@ -8738,7 +8756,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return Array.from(byTarget, ([target, motion]) =>
         motionFinding(target, motion, "Animation is still running under prefers-reduced-motion: reduce"));
     } finally {
-      if (!collectBorderlineShadows) borderlinePaintCache = new WeakMap();
+      if (!collectBorderlineShadows) {
+        borderlinePaintCache = new WeakMap();
+        borderlineGroups.clear();
+      }
     }
   }
 
@@ -9127,6 +9148,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   async function probeBorderlineShadows(scopeKind, budgetMs = 350) {
     borderlinePaintCache = new WeakMap();
     borderlineCandidates.clear();
+    borderlineGroups.clear();
     borderlineShadowCount = 0;
     borderlineTextCount = 0;
     collectBorderlineShadows = true;
@@ -9153,34 +9175,68 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     } finally {
       collectBorderlineShadows = false;
     }
+    const q256 = (v) => (Number.isFinite(v) ? Math.round(v * 256) : v);
+    const specDedupKey = (spec) => JSON.stringify([
+      spec.dpr,
+      q256(spec.width),
+      q256(spec.height),
+      q256(spec.elLeft),
+      q256(spec.elTop),
+      spec.boxShadow,
+      spec.borderTopLeftRadius,
+      spec.borderTopRightRadius,
+      spec.borderBottomRightRadius,
+      spec.borderBottomLeftRadius,
+      spec.borderTopWidth,
+      spec.borderRightWidth,
+      spec.borderBottomWidth,
+      spec.borderLeftWidth,
+      spec.opacity,
+      spec.composited,
+      spec.matrix,
+      spec.own,
+      spec.clips.map((cl) => (cl.kind === "box" ? { ...cl, tx: q256(cl.tx), ty: q256(cl.ty) } : cl)),
+      spec.textProbe ?? null,
+    ]);
+    const shadowGroupIds = new Map();
+    const textGroupIds = new Map();
     const shadowSpecs = [];
     const textSpecs = [];
     for (const [id, item] of borderlineCandidates.entries()) {
-      if (!item.el?.isConnected) {
-        borderlineCandidates.delete(id);
-        continue;
-      }
+      borderlineCandidates.delete(id);
+      if (!item.el?.isConnected) continue;
       const spec = buildBorderlineSpec(id, item.el, item.pseudo, getComputedStyle(item.el, item.pseudo), item.camBox, item.textProbe || null);
-      if (!spec) {
-        borderlineCandidates.delete(id);
-        continue;
+      if (!spec) continue;
+      const isText = Boolean(item.textProbe);
+      const groupsMap = isText ? textGroupIds : shadowGroupIds;
+      const specsArr = isText ? textSpecs : shadowSpecs;
+      const maxUnique = isText ? 128 : 32;
+      const dKey = specDedupKey(spec);
+      const existingGroupId = groupsMap.get(dKey);
+      if (existingGroupId !== undefined) {
+        borderlineGroups.get(existingGroupId).push(item);
+      } else if (specsArr.length < maxUnique) {
+        groupsMap.set(dKey, id);
+        borderlineGroups.set(id, [item]);
+        specsArr.push(spec);
       }
-      if (item.textProbe) textSpecs.push(spec);
-      else shadowSpecs.push(spec);
     }
     return shadowSpecs.concat(textSpecs);
   }
 
   function resolveBorderlineShadow(id, painted) {
-    const item = borderlineCandidates.get(id);
-    if (!item) return;
-    let map = borderlinePaintCache.get(item.el);
-    if (!map) {
-      map = new Map();
-      borderlinePaintCache.set(item.el, map);
+    const items = borderlineGroups.get(id);
+    if (!items) return;
+    const val = Boolean(painted);
+    for (const item of items) {
+      let map = borderlinePaintCache.get(item.el);
+      if (!map) {
+        map = new Map();
+        borderlinePaintCache.set(item.el, map);
+      }
+      map.set(item.key, val);
     }
-    map.set(item.key, Boolean(painted));
-    borderlineCandidates.delete(id);
+    borderlineGroups.delete(id);
   }
 
   async function settleEscapeMotion(budgetMs) {
@@ -9219,6 +9275,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return { finding };
     } finally {
       borderlinePaintCache = new WeakMap();
+      borderlineGroups.clear();
     }
   }
 
