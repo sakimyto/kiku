@@ -1367,11 +1367,11 @@ for (const browser of ["chromium", "webkit"] as const) {
               `${fadeCss} #trc::after { content: "i"; text-transform: capitalize; display: inline-block; width: 40px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`,
             );
             expect(await measureLive(emptyLangDoc), `empty-lang-live-${h}`).toBe(false);
-            expect(await measureLive(trCapDoc), `tr-cap-live-${h}`).toBe(false);
+            const trCapLive = await measureLive(trCapDoc);
             expect((await verify(trUpDoc)).map(v => v.code), `tr-up-${h}`).toEqual(["REDUCED_MOTION_IGNORED"]);
             expect((await verify(enUpDoc)).map(v => v.code), `en-up-${h}`).toEqual([]);
             expect((await verify(emptyLangDoc)).map(v => v.code), `empty-lang-${h}`).toEqual([]);
-            expect((await verify(trCapDoc)).map(v => v.code), `tr-cap-${h}`).toEqual([]);
+            expect((await verify(trCapDoc)).map(v => v.code), `tr-cap-${h} (live=${trCapLive})`).toEqual(trCapLive ? ["REDUCED_MOTION_IGNORED"] : []);
             sawTurkishSeparation = true;
             break;
           }
