@@ -5103,15 +5103,90 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const pst = getComputedStyle(parent);
       parentSig = "p:" + [pst.outlineStyle, pst.outlineWidth, pst.outlineColor, pst.boxShadow, pst.borderColor].join(",");
     }
+    const pseudos = {};
     const pseudoParts = [];
     // Pseudo-element focus indicator (e.g. stretched card link \`a:focus-visible::after { outline: 2px solid ... }\`)
     for (const pseudo of ["::before", "::after"]) {
       const pst = getComputedStyle(el, pseudo);
-      if (pst.content && pst.content !== "none" && pst.content !== "normal") {
-        pseudoParts.push(
-          pseudo + ":" + [pst.outlineStyle, pst.outlineWidth, pst.outlineColor, pst.boxShadow, pst.borderColor].join(",")
-        );
+      const rawOpacity = parseFloat(pst.opacity);
+      const opacity = Number.isFinite(rawOpacity) ? Math.max(0, Math.min(1, rawOpacity)) : 1;
+      const active = Boolean(
+        pst.content &&
+          pst.content !== "none" &&
+          pst.content !== "normal" &&
+          pst.display !== "none" &&
+          pst.visibility !== "hidden" &&
+          pst.visibility !== "collapse" &&
+          opacity > 0
+      );
+      if (!active) {
+        pseudos[pseudo] = {
+          active: false,
+          position: "static",
+          opacity: 0,
+          outlineStyle: "none",
+          outlineWidthPx: 0,
+          outlineColor: "",
+          outlineOffsetPx: 0,
+          boxShadow: "none",
+          color: "",
+          visibleBorders: [],
+          borderSig: "",
+          sig: "none~none~",
+        };
+        pseudoParts.push(pseudo + ":none~none~");
+        continue;
       }
+      const pOutlineWidthPx = parseFloat(pst.outlineWidth) || 0;
+      const pOutlineActive = pst.outlineStyle !== "none" && pOutlineWidthPx >= 1;
+      const normOutline = pOutlineActive
+        ? [pst.outlineStyle, pst.outlineWidth, pst.outlineColor, pst.outlineOffset].join(",")
+        : "none";
+      const parsedShadow = parseBoxShadowLayers(pst.boxShadow, pst.color);
+      const hasRenderableShadow = Boolean(
+        pst.boxShadow &&
+          pst.boxShadow !== "none" &&
+          (parsedShadow === null ||
+            parsedShadow.some(
+              (l) => l.blur > 0.5 || l.spread > 0 || Math.abs(l.offsetX) >= 1 || Math.abs(l.offsetY) >= 1
+            ))
+      );
+      const normBoxShadow = hasRenderableShadow ? pst.boxShadow : "none";
+      const visibleBorders = [];
+      for (const side of ["Top", "Right", "Bottom", "Left"]) {
+        const bw = parseFloat(pst["border" + side + "Width"]) || 0;
+        const bs = pst["border" + side + "Style"];
+        if (bw >= 1 && bs && bs !== "none" && bs !== "hidden") {
+          visibleBorders.push({
+            side,
+            width: bw,
+            style: bs,
+            color: pst["border" + side + "Color"],
+          });
+        }
+      }
+      const borderSig = visibleBorders
+        .map((b) => b.side + ":" + b.width + ":" + b.style + ":" + b.color)
+        .join(";");
+      const hasCue = pOutlineActive || normBoxShadow !== "none" || borderSig !== "";
+      const pSig = hasCue
+        ? [normOutline, normBoxShadow, borderSig, opacity < 1 ? opacity.toFixed(3) : "1"].join("~")
+        : "none~none~";
+      pseudos[pseudo] = {
+        active: true,
+        position: pst.position,
+        opacity,
+        outlineStyle: pOutlineActive ? pst.outlineStyle : "none",
+        outlineWidthPx: pOutlineWidthPx,
+        outlineColor: pst.outlineColor,
+        outlineOffsetPx: parseFloat(pst.outlineOffset) || 0,
+        boxShadow: normBoxShadow,
+        color: pst.color,
+        visibleBorders,
+        borderSig,
+        sig: pSig,
+      };
+      pseudoParts.push(pseudo + ":" + pSig);
     }
     const pseudoSig = pseudoParts.join("|");
     const childSig = childParts.join("|");
@@ -5123,7 +5198,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       st.strokeWidth,
       childSig,
       parentSig,
-      pseudoSig,
     ].join("|");
     const sig = [
       st.outlineStyle,
@@ -5131,10 +5205,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       st.outlineColor,
       st.boxShadow,
       nonRingSig,
+      pseudoSig,
     ].join("|");
     return {
       sig,
       nonRingSig,
+      pseudoSig,
+      pseudos,
+      position: st.position,
       outlineStyle: st.outlineStyle,
       outlineWidthPx: parseFloat(st.outlineWidth) || 0,
       outlineColor: st.outlineColor,
@@ -5227,7 +5305,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (outlineActive && after.outlineStyle === "auto") return null;
 
     const shadowChanged = after.boxShadow !== before.boxShadow && after.boxShadow !== "none";
-    if (!outlineActive && !shadowChanged) return null;
+    const pseudoChanged = before.pseudoSig !== after.pseudoSig;
+    if (!outlineActive && !shadowChanged && !pseudoChanged) return null;
 
     const parentEl = composedParentOf(el);
     const parentBg = parentEl ? effectiveBackground(parentEl) : effectiveBackground(el);
@@ -5238,40 +5317,40 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let bestAdjBg = "";
     let bestKind = outlineActive ? "outline" : "box-shadow";
 
+    function updateBest(r, colorCss, adjBgColor, kind) {
+      if (r > bestRatio) {
+        bestRatio = r;
+        bestRingColor = colorCss;
+        bestAdjBg = rgbCss(adjBgColor);
+        bestKind = kind;
+      }
+    }
+
+    function evalOutlineIndicator(ringColor, colorCss, offsetPx, outerBg, innerBg, kind) {
+      if (offsetPx > 0) {
+        if (outerBg.complex || !outerBg.color) return false;
+        updateBest(contrast(ringColor, outerBg.color), colorCss, outerBg.color, kind);
+        return true;
+      }
+      if (offsetPx < 0) {
+        if (innerBg.complex || !innerBg.color) return false;
+        updateBest(contrast(ringColor, innerBg.color), colorCss, innerBg.color, kind);
+        return true;
+      }
+      // Flush outline borders both edges; pass if it contrasts with either edge.
+      if (outerBg.complex || innerBg.complex || !outerBg.color || !innerBg.color) return false;
+      const rOuter = contrast(ringColor, outerBg.color);
+      const rInner = contrast(ringColor, innerBg.color);
+      const useInner = rInner > rOuter;
+      updateBest(useInner ? rInner : rOuter, colorCss, useInner ? innerBg.color : outerBg.color, kind);
+      return true;
+    }
+
     if (outlineActive) {
       const ringColor = parseRgba(after.outlineColor);
       if (!ringColor) return null;
-      if (after.outlineOffsetPx > 0) {
-        if (parentBg.complex || !parentBg.color) return null;
-        const r = contrast(ringColor, parentBg.color);
-        if (r > bestRatio) {
-          bestRatio = r;
-          bestRingColor = after.outlineColor;
-          bestAdjBg = rgbCss(parentBg.color);
-          bestKind = "outline";
-        }
-      } else if (after.outlineOffsetPx < 0) {
-        if (selfBg.complex || !selfBg.color) return null;
-        const r = contrast(ringColor, selfBg.color);
-        if (r > bestRatio) {
-          bestRatio = r;
-          bestRingColor = after.outlineColor;
-          bestAdjBg = rgbCss(selfBg.color);
-          bestKind = "outline";
-        }
-      } else {
-        // Flush outline borders both the element and its parent; pass if it contrasts with either edge.
-        if (parentBg.complex || selfBg.complex || !parentBg.color || !selfBg.color) return null;
-        const rParent = contrast(ringColor, parentBg.color);
-        const rSelf = contrast(ringColor, selfBg.color);
-        const useSelf = rSelf > rParent;
-        const r = useSelf ? rSelf : rParent;
-        if (r > bestRatio) {
-          bestRatio = r;
-          bestRingColor = after.outlineColor;
-          bestAdjBg = rgbCss(useSelf ? selfBg.color : parentBg.color);
-          bestKind = "outline";
-        }
+      if (!evalOutlineIndicator(ringColor, after.outlineColor, after.outlineOffsetPx, parentBg, selfBg, "outline")) {
+        return null;
       }
     }
 
@@ -5290,15 +5369,89 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         checkedAnyCrisp = true;
         const targetBg = layer.inset ? selfBg : parentBg;
         if (targetBg.complex || !targetBg.color) return null;
-        const r = contrast(layer.color, targetBg.color);
-        if (r > bestRatio) {
-          bestRatio = r;
-          bestRingColor = layer.colorCss;
-          bestAdjBg = rgbCss(targetBg.color);
-          bestKind = "box-shadow";
+        updateBest(contrast(layer.color, targetBg.color), layer.colorCss, targetBg.color, "box-shadow");
+      }
+      if (!checkedAnyCrisp && !outlineActive && !pseudoChanged) return null;
+    }
+
+    if (pseudoChanged) {
+      const withOpacity = (c, op) => (op < 1 ? { r: c.r, g: c.g, b: c.b, a: c.a * op } : c);
+      for (const pseudo of ["::before", "::after"]) {
+        const pb = before.pseudos?.[pseudo];
+        const pa = after.pseudos?.[pseudo];
+        if (!pa || !pa.active || (pb && pb.sig === pa.sig)) continue;
+        const pseudoCb =
+          pa.position === "absolute" ? (after.position !== "static" ? el : el.offsetParent || el) : el;
+        const outerHost = composedParentOf(pseudoCb) || pseudoCb;
+        const pOuterBg = effectiveBackground(outerHost);
+        const pInnerBg = effectiveBackground(pseudoCb);
+
+        const pOutlineActive = pa.outlineStyle !== "none" && pa.outlineWidthPx >= 1;
+        if (pOutlineActive && pa.outlineStyle === "auto") return null;
+        if (pOutlineActive) {
+          const parsedOutline = parseRgba(pa.outlineColor);
+          if (!parsedOutline) return null;
+          if (
+            !evalOutlineIndicator(
+              withOpacity(parsedOutline, pa.opacity),
+              pa.outlineColor,
+              pa.outlineOffsetPx,
+              pOuterBg,
+              pInnerBg,
+              pseudo + " outline"
+            )
+          ) {
+            return null;
+          }
+        }
+
+        const pShadowChanged = pa.boxShadow !== (pb ? pb.boxShadow : "none") && pa.boxShadow !== "none";
+        if (pShadowChanged) {
+          const pAfterLayers = parseBoxShadowLayers(pa.boxShadow, pa.color);
+          if (!pAfterLayers || pAfterLayers.length === 0) return null;
+          const pBeforeLayers = pb ? parseBoxShadowLayers(pb.boxShadow, pb.color) || [] : [];
+          const pBeforeSet = new Set(pBeforeLayers.map((l) => l.raw));
+          const pNewLayers = pAfterLayers.filter((l) => !pBeforeSet.has(l.raw));
+          const pEvalLayers = pNewLayers.length > 0 ? pNewLayers : pAfterLayers;
+          for (const layer of pEvalLayers) {
+            if (layer.blur > 0.5) return null;
+            if (layer.spread <= 0 && Math.abs(layer.offsetX) < 1 && Math.abs(layer.offsetY) < 1) continue;
+            const targetBg = layer.inset ? pInnerBg : pOuterBg;
+            if (targetBg.complex || !targetBg.color) return null;
+            updateBest(
+              contrast(withOpacity(layer.color, pa.opacity), targetBg.color),
+              layer.colorCss,
+              targetBg.color,
+              pseudo + " box-shadow"
+            );
+          }
+        }
+
+        const pBorderChanged = pa.borderSig !== (pb ? pb.borderSig : "") && pa.visibleBorders.length > 0;
+        if (pBorderChanged) {
+          if (pOuterBg.complex || pInnerBg.complex || !pOuterBg.color || !pInnerBg.color) return null;
+          const pbMap = new Map((pb?.visibleBorders || []).map((b) => [b.side, b]));
+          const changedBorders = pa.visibleBorders.filter((b) => {
+            const prev = pbMap.get(b.side);
+            return !prev || prev.width !== b.width || prev.style !== b.style || prev.color !== b.color;
+          });
+          const evalBorders = changedBorders.length > 0 ? changedBorders : pa.visibleBorders;
+          for (const b of evalBorders) {
+            const parsedBorder = parseRgba(b.color);
+            if (!parsedBorder) return null;
+            const bColor = withOpacity(parsedBorder, pa.opacity);
+            const rOuter = contrast(bColor, pOuterBg.color);
+            const rInner = contrast(bColor, pInnerBg.color);
+            const useInner = rInner > rOuter;
+            updateBest(
+              useInner ? rInner : rOuter,
+              b.color,
+              useInner ? pInnerBg.color : pOuterBg.color,
+              pseudo + " border"
+            );
+          }
         }
       }
-      if (!checkedAnyCrisp && !outlineActive) return null;
     }
 
     if (bestRatio >= 0 && bestRatio < 3.0) {

@@ -22,6 +22,18 @@ const STYLESHEET = `
   .card h3 a::after { content: ""; position: absolute; inset: 0; }
   .card h3 a.pseudo-focus:focus-visible { outline: none; }
   .card h3 a.pseudo-focus:focus-visible::after { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+  .card h3 a.pseudo-shadow-ok:focus-visible { outline: none; }
+  .card h3 a.pseudo-shadow-ok:focus-visible::after { box-shadow: 0 0 0 2px #1d4ed8; }
+  .card h3 a.pseudo-transparent:focus-visible { outline: none; }
+  .card h3 a.pseudo-transparent:focus-visible::after { outline: 2px solid transparent; }
+  .card h3 a.pseudo-zero-width:focus-visible { outline: none; }
+  .card h3 a.pseudo-zero-width:focus-visible::after { outline: 0 solid #1d4ed8; }
+  .card h3 a.pseudo-low-contrast:focus-visible { outline: none; }
+  .card h3 a.pseudo-low-contrast:focus-visible::after { outline: 2px solid #e5e7eb; }
+  .card h3 a.pseudo-zero-border:focus-visible { outline: none; }
+  .card h3 a.pseudo-zero-border:focus-visible::after { border-color: #1d4ed8; }
+  .card h3 a.pseudo-shadow-transparent:focus-visible { outline: none; }
+  .card h3 a.pseudo-shadow-transparent:focus-visible::after { box-shadow: 0 0 0 2px transparent; }
   .card h3 a.no-focus:focus-visible { outline: none; }
   .card p.desc { margin: 0; font-size: 14px; line-height: 1.4; color: #374151; }
   .overlap-a { position: absolute; left: 24px; top: 24px; font-size: 16px; }
@@ -51,6 +63,30 @@ const server = Bun.serve({
       case "/focus-pseudo":
         return page(
           `<article class="card"><h3><a class="pseudo-focus" href="/focus-pseudo">Stretched card title</a></h3></article>`,
+        );
+      case "/focus-pseudo-shadow-ok":
+        return page(
+          `<article class="card"><h3><a class="pseudo-shadow-ok" href="/focus-pseudo-shadow-ok">Stretched card shadow</a></h3></article>`,
+        );
+      case "/focus-pseudo-transparent":
+        return page(
+          `<article class="card"><h3><a class="pseudo-transparent" href="/focus-pseudo-transparent">Transparent pseudo ring</a></h3></article>`,
+        );
+      case "/focus-pseudo-zero-width":
+        return page(
+          `<article class="card"><h3><a class="pseudo-zero-width" href="/focus-pseudo-zero-width">Zero width pseudo ring</a></h3></article>`,
+        );
+      case "/focus-pseudo-low-contrast":
+        return page(
+          `<article class="card"><h3><a class="pseudo-low-contrast" href="/focus-pseudo-low-contrast">Low contrast pseudo ring</a></h3></article>`,
+        );
+      case "/focus-pseudo-zero-border":
+        return page(
+          `<article class="card"><h3><a class="pseudo-zero-border" href="/focus-pseudo-zero-border">Zero width border pseudo</a></h3></article>`,
+        );
+      case "/focus-pseudo-shadow-transparent":
+        return page(
+          `<article class="card"><h3><a class="pseudo-shadow-transparent" href="/focus-pseudo-shadow-transparent">Transparent shadow pseudo</a></h3></article>`,
         );
       case "/focus-missing":
         return page(
@@ -85,13 +121,24 @@ test("strict CSP sites are verified cleanly without crashing and still report re
   expect(broken.violations.some((v) => v.code === "COMPUTED_CONTRAST_FAIL")).toBe(true);
 }, 20_000);
 
-test("focus ring on stretched-link ::after pseudo-element satisfies FOCUS_RING_INVISIBLE while missing focus still fails", async () => {
-  const clean = await verify("/focus-pseudo");
-  expect(clean.violations.filter((v) => v.code === "FOCUS_RING_INVISIBLE")).toEqual([]);
+test("focus ring on stretched-link ::after pseudo-element satisfies FOCUS_RING_INVISIBLE while transparent, 0px, low-contrast, 0px-border, and missing variants fail", async () => {
+  for (const cleanRoute of ["/focus-pseudo", "/focus-pseudo-shadow-ok"]) {
+    const clean = await verify(cleanRoute);
+    expect(clean.violations.filter((v) => v.code === "FOCUS_RING_INVISIBLE"), cleanRoute).toEqual([]);
+  }
 
-  const broken = await verify("/focus-missing");
-  expect(broken.violations.some((v) => v.code === "FOCUS_RING_INVISIBLE")).toBe(true);
-}, 20_000);
+  for (const brokenRoute of [
+    "/focus-missing",
+    "/focus-pseudo-transparent",
+    "/focus-pseudo-zero-width",
+    "/focus-pseudo-low-contrast",
+    "/focus-pseudo-zero-border",
+    "/focus-pseudo-shadow-transparent",
+  ]) {
+    const broken = await verify(brokenRoute);
+    expect(broken.violations.some((v) => v.code === "FOCUS_RING_INVISIBLE"), brokenRoute).toBe(true);
+  }
+}, 40_000);
 
 test("overflow:hidden / -webkit-line-clamp on an ancestor clips inline child text rects for ELEMENT_OVERLAP while unclipped overlap still fails", async () => {
   const clean = await verify("/clamp-inline");
