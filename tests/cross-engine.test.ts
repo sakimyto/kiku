@@ -218,6 +218,901 @@ test("same-document verification survives WebKit-style performance.timeOrigin ji
   }
 }, 45_000);
 
+test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scrolled pages while still catching genuine viewport clipping", async () => {
+  const tallTooltipHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tall Tooltip</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 48px 24px 64px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; border-radius: 6px; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip-wrap { position: relative; display: inline-block; margin-right: 24px; }
+    .css-tip { display: none; position: absolute; top: calc(100% + 6px); left: 0; width: 220px; padding: 8px 10px; background: #111; color: #fff; border-radius: 6px; pointer-events: none; z-index: 20; }
+    .tip-wrap:hover .css-tip, .tip-wrap:focus-within .css-tip { display: block; }
+    .js-tip { position: fixed; width: 220px; padding: 8px 10px; background: #111; color: #fff; border-radius: 6px; pointer-events: none; z-index: 30; }
+    .spacer { height: 14500px; }
+    details { padding: 12px; background: #f4f4f5; color: #111; border: 1px solid #111; border-radius: 6px; }
+    summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+    summary:focus, summary:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    [hidden] { display: none !important; }
+  </style></head><body><main>
+    <div class="tip-wrap">
+      <button id="top-js-tip-btn" type="button" aria-describedby="top-js-tip">JS Hint</button>
+      <span id="top-js-tip" class="js-tip" role="tooltip" hidden>Safe JS tooltip below trigger</span>
+    </div>
+    <div class="tip-wrap" data-tooltip>
+      <button id="top-css-tip-btn" type="button" aria-describedby="top-css-tip">CSS Hint</button>
+      <span id="top-css-tip" class="css-tip" role="tooltip">Safe CSS tooltip below trigger</span>
+    </div>
+    <div class="spacer"></div>
+    <details id="bottom-details"><summary>Toggle bottom</summary><p>Bottom content</p></details>
+  </main><script>
+    const jb = document.getElementById("top-js-tip-btn");
+    const jt = document.getElementById("top-js-tip");
+    const showJsTip = () => {
+      if (!jt.hidden) return;
+      const r = jb.getBoundingClientRect();
+      jt.style.left = Math.round(r.left) + "px";
+      jt.style.top = Math.round(r.bottom + 6) + "px";
+      jt.hidden = false;
+    };
+    const hideJsTip = () => { jt.hidden = true; };
+    jb.addEventListener("focus", showJsTip);
+    jb.addEventListener("mouseenter", showJsTip);
+    jb.addEventListener("blur", hideJsTip);
+    jb.addEventListener("mouseleave", hideJsTip);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hideJsTip(); });
+  </script></body></html>`;
+
+  const realTopClipHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Genuine Top Clip</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 4px 24px 64px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip-wrap { position: relative; display: inline-block; }
+    .clipped-tip { display: none; position: absolute; bottom: calc(100% + 16px); left: 0; width: 220px; padding: 10px; background: #111; color: #fff; pointer-events: none; z-index: 20; }
+    .tip-wrap:hover .clipped-tip, .tip-wrap:focus-within .clipped-tip { display: block; }
+  </style></head><body><main>
+    <div class="tip-wrap" data-tooltip>
+      <button id="clipped-tip-btn" type="button" aria-describedby="clipped-tip">Clipped Hint</button>
+      <span id="clipped-tip" class="clipped-tip" role="tooltip">Always clips above scrollY=0</span>
+    </div>
+  </main></body></html>`;
+
+  const realFixedBottomClipHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixed Bottom Clip</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; height: 2400px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .dock { position: fixed; bottom: 0; left: 24px; }
+    .tip-wrap { position: relative; display: inline-block; }
+    .fixed-tip { display: none; position: absolute; top: calc(100% + 8px); left: 0; width: 220px; padding: 10px; background: #111; color: #fff; pointer-events: none; z-index: 20; }
+    .tip-wrap:hover .fixed-tip, .tip-wrap:focus-within .fixed-tip { display: block; }
+  </style></head><body><main><div class="dock"><div class="tip-wrap" data-tooltip>
+    <button id="fixed-tip-btn" type="button" aria-describedby="fixed-tip">Fixed Dock Hint</button>
+    <span id="fixed-tip" class="fixed-tip" role="tooltip">Always clips below fixed bottom dock</span>
+  </div></div></main></body></html>`;
+
+  const tallCssOnlyTooltipHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tall CSS Tooltip</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 48px 24px 64px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; border-radius: 6px; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip-wrap { position: relative; display: inline-block; }
+    .css-tip { display: none; position: absolute; top: calc(100% + 6px); left: 0; width: 220px; padding: 8px 10px; background: #111; color: #fff; border-radius: 6px; pointer-events: none; z-index: 20; }
+    .tip-wrap:hover .css-tip, .tip-wrap:focus-within .css-tip { display: block; }
+    .spacer { height: 14500px; }
+    details { padding: 12px; background: #f4f4f5; color: #111; border: 1px solid #111; border-radius: 6px; }
+    summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+    summary:focus, summary:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+  </style></head><body><main>
+    <div class="tip-wrap" data-tooltip>
+      <button id="top-css-tip-btn" type="button" aria-describedby="top-css-tip">CSS Hint</button>
+      <span id="top-css-tip" class="css-tip" role="tooltip">Safe CSS tooltip below trigger</span>
+    </div>
+    <div class="spacer"></div>
+    <details id="bottom-details"><summary>Toggle bottom</summary><p>Bottom content</p></details>
+  </main></body></html>`;
+
+  const makeBottomEdgeClipHtml = (spacerPx: number) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Bottom Edge Clip</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 0 24px; height: 900px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .spacer { height: ${spacerPx}px; }
+    button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip-wrap { position: relative; display: inline-block; }
+    .edge-tip { display: none; position: absolute; top: calc(100% + 6px); left: 0; width: 220px; height: 34px; padding: 6px 10px; background: #111; color: #fff; pointer-events: none; z-index: 20; }
+    .tip-wrap:hover .edge-tip, .tip-wrap:focus-within .edge-tip { display: block; }
+  </style></head><body><main><div class="spacer"></div><div class="tip-wrap" data-tooltip>
+    <button id="bottom-edge-btn" type="button" aria-describedby="bottom-edge-tip">Edge Hint</button>
+    <span id="bottom-edge-tip" class="edge-tip" role="tooltip">Overflows bottom edge</span>
+  </div></main></body></html>`;
+
+  const fixedScrollableDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixed Scrollable Drawer</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .drawer { position: fixed; top: 120px; left: 24px; width: 320px; height: 180px; overflow: auto; padding: 12px; border: 1px solid #111; background: #fff; }
+    button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip-wrap { position: relative; display: inline-block; }
+    .drawer-tip { display: none; position: fixed; width: 220px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    .drawer-spacer { height: 1400px; }
+    details { padding: 8px; background: #f4f4f5; color: #111; border: 1px solid #111; }
+    summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; }
+    summary:focus, summary:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div id="drawer" class="drawer">
+    <div class="tip-wrap">
+      <button id="drawer-tip-btn" type="button" aria-describedby="drawer-tip">Drawer Hint</button>
+      <span id="drawer-tip" class="drawer-tip" role="tooltip" hidden>Safe fixed-drawer tooltip</span>
+    </div>
+    <div class="drawer-spacer"></div>
+    <details id="drawer-details"><summary>Bottom drawer toggle</summary><p>Drawer content</p></details>
+  </div></main><script>
+    const db = document.getElementById("drawer-tip-btn");
+    const dt = document.getElementById("drawer-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.round(r.left) + "px";
+      dt.style.top = Math.round(r.bottom + 6) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  // 16 decoy buttons consume Phase 0b's 15-Tab focus scan so the fixed drawers below stay at
+  // their exact initial scrollTop (50 / 90) until Phase 2d runs.
+  const decoyTabsHtml = Array.from(
+    { length: 16 },
+    (_, i) => `<button type="button" class="decoy">Item ${i + 1}</button>`
+  ).join("");
+
+  // Thick-bordered fixed drawer (border: 30px -> client box y=150..270): trigger scrolled to y=100..148
+  // intersects only the top border (120..150), NOT the visible client box; must pre-scroll before focus.
+  const borderedFixedDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Bordered Fixed Drawer</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 120px; left: 24px; width: 320px; height: 180px; overflow: auto; border: 30px solid #111; background: #fff; z-index: 5; }
+    .drawer button { display: block; min-width: 120px; height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .drawer-tip { display: none; position: fixed; width: 220px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    .drawer-spacer { height: 600px; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="bordered-drawer" class="drawer">
+    <button id="bordered-tip-btn" type="button" aria-describedby="bordered-tip">Bordered Hint</button>
+    <span id="bordered-tip" class="drawer-tip" role="tooltip" hidden>Positioned relative to scrolled-in trigger</span>
+    <div class="drawer-spacer"></div>
+  </div></main><script>
+    const drawer = document.getElementById("bordered-drawer");
+    drawer.scrollTop = 50;
+    const db = document.getElementById("bordered-tip-btn");
+    const dt = document.getElementById("bordered-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.round(r.left) + "px";
+      dt.style.top = Math.round(r.top - 110) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  // Partially-visible trigger inside a fixed scrollable drawer (20px visible at scrollTop=90):
+  // pre-scroll does not run, hover() scrolls the drawer from 90 -> ~118, and finally must restore scrollTop=90.
+  const partialDrawerRestoreHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Partial Drawer Restore</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 120px; left: 24px; width: 320px; height: 180px; overflow: auto; border: 1px solid #111; background: #fff; z-index: 5; }
+    .top-spacer { height: 248px; }
+    .bottom-spacer { height: 400px; }
+    .drawer button { display: block; min-width: 120px; height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .drawer-tip { display: none; position: fixed; width: 220px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="partial-drawer" class="drawer">
+    <div class="top-spacer"></div>
+    <button id="partial-tip-btn" type="button" aria-describedby="partial-tip">Partial Hint</button>
+    <span id="partial-tip" class="drawer-tip" role="tooltip" hidden>Partial drawer tooltip</span>
+    <div class="bottom-spacer"></div>
+  </div></main><script>
+    const drawer = document.getElementById("partial-drawer");
+    drawer.scrollTop = 90;
+    window.__maxDrawerScrollTop = drawer.scrollTop;
+    drawer.addEventListener("scroll", () => {
+      if (drawer.scrollTop > window.__maxDrawerScrollTop) window.__maxDrawerScrollTop = drawer.scrollTop;
+    });
+    const db = document.getElementById("partial-tip-btn");
+    const dt = document.getElementById("partial-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.round(r.left) + "px";
+      dt.style.top = Math.round(r.top - 48) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  // Scaled fixed drawer (transform: scaleY(2) -> border box y=500..780, client box y=502..778):
+  // trigger sits at y=748..844 (partially visible inside the scaled client box) so Phase 2d must
+  // NOT pre-scroll and must still catch genuine downward VIEWPORT_CLIPPING (positioned from button rect).
+  const scaledFixedDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Scaled Fixed Drawer</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 500px; left: 24px; width: 320px; height: 140px; overflow: auto; border: 1px solid #111; background: #fff; transform: scaleY(2); transform-origin: top left; z-index: 5; }
+    .top-spacer { height: 213px; }
+    .bottom-spacer { height: 400px; }
+    .drawer button { display: block; min-width: 120px; height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .edge-tip { display: none; position: fixed; width: 220px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="scaled-drawer" class="drawer">
+    <div class="top-spacer"></div>
+    <button id="scaled-tip-btn" type="button" aria-describedby="scaled-tip">Scaled Hint</button>
+    <div class="bottom-spacer"></div>
+  </div><span id="scaled-tip" class="edge-tip" role="tooltip" hidden>Overflows bottom edge</span></main><script>
+    const drawer = document.getElementById("scaled-drawer");
+    drawer.scrollTop = 90;
+    const db = document.getElementById("scaled-tip-btn");
+    const dt = document.getElementById("scaled-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.round(r.left) + "px";
+      dt.style.top = Math.round(r.top + 44) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  // Rotated bordered fixed drawer (rotate(1deg) + border-bottom: 60px -> client box ends ~706px,
+  // trigger hidden behind bottom border at y~721px): must still pre-scroll cleanly with 0 false positives.
+  const rotatedBorderedDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Rotated Bordered Drawer</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 580px; left: 24px; width: 320px; height: 180px; overflow: auto; border: 1px solid #111; border-bottom-width: 60px; background: #fff; transform: rotate(1deg); z-index: 5; }
+    .top-spacer { height: 230px; }
+    .bottom-spacer { height: 400px; }
+    .drawer button { display: block; min-width: 120px; height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .edge-tip { display: none; position: fixed; width: 220px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="rot-drawer" class="drawer">
+    <div class="top-spacer"></div>
+    <button id="rot-tip-btn" type="button" aria-describedby="rot-tip">Rotated Hint</button>
+    <div class="bottom-spacer"></div>
+  </div><span id="rot-tip" class="edge-tip" role="tooltip" hidden>Safe tooltip after pre-scroll</span></main><script>
+    const drawer = document.getElementById("rot-drawer");
+    drawer.scrollTop = 90;
+    const db = document.getElementById("rot-tip-btn");
+    const dt = document.getElementById("rot-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.round(r.left) + "px";
+      dt.style.top = Math.round(r.bottom + 14) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  // Individual rotate + scale + transform composed in CSS Transforms Level 2 order:
+  // rotate: 90deg; scale: -1 1; transform: rotate(90deg) flips X ONLY (Y stays unflipped),
+  // so a 60px bottom border stays at the bottom (client box y=621..700) and a trigger hidden
+  // behind that bottom border must pre-scroll with 0 false positives.
+  const composedTransformDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Composed Transform Drawer</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 620px; left: 24px; width: 320px; height: 140px; overflow: auto; border: 1px solid #111; border-bottom-width: 60px; background: #fff; rotate: 90deg; scale: -1 1; transform: rotate(90deg); z-index: 5; }
+    .top-spacer { height: 200px; }
+    .bottom-spacer { height: 400px; }
+    .drawer button { display: block; min-width: 120px; height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .edge-tip { display: none; position: fixed; width: 220px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="comp-drawer" class="drawer">
+    <div class="top-spacer"></div>
+    <button id="comp-tip-btn" type="button" aria-describedby="comp-tip">Composed Hint</button>
+    <div class="bottom-spacer"></div>
+  </div><span id="comp-tip" class="edge-tip" role="tooltip" hidden>Safe tooltip after pre-scroll</span></main><script>
+    const drawer = document.getElementById("comp-drawer");
+    drawer.scrollTop = 90;
+    const db = document.getElementById("comp-tip-btn");
+    const dt = document.getElementById("comp-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.round(r.left) + "px";
+      dt.style.top = Math.round(r.bottom + 14) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  // Strongly rotated (rotate(45deg)) and skewed (skewY(35deg)) fixed drawers with a 60px bottom
+  // border: the trigger's viewport AABB overlaps the drawer's client-box AABB even though the true
+  // transformed trigger quad lies strictly behind the bottom border (local Y=140..188 vs client 1..120).
+  const makeStrongTransformDrawerHtml = (transformCss: string, title: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 558px; left: 220px; width: 320px; height: 180px; overflow: auto; border: 1px solid #111; border-bottom-width: 60px; background: #fff; transform: ${transformCss}; transform-origin: top left; z-index: 5; }
+    .top-spacer { height: 230px; }
+    .bottom-spacer { height: 400px; }
+    .drawer button { display: block; min-width: 120px; height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .edge-tip { display: none; position: fixed; width: 220px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="strong-drawer" class="drawer">
+    <div class="top-spacer"></div>
+    <button id="strong-tip-btn" type="button" aria-describedby="strong-tip">Strong Hint</button>
+    <div class="bottom-spacer"></div>
+  </div><span id="strong-tip" class="edge-tip" role="tooltip" hidden>Safe tooltip after pre-scroll</span></main><script>
+    const drawer = document.getElementById("strong-drawer");
+    drawer.scrollTop = 90;
+    const db = document.getElementById("strong-tip-btn");
+    const dt = document.getElementById("strong-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.max(8, Math.round(r.left)) + "px";
+      dt.style.top = Math.round(r.bottom + 14) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  // Non-replaced inline boxes (display:inline <a>, display:inline list-item <a>, and text-fallback
+  // display:inline <object>) with transform: rotate(45deg) peeking ~6x2 CSS px into the bottom-right
+  // of a fixed scrollable drawer: CSS ignores transform on non-replaced inline boxes, so Phase 2d
+  // must treat them as partially visible and catch downward VIEWPORT_CLIPPING.
+  const makeInlineRotatedDrawerHtml = (title: string, displayCss: string, triggerHtml: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 580px; left: 24px; width: 320px; height: 180px; overflow: auto; border: 1px solid #111; background: #fff; z-index: 5; }
+    .inner { position: relative; width: 700px; height: 700px; }
+    .tip-link { display: ${displayCss}; font-size: 16px; line-height: 20px; color: #111; background: #fff; transform: rotate(45deg); white-space: nowrap; }
+    .tip-link:focus, .tip-link:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .edge-tip { display: none; position: fixed; width: 220px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="inline-drawer" class="drawer">
+    <div class="inner"><div style="padding-top: 266px; padding-left: 360px;">${triggerHtml}</div></div>
+  </div><span id="inline-tip" class="edge-tip" role="tooltip" hidden>Overflows bottom edge</span></main><script>
+    const drawer = document.getElementById("inline-drawer");
+    const link = document.getElementById("inline-tip-link");
+    // Position trigger peeking ~6x2 CSS px into bottom-right of client box regardless of scrollbar width.
+    const dr = drawer.getBoundingClientRect();
+    const lr = link.getBoundingClientRect();
+    drawer.scrollLeft = Math.max(0, Math.round((lr.left - dr.left - drawer.clientLeft) - drawer.clientWidth + 6));
+    drawer.scrollTop = Math.max(0, Math.round((lr.top - dr.top - drawer.clientTop) - drawer.clientHeight + 2));
+    const tip = document.getElementById("inline-tip");
+    const show = () => {
+      if (!tip.hidden) return;
+      const r = link.getBoundingClientRect();
+      tip.style.left = Math.max(8, Math.round(r.left)) + "px";
+      tip.style.top = Math.round(r.top + 64) + "px";
+      tip.style.display = "block";
+      tip.hidden = false;
+    };
+    const hide = () => { tip.hidden = true; tip.style.display = "none"; };
+    link.addEventListener("focus", show);
+    link.addEventListener("mouseenter", show);
+    link.addEventListener("blur", hide);
+    link.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  // Loaded PNG <object> with display:inline, 0x0 content box, border-right/bottom 72px, and
+  // transform: rotate(45deg) positioned so its AABB overlaps the drawer's bottom-right corner by
+  // ~16x16 px while its actual rotated diamond sits completely outside the drawer's client box:
+  // CSS transforms DO apply to this loaded image <object>, so Phase 2d must pre-scroll it into view
+  // and report zero violations.
+  const png1x1DataUri =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const makePngObjectBorderRotatedDrawerHtml = (extraCss: string, title: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 520px; left: 24px; width: 280px; height: 220px; overflow: auto; border: 1px solid #111; background: #fff; z-index: 5; }
+    .inner { position: relative; width: 900px; height: 900px; }
+    object.png-obj { display: inline; width: 0; height: 0; border-right: 72px solid #111; border-bottom: 72px solid #111; ${extraCss} }
+    object.png-obj:focus, object.png-obj:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip { display: none; position: fixed; width: 200px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="png-drawer" class="drawer">
+    <div class="inner"><div style="padding-top: 340px; padding-left: 360px;"><object id="png-obj" class="png-obj" data="${png1x1DataUri}" type="image/png" tabindex="0" aria-describedby="png-obj-tip">Fallback</object></div></div>
+  </div><span id="png-obj-tip" class="tip" role="tooltip" hidden>Image object tooltip</span></main><script>
+    const drawer = document.getElementById("png-drawer");
+    const obj = document.getElementById("png-obj");
+    // Align drawer bottom-right client corner to (objRect.left + 16, objRect.top + 16):
+    // AABB overlaps by 16x16 px, while the 45deg diamond (half-diag ~50.9px) misses by >13px.
+    window.addEventListener("load", () => {
+      const dr = drawer.getBoundingClientRect();
+      const or = obj.getBoundingClientRect();
+      drawer.scrollLeft = Math.max(0, Math.round((or.left - dr.left - drawer.clientLeft) - drawer.clientWidth + 16));
+      drawer.scrollTop = Math.max(0, Math.round((or.top - dr.top - drawer.clientTop) - drawer.clientHeight + 16));
+    });
+    const tip = document.getElementById("png-obj-tip");
+    const show = () => {
+      if (!tip.hidden) return;
+      const r = obj.getBoundingClientRect();
+      tip.style.left = Math.max(8, Math.round(r.left)) + "px";
+      tip.style.top = Math.round(r.bottom + 8) + "px";
+      tip.style.display = "block";
+      tip.hidden = false;
+    };
+    const hide = () => { tip.hidden = true; tip.style.display = "none"; };
+    obj.addEventListener("focus", show);
+    obj.addEventListener("mouseenter", show);
+    obj.addEventListener("blur", hide);
+    obj.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  // RTL horizontal scrollable drawer with a visible button translated left (translate: -400px;
+  // transform: rotate(1deg)) scrolled to negative scrollLeft (-192), including a variant where
+  // the button overrides direction:ltr and the drawer enables scroll-behavior:smooth after scrolling:
+  // the transformability probe must NOT clamp or defer-restore scrollLeft (which would shift the
+  // button off-left and cause a false leftward VIEWPORT_CLIPPING).
+  const makeRtlTranslatedDrawerHtml = (opts: { ltrChild?: boolean; smoothAfterScroll?: boolean; title: string }) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${opts.title}</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 220px; left: 120px; width: 260px; height: 160px; overflow: auto; border: 1px solid #111; background: #fff; z-index: 5; }
+    .inner { width: 200px; height: 100px; padding-top: 24px; }
+    button.rtl-btn { width: 120px; height: 44px; padding: 6px 10px; background: #111; color: #fff; border: 1px solid #111; font-size: 14px; translate: -400px; transform: rotate(1deg); ${opts.ltrChild ? "direction: ltr;" : ""} }
+    button.rtl-btn:focus, button.rtl-btn:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip { display: none; position: fixed; width: 180px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="rtl-drawer" class="drawer" dir="rtl">
+    <div class="inner"><button id="rtl-tip-btn" class="rtl-btn" type="button" aria-describedby="rtl-tip">RTL Trigger</button></div>
+  </div><span id="rtl-tip" class="tip" role="tooltip" hidden>RTL drawer tooltip</span></main><script>
+    const drawer = document.getElementById("rtl-drawer");
+    const btn = document.getElementById("rtl-tip-btn");
+    drawer.scrollLeft = -192;
+    ${opts.smoothAfterScroll ? 'drawer.style.scrollBehavior = "smooth";' : ""}
+    const tip = document.getElementById("rtl-tip");
+    const show = () => {
+      if (!tip.hidden) return;
+      const r = btn.getBoundingClientRect();
+      tip.style.left = Math.round(r.left) + "px";
+      tip.style.top = Math.round(r.bottom + 8) + "px";
+      tip.style.display = "block";
+      tip.hidden = false;
+    };
+    const hide = () => { tip.hidden = true; tip.style.display = "none"; };
+    btn.addEventListener("focus", show);
+    btn.addEventListener("mouseenter", show);
+    btn.addEventListener("blur", hide);
+    btn.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const pathname = new URL(req.url).pathname;
+      if (pathname === "/tall-css") return new Response(tallCssOnlyTooltipHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/real-top-clip") return new Response(realTopClipHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/real-fixed-clip") return new Response(realFixedBottomClipHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/real-bottom-edge-clip") return new Response(makeBottomEdgeClipHtml(740), { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/real-partial-bottom-edge-clip") return new Response(makeBottomEdgeClipHtml(762), { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/fixed-scrollable-drawer") return new Response(fixedScrollableDrawerHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/bordered-fixed-drawer") return new Response(borderedFixedDrawerHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/partial-drawer-restore") return new Response(partialDrawerRestoreHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/scaled-fixed-drawer") return new Response(scaledFixedDrawerHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/rotated-bordered-drawer") return new Response(rotatedBorderedDrawerHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/composed-transform-drawer") return new Response(composedTransformDrawerHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/rotated45-drawer") return new Response(makeStrongTransformDrawerHtml("rotate(45deg)", "Rotate 45 Drawer"), { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/skewed-drawer") return new Response(makeStrongTransformDrawerHtml("skewY(35deg)", "SkewY 35 Drawer"), { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/inline-rotated-link-drawer") {
+        return new Response(
+          makeInlineRotatedDrawerHtml(
+            "Inline Rotated Link Drawer",
+            "inline",
+            `<a id="inline-tip-link" class="tip-link" href="#hint" aria-describedby="inline-tip">Inline Hint Link</a>`
+          ),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
+      if (pathname === "/inline-list-item-rotated-drawer") {
+        return new Response(
+          makeInlineRotatedDrawerHtml(
+            "Inline List-Item Rotated Link Drawer",
+            "inline list-item",
+            `<a id="inline-tip-link" class="tip-link" href="#hint" aria-describedby="inline-tip">Inline List Item</a>`
+          ),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
+      if (pathname === "/fallback-object-rotated-drawer") {
+        return new Response(
+          makeInlineRotatedDrawerHtml(
+            "Fallback Object Rotated Drawer",
+            "inline",
+            `<object id="inline-tip-link" class="tip-link" tabindex="0" aria-describedby="inline-tip">Fallback Object</object>`
+          ),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
+      if (pathname === "/png-object-border-rotated-drawer") {
+        return new Response(
+          makePngObjectBorderRotatedDrawerHtml("transform: rotate(45deg);", "PNG Object Border Rotated Drawer"),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
+      if (pathname === "/png-object-important-rotated-drawer") {
+        return new Response(
+          makePngObjectBorderRotatedDrawerHtml(
+            "translate: none !important; transform: rotate(45deg) !important;",
+            "PNG Object Important Rotated Drawer"
+          ),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
+      if (pathname === "/png-object-all-important-rotated-drawer") {
+        return new Response(
+          makePngObjectBorderRotatedDrawerHtml(
+            "translate: none !important; scale: none !important; rotate: none !important; transform: rotate(45deg) !important;",
+            "PNG Object All-Important Rotated Drawer"
+          ),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
+      if (pathname === "/rtl-translated-drawer") {
+        return new Response(makeRtlTranslatedDrawerHtml({ title: "RTL Translated Drawer" }), {
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      if (pathname === "/rtl-smooth-ltr-child-drawer") {
+        return new Response(
+          makeRtlTranslatedDrawerHtml({
+            ltrChild: true,
+            smoothAfterScroll: true,
+            title: "RTL Smooth LTR Child Drawer",
+          }),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
+      return new Response(tallTooltipHtml, { headers: { "Content-Type": "text/html" } });
+    },
+  });
+  const targetBrowsers: BrowserEngine[] = ["chromium"];
+  if (existsSync(playwright.webkit.executablePath())) targetBrowsers.push("webkit");
+  try {
+    for (const browserName of targetBrowsers) {
+      const engine = new KikuOracleEngine({ browser: browserName });
+      try {
+        // 1. Real unmocked tall page: Phase 2b scrolls to bottom (~14,500px), then Phase 2d tests both CSS & JS focus-positioned tooltips at top.
+        const unmocked = await engine.verify({
+          url: `${server.url.href}tall`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(unmocked.partial, JSON.stringify({ browserName, reasons: unmocked.partialReasons })).toBe(false);
+        expect(unmocked.violations, JSON.stringify({ browserName, violations: unmocked.violations })).toEqual([]);
+
+        // 2. Simulated hover() 200ms timeout on the CSS tooltip trigger (reproduces the exact macOS WebKit patterns.html #token-tooltip race).
+        const browser = await engine.ensureBrowser<playwright.Browser>();
+        const origNewContext = browser.newContext.bind(browser);
+        let simulatedHoverTimeouts = 0;
+        browser.newContext = async (options) => {
+          const context = await origNewContext(options);
+          context.on("page", (page) => {
+            const locate = page.locator.bind(page);
+            page.locator = (selector, opts) => {
+              const locator = locate(selector, opts);
+              const first = locator.first.bind(locator);
+              locator.first = () => {
+                const target = first();
+                const origHover = target.hover.bind(target);
+                target.hover = async (hoverOpts) => {
+                  const id = await target.getAttribute("id").catch(() => null);
+                  if (id === "top-css-tip-btn") {
+                    simulatedHoverTimeouts++;
+                    throw new Error("locator.hover: Timeout 200ms exceeded");
+                  }
+                  return origHover(hoverOpts);
+                };
+                return target;
+              };
+              return locator;
+            };
+          });
+          return context;
+        };
+        try {
+          const hoverTimedOut = await engine.verify({
+            url: `${server.url.href}tall-css`,
+            browser: browserName,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 12_000,
+          });
+          expect(simulatedHoverTimeouts).toBeGreaterThanOrEqual(1);
+          expect(hoverTimedOut.partial, JSON.stringify({ browserName, reasons: hoverTimedOut.partialReasons })).toBe(false);
+          expect(hoverTimedOut.violations, JSON.stringify({ browserName, violations: hoverTimedOut.violations })).toEqual([]);
+        } finally {
+          browser.newContext = origNewContext;
+        }
+
+        // 3. True-positive controls: genuine viewport clipping at scrollY=0 and inside a fixed bottom dock MUST still fail.
+        const topClip = await engine.verify({
+          url: `${server.url.href}real-top-clip`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10_000,
+        });
+        expect(topClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
+
+        const fixedClip = await engine.verify({
+          url: `${server.url.href}real-fixed-clip`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10_000,
+        });
+        expect(fixedClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
+
+        // 4. Both fully-visible (y=740..788) and partially-visible (y=762..810, 10px past bottom edge)
+        // bottom-edge triggers at scrollY=0 must NOT be pre-scrolled away, so genuine downward clipping is still caught.
+        const bottomEdgeClip = await engine.verify({
+          url: `${server.url.href}real-bottom-edge-clip`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10_000,
+        });
+        expect(bottomEdgeClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
+
+        const partialBottomEdgeClip = await engine.verify({
+          url: `${server.url.href}real-partial-bottom-edge-clip`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10_000,
+        });
+        expect(partialBottomEdgeClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
+
+        // 5. Self-scrollable position:fixed drawer: Phase 2b scrolls the drawer to ~1316px,
+        // then Phase 2d scrolls the fixed drawer back to its top tooltip trigger cleanly with 0 false positives.
+        const fixedDrawer = await engine.verify({
+          url: `${server.url.href}fixed-scrollable-drawer`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(fixedDrawer.partial, JSON.stringify({ browserName, reasons: fixedDrawer.partialReasons })).toBe(false);
+        expect(fixedDrawer.violations, JSON.stringify({ browserName, violations: fixedDrawer.violations })).toEqual([]);
+
+        // 6. Thick-bordered fixed drawer (border: 30px): trigger overlapping only the border must still pre-scroll.
+        const borderedDrawer = await engine.verify({
+          url: `${server.url.href}bordered-fixed-drawer`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(borderedDrawer.partial, JSON.stringify({ browserName, reasons: borderedDrawer.partialReasons })).toBe(false);
+        expect(borderedDrawer.violations, JSON.stringify({ browserName, violations: borderedDrawer.violations })).toEqual([]);
+
+        // 7. Partially-visible trigger inside a fixed drawer: hover() scrolls the drawer from 90 -> ~118,
+        // and Phase 2d finally must restore scrollTop back to 90 and delete __kikuTipSavedAncestors.
+        const browserForRestore = await engine.ensureBrowser<playwright.Browser>();
+        const origNewContextRestore = browserForRestore.newContext.bind(browserForRestore);
+        const restoreObs: {
+          finalScrollTop: number | null;
+          maxScrollTop: number | null;
+          savedAncestorsLeftover: boolean | null;
+        } = {
+          finalScrollTop: null,
+          maxScrollTop: null,
+          savedAncestorsLeftover: null,
+        };
+        const recordDrawerState = async (page: playwright.Page) => {
+          if (restoreObs.finalScrollTop !== null) return;
+          const state = await page
+            .evaluate(() => ({
+              top: document.getElementById("partial-drawer")?.scrollTop ?? null,
+              maxTop: (window as unknown as { __maxDrawerScrollTop?: number }).__maxDrawerScrollTop ?? null,
+              hasSaved: "__kikuTipSavedAncestors" in (window as unknown as Record<string, unknown>),
+            }))
+            .catch(() => null);
+          if (state && state.top !== null) {
+            restoreObs.finalScrollTop = state.top;
+            restoreObs.maxScrollTop = state.maxTop;
+            restoreObs.savedAncestorsLeftover = state.hasSaved;
+          }
+        };
+        browserForRestore.newContext = async (options) => {
+          const context = await origNewContextRestore(options);
+          context.on("page", (page) => {
+            const origPageClose = page.close.bind(page);
+            page.close = async (...closeArgs) => {
+              await recordDrawerState(page);
+              return origPageClose(...closeArgs);
+            };
+          });
+          const origCtxClose = context.close.bind(context);
+          context.close = async (...closeArgs) => {
+            for (const page of context.pages()) await recordDrawerState(page);
+            return origCtxClose(...closeArgs);
+          };
+          return context;
+        };
+        try {
+          const partialDrawer = await engine.verify({
+            url: `${server.url.href}partial-drawer-restore`,
+            browser: browserName,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 12_000,
+          });
+          expect(partialDrawer.partial, JSON.stringify({ browserName, reasons: partialDrawer.partialReasons })).toBe(false);
+          expect(partialDrawer.violations, JSON.stringify({ browserName, violations: partialDrawer.violations })).toEqual([]);
+          expect(restoreObs.maxScrollTop ?? 0, JSON.stringify({ browserName, restoreObs })).toBeGreaterThan(90);
+          expect(restoreObs.finalScrollTop, JSON.stringify({ browserName, restoreObs })).toBe(90);
+          expect(restoreObs.savedAncestorsLeftover, JSON.stringify({ browserName, restoreObs })).toBe(false);
+        } finally {
+          browserForRestore.newContext = origNewContextRestore;
+        }
+
+        // 8. Scaled fixed drawer (transform: scaleY(2)): viewport-space client box (y=502..778) keeps
+        // partially visible trigger (y=748..844) untouched so downward VIEWPORT_CLIPPING is still caught.
+        const scaledDrawerClip = await engine.verify({
+          url: `${server.url.href}scaled-fixed-drawer`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(scaledDrawerClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
+
+        // 9. Rotated bordered fixed drawer (rotate(1deg) + border-bottom: 60px): client box projection
+        // detects the trigger hidden behind the bottom border and pre-scrolls cleanly with 0 false positives.
+        const rotatedDrawer = await engine.verify({
+          url: `${server.url.href}rotated-bordered-drawer`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(rotatedDrawer.partial, JSON.stringify({ browserName, reasons: rotatedDrawer.partialReasons })).toBe(false);
+        expect(rotatedDrawer.violations, JSON.stringify({ browserName, violations: rotatedDrawer.violations })).toEqual([]);
+
+        // 10. Individual rotate + scale + transform composed in CSS Transforms Level 2 order:
+        // rotate: 90deg; scale: -1 1; transform: rotate(90deg) flips X only (Y unflipped), so bottom
+        // border stays at bottom and the hidden trigger pre-scrolls cleanly with 0 false positives.
+        const composedDrawer = await engine.verify({
+          url: `${server.url.href}composed-transform-drawer`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(composedDrawer.partial, JSON.stringify({ browserName, reasons: composedDrawer.partialReasons })).toBe(false);
+        expect(composedDrawer.violations, JSON.stringify({ browserName, violations: composedDrawer.violations })).toEqual([]);
+
+        // 11 & 12. Strongly rotated (rotate(45deg)) and skewed (skewY(35deg)) bordered drawers:
+        // exact convex polygon clipping distinguishes the hidden trigger quad from its viewport AABB.
+        for (const path of ["rotated45-drawer", "skewed-drawer"]) {
+          const strongDrawer = await engine.verify({
+            url: `${server.url.href}${path}`,
+            browser: browserName,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 12_000,
+          });
+          expect(strongDrawer.partial, JSON.stringify({ browserName, path, reasons: strongDrawer.partialReasons })).toBe(false);
+          expect(strongDrawer.violations, JSON.stringify({ browserName, path, violations: strongDrawer.violations })).toEqual([]);
+        }
+
+        // 13. Non-replaced inline triggers (display:inline <a>, display:inline list-item <a>, and
+        // text-fallback display:inline <object>) with transform: rotate(45deg) peeking ~6x2 CSS px
+        // into bottom-right of a fixed scrollable drawer must NOT be pre-scrolled and MUST catch VIEWPORT_CLIPPING.
+        for (const path of [
+          "inline-rotated-link-drawer",
+          "inline-list-item-rotated-drawer",
+          "fallback-object-rotated-drawer",
+        ]) {
+          const inlineClip = await engine.verify({
+            url: `${server.url.href}${path}`,
+            browser: browserName,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 12_000,
+          });
+          expect(inlineClip.violations.map((v) => v.code), JSON.stringify({ browserName, path, violations: inlineClip.violations })).toContain("VIEWPORT_CLIPPING");
+        }
+
+        // 14. Loaded PNG <object> with 0x0 content box + border-right/bottom 72px + rotate(45deg)
+        // (including translate/transform !important and all-4 !important variants) whose AABB overlaps
+        // the drawer corner while its rotated diamond is completely hidden must be recognized as
+        // transformable, pre-scrolled into view, and report zero violations.
+        for (const path of [
+          "png-object-border-rotated-drawer",
+          "png-object-important-rotated-drawer",
+          "png-object-all-important-rotated-drawer",
+        ]) {
+          const pngObjDrawer = await engine.verify({
+            url: `${server.url.href}${path}`,
+            browser: browserName,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 12_000,
+          });
+          expect(pngObjDrawer.partial, JSON.stringify({ browserName, path, reasons: pngObjDrawer.partialReasons })).toBe(false);
+          expect(pngObjDrawer.violations, JSON.stringify({ browserName, path, violations: pngObjDrawer.violations })).toEqual([]);
+        }
+
+        // 15. RTL horizontal scrollable drawer with translate:-400px + rotate(1deg) at negative
+        // scrollLeft (-192), including direction:ltr child + scroll-behavior:smooth on the drawer,
+        // must keep its scroll position intact during the WAAPI probe and report zero violations.
+        for (const path of ["rtl-translated-drawer", "rtl-smooth-ltr-child-drawer"]) {
+          const rtlDrawer = await engine.verify({
+            url: `${server.url.href}${path}`,
+            browser: browserName,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 12_000,
+          });
+          expect(rtlDrawer.partial, JSON.stringify({ browserName, path, reasons: rtlDrawer.partialReasons })).toBe(false);
+          expect(rtlDrawer.violations, JSON.stringify({ browserName, path, violations: rtlDrawer.violations })).toEqual([]);
+        }
+      } finally {
+        await engine.close();
+      }
+    }
+  } finally {
+    await server.stop(true);
+  }
+}, 90_000);
+
 test("verify and compile --compare-css reject unknown browser names", () => {
   const cli = join(import.meta.dir, "../src/cli.ts");
   for (const args of [

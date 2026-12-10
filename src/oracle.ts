@@ -3363,6 +3363,421 @@ export class KikuOracleEngine {
             try {
               for (const tt of testableTooltips) {
                 if (remaining() <= 220 || !(await onWidgetDocument())) break;
+                // Scroll non-fixed triggers (or triggers inside a scrollable container, including a
+                // self-scrollable position:fixed drawer) into view ONLY when the trigger itself is
+                // outside the viewport or clipped by a scrollable ancestor. Keeping zero extra margin
+                // preserves genuine viewport-edge clipping at y=0 / near viewport bottom, while fixing
+                // tall-page off-screen focus/hover races and JS focus-time getBoundingClientRect().
+                const scrolledBeforeFocus = await page
+                  .evaluate((sel) => {
+                    const el = window.__kikuProbe.queryComposed(sel);
+                    if (!(el instanceof HTMLElement)) return false;
+                    let fixed = false;
+                    const scrollableAncestors: HTMLElement[] = [];
+                    for (let cur: Element | null = el; cur; ) {
+                      const cs = getComputedStyle(cur);
+                      if (
+                        cur !== el &&
+                        cur instanceof HTMLElement &&
+                        ((/(auto|scroll)/.test(cs.overflowY) && cur.scrollHeight > cur.clientHeight + 1) ||
+                          (/(auto|scroll)/.test(cs.overflowX) && cur.scrollWidth > cur.clientWidth + 1))
+                      ) {
+                        scrollableAncestors.push(cur);
+                      }
+                      if (cs.position === "fixed") {
+                        fixed = true;
+                        break;
+                      }
+                      const slot: HTMLSlotElement | null = (cur as HTMLElement).assignedSlot;
+                      if (slot) {
+                        cur = slot;
+                      } else {
+                        const parent: Element | null = cur.parentElement;
+                        if (parent) {
+                          cur = parent;
+                        } else {
+                          const root = cur.getRootNode();
+                          cur = root instanceof ShadowRoot ? root.host : null;
+                        }
+                      }
+                    }
+                    if (fixed && scrollableAncestors.length === 0) return false;
+                    // Save initial scroll offsets of all scrollable ancestors before hover() as well as
+                    // any pre-scroll, because Playwright's hover() can scroll partially visible triggers
+                    // inside a scrollable container and finally must restore them too.
+                    if (scrollableAncestors.length > 0) {
+                      const saved = ((window as unknown as Record<string, unknown>).__kikuTipSavedAncestors ??=
+                        []) as Array<{ el: HTMLElement; left: number; top: number }>;
+                      for (const anc of scrollableAncestors) {
+                        if (!saved.some((entry) => entry.el === anc)) {
+                          saved.push({ el: anc, left: anc.scrollLeft, top: anc.scrollTop });
+                        }
+                      }
+                    }
+                    const rect = el.getBoundingClientRect();
+                    // Compose cumulative 2D transform in CSS Transforms Level 2 order per element
+                    // (rotate * scale * transform) and project exact local-box quads into viewport
+                    // coordinates so Sutherland-Hodgman polygon clipping handles arbitrary rotations,
+                    // skews, reflections, scales, and nested transforms without AABB over-approximation.
+                    const isTransformableFallback = (node: Element, ncs: CSSStyleDeclaration): boolean => {
+                      const d = ncs.display;
+                      if (
+                        d === "none" ||
+                        d === "contents" ||
+                        d === "table-column" ||
+                        d === "table-column-group" ||
+                        d === "ruby" ||
+                        d === "ruby-base" ||
+                        d === "ruby-text" ||
+                        d === "ruby-base-container" ||
+                        d === "ruby-text-container"
+                      ) {
+                        return false;
+                      }
+                      const tokens = d.split(/\s+/);
+                      if (
+                        tokens.includes("inline") &&
+                        tokens.every((t) => t === "inline" || t === "flow" || t === "list-item")
+                      ) {
+                        if (node instanceof SVGElement) return true;
+                        if (node.clientWidth > 0 || node.clientHeight > 0 || node.clientLeft > 0 || node.clientTop > 0) {
+                          return true;
+                        }
+                        if (node instanceof HTMLImageElement) return node.complete && node.naturalWidth > 0;
+                        if (node instanceof HTMLObjectElement) {
+                          try {
+                            if (node.contentDocument !== null) return true;
+                          } catch {
+                            return true;
+                          }
+                          if (node.childNodes.length > 0) {
+                            const range = document.createRange();
+                            range.selectNodeContents(node);
+                            const rr = range.getBoundingClientRect();
+                            return rr.width === 0 && rr.height === 0;
+                          }
+                          const r = node.getBoundingClientRect();
+                          return (
+                            Math.abs(r.width - node.offsetWidth) > 1 || Math.abs(r.height - node.offsetHeight) > 1
+                          );
+                        }
+                        return (
+                          node instanceof HTMLCanvasElement ||
+                          node instanceof HTMLVideoElement ||
+                          node instanceof HTMLIFrameElement ||
+                          (node instanceof HTMLAudioElement && node.controls)
+                        );
+                      }
+                      return true;
+                    };
+                    // Ask the browser engine directly via a synchronous, zero-DOM-mutation WAAPI
+                    // probe (canceled before paint, with ancestor scroll offsets preserved/restored)
+                    // whether CSS transforms actually apply to `node`. This avoids engine/element
+                    // heuristics (e.g. inline list-item, fallback vs loaded 0x0 image <object>,
+                    // broken <img>, ruby, contents, table-column) without clamping RTL scrollbars.
+                    const isTransformableElement = (
+                      node: Element,
+                      ncs: CSSStyleDeclaration,
+                      measuredTarget: Element
+                    ): boolean => {
+                      if (typeof node.animate === "function") {
+                        const savedScrolls: Array<{ el: Element; left: number; top: number }> = [];
+                        for (let c: Element | null = node; c; ) {
+                          if (c.scrollLeft !== 0 || c.scrollTop !== 0) {
+                            savedScrolls.push({ el: c, left: c.scrollLeft, top: c.scrollTop });
+                          }
+                          const slot: HTMLSlotElement | null = (c as HTMLElement).assignedSlot;
+                          if (slot) {
+                            c = slot;
+                          } else if (c.parentElement) {
+                            c = c.parentElement;
+                          } else {
+                            const root = c.getRootNode();
+                            c = root instanceof ShadowRoot ? root.host : null;
+                          }
+                        }
+                        const winX = window.scrollX;
+                        const winY = window.scrollY;
+                        const restoreProbeScrolls = (): void => {
+                          for (const entry of savedScrolls) {
+                            // Flush layout after anim.cancel() so scroll range is restored, and use
+                            // behavior: "instant" so scroll-behavior: smooth does not defer restoration.
+                            void entry.el.scrollWidth;
+                            if (entry.el.scrollLeft !== entry.left || entry.el.scrollTop !== entry.top) {
+                              if (typeof entry.el.scrollTo === "function") {
+                                entry.el.scrollTo({ left: entry.left, top: entry.top, behavior: "instant" });
+                              } else {
+                                entry.el.scrollLeft = entry.left;
+                                entry.el.scrollTop = entry.top;
+                              }
+                            }
+                          }
+                          if (window.scrollX !== winX || window.scrollY !== winY) {
+                            window.scrollTo({ left: winX, top: winY, behavior: "instant" });
+                          }
+                        };
+                        const hasNegScrollLeft = savedScrolls.some((s) => s.left < 0);
+                        const hasNegScrollTop = savedScrolls.some((s) => s.top < 0);
+                        const dx = hasNegScrollLeft || ncs.direction === "rtl" ? "-1000px" : "1000px";
+                        const dy = hasNegScrollTop ? "-1000px" : "1000px";
+                        const r1 = measuredTarget.getBoundingClientRect();
+                        const probeProp = (
+                          prop: "translate" | "transform" | "scale",
+                          vals: string[],
+                          composite: CompositeOperation
+                        ): boolean | null => {
+                          const before = getComputedStyle(node)[prop];
+                          let accepted = false;
+                          for (const val of vals) {
+                            let anim: Animation | null = null;
+                            try {
+                              anim = node.animate([{ [prop]: val }], {
+                                duration: 1,
+                                fill: "forwards",
+                                composite,
+                              });
+                              anim.finish();
+                              const r2 = measuredTarget.getBoundingClientRect();
+                              const changed =
+                                Math.hypot(r2.left - r1.left, r2.top - r1.top) > 0.5 ||
+                                Math.abs(r2.width - r1.width) > 0.5 ||
+                                Math.abs(r2.height - r1.height) > 0.5;
+                              if (changed) return true;
+                              if (getComputedStyle(node)[prop] !== before) accepted = true;
+                            } catch {
+                              return null;
+                            } finally {
+                              try {
+                                anim?.cancel();
+                              } catch {
+                                // Ignore cancel errors.
+                              }
+                              restoreProbeScrolls();
+                            }
+                          }
+                          return accepted ? false : null;
+                        };
+                        const byTranslate = probeProp("translate", [`${dx} 0px`, `0px ${dy}`], "add");
+                        if (byTranslate !== null) return byTranslate;
+                        const byTransform = probeProp("transform", [`translateX(${dx})`, `translateY(${dy})`], "add");
+                        if (byTransform !== null) return byTransform;
+                        const byScale = probeProp("scale", ["2 2", "1.5 1.5"], "replace");
+                        if (byScale !== null) return byScale;
+                      }
+                      return isTransformableFallback(node, ncs);
+                    };
+                    const projectLocalQuad = (
+                      target: HTMLElement,
+                      lx0: number,
+                      lx1: number,
+                      ly0: number,
+                      ly1: number,
+                      fallbackRect: DOMRect
+                    ): Array<[number, number]> => {
+                      let mat = new DOMMatrix();
+                      for (let node: Element | null = target; node; ) {
+                        const ncs = getComputedStyle(node);
+                        const hasRotate = Boolean(ncs.rotate && ncs.rotate !== "none");
+                        const hasScale = Boolean(ncs.scale && ncs.scale !== "none");
+                        const hasTransform = Boolean(ncs.transform && ncs.transform !== "none");
+                        if ((hasRotate || hasScale || hasTransform) && isTransformableElement(node, ncs, target)) {
+                          let nodeMat = new DOMMatrix();
+                          if (hasRotate) {
+                            const parts = ncs.rotate.trim().split(/\s+/);
+                            try {
+                              if (parts.length === 1) {
+                                nodeMat = nodeMat.multiply(new DOMMatrix(`rotate(${parts[0]})`));
+                              } else if (parts.length === 4) {
+                                const ax = Number(parts[0]);
+                                const ay = Number(parts[1]);
+                                const az = Number(parts[2]);
+                                if (ax === 0 && ay === 0 && Number.isFinite(az) && az !== 0) {
+                                  nodeMat = nodeMat.multiply(
+                                    new DOMMatrix(`rotate(${az < 0 ? `calc(-1 * ${parts[3]})` : parts[3]})`)
+                                  );
+                                } else {
+                                  nodeMat = nodeMat.multiply(
+                                    new DOMMatrix(`rotate3d(${parts[0]}, ${parts[1]}, ${parts[2]}, ${parts[3]})`)
+                                  );
+                                }
+                              }
+                            } catch {
+                              // Ignore unparseable rotate.
+                            }
+                          }
+                          if (hasScale) {
+                            const parts = ncs.scale.trim().split(/\s+/).map(Number);
+                            const sx = Number.isFinite(parts[0]) ? parts[0]! : 1;
+                            const sy = Number.isFinite(parts[1]) ? parts[1]! : sx;
+                            const sz = Number.isFinite(parts[2]) ? parts[2]! : 1;
+                            nodeMat = nodeMat.multiply(
+                              parts.length >= 3 && sz !== 1
+                                ? new DOMMatrix().scale(sx, sy, sz)
+                                : new DOMMatrix().scale(sx, sy)
+                            );
+                          }
+                          if (hasTransform) {
+                            try {
+                              nodeMat = nodeMat.multiply(new DOMMatrix(ncs.transform));
+                            } catch {
+                              // Ignore unparseable transform.
+                            }
+                          }
+                          mat = nodeMat.multiply(mat);
+                        }
+                        const slot: HTMLSlotElement | null = (node as HTMLElement).assignedSlot;
+                        if (slot) {
+                          node = slot;
+                        } else if (node.parentElement) {
+                          node = node.parentElement;
+                        } else {
+                          const root = node.getRootNode();
+                          node = root instanceof ShadowRoot ? root.host : null;
+                        }
+                      }
+                      const w = target.offsetWidth;
+                      const h = target.offsetHeight;
+                      if (!mat.is2D || !(w > 0) || !(h > 0)) {
+                        return [
+                          [fallbackRect.left, fallbackRect.top],
+                          [fallbackRect.right, fallbackRect.top],
+                          [fallbackRect.right, fallbackRect.bottom],
+                          [fallbackRect.left, fallbackRect.bottom],
+                        ];
+                      }
+                      const expectedW = Math.abs(mat.a) * w + Math.abs(mat.c) * h;
+                      const expectedH = Math.abs(mat.b) * w + Math.abs(mat.d) * h;
+                      const zoomX = expectedW > 1e-4 ? fallbackRect.width / expectedW : 1;
+                      const zoomY = expectedH > 1e-4 ? fallbackRect.height / expectedH : 1;
+                      const a = mat.a * zoomX;
+                      const b = mat.b * zoomY;
+                      const c = mat.c * zoomX;
+                      const d = mat.d * zoomY;
+                      const cxVp = (fallbackRect.left + fallbackRect.right) / 2;
+                      const cyVp = (fallbackRect.top + fallbackRect.bottom) / 2;
+                      const halfW = w / 2;
+                      const halfH = h / 2;
+                      const pt = (lx: number, ly: number): [number, number] => {
+                        const dx = lx - halfW;
+                        const dy = ly - halfH;
+                        return [cxVp + a * dx + c * dy, cyVp + b * dx + d * dy];
+                      };
+                      const quad: Array<[number, number]> = [
+                        pt(lx0, ly0),
+                        pt(lx1, ly0),
+                        pt(lx1, ly1),
+                        pt(lx0, ly1),
+                      ];
+                      // Keep positive signed area in screen coords (x-right, y-down) for clipping.
+                      const det = a * d - b * c;
+                      return det < 0 ? quad.reverse() : quad;
+                    };
+                    const clipHalfPlane = (
+                      poly: Array<[number, number]>,
+                      evalDist: (p: [number, number]) => number
+                    ): Array<[number, number]> => {
+                      if (poly.length === 0) return [];
+                      const out: Array<[number, number]> = [];
+                      for (let i = 0; i < poly.length; i++) {
+                        const cur = poly[i]!;
+                        const nxt = poly[(i + 1) % poly.length]!;
+                        const dc = evalDist(cur);
+                        const dn = evalDist(nxt);
+                        if (dc >= 0) out.push(cur);
+                        if ((dc >= 0 && dn < 0) || (dc < 0 && dn >= 0)) {
+                          const t = dc / (dc - dn);
+                          out.push([cur[0] + t * (nxt[0] - cur[0]), cur[1] + t * (nxt[1] - cur[1])]);
+                        }
+                      }
+                      return out;
+                    };
+                    let visiblePoly: Array<[number, number]> =
+                      el.getClientRects().length === 1
+                        ? projectLocalQuad(el, 0, el.offsetWidth, 0, el.offsetHeight, rect)
+                        : [
+                            [rect.left, rect.top],
+                            [rect.right, rect.top],
+                            [rect.right, rect.bottom],
+                            [rect.left, rect.bottom],
+                          ];
+                    // Clip against viewport [0..innerWidth] x [0..innerHeight].
+                    visiblePoly = clipHalfPlane(visiblePoly, ([x]) => x);
+                    visiblePoly = clipHalfPlane(visiblePoly, ([x]) => window.innerWidth - x);
+                    visiblePoly = clipHalfPlane(visiblePoly, ([, y]) => y);
+                    visiblePoly = clipHalfPlane(visiblePoly, ([, y]) => window.innerHeight - y);
+                    // Clip against each scrollable ancestor's exact client-box quad.
+                    for (const anc of scrollableAncestors) {
+                      if (visiblePoly.length < 3) break;
+                      if (anc.clientWidth <= 0 || anc.clientHeight <= 0) {
+                        visiblePoly = [];
+                        break;
+                      }
+                      const ar = anc.getBoundingClientRect();
+                      const ancQuad = projectLocalQuad(
+                        anc,
+                        anc.clientLeft,
+                        anc.clientLeft + anc.clientWidth,
+                        anc.clientTop,
+                        anc.clientTop + anc.clientHeight,
+                        ar
+                      );
+                      for (let i = 0; i < ancQuad.length; i++) {
+                        const [ax, ay] = ancQuad[i]!;
+                        const [bx, by] = ancQuad[(i + 1) % ancQuad.length]!;
+                        const ex = bx - ax;
+                        const ey = by - ay;
+                        visiblePoly = clipHalfPlane(visiblePoly, ([px, py]) => ex * (py - ay) - ey * (px - ax));
+                      }
+                    }
+                    let minVx = Infinity;
+                    let maxVx = -Infinity;
+                    let minVy = Infinity;
+                    let maxVy = -Infinity;
+                    let twiceArea = 0;
+                    for (let i = 0; i < visiblePoly.length; i++) {
+                      const [x1, y1] = visiblePoly[i]!;
+                      const [x2, y2] = visiblePoly[(i + 1) % visiblePoly.length]!;
+                      if (x1 < minVx) minVx = x1;
+                      if (x1 > maxVx) maxVx = x1;
+                      if (y1 < minVy) minVy = y1;
+                      if (y1 > maxVy) maxVy = y1;
+                      twiceArea += x1 * y2 - x2 * y1;
+                    }
+                    const hasVisibleArea =
+                      visiblePoly.length >= 3 &&
+                      maxVx - minVx >= 1 &&
+                      maxVy - minVy >= 1 &&
+                      Math.abs(twiceArea) * 0.5 >= 1;
+                    if (!hasVisibleArea) {
+                      el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+                      return true;
+                    }
+                    return false;
+                  }, tt.triggerSelector)
+                  .catch(() => false);
+                if (scrolledBeforeFocus) {
+                  const rafCapMs = Math.min(100, Math.max(16, Math.floor(remaining())));
+                  await page
+                    .evaluate(
+                      (capMs) =>
+                        new Promise<void>((resolve) => {
+                          let settled = false;
+                          const done = () => {
+                            if (settled) return;
+                            settled = true;
+                            resolve();
+                          };
+                          const timer = setTimeout(done, capMs);
+                          requestAnimationFrame(() => {
+                            clearTimeout(timer);
+                            done();
+                          });
+                        }),
+                      rafCapMs
+                    )
+                    .catch(() => {});
+                  if (remaining() <= 100 || !(await onWidgetDocument())) break;
+                }
                 await page
                   .evaluate((sel) => {
                     const el = window.__kikuProbe.queryComposed(sel);
@@ -3442,6 +3857,16 @@ export class KikuOracleEngine {
                   window.__kikuProbe.clearTooltipProbeState();
                   window.__kikuProbe.setHoverProbeInstant(false);
                   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+                  const savedAncestors = (window as unknown as Record<string, unknown>)
+                    .__kikuTipSavedAncestors as Array<{ el: HTMLElement; left: number; top: number }> | undefined;
+                  if (Array.isArray(savedAncestors)) {
+                    for (const entry of savedAncestors) {
+                      if (entry.el.isConnected && (entry.el.scrollLeft !== entry.left || entry.el.scrollTop !== entry.top)) {
+                        entry.el.scrollTo({ left: entry.left, top: entry.top, behavior: "instant" });
+                      }
+                    }
+                    delete (window as unknown as Record<string, unknown>).__kikuTipSavedAncestors;
+                  }
                   if (window.scrollX !== x || window.scrollY !== y) {
                     window.scrollTo({ left: x, top: y, behavior: "instant" });
                   }
