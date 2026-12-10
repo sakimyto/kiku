@@ -5321,14 +5321,24 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return out;
   }
 
-  function hasVisibleShadow(val, fallbackColor, isTextShadow = false) {
+  function hasVisibleShadow(val, fallbackColor, isTextShadow = false, el = null, cs = null) {
     if (!val || val === "none") return false;
+    let borderW = NaN;
+    let borderH = NaN;
+    let padW = NaN;
+    let padH = NaN;
+    if (!isTextShadow && el && cs) {
+      [borderW, borderH] = resolveBorderBoxDims(el, cs);
+      padW = Math.max(0, borderW - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0));
+      padH = Math.max(0, borderH - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0));
+    }
     for (const layer of splitTopLevelCommas(val)) {
       const toks = splitTopLevelTokens(layer);
       const nums = [];
       let colorTok = null;
+      let isInset = false;
       for (const tok of toks) {
-        if (tok === "inset") continue;
+        if (tok === "inset") { isInset = true; continue; }
         if (/^-?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px)?$/i.test(tok)) {
           nums.push(parseFloat(tok));
         } else {
@@ -5339,18 +5349,55 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (isTextShadow) return true;
       const [ox = 0, oy = 0, blur = 0, spread = 0] = nums;
       if (blur === 0 && spread <= 0 && Math.abs(ox) <= -spread && Math.abs(oy) <= -spread) continue;
+      if (isInset) {
+        if (Number.isFinite(padW) && Number.isFinite(padH) && (padW <= 0 || padH <= 0)) continue;
+        if (spread < 0 && Math.abs(ox) + 3 * blur <= -spread && Math.abs(oy) + 3 * blur <= -spread) continue;
+      } else if (Number.isFinite(borderW) && Number.isFinite(borderH) &&
+          (borderW + 2 * spread <= 0 || borderH + 2 * spread <= 0)) {
+        continue;
+      }
       return true;
     }
     return false;
   }
 
-  function hasVisibleTextPaint(cs) {
+  function hasVisibleOwnTextDec(cs) {
+    return cs.display !== "contents" &&
+      Boolean(cs.textDecorationLine) &&
+      cs.textDecorationLine !== "none" &&
+      cs.textDecorationThickness !== "0px" &&
+      hasVisibleColor(cs.textDecorationColor);
+  }
+
+  function hasPropagatedTextDecoration(el, cs) {
+    if (hasVisibleOwnTextDec(cs)) return true;
+    let cur = el;
+    let curCs = cs;
+    while (cur && cur instanceof Element) {
+      // CSS Text Decoration §3: decorations do not propagate into out-of-flow, floated, or atomic inline boxes.
+      if (curCs.display !== "contents" && (
+          curCs.position === "absolute" || curCs.position === "fixed" ||
+          (curCs.float && curCs.float !== "none") ||
+          curCs.display.startsWith("inline-"))) {
+        break;
+      }
+      const parent = composedParentOf(cur);
+      if (!parent || !(parent instanceof Element)) break;
+      const pcs = getComputedStyle(parent);
+      if (hasVisibleOwnTextDec(pcs)) return true;
+      cur = parent;
+      curCs = pcs;
+    }
+    return false;
+  }
+
+  function hasVisibleTextPaint(el, cs) {
     if ((parseFloat(cs.fontSize) || 0) === 0) return false;
     const fill = cs.webkitTextFillColor || cs.color;
     if (hasVisibleColor(fill)) return true;
     if ((parseFloat(cs.webkitTextStrokeWidth) || 0) > 0 && hasVisibleColor(cs.webkitTextStrokeColor)) return true;
     if (hasVisibleShadow(cs.textShadow, cs.color, true)) return true;
-    if (cs.textDecorationLine && cs.textDecorationLine !== "none" && hasVisibleColor(cs.textDecorationColor)) return true;
+    if (hasPropagatedTextDecoration(el, cs)) return true;
     return false;
   }
 
@@ -5367,7 +5414,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     } else if (REPLACED_OR_PAINTED_TAGS.test(el.tagName) && (el.tagName !== "OBJECT" || !isInlineFallbackObject(el))) {
       return true;
     }
-    if ((hasDirectText(el) || (el.shadowRoot && hasDirectText(el.shadowRoot))) && hasVisibleTextPaint(cs)) return true;
+    if ((hasDirectText(el) || (el.shadowRoot && hasDirectText(el.shadowRoot))) && hasVisibleTextPaint(el, cs)) return true;
     if (hasVisibleColor(cs.backgroundColor)) return true;
     if (cs.backgroundImage && cs.backgroundImage !== "none") return true;
     if (cs.borderImageSource && cs.borderImageSource !== "none") return true;
@@ -5384,7 +5431,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         hasVisibleColor(cs.outlineColor)) {
       return true;
     }
-    if (hasVisibleShadow(cs.boxShadow, cs.color, false)) return true;
+    if (hasVisibleShadow(cs.boxShadow, cs.color, false, el, cs)) return true;
     if ((cs.backdropFilter && cs.backdropFilter !== "none") ||
         (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")) return true;
     if (cs.columnRuleStyle && cs.columnRuleStyle !== "none" &&
@@ -5428,7 +5475,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (ccs.visibility !== "hidden" && ccs.visibility !== "collapse" &&
             escapesClipMode(clipMode, "static") &&
             (hasDirectText(child) || (child.shadowRoot && hasDirectText(child.shadowRoot))) &&
-            hasVisibleTextPaint(ccs)) {
+            hasVisibleTextPaint(child, ccs)) {
           return true;
         }
         if (hasPaintedDescendants(child, depth + 1, clipMode)) return true;

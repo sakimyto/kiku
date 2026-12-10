@@ -338,6 +338,9 @@ for (const browser of ["chromium", "webkit"] as const) {
         '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><span style="width:1px;height:1px;clip-path:inset(4px)">Hello</span></div></div>',
         '<span class="wrap" style="width:1px;height:1px;clip-path:inset(4px)">Hello</span>',
         '<div class="wrap"><span style="display:contents">Hello</span></div>',
+        '<div class="wrap" style="text-decoration:underline red"><span style="display:contents;color:transparent">Hello</span></div>',
+        '<div class="wrap"><span style="display:inline;color:transparent;text-decoration:underline red">Hello</span></div>',
+        '<div class="wrap" style="width:32px;height:32px;box-shadow:30px 0 2px -6px red"></div>',
         subpixelVisibleMarkup,
         subpixelVisibleObjectMarkup,
       ]) {
@@ -386,6 +389,9 @@ for (const browser of ["chromium", "webkit"] as const) {
         '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;transform:scale(3);transform-origin:0 0"><span style="clip-path:inset(30px)">Hi</span></div></div>',
         '<div style="transform:scale(3);transform-origin:0 0"><span class="empty-clip" style="clip-path:inset(30px)">Hi</span></div>',
         '<div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 0 4px transparent"></div>',
+        '<div class="empty-clip" style="width:32px;height:32px;box-shadow:30px 0 2px -20px red"></div>',
+        '<div class="empty-clip" style="width:32px;height:32px;border:16px solid transparent;box-sizing:border-box;box-shadow:inset 0 0 4px 4px red"></div>',
+        '<div class="empty-clip"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div>',
         subpixelHiddenMarkup,
         subpixelHiddenObjectMarkup,
       ]) {
@@ -471,6 +477,9 @@ for (const browser of ["chromium", "webkit"] as const) {
         ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', `#clip-dot { position: fixed; top: 16px; left: 16px; width: 40px; height: 40px; background: #dc2626; clip-path: ${retraced141Page}; }`],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span id="clip-dot">Hello</span></div></div>', "#clip-dot { width: 1px; height: 1px; clip-path: inset(4px); }"],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:contents">Hello</span></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;text-decoration:underline red"><span style="display:contents;color:transparent">Hello</span></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:inline;color:transparent;text-decoration:underline red">Hello</span></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:30px 0 2px -6px red"></div></div>', ""],
         ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', subpixelVisibleCss],
         [`<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><object id="clip-dot" data="${svgObjPageData}"></object></div></div>`, subpixelVisibleObjCss],
       ] as const) {
@@ -494,6 +503,9 @@ for (const browser of ["chromium", "webkit"] as const) {
         ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; padding: 10px; background: #dc2626; clip-path: inset(10px) content-box; }"],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;transform:scale(3);transform-origin:0 0"><span id="clipped-dot">Hi</span></div></div>', "#clipped-dot { clip-path: inset(30px); }"],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 0 4px transparent"></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:30px 0 2px -20px red"></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;border:16px solid transparent;box-sizing:border-box;box-shadow:inset 0 0 4px 4px red"></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div></div>', ""],
         ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', subpixelHiddenCss],
         [`<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><object id="clipped-dot" data="${svgObjPageData}"></object></div></div>`, subpixelHiddenObjCss],
       ] as const) {
