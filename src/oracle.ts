@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, statSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
-import type { Browser, JSHandle, Page } from "playwright-core";
+import type { Browser, BrowserContext, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
@@ -751,10 +751,136 @@ export interface CachedViolationContext {
   readonly acceptBaseline?: boolean;
 }
 
+interface BorderlineOwnTransform {
+  mat: [number, number, number, number];
+  e: number;
+  f: number;
+  ox: number;
+  oy: number;
+}
+
+type BorderlineShadowClip =
+  | {
+      kind: "poly";
+      points: Array<[number, number]>;
+    }
+  | {
+      kind: "box";
+      width: number;
+      height: number;
+      bT: number;
+      bR: number;
+      bB: number;
+      bL: number;
+      pT: number;
+      pR: number;
+      pB: number;
+      pL: number;
+      overflowX: string;
+      overflowY: string;
+      overflowClipMargin: string;
+      composited: boolean;
+      radii: [string, string, string, string];
+      mat: [number, number, number, number];
+      tx: number;
+      ty: number;
+      own: BorderlineOwnTransform;
+    };
+
+interface BorderlineTextProbe {
+  text: string;
+  lang: string;
+  fontStyle: string;
+  fontWeight: string;
+  fontStretch: string;
+  fontSize: string;
+  lineHeight: string;
+  fontFamily: string;
+  fontVariantCaps: string;
+  fontVariantLigatures: string;
+  fontVariantNumeric: string;
+  fontVariantEastAsian: string;
+  fontVariantPosition: string;
+  fontFeatureSettings: string;
+  fontVariationSettings: string;
+  fontOpticalSizing: string;
+  fontSynthesis: string;
+  fontKerning: string;
+  color: string;
+  webkitTextFillColor: string;
+  textTransform: string;
+  textAlign: string;
+  textAlignLast: string;
+  textJustify: string;
+  textOverflow: string;
+  direction: string;
+  unicodeBidi: string;
+  textIndent: string;
+  letterSpacing: string;
+  wordSpacing: string;
+  tabSize: string;
+  whiteSpace: string;
+  overflowWrap: string;
+  wordBreak: string;
+  hyphens: string;
+  lineBreak: string;
+  writingMode: string;
+  textOrientation: string;
+  textShadow: string;
+  textDecorationLine: string;
+  textDecorationColor: string;
+  textDecorationStyle: string;
+  textDecorationThickness: string;
+  textDecorationSkipInk: string;
+  textUnderlineOffset: string;
+  textUnderlinePosition: string;
+  textEmphasisStyle: string;
+  textEmphasisColor: string;
+  textEmphasisPosition: string;
+  webkitTextStrokeWidth: string;
+  webkitTextStrokeColor: string;
+  paddingTop: string;
+  paddingRight: string;
+  paddingBottom: string;
+  paddingLeft: string;
+  overflowX: string;
+  overflowY: string;
+  overflowClipMargin: string;
+  filter: string;
+  clipPath: string;
+}
+
+interface BorderlineShadowSpec {
+  id: number;
+  dpr: number;
+  width: number;
+  height: number;
+  elLeft: number;
+  elTop: number;
+  boxShadow: string;
+  borderTopLeftRadius: string;
+  borderTopRightRadius: string;
+  borderBottomRightRadius: string;
+  borderBottomLeftRadius: string;
+  borderTopWidth: string;
+  borderRightWidth: string;
+  borderBottomWidth: string;
+  borderLeftWidth: string;
+  opacity: number;
+  composited: boolean;
+  matrix: [number, number, number, number];
+  own: BorderlineOwnTransform;
+  clips: BorderlineShadowClip[];
+  textProbe?: BorderlineTextProbe;
+}
+
 export class KikuOracleEngine {
   private browser: Browser | null = null;
   private browserLaunch: { engine: BrowserEngine; promise: Promise<Browser> } | null = null;
   private closeGeneration = 0;
+  private shadowProbeContexts = new Map<number, { context: BrowserContext; page: Page; blank: Buffer; queue: Promise<void> }>();
+  private shadowProbeLaunches = new Map<number, Promise<{ context: BrowserContext; page: Page; blank: Buffer; queue: Promise<void> }>>();
+  private shadowProbeCache = new Map<string, boolean>();
   private lastViolationsById = new Map<string, OracleViolation>();
   private lastViolationContextById = new Map<string, CachedViolationContext>();
   private lastViolationIdsByUrl = new Map<string, string[]>();
@@ -796,6 +922,7 @@ export class KikuOracleEngine {
       if (this.browser) {
         const prev = this.browser;
         this.browser = null;
+        await this.closeShadowProbes();
         await prev.close();
       }
 
@@ -840,6 +967,378 @@ export class KikuOracleEngine {
     }
   }
 
+  private async closeShadowProbes(): Promise<void> {
+    const entries = Array.from(this.shadowProbeContexts.values());
+    const launches = Array.from(this.shadowProbeLaunches.values());
+    this.shadowProbeContexts.clear();
+    this.shadowProbeLaunches.clear();
+    this.shadowProbeCache.clear();
+    for (const entry of entries) {
+      await entry.context.close().catch(() => {});
+    }
+    for (const pending of launches) {
+      await pending.then((entry) => entry.context.close().catch(() => {})).catch(() => {});
+    }
+  }
+
+  private async getShadowProbe(
+    browser: Browser,
+    dpr: number,
+  ): Promise<{ context: BrowserContext; page: Page; blank: Buffer; queue: Promise<void> }> {
+    const key = Math.round(dpr * 100) / 100 || 1;
+    const existing = this.shadowProbeContexts.get(key);
+    if (existing && !existing.page.isClosed()) return existing;
+    if (existing) this.shadowProbeContexts.delete(key);
+    const inFlight = this.shadowProbeLaunches.get(key);
+    if (inFlight) return inFlight;
+    const gen = this.closeGeneration;
+    const launch = (async () => {
+      const context = await browser.newContext({
+        viewport: { width: 160, height: 160 },
+        deviceScaleFactor: key,
+      });
+      try {
+        const page = await context.newPage();
+        await page.setContent(
+          '<!doctype html><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style>' +
+          '<div id="root" style="position:fixed;left:0;top:0;width:160px;height:160px;overflow:hidden"></div>',
+        );
+        const blank = await page.screenshot({ omitBackground: true });
+        if (this.closeGeneration !== gen) {
+          throw new Error("Oracle engine closed while creating shadow probe");
+        }
+        const entry = { context, page, blank, queue: Promise.resolve() };
+        this.shadowProbeContexts.set(key, entry);
+        return entry;
+      } catch (err) {
+        await context.close().catch(() => {});
+        throw err;
+      }
+    })();
+    this.shadowProbeLaunches.set(key, launch);
+    try {
+      return await launch;
+    } finally {
+      if (this.shadowProbeLaunches.get(key) === launch) this.shadowProbeLaunches.delete(key);
+    }
+  }
+
+  private async measureIsolatedShadowPainted(
+    browser: Browser,
+    spec: BorderlineShadowSpec,
+    maxDeadline?: number,
+  ): Promise<boolean> {
+    const cacheKey = JSON.stringify([
+      browser.browserType().name(),
+      spec.dpr,
+      spec.width,
+      spec.height,
+      spec.elLeft,
+      spec.elTop,
+      spec.boxShadow,
+      spec.borderTopLeftRadius,
+      spec.borderTopRightRadius,
+      spec.borderBottomRightRadius,
+      spec.borderBottomLeftRadius,
+      spec.borderTopWidth,
+      spec.borderRightWidth,
+      spec.borderBottomWidth,
+      spec.borderLeftWidth,
+      spec.opacity,
+      spec.composited,
+      spec.matrix,
+      spec.own,
+      spec.clips,
+      spec.textProbe ?? null,
+    ]);
+    const cached = this.shadowProbeCache.get(cacheKey);
+    if (typeof cached === "boolean") return cached;
+    const timeLeft = () => (maxDeadline !== undefined ? Math.floor(maxDeadline - performance.now()) : 2000);
+    if (timeLeft() <= 15) return false;
+    const gen = this.closeGeneration;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const work = (async () => {
+        const probe = await this.getShadowProbe(browser, spec.dpr);
+        // Serialize DOM mutation through screenshot on the shared per-DPR probe page so parallel viewports cannot overwrite each other.
+        const prev = probe.queue;
+        let release!: () => void;
+        probe.queue = new Promise<void>((resolve) => { release = resolve; });
+        await prev;
+        try {
+          const cachedAfterLock = this.shadowProbeCache.get(cacheKey);
+          if (typeof cachedAfterLock === "boolean") return cachedAfterLock;
+          if (this.closeGeneration !== gen || probe.page.isClosed()) return null;
+          if (timeLeft() <= 10) return null;
+          await probe.page.evaluate((s) => {
+          const formatLinear = (ma: number, mb: number, mc: number, md: number): string => {
+            const sx = Math.hypot(ma, mb);
+            const det = ma * md - mb * mc;
+            if (sx <= 1e-6 || Math.abs(det) <= 1e-6) return `matrix(${ma}, ${mb}, ${mc}, ${md}, 0, 0)`;
+            const angle = Math.atan2(mb, ma);
+            const sy = det / sx;
+            const skew = Math.atan((ma * mc + mb * md) / det);
+            const parts: string[] = [];
+            if (Math.abs(angle) > 1e-6) parts.push(`rotate(${(angle * 180) / Math.PI}deg)`);
+            if (Math.abs(skew) > 1e-6) parts.push(`skewX(${(skew * 180) / Math.PI}deg)`);
+            const rx = Math.abs(sx - 1) <= 1e-5 ? 1 : sx;
+            const ry = Math.abs(sy - 1) <= 1e-5 ? 1 : (Math.abs(sy + 1) <= 1e-5 ? -1 : sy);
+            if (rx !== 1 || ry !== 1) parts.push(`scale(${rx}, ${ry})`);
+            return parts.length > 0 ? parts.join(" ") : "none";
+          };
+          const toLocalFrame = (
+            curMat: [number, number, number, number],
+            curTx: number,
+            curTy: number,
+            targetMat: [number, number, number, number],
+            targetTx: number,
+            targetTy: number,
+          ): { mat: [number, number, number, number]; tx: number; ty: number } => {
+            const [ca, cb, cc, cd] = curMat;
+            const det = ca * cd - cb * cc;
+            if (Math.abs(det) <= 1e-6) return { mat: targetMat, tx: targetTx - curTx, ty: targetTy - curTy };
+            const ia = cd / det;
+            const ib = -cb / det;
+            const ic = -cc / det;
+            const id = ca / det;
+            const [ta, tb, tc, td] = targetMat;
+            let ra = ia * ta + ic * tb;
+            let rb = ib * ta + id * tb;
+            let rc = ia * tc + ic * td;
+            let rd = ib * tc + id * td;
+            if (Math.abs(ra - 1) < 1e-4 && Math.abs(rb) < 1e-4 && Math.abs(rc) < 1e-4 && Math.abs(rd - 1) < 1e-4) {
+              ra = 1; rb = 0; rc = 0; rd = 1;
+            }
+            const dx = targetTx - curTx;
+            const dy = targetTy - curTy;
+            let relTx = ia * dx + ic * dy;
+            let relTy = ib * dx + id * dy;
+            if (Math.abs(relTx) < 1e-4) relTx = 0;
+            if (Math.abs(relTy) < 1e-4) relTy = 0;
+            return { mat: [ra, rb, rc, rd], tx: relTx, ty: relTy };
+          };
+          const placeBox = (
+            node: HTMLElement,
+            relTx: number,
+            relTy: number,
+            relMat: [number, number, number, number],
+            pBL: number,
+            pBT: number,
+            own: BorderlineOwnTransform,
+          ) => {
+            const matMatch =
+              Math.abs(relMat[0] - own.mat[0]) < 1e-3 &&
+              Math.abs(relMat[1] - own.mat[1]) < 1e-3 &&
+              Math.abs(relMat[2] - own.mat[2]) < 1e-3 &&
+              Math.abs(relMat[3] - own.mat[3]) < 1e-3;
+            if (matMatch) {
+              const [la, lb, lc, ld] = own.mat;
+              const shiftX = own.ox - (la * own.ox + lc * own.oy) + own.e;
+              const shiftY = own.oy - (lb * own.ox + ld * own.oy) + own.f;
+              const lx = Math.round((relTx - shiftX) * 64) / 64;
+              const ly = Math.round((relTy - shiftY) * 64) / 64;
+              node.style.left = `${lx - pBL}px`;
+              node.style.top = `${ly - pBT}px`;
+              node.style.transformOrigin = `${own.ox}px ${own.oy}px`;
+              const lin = formatLinear(own.mat[0], own.mat[1], own.mat[2], own.mat[3]);
+              const parts: string[] = [];
+              if (Math.abs(own.e) > 1e-4 || Math.abs(own.f) > 1e-4) parts.push(`translate(${own.e}px, ${own.f}px)`);
+              if (lin !== "none") parts.push(lin);
+              node.style.transform = parts.length > 0 ? parts.join(" ") : "none";
+            } else {
+              node.style.transformOrigin = "0 0";
+              const lin = formatLinear(relMat[0], relMat[1], relMat[2], relMat[3]);
+              if (lin === "none") {
+                node.style.left = `${Math.round((relTx - pBL) * 64) / 64}px`;
+                node.style.top = `${Math.round((relTy - pBT) * 64) / 64}px`;
+                node.style.transform = "none";
+              } else {
+                node.style.left = "0px";
+                node.style.top = "0px";
+                node.style.transform = `translate(${relTx - pBL}px, ${relTy - pBT}px) ${lin}`;
+              }
+            }
+          };
+          const root = document.getElementById("root");
+          if (!root) return;
+          root.textContent = "";
+          let host: HTMLElement = root;
+          let curMat: [number, number, number, number] = [1, 0, 0, 1];
+          let curTx = 0;
+          let curTy = 0;
+          let parentBL = 0;
+          let parentBT = 0;
+          for (const cl of s.clips) {
+            if (cl.kind === "poly") {
+              const wrap = document.createElement("div");
+              wrap.style.position = "absolute";
+              wrap.style.left = "0";
+              wrap.style.top = "0";
+              wrap.style.width = "160px";
+              wrap.style.height = "160px";
+              wrap.style.clipPath = `polygon(${cl.points.map(([x, y]) => `${x}px ${y}px`).join(",")})`;
+              host.appendChild(wrap);
+              host = wrap;
+            } else {
+              const rel = toLocalFrame(curMat, curTx, curTy, cl.mat, cl.tx, cl.ty);
+              const outer = document.createElement("div");
+              outer.style.position = "absolute";
+              outer.style.boxSizing = "border-box";
+              outer.style.width = `${cl.width}px`;
+              outer.style.height = `${cl.height}px`;
+              outer.style.borderStyle = "solid";
+              outer.style.borderColor = "transparent";
+              outer.style.borderTopWidth = `${cl.bT}px`;
+              outer.style.borderRightWidth = `${cl.bR}px`;
+              outer.style.borderBottomWidth = `${cl.bB}px`;
+              outer.style.borderLeftWidth = `${cl.bL}px`;
+              outer.style.paddingTop = `${cl.pT}px`;
+              outer.style.paddingRight = `${cl.pR}px`;
+              outer.style.paddingBottom = `${cl.pB}px`;
+              outer.style.paddingLeft = `${cl.pL}px`;
+              outer.style.borderTopLeftRadius = cl.radii[0];
+              outer.style.borderTopRightRadius = cl.radii[1];
+              outer.style.borderBottomRightRadius = cl.radii[2];
+              outer.style.borderBottomLeftRadius = cl.radii[3];
+              outer.style.overflowX = cl.overflowX;
+              outer.style.overflowY = cl.overflowY;
+              if (cl.overflowClipMargin) {
+                (outer.style as CSSStyleDeclaration & { overflowClipMargin?: string }).overflowClipMargin = cl.overflowClipMargin;
+              }
+              if (cl.composited && cl.width <= 1024 && cl.height <= 1024) outer.style.willChange = "opacity";
+              placeBox(outer, rel.tx, rel.ty, rel.mat, parentBL, parentBT, cl.own);
+              host.appendChild(outer);
+              host = outer;
+              curMat = cl.mat;
+              curTx = cl.tx;
+              curTy = cl.ty;
+              parentBL = cl.bL;
+              parentBT = cl.bT;
+            }
+          }
+          const elRel = toLocalFrame(curMat, curTx, curTy, s.matrix, s.elLeft, s.elTop);
+          const el = document.createElement("div");
+          el.style.position = "absolute";
+          el.style.boxSizing = "border-box";
+          el.style.borderStyle = "solid";
+          el.style.borderColor = "transparent";
+          el.style.width = `${s.width}px`;
+          el.style.height = `${s.height}px`;
+          el.style.borderTopWidth = s.borderTopWidth;
+          el.style.borderRightWidth = s.borderRightWidth;
+          el.style.borderBottomWidth = s.borderBottomWidth;
+          el.style.borderLeftWidth = s.borderLeftWidth;
+          el.style.borderTopLeftRadius = s.borderTopLeftRadius;
+          el.style.borderTopRightRadius = s.borderTopRightRadius;
+          el.style.borderBottomRightRadius = s.borderBottomRightRadius;
+          el.style.borderBottomLeftRadius = s.borderBottomLeftRadius;
+          if (s.textProbe) {
+            const tp = s.textProbe;
+            el.style.margin = "0";
+            el.style.background = "transparent";
+            el.style.boxShadow = "none";
+            el.style.paddingTop = tp.paddingTop;
+            el.style.paddingRight = tp.paddingRight;
+            el.style.paddingBottom = tp.paddingBottom;
+            el.style.paddingLeft = tp.paddingLeft;
+            el.style.overflowX = tp.overflowX;
+            el.style.overflowY = tp.overflowY;
+            if (tp.overflowClipMargin) {
+              (el.style as CSSStyleDeclaration & { overflowClipMargin?: string }).overflowClipMargin = tp.overflowClipMargin;
+            }
+            if (tp.filter && tp.filter !== "none") el.style.filter = tp.filter;
+            if (tp.clipPath && tp.clipPath !== "none") el.style.clipPath = tp.clipPath;
+            el.lang = tp.lang;
+            el.style.fontStyle = tp.fontStyle;
+            el.style.fontWeight = tp.fontWeight;
+            el.style.fontStretch = tp.fontStretch;
+            el.style.fontSize = tp.fontSize;
+            el.style.lineHeight = tp.lineHeight;
+            el.style.fontFamily = tp.fontFamily;
+            el.style.fontVariantCaps = tp.fontVariantCaps;
+            el.style.fontVariantLigatures = tp.fontVariantLigatures;
+            el.style.fontVariantNumeric = tp.fontVariantNumeric;
+            el.style.fontVariantEastAsian = tp.fontVariantEastAsian;
+            el.style.fontVariantPosition = tp.fontVariantPosition;
+            el.style.fontFeatureSettings = tp.fontFeatureSettings;
+            if (tp.fontVariationSettings) el.style.fontVariationSettings = tp.fontVariationSettings;
+            if (tp.fontOpticalSizing) el.style.fontOpticalSizing = tp.fontOpticalSizing;
+            if (tp.fontSynthesis) el.style.fontSynthesis = tp.fontSynthesis;
+            el.style.fontKerning = tp.fontKerning;
+            el.style.color = tp.color;
+            if (tp.webkitTextFillColor) {
+              (el.style as CSSStyleDeclaration & { webkitTextFillColor?: string }).webkitTextFillColor = tp.webkitTextFillColor;
+            }
+            el.style.textTransform = tp.textTransform;
+            el.style.textAlign = tp.textAlign;
+            if (tp.textAlignLast) el.style.textAlignLast = tp.textAlignLast;
+            if (tp.textJustify) {
+              (el.style as CSSStyleDeclaration & { textJustify?: string }).textJustify = tp.textJustify;
+            }
+            el.style.textOverflow = tp.textOverflow;
+            el.style.direction = tp.direction;
+            el.style.unicodeBidi = tp.unicodeBidi;
+            el.style.textIndent = tp.textIndent;
+            el.style.letterSpacing = tp.letterSpacing;
+            el.style.wordSpacing = tp.wordSpacing;
+            el.style.tabSize = tp.tabSize;
+            el.style.whiteSpace = tp.whiteSpace;
+            el.style.overflowWrap = tp.overflowWrap;
+            el.style.wordBreak = tp.wordBreak;
+            el.style.hyphens = tp.hyphens;
+            el.style.lineBreak = tp.lineBreak;
+            el.style.writingMode = tp.writingMode;
+            el.style.textOrientation = tp.textOrientation;
+            el.style.textShadow = tp.textShadow;
+            el.style.textDecorationLine = tp.textDecorationLine;
+            if (tp.textDecorationColor) el.style.textDecorationColor = tp.textDecorationColor;
+            if (tp.textDecorationStyle) el.style.textDecorationStyle = tp.textDecorationStyle;
+            if (tp.textDecorationThickness) el.style.textDecorationThickness = tp.textDecorationThickness;
+            if (tp.textDecorationSkipInk) el.style.textDecorationSkipInk = tp.textDecorationSkipInk;
+            if (tp.textUnderlineOffset) el.style.textUnderlineOffset = tp.textUnderlineOffset;
+            if (tp.textUnderlinePosition) el.style.textUnderlinePosition = tp.textUnderlinePosition;
+            if (tp.textEmphasisStyle && tp.textEmphasisStyle !== "none") el.style.textEmphasisStyle = tp.textEmphasisStyle;
+            if (tp.textEmphasisColor) el.style.textEmphasisColor = tp.textEmphasisColor;
+            if (tp.textEmphasisPosition) el.style.textEmphasisPosition = tp.textEmphasisPosition;
+            el.style.webkitTextStrokeWidth = tp.webkitTextStrokeWidth;
+            el.style.webkitTextStrokeColor = tp.webkitTextStrokeColor;
+            el.textContent = tp.text;
+          } else {
+            el.style.boxShadow = s.boxShadow;
+          }
+          el.style.opacity = String(s.opacity);
+          if (s.composited) el.style.willChange = "opacity";
+          placeBox(el, elRel.tx, elRel.ty, elRel.mat, parentBL, parentBT, s.own);
+          host.appendChild(el);
+          void root.offsetWidth;
+        }, spec);
+          const shotTimeout = Math.max(10, timeLeft());
+          const shot = await probe.page.screenshot({ omitBackground: true, timeout: shotTimeout });
+          return Buffer.compare(probe.blank, shot) !== 0;
+        } finally {
+          release();
+        }
+      })().catch(() => null);
+      const timeoutPromise = new Promise<boolean | null>((resolve) => {
+        timer = setTimeout(() => resolve(null), Math.max(15, timeLeft()));
+      });
+      const result = await Promise.race([work, timeoutPromise]);
+      const painted = result === true;
+      if (result !== null && this.closeGeneration === gen) {
+        if (this.shadowProbeCache.size >= 128) {
+          const firstKey = this.shadowProbeCache.keys().next().value;
+          if (firstKey !== undefined) this.shadowProbeCache.delete(firstKey);
+        }
+        this.shadowProbeCache.set(cacheKey, painted);
+      }
+      return painted;
+    } catch {
+      return false;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   async close(): Promise<void> {
     this.closeGeneration++;
     while (this.browserLaunch) {
@@ -850,6 +1349,7 @@ export class KikuOracleEngine {
         // ignore failed launch during close
       }
     }
+    await this.closeShadowProbes();
     if (this.browser) {
       const target = this.browser;
       this.browser = null;
@@ -1860,6 +2360,34 @@ export class KikuOracleEngine {
       });
       await page.emulateMedia({ reducedMotion: "reduce" });
 
+      const verifyBorderlineShadows = async (
+        candidates: BorderlineShadowSpec[],
+        maxDeadline?: number,
+      ) => {
+        const results: Array<{ id: number; p: boolean }> = [];
+        for (const cand of candidates) {
+          if (remaining() <= 120) break;
+          if (maxDeadline !== undefined && performance.now() >= maxDeadline - 15) break;
+          const painted = await this.measureIsolatedShadowPainted(browser, cand, maxDeadline);
+          results.push({ id: cand.id, p: painted });
+        }
+        if (results.length > 0) {
+          await page.evaluate((items) => {
+            for (const { id, p } of items) window.__kikuProbe?.resolveBorderlineShadow(id, p);
+          }, results).catch(() => {});
+        }
+      };
+
+      if (!options.targetSelector && mode !== "component" && remaining() > 250) {
+        const borderline = await page.evaluate(async () => {
+          await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+          return window.__kikuProbe?.probeBorderlineShadows("page") ?? [];
+        });
+        if (borderline.length > 0) await verifyBorderlineShadows(borderline);
+        const motion = await page.evaluate(() => window.__kikuProbe?.inspectReducedMotionPage() ?? []);
+        for (const finding of motion) addFinding(finding, vp.label, ["initial", "reduced-motion"]);
+      }
+
       // Phase 2a: :hover contrast regression check (runs after probe-only mutation blocking is active)
       if (isDesktopPrimary && !options.targetSelector && mode !== "component" && remaining() > 500) {
         const hoverSavedScroll = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
@@ -1916,6 +2444,36 @@ export class KikuOracleEngine {
           throw error;
         }
       };
+
+      const settleEscape = async (escapeSentAt: number) => {
+        if (!(await onWidgetDocument())) return { sameDocument: false, settled: null };
+        const elapsedSinceEscape = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
+        const escapeCapRemaining = 350 - elapsedSinceEscape;
+        if (escapeCapRemaining <= 0 || remaining() <= 80) return { sameDocument: true, settled: null };
+        const maxMs = Math.min(escapeCapRemaining, Math.max(1, Math.floor(remaining() - 50)));
+        try {
+          const borderline = await page.evaluate(
+            ms => window.__kikuProbe?.probeBorderlineShadows("escape", ms) ?? [],
+            maxMs,
+          );
+          if (borderline.length > 0) {
+            const firstDpr = Math.round((borderline[0]?.dpr ?? 1) * 100) / 100 || 1;
+            const warm = this.shadowProbeContexts.has(firstDpr);
+            await verifyBorderlineShadows(borderline, escapeSentAt + (warm ? 200 : 265));
+          }
+          const elapsedAfterVerify = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
+          const settleMs = Math.min(340 - elapsedAfterVerify, Math.max(1, Math.floor(remaining() - 50)));
+          if (settleMs <= 0) return { sameDocument: await onWidgetDocument(), settled: null };
+          const settled = await page.evaluate(ms => window.__kikuProbe.settleEscapeMotion(ms), settleMs);
+          return { sameDocument: await onWidgetDocument(), settled };
+        } catch (error) {
+          if (!(await onWidgetDocument())) return { sameDocument: false, settled: null };
+          throw error;
+        }
+      };
+      const newExitFinding = (finding: RawFinding | null, openFindings: readonly RawFinding[]) =>
+        finding && ![...openFindings, ...sample.findings].some(f =>
+          f.code === finding.code && f.target.selector === finding.target.selector) ? finding : null;
 
       let restored: typeof initial | undefined;
       let readyDeadline = 0;
@@ -2887,25 +3445,38 @@ export class KikuOracleEngine {
             (w.kind === "combobox" && !wasInitiallyOpen)
           ) {
             if (depth === 1 && !(await beforeAction("escape"))) return;
+            const escapeTarget = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
+            const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel }) =>
+              window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel),
+              { ...escapeTarget, panel: inspection.panelSelector });
+            if (escapeMeta?.prewarmDpr && remaining() > 350) {
+              await this.getShadowProbe(browser, escapeMeta.prewarmDpr).catch(() => {});
+            }
+            const escapeSentAt = performance.now();
             await page.keyboard.press("Escape");
             await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-            if (parentOverlay && !(await onWidgetDocument())) return;
+            if (!(await onWidgetDocument())) return;
 
-            let stillOpen = await page.evaluate(
-              ({ sel, adapter, kind }) =>
-                window.__kikuProbe.isStillOpen(sel, adapter, kind),
-              { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-            );
+            const readEscapeState = () => page.evaluate(({ sel, adapter, kind }) => ({
+              stillOpen: window.__kikuProbe.isStillOpen(sel, adapter, kind),
+              focusRestored: window.__kikuProbe.isFocusOnTrigger(sel),
+            }), escapeTarget);
+            let { stillOpen, focusRestored } = await readEscapeState();
             if (stillOpen && activeBrowser === "webkit" && remaining() > 50) {
               await page.evaluate(
                 () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
               );
-              if (parentOverlay && !(await onWidgetDocument())) return;
-              stillOpen = await page.evaluate(
-                ({ sel, adapter, kind }) =>
-                  window.__kikuProbe.isStillOpen(sel, adapter, kind),
-                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-              );
+              if (!(await onWidgetDocument())) return;
+              ({ stillOpen, focusRestored } = await readEscapeState());
+            }
+            if ((stillOpen || !focusRestored) && remaining() > 80) {
+              const { sameDocument, settled } = await settleEscape(escapeSentAt);
+              if (!sameDocument) return;
+              if (settled) {
+                ({ stillOpen, focusRestored } = await readEscapeState());
+                const finding = newExitFinding(settled.finding, inspection.findings);
+                if (finding) record(finding, vp.label, [...statePath, "Escape"]);
+              }
             }
 
             if (stillOpen) {
@@ -2990,11 +3561,7 @@ export class KikuOracleEngine {
                   return { parentClosed: true };
                 }
               }
-              const restored = await page.evaluate(
-                (sel) => window.__kikuProbe.isFocusOnTrigger(sel),
-                w.triggerSelector
-              );
-              if (!restored) {
+              if (!focusRestored) {
                 record(
                   {
                     code: "FOCUS_NOT_RESTORED",
@@ -3815,33 +4382,67 @@ export class KikuOracleEngine {
                   { sel: tt.triggerSelector, restSig: tt.restDomSig }
                 );
                 if (jsMutated && remaining() > 100) {
-                  await page.keyboard.press("Escape");
-                  await page.evaluate(
-                    () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
-                  );
-                  if (!(await onWidgetDocument())) break;
-                  const stillOpen = await page.evaluate(
-                    (sel) => window.__kikuProbe.isStillOpen(sel, "tooltip", "tooltip"),
-                    tt.triggerSelector
-                  );
-                  if (stillOpen) {
-                    const escTipFinding: RawFinding = {
-                      code: "ESCAPE_NOT_CLOSED",
-                      severity: "error",
-                      target: {
-                        selector: tipInspection.panelSelector ?? tt.tooltipSelector ?? tt.readableTrigger,
-                        role: "tooltip",
-                        textPreview: null,
-                        sourceHint: tt.sourceHint,
-                        classes: [],
-                      },
-                      measured: { stillOpenAfterEscape: 1, role: "tooltip" },
-                      cause:
-                        "Pressing Escape did not dismiss hover/focus tooltip while pointer remained on trigger (WCAG 2.2 SC 1.4.13)",
-                    };
-                    addFinding(escTipFinding, vp.label, [...tipStatePath, "Escape"]);
-                    await captureEvidence(escTipFinding);
+                  let tooltipDocChanged = false;
+                  try {
+                    const tipEscapeMeta = await page.evaluate(({ sel, panel }) => {
+                      // Hover normalization must not suppress author-defined Escape exits.
+                      window.__kikuProbe.setHoverProbeInstant(false);
+                      const meta = window.__kikuProbe.rememberEscapePanel(sel, "tooltip", "tooltip", panel);
+                      // Establish the pre-Escape style so CSS transitions can start.
+                      document.documentElement.getBoundingClientRect();
+                      return meta;
+                    }, { sel: tt.triggerSelector, panel: tipInspection.panelSelector });
+                    if (tipEscapeMeta?.prewarmDpr && remaining() > 350) {
+                      await this.getShadowProbe(browser, tipEscapeMeta.prewarmDpr).catch(() => {});
+                    }
+                    const tipEscapeSentAt = performance.now();
+                    await page.keyboard.press("Escape");
+                    await page.evaluate(
+                      () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+                    );
+                    if (!(await onWidgetDocument())) {
+                      tooltipDocChanged = true;
+                    } else {
+                      const readTipOpen = () => page.evaluate(
+                        (sel) => window.__kikuProbe.isStillOpen(sel, "tooltip", "tooltip"),
+                        tt.triggerSelector
+                      );
+                      let stillOpen = await readTipOpen();
+                      if (stillOpen && remaining() > 80) {
+                        const { sameDocument, settled } = await settleEscape(tipEscapeSentAt);
+                        if (!sameDocument) {
+                          tooltipDocChanged = true;
+                        } else if (settled) {
+                          stillOpen = await readTipOpen();
+                          const finding = newExitFinding(settled.finding, tipInspection.findings);
+                          if (finding) addFinding(finding, vp.label, [...tipStatePath, "Escape"]);
+                        }
+                      }
+                      if (!tooltipDocChanged && stillOpen) {
+                        const escTipFinding: RawFinding = {
+                          code: "ESCAPE_NOT_CLOSED",
+                          severity: "error",
+                          target: {
+                            selector: tipInspection.panelSelector ?? tt.tooltipSelector ?? tt.readableTrigger,
+                            role: "tooltip",
+                            textPreview: null,
+                            sourceHint: tt.sourceHint,
+                            classes: [],
+                          },
+                          measured: { stillOpenAfterEscape: 1, role: "tooltip" },
+                          cause:
+                            "Pressing Escape did not dismiss hover/focus tooltip while pointer remained on trigger (WCAG 2.2 SC 1.4.13)",
+                        };
+                        addFinding(escTipFinding, vp.label, [...tipStatePath, "Escape"]);
+                        await captureEvidence(escTipFinding);
+                      }
+                    }
+                  } finally {
+                    if (!tooltipDocChanged && (await onWidgetDocument())) {
+                      await page.evaluate(() => window.__kikuProbe.setHoverProbeInstant(true)).catch(() => {});
+                    }
                   }
+                  if (tooltipDocChanged) break;
                 }
                 await page.mouse.move(0, 0).catch(() => {});
                 await page
@@ -4609,6 +5210,12 @@ declare global {
       discoverWidgets: (rootSelector?: string) => DiscoveredWidgetDto[];
       queryComposed: (selector: string) => Element | null;
       isDeepActive: (selector: string) => boolean;
+      inspectReducedMotionPage: () => RawFinding[];
+      probeBorderlineShadows: (
+        scopeKind: "page" | "escape",
+        budgetMs?: number
+      ) => Promise<BorderlineShadowSpec[]>;
+      resolveBorderlineShadow: (id: number, painted: boolean) => void;
       inspectOpenPanel: (
         triggerSelector: string,
         adapter: string,
@@ -4653,6 +5260,8 @@ declare global {
       isFocusInside: (panelSelector: string) => boolean;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
+      rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null) => { prewarmDpr: number | null };
+      settleEscapeMotion: (budgetMs: number) => Promise<{ finding: RawFinding | null } | null>;
       captureActiveFocusVisual: () => {
         selector: string;
         meta: RawFinding["target"];
