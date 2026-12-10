@@ -3500,16 +3500,26 @@ export class KikuOracleEngine {
                         const winY = window.scrollY;
                         const restoreProbeScrolls = (): void => {
                           for (const entry of savedScrolls) {
-                            // Flush layout after anim.cancel() so scroll range is restored before setting scrollLeft/Top.
+                            // Flush layout after anim.cancel() so scroll range is restored, and use
+                            // behavior: "instant" so scroll-behavior: smooth does not defer restoration.
                             void entry.el.scrollWidth;
-                            if (entry.el.scrollLeft !== entry.left) entry.el.scrollLeft = entry.left;
-                            if (entry.el.scrollTop !== entry.top) entry.el.scrollTop = entry.top;
+                            if (entry.el.scrollLeft !== entry.left || entry.el.scrollTop !== entry.top) {
+                              if (typeof entry.el.scrollTo === "function") {
+                                entry.el.scrollTo({ left: entry.left, top: entry.top, behavior: "instant" });
+                              } else {
+                                entry.el.scrollLeft = entry.left;
+                                entry.el.scrollTop = entry.top;
+                              }
+                            }
                           }
                           if (window.scrollX !== winX || window.scrollY !== winY) {
                             window.scrollTo({ left: winX, top: winY, behavior: "instant" });
                           }
                         };
-                        const dx = ncs.direction === "rtl" ? "-1000px" : "1000px";
+                        const hasNegScrollLeft = savedScrolls.some((s) => s.left < 0);
+                        const hasNegScrollTop = savedScrolls.some((s) => s.top < 0);
+                        const dx = hasNegScrollLeft || ncs.direction === "rtl" ? "-1000px" : "1000px";
+                        const dy = hasNegScrollTop ? "-1000px" : "1000px";
                         const r1 = measuredTarget.getBoundingClientRect();
                         const probeProp = (
                           prop: "translate" | "transform" | "scale",
@@ -3547,9 +3557,9 @@ export class KikuOracleEngine {
                           }
                           return accepted ? false : null;
                         };
-                        const byTranslate = probeProp("translate", [`${dx} 0px`, "0px 1000px"], "add");
+                        const byTranslate = probeProp("translate", [`${dx} 0px`, `0px ${dy}`], "add");
                         if (byTranslate !== null) return byTranslate;
-                        const byTransform = probeProp("transform", [`translateX(${dx})`, "translateY(1000px)"], "add");
+                        const byTransform = probeProp("transform", [`translateX(${dx})`, `translateY(${dy})`], "add");
                         if (byTransform !== null) return byTransform;
                         const byScale = probeProp("scale", ["2 2", "1.5 1.5"], "replace");
                         if (byScale !== null) return byScale;

@@ -705,17 +705,18 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
   </script></body></html>`;
 
   // RTL horizontal scrollable drawer with a visible button translated left (translate: -400px;
-  // transform: rotate(1deg)) scrolled to negative scrollLeft (-192): the transformability probe
-  // must NOT clamp scrollLeft to 0 (which would shift the button off-left and cause a false
-  // leftward VIEWPORT_CLIPPING).
-  const rtlTranslatedDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>RTL Translated Drawer</title><style>
+  // transform: rotate(1deg)) scrolled to negative scrollLeft (-192), including a variant where
+  // the button overrides direction:ltr and the drawer enables scroll-behavior:smooth after scrolling:
+  // the transformability probe must NOT clamp or defer-restore scrollLeft (which would shift the
+  // button off-left and cause a false leftward VIEWPORT_CLIPPING).
+  const makeRtlTranslatedDrawerHtml = (opts: { ltrChild?: boolean; smoothAfterScroll?: boolean; title: string }) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${opts.title}</title><style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
     .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
     .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
     .drawer { position: fixed; top: 220px; left: 120px; width: 260px; height: 160px; overflow: auto; border: 1px solid #111; background: #fff; z-index: 5; }
     .inner { width: 200px; height: 100px; padding-top: 24px; }
-    button.rtl-btn { width: 120px; height: 44px; padding: 6px 10px; background: #111; color: #fff; border: 1px solid #111; font-size: 14px; translate: -400px; transform: rotate(1deg); }
+    button.rtl-btn { width: 120px; height: 44px; padding: 6px 10px; background: #111; color: #fff; border: 1px solid #111; font-size: 14px; translate: -400px; transform: rotate(1deg); ${opts.ltrChild ? "direction: ltr;" : ""} }
     button.rtl-btn:focus, button.rtl-btn:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
     .tip { display: none; position: fixed; width: 180px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
     [hidden] { display: none !important; }
@@ -725,6 +726,7 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     const drawer = document.getElementById("rtl-drawer");
     const btn = document.getElementById("rtl-tip-btn");
     drawer.scrollLeft = -192;
+    ${opts.smoothAfterScroll ? 'drawer.style.scrollBehavior = "smooth";' : ""}
     const tip = document.getElementById("rtl-tip");
     const show = () => {
       if (!tip.hidden) return;
@@ -815,7 +817,19 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
         );
       }
       if (pathname === "/rtl-translated-drawer") {
-        return new Response(rtlTranslatedDrawerHtml, { headers: { "Content-Type": "text/html" } });
+        return new Response(makeRtlTranslatedDrawerHtml({ title: "RTL Translated Drawer" }), {
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      if (pathname === "/rtl-smooth-ltr-child-drawer") {
+        return new Response(
+          makeRtlTranslatedDrawerHtml({
+            ltrChild: true,
+            smoothAfterScroll: true,
+            title: "RTL Smooth LTR Child Drawer",
+          }),
+          { headers: { "Content-Type": "text/html" } }
+        );
       }
       return new Response(tallTooltipHtml, { headers: { "Content-Type": "text/html" } });
     },
@@ -1078,16 +1092,18 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
         }
 
         // 15. RTL horizontal scrollable drawer with translate:-400px + rotate(1deg) at negative
-        // scrollLeft (-192) must keep its scroll position intact during the WAAPI probe and report
-        // zero violations.
-        const rtlDrawer = await engine.verify({
-          url: `${server.url.href}rtl-translated-drawer`,
-          browser: browserName,
-          viewports: ["1280x800"],
-          timeoutBudgetMs: 12_000,
-        });
-        expect(rtlDrawer.partial, JSON.stringify({ browserName, reasons: rtlDrawer.partialReasons })).toBe(false);
-        expect(rtlDrawer.violations, JSON.stringify({ browserName, violations: rtlDrawer.violations })).toEqual([]);
+        // scrollLeft (-192), including direction:ltr child + scroll-behavior:smooth on the drawer,
+        // must keep its scroll position intact during the WAAPI probe and report zero violations.
+        for (const path of ["rtl-translated-drawer", "rtl-smooth-ltr-child-drawer"]) {
+          const rtlDrawer = await engine.verify({
+            url: `${server.url.href}${path}`,
+            browser: browserName,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 12_000,
+          });
+          expect(rtlDrawer.partial, JSON.stringify({ browserName, path, reasons: rtlDrawer.partialReasons })).toBe(false);
+          expect(rtlDrawer.violations, JSON.stringify({ browserName, path, violations: rtlDrawer.violations })).toEqual([]);
+        }
       } finally {
         await engine.close();
       }
