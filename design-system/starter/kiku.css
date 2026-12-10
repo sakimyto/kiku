@@ -7,12 +7,12 @@
 @layer kiku.tokens {
 :root {
   color-scheme: light;
-  --kiku-surface-canvas: rgb(246 250 247);
-  --kiku-surface-card: rgb(240 245 242);
-  --kiku-surface-sunken: rgb(234 239 236);
+  --kiku-surface-canvas: rgb(247 251 248);
+  --kiku-surface-card: rgb(237 244 239);
+  --kiku-surface-sunken: rgb(228 237 231);
   --kiku-surface-raised: rgb(255 255 255);
-  --kiku-surface-container-high: rgb(228 234 230);
-  --kiku-surface-container-highest: rgb(222 228 224);
+  --kiku-surface-container-high: rgb(220 231 224);
+  --kiku-surface-container-highest: rgb(210 223 215);
   --kiku-surface-accent: rgb(0 106 86);
   --kiku-surface-accent-container: rgb(166 242 219);
   --kiku-surface-secondary-container: rgb(203 233 222);
@@ -74,12 +74,12 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --kiku-surface-canvas: rgb(15 21 19);
-  --kiku-surface-card: rgb(23 29 27);
-  --kiku-surface-sunken: rgb(27 33 31);
-  --kiku-surface-raised: rgb(37 43 41);
-  --kiku-surface-container-high: rgb(37 43 41);
-  --kiku-surface-container-highest: rgb(48 54 52);
+  --kiku-surface-canvas: rgb(13 20 17);
+  --kiku-surface-card: rgb(21 29 25);
+  --kiku-surface-sunken: rgb(27 36 32);
+  --kiku-surface-raised: rgb(35 46 41);
+  --kiku-surface-container-high: rgb(35 46 41);
+  --kiku-surface-container-highest: rgb(46 58 52);
   --kiku-surface-accent: rgb(124 216 190);
   --kiku-surface-accent-container: rgb(0 81 65);
   --kiku-surface-secondary-container: rgb(49 76 68);
@@ -362,7 +362,7 @@ kiku-tooltip {
 
 :root {
   --ds-focus-ring: rgb(0 82 66);
-  --ds-focus-offset: rgb(246 250 247);
+  --ds-focus-offset: rgb(247 251 248);
   --ds-type-caption-size: clamp(0.78rem, 0.76rem + 0.08vw, 0.84rem);
   --ds-type-caption-lineHeight: 1.45;
   --ds-type-caption-letterSpacing: 0.025em;
@@ -434,7 +434,7 @@ kiku-tooltip {
 
 [data-theme="dark"] {
   --ds-focus-ring: rgb(155 246 219);
-  --ds-focus-offset: rgb(15 21 19);
+  --ds-focus-offset: rgb(13 20 17);
   --ds-elevation-card: 0 1px 2px rgb(0 0 0 / 28%);
   --ds-elevation-button: 0 2px 6px rgb(0 0 0 / 32%);
   --ds-elevation-raised: 0 4px 12px rgb(0 0 0 / 40%), 0 12px 24px rgb(0 0 0 / 28%);
@@ -573,15 +573,16 @@ input:is([type="date"], [type="time"]):is(:focus, :focus-within) {
 .k-table table { inline-size: 100%; border-collapse: collapse; text-align: start; }
 :where(.k-table table, .k-badge, dl, output, .metric-value) { font-variant-numeric: tabular-nums; }
 .k-table :is(caption, th, td) { padding: var(--ds-spacing-3) var(--ds-spacing-4); text-align: start; }
-.k-table th { background: var(--kiku-surface-sunken); font-weight: var(--ds-type-heading-fontWeight); }
+.k-table th { background: var(--kiku-surface-container-high); font-weight: var(--ds-type-heading-fontWeight); }
+.k-table tbody tr:hover { background: var(--kiku-surface-sunken); }
 .k-table :is(th, td) { border-block-start: var(--ds-support-borderWidth) solid var(--kiku-border-subtle); }
 code, .k-code-block { font-family: var(--ds-support-mono); }
 :not(pre) > code {
-  padding: var(--ds-spacing-0) var(--ds-spacing-2);
-  background: var(--kiku-surface-sunken);
+  padding: var(--ds-spacing-0) var(--ds-spacing-1);
+  background: var(--kiku-surface-container-high);
   color: var(--kiku-ink-primary);
-  border: var(--ds-support-borderWidth) solid var(--kiku-border-subtle);
-  border-radius: var(--ds-radii-xs);
+  border: var(--ds-support-borderWidth) solid transparent;
+  border-radius: var(--ds-radii-sm);
   font-size: var(--ds-type-caption-size);
 }
 .k-tabs [role="tablist"] {
@@ -700,7 +701,7 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
 @media (forced-colors: active) {
   :where(a, button, summary, input, select, textarea, [tabindex]):focus-visible,
   input:is([type="date"], [type="time"]):is(:focus, :focus-within) { outline-color: Highlight; }
-  .k-card, .k-disclosure, .k-table { border-color: CanvasText; }
+  .k-card, .k-disclosure, .k-table, :not(pre) > code { border-color: CanvasText; }
 }
 
 /* Portable showcase layout, shared with the standalone starter. */
@@ -903,7 +904,7 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
 .k-progress {
   display: block;
   inline-size: min(100%, var(--ds-support-column));
-  block-size: var(--ds-spacing-2);
+  block-size: var(--ds-spacing-3);
   border: 0;
   border-radius: var(--ds-radii-full);
   overflow: hidden;

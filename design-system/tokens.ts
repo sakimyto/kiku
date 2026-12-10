@@ -10,12 +10,12 @@ const type = (size: string, lineHeight: string, letterSpacing: string, fontWeigh
 
 export const tokens = {
   surfaces: {
-    canvas: pair("#f6faf7", "#0f1513"),
-    card: pair("#f0f5f2", "#171d1b"),
-    sunken: pair("#eaefec", "#1b211f"),
-    raised: pair("#ffffff", "#252b29"),
-    "container-high": pair("#e4eae6", "#252b29"),
-    "container-highest": pair("#dee4e0", "#303634"),
+    canvas: pair("#f7fbf8", "#0d1411"),
+    card: pair("#edf4ef", "#151d19"),
+    sunken: pair("#e4ede7", "#1b2420"),
+    raised: pair("#ffffff", "#232e29"),
+    "container-high": pair("#dce7e0", "#232e29"),
+    "container-highest": pair("#d2dfd7", "#2e3a34"),
     accent: pair("#006a56", "#7cd8be"),
     "accent-container": pair("#a6f2db", "#005141"),
     "secondary-container": pair("#cbe9de", "#314c44"),
@@ -55,7 +55,7 @@ export const tokens = {
     warning: pair("#745b00", "#e8c352"),
     danger: pair("#ba1a1a", "#ffb4ab"),
   },
-  focus: { ring: pair("#005242", "#9bf6db"), offset: pair("#f6faf7", "#0f1513") },
+  focus: { ring: pair("#005242", "#9bf6db"), offset: pair("#f7fbf8", "#0d1411") },
   typography: {
     caption: type("clamp(0.78rem, 0.76rem + 0.08vw, 0.84rem)", "1.45", "0.025em", 500),
     body: type("clamp(0.95rem, 0.92rem + 0.14vw, 1rem)", "1.65", "0em", 400),

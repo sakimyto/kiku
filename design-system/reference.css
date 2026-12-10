@@ -130,15 +130,16 @@ input:is([type="date"], [type="time"]):is(:focus, :focus-within) {
 .k-table table { inline-size: 100%; border-collapse: collapse; text-align: start; }
 :where(.k-table table, .k-badge, dl, output, .metric-value) { font-variant-numeric: tabular-nums; }
 .k-table :is(caption, th, td) { padding: var(--ds-spacing-3) var(--ds-spacing-4); text-align: start; }
-.k-table th { background: var(--kiku-surface-sunken); font-weight: var(--ds-type-heading-fontWeight); }
+.k-table th { background: var(--kiku-surface-container-high); font-weight: var(--ds-type-heading-fontWeight); }
+.k-table tbody tr:hover { background: var(--kiku-surface-sunken); }
 .k-table :is(th, td) { border-block-start: var(--ds-support-borderWidth) solid var(--kiku-border-subtle); }
 code, .k-code-block { font-family: var(--ds-support-mono); }
 :not(pre) > code {
-  padding: var(--ds-spacing-0) var(--ds-spacing-2);
-  background: var(--kiku-surface-sunken);
+  padding: var(--ds-spacing-0) var(--ds-spacing-1);
+  background: var(--kiku-surface-container-high);
   color: var(--kiku-ink-primary);
-  border: var(--ds-support-borderWidth) solid var(--kiku-border-subtle);
-  border-radius: var(--ds-radii-xs);
+  border: var(--ds-support-borderWidth) solid transparent;
+  border-radius: var(--ds-radii-sm);
   font-size: var(--ds-type-caption-size);
 }
 .k-tabs [role="tablist"] {
@@ -257,7 +258,7 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
 @media (forced-colors: active) {
   :where(a, button, summary, input, select, textarea, [tabindex]):focus-visible,
   input:is([type="date"], [type="time"]):is(:focus, :focus-within) { outline-color: Highlight; }
-  .k-card, .k-disclosure, .k-table { border-color: CanvasText; }
+  .k-card, .k-disclosure, .k-table, :not(pre) > code { border-color: CanvasText; }
 }
 
 /* Portable showcase layout, shared with the standalone starter. */
@@ -460,7 +461,7 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
 .k-progress {
   display: block;
   inline-size: min(100%, var(--ds-support-column));
-  block-size: var(--ds-spacing-2);
+  block-size: var(--ds-spacing-3);
   border: 0;
   border-radius: var(--ds-radii-full);
   overflow: hidden;

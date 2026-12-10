@@ -14,7 +14,22 @@ import { downloadDir, indexable, label as routeLabel, ORIGIN, REPO, routePath, t
 const heroBrandMarkSvg = readFileSync(new URL("../assets/kiku-mark.svg", import.meta.url), "utf8").trim();
 const heroBrandMarkInner = /^<svg[^>]*viewBox="0 0 64 64"[^>]*>([\s\S]*)<\/svg>$/.exec(heroBrandMarkSvg)?.[1] ?? "";
 export const kikuFlowerSvg = (cls = "hero-flower") =>
-  `<svg class="${cls}" viewBox="0 0 200 200" fill="currentColor" aria-hidden="true"><path d="M100 6C111 6 116 17 125 20C134 22 144 16 153 21C162 27 160 38 167 46C174 53 185 51 190 61C195 70 187 79 190 89C192 98 200 105 196 115C193 125 182 126 178 135C174 144 179 154 172 162C165 170 154 166 146 172C138 178 139 189 128 193C118 197 110 188 100 189C90 189 82 197 72 193C61 189 62 178 54 172C46 166 35 170 28 162C21 154 26 144 22 135C18 126 7 125 4 115C0 105 8 98 10 89C13 79 5 70 10 61C15 51 26 53 33 46C40 38 38 27 47 21C56 16 66 22 75 20C84 17 89 6 100 6Z"/></svg>`;
+  `<svg class="${cls}" viewBox="0 0 200 200" fill="none" aria-hidden="true">`
+  + `<g class="emblem-compass" stroke="currentColor" stroke-width="1.5">`
+  + `<circle cx="100" cy="100" r="90"/>`
+  + `<circle cx="100" cy="100" r="76" stroke-dasharray="3 5"/>`
+  + `<path d="M100 6v12M100 182v12M6 100h12M182 100h12"/>`
+  + `</g>`
+  + `<g class="emblem-square" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">`
+  + `<path d="M16 62V16H62M16 32h7M16 47h5M32 16v7M47 16v5"/>`
+  + `<path d="M138 184H184V138"/>`
+  + `</g>`
+  + `<g class="emblem-blossom" transform="translate(100 100) scale(0.68) translate(-100 -100)">`
+  + `<path d="M100 6C111 6 116 17 125 20C134 22 144 16 153 21C162 27 160 38 167 46C174 53 185 51 190 61C195 70 187 79 190 89C192 98 200 105 196 115C193 125 182 126 178 135C174 144 179 154 172 162C165 170 154 166 146 172C138 178 139 189 128 193C118 197 110 188 100 189C90 189 82 197 72 193C61 189 62 178 54 172C46 166 35 170 28 162C21 154 26 144 22 135C18 126 7 125 4 115C0 105 8 98 10 89C13 79 5 70 10 61C15 51 26 53 33 46C40 38 38 27 47 21C56 16 66 22 75 20C84 17 89 6 100 6Z" fill="currentColor"/>`
+  + `</g>`
+  + `<circle class="emblem-inner-ring" cx="100" cy="100" r="32" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 4"/>`
+  + `<circle class="emblem-core" cx="100" cy="100" r="14" stroke-width="2.5"/>`
+  + `</svg>`;
 export const kikuInlineMark = (cls = "hero-stage-mark") =>
   `<svg class="${cls}" viewBox="0 0 64 64" fill="none" aria-hidden="true">${heroBrandMarkInner}</svg>`;
 
@@ -159,7 +174,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             <div class="hero-stage-copy">
               ${kikuInlineMark()}
               <span class="hero-stage-title">${t("菊 &amp; 規矩", "菊 × 規矩")}</span>
-              <span class="hero-stage-meta">M3 Expressive</span>
+              <span class="hero-stage-meta">${t("Compass · Square", "コンパス × 曲尺")}</span>
             </div>
             ${kikuFlowerSvg("hero-flower")}
           </div>

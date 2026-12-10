@@ -3,28 +3,28 @@ import { defineContract } from "@sakimyto/kiku";
 const tokens = {
   "surfaces": {
     "canvas": {
-      "light": "#f6faf7",
-      "dark": "#0f1513"
+      "light": "#f7fbf8",
+      "dark": "#0d1411"
     },
     "card": {
-      "light": "#f0f5f2",
-      "dark": "#171d1b"
+      "light": "#edf4ef",
+      "dark": "#151d19"
     },
     "sunken": {
-      "light": "#eaefec",
-      "dark": "#1b211f"
+      "light": "#e4ede7",
+      "dark": "#1b2420"
     },
     "raised": {
       "light": "#ffffff",
-      "dark": "#252b29"
+      "dark": "#232e29"
     },
     "container-high": {
-      "light": "#e4eae6",
-      "dark": "#252b29"
+      "light": "#dce7e0",
+      "dark": "#232e29"
     },
     "container-highest": {
-      "light": "#dee4e0",
-      "dark": "#303634"
+      "light": "#d2dfd7",
+      "dark": "#2e3a34"
     },
     "accent": {
       "light": "#006a56",
