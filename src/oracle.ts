@@ -673,6 +673,28 @@ function canonicalRouteKey(url: string): string {
   }
 }
 
+function normalizeDeltaCacheKey(url: string, targetSelector?: string): string {
+  let normUrl = url;
+  try {
+    const parsed = new URL(url);
+    normUrl = `${parsed.origin}${parsed.pathname}${parsed.search}`;
+  } catch {
+    // keep raw url fallback
+  }
+  return targetSelector !== undefined ? `${normUrl}##target=${targetSelector}` : normUrl;
+}
+
+function aggregateMultiRouteDelta(
+  entries: readonly MultiRouteVerifyEntry[]
+): MultiRouteVerifyReport["delta"] {
+  if (!entries.some((entry) => entry.report.delta !== undefined)) return undefined;
+  return {
+    fixed: [...new Set(entries.flatMap((entry) => entry.report.delta?.fixed ?? []))],
+    remaining: [...new Set(entries.flatMap((entry) => entry.report.delta?.remaining ?? []))],
+    newlyIntroduced: [...new Set(entries.flatMap((entry) => entry.report.delta?.newlyIntroduced ?? []))],
+  };
+}
+
 function violationSubKey(code: string, measured: Readonly<Record<string, unknown>>): string {
   return code === "AI_SLOP_PATTERN" && typeof measured["pattern"] === "string"
     ? `${code}:${measured["pattern"]}`
@@ -843,14 +865,26 @@ export class KikuOracleEngine {
     return this.lastViolationContextById.get(id);
   }
 
-  getCachedViolationIds(url: string): readonly string[] | undefined {
-    const ids = this.lastViolationIdsByUrl.get(url);
+  getCachedViolationIds(url: string, targetSelector?: string): readonly string[] | undefined {
+    const key = normalizeDeltaCacheKey(url, targetSelector);
+    const ids =
+      this.lastViolationIdsByUrl.get(key) ??
+      (targetSelector === undefined ? this.lastViolationIdsByUrl.get(url) : undefined);
     return ids ? [...ids] : undefined;
   }
 
-  restoreCachedViolationIds(url: string, ids: readonly string[] | undefined): void {
-    if (ids === undefined) this.lastViolationIdsByUrl.delete(url);
-    else this.lastViolationIdsByUrl.set(url, [...ids]);
+  restoreCachedViolationIds(
+    url: string,
+    ids: readonly string[] | undefined,
+    targetSelector?: string
+  ): void {
+    const key = normalizeDeltaCacheKey(url, targetSelector);
+    if (ids === undefined) {
+      this.lastViolationIdsByUrl.delete(key);
+      if (targetSelector === undefined && key !== url) this.lastViolationIdsByUrl.delete(url);
+    } else {
+      this.lastViolationIdsByUrl.set(key, [...ids]);
+    }
   }
 
   getViolationScreenshots(ids?: Iterable<string>): Record<string, string> {
@@ -895,7 +929,10 @@ export class KikuOracleEngine {
 
     // Load previous run violation IDs for delta diff (in-memory first, then .kiku/last-oracle.json)
     const routeKey = canonicalRouteKey(options.url);
-    let previousIds: string[] | undefined = this.lastViolationIdsByUrl.get(options.url);
+    const deltaKey = normalizeDeltaCacheKey(options.url, options.targetSelector);
+    let previousIds: string[] | undefined =
+      this.lastViolationIdsByUrl.get(deltaKey) ??
+      (options.targetSelector === undefined ? this.lastViolationIdsByUrl.get(options.url) : undefined);
     if (!previousIds && options.manifestPath) {
       const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
       if (existsSync(snapPath)) {
@@ -905,9 +942,23 @@ export class KikuOracleEngine {
             violationIds?: string[];
             routes?: Record<string, string[]>;
           };
-          if (snap.routes && typeof snap.routes === "object" && Object.hasOwn(snap.routes, options.url) && Array.isArray(snap.routes[options.url])) {
-            previousIds = snap.routes[options.url];
-          } else if (snap.url === options.url && Array.isArray(snap.violationIds)) {
+          if (snap.routes && typeof snap.routes === "object") {
+            if (Object.hasOwn(snap.routes, deltaKey) && Array.isArray(snap.routes[deltaKey])) {
+              previousIds = snap.routes[deltaKey];
+            } else if (
+              options.targetSelector === undefined &&
+              Object.hasOwn(snap.routes, options.url) &&
+              Array.isArray(snap.routes[options.url])
+            ) {
+              previousIds = snap.routes[options.url];
+            }
+          }
+          if (
+            !previousIds &&
+            options.targetSelector === undefined &&
+            snap.url === options.url &&
+            Array.isArray(snap.violationIds)
+          ) {
             previousIds = snap.violationIds;
           }
         } catch {
@@ -3809,7 +3860,7 @@ export class KikuOracleEngine {
       this.lastViolationsById.set(v.id, v);
       this.lastViolationContextById.set(v.id, cachedCtx);
     }
-    this.lastViolationIdsByUrl.set(options.url, currentIds);
+    this.lastViolationIdsByUrl.set(deltaKey, currentIds);
     this.lastDiscoveredLinksByUrl.set(options.url, discoveredLinks);
     if (finalUrl) {
       this.lastDiscoveredLinksByUrl.set(finalUrl, discoveredLinks);
@@ -3820,13 +3871,26 @@ export class KikuOracleEngine {
         const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
         mkdirSync(dirname(snapPath), { recursive: true });
         const routesMap: Record<string, string[]> = Object.create(null);
+        let prevUrl: string | undefined;
+        let prevViolationIds: string[] | undefined;
+        let prevWidgetsDiscovered = totalWidgets;
+        let prevBlockedMutations = blockedMutationsLog.length;
+        let prevErrorCount = report.summary.errorCount;
         if (existsSync(snapPath)) {
           try {
             const prevSnap = JSON.parse(readFileSync(snapPath, "utf8")) as {
               url?: string;
               violationIds?: string[];
+              widgetsDiscovered?: number;
+              blockedMutationsCount?: number;
+              errorCount?: number;
               routes?: Record<string, string[]>;
             };
+            prevUrl = prevSnap.url;
+            prevViolationIds = Array.isArray(prevSnap.violationIds) ? prevSnap.violationIds : undefined;
+            if (typeof prevSnap.widgetsDiscovered === "number") prevWidgetsDiscovered = prevSnap.widgetsDiscovered;
+            if (typeof prevSnap.blockedMutationsCount === "number") prevBlockedMutations = prevSnap.blockedMutationsCount;
+            if (typeof prevSnap.errorCount === "number") prevErrorCount = prevSnap.errorCount;
             if (prevSnap.routes && typeof prevSnap.routes === "object") {
               for (const k of Object.keys(prevSnap.routes)) {
                 const ids = prevSnap.routes[k];
@@ -3840,16 +3904,20 @@ export class KikuOracleEngine {
             // ignore corrupted prior snapshot
           }
         }
-        routesMap[options.url] = currentIds;
+        routesMap[deltaKey] = currentIds;
+        const isFullRouteVerify = options.targetSelector === undefined;
+        if (isFullRouteVerify) {
+          routesMap[options.url] = currentIds;
+        }
         writeFileSync(
           snapPath,
           JSON.stringify(
             {
-              url: options.url,
-              widgetsDiscovered: totalWidgets,
-              blockedMutationsCount: blockedMutationsLog.length,
-              errorCount: report.summary.errorCount,
-              violationIds: currentIds,
+              url: isFullRouteVerify ? options.url : (prevUrl ?? options.url),
+              widgetsDiscovered: isFullRouteVerify ? totalWidgets : prevWidgetsDiscovered,
+              blockedMutationsCount: isFullRouteVerify ? blockedMutationsLog.length : prevBlockedMutations,
+              errorCount: isFullRouteVerify ? report.summary.errorCount : prevErrorCount,
+              violationIds: isFullRouteVerify ? currentIds : (prevViolationIds ?? currentIds),
               routes: routesMap,
             },
             null,
@@ -3923,6 +3991,7 @@ export class KikuOracleEngine {
 
     const partial = entries.some(entry => entry.report.partial);
     const partialReasons = [...new Set(entries.flatMap(entry => entry.report.partialReasons ?? []))].sort();
+    const delta = aggregateMultiRouteDelta(entries);
     return {
       schemaVersion: "1.0",
       baseUrl,
@@ -3939,6 +4008,7 @@ export class KikuOracleEngine {
         totalWidgetsDiscovered,
       },
       routes: entries,
+      ...(delta ? { delta } : {}),
     };
   }
 
@@ -4045,6 +4115,7 @@ export class KikuOracleEngine {
 
     const partial = entries.some((entry) => entry.report.partial);
     const partialReasons = [...new Set(entries.flatMap((entry) => entry.report.partialReasons ?? []))].sort();
+    const delta = aggregateMultiRouteDelta(entries);
     return {
       schemaVersion: "1.0",
       baseUrl: entryUrl,
@@ -4061,6 +4132,7 @@ export class KikuOracleEngine {
         totalWidgetsDiscovered,
       },
       routes: entries,
+      ...(delta ? { delta } : {}),
     };
   }
 }

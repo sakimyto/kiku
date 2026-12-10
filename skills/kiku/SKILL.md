@@ -35,6 +35,6 @@ Use `kiku` to replace prose UI review checklists with deterministic verification
 ## MCP Server Mode
 
 When connected over stdio (`npx -y -p @sakimyto/kiku -p playwright-core kiku mcp`), prefer the typed MCP tools:
-- `kiku_check` / `kiku_verify` / `kiku_audit`
-- `kiku_probe_widget` (sub-500ms targeted re-check of one selector while iterating)
+- `kiku_check` / `kiku_verify` / `kiku_audit`: `kiku_verify` and `kiku_audit` support full CLI-parity arguments (`{ url, crawl: true, maxRoutes, routes, budgetMs, browser, allowRedirects }`) and automatically track session `delta` (`fixed`, `remaining`, `newlyIntroduced`) across repeated single- and multi-route calls without leaving files behind.
+- `kiku_probe_widget` (sub-500ms targeted re-check of one selector while iterating; scoped cleanly so it does not overwrite the full-route `delta` baseline)
 - `kiku_propose_fix` (`apply: true, verify: true` applies a deterministic patch and automatically rolls back byte-for-byte if real-browser re-verification fails to clear the violation or introduces any regression)

@@ -460,6 +460,11 @@ export interface MultiRouteVerifyReport {
     readonly totalWidgetsDiscovered: number;
   };
   readonly routes: readonly MultiRouteVerifyEntry[];
+  readonly delta?: {
+    readonly fixed: readonly string[];
+    readonly remaining: readonly string[];
+    readonly newlyIntroduced: readonly string[];
+  };
 }
 
 export type CompileBackend = "tailwind-v4" | "kiku-native";

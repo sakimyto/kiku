@@ -1,6 +1,6 @@
 {
   "name": "@sakimyto/kiku",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "MIT",
   "description": "Zero-test UI State Oracle — real-browser UI state verifier and design-contract checker for Tailwind CSS and AI-built interfaces.",
   "author": "sakimyto",
@@ -71,6 +71,7 @@
     "bench": "bun run scripts/benchmark.ts",
     "bench:repair": "bun run scripts/repair-benchmark.ts",
     "bench:corpus": "bun run scripts/corpus-benchmark.ts",
+    "bench:moat": "bun run scripts/moat-benchmark.ts",
     "site:build": "bun run site/build.ts",
     "kiku": "bun run src/cli.ts"
   },

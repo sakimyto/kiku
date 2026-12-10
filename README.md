@@ -81,6 +81,18 @@ The oracle discovers widgets across viewport sizes, including mobile-only drawer
 
 `bun run bench` detected 13/13 seeded runtime bug classes (0% false positives, `skippedComplexBackgroundCount: 0`). In `bun run bench:repair`, one repair iteration reduced runtime errors from 12 to 0 with no new findings. `bun run bench:corpus` verifies **0.0% false positives** across 6 realistic multi-state framework archetypes (**React 19 + Radix + Vite `.map`**, **Next.js App Router + glassmorphism**, **Vue 3 SFC 3-step `Tabs -> Modal -> Popover`**, **Astro + gradient + 200% zoom reflow**, **Svelte 5 + form validation + `:hover`**, and **Lit/Shoelace open Shadow DOM**) while catching 100% of seeded dynamic bugs.
 
+### Why a UI State Oracle? (Measured Benchmark)
+
+Measured locally via `bun run bench:moat` on a 2-route interactive app with 10 distinct defects (9 post-interaction, dark-mode, scroll, empty-submit form, or gradient pixel-contrast bugs + 1 initial-DOM defect) and a paired 0-defect Clean Twin:
+
+| Approach | Tool Calls | Defects Caught (of 10) | Clean Twin FP | Context Payload |
+| --- | --- | --- | --- | --- |
+| **Initial-DOM Static Linter** | `2` | **`1 / 10` (`10%`)** — misses 9 dynamic / pixel / multi-route defects | `0` | Static CSS geometry only |
+| **Generic Browser MCP Loop** (ARIA + PNG screenshots) | `40` | Visual / manual LLM inference only (no contrast/clipping/occlusion math) | — | **`12,566` tokens** (`4,916` ARIA text + `7,650` vision tokens across 10 PNGs) |
+| **`kiku_verify` MCP** (`crawl: true`, zero test code) | **`1`** (**40× fewer**) | **`10 / 10` (`100%`)** across 2 crawled routes | **`0` (`0.0%`)** | **`2,081` tokens** (`2.4×` smaller than ARIA text alone, **`6.0×` smaller** with PNGs) + 1-turn `delta` (`11 -> 0`) |
+
+Reproduce directly: `bun run bench:moat`. Note: `estimatedVisionTokens` separates 10 tiled PNG viewport captures (`10 × 765`) from exact UTF-8 `ariaSnapshot` character-quarter text tokens (`4,916`), while `kiku` counts exact serialized JSON-RPC payload characters (`8,321` bytes).
+
 `--report-html` and `--format sarif` map every finding to **WCAG 2.2 (Level A & AA)**, **EU EAA / EN 301 549**, and **JIS X 8341-3:2016** clauses, with 1-click **Copy AI Fix Prompt**, formula-safe **Compliance CSV** download, and an embeddable **Verified by Kiku** badge snippet.
 
 ## Official GitHub Action
@@ -88,7 +100,7 @@ The oracle discovers widgets across viewport sizes, including mobile-only drawer
 Add this step after checkout. It writes `kiku-results.sarif` and a GitHub Step Summary. For a combined static and live check, start the app first and set `mode: audit` and `url` to its running address.
 
 ```yaml
-- uses: sakimyto/kiku@v0.1.4
+- uses: sakimyto/kiku@v0.1.5
   with:
     mode: check
 ```
@@ -112,7 +124,7 @@ Add this step after checkout. It writes `kiku-results.sarif` and a GitHub Step S
 | `compile` | Emit contract CSS. Use `--out` to save it, `--scope` to isolate it, `--backend kiku-native --audit [--strict]` to audit CLI-extracted candidate coverage and unresolved dynamic paths without writing files, or `--compare-css <baseline.css> --compare-url <url>` (with optional `--browser`, `--allow-redirects`, and `--compare-report-html`) to diff computed styles including `::before`/`::after`. |
 | `typegen` | Generate TypeScript contract declarations. |
 | `context` | Print contract context for people and coding agents. |
-| `mcp` | Serve 8 MCP tools (`kiku_check`, `kiku_verify`, `kiku_audit`, `kiku_propose_fix`, `kiku_probe_widget`, `kiku_inspect_violation`, `kiku_find_component`, `kiku_generate_palette`), contract resources, and the offline 100-component catalog (`kiku://components`) over JSON-RPC stdio. |
+| `mcp` | Serve 8 MCP tools (`kiku_check`, `kiku_verify`, `kiku_audit`, `kiku_propose_fix`, `kiku_probe_widget`, `kiku_inspect_violation`, `kiku_find_component`, `kiku_generate_palette`) with full CLI parity (`crawl`, `maxRoutes`, `routes`, `budgetMs`, `browser`, `allowRedirects`, isolated widget `delta`), contract resources, and the offline 100-component catalog (`kiku://components`) over JSON-RPC stdio. |
 | `doctor` | Check the environment and contract. |
 | `version` | Print the installed version. |
 

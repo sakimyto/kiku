@@ -221,12 +221,17 @@ describe("CLI onboarding", () => {
     const unrelatedErr = unrelated.stderr.toString();
     expect(unrelatedErr).toContain("Unknown component id(s): zzzzqzx.");
     expect(unrelatedErr).not.toContain("did you mean:");
+
+    const singleChar = Bun.spawnSync([process.execPath, cliPath, "add", "a"], { cwd: dir });
+    expect(singleChar.exitCode).toBe(2);
+    expect(singleChar.stderr.toString()).not.toContain("did you mean:");
   }));
 });
 
 let server: ReturnType<typeof Bun.serve>;
 let baseUrl = "";
 let engine: KikuOracleEngine;
+let crawlFixed = false;
 
 beforeAll(async () => {
   server = Bun.serve({
@@ -242,6 +247,23 @@ beforeAll(async () => {
         return new Response(readFileSync(join(FIXTURES, "clean-app", "index.html"), "utf8"), {
           headers: { "content-type": "text/html; charset=utf-8" },
         });
+      }
+      if (url.pathname === "/crawl-a") {
+        const faint = crawlFixed ? "" : '<p id="crawl-a-faint" style="color:#9ca3af;background:#fff">Low A</p>';
+        return new Response(
+          `<!doctype html><html><body style="background:#fff;color:#111"><main><a href="/crawl-b">Next</a>${faint}</main></body></html>`,
+          { headers: { "content-type": "text/html; charset=utf-8" } },
+        );
+      }
+      if (url.pathname === "/crawl-b") {
+        const faint = crawlFixed ? "" : '<p id="crawl-b-faint" style="color:#9ca3af;background:#fff">Low B</p>';
+        return new Response(
+          `<!doctype html><html><body style="background:#fff;color:#111"><main><h1>Route B</h1>${faint}</main></body></html>`,
+          { headers: { "content-type": "text/html; charset=utf-8" } },
+        );
+      }
+      if (url.pathname === "/redirect-clean") {
+        return new Response(null, { status: 302, headers: { location: "/clean" } });
       }
       if (url.pathname === "/over-budget") {
         await Bun.sleep(2200);
@@ -886,4 +908,102 @@ describe("MCP protocol, resources, CLI commands, and kiku() Stage 3 helper", () 
     expect(cls).toContain("focus-visible:outline-2");
     expect(cls).toContain("w-full");
   });
+
+  test("MCP supports CLI-parity crawl, routes, budgetMs, allowRedirects, browser, and isolated widget-probe delta", async () => {
+    const contract = await parseContractBoundary({
+      designMdPath: join(FIXTURES, "DESIGN.md"),
+      themeCssPath: join(FIXTURES, "theme.css"),
+      contractPath: join(FIXTURES, "kiku.contract.ts"),
+    });
+    const call = (name: string, args: Record<string, unknown>) =>
+      handleMcpRequest(engine, { jsonrpc: "2.0", id: 201, method: "tools/call", params: { name, arguments: args } }, contract);
+
+    crawlFixed = false;
+    const crawl1 = (await call("kiku_verify", {
+      url: `${baseUrl}/crawl-a`,
+      crawl: true,
+      maxRoutes: 5,
+      viewports: ["1280x800"],
+      browser: "chromium",
+      budgetMs: 4000,
+    })).result as { isError?: boolean; structuredContent: { summary: { routesChecked: number; totalErrors: number; passed: boolean }; routes: { route: string; report: { summary: { errorCount: number } } }[]; delta?: unknown } };
+    expect(crawl1.isError).toBeUndefined();
+    expect(crawl1.structuredContent.summary.routesChecked).toBe(2);
+    expect(crawl1.structuredContent.summary.totalErrors).toBeGreaterThanOrEqual(2);
+    expect(crawl1.structuredContent.routes.map((r) => r.route)).toEqual(["/crawl-a", "/crawl-b"]);
+    expect(crawl1.structuredContent.delta).toBeUndefined();
+
+    crawlFixed = true;
+    const crawl2 = (await call("kiku_verify", {
+      url: `${baseUrl}/crawl-a`,
+      crawl: true,
+      maxRoutes: 5,
+      viewports: ["1280x800"],
+      browser: "chromium",
+      budgetMs: 4000,
+    })).result as { isError?: boolean; structuredContent: { summary: { routesChecked: number; totalErrors: number; passed: boolean }; routes: { route: string; report: { delta?: { fixed: string[] } } }[]; delta?: { fixed: string[]; remaining: string[]; newlyIntroduced: string[] } } };
+    expect(crawl2.isError).toBeUndefined();
+    expect(crawl2.structuredContent.summary).toMatchObject({ passed: true, routesChecked: 2, totalErrors: 0 });
+    expect(crawl2.structuredContent.delta?.fixed.length).toBeGreaterThanOrEqual(2);
+    expect(crawl2.structuredContent.delta?.newlyIntroduced).toEqual([]);
+    expect(crawl2.structuredContent.routes.every((r) => r.report.delta !== undefined)).toBe(true);
+
+    crawlFixed = false;
+    const routesRes = (await call("kiku_verify", {
+      url: baseUrl,
+      routes: ["/clean", "/crawl-a"],
+      viewports: ["1280x800"],
+    })).result as { isError?: boolean; structuredContent: { summary: { routesChecked: number; routesFailed: number } } };
+    expect(routesRes.isError).toBeUndefined();
+    expect(routesRes.structuredContent.summary).toMatchObject({ routesChecked: 2, routesFailed: 1 });
+
+    const redirectRes = (await call("kiku_verify", {
+      url: `${baseUrl}/redirect-clean`,
+      viewports: ["1280x800"],
+      allowRedirects: true,
+    })).result as { isError?: boolean; structuredContent: { finalUrl?: string; summary: { passed: boolean } } };
+    expect(redirectRes.isError).toBeUndefined();
+    expect(redirectRes.structuredContent.finalUrl).toBe(`${baseUrl}/clean`);
+    expect(redirectRes.structuredContent.summary.passed).toBe(true);
+
+    const auditCrawlRes = (await call("kiku_audit", {
+      url: `${baseUrl}/crawl-a`,
+      target: "fixtures/clean-app/CleanPage.tsx",
+      crawl: true,
+      maxRoutes: 5,
+      viewports: ["1280x800"],
+      budgetMs: 4000,
+    })).result as { isError?: boolean; structuredContent: { passed: boolean; summary: { routesChecked: number; routesFailed: number; runtimeErrors: number } } };
+    expect(auditCrawlRes.isError).toBeUndefined();
+    expect(auditCrawlRes.structuredContent.passed).toBe(false);
+    expect(auditCrawlRes.structuredContent.summary).toMatchObject({ routesChecked: 2, routesFailed: 2 });
+
+    // kiku_probe_widget uses a widget-scoped delta key so it never corrupts full-route delta state
+    const isolatedEngine = new KikuOracleEngine();
+    await isolatedEngine.ensureBrowser();
+    try {
+      const full1 = (await handleMcpRequest(isolatedEngine, {
+        jsonrpc: "2.0", id: 210, method: "tools/call",
+        params: { name: "kiku_verify", arguments: { url: `${baseUrl}/broken`, viewports: ["1280x800"] } },
+      }, contract)).result as { structuredContent: { violations: { id: string }[] } };
+      expect(full1.structuredContent.violations.length).toBeGreaterThanOrEqual(2);
+
+      const probe = (await handleMcpRequest(isolatedEngine, {
+        jsonrpc: "2.0", id: 211, method: "tools/call",
+        params: { name: "kiku_probe_widget", arguments: { url: `${baseUrl}/broken`, triggerSelector: "#anc-pop-trigger", budgetMs: 2000, browser: "chromium" } },
+      }, contract)).result as { isError?: boolean; structuredContent: { delta?: unknown } };
+      expect(probe.isError).toBeUndefined();
+      expect(probe.structuredContent.delta).toBeUndefined();
+
+      const full2 = (await handleMcpRequest(isolatedEngine, {
+        jsonrpc: "2.0", id: 212, method: "tools/call",
+        params: { name: "kiku_verify", arguments: { url: `${baseUrl}/broken`, viewports: ["1280x800"] } },
+      }, contract)).result as { structuredContent: { delta?: { fixed: string[]; newlyIntroduced: string[]; remaining: string[] } } };
+      expect(full2.structuredContent.delta?.fixed).toEqual([]);
+      expect(full2.structuredContent.delta?.newlyIntroduced).toEqual([]);
+      expect(full2.structuredContent.delta?.remaining.length).toBe(full1.structuredContent.violations.length);
+    } finally {
+      await isolatedEngine.close();
+    }
+  }, 60_000);
 });

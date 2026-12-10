@@ -81,6 +81,18 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 
 `bun run bench` では仕込んだ実行時不具合13種類をすべて検出し、正常フィクスチャは誤検出率0%（`skippedComplexBackgroundCount: 0`）でした。`bun run bench:repair` では1回の修復で実行時エラーが12件から0件へ収束し、`bun run bench:corpus` では6つの実フレームワーク構成（**React 19 + Radix + Vite `.map`**、**Next.js App Router + ガラスモーフィズム**、**Vue 3 SFC 3ステップ `Tabs -> Modal -> Popover`**、**Astro + グラデーション + 200%文字ズーム**、**Svelte 5 + フォーム検証 + `:hover`**、**Lit/Shoelace open Shadow DOM**）すべてで **誤検出 0.0%・仕込みバグ 100% 検出** を検証しています。
 
+### なぜ UI 状態オラクルか（実測ベンチマーク）
+
+2 ルート構成・計 10 件のバグ（クリック後・ダークモード・スクロール・空送信・グラデーションのピクセルコントラスト等 9 件＋初期 DOM 1 件）と誤検出ゼロ確認用の正常対照ページを `bun run bench:moat` で同一環境実測した結果です。
+
+| 方式 | ツール呼出回数 | 検出数（10件中） | 正常対照の誤検出 | LLM 消費トークン |
+| --- | --- | --- | --- | --- |
+| **初期 DOM 静的リンター** | `2` 回 | **`1 / 10`（`10%`）** — 操作後・別ルート 9 件を見逃し | `0` 件 | 静的解析のみ |
+| **汎用ブラウザ MCP 反復**（ARIA + PNG 画像） | `40` 回 | 目視 / LLM 推測依存（コントラスト・見切れ数値判定なし） | — | **`12,566` トークン**（ARIA 文字 `4,916` ＋ PNG 10 枚推定 `7,650`） |
+| **`kiku_verify` MCP**（`crawl: true`・テスト記述ゼロ） | **`1` 回**（**40 分の 1**） | **`10 / 10`（`100%`）** 2 ルート自動巡回検出 | **`0` 件（`0.0%`）** | **`2,081` トークン**（ARIA 文字単体比 `2.4 分の 1`、画像込み比 **`6.0 分の 1`**）＋ 1 ターン `delta`（`11 -> 0`） |
+
+再現コマンド: `bun run bench:moat`。画像トークン（`10 × 765`）と UTF-8 ARIA スナップショット文字列（`19,664` bytes → `4,916` tokens）を分離して算出し、`kiku` 側は実際の JSON-RPC 応答全体（`8,321` bytes）を計測しています。
+
 `--report-html` と `--format sarif` は各指摘を **WCAG 2.2（Level A / AA）**・**EU 欧州アクセシビリティ法 EN 301 549**・**JIS X 8341-3:2016** の条項へ対応付け、HTML レポートから **AI 修正プロンプト 1クリックコピー**・**適合 CSV 出力**・**Verified by Kiku バッジ** を利用できます。
 
 ## 公式 GitHub Action
@@ -88,7 +100,7 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 チェックアウトの後に次のステップを追加します。結果は `kiku-results.sarif` と GitHub の Step Summary に出力されます。静的検査とブラウザ検査をまとめるには、先にアプリを起動し、`mode: audit` と `url` に起動先の URL を指定します。
 
 ```yaml
-- uses: sakimyto/kiku@v0.1.4
+- uses: sakimyto/kiku@v0.1.5
   with:
     mode: check
 ```
@@ -112,7 +124,7 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 | `compile` | 契約から CSS を生成する（`--backend kiku-native --audit [--strict]` で未解決経路を含め監査、`--compare-css` で計算スタイル差分検証） |
 | `typegen` | 契約から TypeScript の型宣言を生成する |
 | `context` | 人やコーディングエージェント向けに契約の要点を出す |
-| `mcp` | 8 つの MCP ツール（`kiku_check`・`kiku_verify`・`kiku_audit`・`kiku_propose_fix`・`kiku_probe_widget`・`kiku_inspect_violation`・`kiku_find_component`・`kiku_generate_palette`）、契約リソース、オフライン検証済み 100 コンポーネントカタログ（`kiku://components`）を JSON-RPC 標準入出力で提供する |
+| `mcp` | 8 つの MCP ツール（`kiku_check`・`kiku_verify`・`kiku_audit`・`kiku_propose_fix`・`kiku_probe_widget`・`kiku_inspect_violation`・`kiku_find_component`・`kiku_generate_palette`、CLI 対等オプション `crawl`・`maxRoutes`・`routes`・`budgetMs`・`browser`・`allowRedirects`・単体プローブ `delta` 分離）、契約リソース、オフライン検証済み 100 コンポーネントカタログ（`kiku://components`）を JSON-RPC 標準入出力で提供する |
 | `doctor` | 実行環境と契約を診断する |
 | `version` | インストール済みのバージョンを表示する |
 

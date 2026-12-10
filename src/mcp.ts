@@ -39,13 +39,19 @@ export const KIKU_MCP_TOOLS = [
   {
     name: "kiku_verify",
     description:
-      "Run deterministic zero-test state-crawl UI verification against a URL and return KikuOracleReport JSON.",
+      "Run deterministic zero-test state-crawl UI verification against one URL, explicit routes, or automatic same-origin BFS crawl, tracking session delta across calls.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         url: { type: "string" },
+        crawl: { type: "boolean" },
+        maxRoutes: { type: "number" },
+        routes: { type: "array", items: { type: "string" } },
         viewports: { type: "array", items: { type: "string" } },
+        budgetMs: { type: "number" },
+        browser: { type: "string", enum: ["chromium", "firefox", "webkit"] },
+        allowRedirects: { type: "boolean" },
         manifestPath: { type: "string" },
         storageStatePath: { type: "string" },
         mode: { type: "string", enum: ["route", "component"] },
@@ -57,7 +63,7 @@ export const KIKU_MCP_TOOLS = [
   {
     name: "kiku_probe_widget",
     description:
-      "Re-verify a single interactive widget by trigger selector for fast (<500ms) self-repair loops.",
+      "Re-verify a single interactive widget by trigger selector for fast (<500ms) widget-scoped self-repair loops without overwriting full-route delta state.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -65,6 +71,9 @@ export const KIKU_MCP_TOOLS = [
         url: { type: "string" },
         triggerSelector: { type: "string" },
         viewport: { type: "string" },
+        budgetMs: { type: "number" },
+        browser: { type: "string", enum: ["chromium", "firefox", "webkit"] },
+        allowRedirects: { type: "boolean" },
         storageStatePath: { type: "string" },
       },
       required: ["url", "triggerSelector"],
@@ -98,14 +107,20 @@ export const KIKU_MCP_TOOLS = [
   {
     name: "kiku_audit",
     description:
-      "Run static contract checks and live real-browser UI verification together in one call.",
+      "Run static contract checks and live real-browser UI verification (single URL, explicit routes, or same-origin crawl) together in one call.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         url: { type: "string" },
         target: { type: "string" },
+        crawl: { type: "boolean" },
+        maxRoutes: { type: "number" },
+        routes: { type: "array", items: { type: "string" } },
         viewports: { type: "array", items: { type: "string" } },
+        budgetMs: { type: "number" },
+        browser: { type: "string", enum: ["chromium", "firefox", "webkit"] },
+        allowRedirects: { type: "boolean" },
         strictPolicy: { type: "boolean" },
         includeTests: { type: "boolean" },
         manifestPath: { type: "string" },
@@ -356,6 +371,26 @@ function toolUrl(value: unknown): string {
   return url;
 }
 
+function optionalBudgetMs(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw new Error("budgetMs must be a positive integer");
+  }
+  return value;
+}
+
+function optionalMaxRoutes(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 100) {
+    throw new Error("maxRoutes must be an integer between 1 and 100");
+  }
+  return value;
+}
+
+function optionalBrowser(value: unknown): "chromium" | "firefox" | "webkit" | undefined {
+  return value === undefined ? undefined : (value as "chromium" | "firefox" | "webkit");
+}
+
 function toolResult(id: McpResponse["id"], value: unknown): McpResponse {
   return {
     jsonrpc: "2.0",
@@ -543,19 +578,36 @@ export async function handleMcpRequest(
       const args = (raw ?? {}) as Record<string, unknown>;
       validateArgs(name, args);
       if (name === "kiku_verify") {
+        const url = toolUrl(args["url"]);
         const manifestPath = args.manifestPath === undefined ? undefined : workspacePath(args.manifestPath);
         if (manifestPath) workspacePath(join(dirname(manifestPath), "last-oracle.json"));
-        const report = await engine.verify({
-          url: toolUrl(args["url"]),
+        const maxRoutes = optionalMaxRoutes(args["maxRoutes"]);
+        const timeoutBudgetMs = optionalBudgetMs(args["budgetMs"]);
+        const browser = optionalBrowser(args["browser"]);
+        const allowRedirects = args["allowRedirects"] === true ? true : undefined;
+        const routesArg = Array.isArray(args["routes"]) ? args["routes"].map(String) : undefined;
+        const commonOpts = {
           viewports: Array.isArray(args["viewports"])
             ? args["viewports"].map(String)
             : undefined,
           manifestPath,
           storageStatePath: args.storageStatePath === undefined ? undefined : workspacePath(args.storageStatePath),
-          mode: args["mode"] === "component" ? "component" : "route",
-          blockMutations: args["blockMutations"] === "always" ? "always" : "probe-only",
+          mode: (args["mode"] === "component" ? "component" : "route") as "route" | "component",
+          blockMutations: (args["blockMutations"] === "always" ? "always" : "probe-only") as "probe-only" | "always",
+          timeoutBudgetMs,
+          browser,
+          allowRedirects,
           contract: contract ?? (await resolveDefaultContract()),
-        });
+        };
+        const report = args["crawl"] === true
+          ? await engine.crawlAndVerify(url, {
+              ...commonOpts,
+              maxRoutes,
+              seedRoutes: routesArg,
+            })
+          : routesArg !== undefined
+            ? await engine.verifyRoutes(url, routesArg, commonOpts)
+            : await engine.verify({ url, ...commonOpts });
         return toolResult(id, report);
       }
 
@@ -566,7 +618,9 @@ export async function handleMcpRequest(
           targetSelector: requiredString(args.triggerSelector, "triggerSelector"),
           storageStatePath: args.storageStatePath === undefined ? undefined : workspacePath(args.storageStatePath),
           contract: contract ?? (await resolveDefaultContract()),
-          timeoutBudgetMs: 1000,
+          timeoutBudgetMs: optionalBudgetMs(args["budgetMs"]) ?? 1000,
+          browser: optionalBrowser(args["browser"]),
+          allowRedirects: args["allowRedirects"] === true ? true : undefined,
         });
         return toolResult(id, report);
       }
@@ -589,6 +643,11 @@ export async function handleMcpRequest(
         const manifestPath = args.manifestPath === undefined ? undefined : workspacePath(args.manifestPath);
         if (manifestPath) workspacePath(join(dirname(manifestPath), "last-oracle.json"));
         const storageStatePath = args.storageStatePath === undefined ? undefined : workspacePath(args.storageStatePath);
+        const maxRoutes = optionalMaxRoutes(args["maxRoutes"]);
+        const timeoutBudgetMs = optionalBudgetMs(args["budgetMs"]);
+        const browser = optionalBrowser(args["browser"]);
+        const allowRedirects = args["allowRedirects"] === true ? true : undefined;
+        const routesArg = Array.isArray(args["routes"]) ? args["routes"].map(String) : undefined;
         const resolved = contract ?? (await resolveDefaultContract(target));
         const staticReport = runStaticCheck({
           files: checkFiles(target, args.includeTests === true),
@@ -597,17 +656,47 @@ export async function handleMcpRequest(
             file => statSync(file, { throwIfNoEntry: false })?.isFile()
           ),
         });
-        const runtimeReport = await engine.verify({
-          url,
+        const staticErrors = staticReport.diagnostics.filter((d) => d.severity === "error").length;
+        const staticWarnings = staticReport.diagnostics.filter((d) => d.severity === "warn").length;
+        const commonOpts = {
           viewports: Array.isArray(args["viewports"]) ? args["viewports"].map(String) : undefined,
           manifestPath,
           storageStatePath,
-          mode: args["mode"] === "component" ? "component" : "route",
-          blockMutations: args["blockMutations"] === "always" ? "always" : "probe-only",
+          mode: (args["mode"] === "component" ? "component" : "route") as "route" | "component",
+          blockMutations: (args["blockMutations"] === "always" ? "always" : "probe-only") as "probe-only" | "always",
+          timeoutBudgetMs,
+          browser,
+          allowRedirects,
           contract: resolved,
+        };
+        if (args["crawl"] === true || routesArg !== undefined) {
+          const multiRouteReport = args["crawl"] === true
+            ? await engine.crawlAndVerify(url, {
+                ...commonOpts,
+                maxRoutes,
+                seedRoutes: routesArg,
+              })
+            : await engine.verifyRoutes(url, routesArg!, commonOpts);
+          return toolResult(id, {
+            passed: staticReport.passed && multiRouteReport.summary.passed && !multiRouteReport.partial,
+            summary: {
+              staticErrors,
+              staticWarnings,
+              runtimeErrors: multiRouteReport.summary.totalErrors,
+              runtimeWarnings: multiRouteReport.summary.totalWarnings,
+              routesChecked: multiRouteReport.summary.routesChecked,
+              routesFailed: multiRouteReport.summary.routesFailed,
+              partial: multiRouteReport.partial,
+              totalErrors: staticErrors + multiRouteReport.summary.totalErrors,
+            },
+            static: staticReport,
+            runtime: multiRouteReport,
+          });
+        }
+        const runtimeReport = await engine.verify({
+          url,
+          ...commonOpts,
         });
-        const staticErrors = staticReport.diagnostics.filter((d) => d.severity === "error").length;
-        const staticWarnings = staticReport.diagnostics.filter((d) => d.severity === "warn").length;
         return toolResult(id, {
           passed: staticReport.passed && runtimeReport.summary.passed && !runtimeReport.partial,
           summary: {
@@ -772,7 +861,7 @@ export async function handleMcpRequest(
               );
             }
           }
-          prevIdsSnapshot = engine.getCachedViolationIds(verifyUrl);
+          prevIdsSnapshot = engine.getCachedViolationIds(verifyUrl, cachedCtx?.targetSelector);
           if (prevIdsSnapshot === undefined) {
             throw new Error(`No cached verify baseline found for verification url: ${verifyUrl}`);
           }
@@ -827,7 +916,7 @@ export async function handleMcpRequest(
               const verified = fixed && recheck.delta !== undefined && newlyIntroduced.length === 0;
               if (!verified) {
                 writeFileSync(safeTarget, originalSource, "utf8");
-                engine.restoreCachedViolationIds(verifyUrl, prevIdsSnapshot);
+                engine.restoreCachedViolationIds(verifyUrl, prevIdsSnapshot, cachedCtx?.targetSelector);
                 applied = false;
               }
               verification = {
@@ -840,7 +929,7 @@ export async function handleMcpRequest(
               };
             } catch (err) {
               writeFileSync(safeTarget, originalSource, "utf8");
-              engine.restoreCachedViolationIds(verifyUrl, prevIdsSnapshot);
+              engine.restoreCachedViolationIds(verifyUrl, prevIdsSnapshot, cachedCtx?.targetSelector);
               throw err;
             }
           }

@@ -201,14 +201,32 @@ export function Sample({ alt }: { alt: boolean }) {
   return <div data-role="dialog"><div data-slot="panel" className="open:block"><p>Hi</p></div></div>;
 }\n`
       );
+      const customPascalDialog = join(tmp, "CustomPascalDialog.tsx");
+      writeFileSync(
+        customPascalDialog,
+        `function Dialog(props: { children?: unknown; className?: string; "data-role"?: string; "data-slot"?: string }) {
+  return <div {...props} />;
+}
+export function CustomPascalDialog() {
+  return <Dialog data-role="dialog" data-slot="panel" className="open:block"><p>Hi</p></Dialog>;
+}\n`
+      );
+      const uppercaseHtmlDialog = join(tmp, "uppercase-dialog.html");
+      writeFileSync(
+        uppercaseHtmlDialog,
+        `<!doctype html><DIALOG class="k-dialog open:block"><p>Hi</p></DIALOG>\n`
+      );
 
-      expect(runStaticCheck({ contract, files: [cleanNative], cwd: tmp }).diagnostics).toEqual([]);
+      expect(runStaticCheck({ contract, files: [cleanNative, uppercaseHtmlDialog], cwd: tmp }).diagnostics).toEqual([]);
 
       const openDiags = runStaticCheck({ contract, files: [missingOpenNative], cwd: tmp }).diagnostics;
       expect(openDiags.map((d) => `${d.code}:${d.context?.missingState}`)).toEqual(["MISSING_INTERACTION_STATE:open"]);
 
       const customDiags = runStaticCheck({ contract, files: [customPanel], cwd: tmp }).diagnostics;
       expect(customDiags.map((d) => `${d.code}:${d.context?.missingState}`)).toEqual(["MISSING_INTERACTION_STATE:closing"]);
+
+      const pascalDiags = runStaticCheck({ contract, files: [customPascalDialog], cwd: tmp }).diagnostics;
+      expect(pascalDiags.map((d) => `${d.code}:${d.context?.missingState}`)).toEqual(["MISSING_INTERACTION_STATE:closing"]);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

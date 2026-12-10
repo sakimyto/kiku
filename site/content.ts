@@ -674,6 +674,11 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           <a class="k-nav-link card-foot" href="/report/demo.json">${t("Open /report/demo.json →", "/report/demo.json を開く →")}</a>
         </article>
       </div>`;
+      const moat = benchmarks.moat;
+      const moatDesc = t(
+        `Reproducible head-to-head benchmark (bun run bench:moat) on a 2-route app with ${moat.totalSeededBugs} seeded UI defects (${moat.dynamicOrVisualPhysicsBugs} post-interaction, dark-mode, scroll, form, or pixel-contrast defects plus 1 initial-DOM defect) and a paired Clean Twin. One kiku_verify MCP call with crawl catches all ${moat.kikuStateOracle.bugsDetected}/${moat.totalSeededBugs} defects with ${moat.kikuStateOracle.falsePositives} false positives in ${moat.kikuStateOracle.reportTokens} report tokens (${moat.tokenReductionVsAriaTextX}x smaller than raw ARIA snapshots alone, ${moat.tokenReductionVsAriaAndScreenshotsX}x smaller including ${moat.rawBrowserSnapshotLoop.screenshotCount} PNG screenshots, and ${moat.toolCallReductionX}x fewer tool calls).`,
+        `2 ルート構成・計 ${moat.totalSeededBugs} 件のバグ（操作後・ダークモード・スクロール・空送信・ピクセルコントラスト等 ${moat.dynamicOrVisualPhysicsBugs} 件＋初期 DOM 1 件）と誤検出検証用の正常対照を使った再現可能ベンチマーク（bun run bench:moat）。kiku_verify MCP（crawl: true）は ${moat.kikuStateOracle.toolCalls} 回の呼び出しだけで ${moat.kikuStateOracle.bugsDetected}/${moat.totalSeededBugs} 件を誤検出 ${moat.kikuStateOracle.falsePositives} 件で検出し、出力も ${moat.kikuStateOracle.reportTokens} トークンに収束（ARIA スナップショット単体比 ${moat.tokenReductionVsAriaTextX} 分の 1、PNG ${moat.rawBrowserSnapshotLoop.screenshotCount} 枚込み比 ${moat.tokenReductionVsAriaAndScreenshotsX} 分の 1、ツール呼出 ${moat.toolCallReductionX} 分の 1）。`,
+      );
       return {
         title, description, eyebrow, heroHtml,
         lead: custom(kpiHtml, kpis.map(([k, v, d]) => `- **${v}** · ${k} · ${d}`).join("\n")),
@@ -682,6 +687,33 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             p(t(`Pass 1 checks all ${indexable.length} indexable routes. After rendering these tables, Pass 2 re-verifies every route and the standalone starter in both light and dark themes.`, `1 回目で全 ${indexable.length} ページを検査し、この結果表を反映したあとに 2 回目で全ページと単体スターターをライト／ダーク両方で再検査しています。`)),
             ...(report ? [grid(t("First pass by route", "ページ別の検査結果"), ["Route", t("Status", "判定"), "Widgets", "Errors", "Warnings", "Partial"],
               report.routes.map((r) => [r.route, r.report?.summary.passed ? t("PASS", "合格") : t("FAIL", "失敗"), r.report?.summary.widgetsDiscovered ?? "—", r.report?.summary.errorCount ?? "—", r.report?.summary.warningCount ?? "—", String(r.report?.partial)]))] : [])),
+          s(t("Paradigm benchmark: UI state oracle vs initial-DOM & raw browser loops", "方式別ベンチマーク：UI 状態オラクル vs 初期 DOM 検査・生ブラウザ操作"),
+            p(moatDesc),
+            grid(t("Head-to-head comparison (bun run bench:moat)", "同一課題での実測比較（bun run bench:moat）"),
+              [t("Approach", "方式"), t("Tool Calls", "呼出回数"), t("Defects Caught", "検出数"), t("Clean Twin FP", "誤検出"), t("Context Payload", "消費トークン")],
+              [
+                [
+                  t("Initial-DOM static / CSS linter", "初期 DOM 静的・スタイル検査"),
+                  moat.initialDomLinter.toolCalls,
+                  `${moat.initialDomLinter.bugsDetected}/${moat.totalSeededBugs} (${moat.initialDomLinter.recallPct}%)`,
+                  moat.initialDomLinter.falsePositives,
+                  t("Static-only (misses 9 post-click/theme bugs)", "静的のみ（動的 9 件を見逃し）"),
+                ],
+                [
+                  t("Generic browser MCP (ARIA + PNG loop)", "汎用ブラウザ MCP（ARIA＋画像反復）"),
+                  moat.rawBrowserSnapshotLoop.toolCalls,
+                  t("Manual visual/LLM inference", "人間の目視・LLM 推測依存"),
+                  "—",
+                  `${moat.rawBrowserSnapshotLoop.totalContextTokens} (${moat.rawBrowserSnapshotLoop.ariaTextTokens} ARIA + ${moat.rawBrowserSnapshotLoop.estimatedVisionTokens} vision)`,
+                ],
+                [
+                  "kiku_verify (Zero-test UI State Oracle)",
+                  moat.kikuStateOracle.toolCalls,
+                  `${moat.kikuStateOracle.bugsDetected}/${moat.totalSeededBugs} (${moat.kikuStateOracle.recallPct}%)`,
+                  moat.kikuStateOracle.falsePositives,
+                  t(`${moat.kikuStateOracle.reportTokens} report tokens (+ 1-turn delta)`, `${moat.kikuStateOracle.reportTokens} トークン（1 ターン delta 付き）`),
+                ],
+              ])),
           s(t("Audit artifacts & negative control", "監査データと陰性対照デモ"),
             custom(artifacts, `- [verify.json](${ORIGIN}/report/verify.json) — ${verifyArtifactDesc}\n- [audit.html](${ORIGIN}/report/audit.html) — ${auditArtifactDesc}\n- [demo.json](${ORIGIN}/report/demo.json) — ${demoArtifactDesc}`),
             custom(disclosure(t("Scope & limits", "検査の前提と限界"), `<p>${esc(limits)}</p>`), limits)),
