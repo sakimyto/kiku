@@ -4848,11 +4848,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   ]);
 
   function hasPaintContain(cs) {
+    // CSS Containment §3.1: containment and content-visibility do not apply to non-replaced inline or contents boxes.
+    if (cs.display === "inline" || cs.display === "contents") return false;
     if (cs.contentVisibility === "auto") return true;
     return (cs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict");
   }
 
   function createsFixedContainingBlock(cs) {
+    if (cs.display === "contents" || cs.display === "inline") return false;
     if (hasPaintContain(cs)) return true;
     if ((cs.contain || "").split(" ").some((t) => t === "layout")) return true;
     if (cs.transform !== "none" || cs.filter !== "none" || cs.perspective !== "none") return true;
@@ -4864,6 +4867,132 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (cs.willChange && cs.willChange !== "auto" &&
         cs.willChange.split(",").some((p) => FIXED_CB_WILL_CHANGE.has(p.trim()))) return true;
     return false;
+  }
+
+  function splitTopLevelTokens(str) {
+    const out = [];
+    let cur = "";
+    let depth = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "(") depth++;
+      else if (ch === ")" && depth > 0) depth--;
+      if (depth === 0 && (ch === " " || ch === "\\t" || ch === "\\n")) {
+        if (cur) { out.push(cur); cur = ""; }
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+
+  function resolveClipLen(expr, basis) {
+    const s = expr.trim();
+    if (!s || s === "auto") return NaN;
+    if (s.startsWith("calc(") && s.endsWith(")")) {
+      const inner = s.slice(5, -1).replace(/\\s+/g, " ").trim();
+      let total = 0;
+      let sign = 1;
+      for (const tok of inner.split(" ")) {
+        if (tok === "+") { sign = 1; continue; }
+        if (tok === "-") { sign = -1; continue; }
+        const v = resolveClipLen(tok, basis);
+        if (!Number.isFinite(v)) return NaN;
+        total += sign * v;
+        sign = 1;
+      }
+      return total;
+    }
+    if (s.endsWith("%")) return (parseFloat(s) / 100) * basis;
+    if (s.endsWith("px") || /^-?\\d+(?:\\.\\d+)?$/.test(s)) return parseFloat(s);
+    return NaN;
+  }
+
+  function isClipPathEmpty(cs, w, h) {
+    if (cs.clip && cs.clip !== "auto" && (cs.position === "absolute" || cs.position === "fixed")) {
+      const m = /^rect\\(([^)]+)\\)$/.exec(cs.clip.trim());
+      if (m) {
+        const parts = m[1].split(",").map((p) => p.trim());
+        if (parts.length === 4) {
+          const [t, r, b, l] = parts.map((p, idx) => resolveClipLen(p, idx % 2 === 0 ? h : w));
+          if ((Number.isFinite(t) && Number.isFinite(b) && b <= t) ||
+              (Number.isFinite(l) && Number.isFinite(r) && r <= l)) return true;
+        }
+      }
+    }
+    const cp = (cs.clipPath || "").trim();
+    if (!cp || cp === "none") return false;
+    if (cp.startsWith("inset(")) {
+      const end = cp.lastIndexOf(")");
+      if (end > 6) {
+        const body = cp.slice(6, end).split(/\\s+round\\b/)[0].trim();
+        const toks = splitTopLevelTokens(body);
+        if (toks.length >= 1 && toks.length <= 4) {
+          const tTok = toks[0];
+          const rTok = toks[1] ?? tTok;
+          const bTok = toks[2] ?? tTok;
+          const lTok = toks[3] ?? rTok;
+          const t = resolveClipLen(tTok, h);
+          const r = resolveClipLen(rTok, w);
+          const b = resolveClipLen(bTok, h);
+          const l = resolveClipLen(lTok, w);
+          if ((Number.isFinite(t) && Number.isFinite(b) && t + b >= h) ||
+              (Number.isFinite(l) && Number.isFinite(r) && l + r >= w)) return true;
+        }
+      }
+    } else if (cp.startsWith("circle(")) {
+      const end = cp.lastIndexOf(")");
+      if (end > 7) {
+        const radTok = cp.slice(7, end).split(/\\s+at\\b/)[0].trim();
+        const r = resolveClipLen(radTok, Math.hypot(w, h) / Math.SQRT2);
+        if (Number.isFinite(r) && r <= 0) return true;
+      }
+    } else if (cp.startsWith("ellipse(")) {
+      const end = cp.lastIndexOf(")");
+      if (end > 8) {
+        const toks = splitTopLevelTokens(cp.slice(8, end).split(/\\s+at\\b/)[0].trim());
+        if (toks.length >= 2) {
+          const rx = resolveClipLen(toks[0], w);
+          const ry = resolveClipLen(toks[1], h);
+          if ((Number.isFinite(rx) && rx <= 0) || (Number.isFinite(ry) && ry <= 0)) return true;
+        }
+      }
+    } else if (cp.startsWith("polygon(")) {
+      const end = cp.lastIndexOf(")");
+      if (end > 8) {
+        const segs = cp.slice(8, end).split(",").map((s) => s.trim()).filter(Boolean);
+        const startIdx = segs[0] === "nonzero" || segs[0] === "evenodd" ? 1 : 0;
+        const pts = [];
+        let ok = true;
+        for (let i = startIdx; i < segs.length; i++) {
+          const pair = splitTopLevelTokens(segs[i]);
+          if (pair.length < 2) { ok = false; break; }
+          const x = resolveClipLen(pair[0], w);
+          const y = resolveClipLen(pair[1], h);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) { ok = false; break; }
+          pts.push([x, y]);
+        }
+        if (ok) {
+          if (pts.length < 3) return true;
+          let area2 = 0;
+          for (let i = 0; i < pts.length; i++) {
+            const [x1, y1] = pts[i];
+            const [x2, y2] = pts[(i + 1) % pts.length];
+            area2 += x1 * y2 - x2 * y1;
+          }
+          if (Math.abs(area2) * 0.5 < 0.01) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function isElementClipPathEmpty(el, cs) {
+    if (cs.display === "contents") return false;
+    if ((!cs.clipPath || cs.clipPath === "none") && (!cs.clip || cs.clip === "auto")) return false;
+    const rect = el.getBoundingClientRect();
+    return isClipPathEmpty(cs, rect.width, rect.height);
   }
 
   function clipsAxis(overflowVal, cs) {
@@ -4881,6 +5010,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function nextClipModeForContainer(curMode, el, cs) {
     if (curMode === "all" || cs.display === "contents") return curMode;
+    if (isElementClipPathEmpty(el, cs)) return "all";
     // Once an element's own positioning escapes the outer clip, its entire subtree is outside that clip.
     let mode = escapesClipMode(curMode, cs.position) ? "none" : curMode;
     const fixedCB = createsFixedContainingBlock(cs);
@@ -4906,13 +5036,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function hasPseudoBox(pcs) {
-    if (pcs.content && pcs.content !== '""' && pcs.content !== "''") return true;
+  function pseudoBoxDims(pcs) {
     const w = (parseFloat(pcs.width) || 0) + (parseFloat(pcs.paddingLeft) || 0) + (parseFloat(pcs.paddingRight) || 0) +
       (parseFloat(pcs.borderLeftWidth) || 0) + (parseFloat(pcs.borderRightWidth) || 0);
     const h = (parseFloat(pcs.height) || 0) + (parseFloat(pcs.paddingTop) || 0) + (parseFloat(pcs.paddingBottom) || 0) +
       (parseFloat(pcs.borderTopWidth) || 0) + (parseFloat(pcs.borderBottomWidth) || 0);
-    return w > 0 && h > 0;
+    return [w, h];
+  }
+
+  function hasPseudoBox(pcs) {
+    const [w, h] = pseudoBoxDims(pcs);
+    if (w > 0 && h > 0) return !isClipPathEmpty(pcs, w, h);
+    if (pcs.content && pcs.content !== '""' && pcs.content !== "''") {
+      return !isClipPathEmpty(pcs, w || 16, h || 16);
+    }
+    return false;
   }
 
   function isPseudoPainted(cs) {
@@ -4926,6 +5064,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (cs.display === "contents" || cs.display === "none") return false;
     const rect = el.getBoundingClientRect();
     if (!(rect.width > 0 && rect.height > 0)) return false;
+    if (isClipPathEmpty(cs, rect.width, rect.height)) return false;
     if (rect.width <= 2 && rect.height <= 2 &&
         (clipsAxis(cs.overflowX, cs) || clipsAxis(cs.overflowY, cs) || cs.clip !== "auto")) {
       return false;
@@ -4949,13 +5088,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (hasPaintedDescendants(child, depth + 1, clipMode)) return true;
         continue;
       }
-      if (parseFloat(ccs.opacity) <= 0) continue;
+      if (parseFloat(ccs.opacity) <= 0 || isElementClipPathEmpty(child, ccs)) continue;
       if (ccs.visibility !== "hidden" && ccs.visibility !== "collapse" &&
           escapesClipMode(clipMode, ccs.position) && hasOwnBox(child, ccs)) {
         return true;
       }
       const childMode = nextClipModeForContainer(clipMode, child, ccs);
-      if (childMode !== "all" && ccs.contentVisibility !== "hidden" &&
+      if (childMode !== "all" && !(ccs.display !== "inline" && ccs.contentVisibility === "hidden") &&
           hasPaintedDescendants(child, depth + 1, childMode)) {
         return true;
       }
@@ -4981,9 +5120,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let cur = node;
     while (cur && cur instanceof Element) {
       const cs = getComputedStyle(cur);
-      if (cs.display === "none" || cs.contentVisibility === "hidden") return "all";
+      if (cs.display === "none" || (cs.display !== "inline" && cs.contentVisibility === "hidden")) return "all";
       // display: contents generates no box, so its opacity and overflow do not affect descendants or pseudo-elements.
-      if (cs.display !== "contents" && parseFloat(cs.opacity) <= 0) return "all";
+      if (cs.display !== "contents" && (parseFloat(cs.opacity) <= 0 || isElementClipPathEmpty(cur, cs))) return "all";
       const parent = cur.parentElement;
       if (parent && parent.tagName === "DETAILS" && !parent.hasAttribute("open")) {
         const firstSummary = parent.querySelector(":scope > summary");
@@ -5000,14 +5139,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function isElementOrDescendantPainted(el, cs, ancMode) {
-    if (ancMode === "all" || cs.display === "none" || cs.display === "contents" || parseFloat(cs.opacity) <= 0) {
+    if (ancMode === "all" || cs.display === "none" || cs.display === "contents" ||
+        parseFloat(cs.opacity) <= 0 || isElementClipPathEmpty(el, cs)) {
       return false;
     }
     if (cs.visibility !== "hidden" && cs.visibility !== "collapse" &&
         escapesClipMode(ancMode, cs.position) && hasOwnBox(el, cs)) {
       return true;
     }
-    if (cs.contentVisibility === "hidden") return false;
+    if (cs.display !== "inline" && cs.contentVisibility === "hidden") return false;
     const descMode = nextClipModeForContainer(ancMode, el, cs);
     return descMode !== "all" && hasPaintedDescendants(el, 0, descMode);
   }

@@ -309,6 +309,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       for (const fixedMarkup of [
         '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></div>',
         '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:0;height:0"><div style="width:20px;height:20px;background:#dc2626"></div></div></div>',
+        '<div class="wrap" style="width:0;height:0;overflow:hidden"><span style="content-visibility:auto"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></span></div>',
       ]) {
         const fixedEscape = await verify(dialog(
           "panel.querySelector('.wrap').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
@@ -337,6 +338,12 @@ for (const browser of ["chromium", "webkit"] as const) {
         ));
         expect(trappedPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
+
+      const emptyClipPath = await verify(dialog(
+        "panel.querySelector('.empty-clip').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
+        '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:0;height:0"><div style="width:20px;height:20px;background:#dc2626;clip-path:inset(50%)"></div></div></div>',
+      ));
+      expect(emptyClipPath.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
 
       for (const extraMarkup of [
         '<span class="hidden-child" style="visibility:hidden"></span>',
@@ -378,6 +385,18 @@ for (const browser of ["chromium", "webkit"] as const) {
         "@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #fixed-wrap { width: 0; height: 0; overflow: hidden; animation: fade-loop 500ms linear infinite; } #fixed-shell { position: fixed; top: 16px; left: 16px; width: 0; height: 0; } #static-dot { width: 20px; height: 20px; background: #dc2626; }",
       ));
       expect(fixedSubtreePage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+
+      const inlineCvEscapePage = await verify(html(
+        '<div id="fixed-wrap"><span id="inline-cv"><div id="fixed-dot"></div></span></div>',
+        "@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #fixed-wrap { width: 0; height: 0; overflow: hidden; animation: fade-loop 500ms linear infinite; } #inline-cv { content-visibility: auto; } #fixed-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; }",
+      ));
+      expect(inlineCvEscapePage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+
+      const emptyClipPathPage = await verify(html(
+        '<div id="fixed-wrap"><div id="fixed-shell"><div id="clipped-dot"></div></div></div>',
+        "@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #fixed-wrap { width: 0; height: 0; overflow: hidden; animation: fade-loop 500ms linear infinite; } #fixed-shell { position: fixed; top: 16px; left: 16px; width: 0; height: 0; } #clipped-dot { width: 20px; height: 20px; background: #dc2626; clip-path: inset(50%); }",
+      ));
+      expect(emptyClipPathPage).toEqual([]);
 
       const cvAutoTrappedPage = await verify(html(
         '<div id="cv-wrap"><div id="cv-fixed"></div></div>',
