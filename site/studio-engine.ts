@@ -1046,7 +1046,7 @@ export function computeStudioHealthScore(
 
 /** Generate a clean embeddable SVG shield badge for READMEs and PR descriptions. */
 export function buildHealthBadgeSvg(health: StudioHealthScore): string {
-  const fill = health.tone === "success" ? "#185044" : health.tone === "warning" ? "#9a6700" : "#b33426";
+  const fill = health.tone === "success" ? "#006a56" : health.tone === "warning" ? "#745b00" : "#ba1a1a";
   const rightText = `${health.score}/100 ${health.grade}`;
   const leftW = 62;
   const rightW = Math.max(76, rightText.length * 7 + 16);
@@ -1905,14 +1905,14 @@ export const STUDIO_SAMPLES = {
   darkCardContrast:
     '<div class="bg-gray-800 p-4 rounded-lg"><p id="hint" class="text-gray-500">Inherited dark surface contrast check</p></div>',
   palette: [
-    { name: "Forest", hex: "#185044" },
-    { name: "Cobalt", hex: "#1d4ed8" },
-    { name: "Vermilion", hex: "#b91c1c" },
-    { name: "Slate", hex: "#334155" },
-    { name: "Plum", hex: "#6d28d9" },
+    { name: "Kiku Jade", hex: "#006a56" },
+    { name: "Cobalt", hex: "#154987" },
+    { name: "Crimson", hex: "#ba1a1a" },
+    { name: "Slate", hex: "#3f4945" },
+    { name: "Ochre", hex: "#745b00" },
   ],
   cssVars:
-    ":root { --surface-card: #fff; --ink-primary: #185044; }\n.dark { --surface-card: #172220; --ink-primary: #deeae4; }",
+    ":root { --surface-card: #fff; --ink-primary: #006a56; }\n.dark { --surface-card: #171d1b; --ink-primary: #dee4e0; }",
   dtcgJson: JSON.stringify(
     {
       color: {
@@ -1934,7 +1934,7 @@ export const STUDIO_SAMPLES = {
         {
           name: "ink/primary",
           resolvedType: "COLOR",
-          valuesByMode: { light: "#185044", dark: "#eee" },
+          valuesByMode: { light: "#006a56", dark: "#eee" },
         },
       ],
     },

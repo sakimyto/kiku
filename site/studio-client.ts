@@ -736,7 +736,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Interactive OKLCH Contrast Pair Solver inside Palette Studio (starts AA-passing; includes failing-pair demo button)
   const contrastLab = byId("contrast-lab");
-  let pairFg = "#185044";
+  let pairFg = "#006a56";
   let pairBg = "#ffffff";
   const fgColorInput = document.createElement("input");
   fgColorInput.type = "color";

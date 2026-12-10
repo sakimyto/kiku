@@ -1,8 +1,8 @@
 import { wrapClassSnippet } from "./studio-engine.ts";
 
 const previewCss = `
-  :root { --canvas:#f5f7f6; --card:#fff; --ink:#172220; --accent:#185044; --line:#ccd4d1; --btn-line:#a5b3ae; }
-  :root[data-theme="dark"] { --canvas:#121716; --card:#1b2321; --ink:#ecf1ef; --accent:#5cc4ae; --line:#31403c; --btn-line:#4c615b; }
+  :root { --canvas:#f6faf7; --card:#fff; --ink:#171d1b; --accent:#006a56; --line:#bfc9c4; --btn-line:#5c6763; }
+  :root[data-theme="dark"] { --canvas:#0f1513; --card:#171d1b; --ink:#dee4e0; --accent:#7cd8be; --line:#3f4945; --btn-line:#89938e; }
   * { box-sizing:border-box; }
   body { margin:0; padding:16px; font:16px/1.5 system-ui,sans-serif; color:var(--ink); background:var(--canvas); }
   p { margin:0; }
@@ -136,13 +136,13 @@ function safeCssHex(value: string, fallback: string): string {
 /** Build a scriptless sandbox="" mini SaaS app preview styled live with generated brand tokens. */
 export function paletteMiniAppPreview(colors: MiniAppPaletteColors, lang: "en" | "ja"): string {
   const c = {
-    canvas: safeCssHex(colors.canvas, "#f5f7f6"),
+    canvas: safeCssHex(colors.canvas, "#f6faf7"),
     card: safeCssHex(colors.card, "#ffffff"),
-    accent: safeCssHex(colors.accent, "#185044"),
-    inkPrimary: safeCssHex(colors.inkPrimary, "#172220"),
-    inkSecondary: safeCssHex(colors.inkSecondary, "#4a5954"),
+    accent: safeCssHex(colors.accent, "#006a56"),
+    inkPrimary: safeCssHex(colors.inkPrimary, "#171d1b"),
+    inkSecondary: safeCssHex(colors.inkSecondary, "#3f4945"),
     inkOnAccent: safeCssHex(colors.inkOnAccent, "#ffffff"),
-    border: safeCssHex(colors.border, "#ccd4d1"),
+    border: safeCssHex(colors.border, "#bfc9c4"),
   };
   const ja = lang === "ja";
   return `<!doctype html><html lang="${lang}"><meta charset="utf-8">

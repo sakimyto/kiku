@@ -15,6 +15,7 @@ import { buildBrokenDemoHtml } from "./negative-demo.ts";
 import { content, renderBody, renderMarkdown, type Content, type Evidence } from "./content.ts";
 import { esc } from "./html.ts";
 import { buildSearchIndex, type SearchIndex } from "./search-index.ts";
+import { kikuFlowerSvg } from "./content.ts";
 import { benchmarks, caseData, invariantData } from "./data.ts";
 import { downloadDir, headerPages, indexable, label, LAB, locales, OG_NAMES, ORIGIN, previousDownloadDirs, registry, REPO, routePath, type PageId, type Route } from "./routes.ts";
 
@@ -30,9 +31,17 @@ if (!brandMarkInner || noRawHex.test(brandMarkInner) || /<mask\b|\bid\s*=/i.test
   throw new Error("assets/kiku-mark.svg must be a single-color, zero-mask, id-free 64x64 SVG");
 const brandMark = (cls = "brand-mark") =>
   `<svg class="${cls}" viewBox="0 0 64 64" fill="none" aria-hidden="true">${brandMarkInner}</svg>`;
+const navIcons: Record<"studio" | "lab" | "reference" | "docs", string> = {
+  studio: '<svg class="rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m9 10 2 2 4-4"/><path d="M8 21h8"/></svg>',
+  lab: '<svg class="rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="8" height="16" rx="2"/><rect x="13" y="4" width="8" height="16" rx="2"/></svg>',
+  reference: '<svg class="rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="8" cy="8" r="3.5"/><rect x="13.5" y="4.5" width="6.5" height="6.5" rx="1.5"/><rect x="4.5" y="13.5" width="6.5" height="6.5" rx="1.5"/><path d="m17 13 3.5 7h-7z"/></svg>',
+  docs: '<svg class="rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5a2.5 2.5 0 0 0-2.5 2.5Z"/><path d="M8 7h8"/><path d="M8 11h6"/></svg>',
+};
 const head = `<meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="preload" href="/fonts/roboto-flex-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/fonts.css" />
 <link rel="stylesheet" href="/kiku.css" />
 <link rel="stylesheet" href="/site.css" />
 <script src="/theme.js"></script>
@@ -139,7 +148,7 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
   <a class="k-nav-link brand" href="${routePath("home", route.lang)}"${route.page === "home" ? ' aria-current="page"' : ""}>${brandMark()}<span>kiku</span><span class="brand-sub"> / 規矩</span></a>
   <nav class="nav-scroll" aria-label="${ja ? "主ナビゲーション" : "Main navigation"}">
     ${headerPages.map((page) =>
-      `<a class="k-nav-link" href="${routePath(page, route.lang)}"${page === route.page ? ' aria-current="page"' : ""}>${label(page, route.lang)}</a>`).join("\n")}
+      `<a class="k-nav-link" href="${routePath(page, route.lang)}"${page === route.page ? ' aria-current="page"' : ""}><span class="rail-pill" aria-hidden="true">${navIcons[page]}</span><span class="rail-label">${label(page, route.lang)}</span></a>`).join("\n")}
   </nav>
   <div class="header-tools">
     <button type="button" id="site-search-trigger" data-search-trigger class="${button("ghost", "sm")} search-trigger" commandfor="site-search" command="show-modal" aria-haspopup="dialog" aria-controls="site-search" aria-keyshortcuts="Meta+K Control+K /" aria-label="${ja ? "検索" : "Search"}">
@@ -192,7 +201,7 @@ function discovery(write: (file: string, data: string) => void, evidence: Eviden
     Object.entries({ "case-sakimyto-com": caseData, benchmarks, invariants: evidence.invariants }).map(([name, data]) =>
       `# ${name} data\n\nSource: ${ORIGIN}/data/${name}.json\n\n${json(data)}`)
   ).join("\n---\n\n"));
-  write("_headers", `/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/badge/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
+  write("_headers", `/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/badge/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n/fonts/*\n  Cache-Control: public, max-age=31536000, immutable\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
   write("_redirects", previousDownloadDirs.flatMap((dir) => [
     `/${dir} /${downloadDir}/patterns.html 301`,
     `/${dir}/* /${downloadDir}/:splat 301`,
@@ -212,11 +221,12 @@ function assertClean(report: KikuOracleReport, location: string, min = 0) {
 const mime: Record<string, string> = {
   ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
   ".png": "image/png", ".md": "text/markdown; charset=utf-8", ".svg": "image/svg+xml", ".ts": "text/plain; charset=utf-8",
+  ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8",
 };
 const minimum = (page: PageId) => page === "home" ? 3 : page === "reference" ? 4 : 0;
 
 export async function buildAndVerifySite(dist = defaultDist) {
-  const write = (file: string, data: string) => {
+  const write = (file: string, data: string | Uint8Array) => {
     const path = join(dist, file);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, data);
@@ -264,6 +274,9 @@ export async function buildAndVerifySite(dist = defaultDist) {
   }
   write("theme.js", starter["theme.js"]!);
   write("patterns.js", starter["patterns.js"]!);
+  write("fonts.css", readFileSync(join(site, "fonts.css"), "utf8"));
+  for (const fontFile of filesIn(join(site, "assets", "fonts")))
+    write(join("fonts", relative(join(site, "assets", "fonts"), fontFile)), readFileSync(fontFile));
   write("404.html", printHtml('<h1>Page not found</h1><p><a href="/">Home</a> · <a href="/ja/" lang="ja">日本語</a></p>', "Page not found — kiku"));
   write("demo-broken.html", buildBrokenDemoHtml());
   const layoutCss = readFileSync(join(site, "site.css"), "utf8");
@@ -321,11 +334,18 @@ export async function buildAndVerifySite(dist = defaultDist) {
         const value = content(name === "studio" || name === "lab" ? name : name === "design-system" ? "reference" : name === "case-sakimyto-com" ? "case" : "home",
           name === "home-ja" ? "ja" : "en", evidence);
         await social.setContent(`<!doctype html><html lang="${name === "home-ja" ? "ja" : "en"}"><head>
-          <meta charset="utf-8"><link rel="stylesheet" href="${base}/kiku.css"><link rel="stylesheet" href="${base}/site.css"></head>
-          <body><main class="shell social-preview"><section class="page-masthead">
-          <div class="social-brand">${brandMark("brand-mark social-mark")}<p class="eyebrow">${esc(value.eyebrow)}</p></div>
-          <h1>${esc(value.title)}</h1><p class="lede">${esc(value.description)}</p>
-          <p class="mono-meta">kiku / 規矩 · kiku.sakimyto.com</p></section></main></body></html>`, { waitUntil: "load" });
+          <meta charset="utf-8"><link rel="stylesheet" href="${base}/fonts.css"><link rel="stylesheet" href="${base}/kiku.css"><link rel="stylesheet" href="${base}/site.css"></head>
+          <body><main class="shell social-preview"><section class="og-card">
+          <div class="og-copy">
+            <div class="social-brand">${brandMark("brand-mark social-mark")}<span class="eyebrow">${esc(value.eyebrow)}</span></div>
+            <div class="stack stack-tight"><h1>${esc(value.title)}</h1><p class="lede">${esc(value.description)}</p></div>
+            <p class="mono-meta">kiku / 規矩 · Zero-test UI State Oracle · kiku.sakimyto.com</p>
+          </div>
+          <div class="og-art" aria-hidden="true">
+            ${kikuFlowerSvg("og-flower")}
+            <div class="og-art-badge">${brandMark("og-art-mark")}<span>33 PROBES · 0.0% FP</span></div>
+          </div>
+          </section></main></body></html>`, { waitUntil: "load" });
         await social.evaluate(() => document.fonts.ready.then(() => undefined));
         await social.screenshot({ path: join(dist, "og", `${name}.png`), animations: "disabled" });
       }

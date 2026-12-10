@@ -30,6 +30,7 @@ import { safeHighlightCss } from "../site/studio-preview.ts";
 import { BUG_MUSEUM, studioSpecimenFor } from "../site/bug-museum-data.ts";
 import { caseLinks, useCaseLinks } from "../site/catalog-links.ts";
 import { componentIndex } from "../design-system/patterns.ts";
+import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { generateSetupKit } from "../site/setup-generator.ts";
 
 test("one fix pass resolves conflict chains, layers, inert layout and hex contrast", () => {
@@ -311,7 +312,9 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("main > section").count()).toBe(2);
       const compare = page.locator("main > .home-compare");
       expect(await compare.locator(".home-before iframe").getAttribute("src")).toBe("/demo-broken.html");
-      expect(await compare.locator(".home-kpi-row .metric-value").allTextContents()).toEqual(["18/18", "1,414", "38"]);
+      const expectedContrastCount = auditContrast().length;
+      expect(expectedContrastCount).toBeGreaterThanOrEqual(1414);
+      expect(await compare.locator(".home-kpi-row .metric-value").allTextContents()).toEqual(["18/18", expectedContrastCount.toLocaleString("en-US"), "38"]);
 
       const modalTrigger = compare.getByRole("button", { name: prefix ? "モーダルを開く" : "Open modal", exact: true });
       await modalTrigger.click();

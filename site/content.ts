@@ -1,4 +1,5 @@
 import type { KikuOracleReport, MultiRouteVerifyReport } from "../src/index.ts";
+import { readFileSync } from "node:fs";
 import { defaultRunner, installCommand, KIKU_VERSION, kikuCommand, kikuLiveCommand, pendingNote, runnerPending, runners, runnerLabel } from "./install.ts";
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
@@ -9,6 +10,13 @@ import { esc } from "./html.ts";
 import { studioPage, labSections } from "./service-pages.ts";
 import { benchmarks, caseData, invariantData } from "./data.ts";
 import { downloadDir, indexable, label as routeLabel, ORIGIN, REPO, routePath, type Locale, type PageId } from "./routes.ts";
+
+const heroBrandMarkSvg = readFileSync(new URL("../assets/kiku-mark.svg", import.meta.url), "utf8").trim();
+const heroBrandMarkInner = /^<svg[^>]*viewBox="0 0 64 64"[^>]*>([\s\S]*)<\/svg>$/.exec(heroBrandMarkSvg)?.[1] ?? "";
+export const kikuFlowerSvg = (cls = "hero-flower") =>
+  `<svg class="${cls}" viewBox="0 0 200 200" fill="currentColor" aria-hidden="true"><path d="M100 6C111 6 116 17 125 20C134 22 144 16 153 21C162 27 160 38 167 46C174 53 185 51 190 61C195 70 187 79 190 89C192 98 200 105 196 115C193 125 182 126 178 135C174 144 179 154 172 162C165 170 154 166 146 172C138 178 139 189 128 193C118 197 110 188 100 189C90 189 82 197 72 193C61 189 62 178 54 172C46 166 35 170 28 162C21 154 26 144 22 135C18 126 7 125 4 115C0 105 8 98 10 89C13 79 5 70 10 61C15 51 26 53 33 46C40 38 38 27 47 21C56 16 66 22 75 20C84 17 89 6 100 6Z"/></svg>`;
+export const kikuInlineMark = (cls = "hero-stage-mark") =>
+  `<svg class="${cls}" viewBox="0 0 64 64" fill="none" aria-hidden="true">${heroBrandMarkInner}</svg>`;
 
 const pipe = (s: unknown) => String(s).replaceAll("|", "\\|").replaceAll("\n", " ");
 const noHexEsc = (s: unknown) => esc(s).replace(/(^|[^&])#(?=[\da-f]{3,8}\b)/gi, "$1&#35;");
@@ -142,11 +150,19 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           <h1>${t("Catch UI bugs that only appear after you click.", "開いた後に崩れる UI&nbsp;を、自動で見つける。")}</h1>
           <p class="lede hero-lede">${esc(lede)}</p>
           <div class="hero-actions">
-            <a class="${button("primary")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す（無料）")}</a>
-            <a class="${button("secondary")} btn-link" href="${lab}">${t("Explore Bug Lab", "UIバグ図鑑を見る")}</a>
+            <a class="${button("primary", "lg")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す（無料）")}</a>
+            <a class="${button("secondary", "lg")} btn-link" href="${lab}">${t("Explore Bug Lab", "UIバグ図鑑を見る")}</a>
           </div>
         </div>
         <aside class="masthead-aside" aria-label="${t("Verification baseline", "検証スペック")}">
+          <div class="hero-visual-stage" aria-hidden="true">
+            <div class="hero-stage-copy">
+              ${kikuInlineMark()}
+              <span class="hero-stage-title">${t("菊 &amp; 規矩", "菊 × 規矩")}</span>
+              <span class="hero-stage-meta">M3 Expressive</span>
+            </div>
+            ${kikuFlowerSvg("hero-flower")}
+          </div>
           <dl class="spec-ledger">${homeKpis.map(([k, v]) =>
             `<div class="spec-row"><dt class="mono-meta">${esc(k)}</dt><dd class="metric-value">${esc(v)}</dd></div>`).join("")}</dl>
           <a class="k-nav-link" href="${reportPath}">${t(`Self-audit ${indexable.length}/${indexable.length} PASS · 6 frameworks →`, `自己検証 ${indexable.length}/${indexable.length} 合格 · 6 フレームワーク実証 →`)}</a>
