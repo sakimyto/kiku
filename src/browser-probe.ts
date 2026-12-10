@@ -4955,30 +4955,69 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function simplifyPolygonPoints(rawPts) {
-    const dedup = [];
-    for (const pt of rawPts) {
-      const prev = dedup[dedup.length - 1];
-      if (!prev || Math.abs(pt[0] - prev[0]) > 1e-6 || Math.abs(pt[1] - prev[1]) > 1e-6) {
-        dedup.push(pt);
+    let pts = rawPts.slice();
+    let changed = true;
+    let passes = 0;
+    while (changed && pts.length >= 2 && passes++ < 64) {
+      changed = false;
+      // 1. Drop consecutive duplicates and collapse 180-degree hairpins (A -> B -> A) in one stack pass.
+      const stack = [];
+      for (const pt of pts) {
+        const last = stack[stack.length - 1];
+        if (last && Math.abs(pt[0] - last[0]) <= 1e-6 && Math.abs(pt[1] - last[1]) <= 1e-6) {
+          changed = true;
+          continue;
+        }
+        const prev2 = stack[stack.length - 2];
+        if (prev2 && Math.abs(pt[0] - prev2[0]) <= 1e-6 && Math.abs(pt[1] - prev2[1]) <= 1e-6) {
+          stack.pop();
+          changed = true;
+          continue;
+        }
+        stack.push(pt);
       }
-    }
-    if (dedup.length > 1) {
-      const first = dedup[0];
-      const last = dedup[dedup.length - 1];
-      if (Math.abs(first[0] - last[0]) <= 1e-6 && Math.abs(first[1] - last[1]) <= 1e-6) dedup.pop();
-    }
-    if (dedup.length < 3) return dedup;
-    const pts = [];
-    const n = dedup.length;
-    for (let i = 0; i < n; i++) {
-      const prev = dedup[(i + n - 1) % n];
-      const cur = dedup[i];
-      const next = dedup[(i + 1) % n];
-      const cross = (cur[0] - prev[0]) * (next[1] - cur[1]) - (cur[1] - prev[1]) * (next[0] - cur[0]);
-      const dot = (cur[0] - prev[0]) * (next[0] - cur[0]) + (cur[1] - prev[1]) * (next[1] - cur[1]);
-      // Drop strictly collinear pass-through vertices (keep 180-degree reversals where dot < 0).
-      if (Math.abs(cross) <= 1e-6 && dot > 0) continue;
-      pts.push(cur);
+      while (stack.length > 1) {
+        const first = stack[0];
+        const last = stack[stack.length - 1];
+        if (Math.abs(first[0] - last[0]) <= 1e-6 && Math.abs(first[1] - last[1]) <= 1e-6) {
+          stack.pop();
+          changed = true;
+        } else if (stack.length > 2) {
+          const second = stack[1];
+          const prevLast = stack[stack.length - 2];
+          if (Math.abs(second[0] - last[0]) <= 1e-6 && Math.abs(second[1] - last[1]) <= 1e-6) {
+            stack.shift();
+            stack.pop();
+            changed = true;
+          } else if (Math.abs(first[0] - prevLast[0]) <= 1e-6 && Math.abs(first[1] - prevLast[1]) <= 1e-6) {
+            stack.pop();
+            stack.pop();
+            changed = true;
+          } else {
+            break;
+          }
+        } else {
+          break;
+        }
+      }
+      pts = stack;
+      if (pts.length < 3) break;
+      // 2. Drop strictly collinear pass-through vertices (A -> B -> C with B strictly between A and C).
+      const pruned = [];
+      const n = pts.length;
+      for (let i = 0; i < n; i++) {
+        const prev = pts[(i + n - 1) % n];
+        const cur = pts[i];
+        const next = pts[(i + 1) % n];
+        const cross = (cur[0] - prev[0]) * (next[1] - cur[1]) - (cur[1] - prev[1]) * (next[0] - cur[0]);
+        const dot = (cur[0] - prev[0]) * (next[0] - cur[0]) + (cur[1] - prev[1]) * (next[1] - cur[1]);
+        if (Math.abs(cross) <= 1e-6 && dot > 0) {
+          changed = true;
+          continue;
+        }
+        pruned.push(cur);
+      }
+      pts = pruned;
     }
     return pts;
   }
@@ -4987,22 +5026,32 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const pts = simplifyPolygonPoints(rawPts);
     if (pts.length < 3) return true;
     const ys = new Set();
-    for (const [, y] of pts) ys.add(y);
     const n = pts.length;
-    if (n <= 128) {
-      for (let i = 0; i < n; i++) {
-        const [x1, y1] = pts[i];
-        const [x2, y2] = pts[(i + 1) % n];
-        for (let j = i + 2; j < n; j++) {
-          if (i === 0 && j === n - 1) continue;
-          const [x3, y3] = pts[j];
-          const [x4, y4] = pts[(j + 1) % n];
-          const den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
-          if (Math.abs(den) < 1e-9) continue;
-          const t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / den;
-          const u = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / den;
-          if (t > 0 && t < 1 && u > 0 && u < 1) ys.add(y1 + t * (y2 - y1));
-        }
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      const [x1, y1] = pts[i];
+      const [x2, y2] = pts[(i + 1) % n];
+      ys.add(y1);
+      if (Math.abs(y2 - y1) > 1e-9 || Math.abs(x2 - x1) > 1e-9) {
+        edges.push([x1, y1, x2, y2, Math.min(y1, y2), Math.max(y1, y2), i]);
+      }
+    }
+    // Sweep-line filtered pairwise edge intersections (bounded by work count rather than low vertex count).
+    edges.sort((a, b) => a[4] - b[4]);
+    let pairChecks = 0;
+    for (let i = 0; i < edges.length && pairChecks < 100000; i++) {
+      const [x1, y1, x2, y2, , maxY1, idx1] = edges[i];
+      for (let j = i + 1; j < edges.length && pairChecks < 100000; j++) {
+        if (edges[j][4] > maxY1) break;
+        const [x3, y3, x4, y4, , , idx2] = edges[j];
+        const diff = Math.abs(idx1 - idx2);
+        if (diff === 1 || diff === n - 1) continue;
+        pairChecks++;
+        const den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+        if (Math.abs(den) < 1e-9) continue;
+        const t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / den;
+        const u = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / den;
+        if (t > 0 && t < 1 && u > 0 && u < 1) ys.add(y1 + t * (y2 - y1));
       }
     }
     const sortedY = Array.from(ys).sort((a, b) => a - b);
@@ -5027,18 +5076,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       return covered;
     };
+    const fracs = [0.13, 0.31, 0.5, 0.69, 0.87];
     let totalArea = 0;
     for (let s = 0; s + 1 < sortedY.length; s++) {
       const yA = sortedY[s];
       const yB = sortedY[s + 1];
       const dy = yB - yA;
       if (dy < 1e-6) continue;
-      // Sample 3 interior levels per strip so an unsplit crossing at 0.5 cannot zero out a finite-area strip.
-      const avgCovered = (scanWidthAt(yA + 0.25 * dy) + scanWidthAt(yA + 0.5 * dy) + scanWidthAt(yA + 0.75 * dy)) / 3;
-      totalArea += avgCovered * dy;
-      if (totalArea >= 0.01) return false;
+      let sumW = 0;
+      for (const f of fracs) sumW += scanWidthAt(yA + f * dy);
+      totalArea += (sumW / fracs.length) * dy;
+      if (totalArea >= 1e-5) return false;
     }
-    return totalArea < 0.01;
+    return totalArea < 1e-5;
   }
 
   function isClipPathEmpty(cs, borderW, borderH) {
@@ -5112,8 +5162,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
+  const IS_WEBKIT_ENGINE = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg/.test(navigator.userAgent);
+  const REPLACED_INLINE_TAGS = /^(?:IMG|CANVAS|VIDEO|AUDIO|IFRAME|INPUT|TEXTAREA|SELECT|EMBED|PROGRESS|METER)$/;
+  const REPLACED_OR_PAINTED_TAGS = /^(?:IMG|CANVAS|VIDEO|AUDIO|IFRAME|INPUT|TEXTAREA|SELECT|BUTTON|HR|OBJECT|EMBED|PROGRESS|METER|FRAME|MARQUEE)$/;
+  const SVG_NON_GRAPHICS_TAGS = /^(?:svg|g|a|defs|clipPath|mask|symbol|marker|pattern|linearGradient|radialGradient|filter|style|title|desc|metadata|switch)$/i;
+
   function resolveBorderBoxDims(el, cs) {
-    // Use computed layout px dimensions to preserve sub-pixel precision without integer offsetWidth rounding.
+    // Non-replaced display: inline ignores CSS width/height; offsetWidth/offsetHeight give untransformed box dims even under ancestor transforms.
+    if (cs.display === "inline" && el instanceof HTMLElement && !REPLACED_INLINE_TAGS.test(el.tagName)) {
+      return [el.offsetWidth, el.offsetHeight];
+    }
+    // WebKit's RenderLayer snaps clip-path border-box dimensions to integer layout pixels (matching offsetWidth/offsetHeight).
+    if (IS_WEBKIT_ENGINE && el instanceof HTMLElement) {
+      return [el.offsetWidth, el.offsetHeight];
+    }
+    // Blink/Gecko evaluate clip-path against sub-pixel layout dimensions.
     const rawW = cs.width && cs.width.endsWith("px") ? parseFloat(cs.width) : NaN;
     const rawH = cs.height && cs.height.endsWith("px") ? parseFloat(cs.height) : NaN;
     if (Number.isFinite(rawW) && Number.isFinite(rawH)) {
@@ -5123,10 +5186,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const h = rawH + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) +
         (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
       return [w, h];
-    }
-    if (cs.display === "inline") {
-      const rect = el.getBoundingClientRect();
-      return [rect.width, rect.height];
     }
     if (el instanceof HTMLElement) return [el.offsetWidth, el.offsetHeight];
     const rect = el.getBoundingClientRect();
@@ -5209,6 +5268,68 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       hasPseudoBox(cs);
   }
 
+  function hasVisibleColor(val) {
+    if (!val || val === "transparent" || val === "none") return false;
+    const slash = val.match(/\\/\\s*([^)\\s]+)\\s*\\)/);
+    if (slash) {
+      if (slash[1] === "none") return false;
+      const a = parseFloat(slash[1]);
+      return Number.isFinite(a) && a > 0;
+    }
+    const comma4 = val.match(/^(?:rgba|hsla)\\([^,]+,[^,]+,[^,]+,\\s*([^)\\s]+)\\s*\\)$/i);
+    if (comma4) {
+      if (comma4[1] === "none") return false;
+      const a = parseFloat(comma4[1]);
+      return Number.isFinite(a) && a > 0;
+    }
+    return true;
+  }
+
+  function hasDirectText(root) {
+    for (let n = root.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === 3 && /\\S/.test(n.nodeValue || "")) return true;
+    }
+    return false;
+  }
+
+  function hasOwnPaint(el, cs) {
+    if (el instanceof SVGElement) {
+      if (!SVG_NON_GRAPHICS_TAGS.test(el.localName)) return true;
+    } else if (REPLACED_OR_PAINTED_TAGS.test(el.tagName)) {
+      return true;
+    }
+    if (hasDirectText(el) || (el.shadowRoot && hasDirectText(el.shadowRoot))) return true;
+    if (hasVisibleColor(cs.backgroundColor)) return true;
+    if (cs.backgroundImage && cs.backgroundImage !== "none") return true;
+    if (cs.borderImageSource && cs.borderImageSource !== "none") return true;
+    for (const side of ["Top", "Right", "Bottom", "Left"]) {
+      const style = cs["border" + side + "Style"];
+      if (style && style !== "none" && style !== "hidden" &&
+          (parseFloat(cs["border" + side + "Width"]) || 0) > 0 &&
+          hasVisibleColor(cs["border" + side + "Color"])) {
+        return true;
+      }
+    }
+    if (cs.outlineStyle && cs.outlineStyle !== "none" &&
+        (parseFloat(cs.outlineWidth) || 0) > 0 &&
+        hasVisibleColor(cs.outlineColor)) {
+      return true;
+    }
+    if (cs.boxShadow && cs.boxShadow !== "none") return true;
+    if ((cs.backdropFilter && cs.backdropFilter !== "none") ||
+        (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")) return true;
+    if (cs.columnRuleStyle && cs.columnRuleStyle !== "none" &&
+        (parseFloat(cs.columnRuleWidth) || 0) > 0 &&
+        hasVisibleColor(cs.columnRuleColor)) {
+      return true;
+    }
+    if (cs.display.includes("list-item") &&
+        (cs.listStyleType !== "none" || (cs.listStyleImage && cs.listStyleImage !== "none"))) {
+      return true;
+    }
+    return false;
+  }
+
   function hasOwnBox(el, cs) {
     if (cs.display === "contents" || cs.display === "none") return false;
     const rect = el.getBoundingClientRect();
@@ -5218,7 +5339,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         (clipsAxis(cs.overflowX, cs) || clipsAxis(cs.overflowY, cs) || cs.clip !== "auto")) {
       return false;
     }
-    return true;
+    return hasOwnPaint(el, cs);
   }
 
   function hasPaintedDescendants(el, depth = 0, clipMode = "none") {
