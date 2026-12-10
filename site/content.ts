@@ -125,7 +125,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         "Kiku opens modals, menus, forms, and dark mode in a real browser to find clipping, unreadable text, and broken keyboard navigation—with zero test code.",
         "テストコードは不要。モーダル・メニュー・フォーム・ダークモードを実ブラウザで自動操作し、はみ出し・文字の潰れ・キーボード操作不能を見つけます。",
       );
-      const eyebrow = t("kiku / 規矩 · Real-Browser UI State Checker · MIT", "kiku / 規矩 · 実ブラウザ UI 状態チェッカー · MIT");
+      const eyebrow = t("kiku / 規矩 · Zero-test UI State Oracle · MIT", "kiku / 規矩 · Zero-test UI State Oracle · MIT");
       const homeKpis = [
         [t("False positives", "誤検出"), "0.0%"],
         [t("Browser checks", "自動検査項目"), "33"],

@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-# kiku (規矩)
+# kiku (規矩) — Zero-test UI State Oracle
 
 **Zero-test real-browser dynamic UI state oracle for AI-built and Tailwind CSS interfaces — 0.0% false positives, exact `file:line` source attribution, and 1-turn AI convergence.**
 
@@ -88,7 +88,7 @@ The oracle discovers widgets across viewport sizes, including mobile-only drawer
 Add this step after checkout. It writes `kiku-results.sarif` and a GitHub Step Summary. For a combined static and live check, start the app first and set `mode: audit` and `url` to its running address.
 
 ```yaml
-- uses: sakimyto/kiku@v0.1.3
+- uses: sakimyto/kiku@v0.1.4
   with:
     mode: check
 ```

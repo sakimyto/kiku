@@ -1,8 +1,8 @@
 {
   "name": "@sakimyto/kiku",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "license": "MIT",
-  "description": "Zero-test live UI state oracle and design-contract checker for Tailwind CSS and AI-built interfaces.",
+  "description": "Zero-test UI State Oracle — real-browser UI state verifier and design-contract checker for Tailwind CSS and AI-built interfaces.",
   "author": "sakimyto",
   "repository": {
     "type": "git",
