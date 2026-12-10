@@ -3425,10 +3425,65 @@ export class KikuOracleEngine {
                     let visRight = Math.min(window.innerWidth, rect.right);
                     for (const anc of scrollableAncestors) {
                       const ar = anc.getBoundingClientRect();
-                      const clipTop = ar.top + anc.clientTop;
-                      const clipBottom = clipTop + anc.clientHeight;
-                      const clipLeft = ar.left + anc.clientLeft;
-                      const clipRight = clipLeft + anc.clientWidth;
+                      // Derive viewport-space client box from border box using live DOM scale so
+                      // CSS transform/scale/zoom on the drawer or its ancestors keep coordinates in
+                      // the same viewport space as getBoundingClientRect().
+                      let mat = new DOMMatrix();
+                      for (let node: Element | null = anc; node; ) {
+                        const ncs = getComputedStyle(node);
+                        if (ncs.scale && ncs.scale !== "none") {
+                          const parts = ncs.scale.trim().split(/\s+/).map(Number);
+                          const sx = Number.isFinite(parts[0]) ? parts[0]! : 1;
+                          const sy = Number.isFinite(parts[1]) ? parts[1]! : sx;
+                          mat = new DOMMatrix().scale(sx, sy).multiply(mat);
+                        }
+                        if (ncs.rotate && ncs.rotate !== "none") {
+                          try {
+                            mat = new DOMMatrix(`rotate(${ncs.rotate})`).multiply(mat);
+                          } catch {
+                            // Ignore complex 3D axis rotate syntax; handled below if rotated.
+                          }
+                        }
+                        if (ncs.transform && ncs.transform !== "none") {
+                          try {
+                            mat = new DOMMatrix(ncs.transform).multiply(mat);
+                          } catch {
+                            // Ignore unparseable transform.
+                          }
+                        }
+                        const slot: HTMLSlotElement | null = (node as HTMLElement).assignedSlot;
+                        if (slot) {
+                          node = slot;
+                        } else if (node.parentElement) {
+                          node = node.parentElement;
+                        } else {
+                          const root = node.getRootNode();
+                          node = root instanceof ShadowRoot ? root.host : null;
+                        }
+                      }
+                      const rotatedOrSkewed = Math.abs(mat.b) > 1e-4 || Math.abs(mat.c) > 1e-4;
+                      let clipTop = ar.top;
+                      let clipBottom = ar.bottom;
+                      let clipLeft = ar.left;
+                      let clipRight = ar.right;
+                      if (!rotatedOrSkewed) {
+                        const scaleX = anc.offsetWidth > 0 ? ar.width / anc.offsetWidth : 1;
+                        const scaleY = anc.offsetHeight > 0 ? ar.height / anc.offsetHeight : 1;
+                        if (mat.d < 0) {
+                          clipBottom = ar.bottom - anc.clientTop * scaleY;
+                          clipTop = clipBottom - anc.clientHeight * scaleY;
+                        } else {
+                          clipTop = ar.top + anc.clientTop * scaleY;
+                          clipBottom = clipTop + anc.clientHeight * scaleY;
+                        }
+                        if (mat.a < 0) {
+                          clipRight = ar.right - anc.clientLeft * scaleX;
+                          clipLeft = clipRight - anc.clientWidth * scaleX;
+                        } else {
+                          clipLeft = ar.left + anc.clientLeft * scaleX;
+                          clipRight = clipLeft + anc.clientWidth * scaleX;
+                        }
+                      }
                       visTop = Math.max(visTop, clipTop);
                       visBottom = Math.min(visBottom, clipBottom);
                       visLeft = Math.max(visLeft, clipLeft);

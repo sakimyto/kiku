@@ -454,6 +454,46 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
   </script></body></html>`;
 
+  // Scaled fixed drawer (transform: scaleY(2) -> border box y=500..780, client box y=502..778):
+  // trigger sits at y=748..844 (partially visible inside the scaled client box) so Phase 2d must
+  // NOT pre-scroll and must still catch genuine downward VIEWPORT_CLIPPING (positioned from button rect).
+  const scaledFixedDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Scaled Fixed Drawer</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 500px; left: 24px; width: 320px; height: 140px; overflow: auto; border: 1px solid #111; background: #fff; transform: scaleY(2); transform-origin: top left; z-index: 5; }
+    .top-spacer { height: 213px; }
+    .bottom-spacer { height: 400px; }
+    .drawer button { display: block; min-width: 120px; height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .edge-tip { display: none; position: fixed; width: 220px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="scaled-drawer" class="drawer">
+    <div class="top-spacer"></div>
+    <button id="scaled-tip-btn" type="button" aria-describedby="scaled-tip">Scaled Hint</button>
+    <div class="bottom-spacer"></div>
+  </div><span id="scaled-tip" class="edge-tip" role="tooltip" hidden>Overflows bottom edge</span></main><script>
+    const drawer = document.getElementById("scaled-drawer");
+    drawer.scrollTop = 90;
+    const db = document.getElementById("scaled-tip-btn");
+    const dt = document.getElementById("scaled-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.round(r.left) + "px";
+      dt.style.top = Math.round(r.top + 44) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -467,6 +507,7 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
       if (pathname === "/fixed-scrollable-drawer") return new Response(fixedScrollableDrawerHtml, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/bordered-fixed-drawer") return new Response(borderedFixedDrawerHtml, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/partial-drawer-restore") return new Response(partialDrawerRestoreHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/scaled-fixed-drawer") return new Response(scaledFixedDrawerHtml, { headers: { "Content-Type": "text/html" } });
       return new Response(tallTooltipHtml, { headers: { "Content-Type": "text/html" } });
     },
   });
@@ -644,6 +685,16 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
         } finally {
           browserForRestore.newContext = origNewContextRestore;
         }
+
+        // 8. Scaled fixed drawer (transform: scaleY(2)): viewport-space client box (y=502..778) keeps
+        // partially visible trigger (y=748..844) untouched so downward VIEWPORT_CLIPPING is still caught.
+        const scaledDrawerClip = await engine.verify({
+          url: `${server.url.href}scaled-fixed-drawer`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(scaledDrawerClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
       } finally {
         await engine.close();
       }
