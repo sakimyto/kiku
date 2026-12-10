@@ -5286,8 +5286,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       overflowVal === "scroll" || overflowVal === "auto" || hasPaintContain(cs);
   }
 
-  function resolveOverflowClipInfo(el, cs) {
-    const [ancW, ancH] = resolveBorderBoxDims(el, cs);
+  function resolveOverflowClipInfo(el, cs, overrideW = null, overrideH = null) {
+    const [ancW, ancH] = (overrideW !== null && overrideH !== null)
+      ? [overrideW, overrideH]
+      : resolveBorderBoxDims(el, cs);
     const bL = parseFloat(cs.borderLeftWidth) || 0;
     const bR = parseFloat(cs.borderRightWidth) || 0;
     const bT = parseFloat(cs.borderTopWidth) || 0;
@@ -5316,6 +5318,68 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const padT = useOcmY ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bT + pT : bT) - ocmLen : bT;
     const padB = ancH - (useOcmY ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bB + pB : bB) - ocmLen : bB);
     return { ancW, ancH, bL, bR, bT, bB, pL, pR, pT, pB, rawOcm, useOcmX, useOcmY, padL, padR, padT, padB };
+  }
+
+  let sharedMetricCtx = null;
+  function getCanvasMetricCtx(fcs, fs) {
+    try {
+      if (!sharedMetricCtx) sharedMetricCtx = document.createElement("canvas").getContext("2d");
+      if (sharedMetricCtx && fcs) {
+        sharedMetricCtx.font = fcs.font || (
+          (fcs.fontStyle || "normal") + " " +
+          (fcs.fontWeight || "400") + " " +
+          (fcs.fontSize || (fs + "px")) + " " +
+          (fcs.fontFamily || "sans-serif")
+        );
+        return sharedMetricCtx;
+      }
+    } catch {}
+    return null;
+  }
+
+  function getStrutMetrics(fcs) {
+    const rawFs = parseFloat(fcs?.fontSize);
+    const fs = Number.isFinite(rawFs) && rawFs >= 0 ? rawFs : 16;
+    let asc = fs * 0.78;
+    let desc = fs * 0.22;
+    let ex = fs * 0.5;
+    if (fs > 0) {
+      const ctx = getCanvasMetricCtx(fcs, fs);
+      if (ctx) {
+        try {
+          const m = ctx.measureText("x");
+          if (Number.isFinite(m.fontBoundingBoxAscent) && Number.isFinite(m.fontBoundingBoxDescent) &&
+              m.fontBoundingBoxAscent + m.fontBoundingBoxDescent > 0) {
+            asc = m.fontBoundingBoxAscent;
+            desc = m.fontBoundingBoxDescent;
+          }
+          if (Number.isFinite(m.actualBoundingBoxAscent) && m.actualBoundingBoxAscent > 0) {
+            ex = m.actualBoundingBoxAscent;
+          }
+        } catch {}
+      }
+    }
+    const contentH = asc + desc;
+    const rawLh = parseFloat(fcs?.lineHeight);
+    const lh = Number.isFinite(rawLh) ? rawLh : contentH;
+    const halfLead = (lh - contentH) * 0.5;
+    return {
+      asc,
+      desc,
+      contentH,
+      ratio: contentH > 0 ? (asc / contentH) : 0.78,
+      ex,
+      lh,
+      strutAsc: asc + halfLead,
+      strutDesc: desc + halfLead,
+    };
+  }
+
+  function inlineBlockUsesTextBaseline(st) {
+    if (!st) return false;
+    if (IS_WEBKIT_ENGINE) return st.overflowX === "visible" && st.overflowY === "visible";
+    return (st.overflowX === "visible" || st.overflowX === "clip") &&
+      (st.overflowY === "visible" || st.overflowY === "clip");
   }
 
   function isZeroClipped(el, cs) {
@@ -5775,51 +5839,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         hostStaticX = hostW - hBR - hPR - pw;
       }
       if (isInlinePseudo && (pseudo === "::before" || pseudo === "::after")) {
-        let metricCtx = null;
-        const getStrutMetrics = (fcs) => {
-          const rawFs = parseFloat(fcs?.fontSize);
-          const fs = Number.isFinite(rawFs) && rawFs >= 0 ? rawFs : 16;
-          let asc = fs * 0.78;
-          let desc = fs * 0.22;
-          let ex = fs * 0.5;
-          if (fs > 0) {
-            try {
-              if (!metricCtx) metricCtx = document.createElement("canvas").getContext("2d");
-              if (metricCtx && fcs) {
-                const fontStr = fcs.font || (
-                  (fcs.fontStyle || "normal") + " " +
-                  (fcs.fontWeight || "400") + " " +
-                  (fcs.fontSize || (fs + "px")) + " " +
-                  (fcs.fontFamily || "sans-serif")
-                );
-                metricCtx.font = fontStr;
-                const m = metricCtx.measureText("x");
-                if (Number.isFinite(m.fontBoundingBoxAscent) && Number.isFinite(m.fontBoundingBoxDescent) &&
-                    m.fontBoundingBoxAscent + m.fontBoundingBoxDescent > 0) {
-                  asc = m.fontBoundingBoxAscent;
-                  desc = m.fontBoundingBoxDescent;
-                }
-                if (Number.isFinite(m.actualBoundingBoxAscent) && m.actualBoundingBoxAscent > 0) {
-                  ex = m.actualBoundingBoxAscent;
-                }
-              }
-            } catch {}
-          }
-          const contentH = asc + desc;
-          const rawLh = parseFloat(fcs?.lineHeight);
-          const lh = Number.isFinite(rawLh) ? rawLh : contentH;
-          const halfLead = (lh - contentH) * 0.5;
-          return {
-            asc,
-            desc,
-            contentH,
-            ratio: contentH > 0 ? (asc / contentH) : 0.78,
-            ex,
-            lh,
-            strutAsc: asc + halfLead,
-            strutDesc: desc + halfLead,
-          };
-        };
         const parseVaOffset = (va, refLh) => {
           if (!va) return NaN;
           if (va.endsWith("%")) {
@@ -5836,7 +5855,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         let pBaselineFromTop = effPMT + ph + effPMB;
         if (cs.display === "inline") {
           pBaselineFromTop = pBT + pPT + pFm.asc;
-        } else if (cs.display === "inline-block" && cs.overflowX === "visible" && cs.overflowY === "visible") {
+        } else if (cs.display === "inline-block" && inlineBlockUsesTextBaseline(cs)) {
           const pc = parsePseudoContent(cs);
           const hasPseudoLineBox = pc.hasNonString || /\\S/.test(pc.text) || (pc.text.length > 0 && preservesWhitespace(cs));
           if (hasPseudoLineBox) {
@@ -5915,7 +5934,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             if (ccs.position === "absolute" || ccs.position === "fixed") continue;
             if (ccs.float && ccs.float !== "none") continue;
             if ((ccs.display === "inline-block" || ccs.display === "inline-flex" || ccs.display === "inline-grid") &&
-                (ccs.overflowX !== "visible" || ccs.overflowY !== "visible")) {
+                !inlineBlockUsesTextBaseline(ccs)) {
               const rs = Array.from(c.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
               if (rs.length > 0) return { rect: rs[rs.length - 1], fontCs: null, mB: parseFloat(ccs.marginBottom) || 0 };
               continue;
@@ -5996,7 +6015,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               let baselineInfo = null;
               if (isNonReplaced) {
                 baselineInfo = { rect: chosen, fontCs: scs, mB: 0 };
-              } else if (scs.overflowX === "visible" && scs.overflowY === "visible") {
+              } else if (inlineBlockUsesTextBaseline(scs)) {
                 // CSS 2.1 §10.8.1: inline-block baseline is the baseline of its last in-flow line box if present.
                 baselineInfo = findLastTextRect(n);
               }
@@ -6098,7 +6117,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   const cMT = parseFloat(scs.marginTop) || 0;
                   const cMB = parseFloat(scs.marginBottom) || 0;
                   let cSibBase = rMaxY + cMB;
-                  if (scs.overflowX === "visible" && scs.overflowY === "visible") {
+                  if (inlineBlockUsesTextBaseline(scs)) {
                     const bi = findLastTextRect(n);
                     if (bi && bi.rect) {
                       const [, , bMinY, bMaxY] = toLocalBounds(bi.rect, cRelX, cRelY);
@@ -6120,6 +6139,101 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           };
           visit(root);
           return maxBot;
+        };
+        const collectSameLineMetrics = (root, fromEnd, dir) => {
+          const moveLeft = fromEnd ? (dir !== "rtl") : (dir === "rtl");
+          let edgeX = null;
+          let exactLineBase = null;
+          let minTop = Infinity;
+          let maxBot = -Infinity;
+          const recordBox = (rMinX, rMaxX, cTop, cBot, va, cLineBase, multiRect) => {
+            if (edgeX !== null) {
+              if (moveLeft ? (rMaxX > edgeX + 1.5) : (rMinX < edgeX - 1.5)) return true;
+            }
+            edgeX = moveLeft ? Math.min(edgeX ?? Infinity, rMinX) : Math.max(edgeX ?? -Infinity, rMaxX);
+            if (cTop < minTop) minTop = cTop;
+            if (cBot > maxBot) maxBot = cBot;
+            if (va !== "top" && va !== "bottom" && Number.isFinite(cLineBase)) {
+              exactLineBase = cLineBase;
+              if (cLineBase - hostFm.strutAsc < minTop) minTop = cLineBase - hostFm.strutAsc;
+              if (cLineBase + hostFm.strutDesc > maxBot) maxBot = cLineBase + hostFm.strutDesc;
+            }
+            return multiRect;
+          };
+          const visit = (parent) => {
+            const nodes = parent.childNodes;
+            const start = fromEnd ? nodes.length - 1 : 0;
+            const step = fromEnd ? -1 : 1;
+            for (let i = start; i >= 0 && i < nodes.length; i += step) {
+              const n = nodes[i];
+              if (n.nodeType === 3) {
+                if (!n.nodeValue) continue;
+                try {
+                  const rng = document.createRange();
+                  rng.selectNodeContents(n);
+                  const rects = Array.from(rng.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+                  if (rects.length > 0) {
+                    const r = fromEnd ? rects[rects.length - 1] : rects[0];
+                    const [rMinX, rMaxX, rMinY, rMaxY] = toLocalBounds(r, 0, 0);
+                    const tCs = n.parentElement ? getComputedStyle(n.parentElement) : boxCs;
+                    const tFm = getStrutMetrics(tCs);
+                    const tBase = rMinY + (rMaxY - rMinY) * tFm.ratio;
+                    if (recordBox(rMinX, rMaxX, tBase - tFm.strutAsc, tBase + tFm.strutDesc, "baseline", tBase, rects.length > 1)) return true;
+                  }
+                } catch {}
+                continue;
+              }
+              if (n.nodeType !== 1) continue;
+              const scs = getComputedStyle(n);
+              if (scs.display === "none") continue;
+              if (scs.position === "absolute" || scs.position === "fixed") continue;
+              if (scs.float && scs.float !== "none") continue;
+              if (scs.display === "contents") {
+                if (visit(n)) return true;
+                continue;
+              }
+              if (scs.display !== "inline" && !scs.display.startsWith("inline-")) return true;
+              if (n.tagName === "BR") return true;
+              const rects = Array.from(n.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+              if (rects.length > 0) {
+                const [cRelX, cRelY] = getRelativeOffset(scs, boxCs);
+                const r = fromEnd ? rects[rects.length - 1] : rects[0];
+                const [rMinX, rMaxX, rMinY, rMaxY] = toLocalBounds(r, cRelX, cRelY);
+                const va = scs.verticalAlign || "baseline";
+                const isNonRep = scs.display === "inline" && !isReplacedInline(n);
+                if (isNonRep) {
+                  const cFm = getStrutMetrics(scs);
+                  const cBase = rMinY + (rMaxY - rMinY) * cFm.ratio;
+                  const cLineBase = computeLineBaselineFromSib(va, rMinY, rMaxY, 0, 0, cBase, cFm.lh);
+                  if (recordBox(rMinX, rMaxX, cBase - cFm.strutAsc, cBase + cFm.strutDesc, va, cLineBase, rects.length > 1)) return true;
+                } else {
+                  const cMT = parseFloat(scs.marginTop) || 0;
+                  const cMB = parseFloat(scs.marginBottom) || 0;
+                  const cML = parseFloat(scs.marginLeft) || 0;
+                  const cMR = parseFloat(scs.marginRight) || 0;
+                  let cSibBase = rMaxY + cMB;
+                  if (inlineBlockUsesTextBaseline(scs)) {
+                    const bi = findLastTextRect(n);
+                    if (bi && bi.rect) {
+                      const [, , bMinY, bMaxY] = toLocalBounds(bi.rect, cRelX, cRelY);
+                      if (bi.fontCs) {
+                        const fm = getStrutMetrics(bi.fontCs);
+                        cSibBase = bMinY + (bMaxY - bMinY) * fm.ratio;
+                      } else {
+                        cSibBase = bMaxY + (bi.mB || 0);
+                      }
+                    }
+                  }
+                  const cSibLh = getStrutMetrics(scs).lh;
+                  const cLineBase = computeLineBaselineFromSib(va, rMinY, rMaxY, cMT, cMB, cSibBase, cSibLh);
+                  if (recordBox(rMinX - cML, rMaxX + cMR, rMinY - cMT, rMaxY + cMB, va, cLineBase, rects.length > 1)) return true;
+                }
+              }
+            }
+            return false;
+          };
+          visit(root);
+          return { exactLineBase, minTop, maxBot };
         };
         if (!hostIsVert && (!adj || adj.kind === "block" || adj.kind === "br")) {
           if (adj && adj.kind === "block" && isAfter && Math.abs(hDet) > 1e-6) {
@@ -6179,10 +6293,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               const adjFm = adj.isNonReplacedInline ? getStrutMetrics(adj.fontCs) : null;
               const adjTop = adjFm ? (sibBaselineY - adjFm.strutAsc) : (sMinY - adj.mT);
               const adjBot = adjFm ? (sibBaselineY + adjFm.strutDesc) : (sMaxY + adj.mB);
-              const lineTop = Math.max(hBT + hPT, Math.min(lineBaselineY - hostFm.strutAsc, adjTop));
-              const lineBottom = Math.max(lineBaselineY + hostFm.strutDesc, adjBot);
-              let effLineBase = lineBaselineY;
-              if (adj.va === "top" && (cs.verticalAlign || "baseline") === "baseline") {
+              const sameLine = collectSameLineMetrics(el, isAfter, hostDir);
+              let effLineBase = sameLine.exactLineBase !== null ? sameLine.exactLineBase : lineBaselineY;
+              const lineTop = Math.max(
+                hBT + hPT,
+                Math.min(effLineBase - hostFm.strutAsc, adjTop, sameLine.minTop),
+              );
+              const lineBottom = Math.max(effLineBase + hostFm.strutDesc, adjBot, sameLine.maxBot);
+              if (sameLine.exactLineBase === null && adj.va === "top" && (cs.verticalAlign || "baseline") === "baseline") {
                 effLineBase = Math.max(effLineBase, lineTop + pBaselineFromTop);
               }
               if ((cs.verticalAlign || "baseline") === "middle" && adj.va === "middle" && cs.display !== "inline") {
@@ -7656,21 +7774,106 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!checkHostBoxFallback()) return false;
         return true;
       }
-      if (hasBaseContentPaint && checker.boxIntersects) return true;
       const effW = w > 0 ? w : minDim;
       const effH = h > 0 ? h : minDim;
-      const clipsOwnX = w > 0 && cs.overflowX !== "visible";
-      const clipsOwnY = h > 0 && cs.overflowY !== "visible";
-      const padX = clipsOwnX ? 0 : textPad;
-      const padY = clipsOwnY ? 0 : textPad;
-      if (hasBaseContentPaint && checker.intersectsLocal(-padX, effW + padX, -padY, effH + padY)) return true;
-      for (const sh of tsLayers) {
-        const sp = textPad + sh.blur;
-        const sx0 = clipsOwnX ? Math.max(0, sh.ox - sp) : (sh.ox - sp);
-        const sx1 = clipsOwnX ? Math.min(effW, effW + sh.ox + sp) : (effW + sh.ox + sp);
-        const sy0 = clipsOwnY ? Math.max(0, sh.oy - sp) : (sh.oy - sp);
-        const sy1 = clipsOwnY ? Math.min(effH, effH + sh.oy + sp) : (effH + sh.oy + sp);
-        if (sx1 > sx0 && sy1 > sy0 && checker.intersectsLocal(sx0, sx1, sy0, sy1)) return true;
+      const clipsOwnX = w > 0 && cs.display !== "inline" && clipsAxis(cs.overflowX, cs);
+      const clipsOwnY = h > 0 && cs.display !== "inline" && clipsAxis(cs.overflowY, cs);
+      const ownClip = (clipsOwnX || clipsOwnY) ? resolveOverflowClipInfo(null, cs, effW, effH) : null;
+      const ownL = (clipsOwnX && ownClip) ? ownClip.padL : -Infinity;
+      const ownR = (clipsOwnX && ownClip) ? ownClip.padR : Infinity;
+      const ownT = (clipsOwnY && ownClip) ? ownClip.padT : -Infinity;
+      const ownB = (clipsOwnY && ownClip) ? ownClip.padB : Infinity;
+      const isHoriz = !/^(?:vertical|sideways)/.test(cs.writingMode || "");
+      const isBlockTextContainer = cs.display === "block" || cs.display === "inline-block" ||
+        cs.display === "flow-root" || cs.display === "list-item";
+      const useMeasuredTextBox = w > 0 && h > 0 && isBlockTextContainer && isHoriz &&
+        !parsedContent.hasNonString && Boolean(parsedContent.text);
+      if (useMeasuredTextBox) {
+        const pFm = getStrutMetrics(cs);
+        const pBL = parseFloat(cs.borderLeftWidth) || 0;
+        const pBR = parseFloat(cs.borderRightWidth) || 0;
+        const pBT = parseFloat(cs.borderTopWidth) || 0;
+        const pPL = parseFloat(cs.paddingLeft) || 0;
+        const pPR = parseFloat(cs.paddingRight) || 0;
+        const pPT = parseFloat(cs.paddingTop) || 0;
+        const strokePad = (parseFloat(cs.webkitTextStrokeWidth) || 0) * 0.5 + 0.5;
+        const measureStr = preservesWhitespace(cs)
+          ? parsedContent.text
+          : parsedContent.text.trim().replace(/\\s+/g, " ");
+        let adv = fontSize * Math.max(1, measureStr.length * 0.6);
+        let gAsc = pFm.asc;
+        let gDesc = pFm.desc;
+        let inkLeft = 0;
+        let inkRight = adv;
+        const ctx = getCanvasMetricCtx(cs, fontSize);
+        if (ctx && measureStr) {
+          try {
+            const m = ctx.measureText(measureStr);
+            if (Number.isFinite(m.width) && m.width >= 0) adv = m.width;
+            const ls = parseFloat(cs.letterSpacing) || 0;
+            if (ls > 0 && measureStr.length > 1) adv += ls * (measureStr.length - 1);
+            if (!hasPropagatedTextDecoration(hostEl, cs, true) &&
+                Number.isFinite(m.actualBoundingBoxAscent) && Number.isFinite(m.actualBoundingBoxDescent) &&
+                m.actualBoundingBoxAscent + m.actualBoundingBoxDescent > 0) {
+              gAsc = m.actualBoundingBoxAscent;
+              gDesc = Math.max(0, m.actualBoundingBoxDescent);
+            }
+            if (Number.isFinite(m.actualBoundingBoxLeft)) inkLeft = m.actualBoundingBoxLeft;
+            if (Number.isFinite(m.actualBoundingBoxRight)) inkRight = Math.max(adv, m.actualBoundingBoxRight);
+            else inkRight = adv;
+          } catch {}
+        }
+        const innerW = Math.max(1, w - pBL - pBR - pPL - pPR);
+        const ws = cs.whiteSpace || "normal";
+        const canWrap = ws !== "nowrap" && ws !== "pre";
+        const explicitLines = (ws === "pre" || ws === "pre-wrap" || ws === "pre-line")
+          ? parsedContent.text.split("\\n").length
+          : 1;
+        const estLines = Math.max(explicitLines, canWrap && adv > innerW + 1 ? Math.ceil(adv / innerW) : 1);
+        const baseY0 = pBT + pPT + pFm.strutAsc - gAsc - strokePad;
+        const baseY1 = pBT + pPT + (estLines - 1) * pFm.lh + pFm.strutAsc + gDesc + strokePad;
+        const lineW = estLines > 1 ? innerW : Math.max(adv, inkRight + Math.max(0, inkLeft), 1);
+        const ta = cs.textAlign || "start";
+        const dir = cs.direction || "ltr";
+        const ti = parseFloat(cs.textIndent) || 0;
+        let xStart = pBL + pPL + (dir === "rtl" ? 0 : ti);
+        if (ta === "center" || ta === "-webkit-center") {
+          xStart = pBL + pPL + Math.max(0, (innerW - lineW) * 0.5) + (dir === "rtl" ? -ti : ti) * 0.5;
+        } else if (ta === "right" || ta === "-webkit-right" ||
+            (ta === "start" && dir === "rtl") || (ta === "end" && dir === "ltr")) {
+          xStart = w - pBR - pPR - lineW - (dir === "rtl" ? ti : 0);
+        }
+        const baseX0 = xStart - Math.max(0, inkLeft) - strokePad;
+        const baseX1 = xStart + Math.max(lineW, inkRight) + strokePad;
+        if (hasBaseContentPaint) {
+          const bx0 = Math.max(ownL, baseX0);
+          const bx1 = Math.min(ownR, baseX1);
+          const by0 = Math.max(ownT, baseY0);
+          const by1 = Math.min(ownB, baseY1);
+          if (bx1 > bx0 && by1 > by0 && checker.intersectsLocal(bx0, bx1, by0, by1)) return true;
+        }
+        for (const sh of tsLayers) {
+          const sx0 = Math.max(ownL, baseX0 + sh.ox - sh.blur);
+          const sx1 = Math.min(ownR, baseX1 + sh.ox + sh.blur);
+          const sy0 = Math.max(ownT, baseY0 + sh.oy - sh.blur);
+          const sy1 = Math.min(ownB, baseY1 + sh.oy + sh.blur);
+          if (sx1 > sx0 && sy1 > sy0 && checker.intersectsLocal(sx0, sx1, sy0, sy1)) return true;
+        }
+      } else {
+        if (hasBaseContentPaint && !(clipsOwnX || clipsOwnY) && checker.boxIntersects) return true;
+        const bx0 = Math.max(ownL, -textPad);
+        const bx1 = Math.min(ownR, effW + textPad);
+        const by0 = Math.max(ownT, -textPad);
+        const by1 = Math.min(ownB, effH + textPad);
+        if (hasBaseContentPaint && bx1 > bx0 && by1 > by0 && checker.intersectsLocal(bx0, bx1, by0, by1)) return true;
+        for (const sh of tsLayers) {
+          const sp = textPad + sh.blur;
+          const sx0 = Math.max(ownL, sh.ox - sp);
+          const sx1 = Math.min(ownR, effW + sh.ox + sp);
+          const sy0 = Math.max(ownT, sh.oy - sp);
+          const sy1 = Math.min(ownB, effH + sh.oy + sp);
+          if (sx1 > sx0 && sy1 > sy0 && checker.intersectsLocal(sx0, sx1, sy0, sy1)) return true;
+        }
       }
     }
     if (!(w > 0 && h > 0)) return false;
