@@ -273,13 +273,34 @@ iframe {
   background: var(--kiku-surface-sunken);
 }
 .footer-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ds-spacing-4);
+  display: grid;
+  align-items: start;
+  gap: var(--ds-spacing-6);
 }
 .footer-brand { display: grid; gap: var(--ds-spacing-1); }
+.footer-status { margin-block-start: var(--ds-spacing-2); }
+.footer-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5em), 1fr));
+  gap: var(--ds-spacing-3);
+}
+.footer-col { min-inline-size: var(--ds-spacing-0); }
+.footer-col-title {
+  font-weight: var(--ds-type-heading-fontWeight);
+  overflow-wrap: anywhere;
+}
+.footer-links {
+  padding: var(--ds-spacing-0);
+  list-style: none;
+}
+.footer-links .k-nav-link {
+  padding-inline: var(--ds-spacing-0);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 56rem) {
+  .footer-bar { grid-template-columns: minmax(var(--ds-spacing-0), 1fr) minmax(var(--ds-spacing-0), 2fr); }
+}
 
 main { overflow-wrap: anywhere; }
 main .k-nav-link { white-space: normal; }
@@ -325,6 +346,7 @@ main .k-nav-link { white-space: normal; }
   border-radius: var(--ds-radii-sm);
   min-inline-size: var(--ds-spacing-0);
 }
+.feature-card:focus-within { border-color: var(--kiku-border-control); }
 .home-compare > .feature-card {
   background: var(--kiku-surface-card);
 }
@@ -345,6 +367,28 @@ main .k-nav-link { white-space: normal; }
 }
 .feature-card > .code-card { flex: 1; }
 .code-card .k-code-block { margin: var(--ds-spacing-0); }
+/* Reserve the live region above the copy button to keep both finale actions aligned. */
+.finale-code .code-card > div:has(#quickstart-copy) {
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: start;
+}
+.cta-band {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ds-spacing-4);
+  padding: var(--ds-spacing-5);
+  background: var(--kiku-surface-sunken);
+  border: var(--ds-support-borderWidth) solid var(--kiku-border-subtle);
+  border-radius: var(--ds-radii-lg);
+}
+.cta-band h3 {
+  font-size: var(--ds-type-title-size);
+  line-height: var(--ds-type-title-lineHeight);
+  letter-spacing: var(--ds-type-title-letterSpacing);
+}
 .showcase-frame {
   padding: var(--ds-spacing-5);
   background: var(--kiku-surface-card);
@@ -767,7 +811,14 @@ main .k-nav-link { white-space: normal; }
 }
 .code-panel-head > button { margin-inline-start: auto; min-inline-size: var(--ds-support-target); }
 .code-copy-status { flex-basis: 100%; }
-.code-copy-status:empty { display: none; }
+.copy-labels {
+  display: grid;
+  grid-template-columns: minmax(var(--ds-spacing-0), 1fr);
+  max-inline-size: 100%;
+}
+.copy-labels > span { grid-area: 1 / 1; }
+.copy-labels > [data-copy-sizing] { visibility: hidden; }
+.copy-labels > [data-copy-sizing]::before { content: attr(data-copy-sizing); }
 .code-panel .k-code-block {
   margin: var(--ds-spacing-0);
   border-width: var(--ds-spacing-0);
@@ -779,7 +830,7 @@ main .k-nav-link { white-space: normal; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-:is(.site-header, .side-nav, .seg, .code-panel-head, .catalog-inspector, .lab-layout, .docs-layout, .search-dialog) .k-button:not(:disabled):hover {
+:is(.site-header, .side-nav, .seg, .code-panel-head, .catalog-inspector, .lab-layout, .docs-layout, .search-dialog) .k-button:not(:disabled):not([data-copy-state="copied"]):hover {
   text-decoration: none;
   border-color: var(--kiku-border-subtle);
 }
@@ -867,6 +918,9 @@ main .k-nav-link { white-space: normal; }
   background: var(--kiku-surface-card);
 }
 .directory-card:has(a:hover) { border-color: var(--kiku-border-control); }
+@media (prefers-reduced-motion: reduce) {
+  .directory-card, .feature-card { transition: none; }
+}
 .directory-card > a { font-weight: var(--ds-type-title-fontWeight); }
 .directory-card > p { margin-block-end: var(--ds-spacing-2); }
 .detail-crumbs ol, .detail-pager, .detail-footer-pager { display: flex; flex-wrap: wrap; gap: var(--ds-spacing-2); }

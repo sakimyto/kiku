@@ -7,6 +7,7 @@ import { catalog } from "../design-system/patterns.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { runStaticCheck } from "../src/static-check.ts";
+import { expectLatestCopyResult } from "./copy-feedback-fixture.ts";
 
 const root = join(import.meta.dir, "../design-system");
 const built = (name: string) => readFileSync(join(root, "starter", name), "utf8");
@@ -1199,16 +1200,119 @@ describe("Kiku Reference compiled starter", () => {
       expect(await bar.getAttribute("value")).toBe("100");
     }));
 
+  test("reduced motion disables transitions for open dialogs, drawer, backdrop and disclosure", () =>
+    withPage({}, async (page) => {
+      for (const id of ["modal", "drawer", "bottom-sheet"]) {
+        const dialog = specimen(page, id).locator("dialog");
+        await dialog.evaluate(el => (el as HTMLDialogElement).showModal());
+        expect(await dialog.evaluate(el => [
+          getComputedStyle(el).transitionProperty,
+          getComputedStyle(el, "::backdrop").transitionProperty,
+        ])).toEqual(["none", "none"]);
+        await dialog.evaluate(el => (el as HTMLDialogElement).close());
+      }
+      expect(await page.locator(".k-disclosure > summary").first()
+        .evaluate(el => getComputedStyle(el).transitionProperty)).toBe("none");
+    }));
+
+  test("entry transitions use only opacity and transform, with no animated disclosure border", () =>
+    withPage({ reducedMotion: "no-preference" }, async (page) => {
+      for (const [id, expected] of [["modal", "opacity, transform"], ["drawer", "opacity"]]) {
+        const dialog = specimen(page, id!).locator("dialog");
+        await dialog.evaluate(el => (el as HTMLDialogElement).showModal());
+        expect(await dialog.evaluate(el => [
+          getComputedStyle(el).transitionProperty,
+          getComputedStyle(el, "::backdrop").transitionProperty,
+        ])).toEqual([expected!, "opacity"]);
+        await dialog.evaluate(el => (el as HTMLDialogElement).close());
+      }
+      expect(await page.locator(".k-disclosure > summary").first()
+        .evaluate(el => getComputedStyle(el).transitionDuration)).toBe("0s");
+    }));
+
   test("copy code block copies snippet to clipboard and announces confirmation", () =>
     withPage({ permissions: ["clipboard-read", "clipboard-write"] }, async (page) => {
       const widget = specimen(page, "copy-code-block");
       const btn = widget.getByRole("button", { name: "Copy snippet" });
       const status = widget.getByRole("status");
+      await btn.scrollIntoViewIfNeeded();
+      const measure = async () => Promise.all([widget, btn].map(async node => {
+        const { width, height } = (await node.boundingBox())!;
+        return { width, height };
+      }));
+      const before = await measure();
       await btn.click();
       await status.filter({ hasText: "Copied snippet" }).waitFor();
       expect(await status.textContent()).toBe("Copied snippet");
+      expect(await btn.getAttribute("data-copy-state")).toBe("copied");
+      expect(await measure()).toEqual(before);
       const clip = await page.evaluate(() => navigator.clipboard.readText());
       expect(clip).toContain("npx -y -p @sakimyto/kiku -p playwright-core kiku verify");
+    }));
+
+  test("copy-code-block ignores stale clipboard successes and failures", () =>
+    withPage({}, page => expectLatestCopyResult(
+      specimen(page, "copy-code-block").locator("[data-copy-code-btn]"),
+      '#example-copy-code-block [role="status"]', "Copied snippet", "Copy unavailable",
+    )));
+
+  test("starter copy paint changes are immediate before, during and after feedback", () =>
+    withPage({ reducedMotion: "no-preference", permissions: ["clipboard-read", "clipboard-write"] }, async page => {
+      const time = new Date("2026-01-01T00:00:00Z");
+      await page.clock.install({ time });
+      await page.clock.pauseAt(new Date(time.getTime() + 1000));
+      for (const [id, selector] of [["copy", "[data-copy-text]"], ["copy-code-block", "[data-copy-code-btn]"]] as const) {
+        const button = specimen(page, id).locator(selector);
+        const transition = () => button.evaluate(el => getComputedStyle(el).transitionProperty);
+        const expectMotion = async () => {
+          expect(await transition()).toBe("transform");
+          await page.emulateMedia({ reducedMotion: "reduce" });
+          expect(await transition()).toBe("none");
+          await page.emulateMedia({ reducedMotion: "no-preference" });
+        };
+        await expectMotion();
+        await button.click();
+        await button.and(page.locator('[data-copy-state="copied"]')).waitFor();
+        await expectMotion();
+        await page.clock.runFor(1800);
+        expect(await button.getAttribute("data-copy-state")).toBeNull();
+        await expectMotion();
+      }
+    }));
+
+  test("failed clipboard writes clear success immediately without resizing the starter widgets", () =>
+    withPage({ viewport: { width: 320, height: 812 }, permissions: ["clipboard-read", "clipboard-write"] }, async (page) => {
+      await page.addStyleTag({ content: "html { font-size: 200%; }" });
+      const time = new Date("2026-01-01T00:00:00Z");
+      await page.clock.install({ time });
+      await page.clock.pauseAt(new Date(time.getTime() + 1000));
+      for (const [id, buttonSelector, statusSelector, success, failure] of [
+        ["copy", "[data-copy-text]", "#copy-status", "Copied to clipboard.", "Could not copy to clipboard."],
+        ["copy-code-block", "[data-copy-code-btn]", '[role="status"]', "Copied snippet", "Copy unavailable"],
+      ] as const) {
+        const widget = specimen(page, id);
+        const button = widget.locator(buttonSelector);
+        const status = widget.locator(statusSelector);
+        const height = () => widget.evaluate(el => el.getBoundingClientRect().height);
+        const before = await height();
+        expect(await status.textContent()).toBe("");
+        await button.click();
+        await status.filter({ hasText: success }).waitFor();
+        expect(await status.textContent()).toBe(success);
+        expect(await button.getAttribute("data-copy-state")).toBe("copied");
+        expect(await height()).toBe(before);
+        await page.evaluate(() => {
+          Object.defineProperty(navigator.clipboard, "writeText", {
+            configurable: true, value: () => Promise.reject(new Error("Clipboard denied")),
+          });
+        });
+        await button.click();
+        await status.filter({ hasText: failure }).waitFor();
+        expect(await status.textContent()).toBe(failure);
+        expect(await button.getAttribute("data-copy-state")).toBeNull();
+        expect(await height()).toBe(before);
+        await page.evaluate(() => Reflect.deleteProperty(navigator.clipboard, "writeText"));
+      }
     }));
 
   for (const theme of ["light", "dark"] as const) {
