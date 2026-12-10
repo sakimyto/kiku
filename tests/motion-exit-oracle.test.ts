@@ -191,11 +191,22 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
     });
 
-    test("does not mask broken Escape closure with a stationary no-op WAAPI animation (opacity: 1 -> 1)", async () => {
-      const findings = await verify(dialog(`
-        panel.firstElementChild.animate([{ opacity: 1 }, { opacity: 1 }], 300);
-        setTimeout(() => close(), 250);`));
-      expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    test("does not mask broken Escape closure with a stationary no-op WAAPI animation (opacity: 1 -> 1 or translateX(0px) -> translateX(0%))", async () => {
+      for (const animJs of [
+        "panel.firstElementChild.animate([{ opacity: 1 }, { opacity: 1 }], 300);",
+        "panel.firstElementChild.animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(0%)' }], 300);",
+      ]) {
+        const findings = await verify(dialog(`${animJs} setTimeout(() => close(), 250);`));
+        expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
+    });
+
+    test("settles a WAAPI exit with implicit endpoints (offset 0.25 and 0.75 sharing opacity 0.3)", async () => {
+      const findings = await verify(dialog(
+        "panel.animate([{ opacity: 0.3, offset: 0.25 }, { opacity: 0.3, offset: 0.75 }], 180).finished.then(() => close());"
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
     });
 
     test("enforces the 350ms wall-clock budget from Escape press even after initial frame waits", async () => {

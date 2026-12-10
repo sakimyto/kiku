@@ -4765,46 +4765,85 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   const KEYFRAME_META = new Set(["offset", "computedOffset", "easing", "composite"]);
 
-  function normAnimValue(value) {
-    const s = String(value).trim();
-    const n = Number(s);
-    if (s !== "" && Number.isFinite(n)) return String(n);
-    return s.replace(/\b0(?:px|em|rem|%|deg|rad|turn)\b/g, "0");
-  }
-
   function hasAnimatedValueChange(animation, target) {
     if (animation instanceof CSSTransition) return true;
+    if (!target?.isConnected) return false;
     const effect = animation.effect;
     if (!effect || typeof effect.getKeyframes !== "function") return true;
     const frames = effect.getKeyframes();
     if (!frames || frames.length === 0) return false;
-    const byProp = new Map();
+    const props = [];
+    const seenProps = new Set();
     for (const frame of frames) {
       for (const key of Object.keys(frame)) {
-        if (KEYFRAME_META.has(key)) continue;
+        if (KEYFRAME_META.has(key) || seenProps.has(key)) continue;
         const val = frame[key];
         if (val === undefined || val === null) continue;
-        let arr = byProp.get(key);
-        if (!arr) {
-          arr = [];
-          byProp.set(key, arr);
+        seenProps.add(key);
+        const cssProp = key === "cssFloat" ? "float"
+          : key === "cssOffset" ? "offset"
+          : key.startsWith("--") ? key
+          : key.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+        props.push(cssProp);
+      }
+    }
+    if (props.length === 0) return false;
+    const timing = effect.getComputedTiming();
+    const iterDur = typeof timing.duration === "number" ? timing.duration : 0;
+    const activeDur = typeof timing.activeDuration === "number" ? timing.activeDuration : 0;
+    const delay = typeof timing.delay === "number" ? timing.delay : 0;
+    if (typeof animation.currentTime !== "number") return true;
+    const startWindow = Math.max(0, delay);
+    const endWindow = Number.isFinite(activeDur)
+      ? Math.min(delay + iterDur, delay + activeDur)
+      : startWindow + iterDur;
+    const windowSpan = endWindow - startWindow;
+    if (!(windowSpan > 0)) return false;
+    const eps = Math.min(0.5, windowSpan * 0.01);
+    const lo = startWindow + eps;
+    const hi = endWindow - eps;
+    if (!(hi > lo)) return true;
+    const sampleTimes = new Set([
+      lo,
+      lo + 0.25 * (hi - lo),
+      lo + 0.5 * (hi - lo),
+      lo + 0.75 * (hi - lo),
+      hi,
+    ]);
+    for (const frame of frames) {
+      if (typeof frame.computedOffset === "number" && Number.isFinite(frame.computedOffset)) {
+        const kfTime = delay + frame.computedOffset * iterDur;
+        sampleTimes.add(Math.min(hi, Math.max(lo, kfTime)));
+      }
+    }
+    const savedStart = animation.startTime;
+    const savedCurrent = animation.currentTime;
+    const pseudo = effect.pseudoElement || null;
+    let changed = false;
+    try {
+      let baseline = null;
+      for (const t of sampleTimes) {
+        animation.currentTime = t;
+        const cs = getComputedStyle(target, pseudo);
+        const vals = props.map((p) => cs.getPropertyValue(p));
+        if (!baseline) {
+          baseline = vals;
+        } else if (vals.some((v, i) => v !== baseline[i])) {
+          changed = true;
+          break;
         }
-        arr.push(normAnimValue(val));
+      }
+    } catch {
+      return true;
+    } finally {
+      try {
+        if (savedStart !== null) animation.startTime = savedStart;
+        else animation.currentTime = savedCurrent;
+      } catch {
+        // Ignore timeline restoration errors.
       }
     }
-    if (byProp.size === 0) return false;
-    let computed = null;
-    for (const [prop, vals] of byProp) {
-      if (vals.length >= 2) {
-        if (new Set(vals).size > 1) return true;
-      } else if (vals.length === 1) {
-        computed ??= getComputedStyle(target);
-        const cssName = prop.startsWith("--") ? prop : prop.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
-        const cur = normAnimValue(computed.getPropertyValue(cssName) || computed[prop] || "");
-        if (vals[0] !== cur) return true;
-      }
-    }
-    return false;
+    return changed;
   }
 
   function runningMotion(animation) {
