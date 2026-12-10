@@ -5840,23 +5840,44 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             const pMR = parseFloat(cs.marginRight) || 0;
             const pMT = parseFloat(cs.marginTop) || 0;
             const pMB = parseFloat(cs.marginBottom) || 0;
+            const ws = boxCs.whiteSpace || "normal";
+            const canWrap = ws !== "nowrap" && ws !== "pre";
             if (!hostIsVert) {
-              const wrappedBelow = !isAfter && sMinY >= hBT + hPT + Math.max(ph, 1) - 0.5;
-              if (!wrappedBelow) {
-                const placeLeft = isAfter ? (hostDir === "rtl") : (hostDir !== "rtl");
-                hostStaticX = placeLeft
-                  ? sMinX - adj.mL - pMR - pw
-                  : sMaxX + adj.mR + pML;
-                hostStaticY = sMinY;
+              const placeLeft = isAfter ? (hostDir === "rtl") : (hostDir !== "rtl");
+              const candX = placeLeft ? (sMinX - adj.mL - pMR - pw) : (sMaxX + adj.mR + pML);
+              const overflowsLine = canWrap && (
+                placeLeft ? candX < hBL + hPL - 0.5 : candX + pw > hostW - hBR - hPR + 0.5
+              );
+              const lh = parseFloat(boxCs.lineHeight) || 0;
+              const wrappedBelow = !isAfter && canWrap && (
+                sMinY >= hBT + hPT + Math.max(ph, lh, 1) - 0.5 || overflowsLine
+              );
+              if (isAfter && overflowsLine) {
+                hostStaticY = sMaxY + adj.mB + pMT;
+              } else if (!wrappedBelow) {
+                hostStaticX = candX;
+                const va = cs.verticalAlign || "baseline";
+                let y = sMaxY - ph;
+                if (va === "top" || va === "text-top") y = Math.min(sMinY, sMaxY - ph);
+                else if (va === "middle") y = (sMinY + sMaxY - ph) * 0.5;
+                hostStaticY = Math.max(hBT + hPT, y);
               }
             } else {
               const bottomStart = (hostWM === "sideways-lr") !== (hostDir === "rtl");
-              const wrappedAcross = !isAfter && Math.abs(sMinX - hostStaticX) >= Math.max(pw, 1) - 0.5;
-              if (!wrappedAcross) {
-                const placeAbove = isAfter ? bottomStart : !bottomStart;
-                hostStaticY = placeAbove
-                  ? sMinY - adj.mT - pMB - ph
-                  : sMaxY + adj.mB + pMT;
+              const placeAbove = isAfter ? bottomStart : !bottomStart;
+              const candY = placeAbove ? (sMinY - adj.mT - pMB - ph) : (sMaxY + adj.mB + pMT);
+              const overflowsCol = canWrap && (
+                placeAbove ? candY < hBT + hPT - 0.5 : candY + ph > hostH - hBB - hPB + 0.5
+              );
+              const wrappedAcross = !isAfter && canWrap && (
+                Math.abs(sMinX - hostStaticX) >= Math.max(pw, 1) - 0.5 || overflowsCol
+              );
+              if (isAfter && overflowsCol) {
+                hostStaticX = (hostWM === "vertical-rl" || hostWM === "sideways-rl")
+                  ? sMinX - adj.mL - pMR - pw
+                  : sMaxX + adj.mR + pML;
+              } else if (!wrappedAcross) {
+                hostStaticY = candY;
                 hostStaticX = sMinX;
               }
             }
