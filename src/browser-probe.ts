@@ -5552,6 +5552,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   let borderlinePaintCache = new WeakMap();
   const borderlineCandidates = new Map();
+  let borderlineShadowCount = 0;
+  let borderlineTextCount = 0;
   let borderlineNextId = 1;
   let collectBorderlineShadows = false;
 
@@ -7096,19 +7098,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function registerBorderlineShadow(el, pseudo, cs, camBox = null) {
-    if (!collectBorderlineShadows || !el || borderlineCandidates.size >= 8) return;
+    if (!collectBorderlineShadows || !el || borderlineShadowCount >= 8) return;
     const key = (pseudo || "") + "|" + (cs.boxShadow || "");
     for (const item of borderlineCandidates.values()) {
       if (item.el === el && item.key === key) return;
     }
+    borderlineShadowCount++;
     borderlineCandidates.set(borderlineNextId++, { el, pseudo: pseudo || null, key, camBox, textProbe: null });
   }
 
   function registerBorderlineText(el, pseudo, key, camBox, textProbe) {
-    if (!collectBorderlineShadows || !el || borderlineCandidates.size >= 8) return;
+    if (!collectBorderlineShadows || !el || borderlineTextCount >= 8) return;
     for (const item of borderlineCandidates.values()) {
       if (item.el === el && item.key === key) return;
     }
+    borderlineTextCount++;
     borderlineCandidates.set(borderlineNextId++, { el, pseudo: pseudo || null, key, camBox, textProbe });
   }
 
@@ -8011,19 +8015,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const baseY0 = pBT + pPT + pFm.strutAsc - gAsc - strokePad;
           const baseY1 = pBT + pPT + (estLines - 1) * pFm.lh + pFm.strutAsc + gDesc + strokePad;
           const lineW = estLines > 1 ? innerW : Math.max(adv, inkRight + Math.max(0, inkLeft), 1);
-          const ta = cs.textAlign || "start";
+          const ta = (cs.textAlign || "start").trim().toLowerCase();
+          const tal = (cs.textAlignLast || "auto").trim().toLowerCase();
+          const effTa = (estLines === 1 && tal && tal !== "auto") ? tal : ta;
           const dir = cs.direction || "ltr";
           const ti = parseFloat(cs.textIndent) || 0;
           let xStart = pBL + pPL + (dir === "rtl" ? 0 : ti);
-          if (ta === "center" || ta === "-webkit-center") {
+          if (effTa === "center" || effTa === "-webkit-center") {
             xStart = pBL + pPL + Math.max(0, (innerW - lineW) * 0.5) + (dir === "rtl" ? -ti : ti) * 0.5;
-          } else if (ta === "right" || ta === "-webkit-right" ||
-              (ta === "start" && dir === "rtl") || (ta === "end" && dir === "ltr")) {
+          } else if (effTa === "right" || effTa === "-webkit-right" ||
+              (effTa === "start" && dir === "rtl") || (effTa === "end" && dir === "ltr")) {
             xStart = effW - pBR - pPR - lineW - (dir === "rtl" ? ti : 0);
           }
-          const baseX0 = xStart - Math.max(0, inkLeft) - strokePad;
-          const baseX1 = xStart + Math.max(lineW, inkRight) + strokePad;
+          let baseX0 = xStart - Math.max(0, inkLeft) - strokePad;
+          let baseX1 = xStart + Math.max(lineW, inkRight) + strokePad;
+          if (effTa === "justify" || (estLines > 1 && tal && tal !== "auto" && tal !== ta)) {
+            baseX0 = Math.min(baseX0, pBL + pPL - strokePad);
+            baseX1 = Math.max(baseX1, effW - pBR - pPR + strokePad);
+          }
           const hasTextDeco = hasPropagatedTextDecoration(hostEl, cs, true);
+          const hasTextOverflow = Boolean(cs.textOverflow && cs.textOverflow !== "clip");
+          const hasTextEmphasis = Boolean(cs.textEmphasisStyle && cs.textEmphasisStyle !== "none");
           const underlineOff = hasTextDeco ? Math.max(0, parseFloat(cs.textUnderlineOffset) || 0) : 0;
           const boxes = [];
           if (hasBaseContentPaint) boxes.push([baseX0, baseX1, baseY0, baseY1 + underlineOff]);
@@ -8045,7 +8057,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const analyticHit = passesAnyWithMargin(0);
           const padMargin = Math.max(4, fontSize * 0.25);
           const expandedHit = analyticHit ? true : passesAnyWithMargin(padMargin);
-          const fullyInsideClip = analyticHit && boxes.some(([x0, x1, y0, y1]) => {
+          const fullyInsideClip = analyticHit && !hasTextOverflow && !hasTextEmphasis && boxes.some(([x0, x1, y0, y1]) => {
             const px0 = x0 - padMargin;
             const px1 = x1 + padMargin;
             const py0 = y0 - padMargin;
@@ -8074,7 +8086,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               const textKey = (pseudo || "") + "|text|" + parsedContent.text + "|" + elLang + "|" +
                 (cs.textTransform || "") + "|" + (cs.fontStyle || "") + "|" + (cs.fontWeight || "") + "|" +
                 (cs.fontSize || "") + "|" + (cs.lineHeight || "") + "|" + (cs.fontFamily || "") + "|" +
-                (cs.fontVariantCaps || "") + "|" + (cs.textAlign || "") + "|" + (cs.direction || "") + "|" +
+                (cs.fontVariantCaps || "") + "|" + (cs.textAlign || "") + "|" + (cs.textAlignLast || "") + "|" +
+                (cs.textOverflow || "") + "|" + (cs.direction || "") + "|" + (cs.tabSize || "") + "|" +
                 (cs.letterSpacing || "") + "|" + (cs.color || "") + "|" + (cs.textShadow || "") + "|" +
                 (cs.textDecorationLine || "") + "|" + (cs.textUnderlineOffset || "") + "|" +
                 (cs.overflowX || "") + "|" + (cs.overflowY || "") + "|" + (cs.overflowClipMargin || "");
@@ -8154,21 +8167,35 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       lineHeight: cs.lineHeight || "normal",
                       fontFamily: cs.fontFamily || "sans-serif",
                       fontVariantCaps: cs.fontVariantCaps || "normal",
+                      fontVariantLigatures: cs.fontVariantLigatures || "normal",
+                      fontVariantNumeric: cs.fontVariantNumeric || "normal",
+                      fontVariantEastAsian: cs.fontVariantEastAsian || "normal",
+                      fontVariantPosition: cs.fontVariantPosition || "normal",
                       fontFeatureSettings: cs.fontFeatureSettings || "normal",
+                      fontVariationSettings: cs.fontVariationSettings || "normal",
+                      fontOpticalSizing: cs.fontOpticalSizing || "auto",
+                      fontSynthesis: cs.fontSynthesis || "",
                       fontKerning: cs.fontKerning || "auto",
                       color: hasBaseContentPaint ? (cs.color || "currentcolor") : "transparent",
                       webkitTextFillColor: hasBaseContentPaint ? (cs.webkitTextFillColor || "") : "",
                       textTransform: cs.textTransform || "none",
                       textAlign: cs.textAlign || "start",
+                      textAlignLast: cs.textAlignLast || "auto",
+                      textJustify: cs.textJustify || "auto",
+                      textOverflow: cs.textOverflow || "clip",
                       direction: cs.direction || "ltr",
                       unicodeBidi: cs.unicodeBidi || "normal",
                       textIndent: cs.textIndent || "0px",
                       letterSpacing: cs.letterSpacing || "normal",
                       wordSpacing: cs.wordSpacing || "normal",
+                      tabSize: cs.tabSize || "8",
                       whiteSpace: cs.whiteSpace || "normal",
                       overflowWrap: cs.overflowWrap || "normal",
                       wordBreak: cs.wordBreak || "normal",
+                      hyphens: cs.hyphens || "manual",
+                      lineBreak: cs.lineBreak || "auto",
                       writingMode: cs.writingMode || "horizontal-tb",
+                      textOrientation: cs.textOrientation || "mixed",
                       textShadow: cs.textShadow || "none",
                       textDecorationLine: decoLine,
                       textDecorationColor: decoColor,
@@ -8177,6 +8204,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       textDecorationSkipInk: decoSkipInk,
                       textUnderlineOffset: decoOff,
                       textUnderlinePosition: decoPos,
+                      textEmphasisStyle: cs.textEmphasisStyle || "none",
+                      textEmphasisColor: cs.textEmphasisColor || "",
+                      textEmphasisPosition: cs.textEmphasisPosition || "",
                       webkitTextStrokeWidth: cs.webkitTextStrokeWidth || "0px",
                       webkitTextStrokeColor: cs.webkitTextStrokeColor || "currentcolor",
                       paddingTop: cs.paddingTop || "0px",
@@ -9098,6 +9128,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   async function probeBorderlineShadows(scopeKind, budgetMs = 350) {
     borderlinePaintCache = new WeakMap();
     borderlineCandidates.clear();
+    borderlineShadowCount = 0;
+    borderlineTextCount = 0;
     collectBorderlineShadows = true;
     try {
       if (scopeKind === "page") {
@@ -9122,7 +9154,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     } finally {
       collectBorderlineShadows = false;
     }
-    const out = [];
+    const shadowSpecs = [];
+    const textSpecs = [];
     for (const [id, item] of borderlineCandidates.entries()) {
       if (!item.el?.isConnected) {
         borderlineCandidates.delete(id);
@@ -9133,9 +9166,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         borderlineCandidates.delete(id);
         continue;
       }
-      out.push(spec);
+      if (item.textProbe) textSpecs.push(spec);
+      else shadowSpecs.push(spec);
     }
-    return out;
+    return shadowSpecs.concat(textSpecs);
   }
 
   function resolveBorderlineShadow(id, painted) {

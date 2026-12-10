@@ -1359,6 +1359,23 @@ for (const browser of ["chromium", "webkit"] as const) {
           `<div style="position:relative;width:80px;height:14px;overflow:clip"><div id="us"></div></div>`,
           `${fadeCss} #us::after { content: "___"; display: block; width: 80px; height: 30px; font: 20px/30px Arial; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
         )],
+        // R48 F2: text-align-last overrides single-line text-align in both analytic hit and isolated probe (27.25/27.375/27.5/100px)
+        ...(["27.25px", "27.375px", "27.5px", "100px"] as const).map((wCss): [string, string] => [
+          `text-align-last-left-${wCss}`,
+          html(
+            `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="tal"></div></div>`,
+            `${fadeCss} #tal::after { content: "X"; display: block; width: ${wCss}; height: 30px; font: 20px/30px Arial; text-align: right; text-align-last: left; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+          ),
+        ]),
+        ["text-align-last-right-clipped", html(
+          `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="talr"></div></div>`,
+          `${fadeCss} #talr::after { content: "X"; display: block; width: 100px; height: 30px; font: 20px/30px Arial; text-align: left; text-align-last: right; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+        )],
+        // R48 note: text-overflow: ellipsis propagates to isolated probe
+        ["text-overflow-ellipsis-clipped-tail", html(
+          `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="toe" style="margin-left:-34px"></div></div>`,
+          `${fadeCss} #toe::after { content: "WWWWW"; display: block; width: 48px; height: 30px; font: 20px/30px Arial; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+        )],
       ];
 
       let dzCapLive = false;
@@ -1371,6 +1388,19 @@ for (const browser of ["chromium", "webkit"] as const) {
         }
       } finally {
         await liveBrowser.close();
+      }
+
+      // R48 F1: 7 or 8 hidden text candidates must NOT exhaust the borderline shadow probe quota for a trailing visible box-shadow.
+      for (const hiddenTextCount of [7, 8] as const) {
+        const hiddenTexts = Array.from({ length: hiddenTextCount }, (_, i) =>
+          `<div style="position:relative;width:20px;height:40px;overflow:clip"><div class="ht" id="ht${i}"></div></div>`,
+        ).join("");
+        const quotaDoc = html(
+          `${hiddenTexts}<div id="vis-shadow" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red;animation:clip-fade 500ms linear infinite alternate"></div>`,
+          `${fadeCss} .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 30px; font: 16px/30px monospace; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+        );
+        const quotaFindings = await verify(quotaDoc);
+        expect(quotaFindings.map(v => v.code), `quota-${hiddenTextCount}`).toEqual(["REDUCED_MOTION_IGNORED"]);
       }
 
       // Escape parity: clipped 0px ǳ capitalize must NOT hide a 215ms delayed close (when live paint is 0px).

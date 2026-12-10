@@ -797,21 +797,35 @@ interface BorderlineTextProbe {
   lineHeight: string;
   fontFamily: string;
   fontVariantCaps: string;
+  fontVariantLigatures: string;
+  fontVariantNumeric: string;
+  fontVariantEastAsian: string;
+  fontVariantPosition: string;
   fontFeatureSettings: string;
+  fontVariationSettings: string;
+  fontOpticalSizing: string;
+  fontSynthesis: string;
   fontKerning: string;
   color: string;
   webkitTextFillColor: string;
   textTransform: string;
   textAlign: string;
+  textAlignLast: string;
+  textJustify: string;
+  textOverflow: string;
   direction: string;
   unicodeBidi: string;
   textIndent: string;
   letterSpacing: string;
   wordSpacing: string;
+  tabSize: string;
   whiteSpace: string;
   overflowWrap: string;
   wordBreak: string;
+  hyphens: string;
+  lineBreak: string;
   writingMode: string;
+  textOrientation: string;
   textShadow: string;
   textDecorationLine: string;
   textDecorationColor: string;
@@ -820,6 +834,9 @@ interface BorderlineTextProbe {
   textDecorationSkipInk: string;
   textUnderlineOffset: string;
   textUnderlinePosition: string;
+  textEmphasisStyle: string;
+  textEmphasisColor: string;
+  textEmphasisPosition: string;
   webkitTextStrokeWidth: string;
   webkitTextStrokeColor: string;
   paddingTop: string;
@@ -1239,7 +1256,14 @@ export class KikuOracleEngine {
             el.style.lineHeight = tp.lineHeight;
             el.style.fontFamily = tp.fontFamily;
             el.style.fontVariantCaps = tp.fontVariantCaps;
+            el.style.fontVariantLigatures = tp.fontVariantLigatures;
+            el.style.fontVariantNumeric = tp.fontVariantNumeric;
+            el.style.fontVariantEastAsian = tp.fontVariantEastAsian;
+            el.style.fontVariantPosition = tp.fontVariantPosition;
             el.style.fontFeatureSettings = tp.fontFeatureSettings;
+            if (tp.fontVariationSettings) el.style.fontVariationSettings = tp.fontVariationSettings;
+            if (tp.fontOpticalSizing) el.style.fontOpticalSizing = tp.fontOpticalSizing;
+            if (tp.fontSynthesis) el.style.fontSynthesis = tp.fontSynthesis;
             el.style.fontKerning = tp.fontKerning;
             el.style.color = tp.color;
             if (tp.webkitTextFillColor) {
@@ -1247,15 +1271,24 @@ export class KikuOracleEngine {
             }
             el.style.textTransform = tp.textTransform;
             el.style.textAlign = tp.textAlign;
+            if (tp.textAlignLast) el.style.textAlignLast = tp.textAlignLast;
+            if (tp.textJustify) {
+              (el.style as CSSStyleDeclaration & { textJustify?: string }).textJustify = tp.textJustify;
+            }
+            el.style.textOverflow = tp.textOverflow;
             el.style.direction = tp.direction;
             el.style.unicodeBidi = tp.unicodeBidi;
             el.style.textIndent = tp.textIndent;
             el.style.letterSpacing = tp.letterSpacing;
             el.style.wordSpacing = tp.wordSpacing;
+            el.style.tabSize = tp.tabSize;
             el.style.whiteSpace = tp.whiteSpace;
             el.style.overflowWrap = tp.overflowWrap;
             el.style.wordBreak = tp.wordBreak;
+            el.style.hyphens = tp.hyphens;
+            el.style.lineBreak = tp.lineBreak;
             el.style.writingMode = tp.writingMode;
+            el.style.textOrientation = tp.textOrientation;
             el.style.textShadow = tp.textShadow;
             el.style.textDecorationLine = tp.textDecorationLine;
             if (tp.textDecorationColor) el.style.textDecorationColor = tp.textDecorationColor;
@@ -1264,6 +1297,9 @@ export class KikuOracleEngine {
             if (tp.textDecorationSkipInk) el.style.textDecorationSkipInk = tp.textDecorationSkipInk;
             if (tp.textUnderlineOffset) el.style.textUnderlineOffset = tp.textUnderlineOffset;
             if (tp.textUnderlinePosition) el.style.textUnderlinePosition = tp.textUnderlinePosition;
+            if (tp.textEmphasisStyle && tp.textEmphasisStyle !== "none") el.style.textEmphasisStyle = tp.textEmphasisStyle;
+            if (tp.textEmphasisColor) el.style.textEmphasisColor = tp.textEmphasisColor;
+            if (tp.textEmphasisPosition) el.style.textEmphasisPosition = tp.textEmphasisPosition;
             el.style.webkitTextStrokeWidth = tp.webkitTextStrokeWidth;
             el.style.webkitTextStrokeColor = tp.webkitTextStrokeColor;
             el.textContent = tp.text;
