@@ -1286,5 +1286,105 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(ocmRes.map(v => v.code)).toEqual(browser === "chromium" ? ["REDUCED_MOTION_IGNORED"] : []);
       }
     }, 30_000);
+
+    test("matches live engine paint for Unicode titlecase capitalize, clipped text decorations, and subpixel-boundary clipped text pseudos", async () => {
+      const browserType = browser === "chromium" ? chromium : webkit;
+      const execPath = resolveBrowserExecutable(browser, browserType.executablePath());
+      const liveBrowser = await browserType.launch({
+        headless: true,
+        executablePath: execPath,
+        ...(browser === "chromium"
+          ? { ...chromiumSandboxOptions(process.getuid?.(), process.env.CI), args: ["--disable-gpu", "--disable-dev-shm-usage"] }
+          : {}),
+      });
+      const measureLiveText = async (doc: string) => {
+        const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(doc, { headers: { "Content-Type": "text/html; charset=utf-8" } }) });
+        const ctx = await liveBrowser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+        const pg = await ctx.newPage();
+        try {
+          await pg.goto(srv.url.href, { waitUntil: "load" });
+          await pg.evaluate(() => {
+            for (const a of document.getAnimations()) {
+              a.pause();
+              a.currentTime = 0;
+            }
+          });
+          const shot0 = await pg.screenshot({ clip: { x: 0, y: 0, width: 320, height: 280 } });
+          await pg.evaluate(() => {
+            for (const a of document.getAnimations()) a.currentTime = 250;
+          });
+          const shot250 = await pg.screenshot({ clip: { x: 0, y: 0, width: 320, height: 280 } });
+          return Buffer.compare(shot0, shot250) !== 0;
+        } finally {
+          await ctx.close();
+          await srv.stop(true);
+        }
+      };
+
+      const fadeCss = "@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.1; } }";
+      const makeTitleDoc = (contentCss: string, textTransform: string) => html(
+        `<div style="position:relative;width:24px;height:80px;overflow:clip"><div id="tc" style="width:64px;height:64px"></div></div>`,
+        `${fadeCss} #tc::after { content: "${contentCss}"; display: block; width: 64px; height: 48px; font: 32px/48px Arial; text-align: right; text-transform: ${textTransform}; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+      );
+      const makeV15TrLowerDoc = (clipH: number) => html(
+        `<div lang="tr" style="position:relative;width:110px;height:${clipH}px;overflow:clip"><div id="v15l" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`,
+        `${fadeCss} #v15l::after { content: "I"; text-transform: lowercase; display: inline-block; width: 20px; height: 20px; line-height: 20px; background: transparent; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+      );
+
+      const docs: Array<[string, string]> = [
+        // R47 F1: Unicode titlecase capitalize (ǳ -> ǲ, not Ǳ) vs literal ǲ and literal Ǳ
+        ["dz-capitalize", makeTitleDoc("\\01F3", "capitalize")],
+        ["dz-literal-title", makeTitleDoc("\\01F2", "none")],
+        ["dz-literal-upper", makeTitleDoc("\\01F1", "none")],
+        ["dz-uppercase", makeTitleDoc("\\01F3", "uppercase")],
+        // R47 F2: Subpixel rasterization boundary on #v15 (lang="tr", I -> ı) across 49..52px
+        ["v15-tr-lower-49", makeV15TrLowerDoc(49)],
+        ["v15-tr-lower-50", makeV15TrLowerDoc(50)],
+        ["v15-tr-lower-51", makeV15TrLowerDoc(51)],
+        ["v15-tr-lower-52", makeV15TrLowerDoc(52)],
+        // Partially clipped text-decoration, leading spaces, and low-ink glyphs
+        ["transparent-underline-clipped", html(
+          `<div style="position:relative;width:100px;height:10px;overflow:clip"><div id="tu"></div></div>`,
+          `${fadeCss} #tu::after { content: "X"; display: block; width: 40px; height: 30px; font: 20px/30px Arial; color: transparent; text-decoration: underline red; animation: clip-fade 500ms linear infinite alternate; }`,
+        )],
+        ["transparent-underline-visible", html(
+          `<div style="position:relative;width:100px;height:30px;overflow:clip"><div id="tuv"></div></div>`,
+          `${fadeCss} #tuv::after { content: "X"; display: block; width: 40px; height: 30px; font: 20px/30px Arial; color: transparent; text-decoration: underline red; animation: clip-fade 500ms linear infinite alternate; }`,
+        )],
+        ["leading-spaces-clipped", html(
+          `<div style="position:relative;width:20px;height:40px;overflow:clip"><div id="ls"></div></div>`,
+          `${fadeCss} #ls::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 30px; font: 16px/30px monospace; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+        )],
+        ["underscores-clipped", html(
+          `<div style="position:relative;width:80px;height:14px;overflow:clip"><div id="us"></div></div>`,
+          `${fadeCss} #us::after { content: "___"; display: block; width: 80px; height: 30px; font: 20px/30px Arial; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+        )],
+      ];
+
+      let dzCapLive = false;
+      try {
+        for (const [label, doc] of docs) {
+          const livePainted = await measureLiveText(doc);
+          if (label === "dz-capitalize") dzCapLive = livePainted;
+          const findings = await verify(doc);
+          expect(findings.map(v => v.code), label).toEqual(livePainted ? ["REDUCED_MOTION_IGNORED"] : []);
+        }
+      } finally {
+        await liveBrowser.close();
+      }
+
+      // Escape parity: clipped 0px ǳ capitalize must NOT hide a 215ms delayed close (when live paint is 0px).
+      if (!dzCapLive) {
+        const dzEscapeDoc = dialog(
+          `panel.classList.add("closing"); setTimeout(() => close(), 215);`,
+          `<div style="position:relative;width:24px;height:80px;overflow:clip"><div id="tce" style="width:64px;height:64px"></div></div>`,
+          `@keyframes dz-exit { from { opacity: 1; } to { opacity: 0.1; } }
+           #tce::after { content: "\\01F3"; display: block; width: 64px; height: 48px; font: 32px/48px Arial; text-align: right; text-transform: capitalize; color: red; }
+           #panel.closing #tce::after { animation: dz-exit 300ms linear forwards; }`,
+        );
+        const dzEscapeFindings = await verify(dzEscapeDoc);
+        expect(dzEscapeFindings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
+    }, 30_000);
   });
 }

@@ -6640,10 +6640,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       for (const extra of ["::before", "::after"]) {
         const pcs = getComputedStyle(el, extra);
-        if (pcs.content !== "none" && pcs.content !== "normal" && pcs.boxShadow && pcs.boxShadow !== "none") {
+        if (pcs.content === "none" || pcs.content === "normal" || pcs.display === "none") continue;
+        if (pcs.boxShadow && pcs.boxShadow !== "none") {
           if (hasNegativeBlurShadowString(pcs.boxShadow)) return true;
           const c = getAncestorShadowClip(el, pcs, extra);
           if (c && c.hasFiniteClip) return true;
+        }
+        if (pcs.display === "block" || pcs.display === "inline-block" || pcs.display === "flow-root" || pcs.display === "list-item") {
+          const parsed = parsePseudoContent(pcs);
+          if (!parsed.hasNonString && parsed.text) {
+            if (clipsAxis(pcs.overflowX, pcs) || clipsAxis(pcs.overflowY, pcs)) return true;
+            const c = getAncestorShadowClip(el, pcs, extra, 1, 1);
+            if (c && c.hasFiniteClip) return true;
+          }
         }
       }
     }
@@ -6904,9 +6913,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
   }
 
-  function buildBorderlineSpec(id, el, pseudo, cs, camBox = null) {
+  function buildBorderlineSpec(id, el, pseudo, cs, camBox = null, textProbe = null) {
     const [borderW, borderH] = pseudo ? pseudoBoxDims(cs) : resolveBorderBoxDims(el, cs);
-    if (!(borderW > 0 && borderH > 0)) return null;
+    if (!textProbe ? !(borderW > 0 && borderH > 0) : !(borderW > 0 || borderH > 0)) return null;
     let effOpacity = parseFloat(cs.opacity);
     if (!Number.isFinite(effOpacity)) effOpacity = 1;
     let anc = composedParentOf(el);
@@ -6922,7 +6931,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const opacity = animOpacity ? Math.min(0.95, Math.max(0.5, effOpacity)) : Math.max(0.01, Math.min(1, effOpacity));
     const snapMat = (vals) => vals.map((v) => (Math.abs(v) < 1e-12 ? 0 : v));
     const mat = snapMat(getElementLinearMatrix(el, cs, pseudo));
-    const [bMinX, bMaxX, bMinY, bMaxY] = transformLocalRectBbox(mat, 0, borderW, 0, borderH, 0, 0);
+    const probeW = textProbe && borderW <= 0 ? 1 : borderW;
+    const probeH = textProbe && borderH <= 0 ? 1 : borderH;
+    const [bMinX, bMaxX, bMinY, bMaxY] = transformLocalRectBbox(mat, 0, probeW, 0, probeH, 0, 0);
     const bboxW = bMaxX - bMinX;
     const bboxH = bMaxY - bMinY;
     let camX = bboxW * 0.5 - 80;
@@ -6945,7 +6956,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         camY = cy0 - 4;
       }
     }
-    const clip = getAncestorShadowClip(el, cs, pseudo);
+    const clip = getAncestorShadowClip(el, cs, pseudo, textProbe && borderW <= 0 ? 1 : 0, textProbe && borderH <= 0 ? 1 : 0);
     if (clip && clip.emptyClip) return null;
     const dpr = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
     const vpLeft = clip ? clip.vpLeft : el.getBoundingClientRect().left;
@@ -7080,6 +7091,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       matrix: mat,
       own: { mat: elOwn.mat, e: elOwn.e, f: elOwn.f, ox: elOwn.ox, oy: elOwn.oy },
       clips,
+      ...(textProbe ? { textProbe } : {}),
     };
   }
 
@@ -7089,7 +7101,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     for (const item of borderlineCandidates.values()) {
       if (item.el === el && item.key === key) return;
     }
-    borderlineCandidates.set(borderlineNextId++, { el, pseudo: pseudo || null, key, camBox });
+    borderlineCandidates.set(borderlineNextId++, { el, pseudo: pseudo || null, key, camBox, textProbe: null });
+  }
+
+  function registerBorderlineText(el, pseudo, key, camBox, textProbe) {
+    if (!collectBorderlineShadows || !el || borderlineCandidates.size >= 8) return;
+    for (const item of borderlineCandidates.values()) {
+      if (item.el === el && item.key === key) return;
+    }
+    borderlineCandidates.set(borderlineNextId++, { el, pseudo: pseudo || null, key, camBox, textProbe });
   }
 
   function hasVisibleShadow(val, fallbackColor, isTextShadow = false, cs = null, borderW = NaN, borderH = NaN, hostEl = null, pseudo = null) {
@@ -7580,17 +7600,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         padY: (Math.abs(mat[1]) + Math.abs(mat[3])) * op.padY,
       };
     });
-    const clipByAnc = (poly) => {
+    const clipPolyByAnc = (poly) => {
       let cur = poly;
       for (const cl of ancClip.clippers) {
         cur = clipPolyByConvexQuad(cur, cl.quad);
-        if (!cur.length) return false;
+        if (!cur.length) return [];
         if (cl.rounded && cl.clipX && cl.clipY) {
           cur = clipPolyByRoundedClipper(cur, cl);
-          if (!cur.length) return false;
+          if (!cur.length) return [];
         }
       }
-      return polyArea(cur) > 1e-4;
+      return cur;
+    };
+    const clipByAnc = (poly) => polyArea(clipPolyByAnc(poly)) > 1e-4;
+    const containsLocal = (x0, x1, y0, y1) => {
+      if (!(Number.isFinite(effW) && Number.isFinite(effH))) return false;
+      if (!(x1 > x0 && y1 > y0)) return false;
+      const quad = transformLocalRectQuad(mat, x0, x1, y0, y1, elRelTx, elRelTy);
+      const origArea = polyArea(quad);
+      if (!(origArea > 1e-4)) return false;
+      const clippedArea = polyArea(clipPolyByAnc(quad));
+      return Math.abs(clippedArea - origArea) <= Math.max(1e-2, origArea * 1e-4);
     };
     const intersectsLocal = (x0, x1, y0, y1, extraOps = null) => {
       if (!(Number.isFinite(effW) && Number.isFinite(effH))) return true;
@@ -7660,6 +7690,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       hasFiniteClip: true,
       emptyClip: false,
       boxIntersects,
+      locClipBbox,
+      mat,
+      containsLocal,
       intersectsLocal,
       intersectsViewportRect,
     };
@@ -7881,26 +7914,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const pPR = parseFloat(cs.paddingRight) || 0;
           const pPT = parseFloat(cs.paddingTop) || 0;
           const strokePad = (parseFloat(cs.webkitTextStrokeWidth) || 0) * 0.5 + 0.25;
+          let elLang = "";
+          let lCur = hostEl;
+          while (lCur && lCur instanceof Element) {
+            const hasXml = lCur.hasAttributeNS("http://www.w3.org/XML/1998/namespace", "lang");
+            const hasHtml = lCur.hasAttribute("lang");
+            if (hasXml || hasHtml) {
+              const lVal = hasXml
+                ? (lCur.getAttributeNS("http://www.w3.org/XML/1998/namespace", "lang") || "")
+                : (lCur.getAttribute("lang") || "");
+              elLang = lVal.trim();
+              break;
+            }
+            lCur = composedParentOf(lCur);
+          }
           let measureStr = preservesWhitespace(cs)
             ? parsedContent.text
             : parsedContent.text.trim().replace(/\\s+/g, " ");
           const tt = (cs.textTransform || "none").trim().toLowerCase();
           let unknownTextTransform = false;
           if (tt && tt !== "none") {
-            let elLang = "";
-            let lCur = hostEl;
-            while (lCur && lCur instanceof Element) {
-              const hasXml = lCur.hasAttributeNS("http://www.w3.org/XML/1998/namespace", "lang");
-              const hasHtml = lCur.hasAttribute("lang");
-              if (hasXml || hasHtml) {
-                const lVal = hasXml
-                  ? (lCur.getAttributeNS("http://www.w3.org/XML/1998/namespace", "lang") || "")
-                  : (lCur.getAttribute("lang") || "");
-                elLang = lVal.trim();
-                break;
-              }
-              lCur = composedParentOf(lCur);
-            }
             const toUpper = (s) => {
               if (elLang) { try { return s.toLocaleUpperCase(elLang); } catch {} }
               return s.toUpperCase();
@@ -7909,12 +7942,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               if (elLang) { try { return s.toLocaleLowerCase(elLang); } catch {} }
               return s.toLowerCase();
             };
+            const toTitleChar = (ch) => {
+              const c = ch.charCodeAt(0);
+              // Unicode single-codepoint Titlecase_Mapping entries that differ from Uppercase_Mapping.
+              if (c === 0x01c4 || c === 0x01c6) return "\\u01c5";
+              if (c === 0x01c7 || c === 0x01c9) return "\\u01c8";
+              if (c === 0x01ca || c === 0x01cc) return "\\u01cb";
+              if (c === 0x01f1 || c === 0x01f3) return "\\u01f2";
+              if (c >= 0x1f80 && c <= 0x1f87) return String.fromCharCode(c + 8);
+              if (c >= 0x1f90 && c <= 0x1f97) return String.fromCharCode(c + 8);
+              if (c >= 0x1fa0 && c <= 0x1fa7) return String.fromCharCode(c + 8);
+              if (c === 0x1fb3) return "\\u1fbc";
+              if (c === 0x1fc3) return "\\u1fcc";
+              if (c === 0x1ff3) return "\\u1ffc";
+              return ch.toUpperCase();
+            };
             const ttTokens = tt.split(/\\s+/);
             for (const tok of ttTokens) {
               if (tok === "uppercase") measureStr = toUpper(measureStr);
               else if (tok === "lowercase") measureStr = toLower(measureStr);
               else if (tok === "capitalize") {
-                measureStr = measureStr.replace(/(^|[\\s\\p{P}])(\\p{L})/gu, (_, p1, p2) => p1 + p2.toUpperCase());
+                measureStr = measureStr.replace(/(^|[\\s\\p{P}])(\\p{L})/gu, (_, p1, p2) => p1 + toTitleChar(p2));
               } else if (tok === "full-width") {
                 let fw = "";
                 for (let ci = 0; ci < measureStr.length; ci++) {
@@ -7975,15 +8023,182 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
           const baseX0 = xStart - Math.max(0, inkLeft) - strokePad;
           const baseX1 = xStart + Math.max(lineW, inkRight) + strokePad;
-          if (hasBaseContentPaint && passesClip(
-            Math.max(ownL, baseX0), Math.min(ownR, baseX1),
-            Math.max(ownT, baseY0), Math.min(ownB, baseY1),
-          )) return true;
+          const hasTextDeco = hasPropagatedTextDecoration(hostEl, cs, true);
+          const underlineOff = hasTextDeco ? Math.max(0, parseFloat(cs.textUnderlineOffset) || 0) : 0;
+          const boxes = [];
+          if (hasBaseContentPaint) boxes.push([baseX0, baseX1, baseY0, baseY1 + underlineOff]);
           for (const sh of tsLayers) {
-            if (passesClip(
-              Math.max(ownL, baseX0 + sh.ox - sh.blur), Math.min(ownR, baseX1 + sh.ox + sh.blur),
-              Math.max(ownT, baseY0 + sh.oy - sh.blur), Math.min(ownB, baseY1 + sh.oy + sh.blur),
-            )) return true;
+            boxes.push([baseX0 + sh.ox - sh.blur, baseX1 + sh.ox + sh.blur, baseY0 + sh.oy - sh.blur, baseY1 + sh.oy + sh.blur]);
+          }
+          const passesAnyWithMargin = (delta) => {
+            for (const [x0, x1, y0, y1] of boxes) {
+              const sx0 = x0 - delta;
+              const sx1 = x1 + delta;
+              const sy0 = y0 - delta;
+              const sy1 = y1 + delta;
+              if (passesClip(Math.max(ownL, sx0), Math.min(ownR, sx1), Math.max(ownT, sy0), Math.min(ownB, sy1))) {
+                return true;
+              }
+            }
+            return false;
+          };
+          const analyticHit = passesAnyWithMargin(0);
+          const padMargin = Math.max(4, fontSize * 0.25);
+          const expandedHit = analyticHit ? true : passesAnyWithMargin(padMargin);
+          const fullyInsideClip = analyticHit && boxes.some(([x0, x1, y0, y1]) => {
+            const px0 = x0 - padMargin;
+            const px1 = x1 + padMargin;
+            const py0 = y0 - padMargin;
+            const py1 = y1 + padMargin;
+            if (!(px0 >= ownL && px1 <= ownR && py0 >= ownT && py1 <= ownB)) return false;
+            return !checker || checker.containsLocal(px0, px1, py0, py1);
+          });
+          if (expandedHit && !fullyInsideClip && hostEl) {
+            if (w > 0 && h > 0 && hasCssBoxPaint(cs, w, h, hostEl, pseudo, checker)) return true;
+            let usesCustomWebfont = false;
+            try {
+              if (document.fonts && document.fonts.size > 0) {
+                const fam = (cs.fontFamily || "").toLowerCase();
+                for (const ff of document.fonts) {
+                  if (ff.status === "loaded") {
+                    const name = (ff.family || "").replace(/^["']|["']$/g, "").trim().toLowerCase();
+                    if (name && fam.includes(name)) { usesCustomWebfont = true; break; }
+                  }
+                }
+              }
+            } catch {}
+            const hasUnsupportedFilter = Boolean(cs.filter && /drop-shadow|blur|url/i.test(cs.filter));
+            const hasListMarker = cs.display === "list-item" &&
+              ((cs.listStyleType && cs.listStyleType !== "none") || (cs.listStyleImage && cs.listStyleImage !== "none"));
+            if (!usesCustomWebfont && !hasUnsupportedFilter && !hasListMarker) {
+              const textKey = (pseudo || "") + "|text|" + parsedContent.text + "|" + elLang + "|" +
+                (cs.textTransform || "") + "|" + (cs.fontStyle || "") + "|" + (cs.fontWeight || "") + "|" +
+                (cs.fontSize || "") + "|" + (cs.lineHeight || "") + "|" + (cs.fontFamily || "") + "|" +
+                (cs.fontVariantCaps || "") + "|" + (cs.textAlign || "") + "|" + (cs.direction || "") + "|" +
+                (cs.letterSpacing || "") + "|" + (cs.color || "") + "|" + (cs.textShadow || "") + "|" +
+                (cs.textDecorationLine || "") + "|" + (cs.textUnderlineOffset || "") + "|" +
+                (cs.overflowX || "") + "|" + (cs.overflowY || "") + "|" + (cs.overflowClipMargin || "");
+              const cached = borderlinePaintCache.get(hostEl)?.get(textKey);
+              if (typeof cached === "boolean") {
+                if (cached) return true;
+              } else {
+                if (collectBorderlineShadows) {
+                  let decoLine = cs.textDecorationLine || "none";
+                  let decoColor = cs.textDecorationColor || "";
+                  let decoStyle = cs.textDecorationStyle || "";
+                  let decoThick = cs.textDecorationThickness || "";
+                  let decoSkipInk = cs.textDecorationSkipInk || "";
+                  let decoOff = cs.textUnderlineOffset || "";
+                  let decoPos = cs.textUnderlinePosition || "";
+                  if (!hasVisibleOwnTextDec(cs) && hasTextDeco) {
+                    let dc = hostEl;
+                    while (dc && dc instanceof Element) {
+                      const dcs = getComputedStyle(dc);
+                      if (hasVisibleOwnTextDec(dcs)) {
+                        decoLine = dcs.textDecorationLine;
+                        decoColor = dcs.textDecorationColor || "";
+                        decoStyle = dcs.textDecorationStyle || "";
+                        decoThick = dcs.textDecorationThickness || "";
+                        decoSkipInk = dcs.textDecorationSkipInk || "";
+                        decoOff = dcs.textUnderlineOffset || "";
+                        decoPos = dcs.textUnderlinePosition || "";
+                        break;
+                      }
+                      dc = composedParentOf(dc);
+                    }
+                  }
+                  let uX0 = Infinity;
+                  let uX1 = -Infinity;
+                  let uY0 = Infinity;
+                  let uY1 = -Infinity;
+                  for (const [x0, x1, y0, y1] of boxes) {
+                    const cx0 = Math.max(ownL, x0 - padMargin);
+                    const cx1 = Math.min(ownR, x1 + padMargin);
+                    const cy0 = Math.max(ownT, y0 - padMargin);
+                    const cy1 = Math.min(ownB, y1 + padMargin);
+                    if (cx1 > cx0 && cy1 > cy0) {
+                      if (cx0 < uX0) uX0 = cx0;
+                      if (cx1 > uX1) uX1 = cx1;
+                      if (cy0 < uY0) uY0 = cy0;
+                      if (cy1 > uY1) uY1 = cy1;
+                    }
+                  }
+                  let camBox = null;
+                  let fitsProbeFrame = true;
+                  if (Number.isFinite(uX0) && Number.isFinite(uY0)) {
+                    const lcb = checker && checker.locClipBbox ? checker.locClipBbox : null;
+                    const ovX0 = lcb ? Math.max(uX0, lcb[0] - 4) : uX0;
+                    const ovX1 = lcb ? Math.min(uX1, lcb[1] + 4) : uX1;
+                    const ovY0 = lcb ? Math.max(uY0, lcb[2] - 4) : uY0;
+                    const ovY1 = lcb ? Math.min(uY1, lcb[3] + 4) : uY1;
+                    const useX0 = ovX1 > ovX0 ? ovX0 : uX0;
+                    const useX1 = ovX1 > ovX0 ? ovX1 : uX1;
+                    const useY0 = ovY1 > ovY0 ? ovY0 : uY0;
+                    const useY1 = ovY1 > ovY0 ? ovY1 : uY1;
+                    const pMat = checker && checker.mat ? checker.mat : getElementLinearMatrix(hostEl, cs, pseudo);
+                    const pW = w > 0 ? w : 1;
+                    const pH = h > 0 ? h : 1;
+                    const [eMinX, , eMinY] = transformLocalRectBbox(pMat, 0, pW, 0, pH, 0, 0);
+                    const [cMinX, cMaxX, cMinY, cMaxY] = transformLocalRectBbox(pMat, useX0, useX1, useY0, useY1, -eMinX, -eMinY);
+                    camBox = [cMinX, cMaxX, cMinY, cMaxY];
+                    fitsProbeFrame = (cMaxX - cMinX) <= 152 && (cMaxY - cMinY) <= 152;
+                  }
+                  if (fitsProbeFrame) {
+                    const textProbe = {
+                      text: parsedContent.text,
+                      lang: elLang,
+                      fontStyle: cs.fontStyle || "normal",
+                      fontWeight: cs.fontWeight || "400",
+                      fontStretch: cs.fontStretch || "normal",
+                      fontSize: cs.fontSize || (fontSize + "px"),
+                      lineHeight: cs.lineHeight || "normal",
+                      fontFamily: cs.fontFamily || "sans-serif",
+                      fontVariantCaps: cs.fontVariantCaps || "normal",
+                      fontFeatureSettings: cs.fontFeatureSettings || "normal",
+                      fontKerning: cs.fontKerning || "auto",
+                      color: hasBaseContentPaint ? (cs.color || "currentcolor") : "transparent",
+                      webkitTextFillColor: hasBaseContentPaint ? (cs.webkitTextFillColor || "") : "",
+                      textTransform: cs.textTransform || "none",
+                      textAlign: cs.textAlign || "start",
+                      direction: cs.direction || "ltr",
+                      unicodeBidi: cs.unicodeBidi || "normal",
+                      textIndent: cs.textIndent || "0px",
+                      letterSpacing: cs.letterSpacing || "normal",
+                      wordSpacing: cs.wordSpacing || "normal",
+                      whiteSpace: cs.whiteSpace || "normal",
+                      overflowWrap: cs.overflowWrap || "normal",
+                      wordBreak: cs.wordBreak || "normal",
+                      writingMode: cs.writingMode || "horizontal-tb",
+                      textShadow: cs.textShadow || "none",
+                      textDecorationLine: decoLine,
+                      textDecorationColor: decoColor,
+                      textDecorationStyle: decoStyle,
+                      textDecorationThickness: decoThick,
+                      textDecorationSkipInk: decoSkipInk,
+                      textUnderlineOffset: decoOff,
+                      textUnderlinePosition: decoPos,
+                      webkitTextStrokeWidth: cs.webkitTextStrokeWidth || "0px",
+                      webkitTextStrokeColor: cs.webkitTextStrokeColor || "currentcolor",
+                      paddingTop: cs.paddingTop || "0px",
+                      paddingRight: cs.paddingRight || "0px",
+                      paddingBottom: cs.paddingBottom || "0px",
+                      paddingLeft: cs.paddingLeft || "0px",
+                      overflowX: cs.overflowX || "visible",
+                      overflowY: cs.overflowY || "visible",
+                      overflowClipMargin: typeof cs.overflowClipMargin === "string" ? cs.overflowClipMargin : "",
+                      filter: cs.filter || "none",
+                      clipPath: cs.clipPath || "none",
+                    };
+                    registerBorderlineText(hostEl, pseudo, textKey, camBox, textProbe);
+                  }
+                }
+                if (analyticHit) return true;
+              }
+            } else if (analyticHit) {
+              return true;
+            }
+          } else if (analyticHit) {
+            return true;
           }
         } else {
           if (hasBaseContentPaint && !(clipsOwnX || clipsOwnY) && (!checker || checker.boxIntersects)) {
@@ -8913,7 +9128,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         borderlineCandidates.delete(id);
         continue;
       }
-      const spec = buildBorderlineSpec(id, item.el, item.pseudo, getComputedStyle(item.el, item.pseudo), item.camBox);
+      const spec = buildBorderlineSpec(id, item.el, item.pseudo, getComputedStyle(item.el, item.pseudo), item.camBox, item.textProbe || null);
       if (!spec) {
         borderlineCandidates.delete(id);
         continue;

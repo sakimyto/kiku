@@ -787,6 +787,52 @@ type BorderlineShadowClip =
       own: BorderlineOwnTransform;
     };
 
+interface BorderlineTextProbe {
+  text: string;
+  lang: string;
+  fontStyle: string;
+  fontWeight: string;
+  fontStretch: string;
+  fontSize: string;
+  lineHeight: string;
+  fontFamily: string;
+  fontVariantCaps: string;
+  fontFeatureSettings: string;
+  fontKerning: string;
+  color: string;
+  webkitTextFillColor: string;
+  textTransform: string;
+  textAlign: string;
+  direction: string;
+  unicodeBidi: string;
+  textIndent: string;
+  letterSpacing: string;
+  wordSpacing: string;
+  whiteSpace: string;
+  overflowWrap: string;
+  wordBreak: string;
+  writingMode: string;
+  textShadow: string;
+  textDecorationLine: string;
+  textDecorationColor: string;
+  textDecorationStyle: string;
+  textDecorationThickness: string;
+  textDecorationSkipInk: string;
+  textUnderlineOffset: string;
+  textUnderlinePosition: string;
+  webkitTextStrokeWidth: string;
+  webkitTextStrokeColor: string;
+  paddingTop: string;
+  paddingRight: string;
+  paddingBottom: string;
+  paddingLeft: string;
+  overflowX: string;
+  overflowY: string;
+  overflowClipMargin: string;
+  filter: string;
+  clipPath: string;
+}
+
 interface BorderlineShadowSpec {
   id: number;
   dpr: number;
@@ -808,6 +854,7 @@ interface BorderlineShadowSpec {
   matrix: [number, number, number, number];
   own: BorderlineOwnTransform;
   clips: BorderlineShadowClip[];
+  textProbe?: BorderlineTextProbe;
 }
 
 export class KikuOracleEngine {
@@ -985,6 +1032,7 @@ export class KikuOracleEngine {
       spec.matrix,
       spec.own,
       spec.clips,
+      spec.textProbe ?? null,
     ]);
     const cached = this.shadowProbeCache.get(cacheKey);
     if (typeof cached === "boolean") return cached;
@@ -1167,7 +1215,61 @@ export class KikuOracleEngine {
           el.style.borderTopRightRadius = s.borderTopRightRadius;
           el.style.borderBottomRightRadius = s.borderBottomRightRadius;
           el.style.borderBottomLeftRadius = s.borderBottomLeftRadius;
-          el.style.boxShadow = s.boxShadow;
+          if (s.textProbe) {
+            const tp = s.textProbe;
+            el.style.margin = "0";
+            el.style.background = "transparent";
+            el.style.boxShadow = "none";
+            el.style.paddingTop = tp.paddingTop;
+            el.style.paddingRight = tp.paddingRight;
+            el.style.paddingBottom = tp.paddingBottom;
+            el.style.paddingLeft = tp.paddingLeft;
+            el.style.overflowX = tp.overflowX;
+            el.style.overflowY = tp.overflowY;
+            if (tp.overflowClipMargin) {
+              (el.style as CSSStyleDeclaration & { overflowClipMargin?: string }).overflowClipMargin = tp.overflowClipMargin;
+            }
+            if (tp.filter && tp.filter !== "none") el.style.filter = tp.filter;
+            if (tp.clipPath && tp.clipPath !== "none") el.style.clipPath = tp.clipPath;
+            el.lang = tp.lang;
+            el.style.fontStyle = tp.fontStyle;
+            el.style.fontWeight = tp.fontWeight;
+            el.style.fontStretch = tp.fontStretch;
+            el.style.fontSize = tp.fontSize;
+            el.style.lineHeight = tp.lineHeight;
+            el.style.fontFamily = tp.fontFamily;
+            el.style.fontVariantCaps = tp.fontVariantCaps;
+            el.style.fontFeatureSettings = tp.fontFeatureSettings;
+            el.style.fontKerning = tp.fontKerning;
+            el.style.color = tp.color;
+            if (tp.webkitTextFillColor) {
+              (el.style as CSSStyleDeclaration & { webkitTextFillColor?: string }).webkitTextFillColor = tp.webkitTextFillColor;
+            }
+            el.style.textTransform = tp.textTransform;
+            el.style.textAlign = tp.textAlign;
+            el.style.direction = tp.direction;
+            el.style.unicodeBidi = tp.unicodeBidi;
+            el.style.textIndent = tp.textIndent;
+            el.style.letterSpacing = tp.letterSpacing;
+            el.style.wordSpacing = tp.wordSpacing;
+            el.style.whiteSpace = tp.whiteSpace;
+            el.style.overflowWrap = tp.overflowWrap;
+            el.style.wordBreak = tp.wordBreak;
+            el.style.writingMode = tp.writingMode;
+            el.style.textShadow = tp.textShadow;
+            el.style.textDecorationLine = tp.textDecorationLine;
+            if (tp.textDecorationColor) el.style.textDecorationColor = tp.textDecorationColor;
+            if (tp.textDecorationStyle) el.style.textDecorationStyle = tp.textDecorationStyle;
+            if (tp.textDecorationThickness) el.style.textDecorationThickness = tp.textDecorationThickness;
+            if (tp.textDecorationSkipInk) el.style.textDecorationSkipInk = tp.textDecorationSkipInk;
+            if (tp.textUnderlineOffset) el.style.textUnderlineOffset = tp.textUnderlineOffset;
+            if (tp.textUnderlinePosition) el.style.textUnderlinePosition = tp.textUnderlinePosition;
+            el.style.webkitTextStrokeWidth = tp.webkitTextStrokeWidth;
+            el.style.webkitTextStrokeColor = tp.webkitTextStrokeColor;
+            el.textContent = tp.text;
+          } else {
+            el.style.boxShadow = s.boxShadow;
+          }
           el.style.opacity = String(s.opacity);
           if (s.composited) el.style.willChange = "opacity";
           placeBox(el, elRel.tx, elRel.ty, elRel.mat, parentBL, parentBT, s.own);
