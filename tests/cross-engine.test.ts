@@ -218,6 +218,195 @@ test("same-document verification survives WebKit-style performance.timeOrigin ji
   }
 }, 45_000);
 
+test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scrolled pages while still catching genuine viewport clipping", async () => {
+  const tallTooltipHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tall Tooltip</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 48px 24px 64px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; border-radius: 6px; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip-wrap { position: relative; display: inline-block; margin-right: 24px; }
+    .css-tip { display: none; position: absolute; top: calc(100% + 6px); left: 0; width: 220px; padding: 8px 10px; background: #111; color: #fff; border-radius: 6px; pointer-events: none; z-index: 20; }
+    .tip-wrap:hover .css-tip, .tip-wrap:focus-within .css-tip { display: block; }
+    .js-tip { position: fixed; width: 220px; padding: 8px 10px; background: #111; color: #fff; border-radius: 6px; pointer-events: none; z-index: 30; }
+    .spacer { height: 14500px; }
+    details { padding: 12px; background: #f4f4f5; color: #111; border: 1px solid #111; border-radius: 6px; }
+    summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+    summary:focus, summary:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    [hidden] { display: none !important; }
+  </style></head><body><main>
+    <div class="tip-wrap">
+      <button id="top-js-tip-btn" type="button" aria-describedby="top-js-tip">JS Hint</button>
+      <span id="top-js-tip" class="js-tip" role="tooltip" hidden>Safe JS tooltip below trigger</span>
+    </div>
+    <div class="tip-wrap" data-tooltip>
+      <button id="top-css-tip-btn" type="button" aria-describedby="top-css-tip">CSS Hint</button>
+      <span id="top-css-tip" class="css-tip" role="tooltip">Safe CSS tooltip below trigger</span>
+    </div>
+    <div class="spacer"></div>
+    <details id="bottom-details"><summary>Toggle bottom</summary><p>Bottom content</p></details>
+  </main><script>
+    const jb = document.getElementById("top-js-tip-btn");
+    const jt = document.getElementById("top-js-tip");
+    const showJsTip = () => {
+      if (!jt.hidden) return;
+      const r = jb.getBoundingClientRect();
+      jt.style.left = Math.round(r.left) + "px";
+      jt.style.top = Math.round(r.bottom + 6) + "px";
+      jt.hidden = false;
+    };
+    const hideJsTip = () => { jt.hidden = true; };
+    jb.addEventListener("focus", showJsTip);
+    jb.addEventListener("mouseenter", showJsTip);
+    jb.addEventListener("blur", hideJsTip);
+    jb.addEventListener("mouseleave", hideJsTip);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hideJsTip(); });
+  </script></body></html>`;
+
+  const realTopClipHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Genuine Top Clip</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 4px 24px 64px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip-wrap { position: relative; display: inline-block; }
+    .clipped-tip { display: none; position: absolute; bottom: calc(100% + 16px); left: 0; width: 220px; padding: 10px; background: #111; color: #fff; pointer-events: none; z-index: 20; }
+    .tip-wrap:hover .clipped-tip, .tip-wrap:focus-within .clipped-tip { display: block; }
+  </style></head><body><main>
+    <div class="tip-wrap" data-tooltip>
+      <button id="clipped-tip-btn" type="button" aria-describedby="clipped-tip">Clipped Hint</button>
+      <span id="clipped-tip" class="clipped-tip" role="tooltip">Always clips above scrollY=0</span>
+    </div>
+  </main></body></html>`;
+
+  const realFixedBottomClipHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixed Bottom Clip</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; height: 2400px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .dock { position: fixed; bottom: 0; left: 24px; }
+    .tip-wrap { position: relative; display: inline-block; }
+    .fixed-tip { display: none; position: absolute; top: calc(100% + 8px); left: 0; width: 220px; padding: 10px; background: #111; color: #fff; pointer-events: none; z-index: 20; }
+    .tip-wrap:hover .fixed-tip, .tip-wrap:focus-within .fixed-tip { display: block; }
+  </style></head><body><main><div class="dock"><div class="tip-wrap" data-tooltip>
+    <button id="fixed-tip-btn" type="button" aria-describedby="fixed-tip">Fixed Dock Hint</button>
+    <span id="fixed-tip" class="fixed-tip" role="tooltip">Always clips below fixed bottom dock</span>
+  </div></div></main></body></html>`;
+
+  const tallCssOnlyTooltipHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tall CSS Tooltip</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 48px 24px 64px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; border-radius: 6px; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip-wrap { position: relative; display: inline-block; }
+    .css-tip { display: none; position: absolute; top: calc(100% + 6px); left: 0; width: 220px; padding: 8px 10px; background: #111; color: #fff; border-radius: 6px; pointer-events: none; z-index: 20; }
+    .tip-wrap:hover .css-tip, .tip-wrap:focus-within .css-tip { display: block; }
+    .spacer { height: 14500px; }
+    details { padding: 12px; background: #f4f4f5; color: #111; border: 1px solid #111; border-radius: 6px; }
+    summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+    summary:focus, summary:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+  </style></head><body><main>
+    <div class="tip-wrap" data-tooltip>
+      <button id="top-css-tip-btn" type="button" aria-describedby="top-css-tip">CSS Hint</button>
+      <span id="top-css-tip" class="css-tip" role="tooltip">Safe CSS tooltip below trigger</span>
+    </div>
+    <div class="spacer"></div>
+    <details id="bottom-details"><summary>Toggle bottom</summary><p>Bottom content</p></details>
+  </main></body></html>`;
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const pathname = new URL(req.url).pathname;
+      if (pathname === "/tall-css") return new Response(tallCssOnlyTooltipHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/real-top-clip") return new Response(realTopClipHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/real-fixed-clip") return new Response(realFixedBottomClipHtml, { headers: { "Content-Type": "text/html" } });
+      return new Response(tallTooltipHtml, { headers: { "Content-Type": "text/html" } });
+    },
+  });
+  const targetBrowsers: BrowserEngine[] = ["chromium"];
+  if (existsSync(playwright.webkit.executablePath())) targetBrowsers.push("webkit");
+  try {
+    for (const browserName of targetBrowsers) {
+      const engine = new KikuOracleEngine({ browser: browserName });
+      try {
+        // 1. Real unmocked tall page: Phase 2b scrolls to bottom (~14,500px), then Phase 2d tests both CSS & JS focus-positioned tooltips at top.
+        const unmocked = await engine.verify({
+          url: `${server.url.href}tall`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(unmocked.partial, JSON.stringify({ browserName, reasons: unmocked.partialReasons })).toBe(false);
+        expect(unmocked.violations, JSON.stringify({ browserName, violations: unmocked.violations })).toEqual([]);
+
+        // 2. Simulated hover() 200ms timeout on the CSS tooltip trigger (reproduces the exact macOS WebKit patterns.html #token-tooltip race).
+        const browser = await engine.ensureBrowser<playwright.Browser>();
+        const origNewContext = browser.newContext.bind(browser);
+        let simulatedHoverTimeouts = 0;
+        browser.newContext = async (options) => {
+          const context = await origNewContext(options);
+          context.on("page", (page) => {
+            const locate = page.locator.bind(page);
+            page.locator = (selector, opts) => {
+              const locator = locate(selector, opts);
+              const first = locator.first.bind(locator);
+              locator.first = () => {
+                const target = first();
+                const origHover = target.hover.bind(target);
+                target.hover = async (hoverOpts) => {
+                  const id = await target.getAttribute("id").catch(() => null);
+                  if (id === "top-css-tip-btn") {
+                    simulatedHoverTimeouts++;
+                    throw new Error("locator.hover: Timeout 200ms exceeded");
+                  }
+                  return origHover(hoverOpts);
+                };
+                return target;
+              };
+              return locator;
+            };
+          });
+          return context;
+        };
+        try {
+          const hoverTimedOut = await engine.verify({
+            url: `${server.url.href}tall-css`,
+            browser: browserName,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 12_000,
+          });
+          expect(simulatedHoverTimeouts).toBeGreaterThanOrEqual(1);
+          expect(hoverTimedOut.partial, JSON.stringify({ browserName, reasons: hoverTimedOut.partialReasons })).toBe(false);
+          expect(hoverTimedOut.violations, JSON.stringify({ browserName, violations: hoverTimedOut.violations })).toEqual([]);
+        } finally {
+          browser.newContext = origNewContext;
+        }
+
+        // 3. True-positive controls: genuine viewport clipping at scrollY=0 and inside a fixed bottom dock MUST still fail.
+        const topClip = await engine.verify({
+          url: `${server.url.href}real-top-clip`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10_000,
+        });
+        expect(topClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
+
+        const fixedClip = await engine.verify({
+          url: `${server.url.href}real-fixed-clip`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10_000,
+        });
+        expect(fixedClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
+      } finally {
+        await engine.close();
+      }
+    }
+  } finally {
+    await server.stop(true);
+  }
+}, 45_000);
+
 test("verify and compile --compare-css reject unknown browser names", () => {
   const cli = join(import.meta.dir, "../src/cli.ts");
   for (const args of [

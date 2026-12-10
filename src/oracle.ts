@@ -3363,6 +3363,56 @@ export class KikuOracleEngine {
             try {
               for (const tt of testableTooltips) {
                 if (remaining() <= 220 || !(await onWidgetDocument())) break;
+                // Scroll non-fixed triggers into view before focus/hover so tall pages left scrolled down
+                // by Phase 2b do not open tooltips off-screen if hover() hits its short timeout (or when
+                // JS tooltip handlers read getBoundingClientRect() during focus).
+                const scrolledBeforeFocus = await page
+                  .evaluate((sel) => {
+                    const el = window.__kikuProbe.queryComposed(sel);
+                    if (!(el instanceof HTMLElement)) return false;
+                    let fixed = false;
+                    let hasScrollableBeforeFixed = false;
+                    for (let cur: Element | null = el; cur; ) {
+                      const cs = getComputedStyle(cur);
+                      if (cs.position === "fixed") {
+                        fixed = true;
+                        break;
+                      }
+                      if (
+                        cur !== el &&
+                        ((/(auto|scroll)/.test(cs.overflowY) && cur.scrollHeight > cur.clientHeight + 1) ||
+                          (/(auto|scroll)/.test(cs.overflowX) && cur.scrollWidth > cur.clientWidth + 1))
+                      ) {
+                        hasScrollableBeforeFixed = true;
+                      }
+                      const parent: Element | null = cur.parentElement;
+                      if (parent) {
+                        cur = parent;
+                      } else {
+                        const root = cur.getRootNode();
+                        cur = root instanceof ShadowRoot ? root.host : null;
+                      }
+                    }
+                    if (fixed && !hasScrollableBeforeFixed) return false;
+                    const rect = el.getBoundingClientRect();
+                    const margin = Math.min(80, Math.floor(window.innerHeight * 0.25));
+                    const inView =
+                      rect.top >= margin &&
+                      rect.bottom <= window.innerHeight - margin &&
+                      rect.left >= 0 &&
+                      rect.right <= window.innerWidth;
+                    if (!inView) {
+                      el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+                      return true;
+                    }
+                    return false;
+                  }, tt.triggerSelector)
+                  .catch(() => false);
+                if (scrolledBeforeFocus) {
+                  await page
+                    .evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => r())))
+                    .catch(() => {});
+                }
                 await page
                   .evaluate((sel) => {
                     const el = window.__kikuProbe.queryComposed(sel);
