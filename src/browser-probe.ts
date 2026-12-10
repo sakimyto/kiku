@@ -4954,12 +4954,42 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return [borderW, borderH];
   }
 
-  function isPolygonEmpty(pts, evenodd) {
+  function simplifyPolygonPoints(rawPts) {
+    const dedup = [];
+    for (const pt of rawPts) {
+      const prev = dedup[dedup.length - 1];
+      if (!prev || Math.abs(pt[0] - prev[0]) > 1e-6 || Math.abs(pt[1] - prev[1]) > 1e-6) {
+        dedup.push(pt);
+      }
+    }
+    if (dedup.length > 1) {
+      const first = dedup[0];
+      const last = dedup[dedup.length - 1];
+      if (Math.abs(first[0] - last[0]) <= 1e-6 && Math.abs(first[1] - last[1]) <= 1e-6) dedup.pop();
+    }
+    if (dedup.length < 3) return dedup;
+    const pts = [];
+    const n = dedup.length;
+    for (let i = 0; i < n; i++) {
+      const prev = dedup[(i + n - 1) % n];
+      const cur = dedup[i];
+      const next = dedup[(i + 1) % n];
+      const cross = (cur[0] - prev[0]) * (next[1] - cur[1]) - (cur[1] - prev[1]) * (next[0] - cur[0]);
+      const dot = (cur[0] - prev[0]) * (next[0] - cur[0]) + (cur[1] - prev[1]) * (next[1] - cur[1]);
+      // Drop strictly collinear pass-through vertices (keep 180-degree reversals where dot < 0).
+      if (Math.abs(cross) <= 1e-6 && dot > 0) continue;
+      pts.push(cur);
+    }
+    return pts;
+  }
+
+  function isPolygonEmpty(rawPts, evenodd) {
+    const pts = simplifyPolygonPoints(rawPts);
     if (pts.length < 3) return true;
     const ys = new Set();
     for (const [, y] of pts) ys.add(y);
     const n = pts.length;
-    if (n <= 32) {
+    if (n <= 128) {
       for (let i = 0; i < n; i++) {
         const [x1, y1] = pts[i];
         const [x2, y2] = pts[(i + 1) % n];
@@ -4977,12 +5007,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     const sortedY = Array.from(ys).sort((a, b) => a - b);
     if (sortedY.length < 2) return true;
-    let totalArea = 0;
-    for (let s = 0; s + 1 < sortedY.length; s++) {
-      const yA = sortedY[s];
-      const yB = sortedY[s + 1];
-      if (yB - yA < 1e-6) continue;
-      const y = (yA + yB) * 0.5;
+    const scanWidthAt = (y) => {
       const crossings = [];
       for (let i = 0; i < n; i++) {
         const [x1, y1] = pts[i];
@@ -5000,7 +5025,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const inside = evenodd ? (acc & 1) === 1 : acc !== 0;
         if (inside) covered += crossings[k + 1][0] - crossings[k][0];
       }
-      totalArea += covered * (yB - yA);
+      return covered;
+    };
+    let totalArea = 0;
+    for (let s = 0; s + 1 < sortedY.length; s++) {
+      const yA = sortedY[s];
+      const yB = sortedY[s + 1];
+      const dy = yB - yA;
+      if (dy < 1e-6) continue;
+      // Sample 3 interior levels per strip so an unsplit crossing at 0.5 cannot zero out a finite-area strip.
+      const avgCovered = (scanWidthAt(yA + 0.25 * dy) + scanWidthAt(yA + 0.5 * dy) + scanWidthAt(yA + 0.75 * dy)) / 3;
+      totalArea += avgCovered * dy;
       if (totalArea >= 0.01) return false;
     }
     return totalArea < 0.01;
@@ -5077,20 +5112,32 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
+  function resolveBorderBoxDims(el, cs) {
+    // Use computed layout px dimensions to preserve sub-pixel precision without integer offsetWidth rounding.
+    const rawW = cs.width && cs.width.endsWith("px") ? parseFloat(cs.width) : NaN;
+    const rawH = cs.height && cs.height.endsWith("px") ? parseFloat(cs.height) : NaN;
+    if (Number.isFinite(rawW) && Number.isFinite(rawH)) {
+      if (cs.boxSizing === "border-box") return [rawW, rawH];
+      const w = rawW + (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) +
+        (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+      const h = rawH + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) +
+        (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+      return [w, h];
+    }
+    if (cs.display === "inline") {
+      const rect = el.getBoundingClientRect();
+      return [rect.width, rect.height];
+    }
+    if (el instanceof HTMLElement) return [el.offsetWidth, el.offsetHeight];
+    const rect = el.getBoundingClientRect();
+    return [rect.width, rect.height];
+  }
+
   function isElementClipPathEmpty(el, cs) {
     if (cs.display === "contents") return false;
     if ((!cs.clipPath || cs.clipPath === "none") && (!cs.clip || cs.clip === "auto")) return false;
     // clip-path evaluates in untransformed local layout coordinates (CSS Masking §7.1).
-    let baseW;
-    let baseH;
-    if (el instanceof HTMLElement) {
-      baseW = el.offsetWidth;
-      baseH = el.offsetHeight;
-    } else {
-      const rect = el.getBoundingClientRect();
-      baseW = rect.width;
-      baseH = rect.height;
-    }
+    const [baseW, baseH] = resolveBorderBoxDims(el, cs);
     return isClipPathEmpty(cs, baseW, baseH);
   }
 

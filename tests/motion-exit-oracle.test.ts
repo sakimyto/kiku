@@ -306,12 +306,19 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(findings[0]?.measured.durationMs).toBe(180);
       }
 
+      const bowtie33 = "polygon(" + [
+        "0% 0%", "100% 100%",
+        ...Array.from({ length: 29 }, (_, i) => `${Math.round(((29 - i) / 30) * 100)}% 100%`),
+        "0% 100%", "100% 0%",
+      ].join(",") + ")";
       for (const fixedMarkup of [
         '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></div>',
         '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:0;height:0"><div style="width:20px;height:20px;background:#dc2626"></div></div></div>',
         '<div class="wrap" style="width:0;height:0;overflow:hidden"><span style="content-visibility:auto"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></span></div>',
         '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626;transform:scale(0.5);clip-path:inset(6px)"></div></div>',
         '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626;clip-path:polygon(0% 0%,100% 100%,0% 100%,100% 0%)"></div></div>',
+        `<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626;clip-path:${bowtie33}"></div></div>`,
+        '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20.4px;height:20.4px;background:#dc2626;transform:scale(20);transform-origin:0 0;clip-path:inset(10.1px)"></div></div>',
       ]) {
         const fixedEscape = await verify(dialog(
           "panel.querySelector('.wrap').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
@@ -346,6 +353,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><span style="filter:brightness(.9)"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></span></div>',
         '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626;transform:scale(2);clip-path:inset(10px)"></div></div>',
         '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;padding:10px;background:#dc2626;clip-path:inset(10px) content-box"></div></div>',
+        '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:19.6px;height:19.6px;background:#dc2626;transform:scale(20);transform-origin:0 0;clip-path:inset(9.9px)"></div></div>',
       ]) {
         const emptyClipPath = await verify(dialog(
           "panel.querySelector('.empty-clip').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
@@ -401,9 +409,16 @@ for (const browser of ["chromium", "webkit"] as const) {
       ));
       expect(inlineCvEscapePage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
 
+      const bowtie33Page = "polygon(" + [
+        "0% 0%", "100% 100%",
+        ...Array.from({ length: 29 }, (_, i) => `${Math.round(((29 - i) / 30) * 100)}% 100%`),
+        "0% 100%", "100% 0%",
+      ].join(",") + ")";
       for (const visibleClipCss of [
         "#clip-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; transform: scale(0.5); clip-path: inset(6px); }",
         "#clip-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; clip-path: polygon(0% 0%, 100% 100%, 0% 100%, 100% 0%); }",
+        `#clip-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; clip-path: ${bowtie33Page}; }`,
+        "#clip-dot { position: fixed; top: 16px; left: 16px; width: 20.4px; height: 20.4px; background: #dc2626; transform: scale(20); transform-origin: 0 0; clip-path: inset(10.1px); }",
       ]) {
         const res = await verify(html(
           '<div id="fixed-wrap"><div id="clip-dot"></div></div>',
@@ -417,6 +432,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         ['<div id="fixed-wrap"><div id="fixed-shell"><div id="clipped-dot"></div></div></div>', "#fixed-shell { position: fixed; top: 16px; left: 16px; width: 0; height: 0; } #clipped-dot { width: 20px; height: 20px; background: #dc2626; clip-path: inset(50%); }"],
         ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; transform: scale(2); clip-path: inset(10px); }"],
         ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; padding: 10px; background: #dc2626; clip-path: inset(10px) content-box; }"],
+        ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 19.6px; height: 19.6px; background: #dc2626; transform: scale(20); transform-origin: 0 0; clip-path: inset(9.9px); }"],
       ] as const) {
         const res = await verify(html(
           hiddenBody,
