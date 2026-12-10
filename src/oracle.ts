@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, statSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
-import type { Browser, JSHandle, Page } from "playwright-core";
+import type { Browser, BrowserContext, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
@@ -751,10 +751,30 @@ export interface CachedViolationContext {
   readonly acceptBaseline?: boolean;
 }
 
+interface BorderlineShadowSpec {
+  id: number;
+  dpr: number;
+  width: number;
+  height: number;
+  boxShadow: string;
+  borderRadius: string;
+  borderTopWidth: string;
+  borderRightWidth: string;
+  borderBottomWidth: string;
+  borderLeftWidth: string;
+  opacity: number;
+  scaleX: number;
+  scaleY: number;
+  alignRight: boolean;
+  alignBottom: boolean;
+}
+
 export class KikuOracleEngine {
   private browser: Browser | null = null;
   private browserLaunch: { engine: BrowserEngine; promise: Promise<Browser> } | null = null;
   private closeGeneration = 0;
+  private shadowProbeContexts = new Map<number, { context: BrowserContext; page: Page; blank: Buffer }>();
+  private shadowProbeCache = new Map<string, boolean>();
   private lastViolationsById = new Map<string, OracleViolation>();
   private lastViolationContextById = new Map<string, CachedViolationContext>();
   private lastViolationIdsByUrl = new Map<string, string[]>();
@@ -796,6 +816,7 @@ export class KikuOracleEngine {
       if (this.browser) {
         const prev = this.browser;
         this.browser = null;
+        await this.closeShadowProbes();
         await prev.close();
       }
 
@@ -840,6 +861,112 @@ export class KikuOracleEngine {
     }
   }
 
+  private async closeShadowProbes(): Promise<void> {
+    const entries = Array.from(this.shadowProbeContexts.values());
+    this.shadowProbeContexts.clear();
+    this.shadowProbeCache.clear();
+    for (const entry of entries) {
+      await entry.context.close().catch(() => {});
+    }
+  }
+
+  private async getShadowProbe(browser: Browser, dpr: number): Promise<{ context: BrowserContext; page: Page; blank: Buffer }> {
+    const key = Math.round(dpr * 100) / 100 || 1;
+    const existing = this.shadowProbeContexts.get(key);
+    if (existing && !existing.page.isClosed()) return existing;
+    if (existing) this.shadowProbeContexts.delete(key);
+    const gen = this.closeGeneration;
+    const context = await browser.newContext({
+      viewport: { width: 160, height: 160 },
+      deviceScaleFactor: key,
+    });
+    const page = await context.newPage();
+    await page.setContent(
+      '<!doctype html><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style>' +
+      '<div id="b" style="position:fixed;top:40px;left:40px;box-sizing:border-box;border-style:solid;border-color:transparent"></div>',
+    );
+    const blank = await page.screenshot({ omitBackground: true });
+    if (this.closeGeneration !== gen) {
+      await context.close().catch(() => {});
+      throw new Error("Oracle engine closed while creating shadow probe");
+    }
+    const entry = { context, page, blank };
+    this.shadowProbeContexts.set(key, entry);
+    return entry;
+  }
+
+  private async measureIsolatedShadowPainted(
+    browser: Browser,
+    spec: BorderlineShadowSpec,
+    maxDeadline?: number,
+  ): Promise<boolean> {
+    const cacheKey = JSON.stringify([
+      browser.browserType().name(),
+      spec.dpr,
+      spec.width,
+      spec.height,
+      spec.boxShadow,
+      spec.borderRadius,
+      spec.borderTopWidth,
+      spec.borderRightWidth,
+      spec.borderBottomWidth,
+      spec.borderLeftWidth,
+      spec.opacity,
+      spec.scaleX,
+      spec.scaleY,
+      spec.alignRight,
+      spec.alignBottom,
+    ]);
+    const cached = this.shadowProbeCache.get(cacheKey);
+    if (typeof cached === "boolean") return cached;
+    const timeLeft = () => (maxDeadline !== undefined ? Math.floor(maxDeadline - performance.now()) : 2000);
+    if (timeLeft() <= 15) return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const work = (async () => {
+        const probe = await this.getShadowProbe(browser, spec.dpr);
+        const leftMs = timeLeft();
+        if (leftMs <= 10) return false;
+        await probe.page.evaluate((s) => {
+          const el = document.getElementById("b");
+          if (!el) return;
+          el.style.left = s.alignRight ? "auto" : "40px";
+          el.style.right = s.alignRight ? "40px" : "auto";
+          el.style.top = s.alignBottom ? "auto" : "40px";
+          el.style.bottom = s.alignBottom ? "40px" : "auto";
+          el.style.width = `${s.width}px`;
+          el.style.height = `${s.height}px`;
+          el.style.borderTopWidth = s.borderTopWidth;
+          el.style.borderRightWidth = s.borderRightWidth;
+          el.style.borderBottomWidth = s.borderBottomWidth;
+          el.style.borderLeftWidth = s.borderLeftWidth;
+          el.style.borderRadius = s.borderRadius;
+          el.style.boxShadow = s.boxShadow;
+          el.style.opacity = String(s.opacity);
+          el.style.transformOrigin = `${s.alignRight ? "100%" : "0"} ${s.alignBottom ? "100%" : "0"}`;
+          el.style.transform = s.scaleX !== 1 || s.scaleY !== 1 ? `scale(${s.scaleX}, ${s.scaleY})` : "none";
+        }, spec);
+        const shotTimeout = Math.max(10, timeLeft());
+        const shot = await probe.page.screenshot({ omitBackground: true, timeout: shotTimeout });
+        return Buffer.compare(probe.blank, shot) !== 0;
+      })().catch(() => false);
+      const timeoutPromise = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), Math.max(15, timeLeft()));
+      });
+      const painted = await Promise.race([work, timeoutPromise]);
+      if (this.shadowProbeCache.size >= 128) {
+        const firstKey = this.shadowProbeCache.keys().next().value;
+        if (firstKey !== undefined) this.shadowProbeCache.delete(firstKey);
+      }
+      if (timeLeft() > 0) this.shadowProbeCache.set(cacheKey, painted);
+      return painted;
+    } catch {
+      return false;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   async close(): Promise<void> {
     this.closeGeneration++;
     while (this.browserLaunch) {
@@ -850,6 +977,7 @@ export class KikuOracleEngine {
         // ignore failed launch during close
       }
     }
+    await this.closeShadowProbes();
     if (this.browser) {
       const target = this.browser;
       this.browser = null;
@@ -1861,28 +1989,20 @@ export class KikuOracleEngine {
       await page.emulateMedia({ reducedMotion: "reduce" });
 
       const verifyBorderlineShadows = async (
-        candidates: Array<{ id: number; clip: { x: number; y: number; width: number; height: number } }>,
+        candidates: BorderlineShadowSpec[],
         maxDeadline?: number,
       ) => {
+        const results: Array<{ id: number; p: boolean }> = [];
         for (const cand of candidates) {
           if (remaining() <= 120) break;
-          if (maxDeadline !== undefined && performance.now() >= maxDeadline) break;
-          let painted = false;
-          try {
-            await page.evaluate(id => window.__kikuProbe?.toggleBorderlineShadow(id, "show"), cand.id);
-            const shotA = await page.screenshot({ clip: cand.clip });
-            await page.evaluate(id => window.__kikuProbe?.toggleBorderlineShadow(id, "hide"), cand.id);
-            const shotB = await page.screenshot({ clip: cand.clip });
-            painted = Buffer.compare(shotA, shotB) !== 0;
-          } catch {
-            painted = false;
-          } finally {
-            await page.evaluate(id => window.__kikuProbe?.toggleBorderlineShadow(id, "restore"), cand.id).catch(() => {});
-            await page.evaluate(
-              ({ id, p }) => window.__kikuProbe?.resolveBorderlineShadow(id, p),
-              { id: cand.id, p: painted },
-            ).catch(() => {});
-          }
+          if (maxDeadline !== undefined && performance.now() >= maxDeadline - 15) break;
+          const painted = await this.measureIsolatedShadowPainted(browser, cand, maxDeadline);
+          results.push({ id: cand.id, p: painted });
+        }
+        if (results.length > 0) {
+          await page.evaluate((items) => {
+            for (const { id, p } of items) window.__kikuProbe?.resolveBorderlineShadow(id, p);
+          }, results).catch(() => {});
         }
       };
 
@@ -4713,8 +4833,7 @@ declare global {
       probeBorderlineShadows: (
         scopeKind: "page" | "escape",
         budgetMs?: number
-      ) => Promise<Array<{ id: number; clip: { x: number; y: number; width: number; height: number } }>>;
-      toggleBorderlineShadow: (id: number, mode: "show" | "hide" | "restore") => void;
+      ) => Promise<BorderlineShadowSpec[]>;
       resolveBorderlineShadow: (id: number, painted: boolean) => void;
       inspectOpenPanel: (
         triggerSelector: string,

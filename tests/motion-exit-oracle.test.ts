@@ -352,13 +352,19 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(fixedEscape[0]?.measured.durationMs).toBe(180);
       }
 
-      const paddedEmptyPseudo = await verify(dialog(
-        "panel.querySelector('.padded-empty').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' }).finished.then(() => close());",
-        '<span class="padded-empty"></span>',
-        '#panel .padded-empty::before { content: "" ""; padding-inline: 8px; background: #dc2626; }',
-      ));
-      expect(paddedEmptyPseudo.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
-      expect(paddedEmptyPseudo[0]?.measured.durationMs).toBe(180);
+      for (const pseudoCss of [
+        'content: "" ""; padding-inline: 8px; background: #dc2626;',
+        'content: "" ""; padding-inline: 8px; background: #dc2626; font-size: 16px; line-height: 0;',
+        'content: "" ""; padding-inline: 8px; padding-block: 4px; background: #dc2626; font-size: 0; line-height: 0;',
+      ]) {
+        const paddedEmptyPseudo = await verify(dialog(
+          "panel.querySelector('.padded-empty').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' }).finished.then(() => close());",
+          '<span class="padded-empty"></span>',
+          `#panel .padded-empty::before { ${pseudoCss} }`,
+        ));
+        expect(paddedEmptyPseudo.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(paddedEmptyPseudo[0]?.measured.durationMs).toBe(180);
+      }
 
       if (browser === "webkit") {
         const wsUnderline = await verify(dialog(
@@ -439,6 +445,8 @@ for (const browser of ["chromium", "webkit"] as const) {
         "content: ''; display: block; width: 32px; height: 32px; box-shadow: 30px 0 2px -20px red;",
         "content: ''; display: block; width: 32px; height: 32px; box-shadow: 0 0 2px -10px red;",
         'content: "" "";',
+        'content: "" ""; padding-inline: 8px; background: #dc2626; font-size: 0; line-height: 0;',
+        'content: "" ""; padding-inline: 8px; background: #dc2626; font-size: 0; line-height: 20px;',
         ...(browser === "webkit"
           ? ["content: ''; display: block; width: 32px; height: 32px; box-shadow: 0 0 2px -2px red;"]
           : [
@@ -453,6 +461,18 @@ for (const browser of ["chromium", "webkit"] as const) {
         ));
         expect(emptyPseudoShadow.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
+
+      // A rAF-moving sibling inside the same region must not fool isolated borderline-shadow verification.
+      const blankBorderlineShadow = browser === "webkit" ? "0 0 2px -2px red" : "0 0 1px -1px red";
+      const rafSiblingEscape = await verify(dialog(
+        "panel.querySelector('.shadow-only').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
+        `<div style="position:relative;width:64px;height:64px"><div class="shadow-only" style="position:absolute;inset:16px;width:32px;height:32px;box-shadow:${blankBorderlineShadow}"></div><div id="raf-sib" style="position:absolute;top:0;left:0;width:8px;height:8px;background:#1d4ed8"></div></div>`,
+        "",
+      ).replace(
+        "</script>",
+        "let rafTick = 0; (function step(){ const s = document.getElementById('raf-sib'); if (s) s.style.left = ((rafTick++ % 40)) + 'px'; requestAnimationFrame(step); })();</script>",
+      ));
+      expect(rafSiblingEscape.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
 
       for (const extraMarkup of [
         '<span class="hidden-child" style="visibility:hidden"></span>',
@@ -565,6 +585,8 @@ for (const browser of ["chromium", "webkit"] as const) {
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div></div>', ""],
         ['<div id="fixed-wrap"><div id="pseudo-collapsed"></div></div>', "#pseudo-collapsed { position: fixed; top: 16px; left: 16px; } #pseudo-collapsed::before { content: ''; display: block; width: 32px; height: 32px; box-shadow: 30px 0 2px -20px red; }"],
         ['<div id="fixed-wrap"><div id="pseudo-empty2"></div></div>', '#pseudo-empty2 { position: fixed; top: 16px; left: 16px; } #pseudo-empty2::before { content: "" ""; background: #dc2626; }'],
+        ['<div id="fixed-wrap"><span id="pseudo-fs0"></span></div>', '#pseudo-fs0 { position: fixed; top: 16px; left: 16px; } #pseudo-fs0::before { content: "" ""; padding-inline: 8px; background: #dc2626; font-size: 0; line-height: 0; }'],
+        ['<div id="fixed-wrap"><span id="pseudo-fs0-lh20"></span></div>', '#pseudo-fs0-lh20 { position: fixed; top: 16px; left: 16px; } #pseudo-fs0-lh20::before { content: "" ""; padding-inline: 8px; background: #dc2626; font-size: 0; line-height: 20px; }'],
         ...(browser === "webkit"
           ? [['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 2px -2px red"></div></div>', ""] as const]
           : [
@@ -588,6 +610,14 @@ for (const browser of ["chromium", "webkit"] as const) {
         ));
         expect(wsPage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       }
+
+      const rafBlankShadow = browser === "webkit" ? "0 0 2px -2px red" : "0 0 1px -1px red";
+      const rafSiblingPage = await verify(html(
+        `<div id="raf-shadow" style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:${rafBlankShadow}"></div><div id="raf-mover" style="position:fixed;top:16px;left:16px;width:8px;height:8px;background:#1d4ed8"></div>`,
+        "@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #raf-shadow { animation: fade-loop 500ms linear infinite; }",
+        "let tick = 0; (function move(){ document.getElementById('raf-mover').style.left = (16 + (tick++ % 24)) + 'px'; requestAnimationFrame(move); })();",
+      ));
+      expect(rafSiblingPage).toEqual([]);
 
       const cvAutoTrappedPage = await verify(html(
         '<div id="cv-wrap"><div id="cv-fixed"></div></div>',
@@ -624,7 +654,30 @@ for (const browser of ["chromium", "webkit"] as const) {
     test("enforces the 350ms wall-clock budget from Escape press even after initial frame waits", async () => {
       const findings = await verify(dialog("panel.animate([{opacity:1},{opacity:.5}], 385).finished.then(() => close());"));
       expect(findings.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
-    });
+
+      // Even on a heavy 3840x2160 viewport with a borderline shadow on Escape, isolated verification stays strictly within 350ms.
+      const freshEngine = new KikuOracleEngine({ browser });
+      const shadow = browser === "webkit" ? "0 0 2px -2px red" : "0 0 1px -1px red";
+      const heavyDoc = dialog(
+        "panel.querySelector('.heavy-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 370);",
+        `<div class="heavy-sh" style="width:32px;height:32px;box-shadow:${shadow}"></div>`,
+        "body { background-image: repeating-linear-gradient(45deg, #f4f4f5 0 2px, #e4e4e7 2px 4px); }",
+      );
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(heavyDoc, {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }) });
+      try {
+        const report = await freshEngine.verify({ url: server.url.href, viewports: ["3840x2160"], timeoutBudgetMs: 12_000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        const codes = report.violations
+          .filter(v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED")
+          .map(v => v.code);
+        expect(codes).toEqual(["ESCAPE_NOT_CLOSED"]);
+      } finally {
+        await server.stop(true);
+        await freshEngine.close();
+      }
+    }, 20_000);
 
     test("still reports a panel that remains open beyond the finite-exit wait cap", async () => {
       const findings = await verify(dialog("panel.animate([{opacity:1},{opacity:.5}], 2000).finished.then(() => close());"));

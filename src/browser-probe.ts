@@ -5267,11 +5267,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         (parseFloat(pcs.borderLeftWidth) || 0) + (parseFloat(pcs.borderRightWidth) || 0);
       const padBorderH = (parseFloat(pcs.paddingTop) || 0) + (parseFloat(pcs.paddingBottom) || 0) +
         (parseFloat(pcs.borderTopWidth) || 0) + (parseFloat(pcs.borderBottomWidth) || 0);
-      const lineExtent = Math.max(parseFloat(pcs.fontSize) || 0, parseFloat(pcs.lineHeight) || 0, 16);
+      // CSS 2.1 §10.6.1: inline content box cross-axis height comes from font-size (not line-height).
+      const fontExtent = parseFloat(pcs.fontSize) || 0;
       if (vertical) {
-        return padBorderH > 0 ? [lineExtent + padBorderW, padBorderH] : [0, 0];
+        const cross = fontExtent + padBorderW;
+        return padBorderH > 0 && cross > 0 ? [cross, padBorderH] : [0, 0];
       }
-      return padBorderW > 0 ? [padBorderW, lineExtent + padBorderH] : [0, 0];
+      const cross = fontExtent + padBorderH;
+      return padBorderW > 0 && cross > 0 ? [padBorderW, cross] : [0, 0];
     }
     if (pcs.boxSizing === "border-box" && rawW > 0 && rawH > 0) return [rawW, rawH];
     const w = rawW + (parseFloat(pcs.paddingLeft) || 0) + (parseFloat(pcs.paddingRight) || 0) +
@@ -5378,47 +5381,84 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   let borderlineNextId = 1;
   let collectBorderlineShadows = false;
 
-  function computeBorderlineClip(el, pseudo, cs, padPx) {
-    const hr = el.getBoundingClientRect();
-    let left = hr.left;
-    let top = hr.top;
-    let right = hr.right;
-    let bottom = hr.bottom;
-    if (pseudo) {
-      const [pw, ph] = pseudoBoxDims(cs);
-      if (cs.position === "fixed") {
-        const l = parseFloat(cs.left);
-        const t = parseFloat(cs.top);
-        left = Number.isFinite(l) ? l : hr.left;
-        top = Number.isFinite(t) ? t : hr.top;
-        right = left + Math.max(pw, hr.width);
-        bottom = top + Math.max(ph, hr.height);
-      } else {
-        right = Math.max(hr.right, hr.left + pw);
-        bottom = Math.max(hr.bottom, hr.top + ph);
+  function hasRunningOpacityAnimation(el, pseudo) {
+    let cur = el;
+    let first = true;
+    while (cur && cur instanceof Element) {
+      try {
+        for (const anim of cur.getAnimations()) {
+          if (anim.playState !== "running" || anim.playbackRate === 0) continue;
+          const eff = anim.effect;
+          if (first && pseudo && eff?.pseudoElement !== pseudo) continue;
+          if (!first && eff?.pseudoElement) continue;
+          if (anim instanceof CSSTransition && anim.transitionProperty === "opacity") return true;
+          if (eff && typeof eff.getKeyframes === "function") {
+            const frames = eff.getKeyframes();
+            if (frames.some((f) => f && f.opacity !== undefined && f.opacity !== null)) return true;
+          }
+        }
+      } catch {
+        // Ignore getAnimations errors.
       }
+      first = false;
+      cur = composedParentOf(cur);
     }
-    const pad = Math.min(64, Math.ceil(padPx + 8));
-    const x0 = Math.max(0, Math.floor(left - pad));
-    const y0 = Math.max(0, Math.floor(top - pad));
-    const x1 = Math.min(window.innerWidth, Math.ceil(right + pad));
-    const y1 = Math.min(window.innerHeight, Math.ceil(bottom + pad));
-    const width = x1 - x0;
-    const height = y1 - y0;
-    if (!(width >= 1 && height >= 1)) return null;
-    return { x: x0, y: y0, width, height };
+    return false;
   }
 
-  function registerBorderlineShadow(el, pseudo, cs, padPx) {
+  function buildBorderlineSpec(id, el, pseudo, cs, alignRight = false, alignBottom = false) {
+    const [borderW, borderH] = pseudo ? pseudoBoxDims(cs) : resolveBorderBoxDims(el, cs);
+    if (!(borderW > 0 && borderH > 0)) return null;
+    let effOpacity = parseFloat(cs.opacity);
+    if (!Number.isFinite(effOpacity)) effOpacity = 1;
+    let anc = composedParentOf(el);
+    while (anc && anc instanceof Element) {
+      const acs = getComputedStyle(anc);
+      if (acs.display !== "contents") {
+        const ao = parseFloat(acs.opacity);
+        if (Number.isFinite(ao)) effOpacity *= ao;
+      }
+      anc = composedParentOf(anc);
+    }
+    const animOpacity = hasRunningOpacityAnimation(el, pseudo);
+    const opacity = animOpacity ? Math.min(0.95, Math.max(0.5, effOpacity)) : Math.max(0.01, Math.min(1, effOpacity));
+    let scaleX = 1;
+    let scaleY = 1;
+    if (!pseudo) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && borderW > 0 && borderH > 0) {
+        const sx = rect.width / borderW;
+        const sy = rect.height / borderH;
+        if (Number.isFinite(sx) && sx > 0.05 && sx < 32 && Math.abs(sx - 1) > 0.02) scaleX = Math.round(sx * 100) / 100;
+        if (Number.isFinite(sy) && sy > 0.05 && sy < 32 && Math.abs(sy - 1) > 0.02) scaleY = Math.round(sy * 100) / 100;
+      }
+    }
+    return {
+      id,
+      dpr: Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1,
+      width: Math.round(borderW * 100) / 100,
+      height: Math.round(borderH * 100) / 100,
+      boxShadow: cs.boxShadow || "none",
+      borderRadius: cs.borderRadius || "0px",
+      borderTopWidth: cs.borderTopWidth || "0px",
+      borderRightWidth: cs.borderRightWidth || "0px",
+      borderBottomWidth: cs.borderBottomWidth || "0px",
+      borderLeftWidth: cs.borderLeftWidth || "0px",
+      opacity: Math.round(opacity * 1000) / 1000,
+      scaleX,
+      scaleY,
+      alignRight,
+      alignBottom,
+    };
+  }
+
+  function registerBorderlineShadow(el, pseudo, cs, alignRight = false, alignBottom = false) {
     if (!collectBorderlineShadows || !el || borderlineCandidates.size >= 8) return;
     const key = (pseudo || "") + "|" + (cs.boxShadow || "");
     for (const item of borderlineCandidates.values()) {
-      if (item.el === el && item.key === key) {
-        item.padPx = Math.max(item.padPx, padPx);
-        return;
-      }
+      if (item.el === el && item.key === key) return;
     }
-    borderlineCandidates.set(borderlineNextId++, { el, pseudo: pseudo || null, key, padPx, clip: null, anims: [] });
+    borderlineCandidates.set(borderlineNextId++, { el, pseudo: pseudo || null, key, alignRight, alignBottom });
   }
 
   function hasVisibleShadow(val, fallbackColor, isTextShadow = false, cs = null, borderW = NaN, borderH = NaN, hostEl = null, pseudo = null) {
@@ -5430,7 +5470,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       padH = Math.max(0, borderH - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0));
     }
     let hasBorderline = false;
-    let maxBorderlinePad = 0;
+    let alignRight = false;
+    let alignBottom = false;
     for (const layer of splitTopLevelCommas(val)) {
       const toks = splitTopLevelTokens(layer);
       const nums = [];
@@ -5460,16 +5501,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (spread >= 0 || Math.abs(ox) > -spread || Math.abs(oy) > -spread) return true;
       // Strictly beyond 5 sigma (2.5*blur) is 0px on all rasterizers and DPRs.
       if (Math.abs(ox) + 2.5 * blur <= -spread && Math.abs(oy) + 2.5 * blur <= -spread) continue;
-      // Narrow engine/DPR-dependent blur tail band: verify with real clipped pixels in oracle.ts.
+      // Narrow engine/DPR-dependent blur tail band: verify in an isolated 160x160 probe page in oracle.ts.
       hasBorderline = true;
-      maxBorderlinePad = Math.max(maxBorderlinePad, Math.abs(ox) + 2.5 * blur, Math.abs(oy) + 2.5 * blur);
+      if (ox > 0) alignRight = true;
+      if (oy > 0) alignBottom = true;
     }
     if (!hasBorderline) return false;
     if (hostEl && cs) {
       const cacheKey = (pseudo || "") + "|" + (cs.boxShadow || "");
       const cached = borderlinePaintCache.get(hostEl)?.get(cacheKey);
       if (typeof cached === "boolean") return cached;
-      registerBorderlineShadow(hostEl, pseudo, cs, maxBorderlinePad);
+      registerBorderlineShadow(hostEl, pseudo, cs, alignRight, alignBottom);
     }
     return false;
   }
@@ -6460,65 +6502,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         borderlineCandidates.delete(id);
         continue;
       }
-      const clip = computeBorderlineClip(item.el, item.pseudo, getComputedStyle(item.el, item.pseudo), item.padPx);
-      if (!clip) {
+      const spec = buildBorderlineSpec(id, item.el, item.pseudo, getComputedStyle(item.el, item.pseudo), item.alignRight, item.alignBottom);
+      if (!spec) {
         borderlineCandidates.delete(id);
         continue;
       }
-      item.clip = clip;
-      out.push({ id, clip });
+      out.push(spec);
     }
     return out;
-  }
-
-  function toggleBorderlineShadow(id, mode) {
-    const item = borderlineCandidates.get(id);
-    if (!item || !item.el?.isConnected) return;
-    if (mode === "show") {
-      try {
-        const cs = getComputedStyle(item.el, item.pseudo);
-        if ((parseFloat(cs.opacity) || 0) < 0.5) {
-          item.anims.push(item.el.animate([{ opacity: 1 }, { opacity: 1 }], {
-            duration: 1,
-            fill: "forwards",
-            pseudoElement: item.pseudo || undefined,
-          }));
-        }
-        let anc = composedParentOf(item.el);
-        while (anc && anc instanceof Element) {
-          const acs = getComputedStyle(anc);
-          if (acs.display !== "contents" && (parseFloat(acs.opacity) || 0) < 0.5) {
-            item.anims.push(anc.animate([{ opacity: 1 }, { opacity: 1 }], { duration: 1, fill: "forwards" }));
-          }
-          anc = composedParentOf(anc);
-        }
-      } catch {
-        // Ignore WAAPI override failures on non-animatable targets.
-      }
-    } else if (mode === "hide") {
-      try {
-        item.anims.push(item.el.animate([{ boxShadow: "none" }, { boxShadow: "none" }], {
-          duration: 1,
-          fill: "forwards",
-          pseudoElement: item.pseudo || undefined,
-        }));
-      } catch {
-        // Ignore WAAPI override failures on non-animatable targets.
-      }
-    } else if (mode === "restore") {
-      for (const a of item.anims) {
-        try { a.cancel(); } catch { /* ignore */ }
-      }
-      item.anims = [];
-    }
   }
 
   function resolveBorderlineShadow(id, painted) {
     const item = borderlineCandidates.get(id);
     if (!item) return;
-    for (const a of item.anims) {
-      try { a.cancel(); } catch { /* ignore */ }
-    }
     let map = borderlinePaintCache.get(item.el);
     if (!map) {
       map = new Map();
@@ -7764,7 +7760,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     isDeepActive,
     inspectReducedMotionPage,
     probeBorderlineShadows,
-    toggleBorderlineShadow,
     resolveBorderlineShadow,
     inspectOpenPanel,
     scanPanelContrast,
