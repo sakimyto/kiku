@@ -271,7 +271,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       const findings = await verify(dialog(
         "panel.addEventListener('transitionend', () => close(), { once: true }); panel.classList.add('pseudo-slide');",
         '<span class="pseudo-dot"></span>',
-        "@property --pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel { --pseudo-x: 0px; transition: --pseudo-x 180ms linear; } #panel.pseudo-slide { --pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; display: inline-block; width: 8px; height: 8px; transform: translateX(var(--pseudo-x)); }",
+        "@property --pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel { --pseudo-x: 0px; transition: --pseudo-x 180ms linear; } #panel.pseudo-slide { --pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; display: inline-block; width: 8px; height: 8px; background: #dc2626; transform: translateX(var(--pseudo-x)); }",
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(180);
@@ -358,7 +358,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         const hiddenPseudo = await verify(dialog(
           "panel.querySelector('.pseudo-dot').classList.add('pseudo-slide'); setTimeout(() => close(), 215);",
           '<span class="pseudo-dot"></span>',
-          `@property --hidden-pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel .pseudo-dot { --hidden-pseudo-x: 0px; transition: --hidden-pseudo-x 300ms linear; } #panel .pseudo-dot.pseudo-slide { --hidden-pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; ${pseudoHide} display: inline-block; width: 8px; height: 8px; transform: translateX(var(--hidden-pseudo-x)); }`,
+          `@property --hidden-pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel .pseudo-dot { --hidden-pseudo-x: 0px; transition: --hidden-pseudo-x 300ms linear; } #panel .pseudo-dot.pseudo-slide { --hidden-pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; ${pseudoHide} display: inline-block; width: 8px; height: 8px; background: #dc2626; transform: translateX(var(--hidden-pseudo-x)); }`,
         ));
         expect(hiddenPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
@@ -390,6 +390,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         '<div style="transform:scale(3);transform-origin:0 0"><span class="empty-clip" style="clip-path:inset(30px)">Hi</span></div>',
         '<div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 0 4px transparent"></div>',
         '<div class="empty-clip" style="width:32px;height:32px;box-shadow:30px 0 2px -20px red"></div>',
+        '<div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 2px -10px red"></div>',
         '<div class="empty-clip" style="width:32px;height:32px;border:16px solid transparent;box-sizing:border-box;box-shadow:inset 0 0 4px 4px red"></div>',
         '<div class="empty-clip"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div>',
         subpixelHiddenMarkup,
@@ -400,6 +401,15 @@ for (const browser of ["chromium", "webkit"] as const) {
           emptyMarkup,
         ));
         expect(emptyClipPath.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
+
+      for (const pseudoShadow of ["30px 0 2px -20px red", "0 0 2px -10px red"]) {
+        const emptyPseudoShadow = await verify(dialog(
+          "panel.querySelector('.pseudo-shadow').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 300, pseudoElement: '::before' }); setTimeout(() => close(), 215);",
+          '<div class="pseudo-shadow"></div>',
+          `#panel .pseudo-shadow::before { content: ''; display: block; width: 32px; height: 32px; box-shadow: ${pseudoShadow}; }`,
+        ));
+        expect(emptyPseudoShadow.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
 
       for (const extraMarkup of [
@@ -504,8 +514,10 @@ for (const browser of ["chromium", "webkit"] as const) {
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;transform:scale(3);transform-origin:0 0"><span id="clipped-dot">Hi</span></div></div>', "#clipped-dot { clip-path: inset(30px); }"],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 0 4px transparent"></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:30px 0 2px -20px red"></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 2px -10px red"></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;border:16px solid transparent;box-sizing:border-box;box-shadow:inset 0 0 4px 4px red"></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div></div>', ""],
+        ['<div id="fixed-wrap"><div id="pseudo-collapsed"></div></div>', "#pseudo-collapsed { position: fixed; top: 16px; left: 16px; } #pseudo-collapsed::before { content: ''; display: block; width: 32px; height: 32px; box-shadow: 30px 0 2px -20px red; }"],
         ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', subpixelHiddenCss],
         [`<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><object id="clipped-dot" data="${svgObjPageData}"></object></div></div>`, subpixelHiddenObjCss],
       ] as const) {

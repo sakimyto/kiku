@@ -5278,13 +5278,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function isPseudoPainted(cs) {
-    return cs.content !== "none" &&
-      cs.content !== "normal" &&
-      isElementPainted(cs) &&
-      hasPseudoBox(cs);
-  }
-
   function hasVisibleColor(val) {
     if (!val || val === "transparent" || val === "none") return false;
     const slash = val.match(/\\/\\s*([^)\\s]+)\\s*\\)/);
@@ -5321,14 +5314,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return out;
   }
 
-  function hasVisibleShadow(val, fallbackColor, isTextShadow = false, el = null, cs = null) {
+  function hasVisibleShadow(val, fallbackColor, isTextShadow = false, cs = null, borderW = NaN, borderH = NaN) {
     if (!val || val === "none") return false;
-    let borderW = NaN;
-    let borderH = NaN;
     let padW = NaN;
     let padH = NaN;
-    if (!isTextShadow && el && cs) {
-      [borderW, borderH] = resolveBorderBoxDims(el, cs);
+    if (!isTextShadow && cs && Number.isFinite(borderW) && Number.isFinite(borderH)) {
       padW = Math.max(0, borderW - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0));
       padH = Math.max(0, borderH - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0));
     }
@@ -5348,10 +5338,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!hasVisibleColor(colorTok ?? fallbackColor)) continue;
       if (isTextShadow) return true;
       const [ox = 0, oy = 0, blur = 0, spread = 0] = nums;
-      if (blur === 0 && spread <= 0 && Math.abs(ox) <= -spread && Math.abs(oy) <= -spread) continue;
+      // Gaussian blur support terminates within 1.5*blur (3 sigma); both outer (clipped inside border-box)
+      // and inset (cutout covering padding-box) shadows paint 0px once |offset| + 1.5*blur <= -spread.
+      if (spread <= 0 && Math.abs(ox) + 1.5 * blur <= -spread && Math.abs(oy) + 1.5 * blur <= -spread) continue;
       if (isInset) {
         if (Number.isFinite(padW) && Number.isFinite(padH) && (padW <= 0 || padH <= 0)) continue;
-        if (spread < 0 && Math.abs(ox) + 3 * blur <= -spread && Math.abs(oy) + 3 * blur <= -spread) continue;
       } else if (Number.isFinite(borderW) && Number.isFinite(borderH) &&
           (borderW + 2 * spread <= 0 || borderH + 2 * spread <= 0)) {
         continue;
@@ -5369,52 +5360,42 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       hasVisibleColor(cs.textDecorationColor);
   }
 
-  function hasPropagatedTextDecoration(el, cs) {
+  function hasPropagatedTextDecoration(el, cs, isPseudo = false) {
     if (hasVisibleOwnTextDec(cs)) return true;
-    let cur = el;
-    let curCs = cs;
+    if (!el || !(el instanceof Element)) return false;
+    // CSS Text Decoration §3: decorations do not propagate into out-of-flow, floated, or atomic inline boxes.
+    if (cs.display !== "contents" && (
+        cs.position === "absolute" || cs.position === "fixed" ||
+        (cs.float && cs.float !== "none") ||
+        cs.display.startsWith("inline-"))) {
+      return false;
+    }
+    let cur = isPseudo ? el : composedParentOf(el);
     while (cur && cur instanceof Element) {
-      // CSS Text Decoration §3: decorations do not propagate into out-of-flow, floated, or atomic inline boxes.
-      if (curCs.display !== "contents" && (
-          curCs.position === "absolute" || curCs.position === "fixed" ||
-          (curCs.float && curCs.float !== "none") ||
-          curCs.display.startsWith("inline-"))) {
+      const pcs = getComputedStyle(cur);
+      if (hasVisibleOwnTextDec(pcs)) return true;
+      if (pcs.display !== "contents" && (
+          pcs.position === "absolute" || pcs.position === "fixed" ||
+          (pcs.float && pcs.float !== "none") ||
+          pcs.display.startsWith("inline-"))) {
         break;
       }
-      const parent = composedParentOf(cur);
-      if (!parent || !(parent instanceof Element)) break;
-      const pcs = getComputedStyle(parent);
-      if (hasVisibleOwnTextDec(pcs)) return true;
-      cur = parent;
-      curCs = pcs;
+      cur = composedParentOf(cur);
     }
     return false;
   }
 
-  function hasVisibleTextPaint(el, cs) {
+  function hasVisibleTextPaint(el, cs, isPseudo = false) {
     if ((parseFloat(cs.fontSize) || 0) === 0) return false;
     const fill = cs.webkitTextFillColor || cs.color;
     if (hasVisibleColor(fill)) return true;
     if ((parseFloat(cs.webkitTextStrokeWidth) || 0) > 0 && hasVisibleColor(cs.webkitTextStrokeColor)) return true;
     if (hasVisibleShadow(cs.textShadow, cs.color, true)) return true;
-    if (hasPropagatedTextDecoration(el, cs)) return true;
+    if (hasPropagatedTextDecoration(el, cs, isPseudo)) return true;
     return false;
   }
 
-  function hasDirectText(root) {
-    for (let n = root.firstChild; n; n = n.nextSibling) {
-      if (n.nodeType === 3 && /\\S/.test(n.nodeValue || "")) return true;
-    }
-    return false;
-  }
-
-  function hasOwnPaint(el, cs) {
-    if (el instanceof SVGElement) {
-      if (!SVG_NON_GRAPHICS_TAGS.test(el.localName)) return true;
-    } else if (REPLACED_OR_PAINTED_TAGS.test(el.tagName) && (el.tagName !== "OBJECT" || !isInlineFallbackObject(el))) {
-      return true;
-    }
-    if ((hasDirectText(el) || (el.shadowRoot && hasDirectText(el.shadowRoot))) && hasVisibleTextPaint(el, cs)) return true;
+  function hasCssBoxPaint(cs, borderW, borderH) {
     if (hasVisibleColor(cs.backgroundColor)) return true;
     if (cs.backgroundImage && cs.backgroundImage !== "none") return true;
     if (cs.borderImageSource && cs.borderImageSource !== "none") return true;
@@ -5431,7 +5412,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         hasVisibleColor(cs.outlineColor)) {
       return true;
     }
-    if (hasVisibleShadow(cs.boxShadow, cs.color, false, el, cs)) return true;
+    if (hasVisibleShadow(cs.boxShadow, cs.color, false, cs, borderW, borderH)) return true;
     if ((cs.backdropFilter && cs.backdropFilter !== "none") ||
         (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")) return true;
     if (cs.columnRuleStyle && cs.columnRuleStyle !== "none" &&
@@ -5445,6 +5426,46 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return true;
     }
     return false;
+  }
+
+  function hasPseudoContentPaint(pcs, hostEl) {
+    const raw = (pcs.content || "").trim();
+    if (!raw || raw === "none" || raw === "normal") return false;
+    const main = raw.replace(/\\s*\\/\\s*(?:"(?:\\\\.|[^"])*"|'(?:\\\\.|[^'])*')\\s*$/, "").trim();
+    if (!main || /^(?:"\\s*"|'\\s*')$/.test(main)) return false;
+    if (/^(?:"(?:\\\\.|[^"])*"|'(?:\\\\.|[^'])*')$/.test(main)) {
+      return hasVisibleTextPaint(hostEl, pcs, true);
+    }
+    return true;
+  }
+
+  function isPseudoPainted(cs, hostEl = null) {
+    if (cs.content === "none" || cs.content === "normal" || cs.display === "none") return false;
+    if (cs.display === "contents") {
+      return cs.visibility !== "hidden" && cs.visibility !== "collapse" && hasPseudoContentPaint(cs, hostEl);
+    }
+    if (!isElementPainted(cs) || !hasPseudoBox(cs)) return false;
+    if (hasPseudoContentPaint(cs, hostEl)) return true;
+    const [w, h] = pseudoBoxDims(cs);
+    return hasCssBoxPaint(cs, w, h);
+  }
+
+  function hasDirectText(root) {
+    for (let n = root.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === 3 && /\\S/.test(n.nodeValue || "")) return true;
+    }
+    return false;
+  }
+
+  function hasOwnPaint(el, cs) {
+    if (el instanceof SVGElement) {
+      if (!SVG_NON_GRAPHICS_TAGS.test(el.localName)) return true;
+    } else if (REPLACED_OR_PAINTED_TAGS.test(el.tagName) && (el.tagName !== "OBJECT" || !isInlineFallbackObject(el))) {
+      return true;
+    }
+    if ((hasDirectText(el) || (el.shadowRoot && hasDirectText(el.shadowRoot))) && hasVisibleTextPaint(el, cs)) return true;
+    const [borderW, borderH] = resolveBorderBoxDims(el, cs);
+    return hasCssBoxPaint(cs, borderW, borderH);
   }
 
   function hasOwnBox(el, cs) {
@@ -5463,7 +5484,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (depth >= 6 || clipMode === "all") return false;
     for (const extra of ["::before", "::after"]) {
       const pcs = getComputedStyle(el, extra);
-      if (isPseudoPainted(pcs) && escapesClipMode(clipMode, pcs.position)) return true;
+      if (isPseudoPainted(pcs, el) && escapesClipMode(clipMode, pcs.position)) return true;
     }
     const children = el.shadowRoot
       ? [...Array.from(el.children), ...Array.from(el.shadowRoot.children)]
@@ -5555,7 +5576,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         nodePainted = isElementPainted(cs);
       } else if (pseudo === "::before" || pseudo === "::after") {
         const mode = getAncestorClipMode(node);
-        nodePainted = isPseudoPainted(cs) && escapesClipMode(mode, cs.position);
+        nodePainted = isPseudoPainted(cs, node) && escapesClipMode(mode, cs.position);
       } else {
         const ancMode = getAncestorClipMode(composedParentOf(node));
         nodePainted = isElementOrDescendantPainted(node, cs, ancMode);
@@ -5572,7 +5593,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (hostMode !== "all") {
           for (const extra of ["::before", "::after"]) {
             const pcs = getComputedStyle(node, extra);
-            if (!isPseudoPainted(pcs) || !escapesClipMode(hostMode, pcs.position)) continue;
+            if (!isPseudoPainted(pcs, node) || !escapesClipMode(hostMode, pcs.position)) continue;
             for (let i = 0; i < pcs.length; i++) {
               const name = pcs[i];
               if (!name || name.startsWith("--")) continue;
@@ -5761,7 +5782,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               const painted = isBackdrop
                 ? isElementPainted(cs)
                 : isGeneratedPseudo
-                  ? (isPseudoPainted(cs) && escapesClipMode(ancMode, cs.position))
+                  ? (isPseudoPainted(cs, target) && escapesClipMode(ancMode, cs.position))
                   : ignoreSelfVisibility
                     ? cs.display !== "none"
                     : isElementOrDescendantPainted(target, cs, ancMode);
