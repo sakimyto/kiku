@@ -312,10 +312,10 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     <details id="bottom-details"><summary>Toggle bottom</summary><p>Bottom content</p></details>
   </main></body></html>`;
 
-  const realBottomEdgeClipHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Bottom Edge Clip</title><style>
+  const makeBottomEdgeClipHtml = (spacerPx: number) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Bottom Edge Clip</title><style>
     * { box-sizing: border-box; }
     body { margin: 0; padding: 0 24px; height: 900px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
-    .spacer { height: 740px; }
+    .spacer { height: ${spacerPx}px; }
     button { min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
     button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
     .tip-wrap { position: relative; display: inline-block; }
@@ -323,7 +323,7 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     .tip-wrap:hover .edge-tip, .tip-wrap:focus-within .edge-tip { display: block; }
   </style></head><body><main><div class="spacer"></div><div class="tip-wrap" data-tooltip>
     <button id="bottom-edge-btn" type="button" aria-describedby="bottom-edge-tip">Edge Hint</button>
-    <span id="bottom-edge-tip" class="edge-tip" role="tooltip">Overflows bottom edge by ~28px</span>
+    <span id="bottom-edge-tip" class="edge-tip" role="tooltip">Overflows bottom edge</span>
   </div></main></body></html>`;
 
   const fixedScrollableDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixed Scrollable Drawer</title><style>
@@ -373,7 +373,8 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
       if (pathname === "/tall-css") return new Response(tallCssOnlyTooltipHtml, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/real-top-clip") return new Response(realTopClipHtml, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/real-fixed-clip") return new Response(realFixedBottomClipHtml, { headers: { "Content-Type": "text/html" } });
-      if (pathname === "/real-bottom-edge-clip") return new Response(realBottomEdgeClipHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/real-bottom-edge-clip") return new Response(makeBottomEdgeClipHtml(740), { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/real-partial-bottom-edge-clip") return new Response(makeBottomEdgeClipHtml(762), { headers: { "Content-Type": "text/html" } });
       if (pathname === "/fixed-scrollable-drawer") return new Response(fixedScrollableDrawerHtml, { headers: { "Content-Type": "text/html" } });
       return new Response(tallTooltipHtml, { headers: { "Content-Type": "text/html" } });
     },
@@ -454,8 +455,8 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
         });
         expect(fixedClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
 
-        // 4. Visible bottom-edge trigger (y=740..788 at scrollY=0) must NOT be pre-scrolled away,
-        // so genuine downward viewport clipping (~28px) is still caught.
+        // 4. Both fully-visible (y=740..788) and partially-visible (y=762..810, 10px past bottom edge)
+        // bottom-edge triggers at scrollY=0 must NOT be pre-scrolled away, so genuine downward clipping is still caught.
         const bottomEdgeClip = await engine.verify({
           url: `${server.url.href}real-bottom-edge-clip`,
           browser: browserName,
@@ -463,6 +464,14 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
           timeoutBudgetMs: 10_000,
         });
         expect(bottomEdgeClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
+
+        const partialBottomEdgeClip = await engine.verify({
+          url: `${server.url.href}real-partial-bottom-edge-clip`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10_000,
+        });
+        expect(partialBottomEdgeClip.violations.map((v) => v.code)).toContain("VIEWPORT_CLIPPING");
 
         // 5. Self-scrollable position:fixed drawer: Phase 2b scrolls the drawer to ~1316px,
         // then Phase 2d scrolls the fixed drawer back to its top tooltip trigger cleanly with 0 false positives.
