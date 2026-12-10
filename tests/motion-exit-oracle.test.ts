@@ -1216,6 +1216,12 @@ for (const browser of ["chromium", "webkit"] as const) {
         // R43 F3: same-line earlier 40x60 baseline sibling sets line baseline to y=60 -> ::after (and ::before) sit at y=50..60.
         [`<div style="position:relative;width:110px;height:18px;overflow:clip"><div id="l12" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:40px;height:60px"></span><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span></div></div>`, `#l12::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
         [`<div style="position:relative;width:110px;height:49px;overflow:clip"><div id="l13" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span><span style="display:inline-block;width:40px;height:60px"></span></div></div>`, `#l13::before { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        // R44 F1/F2/F3: text-transform lowercase, transformed sibling (translateY(-40px) / rotate(45deg)), and height:0 overflow:clip text pseudo.
+        [`<div style="position:relative;width:110px;height:48px;overflow:clip"><div id="l14" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#l14::after { content: "X"; text-transform: lowercase; display: inline-block; width: 10px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:110px;height:49px;overflow:clip"><div id="l15" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:40px;height:60px;transform:translateY(-40px)"></span><span style="display:inline-block;width:50px;height:10px"></span></div></div>`, `#l15::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:110px;height:49px;overflow:clip"><div id="l16" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:40px;height:60px;transform:rotate(45deg)"></span><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span></div></div>`, `#l16::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:150px;height:50px;overflow:clip"><div id="l17" style="width:120px"></div></div>`, `#l17::after { content: "Hello"; display: block; width: 120px; height: 0; overflow: clip; color: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div id="l18" style="width:120px"></div>`, `#l18::after { content: "Hello"; display: block; width: 120px; height: 0; overflow: clip; color: red; animation: clip-fade 500ms linear infinite; }`],
       ] as const) {
         const clippedOut = await verify(html(bodyHtml, `@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } } ${extraCss}`));
         expect(clippedOut).toEqual([]);
@@ -1242,17 +1248,23 @@ for (const browser of ["chromium", "webkit"] as const) {
         // R43 F3 visible controls: same-line 40x60 baseline + 50x10 top puts ::after / ::before at y=50..60.
         [`<div style="position:relative;width:110px;height:60px;overflow:clip"><div id="v9" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:40px;height:60px"></span><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span></div></div>`, `#v9::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
         [`<div style="position:relative;width:110px;height:60px;overflow:clip"><div id="v10" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span><span style="display:inline-block;width:40px;height:60px"></span></div></div>`, `#v10::before { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        // R44 F1/F2 visible controls: text-transform uppercase & transformed siblings keep pre-transform baseline.
+        [`<div style="position:relative;width:110px;height:48px;overflow:clip"><div id="v11" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#v11::after { content: "x"; text-transform: uppercase; display: inline-block; width: 10px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:110px;height:60px;overflow:clip"><div id="v12" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:40px;height:60px;transform:translateY(100px)"></span><span style="display:inline-block;width:50px;height:10px"></span></div></div>`, `#v12::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:110px;height:60px;overflow:clip"><div id="v13" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:40px;height:60px;transform:rotate(45deg)"></span><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span></div></div>`, `#v13::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
       ] as const) {
         const vis = await verify(html(bodyHtml, `@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } } ${extraCss}`));
         expect(vis.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       }
 
-      // R43 F2: overflow-clip-margin: 30px exposes upward text-shadow on Chromium (unsupported on WebKit -> clipped).
-      const ocmShadow = await verify(html(
-        `<div style="position:relative;width:110px;height:15px;overflow:clip"><div id="ocm1" style="width:120px;font:16px/32px sans-serif"></div></div>`,
-        `@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } } #ocm1::after { content: "X"; display: inline-block; width: 40px; height: 10px; position: relative; top: 20px; background: transparent; color: transparent; text-shadow: 0 -24px red; overflow: clip; overflow-clip-margin: 30px; animation: clip-fade 500ms linear infinite; }`,
-      ));
-      expect(ocmShadow.map(v => v.code)).toEqual(browser === "chromium" ? ["REDUCED_MOTION_IGNORED"] : []);
+      // R43 F2 & R44 F3: overflow-clip-margin exposes text/shadow beyond padding box on Chromium (unsupported on WebKit -> clipped).
+      for (const [bodyHtml, extraCss] of [
+        [`<div style="position:relative;width:110px;height:15px;overflow:clip"><div id="ocm1" style="width:120px;font:16px/32px sans-serif"></div></div>`, `#ocm1::after { content: "X"; display: inline-block; width: 40px; height: 10px; position: relative; top: 20px; background: transparent; color: transparent; text-shadow: 0 -24px red; overflow: clip; overflow-clip-margin: 30px; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:150px;height:50px;overflow:clip"><div id="ocm2" style="width:120px"></div></div>`, `#ocm2::after { content: "Hello"; display: block; width: 120px; height: 0; overflow: clip; overflow-clip-margin: 20px; color: red; animation: clip-fade 500ms linear infinite; }`],
+      ] as const) {
+        const ocmRes = await verify(html(bodyHtml, `@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } } ${extraCss}`));
+        expect(ocmRes.map(v => v.code)).toEqual(browser === "chromium" ? ["REDUCED_MOTION_IGNORED"] : []);
+      }
     }, 30_000);
   });
 }

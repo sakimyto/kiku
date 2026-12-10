@@ -5993,6 +5993,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               const br = n.getBoundingClientRect();
               return {
                 kind: "block",
+                node: n,
+                fontCs: scs,
                 rect: br,
                 mB: parseFloat(scs.marginBottom) || 0,
                 relX: sRelX,
@@ -6021,6 +6023,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               }
               return {
                 kind: "inline",
+                node: n,
                 rect: chosen,
                 isNonReplacedInline: isNonReplaced,
                 fontCs: scs,
@@ -6060,6 +6063,71 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           if (subRelX) { rMinX -= subRelX; rMaxX -= subRelX; }
           if (subRelY) { rMinY -= subRelY; rMaxY -= subRelY; }
           return [rMinX, rMaxX, rMinY, rMaxY];
+        };
+        const toSiblingLayoutInfo = (node, scs, rect, subRelX, subRelY) => {
+          const defaultInner = (innerRect) => {
+            const [, , bMinY, bMaxY] = toLocalBounds(innerRect, subRelX, subRelY);
+            return [bMinY, bMaxY];
+          };
+          if (node && scs && (scs.display !== "inline" || isReplacedInline(node))) {
+            const own = getOwnCssTransform(node, scs, null);
+            const isIdent = Math.abs(own.mat[0] - 1) <= 1e-5 && Math.abs(own.mat[1]) <= 1e-5 &&
+              Math.abs(own.mat[2]) <= 1e-5 && Math.abs(own.mat[3] - 1) <= 1e-5 &&
+              Math.abs(own.e) <= 1e-5 && Math.abs(own.f) <= 1e-5;
+            if (!isIdent) {
+              const [nW, nH] = resolveBorderBoxDims(node, scs);
+              if (nW > 0 && nH > 0) {
+                const vr = node.getBoundingClientRect();
+                const vcx = (vr.left + vr.right) * 0.5 - hostTx;
+                const vcy = (vr.top + vr.bottom) * 0.5 - hostTy;
+                const lcx = (hMat[3] * vcx - hMat[2] * vcy) / hDet;
+                const lcy = (-hMat[1] * vcx + hMat[0] * vcy) / hDet;
+                const dx = nW * 0.5 - own.ox;
+                const dy = nH * 0.5 - own.oy;
+                const tShiftX = own.ox + own.mat[0] * dx + own.mat[2] * dy + own.e - nW * 0.5;
+                const tShiftY = own.oy + own.mat[1] * dx + own.mat[3] * dy + own.f - nH * 0.5;
+                const layMinX = lcx - tShiftX - subRelX - nW * 0.5;
+                const layMaxX = layMinX + nW;
+                const layMinY = lcy - tShiftY - subRelY - nH * 0.5;
+                const layMaxY = layMinY + nH;
+                const oDet = own.mat[0] * own.mat[3] - own.mat[1] * own.mat[2];
+                const toInnerY = (innerRect, innerCs) => {
+                  if (Math.abs(oDet) <= 1e-6) return [layMinY, layMaxY];
+                  const origX = layMinX + subRelX + own.ox + own.e;
+                  const origY = layMinY + subRelY + own.oy + own.f;
+                  const hasRot = Math.abs(own.mat[1]) > 1e-4 || Math.abs(own.mat[2]) > 1e-4;
+                  if (hasRot) {
+                    const ivx = (innerRect.left + innerRect.right) * 0.5 - hostTx;
+                    const ivy = (innerRect.top + innerRect.bottom) * 0.5 - hostTy;
+                    const ilx = (hMat[3] * ivx - hMat[2] * ivy) / hDet;
+                    const ily = (-hMat[1] * ivx + hMat[0] * ivy) / hDet;
+                    const rx = ilx - origX;
+                    const ry = ily - origY;
+                    const py = own.oy + (-own.mat[1] * rx + own.mat[0] * ry) / oDet;
+                    const halfH = innerCs ? getStrutMetrics(innerCs).contentH * 0.5 : 0;
+                    return [layMinY + py - halfH, layMinY + py + halfH];
+                  }
+                  let bMinY = Infinity;
+                  let bMaxY = -Infinity;
+                  for (const [vx, vy] of [
+                    [innerRect.left, innerRect.top], [innerRect.right, innerRect.top],
+                    [innerRect.right, innerRect.bottom], [innerRect.left, innerRect.bottom],
+                  ]) {
+                    const ilx = (hMat[3] * (vx - hostTx) - hMat[2] * (vy - hostTy)) / hDet;
+                    const ily = (-hMat[1] * (vx - hostTx) + hMat[0] * (vy - hostTy)) / hDet;
+                    const rx = ilx - origX;
+                    const ry = ily - origY;
+                    const py = layMinY + own.oy + (-own.mat[1] * rx + own.mat[0] * ry) / oDet;
+                    if (py < bMinY) bMinY = py;
+                    if (py > bMaxY) bMaxY = py;
+                  }
+                  return [bMinY, bMaxY];
+                };
+                return { bounds: [layMinX, layMaxX, layMinY, layMaxY], toInnerY };
+              }
+            }
+          }
+          return { bounds: toLocalBounds(rect, subRelX, subRelY), toInnerY: defaultInner };
         };
         const collectTrailingInlineLineBottom = (root) => {
           let maxBot = -Infinity;
@@ -6105,7 +6173,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 sawInline = true;
                 const [cRelX, cRelY] = getRelativeOffset(scs, boxCs);
                 const r = rects[rects.length - 1];
-                const [, , rMinY, rMaxY] = toLocalBounds(r, cRelX, cRelY);
+                const lay = toSiblingLayoutInfo(n, scs, r, cRelX, cRelY);
+                const [, , rMinY, rMaxY] = lay.bounds;
                 const isNonRep = scs.display === "inline" && !isReplacedInline(n);
                 if (isNonRep) {
                   const cFm = getStrutMetrics(scs);
@@ -6120,7 +6189,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   if (inlineBlockUsesTextBaseline(scs)) {
                     const bi = findLastTextRect(n);
                     if (bi && bi.rect) {
-                      const [, , bMinY, bMaxY] = toLocalBounds(bi.rect, cRelX, cRelY);
+                      const [bMinY, bMaxY] = lay.toInnerY(bi.rect, bi.fontCs);
                       if (bi.fontCs) {
                         const fm = getStrutMetrics(bi.fontCs);
                         cSibBase = bMinY + (bMaxY - bMinY) * fm.ratio;
@@ -6154,7 +6223,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             if (cTop < minTop) minTop = cTop;
             if (cBot > maxBot) maxBot = cBot;
             if (va !== "top" && va !== "bottom" && Number.isFinite(cLineBase)) {
-              exactLineBase = cLineBase;
+              if (exactLineBase === null) exactLineBase = cLineBase;
               if (cLineBase - hostFm.strutAsc < minTop) minTop = cLineBase - hostFm.strutAsc;
               if (cLineBase + hostFm.strutDesc > maxBot) maxBot = cLineBase + hostFm.strutDesc;
             }
@@ -6198,7 +6267,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               if (rects.length > 0) {
                 const [cRelX, cRelY] = getRelativeOffset(scs, boxCs);
                 const r = fromEnd ? rects[rects.length - 1] : rects[0];
-                const [rMinX, rMaxX, rMinY, rMaxY] = toLocalBounds(r, cRelX, cRelY);
+                const lay = toSiblingLayoutInfo(n, scs, r, cRelX, cRelY);
+                const [rMinX, rMaxX, rMinY, rMaxY] = lay.bounds;
                 const va = scs.verticalAlign || "baseline";
                 const isNonRep = scs.display === "inline" && !isReplacedInline(n);
                 if (isNonRep) {
@@ -6215,7 +6285,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   if (inlineBlockUsesTextBaseline(scs)) {
                     const bi = findLastTextRect(n);
                     if (bi && bi.rect) {
-                      const [, , bMinY, bMaxY] = toLocalBounds(bi.rect, cRelX, cRelY);
+                      const [bMinY, bMaxY] = lay.toInnerY(bi.rect, bi.fontCs);
                       if (bi.fontCs) {
                         const fm = getStrutMetrics(bi.fontCs);
                         cSibBase = bMinY + (bMaxY - bMinY) * fm.ratio;
@@ -6237,7 +6307,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         };
         if (!hostIsVert && (!adj || adj.kind === "block" || adj.kind === "br")) {
           if (adj && adj.kind === "block" && isAfter && Math.abs(hDet) > 1e-6) {
-            const [, , , bMaxY] = toLocalBounds(adj.rect, adj.relX, adj.relY);
+            const [, , , bMaxY] = toSiblingLayoutInfo(adj.node, adj.fontCs, adj.rect, adj.relX, adj.relY).bounds;
             hostStaticY = placeAloneOnLine(bMaxY + adj.mB);
           } else if (adj && adj.kind === "br" && isAfter && Math.abs(hDet) > 1e-6) {
             const [, , brMinY, brMaxY] = toLocalBounds(adj.rect, adj.relX, adj.relY);
@@ -6255,10 +6325,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             hostStaticY = placeAloneOnLine(hBT + hPT);
           }
         } else if (adj && adj.kind === "inline" && adj.rect && Math.abs(hDet) > 1e-6) {
-          const [sMinX, sMaxX, sMinY, sMaxY] = toLocalBounds(adj.rect, adj.relX, adj.relY);
+          const adjLay = toSiblingLayoutInfo(adj.node, adj.fontCs, adj.rect, adj.relX, adj.relY);
+          const [sMinX, sMaxX, sMinY, sMaxY] = adjLay.bounds;
           let sibBaselineY = sMaxY + adj.mB;
           if (adj.baselineInfo && adj.baselineInfo.rect) {
-            const [, , bMinY, bMaxY] = toLocalBounds(adj.baselineInfo.rect, adj.relX, adj.relY);
+            const [bMinY, bMaxY] = adjLay.toInnerY(adj.baselineInfo.rect, adj.baselineInfo.fontCs);
             if (adj.baselineInfo.fontCs) {
               const fm = getStrutMetrics(adj.baselineInfo.fontCs);
               sibBaselineY = bMinY + (bMaxY - bMinY) * fm.ratio;
@@ -7770,109 +7841,138 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const minH = h > 0 ? 0 : minDim;
     const checker = hostEl ? getPaintClipChecker(hostEl, cs, pseudo, w, h, minW, minH) : null;
     if (hasContentPaint) {
-      if (!checker) {
-        if (!checkHostBoxFallback()) return false;
-        return true;
-      }
       const effW = w > 0 ? w : minDim;
       const effH = h > 0 ? h : minDim;
-      const clipsOwnX = w > 0 && cs.display !== "inline" && clipsAxis(cs.overflowX, cs);
-      const clipsOwnY = h > 0 && cs.display !== "inline" && clipsAxis(cs.overflowY, cs);
-      const ownClip = (clipsOwnX || clipsOwnY) ? resolveOverflowClipInfo(null, cs, effW, effH) : null;
+      const clipsOwnX = cs.display !== "inline" && clipsAxis(cs.overflowX, cs);
+      const clipsOwnY = cs.display !== "inline" && clipsAxis(cs.overflowY, cs);
+      const ownClip = (clipsOwnX || clipsOwnY) ? resolveOverflowClipInfo(null, cs, w, h) : null;
       const ownL = (clipsOwnX && ownClip) ? ownClip.padL : -Infinity;
       const ownR = (clipsOwnX && ownClip) ? ownClip.padR : Infinity;
       const ownT = (clipsOwnY && ownClip) ? ownClip.padT : -Infinity;
       const ownB = (clipsOwnY && ownClip) ? ownClip.padB : Infinity;
-      const isHoriz = !/^(?:vertical|sideways)/.test(cs.writingMode || "");
-      const isBlockTextContainer = cs.display === "block" || cs.display === "inline-block" ||
-        cs.display === "flow-root" || cs.display === "list-item";
-      const useMeasuredTextBox = w > 0 && h > 0 && isBlockTextContainer && isHoriz &&
-        !parsedContent.hasNonString && Boolean(parsedContent.text);
-      if (useMeasuredTextBox) {
-        const pFm = getStrutMetrics(cs);
-        const pBL = parseFloat(cs.borderLeftWidth) || 0;
-        const pBR = parseFloat(cs.borderRightWidth) || 0;
-        const pBT = parseFloat(cs.borderTopWidth) || 0;
-        const pPL = parseFloat(cs.paddingLeft) || 0;
-        const pPR = parseFloat(cs.paddingRight) || 0;
-        const pPT = parseFloat(cs.paddingTop) || 0;
-        const strokePad = (parseFloat(cs.webkitTextStrokeWidth) || 0) * 0.5 + 0.5;
-        const measureStr = preservesWhitespace(cs)
-          ? parsedContent.text
-          : parsedContent.text.trim().replace(/\\s+/g, " ");
-        let adv = fontSize * Math.max(1, measureStr.length * 0.6);
-        let gAsc = pFm.asc;
-        let gDesc = pFm.desc;
-        let inkLeft = 0;
-        let inkRight = adv;
-        const ctx = getCanvasMetricCtx(cs, fontSize);
-        if (ctx && measureStr) {
-          try {
-            const m = ctx.measureText(measureStr);
-            if (Number.isFinite(m.width) && m.width >= 0) adv = m.width;
-            const ls = parseFloat(cs.letterSpacing) || 0;
-            if (ls > 0 && measureStr.length > 1) adv += ls * (measureStr.length - 1);
-            if (!hasPropagatedTextDecoration(hostEl, cs, true) &&
-                Number.isFinite(m.actualBoundingBoxAscent) && Number.isFinite(m.actualBoundingBoxDescent) &&
-                m.actualBoundingBoxAscent + m.actualBoundingBoxDescent > 0) {
-              gAsc = m.actualBoundingBoxAscent;
-              gDesc = Math.max(0, m.actualBoundingBoxDescent);
+      const ownClipEmpty = (clipsOwnX && ownR <= ownL) || (clipsOwnY && ownB <= ownT);
+      if (!ownClipEmpty) {
+        if (!checker) {
+          if (!checkHostBoxFallback()) return false;
+          return true;
+        }
+        const isHoriz = !/^(?:vertical|sideways)/.test(cs.writingMode || "");
+        const isBlockTextContainer = cs.display === "block" || cs.display === "inline-block" ||
+          cs.display === "flow-root" || cs.display === "list-item";
+        const useMeasuredTextBox = (w > 0 || h > 0) && isBlockTextContainer && isHoriz &&
+          !parsedContent.hasNonString && Boolean(parsedContent.text);
+        if (useMeasuredTextBox) {
+          const pFm = getStrutMetrics(cs);
+          const pBL = parseFloat(cs.borderLeftWidth) || 0;
+          const pBR = parseFloat(cs.borderRightWidth) || 0;
+          const pBT = parseFloat(cs.borderTopWidth) || 0;
+          const pPL = parseFloat(cs.paddingLeft) || 0;
+          const pPR = parseFloat(cs.paddingRight) || 0;
+          const pPT = parseFloat(cs.paddingTop) || 0;
+          const strokePad = (parseFloat(cs.webkitTextStrokeWidth) || 0) * 0.5 + 0.5;
+          let measureStr = preservesWhitespace(cs)
+            ? parsedContent.text
+            : parsedContent.text.trim().replace(/\\s+/g, " ");
+          const tt = (cs.textTransform || "none").trim().toLowerCase();
+          let unknownTextTransform = false;
+          if (tt && tt !== "none") {
+            const ttTokens = tt.split(/\\s+/);
+            for (const tok of ttTokens) {
+              if (tok === "uppercase") measureStr = measureStr.toUpperCase();
+              else if (tok === "lowercase") measureStr = measureStr.toLowerCase();
+              else if (tok === "capitalize") {
+                measureStr = measureStr.replace(/(^|[\\s\\p{P}])(\\p{L})/gu, (_, p1, p2) => p1 + p2.toUpperCase());
+              } else if (tok === "full-width") {
+                let fw = "";
+                for (let ci = 0; ci < measureStr.length; ci++) {
+                  const code = measureStr.charCodeAt(ci);
+                  if (code === 0x20) fw += "\\u3000";
+                  else if (code >= 0x21 && code <= 0x7e) fw += String.fromCharCode(code + 0xfee0);
+                  else fw += measureStr[ci];
+                }
+                measureStr = fw;
+              } else {
+                unknownTextTransform = true;
+              }
             }
-            if (Number.isFinite(m.actualBoundingBoxLeft)) inkLeft = m.actualBoundingBoxLeft;
-            if (Number.isFinite(m.actualBoundingBoxRight)) inkRight = Math.max(adv, m.actualBoundingBoxRight);
-            else inkRight = adv;
-          } catch {}
-        }
-        const innerW = Math.max(1, w - pBL - pBR - pPL - pPR);
-        const ws = cs.whiteSpace || "normal";
-        const canWrap = ws !== "nowrap" && ws !== "pre";
-        const explicitLines = (ws === "pre" || ws === "pre-wrap" || ws === "pre-line")
-          ? parsedContent.text.split("\\n").length
-          : 1;
-        const estLines = Math.max(explicitLines, canWrap && adv > innerW + 1 ? Math.ceil(adv / innerW) : 1);
-        const baseY0 = pBT + pPT + pFm.strutAsc - gAsc - strokePad;
-        const baseY1 = pBT + pPT + (estLines - 1) * pFm.lh + pFm.strutAsc + gDesc + strokePad;
-        const lineW = estLines > 1 ? innerW : Math.max(adv, inkRight + Math.max(0, inkLeft), 1);
-        const ta = cs.textAlign || "start";
-        const dir = cs.direction || "ltr";
-        const ti = parseFloat(cs.textIndent) || 0;
-        let xStart = pBL + pPL + (dir === "rtl" ? 0 : ti);
-        if (ta === "center" || ta === "-webkit-center") {
-          xStart = pBL + pPL + Math.max(0, (innerW - lineW) * 0.5) + (dir === "rtl" ? -ti : ti) * 0.5;
-        } else if (ta === "right" || ta === "-webkit-right" ||
-            (ta === "start" && dir === "rtl") || (ta === "end" && dir === "ltr")) {
-          xStart = w - pBR - pPR - lineW - (dir === "rtl" ? ti : 0);
-        }
-        const baseX0 = xStart - Math.max(0, inkLeft) - strokePad;
-        const baseX1 = xStart + Math.max(lineW, inkRight) + strokePad;
-        if (hasBaseContentPaint) {
-          const bx0 = Math.max(ownL, baseX0);
-          const bx1 = Math.min(ownR, baseX1);
-          const by0 = Math.max(ownT, baseY0);
-          const by1 = Math.min(ownB, baseY1);
-          if (bx1 > bx0 && by1 > by0 && checker.intersectsLocal(bx0, bx1, by0, by1)) return true;
-        }
-        for (const sh of tsLayers) {
-          const sx0 = Math.max(ownL, baseX0 + sh.ox - sh.blur);
-          const sx1 = Math.min(ownR, baseX1 + sh.ox + sh.blur);
-          const sy0 = Math.max(ownT, baseY0 + sh.oy - sh.blur);
-          const sy1 = Math.min(ownB, baseY1 + sh.oy + sh.blur);
-          if (sx1 > sx0 && sy1 > sy0 && checker.intersectsLocal(sx0, sx1, sy0, sy1)) return true;
-        }
-      } else {
-        if (hasBaseContentPaint && !(clipsOwnX || clipsOwnY) && checker.boxIntersects) return true;
-        const bx0 = Math.max(ownL, -textPad);
-        const bx1 = Math.min(ownR, effW + textPad);
-        const by0 = Math.max(ownT, -textPad);
-        const by1 = Math.min(ownB, effH + textPad);
-        if (hasBaseContentPaint && bx1 > bx0 && by1 > by0 && checker.intersectsLocal(bx0, bx1, by0, by1)) return true;
-        for (const sh of tsLayers) {
-          const sp = textPad + sh.blur;
-          const sx0 = Math.max(ownL, sh.ox - sp);
-          const sx1 = Math.min(ownR, effW + sh.ox + sp);
-          const sy0 = Math.max(ownT, sh.oy - sp);
-          const sy1 = Math.min(ownB, effH + sh.oy + sp);
-          if (sx1 > sx0 && sy1 > sy0 && checker.intersectsLocal(sx0, sx1, sy0, sy1)) return true;
+          }
+          const fvc = (cs.fontVariantCaps || "normal").trim().toLowerCase();
+          const useInkMetrics = !hasPropagatedTextDecoration(hostEl, cs, true) &&
+            fvc === "normal" && !unknownTextTransform;
+          let adv = fontSize * Math.max(1, measureStr.length * 0.6);
+          let gAsc = pFm.asc;
+          let gDesc = pFm.desc;
+          let inkLeft = 0;
+          let inkRight = adv;
+          const ctx = getCanvasMetricCtx(cs, fontSize);
+          if (ctx && measureStr) {
+            try {
+              const m = ctx.measureText(measureStr);
+              if (Number.isFinite(m.width) && m.width >= 0) adv = m.width;
+              const ls = parseFloat(cs.letterSpacing) || 0;
+              if (ls > 0 && measureStr.length > 1) adv += ls * (measureStr.length - 1);
+              if (useInkMetrics &&
+                  Number.isFinite(m.actualBoundingBoxAscent) && Number.isFinite(m.actualBoundingBoxDescent) &&
+                  m.actualBoundingBoxAscent + m.actualBoundingBoxDescent > 0) {
+                gAsc = m.actualBoundingBoxAscent;
+                gDesc = Math.max(0, m.actualBoundingBoxDescent);
+              }
+              if (Number.isFinite(m.actualBoundingBoxLeft)) inkLeft = m.actualBoundingBoxLeft;
+              if (Number.isFinite(m.actualBoundingBoxRight)) inkRight = Math.max(adv, m.actualBoundingBoxRight);
+              else inkRight = adv;
+            } catch {}
+          }
+          const innerW = Math.max(1, effW - pBL - pBR - pPL - pPR);
+          const ws = cs.whiteSpace || "normal";
+          const canWrap = ws !== "nowrap" && ws !== "pre";
+          const explicitLines = (ws === "pre" || ws === "pre-wrap" || ws === "pre-line")
+            ? parsedContent.text.split("\\n").length
+            : 1;
+          const estLines = Math.max(explicitLines, canWrap && adv > innerW + 1 ? Math.ceil(adv / innerW) : 1);
+          const baseY0 = pBT + pPT + pFm.strutAsc - gAsc - strokePad;
+          const baseY1 = pBT + pPT + (estLines - 1) * pFm.lh + pFm.strutAsc + gDesc + strokePad;
+          const lineW = estLines > 1 ? innerW : Math.max(adv, inkRight + Math.max(0, inkLeft), 1);
+          const ta = cs.textAlign || "start";
+          const dir = cs.direction || "ltr";
+          const ti = parseFloat(cs.textIndent) || 0;
+          let xStart = pBL + pPL + (dir === "rtl" ? 0 : ti);
+          if (ta === "center" || ta === "-webkit-center") {
+            xStart = pBL + pPL + Math.max(0, (innerW - lineW) * 0.5) + (dir === "rtl" ? -ti : ti) * 0.5;
+          } else if (ta === "right" || ta === "-webkit-right" ||
+              (ta === "start" && dir === "rtl") || (ta === "end" && dir === "ltr")) {
+            xStart = effW - pBR - pPR - lineW - (dir === "rtl" ? ti : 0);
+          }
+          const baseX0 = xStart - Math.max(0, inkLeft) - strokePad;
+          const baseX1 = xStart + Math.max(lineW, inkRight) + strokePad;
+          if (hasBaseContentPaint) {
+            const bx0 = Math.max(ownL, baseX0);
+            const bx1 = Math.min(ownR, baseX1);
+            const by0 = Math.max(ownT, baseY0);
+            const by1 = Math.min(ownB, baseY1);
+            if (bx1 > bx0 && by1 > by0 && checker.intersectsLocal(bx0, bx1, by0, by1)) return true;
+          }
+          for (const sh of tsLayers) {
+            const sx0 = Math.max(ownL, baseX0 + sh.ox - sh.blur);
+            const sx1 = Math.min(ownR, baseX1 + sh.ox + sh.blur);
+            const sy0 = Math.max(ownT, baseY0 + sh.oy - sh.blur);
+            const sy1 = Math.min(ownB, baseY1 + sh.oy + sh.blur);
+            if (sx1 > sx0 && sy1 > sy0 && checker.intersectsLocal(sx0, sx1, sy0, sy1)) return true;
+          }
+        } else {
+          if (hasBaseContentPaint && !(clipsOwnX || clipsOwnY) && checker.boxIntersects) return true;
+          const bx0 = Math.max(ownL, -textPad);
+          const bx1 = Math.min(ownR, effW + textPad);
+          const by0 = Math.max(ownT, -textPad);
+          const by1 = Math.min(ownB, effH + textPad);
+          if (hasBaseContentPaint && bx1 > bx0 && by1 > by0 && checker.intersectsLocal(bx0, bx1, by0, by1)) return true;
+          for (const sh of tsLayers) {
+            const sp = textPad + sh.blur;
+            const sx0 = Math.max(ownL, sh.ox - sp);
+            const sx1 = Math.min(ownR, effW + sh.ox + sp);
+            const sy0 = Math.max(ownT, sh.oy - sp);
+            const sy1 = Math.min(ownB, effH + sh.oy + sp);
+            if (sx1 > sx0 && sy1 > sy0 && checker.intersectsLocal(sx0, sx1, sy0, sy1)) return true;
+          }
         }
       }
     }
