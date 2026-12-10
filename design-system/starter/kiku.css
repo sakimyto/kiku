@@ -630,7 +630,8 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
     transform var(--kiku-motion-snap-duration) var(--kiku-motion-snap-easing);
 }
 @media (prefers-reduced-motion: reduce) {
-  .k-button, .k-tabs [role="tab"], .k-nav-link { transition-duration: var(--ds-support-instant); }
+  /* Changing the duration alone does not cancel transitions that are already running. */
+  .k-button, .k-tabs [role="tab"], .k-nav-link { transition: none; }
   .k-button:not(:disabled):active { transform: none; }
 }
 @media (forced-colors: active) {

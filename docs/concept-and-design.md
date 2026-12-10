@@ -78,8 +78,10 @@ Phase 0 の静的 HTML 実証から実戦 SPA へ踏み出すため、5 つの�
 1. **条件付き DOM 静止待機（`waitUntilSettled`）。** `[aria-busy="true"]` が存在するか直近 80ms に DOM 変化がある場合のみ最大 600ms 待機する。既に静止した画面では 0ms で通過する。
 2. **構造シグネチャ代表サンプリング。** テーブル 50 行などで同一 `data-kiku-src`（または同構造シグネチャ）のトリガーが 3 件以上並ぶ場合、**先頭と末尾の 2 件のみ** を操作検証する。画面下端で見切れる最終行を確実に捕捉しつつレイテンシ上限 2 秒を守る。
 3. **6 種別・キーボードナビゲーション検証。** `dialog`（フォーカス侵入・モーダル Trap・Escape 復帰）、`popover`（ビューポート・祖先 `overflow`・5 点層順）、`menu`（`ArrowDown` ハイライト移動の `KEYBOARD_NAV_BROKEN` 検知）、`tabs`（`ArrowRight` タブ切替の `KEYBOARD_NAV_BROKEN` 検知）、および HTML Invoker Commands `[commandfor][command]` を標準検証する。
-4. **段階閉鎖フォールバック。** `Escape` で閉じないオーバーレイに対し `[data-slot="close"]` → 外側クリックで閉鎖を試し、次ウィジェットへの状態汚染を防ぐ。
+4. **段階閉鎖フォールバック。** `Escape` 後に有限の退場モーションが確認できた場合だけ、最大 350ms 待って閉鎖とフォーカス復帰を再判定する。無限アニメーションは待たず、閉じないオーバーレイに対し `[data-slot="close"]` → 外側クリックで閉鎖を試す。
 5. **ダークモード初期描画コントラスト再走査。** `themeSwitchStrategy`（`"class" | "data-theme" | "media"`）に従い、Phase 0 直後にダーク初期コントラストのみを一時切替で再走査して戻す。
+
+ページ全体の検証では、操作前に `prefers-reduced-motion: reduce` を適用し、可視要素でまだ実行中の CSS / Web Animations API のモーションを検査する。静的な `transition` 宣言や終了済みのアニメーションは対象に含めない。
 
 ---
 
