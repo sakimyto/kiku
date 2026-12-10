@@ -318,9 +318,15 @@ for (const browser of ["chromium", "webkit"] as const) {
         "0% 25%", "75% 25%", "75% 75%", "25% 75%", "25% 25%", "0% 25%",
         "0% 50%", "50% 50%", "50% 100%", "0% 100%", "0% 50%",
       ].join(",") + ")";
+      const svgObjData = "data:image/svg+xml," + encodeURIComponent(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='#dc2626'/></svg>",
+      );
       const subpixelVisibleMarkup = browser === "webkit"
         ? '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:19.6px;height:19.6px;background:#dc2626;transform:scale(20);transform-origin:0 0;clip-path:inset(9.9px)"></div></div>'
         : '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20.4px;height:20.4px;background:#dc2626;transform:scale(20);transform-origin:0 0;clip-path:inset(10.1px)"></div></div>';
+      const subpixelVisibleObjectMarkup = browser === "webkit"
+        ? `<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><object data="${svgObjData}" style="width:19.6px;height:19.6px;transform:scale(20);transform-origin:0 0;clip-path:inset(9.9px)"></object></div></div>`
+        : `<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><object data="${svgObjData}" style="width:20.4px;height:20.4px;transform:scale(20);transform-origin:0 0;clip-path:inset(10.1px)"></object></div></div>`;
       for (const fixedMarkup of [
         '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></div>',
         '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:0;height:0"><div style="width:20px;height:20px;background:#dc2626"></div></div></div>',
@@ -331,7 +337,9 @@ for (const browser of ["chromium", "webkit"] as const) {
         `<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:40px;height:40px;background:#dc2626;clip-path:${retraced141}"></div></div>`,
         '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><span style="width:1px;height:1px;clip-path:inset(4px)">Hello</span></div></div>',
         '<span class="wrap" style="width:1px;height:1px;clip-path:inset(4px)">Hello</span>',
+        '<div class="wrap"><span style="display:contents">Hello</span></div>',
         subpixelVisibleMarkup,
+        subpixelVisibleObjectMarkup,
       ]) {
         const fixedEscape = await verify(dialog(
           "panel.querySelector('.wrap').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
@@ -361,9 +369,15 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(trappedPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
 
+      const svgObjHiddenData = "data:image/svg+xml," + encodeURIComponent(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='#dc2626'/></svg>",
+      );
       const subpixelHiddenMarkup = browser === "webkit"
         ? '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20.4px;height:20.4px;background:#dc2626;transform:scale(20);transform-origin:0 0;clip-path:inset(10.1px)"></div></div>'
         : '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:19.6px;height:19.6px;background:#dc2626;transform:scale(20);transform-origin:0 0;clip-path:inset(9.9px)"></div></div>';
+      const subpixelHiddenObjectMarkup = browser === "webkit"
+        ? `<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><object data="${svgObjHiddenData}" style="width:20.4px;height:20.4px;transform:scale(20);transform-origin:0 0;clip-path:inset(10.1px)"></object></div></div>`
+        : `<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><object data="${svgObjHiddenData}" style="width:19.6px;height:19.6px;transform:scale(20);transform-origin:0 0;clip-path:inset(9.9px)"></object></div></div>`;
       for (const emptyMarkup of [
         '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:0;height:0"><div style="width:20px;height:20px;background:#dc2626;clip-path:inset(50%)"></div></div></div>',
         '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><span style="filter:brightness(.9)"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></span></div>',
@@ -371,7 +385,9 @@ for (const browser of ["chromium", "webkit"] as const) {
         '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;padding:10px;background:#dc2626;clip-path:inset(10px) content-box"></div></div>',
         '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;transform:scale(3);transform-origin:0 0"><span style="clip-path:inset(30px)">Hi</span></div></div>',
         '<div style="transform:scale(3);transform-origin:0 0"><span class="empty-clip" style="clip-path:inset(30px)">Hi</span></div>',
+        '<div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 0 4px transparent"></div>',
         subpixelHiddenMarkup,
+        subpixelHiddenObjectMarkup,
       ]) {
         const emptyClipPath = await verify(dialog(
           "panel.querySelector('.empty-clip').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
@@ -439,16 +455,24 @@ for (const browser of ["chromium", "webkit"] as const) {
         "0% 25%", "75% 25%", "75% 75%", "25% 75%", "25% 25%", "0% 25%",
         "0% 50%", "50% 50%", "50% 100%", "0% 100%", "0% 50%",
       ].join(",") + ")";
+      const svgObjPageData = "data:image/svg+xml," + encodeURIComponent(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='#dc2626'/></svg>",
+      );
       const subpixelVisibleCss = browser === "webkit"
         ? "#clip-dot { position: fixed; top: 16px; left: 16px; width: 19.6px; height: 19.6px; background: #dc2626; transform: scale(20); transform-origin: 0 0; clip-path: inset(9.9px); }"
         : "#clip-dot { position: fixed; top: 16px; left: 16px; width: 20.4px; height: 20.4px; background: #dc2626; transform: scale(20); transform-origin: 0 0; clip-path: inset(10.1px); }";
+      const subpixelVisibleObjCss = browser === "webkit"
+        ? "#clip-dot { width: 19.6px; height: 19.6px; transform: scale(20); transform-origin: 0 0; clip-path: inset(9.9px); }"
+        : "#clip-dot { width: 20.4px; height: 20.4px; transform: scale(20); transform-origin: 0 0; clip-path: inset(10.1px); }";
       for (const [visibleBody, visibleClipCss] of [
         ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', "#clip-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; transform: scale(0.5); clip-path: inset(6px); }"],
         ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', "#clip-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; clip-path: polygon(0% 0%, 100% 100%, 0% 100%, 100% 0%); }"],
         ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', `#clip-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; clip-path: ${bowtie33Page}; }`],
         ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', `#clip-dot { position: fixed; top: 16px; left: 16px; width: 40px; height: 40px; background: #dc2626; clip-path: ${retraced141Page}; }`],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span id="clip-dot">Hello</span></div></div>', "#clip-dot { width: 1px; height: 1px; clip-path: inset(4px); }"],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:contents">Hello</span></div></div>', ""],
         ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', subpixelVisibleCss],
+        [`<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><object id="clip-dot" data="${svgObjPageData}"></object></div></div>`, subpixelVisibleObjCss],
       ] as const) {
         const res = await verify(html(
           visibleBody,
@@ -460,13 +484,18 @@ for (const browser of ["chromium", "webkit"] as const) {
       const subpixelHiddenCss = browser === "webkit"
         ? "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 20.4px; height: 20.4px; background: #dc2626; transform: scale(20); transform-origin: 0 0; clip-path: inset(10.1px); }"
         : "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 19.6px; height: 19.6px; background: #dc2626; transform: scale(20); transform-origin: 0 0; clip-path: inset(9.9px); }";
+      const subpixelHiddenObjCss = browser === "webkit"
+        ? "#clipped-dot { width: 20.4px; height: 20.4px; transform: scale(20); transform-origin: 0 0; clip-path: inset(10.1px); }"
+        : "#clipped-dot { width: 19.6px; height: 19.6px; transform: scale(20); transform-origin: 0 0; clip-path: inset(9.9px); }";
       for (const [hiddenBody, hiddenCss] of [
         ['<div id="fixed-wrap"><span style="filter:brightness(.9)"><div id="clipped-dot"></div></span></div>', "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; }"],
         ['<div id="fixed-wrap"><div id="fixed-shell"><div id="clipped-dot"></div></div></div>', "#fixed-shell { position: fixed; top: 16px; left: 16px; width: 0; height: 0; } #clipped-dot { width: 20px; height: 20px; background: #dc2626; clip-path: inset(50%); }"],
         ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; transform: scale(2); clip-path: inset(10px); }"],
         ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; padding: 10px; background: #dc2626; clip-path: inset(10px) content-box; }"],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;transform:scale(3);transform-origin:0 0"><span id="clipped-dot">Hi</span></div></div>', "#clipped-dot { clip-path: inset(30px); }"],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 0 4px transparent"></div></div>', ""],
         ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', subpixelHiddenCss],
+        [`<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><object id="clipped-dot" data="${svgObjPageData}"></object></div></div>`, subpixelHiddenObjCss],
       ] as const) {
         const res = await verify(html(
           hiddenBody,

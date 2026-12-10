@@ -5163,13 +5163,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   const IS_WEBKIT_ENGINE = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg/.test(navigator.userAgent);
-  const REPLACED_INLINE_TAGS = /^(?:IMG|CANVAS|VIDEO|AUDIO|IFRAME|INPUT|TEXTAREA|SELECT|EMBED|PROGRESS|METER)$/;
+  const REPLACED_INLINE_TAGS = /^(?:IMG|CANVAS|VIDEO|AUDIO|IFRAME|INPUT|TEXTAREA|SELECT|OBJECT|EMBED|PROGRESS|METER)$/;
   const REPLACED_OR_PAINTED_TAGS = /^(?:IMG|CANVAS|VIDEO|AUDIO|IFRAME|INPUT|TEXTAREA|SELECT|BUTTON|HR|OBJECT|EMBED|PROGRESS|METER|FRAME|MARQUEE)$/;
   const SVG_NON_GRAPHICS_TAGS = /^(?:svg|g|a|defs|clipPath|mask|symbol|marker|pattern|linearGradient|radialGradient|filter|style|title|desc|metadata|switch)$/i;
 
+  function isInlineFallbackObject(el) {
+    if (el.tagName !== "OBJECT" || !el.firstChild) return false;
+    try {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const rr = r.getBoundingClientRect();
+      return rr.width > 0 || rr.height > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  function isReplacedInline(el) {
+    if (!REPLACED_INLINE_TAGS.test(el.tagName)) return false;
+    return el.tagName !== "OBJECT" || !isInlineFallbackObject(el);
+  }
+
   function resolveBorderBoxDims(el, cs) {
     // Non-replaced display: inline ignores CSS width/height; offsetWidth/offsetHeight give untransformed box dims even under ancestor transforms.
-    if (cs.display === "inline" && el instanceof HTMLElement && !REPLACED_INLINE_TAGS.test(el.tagName)) {
+    if (cs.display === "inline" && el instanceof HTMLElement && !isReplacedInline(el)) {
       return [el.offsetWidth, el.offsetHeight];
     }
     // WebKit's RenderLayer snaps clip-path border-box dimensions to integer layout pixels (matching offsetWidth/offsetHeight).
@@ -5285,6 +5302,58 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return true;
   }
 
+  function splitTopLevelCommas(str) {
+    const out = [];
+    let cur = "";
+    let depth = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "(") depth++;
+      else if (ch === ")" && depth > 0) depth--;
+      if (depth === 0 && ch === ",") {
+        if (cur.trim()) out.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  }
+
+  function hasVisibleShadow(val, fallbackColor, isTextShadow = false) {
+    if (!val || val === "none") return false;
+    for (const layer of splitTopLevelCommas(val)) {
+      const toks = splitTopLevelTokens(layer);
+      const nums = [];
+      let colorTok = null;
+      for (const tok of toks) {
+        if (tok === "inset") continue;
+        if (/^-?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px)?$/i.test(tok)) {
+          nums.push(parseFloat(tok));
+        } else {
+          colorTok = tok;
+        }
+      }
+      if (!hasVisibleColor(colorTok ?? fallbackColor)) continue;
+      if (isTextShadow) return true;
+      const [ox = 0, oy = 0, blur = 0, spread = 0] = nums;
+      if (blur === 0 && spread <= 0 && Math.abs(ox) <= -spread && Math.abs(oy) <= -spread) continue;
+      return true;
+    }
+    return false;
+  }
+
+  function hasVisibleTextPaint(cs) {
+    if ((parseFloat(cs.fontSize) || 0) === 0) return false;
+    const fill = cs.webkitTextFillColor || cs.color;
+    if (hasVisibleColor(fill)) return true;
+    if ((parseFloat(cs.webkitTextStrokeWidth) || 0) > 0 && hasVisibleColor(cs.webkitTextStrokeColor)) return true;
+    if (hasVisibleShadow(cs.textShadow, cs.color, true)) return true;
+    if (cs.textDecorationLine && cs.textDecorationLine !== "none" && hasVisibleColor(cs.textDecorationColor)) return true;
+    return false;
+  }
+
   function hasDirectText(root) {
     for (let n = root.firstChild; n; n = n.nextSibling) {
       if (n.nodeType === 3 && /\\S/.test(n.nodeValue || "")) return true;
@@ -5295,10 +5364,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function hasOwnPaint(el, cs) {
     if (el instanceof SVGElement) {
       if (!SVG_NON_GRAPHICS_TAGS.test(el.localName)) return true;
-    } else if (REPLACED_OR_PAINTED_TAGS.test(el.tagName)) {
+    } else if (REPLACED_OR_PAINTED_TAGS.test(el.tagName) && (el.tagName !== "OBJECT" || !isInlineFallbackObject(el))) {
       return true;
     }
-    if (hasDirectText(el) || (el.shadowRoot && hasDirectText(el.shadowRoot))) return true;
+    if ((hasDirectText(el) || (el.shadowRoot && hasDirectText(el.shadowRoot))) && hasVisibleTextPaint(cs)) return true;
     if (hasVisibleColor(cs.backgroundColor)) return true;
     if (cs.backgroundImage && cs.backgroundImage !== "none") return true;
     if (cs.borderImageSource && cs.borderImageSource !== "none") return true;
@@ -5315,7 +5384,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         hasVisibleColor(cs.outlineColor)) {
       return true;
     }
-    if (cs.boxShadow && cs.boxShadow !== "none") return true;
+    if (hasVisibleShadow(cs.boxShadow, cs.color, false)) return true;
     if ((cs.backdropFilter && cs.backdropFilter !== "none") ||
         (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")) return true;
     if (cs.columnRuleStyle && cs.columnRuleStyle !== "none" &&
@@ -5324,7 +5393,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return true;
     }
     if (cs.display.includes("list-item") &&
-        (cs.listStyleType !== "none" || (cs.listStyleImage && cs.listStyleImage !== "none"))) {
+        ((cs.listStyleImage && cs.listStyleImage !== "none") ||
+          (cs.listStyleType !== "none" && hasVisibleColor(cs.color)))) {
       return true;
     }
     return false;
@@ -5355,6 +5425,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const ccs = getComputedStyle(child);
       if (ccs.display === "none") continue;
       if (ccs.display === "contents") {
+        if (ccs.visibility !== "hidden" && ccs.visibility !== "collapse" &&
+            escapesClipMode(clipMode, "static") &&
+            (hasDirectText(child) || (child.shadowRoot && hasDirectText(child.shadowRoot))) &&
+            hasVisibleTextPaint(ccs)) {
+          return true;
+        }
         if (hasPaintedDescendants(child, depth + 1, clipMode)) return true;
         continue;
       }
