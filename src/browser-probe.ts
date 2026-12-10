@@ -5269,10 +5269,57 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return [w, h];
   }
 
+  function preservesWhitespace(cs) {
+    return cs.whiteSpace === "pre" || cs.whiteSpace === "pre-wrap" || cs.whiteSpace === "break-spaces";
+  }
+
+  function parsePseudoContent(pcs) {
+    const raw = (pcs.content || "").trim();
+    if (!raw || raw === "none" || raw === "normal") return { text: "", hasNonString: false };
+    let text = "";
+    let hasNonString = false;
+    let i = 0;
+    const len = raw.length;
+    while (i < len) {
+      while (i < len && /\\s/.test(raw[i])) i++;
+      if (i >= len) break;
+      const ch = raw[i];
+      if (ch === "/") break;
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        i++;
+        while (i < len && raw[i] !== quote) {
+          if (raw[i] === "\\\\" && i + 1 < len) {
+            text += raw[i + 1];
+            i += 2;
+          } else {
+            text += raw[i++];
+          }
+        }
+        if (i < len && raw[i] === quote) i++;
+        continue;
+      }
+      const start = i;
+      let depth = 0;
+      while (i < len) {
+        if (raw[i] === "(") depth++;
+        else if (raw[i] === ")" && depth > 0) depth--;
+        else if (depth === 0 && (/\\s/.test(raw[i]) || raw[i] === "/")) break;
+        i++;
+      }
+      const tok = raw.slice(start, i);
+      if (tok && tok !== "no-open-quote" && tok !== "no-close-quote") {
+        hasNonString = true;
+      }
+    }
+    return { text, hasNonString };
+  }
+
   function hasPseudoBox(pcs) {
     const [w, h] = pseudoBoxDims(pcs);
     if (w > 0 && h > 0) return !isClipPathEmpty(pcs, w, h);
-    if (pcs.content && pcs.content !== '""' && pcs.content !== "''") {
+    const { text, hasNonString } = parsePseudoContent(pcs);
+    if (hasNonString || /\\S/.test(text) || (text.length > 0 && preservesWhitespace(pcs))) {
       return !isClipPathEmpty(pcs, w || 16, h || 16);
     }
     return false;
@@ -5338,9 +5385,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!hasVisibleColor(colorTok ?? fallbackColor)) continue;
       if (isTextShadow) return true;
       const [ox = 0, oy = 0, blur = 0, spread = 0] = nums;
-      // Gaussian blur support terminates within 1.5*blur (3 sigma); both outer (clipped inside border-box)
-      // and inset (cutout covering padding-box) shadows paint 0px once |offset| + 1.5*blur <= -spread.
-      if (spread <= 0 && Math.abs(ox) + 1.5 * blur <= -spread && Math.abs(oy) + 1.5 * blur <= -spread) continue;
+      // Skia blur support terminates at ~1.5*blur (3 sigma); CoreGraphics/WebKit terminates at ~1.0*blur.
+      const blurReach = IS_WEBKIT_ENGINE ? blur : 1.5 * blur;
+      if (spread <= 0 && Math.abs(ox) + blurReach <= -spread && Math.abs(oy) + blurReach <= -spread) continue;
       if (isInset) {
         if (Number.isFinite(padW) && Number.isFinite(padH) && (padW <= 0 || padH <= 0)) continue;
       } else if (Number.isFinite(borderW) && Number.isFinite(borderH) &&
@@ -5429,14 +5476,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function hasPseudoContentPaint(pcs, hostEl) {
-    const raw = (pcs.content || "").trim();
-    if (!raw || raw === "none" || raw === "normal") return false;
-    const main = raw.replace(/\\s*\\/\\s*(?:"(?:\\\\.|[^"])*"|'(?:\\\\.|[^'])*')\\s*$/, "").trim();
-    if (!main || /^(?:"\\s*"|'\\s*')$/.test(main)) return false;
-    if (/^(?:"(?:\\\\.|[^"])*"|'(?:\\\\.|[^'])*')$/.test(main)) {
-      return hasVisibleTextPaint(hostEl, pcs, true);
-    }
-    return true;
+    const { text, hasNonString } = parsePseudoContent(pcs);
+    if (hasNonString) return true;
+    if (!text) return false;
+    if (/\\S/.test(text)) return hasVisibleTextPaint(hostEl, pcs, true);
+    // WebKit paints text-decoration on preserved whitespace; Blink skips lone-whitespace decorations.
+    return IS_WEBKIT_ENGINE &&
+      preservesWhitespace(pcs) &&
+      (parseFloat(pcs.fontSize) || 0) !== 0 &&
+      hasPropagatedTextDecoration(hostEl, pcs, true);
   }
 
   function isPseudoPainted(cs, hostEl = null) {
@@ -5450,11 +5498,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return hasCssBoxPaint(cs, w, h);
   }
 
-  function hasDirectText(root) {
-    for (let n = root.firstChild; n; n = n.nextSibling) {
-      if (n.nodeType === 3 && /\\S/.test(n.nodeValue || "")) return true;
+  function hasDirectTextPaint(el, cs) {
+    const scan = (root) => {
+      let hasNonWs = false;
+      let hasWs = false;
+      for (let n = root.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType !== 3) continue;
+        const v = n.nodeValue || "";
+        if (/\\S/.test(v)) { hasNonWs = true; break; }
+        if (v.length > 0) hasWs = true;
+      }
+      return [hasNonWs, hasWs];
+    };
+    let [hasNonWs, hasWs] = scan(el);
+    if (!hasNonWs && el.shadowRoot) {
+      const [sNonWs, sWs] = scan(el.shadowRoot);
+      hasNonWs = hasNonWs || sNonWs;
+      hasWs = hasWs || sWs;
     }
-    return false;
+    if (hasNonWs) return hasVisibleTextPaint(el, cs);
+    return hasWs &&
+      IS_WEBKIT_ENGINE &&
+      preservesWhitespace(cs) &&
+      (parseFloat(cs.fontSize) || 0) !== 0 &&
+      hasPropagatedTextDecoration(el, cs);
   }
 
   function hasOwnPaint(el, cs) {
@@ -5463,7 +5530,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     } else if (REPLACED_OR_PAINTED_TAGS.test(el.tagName) && (el.tagName !== "OBJECT" || !isInlineFallbackObject(el))) {
       return true;
     }
-    if ((hasDirectText(el) || (el.shadowRoot && hasDirectText(el.shadowRoot))) && hasVisibleTextPaint(el, cs)) return true;
+    if (hasDirectTextPaint(el, cs)) return true;
     const [borderW, borderH] = resolveBorderBoxDims(el, cs);
     return hasCssBoxPaint(cs, borderW, borderH);
   }
@@ -5495,8 +5562,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (ccs.display === "contents") {
         if (ccs.visibility !== "hidden" && ccs.visibility !== "collapse" &&
             escapesClipMode(clipMode, "static") &&
-            (hasDirectText(child) || (child.shadowRoot && hasDirectText(child.shadowRoot))) &&
-            hasVisibleTextPaint(child, ccs)) {
+            hasDirectTextPaint(child, ccs)) {
           return true;
         }
         if (hasPaintedDescendants(child, depth + 1, clipMode)) return true;

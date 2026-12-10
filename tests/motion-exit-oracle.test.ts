@@ -351,7 +351,24 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(fixedEscape.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
         expect(fixedEscape[0]?.measured.durationMs).toBe(180);
       }
-    }, 20_000);
+
+      if (browser === "webkit") {
+        const wsUnderline = await verify(dialog(
+          "panel.querySelector('.ws-pre').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' }).finished.then(() => close());",
+          '<span class="ws-pre"></span>',
+          '#panel .ws-pre::before { content: " "; white-space: pre; text-decoration: underline red; }',
+        ));
+        expect(wsUnderline.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(wsUnderline[0]?.measured.durationMs).toBe(180);
+      } else {
+        const blurEdge = await verify(dialog(
+          "panel.querySelector('.blur-edge').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+          '<div class="blur-edge" style="width:32px;height:32px;box-shadow:0 0 2px -2px red"></div>',
+        ));
+        expect(blurEdge.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(blurEdge[0]?.measured.durationMs).toBe(180);
+      }
+    }, 30_000);
 
     test("does not mask broken Escape closure with a hidden, opacity:0, 0x0, contain:paint/layout or content-visibility:auto clipped, or content-visibility:hidden descendant", async () => {
       for (const pseudoHide of ["visibility: hidden;", "opacity: 0;"]) {
@@ -403,11 +420,18 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(emptyClipPath.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
 
-      for (const pseudoShadow of ["30px 0 2px -20px red", "0 0 2px -10px red"]) {
+      for (const pseudoCss of [
+        "content: ''; display: block; width: 32px; height: 32px; box-shadow: 30px 0 2px -20px red;",
+        "content: ''; display: block; width: 32px; height: 32px; box-shadow: 0 0 2px -10px red;",
+        'content: "" "";',
+        ...(browser === "webkit"
+          ? ["content: ''; display: block; width: 32px; height: 32px; box-shadow: 0 0 2px -2px red;"]
+          : ['content: " "; white-space: pre; text-decoration: underline red;']),
+      ]) {
         const emptyPseudoShadow = await verify(dialog(
           "panel.querySelector('.pseudo-shadow').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 300, pseudoElement: '::before' }); setTimeout(() => close(), 215);",
           '<div class="pseudo-shadow"></div>',
-          `#panel .pseudo-shadow::before { content: ''; display: block; width: 32px; height: 32px; box-shadow: ${pseudoShadow}; }`,
+          `#panel .pseudo-shadow::before { ${pseudoCss} }`,
         ));
         expect(emptyPseudoShadow.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
@@ -424,7 +448,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         ));
         expect(hiddenChild.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
-    }, 20_000);
+    }, 30_000);
 
     test("reports page-wide reduced motion for painted ::before and fixed-escape children, and ignores zero-clipped ::before", async () => {
       for (const hostStyle of ["display: contents;", "visibility: hidden;"]) {
@@ -518,6 +542,10 @@ for (const browser of ["chromium", "webkit"] as const) {
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;border:16px solid transparent;box-sizing:border-box;box-shadow:inset 0 0 4px 4px red"></div></div>', ""],
         ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div></div>', ""],
         ['<div id="fixed-wrap"><div id="pseudo-collapsed"></div></div>', "#pseudo-collapsed { position: fixed; top: 16px; left: 16px; } #pseudo-collapsed::before { content: ''; display: block; width: 32px; height: 32px; box-shadow: 30px 0 2px -20px red; }"],
+        ['<div id="fixed-wrap"><div id="pseudo-empty2"></div></div>', '#pseudo-empty2 { position: fixed; top: 16px; left: 16px; } #pseudo-empty2::before { content: "" ""; background: #dc2626; }'],
+        ...(browser === "webkit"
+          ? [['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 2px -2px red"></div></div>', ""] as const]
+          : [['<div id="fixed-wrap"><div id="ws-blink"></div></div>', '#ws-blink { position: fixed; top: 16px; left: 16px; } #ws-blink::before { content: " "; white-space: pre; text-decoration: underline red; }'] as const]),
         ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', subpixelHiddenCss],
         [`<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><object id="clipped-dot" data="${svgObjPageData}"></object></div></div>`, subpixelHiddenObjCss],
       ] as const) {
@@ -526,6 +554,14 @@ for (const browser of ["chromium", "webkit"] as const) {
           `@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #fixed-wrap { width: 0; height: 0; overflow: hidden; animation: fade-loop 500ms linear infinite; } ${hiddenCss}`,
         ));
         expect(res).toEqual([]);
+      }
+
+      if (browser === "webkit") {
+        const wsPage = await verify(html(
+          '<span id="ws-pre"></span>',
+          '@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #ws-pre::before { content: " "; white-space: pre; text-decoration: underline red; animation: fade-loop 500ms linear infinite; }',
+        ));
+        expect(wsPage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       }
 
       const cvAutoTrappedPage = await verify(html(
@@ -539,7 +575,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         "#clipped-host { width: 0; height: 0; overflow: hidden; } #clipped-host::before { content: ''; display: inline-block; width: 12px; height: 12px; background: #dc2626; animation: spin 500ms linear infinite; }",
       ));
       expect(clipped).toEqual([]);
-    }, 20_000);
+    }, 30_000);
 
     test("does not report reduced motion for a negative-endDelay animation whose visible active slice is stationary", async () => {
       const findings = await verify(html(
