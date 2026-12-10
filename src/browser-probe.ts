@@ -5406,6 +5406,102 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
+  function isOrthogonalLinearMat(mat) {
+    return (Math.abs(mat[1]) <= 1e-4 && Math.abs(mat[2]) <= 1e-4) ||
+      (Math.abs(mat[0]) <= 1e-4 && Math.abs(mat[3]) <= 1e-4);
+  }
+
+  function transformLocalRectQuad(mat, x0, x1, y0, y1, tx, ty) {
+    const [a, b, c, d] = mat;
+    const pts = [
+      [a * x0 + c * y0 + tx, b * x0 + d * y0 + ty],
+      [a * x1 + c * y0 + tx, b * x1 + d * y0 + ty],
+      [a * x1 + c * y1 + tx, b * x1 + d * y1 + ty],
+      [a * x0 + c * y1 + tx, b * x0 + d * y1 + ty],
+    ];
+    if (a * d - b * c < 0) pts.reverse();
+    return pts;
+  }
+
+  function clipPolyByHalfPlane(poly, ax, ay, bx, by) {
+    if (!poly.length) return [];
+    const ex = bx - ax;
+    const ey = by - ay;
+    const inside = (p) => ex * (p[1] - ay) - ey * (p[0] - ax) >= -1e-5;
+    const out = [];
+    let prev = poly[poly.length - 1];
+    let prevIn = inside(prev);
+    for (let i = 0; i < poly.length; i++) {
+      const cur = poly[i];
+      const curIn = inside(cur);
+      if (curIn !== prevIn) {
+        const dx = cur[0] - prev[0];
+        const dy = cur[1] - prev[1];
+        const denom = ex * dy - ey * dx;
+        if (Math.abs(denom) > 1e-12) {
+          const t = (ex * (ay - prev[1]) - ey * (ax - prev[0])) / denom;
+          out.push([prev[0] + t * dx, prev[1] + t * dy]);
+        }
+      }
+      if (curIn) out.push(cur);
+      prev = cur;
+      prevIn = curIn;
+    }
+    return out;
+  }
+
+  function clipPolyByConvexQuad(poly, quad) {
+    let cur = poly;
+    for (let i = 0; i < quad.length && cur.length; i++) {
+      const a = quad[i];
+      const b = quad[(i + 1) % quad.length];
+      cur = clipPolyByHalfPlane(cur, a[0], a[1], b[0], b[1]);
+    }
+    return cur;
+  }
+
+  function polyArea(poly) {
+    if (poly.length < 3) return 0;
+    let sum = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const p = poly[i];
+      const q = poly[(i + 1) % poly.length];
+      sum += p[0] * q[1] - q[0] * p[1];
+    }
+    return Math.abs(sum) * 0.5;
+  }
+
+  function polyBbox(poly) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of poly) {
+      if (p[0] < minX) minX = p[0];
+      if (p[0] > maxX) maxX = p[0];
+      if (p[1] < minY) minY = p[1];
+      if (p[1] > maxY) maxY = p[1];
+    }
+    return [minX, maxX, minY, maxY];
+  }
+
+  function maxDistOutsideConvexQuad(poly, quad) {
+    let maxOut = -Infinity;
+    for (const p of poly) {
+      let pOut = -Infinity;
+      for (let i = 0; i < quad.length; i++) {
+        const a = quad[i];
+        const b = quad[(i + 1) % quad.length];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (len <= 1e-9) continue;
+        const dOut = -((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / len;
+        if (dOut > pOut) pOut = dOut;
+      }
+      if (pOut > maxOut) maxOut = pOut;
+    }
+    return maxOut;
+  }
+
   function getAncestorShadowClip(el, cs, pseudo) {
     if (!el || !cs) return null;
     let left;
@@ -5420,12 +5516,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const t = parseFloat(cs.top);
         left = Number.isFinite(l) ? l : hr.left;
         top = Number.isFinite(t) ? t : hr.top;
+        right = left + pw;
+        bottom = top + ph;
       } else {
-        left = hr.left;
-        top = hr.top;
+        const hcs = getComputedStyle(el);
+        const [hostW, hostH] = resolveBorderBoxDims(el, hcs);
+        const hMat = getElementLinearMatrix(el, hcs, null);
+        const [hbMinX, hbMaxX, hbMinY, hbMaxY] = transformLocalRectBbox(hMat, 0, hostW, 0, hostH, 0, 0);
+        const hostTx = (hr.left + hr.right) * 0.5 - (hbMinX + hbMaxX) * 0.5;
+        const hostTy = (hr.top + hr.bottom) * 0.5 - (hbMinY + hbMaxY) * 0.5;
+        const hBL = parseFloat(hcs.borderLeftWidth) || 0;
+        const hBT = parseFloat(hcs.borderTopWidth) || 0;
+        const pOffX = cs.position === "absolute" ? (parseFloat(cs.left) || 0) : (parseFloat(hcs.paddingLeft) || 0);
+        const pOffY = cs.position === "absolute" ? (parseFloat(cs.top) || 0) : (parseFloat(hcs.paddingTop) || 0);
+        const lx0 = hBL + pOffX;
+        const ly0 = hBT + pOffY;
+        const pOriginX = hMat[0] * lx0 + hMat[2] * ly0 + hostTx;
+        const pOriginY = hMat[1] * lx0 + hMat[3] * ly0 + hostTy;
+        const pMat = getElementLinearMatrix(el, cs, pseudo);
+        [left, right, top, bottom] = transformLocalRectBbox(pMat, 0, pw, 0, ph, pOriginX, pOriginY);
       }
-      right = left + pw;
-      bottom = top + ph;
     } else {
       const r = el.getBoundingClientRect();
       left = r.left;
@@ -5434,10 +5544,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       bottom = r.bottom;
     }
     if (!(right > left && bottom > top)) return null;
+    const w = right - left;
+    const h = bottom - top;
     let minLeft = -Infinity;
     let minTop = -Infinity;
     let maxRight = Infinity;
     let maxBottom = Infinity;
+    let emptyClip = false;
+    let hasObliqueClip = false;
+    let hasRoundedClip = false;
+    const clippers = [];
     let childPos = cs.position;
     let cur = pseudo ? el : composedParentOf(el);
     while (cur && cur instanceof Element) {
@@ -5459,28 +5575,115 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const clipX = acs.display !== "inline" && clipsAxis(acs.overflowX, acs);
       const clipY = acs.display !== "inline" && clipsAxis(acs.overflowY, acs);
       if (clipX || clipY) {
-        const ar = cur.getBoundingClientRect();
-        const sx = cur instanceof HTMLElement && cur.offsetWidth > 0 ? ar.width / cur.offsetWidth : 1;
-        const sy = cur instanceof HTMLElement && cur.offsetHeight > 0 ? ar.height / cur.offsetHeight : 1;
-        if (clipX) {
-          minLeft = Math.max(minLeft, ar.left + (parseFloat(acs.borderLeftWidth) || 0) * sx);
-          maxRight = Math.min(maxRight, ar.right - (parseFloat(acs.borderRightWidth) || 0) * sx);
+        const [ancW, ancH] = resolveBorderBoxDims(cur, acs);
+        const bL = parseFloat(acs.borderLeftWidth) || 0;
+        const bR = parseFloat(acs.borderRightWidth) || 0;
+        const bT = parseFloat(acs.borderTopWidth) || 0;
+        const bB = parseFloat(acs.borderBottomWidth) || 0;
+        const cmX = acs.overflowX === "clip" ? Math.max(0, parseFloat(acs.overflowClipMargin) || 0) : 0;
+        const cmY = acs.overflowY === "clip" ? Math.max(0, parseFloat(acs.overflowClipMargin) || 0) : 0;
+        const padL = bL - cmX;
+        const padR = ancW - bR + cmX;
+        const padT = bT - cmY;
+        const padB = ancH - bB + cmY;
+        const aMat = getElementLinearMatrix(cur, acs, null);
+        const det = aMat[0] * aMat[3] - aMat[1] * aMat[2];
+        if ((clipX && padR <= padL) || (clipY && padB <= padT) || Math.abs(det) <= 1e-6) {
+          emptyClip = true;
+          break;
         }
-        if (clipY) {
-          minTop = Math.max(minTop, ar.top + (parseFloat(acs.borderTopWidth) || 0) * sy);
-          maxBottom = Math.min(maxBottom, ar.bottom - (parseFloat(acs.borderBottomWidth) || 0) * sy);
+        const ar = cur.getBoundingClientRect();
+        const [abMinX, abMaxX, abMinY, abMaxY] = transformLocalRectBbox(aMat, 0, ancW, 0, ancH, 0, 0);
+        const ancRelTx = (ar.left + ar.right) * 0.5 - left - (abMinX + abMaxX) * 0.5;
+        const ancRelTy = (ar.top + ar.bottom) * 0.5 - top - (abMinY + abMaxY) * 0.5;
+        const colX = Math.hypot(aMat[0], aMat[1]) || 1;
+        const colY = Math.hypot(aMat[2], aMat[3]) || 1;
+        const unclippedX = Math.max(8192, 8192 / colX);
+        const unclippedY = Math.max(8192, 8192 / colY);
+        const lx0 = clipX ? padL : -unclippedX;
+        const lx1 = clipX ? padR : unclippedX;
+        const ly0 = clipY ? padT : -unclippedY;
+        const ly1 = clipY ? padB : unclippedY;
+        const quad = transformLocalRectQuad(aMat, lx0, lx1, ly0, ly1, ancRelTx, ancRelTy);
+        const ortho = isOrthogonalLinearMat(aMat);
+        const rounded = !hasZeroBorderRadius(acs);
+        if (!ortho) hasObliqueClip = true;
+        if (rounded) hasRoundedClip = true;
+        clippers.push({
+          quad,
+          ortho,
+          rounded,
+          clipX,
+          clipY,
+          ancW,
+          ancH,
+          bL,
+          bR,
+          bT,
+          bB,
+          radii: [
+            acs.borderTopLeftRadius || "0px",
+            acs.borderTopRightRadius || "0px",
+            acs.borderBottomRightRadius || "0px",
+            acs.borderBottomLeftRadius || "0px",
+          ],
+          mat: aMat,
+          tx: ancRelTx,
+          ty: ancRelTy,
+        });
+        if (ortho) {
+          if (Math.abs(aMat[1]) <= 1e-4 && Math.abs(aMat[2]) <= 1e-4) {
+            if (clipX) {
+              const x0 = aMat[0] * padL + ancRelTx;
+              const x1 = aMat[0] * padR + ancRelTx;
+              minLeft = Math.max(minLeft, Math.min(x0, x1));
+              maxRight = Math.min(maxRight, Math.max(x0, x1));
+            }
+            if (clipY) {
+              const y0 = aMat[3] * padT + ancRelTy;
+              const y1 = aMat[3] * padB + ancRelTy;
+              minTop = Math.max(minTop, Math.min(y0, y1));
+              maxBottom = Math.min(maxBottom, Math.max(y0, y1));
+            }
+          } else {
+            if (clipY) {
+              const x0 = aMat[2] * padT + ancRelTx;
+              const x1 = aMat[2] * padB + ancRelTx;
+              minLeft = Math.max(minLeft, Math.min(x0, x1));
+              maxRight = Math.min(maxRight, Math.max(x0, x1));
+            }
+            if (clipX) {
+              const y0 = aMat[1] * padL + ancRelTy;
+              const y1 = aMat[1] * padR + ancRelTy;
+              minTop = Math.max(minTop, Math.min(y0, y1));
+              maxBottom = Math.min(maxBottom, Math.max(y0, y1));
+            }
+          }
+        } else if (clipX && clipY) {
+          const [qMinX, qMaxX, qMinY, qMaxY] = polyBbox(quad);
+          minLeft = Math.max(minLeft, qMinX);
+          maxRight = Math.min(maxRight, qMaxX);
+          minTop = Math.max(minTop, qMinY);
+          maxBottom = Math.min(maxBottom, qMaxY);
         }
       }
       cur = composedParentOf(cur);
     }
+    const emptyBounds = emptyClip || minLeft >= maxRight || minTop >= maxBottom;
+    const emptyInner = emptyBounds || minLeft >= w || maxRight <= 0 || minTop >= h || maxBottom <= 0;
     return {
-      left: minLeft === -Infinity ? Infinity : left - minLeft,
-      right: maxRight === Infinity ? Infinity : maxRight - right,
-      top: minTop === -Infinity ? Infinity : top - minTop,
-      bottom: maxBottom === Infinity ? Infinity : maxBottom - bottom,
-      w: right - left,
-      h: bottom - top,
-      emptyInner: minLeft >= right || maxRight <= left || minTop >= bottom || maxBottom <= top,
+      w,
+      h,
+      clippers,
+      hasFiniteClip: clippers.length > 0,
+      hasObliqueClip,
+      hasRoundedClip,
+      emptyClip: emptyBounds,
+      emptyInner,
+      minLeft,
+      maxRight,
+      minTop,
+      maxBottom,
     };
   }
 
@@ -5513,11 +5716,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (hasNegativeBlurShadowString(cs.boxShadow)) return true;
       if (cs.boxShadow && cs.boxShadow !== "none") {
         const c = getAncestorShadowClip(el, cs, null);
-        if (c && (c.left < Infinity || c.right < Infinity || c.top < Infinity || c.bottom < Infinity)) return true;
+        if (c && c.hasFiniteClip) return true;
       }
       for (const extra of ["::before", "::after"]) {
         const pcs = getComputedStyle(el, extra);
-        if (pcs.content !== "none" && pcs.content !== "normal" && hasNegativeBlurShadowString(pcs.boxShadow)) return true;
+        if (pcs.content !== "none" && pcs.content !== "normal" && pcs.boxShadow && pcs.boxShadow !== "none") {
+          if (hasNegativeBlurShadowString(pcs.boxShadow)) return true;
+          const c = getAncestorShadowClip(el, pcs, extra);
+          if (c && c.hasFiniteClip) return true;
+        }
       }
     }
     try {
@@ -5601,7 +5808,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
   }
 
-  function buildBorderlineSpec(id, el, pseudo, cs, alignRight = false, alignBottom = false) {
+  function buildBorderlineSpec(id, el, pseudo, cs, camBox = null) {
     const [borderW, borderH] = pseudo ? pseudoBoxDims(cs) : resolveBorderBoxDims(el, cs);
     if (!(borderW > 0 && borderH > 0)) return null;
     let effOpacity = parseFloat(cs.opacity);
@@ -5617,38 +5824,93 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     const animOpacity = hasRunningOpacityAnimation(el, pseudo);
     const opacity = animOpacity ? Math.min(0.95, Math.max(0.5, effOpacity)) : Math.max(0.01, Math.min(1, effOpacity));
-    const mat = getElementLinearMatrix(el, cs, pseudo).map((v) => Math.round(v * 10000) / 10000);
+    const snapMat = (vals) => vals.map((v) => (Math.abs(v) < 1e-12 ? 0 : v));
+    const mat = snapMat(getElementLinearMatrix(el, cs, pseudo));
+    const [bMinX, bMaxX, bMinY, bMaxY] = transformLocalRectBbox(mat, 0, borderW, 0, borderH, 0, 0);
+    const bboxW = bMaxX - bMinX;
+    const bboxH = bMaxY - bMinY;
+    let camX = bboxW * 0.5 - 80;
+    let camY = bboxH * 0.5 - 80;
+    if (camBox && Number.isFinite(camBox[0]) && Number.isFinite(camBox[1]) &&
+        Number.isFinite(camBox[2]) && Number.isFinite(camBox[3])) {
+      const [cx0, cx1, cy0, cy1] = camBox;
+      if (cx1 - cx0 <= 156) {
+        camX = (cx0 + cx1) * 0.5 - 80;
+      } else if (cx1 - bboxW > -cx0) {
+        camX = cx1 + 4 - 160;
+      } else {
+        camX = cx0 - 4;
+      }
+      if (cy1 - cy0 <= 156) {
+        camY = (cy0 + cy1) * 0.5 - 80;
+      } else if (cy1 - bboxH > -cy0) {
+        camY = cy1 + 4 - 160;
+      } else {
+        camY = cy0 - 4;
+      }
+    }
     const clip = getAncestorShadowClip(el, cs, pseudo);
-    const clampMargin = (v) => (v === Infinity ? 40 : Math.max(-120, Math.min(40, Math.round(v * 100) / 100)));
+    if (clip && clip.emptyClip) return null;
+    const probeBounds = [[-16, -16], [176, -16], [176, 176], [-16, 176]];
+    const clips = [];
+    if (clip && clip.clippers.length) {
+      for (const cl of clip.clippers.slice(0, 6)) {
+        if (!cl.rounded) {
+          const shifted = cl.quad.map(([x, y]) => [x - camX, y - camY]);
+          const clippedPoly = clipPolyByConvexQuad(shifted, probeBounds);
+          if (polyArea(clippedPoly) <= 1e-4) return null;
+          clips.push({
+            kind: "poly",
+            points: clippedPoly.map(([x, y]) => [Math.round(x * 100) / 100, Math.round(y * 100) / 100]),
+          });
+        } else {
+          clips.push({
+            kind: "rounded",
+            width: Math.round(cl.ancW * 100) / 100,
+            height: Math.round(cl.ancH * 100) / 100,
+            bT: Math.round(cl.bT * 100) / 100,
+            bR: Math.round(cl.bR * 100) / 100,
+            bB: Math.round(cl.bB * 100) / 100,
+            bL: Math.round(cl.bL * 100) / 100,
+            clipX: cl.clipX,
+            clipY: cl.clipY,
+            radii: cl.radii,
+            mat: snapMat(cl.mat),
+            tx: Math.round((cl.tx - camX) * 100) / 100,
+            ty: Math.round((cl.ty - camY) * 100) / 100,
+          });
+        }
+      }
+    }
     return {
       id,
       dpr: Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1,
       width: Math.round(borderW * 100) / 100,
       height: Math.round(borderH * 100) / 100,
+      elLeft: Math.round((-bMinX - camX) * 100) / 100,
+      elTop: Math.round((-bMinY - camY) * 100) / 100,
       boxShadow: cs.boxShadow || "none",
-      borderRadius: cs.borderRadius || "0px",
+      borderTopLeftRadius: cs.borderTopLeftRadius || "0px",
+      borderTopRightRadius: cs.borderTopRightRadius || "0px",
+      borderBottomRightRadius: cs.borderBottomRightRadius || "0px",
+      borderBottomLeftRadius: cs.borderBottomLeftRadius || "0px",
       borderTopWidth: cs.borderTopWidth || "0px",
       borderRightWidth: cs.borderRightWidth || "0px",
       borderBottomWidth: cs.borderBottomWidth || "0px",
       borderLeftWidth: cs.borderLeftWidth || "0px",
       opacity: Math.round(opacity * 1000) / 1000,
       matrix: mat,
-      alignRight,
-      alignBottom,
-      clipLeft: clip ? clampMargin(clip.left) : 40,
-      clipRight: clip ? clampMargin(clip.right) : 40,
-      clipTop: clip ? clampMargin(clip.top) : 40,
-      clipBottom: clip ? clampMargin(clip.bottom) : 40,
+      clips,
     };
   }
 
-  function registerBorderlineShadow(el, pseudo, cs, alignRight = false, alignBottom = false) {
+  function registerBorderlineShadow(el, pseudo, cs, camBox = null) {
     if (!collectBorderlineShadows || !el || borderlineCandidates.size >= 8) return;
     const key = (pseudo || "") + "|" + (cs.boxShadow || "");
     for (const item of borderlineCandidates.values()) {
       if (item.el === el && item.key === key) return;
     }
-    borderlineCandidates.set(borderlineNextId++, { el, pseudo: pseudo || null, key, alignRight, alignBottom });
+    borderlineCandidates.set(borderlineNextId++, { el, pseudo: pseudo || null, key, camBox });
   }
 
   function hasVisibleShadow(val, fallbackColor, isTextShadow = false, cs = null, borderW = NaN, borderH = NaN, hostEl = null, pseudo = null) {
@@ -5660,40 +5922,41 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       padH = Math.max(0, borderH - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0));
     }
     const ancClip = !isTextShadow && hostEl && cs ? getAncestorShadowClip(hostEl, cs, pseudo) : null;
+    if (ancClip && ancClip.emptyClip) return false;
     const zeroRadius = !isTextShadow && cs ? hasZeroBorderRadius(cs) : true;
-    const hasFiniteClip = Boolean(ancClip && (
-      ancClip.left < Infinity || ancClip.right < Infinity || ancClip.top < Infinity || ancClip.bottom < Infinity
-    ));
-    const mat = hasFiniteClip && hostEl && cs ? getElementLinearMatrix(hostEl, cs, pseudo) : [1, 0, 0, 1];
-    const isOrthogonalMat = (Math.abs(mat[1]) <= 1e-4 && Math.abs(mat[2]) <= 1e-4) ||
-      (Math.abs(mat[0]) <= 1e-4 && Math.abs(mat[3]) <= 1e-4);
-    const [bMinX, , bMinY] = hasFiniteClip && Number.isFinite(borderW) && Number.isFinite(borderH)
+    const hasFiniteClip = Boolean(ancClip && ancClip.hasFiniteClip);
+    const mat = !isTextShadow && hostEl && cs ? getElementLinearMatrix(hostEl, cs, pseudo) : [1, 0, 0, 1];
+    const isOrthogonalMat = isOrthogonalLinearMat(mat);
+    const [bMinX, , bMinY] = Number.isFinite(borderW) && Number.isFinite(borderH)
       ? transformLocalRectBbox(mat, 0, borderW, 0, borderH, 0, 0)
       : [0, 0, 0, 0];
     const tx = -bMinX;
     const ty = -bMinY;
-    const cMinX = !ancClip || ancClip.left === Infinity ? -Infinity : -ancClip.left;
-    const cMaxX = !ancClip || ancClip.right === Infinity ? Infinity : ancClip.w + ancClip.right;
-    const cMinY = !ancClip || ancClip.top === Infinity ? -Infinity : -ancClip.top;
-    const cMaxY = !ancClip || ancClip.bottom === Infinity ? Infinity : ancClip.h + ancClip.bottom;
-    const clipRelation = (sMinX, sMaxX, sMinY, sMaxY) => {
-      if (!ancClip) {
-        if (sMaxX <= sMinX || sMaxY <= sMinY) return "empty";
-        if (Number.isFinite(borderW) && Number.isFinite(borderH) &&
-            sMinX >= 0 && sMaxX <= borderW && sMinY >= 0 && sMaxY <= borderH) return "inside-box";
-        return "outside-box";
+    const boxQuad = Number.isFinite(borderW) && Number.isFinite(borderH)
+      ? transformLocalRectQuad(mat, 0, borderW, 0, borderH, tx, ty)
+      : null;
+    const clipByAncestors = (poly) => {
+      if (!ancClip || !ancClip.clippers.length) return poly;
+      let cur = poly;
+      for (const cl of ancClip.clippers) {
+        cur = clipPolyByConvexQuad(cur, cl.quad);
+        if (!cur.length) return cur;
       }
-      const iMinX = Math.max(sMinX, cMinX);
-      const iMaxX = Math.min(sMaxX, cMaxX);
-      const iMinY = Math.max(sMinY, cMinY);
-      const iMaxY = Math.min(sMaxY, cMaxY);
-      if (iMaxX <= iMinX || iMaxY <= iMinY) return "empty";
-      if (iMinX >= 0 && iMaxX <= ancClip.w && iMinY >= 0 && iMaxY <= ancClip.h) return "inside-box";
-      return "outside-box";
+      return cur;
     };
     let hasBorderline = false;
-    let alignRight = false;
-    let alignBottom = false;
+    let camMinX = Infinity;
+    let camMaxX = -Infinity;
+    let camMinY = Infinity;
+    let camMaxY = -Infinity;
+    const addCamPoly = (poly) => {
+      if (!poly || !poly.length) return;
+      const [x0, x1, y0, y1] = polyBbox(poly);
+      if (x0 < camMinX) camMinX = x0;
+      if (x1 > camMaxX) camMaxX = x1;
+      if (y0 < camMinY) camMinY = y0;
+      if (y1 > camMaxY) camMaxY = y1;
+    };
     for (const layer of splitTopLevelCommas(val)) {
       const toks = splitTopLevelTokens(layer);
       const nums = [];
@@ -5715,38 +5978,58 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (ancClip && ancClip.emptyInner) continue;
         if (blur === 0 && spread <= 0 && Math.abs(ox) <= -spread && Math.abs(oy) <= -spread) continue;
         if (blur > 0 && spread < 0 && Math.abs(ox) + 2.5 * blur <= -spread && Math.abs(oy) + 2.5 * blur <= -spread) continue;
-        if (ancClip && (ancClip.left < 0 || ancClip.right < 0 || ancClip.top < 0 || ancClip.bottom < 0)) {
-          hasBorderline = true;
-          continue;
+        if (hasFiniteClip && Number.isFinite(borderW) && Number.isFinite(borderH)) {
+          const bL = parseFloat(cs.borderLeftWidth) || 0;
+          const bR = parseFloat(cs.borderRightWidth) || 0;
+          const bT = parseFloat(cs.borderTopWidth) || 0;
+          const bB = parseFloat(cs.borderBottomWidth) || 0;
+          const innerQuad = transformLocalRectQuad(mat, bL, borderW - bR, bT, borderH - bB, tx, ty);
+          const clippedInner = clipByAncestors(innerQuad);
+          if (polyArea(clippedInner) <= 1e-4) continue;
+          const fullyInsideClips = !ancClip.hasRoundedClip &&
+            ancClip.clippers.every((cl) => maxDistOutsideConvexQuad(innerQuad, cl.quad) <= 1e-4);
+          if (!fullyInsideClips) {
+            hasBorderline = true;
+            addCamPoly(clippedInner);
+            continue;
+          }
         }
         if (blur === 0 || spread >= 0 || Math.abs(ox) > -spread || Math.abs(oy) > -spread) return true;
         hasBorderline = true;
-        if (ox > 0) alignRight = true;
-        if (oy > 0) alignBottom = true;
+        if (boxQuad) addCamPoly(boxQuad);
         continue;
       }
       if (Number.isFinite(borderW) && Number.isFinite(borderH) &&
           (borderW + 2 * spread <= 0 || borderH + 2 * spread <= 0)) {
         continue;
       }
-      if (Number.isFinite(borderW) && Number.isFinite(borderH) && hasFiniteClip) {
+      if (Number.isFinite(borderW) && Number.isFinite(borderH) && hasFiniteClip && boxQuad) {
         const halo = 2.5 * blur;
-        const [s5MinX, s5MaxX, s5MinY, s5MaxY] = transformLocalRectBbox(
+        const s5Quad = transformLocalRectQuad(
           mat, ox - spread - halo, borderW + ox + spread + halo, oy - spread - halo, borderH + oy + spread + halo, tx, ty,
         );
-        const r5 = clipRelation(s5MinX, s5MaxX, s5MinY, s5MaxY);
-        if (r5 === "empty" || (r5 === "inside-box" && zeroRadius && isOrthogonalMat)) continue;
-        if (isOrthogonalMat) {
-          const [s0MinX, s0MaxX, s0MinY, s0MaxY] = transformLocalRectBbox(
+        const c5 = clipByAncestors(s5Quad);
+        if (polyArea(c5) <= 1e-4) continue;
+        if (zeroRadius && maxDistOutsideConvexQuad(c5, boxQuad) <= 1e-4) continue;
+        if (!ancClip.hasRoundedClip) {
+          const s0Quad = transformLocalRectQuad(
             mat, ox - spread, borderW + ox + spread, oy - spread, borderH + oy + spread, tx, ty,
           );
-          const r0 = clipRelation(s0MinX, s0MaxX, s0MinY, s0MaxY);
-          if (r0 === "outside-box") return true;
-          if (blur === 0 && (r0 === "empty" || zeroRadius)) continue;
+          const c0 = clipByAncestors(s0Quad);
+          if (polyArea(c0) <= 1e-4) {
+            if (blur === 0) continue;
+          } else {
+            const outDist0 = maxDistOutsideConvexQuad(c0, boxQuad);
+            if (outDist0 <= 1e-4) {
+              if (blur === 0 && zeroRadius) continue;
+            } else if (isOrthogonalMat && !ancClip.hasObliqueClip && outDist0 >= 1.0) {
+              const [c0x0, c0x1, c0y0, c0y1] = polyBbox(c0);
+              if (c0x1 - c0x0 >= Math.max(1.0, blur) && c0y1 - c0y0 >= Math.max(1.0, blur)) return true;
+            }
+          }
         }
         hasBorderline = true;
-        if (s5MaxX > ancClip.w) alignRight = true;
-        if (s5MaxY > ancClip.h) alignBottom = true;
+        addCamPoly(c5);
         continue;
       }
       if (blur === 0) {
@@ -5758,15 +6041,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (Math.abs(ox) + 2.5 * blur <= -spread && Math.abs(oy) + 2.5 * blur <= -spread) continue;
       // Narrow engine/DPR-dependent blur tail band: verify in an isolated 160x160 probe page in oracle.ts.
       hasBorderline = true;
-      if (ox > 0) alignRight = true;
-      if (oy > 0) alignBottom = true;
+      if (Number.isFinite(borderW) && Number.isFinite(borderH)) {
+        const halo = 2.5 * blur;
+        addCamPoly(transformLocalRectQuad(
+          mat, ox - spread - halo, borderW + ox + spread + halo, oy - spread - halo, borderH + oy + spread + halo, tx, ty,
+        ));
+      }
     }
     if (!hasBorderline) return false;
     if (hostEl && cs) {
       const cacheKey = (pseudo || "") + "|" + (cs.boxShadow || "");
       const cached = borderlinePaintCache.get(hostEl)?.get(cacheKey);
       if (typeof cached === "boolean") return cached;
-      registerBorderlineShadow(hostEl, pseudo, cs, alignRight, alignBottom);
+      const camBox = Number.isFinite(camMinX) ? [camMinX, camMaxX, camMinY, camMaxY] : null;
+      registerBorderlineShadow(hostEl, pseudo, cs, camBox);
     }
     return false;
   }
@@ -6761,7 +7049,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         borderlineCandidates.delete(id);
         continue;
       }
-      const spec = buildBorderlineSpec(id, item.el, item.pseudo, getComputedStyle(item.el, item.pseudo), item.alignRight, item.alignBottom);
+      const spec = buildBorderlineSpec(id, item.el, item.pseudo, getComputedStyle(item.el, item.pseudo), item.camBox);
       if (!spec) {
         borderlineCandidates.delete(id);
         continue;

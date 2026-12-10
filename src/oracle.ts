@@ -751,25 +751,46 @@ export interface CachedViolationContext {
   readonly acceptBaseline?: boolean;
 }
 
+type BorderlineShadowClip =
+  | {
+      kind: "poly";
+      points: Array<[number, number]>;
+    }
+  | {
+      kind: "rounded";
+      width: number;
+      height: number;
+      bT: number;
+      bR: number;
+      bB: number;
+      bL: number;
+      clipX: boolean;
+      clipY: boolean;
+      radii: [string, string, string, string];
+      mat: [number, number, number, number];
+      tx: number;
+      ty: number;
+    };
+
 interface BorderlineShadowSpec {
   id: number;
   dpr: number;
   width: number;
   height: number;
+  elLeft: number;
+  elTop: number;
   boxShadow: string;
-  borderRadius: string;
+  borderTopLeftRadius: string;
+  borderTopRightRadius: string;
+  borderBottomRightRadius: string;
+  borderBottomLeftRadius: string;
   borderTopWidth: string;
   borderRightWidth: string;
   borderBottomWidth: string;
   borderLeftWidth: string;
   opacity: number;
   matrix: [number, number, number, number];
-  alignRight: boolean;
-  alignBottom: boolean;
-  clipLeft: number;
-  clipRight: number;
-  clipTop: number;
-  clipBottom: number;
+  clips: BorderlineShadowClip[];
 }
 
 export class KikuOracleEngine {
@@ -886,9 +907,7 @@ export class KikuOracleEngine {
     const page = await context.newPage();
     await page.setContent(
       '<!doctype html><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style>' +
-      '<div id="clip" style="position:fixed;inset:0;overflow:hidden">' +
-      '<div id="b" style="position:absolute;top:40px;left:40px;box-sizing:border-box;border-style:solid;border-color:transparent"></div>' +
-      '</div>',
+      '<div id="root" style="position:fixed;left:0;top:0;width:160px;height:160px;overflow:hidden"></div>',
     );
     const blank = await page.screenshot({ omitBackground: true });
     if (this.closeGeneration !== gen) {
@@ -910,20 +929,20 @@ export class KikuOracleEngine {
       spec.dpr,
       spec.width,
       spec.height,
+      spec.elLeft,
+      spec.elTop,
       spec.boxShadow,
-      spec.borderRadius,
+      spec.borderTopLeftRadius,
+      spec.borderTopRightRadius,
+      spec.borderBottomRightRadius,
+      spec.borderBottomLeftRadius,
       spec.borderTopWidth,
       spec.borderRightWidth,
       spec.borderBottomWidth,
       spec.borderLeftWidth,
       spec.opacity,
       spec.matrix,
-      spec.alignRight,
-      spec.alignBottom,
-      spec.clipLeft,
-      spec.clipRight,
-      spec.clipTop,
-      spec.clipBottom,
+      spec.clips,
     ]);
     const cached = this.shadowProbeCache.get(cacheKey);
     if (typeof cached === "boolean") return cached;
@@ -936,58 +955,122 @@ export class KikuOracleEngine {
         const leftMs = timeLeft();
         if (leftMs <= 10) return false;
         await probe.page.evaluate((s) => {
-          const clipEl = document.getElementById("clip");
-          const el = document.getElementById("b");
-          if (!clipEl || !el) return;
-          const [a, b, c, d] = s.matrix;
-          const xs = [0, a * s.width, a * s.width + c * s.height, c * s.height];
-          const ys = [0, b * s.width, b * s.width + d * s.height, d * s.height];
-          const minX = Math.min(...xs);
-          const maxX = Math.max(...xs);
-          const minY = Math.min(...ys);
-          const maxY = Math.max(...ys);
-          const bboxW = maxX - minX;
-          const bboxH = maxY - minY;
-          const boxLeft = s.alignRight ? 120 - bboxW : 40;
-          const boxTop = s.alignBottom ? 120 - bboxH : 40;
-          const cLeft = Math.max(0, boxLeft - s.clipLeft);
-          const cTop = Math.max(0, boxTop - s.clipTop);
-          const cRight = Math.min(160, boxLeft + bboxW + s.clipRight);
-          const cBottom = Math.min(160, boxTop + bboxH + s.clipBottom);
-          clipEl.style.left = `${cLeft}px`;
-          clipEl.style.top = `${cTop}px`;
-          clipEl.style.width = `${Math.max(0, cRight - cLeft)}px`;
-          clipEl.style.height = `${Math.max(0, cBottom - cTop)}px`;
-          el.style.left = `${boxLeft - cLeft - minX}px`;
-          el.style.top = `${boxTop - cTop - minY}px`;
-          el.style.right = "auto";
-          el.style.bottom = "auto";
+          const formatLinear = (ma: number, mb: number, mc: number, md: number): string => {
+            const sx = Math.hypot(ma, mb);
+            const det = ma * md - mb * mc;
+            if (sx <= 1e-6 || Math.abs(det) <= 1e-6) return `matrix(${ma}, ${mb}, ${mc}, ${md}, 0, 0)`;
+            const angle = Math.atan2(mb, ma);
+            const sy = det / sx;
+            const skew = Math.atan((ma * mc + mb * md) / det);
+            const parts: string[] = [];
+            if (Math.abs(angle) > 1e-6) parts.push(`rotate(${(angle * 180) / Math.PI}deg)`);
+            if (Math.abs(skew) > 1e-6) parts.push(`skewX(${(skew * 180) / Math.PI}deg)`);
+            const rx = Math.abs(sx - 1) <= 1e-5 ? 1 : sx;
+            const ry = Math.abs(sy - 1) <= 1e-5 ? 1 : (Math.abs(sy + 1) <= 1e-5 ? -1 : sy);
+            if (rx !== 1 || ry !== 1) parts.push(`scale(${rx}, ${ry})`);
+            return parts.length > 0 ? parts.join(" ") : "none";
+          };
+          const root = document.getElementById("root");
+          if (!root) return;
+          root.textContent = "";
+          let host: HTMLElement = root;
+          for (const cl of s.clips) {
+            if (cl.kind === "poly") {
+              const wrap = document.createElement("div");
+              wrap.style.position = "absolute";
+              wrap.style.left = "0";
+              wrap.style.top = "0";
+              wrap.style.width = "160px";
+              wrap.style.height = "160px";
+              wrap.style.clipPath = `polygon(${cl.points.map(([x, y]) => `${x}px ${y}px`).join(",")})`;
+              host.appendChild(wrap);
+              host = wrap;
+            } else {
+              const outer = document.createElement("div");
+              outer.style.position = "absolute";
+              outer.style.left = "0";
+              outer.style.top = "0";
+              outer.style.boxSizing = "border-box";
+              outer.style.width = `${cl.width}px`;
+              outer.style.height = `${cl.height}px`;
+              outer.style.borderStyle = "solid";
+              outer.style.borderColor = "transparent";
+              outer.style.borderTopWidth = `${cl.bT}px`;
+              outer.style.borderRightWidth = `${cl.bR}px`;
+              outer.style.borderBottomWidth = `${cl.bB}px`;
+              outer.style.borderLeftWidth = `${cl.bL}px`;
+              outer.style.borderTopLeftRadius = cl.radii[0];
+              outer.style.borderTopRightRadius = cl.radii[1];
+              outer.style.borderBottomRightRadius = cl.radii[2];
+              outer.style.borderBottomLeftRadius = cl.radii[3];
+              if (cl.clipX && cl.clipY) {
+                outer.style.overflow = "hidden";
+              } else {
+                outer.style.overflowX = cl.clipX ? "clip" : "visible";
+                outer.style.overflowY = cl.clipY ? "clip" : "visible";
+              }
+              outer.style.transformOrigin = "0 0";
+              const [ca, cb, cc, cd] = cl.mat;
+              const lin = formatLinear(ca, cb, cc, cd);
+              outer.style.transform = `translate(${cl.tx}px, ${cl.ty}px)${lin === "none" ? "" : ` ${lin}`}`;
+              const det = ca * cd - cb * cc;
+              if (Math.abs(det) > 1e-6) {
+                const invLin = formatLinear(cd / det, -cb / det, -cc / det, ca / det);
+                const inner = document.createElement("div");
+                inner.style.position = "absolute";
+                inner.style.left = `${-cl.bL}px`;
+                inner.style.top = `${-cl.bT}px`;
+                inner.style.width = "160px";
+                inner.style.height = "160px";
+                inner.style.transformOrigin = "0 0";
+                inner.style.transform = `${invLin === "none" ? "" : `${invLin} `}translate(${-cl.tx}px, ${-cl.ty}px)`;
+                outer.appendChild(inner);
+                host.appendChild(outer);
+                host = inner;
+              }
+            }
+          }
+          const el = document.createElement("div");
+          el.style.position = "absolute";
+          el.style.left = `${s.elLeft}px`;
+          el.style.top = `${s.elTop}px`;
+          el.style.boxSizing = "border-box";
+          el.style.borderStyle = "solid";
+          el.style.borderColor = "transparent";
           el.style.width = `${s.width}px`;
           el.style.height = `${s.height}px`;
           el.style.borderTopWidth = s.borderTopWidth;
           el.style.borderRightWidth = s.borderRightWidth;
           el.style.borderBottomWidth = s.borderBottomWidth;
           el.style.borderLeftWidth = s.borderLeftWidth;
-          el.style.borderRadius = s.borderRadius;
+          el.style.borderTopLeftRadius = s.borderTopLeftRadius;
+          el.style.borderTopRightRadius = s.borderTopRightRadius;
+          el.style.borderBottomRightRadius = s.borderBottomRightRadius;
+          el.style.borderBottomLeftRadius = s.borderBottomLeftRadius;
           el.style.boxShadow = s.boxShadow;
           el.style.opacity = String(s.opacity);
           el.style.transformOrigin = "0 0";
-          const isIdentity = a === 1 && b === 0 && c === 0 && d === 1;
-          el.style.transform = isIdentity ? "none" : `matrix(${a}, ${b}, ${c}, ${d}, 0, 0)`;
+          const [a, b, c, d] = s.matrix;
+          el.style.transform = formatLinear(a, b, c, d);
+          host.appendChild(el);
+          void root.offsetWidth;
         }, spec);
         const shotTimeout = Math.max(10, timeLeft());
         const shot = await probe.page.screenshot({ omitBackground: true, timeout: shotTimeout });
         return Buffer.compare(probe.blank, shot) !== 0;
-      })().catch(() => false);
-      const timeoutPromise = new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), Math.max(15, timeLeft()));
+      })().catch(() => null);
+      const timeoutPromise = new Promise<boolean | null>((resolve) => {
+        timer = setTimeout(() => resolve(null), Math.max(15, timeLeft()));
       });
-      const painted = await Promise.race([work, timeoutPromise]);
-      if (this.shadowProbeCache.size >= 128) {
-        const firstKey = this.shadowProbeCache.keys().next().value;
-        if (firstKey !== undefined) this.shadowProbeCache.delete(firstKey);
+      const result = await Promise.race([work, timeoutPromise]);
+      const painted = result === true;
+      if (result !== null) {
+        if (this.shadowProbeCache.size >= 128) {
+          const firstKey = this.shadowProbeCache.keys().next().value;
+          if (firstKey !== undefined) this.shadowProbeCache.delete(firstKey);
+        }
+        this.shadowProbeCache.set(cacheKey, painted);
       }
-      if (timeLeft() > 0) this.shadowProbeCache.set(cacheKey, painted);
       return painted;
     } catch {
       return false;
@@ -2116,7 +2199,7 @@ export class KikuOracleEngine {
           if (borderline.length > 0) {
             const firstDpr = Math.round((borderline[0]?.dpr ?? 1) * 100) / 100 || 1;
             const warm = this.shadowProbeContexts.has(firstDpr);
-            await verifyBorderlineShadows(borderline, escapeSentAt + (warm ? 150 : 265));
+            await verifyBorderlineShadows(borderline, escapeSentAt + (warm ? 200 : 265));
           }
           const elapsedAfterVerify = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
           const settleMs = Math.min(340 - elapsedAfterVerify, Math.max(1, Math.floor(remaining() - 50)));
