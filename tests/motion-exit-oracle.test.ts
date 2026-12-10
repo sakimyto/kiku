@@ -306,15 +306,20 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(findings[0]?.measured.durationMs).toBe(180);
       }
 
-      const fixedEscape = await verify(dialog(
-        "panel.querySelector('.wrap').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+      for (const fixedMarkup of [
         '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></div>',
-      ));
-      expect(fixedEscape.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
-      expect(fixedEscape[0]?.measured.durationMs).toBe(180);
+        '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:0;height:0"><div style="width:20px;height:20px;background:#dc2626"></div></div></div>',
+      ]) {
+        const fixedEscape = await verify(dialog(
+          "panel.querySelector('.wrap').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+          fixedMarkup,
+        ));
+        expect(fixedEscape.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(fixedEscape[0]?.measured.durationMs).toBe(180);
+      }
     });
 
-    test("does not mask broken Escape closure with a hidden, opacity:0, 0x0, contain:paint/layout clipped, or content-visibility:hidden descendant", async () => {
+    test("does not mask broken Escape closure with a hidden, opacity:0, 0x0, contain:paint/layout or content-visibility:auto clipped, or content-visibility:hidden descendant", async () => {
       for (const pseudoHide of ["visibility: hidden;", "opacity: 0;"]) {
         const hiddenPseudo = await verify(dialog(
           "panel.querySelector('.pseudo-dot').classList.add('pseudo-slide'); setTimeout(() => close(), 215);",
@@ -324,12 +329,14 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(hiddenPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
 
-      const containLayoutPseudo = await verify(dialog(
-        "panel.querySelector('.layout-clip').animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(180deg)' }], { duration: 300, pseudoElement: '::before' }); setTimeout(() => close(), 215);",
-        '<div class="layout-clip"></div>',
-        "#panel .layout-clip { width: 0; height: 0; overflow: hidden; contain: layout; } #panel .layout-clip::before { content: ''; position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; }",
-      ));
-      expect(containLayoutPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      for (const cbRule of ["contain: layout;", "content-visibility: auto;"]) {
+        const trappedPseudo = await verify(dialog(
+          "panel.querySelector('.layout-clip').animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(180deg)' }], { duration: 300, pseudoElement: '::before' }); setTimeout(() => close(), 215);",
+          '<div class="layout-clip"></div>',
+          `#panel .layout-clip { width: 0; height: 0; overflow: hidden; ${cbRule} } #panel .layout-clip::before { content: ''; position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; }`,
+        ));
+        expect(trappedPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
 
       for (const extraMarkup of [
         '<span class="hidden-child" style="visibility:hidden"></span>',
@@ -365,6 +372,18 @@ for (const browser of ["chromium", "webkit"] as const) {
         "#fixed-wrap { position: fixed; width: 0; height: 0; overflow: hidden; } #fixed-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; animation: spin 500ms linear infinite; }",
       ));
       expect(fixedChildSpinPage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+
+      const fixedSubtreePage = await verify(html(
+        '<div id="fixed-wrap"><div id="fixed-shell"><div id="static-dot"></div></div></div>',
+        "@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #fixed-wrap { width: 0; height: 0; overflow: hidden; animation: fade-loop 500ms linear infinite; } #fixed-shell { position: fixed; top: 16px; left: 16px; width: 0; height: 0; } #static-dot { width: 20px; height: 20px; background: #dc2626; }",
+      ));
+      expect(fixedSubtreePage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+
+      const cvAutoTrappedPage = await verify(html(
+        '<div id="cv-wrap"><div id="cv-fixed"></div></div>',
+        "@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #cv-wrap { width: 0; height: 0; overflow: hidden; content-visibility: auto; } #cv-fixed { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; animation: fade-loop 500ms linear infinite; }",
+      ));
+      expect(cvAutoTrappedPage).toEqual([]);
 
       const clipped = await verify(html(
         '<div id="clipped-host"></div>',

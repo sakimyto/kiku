@@ -4848,12 +4848,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   ]);
 
   function hasPaintContain(cs) {
+    if (cs.contentVisibility === "auto") return true;
     return (cs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict");
   }
 
   function createsFixedContainingBlock(cs) {
-    if ((cs.contain || "").split(" ").some((t) =>
-      t === "layout" || t === "paint" || t === "content" || t === "strict")) return true;
+    if (hasPaintContain(cs)) return true;
+    if ((cs.contain || "").split(" ").some((t) => t === "layout")) return true;
     if (cs.transform !== "none" || cs.filter !== "none" || cs.perspective !== "none") return true;
     if ((cs.translate && cs.translate !== "none") ||
         (cs.scale && cs.scale !== "none") ||
@@ -4880,7 +4881,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function nextClipModeForContainer(curMode, el, cs) {
     if (curMode === "all" || cs.display === "contents") return curMode;
-    let mode = curMode;
+    // Once an element's own positioning escapes the outer clip, its entire subtree is outside that clip.
+    let mode = escapesClipMode(curMode, cs.position) ? "none" : curMode;
     const fixedCB = createsFixedContainingBlock(cs);
     const absCB = fixedCB || cs.position !== "static";
     if (mode === "abs-or-fixed") {
