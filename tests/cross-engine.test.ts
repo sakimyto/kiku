@@ -663,14 +663,14 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
   // and report zero violations.
   const png1x1DataUri =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-  const pngObjectBorderRotatedDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>PNG Object Border Rotated Drawer</title><style>
+  const makePngObjectBorderRotatedDrawerHtml = (extraCss: string, title: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
     .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
     .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
     .drawer { position: fixed; top: 520px; left: 24px; width: 280px; height: 220px; overflow: auto; border: 1px solid #111; background: #fff; z-index: 5; }
     .inner { position: relative; width: 900px; height: 900px; }
-    object.png-obj { display: inline; width: 0; height: 0; border-right: 72px solid #111; border-bottom: 72px solid #111; transform: rotate(45deg); }
+    object.png-obj { display: inline; width: 0; height: 0; border-right: 72px solid #111; border-bottom: 72px solid #111; ${extraCss} }
     object.png-obj:focus, object.png-obj:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
     .tip { display: none; position: fixed; width: 200px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
     [hidden] { display: none !important; }
@@ -701,6 +701,44 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     obj.addEventListener("mouseenter", show);
     obj.addEventListener("blur", hide);
     obj.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  // RTL horizontal scrollable drawer with a visible button translated left (translate: -400px;
+  // transform: rotate(1deg)) scrolled to negative scrollLeft (-192): the transformability probe
+  // must NOT clamp scrollLeft to 0 (which would shift the button off-left and cause a false
+  // leftward VIEWPORT_CLIPPING).
+  const rtlTranslatedDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>RTL Translated Drawer</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 220px; left: 120px; width: 260px; height: 160px; overflow: auto; border: 1px solid #111; background: #fff; z-index: 5; }
+    .inner { width: 200px; height: 100px; padding-top: 24px; }
+    button.rtl-btn { width: 120px; height: 44px; padding: 6px 10px; background: #111; color: #fff; border: 1px solid #111; font-size: 14px; translate: -400px; transform: rotate(1deg); }
+    button.rtl-btn:focus, button.rtl-btn:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip { display: none; position: fixed; width: 180px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="rtl-drawer" class="drawer" dir="rtl">
+    <div class="inner"><button id="rtl-tip-btn" class="rtl-btn" type="button" aria-describedby="rtl-tip">RTL Trigger</button></div>
+  </div><span id="rtl-tip" class="tip" role="tooltip" hidden>RTL drawer tooltip</span></main><script>
+    const drawer = document.getElementById("rtl-drawer");
+    const btn = document.getElementById("rtl-tip-btn");
+    drawer.scrollLeft = -192;
+    const tip = document.getElementById("rtl-tip");
+    const show = () => {
+      if (!tip.hidden) return;
+      const r = btn.getBoundingClientRect();
+      tip.style.left = Math.round(r.left) + "px";
+      tip.style.top = Math.round(r.bottom + 8) + "px";
+      tip.style.display = "block";
+      tip.hidden = false;
+    };
+    const hide = () => { tip.hidden = true; tip.style.display = "none"; };
+    btn.addEventListener("focus", show);
+    btn.addEventListener("mouseenter", show);
+    btn.addEventListener("blur", hide);
+    btn.addEventListener("mouseleave", hide);
     window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
   </script></body></html>`;
 
@@ -753,7 +791,31 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
         );
       }
       if (pathname === "/png-object-border-rotated-drawer") {
-        return new Response(pngObjectBorderRotatedDrawerHtml, { headers: { "Content-Type": "text/html" } });
+        return new Response(
+          makePngObjectBorderRotatedDrawerHtml("transform: rotate(45deg);", "PNG Object Border Rotated Drawer"),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
+      if (pathname === "/png-object-important-rotated-drawer") {
+        return new Response(
+          makePngObjectBorderRotatedDrawerHtml(
+            "translate: none !important; transform: rotate(45deg) !important;",
+            "PNG Object Important Rotated Drawer"
+          ),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
+      if (pathname === "/png-object-all-important-rotated-drawer") {
+        return new Response(
+          makePngObjectBorderRotatedDrawerHtml(
+            "translate: none !important; scale: none !important; rotate: none !important; transform: rotate(45deg) !important;",
+            "PNG Object All-Important Rotated Drawer"
+          ),
+          { headers: { "Content-Type": "text/html" } }
+        );
+      }
+      if (pathname === "/rtl-translated-drawer") {
+        return new Response(rtlTranslatedDrawerHtml, { headers: { "Content-Type": "text/html" } });
       }
       return new Response(tallTooltipHtml, { headers: { "Content-Type": "text/html" } });
     },
@@ -997,16 +1059,35 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
         }
 
         // 14. Loaded PNG <object> with 0x0 content box + border-right/bottom 72px + rotate(45deg)
-        // whose AABB overlaps the drawer corner while its rotated diamond is completely hidden
-        // must be recognized as transformable, pre-scrolled into view, and report zero violations.
-        const pngObjDrawer = await engine.verify({
-          url: `${server.url.href}png-object-border-rotated-drawer`,
+        // (including translate/transform !important and all-4 !important variants) whose AABB overlaps
+        // the drawer corner while its rotated diamond is completely hidden must be recognized as
+        // transformable, pre-scrolled into view, and report zero violations.
+        for (const path of [
+          "png-object-border-rotated-drawer",
+          "png-object-important-rotated-drawer",
+          "png-object-all-important-rotated-drawer",
+        ]) {
+          const pngObjDrawer = await engine.verify({
+            url: `${server.url.href}${path}`,
+            browser: browserName,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 12_000,
+          });
+          expect(pngObjDrawer.partial, JSON.stringify({ browserName, path, reasons: pngObjDrawer.partialReasons })).toBe(false);
+          expect(pngObjDrawer.violations, JSON.stringify({ browserName, path, violations: pngObjDrawer.violations })).toEqual([]);
+        }
+
+        // 15. RTL horizontal scrollable drawer with translate:-400px + rotate(1deg) at negative
+        // scrollLeft (-192) must keep its scroll position intact during the WAAPI probe and report
+        // zero violations.
+        const rtlDrawer = await engine.verify({
+          url: `${server.url.href}rtl-translated-drawer`,
           browser: browserName,
           viewports: ["1280x800"],
           timeoutBudgetMs: 12_000,
         });
-        expect(pngObjDrawer.partial, JSON.stringify({ browserName, reasons: pngObjDrawer.partialReasons })).toBe(false);
-        expect(pngObjDrawer.violations, JSON.stringify({ browserName, violations: pngObjDrawer.violations })).toEqual([]);
+        expect(rtlDrawer.partial, JSON.stringify({ browserName, reasons: rtlDrawer.partialReasons })).toBe(false);
+        expect(rtlDrawer.violations, JSON.stringify({ browserName, violations: rtlDrawer.violations })).toEqual([]);
       } finally {
         await engine.close();
       }

@@ -3446,10 +3446,20 @@ export class KikuOracleEngine {
                         if (node instanceof HTMLImageElement) return node.complete && node.naturalWidth > 0;
                         if (node instanceof HTMLObjectElement) {
                           try {
-                            return node.contentDocument !== null;
+                            if (node.contentDocument !== null) return true;
                           } catch {
                             return true;
                           }
+                          if (node.childNodes.length > 0) {
+                            const range = document.createRange();
+                            range.selectNodeContents(node);
+                            const rr = range.getBoundingClientRect();
+                            return rr.width === 0 && rr.height === 0;
+                          }
+                          const r = node.getBoundingClientRect();
+                          return (
+                            Math.abs(r.width - node.offsetWidth) > 1 || Math.abs(r.height - node.offsetHeight) > 1
+                          );
                         }
                         return (
                           node instanceof HTMLCanvasElement ||
@@ -3461,17 +3471,51 @@ export class KikuOracleEngine {
                       return true;
                     };
                     // Ask the browser engine directly via a synchronous, zero-DOM-mutation WAAPI
-                    // probe (canceled before paint) whether CSS transforms actually apply to `node`.
-                    // This avoids engine/element-specific heuristics (e.g. inline list-item, fallback
-                    // vs loaded 0x0 image <object>, broken <img>, ruby, contents, table-column).
+                    // probe (canceled before paint, with ancestor scroll offsets preserved/restored)
+                    // whether CSS transforms actually apply to `node`. This avoids engine/element
+                    // heuristics (e.g. inline list-item, fallback vs loaded 0x0 image <object>,
+                    // broken <img>, ruby, contents, table-column) without clamping RTL scrollbars.
                     const isTransformableElement = (
                       node: Element,
                       ncs: CSSStyleDeclaration,
                       measuredTarget: Element
                     ): boolean => {
                       if (typeof node.animate === "function") {
+                        const savedScrolls: Array<{ el: Element; left: number; top: number }> = [];
+                        for (let c: Element | null = node; c; ) {
+                          if (c.scrollLeft !== 0 || c.scrollTop !== 0) {
+                            savedScrolls.push({ el: c, left: c.scrollLeft, top: c.scrollTop });
+                          }
+                          const slot: HTMLSlotElement | null = (c as HTMLElement).assignedSlot;
+                          if (slot) {
+                            c = slot;
+                          } else if (c.parentElement) {
+                            c = c.parentElement;
+                          } else {
+                            const root = c.getRootNode();
+                            c = root instanceof ShadowRoot ? root.host : null;
+                          }
+                        }
+                        const winX = window.scrollX;
+                        const winY = window.scrollY;
+                        const restoreProbeScrolls = (): void => {
+                          for (const entry of savedScrolls) {
+                            // Flush layout after anim.cancel() so scroll range is restored before setting scrollLeft/Top.
+                            void entry.el.scrollWidth;
+                            if (entry.el.scrollLeft !== entry.left) entry.el.scrollLeft = entry.left;
+                            if (entry.el.scrollTop !== entry.top) entry.el.scrollTop = entry.top;
+                          }
+                          if (window.scrollX !== winX || window.scrollY !== winY) {
+                            window.scrollTo({ left: winX, top: winY, behavior: "instant" });
+                          }
+                        };
+                        const dx = ncs.direction === "rtl" ? "-1000px" : "1000px";
                         const r1 = measuredTarget.getBoundingClientRect();
-                        const probeProp = (prop: "translate" | "transform", vals: string[]): boolean | null => {
+                        const probeProp = (
+                          prop: "translate" | "transform" | "scale",
+                          vals: string[],
+                          composite: CompositeOperation
+                        ): boolean | null => {
                           const before = getComputedStyle(node)[prop];
                           let accepted = false;
                           for (const val of vals) {
@@ -3480,11 +3524,15 @@ export class KikuOracleEngine {
                               anim = node.animate([{ [prop]: val }], {
                                 duration: 1,
                                 fill: "forwards",
-                                composite: "add",
+                                composite,
                               });
                               anim.finish();
                               const r2 = measuredTarget.getBoundingClientRect();
-                              if (Math.hypot(r2.left - r1.left, r2.top - r1.top) > 0.5) return true;
+                              const changed =
+                                Math.hypot(r2.left - r1.left, r2.top - r1.top) > 0.5 ||
+                                Math.abs(r2.width - r1.width) > 0.5 ||
+                                Math.abs(r2.height - r1.height) > 0.5;
+                              if (changed) return true;
                               if (getComputedStyle(node)[prop] !== before) accepted = true;
                             } catch {
                               return null;
@@ -3494,14 +3542,17 @@ export class KikuOracleEngine {
                               } catch {
                                 // Ignore cancel errors.
                               }
+                              restoreProbeScrolls();
                             }
                           }
                           return accepted ? false : null;
                         };
-                        const byTranslate = probeProp("translate", ["1000px 0px", "0px 1000px"]);
+                        const byTranslate = probeProp("translate", [`${dx} 0px`, "0px 1000px"], "add");
                         if (byTranslate !== null) return byTranslate;
-                        const byTransform = probeProp("transform", ["translateX(1000px)", "translateY(1000px)"]);
+                        const byTransform = probeProp("transform", [`translateX(${dx})`, "translateY(1000px)"], "add");
                         if (byTransform !== null) return byTransform;
+                        const byScale = probeProp("scale", ["2 2", "1.5 1.5"], "replace");
+                        if (byScale !== null) return byScale;
                       }
                       return isTransformableFallback(node, ncs);
                     };
