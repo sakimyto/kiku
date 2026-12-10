@@ -1086,5 +1086,68 @@ for (const browser of ["chromium", "webkit"] as const) {
         }
       }
     }, 25_000);
+
+    test("ignores motion completely clipped by a non-zero overflow:clip ancestor while keeping visible controls, and closes failed shadow probe contexts", async () => {
+      // 1. Child at top:150px inside a 100px overflow:clip ancestor paints 0px -> must not report REDUCED_MOTION_IGNORED.
+      const clippedOut = await verify(html(`
+        <div style="position:relative;width:200px;height:100px;overflow:clip">
+          <div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;animation:clip-fade 500ms linear infinite"></div>
+        </div>`,
+        "@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } }",
+      ));
+      expect(clippedOut).toEqual([]);
+
+      // Controls that DO paint inside the 100px clip (direct overlap, box-shadow reaching back, outline reaching back, or sliding into view).
+      for (const innerHtml of [
+        `<div style="position:absolute;top:80px;left:10px;width:40px;height:40px;background:red;animation:clip-fade 500ms linear infinite"></div>`,
+        `<div style="position:absolute;top:150px;left:10px;width:40px;height:40px;box-shadow:0 -80px 0 0 red;animation:clip-fade 500ms linear infinite"></div>`,
+        `<div style="position:absolute;top:150px;left:10px;width:40px;height:40px;outline:60px solid red;animation:clip-fade 500ms linear infinite"></div>`,
+        `<div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;animation:clip-slide 500ms linear infinite"></div>`,
+      ]) {
+        const vis = await verify(html(`
+          <div style="position:relative;width:200px;height:100px;overflow:clip">${innerHtml}</div>`,
+          "@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } } @keyframes clip-slide { from { transform: translateY(0px); } to { transform: translateY(-100px); } }",
+        ));
+        expect(vis.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      }
+
+      // 2. If shadow probe initialization fails after newContext(), the failed context must be closed before retry.
+      const probeEngine = new KikuOracleEngine({ browser });
+      try {
+        const b = await probeEngine.ensureBrowser() as Browser;
+        const baseCount = b.contexts().length;
+        const origNewContext = b.newContext.bind(b);
+        let failOnce = true;
+        (b as unknown as { newContext: typeof b.newContext }).newContext = async (...args) => {
+          const ctx = await origNewContext(...args);
+          if (failOnce) {
+            failOnce = false;
+            const origNewPage = ctx.newPage.bind(ctx);
+            (ctx as unknown as { newPage: typeof ctx.newPage }).newPage = async () => {
+              const pg = await origNewPage();
+              await pg.close();
+              return pg;
+            };
+          }
+          return ctx;
+        };
+        const spec = {
+          id: 1, dpr: 1, width: 32, height: 32, elLeft: 0, elTop: 0, boxShadow: "0 0 1px -1px red",
+          borderTopLeftRadius: "0px", borderTopRightRadius: "0px", borderBottomRightRadius: "0px", borderBottomLeftRadius: "0px",
+          borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px",
+          opacity: 0.9, composited: true, matrix: [1, 0, 0, 1] as [number, number, number, number],
+          own: { mat: [1, 0, 0, 1] as [number, number, number, number], e: 0, f: 0, ox: 16, oy: 16 },
+          clips: [],
+        };
+        const measure = (probeEngine as unknown as { measureIsolatedShadowPainted: (br: Browser, s: typeof spec) => Promise<boolean> }).measureIsolatedShadowPainted.bind(probeEngine);
+        await measure(b, spec);
+        expect(b.contexts().length).toBe(baseCount);
+        await measure(b, spec);
+        expect(b.contexts().length).toBe(baseCount + 1);
+        (b as unknown as { newContext: typeof b.newContext }).newContext = origNewContext;
+      } finally {
+        await probeEngine.close();
+      }
+    }, 20_000);
   });
 }

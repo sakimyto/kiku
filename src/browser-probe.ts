@@ -5650,10 +5650,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const hostTy = (hr.top + hr.bottom) * 0.5 - (hbMinY + hbMaxY) * 0.5;
         const hBL = parseFloat(hcs.borderLeftWidth) || 0;
         const hBT = parseFloat(hcs.borderTopWidth) || 0;
-        const pOffX = cs.position === "absolute" ? (parseFloat(cs.left) || 0) : (parseFloat(hcs.paddingLeft) || 0);
-        const pOffY = cs.position === "absolute" ? (parseFloat(cs.top) || 0) : (parseFloat(hcs.paddingTop) || 0);
-        const lx0 = hBL + pOffX;
-        const ly0 = hBT + pOffY;
+        const relX = cs.position === "relative" ? (parseFloat(cs.left) || 0) : 0;
+        const relY = cs.position === "relative" ? (parseFloat(cs.top) || 0) : 0;
+        const pOffX = cs.position === "absolute" ? (parseFloat(cs.left) || 0) : (parseFloat(hcs.paddingLeft) || 0) + relX;
+        const pOffY = cs.position === "absolute" ? (parseFloat(cs.top) || 0) : (parseFloat(hcs.paddingTop) || 0) + relY;
+        const pOwn = getOwnCssTransform(el, cs, pseudo);
+        const pShiftX = pOwn.ox - (pOwn.mat[0] * pOwn.ox + pOwn.mat[2] * pOwn.oy) + pOwn.e;
+        const pShiftY = pOwn.oy - (pOwn.mat[1] * pOwn.ox + pOwn.mat[3] * pOwn.oy) + pOwn.f;
+        const lx0 = hBL + pOffX + pShiftX;
+        const ly0 = hBT + pOffY + pShiftY;
         const pOriginX = hMat[0] * lx0 + hMat[2] * ly0 + hostTx;
         const pOriginY = hMat[1] * lx0 + hMat[3] * ly0 + hostTy;
         const pMat = getElementLinearMatrix(el, cs, pseudo);
@@ -5695,6 +5700,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         continue;
       }
       childPos = acs.position;
+      if (cur === document.documentElement) {
+        cur = composedParentOf(cur);
+        continue;
+      }
+      if (cur === document.body && !hasPaintContain(acs)) {
+        const htmlCs = document.documentElement ? getComputedStyle(document.documentElement) : null;
+        if (htmlCs && htmlCs.overflowX === "visible" && htmlCs.overflowY === "visible" && !hasPaintContain(htmlCs)) {
+          cur = composedParentOf(cur);
+          continue;
+        }
+      }
       const clipX = acs.display !== "inline" && clipsAxis(acs.overflowX, acs);
       const clipY = acs.display !== "inline" && clipsAxis(acs.overflowY, acs);
       if (clipX || clipY) {
@@ -6494,34 +6510,210 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function hasCssBoxPaint(cs, borderW, borderH, hostEl = null, pseudo = null) {
-    if (hasVisibleColor(cs.backgroundColor)) return true;
-    if (cs.backgroundImage && cs.backgroundImage !== "none") return true;
-    if (cs.borderImageSource && cs.borderImageSource !== "none") return true;
-    for (const side of ["Top", "Right", "Bottom", "Left"]) {
-      const style = cs["border" + side + "Style"];
-      if (style && style !== "none" && style !== "hidden" &&
-          (parseFloat(cs["border" + side + "Width"]) || 0) > 0 &&
-          hasVisibleColor(cs["border" + side + "Color"])) {
+  function getTextShadowReach(val, fallbackColor) {
+    if (!val || val === "none") return [0, 0];
+    let maxX = 0;
+    let maxY = 0;
+    for (const layer of splitTopLevelCommas(val)) {
+      const toks = splitTopLevelTokens(layer);
+      const nums = [];
+      let colorTok = null;
+      for (const tok of toks) {
+        if (/^-?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px)?$/i.test(tok)) {
+          nums.push(parseFloat(tok));
+        } else {
+          colorTok = tok;
+        }
+      }
+      if (!hasVisibleColor(colorTok ?? fallbackColor)) continue;
+      const [ox = 0, oy = 0, blur = 0] = nums;
+      const rx = Math.abs(ox) + 2.5 * Math.max(0, blur);
+      const ry = Math.abs(oy) + 2.5 * Math.max(0, blur);
+      if (rx > maxX) maxX = rx;
+      if (ry > maxY) maxY = ry;
+    }
+    return [maxX, maxY];
+  }
+
+  function getFilterBlurPad(cs) {
+    const f = cs?.filter;
+    if (!f || f === "none") return { unbounded: false, pad: 0 };
+    if (/drop-shadow|url\\(/i.test(f)) return { unbounded: true, pad: 0 };
+    let pad = 0;
+    for (const m of f.matchAll(/blur\\(\\s*(-?(?:\\d+(?:\\.\\d+)?|\\.\\d+))px\\s*\\)/gi)) {
+      const r = parseFloat(m[1]);
+      if (Number.isFinite(r) && r > 0) pad = Math.max(pad, 3 * r);
+    }
+    return { unbounded: false, pad };
+  }
+
+  function getPaintClipChecker(el, cs, pseudo, borderW, borderH) {
+    if (!el || !cs) return null;
+    const ancClip = getAncestorShadowClip(el, cs, pseudo);
+    if (!ancClip) return null;
+    if (ancClip.emptyClip) {
+      return {
+        hasFiniteClip: true,
+        emptyClip: true,
+        boxIntersects: false,
+        intersectsLocal: () => false,
+        intersectsViewportRect: () => false,
+      };
+    }
+    if (!ancClip.hasFiniteClip) return null;
+    const fInfo = getFilterBlurPad(cs);
+    if (fInfo.unbounded) return null;
+    const fPad = fInfo.pad;
+    const mat = getElementLinearMatrix(el, cs, pseudo);
+    const [bMinX, bMaxX, bMinY, bMaxY] = Number.isFinite(borderW) && Number.isFinite(borderH)
+      ? transformLocalRectBbox(mat, 0, borderW, 0, borderH, 0, 0)
+      : [0, 0, 0, 0];
+    const elRelTx = ancClip.w * 0.5 - (bMinX + bMaxX) * 0.5;
+    const elRelTy = ancClip.h * 0.5 - (bMinY + bMaxY) * 0.5;
+    const clipByAnc = (poly) => {
+      let cur = poly;
+      for (const cl of ancClip.clippers) {
+        cur = clipPolyByConvexQuad(cur, cl.quad);
+        if (!cur.length) return false;
+      }
+      return polyArea(cur) > 1e-4;
+    };
+    const intersectsLocal = (x0, x1, y0, y1) => {
+      if (!(Number.isFinite(borderW) && Number.isFinite(borderH))) return true;
+      const quad = transformLocalRectQuad(mat, x0 - fPad, x1 + fPad, y0 - fPad, y1 + fPad, elRelTx, elRelTy);
+      return clipByAnc(quad);
+    };
+    const intersectsViewportRect = (r, padX = 0, padY = 0) => {
+      if (!r || !(r.width > 0 || r.height > 0)) return false;
+      const x0 = r.left - ancClip.vpLeft - padX - fPad;
+      const x1 = r.right - ancClip.vpLeft + padX + fPad;
+      const y0 = r.top - ancClip.vpTop - padY - fPad;
+      const y1 = r.bottom - ancClip.vpTop + padY + fPad;
+      if (!(x1 > x0 && y1 > y0)) return false;
+      return clipByAnc([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+    };
+    let boxIntersects = false;
+    if (!pseudo && cs.display === "inline" && !isReplacedInline(el)) {
+      const rects = Array.from(el.getClientRects());
+      boxIntersects = rects.length > 0
+        ? rects.some((r) => intersectsViewportRect(r))
+        : intersectsLocal(0, borderW, 0, borderH);
+    } else {
+      boxIntersects = intersectsLocal(0, borderW, 0, borderH);
+      if (!boxIntersects && pseudo && cs.position !== "absolute" && cs.position !== "fixed") {
+        boxIntersects = intersectsViewportRect(el.getBoundingClientRect());
+      }
+    }
+    return {
+      hasFiniteClip: true,
+      emptyClip: false,
+      boxIntersects,
+      intersectsLocal,
+      intersectsViewportRect,
+    };
+  }
+
+  function hasDirectTextInClip(el, cs, checker = null) {
+    if (!hasDirectTextPaint(el, cs)) return false;
+    let activeChecker = checker;
+    if (!activeChecker) {
+      let boxEl = el;
+      let boxCs = cs;
+      while (boxEl && boxCs && boxCs.display === "contents") {
+        boxEl = composedParentOf(boxEl);
+        boxCs = boxEl instanceof Element ? getComputedStyle(boxEl) : null;
+      }
+      if (boxEl && boxCs) {
+        const [bw, bh] = resolveBorderBoxDims(boxEl, boxCs);
+        activeChecker = getPaintClipChecker(boxEl, boxCs, null, bw, bh);
+      }
+    }
+    if (!activeChecker || !activeChecker.hasFiniteClip) return true;
+    if (activeChecker.emptyClip) return false;
+    const fontSize = parseFloat(cs.fontSize) || 16;
+    const strokePad = (parseFloat(cs.webkitTextStrokeWidth) || 0) * 0.5;
+    const [tsX, tsY] = getTextShadowReach(cs.textShadow, cs.color);
+    const padX = tsX + strokePad + Math.max(4, fontSize * 0.25);
+    const padY = tsY + strokePad + Math.max(4, fontSize * 0.25);
+    const roots = el.shadowRoot ? [el, el.shadowRoot] : [el];
+    let sawRect = false;
+    try {
+      const range = document.createRange();
+      for (const root of roots) {
+        for (let n = root.firstChild; n; n = n.nextSibling) {
+          if (n.nodeType !== 3 || !n.nodeValue) continue;
+          if (!/\\S/.test(n.nodeValue) && !(IS_WEBKIT_ENGINE && preservesWhitespace(cs))) continue;
+          range.selectNodeContents(n);
+          for (const r of Array.from(range.getClientRects())) {
+            if (r.width > 0 || r.height > 0) {
+              sawRect = true;
+              if (activeChecker.intersectsViewportRect(r, padX, padY)) return true;
+            }
+          }
+        }
+      }
+    } catch {
+      return true;
+    }
+    if (sawRect) return false;
+    return activeChecker.boxIntersects;
+  }
+
+  function hasCssBoxPaint(cs, borderW, borderH, hostEl = null, pseudo = null, precomputedChecker = undefined) {
+    const checker = precomputedChecker !== undefined
+      ? precomputedChecker
+      : (hostEl ? getPaintClipChecker(hostEl, cs, pseudo, borderW, borderH) : null);
+    const inBox = !checker || checker.boxIntersects;
+    if (inBox) {
+      if (hasVisibleColor(cs.backgroundColor)) return true;
+      if (cs.backgroundImage && cs.backgroundImage !== "none") return true;
+      for (const side of ["Top", "Right", "Bottom", "Left"]) {
+        const style = cs["border" + side + "Style"];
+        if (style && style !== "none" && style !== "hidden" &&
+            (parseFloat(cs["border" + side + "Width"]) || 0) > 0 &&
+            hasVisibleColor(cs["border" + side + "Color"])) {
+          return true;
+        }
+      }
+      if ((cs.backdropFilter && cs.backdropFilter !== "none") ||
+          (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")) return true;
+      if (cs.columnRuleStyle && cs.columnRuleStyle !== "none" &&
+          (parseFloat(cs.columnRuleWidth) || 0) > 0 &&
+          hasVisibleColor(cs.columnRuleColor)) {
         return true;
       }
+    }
+    if (cs.borderImageSource && cs.borderImageSource !== "none") {
+      if (inBox) return true;
+      const bwMax = Math.max(
+        parseFloat(cs.borderTopWidth) || 0,
+        parseFloat(cs.borderRightWidth) || 0,
+        parseFloat(cs.borderBottomWidth) || 0,
+        parseFloat(cs.borderLeftWidth) || 0,
+      );
+      let outset = 0;
+      for (const tok of (cs.borderImageOutset || "0").trim().split(/\\s+/)) {
+        const v = parseFloat(tok);
+        if (!Number.isFinite(v) || v <= 0) continue;
+        outset = Math.max(outset, tok.endsWith("px") ? v : v * bwMax);
+      }
+      if (outset > 0 && checker.intersectsLocal(-outset, borderW + outset, -outset, borderH + outset)) return true;
     }
     if (cs.outlineStyle && cs.outlineStyle !== "none" &&
         (parseFloat(cs.outlineWidth) || 0) > 0 &&
         hasVisibleColor(cs.outlineColor)) {
-      return true;
-    }
-    if ((cs.backdropFilter && cs.backdropFilter !== "none") ||
-        (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")) return true;
-    if (cs.columnRuleStyle && cs.columnRuleStyle !== "none" &&
-        (parseFloat(cs.columnRuleWidth) || 0) > 0 &&
-        hasVisibleColor(cs.columnRuleColor)) {
-      return true;
+      if (inBox) return true;
+      const outExt = Math.max(0, (parseFloat(cs.outlineOffset) || 0) + (parseFloat(cs.outlineWidth) || 0));
+      if (outExt > 0 && checker.intersectsLocal(-outExt, borderW + outExt, -outExt, borderH + outExt)) return true;
     }
     if (cs.display.includes("list-item") &&
         ((cs.listStyleImage && cs.listStyleImage !== "none") ||
           (cs.listStyleType !== "none" && hasVisibleColor(cs.color)))) {
-      return true;
+      if (inBox) return true;
+      if (cs.listStylePosition !== "inside") {
+        const mPad = Math.max(48, 3 * (parseFloat(cs.fontSize) || 16));
+        if (checker.intersectsLocal(-mPad, borderW + mPad, -mPad, borderH + mPad)) return true;
+      }
     }
     if (hasVisibleShadow(cs.boxShadow, cs.color, false, cs, borderW, borderH, hostEl, pseudo)) return true;
     return false;
@@ -6542,12 +6734,36 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function isPseudoPainted(cs, hostEl = null, pseudo = null) {
     if (cs.content === "none" || cs.content === "normal" || cs.display === "none") return false;
     if (cs.display === "contents") {
-      return cs.visibility !== "hidden" && cs.visibility !== "collapse" && hasPseudoContentPaint(cs, hostEl);
+      if (cs.visibility === "hidden" || cs.visibility === "collapse" || !hasPseudoContentPaint(cs, hostEl)) return false;
+      if (hostEl) {
+        let boxEl = hostEl;
+        let boxCs = getComputedStyle(hostEl);
+        while (boxEl && boxCs && boxCs.display === "contents") {
+          boxEl = composedParentOf(boxEl);
+          boxCs = boxEl instanceof Element ? getComputedStyle(boxEl) : null;
+        }
+        if (boxEl && boxCs) {
+          const [bw, bh] = resolveBorderBoxDims(boxEl, boxCs);
+          const hc = getPaintClipChecker(boxEl, boxCs, null, bw, bh);
+          if (hc && hc.hasFiniteClip) {
+            const [tsX, tsY] = getTextShadowReach(cs.textShadow, cs.color);
+            const pad = Math.max(4, (parseFloat(cs.fontSize) || 16) * 0.5);
+            if (!hc.intersectsLocal(-tsX - pad, bw + tsX + pad, -tsY - pad, bh + tsY + pad)) return false;
+          }
+        }
+      }
+      return true;
     }
     if (!isElementPainted(cs) || !hasPseudoBox(cs)) return false;
-    if (hasPseudoContentPaint(cs, hostEl)) return true;
     const [w, h] = pseudoBoxDims(cs);
-    return hasCssBoxPaint(cs, w, h, hostEl, pseudo);
+    const checker = hostEl ? getPaintClipChecker(hostEl, cs, pseudo, w, h) : null;
+    if (hasPseudoContentPaint(cs, hostEl)) {
+      if (!checker || checker.boxIntersects) return true;
+      const [tsX, tsY] = getTextShadowReach(cs.textShadow, cs.color);
+      const pad = Math.max(4, (parseFloat(cs.fontSize) || 16) * 0.5);
+      if (checker.intersectsLocal(-tsX - pad, w + tsX + pad, -tsY - pad, h + tsY + pad)) return true;
+    }
+    return hasCssBoxPaint(cs, w, h, hostEl, pseudo, checker);
   }
 
   function hasDirectTextPaint(el, cs) {
@@ -6577,14 +6793,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function hasOwnPaint(el, cs) {
-    if (el instanceof SVGElement) {
-      if (!SVG_NON_GRAPHICS_TAGS.test(el.localName)) return true;
-    } else if (REPLACED_OR_PAINTED_TAGS.test(el.tagName) && (el.tagName !== "OBJECT" || !isInlineFallbackObject(el))) {
-      return true;
-    }
-    if (hasDirectTextPaint(el, cs)) return true;
     const [borderW, borderH] = resolveBorderBoxDims(el, cs);
-    return hasCssBoxPaint(cs, borderW, borderH, el, null);
+    const checker = getPaintClipChecker(el, cs, null, borderW, borderH);
+    const inBox = !checker || checker.boxIntersects;
+    if (inBox) {
+      if (el instanceof SVGElement) {
+        if (!SVG_NON_GRAPHICS_TAGS.test(el.localName)) return true;
+      } else if (REPLACED_OR_PAINTED_TAGS.test(el.tagName) && (el.tagName !== "OBJECT" || !isInlineFallbackObject(el))) {
+        return true;
+      }
+    }
+    if (hasDirectTextInClip(el, cs, checker)) return true;
+    return hasCssBoxPaint(cs, borderW, borderH, el, null, checker);
   }
 
   function hasOwnBox(el, cs) {
@@ -6614,7 +6834,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (ccs.display === "contents") {
         if (ccs.visibility !== "hidden" && ccs.visibility !== "collapse" &&
             escapesClipMode(clipMode, "static") &&
-            hasDirectTextPaint(child, ccs)) {
+            hasDirectTextInClip(child, ccs)) {
           return true;
         }
         if (hasPaintedDescendants(child, depth + 1, clipMode)) return true;

@@ -933,19 +933,23 @@ export class KikuOracleEngine {
         viewport: { width: 160, height: 160 },
         deviceScaleFactor: key,
       });
-      const page = await context.newPage();
-      await page.setContent(
-        '<!doctype html><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style>' +
-        '<div id="root" style="position:fixed;left:0;top:0;width:160px;height:160px;overflow:hidden"></div>',
-      );
-      const blank = await page.screenshot({ omitBackground: true });
-      if (this.closeGeneration !== gen) {
+      try {
+        const page = await context.newPage();
+        await page.setContent(
+          '<!doctype html><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style>' +
+          '<div id="root" style="position:fixed;left:0;top:0;width:160px;height:160px;overflow:hidden"></div>',
+        );
+        const blank = await page.screenshot({ omitBackground: true });
+        if (this.closeGeneration !== gen) {
+          throw new Error("Oracle engine closed while creating shadow probe");
+        }
+        const entry = { context, page, blank, queue: Promise.resolve() };
+        this.shadowProbeContexts.set(key, entry);
+        return entry;
+      } catch (err) {
         await context.close().catch(() => {});
-        throw new Error("Oracle engine closed while creating shadow probe");
+        throw err;
       }
-      const entry = { context, page, blank, queue: Promise.resolve() };
-      this.shadowProbeContexts.set(key, entry);
-      return entry;
     })();
     this.shadowProbeLaunches.set(key, launch);
     try {
