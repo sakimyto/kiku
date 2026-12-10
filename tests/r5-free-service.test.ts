@@ -596,6 +596,16 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
             );
             expect(Math.abs(actions!.y - copy!.y)).toBeLessThanOrEqual(2);
             expect(Math.abs(actions!.y + actions!.height - copy!.y - copy!.height)).toBeLessThanOrEqual(2);
+            if (theme === "light") {
+              await page.emulateMedia({ forcedColors: "active" });
+              const checklistCodeBorder = await page.locator(".setup-checklist code").first().evaluate((node) => {
+                const s = getComputedStyle(node);
+                return { width: parseFloat(s.borderTopWidth), style: s.borderTopStyle };
+              });
+              expect(checklistCodeBorder.width).toBeGreaterThanOrEqual(1);
+              expect(checklistCodeBorder.style).toBe("solid");
+              await page.emulateMedia({ forcedColors: "none" });
+            }
           }
 
           await open("/studio/");
@@ -609,6 +619,27 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
             );
             expect(toolbar.every(box => Math.abs(box!.y - toolbar[0]!.y) <= 2)).toBe(true);
             await alignedPair("#findings > :first-child", "#findings > :nth-child(2)", true);
+            if (theme === "light") {
+              const previewChip = page.locator("#preview-mobile");
+              const restChip = await previewChip.evaluate((node) => {
+                const s = getComputedStyle(node);
+                return { borderTopColor: s.borderTopColor, backgroundColor: s.backgroundColor, boxShadow: s.boxShadow };
+              });
+              await previewChip.hover();
+              await page.waitForFunction(({ borderTopColor, boxShadow }) => {
+                const el = document.querySelector<HTMLElement>("#preview-mobile");
+                if (!el) return false;
+                const s = getComputedStyle(el);
+                return s.borderTopColor !== borderTopColor && s.boxShadow !== boxShadow && !s.boxShadow.startsWith("rgba(0, 0, 0, 0)");
+              }, restChip);
+              const hoveredChip = await previewChip.evaluate((node) => {
+                const s = getComputedStyle(node);
+                return { borderTopColor: s.borderTopColor, backgroundColor: s.backgroundColor, boxShadow: s.boxShadow };
+              });
+              expect(hoveredChip.borderTopColor).not.toBe(restChip.borderTopColor);
+              expect(hoveredChip.backgroundColor).not.toBe(restChip.backgroundColor);
+              expect(hoveredChip.boxShadow).not.toBe(restChip.boxShadow);
+            }
           }
 
           await open("/studio/", "#tab=palette");
