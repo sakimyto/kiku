@@ -4763,9 +4763,54 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return animations;
   }
 
+  const KEYFRAME_META = new Set(["offset", "computedOffset", "easing", "composite"]);
+
+  function normAnimValue(value) {
+    const s = String(value).trim();
+    const n = Number(s);
+    if (s !== "" && Number.isFinite(n)) return String(n);
+    return s.replace(/\b0(?:px|em|rem|%|deg|rad|turn)\b/g, "0");
+  }
+
+  function hasAnimatedValueChange(animation, target) {
+    if (animation instanceof CSSTransition) return true;
+    const effect = animation.effect;
+    if (!effect || typeof effect.getKeyframes !== "function") return true;
+    const frames = effect.getKeyframes();
+    if (!frames || frames.length === 0) return false;
+    const byProp = new Map();
+    for (const frame of frames) {
+      for (const key of Object.keys(frame)) {
+        if (KEYFRAME_META.has(key)) continue;
+        const val = frame[key];
+        if (val === undefined || val === null) continue;
+        let arr = byProp.get(key);
+        if (!arr) {
+          arr = [];
+          byProp.set(key, arr);
+        }
+        arr.push(normAnimValue(val));
+      }
+    }
+    if (byProp.size === 0) return false;
+    let computed = null;
+    for (const [prop, vals] of byProp) {
+      if (vals.length >= 2) {
+        if (new Set(vals).size > 1) return true;
+      } else if (vals.length === 1) {
+        computed ??= getComputedStyle(target);
+        const cssName = prop.startsWith("--") ? prop : prop.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+        const cur = normAnimValue(computed.getPropertyValue(cssName) || computed[prop] || "");
+        if (vals[0] !== cur) return true;
+      }
+    }
+    return false;
+  }
+
   function runningMotion(animation) {
     if (animation.playState !== "running" || !(animation.effect?.target instanceof Element)) return null;
     if (!Number.isFinite(animation.playbackRate) || animation.playbackRate === 0) return null;
+    if (!hasAnimatedValueChange(animation, animation.effect.target)) return null;
     const rate = Math.abs(animation.playbackRate);
     const { duration, activeDuration, iterations } = animation.effect.getComputedTiming();
     const wallDuration = typeof duration === "number" ? duration / rate : NaN;
@@ -5169,10 +5214,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   async function settleEscapeMotion(budgetMs) {
+    const startAt = performance.now();
     const { panel, scope, before } = escapePanel || {};
     escapePanel = undefined;
     const root = scope?.isConnected ? scope : panel;
-    if (!root?.isConnected || !panel) return null;
+    if (!root?.isConnected || !panel || budgetMs <= 0) return null;
     const collectExitAnimations = () => {
       const found = [];
       let maxMotion = null;
@@ -5196,7 +5242,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     // If a framework just committed a closing marker, allow one animation frame for
     // the browser to expose the newly started transition/animation, but require
     // actually observed running motion before waiting or reporting a violation.
-    if (!animations.length && budgetMs > 32) {
+    if (!animations.length && budgetMs - (performance.now() - startAt) > 32) {
       const hasClosingMarker = [panel, root].some(
         (el) => el.isConnected && el.matches('[data-state="closed"], [data-closing], [data-ending-style], [aria-hidden="true"], [inert]')
       );
@@ -5208,13 +5254,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!animations.length || !longest) return null;
     const finding = longest.durationMs > 16 && matchMedia("(prefers-reduced-motion: reduce)").matches
       ? motionFinding(panel, longest, "Overlay exit motion exceeds 16ms under prefers-reduced-motion: reduce") : null;
-    const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    let deadline;
-    await Promise.race([
-      new Promise(resolve => { deadline = setTimeout(resolve, budgetMs); }),
-      Promise.allSettled(animations.map(animation => animation.finished)).then(painted),
-    ]);
-    clearTimeout(deadline);
+    const remainingBudget = Math.max(0, Math.floor(budgetMs - (performance.now() - startAt)));
+    if (remainingBudget > 0) {
+      const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      let deadline;
+      await Promise.race([
+        new Promise(resolve => { deadline = setTimeout(resolve, remainingBudget); }),
+        Promise.allSettled(animations.map(animation => animation.finished)).then(painted),
+      ]);
+      clearTimeout(deadline);
+    }
     return { finding };
   }
 

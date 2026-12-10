@@ -191,6 +191,18 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
     });
 
+    test("does not mask broken Escape closure with a stationary no-op WAAPI animation (opacity: 1 -> 1)", async () => {
+      const findings = await verify(dialog(`
+        panel.firstElementChild.animate([{ opacity: 1 }, { opacity: 1 }], 300);
+        setTimeout(() => close(), 250);`));
+      expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    });
+
+    test("enforces the 350ms wall-clock budget from Escape press even after initial frame waits", async () => {
+      const findings = await verify(dialog("panel.animate([{opacity:1},{opacity:.5}], 385).finished.then(() => close());"));
+      expect(findings.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
+    });
+
     test("still reports a panel that remains open beyond the finite-exit wait cap", async () => {
       const findings = await verify(dialog("panel.animate([{opacity:1},{opacity:.5}], 2000).finished.then(() => close());"));
       expect(findings.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);

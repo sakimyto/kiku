@@ -1925,10 +1925,12 @@ export class KikuOracleEngine {
         }
       };
 
-      const settleEscape = async () => {
+      const settleEscape = async (escapeSentAt: number) => {
         if (!(await onWidgetDocument())) return { sameDocument: false, settled: null };
-        if (remaining() <= 80) return { sameDocument: true, settled: null };
-        const maxMs = Math.min(350, Math.max(50, Math.floor(remaining() - 50)));
+        const elapsedSinceEscape = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
+        const escapeCapRemaining = 350 - elapsedSinceEscape;
+        if (escapeCapRemaining <= 0 || remaining() <= 80) return { sameDocument: true, settled: null };
+        const maxMs = Math.min(escapeCapRemaining, Math.max(1, Math.floor(remaining() - 50)));
         try {
           const settled = await page.evaluate(ms => window.__kikuProbe.settleEscapeMotion(ms), maxMs);
           return { sameDocument: await onWidgetDocument(), settled };
@@ -2915,6 +2917,7 @@ export class KikuOracleEngine {
             await page.evaluate(({ sel, adapter, kind, panel }) =>
               window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel),
               { ...escapeTarget, panel: inspection.panelSelector });
+            const escapeSentAt = performance.now();
             await page.keyboard.press("Escape");
             await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
             if (!(await onWidgetDocument())) return;
@@ -2932,7 +2935,7 @@ export class KikuOracleEngine {
               ({ stillOpen, focusRestored } = await readEscapeState());
             }
             if ((stillOpen || !focusRestored) && remaining() > 80) {
-              const { sameDocument, settled } = await settleEscape();
+              const { sameDocument, settled } = await settleEscape(escapeSentAt);
               if (!sameDocument) return;
               if (settled) {
                 ({ stillOpen, focusRestored } = await readEscapeState());
@@ -3853,6 +3856,7 @@ export class KikuOracleEngine {
                       // Establish the pre-Escape style so CSS transitions can start.
                       document.documentElement.getBoundingClientRect();
                     }, { sel: tt.triggerSelector, panel: tipInspection.panelSelector });
+                    const tipEscapeSentAt = performance.now();
                     await page.keyboard.press("Escape");
                     await page.evaluate(
                       () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
@@ -3866,7 +3870,7 @@ export class KikuOracleEngine {
                       );
                       let stillOpen = await readTipOpen();
                       if (stillOpen && remaining() > 80) {
-                        const { sameDocument, settled } = await settleEscape();
+                        const { sameDocument, settled } = await settleEscape(tipEscapeSentAt);
                         if (!sameDocument) {
                           tooltipDocChanged = true;
                         } else if (settled) {
