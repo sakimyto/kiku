@@ -1108,7 +1108,7 @@ export class KikuOracleEngine {
               if (cl.overflowClipMargin) {
                 (outer.style as CSSStyleDeclaration & { overflowClipMargin?: string }).overflowClipMargin = cl.overflowClipMargin;
               }
-              if (cl.composited) outer.style.willChange = "opacity";
+              if (cl.composited && cl.width <= 1024 && cl.height <= 1024) outer.style.willChange = "opacity";
               placeBox(outer, rel.tx, rel.ty, rel.mat, parentBL, parentBT, cl.own);
               host.appendChild(outer);
               host = outer;

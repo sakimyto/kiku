@@ -4911,25 +4911,89 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function resolveClipLen(expr, basis) {
-    const s = expr.trim();
+    const s = (expr || "").trim();
     if (!s || s === "auto") return NaN;
-    if (s.startsWith("calc(") && s.endsWith(")")) {
-      const inner = s.slice(5, -1).replace(/\\s+/g, " ").trim();
-      let total = 0;
-      let sign = 1;
-      for (const tok of inner.split(" ")) {
-        if (tok === "+") { sign = 1; continue; }
-        if (tok === "-") { sign = -1; continue; }
-        const v = resolveClipLen(tok, basis);
-        if (!Number.isFinite(v)) return NaN;
-        total += sign * v;
-        sign = 1;
+    let pos = 0;
+    const skipWs = () => {
+      while (pos < s.length && (s[pos] === " " || s[pos] === "\\t" || s[pos] === "\\n")) pos++;
+    };
+    const parseExpr = () => {
+      let left = parseTerm();
+      if (!Number.isFinite(left)) return NaN;
+      while (true) {
+        skipWs();
+        const ch = s[pos];
+        if (ch !== "+" && ch !== "-") break;
+        pos++;
+        const right = parseTerm();
+        if (!Number.isFinite(right)) return NaN;
+        left = ch === "+" ? left + right : left - right;
       }
-      return total;
-    }
-    if (s.endsWith("%")) return (parseFloat(s) / 100) * basis;
-    if (s.endsWith("px") || /^-?\\d+(?:\\.\\d+)?$/.test(s)) return parseFloat(s);
-    return NaN;
+      return left;
+    };
+    const parseTerm = () => {
+      let left = parseUnary();
+      if (!Number.isFinite(left)) return NaN;
+      while (true) {
+        skipWs();
+        const ch = s[pos];
+        if (ch !== "*" && ch !== "/") break;
+        pos++;
+        const right = parseUnary();
+        if (!Number.isFinite(right) || (ch === "/" && right === 0)) return NaN;
+        left = ch === "*" ? left * right : left / right;
+      }
+      return left;
+    };
+    const parseUnary = () => {
+      skipWs();
+      if (s[pos] === "+") { pos++; return parseUnary(); }
+      if (s[pos] === "-") { pos++; return -parseUnary(); }
+      return parsePrimary();
+    };
+    const parsePrimary = () => {
+      skipWs();
+      if (s[pos] === "(") {
+        pos++;
+        const v = parseExpr();
+        skipWs();
+        if (s[pos] !== ")") return NaN;
+        pos++;
+        return v;
+      }
+      const fnMatch = /^(calc|min|max|clamp)\\(/i.exec(s.slice(pos));
+      if (fnMatch) {
+        const fn = fnMatch[1].toLowerCase();
+        pos += fnMatch[0].length;
+        const args = [];
+        while (true) {
+          const v = parseExpr();
+          if (!Number.isFinite(v)) return NaN;
+          args.push(v);
+          skipWs();
+          if (s[pos] === ",") { pos++; continue; }
+          if (s[pos] === ")") { pos++; break; }
+          return NaN;
+        }
+        if (fn === "calc") return args.length === 1 ? args[0] : NaN;
+        if (fn === "min") return Math.min(...args);
+        if (fn === "max") return Math.max(...args);
+        if (fn === "clamp") return args.length === 3 ? Math.max(args[0], Math.min(args[1], args[2])) : NaN;
+        return NaN;
+      }
+      const numMatch = /^(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:e[+-]?\\d+)?/i.exec(s.slice(pos));
+      if (!numMatch) return NaN;
+      const num = parseFloat(numMatch[0]);
+      pos += numMatch[0].length;
+      if (s[pos] === "%") { pos++; return (num / 100) * basis; }
+      if (s.slice(pos, pos + 2).toLowerCase() === "px") { pos += 2; return num; }
+      const nextCh = s[pos];
+      if (nextCh && /[a-z]/i.test(nextCh)) return NaN;
+      return num;
+    };
+    const out = parseExpr();
+    skipWs();
+    return pos === s.length ? out : NaN;
   }
 
   function resolveClipRefBox(cs, borderW, borderH) {
@@ -5810,25 +5874,48 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
-  function applyLinearCssTransform(m, cs) {
-    if (cs.rotate && cs.rotate !== "none") {
-      const toks = cs.rotate.trim().split(/\\s+/);
-      const angTok = toks.length === 1 ? toks[0] : (toks.length === 4 && parseFloat(toks[0]) === 0 && parseFloat(toks[1]) === 0 ? toks[3] : null);
-      if (angTok) {
-        const val = parseFloat(angTok);
-        if (Number.isFinite(val)) {
-          const deg = angTok.endsWith("rad") ? (val * 180) / Math.PI
-            : angTok.endsWith("turn") ? val * 360
-            : angTok.endsWith("grad") ? val * 0.9
-            : val;
-          m.rotateSelf(deg);
-        }
+  function parseCssRotateDeg(raw) {
+    if (!raw || raw === "none") return NaN;
+    const toks = splitTopLevelTokens(raw.trim());
+    let angTok = null;
+    let axisSign = 1;
+    if (toks.length === 1) {
+      angTok = toks[0];
+    } else if (toks.length === 2 && toks[0].toLowerCase() === "z") {
+      angTok = toks[1];
+    } else if (toks.length === 4 && parseFloat(toks[0]) === 0 && parseFloat(toks[1]) === 0) {
+      const z = parseFloat(toks[2]);
+      if (Number.isFinite(z) && z !== 0) {
+        axisSign = z < 0 ? -1 : 1;
+        angTok = toks[3];
       }
     }
-    if (cs.scale && cs.scale !== "none") {
-      const toks = cs.scale.trim().split(/\\s+/).map(parseFloat).filter(Number.isFinite);
-      if (toks.length >= 1) m.scaleSelf(toks[0], toks[1] ?? toks[0]);
-    }
+    if (!angTok) return NaN;
+    const val = parseFloat(angTok);
+    if (!Number.isFinite(val)) return NaN;
+    const lower = angTok.toLowerCase();
+    const deg = lower.endsWith("rad") ? (val * 180) / Math.PI
+      : lower.endsWith("turn") ? val * 360
+      : lower.endsWith("grad") ? val * 0.9
+      : val;
+    return deg * axisSign;
+  }
+
+  function parseCssScale(raw) {
+    if (!raw || raw === "none") return null;
+    const toks = splitTopLevelTokens(raw.trim()).map((t) => {
+      if (t.endsWith("%")) return parseFloat(t) / 100;
+      return parseFloat(t);
+    }).filter(Number.isFinite);
+    if (toks.length < 1) return null;
+    return [toks[0], toks[1] ?? toks[0]];
+  }
+
+  function applyLinearCssTransform(m, cs) {
+    const rotDeg = parseCssRotateDeg(cs.rotate);
+    if (Number.isFinite(rotDeg) && rotDeg !== 0) m.rotateSelf(rotDeg);
+    const sc = parseCssScale(cs.scale);
+    if (sc && (sc[0] !== 1 || sc[1] !== 1)) m.scaleSelf(sc[0], sc[1]);
     if (cs.transform && cs.transform !== "none") {
       try {
         const tm = new DOMMatrix(cs.transform);
@@ -5846,7 +5933,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const m = new DOMMatrix();
     let hasTransform = false;
     if (ncs.translate && ncs.translate !== "none") {
-      const toks = ncs.translate.trim().split(/\\s+/);
+      const toks = splitTopLevelTokens(ncs.translate.trim());
       const [bw, bh] = pseudo ? pseudoBoxDims(ncs) : resolveBorderBoxDims(node, ncs);
       const tx = resolveClipLen(toks[0] || "0px", bw);
       const ty = toks[1] ? resolveClipLen(toks[1], bh) : 0;
@@ -5855,31 +5942,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         hasTransform = true;
       }
     }
-    if (ncs.rotate && ncs.rotate !== "none") {
-      const toks = ncs.rotate.trim().split(/\\s+/);
-      const angTok = toks.length === 1 ? toks[0] : (toks.length === 4 && parseFloat(toks[0]) === 0 && parseFloat(toks[1]) === 0 ? toks[3] : null);
-      if (angTok) {
-        const val = parseFloat(angTok);
-        if (Number.isFinite(val) && val !== 0) {
-          const deg = angTok.endsWith("rad") ? (val * 180) / Math.PI
-            : angTok.endsWith("turn") ? val * 360
-            : angTok.endsWith("grad") ? val * 0.9
-            : val;
-          m.rotateSelf(deg);
-          hasTransform = true;
-        }
-      }
+    const rotDeg = parseCssRotateDeg(ncs.rotate);
+    if (Number.isFinite(rotDeg) && rotDeg !== 0) {
+      m.rotateSelf(rotDeg);
+      hasTransform = true;
     }
-    if (ncs.scale && ncs.scale !== "none") {
-      const toks = ncs.scale.trim().split(/\\s+/).map(parseFloat).filter(Number.isFinite);
-      if (toks.length >= 1) {
-        const sx = toks[0];
-        const sy = toks[1] ?? toks[0];
-        if (sx !== 1 || sy !== 1) {
-          m.scaleSelf(sx, sy);
-          hasTransform = true;
-        }
-      }
+    const sc = parseCssScale(ncs.scale);
+    if (sc && (sc[0] !== 1 || sc[1] !== 1)) {
+      m.scaleSelf(sc[0], sc[1]);
+      hasTransform = true;
     }
     if (ncs.transform && ncs.transform !== "none") {
       try {
@@ -5996,12 +6067,31 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const clips = [];
     const boxClips = [];
     const clipByEl = new Map();
+    const ownByEl = new Map();
     if (clip && clip.clippers.length) {
+      for (const cl of clip.clippers) clipByEl.set(cl.el, cl);
+    }
+    const ancChain = [];
+    let hasTransformedAnc = false;
+    let curAnc = pseudo ? el : composedParentOf(el);
+    while (curAnc && curAnc instanceof Element) {
+      const acs = getComputedStyle(curAnc);
+      const cl = clipByEl.get(curAnc);
+      const own = getOwnCssTransform(curAnc, acs, null);
+      if (own.hasTransform) hasTransformedAnc = true;
+      if (cl || own.hasTransform) {
+        ownByEl.set(curAnc, own);
+        ancChain.push({ el: curAnc, acs, cl, own });
+      }
+      curAnc = composedParentOf(curAnc);
+    }
+    const collapsePlainClips = Boolean(clip && clip.clippers.length > 32 && !hasTransformedAnc);
+    if (collapsePlainClips) {
       let polyAcc = probeBounds;
       let hasPoly = false;
       for (const cl of clip.clippers) {
-        clipByEl.set(cl.el, cl);
-        if (cl.ortho && !cl.rounded) {
+        const own = ownByEl.get(cl.el);
+        if (cl.ortho && !cl.rounded && !(own && own.hasTransform)) {
           const shifted = cl.quad.map(([x, y]) => [x - camX, y - camY]);
           polyAcc = clipPolyByConvexQuad(polyAcc, shifted);
           hasPoly = true;
@@ -6015,13 +6105,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         });
       }
     }
-    // Walk ancestors to emit non-orthogonal/rounded clippers plus any transformed non-clipping ancestors in exact DOM order.
-    let curAnc = pseudo ? el : composedParentOf(el);
-    while (curAnc && curAnc instanceof Element) {
-      const acs = getComputedStyle(curAnc);
-      const cl = clipByEl.get(curAnc);
-      const own = getOwnCssTransform(curAnc, acs, null);
-      if (cl && (!cl.ortho || cl.rounded)) {
+    // Emit clipping and transformed ancestors as real overflow/transform boxes in exact DOM order so browser clipping matches live rendering.
+    for (const entry of ancChain) {
+      const { el: ancEl, acs, cl, own } = entry;
+      if (cl && (!collapsePlainClips || !cl.ortho || cl.rounded || own.hasTransform)) {
         boxClips.push({
           kind: "box",
           width: cl.ancW,
@@ -6045,9 +6132,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           own: { mat: own.mat, e: own.e, f: own.f, ox: own.ox, oy: own.oy },
         });
       } else if (own.hasTransform) {
-        const [ancW, ancH] = resolveBorderBoxDims(curAnc, acs);
-        const aMat = snapMat(getElementLinearMatrix(curAnc, acs, null));
-        const ar = curAnc.getBoundingClientRect();
+        const [ancW, ancH] = resolveBorderBoxDims(ancEl, acs);
+        const aMat = snapMat(getElementLinearMatrix(ancEl, acs, null));
+        const ar = ancEl.getBoundingClientRect();
         const [abMinX, abMaxX, abMinY, abMaxY] = transformLocalRectBbox(aMat, 0, ancW, 0, ancH, 0, 0);
         const ancRelTx = (ar.left + ar.right) * 0.5 - vpLeft - (abMinX + abMaxX) * 0.5;
         const ancRelTy = (ar.top + ar.bottom) * 0.5 - vpTop - (abMinY + abMaxY) * 0.5;
@@ -6066,7 +6153,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           overflowX: "visible",
           overflowY: "visible",
           overflowClipMargin: "",
-          composited: acs.position === "fixed" || /opacity|transform/i.test(acs.willChange || "") || hasRunningCompositedAnimation(curAnc, null),
+          composited: acs.position === "fixed" || /opacity|transform/i.test(acs.willChange || "") || hasRunningCompositedAnimation(ancEl, null),
           radii: ["0px", "0px", "0px", "0px"],
           mat: aMat,
           tx: ancRelTx - camX,
@@ -6074,7 +6161,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           own: { mat: own.mat, e: own.e, f: own.f, ox: own.ox, oy: own.oy },
         });
       }
-      curAnc = composedParentOf(curAnc);
     }
     // Nest box clippers outermost-to-innermost so relative transforms reconstruct the exact live DOM tree.
     for (let i = boxClips.length - 1; i >= 0; i--) {
