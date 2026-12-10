@@ -4765,38 +4765,141 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   const KEYFRAME_META = new Set(["offset", "computedOffset", "easing", "composite"]);
 
+  function extractEasingStops(easing) {
+    if (typeof easing !== "string" || !easing) return [];
+    const stops = [];
+    const linStart = easing.indexOf("linear(");
+    if (linStart >= 0) {
+      const inner = easing.slice(linStart + 7, easing.lastIndexOf(")"));
+      const parts = inner.split(",").map((s) => s.trim()).filter(Boolean);
+      const explicit = [];
+      for (let i = 0; i < parts.length; i++) {
+        const matches = parts[i].match(/-?\\d*\\.?\\d+%/g);
+        if (matches && matches.length > 0) {
+          const vals = matches.map((m) => Math.min(1, Math.max(0, parseFloat(m) / 100)));
+          explicit.push(vals);
+          for (const v of vals) stops.push(v);
+        } else {
+          explicit.push(null);
+        }
+      }
+      if (explicit.length > 1) {
+        const resolved = explicit.map((vals) => (vals ? vals[vals.length - 1] : null));
+        if (resolved[0] === null) resolved[0] = 0;
+        if (resolved[resolved.length - 1] === null) resolved[resolved.length - 1] = 1;
+        let runStart = 0;
+        for (let i = 1; i < resolved.length; i++) {
+          if (resolved[i] !== null) {
+            const count = i - runStart;
+            if (count > 1) {
+              const a = resolved[runStart];
+              const b = resolved[i];
+              for (let j = 1; j < count; j++) {
+                const v = a + (j / count) * (b - a);
+                resolved[runStart + j] = v;
+                stops.push(v);
+              }
+            }
+            runStart = i;
+          }
+        }
+        const sorted = Array.from(new Set(stops)).sort((a, b) => a - b);
+        for (let i = 0; i + 1 < sorted.length; i++) {
+          stops.push((sorted[i] + sorted[i + 1]) / 2);
+        }
+      }
+    }
+    const stepMatch = /steps\\(\\s*(\\d+)/.exec(easing);
+    if (stepMatch) {
+      const n = parseInt(stepMatch[1], 10);
+      if (n >= 2 && n <= 64) {
+        for (let i = 1; i < n; i++) stops.push(i / n);
+      }
+    }
+    return stops;
+  }
+
+  function computeEffectiveTiming(timing) {
+    const iterDur = typeof timing.duration === "number" ? timing.duration : 0;
+    const activeDur = typeof timing.activeDuration === "number" ? timing.activeDuration : 0;
+    const delay = typeof timing.delay === "number" ? timing.delay : 0;
+    const endDelay = typeof timing.endDelay === "number" ? timing.endDelay : 0;
+    const rawEnd = typeof timing.endTime === "number"
+      ? timing.endTime
+      : (Number.isFinite(activeDur) ? Math.max(0, delay + activeDur + endDelay) : Infinity);
+    const startWindow = Math.max(0, delay);
+    const activeEnd = Number.isFinite(activeDur) ? Math.min(delay + activeDur, rawEnd) : Infinity;
+    const effectiveActiveDuration = Number.isFinite(activeEnd)
+      ? Math.max(0, activeEnd - startWindow)
+      : activeDur;
+    return { iterDur, activeDur, delay, startWindow, activeEnd, effectiveActiveDuration };
+  }
+
+  function readNonCustomSnapshot(target, pseudo, nodes) {
+    const out = [];
+    for (const node of nodes) {
+      const cs = getComputedStyle(node, pseudo);
+      for (let i = 0; i < cs.length; i++) {
+        const name = cs[i];
+        if (!name || name.startsWith("--")) continue;
+        out.push(cs.getPropertyValue(name));
+      }
+    }
+    if (!pseudo) {
+      for (const extra of ["::before", "::after"]) {
+        const pcs = getComputedStyle(target, extra);
+        if (pcs.content === "none") continue;
+        for (let i = 0; i < pcs.length; i++) {
+          const name = pcs[i];
+          if (!name || name.startsWith("--")) continue;
+          out.push(pcs.getPropertyValue(name));
+        }
+      }
+    }
+    return out;
+  }
+
   function hasAnimatedValueChange(animation, target) {
-    if (animation instanceof CSSTransition) return true;
     if (!target?.isConnected) return false;
     const effect = animation.effect;
     if (!effect || typeof effect.getKeyframes !== "function") return true;
     const frames = effect.getKeyframes();
-    if (!frames || frames.length === 0) return false;
-    const props = [];
+    const standardProps = [];
+    const customProps = [];
     const seenProps = new Set();
-    for (const frame of frames) {
-      for (const key of Object.keys(frame)) {
-        if (KEYFRAME_META.has(key) || seenProps.has(key)) continue;
-        const val = frame[key];
-        if (val === undefined || val === null) continue;
-        seenProps.add(key);
-        const cssProp = key === "cssFloat" ? "float"
-          : key === "cssOffset" ? "offset"
-          : key.startsWith("--") ? key
-          : key.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
-        props.push(cssProp);
+    const addProp = (cssProp) => {
+      if (!cssProp || cssProp === "all" || cssProp === "none" || seenProps.has(cssProp)) return;
+      seenProps.add(cssProp);
+      if (cssProp.startsWith("--")) customProps.push(cssProp);
+      else standardProps.push(cssProp);
+    };
+    if (frames && frames.length > 0) {
+      for (const frame of frames) {
+        for (const key of Object.keys(frame)) {
+          if (KEYFRAME_META.has(key)) continue;
+          const val = frame[key];
+          if (val === undefined || val === null) continue;
+          const cssProp = key === "cssFloat" ? "float"
+            : key === "cssOffset" ? "offset"
+            : key.startsWith("--") ? key
+            : key.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+          addProp(cssProp);
+        }
       }
     }
-    if (props.length === 0) return false;
+    if (animation instanceof CSSTransition && typeof animation.transitionProperty === "string") {
+      addProp(animation.transitionProperty);
+    }
+    if (standardProps.length === 0 && customProps.length === 0) return false;
     const timing = effect.getComputedTiming();
-    const iterDur = typeof timing.duration === "number" ? timing.duration : 0;
-    const activeDur = typeof timing.activeDuration === "number" ? timing.activeDuration : 0;
-    const delay = typeof timing.delay === "number" ? timing.delay : 0;
+    const { iterDur, delay, startWindow, activeEnd } = computeEffectiveTiming(timing);
     if (typeof animation.currentTime !== "number") return true;
-    const startWindow = Math.max(0, delay);
-    const endWindow = Number.isFinite(activeDur)
-      ? Math.min(delay + iterDur, delay + activeDur)
-      : startWindow + iterDur;
+    const period = timing.direction === "alternate" || timing.direction === "alternate-reverse"
+      ? iterDur * 2
+      : iterDur;
+    const endWindow = Number.isFinite(activeEnd)
+      ? Math.min(startWindow + period, activeEnd)
+      : startWindow + period;
     const windowSpan = endWindow - startWindow;
     if (!(windowSpan > 0)) return false;
     const eps = Math.min(0.5, windowSpan * 0.01);
@@ -4805,32 +4908,100 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!(hi > lo)) return true;
     const sampleTimes = new Set([
       lo,
-      lo + 0.25 * (hi - lo),
-      lo + 0.5 * (hi - lo),
-      lo + 0.75 * (hi - lo),
       hi,
+      lo + 0.5 * (hi - lo),
+      lo + 0.25 * (hi - lo),
+      lo + 0.75 * (hi - lo),
     ]);
-    for (const frame of frames) {
-      if (typeof frame.computedOffset === "number" && Number.isFinite(frame.computedOffset)) {
-        const kfTime = delay + frame.computedOffset * iterDur;
-        sampleTimes.add(Math.min(hi, Math.max(lo, kfTime)));
+    const iterStart = typeof timing.iterationStart === "number" && Number.isFinite(timing.iterationStart)
+      ? timing.iterationStart
+      : 0;
+    const baseIter = iterDur > 0 ? Math.floor((startWindow - delay) / iterDur) : 0;
+    const addProgress = (p) => {
+      if (!(iterDur > 0) || !Number.isFinite(p)) return;
+      const clamped = Math.min(1, Math.max(0, p));
+      const qs = [((clamped - iterStart) % 1 + 1) % 1];
+      if (timing.direction && timing.direction !== "normal") {
+        qs.push(((1 - clamped - iterStart) % 1 + 1) % 1);
       }
+      for (const q of qs) {
+        for (let step = 0; step <= 2; step++) {
+          const t = delay + (baseIter + step + q) * iterDur;
+          if (t >= lo && t <= hi) sampleTimes.add(t);
+        }
+      }
+    };
+    for (const stop of extractEasingStops(timing.easing)) addProgress(stop);
+    if (frames && frames.length > 0) {
+      for (let i = 0; i < frames.length; i++) {
+        const frame = frames[i];
+        if (typeof frame.computedOffset === "number" && Number.isFinite(frame.computedOffset)) {
+          addProgress(frame.computedOffset);
+          const nextOffset = i + 1 < frames.length && typeof frames[i + 1].computedOffset === "number"
+            ? frames[i + 1].computedOffset
+            : 1;
+          for (const stop of extractEasingStops(frame.easing)) {
+            addProgress(frame.computedOffset + stop * (nextOffset - frame.computedOffset));
+          }
+        }
+      }
+    }
+    for (let s = 1; s < 32; s++) {
+      sampleTimes.add(lo + (s / 32) * (hi - lo));
     }
     const savedStart = animation.startTime;
     const savedCurrent = animation.currentTime;
-    const pseudo = effect.pseudoElement || null;
+    if (animation.playbackRate > 0 && savedCurrent >= activeEnd) return false;
+    if (animation.playbackRate < 0 && savedCurrent <= startWindow) return false;
+    const pseudoCandidates = effect.pseudoElement
+      ? [effect.pseudoElement]
+      : effect.pseudoElement === ""
+        ? ["::backdrop", null]
+        : [null];
     let changed = false;
     try {
-      let baseline = null;
-      for (const t of sampleTimes) {
-        animation.currentTime = t;
-        const cs = getComputedStyle(target, pseudo);
-        const vals = props.map((p) => cs.getPropertyValue(p));
-        if (!baseline) {
-          baseline = vals;
-        } else if (vals.some((v, i) => v !== baseline[i])) {
-          changed = true;
-          break;
+      if (standardProps.length > 0) {
+        for (const pseudo of pseudoCandidates) {
+          let baseline = null;
+          for (const t of sampleTimes) {
+            animation.currentTime = t;
+            const cs = getComputedStyle(target, pseudo);
+            const vals = standardProps.map((p) => cs.getPropertyValue(p));
+            if (!baseline) {
+              baseline = vals;
+            } else if (vals.some((v, i) => v !== baseline[i])) {
+              changed = true;
+              break;
+            }
+          }
+          if (changed) break;
+        }
+      }
+      if (!changed && customProps.length > 0) {
+        for (const pseudo of pseudoCandidates) {
+          const shadowNodes = !pseudo && target.shadowRoot
+            ? Array.from(target.shadowRoot.querySelectorAll("*")).slice(0, 8)
+            : [];
+          const nodes = pseudo
+            ? [target]
+            : [target, ...Array.from(target.querySelectorAll("*")).slice(0, 16), ...shadowNodes];
+          const seenCustom = new Set();
+          let baseline = null;
+          for (const t of sampleTimes) {
+            animation.currentTime = t;
+            const cs = getComputedStyle(target, pseudo);
+            const customSig = JSON.stringify(customProps.map((p) => cs.getPropertyValue(p)));
+            if (seenCustom.has(customSig)) continue;
+            seenCustom.add(customSig);
+            const snap = readNonCustomSnapshot(target, pseudo, nodes);
+            if (!baseline) {
+              baseline = snap;
+            } else if (snap.length !== baseline.length || snap.some((v, i) => v !== baseline[i])) {
+              changed = true;
+              break;
+            }
+          }
+          if (changed) break;
         }
       }
     } catch {
@@ -4851,16 +5022,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!Number.isFinite(animation.playbackRate) || animation.playbackRate === 0) return null;
     if (!hasAnimatedValueChange(animation, animation.effect.target)) return null;
     const rate = Math.abs(animation.playbackRate);
-    const { duration, activeDuration, iterations } = animation.effect.getComputedTiming();
-    const wallDuration = typeof duration === "number" ? duration / rate : NaN;
-    const wallActiveDuration = typeof activeDuration === "number" ? activeDuration / rate : NaN;
+    const timing = animation.effect.getComputedTiming();
+    const { iterDur, delay, effectiveActiveDuration } = computeEffectiveTiming(timing);
+    const wallDuration = typeof iterDur === "number" ? iterDur / rate : NaN;
+    const wallActiveDuration = typeof effectiveActiveDuration === "number" ? effectiveActiveDuration / rate : NaN;
+    const wallDelay = delay > 0 ? delay / rate : 0;
     const animationType = animation instanceof CSSTransition ? "css-transition"
       : animation instanceof CSSAnimation ? "css-animation" : "waapi";
     return {
       target: animation.effect.target,
       duration: wallDuration,
       activeDuration: wallActiveDuration,
-      infinite: iterations === Infinity,
+      delay: wallDelay,
+      infinite: timing.iterations === Infinity,
       animationType,
     };
   }
@@ -5265,7 +5439,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!activeRoot?.isConnected) return { found, maxMotion };
       for (const animation of motionAt(activeRoot)) {
         const motion = runningMotion(animation);
-        if (!motion || motion.infinite || !(motion.activeDuration > 0 && motion.activeDuration <= 2000)) continue;
+        if (!motion || motion.infinite || !(motion.activeDuration > 0 && motion.activeDuration <= 2000) || motion.delay >= budgetMs) continue;
         // Do not mistake a still-running entrance or unrelated descendant for an exit.
         const prior = before.get(animation);
         if (prior && (prior[0] === null || prior[0] === animation.startTime) &&

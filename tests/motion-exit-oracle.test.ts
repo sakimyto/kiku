@@ -209,6 +209,67 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings[0]?.measured.durationMs).toBe(180);
     });
 
+    test("settles a negative-delay multi-iteration exit animation entering its second iteration", async () => {
+      const findings = await verify(dialog(
+        "panel.animate([{ opacity: 1 }, { opacity: 0.5 }], { duration: 180, iterations: 2, delay: -180 }).finished.then(() => close());"
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    });
+
+    test("does not mask broken Escape closure with a stationary CSSTransition (translateX(0px)->0% or unused custom property)", async () => {
+      const noopTransform = await verify(dialog(
+        "panel.firstElementChild.classList.add('noop-tr'); setTimeout(() => close(), 250);",
+        "",
+        "#panel button { transform: translateX(0px); transition: transform 300ms linear; } #panel button.noop-tr { transform: translateX(0%); }",
+      ));
+      expect(noopTransform.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+
+      const unusedCustom = await verify(dialog(
+        "panel.firstElementChild.classList.add('unused-tr'); setTimeout(() => close(), 250);",
+        "",
+        "@property --not-rendered { syntax: '<number>'; inherits: false; initial-value: 0; } #panel button { --not-rendered: 0; transition: --not-rendered 300ms linear; } #panel button.unused-tr { --not-rendered: 1; }",
+      ));
+      expect(unusedCustom.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    });
+
+    test("settles a CSSTransition on a custom property that drives a rendered property", async () => {
+      const findings = await verify(dialog(
+        "panel.addEventListener('transitionend', () => close(), { once: true }); panel.classList.add('slide-out');",
+        "",
+        "@property --slide-x { syntax: '<length>'; inherits: false; initial-value: 0px; } #panel { --slide-x: 0px; transform: translateX(var(--slide-x)); transition: --slide-x 180ms linear; } #panel.slide-out { --slide-x: 24px; }",
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    });
+
+    test("settles an exit animation using narrow linear() pulse easing between coarse sample points", async () => {
+      const findings = await verify(dialog(
+        "panel.animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], { duration: 180, easing: 'linear(0 0%, 0 30%, 1 35%, 0 40%, 0 100%)' }).finished.then(() => close());"
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    });
+
+    test("does not report reduced motion for a negative-endDelay animation whose visible active slice is stationary", async () => {
+      const findings = await verify(html(
+        '<div id="still" class="tile"></div>',
+        "@keyframes late-fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } } #still { animation: late-fade 300ms linear; }",
+        "const a = document.getElementById('still').getAnimations()[0]; if (a?.effect) a.effect.updateTiming({ endDelay: -150 });",
+      ));
+      expect(findings).toEqual([]);
+    });
+
+    test("reports running ::backdrop animations under prefers-reduced-motion: reduce (including WebKit empty pseudoElement)", async () => {
+      const findings = await verify(html(
+        '<dialog id="bd-dlg">Backdrop motion</dialog>',
+        "@keyframes bd-pulse { from { opacity: 1; } to { opacity: 0.4; } } #bd-dlg::backdrop { background: rgba(0, 0, 0, 0.5); animation: bd-pulse 400ms infinite alternate; }",
+        "document.getElementById('bd-dlg').showModal();",
+      ));
+      const reduced = findings.filter(v => v.code === "REDUCED_MOTION_IGNORED");
+      expect(reduced.length).toBeGreaterThanOrEqual(1);
+    });
+
     test("enforces the 350ms wall-clock budget from Escape press even after initial frame waits", async () => {
       const findings = await verify(dialog("panel.animate([{opacity:1},{opacity:.5}], 385).finished.then(() => close());"));
       expect(findings.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
