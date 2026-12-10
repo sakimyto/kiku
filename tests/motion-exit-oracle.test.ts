@@ -277,22 +277,23 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings[0]?.measured.durationMs).toBe(180);
     });
 
-    test("settles a painted ::before exit even when its host is display:contents or visibility:hidden (with ::before visibility:visible)", async () => {
+    test("settles a painted ::before exit even when its host is display:contents (with or without opacity:0) or visibility:hidden (with ::before visibility:visible)", async () => {
       for (const hostRule of [
         "#panel .pseudo-dot { display: contents; --pseudo-host-x: 0px; transition: --pseudo-host-x 180ms linear; }",
+        "#panel .pseudo-dot { display: contents; opacity: 0; --pseudo-host-x: 0px; transition: --pseudo-host-x 180ms linear; }",
         "#panel .pseudo-dot { visibility: hidden; --pseudo-host-x: 0px; transition: --pseudo-host-x 180ms linear; }",
       ]) {
         const findings = await verify(dialog(
           "const dot = panel.querySelector('.pseudo-dot'); dot.addEventListener('transitionend', () => close(), { once: true }); dot.classList.add('pseudo-slide');",
           '<span class="pseudo-dot"></span>',
-          `@property --pseudo-host-x { syntax: '<length>'; inherits: true; initial-value: 0px; } ${hostRule} #panel .pseudo-dot.pseudo-slide { --pseudo-host-x: 24px; } #panel .pseudo-dot::before { content: ''; visibility: visible; display: inline-block; width: 8px; height: 8px; transform: translateX(var(--pseudo-host-x)); }`,
+          `@property --pseudo-host-x { syntax: '<length>'; inherits: true; initial-value: 0px; } ${hostRule} #panel .pseudo-dot.pseudo-slide { --pseudo-host-x: 24px; } #panel .pseudo-dot::before { content: ''; visibility: visible; display: inline-block; width: 8px; height: 8px; background: #dc2626; transform: translateX(var(--pseudo-host-x)); }`,
         ));
         expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
         expect(findings[0]?.measured.durationMs).toBe(180);
       }
     });
 
-    test("does not mask broken Escape closure with a hidden or opacity:0 ::before pseudo-element or hidden descendant motion", async () => {
+    test("does not mask broken Escape closure with a hidden, opacity:0, 0x0, or content-visibility:hidden descendant", async () => {
       for (const pseudoHide of ["visibility: hidden;", "opacity: 0;"]) {
         const hiddenPseudo = await verify(dialog(
           "panel.querySelector('.pseudo-dot').classList.add('pseudo-slide'); setTimeout(() => close(), 215);",
@@ -302,11 +303,27 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(hiddenPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
 
-      const hiddenChild = await verify(dialog(
-        "panel.querySelector('.hidden-child').animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], 300); setTimeout(() => close(), 215);",
+      for (const extraMarkup of [
         '<span class="hidden-child" style="visibility:hidden"></span>',
-      ));
-      expect(hiddenChild.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+        '<div class="hidden-child" style="width:0;height:0"></div>',
+        '<div style="content-visibility:hidden"><div class="hidden-child" style="width:20px;height:20px;background:#dc2626"></div></div>',
+      ]) {
+        const hiddenChild = await verify(dialog(
+          "panel.querySelector('.hidden-child').animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], 300); setTimeout(() => close(), 215);",
+          extraMarkup,
+        ));
+        expect(hiddenChild.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
+    });
+
+    test("reports page-wide reduced motion for painted ::before on display:contents or visibility:hidden hosts", async () => {
+      for (const hostStyle of ["display: contents;", "visibility: hidden;"]) {
+        const findings = await verify(html(
+          '<span id="host"></span>',
+          `#host { ${hostStyle} } #host::before { content: ''; visibility: visible; display: inline-block; width: 12px; height: 12px; background: #dc2626; animation: spin 500ms linear infinite; }`,
+        ));
+        expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      }
     });
 
     test("does not report reduced motion for a negative-endDelay animation whose visible active slice is stationary", async () => {

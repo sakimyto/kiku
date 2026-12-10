@@ -4842,17 +4842,78 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       parseFloat(cs.opacity) > 0;
   }
 
+  function hasPseudoBox(pcs) {
+    if (pcs.content && pcs.content !== '""' && pcs.content !== "''") return true;
+    const w = (parseFloat(pcs.width) || 0) + (parseFloat(pcs.paddingLeft) || 0) + (parseFloat(pcs.paddingRight) || 0) +
+      (parseFloat(pcs.borderLeftWidth) || 0) + (parseFloat(pcs.borderRightWidth) || 0);
+    const h = (parseFloat(pcs.height) || 0) + (parseFloat(pcs.paddingTop) || 0) + (parseFloat(pcs.paddingBottom) || 0) +
+      (parseFloat(pcs.borderTopWidth) || 0) + (parseFloat(pcs.borderBottomWidth) || 0);
+    return w > 0 && h > 0;
+  }
+
   function isPseudoPainted(cs) {
     return cs.content !== "none" &&
       cs.content !== "normal" &&
-      isElementPainted(cs);
+      isElementPainted(cs) &&
+      hasPseudoBox(cs);
+  }
+
+  function hasPaintedBox(el, cs, depth = 0) {
+    if (cs.display === "contents") return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      if (rect.width <= 2 && rect.height <= 2 &&
+          (cs.overflow === "hidden" || cs.overflow === "clip" || cs.clip !== "auto")) {
+        return false;
+      }
+      return true;
+    }
+    if (depth >= 4 ||
+        cs.overflowX === "hidden" || cs.overflowX === "clip" ||
+        cs.overflowY === "hidden" || cs.overflowY === "clip" ||
+        cs.contentVisibility === "hidden") {
+      return false;
+    }
+    for (const extra of ["::before", "::after"]) {
+      const pcs = getComputedStyle(el, extra);
+      if (isPseudoPainted(pcs)) return true;
+    }
+    for (const child of el.children) {
+      const ccs = getComputedStyle(child);
+      if (ccs.display === "none") continue;
+      if (parseFloat(ccs.opacity) > 0 && ccs.visibility !== "hidden" && ccs.visibility !== "collapse" &&
+          hasPaintedBox(child, ccs, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isInsideClosedDetails(el) {
+    let cur = el;
+    while (cur && cur instanceof Element) {
+      const parent = cur.parentElement;
+      if (parent && parent.tagName === "DETAILS" && !parent.hasAttribute("open")) {
+        const firstSummary = parent.querySelector(":scope > summary");
+        if (cur !== firstSummary) return true;
+      }
+      cur = composedParentOf(cur);
+    }
+    return false;
   }
 
   function hasUnpaintableAncestor(node) {
     let cur = node;
     while (cur && cur instanceof Element) {
       const cs = getComputedStyle(cur);
-      if (cs.display === "none" || parseFloat(cs.opacity) <= 0) return true;
+      if (cs.display === "none" || cs.contentVisibility === "hidden") return true;
+      // display: contents generates no box, so its opacity does not affect descendants or pseudo-elements.
+      if (cs.display !== "contents" && parseFloat(cs.opacity) <= 0) return true;
+      const parent = cur.parentElement;
+      if (parent && parent.tagName === "DETAILS" && !parent.hasAttribute("open")) {
+        const firstSummary = parent.querySelector(":scope > summary");
+        if (cur !== firstSummary) return true;
+      }
       cur = composedParentOf(cur);
     }
     return false;
@@ -4861,13 +4922,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   function readNonCustomSnapshot(pseudo, nodes) {
     const out = [];
     for (const node of nodes) {
-      if (hasUnpaintableAncestor(composedParentOf(node))) continue;
+      if (isInsideClosedDetails(node) || hasUnpaintableAncestor(composedParentOf(node))) continue;
       const cs = getComputedStyle(node, pseudo);
       const nodePainted = pseudo === "::backdrop"
         ? isElementPainted(cs)
         : (pseudo === "::before" || pseudo === "::after")
           ? (!hasUnpaintableAncestor(node) && isPseudoPainted(cs))
-          : (cs.display !== "contents" && isElementPainted(cs));
+          : (isElementPainted(cs) && hasPaintedBox(node, cs));
       if (nodePainted) {
         for (let i = 0; i < cs.length; i++) {
           const name = cs[i];
@@ -5055,8 +5116,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const ancestorHidden = isBackdrop
             ? false
             : isGeneratedPseudo
-              ? hasUnpaintableAncestor(target)
-              : hasUnpaintableAncestor(composedParentOf(target));
+              ? (isInsideClosedDetails(target) || hasUnpaintableAncestor(target))
+              : (isInsideClosedDetails(target) || hasUnpaintableAncestor(composedParentOf(target)));
           if (ancestorHidden) continue;
           const probe = (times) => {
             for (const t of times) {
@@ -5068,7 +5129,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   ? isPseudoPainted(cs)
                   : ignoreSelfVisibility
                     ? cs.display !== "none"
-                    : isElementPainted(cs);
+                    : (isElementPainted(cs) && hasPaintedBox(target, cs));
               const vals = painted
                 ? standardProps.map((p) => cs.getPropertyValue(p))
                 : null;
@@ -5190,8 +5251,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             (infinite === previous.infinite && durationMs > previous.durationMs)) {
           byTarget.set(target, { durationMs, animationType, infinite });
         }
-      } else if (byTarget.size < 20 && !hasComposedAncestor(target, "[data-kiku-ignore]") &&
-                 isVisible(target) && isComposedVisible(target)) {
+      } else if (byTarget.size < 20 && !hasComposedAncestor(target, "[data-kiku-ignore]")) {
         byTarget.set(target, { durationMs, animationType, infinite });
       }
     }
