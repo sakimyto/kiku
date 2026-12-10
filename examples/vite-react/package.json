@@ -8,7 +8,7 @@
     "check": "kiku check"
   },
   "dependencies": {
-    "@sakimyto/kiku": "0.1.5",
+    "@sakimyto/kiku": "0.1.6",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

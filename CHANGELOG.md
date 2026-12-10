@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.6] - 2026-12-10
+
+### Real-Site Dogfooding Fixes
+- **Strict-CSP bypass in live oracle & observer (`src/oracle.ts`, [#54](https://github.com/sakimyto/kiku/pull/54))**: set `bypassCSP: true` on Playwright browser contexts in `kiku verify` and its observer so sites enforcing strict `script-src` / `default-src` CSP (such as `nm2.link`) evaluate the read-only UI probe without console CSP violations or evaluation failures.
+- **`text-shadow-*` classification (`src/static-check.ts`, [#54](https://github.com/sakimyto/kiku/pull/54))**: match `text-shadow-*` utilities before generic `text-*` color classes so pairing text color (`text-red-500`) with text shadow (`text-shadow-lg`) no longer raises false `CLASS_CONFLICT` diagnostics.
+- **Structured pseudo-element focus ring check (`src/browser-probe.ts`, `src/oracle.ts`, [#54](https://github.com/sakimyto/kiku/pull/54))**: keep `::before` / `::after` focus indicator styles out of `nonRingSig` and evaluate pseudo outline/box-shadow/border widths and contrast directly, detecting `transparent`, `0px`, and low-contrast pseudo focus rings while accepting valid accessible pseudo rings (with 6 new dogfooding regressions and broken variants).
+- **Inline / `-webkit-line-clamp` ancestor clip propagation (`src/browser-probe.ts`, [#54](https://github.com/sakimyto/kiku/pull/54))**: intersect `getDirectTextRects` with overflowing non-visible / `-webkit-line-clamp` ancestor clips for `inline` and `display: contents` children so intentional single-line / clamped ellipsis clipping does not trigger false `ELEMENT_OVERLAP`.
+- **Download redirects (`site/routes.ts`)**: advance `downloadDir` to `downloads/v0.1.6` and redirect `/downloads/v0.1.0`–`v0.1.5` (`301`) to `/downloads/v0.1.6`.
+
 ## [0.1.5] - 2026-12-10
 
 ### MCP Convergence Parity & MOAT Benchmark
