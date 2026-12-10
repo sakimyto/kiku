@@ -3419,7 +3419,7 @@ export class KikuOracleEngine {
                     // (rotate * scale * transform) and project exact local-box quads into viewport
                     // coordinates so Sutherland-Hodgman polygon clipping handles arbitrary rotations,
                     // skews, reflections, scales, and nested transforms without AABB over-approximation.
-                    const isTransformableElement = (node: Element, ncs: CSSStyleDeclaration): boolean => {
+                    const isTransformableFallback = (node: Element, ncs: CSSStyleDeclaration): boolean => {
                       const d = ncs.display;
                       if (
                         d === "none" ||
@@ -3439,12 +3439,6 @@ export class KikuOracleEngine {
                         tokens.includes("inline") &&
                         tokens.every((t) => t === "inline" || t === "flow" || t === "list-item")
                       ) {
-                        // CSS Transforms Level 1 §2 + CSS Display Level 3 §2: non-replaced inline boxes
-                        // (including inline list-item and fallback <object>/<img>) are NOT transformable
-                        // even though getComputedStyle still reports a computed matrix.
-                        // CSSOM View §6 guarantees clientWidth/Height/Left/Top are all 0 for non-replaced
-                        // inline boxes, whereas replaced inline boxes expose a non-zero client box or
-                        // replaced intrinsic identity.
                         if (node instanceof SVGElement) return true;
                         if (node.clientWidth > 0 || node.clientHeight > 0 || node.clientLeft > 0 || node.clientTop > 0) {
                           return true;
@@ -3466,6 +3460,51 @@ export class KikuOracleEngine {
                       }
                       return true;
                     };
+                    // Ask the browser engine directly via a synchronous, zero-DOM-mutation WAAPI
+                    // probe (canceled before paint) whether CSS transforms actually apply to `node`.
+                    // This avoids engine/element-specific heuristics (e.g. inline list-item, fallback
+                    // vs loaded 0x0 image <object>, broken <img>, ruby, contents, table-column).
+                    const isTransformableElement = (
+                      node: Element,
+                      ncs: CSSStyleDeclaration,
+                      measuredTarget: Element
+                    ): boolean => {
+                      if (typeof node.animate === "function") {
+                        const r1 = measuredTarget.getBoundingClientRect();
+                        const probeProp = (prop: "translate" | "transform", vals: string[]): boolean | null => {
+                          const before = getComputedStyle(node)[prop];
+                          let accepted = false;
+                          for (const val of vals) {
+                            let anim: Animation | null = null;
+                            try {
+                              anim = node.animate([{ [prop]: val }], {
+                                duration: 1,
+                                fill: "forwards",
+                                composite: "add",
+                              });
+                              anim.finish();
+                              const r2 = measuredTarget.getBoundingClientRect();
+                              if (Math.hypot(r2.left - r1.left, r2.top - r1.top) > 0.5) return true;
+                              if (getComputedStyle(node)[prop] !== before) accepted = true;
+                            } catch {
+                              return null;
+                            } finally {
+                              try {
+                                anim?.cancel();
+                              } catch {
+                                // Ignore cancel errors.
+                              }
+                            }
+                          }
+                          return accepted ? false : null;
+                        };
+                        const byTranslate = probeProp("translate", ["1000px 0px", "0px 1000px"]);
+                        if (byTranslate !== null) return byTranslate;
+                        const byTransform = probeProp("transform", ["translateX(1000px)", "translateY(1000px)"]);
+                        if (byTransform !== null) return byTransform;
+                      }
+                      return isTransformableFallback(node, ncs);
+                    };
                     const projectLocalQuad = (
                       target: HTMLElement,
                       lx0: number,
@@ -3477,9 +3516,12 @@ export class KikuOracleEngine {
                       let mat = new DOMMatrix();
                       for (let node: Element | null = target; node; ) {
                         const ncs = getComputedStyle(node);
-                        if (isTransformableElement(node, ncs)) {
+                        const hasRotate = Boolean(ncs.rotate && ncs.rotate !== "none");
+                        const hasScale = Boolean(ncs.scale && ncs.scale !== "none");
+                        const hasTransform = Boolean(ncs.transform && ncs.transform !== "none");
+                        if ((hasRotate || hasScale || hasTransform) && isTransformableElement(node, ncs, target)) {
                           let nodeMat = new DOMMatrix();
-                          if (ncs.rotate && ncs.rotate !== "none") {
+                          if (hasRotate) {
                             const parts = ncs.rotate.trim().split(/\s+/);
                             try {
                               if (parts.length === 1) {
@@ -3502,7 +3544,7 @@ export class KikuOracleEngine {
                               // Ignore unparseable rotate.
                             }
                           }
-                          if (ncs.scale && ncs.scale !== "none") {
+                          if (hasScale) {
                             const parts = ncs.scale.trim().split(/\s+/).map(Number);
                             const sx = Number.isFinite(parts[0]) ? parts[0]! : 1;
                             const sy = Number.isFinite(parts[1]) ? parts[1]! : sx;
@@ -3513,7 +3555,7 @@ export class KikuOracleEngine {
                                 : new DOMMatrix().scale(sx, sy)
                             );
                           }
-                          if (ncs.transform && ncs.transform !== "none") {
+                          if (hasTransform) {
                             try {
                               nodeMat = nodeMat.multiply(new DOMMatrix(ncs.transform));
                             } catch {

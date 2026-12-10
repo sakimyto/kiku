@@ -656,6 +656,54 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
   </script></body></html>`;
 
+  // Loaded PNG <object> with display:inline, 0x0 content box, border-right/bottom 72px, and
+  // transform: rotate(45deg) positioned so its AABB overlaps the drawer's bottom-right corner by
+  // ~16x16 px while its actual rotated diamond sits completely outside the drawer's client box:
+  // CSS transforms DO apply to this loaded image <object>, so Phase 2d must pre-scroll it into view
+  // and report zero violations.
+  const png1x1DataUri =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const pngObjectBorderRotatedDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>PNG Object Border Rotated Drawer</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 520px; left: 24px; width: 280px; height: 220px; overflow: auto; border: 1px solid #111; background: #fff; z-index: 5; }
+    .inner { position: relative; width: 900px; height: 900px; }
+    object.png-obj { display: inline; width: 0; height: 0; border-right: 72px solid #111; border-bottom: 72px solid #111; transform: rotate(45deg); }
+    object.png-obj:focus, object.png-obj:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .tip { display: none; position: fixed; width: 200px; height: 36px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="png-drawer" class="drawer">
+    <div class="inner"><div style="padding-top: 340px; padding-left: 360px;"><object id="png-obj" class="png-obj" data="${png1x1DataUri}" type="image/png" tabindex="0" aria-describedby="png-obj-tip">Fallback</object></div></div>
+  </div><span id="png-obj-tip" class="tip" role="tooltip" hidden>Image object tooltip</span></main><script>
+    const drawer = document.getElementById("png-drawer");
+    const obj = document.getElementById("png-obj");
+    // Align drawer bottom-right client corner to (objRect.left + 16, objRect.top + 16):
+    // AABB overlaps by 16x16 px, while the 45deg diamond (half-diag ~50.9px) misses by >13px.
+    window.addEventListener("load", () => {
+      const dr = drawer.getBoundingClientRect();
+      const or = obj.getBoundingClientRect();
+      drawer.scrollLeft = Math.max(0, Math.round((or.left - dr.left - drawer.clientLeft) - drawer.clientWidth + 16));
+      drawer.scrollTop = Math.max(0, Math.round((or.top - dr.top - drawer.clientTop) - drawer.clientHeight + 16));
+    });
+    const tip = document.getElementById("png-obj-tip");
+    const show = () => {
+      if (!tip.hidden) return;
+      const r = obj.getBoundingClientRect();
+      tip.style.left = Math.max(8, Math.round(r.left)) + "px";
+      tip.style.top = Math.round(r.bottom + 8) + "px";
+      tip.style.display = "block";
+      tip.hidden = false;
+    };
+    const hide = () => { tip.hidden = true; tip.style.display = "none"; };
+    obj.addEventListener("focus", show);
+    obj.addEventListener("mouseenter", show);
+    obj.addEventListener("blur", hide);
+    obj.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -703,6 +751,9 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
           ),
           { headers: { "Content-Type": "text/html" } }
         );
+      }
+      if (pathname === "/png-object-border-rotated-drawer") {
+        return new Response(pngObjectBorderRotatedDrawerHtml, { headers: { "Content-Type": "text/html" } });
       }
       return new Response(tallTooltipHtml, { headers: { "Content-Type": "text/html" } });
     },
@@ -944,6 +995,18 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
           });
           expect(inlineClip.violations.map((v) => v.code), JSON.stringify({ browserName, path, violations: inlineClip.violations })).toContain("VIEWPORT_CLIPPING");
         }
+
+        // 14. Loaded PNG <object> with 0x0 content box + border-right/bottom 72px + rotate(45deg)
+        // whose AABB overlaps the drawer corner while its rotated diamond is completely hidden
+        // must be recognized as transformable, pre-scrolled into view, and report zero violations.
+        const pngObjDrawer = await engine.verify({
+          url: `${server.url.href}png-object-border-rotated-drawer`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(pngObjDrawer.partial, JSON.stringify({ browserName, reasons: pngObjDrawer.partialReasons })).toBe(false);
+        expect(pngObjDrawer.violations, JSON.stringify({ browserName, violations: pngObjDrawer.violations })).toEqual([]);
       } finally {
         await engine.close();
       }
