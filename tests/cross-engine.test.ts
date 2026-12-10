@@ -365,6 +365,95 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
   </script></body></html>`;
 
+  // 16 decoy buttons consume Phase 0b's 15-Tab focus scan so the fixed drawers below stay at
+  // their exact initial scrollTop (50 / 90) until Phase 2d runs.
+  const decoyTabsHtml = Array.from(
+    { length: 16 },
+    (_, i) => `<button type="button" class="decoy">Item ${i + 1}</button>`
+  ).join("");
+
+  // Thick-bordered fixed drawer (border: 30px -> client box y=150..270): trigger scrolled to y=100..148
+  // intersects only the top border (120..150), NOT the visible client box; must pre-scroll before focus.
+  const borderedFixedDrawerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Bordered Fixed Drawer</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 120px; left: 24px; width: 320px; height: 180px; overflow: auto; border: 30px solid #111; background: #fff; z-index: 5; }
+    .drawer button { display: block; min-width: 120px; height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .drawer-tip { display: none; position: fixed; width: 220px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    .drawer-spacer { height: 600px; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="bordered-drawer" class="drawer">
+    <button id="bordered-tip-btn" type="button" aria-describedby="bordered-tip">Bordered Hint</button>
+    <span id="bordered-tip" class="drawer-tip" role="tooltip" hidden>Positioned relative to scrolled-in trigger</span>
+    <div class="drawer-spacer"></div>
+  </div></main><script>
+    const drawer = document.getElementById("bordered-drawer");
+    drawer.scrollTop = 50;
+    const db = document.getElementById("bordered-tip-btn");
+    const dt = document.getElementById("bordered-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.round(r.left) + "px";
+      dt.style.top = Math.round(r.top - 110) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
+  // Partially-visible trigger inside a fixed scrollable drawer (20px visible at scrollTop=90):
+  // pre-scroll does not run, hover() scrolls the drawer from 90 -> ~118, and finally must restore scrollTop=90.
+  const partialDrawerRestoreHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Partial Drawer Restore</title><style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
+    .decoy { min-width: 56px; min-height: 44px; padding: 6px 8px; background: #111; color: #fff; border: 1px solid #111; font-size: 13px; }
+    .drawer { position: fixed; top: 120px; left: 24px; width: 320px; height: 180px; overflow: auto; border: 1px solid #111; background: #fff; z-index: 5; }
+    .top-spacer { height: 248px; }
+    .bottom-spacer { height: 400px; }
+    .drawer button { display: block; min-width: 120px; height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; font-size: 15px; }
+    button:focus, button:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+    .drawer-tip { display: none; position: fixed; width: 220px; padding: 8px 10px; background: #111; color: #fff; pointer-events: none; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style></head><body><main><div class="decoys">${decoyTabsHtml}</div><div id="partial-drawer" class="drawer">
+    <div class="top-spacer"></div>
+    <button id="partial-tip-btn" type="button" aria-describedby="partial-tip">Partial Hint</button>
+    <span id="partial-tip" class="drawer-tip" role="tooltip" hidden>Partial drawer tooltip</span>
+    <div class="bottom-spacer"></div>
+  </div></main><script>
+    const drawer = document.getElementById("partial-drawer");
+    drawer.scrollTop = 90;
+    window.__maxDrawerScrollTop = drawer.scrollTop;
+    drawer.addEventListener("scroll", () => {
+      if (drawer.scrollTop > window.__maxDrawerScrollTop) window.__maxDrawerScrollTop = drawer.scrollTop;
+    });
+    const db = document.getElementById("partial-tip-btn");
+    const dt = document.getElementById("partial-tip");
+    const show = () => {
+      if (!dt.hidden) return;
+      const r = db.getBoundingClientRect();
+      dt.style.left = Math.round(r.left) + "px";
+      dt.style.top = Math.round(r.top - 48) + "px";
+      dt.style.display = "block";
+      dt.hidden = false;
+    };
+    const hide = () => { dt.hidden = true; dt.style.display = "none"; };
+    db.addEventListener("focus", show);
+    db.addEventListener("mouseenter", show);
+    db.addEventListener("blur", hide);
+    db.addEventListener("mouseleave", hide);
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  </script></body></html>`;
+
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -376,6 +465,8 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
       if (pathname === "/real-bottom-edge-clip") return new Response(makeBottomEdgeClipHtml(740), { headers: { "Content-Type": "text/html" } });
       if (pathname === "/real-partial-bottom-edge-clip") return new Response(makeBottomEdgeClipHtml(762), { headers: { "Content-Type": "text/html" } });
       if (pathname === "/fixed-scrollable-drawer") return new Response(fixedScrollableDrawerHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/bordered-fixed-drawer") return new Response(borderedFixedDrawerHtml, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/partial-drawer-restore") return new Response(partialDrawerRestoreHtml, { headers: { "Content-Type": "text/html" } });
       return new Response(tallTooltipHtml, { headers: { "Content-Type": "text/html" } });
     },
   });
@@ -483,6 +574,76 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
         });
         expect(fixedDrawer.partial, JSON.stringify({ browserName, reasons: fixedDrawer.partialReasons })).toBe(false);
         expect(fixedDrawer.violations, JSON.stringify({ browserName, violations: fixedDrawer.violations })).toEqual([]);
+
+        // 6. Thick-bordered fixed drawer (border: 30px): trigger overlapping only the border must still pre-scroll.
+        const borderedDrawer = await engine.verify({
+          url: `${server.url.href}bordered-fixed-drawer`,
+          browser: browserName,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 12_000,
+        });
+        expect(borderedDrawer.partial, JSON.stringify({ browserName, reasons: borderedDrawer.partialReasons })).toBe(false);
+        expect(borderedDrawer.violations, JSON.stringify({ browserName, violations: borderedDrawer.violations })).toEqual([]);
+
+        // 7. Partially-visible trigger inside a fixed drawer: hover() scrolls the drawer from 90 -> ~118,
+        // and Phase 2d finally must restore scrollTop back to 90 and delete __kikuTipSavedAncestors.
+        const browserForRestore = await engine.ensureBrowser<playwright.Browser>();
+        const origNewContextRestore = browserForRestore.newContext.bind(browserForRestore);
+        const restoreObs: {
+          finalScrollTop: number | null;
+          maxScrollTop: number | null;
+          savedAncestorsLeftover: boolean | null;
+        } = {
+          finalScrollTop: null,
+          maxScrollTop: null,
+          savedAncestorsLeftover: null,
+        };
+        const recordDrawerState = async (page: playwright.Page) => {
+          if (restoreObs.finalScrollTop !== null) return;
+          const state = await page
+            .evaluate(() => ({
+              top: document.getElementById("partial-drawer")?.scrollTop ?? null,
+              maxTop: (window as unknown as { __maxDrawerScrollTop?: number }).__maxDrawerScrollTop ?? null,
+              hasSaved: "__kikuTipSavedAncestors" in (window as unknown as Record<string, unknown>),
+            }))
+            .catch(() => null);
+          if (state && state.top !== null) {
+            restoreObs.finalScrollTop = state.top;
+            restoreObs.maxScrollTop = state.maxTop;
+            restoreObs.savedAncestorsLeftover = state.hasSaved;
+          }
+        };
+        browserForRestore.newContext = async (options) => {
+          const context = await origNewContextRestore(options);
+          context.on("page", (page) => {
+            const origPageClose = page.close.bind(page);
+            page.close = async (...closeArgs) => {
+              await recordDrawerState(page);
+              return origPageClose(...closeArgs);
+            };
+          });
+          const origCtxClose = context.close.bind(context);
+          context.close = async (...closeArgs) => {
+            for (const page of context.pages()) await recordDrawerState(page);
+            return origCtxClose(...closeArgs);
+          };
+          return context;
+        };
+        try {
+          const partialDrawer = await engine.verify({
+            url: `${server.url.href}partial-drawer-restore`,
+            browser: browserName,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 12_000,
+          });
+          expect(partialDrawer.partial, JSON.stringify({ browserName, reasons: partialDrawer.partialReasons })).toBe(false);
+          expect(partialDrawer.violations, JSON.stringify({ browserName, violations: partialDrawer.violations })).toEqual([]);
+          expect(restoreObs.maxScrollTop ?? 0, JSON.stringify({ browserName, restoreObs })).toBeGreaterThan(90);
+          expect(restoreObs.finalScrollTop, JSON.stringify({ browserName, restoreObs })).toBe(90);
+          expect(restoreObs.savedAncestorsLeftover, JSON.stringify({ browserName, restoreObs })).toBe(false);
+        } finally {
+          browserForRestore.newContext = origNewContextRestore;
+        }
       } finally {
         await engine.close();
       }
@@ -490,7 +651,7 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
   } finally {
     await server.stop(true);
   }
-}, 45_000);
+}, 60_000);
 
 test("verify and compile --compare-css reject unknown browser names", () => {
   const cli = join(import.meta.dir, "../src/cli.ts");

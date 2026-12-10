@@ -3402,24 +3402,10 @@ export class KikuOracleEngine {
                       }
                     }
                     if (fixed && scrollableAncestors.length === 0) return false;
-                    const rect = el.getBoundingClientRect();
-                    // Only pre-scroll when the trigger itself has NO visible intersection with the
-                    // viewport or its scrollable ancestors. Partially visible triggers (e.g. sitting
-                    // near the bottom edge at scrollY=0) remain untouched so genuine viewport-edge
-                    // tooltip clipping is never masked.
-                    let visTop = Math.max(0, rect.top);
-                    let visBottom = Math.min(window.innerHeight, rect.bottom);
-                    let visLeft = Math.max(0, rect.left);
-                    let visRight = Math.min(window.innerWidth, rect.right);
-                    for (const anc of scrollableAncestors) {
-                      const ar = anc.getBoundingClientRect();
-                      visTop = Math.max(visTop, ar.top);
-                      visBottom = Math.min(visBottom, ar.bottom);
-                      visLeft = Math.max(visLeft, ar.left);
-                      visRight = Math.min(visRight, ar.right);
-                    }
-                    const hasVisibleArea = visRight - visLeft >= 1 && visBottom - visTop >= 1;
-                    if (!hasVisibleArea) {
+                    // Save initial scroll offsets of all scrollable ancestors before hover() as well as
+                    // any pre-scroll, because Playwright's hover() can scroll partially visible triggers
+                    // inside a scrollable container and finally must restore them too.
+                    if (scrollableAncestors.length > 0) {
                       const saved = ((window as unknown as Record<string, unknown>).__kikuTipSavedAncestors ??=
                         []) as Array<{ el: HTMLElement; left: number; top: number }>;
                       for (const anc of scrollableAncestors) {
@@ -3427,6 +3413,29 @@ export class KikuOracleEngine {
                           saved.push({ el: anc, left: anc.scrollLeft, top: anc.scrollTop });
                         }
                       }
+                    }
+                    const rect = el.getBoundingClientRect();
+                    // Only pre-scroll when the trigger itself has NO visible intersection with the
+                    // viewport or its scrollable ancestors' padding/client boxes. Partially visible
+                    // triggers (e.g. sitting near the bottom edge at scrollY=0) remain untouched so
+                    // genuine viewport-edge tooltip clipping is never masked.
+                    let visTop = Math.max(0, rect.top);
+                    let visBottom = Math.min(window.innerHeight, rect.bottom);
+                    let visLeft = Math.max(0, rect.left);
+                    let visRight = Math.min(window.innerWidth, rect.right);
+                    for (const anc of scrollableAncestors) {
+                      const ar = anc.getBoundingClientRect();
+                      const clipTop = ar.top + anc.clientTop;
+                      const clipBottom = clipTop + anc.clientHeight;
+                      const clipLeft = ar.left + anc.clientLeft;
+                      const clipRight = clipLeft + anc.clientWidth;
+                      visTop = Math.max(visTop, clipTop);
+                      visBottom = Math.min(visBottom, clipBottom);
+                      visLeft = Math.max(visLeft, clipLeft);
+                      visRight = Math.min(visRight, clipRight);
+                    }
+                    const hasVisibleArea = visRight - visLeft >= 1 && visBottom - visTop >= 1;
+                    if (!hasVisibleArea) {
                       el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
                       return true;
                     }
