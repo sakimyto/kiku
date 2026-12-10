@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { type Browser, webkit } from "playwright-core";
-import { KikuOracleEngine } from "../src/oracle.ts";
+import { type Browser, chromium, webkit } from "playwright-core";
+import { chromiumSandboxOptions, KikuOracleEngine, resolveBrowserExecutable } from "../src/oracle.ts";
 
 const html = (body: string, css = "", script = "") => `<!doctype html><html lang="en">
 <meta charset="utf-8"><title>Motion oracle</title><style>
@@ -841,12 +841,12 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(halfPxPanel.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
         expect(halfPxPanel.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
       } else {
-        const microRotHidden = await verify(html(`
+        const makeMicroRotDoc = (topCss: string, hiddenMode: boolean) => html(`
           <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
           <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
             <button id="inside">Continue</button>
             <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
-              <div id="mover" style="position:absolute;left:0;top:27.515625px;width:32px;height:32px;transform:rotate(.02deg);box-shadow:0 36px 0 0 red"></div>
+              <div id="mover" style="position:absolute;left:0;top:${topCss};width:32px;height:32px;transform:rotate(.02deg);box-shadow:0 36px 0 0 red"></div>
             </div>
           </div>`,
           "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
@@ -856,9 +856,61 @@ for (const browser of ["chromium", "webkit"] as const) {
           mover.classList.add('init-anim');
           trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
           function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
-          addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 310); setTimeout(() => close(), 215); } });
-        `));
-        expect(microRotHidden.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+          addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { ${
+            hiddenMode
+              ? "mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 310); setTimeout(() => close(), 215);"
+              : "mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());"
+          } } });
+        `);
+        // Measure live ground-truth paint on the exact Chromium binary running this suite so oracle parity holds across Chromium/Skia versions.
+        const execPath = resolveBrowserExecutable("chromium", chromium.executablePath());
+        const liveBrowser = await chromium.launch({
+          headless: true,
+          executablePath: execPath,
+          ...chromiumSandboxOptions(process.getuid?.(), process.env.CI),
+          args: ["--disable-gpu", "--disable-dev-shm-usage"],
+        });
+        const measureLive = async (topCss: string) => {
+          const doc = makeMicroRotDoc(topCss, true);
+          const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(doc, { headers: { "Content-Type": "text/html; charset=utf-8" } }) });
+          const pg = await liveBrowser.newPage({ viewport: { width: 1280, height: 800 } });
+          try {
+            await pg.goto(srv.url.href);
+            await pg.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+            const withShadow = await pg.screenshot();
+            await pg.evaluate(() => { (document.querySelector("#mover") as HTMLElement).style.boxShadow = "none"; });
+            await pg.evaluate(() => new Promise(r => requestAnimationFrame(r)));
+            const withoutShadow = await pg.screenshot();
+            return Buffer.compare(withShadow, withoutShadow) !== 0;
+          } finally {
+            await pg.close();
+            await srv.stop(true);
+          }
+        };
+        let live27515625 = false;
+        let hiddenMicroTop = "27.515625px";
+        try {
+          live27515625 = await measureLive("27.515625px");
+          if (live27515625) {
+            for (const step of ["27.53125px", "27.5625px", "27.625px", "28px", "28.5px"]) {
+              if (!(await measureLive(step))) {
+                hiddenMicroTop = step;
+                break;
+              }
+            }
+          }
+        } finally {
+          await liveBrowser.close();
+        }
+        const microAt27515625 = await verify(makeMicroRotDoc("27.515625px", !live27515625));
+        if (!live27515625) {
+          expect(microAt27515625.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+        } else {
+          expect(microAt27515625.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
+          expect(microAt27515625.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
+          const microHiddenAtStep = await verify(makeMicroRotDoc(hiddenMicroTop, true));
+          expect(microHiddenAtStep.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+        }
       }
 
       // Cancelling rotations (outer rotate(45deg) > inner overflow:hidden; rotate(-45deg)) must stay a real overflow box, not a screen-space polygon.
@@ -903,7 +955,35 @@ for (const browser of ["chromium", "webkit"] as const) {
       `));
       expect(calcTranslateVis.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
       expect(calcTranslateVis.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
-    }, 25_000);
+
+      // transform-box: content-box (and fill-box) resolves % in translate/transform against the content box (29x29), matching the equivalent .5px .5px control.
+      const tboxTop = browser === "webkit" ? "28px" : "27.484375px";
+      for (const moverStyle of [
+        `box-sizing:border-box;position:absolute;left:0;top:${tboxTop};width:32px;height:32px;padding:1.5px;transform-box:content-box;translate:calc(25% - 6.75px) calc(50% - 14px);rotate:.02deg;box-shadow:0 36px 0 0 red`,
+        `box-sizing:border-box;position:absolute;left:0;top:${tboxTop};width:32px;height:32px;padding:1.5px;transform-box:content-box;translate:.5px .5px;rotate:.02deg;box-shadow:0 36px 0 0 red`,
+        `box-sizing:border-box;position:absolute;left:0;top:${tboxTop};width:32px;height:32px;padding:1.5px;transform-box:content-box;transform:translate(calc(25% - 6.75px), calc(50% - 14px)) rotate(.02deg);box-shadow:0 36px 0 0 red`,
+      ]) {
+        const tboxRes = await verify(html(`
+          <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+          <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+            <button id="inside">Continue</button>
+            <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+              <div id="mover" style="${moverStyle}"></div>
+            </div>
+          </div>`,
+          "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+          const trigger = document.querySelector('#trigger');
+          const panel = document.querySelector('#panel');
+          const mover = document.querySelector('#mover');
+          mover.classList.add('init-anim');
+          trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
+          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close()); });
+        `));
+        expect(tboxRes.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
+        expect(tboxRes.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
+      }
+    }, 30_000);
 
     test("does not report reduced motion for a negative-endDelay animation whose visible active slice is stationary", async () => {
       const findings = await verify(html(

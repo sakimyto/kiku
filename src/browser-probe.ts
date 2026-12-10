@@ -5926,17 +5926,50 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
   }
 
+  function resolveTransformRefBox(node, ncs, pseudo) {
+    const [bw, bh] = pseudo ? pseudoBoxDims(ncs) : resolveBorderBoxDims(node, ncs);
+    const tb = (ncs.transformBox || "border-box").trim().toLowerCase();
+    if (tb === "content-box" || tb === "fill-box") {
+      const bL = parseFloat(ncs.borderLeftWidth) || 0;
+      const bR = parseFloat(ncs.borderRightWidth) || 0;
+      const bT = parseFloat(ncs.borderTopWidth) || 0;
+      const bB = parseFloat(ncs.borderBottomWidth) || 0;
+      const pL = parseFloat(ncs.paddingLeft) || 0;
+      const pR = parseFloat(ncs.paddingRight) || 0;
+      const pT = parseFloat(ncs.paddingTop) || 0;
+      const pB = parseFloat(ncs.paddingBottom) || 0;
+      return {
+        w: Math.max(0, bw - bL - bR - pL - pR),
+        h: Math.max(0, bh - bT - bB - pT - pB),
+        offX: bL + pL,
+        offY: bT + pT,
+        bw,
+        bh,
+        isContent: true,
+      };
+    }
+    return { w: bw, h: bh, offX: 0, offY: 0, bw, bh, isContent: false };
+  }
+
+  function resolveOriginToken(tok, basis) {
+    const low = (tok || "").trim().toLowerCase();
+    if (low === "left" || low === "top") return 0;
+    if (low === "center") return basis * 0.5;
+    if (low === "right" || low === "bottom") return basis;
+    return resolveClipLen(tok, basis);
+  }
+
   function getOwnCssTransform(node, ncs, pseudo = null) {
     if (!ncs || ncs.display === "contents" || (!pseudo && ncs.display === "inline" && !isReplacedInline(node))) {
       return { mat: [1, 0, 0, 1], e: 0, f: 0, ox: 0, oy: 0, hasTransform: false };
     }
+    const refBox = resolveTransformRefBox(node, ncs, pseudo);
     const m = new DOMMatrix();
     let hasTransform = false;
     if (ncs.translate && ncs.translate !== "none") {
       const toks = splitTopLevelTokens(ncs.translate.trim());
-      const [bw, bh] = pseudo ? pseudoBoxDims(ncs) : resolveBorderBoxDims(node, ncs);
-      const tx = resolveClipLen(toks[0] || "0px", bw);
-      const ty = toks[1] ? resolveClipLen(toks[1], bh) : 0;
+      const tx = resolveClipLen(toks[0] || "0px", refBox.w);
+      const ty = toks[1] ? resolveClipLen(toks[1], refBox.h) : 0;
       if ((Number.isFinite(tx) && tx !== 0) || (Number.isFinite(ty) && ty !== 0)) {
         m.translateSelf(tx || 0, ty || 0);
         hasTransform = true;
@@ -5952,18 +5985,89 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       m.scaleSelf(sc[0], sc[1]);
       hasTransform = true;
     }
+    const csm = !IS_WEBKIT_ENGINE && refBox.isContent && !pseudo && typeof node.computedStyleMap === "function"
+      ? (() => { try { return node.computedStyleMap(); } catch { return null; } })()
+      : null;
     if (ncs.transform && ncs.transform !== "none") {
-      try {
-        const tm = new DOMMatrix(ncs.transform);
-        m.multiplySelf(new DOMMatrix([tm.a, tm.b, tm.c, tm.d, tm.e, tm.f]));
-        hasTransform = true;
-      } catch {
-        // Ignore unparseable transform strings.
+      let appliedFromCsm = false;
+      if (csm) {
+        try {
+          const tv = csm.get("transform");
+          if (tv && typeof tv[Symbol.iterator] === "function") {
+            const tm = new DOMMatrix();
+            let ok = true;
+            for (const comp of tv) {
+              if (typeof CSSTranslate !== "undefined" && comp instanceof CSSTranslate) {
+                const tx = resolveClipLen(comp.x ? comp.x.toString() : "0px", refBox.w);
+                const ty = resolveClipLen(comp.y ? comp.y.toString() : "0px", refBox.h);
+                if (!Number.isFinite(tx) || !Number.isFinite(ty)) { ok = false; break; }
+                tm.translateSelf(tx, ty);
+              } else if (comp && typeof comp.toMatrix === "function") {
+                const cm = comp.toMatrix();
+                tm.multiplySelf(new DOMMatrix([cm.a, cm.b, cm.c, cm.d, cm.e, cm.f]));
+              } else {
+                ok = false;
+                break;
+              }
+            }
+            if (ok) {
+              m.multiplySelf(new DOMMatrix([tm.a, tm.b, tm.c, tm.d, tm.e, tm.f]));
+              hasTransform = true;
+              appliedFromCsm = true;
+            }
+          }
+        } catch {
+          // Fall back to getComputedStyle().transform below.
+        }
+      }
+      if (!appliedFromCsm) {
+        try {
+          const tm = new DOMMatrix(ncs.transform);
+          m.multiplySelf(new DOMMatrix([tm.a, tm.b, tm.c, tm.d, tm.e, tm.f]));
+          hasTransform = true;
+        } catch {
+          // Ignore unparseable transform strings.
+        }
       }
     }
     const origParts = (ncs.transformOrigin || "0px 0px").trim().split(/\\s+/);
-    const ox = parseFloat(origParts[0]) || 0;
-    const oy = parseFloat(origParts[1]) || 0;
+    const rawOx = parseFloat(origParts[0]) || 0;
+    const rawOy = parseFloat(origParts[1]) || 0;
+    let ox = rawOx;
+    let oy = rawOy;
+    if (refBox.isContent) {
+      let resolvedOrigin = false;
+      if (csm) {
+        try {
+          const csmOrig = csm.get("transform-origin")?.toString();
+          if (csmOrig) {
+            const cToks = splitTopLevelTokens(csmOrig.trim());
+            const rx = resolveOriginToken(cToks[0], refBox.w);
+            const ry = resolveOriginToken(cToks[1] ?? cToks[0], refBox.h);
+            if (Number.isFinite(rx) && Number.isFinite(ry)) {
+              ox = rx + refBox.offX;
+              oy = ry + refBox.offY;
+              resolvedOrigin = true;
+            }
+          }
+        } catch {
+          // Fall back below.
+        }
+      }
+      if (!resolvedOrigin) {
+        if (IS_WEBKIT_ENGINE) {
+          ox = rawOx + refBox.offX;
+          oy = rawOy + refBox.offY;
+        } else {
+          ox = Math.abs(rawOx - refBox.bw * 0.5) < 1e-3 ? refBox.offX + refBox.w * 0.5
+            : Math.abs(rawOx - refBox.bw) < 1e-3 ? refBox.offX + refBox.w
+            : rawOx + refBox.offX;
+          oy = Math.abs(rawOy - refBox.bh * 0.5) < 1e-3 ? refBox.offY + refBox.h * 0.5
+            : Math.abs(rawOy - refBox.bh) < 1e-3 ? refBox.offY + refBox.h
+            : rawOy + refBox.offY;
+        }
+      }
+    }
     const snap = (v) => (Math.abs(v) < 1e-12 ? 0 : v);
     return {
       mat: [snap(m.a), snap(m.b), snap(m.c), snap(m.d)],
