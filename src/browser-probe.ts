@@ -4835,37 +4835,47 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { iterDur, activeDur, delay, startWindow, activeEnd, effectiveActiveDuration };
   }
 
-  function isPseudoPainted(cs) {
-    return cs.content !== "none" && cs.content !== "normal" &&
-      cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse";
+  function isElementPainted(cs) {
+    return cs.display !== "none" &&
+      cs.visibility !== "hidden" &&
+      cs.visibility !== "collapse" &&
+      parseFloat(cs.opacity) > 0;
   }
 
-  function hasDisplayNoneBetween(node, root) {
+  function isPseudoPainted(cs) {
+    return cs.content !== "none" &&
+      cs.content !== "normal" &&
+      isElementPainted(cs);
+  }
+
+  function hasUnpaintableAncestor(node) {
     let cur = node;
-    while (cur) {
-      if (getComputedStyle(cur).display === "none") return true;
-      if (cur === root) break;
+    while (cur && cur instanceof Element) {
+      const cs = getComputedStyle(cur);
+      if (cs.display === "none" || parseFloat(cs.opacity) <= 0) return true;
       cur = composedParentOf(cur);
     }
     return false;
   }
 
-  function readNonCustomSnapshot(target, pseudo, nodes) {
+  function readNonCustomSnapshot(pseudo, nodes) {
     const out = [];
     for (const node of nodes) {
-      if (hasDisplayNoneBetween(node, target)) continue;
+      if (hasUnpaintableAncestor(composedParentOf(node))) continue;
       const cs = getComputedStyle(node, pseudo);
-      const hiddenDescendant = node !== target && (cs.visibility === "hidden" || cs.visibility === "collapse");
-      if (!hiddenDescendant) {
-        if ((pseudo !== "::before" && pseudo !== "::after") || isPseudoPainted(cs)) {
-          for (let i = 0; i < cs.length; i++) {
-            const name = cs[i];
-            if (!name || name.startsWith("--")) continue;
-            out.push(cs.getPropertyValue(name));
-          }
+      const nodePainted = pseudo === "::backdrop"
+        ? isElementPainted(cs)
+        : (pseudo === "::before" || pseudo === "::after")
+          ? (!hasUnpaintableAncestor(node) && isPseudoPainted(cs))
+          : (cs.display !== "contents" && isElementPainted(cs));
+      if (nodePainted) {
+        for (let i = 0; i < cs.length; i++) {
+          const name = cs[i];
+          if (!name || name.startsWith("--")) continue;
+          out.push(cs.getPropertyValue(name));
         }
       }
-      if (!pseudo) {
+      if (!pseudo && !hasUnpaintableAncestor(node)) {
         for (const extra of ["::before", "::after"]) {
           const pcs = getComputedStyle(node, extra);
           if (!isPseudoPainted(pcs)) continue;
@@ -4880,7 +4890,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return out;
   }
 
-  function hasAnimatedValueChange(animation, target) {
+  function hasAnimatedValueChange(animation, target, ignoreSelfVisibility = false) {
     if (!target?.isConnected) return false;
     const effect = animation.effect;
     if (!effect || typeof effect.getKeyframes !== "function") return true;
@@ -5041,13 +5051,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           let hasBaseline = false;
           let baseline = null;
           const isGeneratedPseudo = pseudo === "::before" || pseudo === "::after";
+          const isBackdrop = pseudo === "::backdrop";
+          const ancestorHidden = isBackdrop
+            ? false
+            : isGeneratedPseudo
+              ? hasUnpaintableAncestor(target)
+              : hasUnpaintableAncestor(composedParentOf(target));
+          if (ancestorHidden) continue;
           const probe = (times) => {
             for (const t of times) {
               animation.currentTime = t;
               const cs = getComputedStyle(target, pseudo);
-              const vals = isGeneratedPseudo && !isPseudoPainted(cs)
-                ? null
-                : standardProps.map((p) => cs.getPropertyValue(p));
+              const painted = isBackdrop
+                ? isElementPainted(cs)
+                : isGeneratedPseudo
+                  ? isPseudoPainted(cs)
+                  : ignoreSelfVisibility
+                    ? cs.display !== "none"
+                    : isElementPainted(cs);
+              const vals = painted
+                ? standardProps.map((p) => cs.getPropertyValue(p))
+                : null;
               if (!hasBaseline) {
                 hasBaseline = true;
                 baseline = vals;
@@ -5081,7 +5105,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               const customSig = JSON.stringify(customProps.map((p) => cs.getPropertyValue(p)));
               if (seenCustom.has(customSig)) continue;
               seenCustom.add(customSig);
-              const snap = readNonCustomSnapshot(target, pseudo, nodes);
+              const snap = readNonCustomSnapshot(pseudo, nodes);
               if (!baseline) {
                 baseline = snap;
               } else if (snap.length !== baseline.length || snap.some((v, i) => v !== baseline[i])) {
@@ -5108,10 +5132,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return changed;
   }
 
-  function runningMotion(animation) {
+  function runningMotion(animation, ignoreSelfVisibility = false) {
     if (animation.playState !== "running" || !(animation.effect?.target instanceof Element)) return null;
     if (!Number.isFinite(animation.playbackRate) || animation.playbackRate === 0) return null;
-    if (!hasAnimatedValueChange(animation, animation.effect.target)) return null;
+    if (!hasAnimatedValueChange(animation, animation.effect.target, ignoreSelfVisibility)) return null;
     const rate = Math.abs(animation.playbackRate);
     const timing = animation.effect.getComputedTiming();
     const { iterDur, delay, activeEnd, effectiveActiveDuration } = computeEffectiveTiming(timing);
@@ -5516,7 +5540,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const before = new Map();
     if (scope?.isConnected) {
       for (const animation of motionAt(scope)) {
-        const motion = runningMotion(animation);
+        const target = animation.effect?.target;
+        const motion = runningMotion(animation, target === panel || target === scope);
         if (motion && !motion.infinite) {
           before.set(animation, [animation.startTime, animation.playbackRate, motion.activeDuration]);
         }
@@ -5537,11 +5562,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const activeRoot = scope?.isConnected ? scope : panel;
       if (!activeRoot?.isConnected) return { found, maxMotion };
       for (const animation of motionAt(activeRoot)) {
-        const motion = runningMotion(animation);
+        const target = animation.effect?.target;
+        const motion = runningMotion(animation, target === panel || target === activeRoot);
         if (!motion || motion.infinite || !(motion.activeDuration > 0 && motion.activeDuration <= 2000) || motion.delay >= budgetMs) continue;
-        // Ignore hidden descendants inside a still-visible panel (keep waiting if the panel itself was hidden during focus teardown).
-        if (motion.target !== panel && motion.target !== activeRoot &&
-            isVisible(panel) && (!isVisible(motion.target) || !isComposedVisible(motion.target))) continue;
         // Do not mistake a still-running entrance or unrelated descendant for an exit.
         const prior = before.get(animation);
         if (prior && (prior[0] === null || prior[0] === animation.startTime) &&

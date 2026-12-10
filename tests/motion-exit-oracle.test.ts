@@ -277,13 +277,30 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings[0]?.measured.durationMs).toBe(180);
     });
 
-    test("does not mask broken Escape closure with a hidden ::before pseudo-element or hidden descendant motion", async () => {
-      const hiddenPseudo = await verify(dialog(
-        "panel.querySelector('.pseudo-dot').classList.add('pseudo-slide'); setTimeout(() => close(), 215);",
-        '<span class="pseudo-dot"></span>',
-        "@property --hidden-pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel .pseudo-dot { --hidden-pseudo-x: 0px; transition: --hidden-pseudo-x 300ms linear; } #panel .pseudo-dot.pseudo-slide { --hidden-pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; visibility: hidden; display: inline-block; width: 8px; height: 8px; transform: translateX(var(--hidden-pseudo-x)); }",
-      ));
-      expect(hiddenPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    test("settles a painted ::before exit even when its host is display:contents or visibility:hidden (with ::before visibility:visible)", async () => {
+      for (const hostRule of [
+        "#panel .pseudo-dot { display: contents; --pseudo-host-x: 0px; transition: --pseudo-host-x 180ms linear; }",
+        "#panel .pseudo-dot { visibility: hidden; --pseudo-host-x: 0px; transition: --pseudo-host-x 180ms linear; }",
+      ]) {
+        const findings = await verify(dialog(
+          "const dot = panel.querySelector('.pseudo-dot'); dot.addEventListener('transitionend', () => close(), { once: true }); dot.classList.add('pseudo-slide');",
+          '<span class="pseudo-dot"></span>',
+          `@property --pseudo-host-x { syntax: '<length>'; inherits: true; initial-value: 0px; } ${hostRule} #panel .pseudo-dot.pseudo-slide { --pseudo-host-x: 24px; } #panel .pseudo-dot::before { content: ''; visibility: visible; display: inline-block; width: 8px; height: 8px; transform: translateX(var(--pseudo-host-x)); }`,
+        ));
+        expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(findings[0]?.measured.durationMs).toBe(180);
+      }
+    });
+
+    test("does not mask broken Escape closure with a hidden or opacity:0 ::before pseudo-element or hidden descendant motion", async () => {
+      for (const pseudoHide of ["visibility: hidden;", "opacity: 0;"]) {
+        const hiddenPseudo = await verify(dialog(
+          "panel.querySelector('.pseudo-dot').classList.add('pseudo-slide'); setTimeout(() => close(), 215);",
+          '<span class="pseudo-dot"></span>',
+          `@property --hidden-pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel .pseudo-dot { --hidden-pseudo-x: 0px; transition: --hidden-pseudo-x 300ms linear; } #panel .pseudo-dot.pseudo-slide { --hidden-pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; ${pseudoHide} display: inline-block; width: 8px; height: 8px; transform: translateX(var(--hidden-pseudo-x)); }`,
+        ));
+        expect(hiddenPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
 
       const hiddenChild = await verify(dialog(
         "panel.querySelector('.hidden-child').animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], 300); setTimeout(() => close(), 215);",
