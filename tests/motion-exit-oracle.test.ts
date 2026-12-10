@@ -251,6 +251,32 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings[0]?.measured.durationMs).toBe(180);
     });
 
+    test("settles an exit animation whose effect easing (ease-in) composes with a narrow keyframe linear() pulse", async () => {
+      const findings = await verify(dialog(
+        "panel.animate([{ transform: 'translateX(0px)', easing: 'linear(0 0%, 0 38%, 1 40%, 0 42%, 0 100%)' }, { transform: 'translateX(24px)' }], { duration: 220, easing: 'ease-in' }).finished.then(() => close());"
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(220);
+    });
+
+    test("settles a delayed exit animation using remaining delay (delay - currentTime) rather than initial delay", async () => {
+      const findings = await verify(dialog(
+        "const a = panel.animate([{ opacity: 1 }, { opacity: 0.4 }], { duration: 60, delay: 400 }); a.currentTime = 275; a.finished.then(() => close());"
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(60);
+    });
+
+    test("settles an inherited custom-property transition that animates only a descendant ::before pseudo-element", async () => {
+      const findings = await verify(dialog(
+        "panel.addEventListener('transitionend', () => close(), { once: true }); panel.classList.add('pseudo-slide');",
+        '<span class="pseudo-dot"></span>',
+        "@property --pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel { --pseudo-x: 0px; transition: --pseudo-x 180ms linear; } #panel.pseudo-slide { --pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; display: inline-block; width: 8px; height: 8px; transform: translateX(var(--pseudo-x)); }",
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    });
+
     test("does not report reduced motion for a negative-endDelay animation whose visible active slice is stationary", async () => {
       const findings = await verify(html(
         '<div id="still" class="tile"></div>',
