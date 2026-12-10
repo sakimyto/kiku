@@ -113,6 +113,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       ...labSections(t, lang).map(([id, title, html]) => ({ id, title, blocks: [custom(html, id ? "" : BUG_MUSEUM.map(exhibit => `- [${exhibit.title[lang]}](${ORIGIN}${routePath("lab", lang)}${exhibitHash(exhibit.id)}) · ${exhibit.code}`).join("\n"))] })));
     case "home": {
       const studio = routePath("studio", lang);
+      const docsPath = routePath("docs", lang);
       const lab = routePath("lab", lang);
       const reportPath = routePath("report", lang);
       const casePath = routePath("case", lang);
@@ -225,7 +226,14 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           </div>
         </article>
       </div>
-      ${disclosure(t("What kiku does not do", "kiku がやらないこと"), `<p>${esc(limits)}</p>`)}`;
+      ${disclosure(t("What kiku does not do", "kiku がやらないこと"), `<p>${esc(limits)}</p>`)}
+      <aside class="cta-band" aria-label="${t("Get started with kiku", "kiku を使いはじめる")}">
+        <h3>${t("Check your own UI", "自分の UI を検査する")}</h3>
+        <div class="hero-actions">
+          <a class="${button("primary")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す（無料）")}</a>
+          <a class="${button("secondary")} btn-link" href="${docsPath}">${t("Read Docs", "使い方を読む")}</a>
+        </div>
+      </aside>`;
 
       return {
         title, description, eyebrow, heroHtml, lead: custom(compareHtml, compareMarkdown),

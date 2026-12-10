@@ -2,7 +2,7 @@ import { componentGroups, componentHash } from "./catalog-links.ts";
 import type { ComponentEntry } from "../design-system/patterns.ts";
 import { componentFileName, formatComponentCode, type ComponentCodeFormat } from "../src/catalog-format.ts";
 import { encodeShareState } from "./studio-engine.ts";
-import { bindCopy, el, ghostClass, lang, preference, replacePreview, runnerPref, syncPressed, t } from "./service-ui.ts";
+import { bindCopy, el, ghostClass, lang, preference, replacePreview, runnerPref, setCopyFeedback, syncPressed, t } from "./service-ui.ts";
 
 import { kikuCommand, runnerPending } from "./install.ts";
 import { routePath } from "./routes.ts";
@@ -155,12 +155,17 @@ setupSegment("data-runner", () => state.runner, value => {
 });
 
 for (const [id, pre] of [["catalog-code", codePre], ["catalog-install", commandPre]] as const) {
-  control<HTMLButtonElement>(`#${id} [data-dynamic-copy]`).onclick = async () => {
+  const button = control<HTMLButtonElement>(`#${id} [data-dynamic-copy]`);
+  button.onclick = async () => {
     const status = control(`#${id} [aria-live]`);
     try {
       await navigator.clipboard.writeText(pre.textContent ?? "");
+      setCopyFeedback(button, true);
       status.textContent = t("Copied to clipboard.", "コピーしました。");
-    } catch { status.textContent = t("Could not copy to clipboard.", "コピーできませんでした。"); }
+    } catch {
+      setCopyFeedback(button, false);
+      status.textContent = t("Could not copy to clipboard.", "コピーできませんでした。");
+    }
   };
 }
 bindCopy(control("[data-copy-prompt]"), () => {

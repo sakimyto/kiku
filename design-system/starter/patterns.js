@@ -478,12 +478,23 @@ for (const table of document.querySelectorAll("table[data-sortable-table]")) {
   });
 }
 
+const copyFeedbackTimers = new WeakMap();
+function markCopied(button) {
+  clearTimeout(copyFeedbackTimers.get(button));
+  button.dataset.copyState = "copied";
+  copyFeedbackTimers.set(button, setTimeout(() => {
+    delete button.dataset.copyState;
+    copyFeedbackTimers.delete(button);
+  }, 1800));
+}
+
 for (const button of document.querySelectorAll("button[data-copy-text]")) {
   const status = byId(button.dataset.copyStatus);
   button.addEventListener("click", async () => {
     let message;
     try {
       await navigator.clipboard.writeText(button.dataset.copyText);
+      markCopied(button);
       message = "Copied to clipboard.";
     } catch {
       message = "Could not copy to clipboard.";
@@ -1114,6 +1125,7 @@ for (const widget of document.querySelectorAll("[data-copy-code-block]")) {
     if (status) status.textContent = "";
     try {
       await navigator.clipboard.writeText(text);
+      markCopied(btn);
       if (status) status.textContent = "Copied snippet";
     } catch {
       if (status) status.textContent = "Copy unavailable";

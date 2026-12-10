@@ -1199,14 +1199,37 @@ describe("Kiku Reference compiled starter", () => {
       expect(await bar.getAttribute("value")).toBe("100");
     }));
 
+  test("reduced motion disables transitions for open dialogs, drawer, backdrop and disclosure", () =>
+    withPage({}, async (page) => {
+      for (const id of ["modal", "drawer", "bottom-sheet"]) {
+        const dialog = specimen(page, id).locator("dialog");
+        await dialog.evaluate(el => (el as HTMLDialogElement).showModal());
+        expect(await dialog.evaluate(el => [
+          getComputedStyle(el).transitionProperty,
+          getComputedStyle(el, "::backdrop").transitionProperty,
+        ])).toEqual(["none", "none"]);
+        await dialog.evaluate(el => (el as HTMLDialogElement).close());
+      }
+      expect(await page.locator(".k-disclosure > summary").first()
+        .evaluate(el => getComputedStyle(el).transitionProperty)).toBe("none");
+    }));
+
   test("copy code block copies snippet to clipboard and announces confirmation", () =>
     withPage({ permissions: ["clipboard-read", "clipboard-write"] }, async (page) => {
       const widget = specimen(page, "copy-code-block");
       const btn = widget.getByRole("button", { name: "Copy snippet" });
       const status = widget.getByRole("status");
+      await btn.scrollIntoViewIfNeeded();
+      const measure = async () => Promise.all([widget, btn].map(async node => {
+        const { width, height } = (await node.boundingBox())!;
+        return { width, height };
+      }));
+      const before = await measure();
       await btn.click();
       await status.filter({ hasText: "Copied snippet" }).waitFor();
       expect(await status.textContent()).toBe("Copied snippet");
+      expect(await btn.getAttribute("data-copy-state")).toBe("copied");
+      expect(await measure()).toEqual(before);
       const clip = await page.evaluate(() => navigator.clipboard.readText());
       expect(clip).toContain("npx -y -p @sakimyto/kiku -p playwright-core kiku verify");
     }));
