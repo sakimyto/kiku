@@ -509,6 +509,7 @@ interface StaticCheckCounters {
 
 interface ElementInspectionInput {
   readonly enforcePolicy: boolean;
+  readonly isCaseInsensitiveHtml?: boolean;
   readonly tagText: string;
   readonly line: number;
   readonly col: number;
@@ -542,6 +543,7 @@ interface ElementInspectionInput {
 
 function checkElement(input: ElementInspectionInput): ElementContext {
   const {
+    isCaseInsensitiveHtml = false,
     tagText,
     line,
     col,
@@ -1135,6 +1137,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     }
   }
 
+  const isNativeHtmlDialog = isCaseInsensitiveHtml ? lowerTag === "dialog" : tagText === "dialog";
   // Native HTML implicit role detection (cannot be bypassed by deleting data-role)
   if (!role) {
     const rootTag = tagText.split(".")[0]!;
@@ -1186,7 +1189,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
     } else if (tagText === "input" || tagText === "select" || tagText === "textarea") {
       role = "input";
       slot = "root";
-    } else if (tagText === "dialog") {
+    } else if (isNativeHtmlDialog) {
       role = "dialog";
       slot = "panel";
     } else if (hasAttr("popover")) {
@@ -1211,7 +1214,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       if (enforcePolicy && !(parentCtx.insideKikuElement && Boolean(dataSlot))) {
         for (const reqState of slotSpec.requiredStyleStates) {
           // Native HTML <dialog> closes immediately without an animated closing attribute.
-          if (reqState === "closing" && adapter === "native" && lowerTag === "dialog") {
+          if (reqState === "closing" && adapter === "native" && isNativeHtmlDialog) {
             continue;
           }
           if (!hasStateCoverage(tokens, reqState)) {
@@ -1331,6 +1334,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
 
     if (isTemplateFile(filePath)) {
       const parsed = parseTemplateFile(sourceText, filePath);
+      const isCaseInsensitiveHtml = /\.(html|htm)$/i.test(filePath);
       const emptyAdapters = new Map<
         string,
         { adapter: DomAdapterKind; role?: InteractionRole; slot?: string }
@@ -1341,6 +1345,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
           typeof rawStyle === "string" ? rawStyle : undefined
         );
         const nextCtx = checkElement({
+          isCaseInsensitiveHtml,
           tagText: node.tag,
           line: node.line,
           col: node.col,

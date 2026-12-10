@@ -46,7 +46,7 @@ jobs:
         run: bun test
 
       - name: Run benchmarks and repair convergence checks
-        run: bun run bench && bun run bench:repair
+        run: bun run bench && bun run bench:repair && bun run bench:moat
 
       # deploy-site.yml verifies the site with these system fonts installed. Without them the Japanese routes
       # render with fallback glyphs and wrap differently, so a layout that breaks at deploy time passes here.

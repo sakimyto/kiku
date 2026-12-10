@@ -126,7 +126,7 @@ function editDistance(a: string, b: string): number {
 
 function suggestComponentIds(query: string): string[] {
   const q = query.trim().toLowerCase();
-  if (!q) return [];
+  if (q.length < 2) return [];
   const qTokens = q.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
   const scored: { id: string; score: number }[] = [];
   for (const c of getCatalogComponents()) {

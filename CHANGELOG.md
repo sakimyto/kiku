@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.5] - 2026-12-10
+
+### MCP Convergence Parity & MOAT Benchmark
+- **Full MCP ↔ CLI dynamic-oracle parity (`src/mcp.ts`, `src/oracle.ts`, `src/types.ts`)**: extend `kiku_verify` and `kiku_audit` with `crawl`, `maxRoutes` (`1..100`), `routes`, `budgetMs`, `browser` (`chromium|firefox|webkit`), and `allowRedirects`, and extend `kiku_probe_widget` with `budgetMs`, `browser`, and `allowRedirects`. Add multi-route aggregated `delta` summaries (`fixed`, `remaining`, `newlyIntroduced`) across repeated `crawl` / `verifyRoutes` calls while normalizing URL cache keys and scoping `kiku_probe_widget` to `##target=<selector>` so single-widget probes never overwrite full-route `delta` baselines.
+- **Reproducible head-to-head MOAT paradigm benchmark (`scripts/moat-benchmark.ts`, `bun run bench:moat`, `site/data.ts`, `site/content.ts`)**: proves `kiku_verify` (`crawl: true`) catches **10 / 10 (100%)** seeded UI defects across 2 crawled routes with **0 (0.0%)** Clean Twin false positives in **1** MCP tool call and **2,081** serialized report tokens (vs **1 / 10 (10%)** on an initial-DOM static linter and **40** tool calls / **12,566** context tokens = `4,916` ARIA snapshot text tokens + `7,650` estimated PNG vision tokens on a generic browser MCP loop), plus 1-turn `delta` convergence (`11 -> 0` errors, `0` newly introduced regressions). Published on `/report/`, `/ja/report/`, `/data/benchmarks.json`, `README.md`, and `README.ja.md`, and enforced in CI (`ci.yml`, `release.yml`).
+- **Static-check & onboarding polish (`src/static-check.ts`, `src/cli.ts`, `skills/kiku/SKILL.md`, `src/ai-rules.ts`)**: keep JSX PascalCase `<Dialog data-role="dialog" data-slot="panel">` enforcing `"closing"` while lowercase native `<dialog>` and case-insensitive HTML `<DIALOG>` skip JS-only `"closing"`; require `>= 2` characters before emitting `kiku add` ID suggestions; document one-call `kiku_verify({ url, crawl: true })` and isolated `delta` in bundled agent rules.
+- **Download redirects (`site/routes.ts`)**: advance `downloadDir` to `downloads/v0.1.5` and redirect `/downloads/v0.1.0`–`v0.1.4` (`301`) to `/downloads/v0.1.5`.
+
 ## [0.1.4] - 2026-12-10
 
 ### Fixes & Onboarding DX

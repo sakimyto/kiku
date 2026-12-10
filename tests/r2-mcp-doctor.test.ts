@@ -89,7 +89,16 @@ test("MCP validates arguments against tool schemas", async () => {
     ["kiku_verify", { blockMutations: false }, "blockMutations must be string"],
     ["kiku_verify", { blockMutations: "never" }, "blockMutations must be one of"],
     ["kiku_verify", { bogus: true }, "Unknown argument: bogus"],
+    ["kiku_verify", { budgetMs: 0 }, "budgetMs must be a positive integer"],
+    ["kiku_verify", { budgetMs: 1.5 }, "budgetMs must be a positive integer"],
+    ["kiku_verify", { maxRoutes: 0 }, "maxRoutes must be an integer between 1 and 100"],
+    ["kiku_verify", { maxRoutes: 101 }, "maxRoutes must be an integer between 1 and 100"],
+    ["kiku_verify", { browser: "safari" }, "browser must be one of chromium, firefox, webkit"],
+    ["kiku_verify", { crawl: "yes" }, "crawl must be boolean"],
+    ["kiku_verify", { routes: [123] }, "routes items must be string"],
+    ["kiku_audit", { budgetMs: -1 }, "budgetMs must be a positive integer"],
     ["kiku_probe_widget", { triggerSelector: "button", viewport: 768 }, "viewport must be string"],
+    ["kiku_probe_widget", { triggerSelector: "button", budgetMs: 0 }, "budgetMs must be a positive integer"],
   ] as const) {
     const result = await call(name, { url: "http://localhost", ...args });
     expect(result.isError).toBe(true);

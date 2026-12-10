@@ -57,7 +57,7 @@ jobs:
         run: bunx playwright-core install --with-deps chromium
 
       - name: Build, hygiene, invariants summary, catalog sync, typecheck, test, and verify benchmarks
-        run: bun run build && python3 scripts/check-agent-docs-hygiene.py && bun run scripts/audit/invariants-summary.ts --check && bun run scripts/sync-catalog.ts --check && bun run typecheck && bun test && bun run bench && bun run bench:repair
+        run: bun run build && python3 scripts/check-agent-docs-hygiene.py && bun run scripts/audit/invariants-summary.ts --check && bun run scripts/sync-catalog.ts --check && bun run typecheck && bun test && bun run bench && bun run bench:repair && bun run bench:moat
 
       - name: Build and self-verify kiku.sakimyto.com site
         run: bun run site:build
