@@ -28,19 +28,41 @@ export function replacePreview(frame: HTMLIFrameElement, document: string): HTML
   frame.replaceWith(next);
   return next;
 }
-const copyTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+const copyTimers = new WeakMap<HTMLElement, { timer: ReturnType<typeof setTimeout>; restore?: () => void }>();
+const copyRequests = new WeakMap<HTMLElement, object>();
 const copiedLabel = t("Copied", "コピーしました");
 const copyErrorLabel = t("Clipboard unavailable", "コピーできませんでした");
 
-export function setCopyFeedback(button: HTMLElement, copied: boolean, restore?: () => void) {
-  clearTimeout(copyTimers.get(button));
-  if (copied) button.dataset.copyState = "copied";
-  else delete button.dataset.copyState;
-  copyTimers.set(button, setTimeout(() => {
-    delete button.dataset.copyState;
+export function clearCopyFeedback(button: HTMLElement) {
+  copyRequests.delete(button);
+  const entry = copyTimers.get(button);
+  if (entry) {
+    clearTimeout(entry.timer);
     copyTimers.delete(button);
-    restore?.();
-  }, 1800));
+  }
+  delete button.dataset.copyState;
+  entry?.restore?.();
+}
+
+export async function copyWithFeedback(button: HTMLElement, text: string,
+  announce: (copied: boolean) => void, restore?: () => void) {
+  clearCopyFeedback(button);
+  const request = {};
+  copyRequests.set(button, request);
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    copied = true;
+  } catch { /* Announce the failure through the caller's existing label or live region. */ }
+  // A new write or a change of copy target invalidates an unfinished write.
+  if (copyRequests.get(button) !== request) return;
+  copyRequests.delete(button);
+  if (copied) button.dataset.copyState = "copied";
+  announce(copied);
+  if (copied || restore) {
+    const timer = setTimeout(() => clearCopyFeedback(button), 1800);
+    copyTimers.set(button, { timer, restore });
+  }
 }
 
 export function bindCopy(button: HTMLElement, get: () => string) {
@@ -56,16 +78,12 @@ export function bindCopy(button: HTMLElement, get: () => string) {
     labels.append(sizer);
   }
   button.replaceChildren(labels);
-  button.onclick = async () => {
+  button.onclick = () => {
     const text = get();
     if (!text) return;
-    let copied = false;
-    try {
-      await navigator.clipboard.writeText(text);
-      copied = true;
-    } catch { /* Report failure with the existing button label. */ }
-    label.textContent = copied ? copiedLabel : copyErrorLabel;
-    setCopyFeedback(button, copied, () => { label.textContent = original; });
+    void copyWithFeedback(button, text, copied => {
+      label.textContent = copied ? copiedLabel : copyErrorLabel;
+    }, () => { label.textContent = original; });
   };
 }
 export function fileActions(filename: () => string, content: () => string) {

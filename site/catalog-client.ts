@@ -2,7 +2,7 @@ import { componentGroups, componentHash } from "./catalog-links.ts";
 import type { ComponentEntry } from "../design-system/patterns.ts";
 import { componentFileName, formatComponentCode, type ComponentCodeFormat } from "../src/catalog-format.ts";
 import { encodeShareState } from "./studio-engine.ts";
-import { bindCopy, el, ghostClass, lang, preference, replacePreview, runnerPref, setCopyFeedback, syncPressed, t } from "./service-ui.ts";
+import { bindCopy, clearCopyFeedback, copyWithFeedback, el, ghostClass, lang, preference, replacePreview, runnerPref, syncPressed, t } from "./service-ui.ts";
 
 import { kikuCommand, runnerPending } from "./install.ts";
 import { routePath } from "./routes.ts";
@@ -126,7 +126,21 @@ function renderPreview(entry: ComponentEntry) {
 
 const codePre = control("#catalog-code pre");
 const commandPre = control("#catalog-install pre");
+const codeCopyTargets = ([["catalog-code", codePre], ["catalog-install", commandPre]] as const).map(([id, pre]) => ({
+  pre,
+  button: control<HTMLButtonElement>(`#${id} [data-dynamic-copy]`),
+  status: control(`#${id} [aria-live]`),
+}));
+const promptCopy = control<HTMLButtonElement>("[data-copy-prompt]");
+function resetDetailCopy() {
+  for (const { button, status } of codeCopyTargets) {
+    clearCopyFeedback(button);
+    status.textContent = "";
+  }
+  clearCopyFeedback(promptCopy);
+}
 function renderCode(entry: ComponentEntry) {
+  resetDetailCopy();
   codePre.textContent = formatComponentCode({ id: entry.id, name: entry.name, layer: entry.layer, html: entry.snippet }, state.format);
   control("#catalog-code [data-code-filename]").textContent = componentFileName(entry.id, state.format);
   commandPre.textContent = command(entry.id);
@@ -154,21 +168,15 @@ setupSegment("data-runner", () => state.runner, value => {
   if (state.entry) renderCode(state.entry);
 });
 
-for (const [id, pre] of [["catalog-code", codePre], ["catalog-install", commandPre]] as const) {
-  const button = control<HTMLButtonElement>(`#${id} [data-dynamic-copy]`);
-  button.onclick = async () => {
-    const status = control(`#${id} [aria-live]`);
-    try {
-      await navigator.clipboard.writeText(pre.textContent ?? "");
-      setCopyFeedback(button, true);
-      status.textContent = t("Copied to clipboard.", "コピーしました。");
-    } catch {
-      setCopyFeedback(button, false);
-      status.textContent = t("Could not copy to clipboard.", "コピーできませんでした。");
-    }
+for (const { pre, button, status } of codeCopyTargets) {
+  button.onclick = () => {
+    void copyWithFeedback(button, pre.textContent ?? "", copied => {
+      status.textContent = copied ? t("Copied to clipboard.", "コピーしました。")
+        : t("Could not copy to clipboard.", "コピーできませんでした。");
+    });
   };
 }
-bindCopy(control("[data-copy-prompt]"), () => {
+bindCopy(promptCopy, () => {
   const entry = state.entry;
   if (!entry) return "";
   return [
@@ -208,7 +216,6 @@ function renderDetail(entry: ComponentEntry, row: HTMLElement) {
   control<HTMLAnchorElement>("[data-detail-studio]").href = routePath("studio", lang) +
     "#s=" + encodeShareState({ tab: "check", code: entry.snippet });
   kitToggle.dataset.kitId = entry.id;
-  for (const node of inspector.querySelectorAll(".code-copy-status")) node.textContent = "";
   renderCode(entry);
   renderPreview(entry);
 }
@@ -242,6 +249,7 @@ async function showLocation(hash: string, focus = false, sidebarLink?: HTMLAncho
   const version = ++sequence;
   const previous = state.row;
   const row = state.row = rowsByHash.get(hash);
+  if (previous !== row) resetDetailCopy();
   const categoryLink = categoryLinksByHash.get(hash);
   const category = row?.closest<HTMLElement>("[data-catalog-group]")?.dataset.catalogGroup;
   state.group = row ? "" : categoryLink?.dataset.groupLink ?? "";

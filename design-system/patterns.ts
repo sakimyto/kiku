@@ -161,9 +161,16 @@ export const sortableTable = (label: string, columns: readonly SortColumn[], row
 <caption>${escape(label)}</caption><thead><tr>${columns.map(([text, type]) =>
     `<th scope="col"><button type="button" class="${button("ghost")}" data-sort-type="${type}">${escape(text)}</button></th>`).join("")}</tr></thead>
 <tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${escape(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+/** Reserve the wrapped size of each message without exposing it to the live region. */
+export const copyStatusSlot = (messages: readonly string[],
+  { id, role, className }: { id?: string; role?: "status"; className?: string } = {}) =>
+  `<div class="k-copy-status-slot${className ? " " + escape(className) : ""}">
+<p${id ? ` id="${escape(id)}"` : ""}${role ? ` role="${role}"` : ""} aria-live="polite"></p>
+${messages.map(message => `<p aria-hidden="true" data-copy-message="${escape(message)}"></p>`).join("")}</div>`;
+export const textCopyMessages = ["Copied to clipboard.", "Could not copy to clipboard."] as const;
 export const copyButton = (id: string, label: string, text: string) =>
   `<div><button type="button" class="${button("secondary")}" data-copy-text="${escape(text)}" data-copy-status="${id}">${escape(label)}</button>
-<p aria-live="polite" id="${id}"></p></div>`;
+${copyStatusSlot(textCopyMessages, { id })}</div>`;
 export const rangeSlider = (id: string, label: string, min: number, max: number, value: number) =>
   `<div class="k-range-field"><label for="${id}">${escape(label)}</label>
 <input type="range" class="k-range ${inputStates}" id="${id}" min="${min}" max="${max}" value="${value}" data-range-output="${id}-value">
@@ -434,7 +441,7 @@ ${["Design", "Documentation", "Testing"].map((topic) => `<div class="k-menuitem 
   extension("reading-progress", "Reading progress bar", "feedback", "Scrollable article / live progressbar", "Reflect scroll position inside a long reading container with a synchronized progress bar.", "スクロール領域の読了位置をプログレスバーと数値に連動させます。",
     `<div class="stack" data-reading-progress><div class="k-reading-head"><label for="article-progress">Reading progress</label><output id="article-progress-value" for="article-progress" aria-live="off">0%</output></div><progress id="article-progress" class="k-progress" value="0" max="100">0%</progress><article class="${card()} k-reading-scroll" tabindex="0" aria-label="Sample specification excerpt" data-reading-scroll><h4>Verification contract</h4><p>Every interface starts from explicit surface, ink, and border tokens so contrast is guaranteed in both light and dark themes.</p><p>Once the document renders in Chromium, Kiku inspects layout geometry, overflow clipping, touch clearance, and heading hierarchy across desktop and mobile viewports.</p><p>Interactive widgets are opened with real clicks and keyboard events to prove focus moves inside panels and returns cleanly on Escape.</p><p>Finally, stateful model-based sequences verify that repeated opens, closes, and DOM reconnects never leak listeners or break ARIA invariants.</p></article></div>`),
   extension("copy-code-block", "Code block with copy", "data", "Preformatted code / copy action / polite status", "Pair a language-labelled code block with a one-click clipboard copy button.", "言語ラベル付きのコード枠にクリップボードコピーと通知を備えます。",
-    `<div class="k-copy-code" data-copy-code-block><div class="k-copy-code-head"><span>bash</span><button type="button" class="${button("secondary")}" data-copy-code-btn>Copy snippet</button></div><pre class="k-code-block"><code data-copy-code-src>npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://127.0.0.1:4173</code></pre><p role="status" aria-live="polite"></p></div>`),
+    `<div class="k-copy-code" data-copy-code-block><div class="k-copy-code-head"><span>bash</span><button type="button" class="${button("secondary")}" data-copy-code-btn>Copy snippet</button></div><pre class="k-code-block"><code data-copy-code-src>npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://127.0.0.1:4173</code></pre>${copyStatusSlot(["Copied snippet", "Copy unavailable"], { role: "status" })}</div>`),
 ];
 
 export const catalog = (layer?: ComponentEntry["layer"]) =>

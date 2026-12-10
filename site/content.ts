@@ -2,7 +2,7 @@ import type { KikuOracleReport, MultiRouteVerifyReport } from "../src/index.ts";
 import { defaultRunner, installCommand, KIKU_VERSION, kikuCommand, kikuLiveCommand, pendingNote, runnerPending, runners, runnerLabel } from "./install.ts";
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
-import { accordion, badge, button, catalog, code, componentIndex, copyButton, dialog, disclosure, popover, showcase, table, tabs } from "../design-system/patterns.ts";
+import { accordion, badge, button, catalog, code, componentIndex, copyButton, copyStatusSlot, dialog, disclosure, popover, showcase, table, tabs, textCopyMessages } from "../design-system/patterns.ts";
 import { BUG_MUSEUM } from "./bug-museum-data.ts";
 import { caseLinks, componentGroups, componentHash, exhibitHash, useCaseLinks } from "./catalog-links.ts";
 import { esc } from "./html.ts";
@@ -40,7 +40,7 @@ const copyName = (lang: Locale) => lang === "ja" ? "コピー" : "Copy";
 function codePanel(id: string, label: string, text: string, locale: Locale, language = "sh"): Block {
   return custom(`<figure class="code-panel"><figcaption class="code-panel-head"><span class="mono-meta">${esc(label)}</span>
   <button type="button" class="${button("ghost", "sm")}" data-copy-text="${noHexEsc(text)}" data-copy-status="${id}">${copyName(locale)}</button>
-  <p class="code-copy-status mono-meta" aria-live="polite" id="${id}"></p></figcaption>${code(noHexEsc(text))}</figure>`, pre(text, language).md);
+  ${copyStatusSlot(textCopyMessages, { id, className: "code-copy-status mono-meta" })}</figcaption>${code(noHexEsc(text))}</figure>`, pre(text, language).md);
 }
 
 function referenceDetail(lang: Locale) {
@@ -53,7 +53,7 @@ function referenceDetail(lang: Locale) {
       `<button type="button" class="${ghost}" ${hook}="${value}" aria-pressed="${!i}"${accessible ? ` aria-label="${accessible}"` : ""}>${name}</button>`).join("")}</div>`;
   const panel = (id: string, name: string) => `<figure class="code-panel" id="${id}"><figcaption class="code-panel-head">
     <span class="mono-meta" data-code-filename>${name}</span><button type="button" class="${ghost}" data-dynamic-copy>${copyName(lang)}</button>
-    <p class="code-copy-status mono-meta" aria-live="polite"></p></figcaption><pre class="k-code-block tool-code"></pre></figure>`;
+    ${copyStatusSlot(lang === "ja" ? ["コピーしました。", "コピーできませんでした。"] : textCopyMessages, { className: "code-copy-status mono-meta" })}</figcaption><pre class="k-code-block tool-code"></pre></figure>`;
   const preview = `<div class="detail-toolbar tool-row">
       ${seg(t("Preview width", "プレビュー幅"), "data-preview-width", [["desktop", t("Desktop", "デスクトップ"), t("Desktop preview", "デスクトップ表示")], ["mobile", "375px", t("375px Mobile", "375px モバイル")]])}
       ${seg(t("Preview theme", "プレビューの配色"), "data-preview-theme", [["light", t("Light", "ライト"), t("Light preview", "ライト表示")], ["dark", t("Dark", "ダーク"), t("Dark preview", "ダーク表示")]])}
