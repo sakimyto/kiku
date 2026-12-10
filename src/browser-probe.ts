@@ -4835,19 +4835,40 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { iterDur, activeDur, delay, startWindow, activeEnd, effectiveActiveDuration };
   }
 
-  function readNonCustomSnapshot(pseudo, nodes) {
+  function isPseudoPainted(cs) {
+    return cs.content !== "none" && cs.content !== "normal" &&
+      cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse";
+  }
+
+  function hasDisplayNoneBetween(node, root) {
+    let cur = node;
+    while (cur) {
+      if (getComputedStyle(cur).display === "none") return true;
+      if (cur === root) break;
+      cur = composedParentOf(cur);
+    }
+    return false;
+  }
+
+  function readNonCustomSnapshot(target, pseudo, nodes) {
     const out = [];
     for (const node of nodes) {
+      if (hasDisplayNoneBetween(node, target)) continue;
       const cs = getComputedStyle(node, pseudo);
-      for (let i = 0; i < cs.length; i++) {
-        const name = cs[i];
-        if (!name || name.startsWith("--")) continue;
-        out.push(cs.getPropertyValue(name));
+      const hiddenDescendant = node !== target && (cs.visibility === "hidden" || cs.visibility === "collapse");
+      if (!hiddenDescendant) {
+        if ((pseudo !== "::before" && pseudo !== "::after") || isPseudoPainted(cs)) {
+          for (let i = 0; i < cs.length; i++) {
+            const name = cs[i];
+            if (!name || name.startsWith("--")) continue;
+            out.push(cs.getPropertyValue(name));
+          }
+        }
       }
       if (!pseudo) {
         for (const extra of ["::before", "::after"]) {
           const pcs = getComputedStyle(node, extra);
-          if (pcs.content === "none") continue;
+          if (!isPseudoPainted(pcs)) continue;
           for (let i = 0; i < pcs.length; i++) {
             const name = pcs[i];
             if (!name || name.startsWith("--")) continue;
@@ -5017,15 +5038,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     try {
       if (standardProps.length > 0) {
         for (const pseudo of pseudoCandidates) {
+          let hasBaseline = false;
           let baseline = null;
+          const isGeneratedPseudo = pseudo === "::before" || pseudo === "::after";
           const probe = (times) => {
             for (const t of times) {
               animation.currentTime = t;
               const cs = getComputedStyle(target, pseudo);
-              const vals = standardProps.map((p) => cs.getPropertyValue(p));
-              if (!baseline) {
+              const vals = isGeneratedPseudo && !isPseudoPainted(cs)
+                ? null
+                : standardProps.map((p) => cs.getPropertyValue(p));
+              if (!hasBaseline) {
+                hasBaseline = true;
                 baseline = vals;
-              } else if (vals.some((v, i) => v !== baseline[i])) {
+              } else if (vals === null || baseline === null
+                ? vals !== baseline
+                : vals.some((v, i) => v !== baseline[i])) {
                 changed = true;
                 return;
               }
@@ -5053,7 +5081,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               const customSig = JSON.stringify(customProps.map((p) => cs.getPropertyValue(p)));
               if (seenCustom.has(customSig)) continue;
               seenCustom.add(customSig);
-              const snap = readNonCustomSnapshot(pseudo, nodes);
+              const snap = readNonCustomSnapshot(target, pseudo, nodes);
               if (!baseline) {
                 baseline = snap;
               } else if (snap.length !== baseline.length || snap.some((v, i) => v !== baseline[i])) {
@@ -5511,6 +5539,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       for (const animation of motionAt(activeRoot)) {
         const motion = runningMotion(animation);
         if (!motion || motion.infinite || !(motion.activeDuration > 0 && motion.activeDuration <= 2000) || motion.delay >= budgetMs) continue;
+        // Ignore hidden descendants inside a still-visible panel (keep waiting if the panel itself was hidden during focus teardown).
+        if (motion.target !== panel && motion.target !== activeRoot &&
+            isVisible(panel) && (!isVisible(motion.target) || !isComposedVisible(motion.target))) continue;
         // Do not mistake a still-running entrance or unrelated descendant for an exit.
         const prior = before.get(animation);
         if (prior && (prior[0] === null || prior[0] === animation.startTime) &&

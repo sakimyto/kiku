@@ -277,6 +277,21 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings[0]?.measured.durationMs).toBe(180);
     });
 
+    test("does not mask broken Escape closure with a hidden ::before pseudo-element or hidden descendant motion", async () => {
+      const hiddenPseudo = await verify(dialog(
+        "panel.querySelector('.pseudo-dot').classList.add('pseudo-slide'); setTimeout(() => close(), 215);",
+        '<span class="pseudo-dot"></span>',
+        "@property --hidden-pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel .pseudo-dot { --hidden-pseudo-x: 0px; transition: --hidden-pseudo-x 300ms linear; } #panel .pseudo-dot.pseudo-slide { --hidden-pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; visibility: hidden; display: inline-block; width: 8px; height: 8px; transform: translateX(var(--hidden-pseudo-x)); }",
+      ));
+      expect(hiddenPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+
+      const hiddenChild = await verify(dialog(
+        "panel.querySelector('.hidden-child').animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], 300); setTimeout(() => close(), 215);",
+        '<span class="hidden-child" style="visibility:hidden"></span>',
+      ));
+      expect(hiddenChild.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    });
+
     test("does not report reduced motion for a negative-endDelay animation whose visible active slice is stationary", async () => {
       const findings = await verify(html(
         '<div id="still" class="tile"></div>',
