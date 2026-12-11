@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.7] - 2026-12-11
+
+### Motion / Exit-Animation Oracle, Phase 2d Tooltip Stability & Reference Polish
+- **Page-wide reduced-motion & bounded finite Escape exit-animation oracle (`src/oracle.ts`, `src/browser-probe.ts`, `design-system/reference.css`, [#61](https://github.com/sakimyto/kiku/pull/61))**: detect active CSS/WAAPI motion page-wide under `prefers-reduced-motion: reduce` (`REDUCED_MOTION_IGNORED`) while ignoring static declarations, zero-duration/frozen/finished/stationary no-ops, and unpainted or clipped elements; settle finite Escape exit animations within a 350ms cap from Escape press (excluding infinite spinners) before verifying closure and focus restoration; add `transition: none` under `@media (prefers-reduced-motion: reduce)` in Kiku Reference CSS so running transitions cancel immediately.
+- **Phase 2d tooltip scroll-into-view & transform/RTL stability (`src/oracle.ts`, [#59](https://github.com/sakimyto/kiku/pull/59))**: scroll off-screen tooltip triggers into view before focus/hover using CSS Transforms Level 2 matrix accumulation, Sutherland-Hodgman convex clipping, and synchronous WAAPI probes with instant ancestor scroll restoration across RTL and `scroll-behavior: smooth` containers, eliminating intermittent macOS WebKit `VIEWPORT_CLIPPING` false positives.
+- **Kiku Reference & site onboarding polish (`site/`, `design-system/`, [#62](https://github.com/sakimyto/kiku/pull/62))**: structured 3-column responsive footer with quiet self-audit status (zero heading overlap at 320px/200% text zoom), Home Pre-footer CTA band, zero-shift generation-token copy feedback (`copyStatusSlot`, `copyLatest`, `copyWithFeedback`), compositor-only (`opacity`/`transform`) `@starting-style` overlay entrance motion, and Pure-MIT zero-CDN optical typography (`font-optical-sizing: auto`, `font-kerning: normal`, `tabular-nums`).
+- **Download redirects (`site/routes.ts`)**: advance `downloadDir` to `downloads/v0.1.7` and redirect `/downloads/v0.1.0`–`v0.1.6` (`301`) to `/downloads/v0.1.7`.
+
 ## [0.1.6] - 2026-12-10
 
 ### Real-Site Dogfooding Fixes
