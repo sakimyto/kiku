@@ -674,7 +674,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const allClean = routesClean && errorsClean && warningsClean;
       const heroStatus = allClean ? t("PASS", "合格") : t("FAIL", "要確認");
       const eyebrow = t(`kiku verify · ${heroStatus} · ${routesChecked}/${indexable.length} Routes · ${followupProbes} Light & Dark Probes`, `kiku verify · ${heroStatus} · 全 ${routesChecked}/${indexable.length} ページ · 明暗 ${followupProbes} 検査`);
-      const heroHtml = `<header class="page-masthead">
+      const heroHtml = `<header class="page-masthead report-masthead">
         <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(title)}</h1>
         <p class="lede hero-lede">${esc(description)}</p>

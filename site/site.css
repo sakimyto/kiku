@@ -279,6 +279,13 @@ html {
   background: var(--kiku-surface-card);
   border-radius: var(--ds-radii-xl);
 }
+@media (width < 30rem) {
+  .report-masthead > h1 {
+    font-size: var(--ds-type-title-size);
+    line-height: var(--ds-type-title-lineHeight);
+    letter-spacing: var(--ds-type-title-letterSpacing);
+  }
+}
 .home-masthead {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

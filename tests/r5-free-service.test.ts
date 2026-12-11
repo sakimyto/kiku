@@ -941,6 +941,24 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
 
           await open("/report/");
           await noOverflow(`${prefix}/report/`);
+          if (!desktop && prefix) {
+            const heading = await page.locator("#main > header h1").evaluate(async el => {
+              await document.fonts.ready;
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              const text = range.getBoundingClientRect();
+              const masthead = el.parentElement!.getBoundingClientRect();
+              return {
+                lines: range.getClientRects().length,
+                remaining: (masthead.right - text.right) - (text.left - masthead.left),
+                width: masthead.width,
+              };
+            });
+            // A mobile report title is a compact utility heading, not a full-width hero.
+            // Leave a visibly larger inline-end gap even with wide CJK fallback glyphs.
+            expect(heading.lines).toBe(1);
+            expect(heading.remaining / heading.width).toBeGreaterThanOrEqual(0.18);
+          }
           if (desktop) {
             await alignedRows(".kpi-strip > .kpi-tile", 4, `${prefix}/report/ kpi`);
             await alignedRows(".card-grid-3 > .feature-card", 3, `${prefix}/report/ artifacts`);
