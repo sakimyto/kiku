@@ -167,7 +167,8 @@ describe("Phase 5: W3C DTCG interop, multi-theme CSS, self-verified playground, 
       themeCssPath: join(FIXTURES, "theme.css"),
       contractPath: join(FIXTURES, "kiku.contract.ts"),
     });
-    const pg = generatePlaygroundHtml(contract);
+    const pg = generatePlaygroundHtml(contract, { title: `A 'quote' & a "<tag>"` });
+    expect(pg.html).toContain("<title>A &#39;quote&#39; &amp; a &quot;&lt;tag&gt;&quot;</title>");
     expect(pg.matrixRows).toBeGreaterThanOrEqual(10);
     expect(pg.html).not.toContain("data-kiku-ignore");
 
