@@ -1,10 +1,16 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.8] - 2026-12-11
+
+### Security
 
 - Disable service workers in runtime verification and its observer to keep network interception predictable.
 - Copy a standalone Live Auditor script from Studio for console use, with no runtime download. Existing standalone bookmarks still work.
 - Clarify executable contract trust boundaries and consistently escape playground HTML.
+
+### Kiku Reference
+- Refresh the website and packaged Reference starter with Material 3 Expressive, including updated accessible color roles, typography, and interaction checks ([#66](https://github.com/sakimyto/kiku/pull/66)).
+- Move the Reference downloads to `/downloads/v0.1.8` and redirect earlier download URLs to their matching current files.
 
 ## [0.1.7] - 2026-12-11
 
