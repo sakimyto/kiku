@@ -1,0 +1,1585 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { type Browser, chromium, webkit } from "playwright-core";
+import { chromiumSandboxOptions, KikuOracleEngine, resolveBrowserExecutable } from "../src/oracle.ts";
+
+const html = (body: string, css = "", script = "") => `<!doctype html><html lang="en">
+<meta charset="utf-8"><title>Motion oracle</title><style>
+  body { margin: 24px; background: white; color: #18181b; font: 16px system-ui; }
+  button { min-height: 44px; padding: 8px 16px; background: white; color: #18181b; border: 1px solid #18181b; }
+  button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+  .tile { display: inline-block; width: 40px; height: 40px; background: #1d4ed8; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+  @keyframes exit { to { transform: translateX(12px); } }
+  ${css}
+</style><main><h1>Motion oracle</h1>${body}</main><script>${script}</script></html>`;
+
+function dialog(exit: string, panelContent = "", css = "") {
+  return html(`
+    <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+    <div id="panel" role="dialog" aria-label="Details" aria-modal="true" hidden>
+      <button id="inside">Continue</button>${panelContent}
+    </div>`, `#panel { position: fixed; inset: 120px auto auto 32px; padding: 20px; background: white; } ${css}`, `
+    const trigger = document.querySelector('#trigger');
+    const panel = document.querySelector('#panel');
+    trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); panel.hidden = false; panel.firstElementChild.focus(); };
+    function close(restore = true) { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); if (restore) trigger.focus(); }
+    addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected && !panel.hidden) { ${exit} } });
+  `);
+}
+
+for (const browser of ["chromium", "webkit"] as const) {
+  const suite = browser === "webkit" && process.env.CI_ALL_ENGINES !== "1" && !existsSync(webkit.executablePath())
+    ? describe.skip : describe;
+  suite(`motion and Escape oracle (${browser})`, () => {
+    const engine = new KikuOracleEngine({ browser });
+    afterAll(() => engine.close());
+
+    async function verify(document: string) {
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(document, {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }) });
+      try {
+        const report = await engine.verify({ url: server.url.href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        return report.violations.filter(v =>
+          v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED");
+      } finally {
+        await server.stop(true);
+      }
+    }
+
+    test("flags active CSS and WAAPI once per visible element, including inside an open shadow root", async () => {
+      const findings = await verify(html(`
+        <div id="wheel" class="tile css"></div><div id="host"></div>
+        <div data-kiku-ignore><div class="tile css" id="ignored"></div></div>
+        <div style="opacity:0"><div class="tile css" id="hidden"></div></div>
+        <div class="css" id="no-box" style="width:0;height:0"></div>
+        <div class="tile css" id="paused" style="animation-play-state:paused"></div>`,
+        `.css { animation: spin 1s linear infinite; }`, `
+        const keyframes = [{ opacity: 1 }, { opacity: .8 }];
+        const wheel = document.querySelector('#wheel');
+        wheel.animate(keyframes, { duration: 90, iterations: Infinity });
+        const root = document.querySelector('#host').attachShadow({ mode: 'open' });
+        root.innerHTML = '<div id="waapi" style="width:40px;height:40px;background:blue"></div>';
+        root.firstElementChild.animate(keyframes, { duration: 210, iterations: Infinity });
+      `));
+      expect(findings).toHaveLength(2);
+      for (const [selector, durationMs, animationType] of [["#wheel", 1000, "css-animation"], ["#host >>> #waapi", 210, "waapi"]]) {
+        expect(findings.find(v => v.target.selector === selector)).toMatchObject({
+          code: "REDUCED_MOTION_IGNORED", severity: "warn", statePath: ["initial", "reduced-motion"], occurrences: 1,
+          measured: { durationMs, maxAllowedMs: 16, animationType, infinite: 1 },
+        });
+      }
+    }, 20_000);
+
+    test("does not flag disabled CSS motion, static transitions, frozen playbackRate=0 WAAPI, zero-duration WAAPI, or finished one-shot entrances", async () => {
+      expect(await verify(html(`
+        <div class="tile compliant"></div><button type="button">Static transition</button>
+        <div id="entrance" class="tile"></div>
+        <div id="frozen" class="tile"></div>
+        <div id="zero-waapi" class="tile"></div>`, `
+        .compliant { animation: spin 1s linear infinite; }
+        @media (prefers-reduced-motion: reduce) { .compliant { animation: none; } }
+        button { transition: color 150ms; }
+        #entrance { animation: spin 180ms -1s both; }
+      `, `
+        const frozen = document.querySelector('#frozen').animate([{ opacity: 1 }, { opacity: .5 }], { duration: 1000, iterations: Infinity });
+        frozen.playbackRate = 0;
+        document.querySelector('#zero-waapi').animate([{ opacity: 1 }, { opacity: .5 }], { duration: 0, iterations: Infinity });
+      `))).toEqual([]);
+    }, 20_000);
+
+    test("flags a running finite keyframes animation and a real page transition after the media change", async () => {
+      const findings = await verify(html('<div id="finite" class="tile"></div><div id="changing" class="tile"></div>', `
+        #changing { transition: transform 800ms; }
+        @media (prefers-reduced-motion: reduce) {
+          #finite { animation: spin 700ms; }
+          #changing { transform: translateX(10px); }
+        }
+      `));
+      expect(findings).toHaveLength(2);
+      expect(findings.find(v => v.target.selector === "#finite")?.measured).toEqual({
+        animationType: "css-animation", durationMs: 700, maxAllowedMs: 16, infinite: 0,
+      });
+      expect(findings.find(v => v.target.selector === "#changing")?.measured).toEqual({
+        animationType: "css-transition", durationMs: 800, maxAllowedMs: 16, infinite: 0,
+      });
+    });
+
+    test("Kiku Reference cancels an already-running button transition when reduced motion is enabled", async () => {
+      const css = readFileSync(new URL("../design-system/starter/kiku.css", import.meta.url), "utf8");
+      const page = await (await engine.ensureBrowser<Browser>()).newPage({ reducedMotion: "no-preference" });
+      try {
+        await page.setContent(html('<button class="k-button">Exhibit</button>', css));
+        const started = await page.locator("button").evaluate(button => {
+          button.getBoundingClientRect();
+          button.style.transform = "translateY(8px)";
+          return button.getAnimations().some(a => a instanceof CSSTransition && a.playState === "running");
+        });
+        expect(started).toBe(true);
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        expect(await page.locator("button").evaluate(button => ({
+          property: getComputedStyle(button).transitionProperty,
+          active: button.getAnimations().length,
+        }))).toEqual({ property: "none", active: 0 });
+      } finally {
+        await page.close();
+      }
+    });
+
+    for (const type of ["css-animation", "waapi", "css-transition"] as const) {
+      test(`settles a 180ms ${type} exit and still reports reduced motion`, async () => {
+        const findings = await verify(dialog(
+          type === "waapi"
+            ? "panel.firstElementChild.animate([{opacity:1},{opacity:.5}], 180).finished.then(() => close());"
+            : type === "css-transition"
+              ? "panel.firstElementChild.addEventListener('transitionend', () => close(), {once:true}); panel.setAttribute('data-closing', '');"
+              : "panel.addEventListener('animationend', () => close(), {once:true}); panel.setAttribute('data-closing', '');",
+          "", type === "css-transition" ? "#panel button { transition: opacity 180ms; } #panel[data-closing] button { opacity:.5; }"
+            : type === "css-animation" ? "#panel[data-closing] { animation: exit 180ms; }" : ""));
+        expect(findings).toHaveLength(1);
+        expect(findings[0]).toMatchObject({ code: "REDUCED_MOTION_IGNORED", severity: "warn",
+          target: { selector: "#panel" }, measured: { durationMs: 180, maxAllowedMs: 16, animationType: type, infinite: 0 } });
+      });
+    }
+
+    test("reports focus not restored even after Escape exit completes", async () => {
+      const findings = await verify(dialog("panel.firstElementChild.focus(); panel.animate([{opacity:1},{opacity:.5}], 180).finished.then(() => close(false));"));
+      expect(findings.map(v => v.code).sort()).toEqual(["FOCUS_NOT_RESTORED", "REDUCED_MOTION_IGNORED"]);
+    });
+
+    test("waits for focus when Escape has already made the still-mounted panel invisible", async () => {
+      const findings = await verify(dialog(`
+        panel.firstElementChild.focus();
+        trigger.setAttribute('aria-expanded', 'false');
+        panel.style.visibility = 'hidden';
+        panel.animate([{opacity:1},{opacity:.5}], 180).finished.then(() => close());`));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+    });
+
+    test("does not report reduced motion or wait on a closing marker with only an inert static transition declaration", async () => {
+      // Static transition: color 180ms on a [data-state="closed"] panel where Escape does not animate
+      // color must NOT emit a false REDUCED_MOTION_IGNORED or mask a broken/delayed Escape teardown.
+      const findings = await verify(dialog(`
+        panel.setAttribute('data-state', 'closed');
+        setTimeout(() => close(), 250);`, "", '#panel[data-state="closed"] { transition: color 180ms; }'));
+      expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    });
+
+    test("settles a transition that starts on the animation frame after a closing marker is committed", async () => {
+      const findings = await verify(dialog(`
+        panel.setAttribute('data-ending-style', '');
+        requestAnimationFrame(() => {
+          panel.addEventListener('animationend', () => close(), {once:true});
+          panel.classList.add('animating-out');
+        });`, "", "#panel.animating-out { animation: exit 180ms; }"));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    });
+
+    test("does not wait for an infinite spinner inside an overlay whose Escape handler is broken", async () => {
+      // Unrelated teardown inside the settling window would mask the broken handler if the spinner caused a wait.
+      const findings = await verify(dialog("setTimeout(() => close(), 250);", '<div class="tile spinner"></div>',
+        ".spinner { animation: spin 1s infinite linear; }"));
+      expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    });
+
+    test("does not mistake a pre-existing finite entrance for an Escape exit", async () => {
+      const findings = await verify(dialog("setTimeout(() => close(), 250);", '<div class="tile entrance"></div>',
+        "#panel:not([hidden]) .entrance { animation: spin 2s linear; }"));
+      expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    });
+
+    test("does not mask broken Escape closure with a stationary no-op WAAPI animation (opacity: 1 -> 1 or translateX(0px) -> translateX(0%))", async () => {
+      for (const animJs of [
+        "panel.firstElementChild.animate([{ opacity: 1 }, { opacity: 1 }], 300);",
+        "panel.firstElementChild.animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(0%)' }], 300);",
+      ]) {
+        const findings = await verify(dialog(`${animJs} setTimeout(() => close(), 250);`));
+        expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
+    });
+
+    test("settles a WAAPI exit with implicit endpoints (offset 0.25 and 0.75 sharing opacity 0.3)", async () => {
+      const findings = await verify(dialog(
+        "panel.animate([{ opacity: 0.3, offset: 0.25 }, { opacity: 0.3, offset: 0.75 }], 180).finished.then(() => close());"
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    });
+
+    test("settles a negative-delay multi-iteration exit animation entering its second iteration", async () => {
+      const findings = await verify(dialog(
+        "panel.animate([{ opacity: 1 }, { opacity: 0.5 }], { duration: 180, iterations: 2, delay: -180 }).finished.then(() => close());"
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    });
+
+    test("does not mask broken Escape closure with a stationary CSSTransition (translateX(0px)->0% or unused custom property)", async () => {
+      const noopTransform = await verify(dialog(
+        "panel.firstElementChild.classList.add('noop-tr'); setTimeout(() => close(), 250);",
+        "",
+        "#panel button { transform: translateX(0px); transition: transform 300ms linear; } #panel button.noop-tr { transform: translateX(0%); }",
+      ));
+      expect(noopTransform.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+
+      const unusedCustom = await verify(dialog(
+        "panel.firstElementChild.classList.add('unused-tr'); setTimeout(() => close(), 250);",
+        "",
+        "@property --not-rendered { syntax: '<number>'; inherits: false; initial-value: 0; } #panel button { --not-rendered: 0; transition: --not-rendered 300ms linear; } #panel button.unused-tr { --not-rendered: 1; }",
+      ));
+      expect(unusedCustom.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    });
+
+    test("settles a CSSTransition on a custom property that drives a rendered property", async () => {
+      const findings = await verify(dialog(
+        "panel.addEventListener('transitionend', () => close(), { once: true }); panel.classList.add('slide-out');",
+        "",
+        "@property --slide-x { syntax: '<length>'; inherits: false; initial-value: 0px; } #panel { --slide-x: 0px; transform: translateX(var(--slide-x)); transition: --slide-x 180ms linear; } #panel.slide-out { --slide-x: 24px; }",
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    });
+
+    test("settles an exit animation using narrow linear() pulse easing between coarse sample points", async () => {
+      const findings = await verify(dialog(
+        "panel.animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], { duration: 180, easing: 'linear(0 0%, 0 30%, 1 35%, 0 40%, 0 100%)' }).finished.then(() => close());"
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    });
+
+    test("settles an exit animation whose effect easing (ease-in) composes with a narrow keyframe linear() pulse", async () => {
+      const findings = await verify(dialog(
+        "panel.animate([{ transform: 'translateX(0px)', easing: 'linear(0 0%, 0 38%, 1 40%, 0 42%, 0 100%)' }, { transform: 'translateX(24px)' }], { duration: 220, easing: 'ease-in' }).finished.then(() => close());"
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(220);
+    });
+
+    test("settles a delayed exit animation using remaining delay (delay - currentTime) rather than initial delay", async () => {
+      const findings = await verify(dialog(
+        "const a = panel.animate([{ opacity: 1 }, { opacity: 0.4 }], { duration: 60, delay: 400 }); a.currentTime = 275; a.finished.then(() => close());"
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(60);
+    });
+
+    test("settles an inherited custom-property transition that animates only a descendant ::before pseudo-element", async () => {
+      const findings = await verify(dialog(
+        "panel.addEventListener('transitionend', () => close(), { once: true }); panel.classList.add('pseudo-slide');",
+        '<span class="pseudo-dot"></span>',
+        "@property --pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel { --pseudo-x: 0px; transition: --pseudo-x 180ms linear; } #panel.pseudo-slide { --pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; display: inline-block; width: 8px; height: 8px; background: #dc2626; transform: translateX(var(--pseudo-x)); }",
+      ));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    });
+
+    test("settles a painted ::before exit even when its host is display:contents (with or without opacity:0) or visibility:hidden (with ::before visibility:visible)", async () => {
+      for (const hostRule of [
+        "#panel .pseudo-dot { display: contents; --pseudo-host-x: 0px; transition: --pseudo-host-x 180ms linear; }",
+        "#panel .pseudo-dot { display: contents; opacity: 0; --pseudo-host-x: 0px; transition: --pseudo-host-x 180ms linear; }",
+        "#panel .pseudo-dot { visibility: hidden; --pseudo-host-x: 0px; transition: --pseudo-host-x 180ms linear; }",
+      ]) {
+        const findings = await verify(dialog(
+          "const dot = panel.querySelector('.pseudo-dot'); dot.addEventListener('transitionend', () => close(), { once: true }); dot.classList.add('pseudo-slide');",
+          '<span class="pseudo-dot"></span>',
+          `@property --pseudo-host-x { syntax: '<length>'; inherits: true; initial-value: 0px; } ${hostRule} #panel .pseudo-dot.pseudo-slide { --pseudo-host-x: 24px; } #panel .pseudo-dot::before { content: ''; visibility: visible; display: inline-block; width: 8px; height: 8px; background: #dc2626; transform: translateX(var(--pseudo-host-x)); }`,
+        ));
+        expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(findings[0]?.measured.durationMs).toBe(180);
+      }
+    });
+
+    test("settles a visible descendant exit through display:contents, axis-selective clip, or fixed-position escape from 0x0 overflow:hidden", async () => {
+      for (const markup of [
+        '<div class="wrap" style="width:0;height:0"><div style="display:contents"><div style="width:20px;height:20px;background:#dc2626"></div></div></div>',
+        '<div class="wrap" style="width:20px;height:0;overflow-x:clip;overflow-y:visible"><div style="width:20px;height:20px;background:#dc2626"></div></div>',
+      ]) {
+        const findings = await verify(dialog(
+          "panel.querySelector('.wrap').animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], 180).finished.then(() => close());",
+          markup,
+        ));
+        expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(findings[0]?.measured.durationMs).toBe(180);
+      }
+
+      const bowtie33 = "polygon(" + [
+        "0% 0%", "100% 100%",
+        ...Array.from({ length: 29 }, (_, i) => `${Math.round(((29 - i) / 30) * 100)}% 100%`),
+        "0% 100%", "100% 0%",
+      ].join(",") + ")";
+      const retraced141 = "polygon(evenodd," + [
+        "0% 0%", "100% 0%", "100% 100%", "0% 100%",
+        "0% 0%",
+        ...Array.from({ length: 125 }, (_, i) => (i % 2 === 0 ? "50% 0%" : "0% 0%")),
+        "0% 25%", "75% 25%", "75% 75%", "25% 75%", "25% 25%", "0% 25%",
+        "0% 50%", "50% 50%", "50% 100%", "0% 100%", "0% 50%",
+      ].join(",") + ")";
+      const svgObjData = "data:image/svg+xml," + encodeURIComponent(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='#dc2626'/></svg>",
+      );
+      const subpixelVisibleMarkup = browser === "webkit"
+        ? '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:19.6px;height:19.6px;background:#dc2626;transform:scale(20);transform-origin:0 0;clip-path:inset(9.9px)"></div></div>'
+        : '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20.4px;height:20.4px;background:#dc2626;transform:scale(20);transform-origin:0 0;clip-path:inset(10.1px)"></div></div>';
+      const subpixelVisibleObjectMarkup = browser === "webkit"
+        ? `<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><object data="${svgObjData}" style="width:19.6px;height:19.6px;transform:scale(20);transform-origin:0 0;clip-path:inset(9.9px)"></object></div></div>`
+        : `<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><object data="${svgObjData}" style="width:20.4px;height:20.4px;transform:scale(20);transform-origin:0 0;clip-path:inset(10.1px)"></object></div></div>`;
+      for (const fixedMarkup of [
+        '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></div>',
+        '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:0;height:0"><div style="width:20px;height:20px;background:#dc2626"></div></div></div>',
+        '<div class="wrap" style="width:0;height:0;overflow:hidden"><span style="content-visibility:auto"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></span></div>',
+        '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626;transform:scale(0.5);clip-path:inset(6px)"></div></div>',
+        '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626;clip-path:polygon(0% 0%,100% 100%,0% 100%,100% 0%)"></div></div>',
+        `<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626;clip-path:${bowtie33}"></div></div>`,
+        `<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:40px;height:40px;background:#dc2626;clip-path:${retraced141}"></div></div>`,
+        '<div class="wrap" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><span style="width:1px;height:1px;clip-path:inset(4px)">Hello</span></div></div>',
+        '<span class="wrap" style="width:1px;height:1px;clip-path:inset(4px)">Hello</span>',
+        '<div class="wrap"><span style="display:contents">Hello</span></div>',
+        '<div class="wrap" style="text-decoration:underline red"><span style="display:contents;color:transparent">Hello</span></div>',
+        '<div class="wrap"><span style="display:inline;color:transparent;text-decoration:underline red">Hello</span></div>',
+        '<div class="wrap" style="width:32px;height:32px;box-shadow:30px 0 2px -6px red"></div>',
+        '<div class="wrap" style="width:32px;height:32px;overflow:hidden"><div style="width:32px;height:32px;border-radius:50%;box-shadow:0 0 4px 2px red"></div></div>',
+        '<div class="wrap" style="width:32px;height:32px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:inset 0 0 4px 4px red"></div></div>',
+        '<div class="wrap" style="width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:0 4px 0 0 red"></div></div>',
+        '<div class="wrap" style="width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;transform:rotate(90deg);box-shadow:36px 4px 0 0 red"></div></div>',
+        '<div class="wrap" style="width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;transform:rotate(45deg);box-shadow:24px 0 0 0 red"></div></div>',
+        '<div class="wrap" style="width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;transform:rotate(45deg);box-shadow:33px 0 0 0 red"></div></div>',
+        '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:64px;overflow:hidden;transform:rotate(180deg);transform-origin:0 0;border-right:16px solid transparent"><div style="width:32px;height:32px;box-shadow:0 36px 0 0 red"></div></div>',
+        '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 36px 0 0 red"></div></div>',
+        '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow-x:clip;overflow-y:visible;transform:rotate(90deg)"><div style="width:32px;height:32px;box-shadow:0 36px 0 0 red"></div></div>',
+        ...(browser === "chromium"
+          ? [
+            '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:40px;overflow:clip;overflow-clip-margin:20px;border-radius:4px;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 44px 2px 0 red"></div></div>',
+            '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:0;overflow:clip;overflow-clip-margin:20px;border-radius:4px"><div style="width:32px;height:12px;box-shadow:0 4px 0 0 red"></div></div>',
+            '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:0;contain:paint;overflow-clip-margin:20px;border-radius:4px"><div style="width:32px;height:12px;box-shadow:0 4px 0 0 red"></div></div>',
+          ]
+          : [
+            '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div>',
+          ]),
+        subpixelVisibleMarkup,
+        subpixelVisibleObjectMarkup,
+      ]) {
+        const fixedEscape = await verify(dialog(
+          "panel.querySelector('.wrap').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+          fixedMarkup,
+        ));
+        expect(fixedEscape.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(fixedEscape[0]?.measured.durationMs).toBe(180);
+      }
+
+      for (const pseudoCss of [
+        'content: "" ""; padding-inline: 8px; background: #dc2626;',
+        'content: "" ""; padding-inline: 8px; background: #dc2626; font-size: 16px; line-height: 0;',
+        'content: "" ""; padding-inline: 8px; padding-block: 4px; background: #dc2626; font-size: 0; line-height: 0;',
+      ]) {
+        const paddedEmptyPseudo = await verify(dialog(
+          "panel.querySelector('.padded-empty').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' }).finished.then(() => close());",
+          '<span class="padded-empty"></span>',
+          `#panel .padded-empty::before { ${pseudoCss} }`,
+        ));
+        expect(paddedEmptyPseudo.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(paddedEmptyPseudo[0]?.measured.durationMs).toBe(180);
+      }
+
+      if (browser === "webkit") {
+        const wsUnderline = await verify(dialog(
+          "panel.querySelector('.ws-pre').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' }).finished.then(() => close());",
+          '<span class="ws-pre"></span>',
+          '#panel .ws-pre::before { content: " "; white-space: pre; text-decoration: underline red; }',
+        ));
+        expect(wsUnderline.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(wsUnderline[0]?.measured.durationMs).toBe(180);
+
+        const blur1Edge = await verify(dialog(
+          "panel.querySelector('.blur-edge').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+          '<div class="blur-edge" style="width:32px;height:32px;box-shadow:0 0 1px -1px red"></div>',
+        ));
+        expect(blur1Edge.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(blur1Edge[0]?.measured.durationMs).toBe(180);
+      } else {
+        const blurEdge = await verify(dialog(
+          "panel.querySelector('.blur-edge').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+          '<div class="blur-edge" style="width:32px;height:32px;box-shadow:0 0 2px -1.5px red"></div>',
+        ));
+        expect(blurEdge.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(blurEdge[0]?.measured.durationMs).toBe(180);
+      }
+
+      // Cold engine (no prior shadow probe warmed) must still settle a genuinely painted borderline shadow on Escape.
+      const coldEngine = new KikuOracleEngine({ browser });
+      const coldDoc = dialog(
+        "panel.querySelector('.cold-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+        '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
+      );
+      const coldServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(coldDoc, {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }) });
+      try {
+        const coldReport = await coldEngine.verify({ url: coldServer.url.href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+        expect(coldReport.partial, JSON.stringify(coldReport.partialReasons)).toBe(false);
+        const coldCodes = coldReport.violations
+          .filter(v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED")
+          .map(v => v.code);
+        expect(coldCodes).toEqual(["REDUCED_MOTION_IGNORED"]);
+      } finally {
+        await coldServer.stop(true);
+        await coldEngine.close();
+      }
+    }, 30_000);
+
+    test("does not mask broken Escape closure with a hidden, opacity:0, 0x0, contain:paint/layout or content-visibility:auto clipped, or content-visibility:hidden descendant", async () => {
+      for (const pseudoHide of ["visibility: hidden;", "opacity: 0;"]) {
+        const hiddenPseudo = await verify(dialog(
+          "panel.querySelector('.pseudo-dot').classList.add('pseudo-slide'); setTimeout(() => close(), 215);",
+          '<span class="pseudo-dot"></span>',
+          `@property --hidden-pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel .pseudo-dot { --hidden-pseudo-x: 0px; transition: --hidden-pseudo-x 300ms linear; } #panel .pseudo-dot.pseudo-slide { --hidden-pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; ${pseudoHide} display: inline-block; width: 8px; height: 8px; background: #dc2626; transform: translateX(var(--hidden-pseudo-x)); }`,
+        ));
+        expect(hiddenPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
+
+      for (const cbRule of ["contain: layout;", "content-visibility: auto;"]) {
+        const trappedPseudo = await verify(dialog(
+          "panel.querySelector('.layout-clip').animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(180deg)' }], { duration: 300, pseudoElement: '::before' }); setTimeout(() => close(), 215);",
+          '<div class="layout-clip"></div>',
+          `#panel .layout-clip { width: 0; height: 0; overflow: hidden; ${cbRule} } #panel .layout-clip::before { content: ''; position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; }`,
+        ));
+        expect(trappedPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
+
+      const svgObjHiddenData = "data:image/svg+xml," + encodeURIComponent(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='#dc2626'/></svg>",
+      );
+      const subpixelHiddenMarkup = browser === "webkit"
+        ? '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20.4px;height:20.4px;background:#dc2626;transform:scale(20);transform-origin:0 0;clip-path:inset(10.1px)"></div></div>'
+        : '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:19.6px;height:19.6px;background:#dc2626;transform:scale(20);transform-origin:0 0;clip-path:inset(9.9px)"></div></div>';
+      const subpixelHiddenObjectMarkup = browser === "webkit"
+        ? `<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><object data="${svgObjHiddenData}" style="width:20.4px;height:20.4px;transform:scale(20);transform-origin:0 0;clip-path:inset(10.1px)"></object></div></div>`
+        : `<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><object data="${svgObjHiddenData}" style="width:19.6px;height:19.6px;transform:scale(20);transform-origin:0 0;clip-path:inset(9.9px)"></object></div></div>`;
+      for (const emptyMarkup of [
+        '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:0;height:0"><div style="width:20px;height:20px;background:#dc2626;clip-path:inset(50%)"></div></div></div>',
+        '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><span style="filter:brightness(.9)"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></span></div>',
+        '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626;transform:scale(2);clip-path:inset(10px)"></div></div>',
+        '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;padding:10px;background:#dc2626;clip-path:inset(10px) content-box"></div></div>',
+        '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;transform:scale(3);transform-origin:0 0"><span style="clip-path:inset(30px)">Hi</span></div></div>',
+        '<div style="transform:scale(3);transform-origin:0 0"><span class="empty-clip" style="clip-path:inset(30px)">Hi</span></div>',
+        '<div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 0 4px transparent"></div>',
+        '<div class="empty-clip" style="width:32px;height:32px;box-shadow:30px 0 2px -20px red"></div>',
+        '<div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 2px -10px red"></div>',
+        '<div class="empty-clip" style="width:32px;height:32px;border:16px solid transparent;box-sizing:border-box;box-shadow:inset 0 0 4px 4px red"></div>',
+        '<div style="width:32px;height:32px;overflow:hidden"><div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 2px -1.5px red"></div></div>',
+        '<div style="width:32px;height:32px;overflow:hidden"><div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 6px 4px red"></div></div>',
+        '<div style="width:32px;height:64px;overflow:hidden"><div class="empty-clip" style="width:32px;height:32px;box-shadow:64px 4px 0 0 red"></div></div>',
+        '<div style="width:32px;height:64px;overflow:hidden"><div class="empty-clip" style="width:32px;height:32px;transform:rotate(90deg);box-shadow:4px -64px 0 0 red"></div></div>',
+        '<div style="position:fixed;top:160px;left:160px;width:32px;height:64px;overflow:hidden;transform:rotate(180deg);transform-origin:0 0;border-right:16px solid transparent"><div class="empty-clip" style="width:32px;height:32px;box-shadow:36px 0 0 0 red"></div></div>',
+        '<div style="position:fixed;top:160px;left:160px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)"><div class="empty-clip" style="width:32px;height:32px;box-shadow:36px 0 0 0 red"></div></div>',
+        '<div style="position:fixed;top:160px;left:160px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)"><div class="empty-clip" style="width:32px;height:32px;box-shadow:42px 0 4px 0 red"></div></div>',
+        '<div style="position:fixed;top:160px;left:160px;width:64px;height:64px;overflow:hidden;border-radius:50%;transform:rotate(45deg)"><div class="empty-clip" style="width:8px;height:8px;box-shadow:-2px -2px 0 0 red"></div></div>',
+        `<div style="position:fixed;top:160px;left:160px;width:64px;height:64px;border-radius:50%;overflow:hidden;transform:rotate(45deg)">${'<div style="width:64px;height:64px;overflow:hidden">'.repeat(6)}<div class="empty-clip" style="width:4px;height:4px;box-shadow:4px 0 0 0 red"></div>${'</div>'.repeat(6)}</div>`,
+        ...(browser === "webkit"
+          ? [
+            '<div style="position:fixed;top:160px;left:160px;width:32px;height:40px;overflow:clip;overflow-clip-margin:20px;border-radius:4px;transform:rotate(45deg)"><div class="empty-clip" style="width:32px;height:32px;box-shadow:0 44px 2px 0 red"></div></div>',
+            '<div style="position:fixed;top:160px;left:160px;width:32px;height:0;overflow:clip;overflow-clip-margin:20px;border-radius:4px"><div class="empty-clip" style="width:32px;height:12px;box-shadow:0 4px 0 0 red"></div></div>',
+          ]
+          : [
+            '<div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div class="empty-clip" style="width:32px;height:32px;box-shadow:0 4px 0 0 red"></div></div>',
+            '<div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div class="empty-clip" style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div>',
+          ]),
+        '<div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow-x:clip;overflow-y:visible;transform:rotate(90deg)"><div class="empty-clip" style="width:32px;height:32px;box-shadow:36px 0 0 0 red"></div></div>',
+        '<div style="width:32px;height:16px;overflow:hidden"><div class="empty-clip" style="width:32px;height:32px;box-shadow:inset 0 -10px 0 0 red"></div></div>',
+        '<div class="empty-clip"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div>',
+        subpixelHiddenMarkup,
+        subpixelHiddenObjectMarkup,
+      ]) {
+        const emptyClipPath = await verify(dialog(
+          "panel.querySelector('.empty-clip').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
+          emptyMarkup,
+        ));
+        expect(emptyClipPath.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
+
+      for (const pseudoCss of [
+        "content: ''; display: block; width: 32px; height: 32px; box-shadow: 30px 0 2px -20px red;",
+        "content: ''; display: block; width: 32px; height: 32px; box-shadow: 0 0 2px -10px red;",
+        'content: "" "";',
+        'content: "" ""; padding-inline: 8px; background: #dc2626; font-size: 0; line-height: 0;',
+        'content: "" ""; padding-inline: 8px; background: #dc2626; font-size: 0; line-height: 20px;',
+        ...(browser === "webkit"
+          ? ["content: ''; display: block; width: 32px; height: 32px; box-shadow: 0 0 2px -2px red;"]
+          : [
+            "content: ''; display: block; width: 32px; height: 32px; box-shadow: 0 0 1px -1px red;",
+            'content: " "; white-space: pre; text-decoration: underline red;',
+          ]),
+      ]) {
+        const emptyPseudoShadow = await verify(dialog(
+          "panel.querySelector('.pseudo-shadow').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 300, pseudoElement: '::before' }); setTimeout(() => close(), 215);",
+          '<div class="pseudo-shadow"></div>',
+          `#panel .pseudo-shadow::before { ${pseudoCss} }`,
+        ));
+        expect(emptyPseudoShadow.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
+
+      // A rAF-moving sibling inside the same region must not fool isolated borderline-shadow verification.
+      const blankBorderlineShadow = browser === "webkit" ? "0 0 2px -2px red" : "0 0 1px -1px red";
+      const rafSiblingEscape = await verify(dialog(
+        "panel.querySelector('.shadow-only').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
+        `<div style="position:relative;width:64px;height:64px"><div class="shadow-only" style="position:absolute;inset:16px;width:32px;height:32px;box-shadow:${blankBorderlineShadow}"></div><div id="raf-sib" style="position:absolute;top:0;left:0;width:8px;height:8px;background:#1d4ed8"></div></div>`,
+        "",
+      ).replace(
+        "</script>",
+        "let rafTick = 0; (function step(){ const s = document.getElementById('raf-sib'); if (s) s.style.left = ((rafTick++ % 40)) + 'px'; requestAnimationFrame(step); })();</script>",
+      ));
+      expect(rafSiblingEscape.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+
+      for (const extraMarkup of [
+        '<span class="hidden-child" style="visibility:hidden"></span>',
+        '<div class="hidden-child" style="width:0;height:0"></div>',
+        '<div class="hidden-child" style="width:0;height:0;contain:paint"><div style="width:20px;height:20px;background:#dc2626"></div></div>',
+        '<div style="content-visibility:hidden"><div class="hidden-child" style="width:20px;height:20px;background:#dc2626"></div></div>',
+      ]) {
+        const hiddenChild = await verify(dialog(
+          "panel.querySelector('.hidden-child').animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], 300); setTimeout(() => close(), 215);",
+          extraMarkup,
+        ));
+        expect(hiddenChild.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
+    }, 30_000);
+
+    test("reports page-wide reduced motion for painted ::before and fixed-escape children, and ignores zero-clipped ::before", async () => {
+      for (const hostStyle of ["display: contents;", "visibility: hidden;"]) {
+        const findings = await verify(html(
+          '<span id="host"></span>',
+          `#host { ${hostStyle} } #host::before { content: ''; visibility: visible; display: inline-block; width: 12px; height: 12px; background: #dc2626; animation: spin 500ms linear infinite; }`,
+        ));
+        expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      }
+
+      const fixedEscapePage = await verify(html(
+        '<div id="fixed-wrap"><div id="fixed-dot"></div></div>',
+        "@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #fixed-wrap { position: fixed; width: 0; height: 0; overflow: hidden; animation: fade-loop 500ms linear infinite; } #fixed-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; }",
+      ));
+      expect(fixedEscapePage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+
+      const fixedChildSpinPage = await verify(html(
+        '<div id="fixed-wrap"><div id="fixed-dot"></div></div>',
+        "#fixed-wrap { position: fixed; width: 0; height: 0; overflow: hidden; } #fixed-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; animation: spin 500ms linear infinite; }",
+      ));
+      expect(fixedChildSpinPage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+
+      const fixedSubtreePage = await verify(html(
+        '<div id="fixed-wrap"><div id="fixed-shell"><div id="static-dot"></div></div></div>',
+        "@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #fixed-wrap { width: 0; height: 0; overflow: hidden; animation: fade-loop 500ms linear infinite; } #fixed-shell { position: fixed; top: 16px; left: 16px; width: 0; height: 0; } #static-dot { width: 20px; height: 20px; background: #dc2626; }",
+      ));
+      expect(fixedSubtreePage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+
+      const inlineCvEscapePage = await verify(html(
+        '<div id="fixed-wrap"><span id="inline-cv"><div id="fixed-dot"></div></span></div>',
+        "@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #fixed-wrap { width: 0; height: 0; overflow: hidden; animation: fade-loop 500ms linear infinite; } #inline-cv { content-visibility: auto; } #fixed-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; }",
+      ));
+      expect(inlineCvEscapePage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+
+      const bowtie33Page = "polygon(" + [
+        "0% 0%", "100% 100%",
+        ...Array.from({ length: 29 }, (_, i) => `${Math.round(((29 - i) / 30) * 100)}% 100%`),
+        "0% 100%", "100% 0%",
+      ].join(",") + ")";
+      const retraced141Page = "polygon(evenodd," + [
+        "0% 0%", "100% 0%", "100% 100%", "0% 100%",
+        "0% 0%",
+        ...Array.from({ length: 125 }, (_, i) => (i % 2 === 0 ? "50% 0%" : "0% 0%")),
+        "0% 25%", "75% 25%", "75% 75%", "25% 75%", "25% 25%", "0% 25%",
+        "0% 50%", "50% 50%", "50% 100%", "0% 100%", "0% 50%",
+      ].join(",") + ")";
+      const svgObjPageData = "data:image/svg+xml," + encodeURIComponent(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='#dc2626'/></svg>",
+      );
+      const subpixelVisibleCss = browser === "webkit"
+        ? "#clip-dot { position: fixed; top: 16px; left: 16px; width: 19.6px; height: 19.6px; background: #dc2626; transform: scale(20); transform-origin: 0 0; clip-path: inset(9.9px); }"
+        : "#clip-dot { position: fixed; top: 16px; left: 16px; width: 20.4px; height: 20.4px; background: #dc2626; transform: scale(20); transform-origin: 0 0; clip-path: inset(10.1px); }";
+      const subpixelVisibleObjCss = browser === "webkit"
+        ? "#clip-dot { width: 19.6px; height: 19.6px; transform: scale(20); transform-origin: 0 0; clip-path: inset(9.9px); }"
+        : "#clip-dot { width: 20.4px; height: 20.4px; transform: scale(20); transform-origin: 0 0; clip-path: inset(10.1px); }";
+      for (const [visibleBody, visibleClipCss] of [
+        ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', "#clip-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; transform: scale(0.5); clip-path: inset(6px); }"],
+        ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', "#clip-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; clip-path: polygon(0% 0%, 100% 100%, 0% 100%, 100% 0%); }"],
+        ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', `#clip-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; clip-path: ${bowtie33Page}; }`],
+        ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', `#clip-dot { position: fixed; top: 16px; left: 16px; width: 40px; height: 40px; background: #dc2626; clip-path: ${retraced141Page}; }`],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span id="clip-dot">Hello</span></div></div>', "#clip-dot { width: 1px; height: 1px; clip-path: inset(4px); }"],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:contents">Hello</span></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;text-decoration:underline red"><span style="display:contents;color:transparent">Hello</span></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:inline;color:transparent;text-decoration:underline red">Hello</span></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:30px 0 2px -6px red"></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;transform:rotate(90deg);box-shadow:36px 4px 0 0 red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;transform:rotate(45deg);box-shadow:33px 0 0 0 red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:64px;overflow:hidden;transform:rotate(180deg);transform-origin:0 0;border-right:16px solid transparent"><div style="width:32px;height:32px;box-shadow:0 36px 0 0 red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 36px 0 0 red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow-x:clip;overflow-y:visible;transform:rotate(90deg)"><div style="width:32px;height:32px;box-shadow:0 36px 0 0 red"></div></div></div>', ""],
+        ...(browser === "chromium"
+          ? [
+            ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:40px;overflow:clip;overflow-clip-margin:20px;border-radius:4px;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 44px 2px 0 red"></div></div></div>', ""] as const,
+            ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:0;overflow:clip;overflow-clip-margin:20px;border-radius:4px"><div style="width:32px;height:12px;box-shadow:0 4px 0 0 red"></div></div></div>', ""] as const,
+            ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:0;contain:paint;overflow-clip-margin:20px;border-radius:4px"><div style="width:32px;height:12px;box-shadow:0 4px 0 0 red"></div></div></div>', ""] as const,
+          ]
+          : [
+            ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div></div>', ""] as const,
+          ]),
+        ['<div id="fixed-wrap"><span id="pad-empty"></span></div>', '#pad-empty { position: fixed; top: 16px; left: 16px; } #pad-empty::before { content: "" ""; padding-inline: 8px; background: #dc2626; }'],
+        ...(browser === "webkit"
+          ? [['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 1px -1px red"></div></div>', ""] as const]
+          : [['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 2px -1.5px red"></div></div>', ""] as const]),
+        ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', subpixelVisibleCss],
+        [`<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><object id="clip-dot" data="${svgObjPageData}"></object></div></div>`, subpixelVisibleObjCss],
+      ] as const) {
+        const res = await verify(html(
+          visibleBody,
+          `@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #fixed-wrap { width: 0; height: 0; overflow: hidden; animation: fade-loop 500ms linear infinite; } ${visibleClipCss}`,
+        ));
+        expect(res.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      }
+
+      const subpixelHiddenCss = browser === "webkit"
+        ? "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 20.4px; height: 20.4px; background: #dc2626; transform: scale(20); transform-origin: 0 0; clip-path: inset(10.1px); }"
+        : "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 19.6px; height: 19.6px; background: #dc2626; transform: scale(20); transform-origin: 0 0; clip-path: inset(9.9px); }";
+      const subpixelHiddenObjCss = browser === "webkit"
+        ? "#clipped-dot { width: 20.4px; height: 20.4px; transform: scale(20); transform-origin: 0 0; clip-path: inset(10.1px); }"
+        : "#clipped-dot { width: 19.6px; height: 19.6px; transform: scale(20); transform-origin: 0 0; clip-path: inset(9.9px); }";
+      for (const [hiddenBody, hiddenCss] of [
+        ['<div id="fixed-wrap"><span style="filter:brightness(.9)"><div id="clipped-dot"></div></span></div>', "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; }"],
+        ['<div id="fixed-wrap"><div id="fixed-shell"><div id="clipped-dot"></div></div></div>', "#fixed-shell { position: fixed; top: 16px; left: 16px; width: 0; height: 0; } #clipped-dot { width: 20px; height: 20px; background: #dc2626; clip-path: inset(50%); }"],
+        ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; transform: scale(2); clip-path: inset(10px); }"],
+        ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', "#clipped-dot { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; padding: 10px; background: #dc2626; clip-path: inset(10px) content-box; }"],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;transform:scale(3);transform-origin:0 0"><span id="clipped-dot">Hi</span></div></div>', "#clipped-dot { clip-path: inset(30px); }"],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 0 4px transparent"></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:30px 0 2px -20px red"></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 2px -10px red"></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;border:16px solid transparent;box-sizing:border-box;box-shadow:inset 0 0 4px 4px red"></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:0 0 2px -1.5px red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:0 0 6px 4px red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:64px 4px 0 0 red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:64px;overflow:hidden"><div style="width:32px;height:32px;transform:rotate(90deg);box-shadow:4px -64px 0 0 red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:64px;overflow:hidden;transform:rotate(180deg);transform-origin:0 0;border-right:16px solid transparent"><div style="width:32px;height:32px;box-shadow:36px 0 0 0 red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:36px 0 0 0 red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:42px 0 4px 0 red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:64px;height:64px;overflow:hidden;border-radius:50%;transform:rotate(45deg)"><div style="width:8px;height:8px;box-shadow:-2px -2px 0 0 red"></div></div></div>', ""],
+        [`<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:64px;height:64px;border-radius:50%;overflow:hidden;transform:rotate(45deg)">${'<div style="width:64px;height:64px;overflow:hidden">'.repeat(6)}<div style="width:4px;height:4px;box-shadow:4px 0 0 0 red"></div>${'</div>'.repeat(6)}</div></div>`, ""],
+        ...(browser === "webkit"
+          ? [
+            ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:40px;overflow:clip;overflow-clip-margin:20px;border-radius:4px;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 44px 2px 0 red"></div></div></div>', ""] as const,
+            ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:0;overflow:clip;overflow-clip-margin:20px;border-radius:4px"><div style="width:32px;height:12px;box-shadow:0 4px 0 0 red"></div></div></div>', ""] as const,
+          ]
+          : [
+            ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 4px 0 0 red"></div></div></div>', ""] as const,
+            ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div></div>', ""] as const,
+          ]),
+        ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow-x:clip;overflow-y:visible;transform:rotate(90deg)"><div style="width:32px;height:32px;box-shadow:36px 0 0 0 red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:16px;overflow:hidden"><div style="width:32px;height:32px;box-shadow:inset 0 -10px 0 0 red"></div></div></div>', ""],
+        ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div></div>', ""],
+        ['<div id="fixed-wrap"><div id="pseudo-collapsed"></div></div>', "#pseudo-collapsed { position: fixed; top: 16px; left: 16px; } #pseudo-collapsed::before { content: ''; display: block; width: 32px; height: 32px; box-shadow: 30px 0 2px -20px red; }"],
+        ['<div id="fixed-wrap"><div id="pseudo-empty2"></div></div>', '#pseudo-empty2 { position: fixed; top: 16px; left: 16px; } #pseudo-empty2::before { content: "" ""; background: #dc2626; }'],
+        ['<div id="fixed-wrap"><span id="pseudo-fs0"></span></div>', '#pseudo-fs0 { position: fixed; top: 16px; left: 16px; } #pseudo-fs0::before { content: "" ""; padding-inline: 8px; background: #dc2626; font-size: 0; line-height: 0; }'],
+        ['<div id="fixed-wrap"><span id="pseudo-fs0-lh20"></span></div>', '#pseudo-fs0-lh20 { position: fixed; top: 16px; left: 16px; } #pseudo-fs0-lh20::before { content: "" ""; padding-inline: 8px; background: #dc2626; font-size: 0; line-height: 20px; }'],
+        ...(browser === "webkit"
+          ? [['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 2px -2px red"></div></div>', ""] as const]
+          : [
+            ['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 1px -1px red"></div></div>', ""] as const,
+            ['<div id="fixed-wrap"><div id="ws-blink"></div></div>', '#ws-blink { position: fixed; top: 16px; left: 16px; } #ws-blink::before { content: " "; white-space: pre; text-decoration: underline red; }'] as const,
+          ]),
+        ['<div id="fixed-wrap"><div id="clipped-dot"></div></div>', subpixelHiddenCss],
+        [`<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px"><object id="clipped-dot" data="${svgObjPageData}"></object></div></div>`, subpixelHiddenObjCss],
+      ] as const) {
+        const res = await verify(html(
+          hiddenBody,
+          `@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #fixed-wrap { width: 0; height: 0; overflow: hidden; animation: fade-loop 500ms linear infinite; } ${hiddenCss}`,
+        ));
+        expect(res).toEqual([]);
+      }
+
+      if (browser === "webkit") {
+        const wsPage = await verify(html(
+          '<span id="ws-pre"></span>',
+          '@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #ws-pre::before { content: " "; white-space: pre; text-decoration: underline red; animation: fade-loop 500ms linear infinite; }',
+        ));
+        expect(wsPage.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      }
+
+      const rafBlankShadow = browser === "webkit" ? "0 0 2px -2px red" : "0 0 1px -1px red";
+      const rafSiblingPage = await verify(html(
+        `<div id="raf-shadow" style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:${rafBlankShadow}"></div><div id="raf-mover" style="position:fixed;top:16px;left:16px;width:8px;height:8px;background:#1d4ed8"></div>`,
+        "@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #raf-shadow { animation: fade-loop 500ms linear infinite; }",
+        "let tick = 0; (function move(){ document.getElementById('raf-mover').style.left = (16 + (tick++ % 24)) + 'px'; requestAnimationFrame(move); })();",
+      ));
+      expect(rafSiblingPage).toEqual([]);
+
+      const cvAutoTrappedPage = await verify(html(
+        '<div id="cv-wrap"><div id="cv-fixed"></div></div>',
+        "@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #cv-wrap { width: 0; height: 0; overflow: hidden; content-visibility: auto; } #cv-fixed { position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; animation: fade-loop 500ms linear infinite; }",
+      ));
+      expect(cvAutoTrappedPage).toEqual([]);
+
+      const clipped = await verify(html(
+        '<div id="clipped-host"></div>',
+        "#clipped-host { width: 0; height: 0; overflow: hidden; } #clipped-host::before { content: ''; display: inline-block; width: 12px; height: 12px; background: #dc2626; animation: spin 500ms linear infinite; }",
+      ));
+      expect(clipped).toEqual([]);
+    }, 30_000);
+
+    test("does not reuse initial-page borderline shadow cache when an element moves into or out of a rotated clip before Escape", async () => {
+      for (const hiddenTop of ["29px", "28.5px"]) {
+        // Visible at initial page -> moved out of 45deg clip before Escape (215ms delayed close must still report ESCAPE_NOT_CLOSED).
+        const visToHidden = await verify(html(`
+          <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+          <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+            <button id="inside">Continue</button>
+            <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+              <div id="mover" style="position:absolute;left:0;top:0;width:32px;height:32px;box-shadow:0 36px 0 0 red"></div>
+            </div>
+          </div>`,
+          "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+          const trigger = document.querySelector('#trigger');
+          const panel = document.querySelector('#panel');
+          const mover = document.querySelector('#mover');
+          mover.classList.add('init-anim');
+          trigger.onclick = () => {
+            trigger.setAttribute('aria-expanded', 'true');
+            mover.classList.remove('init-anim');
+            mover.style.top = '${hiddenTop}';
+            panel.firstElementChild.focus();
+          };
+          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && panel.isConnected) {
+              mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 310);
+              setTimeout(() => close(), 215);
+            }
+          });
+        `));
+        expect(visToHidden.filter(v => v.code === "ESCAPE_NOT_CLOSED").length).toBe(1);
+        expect(visToHidden.filter(v => v.code === "REDUCED_MOTION_IGNORED" && v.measured.durationMs === 310)).toEqual([]);
+
+        // Hidden (0px) at initial page -> moved into 45deg clip before Escape (180ms real exit must settle cleanly).
+        const hiddenToVis = await verify(html(`
+          <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+          <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+            <button id="inside">Continue</button>
+            <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+              <div id="mover" style="position:absolute;left:0;top:${hiddenTop};width:32px;height:32px;box-shadow:0 36px 0 0 red"></div>
+            </div>
+          </div>`,
+          "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+          const trigger = document.querySelector('#trigger');
+          const panel = document.querySelector('#panel');
+          const mover = document.querySelector('#mover');
+          mover.classList.add('init-anim');
+          trigger.onclick = () => {
+            trigger.setAttribute('aria-expanded', 'true');
+            mover.classList.remove('init-anim');
+            mover.style.top = '0px';
+            panel.firstElementChild.focus();
+          };
+          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && panel.isConnected) {
+              mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());
+            }
+          });
+        `));
+        expect(hiddenToVis.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(hiddenToVis[0]?.measured.durationMs).toBe(180);
+      }
+
+      // Exact 1/64px LayoutUnit boundary: 28.484375px (WebKit) / 27.484375px (Chromium) still paints inside the 45deg clip.
+      const subpixelVisibleTop = browser === "webkit" ? "28.484375px" : "27.484375px";
+      const subpixelBoundary = await verify(html(`
+        <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+        <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+          <button id="inside">Continue</button>
+          <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+            <div id="mover" style="position:absolute;left:0;top:${subpixelVisibleTop};width:32px;height:32px;box-shadow:0 36px 0 0 red"></div>
+          </div>
+        </div>`,
+        "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+        const trigger = document.querySelector('#trigger');
+        const panel = document.querySelector('#panel');
+        const mover = document.querySelector('#mover');
+        mover.classList.add('init-anim');
+        trigger.onclick = () => {
+          trigger.setAttribute('aria-expanded', 'true');
+          mover.classList.remove('init-anim');
+          panel.firstElementChild.focus();
+        };
+        function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+        addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && panel.isConnected) {
+            mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());
+          }
+        });
+      `));
+      expect(subpixelBoundary.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
+      expect(subpixelBoundary.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
+
+      // Ancestor fractional layout top (120.5px on WebKit -> visible at 28.5px) and child sub-degree transform (rotate(.02deg) at 27.515625px on Chromium -> 0px).
+      if (browser === "webkit") {
+        const halfPxPanel = await verify(html(`
+          <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+          <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120.5px auto auto 32px;padding:20px;background:white">
+            <button id="inside">Continue</button>
+            <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+              <div id="mover" style="position:absolute;left:0;top:28.5px;width:32px;height:32px;box-shadow:0 36px 0 0 red"></div>
+            </div>
+          </div>`,
+          "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+          const trigger = document.querySelector('#trigger');
+          const panel = document.querySelector('#panel');
+          const mover = document.querySelector('#mover');
+          mover.classList.add('init-anim');
+          trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
+          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close()); });
+        `));
+        expect(halfPxPanel.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
+        expect(halfPxPanel.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
+      } else {
+        const makeMicroRotDoc = (topCss: string, hiddenMode: boolean) => html(`
+          <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+          <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+            <button id="inside">Continue</button>
+            <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+              <div id="mover" style="position:absolute;left:0;top:${topCss};width:32px;height:32px;transform:rotate(.02deg);box-shadow:0 36px 0 0 red"></div>
+            </div>
+          </div>`,
+          "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+          const trigger = document.querySelector('#trigger');
+          const panel = document.querySelector('#panel');
+          const mover = document.querySelector('#mover');
+          mover.classList.add('init-anim');
+          trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
+          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { ${
+            hiddenMode
+              ? "mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 310); setTimeout(() => close(), 215);"
+              : "mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());"
+          } } });
+        `);
+        // Measure live ground-truth paint on the exact Chromium binary running this suite so oracle parity holds across Chromium/Skia versions.
+        const execPath = resolveBrowserExecutable("chromium", chromium.executablePath());
+        const liveBrowser = await chromium.launch({
+          headless: true,
+          executablePath: execPath,
+          ...chromiumSandboxOptions(process.getuid?.(), process.env.CI),
+          args: ["--disable-gpu", "--disable-dev-shm-usage"],
+        });
+        const measureLive = async (topCss: string) => {
+          const doc = makeMicroRotDoc(topCss, true);
+          const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(doc, { headers: { "Content-Type": "text/html; charset=utf-8" } }) });
+          const pg = await liveBrowser.newPage({ viewport: { width: 1280, height: 800 } });
+          try {
+            await pg.goto(srv.url.href);
+            await pg.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+            const withShadow = await pg.screenshot();
+            await pg.evaluate(() => { (document.querySelector("#mover") as HTMLElement).style.boxShadow = "none"; });
+            await pg.evaluate(() => new Promise(r => requestAnimationFrame(r)));
+            const withoutShadow = await pg.screenshot();
+            return Buffer.compare(withShadow, withoutShadow) !== 0;
+          } finally {
+            await pg.close();
+            await srv.stop(true);
+          }
+        };
+        let live27515625 = false;
+        let hiddenMicroTop = "27.515625px";
+        try {
+          live27515625 = await measureLive("27.515625px");
+          if (live27515625) {
+            for (const step of ["27.53125px", "27.5625px", "27.625px", "28px", "28.5px"]) {
+              if (!(await measureLive(step))) {
+                hiddenMicroTop = step;
+                break;
+              }
+            }
+          }
+        } finally {
+          await liveBrowser.close();
+        }
+        const microAt27515625 = await verify(makeMicroRotDoc("27.515625px", !live27515625));
+        if (!live27515625) {
+          expect(microAt27515625.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+        } else {
+          expect(microAt27515625.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
+          expect(microAt27515625.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
+          const microHiddenAtStep = await verify(makeMicroRotDoc(hiddenMicroTop, true));
+          expect(microHiddenAtStep.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+        }
+      }
+
+      // Cancelling rotations (outer rotate(45deg) > inner overflow:hidden; rotate(-45deg)) must stay a real overflow box, not a screen-space polygon.
+      const cancelRotHidden = await verify(html(`
+        <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+        <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+          <button id="inside">Continue</button>
+          <div style="position:relative;margin:48px;width:32px;height:64px;overflow:visible;transform:rotate(45deg)">
+            <div style="position:relative;width:32px;height:64px;overflow:hidden;transform:rotate(-45deg)">
+              <div id="mover" style="position:absolute;left:0;top:27.5px;width:32px;height:32px;box-shadow:0 36px 0 0 red"></div>
+            </div>
+          </div>
+        </div>`,
+        "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+        const trigger = document.querySelector('#trigger');
+        const panel = document.querySelector('#panel');
+        const mover = document.querySelector('#mover');
+        mover.classList.add('init-anim');
+        trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
+        function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+        addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 310); setTimeout(() => close(), 215); } });
+      `));
+      expect(cancelRotHidden.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+
+      // Individual translate with calc() tokens (e.g. calc(25% - 7.5px) calc(50% - 15.5px)) must tokenize without splitting inside parens.
+      const calcTranslateVis = await verify(html(`
+        <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+        <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+          <button id="inside">Continue</button>
+          <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+            <div id="mover" style="position:absolute;left:0;top:27.484375px;width:32px;height:32px;translate:calc(25% - 7.5px) calc(50% - 15.5px);rotate:.02deg;box-shadow:0 36px 0 0 red"></div>
+          </div>
+        </div>`,
+        "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+        const trigger = document.querySelector('#trigger');
+        const panel = document.querySelector('#panel');
+        const mover = document.querySelector('#mover');
+        mover.classList.add('init-anim');
+        trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
+        function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+        addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close()); });
+      `));
+      expect(calcTranslateVis.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
+      expect(calcTranslateVis.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
+
+      // transform-box: content-box (and fill-box) resolves % in translate/transform against the content box (29x29), matching the equivalent .5px .5px control.
+      const tboxTop = browser === "webkit" ? "28px" : "27.484375px";
+      for (const moverStyle of [
+        `box-sizing:border-box;position:absolute;left:0;top:${tboxTop};width:32px;height:32px;padding:1.5px;transform-box:content-box;translate:calc(25% - 6.75px) calc(50% - 14px);rotate:.02deg;box-shadow:0 36px 0 0 red`,
+        `box-sizing:border-box;position:absolute;left:0;top:${tboxTop};width:32px;height:32px;padding:1.5px;transform-box:content-box;translate:.5px .5px;rotate:.02deg;box-shadow:0 36px 0 0 red`,
+        `box-sizing:border-box;position:absolute;left:0;top:${tboxTop};width:32px;height:32px;padding:1.5px;transform-box:content-box;transform:translate(calc(25% - 6.75px), calc(50% - 14px)) rotate(.02deg);box-shadow:0 36px 0 0 red`,
+      ]) {
+        const tboxRes = await verify(html(`
+          <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+          <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+            <button id="inside">Continue</button>
+            <div id="clip-wrap" style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+              <div id="mover" style="${moverStyle}"></div>
+            </div>
+          </div>`,
+          "@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } } #mover.init-anim { animation: init-fade 500ms linear infinite; }", `
+          const trigger = document.querySelector('#trigger');
+          const panel = document.querySelector('#panel');
+          const mover = document.querySelector('#mover');
+          mover.classList.add('init-anim');
+          trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
+          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close()); });
+        `));
+        expect(tboxRes.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
+        expect(tboxRes.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
+      }
+    }, 30_000);
+
+    test("does not report reduced motion for a negative-endDelay animation whose visible active slice is stationary", async () => {
+      const findings = await verify(html(
+        '<div id="still" class="tile"></div>',
+        "@keyframes late-fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } } #still { animation: late-fade 300ms linear; }",
+        "const a = document.getElementById('still').getAnimations()[0]; if (a?.effect) a.effect.updateTiming({ endDelay: -150 });",
+      ));
+      expect(findings).toEqual([]);
+    });
+
+    test("reports running ::backdrop animations under prefers-reduced-motion: reduce (including WebKit empty pseudoElement)", async () => {
+      const findings = await verify(html(
+        '<dialog id="bd-dlg">Backdrop motion</dialog>',
+        "@keyframes bd-pulse { from { opacity: 1; } to { opacity: 0.4; } } #bd-dlg::backdrop { background: rgba(0, 0, 0, 0.5); animation: bd-pulse 400ms infinite alternate; }",
+        "document.getElementById('bd-dlg').showModal();",
+      ));
+      const reduced = findings.filter(v => v.code === "REDUCED_MOTION_IGNORED");
+      expect(reduced.length).toBeGreaterThanOrEqual(1);
+    });
+
+    test("enforces the 350ms wall-clock budget from Escape press even after initial frame waits", async () => {
+      const findings = await verify(dialog("panel.animate([{opacity:1},{opacity:.5}], 385).finished.then(() => close());"));
+      expect(findings.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
+
+      // Even on a heavy 3840x2160 viewport with a borderline shadow on Escape, isolated verification stays strictly within 350ms.
+      const freshEngine = new KikuOracleEngine({ browser });
+      const shadow = browser === "webkit" ? "0 0 2px -2px red" : "0 0 1px -1px red";
+      const heavyDoc = dialog(
+        "panel.querySelector('.heavy-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 370);",
+        `<div class="heavy-sh" style="width:32px;height:32px;box-shadow:${shadow}"></div>`,
+        "body { background-image: repeating-linear-gradient(45deg, #f4f4f5 0 2px, #e4e4e7 2px 4px); }",
+      );
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(heavyDoc, {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }) });
+      try {
+        const report = await freshEngine.verify({ url: server.url.href, viewports: ["3840x2160"], timeoutBudgetMs: 12_000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        const codes = report.violations
+          .filter(v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED")
+          .map(v => v.code);
+        expect(codes).toEqual(["ESCAPE_NOT_CLOSED"]);
+      } finally {
+        await server.stop(true);
+        await freshEngine.close();
+      }
+    }, 20_000);
+
+    test("still reports a panel that remains open beyond the finite-exit wait cap", async () => {
+      const findings = await verify(dialog("panel.animate([{opacity:1},{opacity:.5}], 2000).finished.then(() => close());"));
+      expect(findings.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
+    });
+
+    test("lets a CSS tooltip exit finish with the pointer still on the trigger", async () => {
+      const findings = await verify(html(`
+        <button id="trigger" aria-describedby="tip">Tooltip</button>
+        <span id="tip" role="tooltip" hidden>Tooltip text</span>`, `
+        #tip { position: absolute; top: 145px; left: 24px; padding: 8px; background: #18181b; color: white; }
+        #tip[data-closing] { animation: exit 150ms; }`, `
+        const trigger = document.querySelector('#trigger');
+        const tip = document.querySelector('#tip');
+        trigger.onmouseenter = trigger.onfocus = () => { tip.hidden = false; };
+        trigger.onmouseleave = trigger.onblur = () => { tip.hidden = true; };
+        addEventListener('keydown', (e) => {
+          if (e.key !== 'Escape' || tip.hidden) return;
+          tip.addEventListener('animationend', () => { tip.hidden = true; tip.removeAttribute('data-closing'); }, {once:true});
+          tip.setAttribute('data-closing', '');
+        });
+      `));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(150);
+    });
+
+    test("serializes shared per-DPR isolated shadow probes across parallel viewports", async () => {
+      // Pre-warm the shared DPR=1 shadow probe, then verify two parallel same-DPR viewports whose borderline shadows disagree.
+      const visTop = browser === "webkit" ? "28.484375px" : "27.484375px";
+      const hidTop = browser === "webkit" ? "29px" : "28.5px";
+      for (let i = 0; i < 8; i++) {
+        // Unique color per iteration prevents shadowProbeCache hits so every iteration executes concurrent evaluate+screenshot calls.
+        const doc = html(`
+          <div style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
+            <div style="position:relative;margin:48px;width:32px;height:64px;overflow:hidden;transform:rotate(45deg)">
+              <div id="mover"></div>
+            </div>
+          </div>`,
+          `@keyframes init-fade { from { opacity: 1; } to { opacity: 0.4; } }
+           #mover { position:absolute; left:0; top:${visTop}; width:32px; height:32px; transform:rotate(.02deg); box-shadow:0 36px 0 0 rgb(255, 0, ${i}); animation:init-fade 500ms linear infinite; }
+           @media (max-width: 1260px) { #mover { top:${hidTop}; } }`,
+        );
+        const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(doc, { headers: { "Content-Type": "text/html; charset=utf-8" } }) });
+        try {
+          const rep = await engine.verify({ url: srv.url.href, viewports: ["1280x800", "1240x800"], timeoutBudgetMs: 12_000 });
+          expect(rep.partial, JSON.stringify(rep.partialReasons)).toBe(false);
+          const v1280 = rep.violations.filter(v => v.viewport === "1280x800" && v.code === "REDUCED_MOTION_IGNORED");
+          const v1240 = rep.violations.filter(v => v.viewport === "1240x800" && v.code === "REDUCED_MOTION_IGNORED");
+          expect(v1280.length).toBe(1);
+          expect(v1240.length).toBe(0);
+        } finally {
+          await srv.stop(true);
+        }
+      }
+    }, 25_000);
+
+    test("ignores motion completely clipped by a non-zero overflow:clip ancestor while keeping visible controls, and closes failed shadow probe contexts", async () => {
+      // 1. Child at top:150px inside a 100px overflow:clip ancestor paints 0px -> must not report REDUCED_MOTION_IGNORED.
+      for (const [bodyHtml, extraCss] of [
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div id="p1" style="position:absolute;top:150px;left:10px;animation:clip-fade 500ms linear infinite"></div></div>`, `#p1::before { content: "x"; }`],
+        [`<div style="position:relative;width:200px;height:100px;overflow:hidden"><div id="p2" style="position:absolute;top:150px;left:10px"></div></div>`, `#p2::before { content: "x"; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;color:red;text-shadow:0 80px 0 red;animation:clip-fade 500ms linear infinite">Hi</div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;color:red;text-shadow:0 -220px 0 red;animation:clip-fade 500ms linear infinite">Hi</div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;filter:drop-shadow(0 8px 0 red);animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;filter:drop-shadow(0 -220px 0 red);animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:100px;height:100px;border-radius:50%;overflow:clip"><div style="position:absolute;top:0;left:0;width:8px;height:8px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:100px;height:100px;border-top-left-radius:100%;overflow:clip"><div style="position:absolute;top:19px;left:19px;width:8px;height:8px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div id="p3" style="position:absolute;top:0;left:10px;height:20px"></div></div>`, `#p3::before { content: "x"; position: relative; top: 120px; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:20px;left:10px;color:transparent;text-shadow:0 200px 0 red;animation:clip-fade 500ms linear infinite">Hi</div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div id="p4" style="margin-top:0"></div></div>`, `#p4::before { content: "x"; position: absolute; top: 150px; left: 10px; color: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:100px;height:100px;overflow:clip"><div id="p6" style="width:200px"></div></div>`, `#p6::before { content: ""; display: block; width: 10px; height: 10px; background: red; position: relative; left: -20px; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:100px;height:100px;overflow:clip"><div id="p7" style="position:absolute;left:50px;top:10px;direction:rtl"></div></div>`, `#p7::before { content: ""; display: block; width: 10px; height: 10px; background: red; position: relative; left: 0px; right: 120px; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:10px;height:10px;left:15px;top:15px;overflow:clip"><div style="position:absolute;left:-15px;top:-15px;width:10px;height:10px;background:red;filter:drop-shadow(30px 0 0 red) drop-shadow(60px 0 0 red) drop-shadow(120px 0 0 red) drop-shadow(240px 0 0 red) drop-shadow(480px 0 0 red) drop-shadow(0 30px 0 red) drop-shadow(0 60px 0 red) drop-shadow(0 120px 0 red) drop-shadow(0 240px 0 red);animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="width:80px;height:80px;transform:translate(150px,150px);overflow:clip"><div id="p9"></div></div>`, `#p9::before { content: ""; display: block; width: 10px; height: 10px; background: red; position: fixed; top: 120px; left: 10px; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;left:100px;width:20px;height:30px;overflow:clip"><div id="p13" style="position:relative;left:-100px;width:120px;text-align:right;font-size:0"><span style="display:inline-block;width:50px;height:10px"></span></div></div>`, `#p13::before { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;left:100px;width:20px;height:10px;overflow:clip"><div id="p16" style="position:relative;left:-100px;width:120px;text-align:right;font-size:0"><span style="display:inline-block;width:115px;height:10px"></span></div></div>`, `#p16::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:120px;height:5px;overflow:clip"><div id="p17" style="width:120px;text-align:right;font-size:0"><span style="display:inline-block;width:50px;height:10px"></span></div></div>`, `#p17::before { content: ""; display: inline-block; width: 10px; height: 4px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:110px;height:32px;overflow:clip"><div id="p21" style="width:120px;font:16px/32px sans-serif;text-align:left"><span style="display:inline-block;width:115px;height:10px"></span></div></div>`, `#p21::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:120px;height:8px;overflow:clip"><div id="p22" style="width:120px;font:16px/24px sans-serif"><span style="display:inline-block;width:50px;height:24px;overflow:hidden">Label</span></div></div>`, `#p22::before { content: ""; display: inline-block; width: 10px; height: 12px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:120px;height:6px;overflow:clip"><div id="p23" style="width:120px;font:16px/24px sans-serif"><span style="display:inline-block;width:50px;height:4px"></span></div></div>`, `#p23::before { content: ""; display: inline-block; width: 10px; height: 10px; vertical-align: middle; background: red; animation: clip-fade 500ms linear infinite; }`],
+      ] as const) {
+        const clippedOut = await verify(html(bodyHtml, `@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } } ${extraCss}`));
+        expect(clippedOut).toEqual([]);
+      }
+
+      // Controls that DO paint inside the clip (overlap, box-shadow/outline/text-shadow/drop-shadow reaching back, slide-in, and inside rounded circle).
+      for (const [wrapHtml, extraCss] of [
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:80px;left:10px;width:40px;height:40px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;box-shadow:0 -80px 0 0 red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;outline:60px solid red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;color:red;text-shadow:0 -80px 0 red;animation:clip-fade 500ms linear infinite">Hi</div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:20px;left:10px;color:transparent;text-shadow:0 20px 0 red;animation:clip-fade 500ms linear infinite">Hi</div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;filter:drop-shadow(0 -80px 0 red);animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;filter:drop-shadow(0 0 0 red) drop-shadow(0 0 0 red) drop-shadow(0 0 0 red) drop-shadow(0 0 0 red) drop-shadow(0 0 0 red) drop-shadow(0 -80px 0 red);animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:10px;height:10px;left:25px;top:25px;overflow:clip"><div style="position:absolute;left:-25px;top:-25px;width:10px;height:10px;background:red;filter:drop-shadow(30px 0 0 red) drop-shadow(60px 0 0 red) drop-shadow(120px 0 0 red) drop-shadow(240px 0 0 red) drop-shadow(480px 0 0 red) drop-shadow(0 30px 0 red) drop-shadow(0 60px 0 red) drop-shadow(0 120px 0 red) drop-shadow(0 240px 0 red);animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:200px;height:100px;overflow:clip"><div style="position:absolute;top:150px;left:10px;width:40px;height:40px;background:red;animation:clip-slide 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:100px;height:100px;border-radius:50%;overflow:clip"><div style="position:absolute;top:12px;left:12px;width:16px;height:16px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:100px;height:100px;border-top-left-radius:100%;overflow:clip"><div style="position:absolute;top:25px;left:25px;width:8px;height:8px;background:red;animation:clip-fade 500ms linear infinite"></div></div>`, ""],
+        [`<div style="position:relative;width:100px;height:100px;overflow:clip;display:flow-root"><div style="display:contents;position:relative"><div id="p5" style="margin-top:80px"></div></div></div>`, `#p5::before { content: "x"; position: absolute; top: 50px; left: 10px; color: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:100px;height:100px;overflow:clip"><div id="p8" style="position:absolute;left:50px;top:10px;direction:rtl"></div></div>`, `#p8::before { content: ""; display: block; width: 10px; height: 10px; background: red; position: relative; left: 100px; right: 20px; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:40px;height:40px;overflow:clip"><div id="p10" style="width:120px;height:30px;direction:rtl;text-align:left"></div></div>`, `#p10::before { content: ""; display: inline-block; width: 10px; height: 10px; background: red; position: relative; left: 10px; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:40px;height:40px;left:80px;overflow:clip"><div id="p11" style="position:absolute;left:-80px;top:0;width:100px;height:40px;writing-mode:vertical-rl"></div></div>`, `#p11::before { content: ""; display: block; width: 10px; height: 10px; background: red; position: relative; left: -5px; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="width:80px;height:80px;transform:translate(150px,150px);overflow:clip"><div id="p12"></div></div>`, `#p12::before { content: ""; display: block; width: 10px; height: 10px; background: red; position: fixed; top: 10px; left: 10px; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:20px;height:30px;overflow:clip"><div id="p14" style="width:120px;text-align:right;font-size:0"><span style="display:inline-block;width:110px;height:10px"></span></div></div>`, `#p14::before { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;left:100px;width:20px;height:30px;overflow:clip"><div id="p15" style="position:relative;left:-100px;width:120px;text-align:right;font-size:0"><span style="display:inline-block;width:115px;height:10px"></span></div></div>`, `#p15::before { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;left:100px;width:20px;height:30px;overflow:clip"><div id="p18" style="position:relative;left:-100px;width:120px;text-align:right;font-size:0"><span style="display:inline-block;width:115px;height:10px"></span></div></div>`, `#p18::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:20px;height:30px;overflow:clip"><div id="p19" style="width:120px;text-align:left;font-size:0"><span style="display:inline-block;width:115px;height:10px"></span></div></div>`, `#p19::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:120px;height:5px;overflow:clip"><div id="p20" style="width:120px;text-align:right;font-size:0"><span style="display:inline-block;width:50px;height:4px"></span></div></div>`, `#p20::before { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:110px;height:64px;overflow:clip"><div id="p24" style="width:120px;font:16px/32px sans-serif;text-align:left"><span style="display:inline-block;width:115px;height:10px"></span></div></div>`, `#p24::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:120px;height:8px;overflow:clip"><div id="p25" style="width:120px;font:16px/24px sans-serif"><span style="display:inline-block;width:50px;height:24px">Label</span></div></div>`, `#p25::before { content: ""; display: inline-block; width: 10px; height: 12px; background: red; animation: clip-fade 500ms linear infinite; }`],
+        [`<div style="position:relative;width:120px;height:10px;overflow:clip"><div id="p26" style="width:120px;font:16px/24px sans-serif"><span style="display:inline-block;width:50px;height:4px"></span></div></div>`, `#p26::before { content: ""; display: inline-block; width: 10px; height: 10px; vertical-align: middle; background: red; animation: clip-fade 500ms linear infinite; }`],
+      ] as const) {
+        const vis = await verify(html(
+          wrapHtml,
+          `@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } } @keyframes clip-slide { from { transform: translateY(0px); } to { transform: translateY(-100px); } } ${extraCss}`,
+        ));
+        expect(vis.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      }
+
+      // 2. If shadow probe initialization fails after newContext(), the failed context must be closed before retry.
+      const probeEngine = new KikuOracleEngine({ browser });
+      try {
+        const b = await probeEngine.ensureBrowser() as Browser;
+        const baseCount = b.contexts().length;
+        const origNewContext = b.newContext.bind(b);
+        let failOnce = true;
+        (b as unknown as { newContext: typeof b.newContext }).newContext = async (...args) => {
+          const ctx = await origNewContext(...args);
+          if (failOnce) {
+            failOnce = false;
+            const origNewPage = ctx.newPage.bind(ctx);
+            (ctx as unknown as { newPage: typeof ctx.newPage }).newPage = async () => {
+              const pg = await origNewPage();
+              await pg.close();
+              return pg;
+            };
+          }
+          return ctx;
+        };
+        const spec = {
+          id: 1, dpr: 1, width: 32, height: 32, elLeft: 0, elTop: 0, boxShadow: "0 0 1px -1px red",
+          borderTopLeftRadius: "0px", borderTopRightRadius: "0px", borderBottomRightRadius: "0px", borderBottomLeftRadius: "0px",
+          borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px",
+          opacity: 0.9, composited: true, matrix: [1, 0, 0, 1] as [number, number, number, number],
+          own: { mat: [1, 0, 0, 1] as [number, number, number, number], e: 0, f: 0, ox: 16, oy: 16 },
+          clips: [],
+        };
+        const measure = (probeEngine as unknown as { measureIsolatedShadowPainted: (br: Browser, s: typeof spec) => Promise<boolean> }).measureIsolatedShadowPainted.bind(probeEngine);
+        await measure(b, spec);
+        expect(b.contexts().length).toBe(baseCount);
+        await measure(b, spec);
+        expect(b.contexts().length).toBe(baseCount + 1);
+        (b as unknown as { newContext: typeof b.newContext }).newContext = origNewContext;
+      } finally {
+        await probeEngine.close();
+      }
+    }, 20_000);
+
+    test("computes CSS line-box heights accurately for wrapped and standalone inline pseudos", async () => {
+      const browserType = browser === "chromium" ? chromium : webkit;
+      const execPath = resolveBrowserExecutable(browser, browserType.executablePath());
+      const liveBrowser = await browserType.launch({
+        headless: true,
+        executablePath: execPath,
+        ...(browser === "chromium"
+          ? { ...chromiumSandboxOptions(process.getuid?.(), process.env.CI), args: ["--disable-gpu", "--disable-dev-shm-usage"] }
+          : {}),
+      });
+      const liveCtx = await liveBrowser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+      const livePg = await liveCtx.newPage();
+      const measureLive = async (doc: string) => {
+        await livePg.setContent(doc, { waitUntil: "load" });
+        await livePg.evaluate(() => {
+          for (const a of document.getAnimations()) {
+            a.pause();
+            a.currentTime = 0;
+          }
+        });
+        const shot0 = await livePg.screenshot({ clip: { x: 0, y: 0, width: 320, height: 280 } });
+        await livePg.evaluate(() => {
+          for (const a of document.getAnimations()) a.currentTime = 250;
+        });
+        const shot250 = await livePg.screenshot({ clip: { x: 0, y: 0, width: 320, height: 280 } });
+        return Buffer.compare(shot0, shot250) !== 0;
+      };
+      const fontDependentClipped = new Set(["l3", "l10", "l14", "l19", "l20", "l23", "l26", "l27"]);
+      const fontDependentVisible = new Set(["v3", "v6t", "v11", "v14", "v15", "v18"]);
+      const fadeCss = "@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.3; } }";
+
+      try {
+        for (const [bodyHtml, extraCss] of [
+          // R42: 115x37 inline-block with Label (line 1 ends at 37px, wrapped 10x10 ::after at y=48..58).
+          [`<div style="position:relative;width:110px;height:47px;overflow:clip"><div id="l1" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#l1::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Earlier taller sibling on line 1 (50x60 va:baseline pushes line 1 bottom to 71px -> ::after at y=82..92).
+          [`<div style="position:relative;width:110px;height:81px;overflow:clip"><div id="l2" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:50px;height:60px"></span><span style="display:inline-block;width:65px;height:10px;vertical-align:top"></span></div></div>`, `#l2::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Non-replaced inline span with line-height: 60px (line 1 bottom 60px -> ::after at y=71..81).
+          [`<div style="position:relative;width:110px;height:70px;overflow:clip"><div id="l3" style="width:120px;font:16px/32px sans-serif"><span style="line-height:60px">HelloWorldWide</span></div></div>`, `#l3::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Guaranteed-wrap non-replaced inline span with line-height: 60px (wraps on all OS fonts).
+          [`<div style="position:relative;width:110px;height:70px;overflow:clip"><div id="l3w" style="width:120px;font:16px/32px sans-serif"><span style="line-height:60px">HelloWorldWideWrapped</span></div></div>`, `#l3w::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Standalone ::after inside empty host (16/32 strut baseline at y=21 -> 10x10 ::after at y=11..21).
+          [`<div style="position:relative;width:110px;height:10px;overflow:clip"><div id="l4" style="width:120px;font:16px/32px sans-serif"></div></div>`, `#l4::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Block child before ::after (block height 40px -> ::after at y=51..61).
+          [`<div style="position:relative;width:110px;height:50px;overflow:clip"><div id="l5" style="width:120px;font:16px/32px sans-serif"><div style="height:40px"></div></div></div>`, `#l5::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Text-bearing inline-block ::after with overflow: hidden uses bottom margin edge as baseline (y=48..58) and clips own text.
+          [`<div style="position:relative;width:110px;height:47px;overflow:clip"><div id="l6" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#l6::after { content: "X"; display: inline-block; width: 10px; height: 10px; overflow: hidden; background: red; color: red; animation: clip-fade 500ms linear infinite; }`],
+          // font-size: 0 wrapped ::after starts directly at y=10..20 (strut height 0, not 16px fallback).
+          [`<div style="position:relative;width:110px;height:10px;overflow:clip"><div id="l7" style="width:120px;font-size:0"><span style="display:inline-block;width:115px;height:10px"></span></div></div>`, `#l7::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Percentage vertical-align: 50% resolves against line-height (16px on 32px lh -> y=37..47; with 36px clip -> 0px).
+          [`<div style="position:relative;width:110px;height:36px;overflow:clip"><div id="l8" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#l8::after { content: ""; display: inline-block; width: 10px; height: 10px; vertical-align: 50%; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // R43 F1: text-bearing ::after starts at y=37 (glyph ink at y=46..58) -> 0px inside 37px clip, and 0px with transparent bg inside 40px clip.
+          [`<div style="position:relative;width:110px;height:37px;overflow:clip"><div id="l9" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#l9::after { content: "X"; display: inline-block; width: 10px; height: 10px; background: red; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:40px;overflow:clip"><div id="l10" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#l10::after { content: "X"; display: inline-block; width: 10px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+          // R43 F2 clipped control: overflow:clip with 0px margin clips upward text-shadow.
+          [`<div style="position:relative;width:110px;height:15px;overflow:clip"><div id="l11" style="width:120px;font:16px/32px sans-serif"></div></div>`, `#l11::after { content: "X"; display: inline-block; width: 40px; height: 10px; position: relative; top: 20px; background: transparent; color: transparent; text-shadow: 0 -24px red; overflow: clip; overflow-clip-margin: 0px; animation: clip-fade 500ms linear infinite; }`],
+          // R43 F3: same-line earlier 40x60 baseline sibling sets line baseline to y=60 -> ::after (and ::before) sit at y=50..60.
+          [`<div style="position:relative;width:110px;height:18px;overflow:clip"><div id="l12" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:40px;height:60px"></span><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span></div></div>`, `#l12::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:49px;overflow:clip"><div id="l13" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span><span style="display:inline-block;width:40px;height:60px"></span></div></div>`, `#l13::before { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // R44 F1/F2/F3: text-transform lowercase, transformed sibling (translateY(-40px) / rotate(45deg)), and height:0 overflow:clip text pseudo.
+          [`<div style="position:relative;width:110px;height:48px;overflow:clip"><div id="l14" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#l14::after { content: "X"; text-transform: lowercase; display: inline-block; width: 10px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:49px;overflow:clip"><div id="l15" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:40px;height:60px;transform:translateY(-40px)"></span><span style="display:inline-block;width:50px;height:10px"></span></div></div>`, `#l15::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:49px;overflow:clip"><div id="l16" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:40px;height:60px;transform:rotate(45deg)"></span><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span></div></div>`, `#l16::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:150px;height:50px;overflow:clip"><div id="l17" style="width:120px"></div></div>`, `#l17::after { content: "Hello"; display: block; width: 120px; height: 0; overflow: clip; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div id="l18" style="width:120px"></div>`, `#l18::after { content: "Hello"; display: block; width: 120px; height: 0; overflow: clip; color: red; animation: clip-fade 500ms linear infinite; }`],
+          // R45 F1/F2/F3/F4: small-caps, en uppercase i, 0x60 / h0 transformed siblings, and h0 self-clip with small ocm / border-box / single-axis clip.
+          [`<div style="position:relative;width:110px;height:45px;overflow:clip"><div id="l19" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#l19::after { content: "x"; font-variant-caps: small-caps; display: inline-block; width: 10px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:45px;overflow:clip"><div id="l20" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#l20::after { content: "i"; text-transform: uppercase; display: inline-block; width: 40px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:49px;overflow:clip"><div id="l21" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:0;height:60px;transform:translateY(-40px)"></span><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span></div></div>`, `#l21::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:10px;overflow:clip"><div id="l22" style="width:120px;font:16px/32px sans-serif"><div style="height:0;transform:translateY(100px)"></div></div></div>`, `#l22::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div id="l23" style="width:120px"></div>`, `#l23::after { content: "Hello"; display: block; width: 120px; height: 0; overflow: clip; overflow-clip-margin: 1px; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div id="l24" style="width:120px"></div>`, `#l24::after { content: "Hello"; display: block; width: 120px; height: 0; border-top: 12px solid transparent; overflow: clip; overflow-clip-margin: border-box; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:150px;height:50px;overflow:clip"><div id="l25" style="width:120px"></div></div>`, `#l25::after { content: "Hello"; display: block; width: 120px; height: 0; overflow: visible clip; overflow-clip-margin: 20px; color: red; animation: clip-fade 500ms linear infinite; }`],
+          // R46: lang="" stops lang="tr" inheritance; capitalize uses locale-independent titlecase ("I", not "İ").
+          [`<div lang="tr" style="position:relative;width:110px;height:45px;overflow:clip"><div id="l26" lang="" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#l26::after { content: "i"; text-transform: uppercase; display: inline-block; width: 40px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div lang="tr" style="position:relative;width:110px;height:45px;overflow:clip"><div id="l27" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#l27::after { content: "i"; text-transform: capitalize; display: inline-block; width: 40px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+        ] as const) {
+          const id = bodyHtml.match(/id="([^"]+)"/)?.[1] ?? "clipped";
+          const doc = html(bodyHtml, `${fadeCss} ${extraCss}`);
+          const livePainted = await measureLive(doc);
+          const clippedOut = await verify(doc);
+          if (fontDependentClipped.has(id)) {
+            expect(clippedOut.map(v => v.code), `${id} (live=${livePainted})`).toEqual(livePainted ? ["REDUCED_MOTION_IGNORED"] : []);
+          } else {
+            expect(livePainted, `${id}-live`).toBe(false);
+            expect(clippedOut.map(v => v.code), `${id} (live=${livePainted})`).toEqual([]);
+          }
+        }
+
+        for (const [bodyHtml, extraCss] of [
+          // R42 exact regression: 110x60 clip contains wrapped 10x10 ::after at y=48..58 (100px painted).
+          [`<div style="position:relative;width:110px;height:60px;overflow:clip"><div id="v1" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#v1::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Earlier taller sibling on line 1 (::after visible at clip height 85px).
+          [`<div style="position:relative;width:110px;height:85px;overflow:clip"><div id="v2" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:50px;height:60px"></span><span style="display:inline-block;width:65px;height:10px;vertical-align:top"></span></div></div>`, `#v2::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Non-replaced inline span with line-height: 60px (::after visible at clip height 74px).
+          [`<div style="position:relative;width:110px;height:74px;overflow:clip"><div id="v3" style="width:120px;font:16px/32px sans-serif"><span style="line-height:60px">HelloWorldWide</span></div></div>`, `#v3::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:74px;overflow:clip"><div id="v3w" style="width:120px;font:16px/32px sans-serif"><span style="line-height:60px">HelloWorldWideWrapped</span></div></div>`, `#v3w::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Standalone ::after visible at clip height 14px.
+          [`<div style="position:relative;width:110px;height:14px;overflow:clip"><div id="v4" style="width:120px;font:16px/32px sans-serif"></div></div>`, `#v4::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Block child before ::after visible at clip height 54px.
+          [`<div style="position:relative;width:110px;height:54px;overflow:clip"><div id="v5" style="width:120px;font:16px/32px sans-serif"><div style="height:40px"></div></div></div>`, `#v5::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Text-bearing inline-block ::after with overflow: visible uses internal text baseline (y=37..47 -> visible in 40px clip; text ink at y=46..58 visible in 48px clip).
+          [`<div style="position:relative;width:110px;height:40px;overflow:clip"><div id="v6" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#v6::after { content: "X"; display: inline-block; width: 10px; height: 10px; background: red; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:48px;overflow:clip"><div id="v6t" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#v6t::after { content: "X"; display: inline-block; width: 10px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+          // font-size: 0 wrapped ::after visible at clip height 14px (y=10..20).
+          [`<div style="position:relative;width:110px;height:14px;overflow:clip"><div id="v7" style="width:120px;font-size:0"><span style="display:inline-block;width:115px;height:10px"></span></div></div>`, `#v7::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // Percentage vertical-align: 50% on 32px lh raises ::after to y=37..47 (visible in 40px clip).
+          [`<div style="position:relative;width:110px;height:40px;overflow:clip"><div id="v8" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#v8::after { content: ""; display: inline-block; width: 10px; height: 10px; vertical-align: 50%; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // R43 F3 visible controls: same-line 40x60 baseline + 50x10 top puts ::after / ::before at y=50..60.
+          [`<div style="position:relative;width:110px;height:60px;overflow:clip"><div id="v9" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:40px;height:60px"></span><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span></div></div>`, `#v9::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:60px;overflow:clip"><div id="v10" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span><span style="display:inline-block;width:40px;height:60px"></span></div></div>`, `#v10::before { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // R44 F1/F2 visible controls: text-transform uppercase & transformed siblings keep pre-transform baseline.
+          [`<div style="position:relative;width:110px;height:48px;overflow:clip"><div id="v11" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#v11::after { content: "x"; text-transform: uppercase; display: inline-block; width: 10px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:60px;overflow:clip"><div id="v12" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:40px;height:60px;transform:translateY(100px)"></span><span style="display:inline-block;width:50px;height:10px"></span></div></div>`, `#v12::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:60px;overflow:clip"><div id="v13" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:40px;height:60px;transform:rotate(45deg)"></span><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span></div></div>`, `#v13::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // R45 F1/F2/F3 visible controls: small-caps at 51px, Turkish uppercase i -> İ at 45px, 0x60 / h0 transformed siblings.
+          [`<div style="position:relative;width:110px;height:51px;overflow:clip"><div id="v14" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#v14::after { content: "x"; font-variant-caps: small-caps; display: inline-block; width: 10px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div lang="tr" style="position:relative;width:110px;height:45px;overflow:clip"><div id="v15" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#v15::after { content: "i"; text-transform: uppercase; display: inline-block; width: 40px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:60px;overflow:clip"><div id="v16" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:0;height:60px;transform:translateY(100px)"></span><span style="display:inline-block;width:50px;height:10px;vertical-align:top"></span></div></div>`, `#v16::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:110px;height:25px;overflow:clip"><div id="v17" style="width:120px;font:16px/32px sans-serif"><div style="height:0;transform:translateY(100px)"></div></div></div>`, `#v17::after { content: ""; display: inline-block; width: 10px; height: 10px; background: red; animation: clip-fade 500ms linear infinite; }`],
+          // R46 visible control: lang="tr" capitalize "i" ("I") is visible at 51px clip.
+          [`<div lang="tr" style="position:relative;width:110px;height:51px;overflow:clip"><div id="v18" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`, `#v18::after { content: "i"; text-transform: capitalize; display: inline-block; width: 40px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`],
+        ] as const) {
+          const id = bodyHtml.match(/id="([^"]+)"/)?.[1] ?? "visible";
+          const doc = html(bodyHtml, `${fadeCss} ${extraCss}`);
+          const livePainted = await measureLive(doc);
+          const vis = await verify(doc);
+          if (fontDependentVisible.has(id)) {
+            expect(vis.map(v => v.code), `${id} (live=${livePainted})`).toEqual(livePainted ? ["REDUCED_MOTION_IGNORED"] : []);
+          } else {
+            expect(livePainted, `${id}-live`).toBe(true);
+            expect(vis.map(v => v.code), `${id} (live=${livePainted})`).toEqual(["REDUCED_MOTION_IGNORED"]);
+          }
+        }
+
+        // Non-vacuous OS-font-independent semantic contrast assertions:
+        // 1. text-transform: uppercase "x" ("X") paints higher than lowercase "X" ("x").
+        let sawCaseSeparation = false;
+        for (const h of [46, 47, 48, 49, 50]) {
+          const upDoc = html(
+            `<div style="position:relative;width:110px;height:${h}px;overflow:clip"><div id="cu" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`,
+            `${fadeCss} #cu::after { content: "x"; text-transform: uppercase; display: inline-block; width: 10px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`,
+          );
+          const lowDoc = html(
+            `<div style="position:relative;width:110px;height:${h}px;overflow:clip"><div id="cl" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`,
+            `${fadeCss} #cl::after { content: "X"; text-transform: lowercase; display: inline-block; width: 10px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`,
+          );
+          if (await measureLive(upDoc) && !(await measureLive(lowDoc))) {
+            expect((await verify(upDoc)).map(v => v.code), `case-sep-up-${h}`).toEqual(["REDUCED_MOTION_IGNORED"]);
+            expect((await verify(lowDoc)).map(v => v.code), `case-sep-low-${h}`).toEqual([]);
+            sawCaseSeparation = true;
+            break;
+          }
+        }
+        expect(sawCaseSeparation, "uppercase-vs-lowercase-separation").toBe(true);
+
+        // 2. lang="tr" uppercase "i" ("İ") paints higher than en uppercase / lang="" uppercase / lang="tr" capitalize ("I").
+        let sawTurkishSeparation = false;
+        for (const h of [43, 44, 45, 46, 47, 48]) {
+          const trUpDoc = html(
+            `<div lang="tr" style="position:relative;width:110px;height:${h}px;overflow:clip"><div id="tru" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`,
+            `${fadeCss} #tru::after { content: "i"; text-transform: uppercase; display: inline-block; width: 40px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`,
+          );
+          const enUpDoc = html(
+            `<div style="position:relative;width:110px;height:${h}px;overflow:clip"><div id="enu" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`,
+            `${fadeCss} #enu::after { content: "i"; text-transform: uppercase; display: inline-block; width: 40px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`,
+          );
+          if (await measureLive(trUpDoc) && !(await measureLive(enUpDoc))) {
+            const emptyLangDoc = html(
+              `<div lang="tr" style="position:relative;width:110px;height:${h}px;overflow:clip"><div id="eml" lang="" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`,
+              `${fadeCss} #eml::after { content: "i"; text-transform: uppercase; display: inline-block; width: 40px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`,
+            );
+            const trCapDoc = html(
+              `<div lang="tr" style="position:relative;width:110px;height:${h}px;overflow:clip"><div id="trc" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`,
+              `${fadeCss} #trc::after { content: "i"; text-transform: capitalize; display: inline-block; width: 40px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`,
+            );
+            expect(await measureLive(emptyLangDoc), `empty-lang-live-${h}`).toBe(false);
+            const trCapLive = await measureLive(trCapDoc);
+            expect((await verify(trUpDoc)).map(v => v.code), `tr-up-${h}`).toEqual(["REDUCED_MOTION_IGNORED"]);
+            expect((await verify(enUpDoc)).map(v => v.code), `en-up-${h}`).toEqual([]);
+            expect((await verify(emptyLangDoc)).map(v => v.code), `empty-lang-${h}`).toEqual([]);
+            expect((await verify(trCapDoc)).map(v => v.code), `tr-cap-${h} (live=${trCapLive})`).toEqual(trCapLive ? ["REDUCED_MOTION_IGNORED"] : []);
+            sawTurkishSeparation = true;
+            break;
+          }
+        }
+        expect(sawTurkishSeparation, "turkish-i-separation").toBe(true);
+
+        // 3. small-caps "x" transitions cleanly from clipped (37px) to visible (56px) on every OS font.
+        const scHidden = html(
+          `<div style="position:relative;width:110px;height:37px;overflow:clip"><div id="sch" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`,
+          `${fadeCss} #sch::after { content: "x"; font-variant-caps: small-caps; display: inline-block; width: 10px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`,
+        );
+        const scVisible = html(
+          `<div style="position:relative;width:110px;height:56px;overflow:clip"><div id="scv" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`,
+          `${fadeCss} #scv::after { content: "x"; font-variant-caps: small-caps; display: inline-block; width: 10px; height: 10px; background: transparent; color: red; animation: clip-fade 500ms linear infinite; }`,
+        );
+        expect(await measureLive(scHidden), "small-caps-37-live").toBe(false);
+        expect((await verify(scHidden)).map(v => v.code), "small-caps-37").toEqual([]);
+        expect(await measureLive(scVisible), "small-caps-56-live").toBe(true);
+        expect((await verify(scVisible)).map(v => v.code), "small-caps-56").toEqual(["REDUCED_MOTION_IGNORED"]);
+
+        // R43 F2 & R44 F3 & R45 F4: engine-specific overflow-clip-margin and WebKit zero-height overflow:clip visible.
+        for (const [bodyHtml, extraCss] of [
+          [`<div style="position:relative;width:110px;height:15px;overflow:clip"><div id="ocm1" style="width:120px;font:16px/32px sans-serif"></div></div>`, `#ocm1::after { content: "X"; display: inline-block; width: 40px; height: 10px; position: relative; top: 20px; background: transparent; color: transparent; text-shadow: 0 -24px red; overflow: clip; overflow-clip-margin: 30px; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:150px;height:50px;overflow:clip"><div id="ocm2" style="width:120px"></div></div>`, `#ocm2::after { content: "Hello"; display: block; width: 120px; height: 0; overflow: clip; overflow-clip-margin: 20px; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div id="ocm3" style="width:120px"></div>`, `#ocm3::after { content: "Hello"; display: block; width: 120px; height: 0; overflow: clip; overflow-clip-margin: 20px; color: red; animation: clip-fade 500ms linear infinite; }`],
+          [`<div style="position:relative;width:150px;height:50px;overflow:clip"><div id="ocm4" style="width:120px"></div></div>`, `#ocm4::after { content: "Hello"; display: block; width: 120px; height: 0; overflow: clip visible; color: red; animation: clip-fade 500ms linear infinite; }`],
+        ] as const) {
+          const id = bodyHtml.match(/id="([^"]+)"/)?.[1] ?? "ocm";
+          const doc = html(bodyHtml, `${fadeCss} ${extraCss}`);
+          const livePainted = await measureLive(doc);
+          const ocmRes = await verify(doc);
+          expect(livePainted, `${id}-live`).toBe(browser === "chromium");
+          expect(ocmRes.map(v => v.code), `${id} (live=${livePainted})`).toEqual(browser === "chromium" ? ["REDUCED_MOTION_IGNORED"] : []);
+        }
+      } finally {
+        await liveCtx.close();
+        await liveBrowser.close();
+      }
+    }, 45_000);
+
+    test("matches live engine paint for Unicode titlecase capitalize, clipped text decorations, and subpixel-boundary clipped text pseudos", async () => {
+      const browserType = browser === "chromium" ? chromium : webkit;
+      const execPath = resolveBrowserExecutable(browser, browserType.executablePath());
+      const liveBrowser = await browserType.launch({
+        headless: true,
+        executablePath: execPath,
+        ...(browser === "chromium"
+          ? { ...chromiumSandboxOptions(process.getuid?.(), process.env.CI), args: ["--disable-gpu", "--disable-dev-shm-usage"] }
+          : {}),
+      });
+      const measureLiveText = async (doc: string) => {
+        const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(doc, { headers: { "Content-Type": "text/html; charset=utf-8" } }) });
+        const ctx = await liveBrowser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+        const pg = await ctx.newPage();
+        try {
+          await pg.goto(srv.url.href, { waitUntil: "load" });
+          await pg.evaluate(() => {
+            for (const a of document.getAnimations()) {
+              a.pause();
+              a.currentTime = 0;
+            }
+          });
+          const shot0 = await pg.screenshot({ clip: { x: 0, y: 0, width: 320, height: 280 } });
+          await pg.evaluate(() => {
+            for (const a of document.getAnimations()) a.currentTime = 250;
+          });
+          const shot250 = await pg.screenshot({ clip: { x: 0, y: 0, width: 320, height: 280 } });
+          return Buffer.compare(shot0, shot250) !== 0;
+        } finally {
+          await ctx.close();
+          await srv.stop(true);
+        }
+      };
+
+      const fadeCss = "@keyframes clip-fade { from { opacity: 1; } to { opacity: 0.1; } }";
+      const makeTitleDoc = (contentCss: string, textTransform: string) => html(
+        `<div style="position:relative;width:24px;height:80px;overflow:clip"><div id="tc" style="width:64px;height:64px"></div></div>`,
+        `${fadeCss} #tc::after { content: "${contentCss}"; display: block; width: 64px; height: 48px; font: 32px/48px Arial; text-align: right; text-transform: ${textTransform}; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+      );
+      const makeV15TrLowerDoc = (clipH: number) => html(
+        `<div lang="tr" style="position:relative;width:110px;height:${clipH}px;overflow:clip"><div id="v15l" style="width:120px;font:16px/32px sans-serif"><span style="display:inline-block;width:115px;height:37px">Label</span></div></div>`,
+        `${fadeCss} #v15l::after { content: "I"; text-transform: lowercase; display: inline-block; width: 20px; height: 20px; line-height: 20px; background: transparent; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+      );
+
+      const docs: Array<[string, string]> = [
+        // R47 F1: Unicode titlecase capitalize (ǳ -> ǲ, not Ǳ) vs literal ǲ and literal Ǳ
+        ["dz-capitalize", makeTitleDoc("\\01F3", "capitalize")],
+        ["dz-literal-title", makeTitleDoc("\\01F2", "none")],
+        ["dz-literal-upper", makeTitleDoc("\\01F1", "none")],
+        ["dz-uppercase", makeTitleDoc("\\01F3", "uppercase")],
+        // R47 F2: Subpixel rasterization boundary on #v15 (lang="tr", I -> ı) across 49..52px
+        ["v15-tr-lower-49", makeV15TrLowerDoc(49)],
+        ["v15-tr-lower-50", makeV15TrLowerDoc(50)],
+        ["v15-tr-lower-51", makeV15TrLowerDoc(51)],
+        ["v15-tr-lower-52", makeV15TrLowerDoc(52)],
+        // Partially clipped text-decoration, leading spaces, and low-ink glyphs
+        ["transparent-underline-clipped", html(
+          `<div style="position:relative;width:100px;height:10px;overflow:clip"><div id="tu"></div></div>`,
+          `${fadeCss} #tu::after { content: "X"; display: block; width: 40px; height: 30px; font: 20px/30px Arial; color: transparent; text-decoration: underline red; animation: clip-fade 500ms linear infinite alternate; }`,
+        )],
+        ["transparent-underline-visible", html(
+          `<div style="position:relative;width:100px;height:30px;overflow:clip"><div id="tuv"></div></div>`,
+          `${fadeCss} #tuv::after { content: "X"; display: block; width: 40px; height: 30px; font: 20px/30px Arial; color: transparent; text-decoration: underline red; animation: clip-fade 500ms linear infinite alternate; }`,
+        )],
+        ["leading-spaces-clipped", html(
+          `<div style="position:relative;width:20px;height:40px;overflow:clip"><div id="ls"></div></div>`,
+          `${fadeCss} #ls::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 30px; font: 16px/30px monospace; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+        )],
+        ["underscores-clipped", html(
+          `<div style="position:relative;width:80px;height:14px;overflow:clip"><div id="us"></div></div>`,
+          `${fadeCss} #us::after { content: "___"; display: block; width: 80px; height: 30px; font: 20px/30px Arial; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+        )],
+        // R48 F2: text-align-last overrides single-line text-align in both analytic hit and isolated probe (27.25/27.375/27.5/100px)
+        ...(["27.25px", "27.375px", "27.5px", "100px"] as const).map((wCss): [string, string] => [
+          `text-align-last-left-${wCss}`,
+          html(
+            `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="tal"></div></div>`,
+            `${fadeCss} #tal::after { content: "X"; display: block; width: ${wCss}; height: 30px; font: 20px/30px Arial; text-align: right; text-align-last: left; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+          ),
+        ]),
+        ["text-align-last-right-clipped", html(
+          `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="talr"></div></div>`,
+          `${fadeCss} #talr::after { content: "X"; display: block; width: 100px; height: 30px; font: 20px/30px Arial; text-align: left; text-align-last: right; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+        )],
+        // R48 note: text-overflow: ellipsis propagates to isolated probe
+        ["text-overflow-ellipsis-clipped-tail", html(
+          `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="toe" style="margin-left:-34px"></div></div>`,
+          `${fadeCss} #toe::after { content: "WWWWW"; display: block; width: 48px; height: 30px; font: 20px/30px Arial; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+        )],
+      ];
+
+      let dzCapLive = false;
+      try {
+        for (const [label, doc] of docs) {
+          const livePainted = await measureLiveText(doc);
+          if (label === "dz-capitalize") dzCapLive = livePainted;
+          const findings = await verify(doc);
+          expect(findings.map(v => v.code), label).toEqual(livePainted ? ["REDUCED_MOTION_IGNORED"] : []);
+        }
+      } finally {
+        await liveBrowser.close();
+      }
+
+      // R48 F1 & R49: 7/8/9/12 hidden text candidates must NOT exhaust the shadow probe quota OR false-positive when unmeasured (page-wide and Escape).
+      for (const hiddenTextCount of [7, 8, 9, 12] as const) {
+        const hiddenTexts = Array.from({ length: hiddenTextCount }, (_, i) =>
+          `<div style="position:relative;width:20px;height:40px;overflow:clip"><div class="ht" id="ht${i}"></div></div>`,
+        ).join("");
+        const htCss = `${fadeCss} .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 30px; font: 16px/30px monospace; color: red; animation: clip-fade 500ms linear infinite alternate; }`;
+        const quotaDoc = html(
+          `${hiddenTexts}<div id="vis-shadow" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red;animation:clip-fade 500ms linear infinite alternate"></div>`,
+          htCss,
+        );
+        const quotaFindings = await verify(quotaDoc);
+        expect(quotaFindings.map(v => v.code), `quota-with-shadow-${hiddenTextCount}`).toEqual(["REDUCED_MOTION_IGNORED"]);
+      }
+      for (const hiddenTextCount of [9, 34] as const) {
+        const hiddenTexts = Array.from({ length: hiddenTextCount }, (_, i) =>
+          `<div style="position:relative;width:20px;height:40px;overflow:clip"><div class="ht" id="hs${i}"></div></div>`,
+        ).join("");
+        const shadowlessPage = html(
+          hiddenTexts,
+          `${fadeCss} .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 30px; font: 16px/30px monospace; color: red; animation: clip-fade 500ms linear infinite alternate; }`,
+        );
+        expect(await verify(shadowlessPage), `shadowless-page-${hiddenTextCount}`).toEqual([]);
+        const shadowlessEscape = dialog(
+          `panel.classList.add("closing"); setTimeout(() => close(), 215);`,
+          hiddenTexts,
+          `@keyframes ht-exit { from { opacity: 1; } to { opacity: 0.1; } }
+           .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 30px; font: 16px/30px monospace; color: red; }
+           #panel.closing .ht::after { animation: ht-exit 300ms linear forwards; }`,
+        );
+        expect((await verify(shadowlessEscape)).map(v => v.code), `shadowless-escape-${hiddenTextCount}`).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
+      // R50: 32+ hidden text candidates before 1 partially visible text candidate must deduplicate identical specs and still detect/settle the visible text (page-wide and Escape).
+      {
+        const hidden34 = `<div style="display:flex;flex-wrap:wrap;width:360px">${Array.from({ length: 34 }, (_, i) =>
+          `<div style="position:relative;width:20px;height:16px;overflow:clip"><div class="ht" id="hv${i}"></div></div>`,
+        ).join("")}</div>`;
+        const trailingVis = `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="vis-tail"></div></div>`;
+        const visTailCss = `${fadeCss}
+          .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 16px; font: 16px/16px monospace; color: red; animation: clip-fade 500ms linear infinite alternate; }
+          #vis-tail::after { content: "X"; display: block; width: 28px; height: 30px; font: 20px/30px Arial; text-align: right; text-align-last: left; color: red; animation: clip-fade 500ms linear infinite alternate; }`;
+        const pageWithTrailingVis = await verify(html(`${hidden34}${trailingVis}`, visTailCss));
+        expect(pageWithTrailingVis.map(v => v.code), "r50-page-34-hidden-plus-1-visible").toEqual(["REDUCED_MOTION_IGNORED"]);
+        const escapeWithTrailingVis = dialog(
+          `panel.classList.add("closing"); setTimeout(() => close(), 180);`,
+          `${hidden34}${trailingVis}`,
+          `@keyframes ht-exit { from { opacity: 1; } to { opacity: 0.1; } }
+           .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 16px; font: 16px/16px monospace; color: red; }
+           #vis-tail::after { content: "X"; display: block; width: 28px; height: 30px; font: 20px/30px Arial; text-align: right; text-align-last: left; color: red; }
+           #panel.closing .ht::after, #panel.closing #vis-tail::after { animation: ht-exit 180ms linear forwards; }`,
+        );
+        expect((await verify(escapeWithTrailingVis)).map(v => v.code), "r50-escape-34-hidden-plus-1-visible").toEqual(["REDUCED_MOTION_IGNORED"]);
+      }
+
+      // Escape parity: clipped 0px ǳ capitalize must NOT hide a 215ms delayed close (when live paint is 0px).
+      if (!dzCapLive) {
+        const dzEscapeDoc = dialog(
+          `panel.classList.add("closing"); setTimeout(() => close(), 215);`,
+          `<div style="position:relative;width:24px;height:80px;overflow:clip"><div id="tce" style="width:64px;height:64px"></div></div>`,
+          `@keyframes dz-exit { from { opacity: 1; } to { opacity: 0.1; } }
+           #tce::after { content: "\\01F3"; display: block; width: 64px; height: 48px; font: 32px/48px Arial; text-align: right; text-transform: capitalize; color: red; }
+           #panel.closing #tce::after { animation: dz-exit 300ms linear forwards; }`,
+        );
+        const dzEscapeFindings = await verify(dzEscapeDoc);
+        expect(dzEscapeFindings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }
+    }, 30_000);
+  });
+}

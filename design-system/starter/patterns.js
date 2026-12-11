@@ -478,17 +478,35 @@ for (const table of document.querySelectorAll("table[data-sortable-table]")) {
   });
 }
 
+const copyFeedbackTimers = new WeakMap();
+const copyFeedbackRequests = new WeakMap();
+function clearCopied(button) {
+  clearTimeout(copyFeedbackTimers.get(button));
+  copyFeedbackTimers.delete(button);
+  delete button.dataset.copyState;
+}
+async function copyLatest(button, text, status, success, failure) {
+  clearCopied(button);
+  const request = {};
+  copyFeedbackRequests.set(button, request);
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    copied = true;
+  } catch { /* Only the latest attempt can announce a failure. */ }
+  if (copyFeedbackRequests.get(button) !== request) return;
+  copyFeedbackRequests.delete(button);
+  if (copied) {
+    button.dataset.copyState = "copied";
+    copyFeedbackTimers.set(button, setTimeout(() => clearCopied(button), 1800));
+  }
+  if (status) status.textContent = copied ? success : failure;
+}
+
 for (const button of document.querySelectorAll("button[data-copy-text]")) {
   const status = byId(button.dataset.copyStatus);
-  button.addEventListener("click", async () => {
-    let message;
-    try {
-      await navigator.clipboard.writeText(button.dataset.copyText);
-      message = "Copied to clipboard.";
-    } catch {
-      message = "Could not copy to clipboard.";
-    }
-    if (status) status.textContent = message;
+  button.addEventListener("click", () => {
+    void copyLatest(button, button.dataset.copyText, status, "Copied to clipboard.", "Could not copy to clipboard.");
   });
 }
 
@@ -1109,14 +1127,8 @@ for (const widget of document.querySelectorAll("[data-copy-code-block]")) {
   const src = widget.querySelector("[data-copy-code-src]");
   const status = widget.querySelector('[role="status"]');
   if (!btn || !src) continue;
-  btn.addEventListener("click", async () => {
-    const text = src.textContent ?? "";
+  btn.addEventListener("click", () => {
     if (status) status.textContent = "";
-    try {
-      await navigator.clipboard.writeText(text);
-      if (status) status.textContent = "Copied snippet";
-    } catch {
-      if (status) status.textContent = "Copy unavailable";
-    }
+    void copyLatest(btn, src.textContent ?? "", status, "Copied snippet", "Copy unavailable");
   });
 }

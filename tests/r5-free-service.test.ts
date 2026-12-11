@@ -2,9 +2,10 @@ import { defaultRunner, kikuCommand } from "../site/install.ts";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import type { Browser } from "playwright-core";
+import type { Browser, Locator, Page } from "playwright-core";
 import { KikuOracleEngine } from "../src/oracle-entry.ts";
 import { buildAndVerifySite } from "../site/build.ts";
+import { expectLatestCopyResult } from "./copy-feedback-fixture.ts";
 import {
   analyzeSnippet,
   apcaLc,
@@ -264,6 +265,56 @@ test("catalog relationships point to existing entries and reproductions", () => 
     }
   }
 });
+
+async function expectCopyFeedback(page: Page, button: Locator, waitForCopy: () => Promise<unknown>, stable?: Locator) {
+  await button.scrollIntoViewIfNeeded();
+  await button.hover();
+  const layout = async () => {
+    const { width, height } = (await button.boundingBox())!;
+    return { width, height, stable: stable && await stable.boundingBox() };
+  };
+  const expectCopyMotion = async () => {
+    const property = () => button.evaluate(el => getComputedStyle(el).transitionProperty);
+    expect(await property()).toBe("none");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    expect(await property()).toBe("transform");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+  };
+  await expectCopyMotion();
+  const before = await layout();
+  const border = await button.evaluate(el => getComputedStyle(el).borderTopColor);
+  // The old confirmation is still visible on the second click. Wait for the new
+  // clipboard promise to settle before advancing the virtual clock.
+  await button.evaluate(el => {
+    let completions = 0;
+    const observer = new MutationObserver(() => {
+      if (el.getAttribute("data-copy-state") === "copied")
+        el.setAttribute("data-test-copy-completions", String(++completions));
+    });
+    observer.observe(el, { attributeFilter: ["data-copy-state"] });
+  });
+  const click = async (completion: number) => {
+    await button.click();
+    await button.and(page.locator(`[data-test-copy-completions="${completion}"]`)).waitFor();
+    await waitForCopy();
+    expect(await button.getAttribute("data-copy-state")).toBe("copied");
+  };
+  await click(1);
+  await expectCopyMotion();
+  expect(await layout()).toEqual(before);
+  expect(await button.evaluate(el => getComputedStyle(el).borderTopColor)).not.toBe(border);
+  await page.clock.runFor(1000);
+  await click(2);
+  await page.clock.runFor(800);
+  expect(await button.getAttribute("data-copy-state")).toBe("copied");
+  expect(await layout()).toEqual(before);
+  await page.clock.runFor(999);
+  expect(await button.getAttribute("data-copy-state")).toBe("copied");
+  await page.clock.runFor(1);
+  expect(await button.getAttribute("data-copy-state")).toBeNull();
+  await expectCopyMotion();
+  expect(await layout()).toEqual(before);
+}
 
 test("built English and Japanese workspaces run locally in Chromium", async () => {
   const parent = resolve(import.meta.dir, "../.kiku");
@@ -1291,6 +1342,179 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(new URL(page.url()).hash).toBe(next!);
     }
     expect(errors).toEqual([]);
+    // Run clock-controlled checks after the live Workspace checks so their new
+    // tab cannot leave the live auditor page in the background.
+    const feedbackPage = await context.newPage();
+    try {
+      const time = new Date("2026-01-01T00:00:00Z");
+      await feedbackPage.clock.install({ time });
+      await feedbackPage.clock.pauseAt(new Date(time.getTime() + 1000));
+      const documentBox = (locator: Locator) => locator.evaluate(el => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return { x: x + scrollX, y: y + scrollY, width, height };
+      });
+      for (const prefix of ["", "/ja"]) {
+        await feedbackPage.emulateMedia({ reducedMotion: "reduce", colorScheme: prefix ? "dark" : "light" });
+        await feedbackPage.goto(base + prefix + "/");
+        const footer = feedbackPage.locator("footer.site-footer");
+        const columns = footer.locator(".footer-columns > .footer-col");
+        expect(await columns.count()).toBe(3);
+        expect(await columns.locator(".footer-col-title").allTextContents()).toEqual(prefix
+          ? ["プロダクト", "検証と根拠", "ソースと AI"] : ["Product", "Evidence", "Source & AI"]);
+        expect(await columns.locator('ul[role="list"]').evaluateAll(lists => lists.map(list => list.children.length))).toEqual([4, 4, 4]);
+        expect(await footer.locator("nav").count()).toBe(0);
+        expect(await footer.locator(".footer-status .k-badge, .footer-status.k-badge").count()).toBe(0);
+        expect(await footer.locator(".footer-status").innerText()).toBe(prefix
+          ? "自己検証済み: 18/18 ルート · エラー 0 · ライト＆ダーク" : "Self-audited: 18/18 routes · 0 errors · Light & Dark");
+        for (const width of [375, 1280]) {
+          await feedbackPage.setViewportSize({ width, height: 812 });
+          const row = await columns.evaluateAll(cols => cols.map(col => col.getBoundingClientRect().top));
+          expect(new Set(row).size).toBe(1);
+          expect(await footer.getByRole("link").evaluateAll(links => links.every(link => {
+            const { left, right, width, height } = link.getBoundingClientRect();
+            return left >= 0 && right <= innerWidth && width >= 44 && height >= 44;
+          }))).toBe(true);
+        }
+        const cta = feedbackPage.locator("main aside.cta-band");
+        expect(await cta.count()).toBe(1);
+        expect(await feedbackPage.locator("main > section").count()).toBe(2);
+        expect(await cta.getByRole("link").evaluateAll(links => links.map(link => (link as HTMLAnchorElement).pathname)))
+          .toEqual([prefix + "/studio/", prefix + "/docs/"]);
+        expect(await cta.getByRole("link").allTextContents()).toEqual(prefix
+          ? ["Webで試す（無料）", "使い方を読む"] : ["Try in Browser", "Read Docs"]);
+        const quickstart = feedbackPage.locator('[data-copy-status="quickstart-copy"]');
+        await expectCopyFeedback(feedbackPage, quickstart, () => feedbackPage.locator("#quickstart-copy")
+          .filter({ hasText: "Copied to clipboard." }).waitFor(), cta);
+        for (const selector of [".k-disclosure > summary", ".feature-card"]) {
+          expect(await feedbackPage.locator(selector).first().evaluate(el => getComputedStyle(el).transitionProperty)).toBe("none");
+        }
+
+        await expectLatestCopyResult(quickstart, "#quickstart-copy", "Copied to clipboard.", "Could not copy to clipboard.");
+        const [desktopCopy, desktopActions] = await Promise.all([
+          documentBox(quickstart), documentBox(feedbackPage.locator(".finale-copy .hero-actions")),
+        ]);
+        expect(Math.abs(desktopCopy.y + desktopCopy.height - desktopActions.y - desktopActions.height)).toBeLessThanOrEqual(2);
+        await feedbackPage.emulateMedia({ reducedMotion: "no-preference" });
+        expect(await feedbackPage.locator(".feature-card").first().evaluate(el => getComputedStyle(el).transitionDuration)).toBe("0s");
+        await feedbackPage.emulateMedia({ reducedMotion: "reduce" });
+
+        await feedbackPage.setViewportSize({ width: 320, height: 812 });
+        await feedbackPage.reload();
+        const zoom = await feedbackPage.addStyleTag({ content: "html { font-size: 200%; }" });
+        const status = feedbackPage.locator("#quickstart-copy");
+        expect(await status.textContent()).toBe("");
+        const positions = () => Promise.all([quickstart, cta].map(documentBox));
+        const initial = await positions();
+        await quickstart.click();
+        await status.filter({ hasText: "Copied to clipboard." }).waitFor();
+        expect(await status.textContent()).toBe("Copied to clipboard.");
+        expect(await quickstart.getAttribute("data-copy-state")).toBe("copied");
+        expect(await positions()).toEqual(initial);
+        await feedbackPage.evaluate(() => {
+          Object.defineProperty(navigator.clipboard, "writeText", {
+            configurable: true, value: () => Promise.reject(new Error("Clipboard denied")),
+          });
+        });
+        await quickstart.click();
+        await status.filter({ hasText: "Could not copy to clipboard." }).waitFor();
+        expect(await status.textContent()).toBe("Could not copy to clipboard.");
+        expect(await quickstart.getAttribute("data-copy-state")).toBeNull();
+        expect(await positions()).toEqual(initial);
+        await feedbackPage.evaluate(() => Reflect.deleteProperty(navigator.clipboard, "writeText"));
+
+        if (!prefix) {
+          const checkFooter = async () => {
+            const boxes = await columns.evaluateAll(cols => cols.map(col => {
+              const bounds = col.getBoundingClientRect();
+              const range = document.createRange();
+              range.selectNodeContents(col.querySelector(".footer-col-title")!);
+              return {
+                top: bounds.top, bottom: bounds.bottom, left: bounds.left, right: bounds.right,
+                title: [...range.getClientRects()].map(rect => ({ left: rect.left, right: rect.right })),
+              };
+            }));
+            expect(boxes).toHaveLength(3);
+            expect(boxes.every((box, i) => box.left >= 0 && box.right <= 320 &&
+              box.title.every(rect => rect.left >= box.left && rect.right <= box.right) &&
+              (i === 0 || boxes[i - 1]!.bottom <= box.top))).toBe(true);
+          };
+          await checkFooter();
+          await zoom.evaluate(el => el.parentNode?.removeChild(el));
+          await feedbackPage.addStyleTag({ content: "body { font-size: 200%; }" });
+          await checkFooter();
+        }
+
+        await feedbackPage.setViewportSize({ width: 375, height: 812 });
+        await feedbackPage.goto(base + prefix + "/design-system/");
+        expect(await feedbackPage.locator(".directory-card").first().evaluate(el => getComputedStyle(el).transitionProperty)).toBe("none");
+        await feedbackPage.locator('[data-inspect-id="buttons"]').click();
+        await feedbackPage.locator("#catalog-view-tab-1").click();
+        const catalogCopy = feedbackPage.locator("#catalog-code [data-dynamic-copy]");
+        await expectCopyFeedback(feedbackPage, catalogCopy, () => feedbackPage.locator("#catalog-code [aria-live]")
+          .filter({ hasText: prefix ? "コピーしました。" : "Copied to clipboard." }).waitFor(), feedbackPage.locator("#catalog-code pre"));
+
+        await feedbackPage.emulateMedia({ reducedMotion: "no-preference" });
+        expect(await feedbackPage.locator(".directory-card").first().evaluate(el => getComputedStyle(el).transitionDuration)).toBe("0s");
+        await feedbackPage.emulateMedia({ reducedMotion: "reduce" });
+        if (!prefix) {
+          await feedbackPage.setViewportSize({ width: 1280, height: 812 });
+          const install = feedbackPage.locator("#catalog-install [data-dynamic-copy]");
+          const prompt = feedbackPage.locator("[data-copy-prompt]");
+          const buttons = [catalogCopy, install, prompt];
+          const statusText = feedbackPage.locator("#catalog-code [aria-live], #catalog-install [aria-live]");
+          const copyAll = async () => {
+            for (const button of buttons) {
+              await button.click();
+              await button.and(feedbackPage.locator('[data-copy-state="copied"]')).waitFor();
+            }
+          };
+          const expectCleared = async () => {
+            for (const button of buttons) expect(await button.getAttribute("data-copy-state")).toBeNull();
+            expect(await prompt.textContent()).toBe("Copy AI prompt");
+            expect(await statusText.allTextContents()).toEqual(["", ""]);
+          };
+          await copyAll();
+          await feedbackPage.locator('[data-sidebar-id="fields"]').click();
+          await feedbackPage.locator("#catalog-code [data-code-filename]").filter({ hasText: /fields/i }).waitFor();
+          await expectCleared();
+          await copyAll();
+          await feedbackPage.locator('[data-code-format="vue"]').click();
+          await expectCleared();
+          await copyAll();
+          await feedbackPage.locator('[data-runner="pnpm"]').click();
+          await expectCleared();
+
+          // A clipboard write that started on the old target must not announce
+          // success when it resolves after the selected component has changed.
+          await feedbackPage.evaluate(() => {
+            Object.defineProperty(navigator.clipboard, "writeText", {
+              configurable: true, value: () => new Promise<void>(resolve => setTimeout(resolve, 600)),
+            });
+          });
+          await catalogCopy.click();
+          await prompt.click();
+          await feedbackPage.locator('[data-sidebar-id="buttons"]').click();
+          await feedbackPage.locator("#catalog-code [data-code-filename]").filter({ hasText: /buttons/i }).waitFor();
+          await feedbackPage.clock.runFor(600);
+          await expectCleared();
+          await feedbackPage.evaluate(() => Reflect.deleteProperty(navigator.clipboard, "writeText"));
+          await copyAll();
+          await feedbackPage.clock.runFor(1799);
+          for (const button of buttons) expect(await button.getAttribute("data-copy-state")).toBe("copied");
+          await feedbackPage.clock.runFor(1);
+          for (const button of buttons) expect(await button.getAttribute("data-copy-state")).toBeNull();
+          expect(await prompt.textContent()).toBe("Copy AI prompt");
+        }
+
+        await feedbackPage.goto(base + prefix + "/studio/");
+        await feedbackPage.locator("#check-more-tools summary").click();
+        const share = feedbackPage.locator("#share");
+        await expectCopyFeedback(feedbackPage, share, () => share
+          .filter({ hasText: prefix ? "コピーしました" : "Copied" }).waitFor());
+      }
+    } finally {
+      await feedbackPage.close();
+    }
   } finally {
     await engine.close();
     server?.stop(true);

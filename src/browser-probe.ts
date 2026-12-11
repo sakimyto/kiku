@@ -4755,6 +4755,4014 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return null;
   }
 
+  function motionAt(root) {
+    const animations = new Set();
+    for (const scope of collectShadowRoots(root, false)) {
+      for (const animation of scope.getAnimations?.({ subtree: true }) || []) animations.add(animation);
+    }
+    return animations;
+  }
+
+  const KEYFRAME_META = new Set(["offset", "computedOffset", "easing", "composite"]);
+
+  function extractEasingStops(easing) {
+    if (typeof easing !== "string" || !easing) return [];
+    const stops = [];
+    const linStart = easing.indexOf("linear(");
+    if (linStart >= 0) {
+      const inner = easing.slice(linStart + 7, easing.lastIndexOf(")"));
+      const parts = inner.split(",").map((s) => s.trim()).filter(Boolean);
+      const explicit = [];
+      for (let i = 0; i < parts.length; i++) {
+        const matches = parts[i].match(/-?\\d*\\.?\\d+%/g);
+        if (matches && matches.length > 0) {
+          const vals = matches.map((m) => Math.min(1, Math.max(0, parseFloat(m) / 100)));
+          explicit.push(vals);
+          for (const v of vals) stops.push(v);
+        } else {
+          explicit.push(null);
+        }
+      }
+      if (explicit.length > 1) {
+        const resolved = explicit.map((vals) => (vals ? vals[vals.length - 1] : null));
+        if (resolved[0] === null) resolved[0] = 0;
+        if (resolved[resolved.length - 1] === null) resolved[resolved.length - 1] = 1;
+        let runStart = 0;
+        for (let i = 1; i < resolved.length; i++) {
+          if (resolved[i] !== null) {
+            const count = i - runStart;
+            if (count > 1) {
+              const a = resolved[runStart];
+              const b = resolved[i];
+              for (let j = 1; j < count; j++) {
+                const v = a + (j / count) * (b - a);
+                resolved[runStart + j] = v;
+                stops.push(v);
+              }
+            }
+            runStart = i;
+          }
+        }
+        const sorted = Array.from(new Set(stops)).sort((a, b) => a - b);
+        for (let i = 0; i + 1 < sorted.length; i++) {
+          stops.push((sorted[i] + sorted[i + 1]) / 2);
+        }
+      }
+    }
+    const stepMatch = /steps\\(\\s*(\\d+)/.exec(easing);
+    if (stepMatch) {
+      const n = parseInt(stepMatch[1], 10);
+      if (n >= 2 && n <= 64) {
+        for (let i = 1; i < n; i++) stops.push(i / n);
+      }
+    }
+    return stops;
+  }
+
+  function computeEffectiveTiming(timing) {
+    const iterDur = typeof timing.duration === "number" ? timing.duration : 0;
+    const activeDur = typeof timing.activeDuration === "number" ? timing.activeDuration : 0;
+    const delay = typeof timing.delay === "number" ? timing.delay : 0;
+    const endDelay = typeof timing.endDelay === "number" ? timing.endDelay : 0;
+    const rawEnd = typeof timing.endTime === "number"
+      ? timing.endTime
+      : (Number.isFinite(activeDur) ? Math.max(0, delay + activeDur + endDelay) : Infinity);
+    const startWindow = Math.max(0, delay);
+    const activeEnd = Number.isFinite(activeDur) ? Math.min(delay + activeDur, rawEnd) : Infinity;
+    const effectiveActiveDuration = Number.isFinite(activeEnd)
+      ? Math.max(0, activeEnd - startWindow)
+      : activeDur;
+    return { iterDur, activeDur, delay, startWindow, activeEnd, effectiveActiveDuration };
+  }
+
+  function isElementPainted(cs) {
+    return cs.display !== "none" &&
+      cs.visibility !== "hidden" &&
+      cs.visibility !== "collapse" &&
+      parseFloat(cs.opacity) > 0;
+  }
+
+  const FIXED_CB_WILL_CHANGE = new Set([
+    "transform", "translate", "scale", "rotate", "perspective",
+    "filter", "backdrop-filter", "-webkit-backdrop-filter", "contain",
+  ]);
+
+  function hasPaintContain(cs) {
+    // CSS Containment §3.1: containment and content-visibility do not apply to non-replaced inline or contents boxes.
+    if (cs.display === "inline" || cs.display === "contents") return false;
+    if (cs.contentVisibility === "auto") return true;
+    return (cs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict");
+  }
+
+  function createsFixedContainingBlock(cs) {
+    if (cs.display === "contents") return false;
+    // CSS Filter Effects §2: filter and backdrop-filter establish a fixed containing block even on inline boxes.
+    if (cs.filter !== "none" ||
+        (cs.backdropFilter && cs.backdropFilter !== "none") ||
+        (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")) return true;
+    if (cs.willChange && cs.willChange !== "auto" &&
+        cs.willChange.split(",").some((p) => {
+          const t = p.trim();
+          return t === "filter" || t === "backdrop-filter" || t === "-webkit-backdrop-filter";
+        })) return true;
+    if (cs.display === "inline") return false;
+    if (hasPaintContain(cs)) return true;
+    if ((cs.contain || "").split(" ").some((t) => t === "layout")) return true;
+    if (cs.transform !== "none" || cs.perspective !== "none") return true;
+    if ((cs.translate && cs.translate !== "none") ||
+        (cs.scale && cs.scale !== "none") ||
+        (cs.rotate && cs.rotate !== "none")) return true;
+    if (cs.willChange && cs.willChange !== "auto" &&
+        cs.willChange.split(",").some((p) => FIXED_CB_WILL_CHANGE.has(p.trim()))) return true;
+    return false;
+  }
+
+  function splitTopLevelTokens(str) {
+    const out = [];
+    let cur = "";
+    let depth = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "(") depth++;
+      else if (ch === ")" && depth > 0) depth--;
+      if (depth === 0 && (ch === " " || ch === "\\t" || ch === "\\n")) {
+        if (cur) { out.push(cur); cur = ""; }
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+
+  function extractShapeArgs(cp, name) {
+    const idx = cp.indexOf(name + "(");
+    if (idx < 0) return null;
+    const start = idx + name.length + 1;
+    let depth = 1;
+    for (let i = start; i < cp.length; i++) {
+      if (cp[i] === "(") depth++;
+      else if (cp[i] === ")") {
+        depth--;
+        if (depth === 0) return cp.slice(start, i);
+      }
+    }
+    return null;
+  }
+
+  function resolveClipLen(expr, basis) {
+    const s = (expr || "").trim();
+    if (!s || s === "auto") return NaN;
+    let pos = 0;
+    const skipWs = () => {
+      while (pos < s.length && (s[pos] === " " || s[pos] === "\\t" || s[pos] === "\\n")) pos++;
+    };
+    const parseExpr = () => {
+      let left = parseTerm();
+      if (!Number.isFinite(left)) return NaN;
+      while (true) {
+        skipWs();
+        const ch = s[pos];
+        if (ch !== "+" && ch !== "-") break;
+        pos++;
+        const right = parseTerm();
+        if (!Number.isFinite(right)) return NaN;
+        left = ch === "+" ? left + right : left - right;
+      }
+      return left;
+    };
+    const parseTerm = () => {
+      let left = parseUnary();
+      if (!Number.isFinite(left)) return NaN;
+      while (true) {
+        skipWs();
+        const ch = s[pos];
+        if (ch !== "*" && ch !== "/") break;
+        pos++;
+        const right = parseUnary();
+        if (!Number.isFinite(right) || (ch === "/" && right === 0)) return NaN;
+        left = ch === "*" ? left * right : left / right;
+      }
+      return left;
+    };
+    const parseUnary = () => {
+      skipWs();
+      if (s[pos] === "+") { pos++; return parseUnary(); }
+      if (s[pos] === "-") { pos++; return -parseUnary(); }
+      return parsePrimary();
+    };
+    const parsePrimary = () => {
+      skipWs();
+      if (s[pos] === "(") {
+        pos++;
+        const v = parseExpr();
+        skipWs();
+        if (s[pos] !== ")") return NaN;
+        pos++;
+        return v;
+      }
+      const fnMatch = /^(calc|min|max|clamp)\\(/i.exec(s.slice(pos));
+      if (fnMatch) {
+        const fn = fnMatch[1].toLowerCase();
+        pos += fnMatch[0].length;
+        const args = [];
+        while (true) {
+          const v = parseExpr();
+          if (!Number.isFinite(v)) return NaN;
+          args.push(v);
+          skipWs();
+          if (s[pos] === ",") { pos++; continue; }
+          if (s[pos] === ")") { pos++; break; }
+          return NaN;
+        }
+        if (fn === "calc") return args.length === 1 ? args[0] : NaN;
+        if (fn === "min") return Math.min(...args);
+        if (fn === "max") return Math.max(...args);
+        if (fn === "clamp") return args.length === 3 ? Math.max(args[0], Math.min(args[1], args[2])) : NaN;
+        return NaN;
+      }
+      const numMatch = /^(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:e[+-]?\\d+)?/i.exec(s.slice(pos));
+      if (!numMatch) return NaN;
+      const num = parseFloat(numMatch[0]);
+      pos += numMatch[0].length;
+      if (s[pos] === "%") { pos++; return (num / 100) * basis; }
+      if (s.slice(pos, pos + 2).toLowerCase() === "px") { pos += 2; return num; }
+      const nextCh = s[pos];
+      if (nextCh && /[a-z]/i.test(nextCh)) return NaN;
+      return num;
+    };
+    const out = parseExpr();
+    skipWs();
+    return pos === s.length ? out : NaN;
+  }
+
+  function resolveClipRefBox(cs, borderW, borderH) {
+    const cp = (cs.clipPath || "").trim();
+    if (cp.includes("content-box")) {
+      const w = Math.max(0, borderW - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0) -
+        (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0));
+      const h = Math.max(0, borderH - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0) -
+        (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0));
+      return [w, h];
+    }
+    if (cp.includes("padding-box")) {
+      const w = Math.max(0, borderW - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0));
+      const h = Math.max(0, borderH - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0));
+      return [w, h];
+    }
+    if (cp.includes("margin-box")) {
+      const w = Math.max(0, borderW + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0));
+      const h = Math.max(0, borderH + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0));
+      return [w, h];
+    }
+    return [borderW, borderH];
+  }
+
+  function simplifyPolygonPoints(rawPts) {
+    let pts = rawPts.slice();
+    let changed = true;
+    let passes = 0;
+    while (changed && pts.length >= 2 && passes++ < 64) {
+      changed = false;
+      // 1. Drop consecutive duplicates and collapse 180-degree hairpins (A -> B -> A) in one stack pass.
+      const stack = [];
+      for (const pt of pts) {
+        const last = stack[stack.length - 1];
+        if (last && Math.abs(pt[0] - last[0]) <= 1e-6 && Math.abs(pt[1] - last[1]) <= 1e-6) {
+          changed = true;
+          continue;
+        }
+        const prev2 = stack[stack.length - 2];
+        if (prev2 && Math.abs(pt[0] - prev2[0]) <= 1e-6 && Math.abs(pt[1] - prev2[1]) <= 1e-6) {
+          stack.pop();
+          changed = true;
+          continue;
+        }
+        stack.push(pt);
+      }
+      while (stack.length > 1) {
+        const first = stack[0];
+        const last = stack[stack.length - 1];
+        if (Math.abs(first[0] - last[0]) <= 1e-6 && Math.abs(first[1] - last[1]) <= 1e-6) {
+          stack.pop();
+          changed = true;
+        } else if (stack.length > 2) {
+          const second = stack[1];
+          const prevLast = stack[stack.length - 2];
+          if (Math.abs(second[0] - last[0]) <= 1e-6 && Math.abs(second[1] - last[1]) <= 1e-6) {
+            stack.shift();
+            stack.pop();
+            changed = true;
+          } else if (Math.abs(first[0] - prevLast[0]) <= 1e-6 && Math.abs(first[1] - prevLast[1]) <= 1e-6) {
+            stack.pop();
+            stack.pop();
+            changed = true;
+          } else {
+            break;
+          }
+        } else {
+          break;
+        }
+      }
+      pts = stack;
+      if (pts.length < 3) break;
+      // 2. Drop strictly collinear pass-through vertices (A -> B -> C with B strictly between A and C).
+      const pruned = [];
+      const n = pts.length;
+      for (let i = 0; i < n; i++) {
+        const prev = pts[(i + n - 1) % n];
+        const cur = pts[i];
+        const next = pts[(i + 1) % n];
+        const cross = (cur[0] - prev[0]) * (next[1] - cur[1]) - (cur[1] - prev[1]) * (next[0] - cur[0]);
+        const dot = (cur[0] - prev[0]) * (next[0] - cur[0]) + (cur[1] - prev[1]) * (next[1] - cur[1]);
+        if (Math.abs(cross) <= 1e-6 && dot > 0) {
+          changed = true;
+          continue;
+        }
+        pruned.push(cur);
+      }
+      pts = pruned;
+    }
+    return pts;
+  }
+
+  function isPolygonEmpty(rawPts, evenodd) {
+    const pts = simplifyPolygonPoints(rawPts);
+    if (pts.length < 3) return true;
+    const ys = new Set();
+    const n = pts.length;
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      const [x1, y1] = pts[i];
+      const [x2, y2] = pts[(i + 1) % n];
+      ys.add(y1);
+      if (Math.abs(y2 - y1) > 1e-9 || Math.abs(x2 - x1) > 1e-9) {
+        edges.push([x1, y1, x2, y2, Math.min(y1, y2), Math.max(y1, y2), i]);
+      }
+    }
+    // Sweep-line filtered pairwise edge intersections (bounded by work count rather than low vertex count).
+    edges.sort((a, b) => a[4] - b[4]);
+    let pairChecks = 0;
+    for (let i = 0; i < edges.length && pairChecks < 100000; i++) {
+      const [x1, y1, x2, y2, , maxY1, idx1] = edges[i];
+      for (let j = i + 1; j < edges.length && pairChecks < 100000; j++) {
+        if (edges[j][4] > maxY1) break;
+        const [x3, y3, x4, y4, , , idx2] = edges[j];
+        const diff = Math.abs(idx1 - idx2);
+        if (diff === 1 || diff === n - 1) continue;
+        pairChecks++;
+        const den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+        if (Math.abs(den) < 1e-9) continue;
+        const t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / den;
+        const u = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / den;
+        if (t > 0 && t < 1 && u > 0 && u < 1) ys.add(y1 + t * (y2 - y1));
+      }
+    }
+    const sortedY = Array.from(ys).sort((a, b) => a - b);
+    if (sortedY.length < 2) return true;
+    const scanWidthAt = (y) => {
+      const crossings = [];
+      for (let i = 0; i < n; i++) {
+        const [x1, y1] = pts[i];
+        const [x2, y2] = pts[(i + 1) % n];
+        if ((y1 < y && y2 >= y) || (y2 < y && y1 >= y)) {
+          const x = x1 + ((y - y1) / (y2 - y1)) * (x2 - x1);
+          crossings.push([x, y2 > y1 ? 1 : -1]);
+        }
+      }
+      crossings.sort((a, b) => a[0] - b[0]);
+      let covered = 0;
+      let acc = 0;
+      for (let k = 0; k + 1 < crossings.length; k++) {
+        acc += evenodd ? 1 : crossings[k][1];
+        const inside = evenodd ? (acc & 1) === 1 : acc !== 0;
+        if (inside) covered += crossings[k + 1][0] - crossings[k][0];
+      }
+      return covered;
+    };
+    const fracs = [0.13, 0.31, 0.5, 0.69, 0.87];
+    let totalArea = 0;
+    for (let s = 0; s + 1 < sortedY.length; s++) {
+      const yA = sortedY[s];
+      const yB = sortedY[s + 1];
+      const dy = yB - yA;
+      if (dy < 1e-6) continue;
+      let sumW = 0;
+      for (const f of fracs) sumW += scanWidthAt(yA + f * dy);
+      totalArea += (sumW / fracs.length) * dy;
+      if (totalArea >= 1e-5) return false;
+    }
+    return totalArea < 1e-5;
+  }
+
+  function isClipPathEmpty(cs, borderW, borderH) {
+    if (cs.clip && cs.clip !== "auto" && (cs.position === "absolute" || cs.position === "fixed")) {
+      const m = /^rect\\(([^)]+)\\)$/.exec(cs.clip.trim());
+      if (m) {
+        const parts = m[1].split(",").map((p) => p.trim());
+        if (parts.length === 4) {
+          const [t, r, b, l] = parts.map((p, idx) => resolveClipLen(p, idx % 2 === 0 ? borderH : borderW));
+          if ((Number.isFinite(t) && Number.isFinite(b) && b <= t) ||
+              (Number.isFinite(l) && Number.isFinite(r) && r <= l)) return true;
+        }
+      }
+    }
+    const cp = (cs.clipPath || "").trim();
+    if (!cp || cp === "none") return false;
+    const [w, h] = resolveClipRefBox(cs, borderW, borderH);
+    const insetArgs = extractShapeArgs(cp, "inset");
+    if (insetArgs !== null) {
+      const body = insetArgs.split(/\\s+round\\b/)[0].trim();
+      const toks = splitTopLevelTokens(body);
+      if (toks.length >= 1 && toks.length <= 4) {
+        const tTok = toks[0];
+        const rTok = toks[1] ?? tTok;
+        const bTok = toks[2] ?? tTok;
+        const lTok = toks[3] ?? rTok;
+        const t = resolveClipLen(tTok, h);
+        const r = resolveClipLen(rTok, w);
+        const b = resolveClipLen(bTok, h);
+        const l = resolveClipLen(lTok, w);
+        if ((Number.isFinite(t) && Number.isFinite(b) && t + b >= h) ||
+            (Number.isFinite(l) && Number.isFinite(r) && l + r >= w)) return true;
+      }
+      return false;
+    }
+    const circleArgs = extractShapeArgs(cp, "circle");
+    if (circleArgs !== null) {
+      const radTok = circleArgs.split(/\\s+at\\b/)[0].trim();
+      const r = resolveClipLen(radTok, Math.hypot(w, h) / Math.SQRT2);
+      return Number.isFinite(r) && r <= 0;
+    }
+    const ellipseArgs = extractShapeArgs(cp, "ellipse");
+    if (ellipseArgs !== null) {
+      const toks = splitTopLevelTokens(ellipseArgs.split(/\\s+at\\b/)[0].trim());
+      if (toks.length >= 2) {
+        const rx = resolveClipLen(toks[0], w);
+        const ry = resolveClipLen(toks[1], h);
+        return (Number.isFinite(rx) && rx <= 0) || (Number.isFinite(ry) && ry <= 0);
+      }
+      return false;
+    }
+    const polyArgs = extractShapeArgs(cp, "polygon");
+    if (polyArgs !== null) {
+      const segs = polyArgs.split(",").map((s) => s.trim()).filter(Boolean);
+      const evenodd = segs[0] === "evenodd";
+      const startIdx = segs[0] === "nonzero" || evenodd ? 1 : 0;
+      const pts = [];
+      for (let i = startIdx; i < segs.length; i++) {
+        const pair = splitTopLevelTokens(segs[i]);
+        if (pair.length < 2) return false;
+        const x = resolveClipLen(pair[0], w);
+        const y = resolveClipLen(pair[1], h);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+        pts.push([x, y]);
+      }
+      return isPolygonEmpty(pts, evenodd);
+    }
+    if (/^(?:content-box|padding-box|border-box|margin-box)$/.test(cp)) {
+      return w <= 0 || h <= 0;
+    }
+    return false;
+  }
+
+  const IS_WEBKIT_ENGINE = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg/.test(navigator.userAgent);
+  const REPLACED_INLINE_TAGS = /^(?:IMG|CANVAS|VIDEO|AUDIO|IFRAME|INPUT|TEXTAREA|SELECT|OBJECT|EMBED|PROGRESS|METER)$/;
+  const REPLACED_OR_PAINTED_TAGS = /^(?:IMG|CANVAS|VIDEO|AUDIO|IFRAME|INPUT|TEXTAREA|SELECT|BUTTON|HR|OBJECT|EMBED|PROGRESS|METER|FRAME|MARQUEE)$/;
+  const SVG_NON_GRAPHICS_TAGS = /^(?:svg|g|a|defs|clipPath|mask|symbol|marker|pattern|linearGradient|radialGradient|filter|style|title|desc|metadata|switch)$/i;
+
+  function isInlineFallbackObject(el) {
+    if (el.tagName !== "OBJECT" || !el.firstChild) return false;
+    try {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const rr = r.getBoundingClientRect();
+      return rr.width > 0 || rr.height > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  function isReplacedInline(el) {
+    if (!REPLACED_INLINE_TAGS.test(el.tagName)) return false;
+    return el.tagName !== "OBJECT" || !isInlineFallbackObject(el);
+  }
+
+  function resolveBorderBoxDims(el, cs) {
+    // Non-replaced display: inline ignores CSS width/height; offsetWidth/offsetHeight give untransformed box dims even under ancestor transforms.
+    if (cs.display === "inline" && el instanceof HTMLElement && !isReplacedInline(el)) {
+      return [el.offsetWidth, el.offsetHeight];
+    }
+    // WebKit's RenderLayer snaps clip-path border-box dimensions to integer layout pixels (matching offsetWidth/offsetHeight).
+    if (IS_WEBKIT_ENGINE && el instanceof HTMLElement) {
+      return [el.offsetWidth, el.offsetHeight];
+    }
+    // Blink/Gecko evaluate clip-path against sub-pixel layout dimensions.
+    const rawW = cs.width && cs.width.endsWith("px") ? parseFloat(cs.width) : NaN;
+    const rawH = cs.height && cs.height.endsWith("px") ? parseFloat(cs.height) : NaN;
+    if (Number.isFinite(rawW) && Number.isFinite(rawH)) {
+      if (cs.boxSizing === "border-box") return [rawW, rawH];
+      const w = rawW + (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) +
+        (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+      const h = rawH + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) +
+        (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+      return [w, h];
+    }
+    if (el instanceof HTMLElement) return [el.offsetWidth, el.offsetHeight];
+    const rect = el.getBoundingClientRect();
+    return [rect.width, rect.height];
+  }
+
+  function isElementClipPathEmpty(el, cs) {
+    if (cs.display === "contents") return false;
+    if ((!cs.clipPath || cs.clipPath === "none") && (!cs.clip || cs.clip === "auto")) return false;
+    // clip-path evaluates in untransformed local layout coordinates (CSS Masking §7.1).
+    const [baseW, baseH] = resolveBorderBoxDims(el, cs);
+    return isClipPathEmpty(cs, baseW, baseH);
+  }
+
+  function clipsAxis(overflowVal, cs) {
+    return overflowVal === "hidden" || overflowVal === "clip" ||
+      overflowVal === "scroll" || overflowVal === "auto" || hasPaintContain(cs);
+  }
+
+  function resolveOverflowClipInfo(el, cs, overrideW = null, overrideH = null) {
+    const [ancW, ancH] = (overrideW !== null && overrideH !== null)
+      ? [overrideW, overrideH]
+      : resolveBorderBoxDims(el, cs);
+    const bL = parseFloat(cs.borderLeftWidth) || 0;
+    const bR = parseFloat(cs.borderRightWidth) || 0;
+    const bT = parseFloat(cs.borderTopWidth) || 0;
+    const bB = parseFloat(cs.borderBottomWidth) || 0;
+    const pL = parseFloat(cs.paddingLeft) || 0;
+    const pR = parseFloat(cs.paddingRight) || 0;
+    const pT = parseFloat(cs.paddingTop) || 0;
+    const pB = parseFloat(cs.paddingBottom) || 0;
+    const rawOcm = typeof cs.overflowClipMargin === "string" ? cs.overflowClipMargin.trim() : "";
+    let ocmBox = "padding-box";
+    let ocmLen = 0;
+    if (rawOcm) {
+      for (const tok of rawOcm.split(/\\s+/)) {
+        if (tok === "content-box" || tok === "padding-box" || tok === "border-box") ocmBox = tok;
+        else {
+          const n = parseFloat(tok);
+          if (Number.isFinite(n) && n > 0) ocmLen = n;
+        }
+      }
+    }
+    const canOcm = (ov) => ov === "clip" || (ov === "visible" && hasPaintContain(cs));
+    // CSS Overflow 3 §3.2: overflow-clip-margin only applies when both axes clip with clip/paint-containment.
+    const canUseOcm = canOcm(cs.overflowX) && canOcm(cs.overflowY);
+    const useOcmX = canUseOcm;
+    const useOcmY = canUseOcm;
+    const padL = useOcmX ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bL + pL : bL) - ocmLen : bL;
+    const padR = ancW - (useOcmX ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bR + pR : bR) - ocmLen : bR);
+    const padT = useOcmY ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bT + pT : bT) - ocmLen : bT;
+    const padB = ancH - (useOcmY ? (ocmBox === "border-box" ? 0 : ocmBox === "content-box" ? bB + pB : bB) - ocmLen : bB);
+    return { ancW, ancH, bL, bR, bT, bB, pL, pR, pT, pB, rawOcm, useOcmX, useOcmY, padL, padR, padT, padB };
+  }
+
+  let sharedMetricCtx = null;
+  function getCanvasMetricCtx(fcs, fs) {
+    try {
+      if (!sharedMetricCtx) sharedMetricCtx = document.createElement("canvas").getContext("2d");
+      if (sharedMetricCtx && fcs) {
+        sharedMetricCtx.font = fcs.font || (
+          (fcs.fontStyle || "normal") + " " +
+          (fcs.fontWeight || "400") + " " +
+          (fcs.fontSize || (fs + "px")) + " " +
+          (fcs.fontFamily || "sans-serif")
+        );
+        if ("fontVariantCaps" in sharedMetricCtx) {
+          sharedMetricCtx.fontVariantCaps = fcs.fontVariantCaps || "normal";
+        }
+        return sharedMetricCtx;
+      }
+    } catch {}
+    return null;
+  }
+
+  function getStrutMetrics(fcs) {
+    const rawFs = parseFloat(fcs?.fontSize);
+    const fs = Number.isFinite(rawFs) && rawFs >= 0 ? rawFs : 16;
+    let asc = fs * 0.78;
+    let desc = fs * 0.22;
+    let ex = fs * 0.5;
+    if (fs > 0) {
+      const ctx = getCanvasMetricCtx(fcs, fs);
+      if (ctx) {
+        try {
+          const m = ctx.measureText("x");
+          if (Number.isFinite(m.fontBoundingBoxAscent) && Number.isFinite(m.fontBoundingBoxDescent) &&
+              m.fontBoundingBoxAscent + m.fontBoundingBoxDescent > 0) {
+            asc = m.fontBoundingBoxAscent;
+            desc = m.fontBoundingBoxDescent;
+          }
+          if (Number.isFinite(m.actualBoundingBoxAscent) && m.actualBoundingBoxAscent > 0) {
+            ex = m.actualBoundingBoxAscent;
+          }
+        } catch {}
+      }
+    }
+    const contentH = asc + desc;
+    const rawLh = parseFloat(fcs?.lineHeight);
+    const lh = Number.isFinite(rawLh) ? rawLh : contentH;
+    const halfLead = (lh - contentH) * 0.5;
+    return {
+      asc,
+      desc,
+      contentH,
+      ratio: contentH > 0 ? (asc / contentH) : 0.78,
+      ex,
+      lh,
+      strutAsc: asc + halfLead,
+      strutDesc: desc + halfLead,
+    };
+  }
+
+  function inlineBlockUsesTextBaseline(st) {
+    if (!st) return false;
+    if (IS_WEBKIT_ENGINE) return st.overflowX === "visible" && st.overflowY === "visible";
+    return (st.overflowX === "visible" || st.overflowX === "clip") &&
+      (st.overflowY === "visible" || st.overflowY === "clip");
+  }
+
+  function isZeroClipped(el, cs) {
+    if (cs.display === "contents" || cs.display === "inline") return false;
+    const clipX = clipsAxis(cs.overflowX, cs);
+    const clipY = clipsAxis(cs.overflowY, cs);
+    if (!clipX && !clipY) return false;
+    const rect = el.getBoundingClientRect();
+    const zeroW = rect.width <= 0 || el.clientWidth <= 0;
+    const zeroH = rect.height <= 0 || el.clientHeight <= 0;
+    if (!((zeroW && clipX) || (zeroH && clipY))) return false;
+    const info = resolveOverflowClipInfo(el, cs);
+    const mat = getElementLinearMatrix(el, cs, null);
+    if (Math.abs(mat[0] * mat[3] - mat[1] * mat[2]) <= 1e-6) return true;
+    const emptyX = clipX && (info.useOcmX ? info.padR <= info.padL : zeroW);
+    const emptyY = clipY && (info.useOcmY ? info.padB <= info.padT : zeroH);
+    return emptyX || emptyY;
+  }
+
+  function nextClipModeForContainer(curMode, el, cs) {
+    if (curMode === "all" || cs.display === "contents") return curMode;
+    if (isElementClipPathEmpty(el, cs)) return "all";
+    // Once an element's own positioning escapes the outer clip, its entire subtree is outside that clip.
+    let mode = escapesClipMode(curMode, cs.position) ? "none" : curMode;
+    const fixedCB = createsFixedContainingBlock(cs);
+    const absCB = fixedCB || cs.position !== "static";
+    if (mode === "abs-or-fixed") {
+      if (fixedCB) mode = "all";
+      else if (absCB) mode = "fixed-only";
+    } else if (mode === "fixed-only") {
+      if (fixedCB) mode = "all";
+    }
+    if (mode !== "all" && isZeroClipped(el, cs)) {
+      if (fixedCB) mode = "all";
+      else if (absCB) mode = "fixed-only";
+      else if (mode === "none") mode = "abs-or-fixed";
+    }
+    return mode;
+  }
+
+  function escapesClipMode(clipMode, pos) {
+    if (clipMode === "none") return true;
+    if (clipMode === "abs-or-fixed") return pos === "absolute" || pos === "fixed";
+    if (clipMode === "fixed-only") return pos === "fixed";
+    return false;
+  }
+
+  function pseudoBoxDims(pcs) {
+    const rawW = parseFloat(pcs.width) || 0;
+    const rawH = parseFloat(pcs.height) || 0;
+    if (pcs.display === "inline") {
+      const vertical = /^(?:vertical|sideways)/.test(pcs.writingMode || "");
+      const padBorderW = (parseFloat(pcs.paddingLeft) || 0) + (parseFloat(pcs.paddingRight) || 0) +
+        (parseFloat(pcs.borderLeftWidth) || 0) + (parseFloat(pcs.borderRightWidth) || 0);
+      const padBorderH = (parseFloat(pcs.paddingTop) || 0) + (parseFloat(pcs.paddingBottom) || 0) +
+        (parseFloat(pcs.borderTopWidth) || 0) + (parseFloat(pcs.borderBottomWidth) || 0);
+      // CSS 2.1 §10.6.1: inline content box cross-axis height comes from font-size (not line-height).
+      const fontExtent = parseFloat(pcs.fontSize) || 0;
+      if (vertical) {
+        const cross = fontExtent + padBorderW;
+        return padBorderH > 0 && cross > 0 ? [cross, padBorderH] : [0, 0];
+      }
+      const cross = fontExtent + padBorderH;
+      return padBorderW > 0 && cross > 0 ? [padBorderW, cross] : [0, 0];
+    }
+    if (pcs.boxSizing === "border-box" && rawW > 0 && rawH > 0) return [rawW, rawH];
+    const w = rawW + (parseFloat(pcs.paddingLeft) || 0) + (parseFloat(pcs.paddingRight) || 0) +
+      (parseFloat(pcs.borderLeftWidth) || 0) + (parseFloat(pcs.borderRightWidth) || 0);
+    const h = rawH + (parseFloat(pcs.paddingTop) || 0) + (parseFloat(pcs.paddingBottom) || 0) +
+      (parseFloat(pcs.borderTopWidth) || 0) + (parseFloat(pcs.borderBottomWidth) || 0);
+    return [w, h];
+  }
+
+  function preservesWhitespace(cs) {
+    return cs.whiteSpace === "pre" || cs.whiteSpace === "pre-wrap" || cs.whiteSpace === "break-spaces";
+  }
+
+  function parsePseudoContent(pcs) {
+    const raw = (pcs.content || "").trim();
+    if (!raw || raw === "none" || raw === "normal") return { text: "", hasNonString: false };
+    let text = "";
+    let hasNonString = false;
+    let i = 0;
+    const len = raw.length;
+    while (i < len) {
+      while (i < len && /\\s/.test(raw[i])) i++;
+      if (i >= len) break;
+      const ch = raw[i];
+      if (ch === "/") break;
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        i++;
+        while (i < len && raw[i] !== quote) {
+          if (raw[i] === "\\\\" && i + 1 < len) {
+            text += raw[i + 1];
+            i += 2;
+          } else {
+            text += raw[i++];
+          }
+        }
+        if (i < len && raw[i] === quote) i++;
+        continue;
+      }
+      const start = i;
+      let depth = 0;
+      while (i < len) {
+        if (raw[i] === "(") depth++;
+        else if (raw[i] === ")" && depth > 0) depth--;
+        else if (depth === 0 && (/\\s/.test(raw[i]) || raw[i] === "/")) break;
+        i++;
+      }
+      const tok = raw.slice(start, i);
+      if (tok && tok !== "no-open-quote" && tok !== "no-close-quote") {
+        hasNonString = true;
+      }
+    }
+    return { text, hasNonString };
+  }
+
+  function hasPseudoBox(pcs) {
+    const [w, h] = pseudoBoxDims(pcs);
+    if (w > 0 && h > 0) return !isClipPathEmpty(pcs, w, h);
+    const { text, hasNonString } = parsePseudoContent(pcs);
+    if (hasNonString || /\\S/.test(text) || (text.length > 0 && preservesWhitespace(pcs))) {
+      return !isClipPathEmpty(pcs, w || 16, h || 16);
+    }
+    return false;
+  }
+
+  function hasVisibleColor(val) {
+    if (!val || val === "transparent" || val === "none") return false;
+    const slash = val.match(/\\/\\s*([^)\\s]+)\\s*\\)/);
+    if (slash) {
+      if (slash[1] === "none") return false;
+      const a = parseFloat(slash[1]);
+      return Number.isFinite(a) && a > 0;
+    }
+    const comma4 = val.match(/^(?:rgba|hsla)\\([^,]+,[^,]+,[^,]+,\\s*([^)\\s]+)\\s*\\)$/i);
+    if (comma4) {
+      if (comma4[1] === "none") return false;
+      const a = parseFloat(comma4[1]);
+      return Number.isFinite(a) && a > 0;
+    }
+    return true;
+  }
+
+  function splitTopLevelCommas(str) {
+    const out = [];
+    let cur = "";
+    let depth = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "(") depth++;
+      else if (ch === ")" && depth > 0) depth--;
+      if (depth === 0 && ch === ",") {
+        if (cur.trim()) out.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  }
+
+  let borderlinePaintCache = new WeakMap();
+  const borderlineCandidates = new Map();
+  const borderlineGroups = new Map();
+  let borderlineShadowCount = 0;
+  let borderlineTextCount = 0;
+  let borderlineNextId = 1;
+  let collectBorderlineShadows = false;
+
+  function hasRunningCompositedAnimation(el, pseudo, opacityOnly = false) {
+    let cur = el;
+    let first = true;
+    while (cur && cur instanceof Element) {
+      try {
+        for (const anim of cur.getAnimations()) {
+          if (anim.playState !== "running" || anim.playbackRate === 0) continue;
+          const eff = anim.effect;
+          if (first && pseudo && eff?.pseudoElement !== pseudo) continue;
+          if (!first && eff?.pseudoElement) continue;
+          if (anim instanceof CSSTransition) {
+            const prop = anim.transitionProperty || "";
+            if (prop === "opacity") return true;
+            if (!opacityOnly && /^(?:transform|translate|scale|rotate|filter|backdrop-filter)$/.test(prop)) return true;
+          }
+          if (eff && typeof eff.getKeyframes === "function") {
+            const frames = eff.getKeyframes();
+            if (frames.some((f) => {
+              if (!f) return false;
+              if (f.opacity !== undefined && f.opacity !== null) return true;
+              if (opacityOnly) return false;
+              return (f.transform !== undefined && f.transform !== null) ||
+                (f.translate !== undefined && f.translate !== null) ||
+                (f.scale !== undefined && f.scale !== null) ||
+                (f.rotate !== undefined && f.rotate !== null) ||
+                (f.filter !== undefined && f.filter !== null) ||
+                (f.backdropFilter !== undefined && f.backdropFilter !== null);
+            })) return true;
+          }
+        }
+      } catch {
+        // Ignore getAnimations errors.
+      }
+      first = false;
+      cur = composedParentOf(cur);
+    }
+    return false;
+  }
+
+  function hasRunningOpacityAnimation(el, pseudo) {
+    return hasRunningCompositedAnimation(el, pseudo, true);
+  }
+
+  function isOrthogonalLinearMat(mat) {
+    return (Math.abs(mat[1]) <= 1e-4 && Math.abs(mat[2]) <= 1e-4) ||
+      (Math.abs(mat[0]) <= 1e-4 && Math.abs(mat[3]) <= 1e-4);
+  }
+
+  function transformLocalRectQuad(mat, x0, x1, y0, y1, tx, ty) {
+    const [a, b, c, d] = mat;
+    const pts = [
+      [a * x0 + c * y0 + tx, b * x0 + d * y0 + ty],
+      [a * x1 + c * y0 + tx, b * x1 + d * y0 + ty],
+      [a * x1 + c * y1 + tx, b * x1 + d * y1 + ty],
+      [a * x0 + c * y1 + tx, b * x0 + d * y1 + ty],
+    ];
+    if (a * d - b * c < 0) pts.reverse();
+    return pts;
+  }
+
+  function clipPolyByHalfPlane(poly, ax, ay, bx, by) {
+    if (!poly.length) return [];
+    const ex = bx - ax;
+    const ey = by - ay;
+    const inside = (p) => ex * (p[1] - ay) - ey * (p[0] - ax) >= -1e-5;
+    const out = [];
+    let prev = poly[poly.length - 1];
+    let prevIn = inside(prev);
+    for (let i = 0; i < poly.length; i++) {
+      const cur = poly[i];
+      const curIn = inside(cur);
+      if (curIn !== prevIn) {
+        const dx = cur[0] - prev[0];
+        const dy = cur[1] - prev[1];
+        const denom = ex * dy - ey * dx;
+        if (Math.abs(denom) > 1e-12) {
+          const t = (ex * (ay - prev[1]) - ey * (ax - prev[0])) / denom;
+          out.push([prev[0] + t * dx, prev[1] + t * dy]);
+        }
+      }
+      if (curIn) out.push(cur);
+      prev = cur;
+      prevIn = curIn;
+    }
+    return out;
+  }
+
+  function clipPolyByConvexQuad(poly, quad) {
+    let cur = poly;
+    for (let i = 0; i < quad.length && cur.length; i++) {
+      const a = quad[i];
+      const b = quad[(i + 1) % quad.length];
+      cur = clipPolyByHalfPlane(cur, a[0], a[1], b[0], b[1]);
+    }
+    return cur;
+  }
+
+  function polyArea(poly) {
+    if (poly.length < 3) return 0;
+    let sum = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const p = poly[i];
+      const q = poly[(i + 1) % poly.length];
+      sum += p[0] * q[1] - q[0] * p[1];
+    }
+    return Math.abs(sum) * 0.5;
+  }
+
+  function polyBbox(poly) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of poly) {
+      if (p[0] < minX) minX = p[0];
+      if (p[0] > maxX) maxX = p[0];
+      if (p[1] < minY) minY = p[1];
+      if (p[1] > maxY) maxY = p[1];
+    }
+    return [minX, maxX, minY, maxY];
+  }
+
+  function maxDistOutsideConvexQuad(poly, quad) {
+    let maxOut = -Infinity;
+    for (const p of poly) {
+      let pOut = -Infinity;
+      for (let i = 0; i < quad.length; i++) {
+        const a = quad[i];
+        const b = quad[(i + 1) % quad.length];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (len <= 1e-9) continue;
+        const dOut = -((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / len;
+        if (dOut > pOut) pOut = dOut;
+      }
+      if (pOut > maxOut) maxOut = pOut;
+    }
+    return maxOut;
+  }
+
+  function getAncestorShadowClip(el, cs, pseudo, minPseudoW = 0, minPseudoH = 0) {
+    if (!el || !cs) return null;
+    let left;
+    let top;
+    let right;
+    let bottom;
+    if (pseudo) {
+      const [rawPw, rawPh] = pseudoBoxDims(cs);
+      const pw = Math.max(rawPw, minPseudoW);
+      const ph = Math.max(rawPh, minPseudoH);
+      let boxEl = el;
+      let boxCs = getComputedStyle(el);
+      while (boxEl && boxCs && boxCs.display === "contents") {
+        boxEl = composedParentOf(boxEl);
+        boxCs = boxEl instanceof Element ? getComputedStyle(boxEl) : null;
+      }
+      if (!boxEl || !boxCs) return null;
+      const hr = boxEl.getBoundingClientRect();
+      const [hostW, hostH] = resolveBorderBoxDims(boxEl, boxCs);
+      const hMat = getElementLinearMatrix(boxEl, boxCs, null);
+      const [hbMinX, hbMaxX, hbMinY, hbMaxY] = transformLocalRectBbox(hMat, 0, hostW, 0, hostH, 0, 0);
+      const hostTx = (hr.left + hr.right) * 0.5 - (hbMinX + hbMaxX) * 0.5;
+      const hostTy = (hr.top + hr.bottom) * 0.5 - (hbMinY + hbMaxY) * 0.5;
+      const hBL = parseFloat(boxCs.borderLeftWidth) || 0;
+      const hBT = parseFloat(boxCs.borderTopWidth) || 0;
+      const hBR = parseFloat(boxCs.borderRightWidth) || 0;
+      const hBB = parseFloat(boxCs.borderBottomWidth) || 0;
+      const hPL = parseFloat(boxCs.paddingLeft) || 0;
+      const hPR = parseFloat(boxCs.paddingRight) || 0;
+      const hPT = parseFloat(boxCs.paddingTop) || 0;
+      const hPB = parseFloat(boxCs.paddingBottom) || 0;
+      const [relX, relY] = getRelativeOffset(cs, boxCs);
+      const absL = parseFloat(cs.left);
+      const absR = parseFloat(cs.right);
+      const absT = parseFloat(cs.top);
+      const absB = parseFloat(cs.bottom);
+      let pRefMat = hMat;
+      let pRefTx = hostTx;
+      let pRefTy = hostTy;
+      let pRefBL = hBL;
+      let pRefBT = hBT;
+      let pRefW = hostW;
+      let pRefH = hostH;
+      let pRefBR = hBR;
+      let pRefBB = hBB;
+      let pRefDir = boxCs.direction;
+      let pRefWM = boxCs.writingMode || "";
+      const isAbs = cs.position === "absolute";
+      const isFix = cs.position === "fixed";
+      const hasOutX = (isAbs || isFix) && (Number.isFinite(absL) || Number.isFinite(absR));
+      const hasOutY = (isAbs || isFix) && (Number.isFinite(absT) || Number.isFinite(absB));
+      if (hasOutX || hasOutY) {
+        let cb = el;
+        let cbCs = getComputedStyle(el);
+        while (cb && cbCs && (
+          cbCs.display === "contents" ||
+          (isFix
+            ? !createsFixedContainingBlock(cbCs)
+            : (cbCs.position === "static" && !createsFixedContainingBlock(cbCs)))
+        )) {
+          cb = composedParentOf(cb);
+          cbCs = cb instanceof Element ? getComputedStyle(cb) : null;
+        }
+        if (cb && cbCs && cb !== boxEl) {
+          const cbr = cb.getBoundingClientRect();
+          const [cbW, cbH] = resolveBorderBoxDims(cb, cbCs);
+          const cbMat = getElementLinearMatrix(cb, cbCs, null);
+          const [cbMinX, cbMaxX, cbMinY, cbMaxY] = transformLocalRectBbox(cbMat, 0, cbW, 0, cbH, 0, 0);
+          pRefMat = cbMat;
+          pRefTx = (cbr.left + cbr.right) * 0.5 - (cbMinX + cbMaxX) * 0.5;
+          pRefTy = (cbr.top + cbr.bottom) * 0.5 - (cbMinY + cbMaxY) * 0.5;
+          pRefBL = parseFloat(cbCs.borderLeftWidth) || 0;
+          pRefBT = parseFloat(cbCs.borderTopWidth) || 0;
+          pRefBR = parseFloat(cbCs.borderRightWidth) || 0;
+          pRefBB = parseFloat(cbCs.borderBottomWidth) || 0;
+          pRefW = cbW;
+          pRefH = cbH;
+          pRefDir = cbCs.direction;
+          pRefWM = cbCs.writingMode || "";
+        } else if (!cb || !cbCs) {
+          pRefMat = [1, 0, 0, 1];
+          pRefTx = isFix ? 0 : -window.scrollX;
+          pRefTy = isFix ? 0 : -window.scrollY;
+          pRefBL = 0;
+          pRefBT = 0;
+          pRefBR = 0;
+          pRefBB = 0;
+          pRefW = window.innerWidth;
+          pRefH = window.innerHeight;
+          const rootCs = getComputedStyle(document.documentElement);
+          pRefDir = rootCs.direction;
+          pRefWM = rootCs.writingMode || "";
+        }
+      }
+      const refIsVert = pRefWM.startsWith("vertical-") || pRefWM.startsWith("sideways-");
+      const refRightWins = pRefWM === "vertical-rl" || pRefWM === "sideways-rl" || (!refIsVert && pRefDir === "rtl");
+      const pOffX = hasOutX
+        ? (refRightWins
+          ? (Number.isFinite(absR) ? pRefW - pRefBL - pRefBR - pw - absR : absL)
+          : (Number.isFinite(absL) ? absL : pRefW - pRefBL - pRefBR - pw - absR))
+        : 0;
+      const pOffY = hasOutY
+        ? (Number.isFinite(absT) ? absT : pRefH - pRefBT - pRefBB - ph - absB)
+        : 0;
+      const pOwn = getOwnCssTransform(el, cs, pseudo);
+      const pShiftX = pOwn.ox - (pOwn.mat[0] * pOwn.ox + pOwn.mat[2] * pOwn.oy) + pOwn.e;
+      const pShiftY = pOwn.oy - (pOwn.mat[1] * pOwn.ox + pOwn.mat[3] * pOwn.oy) + pOwn.f;
+      const hostWM = boxCs.writingMode || "";
+      const hostDir = boxCs.direction || "ltr";
+      const hostTA = boxCs.textAlign || "start";
+      const hostIsVert = hostWM.startsWith("vertical-") || hostWM.startsWith("sideways-");
+      const isInlinePseudo = cs.display === "inline" || cs.display.startsWith("inline-");
+      const contentW = Math.max(0, hostW - hBL - hBR - hPL - hPR);
+      const contentH = Math.max(0, hostH - hBT - hBB - hPT - hPB);
+      const pML = parseFloat(cs.marginLeft) || 0;
+      const pMR = parseFloat(cs.marginRight) || 0;
+      const pMT = parseFloat(cs.marginTop) || 0;
+      const pMB = parseFloat(cs.marginBottom) || 0;
+      const effPMT = cs.display === "inline" ? 0 : pMT;
+      const effPMB = cs.display === "inline" ? 0 : pMB;
+      let hostStaticX = hBL + hPL;
+      let hostStaticY = hBT + hPT;
+      if (hostIsVert) {
+        hostStaticX = (hostWM === "vertical-rl" || hostWM === "sideways-rl")
+          ? hostW - hBR - hPR - pw
+          : hBL + hPL;
+        const bottomStart = (hostWM === "sideways-lr") !== (hostDir === "rtl");
+        if (isInlinePseudo) {
+          if (hostTA === "center" || hostTA === "-webkit-center") {
+            hostStaticY = hBT + hPT + Math.max(0, (contentH - ph) * 0.5);
+          } else if (hostTA === "right" || hostTA === "-webkit-right" ||
+              (hostTA === "start" && bottomStart) || (hostTA === "end" && !bottomStart)) {
+            hostStaticY = hostH - hBB - hPB - ph;
+          }
+        } else if (bottomStart) {
+          hostStaticY = hostH - hBB - hPB - ph;
+        }
+      } else if (isInlinePseudo) {
+        if (hostTA === "center" || hostTA === "-webkit-center") {
+          hostStaticX = hBL + hPL + Math.max(0, (contentW - (pw + pML + pMR)) * 0.5) + pML;
+        } else if (hostTA === "right" || hostTA === "-webkit-right" ||
+            (hostTA === "start" && hostDir === "rtl") || (hostTA === "end" && hostDir === "ltr")) {
+          hostStaticX = hostW - hBR - hPR - pw - pMR;
+        } else {
+          hostStaticX = hBL + hPL + pML;
+        }
+      } else if (hostDir === "rtl") {
+        hostStaticX = hostW - hBR - hPR - pw;
+      }
+      if (isInlinePseudo && (pseudo === "::before" || pseudo === "::after")) {
+        const parseVaOffset = (va, refLh) => {
+          if (!va) return NaN;
+          if (va.endsWith("%")) {
+            const pct = parseFloat(va);
+            return Number.isFinite(pct) ? (pct / 100) * refLh : NaN;
+          }
+          return parseFloat(va);
+        };
+        const hostFm = getStrutMetrics(boxCs);
+        const pFm = getStrutMetrics(cs);
+        const pBT = parseFloat(cs.borderTopWidth) || 0;
+        const pPT = parseFloat(cs.paddingTop) || 0;
+        const pBoxH = ph + effPMT + effPMB;
+        let pBaselineFromTop = effPMT + ph + effPMB;
+        if (cs.display === "inline") {
+          pBaselineFromTop = pBT + pPT + pFm.asc;
+        } else if (cs.display === "inline-block" && inlineBlockUsesTextBaseline(cs)) {
+          const pc = parsePseudoContent(cs);
+          const hasPseudoLineBox = pc.hasNonString || /\\S/.test(pc.text) || (pc.text.length > 0 && preservesWhitespace(cs));
+          if (hasPseudoLineBox) {
+            pBaselineFromTop = effPMT + pBT + pPT + pFm.strutAsc;
+          }
+        }
+        const placeOnBaseline = (lineBaseline, lineTop, lineBottom) => {
+          const va = cs.verticalAlign || "baseline";
+          if (va === "top") return lineTop + effPMT;
+          if (va === "bottom") return lineBottom - effPMB - ph;
+          if (va === "text-top") return lineBaseline - hostFm.asc + effPMT;
+          if (va === "text-bottom") return lineBaseline + hostFm.desc - effPMB - ph;
+          if (va === "middle") {
+            return lineBaseline - 0.5 * hostFm.ex - (cs.display === "inline" ? pFm.contentH : pBoxH) * 0.5 + effPMT;
+          }
+          const vaPx = parseVaOffset(va, pFm.lh);
+          const pAbove = pBaselineFromTop + (Number.isFinite(vaPx) ? vaPx : 0);
+          return lineBaseline - pAbove + effPMT;
+        };
+        const placeAloneOnLine = (lineTop) => {
+          const va = cs.verticalAlign || "baseline";
+          if (va === "top") return lineTop + effPMT;
+          if (va === "bottom") {
+            const lineH = Math.max(hostFm.lh, cs.display === "inline" ? pFm.lh : pBoxH);
+            return lineTop + lineH - effPMB - ph;
+          }
+          let pAbove = pBaselineFromTop;
+          if (va === "middle") {
+            pAbove = (cs.display === "inline" ? pFm.contentH : pBoxH) * 0.5 + 0.5 * hostFm.ex;
+          } else if (va === "text-top") {
+            pAbove = hostFm.asc;
+          } else if (va === "text-bottom") {
+            pAbove = (cs.display === "inline" ? pFm.contentH : pBoxH) - hostFm.desc;
+          } else {
+            const vaPx = parseVaOffset(va, pFm.lh);
+            if (Number.isFinite(vaPx)) pAbove = pBaselineFromTop + vaPx;
+          }
+          const lineAbove = Math.max(
+            hostFm.strutAsc,
+            cs.display === "inline" ? (pAbove - pBaselineFromTop + pFm.strutAsc) : pAbove,
+          );
+          return lineTop + lineAbove - pAbove + effPMT;
+        };
+        const computeLineBaselineFromSib = (va, sMinY, sMaxY, mT, mB, sibBaselineY, sibLh) => {
+          if (va === "middle") return (sMinY - mT + sMaxY + mB) * 0.5 + 0.5 * hostFm.ex;
+          if (va === "top") return (sMinY - mT) + hostFm.strutAsc;
+          if (va === "bottom") return Math.max(hBT + hPT + hostFm.strutAsc, (sMaxY + mB) - hostFm.strutDesc);
+          if (va === "text-top") return (sMinY - mT) + hostFm.asc;
+          if (va === "text-bottom") return (sMaxY + mB) - hostFm.desc;
+          const vaPx = parseVaOffset(va, sibLh);
+          if (Number.isFinite(vaPx)) return sibBaselineY + vaPx;
+          return sibBaselineY;
+        };
+        const findLastTextRect = (root) => {
+          const nodes = root.childNodes;
+          for (let i = nodes.length - 1; i >= 0; i--) {
+            const c = nodes[i];
+            if (c.nodeType === 3) {
+              if (!c.nodeValue) continue;
+              try {
+                const rng = document.createRange();
+                rng.selectNodeContents(c);
+                const rs = Array.from(rng.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+                if (rs.length > 0) {
+                  return {
+                    rect: rs[rs.length - 1],
+                    fontCs: c.parentElement ? getComputedStyle(c.parentElement) : boxCs,
+                  };
+                }
+              } catch {}
+              continue;
+            }
+            if (c.nodeType !== 1) continue;
+            const ccs = getComputedStyle(c);
+            if (ccs.display === "none") continue;
+            if (ccs.position === "absolute" || ccs.position === "fixed") continue;
+            if (ccs.float && ccs.float !== "none") continue;
+            if ((ccs.display === "inline-block" || ccs.display === "inline-flex" || ccs.display === "inline-grid") &&
+                !inlineBlockUsesTextBaseline(ccs)) {
+              const rs = Array.from(c.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+              if (rs.length > 0) return { rect: rs[rs.length - 1], fontCs: null, mB: parseFloat(ccs.marginBottom) || 0 };
+              continue;
+            }
+            const nested = findLastTextRect(c);
+            if (nested) return nested;
+            if (ccs.display === "inline-block" || ccs.display === "inline-flex" ||
+                ccs.display === "inline-grid" || isReplacedInline(c)) {
+              const rs = Array.from(c.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+              if (rs.length > 0) return { rect: rs[rs.length - 1], fontCs: null, mB: parseFloat(ccs.marginBottom) || 0 };
+            }
+          }
+          return null;
+        };
+        const findAdjacentInline = (root, fromEnd) => {
+          const nodes = root.childNodes;
+          const start = fromEnd ? nodes.length - 1 : 0;
+          const step = fromEnd ? -1 : 1;
+          for (let i = start; i >= 0 && i < nodes.length; i += step) {
+            const n = nodes[i];
+            if (n.nodeType === 3) {
+              if (!n.nodeValue) continue;
+              try {
+                const rng = document.createRange();
+                rng.selectNodeContents(n);
+                const rects = Array.from(rng.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+                if (rects.length > 0) {
+                  const chosen = fromEnd ? rects[rects.length - 1] : rects[0];
+                  const tCs = n.parentElement ? getComputedStyle(n.parentElement) : boxCs;
+                  return {
+                    kind: "inline",
+                    rect: chosen,
+                    isNonReplacedInline: true,
+                    fontCs: tCs,
+                    mL: 0, mR: 0, mT: 0, mB: 0,
+                    relX: 0, relY: 0,
+                    va: "baseline",
+                    baselineInfo: { rect: chosen, fontCs: tCs, mB: 0 },
+                  };
+                }
+              } catch {}
+              continue;
+            }
+            if (n.nodeType !== 1) continue;
+            const scs = getComputedStyle(n);
+            if (scs.display === "none") continue;
+            if (scs.position === "absolute" || scs.position === "fixed") continue;
+            if (scs.float && scs.float !== "none") continue;
+            if (scs.display === "contents") {
+              const nested = findAdjacentInline(n, fromEnd);
+              if (nested !== undefined) return nested;
+              continue;
+            }
+            const [sRelX, sRelY] = getRelativeOffset(scs, boxCs);
+            if (scs.display !== "inline" && !scs.display.startsWith("inline-")) {
+              const br = n.getBoundingClientRect();
+              return {
+                kind: "block",
+                node: n,
+                fontCs: scs,
+                rect: br,
+                mB: parseFloat(scs.marginBottom) || 0,
+                relX: sRelX,
+                relY: sRelY,
+              };
+            }
+            if (n.tagName === "BR") {
+              const rects = Array.from(n.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+              return {
+                kind: "br",
+                rect: rects.length > 0 ? rects[rects.length - 1] : n.getBoundingClientRect(),
+                relX: sRelX,
+                relY: sRelY,
+              };
+            }
+            const rects = Array.from(n.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+            if (rects.length > 0) {
+              const chosen = fromEnd ? rects[rects.length - 1] : rects[0];
+              const isNonReplaced = scs.display === "inline" && !isReplacedInline(n);
+              let baselineInfo = null;
+              if (isNonReplaced) {
+                baselineInfo = { rect: chosen, fontCs: scs, mB: 0 };
+              } else if (inlineBlockUsesTextBaseline(scs)) {
+                // CSS 2.1 §10.8.1: inline-block baseline is the baseline of its last in-flow line box if present.
+                baselineInfo = findLastTextRect(n);
+              }
+              return {
+                kind: "inline",
+                node: n,
+                rect: chosen,
+                isNonReplacedInline: isNonReplaced,
+                fontCs: scs,
+                mL: parseFloat(scs.marginLeft) || 0,
+                mR: parseFloat(scs.marginRight) || 0,
+                mT: parseFloat(scs.marginTop) || 0,
+                mB: parseFloat(scs.marginBottom) || 0,
+                relX: sRelX,
+                relY: sRelY,
+                va: scs.verticalAlign || "baseline",
+                baselineInfo,
+              };
+            }
+          }
+          return undefined;
+        };
+        const isAfter = pseudo === "::after";
+        const adj = findAdjacentInline(el, isAfter);
+        const hDet = hMat[0] * hMat[3] - hMat[1] * hMat[2];
+        const toLocalBounds = (rect, subRelX, subRelY) => {
+          let rMinX = Infinity;
+          let rMaxX = -Infinity;
+          let rMinY = Infinity;
+          let rMaxY = -Infinity;
+          for (const [vx, vy] of [
+            [rect.left, rect.top], [rect.right, rect.top], [rect.right, rect.bottom], [rect.left, rect.bottom],
+          ]) {
+            const dx = vx - hostTx;
+            const dy = vy - hostTy;
+            const lx = (hMat[3] * dx - hMat[2] * dy) / hDet;
+            const ly = (-hMat[1] * dx + hMat[0] * dy) / hDet;
+            if (lx < rMinX) rMinX = lx;
+            if (lx > rMaxX) rMaxX = lx;
+            if (ly < rMinY) rMinY = ly;
+            if (ly > rMaxY) rMaxY = ly;
+          }
+          if (subRelX) { rMinX -= subRelX; rMaxX -= subRelX; }
+          if (subRelY) { rMinY -= subRelY; rMaxY -= subRelY; }
+          return [rMinX, rMaxX, rMinY, rMaxY];
+        };
+        const toSiblingLayoutInfo = (node, scs, rect, subRelX, subRelY) => {
+          const defaultInner = (innerRect) => {
+            const [, , bMinY, bMaxY] = toLocalBounds(innerRect, subRelX, subRelY);
+            return [bMinY, bMaxY];
+          };
+          if (node && scs && (scs.display !== "inline" || isReplacedInline(node))) {
+            const own = getOwnCssTransform(node, scs, null);
+            const isIdent = Math.abs(own.mat[0] - 1) <= 1e-5 && Math.abs(own.mat[1]) <= 1e-5 &&
+              Math.abs(own.mat[2]) <= 1e-5 && Math.abs(own.mat[3] - 1) <= 1e-5 &&
+              Math.abs(own.e) <= 1e-5 && Math.abs(own.f) <= 1e-5;
+            if (!isIdent) {
+              const [nW, nH] = resolveBorderBoxDims(node, scs);
+              if (Number.isFinite(nW) && Number.isFinite(nH) && nW >= 0 && nH >= 0) {
+                const vr = node.getBoundingClientRect();
+                const vcx = (vr.left + vr.right) * 0.5 - hostTx;
+                const vcy = (vr.top + vr.bottom) * 0.5 - hostTy;
+                const lcx = (hMat[3] * vcx - hMat[2] * vcy) / hDet;
+                const lcy = (-hMat[1] * vcx + hMat[0] * vcy) / hDet;
+                const dx = nW * 0.5 - own.ox;
+                const dy = nH * 0.5 - own.oy;
+                const tShiftX = own.ox + own.mat[0] * dx + own.mat[2] * dy + own.e - nW * 0.5;
+                const tShiftY = own.oy + own.mat[1] * dx + own.mat[3] * dy + own.f - nH * 0.5;
+                const layMinX = lcx - tShiftX - subRelX - nW * 0.5;
+                const layMaxX = layMinX + nW;
+                const layMinY = lcy - tShiftY - subRelY - nH * 0.5;
+                const layMaxY = layMinY + nH;
+                const oDet = own.mat[0] * own.mat[3] - own.mat[1] * own.mat[2];
+                const toInnerY = (innerRect, innerCs) => {
+                  if (Math.abs(oDet) <= 1e-6) return [layMinY, layMaxY];
+                  const origX = layMinX + subRelX + own.ox + own.e;
+                  const origY = layMinY + subRelY + own.oy + own.f;
+                  const hasRot = Math.abs(own.mat[1]) > 1e-4 || Math.abs(own.mat[2]) > 1e-4;
+                  if (hasRot) {
+                    const ivx = (innerRect.left + innerRect.right) * 0.5 - hostTx;
+                    const ivy = (innerRect.top + innerRect.bottom) * 0.5 - hostTy;
+                    const ilx = (hMat[3] * ivx - hMat[2] * ivy) / hDet;
+                    const ily = (-hMat[1] * ivx + hMat[0] * ivy) / hDet;
+                    const rx = ilx - origX;
+                    const ry = ily - origY;
+                    const py = own.oy + (-own.mat[1] * rx + own.mat[0] * ry) / oDet;
+                    const halfH = innerCs ? getStrutMetrics(innerCs).contentH * 0.5 : 0;
+                    return [layMinY + py - halfH, layMinY + py + halfH];
+                  }
+                  let bMinY = Infinity;
+                  let bMaxY = -Infinity;
+                  for (const [vx, vy] of [
+                    [innerRect.left, innerRect.top], [innerRect.right, innerRect.top],
+                    [innerRect.right, innerRect.bottom], [innerRect.left, innerRect.bottom],
+                  ]) {
+                    const ilx = (hMat[3] * (vx - hostTx) - hMat[2] * (vy - hostTy)) / hDet;
+                    const ily = (-hMat[1] * (vx - hostTx) + hMat[0] * (vy - hostTy)) / hDet;
+                    const rx = ilx - origX;
+                    const ry = ily - origY;
+                    const py = layMinY + own.oy + (-own.mat[1] * rx + own.mat[0] * ry) / oDet;
+                    if (py < bMinY) bMinY = py;
+                    if (py > bMaxY) bMaxY = py;
+                  }
+                  return [bMinY, bMaxY];
+                };
+                return { bounds: [layMinX, layMaxX, layMinY, layMaxY], toInnerY };
+              }
+            }
+          }
+          return { bounds: toLocalBounds(rect, subRelX, subRelY), toInnerY: defaultInner };
+        };
+        const collectTrailingInlineLineBottom = (root) => {
+          let maxBot = -Infinity;
+          let sawInline = false;
+          const visit = (parent) => {
+            const nodes = parent.childNodes;
+            for (let i = nodes.length - 1; i >= 0; i--) {
+              const n = nodes[i];
+              if (n.nodeType === 3) {
+                if (!n.nodeValue) continue;
+                try {
+                  const rng = document.createRange();
+                  rng.selectNodeContents(n);
+                  const rects = Array.from(rng.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+                  if (rects.length > 0) {
+                    sawInline = true;
+                    const r = rects[rects.length - 1];
+                    const [, , rMinY, rMaxY] = toLocalBounds(r, 0, 0);
+                    const tCs = n.parentElement ? getComputedStyle(n.parentElement) : boxCs;
+                    const tFm = getStrutMetrics(tCs);
+                    const tBase = rMinY + (rMaxY - rMinY) * tFm.ratio;
+                    maxBot = Math.max(maxBot, tBase + tFm.strutDesc, tBase + hostFm.strutDesc);
+                  }
+                } catch {}
+                continue;
+              }
+              if (n.nodeType !== 1) continue;
+              const scs = getComputedStyle(n);
+              if (scs.display === "none") continue;
+              if (scs.position === "absolute" || scs.position === "fixed") continue;
+              if (scs.float && scs.float !== "none") continue;
+              if (scs.display === "contents") {
+                if (visit(n)) return true;
+                continue;
+              }
+              if (scs.display !== "inline" && !scs.display.startsWith("inline-")) return true;
+              if (n.tagName === "BR") {
+                if (sawInline) return true;
+                continue;
+              }
+              const rects = Array.from(n.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+              if (rects.length > 0) {
+                sawInline = true;
+                const [cRelX, cRelY] = getRelativeOffset(scs, boxCs);
+                const r = rects[rects.length - 1];
+                const lay = toSiblingLayoutInfo(n, scs, r, cRelX, cRelY);
+                const [, , rMinY, rMaxY] = lay.bounds;
+                const isNonRep = scs.display === "inline" && !isReplacedInline(n);
+                if (isNonRep) {
+                  const cFm = getStrutMetrics(scs);
+                  const cBase = rMinY + (rMaxY - rMinY) * cFm.ratio;
+                  const cLineBase = computeLineBaselineFromSib(scs.verticalAlign || "baseline", rMinY, rMaxY, 0, 0, cBase, cFm.lh);
+                  maxBot = Math.max(maxBot, cBase + cFm.strutDesc, cLineBase + hostFm.strutDesc);
+                  if (visit(n)) return true;
+                } else {
+                  const cMT = parseFloat(scs.marginTop) || 0;
+                  const cMB = parseFloat(scs.marginBottom) || 0;
+                  let cSibBase = rMaxY + cMB;
+                  if (inlineBlockUsesTextBaseline(scs)) {
+                    const bi = findLastTextRect(n);
+                    if (bi && bi.rect) {
+                      const [bMinY, bMaxY] = lay.toInnerY(bi.rect, bi.fontCs);
+                      if (bi.fontCs) {
+                        const fm = getStrutMetrics(bi.fontCs);
+                        cSibBase = bMinY + (bMaxY - bMinY) * fm.ratio;
+                      } else {
+                        cSibBase = bMaxY + (bi.mB || 0);
+                      }
+                    }
+                  }
+                  const cSibLh = getStrutMetrics(scs).lh;
+                  const cLineBase = computeLineBaselineFromSib(scs.verticalAlign || "baseline", rMinY, rMaxY, cMT, cMB, cSibBase, cSibLh);
+                  maxBot = Math.max(maxBot, rMaxY + cMB, cLineBase + hostFm.strutDesc);
+                }
+              }
+            }
+            return false;
+          };
+          visit(root);
+          return maxBot;
+        };
+        const collectSameLineMetrics = (root, fromEnd, dir) => {
+          const moveLeft = fromEnd ? (dir !== "rtl") : (dir === "rtl");
+          let edgeX = null;
+          let exactLineBase = null;
+          let minTop = Infinity;
+          let maxBot = -Infinity;
+          const recordBox = (rMinX, rMaxX, cTop, cBot, va, cLineBase, multiRect) => {
+            if (edgeX !== null) {
+              if (moveLeft ? (rMaxX > edgeX + 1.5) : (rMinX < edgeX - 1.5)) return true;
+            }
+            edgeX = moveLeft ? Math.min(edgeX ?? Infinity, rMinX) : Math.max(edgeX ?? -Infinity, rMaxX);
+            if (cTop < minTop) minTop = cTop;
+            if (cBot > maxBot) maxBot = cBot;
+            if (va !== "top" && va !== "bottom" && Number.isFinite(cLineBase)) {
+              if (exactLineBase === null) exactLineBase = cLineBase;
+              if (cLineBase - hostFm.strutAsc < minTop) minTop = cLineBase - hostFm.strutAsc;
+              if (cLineBase + hostFm.strutDesc > maxBot) maxBot = cLineBase + hostFm.strutDesc;
+            }
+            return multiRect;
+          };
+          const visit = (parent) => {
+            const nodes = parent.childNodes;
+            const start = fromEnd ? nodes.length - 1 : 0;
+            const step = fromEnd ? -1 : 1;
+            for (let i = start; i >= 0 && i < nodes.length; i += step) {
+              const n = nodes[i];
+              if (n.nodeType === 3) {
+                if (!n.nodeValue) continue;
+                try {
+                  const rng = document.createRange();
+                  rng.selectNodeContents(n);
+                  const rects = Array.from(rng.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+                  if (rects.length > 0) {
+                    const r = fromEnd ? rects[rects.length - 1] : rects[0];
+                    const [rMinX, rMaxX, rMinY, rMaxY] = toLocalBounds(r, 0, 0);
+                    const tCs = n.parentElement ? getComputedStyle(n.parentElement) : boxCs;
+                    const tFm = getStrutMetrics(tCs);
+                    const tBase = rMinY + (rMaxY - rMinY) * tFm.ratio;
+                    if (recordBox(rMinX, rMaxX, tBase - tFm.strutAsc, tBase + tFm.strutDesc, "baseline", tBase, rects.length > 1)) return true;
+                  }
+                } catch {}
+                continue;
+              }
+              if (n.nodeType !== 1) continue;
+              const scs = getComputedStyle(n);
+              if (scs.display === "none") continue;
+              if (scs.position === "absolute" || scs.position === "fixed") continue;
+              if (scs.float && scs.float !== "none") continue;
+              if (scs.display === "contents") {
+                if (visit(n)) return true;
+                continue;
+              }
+              if (scs.display !== "inline" && !scs.display.startsWith("inline-")) return true;
+              if (n.tagName === "BR") return true;
+              const rects = Array.from(n.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+              if (rects.length > 0) {
+                const [cRelX, cRelY] = getRelativeOffset(scs, boxCs);
+                const r = fromEnd ? rects[rects.length - 1] : rects[0];
+                const lay = toSiblingLayoutInfo(n, scs, r, cRelX, cRelY);
+                const [rMinX, rMaxX, rMinY, rMaxY] = lay.bounds;
+                const va = scs.verticalAlign || "baseline";
+                const isNonRep = scs.display === "inline" && !isReplacedInline(n);
+                if (isNonRep) {
+                  const cFm = getStrutMetrics(scs);
+                  const cBase = rMinY + (rMaxY - rMinY) * cFm.ratio;
+                  const cLineBase = computeLineBaselineFromSib(va, rMinY, rMaxY, 0, 0, cBase, cFm.lh);
+                  if (recordBox(rMinX, rMaxX, cBase - cFm.strutAsc, cBase + cFm.strutDesc, va, cLineBase, rects.length > 1)) return true;
+                } else {
+                  const cMT = parseFloat(scs.marginTop) || 0;
+                  const cMB = parseFloat(scs.marginBottom) || 0;
+                  const cML = parseFloat(scs.marginLeft) || 0;
+                  const cMR = parseFloat(scs.marginRight) || 0;
+                  let cSibBase = rMaxY + cMB;
+                  if (inlineBlockUsesTextBaseline(scs)) {
+                    const bi = findLastTextRect(n);
+                    if (bi && bi.rect) {
+                      const [bMinY, bMaxY] = lay.toInnerY(bi.rect, bi.fontCs);
+                      if (bi.fontCs) {
+                        const fm = getStrutMetrics(bi.fontCs);
+                        cSibBase = bMinY + (bMaxY - bMinY) * fm.ratio;
+                      } else {
+                        cSibBase = bMaxY + (bi.mB || 0);
+                      }
+                    }
+                  }
+                  const cSibLh = getStrutMetrics(scs).lh;
+                  const cLineBase = computeLineBaselineFromSib(va, rMinY, rMaxY, cMT, cMB, cSibBase, cSibLh);
+                  if (recordBox(rMinX - cML, rMaxX + cMR, rMinY - cMT, rMaxY + cMB, va, cLineBase, rects.length > 1)) return true;
+                }
+              }
+            }
+            return false;
+          };
+          visit(root);
+          return { exactLineBase, minTop, maxBot };
+        };
+        if (!hostIsVert && (!adj || adj.kind === "block" || adj.kind === "br")) {
+          if (adj && adj.kind === "block" && isAfter && Math.abs(hDet) > 1e-6) {
+            const [, , , bMaxY] = toSiblingLayoutInfo(adj.node, adj.fontCs, adj.rect, adj.relX, adj.relY).bounds;
+            hostStaticY = placeAloneOnLine(bMaxY + adj.mB);
+          } else if (adj && adj.kind === "br" && isAfter && Math.abs(hDet) > 1e-6) {
+            const [, , brMinY, brMaxY] = toLocalBounds(adj.rect, adj.relX, adj.relY);
+            const brBase = brMinY + (brMaxY - brMinY) * hostFm.ratio;
+            const prevBot = Math.max(
+              hBT + hPT + hostFm.lh,
+              brBase + hostFm.strutDesc,
+              collectTrailingInlineLineBottom(el),
+            );
+            hostStaticY = placeAloneOnLine(prevBot);
+          } else if (boxCs.display === "inline") {
+            const lineBase = hBT + hPT + hostFm.asc;
+            hostStaticY = placeOnBaseline(lineBase, hBT + hPT, hBT + hPT + hostFm.contentH);
+          } else {
+            hostStaticY = placeAloneOnLine(hBT + hPT);
+          }
+        } else if (adj && adj.kind === "inline" && adj.rect && Math.abs(hDet) > 1e-6) {
+          const adjLay = toSiblingLayoutInfo(adj.node, adj.fontCs, adj.rect, adj.relX, adj.relY);
+          const [sMinX, sMaxX, sMinY, sMaxY] = adjLay.bounds;
+          let sibBaselineY = sMaxY + adj.mB;
+          if (adj.baselineInfo && adj.baselineInfo.rect) {
+            const [bMinY, bMaxY] = adjLay.toInnerY(adj.baselineInfo.rect, adj.baselineInfo.fontCs);
+            if (adj.baselineInfo.fontCs) {
+              const fm = getStrutMetrics(adj.baselineInfo.fontCs);
+              sibBaselineY = bMinY + (bMaxY - bMinY) * fm.ratio;
+            } else {
+              sibBaselineY = bMaxY + (adj.baselineInfo.mB || 0);
+            }
+          }
+          const adjLh = adj.fontCs ? getStrutMetrics(adj.fontCs).lh : hostFm.lh;
+          const lineBaselineY = computeLineBaselineFromSib(adj.va, sMinY, sMaxY, adj.mT, adj.mB, sibBaselineY, adjLh);
+          const ws = boxCs.whiteSpace || "normal";
+          const canWrap = ws !== "nowrap" && ws !== "pre";
+          if (!hostIsVert) {
+            const placeLeft = isAfter ? (hostDir === "rtl") : (hostDir !== "rtl");
+            const candX = placeLeft ? (sMinX - adj.mL - pMR - pw) : (sMaxX + adj.mR + pML);
+            const overflowsLine = canWrap && (
+              placeLeft ? candX < hBL + hPL - 0.5 : candX + pw > hostW - hBR - hPR + 0.5
+            );
+            const wrappedBelow = !isAfter && canWrap && (
+              sMinY >= hBT + hPT + Math.max(ph, hostFm.lh, 1) - 0.5 || overflowsLine
+            );
+            if (isAfter && overflowsLine) {
+              const adjFm = adj.isNonReplacedInline ? getStrutMetrics(adj.fontCs) : null;
+              const adjOwnBot = adjFm ? (sibBaselineY + adjFm.strutDesc) : (sMaxY + adj.mB);
+              const line1Bottom = Math.max(
+                lineBaselineY + hostFm.strutDesc,
+                adjOwnBot,
+                collectTrailingInlineLineBottom(el),
+              );
+              hostStaticY = placeAloneOnLine(line1Bottom);
+            } else if (!wrappedBelow) {
+              hostStaticX = candX;
+              const adjFm = adj.isNonReplacedInline ? getStrutMetrics(adj.fontCs) : null;
+              const adjTop = adjFm ? (sibBaselineY - adjFm.strutAsc) : (sMinY - adj.mT);
+              const adjBot = adjFm ? (sibBaselineY + adjFm.strutDesc) : (sMaxY + adj.mB);
+              const sameLine = collectSameLineMetrics(el, isAfter, hostDir);
+              let effLineBase = sameLine.exactLineBase !== null ? sameLine.exactLineBase : lineBaselineY;
+              const lineTop = Math.max(
+                hBT + hPT,
+                Math.min(effLineBase - hostFm.strutAsc, adjTop, sameLine.minTop),
+              );
+              const lineBottom = Math.max(effLineBase + hostFm.strutDesc, adjBot, sameLine.maxBot);
+              if (sameLine.exactLineBase === null && adj.va === "top" && (cs.verticalAlign || "baseline") === "baseline") {
+                effLineBase = Math.max(effLineBase, lineTop + pBaselineFromTop);
+              }
+              if ((cs.verticalAlign || "baseline") === "middle" && adj.va === "middle" && cs.display !== "inline") {
+                hostStaticY = (sMinY - adj.mT + sMaxY + adj.mB - pBoxH) * 0.5 + effPMT;
+              } else {
+                hostStaticY = placeOnBaseline(effLineBase, lineTop, lineBottom);
+              }
+            } else {
+              hostStaticY = placeAloneOnLine(hBT + hPT);
+            }
+          } else {
+            const bottomStart = (hostWM === "sideways-lr") !== (hostDir === "rtl");
+            const placeAbove = isAfter ? bottomStart : !bottomStart;
+            const candY = placeAbove ? (sMinY - adj.mT - pMB - ph) : (sMaxY + adj.mB + pMT);
+            const overflowsCol = canWrap && (
+              placeAbove ? candY < hBT + hPT - 0.5 : candY + ph > hostH - hBB - hPB + 0.5
+            );
+            const wrappedAcross = !isAfter && canWrap && (
+              Math.abs(sMinX - hostStaticX) >= Math.max(pw, 1) - 0.5 || overflowsCol
+            );
+            if (isAfter && overflowsCol) {
+              hostStaticX = (hostWM === "vertical-rl" || hostWM === "sideways-rl")
+                ? sMinX - adj.mL - pMR - pw
+                : sMaxX + adj.mR + pML;
+            } else if (!wrappedAcross) {
+              hostStaticY = candY;
+              hostStaticX = sMinX;
+            }
+          }
+        }
+      }
+      const hLx = hostStaticX + relX;
+      const hLy = hostStaticY + relY;
+      const hVpX = hMat[0] * hLx + hMat[2] * hLy + hostTx;
+      const hVpY = hMat[1] * hLx + hMat[3] * hLy + hostTy;
+      let baseVpX = hVpX;
+      let baseVpY = hVpY;
+      if (hasOutX || hasOutY) {
+        const cbDet = pRefMat[0] * pRefMat[3] - pRefMat[1] * pRefMat[2];
+        let cbLx = pRefBL + pOffX;
+        let cbLy = pRefBT + pOffY;
+        if ((!hasOutX || !hasOutY) && Math.abs(cbDet) > 1e-6) {
+          const dx = hVpX - pRefTx;
+          const dy = hVpY - pRefTy;
+          if (!hasOutX) cbLx = (pRefMat[3] * dx - pRefMat[2] * dy) / cbDet;
+          if (!hasOutY) cbLy = (-pRefMat[1] * dx + pRefMat[0] * dy) / cbDet;
+        }
+        baseVpX = pRefMat[0] * cbLx + pRefMat[2] * cbLy + pRefTx;
+        baseVpY = pRefMat[1] * cbLx + pRefMat[3] * cbLy + pRefTy;
+      }
+      const shiftMat = (hasOutX || hasOutY) ? pRefMat : hMat;
+      const pOriginX = baseVpX + shiftMat[0] * pShiftX + shiftMat[2] * pShiftY;
+      const pOriginY = baseVpY + shiftMat[1] * pShiftX + shiftMat[3] * pShiftY;
+      const pMat = getElementLinearMatrix(el, cs, pseudo);
+      [left, right, top, bottom] = transformLocalRectBbox(pMat, 0, pw, 0, ph, pOriginX, pOriginY);
+    } else {
+      const r = el.getBoundingClientRect();
+      left = r.left;
+      top = r.top;
+      right = r.right;
+      bottom = r.bottom;
+    }
+    if (!(right > left && bottom > top)) return null;
+    const w = right - left;
+    const h = bottom - top;
+    let minLeft = -Infinity;
+    let minTop = -Infinity;
+    let maxRight = Infinity;
+    let maxBottom = Infinity;
+    let emptyClip = false;
+    let hasObliqueClip = false;
+    let hasRoundedClip = false;
+    const clippers = [];
+    let childPos = cs.position;
+    let cur = pseudo ? el : composedParentOf(el);
+    while (cur && cur instanceof Element) {
+      const acs = getComputedStyle(cur);
+      if (acs.display === "contents") {
+        cur = composedParentOf(cur);
+        continue;
+      }
+      const fixedCB = createsFixedContainingBlock(acs);
+      if (childPos === "fixed" && !fixedCB) {
+        cur = composedParentOf(cur);
+        continue;
+      }
+      if (childPos === "absolute" && !fixedCB && acs.position === "static") {
+        cur = composedParentOf(cur);
+        continue;
+      }
+      childPos = acs.position;
+      if (cur === document.documentElement) {
+        cur = composedParentOf(cur);
+        continue;
+      }
+      if (cur === document.body && !hasPaintContain(acs)) {
+        const htmlCs = document.documentElement ? getComputedStyle(document.documentElement) : null;
+        if (htmlCs && htmlCs.overflowX === "visible" && htmlCs.overflowY === "visible" && !hasPaintContain(htmlCs)) {
+          cur = composedParentOf(cur);
+          continue;
+        }
+      }
+      const clipX = acs.display !== "inline" && clipsAxis(acs.overflowX, acs);
+      const clipY = acs.display !== "inline" && clipsAxis(acs.overflowY, acs);
+      if (clipX || clipY) {
+        const {
+          ancW, ancH, bL, bR, bT, bB, pL, pR, pT, pB,
+          rawOcm, useOcmX, useOcmY, padL, padR, padT, padB,
+        } = resolveOverflowClipInfo(cur, acs);
+        const aMat = getElementLinearMatrix(cur, acs, null);
+        const det = aMat[0] * aMat[3] - aMat[1] * aMat[2];
+        if ((clipX && padR <= padL) || (clipY && padB <= padT) || Math.abs(det) <= 1e-6) {
+          emptyClip = true;
+          break;
+        }
+        const ar = cur.getBoundingClientRect();
+        const [abMinX, abMaxX, abMinY, abMaxY] = transformLocalRectBbox(aMat, 0, ancW, 0, ancH, 0, 0);
+        const ancRelTx = (ar.left + ar.right) * 0.5 - left - (abMinX + abMaxX) * 0.5;
+        const ancRelTy = (ar.top + ar.bottom) * 0.5 - top - (abMinY + abMaxY) * 0.5;
+        const colX = Math.hypot(aMat[0], aMat[1]) || 1;
+        const colY = Math.hypot(aMat[2], aMat[3]) || 1;
+        const unclippedX = Math.max(8192, 8192 / colX);
+        const unclippedY = Math.max(8192, 8192 / colY);
+        const lx0 = clipX ? padL : -unclippedX;
+        const lx1 = clipX ? padR : unclippedX;
+        const ly0 = clipY ? padT : -unclippedY;
+        const ly1 = clipY ? padB : unclippedY;
+        const quad = transformLocalRectQuad(aMat, lx0, lx1, ly0, ly1, ancRelTx, ancRelTy);
+        const ortho = isOrthogonalLinearMat(aMat);
+        const rounded = !hasZeroBorderRadius(acs);
+        if (!ortho) hasObliqueClip = true;
+        if (rounded) hasRoundedClip = true;
+        const repOvX = !clipX ? "visible" : (useOcmX ? "clip" : "hidden");
+        const repOvY = !clipY ? "visible" : (useOcmY ? "clip" : "hidden");
+        const clComposited = acs.position === "fixed" ||
+          /opacity|transform/i.test(acs.willChange || "") ||
+          hasRunningCompositedAnimation(cur, null);
+        clippers.push({
+          el: cur,
+          quad,
+          ortho,
+          rounded,
+          clipX,
+          clipY,
+          overflowX: repOvX,
+          overflowY: repOvY,
+          overflowClipMargin: (useOcmX || useOcmY) ? rawOcm : "",
+          composited: clComposited,
+          ancW,
+          ancH,
+          bL,
+          bR,
+          bT,
+          bB,
+          pL,
+          pR,
+          pT,
+          pB,
+          padL,
+          padR,
+          padT,
+          padB,
+          radii: [
+            acs.borderTopLeftRadius || "0px",
+            acs.borderTopRightRadius || "0px",
+            acs.borderBottomRightRadius || "0px",
+            acs.borderBottomLeftRadius || "0px",
+          ],
+          mat: aMat,
+          tx: ancRelTx,
+          ty: ancRelTy,
+        });
+        if (ortho) {
+          if (Math.abs(aMat[1]) <= 1e-4 && Math.abs(aMat[2]) <= 1e-4) {
+            if (clipX) {
+              const x0 = aMat[0] * padL + ancRelTx;
+              const x1 = aMat[0] * padR + ancRelTx;
+              minLeft = Math.max(minLeft, Math.min(x0, x1));
+              maxRight = Math.min(maxRight, Math.max(x0, x1));
+            }
+            if (clipY) {
+              const y0 = aMat[3] * padT + ancRelTy;
+              const y1 = aMat[3] * padB + ancRelTy;
+              minTop = Math.max(minTop, Math.min(y0, y1));
+              maxBottom = Math.min(maxBottom, Math.max(y0, y1));
+            }
+          } else {
+            if (clipY) {
+              const x0 = aMat[2] * padT + ancRelTx;
+              const x1 = aMat[2] * padB + ancRelTx;
+              minLeft = Math.max(minLeft, Math.min(x0, x1));
+              maxRight = Math.min(maxRight, Math.max(x0, x1));
+            }
+            if (clipX) {
+              const y0 = aMat[1] * padL + ancRelTy;
+              const y1 = aMat[1] * padR + ancRelTy;
+              minTop = Math.max(minTop, Math.min(y0, y1));
+              maxBottom = Math.min(maxBottom, Math.max(y0, y1));
+            }
+          }
+        } else if (clipX && clipY) {
+          const [qMinX, qMaxX, qMinY, qMaxY] = polyBbox(quad);
+          minLeft = Math.max(minLeft, qMinX);
+          maxRight = Math.min(maxRight, qMaxX);
+          minTop = Math.max(minTop, qMinY);
+          maxBottom = Math.min(maxBottom, qMaxY);
+        }
+      }
+      cur = composedParentOf(cur);
+    }
+    const emptyBounds = emptyClip || minLeft >= maxRight || minTop >= maxBottom;
+    const emptyInner = emptyBounds || minLeft >= w || maxRight <= 0 || minTop >= h || maxBottom <= 0;
+    return {
+      w,
+      h,
+      vpLeft: left,
+      vpTop: top,
+      clippers,
+      hasFiniteClip: clippers.length > 0,
+      hasObliqueClip,
+      hasRoundedClip,
+      emptyClip: emptyBounds,
+      emptyInner,
+      minLeft,
+      maxRight,
+      minTop,
+      maxBottom,
+    };
+  }
+
+  function hasZeroBorderRadius(cs) {
+    return (parseFloat(cs.borderTopLeftRadius) || 0) === 0 &&
+      (parseFloat(cs.borderTopRightRadius) || 0) === 0 &&
+      (parseFloat(cs.borderBottomRightRadius) || 0) === 0 &&
+      (parseFloat(cs.borderBottomLeftRadius) || 0) === 0;
+  }
+
+  function hasNegativeBlurShadowString(val) {
+    if (!val || val === "none") return false;
+    for (const layer of splitTopLevelCommas(val)) {
+      const toks = splitTopLevelTokens(layer);
+      const nums = [];
+      for (const tok of toks) {
+        if (/^-?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px)?$/i.test(tok)) nums.push(parseFloat(tok));
+      }
+      const [, , blur = 0, spread = 0] = nums;
+      if (blur > 0 && spread < 0) return true;
+    }
+    return false;
+  }
+
+  function hasBorderlineShadowCandidateInScope(root) {
+    if (!root?.isConnected) return false;
+    const els = [root, ...Array.from(root.querySelectorAll("*")).slice(0, 64)];
+    for (const el of els) {
+      const cs = getComputedStyle(el);
+      if (hasNegativeBlurShadowString(cs.boxShadow)) return true;
+      if (cs.boxShadow && cs.boxShadow !== "none") {
+        const c = getAncestorShadowClip(el, cs, null);
+        if (c && c.hasFiniteClip) return true;
+      }
+      for (const extra of ["::before", "::after"]) {
+        const pcs = getComputedStyle(el, extra);
+        if (pcs.content === "none" || pcs.content === "normal" || pcs.display === "none") continue;
+        if (pcs.boxShadow && pcs.boxShadow !== "none") {
+          if (hasNegativeBlurShadowString(pcs.boxShadow)) return true;
+          const c = getAncestorShadowClip(el, pcs, extra);
+          if (c && c.hasFiniteClip) return true;
+        }
+        if (pcs.display === "block" || pcs.display === "inline-block" || pcs.display === "flow-root" || pcs.display === "list-item") {
+          const parsed = parsePseudoContent(pcs);
+          if (!parsed.hasNonString && parsed.text) {
+            if (clipsAxis(pcs.overflowX, pcs) || clipsAxis(pcs.overflowY, pcs)) return true;
+            const c = getAncestorShadowClip(el, pcs, extra, 1, 1);
+            if (c && c.hasFiniteClip) return true;
+          }
+        }
+      }
+    }
+    try {
+      for (const sheet of Array.from(document.styleSheets)) {
+        let rules;
+        try { rules = sheet.cssRules; } catch { continue; }
+        for (const rule of Array.from(rules || [])) {
+          const text = rule.cssText || "";
+          if (/box-shadow\\s*:[^;]*-\\d/i.test(text)) return true;
+        }
+      }
+    } catch {
+      // Ignore stylesheet read errors.
+    }
+    return false;
+  }
+
+  function parseCssRotateDeg(raw) {
+    if (!raw || raw === "none") return NaN;
+    const toks = splitTopLevelTokens(raw.trim());
+    let angTok = null;
+    let axisSign = 1;
+    if (toks.length === 1) {
+      angTok = toks[0];
+    } else if (toks.length === 2 && toks[0].toLowerCase() === "z") {
+      angTok = toks[1];
+    } else if (toks.length === 4 && parseFloat(toks[0]) === 0 && parseFloat(toks[1]) === 0) {
+      const z = parseFloat(toks[2]);
+      if (Number.isFinite(z) && z !== 0) {
+        axisSign = z < 0 ? -1 : 1;
+        angTok = toks[3];
+      }
+    }
+    if (!angTok) return NaN;
+    const val = parseFloat(angTok);
+    if (!Number.isFinite(val)) return NaN;
+    const lower = angTok.toLowerCase();
+    const deg = lower.endsWith("rad") ? (val * 180) / Math.PI
+      : lower.endsWith("turn") ? val * 360
+      : lower.endsWith("grad") ? val * 0.9
+      : val;
+    return deg * axisSign;
+  }
+
+  function parseCssScale(raw) {
+    if (!raw || raw === "none") return null;
+    const toks = splitTopLevelTokens(raw.trim()).map((t) => {
+      if (t.endsWith("%")) return parseFloat(t) / 100;
+      return parseFloat(t);
+    }).filter(Number.isFinite);
+    if (toks.length < 1) return null;
+    return [toks[0], toks[1] ?? toks[0]];
+  }
+
+  function applyLinearCssTransform(m, cs) {
+    const rotDeg = parseCssRotateDeg(cs.rotate);
+    if (Number.isFinite(rotDeg) && rotDeg !== 0) m.rotateSelf(rotDeg);
+    const sc = parseCssScale(cs.scale);
+    if (sc && (sc[0] !== 1 || sc[1] !== 1)) m.scaleSelf(sc[0], sc[1]);
+    if (cs.transform && cs.transform !== "none") {
+      try {
+        const tm = new DOMMatrix(cs.transform);
+        m.multiplySelf(new DOMMatrix([tm.a, tm.b, tm.c, tm.d, 0, 0]));
+      } catch {
+        // Ignore unparseable transform strings.
+      }
+    }
+  }
+
+  function resolveTransformRefBox(node, ncs, pseudo) {
+    const [bw, bh] = pseudo ? pseudoBoxDims(ncs) : resolveBorderBoxDims(node, ncs);
+    const tb = (ncs.transformBox || "border-box").trim().toLowerCase();
+    if (tb === "content-box" || tb === "fill-box") {
+      const bL = parseFloat(ncs.borderLeftWidth) || 0;
+      const bR = parseFloat(ncs.borderRightWidth) || 0;
+      const bT = parseFloat(ncs.borderTopWidth) || 0;
+      const bB = parseFloat(ncs.borderBottomWidth) || 0;
+      const pL = parseFloat(ncs.paddingLeft) || 0;
+      const pR = parseFloat(ncs.paddingRight) || 0;
+      const pT = parseFloat(ncs.paddingTop) || 0;
+      const pB = parseFloat(ncs.paddingBottom) || 0;
+      return {
+        w: Math.max(0, bw - bL - bR - pL - pR),
+        h: Math.max(0, bh - bT - bB - pT - pB),
+        offX: bL + pL,
+        offY: bT + pT,
+        bw,
+        bh,
+        isContent: true,
+      };
+    }
+    return { w: bw, h: bh, offX: 0, offY: 0, bw, bh, isContent: false };
+  }
+
+  function resolveOriginToken(tok, basis) {
+    const low = (tok || "").trim().toLowerCase();
+    if (low === "left" || low === "top") return 0;
+    if (low === "center") return basis * 0.5;
+    if (low === "right" || low === "bottom") return basis;
+    return resolveClipLen(tok, basis);
+  }
+
+  function getOwnCssTransform(node, ncs, pseudo = null) {
+    if (!ncs || ncs.display === "contents" || (!pseudo && ncs.display === "inline" && !isReplacedInline(node))) {
+      return { mat: [1, 0, 0, 1], e: 0, f: 0, ox: 0, oy: 0, hasTransform: false };
+    }
+    const refBox = resolveTransformRefBox(node, ncs, pseudo);
+    const m = new DOMMatrix();
+    let hasTransform = false;
+    if (ncs.translate && ncs.translate !== "none") {
+      const toks = splitTopLevelTokens(ncs.translate.trim());
+      const tx = resolveClipLen(toks[0] || "0px", refBox.w);
+      const ty = toks[1] ? resolveClipLen(toks[1], refBox.h) : 0;
+      if ((Number.isFinite(tx) && tx !== 0) || (Number.isFinite(ty) && ty !== 0)) {
+        m.translateSelf(tx || 0, ty || 0);
+        hasTransform = true;
+      }
+    }
+    const rotDeg = parseCssRotateDeg(ncs.rotate);
+    if (Number.isFinite(rotDeg) && rotDeg !== 0) {
+      m.rotateSelf(rotDeg);
+      hasTransform = true;
+    }
+    const sc = parseCssScale(ncs.scale);
+    if (sc && (sc[0] !== 1 || sc[1] !== 1)) {
+      m.scaleSelf(sc[0], sc[1]);
+      hasTransform = true;
+    }
+    const csm = !IS_WEBKIT_ENGINE && refBox.isContent && !pseudo && typeof node.computedStyleMap === "function"
+      ? (() => { try { return node.computedStyleMap(); } catch { return null; } })()
+      : null;
+    if (ncs.transform && ncs.transform !== "none") {
+      let appliedFromCsm = false;
+      if (csm) {
+        try {
+          const tv = csm.get("transform");
+          if (tv && typeof tv[Symbol.iterator] === "function") {
+            const tm = new DOMMatrix();
+            let ok = true;
+            for (const comp of tv) {
+              if (typeof CSSTranslate !== "undefined" && comp instanceof CSSTranslate) {
+                const tx = resolveClipLen(comp.x ? comp.x.toString() : "0px", refBox.w);
+                const ty = resolveClipLen(comp.y ? comp.y.toString() : "0px", refBox.h);
+                if (!Number.isFinite(tx) || !Number.isFinite(ty)) { ok = false; break; }
+                tm.translateSelf(tx, ty);
+              } else if (comp && typeof comp.toMatrix === "function") {
+                const cm = comp.toMatrix();
+                tm.multiplySelf(new DOMMatrix([cm.a, cm.b, cm.c, cm.d, cm.e, cm.f]));
+              } else {
+                ok = false;
+                break;
+              }
+            }
+            if (ok) {
+              m.multiplySelf(new DOMMatrix([tm.a, tm.b, tm.c, tm.d, tm.e, tm.f]));
+              hasTransform = true;
+              appliedFromCsm = true;
+            }
+          }
+        } catch {
+          // Fall back to getComputedStyle().transform below.
+        }
+      }
+      if (!appliedFromCsm) {
+        try {
+          const tm = new DOMMatrix(ncs.transform);
+          m.multiplySelf(new DOMMatrix([tm.a, tm.b, tm.c, tm.d, tm.e, tm.f]));
+          hasTransform = true;
+        } catch {
+          // Ignore unparseable transform strings.
+        }
+      }
+    }
+    const origParts = (ncs.transformOrigin || "0px 0px").trim().split(/\\s+/);
+    const rawOx = parseFloat(origParts[0]) || 0;
+    const rawOy = parseFloat(origParts[1]) || 0;
+    let ox = rawOx;
+    let oy = rawOy;
+    if (refBox.isContent) {
+      let resolvedOrigin = false;
+      if (csm) {
+        try {
+          const csmOrig = csm.get("transform-origin")?.toString();
+          if (csmOrig) {
+            const cToks = splitTopLevelTokens(csmOrig.trim());
+            const rx = resolveOriginToken(cToks[0], refBox.w);
+            const ry = resolveOriginToken(cToks[1] ?? cToks[0], refBox.h);
+            if (Number.isFinite(rx) && Number.isFinite(ry)) {
+              ox = rx + refBox.offX;
+              oy = ry + refBox.offY;
+              resolvedOrigin = true;
+            }
+          }
+        } catch {
+          // Fall back below.
+        }
+      }
+      if (!resolvedOrigin) {
+        if (IS_WEBKIT_ENGINE) {
+          ox = rawOx + refBox.offX;
+          oy = rawOy + refBox.offY;
+        } else {
+          ox = Math.abs(rawOx - refBox.bw * 0.5) < 1e-3 ? refBox.offX + refBox.w * 0.5
+            : Math.abs(rawOx - refBox.bw) < 1e-3 ? refBox.offX + refBox.w
+            : rawOx + refBox.offX;
+          oy = Math.abs(rawOy - refBox.bh * 0.5) < 1e-3 ? refBox.offY + refBox.h * 0.5
+            : Math.abs(rawOy - refBox.bh) < 1e-3 ? refBox.offY + refBox.h
+            : rawOy + refBox.offY;
+        }
+      }
+    }
+    const snap = (v) => (Math.abs(v) < 1e-12 ? 0 : v);
+    return {
+      mat: [snap(m.a), snap(m.b), snap(m.c), snap(m.d)],
+      e: snap(m.e),
+      f: snap(m.f),
+      ox,
+      oy,
+      hasTransform,
+    };
+  }
+
+  function getElementLinearMatrix(el, cs, pseudo) {
+    const chain = [];
+    let cur = pseudo ? el : composedParentOf(el);
+    while (cur && cur instanceof Element) {
+      const acs = getComputedStyle(cur);
+      if (acs.display !== "contents" && (acs.display !== "inline" || isReplacedInline(cur))) {
+        chain.push(acs);
+      }
+      cur = composedParentOf(cur);
+    }
+    const m = new DOMMatrix();
+    for (let i = chain.length - 1; i >= 0; i--) {
+      applyLinearCssTransform(m, chain[i]);
+    }
+    if (cs && cs.display !== "contents" && (pseudo || cs.display !== "inline" || isReplacedInline(el))) {
+      applyLinearCssTransform(m, cs);
+    }
+    return [m.a, m.b, m.c, m.d];
+  }
+
+  function transformLocalRectBbox(mat, x0, x1, y0, y1, tx, ty) {
+    const [a, b, c, d] = mat;
+    const xs = [
+      a * x0 + c * y0 + tx,
+      a * x1 + c * y0 + tx,
+      a * x1 + c * y1 + tx,
+      a * x0 + c * y1 + tx,
+    ];
+    const ys = [
+      b * x0 + d * y0 + ty,
+      b * x1 + d * y0 + ty,
+      b * x1 + d * y1 + ty,
+      b * x0 + d * y1 + ty,
+    ];
+    return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  }
+
+  function buildBorderlineSpec(id, el, pseudo, cs, camBox = null, textProbe = null) {
+    const [borderW, borderH] = pseudo ? pseudoBoxDims(cs) : resolveBorderBoxDims(el, cs);
+    if (!textProbe ? !(borderW > 0 && borderH > 0) : !(borderW > 0 || borderH > 0)) return null;
+    let effOpacity = parseFloat(cs.opacity);
+    if (!Number.isFinite(effOpacity)) effOpacity = 1;
+    let anc = composedParentOf(el);
+    while (anc && anc instanceof Element) {
+      const acs = getComputedStyle(anc);
+      if (acs.display !== "contents") {
+        const ao = parseFloat(acs.opacity);
+        if (Number.isFinite(ao)) effOpacity *= ao;
+      }
+      anc = composedParentOf(anc);
+    }
+    const animOpacity = hasRunningOpacityAnimation(el, pseudo);
+    const opacity = animOpacity ? 0.95 : Math.max(0.01, Math.min(1, effOpacity));
+    const snapMat = (vals) => vals.map((v) => (Math.abs(v) < 1e-12 ? 0 : v));
+    const mat = snapMat(getElementLinearMatrix(el, cs, pseudo));
+    const probeW = textProbe && borderW <= 0 ? 1 : borderW;
+    const probeH = textProbe && borderH <= 0 ? 1 : borderH;
+    const [bMinX, bMaxX, bMinY, bMaxY] = transformLocalRectBbox(mat, 0, probeW, 0, probeH, 0, 0);
+    const bboxW = bMaxX - bMinX;
+    const bboxH = bMaxY - bMinY;
+    let camX = bboxW * 0.5 - 80;
+    let camY = bboxH * 0.5 - 80;
+    if (camBox && Number.isFinite(camBox[0]) && Number.isFinite(camBox[1]) &&
+        Number.isFinite(camBox[2]) && Number.isFinite(camBox[3])) {
+      const [cx0, cx1, cy0, cy1] = camBox;
+      if (cx1 - cx0 <= 156) {
+        camX = (cx0 + cx1) * 0.5 - 80;
+      } else if (cx1 - bboxW > -cx0) {
+        camX = cx1 + 4 - 160;
+      } else {
+        camX = cx0 - 4;
+      }
+      if (cy1 - cy0 <= 156) {
+        camY = (cy0 + cy1) * 0.5 - 80;
+      } else if (cy1 - bboxH > -cy0) {
+        camY = cy1 + 4 - 160;
+      } else {
+        camY = cy0 - 4;
+      }
+    }
+    const clip = getAncestorShadowClip(el, cs, pseudo, textProbe && borderW <= 0 ? 1 : 0, textProbe && borderH <= 0 ? 1 : 0);
+    if (clip && clip.emptyClip) return null;
+    const dpr = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    const vpLeft = clip ? clip.vpLeft : el.getBoundingClientRect().left;
+    const vpTop = clip ? clip.vpTop : el.getBoundingClientRect().top;
+    // Keep live-to-probe viewport shift an exact integer multiple of device pixels so sub-pixel raster phase matches.
+    camX = Math.round((vpLeft + camX) * dpr) / dpr - vpLeft;
+    camY = Math.round((vpTop + camY) * dpr) / dpr - vpTop;
+    const elRelTx = clip ? clip.w * 0.5 - (bMinX + bMaxX) * 0.5 : -bMinX;
+    const elRelTy = clip ? clip.h * 0.5 - (bMinY + bMaxY) * 0.5 : -bMinY;
+    const probeBounds = [[-16, -16], [176, -16], [176, 176], [-16, 176]];
+    const clips = [];
+    const boxClips = [];
+    const clipByEl = new Map();
+    const ownByEl = new Map();
+    if (clip && clip.clippers.length) {
+      for (const cl of clip.clippers) clipByEl.set(cl.el, cl);
+    }
+    const ancChain = [];
+    let hasTransformedAnc = false;
+    let curAnc = pseudo ? el : composedParentOf(el);
+    while (curAnc && curAnc instanceof Element) {
+      const acs = getComputedStyle(curAnc);
+      const cl = clipByEl.get(curAnc);
+      const own = getOwnCssTransform(curAnc, acs, null);
+      if (own.hasTransform) hasTransformedAnc = true;
+      if (cl || own.hasTransform) {
+        ownByEl.set(curAnc, own);
+        ancChain.push({ el: curAnc, acs, cl, own });
+      }
+      curAnc = composedParentOf(curAnc);
+    }
+    const collapsePlainClips = Boolean(clip && clip.clippers.length > 32 && !hasTransformedAnc);
+    if (collapsePlainClips) {
+      let polyAcc = probeBounds;
+      let hasPoly = false;
+      for (const cl of clip.clippers) {
+        const own = ownByEl.get(cl.el);
+        if (cl.ortho && !cl.rounded && !(own && own.hasTransform)) {
+          const shifted = cl.quad.map(([x, y]) => [x - camX, y - camY]);
+          polyAcc = clipPolyByConvexQuad(polyAcc, shifted);
+          hasPoly = true;
+          if (polyArea(polyAcc) <= 1e-4) return null;
+        }
+      }
+      if (hasPoly) {
+        clips.push({
+          kind: "poly",
+          points: polyAcc.map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]),
+        });
+      }
+    }
+    // Emit clipping and transformed ancestors as real overflow/transform boxes in exact DOM order so browser clipping matches live rendering.
+    for (const entry of ancChain) {
+      const { el: ancEl, acs, cl, own } = entry;
+      if (cl && (!collapsePlainClips || !cl.ortho || cl.rounded || own.hasTransform)) {
+        boxClips.push({
+          kind: "box",
+          width: cl.ancW,
+          height: cl.ancH,
+          bT: cl.bT,
+          bR: cl.bR,
+          bB: cl.bB,
+          bL: cl.bL,
+          pT: cl.pT,
+          pR: cl.pR,
+          pB: cl.pB,
+          pL: cl.pL,
+          overflowX: cl.overflowX,
+          overflowY: cl.overflowY,
+          overflowClipMargin: cl.overflowClipMargin,
+          composited: cl.composited,
+          radii: cl.radii,
+          mat: snapMat(cl.mat),
+          tx: cl.tx - camX,
+          ty: cl.ty - camY,
+          own: { mat: own.mat, e: own.e, f: own.f, ox: own.ox, oy: own.oy },
+        });
+      } else if (own.hasTransform) {
+        const [ancW, ancH] = resolveBorderBoxDims(ancEl, acs);
+        const aMat = snapMat(getElementLinearMatrix(ancEl, acs, null));
+        const ar = ancEl.getBoundingClientRect();
+        const [abMinX, abMaxX, abMinY, abMaxY] = transformLocalRectBbox(aMat, 0, ancW, 0, ancH, 0, 0);
+        const ancRelTx = (ar.left + ar.right) * 0.5 - vpLeft - (abMinX + abMaxX) * 0.5;
+        const ancRelTy = (ar.top + ar.bottom) * 0.5 - vpTop - (abMinY + abMaxY) * 0.5;
+        boxClips.push({
+          kind: "box",
+          width: ancW,
+          height: ancH,
+          bT: parseFloat(acs.borderTopWidth) || 0,
+          bR: parseFloat(acs.borderRightWidth) || 0,
+          bB: parseFloat(acs.borderBottomWidth) || 0,
+          bL: parseFloat(acs.borderLeftWidth) || 0,
+          pT: parseFloat(acs.paddingTop) || 0,
+          pR: parseFloat(acs.paddingRight) || 0,
+          pB: parseFloat(acs.paddingBottom) || 0,
+          pL: parseFloat(acs.paddingLeft) || 0,
+          overflowX: "visible",
+          overflowY: "visible",
+          overflowClipMargin: "",
+          composited: acs.position === "fixed" || /opacity|transform/i.test(acs.willChange || "") || hasRunningCompositedAnimation(ancEl, null),
+          radii: ["0px", "0px", "0px", "0px"],
+          mat: aMat,
+          tx: ancRelTx - camX,
+          ty: ancRelTy - camY,
+          own: { mat: own.mat, e: own.e, f: own.f, ox: own.ox, oy: own.oy },
+        });
+      }
+    }
+    // Nest box clippers outermost-to-innermost so relative transforms reconstruct the exact live DOM tree.
+    for (let i = boxClips.length - 1; i >= 0; i--) {
+      clips.push(boxClips[i]);
+    }
+    const elOwn = getOwnCssTransform(el, cs, pseudo);
+    return {
+      id,
+      dpr,
+      width: borderW,
+      height: borderH,
+      elLeft: elRelTx - camX,
+      elTop: elRelTy - camY,
+      boxShadow: cs.boxShadow || "none",
+      borderTopLeftRadius: cs.borderTopLeftRadius || "0px",
+      borderTopRightRadius: cs.borderTopRightRadius || "0px",
+      borderBottomRightRadius: cs.borderBottomRightRadius || "0px",
+      borderBottomLeftRadius: cs.borderBottomLeftRadius || "0px",
+      borderTopWidth: cs.borderTopWidth || "0px",
+      borderRightWidth: cs.borderRightWidth || "0px",
+      borderBottomWidth: cs.borderBottomWidth || "0px",
+      borderLeftWidth: cs.borderLeftWidth || "0px",
+      opacity: Math.round(opacity * 1000) / 1000,
+      composited: animOpacity || hasRunningCompositedAnimation(el, pseudo) || /opacity|transform/i.test(cs.willChange || ""),
+      matrix: mat,
+      own: { mat: elOwn.mat, e: elOwn.e, f: elOwn.f, ox: elOwn.ox, oy: elOwn.oy },
+      clips,
+      ...(textProbe ? { textProbe } : {}),
+    };
+  }
+
+  function registerBorderlineShadow(el, pseudo, cs, camBox = null) {
+    if (!collectBorderlineShadows || !el || borderlineShadowCount >= 256) return;
+    const key = (pseudo || "") + "|" + (cs.boxShadow || "");
+    for (const item of borderlineCandidates.values()) {
+      if (item.el === el && item.key === key) return;
+    }
+    borderlineShadowCount++;
+    borderlineCandidates.set(borderlineNextId++, { el, pseudo: pseudo || null, key, camBox, textProbe: null });
+  }
+
+  function registerBorderlineText(el, pseudo, key, camBox, textProbe) {
+    if (!collectBorderlineShadows || !el || borderlineTextCount >= 512) return;
+    for (const item of borderlineCandidates.values()) {
+      if (item.el === el && item.key === key) return;
+    }
+    borderlineTextCount++;
+    borderlineCandidates.set(borderlineNextId++, { el, pseudo: pseudo || null, key, camBox, textProbe });
+  }
+
+  function hasVisibleShadow(val, fallbackColor, isTextShadow = false, cs = null, borderW = NaN, borderH = NaN, hostEl = null, pseudo = null) {
+    if (!val || val === "none") return false;
+    let padW = NaN;
+    let padH = NaN;
+    if (!isTextShadow && cs && Number.isFinite(borderW) && Number.isFinite(borderH)) {
+      padW = Math.max(0, borderW - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0));
+      padH = Math.max(0, borderH - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0));
+    }
+    const ancClip = !isTextShadow && hostEl && cs ? getAncestorShadowClip(hostEl, cs, pseudo) : null;
+    if (ancClip && ancClip.emptyClip) return false;
+    const zeroRadius = !isTextShadow && cs ? hasZeroBorderRadius(cs) : true;
+    const hasFiniteClip = Boolean(ancClip && ancClip.hasFiniteClip);
+    const mat = !isTextShadow && hostEl && cs ? getElementLinearMatrix(hostEl, cs, pseudo) : [1, 0, 0, 1];
+    const isOrthogonalMat = isOrthogonalLinearMat(mat);
+    const [bMinX, , bMinY] = Number.isFinite(borderW) && Number.isFinite(borderH)
+      ? transformLocalRectBbox(mat, 0, borderW, 0, borderH, 0, 0)
+      : [0, 0, 0, 0];
+    const tx = -bMinX;
+    const ty = -bMinY;
+    const boxQuad = Number.isFinite(borderW) && Number.isFinite(borderH)
+      ? transformLocalRectQuad(mat, 0, borderW, 0, borderH, tx, ty)
+      : null;
+    const clipByAncestors = (poly) => {
+      if (!ancClip || !ancClip.clippers.length) return poly;
+      let cur = poly;
+      for (const cl of ancClip.clippers) {
+        cur = clipPolyByConvexQuad(cur, cl.quad);
+        if (!cur.length) return cur;
+      }
+      return cur;
+    };
+    let hasBorderline = false;
+    let camMinX = Infinity;
+    let camMaxX = -Infinity;
+    let camMinY = Infinity;
+    let camMaxY = -Infinity;
+    const addCamPoly = (poly) => {
+      if (!poly || !poly.length) return;
+      const [x0, x1, y0, y1] = polyBbox(poly);
+      if (x0 < camMinX) camMinX = x0;
+      if (x1 > camMaxX) camMaxX = x1;
+      if (y0 < camMinY) camMinY = y0;
+      if (y1 > camMaxY) camMaxY = y1;
+    };
+    for (const layer of splitTopLevelCommas(val)) {
+      const toks = splitTopLevelTokens(layer);
+      const nums = [];
+      let colorTok = null;
+      let isInset = false;
+      for (const tok of toks) {
+        if (tok === "inset") { isInset = true; continue; }
+        if (/^-?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px)?$/i.test(tok)) {
+          nums.push(parseFloat(tok));
+        } else {
+          colorTok = tok;
+        }
+      }
+      if (!hasVisibleColor(colorTok ?? fallbackColor)) continue;
+      if (isTextShadow) return true;
+      const [ox = 0, oy = 0, blur = 0, spread = 0] = nums;
+      if (isInset) {
+        if (Number.isFinite(padW) && Number.isFinite(padH) && (padW <= 0 || padH <= 0)) continue;
+        if (ancClip && ancClip.emptyInner) continue;
+        if (blur === 0 && spread <= 0 && Math.abs(ox) <= -spread && Math.abs(oy) <= -spread) continue;
+        if (blur > 0 && spread < 0 && Math.abs(ox) + 2.5 * blur <= -spread && Math.abs(oy) + 2.5 * blur <= -spread) continue;
+        if (hasFiniteClip && Number.isFinite(borderW) && Number.isFinite(borderH)) {
+          const bL = parseFloat(cs.borderLeftWidth) || 0;
+          const bR = parseFloat(cs.borderRightWidth) || 0;
+          const bT = parseFloat(cs.borderTopWidth) || 0;
+          const bB = parseFloat(cs.borderBottomWidth) || 0;
+          const innerQuad = transformLocalRectQuad(mat, bL, borderW - bR, bT, borderH - bB, tx, ty);
+          const clippedInner = clipByAncestors(innerQuad);
+          if (polyArea(clippedInner) <= 1e-4) continue;
+          const fullyInsideClips = !ancClip.hasRoundedClip &&
+            ancClip.clippers.every((cl) => maxDistOutsideConvexQuad(innerQuad, cl.quad) <= 1e-4);
+          if (!fullyInsideClips) {
+            hasBorderline = true;
+            addCamPoly(clippedInner);
+            continue;
+          }
+        }
+        if (blur === 0 || spread >= 0 || Math.abs(ox) > -spread || Math.abs(oy) > -spread) return true;
+        hasBorderline = true;
+        if (boxQuad) addCamPoly(boxQuad);
+        continue;
+      }
+      if (Number.isFinite(borderW) && Number.isFinite(borderH) &&
+          (borderW + 2 * spread <= 0 || borderH + 2 * spread <= 0)) {
+        continue;
+      }
+      if (Number.isFinite(borderW) && Number.isFinite(borderH) && hasFiniteClip && boxQuad) {
+        const aaPad = (!isOrthogonalMat || ancClip.hasObliqueClip) ? 1.5 : 0;
+        const halo = 2.5 * blur + aaPad;
+        const s5Quad = transformLocalRectQuad(
+          mat, ox - spread - halo, borderW + ox + spread + halo, oy - spread - halo, borderH + oy + spread + halo, tx, ty,
+        );
+        const c5 = clipByAncestors(s5Quad);
+        if (polyArea(c5) <= 1e-4) continue;
+        if (zeroRadius && isOrthogonalMat && !ancClip.hasObliqueClip && maxDistOutsideConvexQuad(c5, boxQuad) <= 1e-4) continue;
+        if (!ancClip.hasRoundedClip && isOrthogonalMat && !ancClip.hasObliqueClip) {
+          const s0Quad = transformLocalRectQuad(
+            mat, ox - spread, borderW + ox + spread, oy - spread, borderH + oy + spread, tx, ty,
+          );
+          const c0 = clipByAncestors(s0Quad);
+          if (polyArea(c0) <= 1e-4) {
+            if (blur === 0) continue;
+          } else {
+            const outDist0 = maxDistOutsideConvexQuad(c0, boxQuad);
+            if (outDist0 <= 1e-4) {
+              if (blur === 0 && zeroRadius) continue;
+            } else if (outDist0 >= 1.0) {
+              const [c0x0, c0x1, c0y0, c0y1] = polyBbox(c0);
+              if (c0x1 - c0x0 >= Math.max(1.0, blur) && c0y1 - c0y0 >= Math.max(1.0, blur)) return true;
+            }
+          }
+        }
+        hasBorderline = true;
+        addCamPoly(c5);
+        continue;
+      }
+      if (blur === 0) {
+        if (spread <= 0 && Math.abs(ox) <= -spread && Math.abs(oy) <= -spread) continue;
+        return true;
+      }
+      if (spread >= 0 || Math.abs(ox) > -spread || Math.abs(oy) > -spread) return true;
+      // Strictly beyond 5 sigma (2.5*blur) is 0px on all rasterizers and DPRs.
+      if (Math.abs(ox) + 2.5 * blur <= -spread && Math.abs(oy) + 2.5 * blur <= -spread) continue;
+      // Narrow engine/DPR-dependent blur tail band: verify in an isolated 160x160 probe page in oracle.ts.
+      hasBorderline = true;
+      if (Number.isFinite(borderW) && Number.isFinite(borderH)) {
+        const halo = 2.5 * blur;
+        addCamPoly(transformLocalRectQuad(
+          mat, ox - spread - halo, borderW + ox + spread + halo, oy - spread - halo, borderH + oy + spread + halo, tx, ty,
+        ));
+      }
+    }
+    if (!hasBorderline) return false;
+    if (hostEl && cs) {
+      const cacheKey = (pseudo || "") + "|" + (cs.boxShadow || "");
+      const cached = borderlinePaintCache.get(hostEl)?.get(cacheKey);
+      if (typeof cached === "boolean") return cached;
+      const camBox = Number.isFinite(camMinX) ? [camMinX, camMaxX, camMinY, camMaxY] : null;
+      registerBorderlineShadow(hostEl, pseudo, cs, camBox);
+    }
+    return false;
+  }
+
+  function hasVisibleOwnTextDec(cs) {
+    return cs.display !== "contents" &&
+      Boolean(cs.textDecorationLine) &&
+      cs.textDecorationLine !== "none" &&
+      cs.textDecorationThickness !== "0px" &&
+      hasVisibleColor(cs.textDecorationColor);
+  }
+
+  function hasPropagatedTextDecoration(el, cs, isPseudo = false) {
+    if (hasVisibleOwnTextDec(cs)) return true;
+    if (!el || !(el instanceof Element)) return false;
+    // CSS Text Decoration §3: decorations do not propagate into out-of-flow, floated, or atomic inline boxes.
+    if (cs.display !== "contents" && (
+        cs.position === "absolute" || cs.position === "fixed" ||
+        (cs.float && cs.float !== "none") ||
+        cs.display.startsWith("inline-"))) {
+      return false;
+    }
+    let cur = isPseudo ? el : composedParentOf(el);
+    while (cur && cur instanceof Element) {
+      const pcs = getComputedStyle(cur);
+      if (hasVisibleOwnTextDec(pcs)) return true;
+      if (pcs.display !== "contents" && (
+          pcs.position === "absolute" || pcs.position === "fixed" ||
+          (pcs.float && pcs.float !== "none") ||
+          pcs.display.startsWith("inline-"))) {
+        break;
+      }
+      cur = composedParentOf(cur);
+    }
+    return false;
+  }
+
+  function hasBaseTextPaint(el, cs, isPseudo = false) {
+    if ((parseFloat(cs.fontSize) || 0) === 0) return false;
+    const fill = cs.webkitTextFillColor || cs.color;
+    if (hasVisibleColor(fill)) return true;
+    if ((parseFloat(cs.webkitTextStrokeWidth) || 0) > 0 && hasVisibleColor(cs.webkitTextStrokeColor)) return true;
+    if (hasPropagatedTextDecoration(el, cs, isPseudo)) return true;
+    return false;
+  }
+
+  function hasVisibleTextPaint(el, cs, isPseudo = false) {
+    if ((parseFloat(cs.fontSize) || 0) === 0) return false;
+    if (hasBaseTextPaint(el, cs, isPseudo)) return true;
+    if (hasVisibleShadow(cs.textShadow, cs.color, true)) return true;
+    return false;
+  }
+
+  function getRelativeOffset(cs, cbCs = null) {
+    if (!cs || cs.position !== "relative") return [0, 0];
+    const l = parseFloat(cs.left);
+    const r = parseFloat(cs.right);
+    const t = parseFloat(cs.top);
+    const b = parseFloat(cs.bottom);
+    const ref = cbCs || cs;
+    const dir = ref.direction;
+    const wm = ref.writingMode || "";
+    const isVert = wm.startsWith("vertical-") || wm.startsWith("sideways-");
+    const horizRightWins = wm === "vertical-rl" || wm === "sideways-rl" || (!isVert && dir === "rtl");
+    const vertBottomWins = !IS_WEBKIT_ENGINE && isVert && dir === "rtl";
+    return [
+      horizRightWins
+        ? (Number.isFinite(r) ? -r : (Number.isFinite(l) ? l : 0))
+        : (Number.isFinite(l) ? l : (Number.isFinite(r) ? -r : 0)),
+      vertBottomWins
+        ? (Number.isFinite(b) ? -b : (Number.isFinite(t) ? t : 0))
+        : (Number.isFinite(t) ? t : (Number.isFinite(b) ? -b : 0)),
+    ];
+  }
+
+  function getTextShadowLayers(val, fallbackColor) {
+    const out = [];
+    if (!val || val === "none") return out;
+    for (const layer of splitTopLevelCommas(val)) {
+      const toks = splitTopLevelTokens(layer);
+      const nums = [];
+      let colorTok = null;
+      for (const tok of toks) {
+        if (/^-?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px)?$/i.test(tok)) {
+          nums.push(parseFloat(tok));
+        } else {
+          colorTok = tok;
+        }
+      }
+      if (!hasVisibleColor(colorTok ?? fallbackColor)) continue;
+      const [ox = 0, oy = 0, blur = 0] = nums;
+      out.push({ ox, oy, blur: 2.5 * Math.max(0, blur) });
+    }
+    return out;
+  }
+
+  function getFilterOps(cs) {
+    const f = cs?.filter;
+    if (!f || f === "none") return { unbounded: false, ops: [] };
+    if (/url\\(/i.test(f)) return { unbounded: true, ops: [] };
+    const ops = [];
+    for (const fn of splitTopLevelTokens(f.trim())) {
+      const lower = fn.toLowerCase();
+      if (lower.startsWith("blur(") && fn.endsWith(")")) {
+        const r = parseFloat(fn.slice(5, -1));
+        if (Number.isFinite(r) && r > 0) {
+          const pad = 3 * r;
+          ops.push({ kind: "blur", padX: pad, padY: pad });
+        }
+      } else if (lower.startsWith("drop-shadow(") && fn.endsWith(")")) {
+        const inner = fn.slice(12, -1).trim();
+        const toks = splitTopLevelTokens(inner);
+        const nums = [];
+        let colorTok = null;
+        for (const tok of toks) {
+          if (/^-?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px)?$/i.test(tok)) {
+            nums.push(parseFloat(tok));
+          } else {
+            colorTok = tok;
+          }
+        }
+        if (hasVisibleColor(colorTok ?? cs.color)) {
+          const [ox = 0, oy = 0, blur = 0] = nums;
+          const b = 3 * Math.max(0, blur);
+          ops.push({ kind: "drop", ox, oy, padX: b, padY: b });
+        }
+      }
+    }
+    return { unbounded: false, ops };
+  }
+
+  function filterRegionIntersects(ops, initX0, initX1, initY0, initY1, clipBbox, leafTest) {
+    const n = ops.length;
+    if (n === 0) return leafTest(initX0, initX1, initY0, initY1);
+    const remMinX = new Float64Array(n + 1);
+    const remMaxX = new Float64Array(n + 1);
+    const remMinY = new Float64Array(n + 1);
+    const remMaxY = new Float64Array(n + 1);
+    for (let i = n - 1; i >= 0; i--) {
+      const op = ops[i];
+      if (op.kind === "blur") {
+        remMinX[i] = remMinX[i + 1] - op.padX;
+        remMaxX[i] = remMaxX[i + 1] + op.padX;
+        remMinY[i] = remMinY[i + 1] - op.padY;
+        remMaxY[i] = remMaxY[i + 1] + op.padY;
+      } else {
+        remMinX[i] = remMinX[i + 1] + Math.min(0, op.ox - op.padX);
+        remMaxX[i] = remMaxX[i + 1] + Math.max(0, op.ox + op.padX);
+        remMinY[i] = remMinY[i + 1] + Math.min(0, op.oy - op.padY);
+        remMaxY[i] = remMaxY[i + 1] + Math.max(0, op.oy + op.padY);
+      }
+    }
+    const visited = Array.from({ length: n + 1 }, () => new Set());
+    let visits = 0;
+    const visitCap = 8192;
+    const stack = [[0, initX0, initX1, initY0, initY1]];
+    while (stack.length > 0) {
+      const [i, x0, x1, y0, y1] = stack.pop();
+      if (clipBbox) {
+        if (x1 + remMaxX[i] < clipBbox[0] || x0 + remMinX[i] > clipBbox[1] ||
+            y1 + remMaxY[i] < clipBbox[2] || y0 + remMinY[i] > clipBbox[3]) {
+          continue;
+        }
+      }
+      const key = Math.round(x0 * 64) + "," + Math.round(x1 * 64) + "," + Math.round(y0 * 64) + "," + Math.round(y1 * 64);
+      if (visited[i].has(key)) continue;
+      visited[i].add(key);
+      if (++visits > visitCap) return true;
+      if (i === n) {
+        if (leafTest(x0, x1, y0, y1)) return true;
+        continue;
+      }
+      const op = ops[i];
+      if (op.kind === "blur") {
+        stack.push([i + 1, x0 - op.padX, x1 + op.padX, y0 - op.padY, y1 + op.padY]);
+      } else {
+        stack.push([i + 1, x0 + op.ox - op.padX, x1 + op.ox + op.padX, y0 + op.oy - op.padY, y1 + op.oy + op.padY]);
+        stack.push([i + 1, x0, x1, y0, y1]);
+      }
+    }
+    return false;
+  }
+
+  function clipPolyByRoundedClipper(poly, cl) {
+    if (!poly.length || !cl.rounded || !cl.clipX || !cl.clipY) return poly;
+    const [a, b, c, d] = cl.mat;
+    const det = a * d - b * c;
+    if (Math.abs(det) <= 1e-6) return [];
+    const parseCorner = (raw) => {
+      const toks = splitTopLevelTokens((raw || "0px").trim());
+      const rx = resolveClipLen(toks[0] || "0px", cl.ancW);
+      const ry = resolveClipLen(toks[1] || toks[0] || "0px", cl.ancH);
+      return [Number.isFinite(rx) && rx > 0 ? rx : 0, Number.isFinite(ry) && ry > 0 ? ry : 0];
+    };
+    const [tlX, tlY] = parseCorner(cl.radii[0]);
+    const [trX, trY] = parseCorner(cl.radii[1]);
+    const [brX, brY] = parseCorner(cl.radii[2]);
+    const [blX, blY] = parseCorner(cl.radii[3]);
+    let f = 1;
+    if (tlX + trX > 0) f = Math.min(f, cl.ancW / (tlX + trX));
+    if (blX + brX > 0) f = Math.min(f, cl.ancW / (blX + brX));
+    if (tlY + blY > 0) f = Math.min(f, cl.ancH / (tlY + blY));
+    if (trY + brY > 0) f = Math.min(f, cl.ancH / (trY + brY));
+    const padW = cl.padR - cl.padL;
+    const padH = cl.padB - cl.padT;
+    if (!(padW > 0 && padH > 0)) return [];
+    const insetL = cl.padL;
+    const insetR = cl.ancW - cl.padR;
+    const insetT = cl.padT;
+    const insetB = cl.ancH - cl.padB;
+    const innerR = (r, inset) => (r > 0 ? Math.max(0, r * f - inset) : 0);
+    let iTlX = innerR(tlX, insetL);
+    let iTlY = innerR(tlY, insetT);
+    if (!(iTlX > 0 && iTlY > 0)) { iTlX = 0; iTlY = 0; }
+    let iTrX = innerR(trX, insetR);
+    let iTrY = innerR(trY, insetT);
+    if (!(iTrX > 0 && iTrY > 0)) { iTrX = 0; iTrY = 0; }
+    let iBrX = innerR(brX, insetR);
+    let iBrY = innerR(brY, insetB);
+    if (!(iBrX > 0 && iBrY > 0)) { iBrX = 0; iBrY = 0; }
+    let iBlX = innerR(blX, insetL);
+    let iBlY = innerR(blY, insetB);
+    if (!(iBlX > 0 && iBlY > 0)) { iBlX = 0; iBlY = 0; }
+    let fi = 1;
+    if (iTlX + iTrX > 0) fi = Math.min(fi, padW / (iTlX + iTrX));
+    if (iBlX + iBrX > 0) fi = Math.min(fi, padW / (iBlX + iBrX));
+    if (iTlY + iBlY > 0) fi = Math.min(fi, padH / (iTlY + iBlY));
+    if (iTrY + iBrY > 0) fi = Math.min(fi, padH / (iTrY + iBrY));
+    if (fi < 1) {
+      iTlX *= fi; iTlY *= fi; iTrX *= fi; iTrY *= fi;
+      iBrX *= fi; iBrY *= fi; iBlX *= fi; iBlY *= fi;
+    }
+    const corners = [
+      { rx: iTlX, ry: iTlY, cx: cl.padL, cy: cl.padT, sx: -1, sy: -1 },
+      { rx: iTrX, ry: iTrY, cx: cl.padR, cy: cl.padT, sx: 1, sy: -1 },
+      { rx: iBrX, ry: iBrY, cx: cl.padR, cy: cl.padB, sx: 1, sy: 1 },
+      { rx: iBlX, ry: iBlY, cx: cl.padL, cy: cl.padB, sx: -1, sy: 1 },
+    ];
+    if (!corners.some((cn) => cn.rx > 0 && cn.ry > 0)) return poly;
+    let local = poly.map(([x, y]) => {
+      const dx = x - cl.tx;
+      const dy = y - cl.ty;
+      return [(d * dx - c * dy) / det, (-b * dx + a * dy) / det];
+    });
+    const steps = 16;
+    for (const cn of corners) {
+      if (!(cn.rx > 0 && cn.ry > 0)) continue;
+      const cx = cn.cx - cn.sx * cn.rx;
+      const cy = cn.cy - cn.sy * cn.ry;
+      for (let k = 1; k < steps && local.length; k++) {
+        const theta = (k / steps) * (Math.PI * 0.5);
+        const ct = Math.cos(theta);
+        const st = Math.sin(theta);
+        const px = cx + cn.sx * cn.rx * ct;
+        const py = cy + cn.sy * cn.ry * st;
+        const ox = (cn.sx * ct) / cn.rx;
+        const oy = (cn.sy * st) / cn.ry;
+        const len = Math.hypot(ox, oy) || 1;
+        const nx = ox / len;
+        const ny = oy / len;
+        local = clipPolyByHalfPlane(local, px, py, px - ny, py + nx);
+      }
+      if (!local.length) return [];
+    }
+    return local.map(([lx, ly]) => [a * lx + c * ly + cl.tx, b * lx + d * ly + cl.ty]);
+  }
+
+  function getPaintClipChecker(el, cs, pseudo, borderW, borderH, minPseudoW = 0, minPseudoH = 0) {
+    if (!el || !cs) return null;
+    const ancClip = getAncestorShadowClip(el, cs, pseudo, minPseudoW, minPseudoH);
+    if (!ancClip) return null;
+    if (ancClip.emptyClip) {
+      return {
+        hasFiniteClip: true,
+        emptyClip: true,
+        boxIntersects: false,
+        intersectsLocal: () => false,
+        intersectsViewportRect: () => false,
+      };
+    }
+    if (!ancClip.hasFiniteClip) return null;
+    const fInfo = getFilterOps(cs);
+    if (fInfo.unbounded) return null;
+    const effW = pseudo ? Math.max(borderW, minPseudoW) : borderW;
+    const effH = pseudo ? Math.max(borderH, minPseudoH) : borderH;
+    const mat = getElementLinearMatrix(el, cs, pseudo);
+    const [bMinX, bMaxX, bMinY, bMaxY] = Number.isFinite(effW) && Number.isFinite(effH)
+      ? transformLocalRectBbox(mat, 0, effW, 0, effH, 0, 0)
+      : [0, 0, 0, 0];
+    const elRelTx = ancClip.w * 0.5 - (bMinX + bMaxX) * 0.5;
+    const elRelTy = ancClip.h * 0.5 - (bMinY + bMaxY) * 0.5;
+    let vpCMinX = -Infinity;
+    let vpCMaxX = Infinity;
+    let vpCMinY = -Infinity;
+    let vpCMaxY = Infinity;
+    for (const cl of ancClip.clippers) {
+      const [qx0, qx1, qy0, qy1] = polyBbox(cl.quad);
+      if (qx0 > vpCMinX) vpCMinX = qx0;
+      if (qx1 < vpCMaxX) vpCMaxX = qx1;
+      if (qy0 > vpCMinY) vpCMinY = qy0;
+      if (qy1 < vpCMaxY) vpCMaxY = qy1;
+    }
+    const vpClipBbox = (vpCMinX <= vpCMaxX && vpCMinY <= vpCMaxY)
+      ? [vpCMinX, vpCMaxX, vpCMinY, vpCMaxY]
+      : null;
+    let locClipBbox = null;
+    if (vpClipBbox && Number.isFinite(vpCMinX) && Number.isFinite(vpCMaxX) && Number.isFinite(vpCMinY) && Number.isFinite(vpCMaxY)) {
+      const [ma, mb, mc, md] = mat;
+      const det = ma * md - mb * mc;
+      if (Math.abs(det) > 1e-6) {
+        let lxMin = Infinity;
+        let lxMax = -Infinity;
+        let lyMin = Infinity;
+        let lyMax = -Infinity;
+        for (const [vx, vy] of [
+          [vpCMinX, vpCMinY], [vpCMaxX, vpCMinY], [vpCMaxX, vpCMaxY], [vpCMinX, vpCMaxY],
+        ]) {
+          const dx = vx - elRelTx;
+          const dy = vy - elRelTy;
+          const lx = (md * dx - mc * dy) / det;
+          const ly = (-mb * dx + ma * dy) / det;
+          if (lx < lxMin) lxMin = lx;
+          if (lx > lxMax) lxMax = lx;
+          if (ly < lyMin) lyMin = ly;
+          if (ly > lyMax) lyMax = ly;
+        }
+        locClipBbox = [lxMin, lxMax, lyMin, lyMax];
+      }
+    }
+    const vpOps = fInfo.ops.map((op) => {
+      if (op.kind === "blur") {
+        return {
+          kind: "blur",
+          padX: (Math.abs(mat[0]) + Math.abs(mat[2])) * op.padX,
+          padY: (Math.abs(mat[1]) + Math.abs(mat[3])) * op.padY,
+        };
+      }
+      return {
+        kind: "drop",
+        ox: mat[0] * op.ox + mat[2] * op.oy,
+        oy: mat[1] * op.ox + mat[3] * op.oy,
+        padX: (Math.abs(mat[0]) + Math.abs(mat[2])) * op.padX,
+        padY: (Math.abs(mat[1]) + Math.abs(mat[3])) * op.padY,
+      };
+    });
+    const clipPolyByAnc = (poly) => {
+      let cur = poly;
+      for (const cl of ancClip.clippers) {
+        cur = clipPolyByConvexQuad(cur, cl.quad);
+        if (!cur.length) return [];
+        if (cl.rounded && cl.clipX && cl.clipY) {
+          cur = clipPolyByRoundedClipper(cur, cl);
+          if (!cur.length) return [];
+        }
+      }
+      return cur;
+    };
+    const clipByAnc = (poly) => polyArea(clipPolyByAnc(poly)) > 1e-4;
+    const containsLocal = (x0, x1, y0, y1) => {
+      if (!(Number.isFinite(effW) && Number.isFinite(effH))) return false;
+      if (!(x1 > x0 && y1 > y0)) return false;
+      const quad = transformLocalRectQuad(mat, x0, x1, y0, y1, elRelTx, elRelTy);
+      const origArea = polyArea(quad);
+      if (!(origArea > 1e-4)) return false;
+      const clippedArea = polyArea(clipPolyByAnc(quad));
+      return Math.abs(clippedArea - origArea) <= Math.max(1e-2, origArea * 1e-4);
+    };
+    const intersectsLocal = (x0, x1, y0, y1, extraOps = null) => {
+      if (!(Number.isFinite(effW) && Number.isFinite(effH))) return true;
+      const activeOps = extraOps && extraOps.length > 0 ? extraOps.concat(fInfo.ops) : fInfo.ops;
+      return filterRegionIntersects(activeOps, x0, x1, y0, y1, locClipBbox, (lx0, lx1, ly0, ly1) => {
+        const quad = transformLocalRectQuad(mat, lx0, lx1, ly0, ly1, elRelTx, elRelTy);
+        return clipByAnc(quad);
+      });
+    };
+    const intersectsViewportRect = (r, shiftX = 0, shiftY = 0, pad = 0) => {
+      if (!r || !(r.width > 0 || r.height > 0)) return false;
+      const dxMin = shiftX - pad;
+      const dxMax = shiftX + pad;
+      const dyMin = shiftY - pad;
+      const dyMax = shiftY + pad;
+      const [pMinX, pMaxX, pMinY, pMaxY] = (dxMin !== 0 || dxMax !== 0 || dyMin !== 0 || dyMax !== 0)
+        ? transformLocalRectBbox(mat, dxMin, dxMax, dyMin, dyMax, 0, 0)
+        : [0, 0, 0, 0];
+      const baseX0 = r.left - ancClip.vpLeft + pMinX;
+      const baseX1 = r.right - ancClip.vpLeft + pMaxX;
+      const baseY0 = r.top - ancClip.vpTop + pMinY;
+      const baseY1 = r.bottom - ancClip.vpTop + pMaxY;
+      return filterRegionIntersects(vpOps, baseX0, baseX1, baseY0, baseY1, vpClipBbox, (vx0, vx1, vy0, vy1) =>
+        vx1 > vx0 && vy1 > vy0 && clipByAnc([[vx0, vy0], [vx1, vy0], [vx1, vy1], [vx0, vy1]]),
+      );
+    };
+    let boxIntersects = false;
+    if (!pseudo && cs.display === "inline" && !isReplacedInline(el)) {
+      const rects = Array.from(el.getClientRects());
+      boxIntersects = rects.length > 0
+        ? rects.some((r) => intersectsViewportRect(r))
+        : intersectsLocal(0, effW, 0, effH);
+    } else {
+      boxIntersects = intersectsLocal(0, effW, 0, effH);
+      if (!boxIntersects && pseudo && !(borderW > 0 && borderH > 0) && cs.position !== "absolute" && cs.position !== "fixed") {
+        // Shift host fallback by the pseudo-element's relative/transform offset so displaced pseudos are not pinned to the unshifted host.
+        let boxEl = el;
+        let hcs = getComputedStyle(el);
+        while (boxEl && hcs && hcs.display === "contents") {
+          boxEl = composedParentOf(boxEl);
+          hcs = boxEl instanceof Element ? getComputedStyle(boxEl) : null;
+        }
+        if (boxEl && hcs) {
+          const [relX, relY] = getRelativeOffset(cs, hcs);
+          const pOwn = getOwnCssTransform(el, cs, pseudo);
+          const pShiftX = pOwn.ox - (pOwn.mat[0] * pOwn.ox + pOwn.mat[2] * pOwn.oy) + pOwn.e;
+          const pShiftY = pOwn.oy - (pOwn.mat[1] * pOwn.ox + pOwn.mat[3] * pOwn.oy) + pOwn.f;
+          const hMat = getElementLinearMatrix(boxEl, hcs, null);
+          const lx = relX + pShiftX;
+          const ly = relY + pShiftY;
+          const vpDx = hMat[0] * lx + hMat[2] * ly;
+          const vpDy = hMat[1] * lx + hMat[3] * ly;
+          const hr = boxEl.getBoundingClientRect();
+          const shiftedHr = {
+            left: hr.left + vpDx,
+            right: hr.right + vpDx,
+            top: hr.top + vpDy,
+            bottom: hr.bottom + vpDy,
+            width: hr.width,
+            height: hr.height,
+          };
+          boxIntersects = intersectsViewportRect(shiftedHr);
+        }
+      }
+    }
+    return {
+      hasFiniteClip: true,
+      emptyClip: false,
+      boxIntersects,
+      locClipBbox,
+      mat,
+      containsLocal,
+      intersectsLocal,
+      intersectsViewportRect,
+    };
+  }
+
+  function hasDirectTextInClip(el, cs, checker = null) {
+    if (!hasDirectTextPaint(el, cs)) return false;
+    let activeChecker = checker;
+    if (!activeChecker) {
+      let boxEl = el;
+      let boxCs = cs;
+      while (boxEl && boxCs && boxCs.display === "contents") {
+        boxEl = composedParentOf(boxEl);
+        boxCs = boxEl instanceof Element ? getComputedStyle(boxEl) : null;
+      }
+      if (boxEl && boxCs) {
+        const [bw, bh] = resolveBorderBoxDims(boxEl, boxCs);
+        activeChecker = getPaintClipChecker(boxEl, boxCs, null, bw, bh);
+      }
+    }
+    if (!activeChecker || !activeChecker.hasFiniteClip) return true;
+    if (activeChecker.emptyClip) return false;
+    const fontSize = parseFloat(cs.fontSize) || 16;
+    const strokePad = (parseFloat(cs.webkitTextStrokeWidth) || 0) * 0.5;
+    const hasBaseGlyph = hasBaseTextPaint(el, cs, false);
+    const tsLayers = getTextShadowLayers(cs.textShadow, cs.color);
+    const basePad = strokePad + Math.max(4, fontSize * 0.25);
+    const roots = el.shadowRoot ? [el, el.shadowRoot] : [el];
+    let sawRect = false;
+    try {
+      const range = document.createRange();
+      for (const root of roots) {
+        for (let n = root.firstChild; n; n = n.nextSibling) {
+          if (n.nodeType !== 3 || !n.nodeValue) continue;
+          if (!/\\S/.test(n.nodeValue) && !(IS_WEBKIT_ENGINE && preservesWhitespace(cs))) continue;
+          range.selectNodeContents(n);
+          for (const r of Array.from(range.getClientRects())) {
+            if (r.width > 0 || r.height > 0) {
+              sawRect = true;
+              if (hasBaseGlyph && activeChecker.intersectsViewportRect(r, 0, 0, basePad)) return true;
+              for (const sh of tsLayers) {
+                if (activeChecker.intersectsViewportRect(r, sh.ox, sh.oy, basePad + sh.blur)) return true;
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      return true;
+    }
+    if (sawRect) return false;
+    return hasBaseGlyph && activeChecker.boxIntersects;
+  }
+
+  function hasCssBoxPaint(cs, borderW, borderH, hostEl = null, pseudo = null, precomputedChecker = undefined) {
+    const checker = precomputedChecker !== undefined
+      ? precomputedChecker
+      : (hostEl ? getPaintClipChecker(hostEl, cs, pseudo, borderW, borderH) : null);
+    const inBox = !checker || checker.boxIntersects;
+    if (inBox) {
+      if (hasVisibleColor(cs.backgroundColor)) return true;
+      if (cs.backgroundImage && cs.backgroundImage !== "none") return true;
+      for (const side of ["Top", "Right", "Bottom", "Left"]) {
+        const style = cs["border" + side + "Style"];
+        if (style && style !== "none" && style !== "hidden" &&
+            (parseFloat(cs["border" + side + "Width"]) || 0) > 0 &&
+            hasVisibleColor(cs["border" + side + "Color"])) {
+          return true;
+        }
+      }
+      if ((cs.backdropFilter && cs.backdropFilter !== "none") ||
+          (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")) return true;
+      if (cs.columnRuleStyle && cs.columnRuleStyle !== "none" &&
+          (parseFloat(cs.columnRuleWidth) || 0) > 0 &&
+          hasVisibleColor(cs.columnRuleColor)) {
+        return true;
+      }
+    }
+    if (cs.borderImageSource && cs.borderImageSource !== "none") {
+      if (inBox) return true;
+      const bwMax = Math.max(
+        parseFloat(cs.borderTopWidth) || 0,
+        parseFloat(cs.borderRightWidth) || 0,
+        parseFloat(cs.borderBottomWidth) || 0,
+        parseFloat(cs.borderLeftWidth) || 0,
+      );
+      let outset = 0;
+      for (const tok of (cs.borderImageOutset || "0").trim().split(/\\s+/)) {
+        const v = parseFloat(tok);
+        if (!Number.isFinite(v) || v <= 0) continue;
+        outset = Math.max(outset, tok.endsWith("px") ? v : v * bwMax);
+      }
+      if (outset > 0 && checker.intersectsLocal(-outset, borderW + outset, -outset, borderH + outset)) return true;
+    }
+    if (cs.outlineStyle && cs.outlineStyle !== "none" &&
+        (parseFloat(cs.outlineWidth) || 0) > 0 &&
+        hasVisibleColor(cs.outlineColor)) {
+      if (inBox) return true;
+      const outExt = Math.max(0, (parseFloat(cs.outlineOffset) || 0) + (parseFloat(cs.outlineWidth) || 0));
+      if (outExt > 0 && checker.intersectsLocal(-outExt, borderW + outExt, -outExt, borderH + outExt)) return true;
+    }
+    if (cs.display.includes("list-item") &&
+        ((cs.listStyleImage && cs.listStyleImage !== "none") ||
+          (cs.listStyleType !== "none" && hasVisibleColor(cs.color)))) {
+      if (inBox) return true;
+      if (cs.listStylePosition !== "inside") {
+        const mPad = Math.max(48, 3 * (parseFloat(cs.fontSize) || 16));
+        if (checker.intersectsLocal(-mPad, borderW + mPad, -mPad, borderH + mPad)) return true;
+      }
+    }
+    if (hasVisibleShadow(cs.boxShadow, cs.color, false, cs, borderW, borderH, hostEl, pseudo)) return true;
+    return false;
+  }
+
+  function hasPseudoContentPaint(pcs, hostEl) {
+    const { text, hasNonString } = parsePseudoContent(pcs);
+    if (hasNonString) return true;
+    if (!text) return false;
+    if (/\\S/.test(text)) return hasVisibleTextPaint(hostEl, pcs, true);
+    // WebKit paints text-decoration on preserved whitespace; Blink skips lone-whitespace decorations.
+    return IS_WEBKIT_ENGINE &&
+      preservesWhitespace(pcs) &&
+      (parseFloat(pcs.fontSize) || 0) !== 0 &&
+      hasPropagatedTextDecoration(hostEl, pcs, true);
+  }
+
+  function isPseudoPainted(cs, hostEl = null, pseudo = null) {
+    if (cs.content === "none" || cs.content === "normal" || cs.display === "none") return false;
+    const fontSize = parseFloat(cs.fontSize) || 16;
+    const tsLayers = getTextShadowLayers(cs.textShadow, cs.color);
+    const textPad = Math.max(4, fontSize * 0.5);
+    const parsedContent = parsePseudoContent(cs);
+    const hasBaseContentPaint = parsedContent.hasNonString || (
+      Boolean(parsedContent.text) && (
+        /\\S/.test(parsedContent.text)
+          ? hasBaseTextPaint(hostEl, cs, true)
+          : (IS_WEBKIT_ENGINE && preservesWhitespace(cs) && (parseFloat(cs.fontSize) || 0) !== 0 && hasPropagatedTextDecoration(hostEl, cs, true))
+      )
+    );
+    const checkHostBoxFallback = () => {
+      if (!hostEl) return true;
+      let boxEl = hostEl;
+      let boxCs = getComputedStyle(hostEl);
+      while (boxEl && boxCs && boxCs.display === "contents") {
+        boxEl = composedParentOf(boxEl);
+        boxCs = boxEl instanceof Element ? getComputedStyle(boxEl) : null;
+      }
+      if (!boxEl || !boxCs) return true;
+      const [bw, bh] = resolveBorderBoxDims(boxEl, boxCs);
+      const hc = getPaintClipChecker(boxEl, boxCs, null, bw, bh);
+      if (!hc || !hc.hasFiniteClip) return true;
+      if (hc.emptyClip) return false;
+      const [relX, relY] = getRelativeOffset(cs, boxCs);
+      const pf = getFilterOps(cs);
+      if (pf.unbounded) return true;
+      if (hasBaseContentPaint && hc.intersectsLocal(
+        relX - textPad,
+        bw + relX + textPad,
+        relY - textPad,
+        bh + relY + textPad,
+        pf.ops,
+      )) return true;
+      for (const sh of tsLayers) {
+        const sp = textPad + sh.blur;
+        if (hc.intersectsLocal(
+          relX + sh.ox - sp,
+          bw + relX + sh.ox + sp,
+          relY + sh.oy - sp,
+          bh + relY + sh.oy + sp,
+          pf.ops,
+        )) return true;
+      }
+      return false;
+    };
+    if (cs.display === "contents") {
+      if (cs.visibility === "hidden" || cs.visibility === "collapse" || !hasPseudoContentPaint(cs, hostEl)) return false;
+      return checkHostBoxFallback();
+    }
+    if (!isElementPainted(cs) || !hasPseudoBox(cs)) return false;
+    const [w, h] = pseudoBoxDims(cs);
+    const hasContentPaint = hasPseudoContentPaint(cs, hostEl);
+    const minDim = hasContentPaint ? Math.max(1, fontSize) : 0;
+    const minW = w > 0 ? 0 : minDim;
+    const minH = h > 0 ? 0 : minDim;
+    const checker = hostEl ? getPaintClipChecker(hostEl, cs, pseudo, w, h, minW, minH) : null;
+    if (hasContentPaint) {
+      const effW = w > 0 ? w : minDim;
+      const effH = h > 0 ? h : minDim;
+      const clipsOwnX = cs.display !== "inline" && clipsAxis(cs.overflowX, cs);
+      const clipsOwnY = cs.display !== "inline" && clipsAxis(cs.overflowY, cs);
+      const ownClip = (clipsOwnX || clipsOwnY) ? resolveOverflowClipInfo(null, cs, w, h) : null;
+      const ownL = (clipsOwnX && ownClip) ? ownClip.padL : -Infinity;
+      const ownR = (clipsOwnX && ownClip) ? ownClip.padR : Infinity;
+      const ownT = (clipsOwnY && ownClip) ? ownClip.padT : -Infinity;
+      const ownB = (clipsOwnY && ownClip) ? ownClip.padB : Infinity;
+      const ownClipEmpty = (clipsOwnX && ownR <= ownL) || (clipsOwnY && ownB <= ownT) ||
+        (IS_WEBKIT_ENGINE && (clipsOwnX || clipsOwnY) && ownClip !== null &&
+          (ownClip.padR <= ownClip.padL || ownClip.padB <= ownClip.padT));
+      if (!ownClipEmpty) {
+        if (!checker && !(clipsOwnX || clipsOwnY)) {
+          if (!checkHostBoxFallback()) return false;
+          return true;
+        }
+        const passesClip = (x0, x1, y0, y1) => {
+          if (!(x1 > x0 && y1 > y0)) return false;
+          return checker ? checker.intersectsLocal(x0, x1, y0, y1) : checkHostBoxFallback();
+        };
+        const isHoriz = !/^(?:vertical|sideways)/.test(cs.writingMode || "");
+        const isBlockTextContainer = cs.display === "block" || cs.display === "inline-block" ||
+          cs.display === "flow-root" || cs.display === "list-item";
+        const useMeasuredTextBox = (w > 0 || h > 0) && isBlockTextContainer && isHoriz &&
+          !parsedContent.hasNonString && Boolean(parsedContent.text);
+        if (useMeasuredTextBox) {
+          const pFm = getStrutMetrics(cs);
+          const pBL = parseFloat(cs.borderLeftWidth) || 0;
+          const pBR = parseFloat(cs.borderRightWidth) || 0;
+          const pBT = parseFloat(cs.borderTopWidth) || 0;
+          const pPL = parseFloat(cs.paddingLeft) || 0;
+          const pPR = parseFloat(cs.paddingRight) || 0;
+          const pPT = parseFloat(cs.paddingTop) || 0;
+          const strokePad = (parseFloat(cs.webkitTextStrokeWidth) || 0) * 0.5 + 0.25;
+          let elLang = "";
+          let lCur = hostEl;
+          while (lCur && lCur instanceof Element) {
+            const hasXml = lCur.hasAttributeNS("http://www.w3.org/XML/1998/namespace", "lang");
+            const hasHtml = lCur.hasAttribute("lang");
+            if (hasXml || hasHtml) {
+              const lVal = hasXml
+                ? (lCur.getAttributeNS("http://www.w3.org/XML/1998/namespace", "lang") || "")
+                : (lCur.getAttribute("lang") || "");
+              elLang = lVal.trim();
+              break;
+            }
+            lCur = composedParentOf(lCur);
+          }
+          let measureStr = preservesWhitespace(cs)
+            ? parsedContent.text
+            : parsedContent.text.trim().replace(/\\s+/g, " ");
+          const tt = (cs.textTransform || "none").trim().toLowerCase();
+          let unknownTextTransform = false;
+          if (tt && tt !== "none") {
+            const toUpper = (s) => {
+              if (elLang) { try { return s.toLocaleUpperCase(elLang); } catch {} }
+              return s.toUpperCase();
+            };
+            const toLower = (s) => {
+              if (elLang) { try { return s.toLocaleLowerCase(elLang); } catch {} }
+              return s.toLowerCase();
+            };
+            const toTitleChar = (ch) => {
+              const c = ch.charCodeAt(0);
+              // Unicode single-codepoint Titlecase_Mapping entries that differ from Uppercase_Mapping.
+              if (c === 0x01c4 || c === 0x01c6) return "\\u01c5";
+              if (c === 0x01c7 || c === 0x01c9) return "\\u01c8";
+              if (c === 0x01ca || c === 0x01cc) return "\\u01cb";
+              if (c === 0x01f1 || c === 0x01f3) return "\\u01f2";
+              if (c >= 0x1f80 && c <= 0x1f87) return String.fromCharCode(c + 8);
+              if (c >= 0x1f90 && c <= 0x1f97) return String.fromCharCode(c + 8);
+              if (c >= 0x1fa0 && c <= 0x1fa7) return String.fromCharCode(c + 8);
+              if (c === 0x1fb3) return "\\u1fbc";
+              if (c === 0x1fc3) return "\\u1fcc";
+              if (c === 0x1ff3) return "\\u1ffc";
+              return ch.toUpperCase();
+            };
+            const ttTokens = tt.split(/\\s+/);
+            for (const tok of ttTokens) {
+              if (tok === "uppercase") measureStr = toUpper(measureStr);
+              else if (tok === "lowercase") measureStr = toLower(measureStr);
+              else if (tok === "capitalize") {
+                measureStr = measureStr.replace(/(^|[\\s\\p{P}])(\\p{L})/gu, (_, p1, p2) => p1 + toTitleChar(p2));
+              } else if (tok === "full-width") {
+                let fw = "";
+                for (let ci = 0; ci < measureStr.length; ci++) {
+                  const code = measureStr.charCodeAt(ci);
+                  if (code === 0x20) fw += "\\u3000";
+                  else if (code >= 0x21 && code <= 0x7e) fw += String.fromCharCode(code + 0xfee0);
+                  else fw += measureStr[ci];
+                }
+                measureStr = fw;
+              } else {
+                unknownTextTransform = true;
+              }
+            }
+          }
+          const useInkMetrics = !hasPropagatedTextDecoration(hostEl, cs, true) && !unknownTextTransform;
+          let adv = fontSize * Math.max(1, measureStr.length * 0.6);
+          let gAsc = pFm.asc;
+          let gDesc = pFm.desc;
+          let inkLeft = 0;
+          let inkRight = adv;
+          const ctx = getCanvasMetricCtx(cs, fontSize);
+          if (ctx && measureStr) {
+            try {
+              const m = ctx.measureText(measureStr);
+              if (Number.isFinite(m.width) && m.width >= 0) adv = m.width;
+              const ls = parseFloat(cs.letterSpacing) || 0;
+              if (ls > 0 && measureStr.length > 1) adv += ls * (measureStr.length - 1);
+              if (useInkMetrics &&
+                  Number.isFinite(m.actualBoundingBoxAscent) && Number.isFinite(m.actualBoundingBoxDescent) &&
+                  m.actualBoundingBoxAscent + m.actualBoundingBoxDescent > 0) {
+                gAsc = m.actualBoundingBoxAscent;
+                gDesc = Math.max(0, m.actualBoundingBoxDescent);
+              }
+              if (Number.isFinite(m.actualBoundingBoxLeft)) inkLeft = m.actualBoundingBoxLeft;
+              if (Number.isFinite(m.actualBoundingBoxRight)) inkRight = Math.max(adv, m.actualBoundingBoxRight);
+              else inkRight = adv;
+            } catch {}
+          }
+          const innerW = Math.max(1, effW - pBL - pBR - pPL - pPR);
+          const ws = cs.whiteSpace || "normal";
+          const canWrap = ws !== "nowrap" && ws !== "pre";
+          const explicitLines = (ws === "pre" || ws === "pre-wrap" || ws === "pre-line")
+            ? parsedContent.text.split("\\n").length
+            : 1;
+          const estLines = Math.max(explicitLines, canWrap && adv > innerW + 1 ? Math.ceil(adv / innerW) : 1);
+          const baseY0 = pBT + pPT + pFm.strutAsc - gAsc - strokePad;
+          const baseY1 = pBT + pPT + (estLines - 1) * pFm.lh + pFm.strutAsc + gDesc + strokePad;
+          const lineW = estLines > 1 ? innerW : Math.max(adv, inkRight + Math.max(0, inkLeft), 1);
+          const ta = (cs.textAlign || "start").trim().toLowerCase();
+          const tal = (cs.textAlignLast || "auto").trim().toLowerCase();
+          const effTa = (estLines === 1 && tal && tal !== "auto") ? tal : ta;
+          const dir = cs.direction || "ltr";
+          const ti = parseFloat(cs.textIndent) || 0;
+          let xStart = pBL + pPL + (dir === "rtl" ? 0 : ti);
+          if (effTa === "center" || effTa === "-webkit-center") {
+            xStart = pBL + pPL + Math.max(0, (innerW - lineW) * 0.5) + (dir === "rtl" ? -ti : ti) * 0.5;
+          } else if (effTa === "right" || effTa === "-webkit-right" ||
+              (effTa === "start" && dir === "rtl") || (effTa === "end" && dir === "ltr")) {
+            xStart = effW - pBR - pPR - lineW - (dir === "rtl" ? ti : 0);
+          }
+          let baseX0 = xStart - Math.max(0, inkLeft) - strokePad;
+          let baseX1 = xStart + Math.max(lineW, inkRight) + strokePad;
+          if (effTa === "justify" || (estLines > 1 && tal && tal !== "auto" && tal !== ta)) {
+            baseX0 = Math.min(baseX0, pBL + pPL - strokePad);
+            baseX1 = Math.max(baseX1, effW - pBR - pPR + strokePad);
+          }
+          const hasTextDeco = hasPropagatedTextDecoration(hostEl, cs, true);
+          const hasTextOverflow = Boolean(cs.textOverflow && cs.textOverflow !== "clip");
+          const hasTextEmphasis = Boolean(cs.textEmphasisStyle && cs.textEmphasisStyle !== "none");
+          const underlineOff = hasTextDeco ? Math.max(0, parseFloat(cs.textUnderlineOffset) || 0) : 0;
+          const boxes = [];
+          if (hasBaseContentPaint) boxes.push([baseX0, baseX1, baseY0, baseY1 + underlineOff]);
+          for (const sh of tsLayers) {
+            boxes.push([baseX0 + sh.ox - sh.blur, baseX1 + sh.ox + sh.blur, baseY0 + sh.oy - sh.blur, baseY1 + sh.oy + sh.blur]);
+          }
+          const passesAnyWithMargin = (delta) => {
+            for (const [x0, x1, y0, y1] of boxes) {
+              const sx0 = x0 - delta;
+              const sx1 = x1 + delta;
+              const sy0 = y0 - delta;
+              const sy1 = y1 + delta;
+              if (passesClip(Math.max(ownL, sx0), Math.min(ownR, sx1), Math.max(ownT, sy0), Math.min(ownB, sy1))) {
+                return true;
+              }
+            }
+            return false;
+          };
+          const analyticHit = passesAnyWithMargin(0);
+          const padMargin = Math.max(4, fontSize * 0.25);
+          const expandedHit = analyticHit ? true : passesAnyWithMargin(padMargin);
+          const fullyInsideClip = analyticHit && !hasTextOverflow && !hasTextEmphasis && boxes.some(([x0, x1, y0, y1]) => {
+            const px0 = x0 - padMargin;
+            const px1 = x1 + padMargin;
+            const py0 = y0 - padMargin;
+            const py1 = y1 + padMargin;
+            if (!(px0 >= ownL && px1 <= ownR && py0 >= ownT && py1 <= ownB)) return false;
+            return !checker || checker.containsLocal(px0, px1, py0, py1);
+          });
+          if (expandedHit && !fullyInsideClip && hostEl) {
+            if (w > 0 && h > 0 && hasCssBoxPaint(cs, w, h, hostEl, pseudo, checker)) return true;
+            let usesCustomWebfont = false;
+            try {
+              if (document.fonts && document.fonts.size > 0) {
+                const fam = (cs.fontFamily || "").toLowerCase();
+                for (const ff of document.fonts) {
+                  if (ff.status === "loaded") {
+                    const name = (ff.family || "").replace(/^["']|["']$/g, "").trim().toLowerCase();
+                    if (name && fam.includes(name)) { usesCustomWebfont = true; break; }
+                  }
+                }
+              }
+            } catch {}
+            const hasUnsupportedFilter = Boolean(cs.filter && /drop-shadow|blur|url/i.test(cs.filter));
+            const hasListMarker = cs.display === "list-item" &&
+              ((cs.listStyleType && cs.listStyleType !== "none") || (cs.listStyleImage && cs.listStyleImage !== "none"));
+            if (!usesCustomWebfont && !hasUnsupportedFilter && !hasListMarker) {
+              const textKey = (pseudo || "") + "|text|" + parsedContent.text + "|" + elLang + "|" +
+                (cs.textTransform || "") + "|" + (cs.fontStyle || "") + "|" + (cs.fontWeight || "") + "|" +
+                (cs.fontSize || "") + "|" + (cs.lineHeight || "") + "|" + (cs.fontFamily || "") + "|" +
+                (cs.fontVariantCaps || "") + "|" + (cs.textAlign || "") + "|" + (cs.textAlignLast || "") + "|" +
+                (cs.textOverflow || "") + "|" + (cs.direction || "") + "|" + (cs.tabSize || "") + "|" +
+                (cs.letterSpacing || "") + "|" + (cs.color || "") + "|" + (cs.textShadow || "") + "|" +
+                (cs.textDecorationLine || "") + "|" + (cs.textUnderlineOffset || "") + "|" +
+                (cs.overflowX || "") + "|" + (cs.overflowY || "") + "|" + (cs.overflowClipMargin || "");
+              const cached = borderlinePaintCache.get(hostEl)?.get(textKey);
+              if (typeof cached === "boolean") {
+                if (cached) return true;
+              } else {
+                let uX0 = Infinity;
+                let uX1 = -Infinity;
+                let uY0 = Infinity;
+                let uY1 = -Infinity;
+                for (const [x0, x1, y0, y1] of boxes) {
+                  const cx0 = Math.max(ownL, x0 - padMargin);
+                  const cx1 = Math.min(ownR, x1 + padMargin);
+                  const cy0 = Math.max(ownT, y0 - padMargin);
+                  const cy1 = Math.min(ownB, y1 + padMargin);
+                  if (cx1 > cx0 && cy1 > cy0) {
+                    if (cx0 < uX0) uX0 = cx0;
+                    if (cx1 > uX1) uX1 = cx1;
+                    if (cy0 < uY0) uY0 = cy0;
+                    if (cy1 > uY1) uY1 = cy1;
+                  }
+                }
+                let camBox = null;
+                let fitsProbeFrame = true;
+                if (Number.isFinite(uX0) && Number.isFinite(uY0)) {
+                  const lcb = checker && checker.locClipBbox ? checker.locClipBbox : null;
+                  const ovX0 = lcb ? Math.max(uX0, lcb[0] - 4) : uX0;
+                  const ovX1 = lcb ? Math.min(uX1, lcb[1] + 4) : uX1;
+                  const ovY0 = lcb ? Math.max(uY0, lcb[2] - 4) : uY0;
+                  const ovY1 = lcb ? Math.min(uY1, lcb[3] + 4) : uY1;
+                  const useX0 = ovX1 > ovX0 ? ovX0 : uX0;
+                  const useX1 = ovX1 > ovX0 ? ovX1 : uX1;
+                  const useY0 = ovY1 > ovY0 ? ovY0 : uY0;
+                  const useY1 = ovY1 > ovY0 ? ovY1 : uY1;
+                  const pMat = checker && checker.mat ? checker.mat : getElementLinearMatrix(hostEl, cs, pseudo);
+                  const pW = w > 0 ? w : 1;
+                  const pH = h > 0 ? h : 1;
+                  const [eMinX, , eMinY] = transformLocalRectBbox(pMat, 0, pW, 0, pH, 0, 0);
+                  const [cMinX, cMaxX, cMinY, cMaxY] = transformLocalRectBbox(pMat, useX0, useX1, useY0, useY1, -eMinX, -eMinY);
+                  camBox = [cMinX, cMaxX, cMinY, cMaxY];
+                  fitsProbeFrame = (cMaxX - cMinX) <= 152 && (cMaxY - cMinY) <= 152;
+                }
+                if (!fitsProbeFrame) {
+                  if (analyticHit) return true;
+                } else if (collectBorderlineShadows) {
+                  let decoLine = cs.textDecorationLine || "none";
+                  let decoColor = cs.textDecorationColor || "";
+                  let decoStyle = cs.textDecorationStyle || "";
+                  let decoThick = cs.textDecorationThickness || "";
+                  let decoSkipInk = cs.textDecorationSkipInk || "";
+                  let decoOff = cs.textUnderlineOffset || "";
+                  let decoPos = cs.textUnderlinePosition || "";
+                  if (!hasVisibleOwnTextDec(cs) && hasTextDeco) {
+                    let dc = hostEl;
+                    while (dc && dc instanceof Element) {
+                      const dcs = getComputedStyle(dc);
+                      if (hasVisibleOwnTextDec(dcs)) {
+                        decoLine = dcs.textDecorationLine;
+                        decoColor = dcs.textDecorationColor || "";
+                        decoStyle = dcs.textDecorationStyle || "";
+                        decoThick = dcs.textDecorationThickness || "";
+                        decoSkipInk = dcs.textDecorationSkipInk || "";
+                        decoOff = dcs.textUnderlineOffset || "";
+                        decoPos = dcs.textUnderlinePosition || "";
+                        break;
+                      }
+                      dc = composedParentOf(dc);
+                    }
+                  }
+                  const textProbe = {
+                    text: parsedContent.text,
+                    lang: elLang,
+                    fontStyle: cs.fontStyle || "normal",
+                    fontWeight: cs.fontWeight || "400",
+                    fontStretch: cs.fontStretch || "normal",
+                    fontSize: cs.fontSize || (fontSize + "px"),
+                    lineHeight: cs.lineHeight || "normal",
+                    fontFamily: cs.fontFamily || "sans-serif",
+                    fontVariantCaps: cs.fontVariantCaps || "normal",
+                    fontVariantLigatures: cs.fontVariantLigatures || "normal",
+                    fontVariantNumeric: cs.fontVariantNumeric || "normal",
+                    fontVariantEastAsian: cs.fontVariantEastAsian || "normal",
+                    fontVariantPosition: cs.fontVariantPosition || "normal",
+                    fontFeatureSettings: cs.fontFeatureSettings || "normal",
+                    fontVariationSettings: cs.fontVariationSettings || "normal",
+                    fontOpticalSizing: cs.fontOpticalSizing || "auto",
+                    fontSynthesis: cs.fontSynthesis || "",
+                    fontKerning: cs.fontKerning || "auto",
+                    color: hasBaseContentPaint ? (cs.color || "currentcolor") : "transparent",
+                    webkitTextFillColor: hasBaseContentPaint ? (cs.webkitTextFillColor || "") : "",
+                    textTransform: cs.textTransform || "none",
+                    textAlign: cs.textAlign || "start",
+                    textAlignLast: cs.textAlignLast || "auto",
+                    textJustify: cs.textJustify || "auto",
+                    textOverflow: cs.textOverflow || "clip",
+                    direction: cs.direction || "ltr",
+                    unicodeBidi: cs.unicodeBidi || "normal",
+                    textIndent: cs.textIndent || "0px",
+                    letterSpacing: cs.letterSpacing || "normal",
+                    wordSpacing: cs.wordSpacing || "normal",
+                    tabSize: cs.tabSize || "8",
+                    whiteSpace: cs.whiteSpace || "normal",
+                    overflowWrap: cs.overflowWrap || "normal",
+                    wordBreak: cs.wordBreak || "normal",
+                    hyphens: cs.hyphens || "manual",
+                    lineBreak: cs.lineBreak || "auto",
+                    writingMode: cs.writingMode || "horizontal-tb",
+                    textOrientation: cs.textOrientation || "mixed",
+                    textShadow: cs.textShadow || "none",
+                    textDecorationLine: decoLine,
+                    textDecorationColor: decoColor,
+                    textDecorationStyle: decoStyle,
+                    textDecorationThickness: decoThick,
+                    textDecorationSkipInk: decoSkipInk,
+                    textUnderlineOffset: decoOff,
+                    textUnderlinePosition: decoPos,
+                    textEmphasisStyle: cs.textEmphasisStyle || "none",
+                    textEmphasisColor: cs.textEmphasisColor || "",
+                    textEmphasisPosition: cs.textEmphasisPosition || "",
+                    webkitTextStrokeWidth: cs.webkitTextStrokeWidth || "0px",
+                    webkitTextStrokeColor: cs.webkitTextStrokeColor || "currentcolor",
+                    paddingTop: cs.paddingTop || "0px",
+                    paddingRight: cs.paddingRight || "0px",
+                    paddingBottom: cs.paddingBottom || "0px",
+                    paddingLeft: cs.paddingLeft || "0px",
+                    overflowX: cs.overflowX || "visible",
+                    overflowY: cs.overflowY || "visible",
+                    overflowClipMargin: typeof cs.overflowClipMargin === "string" ? cs.overflowClipMargin : "",
+                    filter: cs.filter || "none",
+                    clipPath: cs.clipPath || "none",
+                  };
+                  registerBorderlineText(hostEl, pseudo, textKey, camBox, textProbe);
+                }
+              }
+            } else if (analyticHit) {
+              return true;
+            }
+          } else if (analyticHit) {
+            return true;
+          }
+        } else {
+          if (hasBaseContentPaint && !(clipsOwnX || clipsOwnY) && (!checker || checker.boxIntersects)) {
+            if (checker || checkHostBoxFallback()) return true;
+          }
+          if (hasBaseContentPaint && passesClip(
+            Math.max(ownL, -textPad), Math.min(ownR, effW + textPad),
+            Math.max(ownT, -textPad), Math.min(ownB, effH + textPad),
+          )) return true;
+          for (const sh of tsLayers) {
+            const sp = textPad + sh.blur;
+            if (passesClip(
+              Math.max(ownL, sh.ox - sp), Math.min(ownR, effW + sh.ox + sp),
+              Math.max(ownT, sh.oy - sp), Math.min(ownB, effH + sh.oy + sp),
+            )) return true;
+          }
+        }
+      }
+    }
+    if (!(w > 0 && h > 0)) return false;
+    return hasCssBoxPaint(cs, w, h, hostEl, pseudo, checker);
+  }
+
+  function hasDirectTextPaint(el, cs) {
+    const scan = (root) => {
+      let hasNonWs = false;
+      let hasWs = false;
+      for (let n = root.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType !== 3) continue;
+        const v = n.nodeValue || "";
+        if (/\\S/.test(v)) { hasNonWs = true; break; }
+        if (v.length > 0) hasWs = true;
+      }
+      return [hasNonWs, hasWs];
+    };
+    let [hasNonWs, hasWs] = scan(el);
+    if (!hasNonWs && el.shadowRoot) {
+      const [sNonWs, sWs] = scan(el.shadowRoot);
+      hasNonWs = hasNonWs || sNonWs;
+      hasWs = hasWs || sWs;
+    }
+    if (hasNonWs) return hasVisibleTextPaint(el, cs);
+    return hasWs &&
+      IS_WEBKIT_ENGINE &&
+      preservesWhitespace(cs) &&
+      (parseFloat(cs.fontSize) || 0) !== 0 &&
+      hasPropagatedTextDecoration(el, cs);
+  }
+
+  function hasOwnPaint(el, cs) {
+    const [borderW, borderH] = resolveBorderBoxDims(el, cs);
+    const checker = getPaintClipChecker(el, cs, null, borderW, borderH);
+    const inBox = !checker || checker.boxIntersects;
+    if (inBox) {
+      if (el instanceof SVGElement) {
+        if (!SVG_NON_GRAPHICS_TAGS.test(el.localName)) return true;
+      } else if (REPLACED_OR_PAINTED_TAGS.test(el.tagName) && (el.tagName !== "OBJECT" || !isInlineFallbackObject(el))) {
+        return true;
+      }
+    }
+    if (hasDirectTextInClip(el, cs, checker)) return true;
+    return hasCssBoxPaint(cs, borderW, borderH, el, null, checker);
+  }
+
+  function hasOwnBox(el, cs) {
+    if (cs.display === "contents" || cs.display === "none") return false;
+    const rect = el.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return false;
+    if (isElementClipPathEmpty(el, cs)) return false;
+    if (rect.width <= 2 && rect.height <= 2 &&
+        (clipsAxis(cs.overflowX, cs) || clipsAxis(cs.overflowY, cs) || cs.clip !== "auto")) {
+      return false;
+    }
+    return hasOwnPaint(el, cs);
+  }
+
+  function hasPaintedDescendants(el, depth = 0, clipMode = "none") {
+    if (depth >= 16 || clipMode === "all") return false;
+    for (const extra of ["::before", "::after"]) {
+      const pcs = getComputedStyle(el, extra);
+      if (isPseudoPainted(pcs, el, extra) && escapesClipMode(clipMode, pcs.position)) return true;
+    }
+    const children = el.shadowRoot
+      ? [...Array.from(el.children), ...Array.from(el.shadowRoot.children)]
+      : Array.from(el.children);
+    for (const child of children) {
+      const ccs = getComputedStyle(child);
+      if (ccs.display === "none") continue;
+      if (ccs.display === "contents") {
+        if (ccs.visibility !== "hidden" && ccs.visibility !== "collapse" &&
+            escapesClipMode(clipMode, "static") &&
+            hasDirectTextInClip(child, ccs)) {
+          return true;
+        }
+        if (hasPaintedDescendants(child, depth + 1, clipMode)) return true;
+        continue;
+      }
+      if (parseFloat(ccs.opacity) <= 0 || isElementClipPathEmpty(child, ccs)) continue;
+      if (ccs.visibility !== "hidden" && ccs.visibility !== "collapse" &&
+          escapesClipMode(clipMode, ccs.position) && hasOwnBox(child, ccs)) {
+        return true;
+      }
+      const childMode = nextClipModeForContainer(clipMode, child, ccs);
+      if (childMode !== "all" && !(ccs.display !== "inline" && ccs.contentVisibility === "hidden") &&
+          hasPaintedDescendants(child, depth + 1, childMode)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isInsideClosedDetails(el) {
+    let cur = el;
+    while (cur && cur instanceof Element) {
+      const parent = cur.parentElement;
+      if (parent && parent.tagName === "DETAILS" && !parent.hasAttribute("open")) {
+        const firstSummary = parent.querySelector(":scope > summary");
+        if (cur !== firstSummary) return true;
+      }
+      cur = composedParentOf(cur);
+    }
+    return false;
+  }
+
+  function getAncestorClipMode(node) {
+    const chain = [];
+    let cur = node;
+    while (cur && cur instanceof Element) {
+      const cs = getComputedStyle(cur);
+      if (cs.display === "none" || (cs.display !== "inline" && cs.contentVisibility === "hidden")) return "all";
+      // display: contents generates no box, so its opacity and overflow do not affect descendants or pseudo-elements.
+      if (cs.display !== "contents" && (parseFloat(cs.opacity) <= 0 || isElementClipPathEmpty(cur, cs))) return "all";
+      const parent = cur.parentElement;
+      if (parent && parent.tagName === "DETAILS" && !parent.hasAttribute("open")) {
+        const firstSummary = parent.querySelector(":scope > summary");
+        if (cur !== firstSummary) return "all";
+      }
+      chain.push([cur, cs]);
+      cur = composedParentOf(cur);
+    }
+    let mode = "none";
+    for (let i = chain.length - 1; i >= 0 && mode !== "all"; i--) {
+      mode = nextClipModeForContainer(mode, chain[i][0], chain[i][1]);
+    }
+    return mode;
+  }
+
+  function isElementOrDescendantPainted(el, cs, ancMode) {
+    if (ancMode === "all" || cs.display === "none" || cs.display === "contents" ||
+        parseFloat(cs.opacity) <= 0 || isElementClipPathEmpty(el, cs)) {
+      return false;
+    }
+    if (cs.visibility !== "hidden" && cs.visibility !== "collapse" &&
+        escapesClipMode(ancMode, cs.position) && hasOwnBox(el, cs)) {
+      return true;
+    }
+    if (cs.display !== "inline" && cs.contentVisibility === "hidden") return false;
+    const descMode = nextClipModeForContainer(ancMode, el, cs);
+    return descMode !== "all" && hasPaintedDescendants(el, 0, descMode);
+  }
+
+  function readNonCustomSnapshot(pseudo, nodes) {
+    const out = [];
+    for (const node of nodes) {
+      if (isInsideClosedDetails(node)) continue;
+      const cs = getComputedStyle(node, pseudo);
+      let nodePainted = false;
+      if (pseudo === "::backdrop") {
+        nodePainted = isElementPainted(cs);
+      } else if (pseudo === "::before" || pseudo === "::after") {
+        const mode = getAncestorClipMode(node);
+        nodePainted = isPseudoPainted(cs, node, pseudo) && escapesClipMode(mode, cs.position);
+      } else {
+        const ancMode = getAncestorClipMode(composedParentOf(node));
+        nodePainted = isElementOrDescendantPainted(node, cs, ancMode);
+      }
+      if (nodePainted) {
+        for (let i = 0; i < cs.length; i++) {
+          const name = cs[i];
+          if (!name || name.startsWith("--")) continue;
+          out.push(cs.getPropertyValue(name));
+        }
+      }
+      if (!pseudo) {
+        const hostMode = getAncestorClipMode(node);
+        if (hostMode !== "all") {
+          for (const extra of ["::before", "::after"]) {
+            const pcs = getComputedStyle(node, extra);
+            if (!isPseudoPainted(pcs, node, extra) || !escapesClipMode(hostMode, pcs.position)) continue;
+            for (let i = 0; i < pcs.length; i++) {
+              const name = pcs[i];
+              if (!name || name.startsWith("--")) continue;
+              out.push(pcs.getPropertyValue(name));
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  function hasAnimatedValueChange(animation, target, ignoreSelfVisibility = false) {
+    if (!target?.isConnected) return false;
+    const effect = animation.effect;
+    if (!effect || typeof effect.getKeyframes !== "function") return true;
+    const frames = effect.getKeyframes();
+    const standardProps = [];
+    const customProps = [];
+    const seenProps = new Set();
+    const addProp = (cssProp) => {
+      if (!cssProp || cssProp === "all" || cssProp === "none" || seenProps.has(cssProp)) return;
+      seenProps.add(cssProp);
+      if (cssProp.startsWith("--")) customProps.push(cssProp);
+      else standardProps.push(cssProp);
+    };
+    if (frames && frames.length > 0) {
+      for (const frame of frames) {
+        for (const key of Object.keys(frame)) {
+          if (KEYFRAME_META.has(key)) continue;
+          const val = frame[key];
+          if (val === undefined || val === null) continue;
+          const cssProp = key === "cssFloat" ? "float"
+            : key === "cssOffset" ? "offset"
+            : key.startsWith("--") ? key
+            : key.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+          addProp(cssProp);
+        }
+      }
+    }
+    if (animation instanceof CSSTransition && typeof animation.transitionProperty === "string") {
+      addProp(animation.transitionProperty);
+    }
+    if (standardProps.length === 0 && customProps.length === 0) return false;
+    const timing = effect.getComputedTiming();
+    const { iterDur, delay, startWindow, activeEnd } = computeEffectiveTiming(timing);
+    if (typeof animation.currentTime !== "number") return true;
+    const period = timing.direction === "alternate" || timing.direction === "alternate-reverse"
+      ? iterDur * 2
+      : iterDur;
+    const endWindow = Number.isFinite(activeEnd)
+      ? Math.min(startWindow + period, activeEnd)
+      : startWindow + period;
+    const windowSpan = endWindow - startWindow;
+    if (!(windowSpan > 0)) return false;
+    const eps = Math.min(0.5, windowSpan * 0.01);
+    const lo = startWindow + eps;
+    const hi = endWindow - eps;
+    if (!(hi > lo)) return true;
+    const sampleTimes = new Set([
+      lo,
+      hi,
+      lo + 0.5 * (hi - lo),
+      lo + 0.25 * (hi - lo),
+      lo + 0.75 * (hi - lo),
+    ]);
+    const iterStart = typeof timing.iterationStart === "number" && Number.isFinite(timing.iterationStart)
+      ? timing.iterationStart
+      : 0;
+    const baseIter = iterDur > 0 ? Math.floor((startWindow - delay) / iterDur) : 0;
+    const addProgressTo = (set, p) => {
+      if (!(iterDur > 0) || !Number.isFinite(p)) return;
+      const clamped = Math.min(1, Math.max(0, p));
+      const qs = [((clamped - iterStart) % 1 + 1) % 1];
+      if (timing.direction && timing.direction !== "normal") {
+        qs.push(((1 - clamped - iterStart) % 1 + 1) % 1);
+      }
+      for (const q of qs) {
+        for (let step = 0; step <= 2; step++) {
+          const t = delay + (baseIter + step + q) * iterDur;
+          if (t >= lo && t <= hi) set.add(t);
+        }
+      }
+    };
+    const effectGridSet = new Set([lo, hi]);
+    for (const stop of extractEasingStops(timing.easing)) {
+      addProgressTo(sampleTimes, stop);
+      addProgressTo(effectGridSet, stop);
+    }
+    const keyframeTargets = new Set();
+    if (frames && frames.length > 0) {
+      for (let i = 0; i < frames.length; i++) {
+        const frame = frames[i];
+        if (typeof frame.computedOffset === "number" && Number.isFinite(frame.computedOffset)) {
+          addProgressTo(sampleTimes, frame.computedOffset);
+          keyframeTargets.add(frame.computedOffset);
+          const nextOffset = i + 1 < frames.length && typeof frames[i + 1].computedOffset === "number"
+            ? frames[i + 1].computedOffset
+            : 1;
+          for (const stop of extractEasingStops(frame.easing)) {
+            const p = frame.computedOffset + stop * (nextOffset - frame.computedOffset);
+            addProgressTo(sampleTimes, p);
+            keyframeTargets.add(p);
+          }
+        }
+      }
+    }
+    for (let s = 1; s < 32; s++) {
+      const t = lo + (s / 32) * (hi - lo);
+      sampleTimes.add(t);
+      effectGridSet.add(t);
+    }
+    const savedStart = animation.startTime;
+    const savedCurrent = animation.currentTime;
+    if (animation.playbackRate > 0 && savedCurrent >= activeEnd) return false;
+    if (animation.playbackRate < 0 && savedCurrent <= startWindow) return false;
+    const pseudoCandidates = effect.pseudoElement
+      ? [effect.pseudoElement]
+      : effect.pseudoElement === ""
+        ? ["::backdrop", null]
+        : [null];
+    let invertedTimes = null;
+    const getInvertedTimes = () => {
+      if (invertedTimes !== null) return invertedTimes;
+      invertedTimes = [];
+      if (!timing.easing || timing.easing === "linear" || keyframeTargets.size === 0) return invertedTimes;
+      const gridTimes = Array.from(effectGridSet).sort((a, b) => a - b);
+      const gridProgs = gridTimes.map((t) => {
+        animation.currentTime = t;
+        const p = effect.getComputedTiming().progress;
+        return typeof p === "number" && Number.isFinite(p) ? p : null;
+      });
+      const out = new Set();
+      let targetsChecked = 0;
+      for (const targetP of keyframeTargets) {
+        if (++targetsChecked > 64 || out.size >= 64) break;
+        for (let k = 0; k + 1 < gridTimes.length && out.size < 64; k++) {
+          const p0 = gridProgs[k];
+          const p1 = gridProgs[k + 1];
+          if (p0 === null || p1 === null) continue;
+          const asc = p0 <= targetP && targetP <= p1;
+          const desc = p1 <= targetP && targetP <= p0;
+          if (!asc && !desc) continue;
+          let a = gridTimes[k];
+          let b = gridTimes[k + 1];
+          let pa = p0;
+          let pb = p1;
+          for (let iter = 0; iter < 12; iter++) {
+            const mid = (a + b) / 2;
+            animation.currentTime = mid;
+            const pm = effect.getComputedTiming().progress;
+            if (typeof pm !== "number" || !Number.isFinite(pm)) break;
+            if (pa <= pb ? pm < targetP : pm > targetP) {
+              a = mid;
+              pa = pm;
+            } else {
+              b = mid;
+              pb = pm;
+            }
+          }
+          out.add((a + b) / 2);
+        }
+      }
+      invertedTimes = Array.from(out);
+      return invertedTimes;
+    };
+    let changed = false;
+    try {
+      if (standardProps.length > 0) {
+        for (const pseudo of pseudoCandidates) {
+          let hasBaseline = false;
+          let baseline = null;
+          const isGeneratedPseudo = pseudo === "::before" || pseudo === "::after";
+          const isBackdrop = pseudo === "::backdrop";
+          if (!isBackdrop && isInsideClosedDetails(target)) continue;
+          const ancMode = isBackdrop
+            ? "none"
+            : isGeneratedPseudo
+              ? getAncestorClipMode(target)
+              : getAncestorClipMode(composedParentOf(target));
+          if (ancMode === "all") continue;
+          const opacityOnly = standardProps.length === 1 && standardProps[0] === "opacity";
+          let nonZeroOpacityPainted = null;
+          const probe = (times) => {
+            for (const t of times) {
+              animation.currentTime = t;
+              const cs = getComputedStyle(target, pseudo);
+              let painted;
+              if (opacityOnly && !isBackdrop && !ignoreSelfVisibility) {
+                if (!(parseFloat(cs.opacity) > 0)) {
+                  painted = false;
+                } else {
+                  if (nonZeroOpacityPainted === null) {
+                    nonZeroOpacityPainted = isGeneratedPseudo
+                      ? (isPseudoPainted(cs, target, pseudo) && escapesClipMode(ancMode, cs.position))
+                      : isElementOrDescendantPainted(target, cs, ancMode);
+                  }
+                  painted = nonZeroOpacityPainted;
+                  if (!painted) return;
+                }
+              } else {
+                painted = isBackdrop
+                  ? isElementPainted(cs)
+                  : isGeneratedPseudo
+                    ? (isPseudoPainted(cs, target, pseudo) && escapesClipMode(ancMode, cs.position))
+                    : ignoreSelfVisibility
+                      ? cs.display !== "none"
+                      : isElementOrDescendantPainted(target, cs, ancMode);
+              }
+              const vals = painted
+                ? standardProps.map((p) => cs.getPropertyValue(p))
+                : null;
+              if (!hasBaseline) {
+                hasBaseline = true;
+                baseline = vals;
+              } else if (vals === null || baseline === null
+                ? vals !== baseline
+                : vals.some((v, i) => v !== baseline[i])) {
+                changed = true;
+                return;
+              }
+            }
+          };
+          probe(sampleTimes);
+          if (!changed && nonZeroOpacityPainted !== false) probe(getInvertedTimes());
+          if (changed) break;
+        }
+      }
+      if (!changed && customProps.length > 0) {
+        for (const pseudo of pseudoCandidates) {
+          const shadowNodes = !pseudo && target.shadowRoot
+            ? Array.from(target.shadowRoot.querySelectorAll("*")).slice(0, 16)
+            : [];
+          const nodes = pseudo
+            ? [target]
+            : [target, ...Array.from(target.querySelectorAll("*")).slice(0, 32), ...shadowNodes];
+          const seenCustom = new Set();
+          let baseline = null;
+          const probe = (times) => {
+            for (const t of times) {
+              animation.currentTime = t;
+              const cs = getComputedStyle(target, pseudo);
+              const customSig = JSON.stringify(customProps.map((p) => cs.getPropertyValue(p)));
+              if (seenCustom.has(customSig)) continue;
+              seenCustom.add(customSig);
+              const snap = readNonCustomSnapshot(pseudo, nodes);
+              if (!baseline) {
+                baseline = snap;
+              } else if (snap.length !== baseline.length || snap.some((v, i) => v !== baseline[i])) {
+                changed = true;
+                return;
+              }
+            }
+          };
+          probe(sampleTimes);
+          if (!changed) probe(getInvertedTimes());
+          if (changed) break;
+        }
+      }
+    } catch {
+      return true;
+    } finally {
+      try {
+        if (savedStart !== null) animation.startTime = savedStart;
+        else animation.currentTime = savedCurrent;
+      } catch {
+        // Ignore timeline restoration errors.
+      }
+    }
+    return changed;
+  }
+
+  function runningMotion(animation, ignoreSelfVisibility = false) {
+    if (animation.playState !== "running" || !(animation.effect?.target instanceof Element)) return null;
+    if (!Number.isFinite(animation.playbackRate) || animation.playbackRate === 0) return null;
+    if (!hasAnimatedValueChange(animation, animation.effect.target, ignoreSelfVisibility)) return null;
+    const rate = Math.abs(animation.playbackRate);
+    const timing = animation.effect.getComputedTiming();
+    const { iterDur, delay, activeEnd, effectiveActiveDuration } = computeEffectiveTiming(timing);
+    const wallDuration = typeof iterDur === "number" ? iterDur / rate : NaN;
+    const wallActiveDuration = typeof effectiveActiveDuration === "number" ? effectiveActiveDuration / rate : NaN;
+    const cur = typeof animation.currentTime === "number" && Number.isFinite(animation.currentTime)
+      ? animation.currentTime
+      : 0;
+    const remainingDelay = animation.playbackRate > 0
+      ? Math.max(0, delay - cur)
+      : Number.isFinite(activeEnd)
+        ? Math.max(0, cur - activeEnd)
+        : 0;
+    const wallDelay = remainingDelay / rate;
+    const animationType = animation instanceof CSSTransition ? "css-transition"
+      : animation instanceof CSSAnimation ? "css-animation" : "waapi";
+    return {
+      target: animation.effect.target,
+      duration: wallDuration,
+      activeDuration: wallActiveDuration,
+      delay: wallDelay,
+      infinite: timing.iterations === Infinity,
+      animationType,
+    };
+  }
+
+  function motionFinding(el, { durationMs, animationType, infinite }, cause) {
+    return {
+      code: "REDUCED_MOTION_IGNORED",
+      severity: "warn",
+      target: targetMeta(el),
+      measured: { durationMs: Math.round(durationMs), maxAllowedMs: 16, animationType, infinite: infinite ? 1 : 0 },
+      cause,
+    };
+  }
+
+  function inspectReducedMotionPage() {
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) return [];
+    try {
+      const byTarget = new Map();
+      for (const animation of motionAt(document)) {
+        const motion = runningMotion(animation);
+        if (!motion) continue;
+        const { target, duration, activeDuration, animationType, infinite } = motion;
+        // CSSAnimation/WAAPI getAnimations() identifies actively running motion only;
+        // frozen playbackRate === 0 animations, paused/finished keyframes, and static
+        // transitions are excluded to keep 0% false positives.
+        const durationMs = infinite ? duration : activeDuration;
+        if (!Number.isFinite(durationMs) || durationMs <= 16) continue;
+        const previous = byTarget.get(target);
+        if (previous) {
+          if (Number(infinite) > Number(previous.infinite) ||
+              (infinite === previous.infinite && durationMs > previous.durationMs)) {
+            byTarget.set(target, { durationMs, animationType, infinite });
+          }
+        } else if (byTarget.size < 20 && !hasComposedAncestor(target, "[data-kiku-ignore]")) {
+          byTarget.set(target, { durationMs, animationType, infinite });
+        }
+      }
+      return Array.from(byTarget, ([target, motion]) =>
+        motionFinding(target, motion, "Animation is still running under prefers-reduced-motion: reduce"));
+    } finally {
+      if (!collectBorderlineShadows) {
+        borderlinePaintCache = new WeakMap();
+        borderlineGroups.clear();
+      }
+    }
+  }
+
   function inspectOpenPanel(triggerSelector, adapter, kind, isMobile, contrastOpts) {
     const trigger = queryComposedSelector(triggerSelector);
     if (!trigger) return { open: false, findings: [], complexCandidates: [], skippedComplexBackgroundCount: 0, panelSelector: null, focusInsidePanel: false, focusableCount: 0 };
@@ -5084,6 +9092,191 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const trigger = queryComposedSelector(triggerSelector);
     if (!trigger) return false;
     return isWidgetOpen(trigger, adapter, kind);
+  }
+
+  // Keep the original nodes even if a portal stops matching its open-state selector.
+  let escapePanel;
+  function rememberEscapePanel(triggerSelector, adapter, kind, panelSelector) {
+    const trigger = queryComposedSelector(triggerSelector);
+    const resolved = trigger && resolvePanelAndPositioner(trigger, adapter, kind);
+    const panel = resolved?.panel || (panelSelector && queryComposedSelector(panelSelector));
+    const scope = resolved?.positioner || panel;
+    const before = new Map();
+    if (scope?.isConnected) {
+      for (const animation of motionAt(scope)) {
+        if (animation.playState !== "running" || !(animation.effect?.target instanceof Element)) continue;
+        if (!Number.isFinite(animation.playbackRate) || animation.playbackRate === 0) continue;
+        const timing = animation.effect.getComputedTiming();
+        if (timing.iterations === Infinity) continue;
+        const { effectiveActiveDuration } = computeEffectiveTiming(timing);
+        const wallActiveDuration = typeof effectiveActiveDuration === "number"
+          ? effectiveActiveDuration / Math.abs(animation.playbackRate)
+          : NaN;
+        if (Number.isFinite(wallActiveDuration)) {
+          before.set(animation, [animation.startTime, animation.playbackRate, wallActiveDuration]);
+        }
+      }
+    }
+    escapePanel = { panel, scope, before };
+    const prewarmDpr = hasBorderlineShadowCandidateInScope(scope || panel)
+      ? (Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1)
+      : null;
+    return { prewarmDpr };
+  }
+
+  function collectEscapeMotion(panel, scope, before, budgetMs) {
+    const found = [];
+    let maxMotion = null;
+    const activeRoot = scope?.isConnected ? scope : panel;
+    if (!activeRoot?.isConnected) return { found, maxMotion };
+    for (const animation of motionAt(activeRoot)) {
+      const target = animation.effect?.target;
+      const motion = runningMotion(animation, target === panel || target === activeRoot);
+      if (!motion || motion.infinite || !(motion.activeDuration > 0 && motion.activeDuration <= 2000) || motion.delay >= budgetMs) continue;
+      // Do not mistake a still-running entrance or unrelated descendant for an exit.
+      const prior = before.get(animation);
+      if (prior && (prior[0] === null || prior[0] === animation.startTime) &&
+          prior[1] === animation.playbackRate && prior[2] === motion.activeDuration) continue;
+      found.push(animation);
+      if (!maxMotion || motion.activeDuration > maxMotion.durationMs) {
+        maxMotion = { durationMs: motion.activeDuration, animationType: motion.animationType, infinite: false };
+      }
+    }
+    return { found, maxMotion };
+  }
+
+  async function probeBorderlineShadows(scopeKind, budgetMs = 350) {
+    borderlinePaintCache = new WeakMap();
+    borderlineCandidates.clear();
+    borderlineGroups.clear();
+    borderlineShadowCount = 0;
+    borderlineTextCount = 0;
+    collectBorderlineShadows = true;
+    try {
+      if (scopeKind === "page") {
+        inspectReducedMotionPage();
+      } else if (scopeKind === "escape") {
+        const startAt = performance.now();
+        const { panel, scope, before } = escapePanel || {};
+        const root = scope?.isConnected ? scope : panel;
+        if (root?.isConnected && panel && budgetMs > 0) {
+          let { found: animations } = collectEscapeMotion(panel, scope, before, budgetMs);
+          if (!animations.length && !borderlineCandidates.size && budgetMs - (performance.now() - startAt) > 32) {
+            const hasClosingMarker = [panel, root].some(
+              (el) => el.isConnected && el.matches('[data-state="closed"], [data-closing], [data-ending-style], [aria-hidden="true"], [inert]')
+            );
+            if (hasClosingMarker) {
+              await new Promise((resolve) => requestAnimationFrame(resolve));
+              collectEscapeMotion(panel, scope, before, budgetMs);
+            }
+          }
+        }
+      }
+    } finally {
+      collectBorderlineShadows = false;
+    }
+    const q256 = (v) => (Number.isFinite(v) ? Math.round(v * 256) : v);
+    const specDedupKey = (spec) => JSON.stringify([
+      spec.dpr,
+      q256(spec.width),
+      q256(spec.height),
+      q256(spec.elLeft),
+      q256(spec.elTop),
+      spec.boxShadow,
+      spec.borderTopLeftRadius,
+      spec.borderTopRightRadius,
+      spec.borderBottomRightRadius,
+      spec.borderBottomLeftRadius,
+      spec.borderTopWidth,
+      spec.borderRightWidth,
+      spec.borderBottomWidth,
+      spec.borderLeftWidth,
+      spec.opacity,
+      spec.composited,
+      spec.matrix,
+      spec.own,
+      spec.clips.map((cl) => (cl.kind === "box" ? { ...cl, tx: q256(cl.tx), ty: q256(cl.ty) } : cl)),
+      spec.textProbe ?? null,
+    ]);
+    const shadowGroupIds = new Map();
+    const textGroupIds = new Map();
+    const shadowSpecs = [];
+    const textSpecs = [];
+    for (const [id, item] of borderlineCandidates.entries()) {
+      borderlineCandidates.delete(id);
+      if (!item.el?.isConnected) continue;
+      const spec = buildBorderlineSpec(id, item.el, item.pseudo, getComputedStyle(item.el, item.pseudo), item.camBox, item.textProbe || null);
+      if (!spec) continue;
+      const isText = Boolean(item.textProbe);
+      const groupsMap = isText ? textGroupIds : shadowGroupIds;
+      const specsArr = isText ? textSpecs : shadowSpecs;
+      const maxUnique = isText ? 128 : 32;
+      const dKey = specDedupKey(spec);
+      const existingGroupId = groupsMap.get(dKey);
+      if (existingGroupId !== undefined) {
+        borderlineGroups.get(existingGroupId).push(item);
+      } else if (specsArr.length < maxUnique) {
+        groupsMap.set(dKey, id);
+        borderlineGroups.set(id, [item]);
+        specsArr.push(spec);
+      }
+    }
+    return shadowSpecs.concat(textSpecs);
+  }
+
+  function resolveBorderlineShadow(id, painted) {
+    const items = borderlineGroups.get(id);
+    if (!items) return;
+    const val = Boolean(painted);
+    for (const item of items) {
+      let map = borderlinePaintCache.get(item.el);
+      if (!map) {
+        map = new Map();
+        borderlinePaintCache.set(item.el, map);
+      }
+      map.set(item.key, val);
+    }
+    borderlineGroups.delete(id);
+  }
+
+  async function settleEscapeMotion(budgetMs) {
+    const startAt = performance.now();
+    const { panel, scope, before } = escapePanel || {};
+    escapePanel = undefined;
+    try {
+      const root = scope?.isConnected ? scope : panel;
+      if (!root?.isConnected || !panel || budgetMs <= 0) return null;
+      let { found: animations, maxMotion: longest } = collectEscapeMotion(panel, scope, before, budgetMs);
+      // If a framework just committed a closing marker, allow one animation frame for
+      // the browser to expose the newly started transition/animation, but require
+      // actually observed running motion before waiting or reporting a violation.
+      if (!animations.length && budgetMs - (performance.now() - startAt) > 32) {
+        const hasClosingMarker = [panel, root].some(
+          (el) => el.isConnected && el.matches('[data-state="closed"], [data-closing], [data-ending-style], [aria-hidden="true"], [inert]')
+        );
+        if (hasClosingMarker) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          ({ found: animations, maxMotion: longest } = collectEscapeMotion(panel, scope, before, budgetMs));
+        }
+      }
+      if (!animations.length || !longest) return null;
+      const finding = longest.durationMs > 16 && matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? motionFinding(panel, longest, "Overlay exit motion exceeds 16ms under prefers-reduced-motion: reduce") : null;
+      const remainingBudget = Math.max(0, Math.floor(budgetMs - (performance.now() - startAt)));
+      if (remainingBudget > 0) {
+        const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        let deadline;
+        await Promise.race([
+          new Promise(resolve => { deadline = setTimeout(resolve, remainingBudget); }),
+          Promise.allSettled(animations.map(animation => animation.finished)).then(painted),
+        ]);
+        clearTimeout(deadline);
+      }
+      return { finding };
+    } finally {
+      borderlinePaintCache = new WeakMap();
+      borderlineGroups.clear();
+    }
   }
 
   function captureFocusVisualState(el) {
@@ -6285,6 +10478,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     discoverWidgets,
     queryComposed: queryComposedSelector,
     isDeepActive,
+    inspectReducedMotionPage,
+    probeBorderlineShadows,
+    resolveBorderlineShadow,
     inspectOpenPanel,
     scanPanelContrast,
     getMenuHighlightState,
@@ -6294,6 +10490,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     isFocusInside,
     isFocusOnTrigger,
     isStillOpen,
+    rememberEscapePanel,
+    settleEscapeMotion,
     captureActiveFocusVisual,
     listFocusablePreFocus,
     listHoverContrastCandidates,

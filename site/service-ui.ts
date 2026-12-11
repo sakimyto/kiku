@@ -28,24 +28,64 @@ export function replacePreview(frame: HTMLIFrameElement, document: string): HTML
   frame.replaceWith(next);
   return next;
 }
-export async function copy(text: string, button: HTMLElement) {
+const copyTimers = new WeakMap<HTMLElement, { timer: ReturnType<typeof setTimeout>; restore?: () => void }>();
+const copyRequests = new WeakMap<HTMLElement, object>();
+const copiedLabel = t("Copied", "コピーしました");
+const copyErrorLabel = t("Clipboard unavailable", "コピーできませんでした");
+
+export function clearCopyFeedback(button: HTMLElement) {
+  copyRequests.delete(button);
+  const entry = copyTimers.get(button);
+  if (entry) {
+    clearTimeout(entry.timer);
+    copyTimers.delete(button);
+  }
+  delete button.dataset.copyState;
+  entry?.restore?.();
+}
+
+export async function copyWithFeedback(button: HTMLElement, text: string,
+  announce: (copied: boolean) => void, restore?: () => void) {
+  button.dataset.copyFeedback = "";
+  clearCopyFeedback(button);
+  const request = {};
+  copyRequests.set(button, request);
+  let copied = false;
   try {
     await navigator.clipboard.writeText(text);
-    button.textContent = t("Copied", "コピーしました");
-  } catch {
-    button.textContent = t("Clipboard unavailable", "コピーできませんでした");
+    copied = true;
+  } catch { /* Announce the failure through the caller's existing label or live region. */ }
+  // A new write or a change of copy target invalidates an unfinished write.
+  if (copyRequests.get(button) !== request) return;
+  copyRequests.delete(button);
+  if (copied) button.dataset.copyState = "copied";
+  announce(copied);
+  if (copied || restore) {
+    const timer = setTimeout(() => clearCopyFeedback(button), 1800);
+    copyTimers.set(button, { timer, restore });
   }
-  const label = button.dataset.label;
-  if (label)
-    setTimeout(() => {
-      button.textContent = label;
-    }, 1500);
 }
+
 export function bindCopy(button: HTMLElement, get: () => string) {
-  button.dataset.label = button.textContent ?? "";
+  button.dataset.copyFeedback = "";
+  const original = button.textContent ?? "";
+  // All three labels share a grid cell and reserve their full size before clicking.
+  const labels = el("span", "", "copy-labels");
+  const label = el("span", original);
+  labels.append(label);
+  for (const value of [original, copiedLabel, copyErrorLabel]) {
+    const sizer = el("span");
+    sizer.dataset.copySizing = value;
+    sizer.setAttribute("aria-hidden", "true");
+    labels.append(sizer);
+  }
+  button.replaceChildren(labels);
   button.onclick = () => {
     const text = get();
-    if (text) void copy(text, button);
+    if (!text) return;
+    void copyWithFeedback(button, text, copied => {
+      label.textContent = copied ? copiedLabel : copyErrorLabel;
+    }, () => { label.textContent = original; });
   };
 }
 export function fileActions(filename: () => string, content: () => string) {

@@ -174,12 +174,15 @@ describe("Kiku Reference and bilingual website", () => {
           .toEqual((["studio", "lab", "reference", "docs"] as const).map(page => routePath(page, route.lang)));
         const footer = /<footer class="site-footer">([\s\S]*?)<\/footer>/.exec(html)![1]!;
         expect([...footer.matchAll(/href="([^"]+)"/g)].map(match => match[1])).toEqual([
+          ...(["studio", "lab", "reference", "docs", "case", "report", "invariants", "faq"] as const)
+            .map(page => routePath(page, route.lang)),
           REPO,
-          ...(["case", "report", "invariants", "faq"] as const).map(page => routePath(page, route.lang)),
           route.lang === "ja" ? LAB : "https://sakimyto.com/en/lab/kiku",
           route.markdown,
           "/llms.txt",
         ]);
+        expect([...footer.matchAll(/href="([^"]+)" aria-current="page"/g)].map(match => match[1]))
+          .toEqual(route.page === "home" ? [] : [route.path]);
         for (const page of ["studio", "lab"]) {
           expect(html.includes(`<script src="/${page}.js" defer></script>`)).toBe(route.page === page);
         }

@@ -1,6 +1,6 @@
 {
   "name": "@sakimyto/kiku",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "license": "MIT",
   "description": "Zero-test UI State Oracle — real-browser UI state verifier and design-contract checker for Tailwind CSS and AI-built interfaces.",
   "author": "sakimyto",

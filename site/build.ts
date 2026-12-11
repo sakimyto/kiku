@@ -114,6 +114,12 @@ function layout(route: Route, value: Content, date: string, searchIndex: SearchI
   const url = ORIGIN + route.path;
   const image = ORIGIN + route.image;
   const title = esc(value.title) + " — kiku";
+  const evidencePages = ["case", "report", "invariants", "faq"] as const;
+  const footerPageLink = (page: PageId) =>
+    `<a class="k-nav-link" href="${routePath(page, route.lang)}"${page === route.page ? ' aria-current="page"' : ""}>${label(page, route.lang)}</a>`;
+  const footerColumn = (title: string, links: readonly string[]) =>
+    `<div class="footer-col"><p class="footer-col-title mono-meta">${esc(title)}</p>
+    <ul class="footer-links" role="list">${links.map(link => `<li>${link}</li>`).join("\n")}</ul></div>`;
   return `<!doctype html>
 <html lang="${route.lang}">
 <head>
@@ -165,14 +171,17 @@ ${searchDialog(searchIndex)}
   <div class="footer-brand">
     <strong class="brand">${brandMark()}<span>kiku / 規矩</span></strong>
     <span class="muted">${ja ? "MIT オープンソース · CSS 検査 ＋ デザインシステム" : "MIT Open Source · UI State Oracle & Design System"}</span>
+    <p class="footer-status mono-meta">${ja ? "自己検証済み: 18/18 ルート · エラー 0 · ライト＆ダーク" : "Self-audited: 18/18 routes · 0 errors · Light &amp; Dark"}</p>
   </div>
-  <div class="cluster">
-    <a class="k-nav-link" href="${REPO}">GitHub</a>
-    ${(["case", "report", "invariants", "faq"] as const).map((page) =>
-      `<a class="k-nav-link" href="${routePath(page, route.lang)}"${page === route.page ? ' aria-current="page"' : ""}>${label(page, route.lang)}</a>`).join("\n")}
-    <a class="k-nav-link" href="${ja ? LAB : "https://sakimyto.com/en/lab/kiku"}">${ja ? "作者のラボ" : "Author’s lab (EN)"}</a>
-    <a class="k-nav-link" href="${route.markdown}">Markdown</a>
-    <a class="k-nav-link" href="/llms.txt">llms.txt</a>
+  <div class="footer-columns">
+    ${footerColumn(ja ? "プロダクト" : "Product", headerPages.map(footerPageLink))}
+    ${footerColumn(ja ? "検証と根拠" : "Evidence", evidencePages.map(footerPageLink))}
+    ${footerColumn(ja ? "ソースと AI" : "Source & AI", [
+      `<a class="k-nav-link" href="${REPO}">GitHub</a>`,
+      `<a class="k-nav-link" href="${ja ? LAB : "https://sakimyto.com/en/lab/kiku"}">${ja ? "作者のラボ" : "Author’s lab (EN)"}</a>`,
+      `<a class="k-nav-link" href="${route.markdown}">Markdown</a>`,
+      '<a class="k-nav-link" href="/llms.txt">llms.txt</a>',
+    ])}
   </div>
 </div></footer>
 </body></html>

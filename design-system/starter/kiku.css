@@ -445,6 +445,8 @@ kiku-tooltip {
 *, *::before, *::after { box-sizing: border-box; }
 :root {
   font-family: var(--ds-support-sans);
+  font-optical-sizing: auto;
+  font-kerning: normal;
   color-scheme: light;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -505,6 +507,20 @@ input:is([type="date"], [type="time"]):is(:focus, :focus-within) {
 .k-input { border-radius: var(--ds-radii-md); padding: var(--ds-spacing-2) var(--ds-spacing-4); }
 .k-button:not(:disabled):hover { text-decoration: none; box-shadow: var(--ds-elevation-raised); }
 .k-button--variant-primary:not(:disabled):hover { box-shadow: var(--ds-elevation-raised); }
+/* The hidden siblings and live message wrap in the same grid cell. */
+.k-copy-status-slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+.k-copy-status-slot > p { grid-area: 1 / 1; }
+.k-copy-status-slot > [aria-hidden="true"] { visibility: hidden; }
+.k-copy-status-slot > [data-copy-message]::before { content: attr(data-copy-message); }
+.k-button[data-copy-state="copied"]:not(:disabled) {
+  border-color: var(--kiku-border-success);
+  box-shadow: inset var(--ds-support-indicator) 0 0 var(--kiku-border-success);
+}
 .k-button:not(:disabled):active {
   border-radius: var(--ds-radii-md);
   transform: translateY(var(--ds-support-press));
@@ -676,7 +692,9 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
   align-items: center;
   gap: var(--ds-spacing-3);
   list-style: none;
+  border-block-end: var(--ds-support-borderWidth) solid transparent;
 }
+.k-disclosure[open] > summary { border-block-end-color: var(--kiku-border-subtle); }
 .k-disclosure > summary::-webkit-details-marker { display: none; }
 .k-disclosure > summary::before {
   content: "+";
@@ -693,9 +711,29 @@ code, .k-code-block { font-family: var(--ds-support-mono); }
     box-shadow var(--kiku-motion-snap-duration) var(--kiku-motion-snap-easing),
     transform var(--kiku-motion-snap-duration) var(--kiku-motion-snap-easing);
 }
+/* Match copy controls even when feedback is absent, so clearing it cannot animate paint. */
+.k-button:is([data-copy-text], [data-copy-code-btn], [data-dynamic-copy], [data-copy-feedback], [data-copy-state="copied"]) {
+  transition: transform var(--kiku-motion-snap-duration) var(--kiku-motion-snap-easing);
+}
+@media (prefers-reduced-motion: no-preference) {
+  dialog.k-dialog:not(.k-bottom-sheet)[open], dialog.k-dialog[open]::backdrop {
+    transition: opacity var(--kiku-motion-snap-duration) var(--kiku-motion-snap-easing);
+  }
+  dialog.k-dialog:not(.k-drawer):not(.k-bottom-sheet)[open] {
+    transition:
+      opacity var(--kiku-motion-snap-duration) var(--kiku-motion-snap-easing),
+      transform var(--kiku-motion-snap-duration) var(--kiku-motion-snap-easing);
+  }
+  @starting-style {
+    dialog.k-dialog:not(.k-bottom-sheet)[open], dialog.k-dialog[open]::backdrop { opacity: 0; }
+    dialog.k-dialog:not(.k-drawer):not(.k-bottom-sheet)[open] { transform: translateY(var(--ds-spacing-1)); }
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   /* Changing the duration alone does not cancel transitions that are already running. */
-  .k-button, .k-tabs [role="tab"], .k-nav-link { transition: none; }
+  .k-button, .k-tabs [role="tab"], .k-nav-link,
+  .k-button:is([data-copy-text], [data-copy-code-btn], [data-dynamic-copy], [data-copy-feedback], [data-copy-state="copied"]),
+  dialog.k-dialog, dialog.k-dialog::backdrop, .k-disclosure > summary { transition: none; }
   .k-button:not(:disabled):active { transform: none; border-radius: var(--ds-radii-full); }
 }
 @media (forced-colors: active) {
