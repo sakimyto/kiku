@@ -9139,10 +9139,28 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       // Let the key handler commit its DOM changes before requesting the first frame.
       const start = setTimeout(() => { if (!done) frame = requestAnimationFrame(tick); }, 0);
     });
+    escapePanel.onDelivery?.();
   }
 
-  function escapeObservation() {
-    return escapePanel?.observation ?? null;
+  function escapeObservation(deliveryWaitMs) {
+    const pending = escapePanel;
+    if (!pending?.grace) return null;
+    if (pending.observation) return pending.observation;
+    if (deliveryWaitMs <= 0) return null;
+    // Acknowledgement can also arrive before dispatch. Wait for the trusted event,
+    // without accepting a DOM change as proof of an input we never observed.
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pending.onDelivery = null;
+        if (escapePanel === pending) window.removeEventListener("keydown", noteEscapeKey, true);
+        resolve(null);
+      }, deliveryWaitMs);
+      pending.onDelivery = () => {
+        clearTimeout(timer);
+        pending.onDelivery = null;
+        resolve(pending.observation);
+      };
+    });
   }
 
   function rememberEscapePanel(triggerSelector, adapter, kind, panelSelector, firstFrames, extraFrames, budgetMs) {
@@ -9167,7 +9185,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     escapePanel = {
-      panel, scope, before, observation: null,
+      panel, scope, before, observation: null, onDelivery: null,
       grace: budgetMs > 0 ? { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } : null,
     };
     window.addEventListener("keydown", noteEscapeKey, true);

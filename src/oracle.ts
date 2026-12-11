@@ -2445,7 +2445,12 @@ export class KikuOracleEngine {
         }
       };
 
-      const escapeFrameGrace = () => Math.min(120, Math.max(0, Math.floor(remaining() - 50)));
+      const escapeFrameGraceMs = 120;
+      const escapeFrameGrace = () => Math.min(escapeFrameGraceMs, Math.max(0, Math.floor(remaining() - 50)));
+      const readEscapeObservation = (sentAt: number) => page.evaluate(
+        ms => window.__kikuProbe?.escapeObservation(ms),
+        Math.max(0, Math.min(escapeFrameGrace(), escapeFrameGraceMs - Math.ceil(performance.now() - sentAt))),
+      );
 
       const settleEscape = async (escapeSentAt: number) => {
         if (!(await onWidgetDocument())) return { sameDocument: false, settled: null };
@@ -2808,7 +2813,9 @@ export class KikuOracleEngine {
             }
           }
           const clickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
-          if (activeBrowser === "webkit" && process.platform === "darwin") {
+          const retryWebKitClick = activeBrowser === "webkit" && process.platform === "darwin";
+          const observeFirefoxOverlayClick = activeBrowser === "firefox" && overlay;
+          if (retryWebKitClick || observeFirefoxOverlayClick) {
             const armed = await page
               .evaluate(sel => {
                 const target = window.__kikuProbe.queryComposed(sel);
@@ -2831,16 +2838,30 @@ export class KikuOracleEngine {
               const delivery = window.__kikuClickDelivery;
               if (!delivery) return null;
               const target = window.__kikuProbe.queryComposed(sel);
+              const sameTarget = target === delivery.target;
+              const open = sameTarget && overlay && window.__kikuProbe.isStillOpen(sel, adapter, kind);
               return {
-                pointer: delivery.pointer, click: delivery.click,
-                canRetry: target === delivery.target && !target?.closest(':disabled, [inert], [aria-disabled="true"]') &&
-                  (!overlay || !window.__kikuProbe.isStillOpen(sel, adapter, kind)),
+                pointer: delivery.pointer, click: delivery.click, open,
+                canRetry: sameTarget && !open && !target?.closest(':disabled, [inert], [aria-disabled="true"]'),
               };
             }, { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, overlay }).catch(() => null);
             const needsClick = (delivery: Awaited<ReturnType<typeof readDelivery>>) =>
               Boolean(delivery?.canRetry && !delivery.click && (!delivery.pointer || overlay));
+            const clickWithBudget = () => trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
             try {
-              await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
+              if (observeFirefoxOverlayClick) {
+                try { await clickWithBudget(); }
+                catch (error) {
+                  if (!armed || !(error instanceof Error) || error.name !== "TimeoutError" || !(await onWidgetDocument())) throw error;
+                  const delivery = await readDelivery();
+                  if (delivery?.click && delivery.open) return;
+                  // Do not repeat an action that may already have reached a pointer handler.
+                  if (!delivery?.canRetry || delivery.pointer || delivery.click || remaining() <= 0) throw error;
+                  await clickWithBudget();
+                }
+                return;
+              }
+              await clickWithBudget();
               if (!armed || !(await onWidgetDocument()) || !needsClick(await readDelivery())) return;
               // WebKit can deliver the press without the click, even when Playwright resolves click().
               await page.bringToFront().catch(() => {});
@@ -3456,14 +3477,29 @@ export class KikuOracleEngine {
             }
             const escapeSentAt = performance.now();
             await page.keyboard.press("Escape");
-            const firstEscapeState = await page.evaluate(() => window.__kikuProbe?.escapeObservation());
+            const firstEscapeState = await readEscapeObservation(escapeSentAt);
             if (!(await onWidgetDocument())) return;
-            if (!firstEscapeState) { partialReasons.add("escape-observation-timeout"); return; }
 
             const readEscapeState = () => page.evaluate(({ sel, adapter, kind }) => ({
               stillOpen: window.__kikuProbe.isStillOpen(sel, adapter, kind),
               focusRestored: window.__kikuProbe.isFocusOnTrigger(sel),
             }), escapeTarget);
+            const cleanupEscape = async () => {
+              if (depth === 1 && !(await beforeAction("cleanup"))) return;
+              // The early evidence stays valid, but the app may have since closed.
+              // Re-reading live state avoids clicking the trigger to reopen that overlay.
+              const closeBtnSel = await page.evaluate(({ ps, sel, adapter, kind }) => {
+                const probe = window.__kikuProbe;
+                return probe.isStillOpen(sel, adapter, kind) ? probe.getFallbackCloseSelector(ps, sel) : null;
+              }, { ps: inspection.panelSelector, ...escapeTarget });
+              if (closeBtnSel) await page.locator(closeBtnSel).first().click({ timeout: 300 }).catch(() => {});
+              if ((await onWidgetDocument()) && (await readEscapeState()).stillOpen) await page.mouse.click(2, 2).catch(() => {});
+            };
+            if (!firstEscapeState) {
+              partialReasons.add("escape-observation-timeout");
+              await cleanupEscape();
+              return;
+            }
             let { stillOpen, focusRestored } = firstEscapeState;
             if ((stillOpen || !focusRestored) && remaining() > 80) {
               const { sameDocument, settled } = await settleEscape(escapeSentAt);
@@ -3496,28 +3532,7 @@ export class KikuOracleEngine {
               );
               await captureEvidence(escFinding);
 
-              // The panel was still open after Escape. Cleanup may navigate away.
-              if (depth === 1 && !(await beforeAction("cleanup"))) return;
-              // Staged cleanup: close button -> outside click -> trigger click -> reload
-              const closeBtnSel = await page.evaluate(
-                ({ ps, ts }) => window.__kikuProbe.getFallbackCloseSelector(ps, ts),
-                { ps: inspection.panelSelector, ts: w.triggerSelector }
-              );
-              if (closeBtnSel) {
-                try {
-                  await page.locator(closeBtnSel).first().click({ timeout: 300 });
-                } catch {}
-              }
-              stillOpen = await page.evaluate(
-                ({ sel, adapter, kind }) =>
-                  window.__kikuProbe.isStillOpen(sel, adapter, kind),
-                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-              );
-              if (stillOpen) {
-                try {
-                  await page.mouse.click(2, 2);
-                } catch {}
-              }
+              await cleanupEscape();
             } else {
               if (parentOverlay) {
                 const parentStillOpen = await page.evaluate(
@@ -4393,7 +4408,7 @@ export class KikuOracleEngine {
                     }
                     const tipEscapeSentAt = performance.now();
                     await page.keyboard.press("Escape");
-                    const firstTipEscapeState = await page.evaluate(() => window.__kikuProbe?.escapeObservation());
+                    const firstTipEscapeState = await readEscapeObservation(tipEscapeSentAt);
                     if (!(await onWidgetDocument())) {
                       tooltipDocChanged = true;
                     } else if (!firstTipEscapeState) {
@@ -5258,7 +5273,7 @@ declare global {
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
       rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null, firstFrames: number, extraFrames: number, budgetMs: number) => { prewarmDpr: number | null };
-      escapeObservation: () => Promise<{ stillOpen: boolean; focusRestored: boolean } | null> | null;
+      escapeObservation: (deliveryWaitMs: number) => Promise<{ stillOpen: boolean; focusRestored: boolean } | null> | null;
       settleEscapeMotion: (budgetMs: number) => Promise<{ finding: RawFinding | null } | null>;
       captureActiveFocusVisual: () => {
         selector: string;
