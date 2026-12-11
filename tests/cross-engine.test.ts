@@ -107,6 +107,129 @@ for (const browser of engines) {
   }, runsViewportsSequentially ? 60_000 : 45_000);
 }
 
+test("Escape observation waits for trusted delivery and cleanup never reopens a closed overlay", async () => {
+  const engine = new KikuOracleEngine({ browser: "chromium" });
+  let lateTriggerClicks = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (path === "/trigger-click") { lateTriggerClicks++; return new Response(null, { status: 204 }); }
+    const late = path === "/late-close";
+    return new Response(`<!doctype html><html lang="en"><title>Escape delivery</title>
+      <button id="trigger" type="button" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false" style="min-height:48px">Open overlay</button>
+      <div id="panel" role="dialog" aria-label="Overlay" aria-modal="true" hidden style="position:fixed;inset:120px auto auto 40px;background:#fff;padding:20px">
+        <button id="inside" type="button" style="min-height:48px">Continue</button>
+      </div><script>
+        const trigger = document.querySelector('#trigger');
+        const panel = document.querySelector('#panel');
+        const close = () => { panel.hidden = true; trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); };
+        trigger.onclick = () => {
+          ${late ? "void fetch('/trigger-click');" : ""}
+          panel.hidden = false; trigger.setAttribute('aria-expanded', 'true'); panel.firstElementChild.focus();
+        };
+        addEventListener('keydown', event => {
+          if (event.key !== 'Escape' || panel.hidden) return;
+          ${late ? "setTimeout(close, 215);" : "close();"}
+        });
+      </script></html>`, { headers: { "content-type": "text/html" } });
+  } });
+  try {
+    const browser = await engine.ensureBrowser<playwright.Browser>();
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async options => {
+      const context = await newContext(options);
+      context.on("page", page => {
+        const press = page.keyboard.press.bind(page.keyboard);
+        page.keyboard.press = async (key, options) => {
+          if (key !== "Escape") return press(key, options);
+          const path = new URL(page.url()).pathname;
+          if (path === "/early-ack") {
+            setTimeout(() => { void press(key, options).catch(() => {}); }, 45);
+            return;
+          }
+          if (path === "/not-delivered") return;
+          await press(key, options);
+          await Bun.sleep(290);
+        };
+      });
+      return context;
+    };
+    const verify = (path: string) => engine.verify({ url: new URL(path, server.url).href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+    const late = await verify("/late-close");
+    const early = await verify("/early-ack");
+    const lost = await verify("/not-delivered");
+    expect({
+      late: { partial: late.partial, found: late.violations.some(v => v.code === "ESCAPE_NOT_CLOSED"), clicks: lateTriggerClicks },
+      early: { partial: early.partial, found: early.violations.some(v => v.code === "ESCAPE_NOT_CLOSED") },
+      lost: { reason: lost.partialReasons, found: lost.violations.some(v => v.code === "ESCAPE_NOT_CLOSED") },
+    }).toEqual({
+      late: { partial: false, found: true, clicks: 1 },
+      early: { partial: false, found: false },
+      lost: { reason: ["escape-key-not-delivered"], found: false },
+    });
+  } finally {
+    await engine.close();
+    server.stop(true);
+  }
+}, 15_000);
+
+test("Firefox recovers a timed-out overlay click only when delivery permits it", async () => {
+  if (!existsSync(playwright.firefox.executablePath())) return;
+  const engine = new KikuOracleEngine({ browser: "firefox" });
+  const markup = inputTriggerBrokenModalMarkup.replace('</body>', `<script>
+    window.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      document.getElementById('dlg').classList.remove('open');
+      document.getElementById('picker').focus();
+    });
+  </script></body>`);
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(markup, { headers: { "content-type": "text/html" } }) });
+  const attempts = new Map<string, number>();
+  try {
+    const browser = await engine.ensureBrowser<playwright.Browser>();
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async options => {
+      const context = await newContext(options);
+      context.on("page", page => {
+        const locate = page.locator.bind(page);
+        page.locator = (selector, options) => {
+          const locator = locate(selector, options);
+          const first = locator.first.bind(locator);
+          locator.first = () => {
+            const target = first();
+            const click = target.click.bind(target);
+            target.click = async options => {
+              if (await target.getAttribute("id") !== "picker") return click(options);
+              const path = new URL(page.url()).pathname;
+              const n = (attempts.get(path) ?? 0) + 1;
+              attempts.set(path, n);
+              if (n > 1) return click(options);
+              if (path === "/click-delivered") await click(options);
+              if (path === "/pointer-delivered") await target.dispatchEvent("mousedown", { button: 0 });
+              throw Object.assign(new Error("Controlled driver timeout"), { name: "TimeoutError" });
+            };
+            return target;
+          };
+          return locator;
+        };
+      });
+      return context;
+    };
+    for (const [path, count, expectedReason] of [
+      ["/no-delivery", 2, null],
+      ["/click-delivered", 1, null],
+      ["/pointer-delivered", 1, "trigger-click-failed"],
+    ] as const) {
+      const report = await engine.verify({ url: new URL(path, server.url).href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+      expect({ attempts: attempts.get(path), reason: report.partialReasons?.[0] ?? null }, path)
+        .toEqual({ attempts: count, reason: expectedReason });
+      if (!expectedReason) expect(report.summary.statesExplored, path).toBeGreaterThan(1);
+    }
+  } finally {
+    await engine.close();
+    server.stop(true);
+  }
+}, 15_000);
+
 test("macOS WebKit recovers an overlay click when only mousedown was delivered", async () => {
   if (process.platform !== "darwin" || !existsSync(playwright.webkit.executablePath())) return;
   const engine = new KikuOracleEngine({ browser: "webkit" });
@@ -709,7 +832,7 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
   // the button overrides direction:ltr and the drawer enables scroll-behavior:smooth after scrolling:
   // the transformability probe must NOT clamp or defer-restore scrollLeft (which would shift the
   // button off-left and cause a false leftward VIEWPORT_CLIPPING).
-  const makeRtlTranslatedDrawerHtml = (opts: { ltrChild?: boolean; smoothAfterScroll?: boolean; title: string }) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${opts.title}</title><style>
+  const makeRtlTranslatedDrawerHtml = (opts: { ltrChild?: boolean; smoothAfterScroll?: boolean; delayEscapeCallbacks?: boolean; title: string }) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${opts.title}</title><style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
     .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
@@ -742,6 +865,18 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     btn.addEventListener("blur", hide);
     btn.addEventListener("mouseleave", hide);
     window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+    ${opts.delayEscapeCallbacks ? `
+      const timer = window.setTimeout;
+      const raf = window.requestAnimationFrame;
+      let slowUntil = 0;
+      window.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !tip.hidden) slowUntil = performance.now() + 250;
+      }, true);
+      window.setTimeout = (fn, ms, ...args) => timer.call(window, fn,
+        performance.now() < slowUntil && ms >= 80 && ms <= 120 ? ms + 180 : ms, ...args);
+      window.requestAnimationFrame = fn => performance.now() < slowUntil
+        ? timer.call(window, () => raf.call(window, fn), 230) : raf.call(window, fn);
+    ` : ""}
   </script></body></html>`;
 
   const server = Bun.serve({
@@ -818,6 +953,11 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
       }
       if (pathname === "/rtl-translated-drawer") {
         return new Response(makeRtlTranslatedDrawerHtml({ title: "RTL Translated Drawer" }), {
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      if (pathname === "/rtl-delayed-escape-drawer") {
+        return new Response(makeRtlTranslatedDrawerHtml({ delayEscapeCallbacks: true, title: "RTL Delayed Escape Drawer" }), {
           headers: { "Content-Type": "text/html" },
         });
       }
@@ -1094,7 +1234,7 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
         // 15. RTL horizontal scrollable drawer with translate:-400px + rotate(1deg) at negative
         // scrollLeft (-192), including direction:ltr child + scroll-behavior:smooth on the drawer,
         // must keep its scroll position intact during the WAAPI probe and report zero violations.
-        for (const path of ["rtl-translated-drawer", "rtl-smooth-ltr-child-drawer"]) {
+        for (const path of ["rtl-translated-drawer", "rtl-smooth-ltr-child-drawer", "rtl-delayed-escape-drawer"]) {
           const rtlDrawer = await engine.verify({
             url: `${server.url.href}${path}`,
             browser: browserName,

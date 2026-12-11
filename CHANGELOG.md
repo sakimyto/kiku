@@ -8,6 +8,10 @@
 - Copy a standalone Live Auditor script from Studio for console use, with no runtime download. Existing standalone bookmarks still work.
 - Clarify executable contract trust boundaries and consistently escape playground HTML.
 
+### Runtime verification
+- Preserve the last complete Oracle baseline when verification is partial so `delta` cannot report unverified fixes ([#71](https://github.com/sakimyto/kiku/pull/71)).
+- Recover eligible Firefox overlay click timeouts from observed input delivery and check Escape from actual key delivery ([#71](https://github.com/sakimyto/kiku/pull/71)).
+
 ### Kiku Reference
 - Refresh the website and packaged Reference starter with Material 3 Expressive, including updated accessible color roles, typography, and interaction checks ([#66](https://github.com/sakimyto/kiku/pull/66)).
 - Move the Reference downloads to `/downloads/v0.1.8` and redirect earlier download URLs to their matching current files.

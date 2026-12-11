@@ -429,6 +429,7 @@ export interface KikuOracleReport {
   };
   readonly violations: readonly OracleViolation[];
   readonly rootCauses?: readonly RootCauseGroup[];
+  /** Comparison with the last complete run. Omitted for partial runs or missing baselines. */
   readonly delta?: {
     readonly fixed: readonly string[];
     readonly remaining: readonly string[];
@@ -460,6 +461,7 @@ export interface MultiRouteVerifyReport {
     readonly totalWidgetsDiscovered: number;
   };
   readonly routes: readonly MultiRouteVerifyEntry[];
+  /** Omitted unless every route has a delta. Comparable routes still expose their own deltas. */
   readonly delta?: {
     readonly fixed: readonly string[];
     readonly remaining: readonly string[];
