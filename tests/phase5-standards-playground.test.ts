@@ -161,13 +161,25 @@ describe("Phase 5: W3C DTCG interop, multi-theme CSS, self-verified playground, 
     }
   });
 
+  test("playground serializes theme names safely in inline JavaScript without changing their values", async () => {
+    const contract = await parseContractBoundary({
+      themeCssContent: '[data-theme="a<b"] { --color-ink-primary: #123456; }',
+    });
+    const { html, themes } = generatePlaygroundHtml(contract);
+    expect(themes).toContain("a<b");
+    const literal = html.match(/^    const kikuThemes = (.+);$/m)?.[1] ?? "";
+    expect(literal).not.toContain("<");
+    expect(JSON.parse(literal)).toEqual(themes);
+  });
+
   test("generatePlaygroundHtml passes Chromium kiku verify with 0 errors and 0 warnings across desktop, mobile, and dark mode", async () => {
     const contract = await parseContractBoundary({
       designMdPath: join(FIXTURES, "DESIGN.md"),
       themeCssPath: join(FIXTURES, "theme.css"),
       contractPath: join(FIXTURES, "kiku.contract.ts"),
     });
-    const pg = generatePlaygroundHtml(contract);
+    const pg = generatePlaygroundHtml(contract, { title: `A 'quote' & a "<tag>"` });
+    expect(pg.html).toContain("<title>A &#39;quote&#39; &amp; a &quot;&lt;tag&gt;&quot;</title>");
     expect(pg.matrixRows).toBeGreaterThanOrEqual(10);
     expect(pg.html).not.toContain("data-kiku-ignore");
 

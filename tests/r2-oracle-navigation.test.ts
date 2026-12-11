@@ -1,7 +1,9 @@
 import { afterAll, expect, test } from "bun:test";
+import type { Browser, BrowserContextOptions } from "playwright-core";
 import { KikuOracleEngine, routeChanged } from "../src/oracle.ts";
 
 const engine = new KikuOracleEngine();
+let startupWrites = 0;
 const html = (body: string) => new Response(body, { headers: { "Content-Type": "text/html" } });
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 20, fetch(req) {
   const { pathname, searchParams } = new URL(req.url);
@@ -33,6 +35,12 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 20, fetc
     case "/late-target-timer": return html('<div id="root"></div><script>setTimeout(() => { document.getElementById("root").innerHTML = \'<button id="pop" type="button" aria-haspopup="dialog" aria-controls="dlg" style="min-width:48px;min-height:48px" onclick="dlg.showModal();closeBtn.focus()">Open</button><dialog id="dlg"><button id="closeBtn" type="button" style="min-width:48px;min-height:48px" onclick="dlg.close()">Close</button></dialog>\'; }, 300);</script>');
     case "/late-target-fetch": return html('<div id="root"></div><script>fetch("/slow-api").then(() => { document.getElementById("root").innerHTML = \'<button id="pop" type="button" aria-haspopup="dialog" aria-controls="dlg" style="min-width:48px;min-height:48px" onclick="dlg.showModal();closeBtn.focus()">Open</button><dialog id="dlg"><button id="closeBtn" type="button" style="min-width:48px;min-height:48px" onclick="dlg.close()">Close</button></dialog>\'; });</script>');
     case "/slow-api": return new Promise<Response>(r => setTimeout(() => r(Response.json({ ok: true })), 200));
+    case "/observe-startup": return html('<main>Dashboard<div role="tablist"></div></main><script>fetch("/observer-data");fetch("/observer-write",{method:"POST"})</script>');
+    case "/observer-data": return new Promise<Response>(r => setTimeout(() => r(Response.json({})), 450));
+    case "/observer-write": {
+      if (req.method === "POST") startupWrites++;
+      return new Response(null, { status: 204 });
+    }
     case "/redirect-target": return html('<main>Loading</main><script>setTimeout(() => location.replace("/target-landed"), 400)</script>');
     case "/target-landed": return html('<button id="b" type="button" aria-haspopup="dialog" aria-controls="dlg" style="min-width:48px;min-height:48px" onclick="dlg.showModal();closeBtn.focus()">Open</button><dialog id="dlg"><button id="closeBtn" type="button" style="min-width:48px;min-height:48px" onclick="dlg.close()">Close</button></dialog>');
     case "/post-popover": return html('<button id="pop" type="button" aria-haspopup="dialog" aria-controls="dlg" style="min-width:48px;min-height:48px" onclick="dlg.showModal();closeBtn.focus();fetch(\'/save\',{method:\'POST\'}).then(r=>r.json()).then(d=>{window.__saved=d.x})">Open</button><dialog id="dlg"><button id="closeBtn" type="button" style="min-width:48px;min-height:48px" onclick="dlg.close()">Close</button></dialog>');
@@ -89,6 +97,27 @@ test("ordinary redirects, cookie bounces, self-refresh, client-rendered --target
   });
   expect(await verify("/post-popover")).toMatchObject({ partial: false });
 }, 30000);
+test("the live and observer browser contexts block service workers in both mutation modes", async () => {
+  for (const blockMutations of ["probe-only", "always"] as const) {
+    startupWrites = 0;
+    const browser = await engine.ensureBrowser() as Browser;
+    const newContext = browser.newContext;
+    const policies: BrowserContextOptions["serviceWorkers"][] = [];
+    browser.newContext = async (options) => {
+      // Audit contexts use bypassCSP; unrelated paint-measurement contexts do not.
+      if (options?.bypassCSP) policies.push(options.serviceWorkers);
+      return newContext.call(browser, options);
+    };
+    try {
+      expect(await verify("/observe-startup", { blockMutations })).toMatchObject({ partial: false });
+      expect(startupWrites).toBe(blockMutations === "always" ? 0 : 1);
+      expect(policies.length).toBeGreaterThanOrEqual(2);
+      expect(policies).toEqual(policies.map(() => "block"));
+    } finally {
+      browser.newContext = newContext;
+    }
+  }
+}, 15000);
 test("blocked POST 204 JSON errors are suppressed while real throws remain page-error across engines", async () => {
   const browsers = process.env["CI_ALL_ENGINES"] === "1" ? (["chromium", "firefox", "webkit"] as const) : (["chromium"] as const);
   for (const browser of browsers) {

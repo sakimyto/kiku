@@ -525,13 +525,17 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       const consoleButtons = page.locator("#console-snippets").getByRole("button");
       expect(await consoleButtons.count()).toBe(0);
       await page.locator("details:has(#console-snippets) summary").click();
-      expect(await consoleButtons.count()).toBe(2);
-      for (const [index, expectedStart] of ["fetch(", "location.assign("].entries()) {
-        const copy = consoleButtons.nth(index);
-        await copy.click();
-        await copy.getByText(/Copied|コピーしました/).waitFor();
-        expect(await page.evaluate(() => navigator.clipboard.readText())).toStartWith(expectedStart);
-      }
+      expect(await consoleButtons.count()).toBe(1);
+      await consoleButtons.first().click();
+      await consoleButtons.first().getByText(/Copied|コピーしました/).waitFor();
+      const bookmarkletUrl = (await bookmarklet.getAttribute("href"))!;
+      const standalone = await (await page.request.get(base + "/kiku-auditor.js")).text();
+      expect(decodeURIComponent(bookmarkletUrl.slice("javascript:".length))).toBe(standalone);
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(standalone);
+      const launchpadFormat = page.locator("#url-launchpad-files select");
+      await launchpadFormat.selectOption("console");
+      expect(await page.locator("#url-launchpad-files pre").textContent()).toBe(standalone);
+      await launchpadFormat.selectOption("cli");
       expect(await page.locator("#live-demo-frame").isVisible()).toBe(false);
       await click("audit-sample");
       const hud = page.frameLocator("#live-demo-frame").locator("#kiku-live-auditor-host");
