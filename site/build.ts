@@ -11,6 +11,7 @@ import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
 import { button, componentIndex, table } from "../design-system/patterns.ts";
 import { verifyReferenceKeyboard } from "./keyboard.ts";
+import { verifyStudioLayout } from "./studio-layout.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
 import { content, renderBody, renderMarkdown, type Content, type Evidence } from "./content.ts";
 import { esc } from "./html.ts";
@@ -336,6 +337,9 @@ export async function buildAndVerifySite(dist = defaultDist) {
   const options = { viewports, timeoutBudgetMs: 30000, contract };
   try {
     const browser = await engine.ensureBrowser();
+    for (const route of indexable.filter(r => r.page === "studio")) {
+      for (const theme of ["light", "dark"] as const) await verifyStudioLayout(browser, base + route.path, theme);
+    }
     const demoReport = normalize(await engine.verify({ ...options, url: base + "/demo-broken.html" }));
     const got = new Set(demoReport.violations.map((v) => v.code));
     if (demoReport.partial || demoReport.summary.errorCount < 4 ||

@@ -161,6 +161,8 @@ Tailwind v4 coexistence is the default. The `kiku-native` compiler backend is ex
 
 [Kiku Reference](design-system/) is the MIT, zero-Tailwind design system used on the official site: **100 verified components** (**65 Zero-JS native HTML/CSS** + **35 opt-in zero-dependency JS extensions**) and **1,414 audited light/dark contrast checks**. Open the [portable starter](design-system/starter/) without npm, query all 100 verified HTML snippets offline through `kiku mcp` (`kiku://components`), or fetch them at [`https://kiku.sakimyto.com/data/components.json`](https://kiku.sakimyto.com/data/components.json). Run `bun run site:build` to generate and check all English and Japanese routes in Chromium. The [build report](https://kiku.sakimyto.com/report/) describes what the probes cover.
 
+The same build exercises Studio's tabs and controls at 320, 768, and 1280px in both themes. Studio shows the actual preview width, and the isolated live audit runs at that same size. Mobile width caps the preview viewport at 375px without widening a smaller screen.
+
 ## Verified badge & OSS sponsorship
 
 Repositories passing `kiku verify` with 0 static and runtime UI state bugs can display the zero-dependency CDN badge:

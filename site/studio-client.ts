@@ -72,6 +72,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const exportReportBtn = byId<HTMLButtonElement>("export-report");
   const previewFrame = byId<HTMLIFrameElement>("studio-preview-frame");
   const auditFrame = byId<HTMLIFrameElement>("studio-audit-frame");
+  const previewSize = byId("preview-size");
   const previewMobileBtn = byId<HTMLButtonElement>("preview-mobile");
   const previewDarkBtn = byId<HTMLButtonElement>("preview-dark");
   const previewXrayBtn = byId<HTMLButtonElement>("preview-xray");
@@ -252,10 +253,11 @@ document.addEventListener("DOMContentLoaded", () => {
   let lastAuditWidth = 0;
   let lastAuditHeight = 0;
   function syncAuditDimensions() {
-    const w = Math.round(previewFrame.clientWidth);
-    const h = Math.round(previewFrame.clientHeight);
-    if (w > 0) auditFrame.style.inlineSize = `${w}px`;
-    if (h > 0) auditFrame.style.blockSize = `${h}px`;
+    const { clientWidth: w, clientHeight: h } = previewFrame;
+    if (!w || !h) return;
+    auditFrame.style.inlineSize = `${w}px`;
+    auditFrame.style.blockSize = `${h}px`;
+    previewSize.textContent = `${w}px`;
     lastAuditWidth = w;
     lastAuditHeight = h;
   }
@@ -271,7 +273,6 @@ document.addEventListener("DOMContentLoaded", () => {
     liveStatus.textContent = t("Measuring…", "実測中…");
     updateHealthBadge();
     previewFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
-    auditFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
     syncAuditDimensions();
     previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme, highlightedSelector, previewXray);
     activeAuditId = `a${++auditSeq}-${Date.now().toString(36)}`;
@@ -281,8 +282,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (typeof ResizeObserver !== "undefined") {
     let resizeTimer = 0;
     new ResizeObserver(() => {
-      const w = Math.round(previewFrame.clientWidth);
-      const h = Math.round(previewFrame.clientHeight);
+      const { clientWidth: w, clientHeight: h } = previewFrame;
       if (w <= 0 || h <= 0) return;
       if (w === lastAuditWidth && h === lastAuditHeight) return;
       clearTimeout(resizeTimer);
@@ -500,7 +500,7 @@ document.addEventListener("DOMContentLoaded", () => {
       code: snippet.value,
       diagnostics: lastDiagnostics,
       liveViolations,
-      viewport: previewMobile ? "mobile" : "desktop",
+      viewportWidth: lastAuditWidth,
       theme: previewTheme,
       lang,
     });
@@ -517,8 +517,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const liveSection = [
       "",
       t(
-        `Live rendered browser measurements (${previewMobile ? "375px" : "desktop"}, ${previewTheme} theme):`,
-        `実ブラウザ測定結果（${previewMobile ? "375px モバイル" : "デスクトップ"}・${previewTheme === "dark" ? "ダーク" : "ライト"}）:`,
+        `Live rendered browser measurements (${lastAuditWidth}px, ${previewTheme} theme):`,
+        `実ブラウザ測定結果（${lastAuditWidth}px・${previewTheme === "dark" ? "ダーク" : "ライト"}）:`,
       ),
       ...liveViolations.map(
         (v) => `- ${v.code} on ${v.selector}: ${v.measured} (expected ${v.threshold}). ${v.fix}`,

@@ -1111,14 +1111,14 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       preview: document.getElementById("studio-preview-frame")!.clientWidth,
       audit: document.getElementById("studio-audit-frame")!.clientWidth,
     }));
-    expect(Math.abs(syncedWidths.preview - syncedWidths.audit)).toBeLessThanOrEqual(2);
+    expect(syncedWidths.audit).toBe(syncedWidths.preview);
     await page.locator("#preview-dark").click();
     expect(await page.locator("#preview-dark").getAttribute("aria-pressed")).toBe("true");
     await page.waitForFunction(() => Number(document.querySelector("#live-analysis")?.getAttribute("data-errors") || "0") >= 2);
     await page.locator("#prompt").click();
     const mergedPrompt = await page.evaluate(() => navigator.clipboard.readText());
     expect(mergedPrompt).toContain("INVALID_ARIA_STATE");
-    expect(mergedPrompt).toContain("375px");
+    expect(mergedPrompt).toContain(`(${syncedWidths.preview}px, dark theme)`);
     expect(mergedPrompt).toContain("dark");
 
     // Wave 8 Studio 3.0: live highlight, live-aware Fix all -> Undo, Health Score, CVD + APCA, Swatch Grid
@@ -1621,11 +1621,12 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
     code: "<button>Hi</button>",
     diagnostics: [],
     liveViolations: [],
-    viewport: "desktop",
+    viewportWidth: 333,
     theme: "light",
     lang: "en",
   });
   expect(md).toContain("Score**: 100/100 (A+)");
+  expect(md).toContain("**Viewport / Theme**: 333px · light");
 
   // Regression tests for Wave 8 review findings (safeHighlightCss + JSX arrow expressions + accessible inputs)
   expect(safeHighlightCss("main > button:nth-of-type(2)")).toContain("main > button:nth-of-type(2){");
