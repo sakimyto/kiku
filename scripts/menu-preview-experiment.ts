@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import type { Browser, Locator } from "playwright-core";
 import { KikuOracleEngine } from "../src/oracle.ts";
-import { compact } from "./compact-oracle-report.ts";
+import { compact } from "../src/compact-oracle-report.ts";
 
 const upstream = "https://reactspectrum.blob.core.windows.net";
 const revisions = {

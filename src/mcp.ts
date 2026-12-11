@@ -18,7 +18,8 @@ import { exportDtcgTokens } from "./dtcg.ts";
 import { KikuOracleEngine } from "./oracle.ts";
 import { generateAccessiblePalette, rgbaToHex } from "./palette.ts";
 import { parseSourceHint, proposeRuntimeFixFromText } from "./propose-fix.ts";
-import type { CompiledContract } from "./types.ts";
+import { compactVerification } from "./compact-oracle-report.ts";
+import type { CompiledContract, KikuOracleReport, MultiRouteVerifyReport } from "./types.ts";
 import { KIKU_VERSION } from "./version.ts";
 
 export interface McpRequest {
@@ -35,6 +36,11 @@ export interface McpResponse {
   error?: { code: number; message: string };
 }
 
+const verifyReplyFields = {
+  format: { type: "string", enum: ["full", "compact"], description: "Compact returns decision evidence and a receipt for a complete run." },
+  ifMatch: { type: "string", description: "With compact, send the receipt you last received for this request. The single word same means the fresh decision evidence matches it, including any existing failures." },
+} as const;
+
 export const KIKU_MCP_TOOLS = [
   {
     name: "kiku_verify",
@@ -44,6 +50,7 @@ export const KIKU_MCP_TOOLS = [
       type: "object",
       additionalProperties: false,
       properties: {
+        ...verifyReplyFields,
         url: { type: "string" },
         crawl: { type: "boolean" },
         maxRoutes: { type: "number" },
@@ -68,6 +75,7 @@ export const KIKU_MCP_TOOLS = [
       type: "object",
       additionalProperties: false,
       properties: {
+        ...verifyReplyFields,
         url: { type: "string" },
         triggerSelector: { type: "string" },
         viewport: { type: "string" },
@@ -87,6 +95,7 @@ export const KIKU_MCP_TOOLS = [
       additionalProperties: false,
       properties: {
         violationId: { type: "string" },
+        detail: { type: "string", enum: ["full", "fixHint"], description: "Request just the cause and suggested actions when the finding is already in context." },
       },
       required: ["violationId"],
     },
@@ -399,6 +408,15 @@ function toolResult(id: McpResponse["id"], value: unknown): McpResponse {
   };
 }
 
+function verificationResult(id: McpResponse["id"], args: Record<string, unknown>, contract: CompiledContract,
+  report: KikuOracleReport | MultiRouteVerifyReport): McpResponse {
+  if (args.format !== "compact") return toolResult(id, report);
+  const reply = compactVerification(report, args, contract);
+  return reply === "same"
+    ? { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "same" }], structuredContent: { same: true } } }
+    : toolResult(id, reply);
+}
+
 function safeParamString(value: unknown, field: string): string {
   if (value === undefined || value === null) return "";
   if (typeof value === "string") return value;
@@ -577,6 +595,9 @@ export async function handleMcpRequest(
       }
       const args = (raw ?? {}) as Record<string, unknown>;
       validateArgs(name, args);
+      if (args.ifMatch !== undefined && (args.format !== "compact" || !/^[A-Za-z0-9_-]{22}$/.test(String(args.ifMatch)))) {
+        throw new Error("ifMatch requires format compact and a 22-character receipt");
+      }
       if (name === "kiku_verify") {
         const url = toolUrl(args["url"]);
         const manifestPath = args.manifestPath === undefined ? undefined : workspacePath(args.manifestPath);
@@ -608,21 +629,22 @@ export async function handleMcpRequest(
           : routesArg !== undefined
             ? await engine.verifyRoutes(url, routesArg, commonOpts)
             : await engine.verify({ url, ...commonOpts });
-        return toolResult(id, report);
+        return verificationResult(id, args, commonOpts.contract, report);
       }
 
       if (name === "kiku_probe_widget") {
+        const resolved = contract ?? (await resolveDefaultContract());
         const report = await engine.verify({
           url: toolUrl(args["url"]),
           viewports: args["viewport"] ? [String(args["viewport"])] : ["1280x800"],
           targetSelector: requiredString(args.triggerSelector, "triggerSelector"),
           storageStatePath: args.storageStatePath === undefined ? undefined : workspacePath(args.storageStatePath),
-          contract: contract ?? (await resolveDefaultContract()),
+          contract: resolved,
           timeoutBudgetMs: optionalBudgetMs(args["budgetMs"]) ?? 1000,
           browser: optionalBrowser(args["browser"]),
           allowRedirects: args["allowRedirects"] === true ? true : undefined,
         });
-        return toolResult(id, report);
+        return verificationResult(id, args, resolved, report);
       }
 
       if (name === "kiku_check") {
@@ -940,7 +962,7 @@ export async function handleMcpRequest(
       const violationId = requiredString(args.violationId, "violationId");
       const violation = engine.getCachedViolation(violationId);
       if (!violation) throw new Error(`Unknown violationId: ${violationId}`);
-      return toolResult(id, violation);
+      return toolResult(id, args.detail === "fixHint" ? { id: violation.id, fixHint: violation.fixHint } : violation);
     } catch (err) {
       return {
         jsonrpc: "2.0",

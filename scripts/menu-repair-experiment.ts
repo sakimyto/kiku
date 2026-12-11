@@ -1,4 +1,4 @@
-import { compact } from "./compact-oracle-report.ts";
+import { compact } from "../src/compact-oracle-report.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
@@ -37,7 +37,7 @@ function instrument(source: string) {
 
 type ShortReport = ReturnType<typeof compact>;
 type Stage = { name: string; scope: string; expected: "clear" | "finding" | "incomplete"; target?: string; budget?: number };
-type Measurement = { name: string; tokens: number; ms: number };
+type Measurement = { name: string; tokens: number; argumentTokens: number; rpcTokens: number; ms: number };
 const cases = {
   clean: { name: "clean", scope: "route", expected: "clear" },
   broken: { name: "broken", scope: "route", expected: "finding", target: "#account" },
@@ -60,61 +60,84 @@ async function run(arm: Arm, app: Fixture) {
   const measurements: Measurement[] = [];
   const decisions: string[] = [];
   let requestId = 0;
+  const snapshots = new Map<string, { receipt: string; view: ShortReport }>();
 
   async function call(tool: string, args: Record<string, unknown>) {
-    const response = await handleMcpRequest(engine, {
-      jsonrpc: "2.0", id: ++requestId, method: "tools/call", params: { name: tool, arguments: args },
-    });
+    const request = {
+      jsonrpc: "2.0" as const, id: ++requestId, method: "tools/call", params: { name: tool, arguments: args },
+    };
+    const response = await handleMcpRequest(engine, request);
+    const receivedAt = performance.now();
     assert(!response.error, JSON.stringify(response.error));
     const result = response.result as { content: { text: string }[]; isError?: boolean };
-    return { text: result.content[0]!.text, error: result.isError === true };
+    return { text: result.content[0]!.text, error: result.isError === true, receivedAt,
+      argumentTokens: encode(JSON.stringify(args)).length,
+      rpcTokens: encode(JSON.stringify(request)).length + encode(JSON.stringify(response)).length };
   }
 
-  function receive(name: string, wire: string, start: number) {
-    const ms = Math.round(performance.now() - start);
-    measurements.push({ name, tokens: encode(wire).length, ms });
-    if (live) console.log(name, wire);
+  function receive(name: string, result: Awaited<ReturnType<typeof call>>, start: number) {
+    const ms = Math.round(result.receivedAt - start);
+    measurements.push({ name, tokens: encode(result.text).length, argumentTokens: result.argumentTokens, rpcTokens: result.rpcTokens, ms });
+    if (live) console.log(name, result.text);
   }
 
   async function observe(stage: Stage) {
     const start = performance.now();
     const budgetMs = stage.budget ?? 5000;
+    const prior = snapshots.get(stage.scope);
+    const format = arm === "compact" ? { format: "compact", ...(prior && { ifMatch: prior.receipt }) } : {};
     const result = stage.scope === "route"
-      ? await call("kiku_verify", { url, viewports: [viewport], budgetMs })
-      : await call("kiku_probe_widget", { url, triggerSelector: stage.scope, viewport, budgetMs });
+      ? await call("kiku_verify", { url, viewports: [viewport], budgetMs, ...format })
+      : await call("kiku_probe_widget", { url, triggerSelector: stage.scope, viewport, budgetMs, ...format });
     assert(!result.error, result.text);
-    const full = JSON.parse(result.text) as KikuOracleReport;
-    const wire = arm === "current" ? result.text : JSON.stringify(compact(stage.scope, full));
-    receive(stage.name, wire, start);
-
-    // Score what the consumer actually received, using the request scope for the full MCP reply.
-    const view: ShortReport = arm === "compact" ? JSON.parse(wire) : compact(stage.scope, JSON.parse(wire));
+    receive(stage.name, result, start);
+    const full: KikuOracleReport | undefined = arm === "current" ? JSON.parse(result.text) : undefined;
+    let view: ShortReport;
+    if (full) {
+      view = compact(stage.scope, full);
+      assert.equal(full.partial ? "incomplete" : full.summary.errorCount + full.summary.warningCount ? "finding" : "clear", stage.expected);
+    } else if (result.text === "same") {
+      assert(prior);
+      const remaining = prior.view.findings?.map(v => v.id) ?? [];
+      view = { ...prior.view, delta: remaining.length ? { remaining } : {} };
+    } else {
+      const reply = JSON.parse(result.text);
+      view = { ...reply, scope: stage.scope };
+      for (const key of ["newlyIntroduced", "remaining"] as const) {
+        if (reply.delta?.[key] === "all") {
+          assert(view.findings?.length);
+          view = { ...view, delta: { ...view.delta, [key]: view.findings.map(v => v.id) } };
+        }
+      }
+      if (!view.incomplete) {
+        assert.equal(typeof reply.receipt, "string");
+        snapshots.set(stage.scope, { receipt: reply.receipt, view });
+      }
+    }
     assert.equal(view.scope, stage.scope);
     assert.deepEqual(view.pageErrors ?? [], []);
     assert.equal(view.suppressed ?? 0, 0);
     const findings = view.findings ?? [];
     const decision = view.incomplete ? "incomplete" : findings.length ? "finding" : "clear";
-    const fullDecision = full.partial ? "incomplete"
-      : full.summary.errorCount + full.summary.warningCount > 0 ? "finding" : "clear";
-    assert.equal(fullDecision, stage.expected, stage.name);
-    assert.equal(decision, fullDecision, stage.name);
+    assert.equal(decision, stage.expected, stage.name);
+    if (stage === cases.repeated && arm === "compact") assert.equal(result.text, "same");
     if (decision === "incomplete") {
       assert(view.incomplete!.includes("budget-exhausted"), JSON.stringify(view.incomplete));
       assert.equal(view.delta, undefined);
-      assert.equal(full.delta, undefined);
+      assert.equal(full?.delta, undefined);
     } else {
       assert(view.states > 0, "No states explored");
       assert.equal(findings.length, stage.target ? 1 : 0, stage.name);
     }
-    if (full.delta) {
+    if (full?.delta) {
       assert(view.delta);
       for (const key of ["fixed", "remaining", "newlyIntroduced"] as const) {
         assert.deepEqual(view.delta[key] ?? [], full.delta[key]);
       }
-    } else {
+    } else if (full) {
       assert.equal(view.delta, undefined);
     }
-    if (arm === "current" && stage === cases.sibling) {
+    if (full && stage === cases.sibling) {
       assert(full.violations[0]?.fixHint.suggestedActions.length, "Expected inline sibling repair detail");
     }
     if (stage.target) {
@@ -155,18 +178,18 @@ async function run(arm: Arm, app: Fixture) {
     // A reviewer requests the full fix hint for the sibling. It is inline in the current reply.
     if (arm === "compact") {
       const start = performance.now();
-      const detail = await call("kiku_inspect_violation", { violationId: siblingId });
-      receive("inspect sibling", detail.text, start);
+      const detail = await call("kiku_inspect_violation", { violationId: siblingId, detail: "fixHint" });
+      receive("inspect sibling", detail, start);
       assert(!detail.error);
-      const v = JSON.parse(detail.text) as OracleViolation;
-      assert(v.id === siblingId && v.fixHint.suggestedActions.length > 0);
+      const v = JSON.parse(detail.text) as Pick<OracleViolation, "id" | "fixHint">;
+      assert(v.id === siblingId && v.fixHint.cause && v.fixHint.suggestedActions.length > 0);
     }
     await observe(cases.timeout);
     assert.deepEqual((await observe(cases.resume)).delta, { remaining: [siblingId] });
 
     const start = performance.now();
     const absent = await call("kiku_probe_widget", { url, viewport, triggerSelector: "#absent", budgetMs: 5000 });
-    receive("missing widget", absent.text, start);
+    receive("missing widget", absent, start);
     assert(absent.error && absent.text.includes("matched no element"));
     decisions.push("missing widget");
     const latency = decisions.map(name => {
@@ -217,9 +240,22 @@ try {
     }
   });
   assert(moat.pass, "Full MOAT benchmark failed");
+  const compare = (a: Measurement[], b: Measurement[]) => {
+    const totals = (runs: Measurement[]) => ({
+      reply: runs.reduce((sum, m) => sum + m.tokens, 0),
+      argumentsAndReply: runs.reduce((sum, m) => sum + m.tokens + m.argumentTokens, 0),
+      jsonRpc: runs.reduce((sum, m) => sum + m.rpcTokens, 0),
+    });
+    return { current: totals(a), compact: totals(b) };
+  };
+  const repeated = (m: Measurement) => m.name === cases.repeated.name;
+  const unchanged = compare(current.measurements.filter(repeated), short.measurements.filter(repeated));
+  const workflow = compare(current.measurements, short.measurements);
+  const repeatRatio = unchanged.current.reply / unchanged.compact.reply;
   console.log(JSON.stringify({ mode: live ? "operator" : "replay", tokenizer: "o200k_base",
     knownDefects: moat.kikuStateOracle.bugsDetected, falsePositives: moat.kikuStateOracle.falsePositives,
-    short, current, ratio }, null, 2));
+    unchanged, workflow, short, current, ratio }, null, 2));
+  assert(repeatRatio >= 100, `Unchanged response improved only ${repeatRatio}x`);
   assert(ratio <= 1 / 3, "Token gate exceeded");
 } finally {
   reader?.close();

@@ -99,6 +99,8 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 
 メニューの Escape 復帰を直す実験は `bun run bench:menu-repair` で再現できます。`--live` を付けると、現行・短縮の各返答でソースを 1 回編集できます。[測定条件と結果](docs/concept-and-design.md#menu-repair-experiment)
 
+MCP で同じ画面を再検証するときは、`kiku_verify` または `kiku_probe_widget` に `format: "compact"` を指定します。返った指摘と `receipt` を保存し、次の同じ呼び出しの `ifMatch` にその値を渡します。毎回ブラウザを動かし、本文が `same`（構造化結果は `{"same":true}`）なら、残っている不具合も含めて前回の判定を引き継げます。変化時は新しい結果、未完了時は理由が返ります。`delta.remaining` と `delta.newlyIntroduced` の `"all"` はその返答にある全指摘の ID を表します。修正方法だけが必要なときは `kiku_inspect_violation` に違反 ID と `detail: "fixHint"` を渡します。実行時間・フォーカス復帰時間の数値は既定の詳細形式で取得できます。[測定条件](docs/concept-and-design.md#compact-mcp-recheck)
+
 `bun run bench:menu-previews` は公開済みの React Spectrum の変更を Storybook と PR のドキュメント画面で再検証します（ネットワーク接続が必要です）。[対象と結果](docs/concept-and-design.md#menu-preview-experiment)
 
 Escape で閉じた後もチェックが残る想定のプレビューで、`kiku probe-menu <preview-url> --target "#show"` を実行できます。未選択の 1 項目をチェックし、ArrowDown、閉じる、再度開く、の順に操作します。独立したセッションで Tab と Escape を比較し、JSON で保持 `retained`（終了 0）、消失 `lost` と消えた項目名（1）、判定不能 `inconclusive`（2）を返します。再表示時と 500 ms 後の値が食い違う場合や、Tab でも選択が戻る場合は判定不能です。Chromium を使い、観測時間は両セッション合計で既定 15 秒（`--budget <ms>`）です。
