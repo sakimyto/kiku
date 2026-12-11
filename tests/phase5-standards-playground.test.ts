@@ -161,6 +161,17 @@ describe("Phase 5: W3C DTCG interop, multi-theme CSS, self-verified playground, 
     }
   });
 
+  test("playground serializes theme names safely in inline JavaScript without changing their values", async () => {
+    const contract = await parseContractBoundary({
+      themeCssContent: '[data-theme="a<b"] { --color-ink-primary: #123456; }',
+    });
+    const { html, themes } = generatePlaygroundHtml(contract);
+    expect(themes).toContain("a<b");
+    const literal = html.match(/^    const kikuThemes = (.+);$/m)?.[1] ?? "";
+    expect(literal).not.toContain("<");
+    expect(JSON.parse(literal)).toEqual(themes);
+  });
+
   test("generatePlaygroundHtml passes Chromium kiku verify with 0 errors and 0 warnings across desktop, mobile, and dark mode", async () => {
     const contract = await parseContractBoundary({
       designMdPath: join(FIXTURES, "DESIGN.md"),

@@ -254,7 +254,7 @@ export function generatePlaygroundHtml(
   </main>
 
   <script>
-    const kikuThemes = ${JSON.stringify(themes)};
+    const kikuThemes = ${JSON.stringify(themes).replace(/</g, "\\u003c")};
     for (const btn of document.querySelectorAll("[data-kiku-theme]")) {
       btn.addEventListener("click", () => {
         const next = btn.getAttribute("data-kiku-theme");
