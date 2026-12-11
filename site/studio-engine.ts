@@ -1793,25 +1793,33 @@ export function autofixWithLiveViolations(
   };
 }
 
+export type StudioLiveState = "pending" | "ready" | "unavailable";
+
 export function buildStudioAuditMarkdown(options: {
   readonly code: string;
   readonly diagnostics: readonly StudioDiagnostic[];
+  readonly liveState: StudioLiveState;
   readonly liveViolations: readonly LiveViolationSummary[];
   readonly viewportWidth: number;
   readonly theme: "light" | "dark";
   readonly lang: "en" | "ja";
 }): string {
-  const { code, diagnostics, liveViolations, viewportWidth, theme, lang } = options;
+  const { code, diagnostics, liveState, liveViolations, viewportWidth, theme, lang } = options;
   const staticErrors = diagnostics.filter((d) => d.severity === "error").length;
   const staticWarnings = diagnostics.filter((d) => d.severity === "warning").length;
-  const health = computeStudioHealthScore(staticErrors, staticWarnings, liveViolations.length);
+  const health = liveState === "ready"
+    ? computeStudioHealthScore(staticErrors, staticWarnings, liveViolations.length)
+    : undefined;
+  const missing = liveState === "pending"
+    ? (lang === "ja" ? "実測中" : "Measurement pending")
+    : (lang === "ja" ? "実測不可" : "Measurement unavailable");
   const lines = [
     lang === "ja" ? "# Kiku Studio UI 監査レポート" : "# Kiku Studio UI Audit Report",
     "",
-    `- **Score**: ${health.score}/100 (${health.grade})`,
+    ...(health ? [`- **Score**: ${health.score}/100 (${health.grade})`] : []),
     `- **Viewport / Theme**: ${viewportWidth}px · ${theme}`,
     `- **Static**: ${staticErrors} errors, ${staticWarnings} warnings`,
-    `- **Live Browser**: ${liveViolations.length} measured violations`,
+    `- **Live Browser**: ${health ? `${liveViolations.length} measured violations` : missing}`,
     "",
     lang === "ja" ? "## 静的チェック" : "## Static Diagnostics",
     ...(diagnostics.length
@@ -1819,7 +1827,7 @@ export function buildStudioAuditMarkdown(options: {
       : [lang === "ja" ? "- 指摘なし" : "- None"]),
     "",
     lang === "ja" ? "## 実ブラウザ測定" : "## Live Browser Measurements",
-    ...(liveViolations.length
+    ...(!health ? [`- ${missing}`] : liveViolations.length
       ? liveViolations.map((v) => `- [LIVE] \`${v.code}\` on \`${v.selector}\`: ${v.measured}${v.threshold ? ` (expected ${v.threshold})` : ""}${v.fix ? ` — ${v.fix}` : ""}`)
       : [lang === "ja" ? "- 実測違反なし" : "- None"]),
     "",

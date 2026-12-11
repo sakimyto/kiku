@@ -1614,6 +1614,25 @@ async function verifyBuiltWorkspaces(dist: string) {
   }
 }
 
+test("Studio reports only score a completed measurement and exclude stale browser findings", () => {
+  const finding = { code: "POSITIVE_TABINDEX", selector: "#go", measured: "5" };
+  for (const lang of ["en", "ja"] as const) {
+    for (const liveState of ["pending", "unavailable", "ready"] as const) {
+      for (const liveViolations of [[], [finding]]) {
+        const report = buildStudioAuditMarkdown({
+          code: "<button>Hi</button>", diagnostics: [], liveState, liveViolations, viewportWidth: 320, theme: "dark", lang,
+        });
+        const measured = liveState === "ready";
+        expect(report.includes("**Score**")).toBe(measured);
+        expect(report.includes("measured violations")).toBe(measured);
+        expect(report.includes(finding.code)).toBe(measured && liveViolations.length === 1);
+        const liveSection = report.split(lang === "ja" ? "## 実ブラウザ測定" : "## Live Browser Measurements")[1]!;
+        expect(liveSection.includes(lang === "ja" ? "実測違反なし" : "- None")).toBe(measured && !liveViolations.length);
+      }
+    }
+  }
+});
+
 test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, live autofix, and Markdown report", () => {
   expect(apcaLc("#000000", "#ffffff")).toBeGreaterThan(100);
   expect(apcaLc("#ffffff", "#ffffff")).toBe(0);
@@ -1638,6 +1657,7 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
   const md = buildStudioAuditMarkdown({
     code: "<button>Hi</button>",
     diagnostics: [],
+    liveState: "ready",
     liveViolations: [],
     viewportWidth: 333,
     theme: "light",

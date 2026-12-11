@@ -17,6 +17,7 @@ import {
   STUDIO_SAMPLES as samples,
   type CvdMode,
   type StudioDiagnostic,
+  type StudioLiveState,
 } from "./studio-engine.ts";
 import { mountKikuLiveAuditor, type LiveViolation } from "./live-auditor.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
@@ -74,6 +75,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const repairReview = byId("repair-review");
   const repairProof = byId("repair-proof");
   const exportReportBtn = byId<HTMLButtonElement>("export-report");
+  const exportStatus = byId("export-status");
+  const retryLiveBtn = byId<HTMLButtonElement>("retry-live");
   const previewFrame = byId<HTMLIFrameElement>("studio-preview-frame");
   const auditFrame = byId<HTMLIFrameElement>("studio-audit-frame");
   const previewSize = byId("preview-size");
@@ -96,7 +99,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let previewXray = false;
   let auditSeq = 0;
   let activeAuditId = "";
-  let liveAuditState: "pending" | "ready" | "unavailable" = "pending";
+  let liveAuditState: StudioLiveState = "pending";
   let liveViolations: LiveViolation[] = [];
   let highlightedSelector = "";
   let highlightedKey = "";
@@ -116,6 +119,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const auditMatchesPreview = () =>
     lastAuditWidth > 0 && lastAuditHeight > 0 &&
     lastAuditWidth === previewFrame.clientWidth && lastAuditHeight === previewFrame.clientHeight;
+  // Output actions can run before ResizeObserver delivers a new viewport.
+  const currentLiveState = (): StudioLiveState => auditMatchesPreview() ? liveAuditState : "pending";
   const canFix = () =>
     liveAuditState !== "pending" && auditMatchesPreview() && !!(lastDiagnostics.length || liveViolations.length);
 
@@ -163,14 +168,35 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function updateHealthBadge() {
-    const health = computeStudioHealthScore(errorCount, warningCount, liveViolations.length);
-    healthBadge.dataset.score = String(health.score);
-    healthBadge.dataset.grade = health.grade;
-    healthBadge.className = "k-badge k-badge--tone-" + health.tone;
-    healthBadge.textContent = t(
-      `Score ${health.score}/100 (${health.grade})`,
-      `スコア ${health.score}/100 (${health.grade})`,
-    );
+    const measured = currentLiveState() === "ready";
+    retryLiveBtn.hidden = liveAuditState !== "unavailable";
+    copyBadgeBtn.disabled = !measured;
+    const exportNotes = [];
+    if (peekingBefore) exportNotes.push(t(
+      "Sharing and exports use the code after the fix.", "共有・書き出しの対象は修正後のコードです。",
+    ));
+    if (!measured) exportNotes.push(t(
+      "The report includes code checks only. Scores and badges require a completed browser check.",
+      "レポートにはコード検査の結果のみを記載します。スコアとバッジは実測完了後に利用できます。",
+    ));
+    exportStatus.hidden = exportNotes.length === 0;
+    exportStatus.textContent = exportNotes.join(" ");
+    if (measured) {
+      const health = computeStudioHealthScore(errorCount, warningCount, liveViolations.length);
+      healthBadge.dataset.score = String(health.score);
+      healthBadge.dataset.grade = health.grade;
+      healthBadge.className = "k-badge k-badge--tone-" + health.tone;
+      healthBadge.textContent = t(
+        `Score ${health.score}/100 (${health.grade})`,
+        `スコア ${health.score}/100 (${health.grade})`,
+      );
+    } else {
+      delete healthBadge.dataset.score;
+      delete healthBadge.dataset.grade;
+      healthBadge.className = "k-badge k-badge--tone-neutral";
+      healthBadge.textContent = "";
+      clearCopyFeedback(copyBadgeBtn);
+    }
     const totalIssues = errorCount + warningCount + liveViolations.length;
     const hasError = errorCount > 0 || liveViolations.length > 0;
     analysisBadge.dataset.errors = String(errorCount);
@@ -302,17 +328,8 @@ document.addEventListener("DOMContentLoaded", () => {
     renderLiveReport(data.report.violations as LiveViolation[]);
   });
 
-  function syncAuditDimensions() {
-    const { clientWidth: w, clientHeight: h } = previewFrame;
-    if (!w || !h) return;
-    auditFrame.style.inlineSize = `${w}px`;
-    auditFrame.style.blockSize = `${h}px`;
-    previewSize.textContent = `${w}px`;
-    lastAuditWidth = w;
-    lastAuditHeight = h;
-  }
-
   function markAuditPending() {
+    clearTimeout(resizeTimer);
     clearTimeout(auditTimer);
     activeAuditId = "";
     liveAuditState = "pending";
@@ -332,9 +349,14 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function runLiveAudit() {
-    clearTimeout(resizeTimer);
-    syncAuditDimensions();
     markAuditPending();
+    const { clientWidth: w, clientHeight: h } = previewFrame;
+    if (!w || !h) return;
+    auditFrame.style.inlineSize = `${w}px`;
+    auditFrame.style.blockSize = `${h}px`;
+    previewSize.textContent = `${w}px`;
+    lastAuditWidth = w;
+    lastAuditHeight = h;
     activeAuditId = `a${++auditSeq}-${Date.now().toString(36)}`;
     auditFrame.srcdoc = snippetAuditPreview(snippet.value, previewTheme, auditorUrl, activeAuditId);
     // A stalled script must not block the explicitly static repair indefinitely.
@@ -344,13 +366,20 @@ document.addEventListener("DOMContentLoaded", () => {
   if (typeof ResizeObserver !== "undefined") {
     new ResizeObserver(() => {
       const { clientWidth: w, clientHeight: h } = previewFrame;
-      if (!auditSeq || w <= 0 || h <= 0 || (auditMatchesPreview() && activeAuditId)) return;
+      if (w <= 0 || h <= 0) {
+        if (liveAuditState === "pending") markAuditPending();
+        return;
+      }
+      if (auditMatchesPreview() && activeAuditId) return;
       markAuditPending();
-      clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(runLiveAudit, 120);
     }).observe(previewFrame);
   }
 
+  retryLiveBtn.onclick = () => {
+    byId("preview-title").focus({ preventScroll: true });
+    runLiveAudit();
+  };
   previewMobileBtn.onclick = () => {
     previewMobile = !previewMobile;
     previewMobileBtn.setAttribute("aria-pressed", String(previewMobile));
@@ -369,9 +398,9 @@ document.addEventListener("DOMContentLoaded", () => {
     previewFrame.dataset.xray = String(previewXray);
     renderPreview();
   };
-  bindCopy(copyBadgeBtn, () =>
-    buildHealthBadgeSvg(computeStudioHealthScore(errorCount, warningCount, liveViolations.length)),
-  );
+  bindCopy(copyBadgeBtn, () => currentLiveState() === "ready"
+    ? buildHealthBadgeSvg(computeStudioHealthScore(errorCount, warningCount, liveViolations.length))
+    : "");
 
   function check(nextRepair?: Repair) {
     repair = nextRepair;
@@ -544,8 +573,9 @@ document.addEventListener("DOMContentLoaded", () => {
     const md = buildStudioAuditMarkdown({
       code: snippet.value,
       diagnostics: lastDiagnostics,
+      liveState: currentLiveState(),
       liveViolations,
-      viewportWidth: lastAuditWidth,
+      viewportWidth: previewFrame.clientWidth,
       theme: previewTheme,
       lang,
     });
@@ -1025,6 +1055,10 @@ document.addEventListener("DOMContentLoaded", () => {
   window.addEventListener("hashchange", restore);
   new MutationObserver(() => {
     const i = currentTab();
+    // An iframe hidden mid-check has no measurable viewport. Cancel that
+    // request and restart on return, even at the original dimensions.
+    if (i !== 0 && liveAuditState === "pending") markAuditPending();
+    if (i === 0 && (!activeAuditId || !auditMatchesPreview())) runLiveAudit();
     if (i !== 1) cancelImport();
     const state = decodeShareState(new URLSearchParams(location.hash.slice(1)).get("s") ?? "");
     if (i >= 0 && state?.tab !== tabNames[i]) history.replaceState(null, "", "#tab=" + tabNames[i]);
