@@ -44,12 +44,6 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Set version for the isolated OIDC smoke build
-        if: steps.version.outputs.npm_tag == 'oidc-smoke'
-        env:
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
-        run: npm pkg set "version=$RELEASE_VERSION"
-
       # deploy-site.yml verifies the site with these system fonts installed. Without them the Japanese routes
       # render with fallback glyphs and wrap differently, so a layout that passes or fails diverges from deploy.
       - name: Install Playwright Chromium
@@ -60,6 +54,13 @@ jobs:
 
       - name: Build and self-verify kiku.sakimyto.com site
         run: bun run site:build
+
+      # Keep the committed version for the site contract and suite.
+      - name: Rebuild the isolated OIDC smoke package
+        if: steps.version.outputs.npm_tag == 'oidc-smoke'
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: npm pkg set "version=$RELEASE_VERSION" && bun run build
 
       - name: Verify Node.js CLI and all package exports
         run: |
