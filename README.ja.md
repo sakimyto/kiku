@@ -97,6 +97,8 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 
 再現コマンド: `bun run bench:moat`。画像トークン（`10 × 765`）と UTF-8 ARIA スナップショット文字列（`19,664` bytes → `4,916` tokens）を分離して算出し、`kiku` 側は実際の JSON-RPC 応答全体（約 `8,321` bytes。`durationMs` の桁数により数バイト前後）を計測しています。
 
+メニューの Escape 復帰を直す実験は `bun run bench:menu-repair` で再現できます。`--live` を付けると、現行・短縮の各返答でソースを 1 回編集できます。[測定条件と結果](docs/concept-and-design.md#menu-repair-experiment)
+
 `--report-html` と `--format sarif` は各指摘を **WCAG 2.2（Level A / AA）**・**EU 欧州アクセシビリティ法 EN 301 549**・**JIS X 8341-3:2016** の条項へ対応付け、HTML レポートから **AI 修正プロンプト 1クリックコピー**・**適合 CSV 出力**・**Verified by Kiku バッジ** を利用できます。
 
 ## 公式 GitHub Action

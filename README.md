@@ -97,6 +97,8 @@ A partial run does not emit a `delta` or overwrite the prior complete baseline. 
 
 Reproduce directly: `bun run bench:moat`. Note: `estimatedVisionTokens` separates 10 tiled PNG viewport captures (`10 × 765`) from exact UTF-8 `ariaSnapshot` character-quarter text tokens (`4,916`), while `kiku` counts exact serialized JSON-RPC payload characters (`~8,321` bytes; ±a few bytes across runs from `durationMs` digits).
 
+Run `bun run bench:menu-repair` to replay the Chromium experiment comparing full and compact MCP reply text across a menu Escape repair. Use `--live` to enter one source edit per arm. [Method and results](docs/concept-and-design.md#menu-repair-experiment)
+
 `--report-html` and `--format sarif` map every finding to **WCAG 2.2 (Level A & AA)**, **EU EAA / EN 301 549**, and **JIS X 8341-3:2016** clauses, with 1-click **Copy AI Fix Prompt**, formula-safe **Compliance CSV** download, and an embeddable **Verified by Kiku** badge snippet.
 
 ## Official GitHub Action

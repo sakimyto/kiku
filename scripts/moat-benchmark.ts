@@ -722,7 +722,9 @@ async function measureRawBrowserSnapshotLoop(engine: KikuOracleEngine, baseUrl: 
   };
 }
 
-export async function runMoatBenchmark() {
+export async function runMoatBenchmark(
+  inspectReports?: (broken: MultiRouteVerifyReport, clean: MultiRouteVerifyReport) => void,
+) {
   let serveCleanOnBroken = false;
   let leakedWriteMutations = 0;
 
@@ -817,6 +819,7 @@ export async function runMoatBenchmark() {
       )
     ).result as { structuredContent: MultiRouteVerifyReport };
     const cleanReport = cleanRes.structuredContent;
+    inspectReports?.(report, cleanReport);
 
     // 1-turn convergence check after patching
     serveCleanOnBroken = true;

@@ -69,6 +69,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "bench": "bun run scripts/benchmark.ts",
+    "bench:menu-repair": "bun run scripts/menu-repair-experiment.ts",
     "bench:repair": "bun run scripts/repair-benchmark.ts",
     "bench:corpus": "bun run scripts/corpus-benchmark.ts",
     "bench:moat": "bun run scripts/moat-benchmark.ts",
@@ -88,6 +89,7 @@
   },
   "devDependencies": {
     "@types/bun": "latest",
+    "gpt-tokenizer": "4.1.2",
     "playwright-core": "^1.59.0"
   }
 }
