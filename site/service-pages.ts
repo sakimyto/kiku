@@ -69,7 +69,7 @@ export function studioPage(t: Translate) {
     )}
     <iframe id="live-demo-frame" sandbox="allow-scripts" title="${t("Broken modal with Live Auditor", "ページ実測付きの壊れたモーダル")}" hidden></iframe>
   </section>
-  <details class="k-disclosure"><summary>${t("Or paste 1 line in DevTools Console", "または開発者コンソールに1行貼って実行")}</summary>${slot("console-snippets")}</details>`;
+  <details class="k-disclosure"><summary>${t("Or run the standalone script in DevTools Console", "または単体スクリプトを開発者コンソールで実行")}</summary>${slot("console-snippets")}</details>`;
   const palette = `${slot("brands")}${row(`<label for="brand">${t("Brand color", "ブランド色")}</label><input type="color" id="brand" class="${inputClass}"><label for="hex">Hex</label><input id="hex" class="${inputClass}" size="9" maxlength="7">`, action("copy-palette-css", t("Copy :root CSS", ":root CSS をコピー"), true), action("share-palette", t("Copy share URL", "共有URLをコピー")))}
     ${status("palette-status")}${slot("palette-preview")}<details class="k-disclosure" id="palette-advanced"><summary>${t("Advanced: color-blindness check, 2-color fixer & Tailwind / SwiftUI export", "詳細ツール：色覚確認・2色コントラスト補正・Tailwind / SwiftUI 出力")}</summary><div class="stack"><div id="cvd-controls" class="tool-row" role="group" aria-label="${t("Color vision simulation", "色覚シミュレーション")}"></div><section id="palette-live-app" class="stack stack-tight" aria-label="${t("Live app preview", "実アプリプレビュー")}"></section>${slot("palette-matrix")}<section id="contrast-lab" class="stack stack-tight" aria-label="${t("Contrast pair solver", "コントラスト自動補正")}"></section>${slot("palette-files")}</div></details>`;
   const convert = `<div class="studio-toolbar">
