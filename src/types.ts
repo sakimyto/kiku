@@ -424,6 +424,8 @@ export interface KikuOracleReport {
     readonly widgetsDiscovered: number;
     readonly manifestWidgetsExpected: number | null;
     readonly statesExplored: number;
+    /** Longest observed Escape-to-trigger focus return across this run, in milliseconds. */
+    readonly maxFocusReturnMs?: number;
     readonly suppressedCount: number;
     readonly skippedComplexBackgroundCount: number;
   };

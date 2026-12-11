@@ -4564,7 +4564,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return id;
   }
 
-  function discoverWidgets(rootSelector) {
+  function discoverWidgets(rootSelector, targetSelector) {
     const scope = rootSelector ? queryComposedSelector(rootSelector) : document;
     if (!scope) return [];
 
@@ -4702,6 +4702,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               : "popover";
         tryAdd(el, "aria-generic", kind, kind === "dialog");
       }
+    }
+
+    if (targetSelector !== undefined) {
+      const id = queryComposedSelector(targetSelector)?.getAttribute("data-kiku-wid");
+      const match = rawWidgets.find(w => w.id === id);
+      return match ? [{ ...match, groupEdge: "first", groupSize: 1 }] : [];
     }
 
     // Structural signature representative sampling: if >=3 identical triggers, keep only first & last
@@ -9096,6 +9102,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   // Keep the original nodes even if a portal stops matching its open-state selector.
   let escapePanel;
+  let escapeFocus;
+  function clearEscapeFocus() {
+    if (escapeFocus) {
+      escapeFocus.trigger.removeEventListener("focusin", escapeFocus.onFocus, true);
+      window.__kikuKeyProbeControl?.("stop");
+    }
+    escapeFocus = undefined;
+  }
+
   function noteEscapeKey(event) {
     if (event.key !== "Escape" || !event.isTrusted) return;
     window.removeEventListener("keydown", noteEscapeKey, true);
@@ -9105,6 +9120,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const grace = escapePanel.grace;
     if (!grace) return;
     const { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } = grace;
+    const trigger = queryComposedSelector(triggerSelector);
+    if (trigger && kind !== "tooltip") {
+      // Listen on the trigger: focus changes within a shadow root may never reach window.
+      const focus = { selector: triggerSelector, trigger, start: pressedAt,
+        returnMs: isFocusOnTrigger(triggerSelector) ? 0 : null, check: null };
+      focus.onFocus = () => {
+        focus.returnMs = performance.now() - pressedAt;
+        if (focus.check) queueMicrotask(focus.check);
+      };
+      trigger.addEventListener("focusin", focus.onFocus, true);
+      escapeFocus = focus;
+    }
     const due = pressedAt + budgetMs;
     const nodes = new Set([queryComposedSelector(triggerSelector), escapePanel.panel, escapePanel.scope].filter(Boolean));
     // Arm in the page. Some engines acknowledge the key command long after the first paint.
@@ -9153,6 +9180,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       // Let the key handler commit its DOM changes before requesting the first frame.
       const start = setTimeout(() => { if (!done) frame = requestAnimationFrame(tick); }, 0);
     });
+    if (escapeFocus) {
+      const focus = escapeFocus;
+      // Arm after the probe's own timers, before the page processes the trusted key.
+      window.__kikuKeyProbeControl?.("start");
+      escapePanel.observation.then(() => {
+        if (escapeFocus === focus) window.__kikuKeyProbeControl?.("seal");
+      });
+    }
     escapePanel.onDelivery?.();
   }
 
@@ -9177,6 +9212,39 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     });
   }
 
+  async function observeEscapeFocus(windowMs, availableMs) {
+    const focus = escapeFocus;
+    if (!focus) return { status: "timeout" };
+    const until = focus.start + windowMs;
+    const deadline = Math.min(until, performance.now() + availableMs);
+    return new Promise(resolve => {
+      let timer;
+      const finish = result => {
+        clearTimeout(timer);
+        focus.check = null;
+        if (escapeFocus === focus) clearEscapeFocus();
+        resolve(result);
+      };
+      const check = () => {
+        const now = performance.now();
+        if (queryComposedSelector(focus.selector) !== focus.trigger) return finish({ status: "timeout" });
+        if (isFocusOnTrigger(focus.selector)) {
+          const returnMs = focus.returnMs ?? (now - focus.start);
+          if (focus.start + returnMs > deadline) return finish({ status: "timeout" });
+          return finish({ status: "restored", elapsedMs: Math.round(returnMs) });
+        }
+        if (now >= deadline) {
+          const pending = window.__kikuKeyProbeControl?.("read").pending;
+          return finish({ status: deadline < until || pending ? "timeout" : "not-restored" });
+        }
+        clearTimeout(timer);
+        timer = setTimeout(check, Math.ceil(deadline - now));
+      };
+      focus.check = check;
+      check();
+    });
+  }
+
   function rememberEscapePanel(triggerSelector, adapter, kind, panelSelector, firstFrames, extraFrames, budgetMs) {
     const trigger = queryComposedSelector(triggerSelector);
     const resolved = trigger && resolvePanelAndPositioner(trigger, adapter, kind);
@@ -9198,6 +9266,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
     }
+    clearEscapeFocus();
     escapePanel = {
       panel, scope, before, observation: null, onDelivery: null,
       grace: budgetMs > 0 ? { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } : null,
@@ -10577,6 +10646,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     isStillOpen,
     rememberEscapePanel,
     escapeObservation,
+    observeEscapeFocus,
     settleEscapeMotion,
     captureActiveFocusVisual,
     listFocusablePreFocus,

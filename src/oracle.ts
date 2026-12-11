@@ -93,9 +93,9 @@ async function discoverLateWidgets({ original, target, maxMs, inputMsPerWidget, 
   const probe = window.__kikuProbe;
   const known = separateVisit ? window.__kikuInitialTriggers : undefined;
   const deadline = performance.now() + maxMs;
-  const collectWidgets = () => probe.discoverWidgets().filter(w => {
+  const collectWidgets = () => probe.discoverWidgets(undefined, target).filter(w => {
     const node = probe.queryComposed(w.triggerSelector);
-    if (!node || (target && !node.matches(target)) || known?.has(node)) return false;
+    if (!node || known?.has(node)) return false;
     const family = original.filter(v => v.kind === w.kind && v.adapter === w.adapter && v.sig === w.sig);
     return !family.length || w.groupSize > family[0]!.groupSize ||
       (w.elementId && !family.some(v => v.elementId === w.elementId));
@@ -148,10 +148,10 @@ async function pressTabArrow(page: Page, selector: string) {
   }, selector);
 }
 
-async function respondsWithoutOtherInput(page: Page, url: string, original: DiscoveredWidgetDto) {
+async function respondsWithoutOtherInput(page: Page, url: string, original: DiscoveredWidgetDto, target?: string) {
   try {
     if (page.url() !== url) return false;
-    const widgets = await page.evaluate(() => window.__kikuProbe?.discoverWidgets() ?? []);
+    const widgets = await page.evaluate(selector => window.__kikuProbe?.discoverWidgets(undefined, selector) ?? [], target);
     const match = findRestoredWidget(original, widgets);
     if (!match?.complete || !match.target) return false;
     const selector = match.target.triggerSelector;
@@ -1481,6 +1481,7 @@ export class KikuOracleEngine {
     const rawViolations: OracleViolation[] = [];
     let totalWidgets = 0;
     let totalStatesExplored = 0;
+    let maxFocusReturnMs = -1;
     let totalSuppressed = 0;
     let totalSkippedComplexBg = 0;
     const partialReasons = new Set<string>();
@@ -1527,7 +1528,7 @@ export class KikuOracleEngine {
 
     const addFinding = recordFinding.bind(null, rawViolations);
     const newSample = () => ({
-      findings: [] as OracleViolation[], partialReasons: new Set<string>(),
+      maxFocusReturnMs: -1, findings: [] as OracleViolation[], partialReasons: new Set<string>(),
       totalWidgets: 0, totalStatesExplored: 0, totalSuppressed: 0, totalSkippedComplexBg: 0,
       observedIgnoreCount: 0, observedAllowOverflowCount: 0,
     });
@@ -1588,6 +1589,8 @@ export class KikuOracleEngine {
             keyProbeScheduled = 0;
             keyProbeTimers.clear();
             keyProbeInFlight.clear();
+          } else if (action === "seal") {
+            keyProbeActive = false;
           } else if (action === "stop") {
             keyProbeActive = false;
             keyProbeTimers.clear();
@@ -1820,7 +1823,10 @@ export class KikuOracleEngine {
       if (options.targetSelector !== undefined) {
         const selector = options.targetSelector;
         const valid = await page.evaluate(sel => {
-          try { document.querySelector(sel); return true; }
+          try {
+            for (const part of sel.split(" >>> ")) document.querySelector(part);
+            return true;
+          }
           catch { return false; }
         }, selector);
         if (!valid) throw new Error(`Invalid target selector: ${selector}`);
@@ -2306,14 +2312,10 @@ export class KikuOracleEngine {
           // WebKit recomputes timeOrigin via MonotonicTime::approximate<WallTime>() on every read,
           // which can flip by ±1ms mid-document and falsely trigger navigation detection.
           const documentId = (window.__kikuDocumentId ??= proposedDocumentId);
-          let widgets = window.__kikuProbe.discoverWidgets();
+          let widgets = window.__kikuProbe.discoverWidgets(undefined, selector);
           const nodes = widgets.map(w => window.__kikuProbe.queryComposed(w.triggerSelector));
           const first = window.__kikuInitialTriggers ??= new WeakSet(nodes.filter((el): el is Element => el !== null));
           widgets = widgets.map((w, i) => ({ ...w, seenAtStartup: !!nodes[i] && first.has(nodes[i]!) }));
-          if (selector) {
-            const matched = window.__kikuProbe.queryComposed(selector)?.getAttribute("data-kiku-wid");
-            widgets = widgets.filter(w => w.id === matched);
-          }
           return { url: location.href, documentId, widgets, loading: window.__kikuProbe.readLoadState(recovery || widgets.length > 0) };
         },
         { recovery, selector: options.targetSelector, proposedDocumentId: ++nextDocumentId }
@@ -3507,12 +3509,12 @@ export class KikuOracleEngine {
               await cleanupEscape();
               return;
             }
-            let { stillOpen, focusRestored } = firstEscapeState;
-            if ((stillOpen || !focusRestored) && remaining() > 80) {
+            let { stillOpen } = firstEscapeState;
+            if ((stillOpen || !firstEscapeState.focusRestored) && remaining() > 80) {
               const { sameDocument, settled } = await settleEscape(escapeSentAt);
               if (!sameDocument) return;
               if (settled) {
-                ({ stillOpen, focusRestored } = await readEscapeState());
+                ({ stillOpen } = await readEscapeState());
                 const finding = newExitFinding(settled.finding, inspection.findings);
                 if (finding) record(finding, vp.label, [...statePath, "Escape"]);
               }
@@ -3579,7 +3581,17 @@ export class KikuOracleEngine {
                   return { parentClosed: true };
                 }
               }
-              if (!focusRestored) {
+              const observationWindowMs = 500;
+              const focus = await page.evaluate(({ windowMs, availableMs }) =>
+                window.__kikuProbe.observeEscapeFocus(windowMs, availableMs), {
+                windowMs: observationWindowMs, availableMs: Math.max(0, Math.floor(remaining() - 10)),
+              });
+              if (!(await onWidgetDocument())) return;
+              if (focus.status === "timeout") partialReasons.add("focus-return-timeout");
+              if (focus.status === "restored" && (!options.targetSelector || depth === 1)) {
+                sample.maxFocusReturnMs = Math.max(sample.maxFocusReturnMs, focus.elapsedMs);
+              }
+              if (focus.status === "not-restored") {
                 record(
                   {
                     code: "FOCUS_NOT_RESTORED",
@@ -3591,8 +3603,8 @@ export class KikuOracleEngine {
                       sourceHint: w.sourceHint,
                       classes: [],
                     },
-                    measured: { focusRestored: 0 },
-                    cause: "Closing overlay with Escape did not restore focus to trigger",
+                    measured: { focusRestored: 0, observationWindowMs },
+                    cause: `Focus was still away from the opening trigger ${observationWindowMs} ms after Escape`,
                   },
                   vp.label,
                   [...statePath, "Escape"]
@@ -3802,7 +3814,7 @@ export class KikuOracleEngine {
           // A successful key on another visit cannot certify this visit. When it
           // had more time to initialize, the conflicting result is inconclusive.
           if (observer && original && finished && check.load.gets.some(([url]) => finished.includes(url)) &&
-              (remaining() <= 0 || await respondsWithoutOtherInput(observer, widgetUrl, original))) {
+              (remaining() <= 0 || await respondsWithoutOtherInput(observer, widgetUrl, original, options.targetSelector))) {
             partialReasons.add("startup-incomplete");
             continue;
           }
@@ -3873,7 +3885,7 @@ export class KikuOracleEngine {
         for (const [id, args] of needCleanConfirmation) {
           const original = widgets.find(w => w.id === id);
           if (!original || !observerPage || remaining() <= 0 ||
-              !await respondsWithoutOtherInput(observerPage, widgetUrl, original)) addFinding(...args);
+              !await respondsWithoutOtherInput(observerPage, widgetUrl, original, options.targetSelector)) addFinding(...args);
         }
         if (widgets.length === 0) await visit.settle();
 
@@ -4509,10 +4521,10 @@ export class KikuOracleEngine {
         const timeout = Math.max(1, Math.ceil(probeStart + budgetMs - performance.now()));
         await observer.goto(requireHttpUrl(url).href, { waitUntil: "domcontentloaded", timeout });
         await observer.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-        await observer.evaluate(() => {
-          const nodes = window.__kikuProbe.discoverWidgets().map(w => window.__kikuProbe.queryComposed(w.triggerSelector));
+        await observer.evaluate(selector => {
+          const nodes = window.__kikuProbe.discoverWidgets(undefined, selector).map(w => window.__kikuProbe.queryComposed(w.triggerSelector));
           window.__kikuInitialTriggers = new WeakSet(nodes.filter((node): node is Element => node !== null));
-        });
+        }, options.targetSelector);
         return observer;
       };
       const visit = new RouteVisit(created.page, options.url, !!options.allowRedirects, () => probeStart + budgetMs - performance.now());
@@ -4551,6 +4563,7 @@ export class KikuOracleEngine {
         rawViolations.push(...sample.findings);
         for (const reason of sample.partialReasons) partialReasons.add(reason);
         totalStatesExplored += sample.totalStatesExplored;
+        maxFocusReturnMs = Math.max(maxFocusReturnMs, sample.maxFocusReturnMs);
         totalSuppressed += sample.totalSuppressed;
         totalSkippedComplexBg += sample.totalSkippedComplexBg;
         totalWidgets = Math.max(totalWidgets, sample.totalWidgets);
@@ -4826,6 +4839,7 @@ export class KikuOracleEngine {
           widgetsDiscovered: totalWidgets,
           manifestWidgetsExpected,
           statesExplored: totalStatesExplored,
+          ...(maxFocusReturnMs >= 0 && { maxFocusReturnMs }),
           suppressedCount: totalSuppressed,
           skippedComplexBackgroundCount: totalSkippedComplexBg,
         },
@@ -5202,7 +5216,7 @@ declare global {
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
-    __kikuKeyProbeControl?: (action: "start" | "read" | "stop") => { scheduled: number; pending: number };
+    __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop") => { scheduled: number; pending: number };
     __kikuClickDelivery?: { target: HTMLElement; pointer: boolean; click: boolean; listener: (event: Event) => void };
     __kikuLastMutationTs?: number;
     __kikuProbe: {
@@ -5229,7 +5243,7 @@ declare global {
       };
       setComplexTextMask: (ids: string[]) => Promise<null>;
       clearComplexTextMask: () => void;
-      discoverWidgets: (rootSelector?: string) => DiscoveredWidgetDto[];
+      discoverWidgets: (rootSelector?: string, targetSelector?: string) => DiscoveredWidgetDto[];
       queryComposed: (selector: string) => Element | null;
       isDeepActive: (selector: string) => boolean;
       inspectReducedMotionPage: () => RawFinding[];
@@ -5286,6 +5300,9 @@ declare global {
       escapeObservation: (deliveryWaitMs: number) => Promise<
         { stillOpen: boolean; focusRestored: boolean } | { reason: "escape-observation-timeout" | "escape-key-not-delivered" }
       > | { reason: "escape-observation-timeout" | "escape-key-not-delivered" };
+      observeEscapeFocus: (windowMs: number, availableMs: number) => Promise<
+        { status: "restored"; elapsedMs: number } | { status: "not-restored" | "timeout" }
+      >;
       settleEscapeMotion: (budgetMs: number) => Promise<{ finding: RawFinding | null } | null>;
       captureActiveFocusVisual: () => {
         selector: string;

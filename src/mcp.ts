@@ -63,7 +63,7 @@ export const KIKU_MCP_TOOLS = [
   {
     name: "kiku_probe_widget",
     description:
-      "Re-verify a single interactive widget by trigger selector for fast (<500ms) widget-scoped self-repair loops without overwriting full-route delta state.",
+      "Re-verify the specified trigger before representative sampling and return widget-scoped findings, Escape focus timing, and an isolated delta.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

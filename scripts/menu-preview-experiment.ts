@@ -135,7 +135,9 @@ try {
       const control = await observeMenu(browser, url, preview.trigger, "Tab");
       const direct = await observeMenu(browser, url, preview.trigger, "Escape", false);
       const options = { url, viewports: ["1280x800"], timeoutBudgetMs: 12_000, blockMutations: "always" as const };
-      const widget = compact(preview.trigger, await engine.verify({ ...options, targetSelector: preview.trigger }));
+      const report = await engine.verify({ ...options, targetSelector: preview.trigger });
+      const widget = compact(preview.trigger, report);
+      const focusReturnMs = report.summary.maxFocusReturnMs;
       const route = preview.name === "application" ? compact("route", await engine.verify(options)) : undefined;
       // Tab is a dismissal control. If it also resets selection, the visible state cannot
       // isolate an Escape-specific regression on this surface.
@@ -146,12 +148,12 @@ try {
       assert.equal(selection, expected, `${revision} ${preview.name} reference`);
       assert(direct.closed && direct.restored && observation.restored, "Expected the opening button to regain focus");
 
-      const focusFinding = widget.findings?.some(f => f.code === "FOCUS_NOT_RESTORED");
+      const focusFinding = widget.findings?.some(f => f.code === "FOCUS_NOT_RESTORED" || f.code === "ESCAPE_NOT_CLOSED");
       const focusCheck = widget.incomplete || !widget.states ? "unverified"
-        : focusFinding && direct.restored ? "disagrees-with-browser" : "no-focus-finding";
-      if (focusCheck !== "no-focus-finding") focusGaps.push(`${revision}/${preview.name}: ${focusCheck}`);
+        : focusFinding ? "disagrees-with-browser" : focusReturnMs === undefined ? "unverified" : "restored";
+      if (focusCheck !== "restored") focusGaps.push(`${revision}/${preview.name}: ${focusCheck}`);
       console.log(JSON.stringify({
-        revision, sha, preview: preview.name, selection, observation, control, direct, focusCheck, widget,
+        revision, sha, preview: preview.name, selection, observation, control, direct, focusCheck, focusReturnMs, widget,
         route: route && {
           states: route.states, incomplete: route.incomplete, findings: route.findings?.map(f => f.code) ?? [],
         },
