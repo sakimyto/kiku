@@ -1792,7 +1792,7 @@ export class KikuOracleEngine {
 
     type Viewport = { width: number; height: number; label: string };
     type CreatedPage = Awaited<ReturnType<typeof createPage>>;
-    const inspectViewport = async (vp: Viewport, isPrimary: boolean, isDesktopPrimary: boolean, created: CreatedPage, visit: RouteVisit, sample: ReturnType<typeof newSample>, prepareObserver: (url: string) => Promise<Page>) => {
+    const inspectViewport = async (vp: Viewport, isPrimary: boolean, isDesktopPrimary: boolean, created: CreatedPage, visit: RouteVisit, sample: ReturnType<typeof newSample>, documentLoadMs: number, prepareObserver: (url: string) => Promise<Page>) => {
       const { partialReasons } = sample;
       const addFinding = recordFinding.bind(null, sample.findings);
       const remaining = () => probeStart + budgetMs - performance.now();
@@ -1840,8 +1840,14 @@ export class KikuOracleEngine {
           const pendingTabs = Boolean(document.querySelector('[role="tablist"]') && window.__kikuPendingGets?.size);
           return { pendingTabs, pendingTabTimer: pendingTabs && window.__kikuProbe.readLoadState().nextStartupTimerMs !== null };
         });
+        // A pending tab request can be a long-poll. Preserve the visit's existing
+        // budget for the initial input, a return to unfinished widgets, and a
+        // fresh replay. Estimate the two return loads from the initial one,
+        // with an extra input slice for the pre-publication paint check.
+        const tabSetupWait = (capMs: number) =>
+          Math.max(0, Math.min(capMs, remaining() - 2 * documentLoadMs - 4 * inputReserveMs));
         if (pendingTabTimer || (isPrimary && pendingTabs)) {
-          const firstWait = Math.max(0, 300 - (settling - probeStart));
+          const firstWait = tabSetupWait(300 - (settling - probeStart));
           const settled = firstWait > 0 && (await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), firstWait)).settled;
           if (!settled) {
             // The observer follows asynchronous tab setup while the active
@@ -1849,11 +1855,12 @@ export class KikuOracleEngine {
             // spending another 300 ms waiting on a long-poll leaves too little
             // time to navigate back and inspect the controls that timer adds.
             void prepareObserver(page.url()).catch(() => {});
-            const left = 600 - (performance.now() - settling);
+            const left = tabSetupWait(600 - (performance.now() - settling));
             if (!pendingTabTimer && left > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
           }
         } else {
-          await page.evaluate(() => window.__kikuProbe.waitUntilSettled(600));
+          const wait = pendingTabs ? tabSetupWait(600) : 600;
+          if (wait > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), wait);
         }
       }
       await visit.settle();
@@ -4510,19 +4517,22 @@ export class KikuOracleEngine {
       };
       const visit = new RouteVisit(created.page, options.url, !!options.allowRedirects, () => probeStart + budgetMs - performance.now());
       let opened = false;
+      let documentLoadMs = 0;
       let sample = newSample();
       try {
         while (true) {
           try {
             if (!opened) {
               opened = true;
+              const opening = performance.now();
               await visit.open();
+              documentLoadMs = performance.now() - opening;
               if (activeBrowser === "webkit" && process.platform === "darwin") {
                 await created.page.bringToFront().catch(() => {});
               }
             }
             await visit.settle();
-            await inspectViewport(vp, isPrimary, isDesktopPrimary, created, visit, sample, url => prepared ??= prepare(url));
+            await inspectViewport(vp, isPrimary, isDesktopPrimary, created, visit, sample, documentLoadMs, url => prepared ??= prepare(url));
             break;
           } catch (cause) {
             const change = await visit.classify(cause);
