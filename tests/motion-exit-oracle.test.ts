@@ -593,6 +593,23 @@ for (const browser of ["chromium", "webkit"] as const) {
       });
     }
 
+    test("keeps a timely Escape closure when the frame and deadline callbacks are delayed", async () => {
+      const findings = await verify(dialog("close();").replace("</script>", `
+        const timer = window.setTimeout;
+        const raf = window.requestAnimationFrame;
+        let slowCallbacks = false;
+        window.addEventListener('keydown', event => {
+          if (event.key === 'Escape' && !panel.hidden) slowCallbacks = true;
+        }, true);
+        window.setTimeout = (fn, ms, ...args) =>
+          timer.call(window, fn, slowCallbacks && ms >= 80 && ms <= 120 ? ms + 180 : ms, ...args);
+        window.requestAnimationFrame = fn => slowCallbacks
+          ? timer.call(window, () => raf.call(window, fn), 230)
+          : raf.call(window, fn);
+      </script>`));
+      expect(findings).toEqual([]);
+    });
+
     test("reports a blocked Escape observation as partial instead of passing", async () => {
       const findings = await verify(dialog(`
         const deadline = performance.now() + 200;

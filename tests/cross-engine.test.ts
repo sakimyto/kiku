@@ -164,7 +164,7 @@ test("Escape observation waits for trusted delivery and cleanup never reopens a 
     }).toEqual({
       late: { partial: false, found: true, clicks: 1 },
       early: { partial: false, found: false },
-      lost: { reason: ["escape-observation-timeout"], found: false },
+      lost: { reason: ["escape-key-not-delivered"], found: false },
     });
   } finally {
     await engine.close();
@@ -832,7 +832,7 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
   // the button overrides direction:ltr and the drawer enables scroll-behavior:smooth after scrolling:
   // the transformability probe must NOT clamp or defer-restore scrollLeft (which would shift the
   // button off-left and cause a false leftward VIEWPORT_CLIPPING).
-  const makeRtlTranslatedDrawerHtml = (opts: { ltrChild?: boolean; smoothAfterScroll?: boolean; title: string }) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${opts.title}</title><style>
+  const makeRtlTranslatedDrawerHtml = (opts: { ltrChild?: boolean; smoothAfterScroll?: boolean; delayEscapeCallbacks?: boolean; title: string }) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${opts.title}</title><style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
     .decoys { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; max-width: 1200px; }
@@ -865,6 +865,18 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     btn.addEventListener("blur", hide);
     btn.addEventListener("mouseleave", hide);
     window.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+    ${opts.delayEscapeCallbacks ? `
+      const timer = window.setTimeout;
+      const raf = window.requestAnimationFrame;
+      let slowUntil = 0;
+      window.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !tip.hidden) slowUntil = performance.now() + 250;
+      }, true);
+      window.setTimeout = (fn, ms, ...args) => timer.call(window, fn,
+        performance.now() < slowUntil && ms >= 80 && ms <= 120 ? ms + 180 : ms, ...args);
+      window.requestAnimationFrame = fn => performance.now() < slowUntil
+        ? timer.call(window, () => raf.call(window, fn), 230) : raf.call(window, fn);
+    ` : ""}
   </script></body></html>`;
 
   const server = Bun.serve({
@@ -941,6 +953,11 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
       }
       if (pathname === "/rtl-translated-drawer") {
         return new Response(makeRtlTranslatedDrawerHtml({ title: "RTL Translated Drawer" }), {
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      if (pathname === "/rtl-delayed-escape-drawer") {
+        return new Response(makeRtlTranslatedDrawerHtml({ delayEscapeCallbacks: true, title: "RTL Delayed Escape Drawer" }), {
           headers: { "Content-Type": "text/html" },
         });
       }
@@ -1217,7 +1234,7 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
         // 15. RTL horizontal scrollable drawer with translate:-400px + rotate(1deg) at negative
         // scrollLeft (-192), including direction:ltr child + scroll-behavior:smooth on the drawer,
         // must keep its scroll position intact during the WAAPI probe and report zero violations.
-        for (const path of ["rtl-translated-drawer", "rtl-smooth-ltr-child-drawer"]) {
+        for (const path of ["rtl-translated-drawer", "rtl-smooth-ltr-child-drawer", "rtl-delayed-escape-drawer"]) {
           const rtlDrawer = await engine.verify({
             url: `${server.url.href}${path}`,
             browser: browserName,

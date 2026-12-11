@@ -9106,20 +9106,34 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!grace) return;
     const { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } = grace;
     const due = pressedAt + budgetMs;
+    const nodes = new Set([queryComposedSelector(triggerSelector), escapePanel.panel, escapePanel.scope].filter(Boolean));
     // Arm in the page. Some engines acknowledge the key command long after the first paint.
     escapePanel.observation = new Promise((resolve) => {
       let frames = firstFrames;
       let recheckFrames = extraFrames;
       let frame;
       let done = false;
+      let closedWithinGrace = false;
+      // Mutation delivery is independent of delayed paint/deadline callbacks. Keep
+      // only a timely close of these nodes, and discard it if the overlay reopens.
+      const mutations = new MutationObserver(() => {
+        if (isStillOpen(triggerSelector, adapter, kind)) closedWithinGrace = false;
+        else if (performance.now() <= due) closedWithinGrace = true;
+      });
+      const parents = new Set([...nodes].map(node => node.parentNode).filter(Boolean));
+      for (const node of new Set([...nodes, ...parents])) {
+        mutations.observe(node, { attributes: nodes.has(node), childList: true });
+      }
       const read = () => {
         const stillOpen = isStillOpen(triggerSelector, adapter, kind);
-        // A late timer does not turn a closure seen after the grace into a pass.
-        if (!stillOpen && performance.now() > due + 16) return null;
+        if (!stillOpen && !closedWithinGrace && performance.now() > due + 16) {
+          return { reason: "escape-observation-timeout" };
+        }
         return { stillOpen, focusRestored: isFocusOnTrigger(triggerSelector) };
       };
       const finish = (state) => {
         done = true;
+        mutations.disconnect();
         clearTimeout(deadline);
         clearTimeout(start);
         if (frame !== undefined) cancelAnimationFrame(frame);
@@ -9144,16 +9158,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function escapeObservation(deliveryWaitMs) {
     const pending = escapePanel;
-    if (!pending?.grace) return null;
+    if (!pending?.grace) return { reason: "escape-observation-timeout" };
     if (pending.observation) return pending.observation;
-    if (deliveryWaitMs <= 0) return null;
+    if (deliveryWaitMs <= 0) return { reason: "escape-key-not-delivered" };
     // Acknowledgement can also arrive before dispatch. Wait for the trusted event,
     // without accepting a DOM change as proof of an input we never observed.
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         pending.onDelivery = null;
         if (escapePanel === pending) window.removeEventListener("keydown", noteEscapeKey, true);
-        resolve(null);
+        resolve({ reason: "escape-key-not-delivered" });
       }, deliveryWaitMs);
       pending.onDelivery = () => {
         clearTimeout(timer);

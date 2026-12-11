@@ -3495,8 +3495,8 @@ export class KikuOracleEngine {
               if (closeBtnSel) await page.locator(closeBtnSel).first().click({ timeout: 300 }).catch(() => {});
               if ((await onWidgetDocument()) && (await readEscapeState()).stillOpen) await page.mouse.click(2, 2).catch(() => {});
             };
-            if (!firstEscapeState) {
-              partialReasons.add("escape-observation-timeout");
+            if (!firstEscapeState || "reason" in firstEscapeState) {
+              partialReasons.add(firstEscapeState?.reason ?? "escape-observation-timeout");
               await cleanupEscape();
               return;
             }
@@ -4411,8 +4411,8 @@ export class KikuOracleEngine {
                     const firstTipEscapeState = await readEscapeObservation(tipEscapeSentAt);
                     if (!(await onWidgetDocument())) {
                       tooltipDocChanged = true;
-                    } else if (!firstTipEscapeState) {
-                      partialReasons.add("escape-observation-timeout");
+                    } else if (!firstTipEscapeState || "reason" in firstTipEscapeState) {
+                      partialReasons.add(firstTipEscapeState?.reason ?? "escape-observation-timeout");
                     } else {
                       const readTipOpen = () => page.evaluate(
                         (sel) => window.__kikuProbe.isStillOpen(sel, "tooltip", "tooltip"),
@@ -5273,7 +5273,9 @@ declare global {
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
       rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null, firstFrames: number, extraFrames: number, budgetMs: number) => { prewarmDpr: number | null };
-      escapeObservation: (deliveryWaitMs: number) => Promise<{ stillOpen: boolean; focusRestored: boolean } | null> | null;
+      escapeObservation: (deliveryWaitMs: number) => Promise<
+        { stillOpen: boolean; focusRestored: boolean } | { reason: "escape-observation-timeout" | "escape-key-not-delivered" }
+      > | { reason: "escape-observation-timeout" | "escape-key-not-delivered" };
       settleEscapeMotion: (budgetMs: number) => Promise<{ finding: RawFinding | null } | null>;
       captureActiveFocusVisual: () => {
         selector: string;
