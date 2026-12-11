@@ -431,24 +431,26 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }, 30_000);
 
-    test("does not mask broken Escape closure with a hidden, opacity:0, 0x0, contain:paint/layout or content-visibility:auto clipped, or content-visibility:hidden descendant", async () => {
-      for (const pseudoHide of ["visibility: hidden;", "opacity: 0;"]) {
+    describe("does not mask broken Escape closure with a hidden descendant", () => {
+      // A slow runner must not share a single test timeout across dozens of independent browser visits.
+      const caseTimeoutMs = 30_000;
+      test.each([["visibility: hidden;"], ["opacity: 0;"]])("hidden CSS pseudo transition (%s)", async (pseudoHide) => {
         const hiddenPseudo = await verify(dialog(
           "panel.querySelector('.pseudo-dot').classList.add('pseudo-slide'); setTimeout(() => close(), 215);",
           '<span class="pseudo-dot"></span>',
           `@property --hidden-pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel .pseudo-dot { --hidden-pseudo-x: 0px; transition: --hidden-pseudo-x 300ms linear; } #panel .pseudo-dot.pseudo-slide { --hidden-pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; ${pseudoHide} display: inline-block; width: 8px; height: 8px; background: #dc2626; transform: translateX(var(--hidden-pseudo-x)); }`,
         ));
         expect(hiddenPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
-      }
+      }, caseTimeoutMs);
 
-      for (const cbRule of ["contain: layout;", "content-visibility: auto;"]) {
+      test.each([["contain: layout;"], ["content-visibility: auto;"]])("clipped fixed pseudo-element (%s)", async (cbRule) => {
         const trappedPseudo = await verify(dialog(
           "panel.querySelector('.layout-clip').animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(180deg)' }], { duration: 300, pseudoElement: '::before' }); setTimeout(() => close(), 215);",
           '<div class="layout-clip"></div>',
           `#panel .layout-clip { width: 0; height: 0; overflow: hidden; ${cbRule} } #panel .layout-clip::before { content: ''; position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; }`,
         ));
         expect(trappedPseudo.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
-      }
+      }, caseTimeoutMs);
 
       const svgObjHiddenData = "data:image/svg+xml," + encodeURIComponent(
         "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='#dc2626'/></svg>",
@@ -459,7 +461,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       const subpixelHiddenObjectMarkup = browser === "webkit"
         ? `<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><object data="${svgObjHiddenData}" style="width:20.4px;height:20.4px;transform:scale(20);transform-origin:0 0;clip-path:inset(10.1px)"></object></div></div>`
         : `<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px"><object data="${svgObjHiddenData}" style="width:19.6px;height:19.6px;transform:scale(20);transform-origin:0 0;clip-path:inset(9.9px)"></object></div></div>`;
-      for (const emptyMarkup of [
+      test.each([
         '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:0;height:0"><div style="width:20px;height:20px;background:#dc2626;clip-path:inset(50%)"></div></div></div>',
         '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><span style="filter:brightness(.9)"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626"></div></span></div>',
         '<div class="empty-clip" style="width:0;height:0;overflow:hidden"><div style="position:fixed;top:16px;left:16px;width:20px;height:20px;background:#dc2626;transform:scale(2);clip-path:inset(10px)"></div></div>',
@@ -493,15 +495,15 @@ for (const browser of ["chromium", "webkit"] as const) {
         '<div class="empty-clip"><span style="display:contents;color:transparent;text-decoration:underline red">Hello</span></div>',
         subpixelHiddenMarkup,
         subpixelHiddenObjectMarkup,
-      ]) {
+      ].map((markup, i) => [i + 1, markup] as const))("clipped or unpainted element #%i", async (_i, emptyMarkup) => {
         const emptyClipPath = await verify(dialog(
           "panel.querySelector('.empty-clip').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
           emptyMarkup,
         ));
         expect(emptyClipPath.map(v => v.code), emptyMarkup).toEqual(["ESCAPE_NOT_CLOSED"]);
-      }
+      }, caseTimeoutMs);
 
-      for (const pseudoCss of [
+      test.each([
         "content: ''; display: block; width: 32px; height: 32px; box-shadow: 30px 0 2px -20px red;",
         "content: ''; display: block; width: 32px; height: 32px; box-shadow: 0 0 2px -10px red;",
         'content: "" "";',
@@ -513,40 +515,42 @@ for (const browser of ["chromium", "webkit"] as const) {
             "content: ''; display: block; width: 32px; height: 32px; box-shadow: 0 0 1px -1px red;",
             'content: " "; white-space: pre; text-decoration: underline red;',
           ]),
-      ]) {
+      ].map((css, i) => [i + 1, css] as const))("unpainted pseudo-element #%i", async (_i, pseudoCss) => {
         const emptyPseudoShadow = await verify(dialog(
           "panel.querySelector('.pseudo-shadow').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 300, pseudoElement: '::before' }); setTimeout(() => close(), 215);",
           '<div class="pseudo-shadow"></div>',
           `#panel .pseudo-shadow::before { ${pseudoCss} }`,
         ));
-        expect(emptyPseudoShadow.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
-      }
+        expect(emptyPseudoShadow.map(v => v.code), pseudoCss).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }, caseTimeoutMs);
 
       // A rAF-moving sibling inside the same region must not fool isolated borderline-shadow verification.
-      const blankBorderlineShadow = browser === "webkit" ? "0 0 2px -2px red" : "0 0 1px -1px red";
-      const rafSiblingEscape = await verify(dialog(
-        "panel.querySelector('.shadow-only').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
-        `<div style="position:relative;width:64px;height:64px"><div class="shadow-only" style="position:absolute;inset:16px;width:32px;height:32px;box-shadow:${blankBorderlineShadow}"></div><div id="raf-sib" style="position:absolute;top:0;left:0;width:8px;height:8px;background:#1d4ed8"></div></div>`,
-        "",
-      ).replace(
-        "</script>",
-        "let rafTick = 0; (function step(){ const s = document.getElementById('raf-sib'); if (s) s.style.left = ((rafTick++ % 40)) + 'px'; requestAnimationFrame(step); })();</script>",
-      ));
-      expect(rafSiblingEscape.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      test("unpainted shadow with a moving sibling", async () => {
+        const blankBorderlineShadow = browser === "webkit" ? "0 0 2px -2px red" : "0 0 1px -1px red";
+        const rafSiblingEscape = await verify(dialog(
+          "panel.querySelector('.shadow-only').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
+          `<div style="position:relative;width:64px;height:64px"><div class="shadow-only" style="position:absolute;inset:16px;width:32px;height:32px;box-shadow:${blankBorderlineShadow}"></div><div id="raf-sib" style="position:absolute;top:0;left:0;width:8px;height:8px;background:#1d4ed8"></div></div>`,
+          "",
+        ).replace(
+          "</script>",
+          "let rafTick = 0; (function step(){ const s = document.getElementById('raf-sib'); if (s) s.style.left = ((rafTick++ % 40)) + 'px'; requestAnimationFrame(step); })();</script>",
+        ));
+        expect(rafSiblingEscape.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }, caseTimeoutMs);
 
-      for (const extraMarkup of [
+      test.each([
         '<span class="hidden-child" style="visibility:hidden"></span>',
         '<div class="hidden-child" style="width:0;height:0"></div>',
         '<div class="hidden-child" style="width:0;height:0;contain:paint"><div style="width:20px;height:20px;background:#dc2626"></div></div>',
         '<div style="content-visibility:hidden"><div class="hidden-child" style="width:20px;height:20px;background:#dc2626"></div></div>',
-      ]) {
+      ].map((markup, i) => [i + 1, markup] as const))("hidden animated element #%i", async (_i, extraMarkup) => {
         const hiddenChild = await verify(dialog(
           "panel.querySelector('.hidden-child').animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], 300); setTimeout(() => close(), 215);",
           extraMarkup,
         ));
-        expect(hiddenChild.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
-      }
-    }, 30_000);
+        expect(hiddenChild.map(v => v.code), extraMarkup).toEqual(["ESCAPE_NOT_CLOSED"]);
+      }, caseTimeoutMs);
+    });
 
     test("does not let a stalled frame hide a late Escape closure without visible motion", async () => {
       const findings = await verify(dialog(`

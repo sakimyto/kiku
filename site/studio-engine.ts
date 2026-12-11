@@ -1797,11 +1797,11 @@ export function buildStudioAuditMarkdown(options: {
   readonly code: string;
   readonly diagnostics: readonly StudioDiagnostic[];
   readonly liveViolations: readonly LiveViolationSummary[];
-  readonly viewport: "desktop" | "mobile";
+  readonly viewportWidth: number;
   readonly theme: "light" | "dark";
   readonly lang: "en" | "ja";
 }): string {
-  const { code, diagnostics, liveViolations, viewport, theme, lang } = options;
+  const { code, diagnostics, liveViolations, viewportWidth, theme, lang } = options;
   const staticErrors = diagnostics.filter((d) => d.severity === "error").length;
   const staticWarnings = diagnostics.filter((d) => d.severity === "warning").length;
   const health = computeStudioHealthScore(staticErrors, staticWarnings, liveViolations.length);
@@ -1809,7 +1809,7 @@ export function buildStudioAuditMarkdown(options: {
     lang === "ja" ? "# Kiku Studio UI 監査レポート" : "# Kiku Studio UI Audit Report",
     "",
     `- **Score**: ${health.score}/100 (${health.grade})`,
-    `- **Viewport / Theme**: ${viewport === "mobile" ? "375px mobile" : "desktop"} · ${theme}`,
+    `- **Viewport / Theme**: ${viewportWidth}px · ${theme}`,
     `- **Static**: ${staticErrors} errors, ${staticWarnings} warnings`,
     `- **Live Browser**: ${liveViolations.length} measured violations`,
     "",

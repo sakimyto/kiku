@@ -1,5 +1,5 @@
 import { defaultRunner, kikuCommand } from "../site/install.ts";
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { Browser, Locator, Page } from "playwright-core";
@@ -316,14 +316,29 @@ async function expectCopyFeedback(page: Page, button: Locator, waitForCopy: () =
   expect(await layout()).toEqual(before);
 }
 
-test("built English and Japanese workspaces run locally in Chromium", async () => {
-  const parent = resolve(import.meta.dir, "../.kiku");
-  mkdirSync(parent, { recursive: true });
-  const dist = mkdtempSync(join(parent, "service-e2e-"));
+describe("verified site workspaces", () => {
+  let dist: string | undefined;
+  // Match site-build.test.ts's deadline for the full audit. A slow build must not
+  // consume time from the separate workspace interaction test.
+  beforeAll(async () => {
+    const parent = resolve(import.meta.dir, "../.kiku");
+    mkdirSync(parent, { recursive: true });
+    dist = mkdtempSync(join(parent, "service-e2e-"));
+    await buildAndVerifySite(dist);
+  }, 240_000);
+  afterAll(() => {
+    if (dist) rmSync(dist, { recursive: true, force: true });
+  });
+  test("built English and Japanese workspaces run locally in Chromium", async () => {
+    if (!dist) throw new Error("Missing verified site fixture");
+    await verifyBuiltWorkspaces(dist);
+  }, 180_000);
+});
+
+async function verifyBuiltWorkspaces(dist: string) {
   const engine = new KikuOracleEngine();
   let server: ReturnType<typeof Bun.serve> | undefined;
   try {
-    await buildAndVerifySite(dist);
     server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -1111,14 +1126,14 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       preview: document.getElementById("studio-preview-frame")!.clientWidth,
       audit: document.getElementById("studio-audit-frame")!.clientWidth,
     }));
-    expect(Math.abs(syncedWidths.preview - syncedWidths.audit)).toBeLessThanOrEqual(2);
+    expect(syncedWidths.audit).toBe(syncedWidths.preview);
     await page.locator("#preview-dark").click();
     expect(await page.locator("#preview-dark").getAttribute("aria-pressed")).toBe("true");
     await page.waitForFunction(() => Number(document.querySelector("#live-analysis")?.getAttribute("data-errors") || "0") >= 2);
     await page.locator("#prompt").click();
     const mergedPrompt = await page.evaluate(() => navigator.clipboard.readText());
     expect(mergedPrompt).toContain("INVALID_ARIA_STATE");
-    expect(mergedPrompt).toContain("375px");
+    expect(mergedPrompt).toContain(`(${syncedWidths.preview}px, dark theme)`);
     expect(mergedPrompt).toContain("dark");
 
     // Wave 8 Studio 3.0: live highlight, live-aware Fix all -> Undo, Health Score, CVD + APCA, Swatch Grid
@@ -1592,9 +1607,8 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
   } finally {
     await engine.close();
     server?.stop(true);
-    rmSync(dist, { recursive: true, force: true });
   }
-}, 180_000);
+}
 
 test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, live autofix, and Markdown report", () => {
   expect(apcaLc("#000000", "#ffffff")).toBeGreaterThan(100);
@@ -1621,11 +1635,12 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
     code: "<button>Hi</button>",
     diagnostics: [],
     liveViolations: [],
-    viewport: "desktop",
+    viewportWidth: 333,
     theme: "light",
     lang: "en",
   });
   expect(md).toContain("Score**: 100/100 (A+)");
+  expect(md).toContain("**Viewport / Theme**: 333px · light");
 
   // Regression tests for Wave 8 review findings (safeHighlightCss + JSX arrow expressions + accessible inputs)
   expect(safeHighlightCss("main > button:nth-of-type(2)")).toContain("main > button:nth-of-type(2){");
