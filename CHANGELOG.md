@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- Disable service workers in runtime verification and its observer to keep network interception predictable.
+- Copy a standalone Live Auditor script from Studio for console use, with no runtime download. Existing standalone bookmarks still work.
+- Clarify executable contract trust boundaries and consistently escape playground HTML.
+
 ## [0.1.7] - 2026-12-11
 
 ### Motion / Exit-Animation Oracle, Phase 2d Tooltip Stability & Reference Polish

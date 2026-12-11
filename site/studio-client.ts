@@ -953,12 +953,14 @@ document.addEventListener("DOMContentLoaded", () => {
   };
   const snippets = byId("console-snippets");
   const consoleActions = el("div", "", "tool-row");
-  const loader =
-    "fetch('https://kiku.sakimyto.com/kiku-auditor.js').then(r=>r.text()).then(js=>(0,eval)(js))";
-  const copyLoader = control(t("Copy console loader", "コンソール用ローダーをコピー"), () => {});
-  bindCopy(copyLoader, () => loader);
-  consoleActions.append(copyLoader);
-  snippets.append(codeBlock(loader), consoleActions);
+  snippets.append(consoleActions);
+  let consoleScript = "";
+  const consoleOption = el("option", t(
+    "Standalone DevTools Console Live HUD (works on localhost & auth)",
+    "開発者コンソール用の単体 HUD（localhost・ログイン画面対応）",
+  ));
+  consoleOption.value = "console";
+  consoleOption.disabled = true;
 
   // Zero-Billing "Audit Any URL" Instant Launchpad (100% browser-local; POSIX-quoted CLI/CI + optional CORS sandbox preview)
   const urlInput = byId<HTMLInputElement>("audit-target-url");
@@ -999,11 +1001,6 @@ document.addEventListener("DOMContentLoaded", () => {
         "kiku-verify.sh",
         cliCommand,
       ],
-      console: [
-        t("1-Line DevTools Console Live HUD (works on localhost & auth)", "開発者コンソール 1 行 HUD（localhost・ログイン画面対応）"),
-        "kiku-console-hud.js",
-        `// 1. Open ${parsed.origin}${parsed.pathname} in your browser\n// 2. Paste in DevTools Console (zero data leaves your browser):\n${loader}`,
-      ],
       gha: [
         t("GitHub Actions PR Gate (.github/workflows/kiku.yml)", "GitHub Actions PR 自動検査 (.github/workflows/kiku.yml)"),
         "kiku.yml",
@@ -1018,9 +1015,12 @@ document.addEventListener("DOMContentLoaded", () => {
       opt.value = k;
       sel.append(opt);
     }
+    sel.append(consoleOption);
     const prev = urlFilesRoot.dataset.selected;
-    if (prev && outputs[prev]) sel.value = prev;
-    const current = () => outputs[sel.value]!;
+    if (prev && (outputs[prev] || (prev === "console" && !consoleOption.disabled))) sel.value = prev;
+    const current = () => sel.value === "console"
+      ? ["", "kiku-console-hud.js", consoleScript] as const
+      : outputs[sel.value]!;
     const pre = codeBlock(current()[2]);
     sel.onchange = () => {
       urlFilesRoot.dataset.selected = sel.value;
@@ -1049,8 +1049,8 @@ document.addEventListener("DOMContentLoaded", () => {
       parsed.hostname === "[::1]";
     if (location.protocol === "https:" && parsed.protocol === "http:" && isLoopback) {
       urlStatus.textContent = t(
-        "Commands ready for localhost. Run the CLI command or paste the 1-line Console HUD in your local tab (zero server proxy).",
-        "localhost 用の診断コマンドを生成しました。下の CLI または開発者コンソール 1 行 HUD を対象タブで実行してください（サーバー中継なし）。",
+        "Commands ready for localhost. Run the CLI command or use the standalone console script in your local tab (zero server proxy).",
+        "localhost 用の診断コマンドを生成しました。対象タブでは単体コンソールスクリプトも使えます（サーバー中継なし）。",
       );
       return;
     }
@@ -1071,8 +1071,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const htmlText = await res.text();
       if (htmlText.length > 100_000) {
         urlStatus.textContent = t(
-          "Page HTML exceeds 100 KB sandbox limit. Use the prefilled CLI or 1-line Console HUD below for full dynamic state crawling.",
-          "HTML が 100 KB を超えるため、下の CLI または 1 行コンソール HUD で全動的状態を検査してください。",
+          "Page HTML exceeds the 100 KB sandbox limit. Use the CLI command below for full interaction probing.",
+          "HTML が 100 KB を超えています。全状態の検査には下の CLI コマンドを使ってください。",
         );
         return;
       }
@@ -1085,8 +1085,8 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch {
       clearTimeout(timer);
       urlStatus.textContent = t(
-        "Cross-origin DOM reading is protected by browser CORS (no server proxy used). Copy the CLI command or 1-line Console HUD below to inspect every interactive state locally.",
-        "ブラウザの CORS 保護により外部ドメインの直接読取はブロックされています（サーバー中継ゼロ）。下の CLI または 1 行コンソール HUD をコピーして全状態を実測してください。",
+        "Cross-origin DOM reading is protected by browser CORS (no server proxy used). Use the CLI command for full interaction probing or the standalone console script to check the open page.",
+        "ブラウザの CORS 保護により外部ドメインの直接読取はブロックされています（サーバー中継ゼロ）。全状態の検査には CLI、開いている画面の検査には単体コンソールスクリプトを使ってください。",
       );
     }
   };
@@ -1094,11 +1094,15 @@ document.addEventListener("DOMContentLoaded", () => {
     .then(async (response) => {
       if (!response.ok) throw Error();
       const url = (await response.text()).trim();
-      if (!url.startsWith("javascript:")) throw Error();
+      const scheme = "javascript:";
+      if (!url.startsWith(scheme)) throw Error();
+      const standalone = decodeURIComponent(url.slice(scheme.length));
+      if (!standalone.trim()) throw Error();
+      consoleScript = standalone;
+      consoleOption.disabled = false;
       byId<HTMLAnchorElement>("live-bookmarklet").href = url;
-      const js = `location.assign(${JSON.stringify(url)})`;
       const clip = control(t("Copy standalone script", "単体で動くスクリプトをコピー"), () => {});
-      bindCopy(clip, () => js);
+      bindCopy(clip, () => standalone);
       consoleActions.append(clip);
     })
     .catch(() =>
@@ -1106,8 +1110,8 @@ document.addEventListener("DOMContentLoaded", () => {
         el(
           "p",
           t(
-            "Bookmarklet unavailable. Use the console loader.",
-            "ブックマークレットを取得できません。ローダーを利用してください。",
+            "Bookmarklet and console script unavailable. Reload this page or use the CLI.",
+            "ブックマークレットとコンソール用スクリプトを取得できません。ページを再読み込みするか、CLI を使ってください。",
           ),
         ),
       ),
