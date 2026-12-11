@@ -9096,7 +9096,56 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   // Keep the original nodes even if a portal stops matching its open-state selector.
   let escapePanel;
-  function rememberEscapePanel(triggerSelector, adapter, kind, panelSelector) {
+  function noteEscapeKey(event) {
+    if (event.key !== "Escape" || !event.isTrusted) return;
+    window.removeEventListener("keydown", noteEscapeKey, true);
+    if (!escapePanel) return;
+    const now = performance.now();
+    const pressedAt = event.timeStamp > 0 && event.timeStamp <= now ? event.timeStamp : now;
+    const grace = escapePanel.grace;
+    if (!grace) return;
+    const { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } = grace;
+    const due = pressedAt + budgetMs;
+    // Arm in the page. Some engines acknowledge the key command long after the first paint.
+    escapePanel.observation = new Promise((resolve) => {
+      let frames = firstFrames;
+      let recheckFrames = extraFrames;
+      let frame;
+      let done = false;
+      const read = () => {
+        const stillOpen = isStillOpen(triggerSelector, adapter, kind);
+        // A late timer does not turn a closure seen after the grace into a pass.
+        if (!stillOpen && performance.now() > due + 16) return null;
+        return { stillOpen, focusRestored: isFocusOnTrigger(triggerSelector) };
+      };
+      const finish = (state) => {
+        done = true;
+        clearTimeout(deadline);
+        clearTimeout(start);
+        if (frame !== undefined) cancelAnimationFrame(frame);
+        resolve(state);
+      };
+      const tick = () => {
+        if (done) return;
+        if (--frames === 0) {
+          const state = read();
+          if (!state?.stillOpen || !recheckFrames || performance.now() >= due) { finish(state); return; }
+          frames = recheckFrames;
+          recheckFrames = 0;
+        }
+        frame = requestAnimationFrame(tick);
+      };
+      const deadline = setTimeout(() => finish(read()), Math.max(0, due - now));
+      // Let the key handler commit its DOM changes before requesting the first frame.
+      const start = setTimeout(() => { if (!done) frame = requestAnimationFrame(tick); }, 0);
+    });
+  }
+
+  function escapeObservation() {
+    return escapePanel?.observation ?? null;
+  }
+
+  function rememberEscapePanel(triggerSelector, adapter, kind, panelSelector, firstFrames, extraFrames, budgetMs) {
     const trigger = queryComposedSelector(triggerSelector);
     const resolved = trigger && resolvePanelAndPositioner(trigger, adapter, kind);
     const panel = resolved?.panel || (panelSelector && queryComposedSelector(panelSelector));
@@ -9117,7 +9166,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
     }
-    escapePanel = { panel, scope, before };
+    escapePanel = {
+      panel, scope, before, observation: null,
+      grace: budgetMs > 0 ? { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } : null,
+    };
+    window.addEventListener("keydown", noteEscapeKey, true);
     const prewarmDpr = hasBorderlineShadowCandidateInScope(scope || panel)
       ? (Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1)
       : null;
@@ -10491,6 +10544,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     isFocusOnTrigger,
     isStillOpen,
     rememberEscapePanel,
+    escapeObservation,
     settleEscapeMotion,
     captureActiveFocusVisual,
     listFocusablePreFocus,

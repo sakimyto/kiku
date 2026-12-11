@@ -2445,6 +2445,8 @@ export class KikuOracleEngine {
         }
       };
 
+      const escapeFrameGrace = () => Math.min(120, Math.max(0, Math.floor(remaining() - 50)));
+
       const settleEscape = async (escapeSentAt: number) => {
         if (!(await onWidgetDocument())) return { sameDocument: false, settled: null };
         const elapsedSinceEscape = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
@@ -3446,29 +3448,23 @@ export class KikuOracleEngine {
           ) {
             if (depth === 1 && !(await beforeAction("escape"))) return;
             const escapeTarget = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
-            const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel }) =>
-              window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel),
-              { ...escapeTarget, panel: inspection.panelSelector });
+            const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, extraFrames, graceMs }) =>
+              window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs),
+              { ...escapeTarget, panel: inspection.panelSelector, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
             if (escapeMeta?.prewarmDpr && remaining() > 350) {
               await this.getShadowProbe(browser, escapeMeta.prewarmDpr).catch(() => {});
             }
             const escapeSentAt = performance.now();
             await page.keyboard.press("Escape");
-            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+            const firstEscapeState = await page.evaluate(() => window.__kikuProbe?.escapeObservation());
             if (!(await onWidgetDocument())) return;
+            if (!firstEscapeState) { partialReasons.add("escape-observation-timeout"); return; }
 
             const readEscapeState = () => page.evaluate(({ sel, adapter, kind }) => ({
               stillOpen: window.__kikuProbe.isStillOpen(sel, adapter, kind),
               focusRestored: window.__kikuProbe.isFocusOnTrigger(sel),
             }), escapeTarget);
-            let { stillOpen, focusRestored } = await readEscapeState();
-            if (stillOpen && activeBrowser === "webkit" && remaining() > 50) {
-              await page.evaluate(
-                () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
-              );
-              if (!(await onWidgetDocument())) return;
-              ({ stillOpen, focusRestored } = await readEscapeState());
-            }
+            let { stillOpen, focusRestored } = firstEscapeState;
             if ((stillOpen || !focusRestored) && remaining() > 80) {
               const { sameDocument, settled } = await settleEscape(escapeSentAt);
               if (!sameDocument) return;
@@ -4384,30 +4380,30 @@ export class KikuOracleEngine {
                 if (jsMutated && remaining() > 100) {
                   let tooltipDocChanged = false;
                   try {
-                    const tipEscapeMeta = await page.evaluate(({ sel, panel }) => {
+                    const tipEscapeMeta = await page.evaluate(({ sel, panel, graceMs }) => {
                       // Hover normalization must not suppress author-defined Escape exits.
                       window.__kikuProbe.setHoverProbeInstant(false);
-                      const meta = window.__kikuProbe.rememberEscapePanel(sel, "tooltip", "tooltip", panel);
+                      const meta = window.__kikuProbe.rememberEscapePanel(sel, "tooltip", "tooltip", panel, 2, 0, graceMs);
                       // Establish the pre-Escape style so CSS transitions can start.
                       document.documentElement.getBoundingClientRect();
                       return meta;
-                    }, { sel: tt.triggerSelector, panel: tipInspection.panelSelector });
+                    }, { sel: tt.triggerSelector, panel: tipInspection.panelSelector, graceMs: escapeFrameGrace() });
                     if (tipEscapeMeta?.prewarmDpr && remaining() > 350) {
                       await this.getShadowProbe(browser, tipEscapeMeta.prewarmDpr).catch(() => {});
                     }
                     const tipEscapeSentAt = performance.now();
                     await page.keyboard.press("Escape");
-                    await page.evaluate(
-                      () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
-                    );
+                    const firstTipEscapeState = await page.evaluate(() => window.__kikuProbe?.escapeObservation());
                     if (!(await onWidgetDocument())) {
                       tooltipDocChanged = true;
+                    } else if (!firstTipEscapeState) {
+                      partialReasons.add("escape-observation-timeout");
                     } else {
                       const readTipOpen = () => page.evaluate(
                         (sel) => window.__kikuProbe.isStillOpen(sel, "tooltip", "tooltip"),
                         tt.triggerSelector
                       );
-                      let stillOpen = await readTipOpen();
+                      let { stillOpen } = firstTipEscapeState;
                       if (stillOpen && remaining() > 80) {
                         const { sameDocument, settled } = await settleEscape(tipEscapeSentAt);
                         if (!sameDocument) {
@@ -5261,7 +5257,8 @@ declare global {
       isFocusInside: (panelSelector: string) => boolean;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
-      rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null) => { prewarmDpr: number | null };
+      rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null, firstFrames: number, extraFrames: number, budgetMs: number) => { prewarmDpr: number | null };
+      escapeObservation: () => Promise<{ stillOpen: boolean; focusRestored: boolean } | null> | null;
       settleEscapeMotion: (budgetMs: number) => Promise<{ finding: RawFinding | null } | null>;
       captureActiveFocusVisual: () => {
         selector: string;

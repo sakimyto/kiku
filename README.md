@@ -79,7 +79,7 @@ The [daily maintenance runbook](.loop/kiku-daily.md) covers the development loop
 
 Native class extraction resolves imports through `paths`, `baseUrl` and `extends` in `tsconfig.json`. The native compiler emits `bg-clip-*` utilities. Vite, MCP and `compile --watch` reload contracts when a transitive CJS, ESM or TypeScript dependency changes.
 
-The oracle discovers widgets across viewport sizes, including mobile-only drawers. With `--allow-redirects` it waits for navigation to settle before probing the destination. Dense reports shorten `fixHint` at word boundaries to fit the estimated 2,000-token budget. SARIF uses RFC 8089 file URIs.
+The oracle discovers widgets across viewport sizes, including mobile-only drawers. Escape uses a bounded initial observation even when browser paint frames stall. Only measured finite exit motion receives the up-to-350 ms settling allowance. With `--allow-redirects` it waits for navigation to settle before probing the destination. Dense reports shorten `fixHint` at word boundaries to fit the estimated 2,000-token budget. SARIF uses RFC 8089 file URIs.
 
 `bun run bench` detected 13/13 seeded runtime bug classes (0% false positives, `skippedComplexBackgroundCount: 0`). In `bun run bench:repair`, one repair iteration reduced runtime errors from 12 to 0 with no new findings. `bun run bench:corpus` verifies **0.0% false positives** across 6 realistic multi-state framework archetypes (**React 19 + Radix + Vite `.map`**, **Next.js App Router + glassmorphism**, **Vue 3 SFC 3-step `Tabs -> Modal -> Popover`**, **Astro + gradient + 200% zoom reflow**, **Svelte 5 + form validation + `:hover`**, and **Lit/Shoelace open Shadow DOM**) while catching 100% of seeded dynamic bugs.
 

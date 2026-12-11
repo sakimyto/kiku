@@ -140,6 +140,9 @@ jobs:
         run: |
           bun -e 'import { existsSync } from "node:fs"; import { webkit } from "playwright-core"; if (!existsSync(webkit.executablePath())) throw new Error("WebKit executable missing");'
           bun test tests/cross-engine.test.ts
+      - name: Verify macOS WebKit Escape frame grace and clipped exits
+        if: matrix.os == 'macos-latest'
+        run: CI_ALL_ENGINES=1 bun test tests/motion-exit-oracle.test.ts --test-name-pattern 'webkit.*(stalled frame|second paint frame|blocked Escape observation|does not mask broken Escape closure with a hidden)'
 
   cross-engine:
     timeout-minutes: 30
