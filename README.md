@@ -99,6 +99,8 @@ Reproduce directly: `bun run bench:moat`. Note: `estimatedVisionTokens` separate
 
 Run `bun run bench:menu-repair` to replay the Chromium experiment comparing full and compact MCP reply text across a menu Escape repair. Use `--live` to enter one source edit per arm. [Method and results](docs/concept-and-design.md#menu-repair-experiment)
 
+Replay a published React Spectrum menu change in its existing Storybook and PR documentation previews with `bun run bench:menu-previews` (network required). [Scope and results](docs/concept-and-design.md#menu-preview-experiment)
+
 `--report-html` and `--format sarif` map every finding to **WCAG 2.2 (Level A & AA)**, **EU EAA / EN 301 549**, and **JIS X 8341-3:2016** clauses, with 1-click **Copy AI Fix Prompt**, formula-safe **Compliance CSV** download, and an embeddable **Verified by Kiku** badge snippet.
 
 ## Official GitHub Action

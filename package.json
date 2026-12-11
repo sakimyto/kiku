@@ -69,6 +69,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "bench": "bun run scripts/benchmark.ts",
+    "bench:menu-previews": "bun run scripts/menu-preview-experiment.ts",
     "bench:menu-repair": "bun run scripts/menu-repair-experiment.ts",
     "bench:repair": "bun run scripts/repair-benchmark.ts",
     "bench:corpus": "bun run scripts/corpus-benchmark.ts",
