@@ -1,4 +1,5 @@
 import type { KikuOracleReport, MultiRouteVerifyReport } from "../src/index.ts";
+import { readFileSync } from "node:fs";
 import { defaultRunner, installCommand, KIKU_VERSION, kikuCommand, kikuLiveCommand, pendingNote, runnerPending, runners, runnerLabel } from "./install.ts";
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
@@ -9,6 +10,28 @@ import { esc } from "./html.ts";
 import { studioPage, labSections } from "./service-pages.ts";
 import { benchmarks, caseData, invariantData } from "./data.ts";
 import { downloadDir, indexable, label as routeLabel, ORIGIN, REPO, routePath, type Locale, type PageId } from "./routes.ts";
+
+const heroBrandMarkSvg = readFileSync(new URL("../assets/kiku-mark.svg", import.meta.url), "utf8").trim();
+const heroBrandMarkInner = /^<svg[^>]*viewBox="0 0 64 64"[^>]*>([\s\S]*)<\/svg>$/.exec(heroBrandMarkSvg)?.[1] ?? "";
+export const kikuFlowerSvg = (cls = "hero-flower") =>
+  `<svg class="${cls}" viewBox="0 0 200 200" fill="none" aria-hidden="true">`
+  + `<g class="emblem-compass" stroke="currentColor" stroke-width="1.5">`
+  + `<circle cx="100" cy="100" r="90"/>`
+  + `<circle cx="100" cy="100" r="76" stroke-dasharray="3 5"/>`
+  + `<path d="M100 6v12M100 182v12M6 100h12M182 100h12"/>`
+  + `</g>`
+  + `<g class="emblem-square" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">`
+  + `<path d="M16 62V16H62M16 32h7M16 47h5M32 16v7M47 16v5"/>`
+  + `<path d="M138 184H184V138"/>`
+  + `</g>`
+  + `<g class="emblem-blossom" transform="translate(100 100) scale(0.68) translate(-100 -100)">`
+  + `<path d="M100 6C111 6 116 17 125 20C134 22 144 16 153 21C162 27 160 38 167 46C174 53 185 51 190 61C195 70 187 79 190 89C192 98 200 105 196 115C193 125 182 126 178 135C174 144 179 154 172 162C165 170 154 166 146 172C138 178 139 189 128 193C118 197 110 188 100 189C90 189 82 197 72 193C61 189 62 178 54 172C46 166 35 170 28 162C21 154 26 144 22 135C18 126 7 125 4 115C0 105 8 98 10 89C13 79 5 70 10 61C15 51 26 53 33 46C40 38 38 27 47 21C56 16 66 22 75 20C84 17 89 6 100 6Z" fill="currentColor"/>`
+  + `</g>`
+  + `<circle class="emblem-inner-ring" cx="100" cy="100" r="32" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 4"/>`
+  + `<circle class="emblem-core" cx="100" cy="100" r="14" stroke-width="2.5"/>`
+  + `</svg>`;
+export const kikuInlineMark = (cls = "hero-stage-mark") =>
+  `<svg class="${cls}" viewBox="0 0 64 64" fill="none" aria-hidden="true">${heroBrandMarkInner}</svg>`;
 
 const pipe = (s: unknown) => String(s).replaceAll("|", "\\|").replaceAll("\n", " ");
 const noHexEsc = (s: unknown) => esc(s).replace(/(^|[^&])#(?=[\da-f]{3,8}\b)/gi, "$1&#35;");
@@ -103,13 +126,13 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
   switch (page) {
     case "studio": {
       const [title, description, html, markdown] = studioPage(t);
-      const eyebrow = t("kiku / 規矩 · Browser Workspace · Local Execution", "kiku / 規矩 · ブラウザ検査ワークスペース · ローカル実行");
+      const eyebrow = t("kiku · Browser Workspace · Local Execution", "kiku · ブラウザ検査ワークスペース · ローカル実行");
       return { ...summary(title, description, eyebrow), lead: custom(html, markdown) };
     }
     case "lab": return summary(
       t("Bug Lab", "UIバグ図鑑"),
       t(`Try ${BUG_MUSEUM.length} reproductions, compare the fixes, and see how Kiku checks your own project.`, `${BUG_MUSEUM.length}件の再現例を操作し、修正前後を比べる。自分のプロジェクトに使える検査方法も確認できます。`),
-      t("kiku / 規矩 · UI correctness", "kiku / 規矩 · UI のふるまいを検査"),
+      t("kiku · UI correctness", "kiku · UI のふるまいを検査"),
       ...labSections(t, lang).map(([id, title, html]) => ({ id, title, blocks: [custom(html, id ? "" : BUG_MUSEUM.map(exhibit => `- [${exhibit.title[lang]}](${ORIGIN}${routePath("lab", lang)}${exhibitHash(exhibit.id)}) · ${exhibit.code}`).join("\n"))] })));
     case "home": {
       const studio = routePath("studio", lang);
@@ -126,7 +149,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         "Kiku opens modals, menus, forms, and dark mode in a real browser to find clipping, unreadable text, and broken keyboard navigation—with zero test code.",
         "テストコードは不要。モーダル・メニュー・フォーム・ダークモードを実ブラウザで自動操作し、はみ出し・文字の潰れ・キーボード操作不能を見つけます。",
       );
-      const eyebrow = t("kiku / 規矩 · Zero-test UI State Oracle · MIT", "kiku / 規矩 · Zero-test UI State Oracle · MIT");
+      const eyebrow = t("kiku · Zero-test UI State Oracle · MIT", "kiku · Zero-test UI State Oracle · MIT");
       const homeKpis = [
         [t("False positives", "誤検出"), "0.0%"],
         [t("Browser checks", "自動検査項目"), "33"],
@@ -143,11 +166,18 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           <h1>${t("Catch UI bugs that only appear after you click.", "開いた後に崩れる UI&nbsp;を、自動で見つける。")}</h1>
           <p class="lede hero-lede">${esc(lede)}</p>
           <div class="hero-actions">
-            <a class="${button("primary")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す（無料）")}</a>
-            <a class="${button("secondary")} btn-link" href="${lab}">${t("Explore Bug Lab", "UIバグ図鑑を見る")}</a>
+            <a class="${button("primary", "lg")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す（無料）")}</a>
+            <a class="${button("secondary", "lg")} btn-link" href="${lab}">${t("Explore Bug Lab", "UIバグ図鑑を見る")}</a>
           </div>
         </div>
         <aside class="masthead-aside" aria-label="${t("Verification baseline", "検証スペック")}">
+          <div class="hero-visual-stage" aria-hidden="true">
+            <div class="hero-stage-copy">
+              ${kikuInlineMark()}
+              <span class="hero-stage-title">kiku</span>
+            </div>
+            ${kikuFlowerSvg("hero-flower")}
+          </div>
           <dl class="spec-ledger">${homeKpis.map(([k, v]) =>
             `<div class="spec-row"><dt class="mono-meta">${esc(k)}</dt><dd class="metric-value">${esc(v)}</dd></div>`).join("")}</dl>
           <a class="k-nav-link" href="${reportPath}">${t(`Self-audit ${indexable.length}/${indexable.length} PASS · 6 frameworks →`, `自己検証 ${indexable.length}/${indexable.length} 合格 · 6 フレームワーク実証 →`)}</a>
@@ -254,7 +284,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         `An MIT-licensed, zero-Tailwind design system with ${componentIndex.length} verified components (${zeroJs.length} zero-JS native HTML/CSS + ${jsExt.length} optional JS extensions) and ${contrast.length} audited light/dark contrast checks.`,
         `Tailwind 不使用の MIT デザインシステム。全 ${componentIndex.length} コンポーネント（Zero-JS ${zeroJs.length} 種＋オプトイン JS 拡張 ${jsExt.length} 種）と明暗 ${contrast.length} 通りのコントラストを検証済みです。`,
       );
-      const eyebrow = t(`kiku / 規矩 · MIT Design System · ${componentIndex.length} Verified Components`, `kiku / 規矩 · MIT デザインシステム · 全 ${componentIndex.length} コンポーネント`);
+      const eyebrow = t(`kiku · MIT Design System · ${componentIndex.length} Verified Components`, `kiku · MIT デザインシステム · 全 ${componentIndex.length} コンポーネント`);
       const heroHtml = `<header class="page-masthead">
         <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(t("Components", "コンポーネント"))}</h1>
@@ -449,7 +479,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         "Two snapshots of a production Tailwind app show what static check, live verification, and scoped Vite coexistence measured.",
         "本番運用の Tailwind サイトへ導入し、コード検査・実ブラウザ検証・Vite 共存の効果と課題を 2 時点で実測しました。",
       );
-      const eyebrow = t(`kiku / 規矩 · Production Pilot · Tailwind ${earlier.native.tailwind} · ${latest.files} Files`, `kiku / 規矩 · 本番サイト検証記録 · Tailwind ${earlier.native.tailwind} · ${latest.files} ファイル`);
+      const eyebrow = t(`kiku · Production Pilot · Tailwind ${earlier.native.tailwind} · ${latest.files} Files`, `kiku · 本番サイト検証記録 · Tailwind ${earlier.native.tailwind} · ${latest.files} ファイル`);
       const heroHtml = `<header class="page-masthead">
         <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(title)}</h1>
@@ -555,7 +585,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       );
       const verifiedTotal = totals.proved + totals.tested;
       const verifiedRatePct = totals.rows > 0 ? ((verifiedTotal / totals.rows) * 100).toFixed(1) : "0.0";
-      const eyebrow = t(`kiku / 規矩 · Formal Ledger · ${verifiedTotal}/${totals.rows} (${verifiedRatePct}%) Verified`, `kiku / 規矩 · 検証台帳 · ${verifiedTotal}/${totals.rows} 件（${verifiedRatePct}%）検証済み`);
+      const eyebrow = t(`kiku · Formal Ledger · ${verifiedTotal}/${totals.rows} (${verifiedRatePct}%) Verified`, `kiku · 検証台帳 · ${verifiedTotal}/${totals.rows} 件（${verifiedRatePct}%）検証済み`);
       const heroHtml = `<header class="page-masthead">
         <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(title)}</h1>
@@ -644,7 +674,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const allClean = routesClean && errorsClean && warningsClean;
       const heroStatus = allClean ? t("PASS", "合格") : t("FAIL", "要確認");
       const eyebrow = t(`kiku verify · ${heroStatus} · ${routesChecked}/${indexable.length} Routes · ${followupProbes} Light & Dark Probes`, `kiku verify · ${heroStatus} · 全 ${routesChecked}/${indexable.length} ページ · 明暗 ${followupProbes} 検査`);
-      const heroHtml = `<header class="page-masthead">
+      const heroHtml = `<header class="page-masthead report-masthead">
         <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(title)}</h1>
         <p class="lede hero-lede">${esc(description)}</p>
@@ -750,7 +780,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const studio = routePath("studio", lang);
       const lab = routePath("lab", lang);
       const casePath = routePath("case", lang);
-      const eyebrow = t("kiku / 規矩 · Scope · Limits · Benchmarks", "kiku / 規矩 · 適用範囲 · 限界 · ベンチマーク");
+      const eyebrow = t("kiku · Scope · Limits · Benchmarks", "kiku · 適用範囲 · 限界 · ベンチマーク");
       const heroHtml = `<header class="page-masthead">
         <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(t("Frequently Asked Questions", "よくある質問"))}</h1>

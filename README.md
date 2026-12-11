@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-# kiku (規矩) — Zero-test UI State Oracle
+# kiku — Zero-test UI State Oracle
 
 **Zero-test real-browser dynamic UI state oracle for AI-built and Tailwind CSS interfaces — 0.0% false positives, exact `file:line` source attribution, and 1-turn AI convergence.**
 

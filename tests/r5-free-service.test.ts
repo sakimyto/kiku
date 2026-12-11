@@ -31,6 +31,7 @@ import { safeHighlightCss } from "../site/studio-preview.ts";
 import { BUG_MUSEUM, studioSpecimenFor } from "../site/bug-museum-data.ts";
 import { caseLinks, useCaseLinks } from "../site/catalog-links.ts";
 import { componentIndex } from "../design-system/patterns.ts";
+import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { generateSetupKit } from "../site/setup-generator.ts";
 
 test("one fix pass resolves conflict chains, layers, inert layout and hex contrast", () => {
@@ -352,6 +353,58 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await nav.getByRole("link").allTextContents()).toEqual(
         prefix ? ["Webで試す", "UIバグ図鑑", "部品一覧", "使い方"] : ["Try Live", "Bug Lab", "Components", "Docs"],
       );
+      const social = page.locator(".site-header .header-social").getByRole("link");
+      const socialTargets = async () => social.evaluateAll(links => links.map(link => {
+        const { width, height, right } = link.getBoundingClientRect();
+        return [(link as HTMLAnchorElement).href, link.getAttribute("aria-label"), width >= 44 && height >= 44 && right <= innerWidth];
+      }));
+      const expectedSocial = [
+        ["https://github.com/sakimyto/kiku", prefix ? "GitHub リポジトリ" : "GitHub repository", true],
+        ["https://x.com/sakimyto", prefix ? "X（@sakimyto）" : "X (@sakimyto)", true],
+      ];
+      // Phones hide the header icons (no room beside language and theme); the footer keeps both destinations.
+      expect(await social.first().isVisible()).toBe(false);
+      const footerSocial = page.locator('footer a[href="https://github.com/sakimyto/kiku"], footer a[href="https://x.com/sakimyto"]');
+      expect(await footerSocial.count()).toBe(2);
+      const [footerGitHub, footerX] = await footerSocial.evaluateAll(links => links.map(link => {
+        const { top, bottom, left } = link.getBoundingClientRect();
+        return { top, bottom, left };
+      }));
+      expect(footerGitHub!.left).toBe(footerX!.left);
+      expect(footerGitHub!.bottom).toBeLessThanOrEqual(footerX!.top);
+      for (const width of [768, 1280]) {
+        await page.setViewportSize({ width, height: 812 });
+        expect(await socialTargets()).toEqual(expectedSocial);
+        const [github, x] = await social.evaluateAll(links => links.map(el => {
+          const { top, bottom, left } = el.getBoundingClientRect();
+          return { top, bottom, left };
+        }));
+        expect(github!.left).toBe(x!.left);
+        expect(github!.bottom).toBeLessThanOrEqual(x!.top);
+      }
+      await page.setViewportSize({ width: 375, height: 812 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      const theme = page.getByRole("button", { name: prefix ? "ダークモード" : "Dark mode", exact: true });
+      const icon = (name: "moon" | "sun") => theme.locator(`[data-theme-icon="${name}"]`);
+      const expectTheme = async (dark: boolean) => {
+        await page.waitForFunction(value => document.querySelector("[data-theme-toggle]")?.getAttribute("aria-pressed") === String(value), dark);
+        expect(await page.locator("html").getAttribute("data-theme")).toBe(dark ? "dark" : "light");
+        expect(await icon(dark ? "sun" : "moon").isVisible()).toBe(true);
+        expect(await icon(dark ? "moon" : "sun").isVisible()).toBe(false);
+        expect(await theme.textContent()).toBe("");
+      };
+      await page.emulateMedia({ colorScheme: "light" });
+      await expectTheme(false);
+      await theme.focus();
+      await theme.press("Space");
+      await expectTheme(true);
+      expect(await theme.evaluate(el => el === document.activeElement)).toBe(true);
+      await theme.click();
+      await expectTheme(false);
+      await page.emulateMedia({ colorScheme: "dark" });
+      await expectTheme(true);
+      await page.emulateMedia({ colorScheme: "light" });
+      await expectTheme(false);
       const hero = page.locator("main > header");
       expect((await hero.getByRole("heading", { level: 1 }).innerText()).replace(/\s+/g, " "))
         .toBe(prefix ? "開いた後に崩れる UI を、自動で見つける。" : "Catch UI bugs that only appear after you click.");
@@ -362,7 +415,9 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await page.locator("main > section").count()).toBe(2);
       const compare = page.locator("main > .home-compare");
       expect(await compare.locator(".home-before iframe").getAttribute("src")).toBe("/demo-broken.html");
-      expect(await compare.locator(".home-kpi-row .metric-value").allTextContents()).toEqual(["18/18", "1,414", "38"]);
+      const expectedContrastCount = auditContrast().length;
+      expect(expectedContrastCount).toBeGreaterThanOrEqual(1414);
+      expect(await compare.locator(".home-kpi-row .metric-value").allTextContents()).toEqual(["18/18", expectedContrastCount.toLocaleString("en-US"), "38"]);
 
       const modalTrigger = compare.getByRole("button", { name: prefix ? "モーダルを開く" : "Open modal", exact: true });
       await modalTrigger.click();
@@ -648,6 +703,16 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
             );
             expect(Math.abs(actions!.y - copy!.y)).toBeLessThanOrEqual(2);
             expect(Math.abs(actions!.y + actions!.height - copy!.y - copy!.height)).toBeLessThanOrEqual(2);
+            if (theme === "light") {
+              await page.emulateMedia({ forcedColors: "active" });
+              const checklistCodeBorder = await page.locator(".setup-checklist code").first().evaluate((node) => {
+                const s = getComputedStyle(node);
+                return { width: parseFloat(s.borderTopWidth), style: s.borderTopStyle };
+              });
+              expect(checklistCodeBorder.width).toBeGreaterThanOrEqual(1);
+              expect(checklistCodeBorder.style).toBe("solid");
+              await page.emulateMedia({ forcedColors: "none" });
+            }
           }
 
           await open("/studio/");
@@ -661,6 +726,27 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
             );
             expect(toolbar.every(box => Math.abs(box!.y - toolbar[0]!.y) <= 2)).toBe(true);
             await alignedPair("#findings > :first-child", "#findings > :nth-child(2)", true);
+            if (theme === "light") {
+              const previewChip = page.locator("#preview-mobile");
+              const restChip = await previewChip.evaluate((node) => {
+                const s = getComputedStyle(node);
+                return { borderTopColor: s.borderTopColor, backgroundColor: s.backgroundColor, boxShadow: s.boxShadow };
+              });
+              await previewChip.hover();
+              await page.waitForFunction(({ borderTopColor, boxShadow }) => {
+                const el = document.querySelector<HTMLElement>("#preview-mobile");
+                if (!el) return false;
+                const s = getComputedStyle(el);
+                return s.borderTopColor !== borderTopColor && s.boxShadow !== boxShadow && !s.boxShadow.startsWith("rgba(0, 0, 0, 0)");
+              }, restChip);
+              const hoveredChip = await previewChip.evaluate((node) => {
+                const s = getComputedStyle(node);
+                return { borderTopColor: s.borderTopColor, backgroundColor: s.backgroundColor, boxShadow: s.boxShadow };
+              });
+              expect(hoveredChip.borderTopColor).not.toBe(restChip.borderTopColor);
+              expect(hoveredChip.backgroundColor).not.toBe(restChip.backgroundColor);
+              expect(hoveredChip.boxShadow).not.toBe(restChip.boxShadow);
+            }
           }
 
           await open("/studio/", "#tab=palette");
@@ -686,6 +772,18 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
           expect(contrastRatio(foreground, background)).toBeGreaterThanOrEqual(4.5);
           expect(activeColors.textDecorationLine).toBe("none");
           if (desktop && theme === "light") {
+            const activeSeg = page.locator('#lab-categories button[aria-pressed="true"]');
+            const restSeg = await activeSeg.evaluate((node) => {
+              const s = getComputedStyle(node);
+              return { color: s.color, backgroundColor: s.backgroundColor, borderTopColor: s.borderTopColor };
+            });
+            await activeSeg.hover();
+            const hoveredSeg = await activeSeg.evaluate((node) => {
+              const s = getComputedStyle(node);
+              return { color: s.color, backgroundColor: s.backgroundColor, borderTopColor: s.borderTopColor };
+            });
+            expect(hoveredSeg).toEqual(restSeg);
+
             await page.emulateMedia({ forcedColors: "active" });
             expect(await page.locator('#exhibits [aria-pressed="true"]').evaluate(node => getComputedStyle(node).textDecorationLine)).toContain("underline");
             await page.emulateMedia({ forcedColors: "none" });
@@ -735,6 +833,91 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
 
           await open("/docs/");
           await noOverflow(`${prefix}/docs/`);
+          if (theme === "light") {
+            await page.emulateMedia({ forcedColors: "active" });
+            const forcedNav = await page.evaluate((isDesktop) => {
+              const current = document.querySelector<HTMLElement>('.site-header nav a[aria-current="page"]');
+              const inactive = document.querySelector<HTMLElement>('.site-header nav a:not([aria-current="page"])');
+              if (!current || !inactive) throw new Error("Missing main nav links on /docs/");
+              if (isDesktop) {
+                const curPill = getComputedStyle(current.querySelector(".rail-pill")!);
+                const inactPill = getComputedStyle(inactive.querySelector(".rail-pill")!);
+                const curLabel = getComputedStyle(current.querySelector(".rail-label")!);
+                const inactLabel = getComputedStyle(inactive.querySelector(".rail-label")!);
+                return {
+                  currentBorder: parseFloat(curPill.borderTopWidth),
+                  inactiveBorder: parseFloat(inactPill.borderTopWidth),
+                  currentDecoration: curLabel.textDecorationLine,
+                  inactiveDecoration: inactLabel.textDecorationLine,
+                };
+              }
+              const curStyle = getComputedStyle(current);
+              const inactStyle = getComputedStyle(inactive);
+              return {
+                currentBorder: parseFloat(curStyle.borderTopWidth),
+                inactiveBorder: parseFloat(inactStyle.borderTopWidth),
+                currentDecoration: curStyle.textDecorationLine,
+                inactiveDecoration: inactStyle.textDecorationLine,
+              };
+            }, desktop);
+            expect(forcedNav.currentBorder, `${prefix}/docs/ forced-colors active border`).toBeGreaterThanOrEqual(2);
+            expect(forcedNav.inactiveBorder, `${prefix}/docs/ forced-colors inactive border`).toBe(0);
+            expect(forcedNav.currentDecoration, `${prefix}/docs/ forced-colors active underline`).toContain("underline");
+            expect(forcedNav.inactiveDecoration, `${prefix}/docs/ forced-colors inactive underline`).toBe("none");
+
+            const currentNavLink = page.locator('.site-header nav a[aria-current="page"]');
+            let reachedByTab = false;
+            for (let step = 0; step < 12; step++) {
+              await page.keyboard.press("Tab");
+              if (await currentNavLink.evaluate((node) => document.activeElement === node)) {
+                reachedByTab = true;
+                break;
+              }
+            }
+            expect(reachedByTab, `${prefix}/docs/ forced-colors reached current nav by Tab`).toBe(true);
+            const focusBox = await page.evaluate((isDesktop) => {
+              const header = document.querySelector<HTMLElement>(".site-header")!;
+              const nav = document.querySelector<HTMLElement>(".site-header nav")!;
+              const current = document.querySelector<HTMLElement>('.site-header nav a[aria-current="page"]')!;
+              const cs = getComputedStyle(current);
+              const ns = getComputedStyle(nav);
+              const clipHost = ns.overflowX !== "visible" || ns.overflowY !== "visible" ? nav : header;
+              const nr = clipHost.getBoundingClientRect();
+              const cr = current.getBoundingClientRect();
+              const outlineWidth = parseFloat(cs.outlineWidth) || 0;
+              const outlineOffset = parseFloat(cs.outlineOffset) || 0;
+              const halo = outlineWidth + Math.max(0, outlineOffset);
+              const clipLeft = clipHost.clientLeft;
+              const clipRight = clipLeft + clipHost.clientWidth;
+              const clipTop = clipHost.clientTop;
+              const clipBottom = clipTop + clipHost.clientHeight;
+              return {
+                isDesktop,
+                outlineStyle: cs.outlineStyle,
+                outlineWidth,
+                halo,
+                scrollWidth: nav.scrollWidth,
+                clientWidth: nav.clientWidth,
+                clipLeft: cr.left - halo < nr.left + clipLeft - 0.5,
+                clipRight: cr.right + halo > nr.left + clipRight + 0.5,
+                clipTop: cr.top - halo < nr.top + clipTop - 0.5,
+                clipBottom: cr.bottom + halo > nr.top + clipBottom + 0.5,
+                clipViewport: cr.right + halo > window.innerWidth,
+              };
+            }, desktop);
+            expect(focusBox.outlineStyle, `${prefix}/docs/ forced-colors outlineStyle`).not.toBe("none");
+            expect(focusBox.outlineWidth, `${prefix}/docs/ forced-colors outlineWidth`).toBeGreaterThanOrEqual(2);
+            expect(focusBox.clipLeft, `${prefix}/docs/ focus clipped left`).toBe(false);
+            expect(focusBox.clipRight, `${prefix}/docs/ focus clipped right`).toBe(false);
+            expect(focusBox.clipTop, `${prefix}/docs/ focus clipped top`).toBe(false);
+            expect(focusBox.clipBottom, `${prefix}/docs/ focus clipped bottom`).toBe(false);
+            expect(focusBox.clipViewport, `${prefix}/docs/ focus clipped viewport`).toBe(false);
+            if (!desktop) {
+              expect(focusBox.scrollWidth, `${prefix}/docs/ mobile nav fits without horizontal clipping`).toBeLessThanOrEqual(focusBox.clientWidth + 1);
+            }
+            await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+            await page.emulateMedia({ forcedColors: "none" });
+          }
           if (desktop) {
             const columns = await Promise.all([".docs-side", ".docs-article", ".docs-toc"]
               .map(selector => page.locator(selector).boundingBox()));
@@ -758,6 +941,24 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
 
           await open("/report/");
           await noOverflow(`${prefix}/report/`);
+          if (!desktop && prefix) {
+            const heading = await page.locator("#main > header h1").evaluate(async el => {
+              await document.fonts.ready;
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              const text = range.getBoundingClientRect();
+              const masthead = el.parentElement!.getBoundingClientRect();
+              return {
+                lines: range.getClientRects().length,
+                remaining: (masthead.right - text.right) - (text.left - masthead.left),
+                width: masthead.width,
+              };
+            });
+            // A mobile report title is a compact utility heading, not a full-width hero.
+            // Leave a visibly larger inline-end gap even with wide CJK fallback glyphs.
+            expect(heading.lines).toBe(1);
+            expect(heading.remaining / heading.width).toBeGreaterThanOrEqual(0.18);
+          }
           if (desktop) {
             await alignedRows(".kpi-strip > .kpi-tile", 4, `${prefix}/report/ kpi`);
             await alignedRows(".card-grid-3 > .feature-card", 3, `${prefix}/report/ artifacts`);
@@ -1234,7 +1435,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
         expect(await columns.count()).toBe(3);
         expect(await columns.locator(".footer-col-title").allTextContents()).toEqual(prefix
           ? ["プロダクト", "検証と根拠", "ソースと AI"] : ["Product", "Evidence", "Source & AI"]);
-        expect(await columns.locator('ul[role="list"]').evaluateAll(lists => lists.map(list => list.children.length))).toEqual([4, 4, 4]);
+        expect(await columns.locator('ul[role="list"]').evaluateAll(lists => lists.map(list => list.children.length))).toEqual([4, 4, 5]);
         expect(await footer.locator("nav").count()).toBe(0);
         expect(await footer.locator(".footer-status .k-badge, .footer-status.k-badge").count()).toBe(0);
         expect(await footer.locator(".footer-status").innerText()).toBe(prefix

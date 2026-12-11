@@ -3,100 +3,168 @@ import { defineContract } from "@sakimyto/kiku";
 const tokens = {
   "surfaces": {
     "canvas": {
-      "light": "#f4f1e9",
-      "dark": "#101815"
+      "light": "#f7fbf8",
+      "dark": "#0d1411"
     },
     "card": {
-      "light": "#fffcf5",
-      "dark": "#18231e"
+      "light": "#edf4ef",
+      "dark": "#151d19"
     },
     "sunken": {
-      "light": "#eae5da",
-      "dark": "#111b17"
+      "light": "#e4ede7",
+      "dark": "#1b2420"
     },
     "raised": {
       "light": "#ffffff",
-      "dark": "#233128"
+      "dark": "#232e29"
+    },
+    "container-high": {
+      "light": "#dce7e0",
+      "dark": "#232e29"
+    },
+    "container-highest": {
+      "light": "#d2dfd7",
+      "dark": "#2e3a34"
     },
     "accent": {
-      "light": "#185044",
-      "dark": "#a8e2c9"
+      "light": "#006a56",
+      "dark": "#7cd8be"
+    },
+    "accent-container": {
+      "light": "#a6f2db",
+      "dark": "#005141"
+    },
+    "secondary-container": {
+      "light": "#cbe9de",
+      "dark": "#314c44"
+    },
+    "tertiary-container": {
+      "light": "#ffe086",
+      "dark": "#584400"
     },
     "info": {
-      "light": "#183d70",
-      "dark": "#c9deff"
+      "light": "#154987",
+      "dark": "#94c6ff"
+    },
+    "info-container": {
+      "light": "#d6e3ff",
+      "dark": "#18365c"
     },
     "success": {
-      "light": "#185138",
-      "dark": "#c4eacb"
+      "light": "#0f5a3e",
+      "dark": "#7ee8bc"
+    },
+    "success-container": {
+      "light": "#c4f0d5",
+      "dark": "#0d442b"
     },
     "warning": {
-      "light": "#553704",
-      "dark": "#ffe0a0"
+      "light": "#745b00",
+      "dark": "#e8c352"
+    },
+    "warning-container": {
+      "light": "#ffe086",
+      "dark": "#584400"
     },
     "danger": {
-      "light": "#792a3a",
-      "dark": "#ffd0d7"
+      "light": "#ba1a1a",
+      "dark": "#ffb4ab"
+    },
+    "danger-container": {
+      "light": "#ffdad6",
+      "dark": "#63080d"
     }
   },
   "inks": {
     "primary": {
-      "light": "#172720",
-      "dark": "#f7f5e9"
+      "light": "#171d1b",
+      "dark": "#dee4e0"
     },
     "secondary": {
-      "light": "#424d45",
-      "dark": "#d4dbcd"
+      "light": "#3f4945",
+      "dark": "#bfc9c4"
     },
     "on-accent": {
       "light": "#ffffff",
-      "dark": "#102a21"
+      "dark": "#00382c"
+    },
+    "on-accent-container": {
+      "light": "#002019",
+      "dark": "#a6f2db"
+    },
+    "on-secondary-container": {
+      "light": "#052019",
+      "dark": "#cbe9de"
+    },
+    "on-tertiary-container": {
+      "light": "#241a00",
+      "dark": "#ffe086"
     },
     "on-info": {
       "light": "#ffffff",
-      "dark": "#152846"
+      "dark": "#00315f"
+    },
+    "on-info-container": {
+      "light": "#001b3e",
+      "dark": "#d6e3ff"
     },
     "on-success": {
       "light": "#ffffff",
-      "dark": "#122a1b"
+      "dark": "#003824"
+    },
+    "on-success-container": {
+      "light": "#002111",
+      "dark": "#c4f0d5"
     },
     "on-warning": {
       "light": "#ffffff",
-      "dark": "#322106"
+      "dark": "#3d2e00"
+    },
+    "on-warning-container": {
+      "light": "#241a00",
+      "dark": "#ffe086"
     },
     "on-danger": {
       "light": "#ffffff",
-      "dark": "#400f1c"
+      "dark": "#5c0005"
+    },
+    "on-danger-container": {
+      "light": "#410002",
+      "dark": "#ffdad6"
     }
   },
   "borders": {
     "subtle": {
-      "light": "#72766b",
-      "dark": "#82937f"
+      "light": "#5c6763",
+      "dark": "#89938e"
     },
     "default": {
-      "light": "#646a60",
-      "dark": "#909f89"
+      "light": "#525e59",
+      "dark": "#95a09a"
     },
     "control": {
-      "light": "#3e5446",
-      "dark": "#b8c9b5"
+      "light": "#3f4945",
+      "dark": "#bfc9c4"
+    },
+    "hairline": {
+      "light": "#bfc9c4",
+      "dark": "#3f4945"
     },
     "info": {
-      "light": "#37598a",
-      "dark": "#a9c7f5"
+      "light": "#154987",
+      "dark": "#94c6ff"
     },
     "success": {
-      "light": "#38604a",
-      "dark": "#abdbb7"
+      "light": "#0f5a3e",
+      "dark": "#7ee8bc"
     },
     "warning": {
-      "light": "#70551d",
-      "dark": "#dfbf7d"
+      "light": "#745b00",
+      "dark": "#e8c352"
     },
     "danger": {
-      "light": "#914054",
-      "dark": "#e4a6b1"
+      "light": "#ba1a1a",
+      "dark": "#ffb4ab"
     }
   },
   "layers": {
@@ -122,35 +190,35 @@ const tokens = {
   "motion": {
     "snap": {
       "light": {
-        "durationMs": 120,
+        "durationMs": 200,
         "easing": [
-          0.2,
-          0,
-          0,
+          0.34,
+          1.4,
+          0.64,
           1
         ],
         "properties": [
-          "border-color",
-          "color"
+          "transform",
+          "border-color"
         ]
       },
       "dark": {
-        "durationMs": 120,
+        "durationMs": 200,
         "easing": [
-          0.2,
-          0,
-          0,
+          0.34,
+          1.4,
+          0.64,
           1
         ],
         "properties": [
-          "border-color",
-          "color"
+          "transform",
+          "border-color"
         ]
       }
     },
     "overlay": {
       "light": {
-        "durationMs": 180,
+        "durationMs": 220,
         "easing": [
           0.2,
           0,
@@ -158,11 +226,12 @@ const tokens = {
           1
         ],
         "properties": [
-          "opacity"
+          "opacity",
+          "transform"
         ]
       },
       "dark": {
-        "durationMs": 180,
+        "durationMs": 220,
         "easing": [
           0.2,
           0,
@@ -170,7 +239,8 @@ const tokens = {
           1
         ],
         "properties": [
-          "opacity"
+          "opacity",
+          "transform"
         ]
       }
     },
@@ -182,11 +252,11 @@ const tokens = {
 } as const;
 
 const { surfaces, inks, borders, layers, motion } = tokens;
-const tones = {
-  info: ["bg-surface-info", "text-ink-on-info"],
-  success: ["bg-surface-success", "text-ink-on-success"],
-  warning: ["bg-surface-warning", "text-ink-on-warning"],
-  danger: ["bg-surface-danger", "text-ink-on-danger"],
+const containerTones = {
+  info: ["bg-surface-info-container", "text-ink-on-info-container"],
+  success: ["bg-surface-success-container", "text-ink-on-success-container"],
+  warning: ["bg-surface-warning-container", "text-ink-on-warning-container"],
+  danger: ["bg-surface-danger-container", "text-ink-on-danger-container"],
 } as const;
 const text = ["color"] as const;
 const surface = ["background", "color", "border-radius"] as const;
@@ -206,7 +276,7 @@ export default defineContract({
     maxProseLineWidthCh: 75,
     disallowSplitColorHeading: true,
     disallowCenteredHero: true,
-    maxCardBorderRadiusPx: 6,
+    maxCardBorderRadiusPx: 32,
   },
   interactions: {
     // Native dialog closes immediately; there is no animated closing state.
@@ -219,9 +289,9 @@ export default defineContract({
       variants: {
         variant: {
           primary: accent,
-          secondary: ["bg-surface-sunken", "text-ink-primary", "border-border-control"],
-          ghost: ["bg-surface-card", "text-ink-primary", "border-border-control"],
-          danger: tones.danger,
+          secondary: ["bg-surface-secondary-container", "text-ink-on-secondary-container"],
+          ghost: ["bg-surface-raised", "text-ink-primary", "border-border-control"],
+          danger: ["bg-surface-danger", "text-ink-on-danger"],
         },
         size: { sm: ["inline-flex"], md: ["inline-flex"], lg: ["inline-flex"] },
       },
@@ -231,23 +301,31 @@ export default defineContract({
     badge: {
       ownedProperties: surface,
       base: ["inline-flex", "items-center"],
-      variants: { tone: { neutral: ["bg-surface-sunken", "text-ink-primary"], accent, ...tones } },
+      variants: {
+        tone: {
+          neutral: ["bg-surface-container-high", "text-ink-primary"],
+          accent: ["bg-surface-accent-container", "text-ink-on-accent-container"],
+          ...containerTones,
+        },
+      },
       defaultVariants: { tone: "neutral" },
     },
     card: {
       ownedProperties: surface,
       base: ["text-ink-primary"],
-      variants: { variant: {
-        default: ["bg-surface-card"], sunken: ["bg-surface-sunken"], raised: ["bg-surface-raised"],
-      } },
+      variants: {
+        variant: {
+          default: ["bg-surface-card"], sunken: ["bg-surface-sunken"], raised: ["bg-surface-raised"],
+        },
+      },
       defaultVariants: { variant: "default" },
     },
-    callout: { ownedProperties: surface, base: ["block"], variants: { tone: tones }, defaultVariants: { tone: "info" } },
-    input: { ownedProperties: surface, base: ["bg-surface-card", "text-ink-primary", "border-border-control"] },
+    callout: { ownedProperties: surface, base: ["block"], variants: { tone: containerTones }, defaultVariants: { tone: "info" } },
+    input: { ownedProperties: surface, base: ["bg-surface-raised", "text-ink-primary", "border-border-control"] },
     table: { ownedProperties: surface, base: ["bg-surface-card", "text-ink-primary"] },
     "code-block": { ownedProperties: surface, base: ["bg-surface-sunken", "text-ink-primary"] },
     tabs: { ownedProperties: surface, base: ["text-ink-primary"] },
-    dialog: { ownedProperties: surface, base: ["bg-surface-card", "text-ink-primary"] },
+    dialog: { ownedProperties: surface, base: ["bg-surface-raised", "text-ink-primary"] },
     disclosure: { ownedProperties: surface, base: ["bg-surface-card", "text-ink-primary"] },
   },
 });
