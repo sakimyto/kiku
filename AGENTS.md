@@ -1,4 +1,4 @@
-# kiku (規矩) — Repository Principles
+# kiku — Repository Principles
 
 ## Single Vertical Axis (Where We Win 100x)
 

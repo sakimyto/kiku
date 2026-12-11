@@ -15,8 +15,9 @@ import { buildBrokenDemoHtml } from "./negative-demo.ts";
 import { content, renderBody, renderMarkdown, type Content, type Evidence } from "./content.ts";
 import { esc } from "./html.ts";
 import { buildSearchIndex, type SearchIndex } from "./search-index.ts";
+import { kikuFlowerSvg } from "./content.ts";
 import { benchmarks, caseData, invariantData } from "./data.ts";
-import { downloadDir, headerPages, indexable, label, LAB, locales, OG_NAMES, ORIGIN, previousDownloadDirs, registry, REPO, routePath, type PageId, type Route } from "./routes.ts";
+import { downloadDir, headerPages, indexable, label, LAB, locales, OG_NAMES, ORIGIN, previousDownloadDirs, registry, REPO, routePath, X_PROFILE, type PageId, type Route } from "./routes.ts";
 
 const site = import.meta.dir;
 const root = resolve(site, "..");
@@ -30,9 +31,22 @@ if (!brandMarkInner || noRawHex.test(brandMarkInner) || /<mask\b|\bid\s*=/i.test
   throw new Error("assets/kiku-mark.svg must be a single-color, zero-mask, id-free 64x64 SVG");
 const brandMark = (cls = "brand-mark") =>
   `<svg class="${cls}" viewBox="0 0 64 64" fill="none" aria-hidden="true">${brandMarkInner}</svg>`;
+const navIcons: Record<"studio" | "lab" | "reference" | "docs", string> = {
+  studio: '<svg class="rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m9 10 2 2 4-4"/><path d="M8 21h8"/></svg>',
+  lab: '<svg class="rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="8" height="16" rx="2"/><rect x="13" y="4" width="8" height="16" rx="2"/></svg>',
+  reference: '<svg class="rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="8" cy="8" r="3.5"/><rect x="13.5" y="4.5" width="6.5" height="6.5" rx="1.5"/><rect x="4.5" y="13.5" width="6.5" height="6.5" rx="1.5"/><path d="m17 13 3.5 7h-7z"/></svg>',
+  docs: '<svg class="rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5a2.5 2.5 0 0 0-2.5 2.5Z"/><path d="M8 7h8"/><path d="M8 11h6"/></svg>',
+};
+const socialIcons = {
+  github: '<svg class="social-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.7 5.38-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>',
+  x: '<svg class="social-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.24 2.25h3.31l-7.23 8.26 8.5 11.24h-6.66l-5.21-6.82-5.97 6.82H1.67l7.73-8.84L1.25 2.25h6.83l4.71 6.23Zm-1.16 17.52h1.83L7.08 4.13H5.12Z"/></svg>',
+} as const;
+const themeIcons = '<svg class="theme-icon" data-theme-icon="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20.9 13.35A9 9 0 0 1 10.65 3.1a9 9 0 1 0 10.25 10.25Z"/></svg><svg class="theme-icon" data-theme-icon="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42m-11.3 11.3-1.42 1.42"/></svg>';
 const head = `<meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="preload" href="/fonts/roboto-flex-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/fonts.css" />
 <link rel="stylesheet" href="/kiku.css" />
 <link rel="stylesheet" href="/site.css" />
 <script src="/theme.js"></script>
@@ -142,25 +156,29 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
 <body>
 <a class="skip" href="#main">${ja ? "本文へ移動" : "Skip to content"}</a>
 <header class="site-header"><div class="shell shell--wide header-bar">
-  <a class="k-nav-link brand" href="${routePath("home", route.lang)}"${route.page === "home" ? ' aria-current="page"' : ""}>${brandMark()}<span>kiku</span><span class="brand-sub"> / 規矩</span></a>
+  <a class="k-nav-link brand" href="${routePath("home", route.lang)}"${route.page === "home" ? ' aria-current="page"' : ""}>${brandMark()}<span>kiku</span></a>
   <nav class="nav-scroll" aria-label="${ja ? "主ナビゲーション" : "Main navigation"}">
     ${headerPages.map((page) =>
-      `<a class="k-nav-link" href="${routePath(page, route.lang)}"${page === route.page ? ' aria-current="page"' : ""}>${label(page, route.lang)}</a>`).join("\n")}
+      `<a class="k-nav-link" href="${routePath(page, route.lang)}"${page === route.page ? ' aria-current="page"' : ""}><span class="rail-pill" aria-hidden="true">${navIcons[page]}</span><span class="rail-label">${label(page, route.lang)}</span></a>`).join("\n")}
   </nav>
   <div class="header-tools">
     <button type="button" id="site-search-trigger" data-search-trigger class="${button("ghost", "sm")} search-trigger" commandfor="site-search" command="show-modal" aria-haspopup="dialog" aria-controls="site-search" aria-keyshortcuts="Meta+K Control+K /" aria-label="${ja ? "検索" : "Search"}">
       <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg>
       <span class="search-trigger-label">${ja ? "検索" : "Search"}</span><span class="search-trigger-hint">${ja ? "ドキュメント、部品、バグ…" : "docs, components, bugs…"}</span><kbd class="kbd" aria-hidden="true" data-kbd-hint>⌘K</kbd>
     </button>
+    <div class="header-social">
+      <a class="k-nav-link icon-link" href="${REPO}" aria-label="${ja ? "GitHub リポジトリ" : "GitHub repository"}">${socialIcons.github}</a>
+      <a class="k-nav-link icon-link" href="${X_PROFILE}" rel="me" aria-label="${ja ? "X（@sakimyto）" : "X (@sakimyto)"}">${socialIcons.x}</a>
+    </div>
     <a class="k-nav-link" href="${ja ? route.alternates.en : route.alternates.ja}" hreflang="${ja ? "en" : "ja"}" lang="${ja ? "en" : "ja"}">${ja ? "EN" : "日本語"}</a>
-    <button type="button" class="k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed" data-theme-toggle data-dark-label="${ja ? "ダーク" : "Dark"}" data-light-label="${ja ? "ライト" : "Light"}" aria-pressed="false">${ja ? "ダーク" : "Dark"}</button>
+    <button type="button" class="${button("secondary", "sm")} theme-toggle" data-theme-toggle aria-label="${ja ? "ダークモード" : "Dark mode"}" aria-pressed="false">${themeIcons}</button>
   </div>
 </div></header>
 ${searchDialog(searchIndex)}
 <main id="main" tabindex="-1" class="shell site-main stack stack-roomy${route.page === "studio" ? " site-main--studio" : ""}${["reference", "lab", "docs"].includes(route.page) ? " shell--wide site-main--wide" : ""}">${renderBody(value)}</main>
 <footer class="site-footer"><div class="shell shell--wide footer-bar">
   <div class="footer-brand">
-    <strong class="brand">${brandMark()}<span>kiku / 規矩</span></strong>
+    <strong class="brand">${brandMark()}<span>kiku</span></strong>
     <span class="muted">${ja ? "MIT オープンソース · CSS 検査 ＋ デザインシステム" : "MIT Open Source · UI State Oracle & Design System"}</span>
     <p class="footer-status mono-meta">${ja ? "自己検証済み: 18/18 ルート · エラー 0 · ライト＆ダーク" : "Self-audited: 18/18 routes · 0 errors · Light &amp; Dark"}</p>
   </div>
@@ -169,6 +187,7 @@ ${searchDialog(searchIndex)}
     ${footerColumn(ja ? "検証と根拠" : "Evidence", evidencePages.map(footerPageLink))}
     ${footerColumn(ja ? "ソースと AI" : "Source & AI", [
       `<a class="k-nav-link" href="${REPO}">GitHub</a>`,
+      `<a class="k-nav-link" href="${X_PROFILE}" rel="me">X</a>`,
       `<a class="k-nav-link" href="${ja ? LAB : "https://sakimyto.com/en/lab/kiku"}">${ja ? "作者のラボ" : "Author’s lab (EN)"}</a>`,
       `<a class="k-nav-link" href="${route.markdown}">Markdown</a>`,
       '<a class="k-nav-link" href="/llms.txt">llms.txt</a>',
@@ -201,7 +220,7 @@ function discovery(write: (file: string, data: string) => void, evidence: Eviden
     Object.entries({ "case-sakimyto-com": caseData, benchmarks, invariants: evidence.invariants }).map(([name, data]) =>
       `# ${name} data\n\nSource: ${ORIGIN}/data/${name}.json\n\n${json(data)}`)
   ).join("\n---\n\n"));
-  write("_headers", `/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/badge/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
+  write("_headers", `/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/badge/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n/fonts/*\n  Cache-Control: public, max-age=86400\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
   write("_redirects", previousDownloadDirs.flatMap((dir) => [
     `/${dir} /${downloadDir}/patterns.html 301`,
     `/${dir}/* /${downloadDir}/:splat 301`,
@@ -221,11 +240,12 @@ function assertClean(report: KikuOracleReport, location: string, min = 0) {
 const mime: Record<string, string> = {
   ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
   ".png": "image/png", ".md": "text/markdown; charset=utf-8", ".svg": "image/svg+xml", ".ts": "text/plain; charset=utf-8",
+  ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8",
 };
 const minimum = (page: PageId) => page === "home" ? 3 : page === "reference" ? 4 : 0;
 
 export async function buildAndVerifySite(dist = defaultDist) {
-  const write = (file: string, data: string) => {
+  const write = (file: string, data: string | Uint8Array) => {
     const path = join(dist, file);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, data);
@@ -273,6 +293,9 @@ export async function buildAndVerifySite(dist = defaultDist) {
   }
   write("theme.js", starter["theme.js"]!);
   write("patterns.js", starter["patterns.js"]!);
+  write("fonts.css", readFileSync(join(site, "fonts.css"), "utf8"));
+  for (const fontFile of filesIn(join(site, "assets", "fonts")))
+    write(join("fonts", relative(join(site, "assets", "fonts"), fontFile)), readFileSync(fontFile));
   write("404.html", printHtml('<h1>Page not found</h1><p><a href="/">Home</a> · <a href="/ja/" lang="ja">日本語</a></p>', "Page not found — kiku"));
   write("demo-broken.html", buildBrokenDemoHtml());
   const layoutCss = readFileSync(join(site, "site.css"), "utf8");
@@ -330,11 +353,18 @@ export async function buildAndVerifySite(dist = defaultDist) {
         const value = content(name === "studio" || name === "lab" ? name : name === "design-system" ? "reference" : name === "case-sakimyto-com" ? "case" : "home",
           name === "home-ja" ? "ja" : "en", evidence);
         await social.setContent(`<!doctype html><html lang="${name === "home-ja" ? "ja" : "en"}"><head>
-          <meta charset="utf-8"><link rel="stylesheet" href="${base}/kiku.css"><link rel="stylesheet" href="${base}/site.css"></head>
-          <body><main class="shell social-preview"><section class="page-masthead">
-          <div class="social-brand">${brandMark("brand-mark social-mark")}<p class="eyebrow">${esc(value.eyebrow)}</p></div>
-          <h1>${esc(value.title)}</h1><p class="lede">${esc(value.description)}</p>
-          <p class="mono-meta">kiku / 規矩 · kiku.sakimyto.com</p></section></main></body></html>`, { waitUntil: "load" });
+          <meta charset="utf-8"><link rel="stylesheet" href="${base}/fonts.css"><link rel="stylesheet" href="${base}/kiku.css"><link rel="stylesheet" href="${base}/site.css"></head>
+          <body><main class="shell social-preview"><section class="og-card">
+          <div class="og-copy">
+            <div class="social-brand">${brandMark("brand-mark social-mark")}<span class="eyebrow">${esc(value.eyebrow)}</span></div>
+            <div class="stack stack-tight"><h1>${esc(value.title)}</h1><p class="lede">${esc(value.description)}</p></div>
+            <p class="mono-meta">kiku · Zero-test UI State Oracle · kiku.sakimyto.com</p>
+          </div>
+          <div class="og-art" aria-hidden="true">
+            ${kikuFlowerSvg("og-flower")}
+            <div class="og-art-badge">${brandMark("og-art-mark")}<span>33 PROBES · 0.0% FP</span></div>
+          </div>
+          </section></main></body></html>`, { waitUntil: "load" });
         await social.evaluate(() => document.fonts.ready.then(() => undefined));
         await social.screenshot({ path: join(dist, "og", `${name}.png`), animations: "disabled" });
       }

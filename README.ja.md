@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-# kiku (規矩) — Zero-test UI State Oracle
+# kiku — Zero-test UI State Oracle
 
 **テスト記述ゼロの実ブラウザ動的 UI 状態オラクル — AI 製・Tailwind CSS UI の「操作して初めて壊れるバグ」を誤検出 0.0%・正確な `file:line` 特定・1 ターン AI 収束で検出。**
 

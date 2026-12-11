@@ -211,18 +211,21 @@ for (const input of document.querySelectorAll("[data-live-lint]")) {
   input.addEventListener("input", evaluate);
 }
 
-for (const toggle of document.querySelectorAll("[data-theme-toggle]")) {
+const themeToggles = document.querySelectorAll("[data-theme-toggle]");
+if (themeToggles.length > 0) {
+  const root = document.documentElement;
   const sync = () => {
-    const dark = document.documentElement.dataset.theme === "dark";
-    toggle.setAttribute("aria-pressed", String(dark));
-    const label = dark ? toggle.dataset.lightLabel : toggle.dataset.darkLabel;
-    if (label) toggle.textContent = label;
+    const dark = root.dataset.theme === "dark";
+    for (const toggle of themeToggles) {
+      toggle.setAttribute("aria-pressed", String(dark));
+      const label = dark ? toggle.dataset.lightLabel : toggle.dataset.darkLabel;
+      if (label) toggle.textContent = label;
+    }
   };
   sync();
-  toggle.addEventListener("click", () => {
-    document.documentElement.dataset.theme =
-      document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    sync();
+  new MutationObserver(sync).observe(root, { attributeFilter: ["data-theme"] });
+  for (const toggle of themeToggles) toggle.addEventListener("click", () => {
+    root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
   });
 }
 

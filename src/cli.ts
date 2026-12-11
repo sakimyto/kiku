@@ -315,7 +315,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   if (!cmd || cmd === "--help" || cmd === "-h" || (Object.hasOwn(commands, cmd) && (rest.includes("--help") || rest.includes("-h")))) {
     console.log(
       [
-        "kiku (規矩) - Zero-test live UI state oracle & design-contract checker",
+        "kiku - Zero-test live UI state oracle & design-contract checker",
         "",
         "Commands:",
         "  kiku init [dir] [--preset minimal|editorial|industrial]  Scaffold a project contract",

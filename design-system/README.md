@@ -21,6 +21,8 @@ The snippets have fixed example IDs and form control names. When repeating a spe
 
 Edit `tokens.ts` for theme values and `kiku.contract.ts` for the 11 role recipes. Use `reference.css` for token-driven layout and state selectors. Record new permitted color and surface pairings in `contrast-pairs.ts`.
 
+Both the starter and site builds stop before writing artifacts when an audited token is non-opaque or a pair falls below its required ratio. A displayed ratio never rounds up into a pass.
+
 Run the following from the repository root:
 
 ```sh

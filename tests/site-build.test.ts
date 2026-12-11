@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:
 import { join, relative } from "node:path";
 import { auditContrast, validateThemes } from "../design-system/contrast-pairs.ts";
 import reference from "../design-system/kiku.contract.ts";
+import { tokens } from "../design-system/tokens.ts";
 import { utilities } from "../design-system/build.ts";
 import { buildAndVerifySite } from "../site/build.ts";
 import { componentIndex } from "../design-system/patterns.ts";
@@ -13,7 +14,7 @@ import { KIKU_PACKAGE_NAME, KIKU_VERSION, NPM_PUBLISHED, defaultRunner, installC
 import type { SearchIndex } from "../site/search-index.ts";
 import * as version from "../src/version.ts";
 import { starterFiles } from "../site/content.ts";
-import { downloadDir, indexable, LAB, OG_NAMES, ORIGIN, previousDownloadDirs, registry, REPO, routePath } from "../site/routes.ts";
+import { downloadDir, indexable, LAB, OG_NAMES, ORIGIN, previousDownloadDirs, registry, REPO, routePath, X_PROFILE } from "../site/routes.ts";
 import type { KikuOracleReport, RoleRecipe } from "../src/index.ts";
 
 function walk(dir: string): string[] {
@@ -93,6 +94,24 @@ test("browser install metadata matches the CLI and live npm commands include pla
 });
 
 describe("Kiku Reference and bilingual website", () => {
+  const tonalAudit = (ink: string, surface: string) => auditContrast({
+    ...tokens,
+    inks: { ...tokens.inks, primary: { ...tokens.inks.primary, light: ink } },
+    surfaces: { ...tokens.surfaces, "container-high": { ...tokens.surfaces["container-high"], light: surface } },
+  });
+
+  test("contrast audit rejects identical ink and surface", () => {
+    expect(() => tonalAudit("#ffffff", "#ffffff")).toThrow(/Contrast 1: .*"state":"primary on container-high"/);
+  });
+
+  test("contrast audit rejects 6.998:1 instead of rounding it into a 7:1 pass", () => {
+    expect(() => tonalAudit("#515b5c", "#ffffff")).toThrow(/Contrast 6\.99: .*"minRatio":7/);
+  });
+
+  test("contrast audit rejects non-opaque background tokens", () => {
+    expect(() => tonalAudit("#000000", "#ffffff80")).toThrow("Expected an opaque color: surfaces.container-high.light");
+  });
+
   test("all eleven recipes have a contrast audit in both themes; missing themes are rejected", () => {
     const rows = auditContrast();
     expect(new Set(rows.map((row) => JSON.stringify(row))).size).toBe(rows.length);
@@ -155,6 +174,8 @@ describe("Kiku Reference and bilingual website", () => {
         if (route.page === "home" || route.page === "reference")
           expect(r.report.summary.widgetsDiscovered).toBeGreaterThanOrEqual(route.page === "home" ? 3 : 4);
         const html = read(route.file);
+        expect(html).not.toMatch(/規矩|菊|コンパス × 曲尺|Compass · Square/);
+        expect(read(route.markdown.slice(1))).not.toMatch(/規矩|菊/);
         expect(html.match(/<dialog id="site-search"/g)).toHaveLength(1);
         expect(html.match(/<script src="\/search\.js" defer><\/script>/g)).toHaveLength(1);
         expect(html.match(/id="site-search-p-\d+"/g)).toHaveLength(9);
@@ -177,6 +198,7 @@ describe("Kiku Reference and bilingual website", () => {
           ...(["studio", "lab", "reference", "docs", "case", "report", "invariants", "faq"] as const)
             .map(page => routePath(page, route.lang)),
           REPO,
+          X_PROFILE,
           route.lang === "ja" ? LAB : "https://sakimyto.com/en/lab/kiku",
           route.markdown,
           "/llms.txt",
@@ -325,5 +347,8 @@ describe("Kiku Reference and bilingual website", () => {
       for (const name of starterFiles.filter((f) => f !== "sha256sums.txt"))
         expect(sums).toContain(`${createHash("sha256").update(binary(`${downloadDir}/${name}`)).digest("hex")}  ${name}\n`);
     } finally { rmSync(dist, { recursive: true, force: true }); }
-  }, 120_000);
+  // This outer harness deadline includes 18 routes, 38 light/dark probes and OGP rendering.
+  // Keep the assertions and the 30s individual oracle budget unchanged. CI run 48689504270
+  // exhausted the old 120s aggregate deadline before completing the build.
+  }, 240_000);
 });

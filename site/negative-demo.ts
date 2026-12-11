@@ -13,17 +13,17 @@ export function buildBrokenDemoHtml(auditorUrl?: string, lang: "en" | "ja" = "en
       margin: 0;
       padding: 18px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", system-ui, sans-serif;
-      background: #f4f1e9;
-      color: #172720;
+      background: #f6faf7;
+      color: #171d1b;
       -webkit-font-smoothing: antialiased;
     }
     .card {
-      background: #fffcf5;
-      border: 1px solid #c9c3b6;
-      border-radius: 14px;
+      background: #ffffff;
+      border: 1px solid #bfc9c4;
+      border-radius: 20px;
       padding: 20px;
       max-width: 460px;
-      box-shadow: 0 2px 12px rgba(16, 24, 21, 0.06);
+      box-shadow: 0 2px 12px rgba(15, 21, 19, 0.06);
     }
     .bar {
       display: flex;
@@ -32,24 +32,24 @@ export function buildBrokenDemoHtml(auditorUrl?: string, lang: "en" | "ja" = "en
       margin-bottom: 12px;
       font-size: 0.75rem;
       font-weight: 600;
-      color: #424d45;
+      color: #3f4945;
       letter-spacing: 0.04em;
       text-transform: uppercase;
     }
-    .dot { width: 8px; height: 8px; border-radius: 999px; background: #185138; display: inline-block; }
+    .dot { width: 8px; height: 8px; border-radius: 999px; background: #0f5a3e; display: inline-block; }
     h1 { margin: 0 0 8px; font-size: 1rem; font-weight: 700; }
-    p { margin: 0 0 16px; font-size: 0.875rem; line-height: 1.55; color: #424d45; }
+    p { margin: 0 0 16px; font-size: 0.875rem; line-height: 1.55; color: #3f4945; }
     .trigger {
       min-height: 44px;
-      padding: 10px 18px;
-      border-radius: 8px;
-      border: 1px solid #185044;
-      background: #185044;
+      padding: 10px 20px;
+      border-radius: 999px;
+      border: 1px solid #006a56;
+      background: #006a56;
       color: #ffffff;
       font-weight: 600;
       font-size: 0.9rem;
       cursor: pointer;
-      box-shadow: 0 2px 8px rgba(24, 80, 68, 0.2);
+      box-shadow: 0 2px 8px rgba(0, 106, 86, 0.2);
     }
     /* Intentionally broken opened modal: clips past viewport right edge, poor contrast, no focus trap */
     .broken-dialog {

@@ -3,11 +3,11 @@ import { defineContract } from "../src/index.ts";
 import { tokens } from "./tokens.ts";
 
 const { surfaces, inks, borders, layers, motion } = tokens;
-const tones = {
-  info: ["bg-surface-info", "text-ink-on-info"],
-  success: ["bg-surface-success", "text-ink-on-success"],
-  warning: ["bg-surface-warning", "text-ink-on-warning"],
-  danger: ["bg-surface-danger", "text-ink-on-danger"],
+const containerTones = {
+  info: ["bg-surface-info-container", "text-ink-on-info-container"],
+  success: ["bg-surface-success-container", "text-ink-on-success-container"],
+  warning: ["bg-surface-warning-container", "text-ink-on-warning-container"],
+  danger: ["bg-surface-danger-container", "text-ink-on-danger-container"],
 } as const;
 const text = ["color"] as const;
 const surface = ["background", "color", "border-radius"] as const;
@@ -27,7 +27,7 @@ export default defineContract({
     maxProseLineWidthCh: 75,
     disallowSplitColorHeading: true,
     disallowCenteredHero: true,
-    maxCardBorderRadiusPx: 6,
+    maxCardBorderRadiusPx: 32,
   },
   interactions: {
     // Native dialog closes immediately; there is no animated closing state.
@@ -40,9 +40,9 @@ export default defineContract({
       variants: {
         variant: {
           primary: accent,
-          secondary: ["bg-surface-sunken", "text-ink-primary", "border-border-control"],
-          ghost: ["bg-surface-card", "text-ink-primary", "border-border-control"],
-          danger: tones.danger,
+          secondary: ["bg-surface-secondary-container", "text-ink-on-secondary-container"],
+          ghost: ["bg-surface-raised", "text-ink-primary", "border-border-control"],
+          danger: ["bg-surface-danger", "text-ink-on-danger"],
         },
         size: { sm: ["inline-flex"], md: ["inline-flex"], lg: ["inline-flex"] },
       },
@@ -52,23 +52,31 @@ export default defineContract({
     badge: {
       ownedProperties: surface,
       base: ["inline-flex", "items-center"],
-      variants: { tone: { neutral: ["bg-surface-sunken", "text-ink-primary"], accent, ...tones } },
+      variants: {
+        tone: {
+          neutral: ["bg-surface-container-high", "text-ink-primary"],
+          accent: ["bg-surface-accent-container", "text-ink-on-accent-container"],
+          ...containerTones,
+        },
+      },
       defaultVariants: { tone: "neutral" },
     },
     card: {
       ownedProperties: surface,
       base: ["text-ink-primary"],
-      variants: { variant: {
-        default: ["bg-surface-card"], sunken: ["bg-surface-sunken"], raised: ["bg-surface-raised"],
-      } },
+      variants: {
+        variant: {
+          default: ["bg-surface-card"], sunken: ["bg-surface-sunken"], raised: ["bg-surface-raised"],
+        },
+      },
       defaultVariants: { variant: "default" },
     },
-    callout: { ownedProperties: surface, base: ["block"], variants: { tone: tones }, defaultVariants: { tone: "info" } },
-    input: { ownedProperties: surface, base: ["bg-surface-card", "text-ink-primary", "border-border-control"] },
+    callout: { ownedProperties: surface, base: ["block"], variants: { tone: containerTones }, defaultVariants: { tone: "info" } },
+    input: { ownedProperties: surface, base: ["bg-surface-raised", "text-ink-primary", "border-border-control"] },
     table: { ownedProperties: surface, base: ["bg-surface-card", "text-ink-primary"] },
     "code-block": { ownedProperties: surface, base: ["bg-surface-sunken", "text-ink-primary"] },
     tabs: { ownedProperties: surface, base: ["text-ink-primary"] },
-    dialog: { ownedProperties: surface, base: ["bg-surface-card", "text-ink-primary"] },
+    dialog: { ownedProperties: surface, base: ["bg-surface-raised", "text-ink-primary"] },
     disclosure: { ownedProperties: surface, base: ["bg-surface-card", "text-ink-primary"] },
   },
 });
