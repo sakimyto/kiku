@@ -15,6 +15,10 @@ Every PR must deepen this vertical axis (accuracy, 0% FP, real-browser dynamic s
 4. **No risky speculative rewrites**: keep `check --fix` and `lift` disabled in v0.1.0; win on 0%-FP evidence, exact root-cause hints, and deterministic `delta` verification.
 5. **No website toolbox sprawl**: `kiku.sakimyto.com` exists strictly to prove kiku's dynamic-oracle power in seconds and onboard users to the CLI/MCP.
 
+## Daily maintenance
+
+The [daily oracle and security loop](.loop/kiku-daily.md) owns the recurring trigger, checks, and recovery rules.
+
 ## Quality Gates
 
 - Run `bun run typecheck && bun run build && python3 scripts/check-agent-docs-hygiene.py && bun run scripts/audit/invariants-summary.ts --check` before opening a PR.

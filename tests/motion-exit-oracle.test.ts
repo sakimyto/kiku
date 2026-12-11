@@ -35,13 +35,14 @@ for (const browser of ["chromium", "webkit"] as const) {
     const engine = new KikuOracleEngine({ browser });
     afterAll(() => engine.close());
 
-    async function verify(document: string) {
+    async function verify(document: string, partialReason?: string) {
       const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(document, {
         headers: { "Content-Type": "text/html; charset=utf-8" },
       }) });
       try {
         const report = await engine.verify({ url: server.url.href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
-        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(Boolean(partialReason));
+        if (partialReason) expect(report.partialReasons).toEqual([partialReason]);
         return report.violations.filter(v =>
           v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED");
       } finally {
@@ -497,7 +498,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           "panel.querySelector('.empty-clip').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
           emptyMarkup,
         ));
-        expect(emptyClipPath.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+        expect(emptyClipPath.map(v => v.code), emptyMarkup).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
 
       for (const pseudoCss of [
@@ -546,6 +547,77 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(hiddenChild.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
     }, 30_000);
+
+    test("does not let a stalled frame hide a late Escape closure without visible motion", async () => {
+      const findings = await verify(dialog(`
+        panel.querySelector('.empty-clip').animate([{ opacity: 1 }, { opacity: 0.2 }], 300);
+        setTimeout(() => close(), 215);
+        const raf = window.requestAnimationFrame;
+        let calls = 0;
+        window.requestAnimationFrame = fn => {
+          if (++calls !== ${browser === "webkit" ? 2 : 1}) return raf.call(window, fn);
+          window.requestAnimationFrame = raf;
+          return setTimeout(() => raf.call(window, fn), 250);
+        };`,
+        '<div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 0 4px transparent"></div>',
+      ));
+      expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    });
+
+    test("does not let a stalled frame hide a late tooltip dismissal", async () => {
+      const findings = await verify(html(`
+        <button id="trigger" aria-describedby="tip">Tooltip</button>
+        <span id="tip" role="tooltip" hidden>Tooltip text</span>`, `
+        #tip { position: absolute; top: 145px; left: 145px; padding: 8px; background: #18181b; color: white; }`, `
+        const trigger = document.querySelector('#trigger');
+        const tip = document.querySelector('#tip');
+        trigger.onmouseenter = trigger.onfocus = () => { tip.hidden = false; };
+        trigger.onmouseleave = trigger.onblur = () => { tip.hidden = true; };
+        addEventListener('keydown', (event) => {
+          if (event.key !== 'Escape' || tip.hidden) return;
+          setTimeout(() => { tip.hidden = true; }, 215);
+          const raf = window.requestAnimationFrame;
+          window.requestAnimationFrame = fn => {
+            window.requestAnimationFrame = raf;
+            return setTimeout(() => raf.call(window, fn), 250);
+          };
+        });
+      `));
+      expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    });
+
+    if (browser === "webkit") {
+      test("accepts Escape closure on the second paint frame inside the grace", async () => {
+        const findings = await verify(dialog("requestAnimationFrame(() => requestAnimationFrame(() => close()));"));
+        expect(findings).toEqual([]);
+      });
+    }
+
+    test("keeps a timely Escape closure when the frame and deadline callbacks are delayed", async () => {
+      const findings = await verify(dialog("close();").replace("</script>", `
+        const timer = window.setTimeout;
+        const raf = window.requestAnimationFrame;
+        let slowCallbacks = false;
+        window.addEventListener('keydown', event => {
+          if (event.key === 'Escape' && !panel.hidden) slowCallbacks = true;
+        }, true);
+        window.setTimeout = (fn, ms, ...args) =>
+          timer.call(window, fn, slowCallbacks && ms >= 80 && ms <= 120 ? ms + 180 : ms, ...args);
+        window.requestAnimationFrame = fn => slowCallbacks
+          ? timer.call(window, () => raf.call(window, fn), 230)
+          : raf.call(window, fn);
+      </script>`));
+      expect(findings).toEqual([]);
+    });
+
+    test("reports a blocked Escape observation as partial instead of passing", async () => {
+      const findings = await verify(dialog(`
+        const deadline = performance.now() + 200;
+        while (performance.now() < deadline) {}
+        close();
+      `), "escape-observation-timeout");
+      expect(findings).toEqual([]);
+    });
 
     test("reports page-wide reduced motion for painted ::before and fixed-escape children, and ignores zero-clipped ::before", async () => {
       for (const hostStyle of ["display: contents;", "visibility: hidden;"]) {
