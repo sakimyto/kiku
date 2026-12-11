@@ -34,20 +34,37 @@ test("only pinned actions and read-only PR workflows meet the policy", () => {
   expect(workflowFindings("action.yml", "runs: { steps: [{ uses: 'owner/action@main' }] }")).toContain("unpinned-uses");
 });
 
-test("write access stays scoped to the guarded release publish job", () => {
+test("the two release jobs cannot share write permissions or bypass their verification dependencies", () => {
   const release = ".github/workflows/release.yml";
-  const publish = (guard: string, grants = "contents: write, id-token: write", events = "[push, workflow_dispatch]") => `
+  const guard = "startsWith(github.ref, 'refs/tags/v')";
+  const githubGuard = "needs.verify.outputs.npm_tag == 'latest'";
+  const publish = (guard: string, grants = "contents: read, id-token: write", events = "[push, workflow_dispatch]",
+    needs = "[verify, cross-engine, consumer-smoke, xplat-native]") => `
 on: ${events}
 permissions: { contents: read }
 jobs:
   publish:
     if: ${guard}
+    needs: ${needs}
     permissions: { ${grants} }
 `;
-  const guard = "startsWith(github.ref, 'refs/tags/v')";
+  const githubRelease = (guard: string, grants = "contents: write", needs = "[verify, publish]") => `
+on: [push, workflow_dispatch]
+permissions: { contents: read }
+jobs:
+  github-release:
+    if: ${guard}
+    needs: ${needs}
+    permissions: { ${grants} }
+`;
   expect(workflowFindings(release, publish(guard))).toEqual([]);
   expect(workflowFindings(release, publish("always()"))).toContain("job-permissions:publish");
-  expect(workflowFindings(release, publish(guard, "contents: write, issues: write"))).toContain("job-permissions:publish");
+  expect(workflowFindings(release, publish(guard, "contents: write, id-token: write"))).toContain("job-permissions:publish");
   expect(workflowFindings(release, publish(guard, undefined, "[push, pull_request]"))).toContain("job-permissions:publish");
+  expect(workflowFindings(release, publish(guard, undefined, undefined, "[verify]"))).toContain("job-permissions:publish");
   expect(workflowFindings(path, publish(guard))).toContain("job-permissions:publish");
+  expect(workflowFindings(release, githubRelease(githubGuard))).toEqual([]);
+  expect(workflowFindings(release, githubRelease("always()"))).toContain("job-permissions:github-release");
+  expect(workflowFindings(release, githubRelease(githubGuard, "contents: write, id-token: write"))).toContain("job-permissions:github-release");
+  expect(workflowFindings(release, githubRelease(githubGuard, undefined, "[verify]"))).toContain("job-permissions:github-release");
 });

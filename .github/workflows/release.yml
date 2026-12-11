@@ -15,6 +15,9 @@ permissions:
 
 jobs:
   verify:
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      npm_tag: ${{ steps.version.outputs.npm_tag }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
@@ -34,22 +37,18 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Resolve release version
+      - name: Verify tag and resolve release plan
         id: version
-        run: |
-          VERSION=$(node --input-type=module -e 'import { readFileSync } from "node:fs"; console.log(JSON.parse(readFileSync("package.json", "utf8")).version);')
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Verify tag matches the package version
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          EXPECTED_TAG: ${{ steps.version.outputs.tag }}
-        run: test "$RELEASE_TAG" = "$EXPECTED_TAG"
+        run: bun --no-env-file run scripts/release-plan.ts
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Set version for the isolated OIDC smoke build
+        if: steps.version.outputs.npm_tag == 'oidc-smoke'
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: npm pkg set "version=$RELEASE_VERSION"
 
       # deploy-site.yml verifies the site with these system fonts installed. Without them the Japanese routes
       # render with fallback glyphs and wrap differently, so a layout that passes or fails diverges from deploy.
@@ -184,12 +183,9 @@ jobs:
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
@@ -199,27 +195,30 @@ jobs:
           name: release-files
           path: .release
 
-      - name: Stage or publish to npm with provenance
+      - name: Publish verified tarball to npm via OIDC
         env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          NPM_TAG: ${{ needs.verify.outputs.npm_tag }}
         run: |
           set -euo pipefail
-          if [[ -n "$NPM_TOKEN" ]]; then
-            export NODE_AUTH_TOKEN="$NPM_TOKEN"
-            export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/kiku-publish.npmrc"
-            echo '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$NPM_CONFIG_USERCONFIG"
-            npm publish .release/*.tgz --provenance --access public
-          else
-            node -e 'const v=require("node:child_process").execFileSync("npm",["--version"],{encoding:"utf8"}).trim(); const m=/^(\d+)\.(\d+)\.(\d+)$/.exec(v); if(!m){console.error("Unrecognized npm version: "+v); process.exit(1);} const [M,n]=m.slice(1).map(Number); if(M<11||(M===11&&n<15)){console.error("npm >= 11.15.0 is required for OIDC npm stage publish (got "+v+")"); process.exit(1);}'
-            npm stage publish .release/*.tgz --provenance --access public
-            {
-              echo "### npm Staged Release (${RELEASE_TAG})"
-              echo ""
-              echo "Staged \`@sakimyto/kiku\` via tokenless OIDC Trusted Publishing with SLSA provenance."
-              echo "Approve with 2FA to publish live: https://www.npmjs.com/package/@sakimyto/kiku (or run \`npm stage list @sakimyto/kiku\` and \`npm stage approve <stage-id>\`)."
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          case "$NPM_TAG" in latest|oidc-smoke) ;; *) exit 1 ;; esac
+          npm publish ".release/sakimyto-kiku-${RELEASE_VERSION}.tgz" --provenance --access public --tag "$NPM_TAG" --registry https://registry.npmjs.org/
+
+  github-release:
+    if: needs.verify.outputs.npm_tag == 'latest'
+    needs: [verify, publish]
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-files
+          path: .release
 
       - name: Publish GitHub Release
         env:
