@@ -73,7 +73,7 @@ The oracle probes recognized UI states and measures outcomes such as keyboard fo
 
 The packed CLI runs on Node.js 20 or newer. CI tests the packed tarball across 8 matrix legs (Ubuntu Linux Node 20/22/24, macOS Node 20/24, and Windows Node 20/22/24), runs Bun 1.4.5 native regression suites on Ubuntu, macOS (including macOS WebKit parity), and Windows, and verifies Chromium, Firefox, and WebKit on Ubuntu.
 
-The [daily maintenance runbook](.loop/kiku-daily.md) covers the development loop and `bun run scripts/audit/daily-security.ts`.
+The [daily maintenance runbook](.loop/kiku-daily.md) covers the development loop and `bun run scripts/audit/daily-security.ts`. The [npm release runbook](docs/npm-release.md) covers stable and OIDC smoke releases.
 
 ## Checking a real app
 
