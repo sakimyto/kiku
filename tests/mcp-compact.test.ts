@@ -93,3 +93,66 @@ test("crawl and explicit routes require complete evidence for every entry", asyn
   expect(incomplete.routes[0].error).toBe("unavailable");
   expect(incomplete.receipt).toBeUndefined();
 });
+
+test("receipt-only rechecks replay the original inputs in the issuing session and tool", async () => {
+  let calls = 0, partial = false;
+  let received: unknown;
+  class Engine extends KikuOracleEngine {
+    override async verify(options: Parameters<KikuOracleEngine["verify"]>[0]) {
+      calls++;
+      received = options;
+      return partial ? { ...report, partial: true, partialReasons: ["budget-exhausted"], delta: undefined } : report;
+    }
+  }
+  const engine = new Engine();
+  async function call(args: Record<string, unknown>, e = engine, name = "kiku_verify") {
+    const response = await handleMcpRequest(e, {
+      jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+    });
+    return response.result as { isError?: boolean; content: { text: string }[]; structuredContent: { recheck?: string; receipt?: string; same?: boolean; incomplete?: string[] } };
+  }
+  const viewports = ["375x812"];
+  const first = await call({ format: "compact", remember: true, url, viewports, budgetMs: 1234 });
+  const recheck = first.structuredContent.recheck!;
+  const original = structuredClone(received);
+  viewports.push("1280x800");
+  const repeat = await call({ recheck });
+  expect(repeat.content[0]!.text).toBe("same");
+  expect(received).toEqual(original);
+  partial = true;
+  expect((await call({ recheck })).structuredContent.incomplete).toContain("budget-exhausted");
+  partial = false;
+  expect((await call({ recheck })).structuredContent.same).toBe(true);
+  expect((await call({ recheck }, new Engine())).isError).toBe(true);
+  expect((await call({ recheck }, engine, "kiku_probe_widget")).isError).toBe(true);
+  expect((await call({ recheck, url })).isError).toBe(true);
+  expect((await call({ recheck, budgetMs: 10 })).isError).toBe(true);
+  expect(calls).toBe(4);
+  const widget = await call({ url, triggerSelector: "#only", format: "compact", remember: true }, engine, "kiku_probe_widget");
+  expect((await call({ recheck: widget.structuredContent.recheck }, engine, "kiku_probe_widget")).structuredContent.same).toBe(true);
+  expect(received).toMatchObject({ targetSelector: "#only" });
+});
+
+test("conditional registration works without prior server state; old handles expire without a visit", async () => {
+  let calls = 0;
+  const engine = new class extends KikuOracleEngine {
+    override async verify() { calls++; return report; }
+  }();
+  async function call(args: Record<string, unknown>) {
+    const res = await handleMcpRequest(engine, { id: 1, jsonrpc: "2.0", method: "tools/call",
+      params: { name: "kiku_verify", arguments: args } });
+    return res.result as { isError?: boolean; structuredContent: { receipt?: string; recheck?: string; same?: boolean } };
+  }
+  const input = { url, format: "compact" };
+  const first = (await call(input)).structuredContent;
+  expect(first.recheck).toBeUndefined();
+  const registered = (await call({ ...input, ifMatch: first.receipt, remember: true })).structuredContent;
+  expect(registered.receipt).toBe(first.receipt);
+  expect(registered.recheck).toMatch(/^\d{1,20}$/);
+  for (let i = 0; i < 64; i++) await call({ url: url + "?n=" + i, format: "compact", remember: true });
+  expect((await call({ recheck: registered.recheck })).isError).toBe(true);
+  expect(calls).toBe(66);
+  const again = (await call({ ...input, ifMatch: first.receipt, remember: true })).structuredContent;
+  expect(again.receipt).toBe(first.receipt);
+  expect((await call({ recheck: again.recheck })).structuredContent.same).toBe(true);
+});

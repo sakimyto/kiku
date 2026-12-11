@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { resolveProjectSources } from "./project-sources.ts";
@@ -37,6 +38,8 @@ export interface McpResponse {
 }
 
 const verifyReplyFields = {
+  remember: { type: "boolean", description: "With compact, remember this request in this session and return a short recheck handle." },
+  recheck: { type: "string", description: "Send only the recheck handle from a remembered snapshot to run the original browser verification again." },
   format: { type: "string", enum: ["full", "compact"], description: "Compact returns decision evidence and a receipt for a complete run." },
   ifMatch: { type: "string", description: "With compact, send the receipt you last received for this request. The single word same means the fresh decision evidence matches it, including any existing failures." },
 } as const;
@@ -64,7 +67,10 @@ export const KIKU_MCP_TOOLS = [
         mode: { type: "string", enum: ["route", "component"] },
         blockMutations: { type: "string", enum: ["probe-only", "always"] },
       },
-      required: ["url"],
+      oneOf: [
+        { required: ["url"], not: { required: ["recheck"] } },
+        { required: ["recheck"], maxProperties: 1 },
+      ],
     },
   },
   {
@@ -84,7 +90,10 @@ export const KIKU_MCP_TOOLS = [
         allowRedirects: { type: "boolean" },
         storageStatePath: { type: "string" },
       },
-      required: ["url", "triggerSelector"],
+      oneOf: [
+        { required: ["url", "triggerSelector"], not: { required: ["recheck"] } },
+        { required: ["recheck"], maxProperties: 1 },
+      ],
     },
   },
   {
@@ -350,8 +359,11 @@ async function resolveDefaultContract(target?: string): Promise<CompiledContract
 
 function validateArgs(toolName: string, args: Record<string, unknown>) {
   const schema = KIKU_MCP_TOOLS.find(tool => tool.name === toolName)!.inputSchema;
-  if ("required" in schema) {
-    for (const key of schema.required) if (!Object.hasOwn(args, key)) throw new Error(`${key} is required`);
+  if ("oneOf" in schema && Object.hasOwn(args, "recheck")) {
+    if (Object.keys(args).length !== 1) throw new Error("recheck must be the only argument");
+  } else {
+    const required = "oneOf" in schema ? schema.oneOf[0].required : "required" in schema ? schema.required : [];
+    for (const key of required) if (!Object.hasOwn(args, key)) throw new Error(`${key} is required`);
   }
   const properties: Record<string, { type: string; items?: { type: string }; enum?: readonly string[] }> = schema.properties;
   for (const [key, value] of Object.entries(args)) {
@@ -408,13 +420,35 @@ function toolResult(id: McpResponse["id"], value: unknown): McpResponse {
   };
 }
 
-function verificationResult(id: McpResponse["id"], args: Record<string, unknown>, contract: CompiledContract,
+type RememberedVerification = { tool: string; cwd: string; args: Record<string, unknown> };
+const recentVerifications = new WeakMap<KikuOracleEngine, Map<string, RememberedVerification>>();
+const maxRechecks = 64;
+
+function verificationResult(engine: KikuOracleEngine, tool: string, id: McpResponse["id"], args: Record<string, unknown>, contract: CompiledContract,
   report: KikuOracleReport | MultiRouteVerifyReport): McpResponse {
   if (args.format !== "compact") return toolResult(id, report);
-  const reply = compactVerification(report, args, contract);
-  return reply === "same"
-    ? { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "same" }], structuredContent: { same: true } } }
-    : toolResult(id, reply);
+  // A conditional request can register a previously stateless receipt, or register again after eviction.
+  const entries = recentVerifications.get(engine);
+  const cwd = process.cwd();
+  const knownReceipt = (receipt: unknown) => entries && Array.from(entries).find(([, entry]) =>
+    entry.tool === tool && entry.cwd === cwd && entry.args.ifMatch === receipt)?.[0];
+  const registering = args.remember === true && args.ifMatch && !knownReceipt(args.ifMatch);
+  const reply = compactVerification(report, registering ? { ...args, ifMatch: undefined } : args, contract);
+  if (reply === "same") {
+    return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "same" }], structuredContent: { same: true } } };
+  }
+  if (args.remember !== true || !reply.receipt) return toolResult(id, reply);
+  const recent = entries ?? new Map<string, RememberedVerification>();
+  recentVerifications.set(engine, recent);
+  let handle = knownReceipt(reply.receipt);
+  if (handle) recent.delete(handle);
+  else {
+    // Decimal encodes in at most seven number tokens; keep the full evidence receipt for the comparison.
+    do { handle = randomBytes(8).readBigUInt64BE().toString(); } while (recent.has(handle));
+  }
+  recent.set(handle, { tool, cwd, args: { ...args, ifMatch: reply.receipt } });
+  if (recent.size > maxRechecks) recent.delete(recent.keys().next().value!);
+  return toolResult(id, { ...reply, recheck: handle });
 }
 
 function safeParamString(value: unknown, field: string): string {
@@ -593,8 +627,20 @@ export async function handleMcpRequest(
       if (raw !== undefined && (!raw || typeof raw !== "object" || Array.isArray(raw))) {
         throw new Error("Tool arguments must be an object");
       }
-      const args = (raw ?? {}) as Record<string, unknown>;
+      let args = (raw ?? {}) as Record<string, unknown>;
       validateArgs(name, args);
+      if (args.remember === true) args = structuredClone(args);
+      if (typeof args.recheck === "string") {
+        const entries = recentVerifications.get(engine);
+        const entry = entries?.get(args.recheck);
+        if (!entries || !entry || entry.tool !== name || entry.cwd !== process.cwd()) {
+          throw new Error("Unknown recheck handle for this session, tool or workspace. Resend the original compact request with remember enabled.");
+        }
+        entries.delete(args.recheck);
+        entries.set(args.recheck, entry);
+        args = entry.args;
+      }
+      if (args.remember === true && args.format !== "compact") throw new Error("remember requires format compact");
       if (args.ifMatch !== undefined && (args.format !== "compact" || !/^[A-Za-z0-9_-]{22}$/.test(String(args.ifMatch)))) {
         throw new Error("ifMatch requires format compact and a 22-character receipt");
       }
@@ -629,7 +675,7 @@ export async function handleMcpRequest(
           : routesArg !== undefined
             ? await engine.verifyRoutes(url, routesArg, commonOpts)
             : await engine.verify({ url, ...commonOpts });
-        return verificationResult(id, args, commonOpts.contract, report);
+        return verificationResult(engine, name, id, args, commonOpts.contract, report);
       }
 
       if (name === "kiku_probe_widget") {
@@ -644,7 +690,7 @@ export async function handleMcpRequest(
           browser: optionalBrowser(args["browser"]),
           allowRedirects: args["allowRedirects"] === true ? true : undefined,
         });
-        return verificationResult(id, args, resolved, report);
+        return verificationResult(engine, name, id, args, resolved, report);
       }
 
       if (name === "kiku_check") {

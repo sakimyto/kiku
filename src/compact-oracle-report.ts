@@ -60,7 +60,7 @@ function unchangedDelta(delta: KikuOracleReport["delta"]) {
 export function compactVerification(
   report: KikuOracleReport | MultiRouteVerifyReport, args: Record<string, unknown>, contract: CompiledContract,
 ) {
-  const { format, ifMatch, ...inputs } = args;
+  const { format, ifMatch, remember, ...inputs } = args;
   const request = Object.keys(inputs).sort().map(key => [key, inputs[key]]);
   const multi = "routes" in report;
   const complete = multi

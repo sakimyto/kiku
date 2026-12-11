@@ -72,6 +72,7 @@
     "bench:menu-previews": "bun run scripts/menu-preview-experiment.ts",
     "bench:menu-repair": "bun run scripts/menu-repair-experiment.ts",
     "bench:repair": "bun run scripts/repair-benchmark.ts",
+    "bench:corpus-recheck": "bun run scripts/corpus-recheck-experiment.ts",
     "bench:corpus": "bun run scripts/corpus-benchmark.ts",
     "bench:moat": "bun run scripts/moat-benchmark.ts",
     "site:build": "bun run site/build.ts",
