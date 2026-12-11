@@ -270,6 +270,7 @@ html {
   gap: var(--ds-spacing-2);
   padding-block: var(--ds-spacing-3) var(--ds-spacing-4);
 }
+#studio-language-status { overflow-wrap: anywhere; }
 .page-masthead {
   display: grid;
   justify-items: start;
@@ -1047,6 +1048,15 @@ main .k-nav-link { white-space: normal; }
 @media (width < 30em) {
   /* Keep the phone toolbar compact; both links remain available in the footer. */
   .header-social { display: none; }
+  /* On phones the workspace needs the whole screen, including when tabbing backward. */
+  html:has(.site-main--studio) { scroll-padding-block-start: var(--ds-spacing-0); }
+  body:has(> .site-main--studio) > .site-header { position: static; }
+  body:has(> .site-main--studio) .header-bar { padding-inline: var(--ds-spacing-3); column-gap: var(--ds-spacing-1); }
+  body:has(> .site-main--studio) .header-tools { gap: var(--ds-spacing-1); max-inline-size: 100%; flex-wrap: wrap; }
+  body:has(> .site-main--studio) .header-bar .brand { padding-inline: var(--ds-spacing-2); }
+  body:has(> .site-main--studio) .header-bar .search-trigger { padding-inline: var(--ds-spacing-0); }
+  .site-main--studio > .page-masthead { padding-inline: var(--ds-spacing-4); }
+  .site-main--studio > .page-masthead .eyebrow { display: none; }
 }
 @container (min-width: 48em) {
   .search-trigger { min-inline-size: calc(5 * var(--ds-support-target)); justify-content: space-between; }

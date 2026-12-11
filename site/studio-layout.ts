@@ -116,7 +116,7 @@ export async function verifyStudioLayout(browser: Browser, url: string, theme: "
         const target = new URL(url).pathname.startsWith("/ja/") ? "/studio/" : "/ja/studio/";
         expect(await language.getAttribute("href") === target, "language switch does not preserve the Studio route");
         await language.press("Enter");
-        await page.waitForURL(new URL(target, url).href);
+        await page.waitForURL(current => current.origin === new URL(url).origin && current.pathname === target);
       }
     }
   } finally {
