@@ -53,13 +53,20 @@ export function workflowFindings(path: string, contents: string): string[] {
     checkSteps(job.steps);
     if (!Object.hasOwn(job, "permissions") || readOnly(job.permissions)) continue;
     const grants = job.permissions;
-    const releasePublish = path === releasePath && id === "publish" &&
+    const releaseEvent = path === releasePath && events.every(event => event === "push" || event === "workflow_dispatch");
+    const needs = job.needs;
+    const exactNeeds = (expected: string[]) => Array.isArray(needs) &&
+      needs.length === expected.length && expected.every(id => needs.includes(id));
+    const releasePublish = releaseEvent && id === "publish" &&
       job.if === "startsWith(github.ref, 'refs/tags/v')" &&
-      events.every(event => event === "push" || event === "workflow_dispatch") &&
-      isRecord(grants) && Object.entries(grants).every(([scope, level]) =>
-        level === "none" || level === "read" || (level === "write" && (scope === "contents" || scope === "id-token")),
-      );
-    if (!releasePublish) findings.add(`job-permissions:${id}`);
+      exactNeeds(["verify", "cross-engine", "consumer-smoke", "xplat-native"]) &&
+      isRecord(grants) && Object.keys(grants).length === 2 &&
+      grants.contents === "read" && grants["id-token"] === "write";
+    const githubRelease = releaseEvent && id === "github-release" &&
+      job.if === "needs.verify.outputs.npm_tag == 'latest'" &&
+      exactNeeds(["verify", "publish"]) &&
+      isRecord(grants) && Object.keys(grants).length === 1 && grants.contents === "write";
+    if (!releasePublish && !githubRelease) findings.add(`job-permissions:${id}`);
   }
   return [...findings];
 }
