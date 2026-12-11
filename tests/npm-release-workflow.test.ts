@@ -7,7 +7,7 @@ type Job = {
   if?: string;
   needs?: string[];
   permissions?: Record<string, string>;
-  steps: Array<{ run?: string; uses?: string; with?: Record<string, unknown> }>;
+  steps: Array<{ run?: string; uses?: string; if?: string; with?: Record<string, unknown> }>;
 };
 
 const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
@@ -44,4 +44,24 @@ test("smoke tags can never create or promote a GitHub Release", () => {
     job.steps.some(step => /gh release (?:create|edit|upload)/.test(step.run ?? "")),
   );
   expect(releaseWriters.map(([id]) => id)).toEqual(["github-release"]);
+});
+
+test("smoke version is built only after source and site verification and before packed CLI verification", () => {
+  const index = (command: string) => verify.steps.findIndex(step => step.run?.includes(command));
+  const suite = index("&& bun test &&");
+  const site = index("bun run site:build");
+  const smoke = index("npm pkg set");
+  const cli = index("dist/cli.js");
+  const tarball = index("npm pack --pack-destination");
+  const consumer = index("node scripts/consumer-smoke.mjs");
+  expect(suite).toBeGreaterThanOrEqual(0);
+  expect(site).toBeGreaterThan(suite);
+  expect(smoke).toBeGreaterThan(site);
+  expect(cli).toBeGreaterThan(smoke);
+  expect(tarball).toBeGreaterThan(cli);
+  expect(consumer).toBeGreaterThan(tarball);
+  expect(verify.steps[smoke]).toMatchObject({
+    if: "steps.version.outputs.npm_tag == 'oidc-smoke'",
+    run: 'npm pkg set "version=$RELEASE_VERSION" && bun run build',
+  });
 });
