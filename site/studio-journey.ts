@@ -10,8 +10,17 @@ export async function verifyStudioPhone(page: Page, url: string) {
   await page.setViewportSize({ width: 320, height: 667 });
   await page.goto(url);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  const entry = await page.locator("#snippet").evaluate(el => ({ top: el.getBoundingClientRect().top, viewport: innerHeight }));
-  expect(entry.top <= entry.viewport - 44, `first screen hides the editor at y=${entry.top} in a ${entry.viewport}px viewport`);
+  const expectEditorEntry = async (layout: string) => {
+    const visible = await page.locator("#snippet").evaluate(el => innerHeight - el.getBoundingClientRect().top);
+    expect(visible >= 44, `${layout} leaves only ${Math.round(visible)}px of the editor visible on the first screen`);
+  };
+  await expectEditorEntry("320px viewport");
+  // Overlay scrollbars in CI don't reserve the 15px measured in the real desktop browser.
+  const reserve = await page.evaluate(() => Math.max(0, 15 - (innerWidth - document.documentElement.clientWidth)));
+  if (reserve > 0) await page.addStyleTag({ content: `body { margin-inline-end: ${reserve}px; }` });
+  await expectEditorEntry("320px viewport with a scrollbar gutter");
+  expect(await page.getByRole("tab").evaluateAll(tabs => tabs.every(tab => tab.getBoundingClientRect().height >= 44)),
+    "compact Studio tabs lost their 44px touch targets");
   await page.locator("#preview-dark").focus();
   // Replay the scroll position that hid 33px of the 44px control on returning with Shift+Tab.
   await page.locator("#preview-mobile").evaluate(el => {
