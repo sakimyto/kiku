@@ -687,7 +687,7 @@ function normalizeDeltaCacheKey(url: string, targetSelector?: string): string {
 function aggregateMultiRouteDelta(
   entries: readonly MultiRouteVerifyEntry[]
 ): MultiRouteVerifyReport["delta"] {
-  if (!entries.some((entry) => entry.report.delta !== undefined)) return undefined;
+  if (entries.length === 0 || entries.some((entry) => entry.report.delta === undefined)) return undefined;
   return {
     fixed: [...new Set(entries.flatMap((entry) => entry.report.delta?.fixed ?? []))],
     remaining: [...new Set(entries.flatMap((entry) => entry.report.delta?.remaining ?? []))],
@@ -4765,6 +4765,7 @@ export class KikuOracleEngine {
     }));
 
     if (pageErrors.size) partialReasons.add("page-error");
+    const partial = partialReasons.size > 0;
     const formatPageErrors = (limit: number, maxItems: number) =>
       [...pageErrors].slice(0, maxItems).map(err => truncateWords(err, limit));
     const makeReport = (
@@ -4774,7 +4775,7 @@ export class KikuOracleEngine {
     ): KikuOracleReport => {
       const currentIds = sortedViolations.map(v => v.id);
       let delta: KikuOracleReport["delta"];
-      if (previousIds) {
+      if (!partial && previousIds) {
         const prevSet = new Set(previousIds);
         const currSet = new Set(currentIds);
         delta = {
@@ -4794,8 +4795,8 @@ export class KikuOracleEngine {
         finalUrl,
         mode,
         durationMs: Number((performance.now() - start).toFixed(2)),
-        partial: partialReasons.size > 0,
-        ...(partialReasons.size ? { partialReasons: [...partialReasons].sort() } : {}),
+        partial,
+        ...(partial ? { partialReasons: [...partialReasons].sort() } : {}),
         summary: {
           passed: errorCount === 0,
           ...(pageErrorList.length ? { pageErrors: pageErrorList } : {}),
@@ -4886,13 +4887,13 @@ export class KikuOracleEngine {
       this.lastViolationsById.set(v.id, v);
       this.lastViolationContextById.set(v.id, cachedCtx);
     }
-    this.lastViolationIdsByUrl.set(deltaKey, currentIds);
+    if (!partial) this.lastViolationIdsByUrl.set(deltaKey, currentIds);
     this.lastDiscoveredLinksByUrl.set(options.url, discoveredLinks);
     if (finalUrl) {
       this.lastDiscoveredLinksByUrl.set(finalUrl, discoveredLinks);
     }
 
-    if (options.manifestPath) {
+    if (!partial && options.manifestPath) {
       try {
         const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
         mkdirSync(dirname(snapPath), { recursive: true });

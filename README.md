@@ -73,6 +73,8 @@ The oracle probes recognized UI states and measures outcomes such as keyboard fo
 
 The packed CLI runs on Node.js 20 or newer. CI tests the packed tarball across 8 matrix legs (Ubuntu Linux Node 20/22/24, macOS Node 20/24, and Windows Node 20/22/24), runs Bun 1.4.5 native regression suites on Ubuntu, macOS (including macOS WebKit parity), and Windows, and verifies Chromium, Firefox, and WebKit on Ubuntu.
 
+The [daily maintenance runbook](.loop/kiku-daily.md) covers the development loop and `bun run scripts/audit/daily-security.ts`.
+
 ## Checking a real app
 
 Native class extraction resolves imports through `paths`, `baseUrl` and `extends` in `tsconfig.json`. The native compiler emits `bg-clip-*` utilities. Vite, MCP and `compile --watch` reload contracts when a transitive CJS, ESM or TypeScript dependency changes.
@@ -90,6 +92,8 @@ Measured locally via `bun run bench:moat` on a 2-route interactive app with 10 d
 | **Initial-DOM Static Linter** | `2` | **`1 / 10` (`10%`)** — misses 9 dynamic / pixel / multi-route defects | `0` | Static CSS geometry only |
 | **Generic Browser MCP Loop** (ARIA + PNG screenshots) | `40` | Visual / manual LLM inference only (no contrast/clipping/occlusion math) | — | **`12,566` tokens** (`4,916` ARIA text + `7,650` vision tokens across 10 PNGs) |
 | **`kiku_verify` MCP** (`crawl: true`, zero test code) | **`1`** (**40× fewer**) | **`10 / 10` (`100%`)** across 2 crawled routes | **`0` (`0.0%`)** | **`2,081` tokens** (`2.4×` smaller than ARIA text alone, **`6.0×` smaller** with PNGs) + 1-turn `delta` (`11 -> 0`) |
+
+A partial run does not emit a `delta` or overwrite the prior complete baseline. A crawl exposes an aggregate `delta` only when every route has a comparable baseline.
 
 Reproduce directly: `bun run bench:moat`. Note: `estimatedVisionTokens` separates 10 tiled PNG viewport captures (`10 × 765`) from exact UTF-8 `ariaSnapshot` character-quarter text tokens (`4,916`), while `kiku` counts exact serialized JSON-RPC payload characters (`~8,321` bytes; ±a few bytes across runs from `durationMs` digits).
 

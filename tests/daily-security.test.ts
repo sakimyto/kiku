@@ -1,0 +1,53 @@
+import { expect, test } from "bun:test";
+import { auditStatus, workflowFindings } from "../scripts/audit/daily-security.ts";
+
+const workflow = (uses: string, permissions = "contents: read", event = "pull_request") => `
+on: ${event}
+permissions: { ${permissions} }
+jobs:
+  verify:
+    steps:
+      - uses: ${uses}
+`;
+const path = ".github/workflows/ci.yml";
+const sha = "0123456789abcdef0123456789abcdef01234567";
+
+test("audit only passes on a successful, shaped and empty advisory response", () => {
+  expect([
+    auditStatus(0, "{}"),
+    auditStatus(0, "[]"),
+    auditStatus(0, ""),
+    auditStatus(1, "{}"),
+    auditStatus(0, '{"error":"registry unavailable"}'),
+    auditStatus(1, '{"example":[{"severity":"high"}]}'),
+    auditStatus(0, '{"example":[{"severity":"moderate"}]}'),
+  ]).toEqual(["clear", "unverified", "unverified", "unverified", "unverified", "finding", "finding"]);
+});
+
+test("only pinned actions and read-only PR workflows meet the policy", () => {
+  expect(workflowFindings(path, workflow(`actions/checkout@${sha}`))).toEqual([]);
+  expect(workflowFindings(path, workflow("./.github/actions/example"))).toEqual([]);
+  expect(workflowFindings(path, workflow("actions/checkout@v7"))).toContain("unpinned-uses");
+  expect(workflowFindings(path, workflow("docker://example:v1"))).toContain("unpinned-uses");
+  expect(workflowFindings(path, workflow(`actions/checkout@${sha}`, "contents: write"))).toContain("workflow-permissions");
+  expect(workflowFindings(path, workflow(`actions/checkout@${sha}`, "contents: read", "pull_request_target"))).toContain("elevated-trigger");
+  expect(workflowFindings("action.yml", "runs: { steps: [{ uses: 'owner/action@main' }] }")).toContain("unpinned-uses");
+});
+
+test("write access stays scoped to the guarded release publish job", () => {
+  const release = ".github/workflows/release.yml";
+  const publish = (guard: string, grants = "contents: write, id-token: write", events = "[push, workflow_dispatch]") => `
+on: ${events}
+permissions: { contents: read }
+jobs:
+  publish:
+    if: ${guard}
+    permissions: { ${grants} }
+`;
+  const guard = "startsWith(github.ref, 'refs/tags/v')";
+  expect(workflowFindings(release, publish(guard))).toEqual([]);
+  expect(workflowFindings(release, publish("always()"))).toContain("job-permissions:publish");
+  expect(workflowFindings(release, publish(guard, "contents: write, issues: write"))).toContain("job-permissions:publish");
+  expect(workflowFindings(release, publish(guard, undefined, "[push, pull_request]"))).toContain("job-permissions:publish");
+  expect(workflowFindings(path, publish(guard))).toContain("job-permissions:publish");
+});

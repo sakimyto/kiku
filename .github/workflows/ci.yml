@@ -42,6 +42,9 @@ jobs:
       - name: Agent docs hygiene
         run: python3 scripts/check-agent-docs-hygiene.py
 
+      - name: Verify workflow security policy
+        run: bun --no-env-file run scripts/audit/daily-security.ts --workflow-only
+
       - name: Typecheck
         run: bun run typecheck
 
