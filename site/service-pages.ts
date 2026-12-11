@@ -50,14 +50,15 @@ export function studioPage(t: Translate) {
     </div></div>${slot("changes")}${slot("findings", "findings-grid", true)}${slot("live-findings", "findings-grid", true)}<details class="k-disclosure" id="check-more-tools"><summary>${t("Share & export (URL, Markdown report, SVG badge)", "共有・書き出し（URL共有・レポート保存・バッジ）")}</summary><div class="tool-row"><button type="button" class="${button("secondary")}" id="peek-before" aria-pressed="false" hidden>${t("Compare before fix", "修正前と比較")}</button>${action("share", t("Copy share URL", "共有URLをコピー"))}${action("export-report", t("Download report (.md)", "レポート保存 (.md)"))}${action("copy-badge", t("Copy SVG badge", "SVGバッジをコピー"))}</div></details><iframe id="studio-audit-frame" class="studio-audit-frame" sandbox="allow-scripts" inert aria-hidden="true" tabindex="-1" title="${t("Isolated live audit runner", "隔離されたライブ実測ランナー")}"></iframe>`;
   const live = `<section id="url-launchpad" class="${card("default")} stack stack-tight" aria-label="${t("Check any URL via CLI", "コマンド1行でURLを検査")}">
     <h3>${t("Option 1: Check any URL or localhost with 1 CLI command", "方法1：コマンド1行で URL・localhost を全自動検査")}</h3>
-    <p class="prose muted">${t("Opens modals, menus, forms, and dark mode automatically in Chromium.", "モーダル・メニュー・フォーム・ダークモードまで実ブラウザで自動操作して検査します。")}</p>
+    <p class="prose muted">${t("Copy and run the CLI command in your terminal to check menus, dialogs, forms, and dark mode in Chromium.", "CLI コマンドをターミナルで実行すると、メニュー・ダイアログ・フォーム・ダークモードを Chromium で自動検査します。")}</p>
     <label for="audit-target-url">${t("Your URL", "検査したい URL")}</label>
     ${row(
       `<input type="url" id="audit-target-url" class="${inputClass}" value="http://localhost:3000" placeholder="https://example.com or http://localhost:3000">`,
-      action("audit-url-run", t("Fetch HTML into editor", "HTMLを取得して検査")),
+      action("copy-audit-command", t("Copy CLI command", "CLI コマンドをコピー"), true),
     )}
     ${status("audit-url-status")}
     ${slot("url-launchpad-files", "convert-files")}
+    <details class="k-disclosure" id="url-import-options"><summary>${t("Or import public HTML", "または公開 HTML を読み込む")}</summary><p>${t("Imports HTML into Check Code only if this browser can read it directly. This does not run the URL’s UI states.", "ブラウザから直接読める HTML を「コードを検査」に取り込みます。URL 上の画面操作は行いません。")}</p>${row(action("audit-url-run", t("Import HTML into Check Code", "HTML をコード検査に読み込む")))}${status("audit-import-status")}</details>
   </section>
   <section class="${card("default")} stack stack-tight" aria-label="${t("Inspect an open page in browser", "開いている画面をその場で検査")}">
     <h3>${t("Option 2: No install — inspect an open page in your browser", "方法2：インストール不要・開いている画面をその場で検査")}</h3>
@@ -89,8 +90,8 @@ export function studioPage(t: Translate) {
   return [
     t("Try in Browser", "Webで試す"),
     t(
-      "Paste HTML/JSX to find and auto-fix UI bugs, or enter a URL. Everything runs locally in your browser.",
-      "コードを貼ってその場で検査・自動修正するか、URLから検査コマンドを作成できます。入力内容はサーバーへ送信されません。",
+      "Check and fix HTML or JSX here, or get a CLI command for a URL.",
+      "HTML・JSX をここで検査・修正。URL には CLI コマンドを作成。",
     ),
     `<div class="tool-workspace">${tabs(
       "studio",

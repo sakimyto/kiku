@@ -633,8 +633,9 @@ async function verifyBuiltWorkspaces(dist: string) {
       await page.locator("#audit-target-url").fill("javascript:alert(1)");
       expect(await page.locator("#url-launchpad-files pre").count()).toBe(0);
       await page.locator("#audit-target-url").fill(base + "/demo-broken.html");
+      await page.locator("#url-import-options > summary").click();
       await click("audit-url-run");
-      await page.waitForFunction(() => (document.querySelector("#audit-url-status")?.textContent || "").includes("127.0.0.1"));
+      await page.waitForFunction(() => (document.querySelector("#snippet-file-status")?.textContent || "").includes("127.0.0.1"));
       await page.goto(base + prefix + "/lab/");
       const groupedExhibits = [...BUG_MUSEUM].sort((a, b) => Number(a.category === "static") - Number(b.category === "static") || a.number - b.number);
       expect(await page.locator("#exhibits button").allTextContents()).toEqual(groupedExhibits.map(b => b.shortLabel[prefix ? "ja" : "en"]));

@@ -20,8 +20,9 @@ import {
 } from "./studio-engine.ts";
 import { mountKikuLiveAuditor, type LiveViolation } from "./live-auditor.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
+import { saveStudioHandoff, studioTabs, takeStudioHandoff, type StudioDraft } from "./studio-handoff.ts";
 import { paletteMiniAppPreview, snippetAuditPreview, snippetPreview } from "./studio-preview.ts";
-import { bindCopy, byId, codeBlock, control, el, fileActions, lang, t } from "./service-ui.ts";
+import { bindCopy, byId, clearCopyFeedback, codeBlock, control, el, fileActions, lang, t } from "./service-ui.ts";
 
 const fileInfo = {
   themeCss: ["theme.css", "theme.css"],
@@ -66,6 +67,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const color = byId<HTMLInputElement>("brand");
   const tokens = byId<HTMLTextAreaElement>("tokens");
   const format = byId<HTMLSelectElement>("format");
+  const urlInput = byId<HTMLInputElement>("audit-target-url");
   const fix = byId<HTMLButtonElement>("fix");
   const undoBtn = byId<HTMLButtonElement>("undo-fix");
   const peekBeforeBtn = byId<HTMLButtonElement>("peek-before");
@@ -486,6 +488,7 @@ document.addEventListener("DOMContentLoaded", () => {
     peekBeforeBtn.setAttribute("aria-pressed", "false");
     snippet.value = prev;
     check();
+    fileStatus.textContent = "";
     snippet.focus();
   };
   peekBeforeBtn.onclick = () => {
@@ -906,8 +909,18 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   tokens.oninput = format.onchange = convert;
 
-  const tabNames = ["check", "live", "palette", "convert"];
+  const tabNames = studioTabs;
   const tabButtons = tabNames.map((_, i) => byId("studio-tab-" + i));
+  const currentTab = () => tabButtons.findIndex(b => b.getAttribute("aria-selected") === "true");
+  const selectTab = (name: string) => {
+    const i = tabNames.findIndex(tab => tab === name);
+    if (i >= 0 && i !== currentTab()) tabButtons[i]!.click();
+  };
+  const draft = (): StudioDraft => ({
+    tab: tabNames[currentTab()] ?? "check", code: snippet.value, tokens: tokens.value, brand: hex.value,
+    format: format.value, sample: scenarioSelect.value, url: urlInput.value,
+    mobile: previewMobile, dark: previewTheme === "dark", focusOrder: previewXray,
+  });
   function restore() {
     const hash = new URLSearchParams(location.hash.slice(1));
     const state = decodeShareState(hash.get("s") ?? "");
@@ -923,19 +936,54 @@ document.addEventListener("DOMContentLoaded", () => {
       tokens.value = state.tokens;
       convert();
     }
-    const tab = tabNames.indexOf(state?.tab ?? hash.get("tab") ?? "check");
-    if (tab >= 0 && tabButtons[tab]!.getAttribute("aria-selected") !== "true") tabButtons[tab]!.click();
+    selectTab(state?.tab ?? hash.get("tab") ?? "check");
   }
   snippet.value = samples.brokenModal;
-  check();
   hex.value = samples.palette[0].hex;
-  palette();
   tokens.value = samples.cssVars;
+  const initialDraft = JSON.stringify(draft());
+  let handoff: StudioDraft | undefined;
+  try { handoff = takeStudioHandoff(sessionStorage, location.pathname); } catch { /* No usable session storage. */ }
+  if (handoff) {
+    snippet.value = handoff.code;
+    tokens.value = handoff.tokens;
+    hex.value = handoff.brand;
+    urlInput.value = handoff.url;
+    if (Array.from(format.options).some(option => option.value === handoff.format)) format.value = handoff.format;
+    if (Array.from(scenarioSelect.options).some(option => option.value === handoff.sample)) scenarioSelect.value = handoff.sample;
+    previewMobile = handoff.mobile;
+    previewTheme = handoff.dark ? "dark" : "light";
+    previewXray = handoff.focusOrder;
+    previewMobileBtn.setAttribute("aria-pressed", String(previewMobile));
+    previewDarkBtn.setAttribute("aria-pressed", String(handoff.dark));
+    previewXrayBtn.setAttribute("aria-pressed", String(previewXray));
+    previewFrame.dataset.xray = String(previewXray);
+    selectTab(handoff.tab);
+    history.replaceState(null, "", "#tab=" + handoff.tab);
+  }
+  check();
+  palette();
   convert();
-  restore();
+  if (!handoff) restore();
+  const languageLink = document.querySelector<HTMLAnchorElement>(".site-header .header-tools a[hreflang]")!;
+  const languageStatus = byId("studio-language-status");
+  languageLink.addEventListener("click", event => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const state = draft();
+    if (JSON.stringify(state) === initialDraft) return;
+    try {
+      saveStudioHandoff(sessionStorage, languageLink.pathname, state);
+    } catch {
+      event.preventDefault();
+      languageStatus.hidden = false;
+      languageStatus.textContent = t("Could not keep this draft. Open the other language in a new tab to keep this one.",
+        "入力を引き継げません。入力を残すには、別の言語を新しいタブで開いてください。");
+    }
+  });
   window.addEventListener("hashchange", restore);
   new MutationObserver(() => {
-    const i = tabButtons.findIndex((b) => b.getAttribute("aria-selected") === "true");
+    const i = currentTab();
+    if (i !== 1) cancelImport();
     const state = decodeShareState(new URLSearchParams(location.hash.slice(1)).get("s") ?? "");
     if (i >= 0 && state?.tab !== tabNames[i]) history.replaceState(null, "", "#tab=" + tabNames[i]);
   }).observe(tabButtons[0]!.parentElement!, {
@@ -963,11 +1011,15 @@ document.addEventListener("DOMContentLoaded", () => {
   consoleOption.disabled = true;
 
   // Zero-Billing "Audit Any URL" Instant Launchpad (100% browser-local; POSIX-quoted CLI/CI + optional CORS sandbox preview)
-  const urlInput = byId<HTMLInputElement>("audit-target-url");
   const urlRunBtn = byId<HTMLButtonElement>("audit-url-run");
+  const copyAuditCommand = byId<HTMLButtonElement>("copy-audit-command");
   const urlStatus = byId("audit-url-status");
+  const importStatus = byId("audit-import-status");
   const urlFilesRoot = byId("url-launchpad-files");
   const posixQuote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+  let cliCommand = "";
+  let importRequest: AbortController | undefined;
+  bindCopy(copyAuditCommand, () => cliCommand);
 
   function parseAuditHttpUrl(raw: string): URL | null {
     const trimmed = raw.trim();
@@ -982,7 +1034,13 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function renderUrlLaunchpadCommands(parsed: URL | null) {
+    copyAuditCommand.disabled = !parsed;
+    urlRunBtn.disabled = !parsed || !canImport(parsed) || !!importRequest;
+    importStatus.textContent = parsed && !canImport(parsed)
+      ? t("Use the CLI for HTTP URLs on this HTTPS page, including localhost.", "この HTTPS ページから HTTP の URL（localhost を含む）を検査するには CLI を使ってください。")
+      : "";
     if (!parsed) {
+      cliCommand = "";
       urlStatus.textContent = t(
         "Enter a valid http:// or https:// URL.",
         "有効な http:// または https:// の URL を入力してください。",
@@ -991,8 +1049,8 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     const safeShellUrl = posixQuote(parsed.href);
-    const isLocalTarget = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
-    const cliCommand = isLocalTarget
+    const isLocalTarget = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+    cliCommand = isLocalTarget
       ? `npx -y -p @sakimyto/kiku -p playwright-core kiku verify ${safeShellUrl} --cmd "npm run dev" --crawl --budget 4000 --screenshots-dir .kiku/shots --report-html kiku-audit.html`
       : `npx -y -p @sakimyto/kiku -p playwright-core kiku verify ${safeShellUrl} --crawl --budget 4000 --screenshots-dir .kiku/shots --report-html kiku-audit.html`;
     const outputs: Record<string, readonly [string, string, string]> = {
@@ -1022,40 +1080,43 @@ document.addEventListener("DOMContentLoaded", () => {
       ? ["", "kiku-console-hud.js", consoleScript] as const
       : outputs[sel.value]!;
     const pre = codeBlock(current()[2]);
+    const actions = fileActions(() => current()[1], () => current()[2]);
+    const copyOutput = actions.querySelector("button")!;
+    copyOutput.hidden = sel.value === "cli";
     sel.onchange = () => {
       urlFilesRoot.dataset.selected = sel.value;
       pre.textContent = current()[2];
+      copyOutput.hidden = sel.value === "cli";
     };
-    urlFilesRoot.replaceChildren(
-      sel,
-      pre,
-      fileActions(() => current()[1], () => current()[2]),
-    );
+    urlFilesRoot.replaceChildren(sel, pre, actions);
   }
 
+  function canImport(parsed: URL) {
+    return location.protocol !== "https:" || parsed.protocol === "https:";
+  }
+  function cancelImport() {
+    if (!importRequest) return;
+    importRequest.abort();
+    importRequest = undefined;
+    const parsed = parseAuditHttpUrl(urlInput.value);
+    urlRunBtn.disabled = !parsed || !canImport(parsed);
+    importStatus.textContent = "";
+  }
   renderUrlLaunchpadCommands(parseAuditHttpUrl(urlInput.value));
   urlInput.oninput = () => {
+    cancelImport();
+    clearCopyFeedback(copyAuditCommand);
     urlStatus.textContent = "";
     renderUrlLaunchpadCommands(parseAuditHttpUrl(urlInput.value));
   };
 
   urlRunBtn.onclick = async () => {
     const parsed = parseAuditHttpUrl(urlInput.value);
-    renderUrlLaunchpadCommands(parsed);
-    if (!parsed) return;
-    const isLoopback =
-      parsed.hostname === "localhost" ||
-      parsed.hostname === "127.0.0.1" ||
-      parsed.hostname === "[::1]";
-    if (location.protocol === "https:" && parsed.protocol === "http:" && isLoopback) {
-      urlStatus.textContent = t(
-        "Commands ready for localhost. Run the CLI command or use the standalone console script in your local tab (zero server proxy).",
-        "localhost 用の診断コマンドを生成しました。対象タブでは単体コンソールスクリプトも使えます（サーバー中継なし）。",
-      );
-      return;
-    }
-    urlStatus.textContent = t("Checking CORS HTML readability…", "ブラウザから直接 HTML を取得できるか確認中…");
+    if (!parsed || !canImport(parsed) || importRequest) return;
+    importStatus.textContent = t("Reading HTML in this browser…", "このブラウザで HTML を読み込み中…");
     const ctrl = new AbortController();
+    importRequest = ctrl;
+    urlRunBtn.disabled = true;
     const timer = setTimeout(() => ctrl.abort(), 4000);
     try {
       const res = await fetch(parsed.href, {
@@ -1063,31 +1124,41 @@ document.addEventListener("DOMContentLoaded", () => {
         credentials: "omit",
         signal: ctrl.signal,
       });
-      clearTimeout(timer);
       const ct = res.headers.get("content-type") || "";
       if (!res.ok || (!ct.includes("text/html") && !ct.includes("application/xhtml"))) {
         throw new Error("non-html");
       }
       const htmlText = await res.text();
+      if (importRequest !== ctrl || currentTab() !== 1) return;
       if (htmlText.length > 100_000) {
-        urlStatus.textContent = t(
-          "Page HTML exceeds the 100 KB sandbox limit. Use the CLI command below for full interaction probing.",
-          "HTML が 100 KB を超えています。全状態の検査には下の CLI コマンドを使ってください。",
+        importStatus.textContent = t(
+          "Page HTML exceeds the 100 KB sandbox limit. Run the CLI command instead.",
+          "HTML が 100 KB を超えています。代わりに CLI コマンドを実行してください。",
         );
         return;
       }
+      undoStack.push(snippet.value);
+      undoBtn.hidden = false;
+      peekBeforeBtn.hidden = false;
       snippet.value = htmlText;
       check();
-      urlStatus.textContent = t(
-        `Loaded ${parsed.host} HTML into 1. Check Code (${errorCount} errors, ${warningCount} warnings). Use CLI below for full multi-step interaction probing.`,
-        `${parsed.host} の HTML を「1. コードを検査」タブへ読み込みました（エラー ${errorCount} 件・警告 ${warningCount} 件）。開いた状態やフォーカス遷移の全検査には下の CLI をお使いください。`,
-      );
+      tabButtons[0]!.click();
+      snippet.focus();
+      fileStatus.textContent = t(`Imported HTML from ${parsed.host}. Undo restores your previous code.`,
+        `${parsed.host} の HTML を読み込みました。「元に戻す」で読み込み前のコードに戻れます。`);
+      importStatus.textContent = "";
     } catch {
-      clearTimeout(timer);
-      urlStatus.textContent = t(
-        "Cross-origin DOM reading is protected by browser CORS (no server proxy used). Use the CLI command for full interaction probing or the standalone console script to check the open page.",
-        "ブラウザの CORS 保護により外部ドメインの直接読取はブロックされています（サーバー中継ゼロ）。全状態の検査には CLI、開いている画面の検査には単体コンソールスクリプトを使ってください。",
+      if (importRequest === ctrl && currentTab() === 1) importStatus.textContent = t(
+        "This browser could not read the HTML directly. Run the CLI command instead. No server proxy is used.",
+        "ブラウザから HTML を直接取得できませんでした。代わりに CLI を実行してください。サーバー中継は使いません。",
       );
+    } finally {
+      clearTimeout(timer);
+      if (importRequest === ctrl) {
+        importRequest = undefined;
+        urlRunBtn.disabled = false;
+        if (currentTab() !== 1) importStatus.textContent = "";
+      }
     }
   };
   void fetch("/kiku-auditor.bookmarklet.txt")
