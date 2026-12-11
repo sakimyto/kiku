@@ -91,12 +91,16 @@ test("action and workflows pin dependencies and limit input and permission scope
   const site = yaml(".github/workflows/deploy-site.yml") as Workflow;
   for (const workflow of [release, site]) expect(workflow.permissions).toEqual({ contents: "read" });
   const publish = release.jobs.publish!;
-  expect(publish.permissions).toEqual({ contents: "write", "id-token": "write" });
+  expect(publish.permissions).toEqual({ contents: "read", "id-token": "write" });
+  const githubRelease = release.jobs["github-release"]!;
+  expect(githubRelease.permissions).toEqual({ contents: "write" });
+  expect(githubRelease.needs).toEqual(["verify", "publish"]);
+  expect(githubRelease.if).toBe("needs.verify.outputs.npm_tag == 'latest'");
   expect(publish.needs).toEqual(["verify", "cross-engine", "consumer-smoke", "xplat-native"]);
   expect(site.jobs.deploy!.needs).toBe("verify-site");
   expect(site.jobs.deploy!.if).toBe("github.ref == 'refs/heads/main'");
   const jobs = [...Object.values(release.jobs), ...Object.values(site.jobs)];
-  for (const job of jobs) if (job !== publish) expect(job.permissions).toBeUndefined();
+  for (const job of jobs) if (job !== publish && job !== githubRelease) expect(job.permissions).toBeUndefined();
   for (const step of [...action.runs.steps, ...jobs.flatMap(job => job.steps)]) {
     if (step.uses) expect(step.uses).toMatch(/@[a-f0-9]{40}$/);
     if (step.run) expect(step.run).not.toMatch(/\$\{\{\s*inputs\b/);
@@ -139,18 +143,14 @@ test("action and workflows pin dependencies and limit input and permission scope
   expect(releasePlaywrightStep.run).toContain("playwright-core install --with-deps chromium");
   const releaseCheckStep = releaseVerifySteps.find(step => step.run?.includes("invariants-summary.ts --check"))!;
   expect(releaseCheckStep.run).toContain("bun run scripts/sync-catalog.ts --check");
-  const releaseNpmStep = publish.steps.find(step => step.name === "Stage or publish to npm with provenance")!;
+  const releaseNpmStep = publish.steps.find(step => step.name === "Publish verified tarball to npm via OIDC")!;
   expect(releaseNpmStep.env).toEqual({
-    NPM_TOKEN: "${{ secrets.NPM_TOKEN }}",
-    RELEASE_TAG: "${{ github.ref_name }}",
+    RELEASE_VERSION: "${{ needs.verify.outputs.version }}",
+    NPM_TAG: "${{ needs.verify.outputs.npm_tag }}",
   });
+  expect(releaseNpmStep.run).not.toMatch(/npm stage|NPM_TOKEN|NODE_AUTH_TOKEN/);
   expect(releaseNpmStep.run).not.toMatch(/\$\{\{/);
-  const [tokenBranch, oidcBranch] = releaseNpmStep.run!.split(/\n\s*else\s*\n/);
-  expect(tokenBranch).toContain("npm publish .release/*.tgz --provenance --access public");
-  expect(oidcBranch).toContain("npm >= 11.15.0");
-  expect(oidcBranch).toContain("npm stage publish .release/*.tgz --provenance --access public");
-  expect(oidcBranch).toContain("GITHUB_STEP_SUMMARY");
-  const releaseGhStep = publish.steps.find(step => step.name === "Publish GitHub Release")!;
+  const releaseGhStep = githubRelease.steps.find(step => step.name === "Publish GitHub Release")!;
   expect(releaseGhStep.run).toContain("gh release edit \"$RELEASE_TAG\"");
   expect(releaseGhStep.run).toContain("--notes-file CHANGELOG.md");
   expect(releaseGhStep.run).toContain("--verify-tag");
@@ -326,85 +326,42 @@ printf '%s' '${JSON.stringify({ deployments: [{ created_on: "2026-12-09T04:11:31
   expect(verifyRetrySuccess.stdout).toContain(`Verified live deployment 100%: ${validUuid}`);
 }, 20_000);
 
-test("release workflow stages via OIDC without NPM_TOKEN, enforces npm >= 11.15.0, and supports token fallback", () => {
+test("release workflow calls only direct npm publish and fails closed without a release channel", () => {
   if (process.platform === "win32") return;
   const release = Bun.YAML.parse(read(join(root, ".github/workflows/release.yml"))) as Workflow;
-  const npmStep = release.jobs.publish!.steps.find(step => step.name === "Stage or publish to npm with provenance")!;
+  const npmStep = release.jobs.publish!.steps.find(step => step.name === "Publish verified tarball to npm via OIDC");
+  expect(npmStep?.run).toBeDefined();
 
-  const runPublish = (npmVersion: string, token: string) => {
-    const caseDir = mkdtempSync(join(temp, "release-npm-"));
-    const binDir = join(caseDir, "bin");
-    const runnerTemp = join(caseDir, "runner-temp");
-    const summaryPath = join(caseDir, "summary.md");
-    const logPath = join(caseDir, "npm-calls.log");
-    mkdirSync(binDir, { recursive: true });
-    mkdirSync(runnerTemp, { recursive: true });
-    mkdirSync(join(caseDir, ".release"), { recursive: true });
-    writeFileSync(join(caseDir, ".release", "sakimyto-kiku-0.1.3.tgz"), "stub");
-    writeFileSync(summaryPath, "");
-    writeFileSync(logPath, "");
-    const stubPath = join(binDir, "npm");
-    writeFileSync(
-      stubPath,
-      `#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "--version" ]]; then echo "${npmVersion}"; exit 0; fi
-printf '%s\\n' "$*" >> "${logPath}"
-`,
-    );
-    chmodSync(stubPath, 0o755);
-    const res = spawnSync("bash", ["-c", npmStep.run!], {
-      cwd: caseDir,
-      encoding: "utf8",
-      env: {
-        PATH: `${binDir}:${process.env.PATH ?? ""}`,
-        RUNNER_TEMP: runnerTemp,
-        GITHUB_STEP_SUMMARY: summaryPath,
-        NPM_TOKEN: token,
-        RELEASE_TAG: "v0.1.3",
-      },
-    });
-    return {
-      status: res.status,
-      stderr: res.stderr,
-      calls: read(logPath).trim(),
-      summary: read(summaryPath),
-      npmrcExists: existsSync(join(runnerTemp, "kiku-publish.npmrc")),
-    };
-  };
-
-  const oidcOk = runPublish("11.19.1", "");
-  expect(oidcOk.status).toBe(0);
-  expect(oidcOk.calls).toBe("stage publish .release/sakimyto-kiku-0.1.3.tgz --provenance --access public");
-  expect(oidcOk.npmrcExists).toBe(false);
-  expect(oidcOk.summary).toContain("npm Staged Release (v0.1.3)");
-  expect(oidcOk.summary).toContain("https://www.npmjs.com/package/@sakimyto/kiku");
-
-  for (const oldVer of ["11.14.1", "11.5.1", "10.99.99"]) {
-    const oidcOldNpm = runPublish(oldVer, "");
-    expect(oidcOldNpm.status).toBe(1);
-    expect(oidcOldNpm.stderr).toContain("npm >= 11.15.0");
-    expect(oidcOldNpm.calls).toBe("");
+  const stub = [
+    'npm() {',
+    '  test -z "${NODE_AUTH_TOKEN+x}${NPM_TOKEN+x}${NPM_CONFIG_USERCONFIG+x}" || return 91',
+    '  printf "%s\\n" "$@"',
+    '  return "$STUB_EXIT"',
+    '}',
+  ].join("\n");
+  const runPublish = (env: Record<string, string>, stubExit = 0) => spawnSync("bash", ["-c", stub + "\n" + npmStep!.run!], {
+    cwd: temp,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH ?? "", STUB_EXIT: String(stubExit), ...env },
+  });
+  for (const [version, tag] of [["0.1.8", "latest"], ["0.1.9-oidc.0", "oidc-smoke"]] as const) {
+    const env = { RELEASE_VERSION: version, NPM_TAG: tag };
+    const result = runPublish(env);
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "publish", `.release/sakimyto-kiku-${version}.tgz`, "--provenance", "--access", "public",
+      "--tag", tag, "--registry", "https://registry.npmjs.org/",
+    ]);
+    expect(runPublish(env, 19).status).toBe(19);
   }
-
-  for (const badVer of ["garbage", "11.15.0-beta.0", ""]) {
-    const oidcBadNpm = runPublish(badVer, "");
-    expect(oidcBadNpm.status).toBe(1);
-    expect(oidcBadNpm.stderr).toContain("Unrecognized npm version");
-    expect(oidcBadNpm.calls).toBe("");
+  for (const env of [
+    { RELEASE_VERSION: "0.1.8", NPM_TAG: "" },
+    { RELEASE_VERSION: "0.1.8", NPM_TAG: "unexpected" },
+    { RELEASE_VERSION: "0.1.8" },
+    { NPM_TAG: "latest" },
+  ] as Record<string, string>[]) {
+    const result = runPublish(env);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
   }
-
-  const oidcMinOk = runPublish("11.15.0", "");
-  expect(oidcMinOk.status).toBe(0);
-  expect(oidcMinOk.calls).toBe("stage publish .release/sakimyto-kiku-0.1.3.tgz --provenance --access public");
-
-  const oidcMajorOk = runPublish("12.0.0", "");
-  expect(oidcMajorOk.status).toBe(0);
-  expect(oidcMajorOk.calls).toBe("stage publish .release/sakimyto-kiku-0.1.3.tgz --provenance --access public");
-
-  const tokenFallback = runPublish("11.19.1", "dummy-token");
-  expect(tokenFallback.status).toBe(0);
-  expect(tokenFallback.calls).toBe("publish .release/sakimyto-kiku-0.1.3.tgz --provenance --access public");
-  expect(tokenFallback.npmrcExists).toBe(true);
-  expect(tokenFallback.summary).toBe("");
-}, 20_000);
+});
