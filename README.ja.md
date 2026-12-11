@@ -101,6 +101,8 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 
 `bun run bench:menu-previews` は公開済みの React Spectrum の変更を Storybook と PR のドキュメント画面で再検証します（ネットワーク接続が必要です）。[対象と結果](docs/concept-and-design.md#menu-preview-experiment)
 
+Escape で閉じた後もチェックが残る想定のプレビューで、`kiku probe-menu <preview-url> --target "#show"` を実行できます。未選択の 1 項目をチェックし、ArrowDown、閉じる、再度開く、の順に操作します。独立したセッションで Tab と Escape を比較し、JSON で保持 `retained`（終了 0）、消失 `lost` と消えた項目名（1）、判定不能 `inconclusive`（2）を返します。再表示時と 500 ms 後の値が食い違う場合や、Tab でも選択が戻る場合は判定不能です。Chromium を使い、観測時間は両セッション合計で既定 15 秒（`--budget <ms>`）です。
+
 部品の単体検証では、代表を抽出する前に指定ボタンを選びます。閉じた後のフォーカス復帰は実際の Escape 入力から最大 500 ms、ルートの予算内で観測します。復帰を確認できたときは最長の実測値を `summary.maxFocusReturnMs` に記録します。単体検証では指定部品の値です。観測未完了は `focus-return-timeout` として返し、`delta` を抑止します。
 
 `--report-html` と `--format sarif` は各指摘を **WCAG 2.2（Level A / AA）**・**EU 欧州アクセシビリティ法 EN 301 549**・**JIS X 8341-3:2016** の条項へ対応付け、HTML レポートから **AI 修正プロンプト 1クリックコピー**・**適合 CSV 出力**・**Verified by Kiku バッジ** を利用できます。

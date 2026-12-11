@@ -107,6 +107,20 @@ React Spectrum の「Escape でメニューの選択が消える」修正を、�
 
 修正後に最初のメニュー実験を再生すると、全 11 判断で短縮返答は 678 トークン、通常返答は 2,130 トークン（31.8%）だった。6 種類の部品構成を使う既存ベンチでも、既知の不具合 17 件をすべて検出し、正常版の指摘は 0 件だった。
 
+
+<a id="menu-selection-probe"></a>
+
+#### チェック式メニューを開き直して採否を判断する（2026-12-11）
+
+`kiku probe-menu <preview-url> --target <selector>` は、選択を保持する想定のメニューを指定して使う。Tab と Escape を別々の初期セッションで実行し、未選択項目を 1 件加えて矢印で移動し、閉じて開き直す。項目名とチェック状態を再表示時と 500 ms 後に読む。両回の値が食い違う場合、Tab でも選択が消える場合、両セッションで初期選択・追加項目・選択肢が揃わない場合は判定不能とする。対象は Chromium の `aria-haspopup` メニューと `menuitemcheckbox`。この測定は指定した項目の再表示時の状態を扱う。
+
+| 同じ公開 PR のプレビュー | 変更前 | 変更後 |
+| --- | --- | --- |
+| ドキュメントアプリ | `lost`。Tab は 3/3 件、Escape は 0/3 件。消えた項目は Console、Searchbar、Sidebar | `retained`。Tab と Escape の両方で 3/3 件 |
+| Storybook | `inconclusive`。Tab でも追加項目が消えた | `inconclusive`。同じ対照結果 |
+
+4 条件の CLI 出力と終了コードを独立した操作記録に照合する検査は `bun run bench:menu-previews --check-focus`。この実変更 1 件について、アプリのプレビュー上で kiku 単独でも旧版と修正版を判別できた。過去の PR の再生を 1 件と数える。実チームの採用件数と用途の増加倍率は未計測。[再現コード](../scripts/menu-preview-experiment.ts)・[正常・破損・判定不能のローカル対照](../tests/menu-selection.test.ts)
+
 ---
 
 ## 2. 直交 7 `@layer` モデルと 2 モードコンパイル

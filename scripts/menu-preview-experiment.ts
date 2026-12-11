@@ -1,6 +1,7 @@
 // Replay a published component change at its immutable Storybook and documentation previews.
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
+import { fileURLToPath } from "node:url";
 import type { Browser, Locator } from "playwright-core";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { compact } from "./compact-oracle-report.ts";
@@ -146,6 +147,23 @@ try {
         : isDeepStrictEqual(observation.before, observation.after) ? "retained" : "lost";
       const expected = preview.name === "storybook" ? "inconclusive" : revision === "base" ? "lost" : "retained";
       assert.equal(selection, expected, `${revision} ${preview.name} reference`);
+      const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+      const proc = Bun.spawn([process.execPath, cli, "probe-menu", url, "--target", preview.trigger, "--budget", "20000"], {
+        stdout: "pipe", stderr: "pipe",
+      });
+      const [out, err, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      assert.equal(err, "");
+      assert.equal(exit, { retained: 0, lost: 1, inconclusive: 2 }[selection], `${revision} ${preview.name}: ${out}`);
+      const probe = JSON.parse(out);
+      assert.equal(probe.verdict, selection, `${revision} ${preview.name}: ${JSON.stringify(probe)}`);
+      if (probe.verdict === "inconclusive") {
+        assert.equal(probe.reason, "tab-reset-selection");
+      } else {
+        assert.equal(probe.before, observation.before.length);
+        assert.equal(probe.tab, control.after.length);
+        assert.equal(probe.escape, observation.after.length);
+        assert.deepEqual(probe.lost, observation.before.filter(name => !observation.after.includes(name)));
+      }
       assert(direct.closed && direct.restored && observation.restored, "Expected the opening button to regain focus");
 
       const focusFinding = widget.findings?.some(f => f.code === "FOCUS_NOT_RESTORED" || f.code === "ESCAPE_NOT_CLOSED");
@@ -153,7 +171,7 @@ try {
         : focusFinding ? "disagrees-with-browser" : focusReturnMs === undefined ? "unverified" : "restored";
       if (focusCheck !== "restored") focusGaps.push(`${revision}/${preview.name}: ${focusCheck}`);
       console.log(JSON.stringify({
-        revision, sha, preview: preview.name, selection, observation, control, direct, focusCheck, focusReturnMs, widget,
+        revision, sha, preview: preview.name, selection, probe, observation, control, direct, focusCheck, focusReturnMs, widget,
         route: route && {
           states: route.states, incomplete: route.incomplete, findings: route.findings?.map(f => f.code) ?? [],
         },
