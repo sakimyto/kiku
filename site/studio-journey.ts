@@ -113,6 +113,102 @@ export async function verifyStudioUrlJourney(page: Page, url: string) {
   expect(await page.locator("#snippet").inputValue() === draft, "import cannot undo replacement of the previous draft");
 }
 
+export async function verifyStudioRepairJourney(page: Page, url: string, phone: boolean) {
+  await page.setViewportSize(phone ? { width: 320, height: 667 } : { width: 1280, height: 900 });
+  await page.goto(url);
+  const edit = page.locator("#snippet"), fix = page.locator("#fix");
+  const analysis = page.locator("#analysis"), preview = page.locator("#studio-preview-frame");
+  const compare = page.locator("#peek-before"), proof = page.locator("#repair-proof");
+  const ready = () => page.locator('#analysis[data-live-state="ready"]').waitFor();
+  await ready();
+  const before = await edit.inputValue();
+  const beforeDoc = await preview.getAttribute("srcdoc");
+  const beforeLive = Number(await page.locator("#live-analysis").getAttribute("data-errors"));
+  expect(beforeLive > 0, "broken sample did not produce browser findings");
+  await fix.click();
+  expect(await compare.isVisible(), "comparing the repair requires opening Share & export");
+  expect(await compare.evaluate(el => el.getBoundingClientRect().height >= 44),
+    "the comparison toggle is smaller than 44px");
+  const after = await edit.inputValue();
+  expect(after !== before, "fix did not change the broken sample");
+  await ready();
+  const afterLive = Number(await page.locator("#live-analysis").getAttribute("data-errors"));
+  expect(afterLive === 0 && (await proof.textContent())?.includes(`${beforeLive} → ${afterLive}`),
+    "repair evidence does not show the actual browser counts");
+  const size = await preview.evaluate(el => `${el.clientWidth} × ${el.clientHeight}px`);
+  expect((await proof.textContent())?.includes(size), "repair evidence omitted the measured preview dimensions");
+  const afterDoc = await preview.getAttribute("srcdoc");
+  await compare.press("Space");
+  expect(await compare.getAttribute("aria-pressed") === "true" && await compare.evaluate(el => document.activeElement === el),
+    "keyboard comparison did not expose its state or retain focus");
+  expect(await preview.getAttribute("srcdoc") === beforeDoc && await edit.inputValue() === after,
+    "comparison did not show earlier code independently of the editor");
+  expect(await analysis.getAttribute("class") !== null && !(await analysis.getAttribute("class"))?.includes("tone-success"),
+    "the broken before preview still shows the green after badge");
+  await compare.press("Space");
+  expect(await preview.getAttribute("srcdoc") === afterDoc, "leaving comparison did not return to the repaired preview");
+
+  // A repair must not compare audit counts from different preview environments.
+  await page.locator("#preview-dark").click();
+  await ready();
+  expect(!(await proof.textContent())?.includes("→"), "repair evidence compared separate themes");
+  await page.locator("#preview-dark").click();
+  await ready();
+  expect((await proof.textContent())?.includes(`${beforeLive} → ${afterLive}`), "returning to the measured theme lost matching evidence");
+  if (!phone) {
+    await page.locator("#preview-mobile").click();
+    await ready();
+    expect(!(await proof.textContent())?.includes("→"), "repair evidence compared different viewport widths");
+    await page.locator("#preview-mobile").click();
+    await ready();
+    expect((await proof.textContent())?.includes(`${beforeLive} → ${afterLive}`), "returning to the measured width lost matching evidence");
+  }
+  await edit.fill("<p>New draft</p>");
+  expect(!(await compare.isVisible()) && !(await proof.isVisible()), "manual edits retained evidence from the previous repair");
+  await ready();
+
+  // Hold the exact before/after audit requests rather than relying on a timing race.
+  const pattern = "**/kiku-auditor.js";
+  const intercept = () => {
+    let receive!: (route: Route) => void;
+    const held = new Promise<Route>(resolve => { receive = resolve; });
+    return { held, handler: (route: Route) => receive(route) };
+  };
+  const first = intercept();
+  await page.route(pattern, first.handler, { times: 1 });
+  const firstRequest = page.waitForRequest(pattern);
+  await edit.fill(before);
+  await firstRequest;
+  const beforeAudit = await first.held;
+  try {
+    expect(await fix.isDisabled(), "one-click repair can run before the current audit completes");
+    await edit.press("Control+Enter");
+    expect(await edit.inputValue() === before, "the shortcut applied an incomplete repair");
+  } finally {
+    await beforeAudit.continue();
+  }
+  await ready();
+  await page.clock.install();
+  const second = intercept();
+  await page.route(pattern, second.handler, { times: 1 });
+  const secondRequest = page.waitForRequest(pattern);
+  await fix.click();
+  await secondRequest;
+  const afterAudit = await second.held;
+  try {
+    expect(await proof.isVisible() && !(await proof.textContent())?.includes("→"),
+      "the pending after-audit appears as a finished comparison");
+    expect(!(await analysis.getAttribute("class"))?.includes("tone-success"), "pending recheck appears green");
+    await page.clock.fastForward(5100);
+    await page.locator('#analysis[data-live-state="unavailable"]').waitFor();
+    expect(!(await proof.textContent())?.includes("→"), "the unavailable after-audit appears as a finished comparison");
+  } finally {
+    await afterAudit.abort();
+  }
+  await page.locator("#undo-fix").click();
+  expect(await edit.inputValue() === before && !(await compare.isVisible()), "undo did not clear the repair comparison");
+}
+
 export async function verifyStudioJourneys(browser: Browser, base: string) {
   const page = await browser.newPage({ permissions: ["clipboard-read", "clipboard-write"] });
   page.setDefaultTimeout(5000);
@@ -121,6 +217,7 @@ export async function verifyStudioJourneys(browser: Browser, base: string) {
       await verifyStudioPhone(page, base + route);
       await verifyStudioLanguageDraft(page, base + route);
       await verifyStudioUrlJourney(page, base + route);
+      await verifyStudioRepairJourney(page, base + route, route.startsWith("/ja/"));
     }
   } finally {
     await page.close();

@@ -474,11 +474,14 @@ async function verifyBuiltWorkspaces(dist: string) {
       const startColor = await panel.evaluate(el => getComputedStyle(el).backgroundColor);
       expect(await panel.evaluate(el => getComputedStyle(el).zIndex)).toBe("50");
       expect(await page.locator("#findings .finding-item").first().innerText()).toMatch(/ERROR\s+L1:1\s+[A-Z_]+/);
+      const beforeCodeErrors = Number(await page.locator("#analysis").getAttribute("data-errors"));
+      expect(beforeCodeErrors).toBeGreaterThan(0);
       await click("fix");
       await preview.locator(".layer-modal").waitFor();
       expect(await panel.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(startColor);
       expect(await panel.evaluate(el => getComputedStyle(el).zIndex)).not.toBe("50");
-      expect(await page.locator("#changes output").innerText()).toMatch(prefix ? /エラー [1-9]\d* 件 → 0 件/ : /[1-9]\d* errors → 0 errors/);
+      expect(await page.locator("#changes output").innerText()).toBe(prefix
+        ? `コード検査のエラー ${beforeCodeErrors} → 0 件` : `Code errors: ${beforeCodeErrors} → 0`);
       expect(await page.locator("#analysis").getAttribute("data-errors")).toBe("0");
       const code = await page.locator("#snippet").inputValue();
       await page.locator("#check-more-tools > summary").click();
@@ -1147,7 +1150,6 @@ async function verifyBuiltWorkspaces(dist: string) {
     expect(afterLiveFix).toContain('aria-expanded="true"');
     expect(afterLiveFix).not.toBe(beforeLiveFix);
     await page.locator("#copy-diff").waitFor({ state: "visible" });
-    await page.locator("#check-more-tools > summary").click();
     await page.locator("#peek-before").waitFor({ state: "visible" });
     await page.locator("#peek-before").click();
     expect(await page.locator("#peek-before").getAttribute("aria-pressed")).toBe("true");
@@ -1159,6 +1161,7 @@ async function verifyBuiltWorkspaces(dist: string) {
     // Wave 10+12: Studio scenario selector + A11y X-Ray toggle + Badge SVG copy
     await page.locator("#preview-xray").click();
     expect(await page.locator("#studio-preview-frame").getAttribute("data-xray")).toBe("true");
+    await page.locator("#check-more-tools > summary").click();
     await page.locator("#copy-badge").click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("<svg");
     await page.locator("#studio-scenario").selectOption("darkCardContrast");
