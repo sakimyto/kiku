@@ -864,6 +864,14 @@ main .k-nav-link { white-space: normal; }
 
 .tool-row :is(#brand, #hex, #format, #studio-scenario, #pair-fg-color, #pair-fg-hex, #pair-bg-color, #pair-bg-hex), .convert-files > select { inline-size: auto; max-inline-size: 100%; }
 #snippet-file-status:empty { position: absolute; }
+#fix[aria-disabled="true"] {
+  cursor: not-allowed;
+  background: var(--kiku-surface-sunken);
+  color: var(--kiku-ink-secondary);
+  border-color: var(--kiku-border-control);
+  box-shadow: var(--ds-elevation-flat);
+}
+#repair-proof { font-size: var(--ds-type-caption-size); }
 :is(#analysis, #exhibit-code, #changes > output) { inline-size: fit-content; }
 #studio-preview-frame, #lab-preview-frame {
   block-size: 100%;

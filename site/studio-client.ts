@@ -71,6 +71,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const fix = byId<HTMLButtonElement>("fix");
   const undoBtn = byId<HTMLButtonElement>("undo-fix");
   const peekBeforeBtn = byId<HTMLButtonElement>("peek-before");
+  const repairReview = byId("repair-review");
+  const repairProof = byId("repair-proof");
   const exportReportBtn = byId<HTMLButtonElement>("export-report");
   const previewFrame = byId<HTMLIFrameElement>("studio-preview-frame");
   const auditFrame = byId<HTMLIFrameElement>("studio-audit-frame");
@@ -99,8 +101,66 @@ document.addEventListener("DOMContentLoaded", () => {
   let highlightedSelector = "";
   let highlightedKey = "";
   let peekingBefore = false;
+  let lastAuditWidth = 0;
+  let lastAuditHeight = 0;
+  let resizeTimer = 0;
+  let auditTimer = 0;
+  type Measurement = {
+    width: number; height: number; theme: "light" | "dark"; live: number; total: number;
+  };
+  type Repair = { before: string; measurement: Measurement | null };
+  let repair: Repair | undefined;
   const undoStack: string[] = [];
   const auditorUrl = new URL("/kiku-auditor.js", location.href).href;
+
+  const auditMatchesPreview = () =>
+    lastAuditWidth > 0 && lastAuditHeight > 0 &&
+    lastAuditWidth === previewFrame.clientWidth && lastAuditHeight === previewFrame.clientHeight;
+  const canFix = () =>
+    liveAuditState !== "pending" && auditMatchesPreview() && !!(lastDiagnostics.length || liveViolations.length);
+
+  function renderPreview() {
+    const before = peekingBefore && repair;
+    const title = before ? t("Before fix", "修正前") : repair ? t("After fix", "修正後") : t("Preview", "プレビュー");
+    byId("preview-title").textContent = title;
+    previewFrame.title = title;
+    peekBeforeBtn.setAttribute("aria-pressed", String(!!before));
+    previewFrame.srcdoc = snippetPreview(before ? before.before : snippet.value, previewTheme, before ? "" : highlightedSelector, previewXray);
+  }
+
+  function updateRepairReview() {
+    const baseline = repair?.measurement;
+    const comparable = baseline && baseline.theme === previewTheme &&
+      baseline.width === previewFrame.clientWidth && baseline.height === previewFrame.clientHeight;
+    repairReview.hidden = !repair;
+    let text = "";
+    if (repair) {
+      if (!baseline) {
+        text = t("No browser measurement before the fix.", "修正前のブラウザ実測なし。");
+      } else if (!comparable) {
+        text = t("Return to the original preview size and theme to compare measurements.", "元のプレビューサイズと明暗表示に戻すと実測結果を比較できます。");
+      } else if (liveAuditState === "pending" || !auditMatchesPreview()) {
+        text = t("Rechecking the fix in the browser…", "修正後のコードをブラウザで再検査中…");
+      } else if (liveAuditState === "unavailable") {
+        text = t("Browser recheck unavailable. The fix has not been verified.", "ブラウザで再検査できなかったため、修正結果は未確認です。");
+      } else {
+        const size = `${baseline.width} × ${baseline.height}px`;
+        const theme = baseline.theme === "dark" ? t("Dark", "ダーク") : t("Light", "ライト");
+        text = t(
+          `Browser findings: ${baseline.live} → ${liveViolations.length} · ${size} · ${theme}`,
+          `ブラウザ実測 ${baseline.live} → ${liveViolations.length} 件 · ${size} · ${theme}`,
+        );
+      }
+    }
+    if (peekingBefore) {
+      text += t(" The editor and findings still show the code after the fix.", " エディターと指摘一覧は修正後のコードを表示しています。");
+      analysisBadge.className = "k-badge k-badge--tone-neutral";
+      analysisBadge.textContent = comparable
+        ? t(`${baseline.total} before`, `修正前 ${baseline.total} 件`)
+        : t("No matching measurement", "同じ条件の実測なし");
+    }
+    if (repairProof.textContent !== text) repairProof.textContent = text;
+  }
 
   function updateHealthBadge() {
     const health = computeStudioHealthScore(errorCount, warningCount, liveViolations.length);
@@ -142,7 +202,10 @@ document.addEventListener("DOMContentLoaded", () => {
       analysisBadge.className = "k-badge k-badge--tone-success";
       analysisBadge.textContent = t("0 issues ✓", "問題なし ✓");
     }
-    fix.disabled = !lastDiagnostics.length && !liveViolations.length;
+    fix.setAttribute("aria-disabled", String(!canFix()));
+    fix.textContent = liveAuditState === "unavailable"
+      ? t("Auto-fix code checks", "コードの指摘を自動修正") : t("Auto-fix all", "一括で自動修正");
+    updateRepairReview();
   }
 
   function renderLiveReport(violations: LiveViolation[]) {
@@ -176,6 +239,7 @@ document.addEventListener("DOMContentLoaded", () => {
         hiBtn.type = "button";
         hiBtn.setAttribute("aria-pressed", String(isHi));
         hiBtn.onclick = () => {
+          peekingBefore = false;
           if (highlightedKey === key) {
             highlightedKey = "";
             highlightedSelector = "";
@@ -183,7 +247,7 @@ document.addEventListener("DOMContentLoaded", () => {
             highlightedKey = key;
             highlightedSelector = v.selector;
           }
-          previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme, highlightedSelector, previewXray);
+          renderPreview();
           renderLiveReport(liveViolations);
         };
         const cardActions = el("div", "", "tool-row");
@@ -207,16 +271,7 @@ document.addEventListener("DOMContentLoaded", () => {
           fixOneBtn.type = "button";
           fixOneBtn.dataset.fixCode = v.code;
           fixOneBtn.onclick = () => {
-            const before = snippet.value;
-            const res = autofixWithLiveViolations(before, [v]);
-            if (res.code === before) return;
-            undoStack.push(before);
-            undoBtn.hidden = false;
-            peekBeforeBtn.hidden = false;
-            peekingBefore = false;
-            peekBeforeBtn.setAttribute("aria-pressed", "false");
-            snippet.value = res.code;
-            check();
+            if (canFix() && applyRepair([v])) peekBeforeBtn.focus();
           };
           cardActions.append(fixOneBtn);
         }
@@ -236,24 +291,17 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!auditFrame.contentWindow || !activeAuditId) return;
     if (event.source !== auditFrame.contentWindow || event.origin !== "null") return;
     const data = event.data as { type?: string; auditId?: string; error?: boolean; report?: { violations?: unknown } } | null;
-    if (!data || data.type !== "kiku-studio-audit" || data.auditId !== activeAuditId) return;
-    if (data.error) {
-      liveViolations = [];
-      liveFindingsEl.replaceChildren();
-      liveStatus.dataset.errors = "";
-      liveStatus.className = "k-badge k-badge--tone-warning";
-      liveStatus.textContent = t("Live audit unavailable", "実測不可");
-      liveAuditState = "unavailable";
-      updateHealthBadge();
+    if (!data || data.type !== "kiku-studio-audit" || data.auditId !== activeAuditId ||
+      liveAuditState !== "pending" || !auditMatchesPreview()) return;
+    clearTimeout(auditTimer);
+    if (data.error || !Array.isArray(data.report?.violations)) {
+      markAuditUnavailable();
       return;
     }
     liveAuditState = "ready";
-    const list = Array.isArray(data.report?.violations) ? (data.report.violations as LiveViolation[]) : [];
-    renderLiveReport(list);
+    renderLiveReport(data.report.violations as LiveViolation[]);
   });
 
-  let lastAuditWidth = 0;
-  let lastAuditHeight = 0;
   function syncAuditDimensions() {
     const { clientWidth: w, clientHeight: h } = previewFrame;
     if (!w || !h) return;
@@ -264,9 +312,9 @@ document.addEventListener("DOMContentLoaded", () => {
     lastAuditHeight = h;
   }
 
-  function runLivePreviewAndAudit() {
-    peekingBefore = false;
-    peekBeforeBtn.setAttribute("aria-pressed", "false");
+  function markAuditPending() {
+    clearTimeout(auditTimer);
+    activeAuditId = "";
     liveAuditState = "pending";
     liveViolations = [];
     liveFindingsEl.replaceChildren();
@@ -274,67 +322,70 @@ document.addEventListener("DOMContentLoaded", () => {
     liveStatus.className = "k-badge k-badge--tone-neutral";
     liveStatus.textContent = t("Measuring…", "実測中…");
     updateHealthBadge();
-    previewFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
+  }
+
+  function markAuditUnavailable() {
+    liveStatus.className = "k-badge k-badge--tone-warning";
+    liveStatus.textContent = t("Live audit unavailable", "実測不可");
+    liveAuditState = "unavailable";
+    updateHealthBadge();
+  }
+
+  function runLiveAudit() {
+    clearTimeout(resizeTimer);
     syncAuditDimensions();
-    previewFrame.srcdoc = snippetPreview(snippet.value, previewTheme, highlightedSelector, previewXray);
+    markAuditPending();
     activeAuditId = `a${++auditSeq}-${Date.now().toString(36)}`;
     auditFrame.srcdoc = snippetAuditPreview(snippet.value, previewTheme, auditorUrl, activeAuditId);
+    // A stalled script must not block the explicitly static repair indefinitely.
+    auditTimer = window.setTimeout(markAuditUnavailable, 5000);
   }
 
   if (typeof ResizeObserver !== "undefined") {
-    let resizeTimer = 0;
     new ResizeObserver(() => {
       const { clientWidth: w, clientHeight: h } = previewFrame;
-      if (w <= 0 || h <= 0) return;
-      if (w === lastAuditWidth && h === lastAuditHeight) return;
+      if (!auditSeq || w <= 0 || h <= 0 || (auditMatchesPreview() && activeAuditId)) return;
+      markAuditPending();
       clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(() => {
-        if (!activeAuditId) return;
-        syncAuditDimensions();
-        activeAuditId = `a${++auditSeq}-${Date.now().toString(36)}`;
-        liveAuditState = "pending";
-        liveViolations = [];
-        liveFindingsEl.replaceChildren();
-        liveStatus.dataset.errors = "";
-        liveStatus.className = "k-badge k-badge--tone-neutral";
-        liveStatus.textContent = t("Measuring…", "実測中…");
-        updateHealthBadge();
-        auditFrame.srcdoc = snippetAuditPreview(snippet.value, previewTheme, auditorUrl, activeAuditId);
-      }, 120);
+      resizeTimer = window.setTimeout(runLiveAudit, 120);
     }).observe(previewFrame);
   }
 
   previewMobileBtn.onclick = () => {
     previewMobile = !previewMobile;
     previewMobileBtn.setAttribute("aria-pressed", String(previewMobile));
-    runLivePreviewAndAudit();
+    previewFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
+    runLiveAudit();
   };
   previewDarkBtn.onclick = () => {
     previewTheme = previewTheme === "dark" ? "light" : "dark";
     previewDarkBtn.setAttribute("aria-pressed", String(previewTheme === "dark"));
-    runLivePreviewAndAudit();
+    renderPreview();
+    runLiveAudit();
   };
   previewXrayBtn.onclick = () => {
     previewXray = !previewXray;
     previewXrayBtn.setAttribute("aria-pressed", String(previewXray));
     previewFrame.dataset.xray = String(previewXray);
-    const activeCode = peekingBefore ? (undoStack[undoStack.length - 1] ?? snippet.value) : snippet.value;
-    previewFrame.srcdoc = snippetPreview(activeCode, previewTheme, peekingBefore ? "" : highlightedSelector, previewXray);
+    renderPreview();
   };
   bindCopy(copyBadgeBtn, () =>
     buildHealthBadgeSvg(computeStudioHealthScore(errorCount, warningCount, liveViolations.length)),
   );
 
-  function check() {
+  function check(nextRepair?: Repair) {
+    repair = nextRepair;
+    peekingBefore = false;
     highlightedSelector = "";
     highlightedKey = "";
-    runLivePreviewAndAudit();
+    previewFrame.dataset.viewport = previewMobile ? "mobile" : "desktop";
+    renderPreview();
     const result = analyzeSnippet(snippet.value, lang);
     lastDiagnostics = result.diagnostics;
     byId("changes").replaceChildren();
     errorCount = result.errors;
     warningCount = result.warnings;
-    updateHealthBadge();
+    runLiveAudit();
     byId("findings").replaceChildren(
       ...result.diagnostics.map((d) => {
         const item = el("article", "", "finding-item stack stack-tight");
@@ -357,9 +408,6 @@ document.addEventListener("DOMContentLoaded", () => {
   function resetUndoHistory() {
     undoStack.length = 0;
     undoBtn.hidden = true;
-    peekBeforeBtn.hidden = true;
-    peekingBefore = false;
-    peekBeforeBtn.setAttribute("aria-pressed", "false");
   }
   const scenarioSelect = byId<HTMLSelectElement>("studio-scenario");
   scenarioSelect.onchange = () => {
@@ -377,10 +425,10 @@ document.addEventListener("DOMContentLoaded", () => {
     previewMobileBtn.setAttribute("aria-pressed", String(previewMobile));
     check();
   };
-  snippet.oninput = check;
+  snippet.oninput = () => check();
   snippet.addEventListener("keydown", (event) => {
     if (event.isComposing) return;
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !fix.disabled) {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canFix()) {
       event.preventDefault();
       fix.click();
     } else if (event.altKey && event.shiftKey && (event.code === "KeyZ" || event.key.toLowerCase() === "z") && !undoBtn.hidden) {
@@ -435,68 +483,62 @@ document.addEventListener("DOMContentLoaded", () => {
   fileReader.onerror = () => {
     fileStatus.textContent = t("Could not read the file.", "ファイルを読み込めませんでした。");
   };
-  fix.onclick = () => {
+  function applyRepair(violations: LiveViolation[]) {
     const before = snippet.value;
     const beforeErrors = errorCount;
-    const beforeLive = liveViolations.length;
-    const result = autofixWithLiveViolations(before, liveViolations);
-    if (result.code !== before) {
-      undoStack.push(before);
-      undoBtn.hidden = false;
-      peekBeforeBtn.hidden = false;
-      peekingBefore = false;
-      peekBeforeBtn.setAttribute("aria-pressed", "false");
-    }
-    snippet.value = result.code;
-    check();
-    const summaryText =
-      beforeLive > 0 && result.liveFixesApplied > 0
-        ? t(
-            `${beforeErrors} errors → ${errorCount} errors (+${result.liveFixesApplied} live fixed)`,
-            `エラー ${beforeErrors} 件 → ${errorCount} 件（実測 ${result.liveFixesApplied} 件修正）`,
-          )
-        : t(
-            `${beforeErrors} errors → ${errorCount} errors`,
-            `エラー ${beforeErrors} 件 → ${errorCount} 件`,
-          );
-    const diffText = buildUnifiedSnippetDiff(before, result.code);
+    const result = autofixWithLiveViolations(before, violations);
     const changesEl = byId("changes");
-    changesEl.append(
-      el("output", summaryText, "k-badge k-badge--tone-" + (errorCount ? "danger" : "success")),
-    );
-    if (!diffText) {
-      changesEl.append(el("p", t("Use the AI prompt for these findings.", "残った指摘には AI 指示を使えます。")));
-    } else {
-      const copyDiffBtn = el(
-        "button",
-        t("Copy .diff", ".diff をコピー"),
-        "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
-      );
-      copyDiffBtn.type = "button";
-      copyDiffBtn.id = "copy-diff";
-      bindCopy(copyDiffBtn, () => diffText);
-      changesEl.append(copyDiffBtn, codeBlock(diffText));
+    if (result.code === before) {
+      changesEl.replaceChildren(el(
+        "output",
+        t("No automatic change. Use the AI prompt for the remaining findings.", "自動で修正できる箇所はありません。残った指摘には AI 修正指示を使えます。"),
+      ));
+      return false;
     }
+    const measurement = liveAuditState === "ready" ? {
+      width: lastAuditWidth,
+      height: lastAuditHeight,
+      theme: previewTheme,
+      live: liveViolations.length,
+      total: errorCount + warningCount + liveViolations.length,
+    } : null;
+    undoStack.push(before);
+    undoBtn.hidden = false;
+    snippet.value = result.code;
+    check({ before, measurement });
+    const summaryText = t(`Code errors: ${beforeErrors} → ${errorCount}`, `コード検査のエラー ${beforeErrors} → ${errorCount} 件`);
+    const diffText = buildUnifiedSnippetDiff(before, result.code);
+    changesEl.append(
+      el("output", summaryText, "k-badge k-badge--tone-neutral"),
+    );
+    const copyDiffBtn = el(
+      "button",
+      t("Copy .diff", ".diff をコピー"),
+      "k-button k-button--variant-secondary k-button--size-sm hover:underline focus-visible:outline-2 disabled:border-dashed",
+    );
+    copyDiffBtn.type = "button";
+    copyDiffBtn.id = "copy-diff";
+    bindCopy(copyDiffBtn, () => diffText);
+    changesEl.append(copyDiffBtn, codeBlock(diffText));
+    return true;
+  }
+  fix.onclick = () => {
+    if (canFix()) applyRepair(liveViolations);
   };
   undoBtn.onclick = () => {
     const prev = undoStack.pop();
     if (prev === undefined) return;
-    const empty = undoStack.length === 0;
-    undoBtn.hidden = empty;
-    peekBeforeBtn.hidden = empty;
-    peekingBefore = false;
-    peekBeforeBtn.setAttribute("aria-pressed", "false");
+    undoBtn.hidden = undoStack.length === 0;
     snippet.value = prev;
     check();
     fileStatus.textContent = "";
     snippet.focus();
   };
   peekBeforeBtn.onclick = () => {
-    const before = undoStack[undoStack.length - 1];
-    if (before === undefined) return;
+    if (!repair) return;
     peekingBefore = !peekingBefore;
-    peekBeforeBtn.setAttribute("aria-pressed", String(peekingBefore));
-    previewFrame.srcdoc = snippetPreview(peekingBefore ? before : snippet.value, previewTheme, peekingBefore ? "" : highlightedSelector, previewXray);
+    renderPreview();
+    updateHealthBadge();
   };
   exportReportBtn.onclick = () => {
     const md = buildStudioAuditMarkdown({
@@ -1139,7 +1181,6 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       undoStack.push(snippet.value);
       undoBtn.hidden = false;
-      peekBeforeBtn.hidden = false;
       snippet.value = htmlText;
       check();
       tabButtons[0]!.click();

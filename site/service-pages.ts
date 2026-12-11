@@ -35,19 +35,22 @@ export function studioPage(t: Translate) {
     </div><div class="studio-split fix-split"><div class="studio-pane">
     ${editor("snippet", t("Paste HTML or JSX", "HTML・JSX コードを貼り付け"))}
     ${row(
-      action("fix", t("Auto-fix all", "一括で自動修正"), true),
+      `<button type="button" class="${button("primary")}" id="fix" aria-disabled="true">${t("Auto-fix all", "一括で自動修正")}</button>`,
       `<button type="button" class="${button("secondary")}" id="undo-fix" hidden>${t("Undo", "元に戻す")}</button>`,
       action("prompt", t("Copy AI prompt", "AI修正指示をコピー")),
     )}
     </div><div class="studio-pane">
-    <div class="card-head">${row(`<h2>${t("Preview", "プレビュー")}</h2>`, `<span id="preview-size" class="mono-meta"></span>`)}<div class="tool-row">${status("analysis")}<output id="live-analysis" aria-live="polite" hidden></output><output id="studio-health" aria-live="polite" hidden></output></div></div>
-    <iframe id="studio-preview-frame" sandbox="" title="${t("Live snippet preview", "入力コードのプレビュー")}"></iframe>
-    ${row(
+    <div class="card-head">${row(`<h2 id="preview-title">${t("Preview", "プレビュー")}</h2>`, `<span id="preview-size" class="mono-meta"></span>`)}<div class="tool-row">${status("analysis")}<output id="live-analysis" aria-live="polite" hidden></output><output id="studio-health" aria-live="polite" hidden></output></div></div>
+    <iframe id="studio-preview-frame" sandbox="" title="${t("Preview", "プレビュー")}"></iframe>
+    <div class="stack stack-tight"><div class="tool-row" id="repair-review" hidden>
+      <button type="button" class="${button("secondary")}" id="peek-before" aria-controls="studio-preview-frame" aria-pressed="false">${t("Compare before fix", "修正前と比較")}</button>
+      ${status("repair-proof")}
+    </div>${row(
       `<button type="button" class="${button("secondary", "sm")}" id="preview-mobile" aria-pressed="false">${t("Mobile width", "スマホ幅")}</button>`,
       `<button type="button" class="${button("secondary", "sm")}" id="preview-dark" aria-pressed="false">${t("Dark mode", "ダーク表示")}</button>`,
       `<button type="button" class="${button("secondary", "sm")}" id="preview-xray" aria-pressed="false">${t("Focus order", "フォーカス順")}</button>`,
-    )}
-    </div></div>${slot("changes")}${slot("findings", "findings-grid", true)}${slot("live-findings", "findings-grid", true)}<details class="k-disclosure" id="check-more-tools"><summary>${t("Share & export (URL, Markdown report, SVG badge)", "共有・書き出し（URL共有・レポート保存・バッジ）")}</summary><div class="tool-row"><button type="button" class="${button("secondary")}" id="peek-before" aria-pressed="false" hidden>${t("Compare before fix", "修正前と比較")}</button>${action("share", t("Copy share URL", "共有URLをコピー"))}${action("export-report", t("Download report (.md)", "レポート保存 (.md)"))}${action("copy-badge", t("Copy SVG badge", "SVGバッジをコピー"))}</div></details><iframe id="studio-audit-frame" class="studio-audit-frame" sandbox="allow-scripts" inert aria-hidden="true" tabindex="-1" title="${t("Isolated live audit runner", "隔離されたライブ実測ランナー")}"></iframe>`;
+    )}</div>
+    </div></div>${slot("changes")}${slot("findings", "findings-grid", true)}${slot("live-findings", "findings-grid", true)}<details class="k-disclosure" id="check-more-tools"><summary>${t("Share & export (URL, Markdown report, SVG badge)", "共有・書き出し（URL共有・レポート保存・バッジ）")}</summary><div class="tool-row">${action("share", t("Copy share URL", "共有URLをコピー"))}${action("export-report", t("Download report (.md)", "レポート保存 (.md)"))}${action("copy-badge", t("Copy SVG badge", "SVGバッジをコピー"))}</div></details><iframe id="studio-audit-frame" class="studio-audit-frame" sandbox="allow-scripts" inert aria-hidden="true" tabindex="-1" title="${t("Isolated live audit runner", "隔離されたライブ実測ランナー")}"></iframe>`;
   const live = `<section id="url-launchpad" class="${card("default")} stack stack-tight" aria-label="${t("Check any URL via CLI", "コマンド1行でURLを検査")}">
     <h3>${t("Option 1: Check any URL or localhost with 1 CLI command", "方法1：コマンド1行で URL・localhost を全自動検査")}</h3>
     <p class="prose muted">${t("Copy and run the CLI command in your terminal to check menus, dialogs, forms, and dark mode in Chromium.", "CLI コマンドをターミナルで実行すると、メニュー・ダイアログ・フォーム・ダークモードを Chromium で自動検査します。")}</p>
