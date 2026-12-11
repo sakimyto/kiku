@@ -14,7 +14,7 @@ import { KIKU_PACKAGE_NAME, KIKU_VERSION, NPM_PUBLISHED, defaultRunner, installC
 import type { SearchIndex } from "../site/search-index.ts";
 import * as version from "../src/version.ts";
 import { starterFiles } from "../site/content.ts";
-import { downloadDir, indexable, LAB, OG_NAMES, ORIGIN, previousDownloadDirs, registry, REPO, routePath } from "../site/routes.ts";
+import { downloadDir, indexable, LAB, OG_NAMES, ORIGIN, previousDownloadDirs, registry, REPO, routePath, X_PROFILE } from "../site/routes.ts";
 import type { KikuOracleReport, RoleRecipe } from "../src/index.ts";
 
 function walk(dir: string): string[] {
@@ -174,6 +174,8 @@ describe("Kiku Reference and bilingual website", () => {
         if (route.page === "home" || route.page === "reference")
           expect(r.report.summary.widgetsDiscovered).toBeGreaterThanOrEqual(route.page === "home" ? 3 : 4);
         const html = read(route.file);
+        expect(html).not.toMatch(/規矩|菊|コンパス × 曲尺|Compass · Square/);
+        expect(read(route.markdown.slice(1))).not.toMatch(/規矩|菊/);
         expect(html.match(/<dialog id="site-search"/g)).toHaveLength(1);
         expect(html.match(/<script src="\/search\.js" defer><\/script>/g)).toHaveLength(1);
         expect(html.match(/id="site-search-p-\d+"/g)).toHaveLength(9);
@@ -196,6 +198,7 @@ describe("Kiku Reference and bilingual website", () => {
           ...(["studio", "lab", "reference", "docs", "case", "report", "invariants", "faq"] as const)
             .map(page => routePath(page, route.lang)),
           REPO,
+          X_PROFILE,
           route.lang === "ja" ? LAB : "https://sakimyto.com/en/lab/kiku",
           route.markdown,
           "/llms.txt",
@@ -344,5 +347,8 @@ describe("Kiku Reference and bilingual website", () => {
       for (const name of starterFiles.filter((f) => f !== "sha256sums.txt"))
         expect(sums).toContain(`${createHash("sha256").update(binary(`${downloadDir}/${name}`)).digest("hex")}  ${name}\n`);
     } finally { rmSync(dist, { recursive: true, force: true }); }
-  }, 120_000);
+  // This outer harness deadline includes 18 routes, 38 light/dark probes and OGP rendering.
+  // Keep the assertions and the 30s individual oracle budget unchanged. CI run 48689504270
+  // exhausted the old 120s aggregate deadline before completing the build.
+  }, 240_000);
 });

@@ -1,8 +1,8 @@
-# kiku（規矩）コンセプト・アーキテクチャ設計書 v2
+# kikuコンセプト・アーキテクチャ設計書 v2
 
 ## 1. 一言コンセプトと世界標準へのポジション
 
-**kiku（規矩／聞く）** は、UI 契約から直交 `@layer` CSS をコンパイルし、ゼロテストの動的状態クロールで描画とインタラクションを保証する、AI 時代の基幹 UI CSS エンジンである。
+**kiku** は、UI 契約から直交 `@layer` CSS をコンパイルし、ゼロテストの動的状態クロールで描画とインタラクションを保証する、AI 時代の基幹 UI CSS エンジンである。
 
 英語タグライン。
 `Contract-driven CSS compiler and live state oracle that eliminates Tailwind utility soup, runtime merge hacks, and broken UI states.`

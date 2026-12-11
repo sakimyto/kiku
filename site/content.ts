@@ -126,13 +126,13 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
   switch (page) {
     case "studio": {
       const [title, description, html, markdown] = studioPage(t);
-      const eyebrow = t("kiku / 規矩 · Browser Workspace · Local Execution", "kiku / 規矩 · ブラウザ検査ワークスペース · ローカル実行");
+      const eyebrow = t("kiku · Browser Workspace · Local Execution", "kiku · ブラウザ検査ワークスペース · ローカル実行");
       return { ...summary(title, description, eyebrow), lead: custom(html, markdown) };
     }
     case "lab": return summary(
       t("Bug Lab", "UIバグ図鑑"),
       t(`Try ${BUG_MUSEUM.length} reproductions, compare the fixes, and see how Kiku checks your own project.`, `${BUG_MUSEUM.length}件の再現例を操作し、修正前後を比べる。自分のプロジェクトに使える検査方法も確認できます。`),
-      t("kiku / 規矩 · UI correctness", "kiku / 規矩 · UI のふるまいを検査"),
+      t("kiku · UI correctness", "kiku · UI のふるまいを検査"),
       ...labSections(t, lang).map(([id, title, html]) => ({ id, title, blocks: [custom(html, id ? "" : BUG_MUSEUM.map(exhibit => `- [${exhibit.title[lang]}](${ORIGIN}${routePath("lab", lang)}${exhibitHash(exhibit.id)}) · ${exhibit.code}`).join("\n"))] })));
     case "home": {
       const studio = routePath("studio", lang);
@@ -149,7 +149,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         "Kiku opens modals, menus, forms, and dark mode in a real browser to find clipping, unreadable text, and broken keyboard navigation—with zero test code.",
         "テストコードは不要。モーダル・メニュー・フォーム・ダークモードを実ブラウザで自動操作し、はみ出し・文字の潰れ・キーボード操作不能を見つけます。",
       );
-      const eyebrow = t("kiku / 規矩 · Zero-test UI State Oracle · MIT", "kiku / 規矩 · Zero-test UI State Oracle · MIT");
+      const eyebrow = t("kiku · Zero-test UI State Oracle · MIT", "kiku · Zero-test UI State Oracle · MIT");
       const homeKpis = [
         [t("False positives", "誤検出"), "0.0%"],
         [t("Browser checks", "自動検査項目"), "33"],
@@ -174,8 +174,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
           <div class="hero-visual-stage" aria-hidden="true">
             <div class="hero-stage-copy">
               ${kikuInlineMark()}
-              <span class="hero-stage-title">${t("菊 &amp; 規矩", "菊 × 規矩")}</span>
-              <span class="hero-stage-meta">${t("Compass · Square", "コンパス × 曲尺")}</span>
+              <span class="hero-stage-title">kiku</span>
             </div>
             ${kikuFlowerSvg("hero-flower")}
           </div>
@@ -285,7 +284,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         `An MIT-licensed, zero-Tailwind design system with ${componentIndex.length} verified components (${zeroJs.length} zero-JS native HTML/CSS + ${jsExt.length} optional JS extensions) and ${contrast.length} audited light/dark contrast checks.`,
         `Tailwind 不使用の MIT デザインシステム。全 ${componentIndex.length} コンポーネント（Zero-JS ${zeroJs.length} 種＋オプトイン JS 拡張 ${jsExt.length} 種）と明暗 ${contrast.length} 通りのコントラストを検証済みです。`,
       );
-      const eyebrow = t(`kiku / 規矩 · MIT Design System · ${componentIndex.length} Verified Components`, `kiku / 規矩 · MIT デザインシステム · 全 ${componentIndex.length} コンポーネント`);
+      const eyebrow = t(`kiku · MIT Design System · ${componentIndex.length} Verified Components`, `kiku · MIT デザインシステム · 全 ${componentIndex.length} コンポーネント`);
       const heroHtml = `<header class="page-masthead">
         <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(t("Components", "コンポーネント"))}</h1>
@@ -480,7 +479,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         "Two snapshots of a production Tailwind app show what static check, live verification, and scoped Vite coexistence measured.",
         "本番運用の Tailwind サイトへ導入し、コード検査・実ブラウザ検証・Vite 共存の効果と課題を 2 時点で実測しました。",
       );
-      const eyebrow = t(`kiku / 規矩 · Production Pilot · Tailwind ${earlier.native.tailwind} · ${latest.files} Files`, `kiku / 規矩 · 本番サイト検証記録 · Tailwind ${earlier.native.tailwind} · ${latest.files} ファイル`);
+      const eyebrow = t(`kiku · Production Pilot · Tailwind ${earlier.native.tailwind} · ${latest.files} Files`, `kiku · 本番サイト検証記録 · Tailwind ${earlier.native.tailwind} · ${latest.files} ファイル`);
       const heroHtml = `<header class="page-masthead">
         <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(title)}</h1>
@@ -586,7 +585,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       );
       const verifiedTotal = totals.proved + totals.tested;
       const verifiedRatePct = totals.rows > 0 ? ((verifiedTotal / totals.rows) * 100).toFixed(1) : "0.0";
-      const eyebrow = t(`kiku / 規矩 · Formal Ledger · ${verifiedTotal}/${totals.rows} (${verifiedRatePct}%) Verified`, `kiku / 規矩 · 検証台帳 · ${verifiedTotal}/${totals.rows} 件（${verifiedRatePct}%）検証済み`);
+      const eyebrow = t(`kiku · Formal Ledger · ${verifiedTotal}/${totals.rows} (${verifiedRatePct}%) Verified`, `kiku · 検証台帳 · ${verifiedTotal}/${totals.rows} 件（${verifiedRatePct}%）検証済み`);
       const heroHtml = `<header class="page-masthead">
         <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(title)}</h1>
@@ -781,7 +780,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const studio = routePath("studio", lang);
       const lab = routePath("lab", lang);
       const casePath = routePath("case", lang);
-      const eyebrow = t("kiku / 規矩 · Scope · Limits · Benchmarks", "kiku / 規矩 · 適用範囲 · 限界 · ベンチマーク");
+      const eyebrow = t("kiku · Scope · Limits · Benchmarks", "kiku · 適用範囲 · 限界 · ベンチマーク");
       const heroHtml = `<header class="page-masthead">
         <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(t("Frequently Asked Questions", "よくある質問"))}</h1>

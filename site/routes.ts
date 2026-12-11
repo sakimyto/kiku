@@ -1,6 +1,7 @@
 export const ORIGIN = "https://kiku.sakimyto.com";
 export const REPO = "https://github.com/sakimyto/kiku";
 export const LAB = "https://sakimyto.com/lab/kiku";
+export const X_PROFILE = "https://x.com/sakimyto";
 export const locales = ["en", "ja"] as const;
 export type Locale = typeof locales[number];
 export const pages = {

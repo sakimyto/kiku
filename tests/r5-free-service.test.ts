@@ -353,6 +353,52 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       expect(await nav.getByRole("link").allTextContents()).toEqual(
         prefix ? ["Webで試す", "UIバグ図鑑", "部品一覧", "使い方"] : ["Try Live", "Bug Lab", "Components", "Docs"],
       );
+      const social = page.locator(".site-header .header-social").getByRole("link");
+      const socialTargets = async () => social.evaluateAll(links => links.map(link => {
+        const { width, height, right } = link.getBoundingClientRect();
+        return [(link as HTMLAnchorElement).href, link.getAttribute("aria-label"), width >= 44 && height >= 44 && right <= innerWidth];
+      }));
+      const expectedSocial = [
+        ["https://github.com/sakimyto/kiku", prefix ? "GitHub リポジトリ" : "GitHub repository", true],
+        ["https://x.com/sakimyto", prefix ? "X（@sakimyto）" : "X (@sakimyto)", true],
+      ];
+      // Phones hide the header icons (no room beside language and theme); the footer keeps both destinations.
+      expect(await social.first().isVisible()).toBe(false);
+      for (const href of ["https://github.com/sakimyto/kiku", "https://x.com/sakimyto"])
+        expect(await page.locator(`footer a[href="${href}"]`).count()).toBe(1);
+      for (const width of [768, 1280]) {
+        await page.setViewportSize({ width, height: 812 });
+        expect(await socialTargets()).toEqual(expectedSocial);
+        const [github, x] = await social.evaluateAll(links => links.map(el => {
+          const { top, bottom, left } = el.getBoundingClientRect();
+          return { top, bottom, left };
+        }));
+        expect(github!.left).toBe(x!.left);
+        expect(github!.bottom).toBeLessThanOrEqual(x!.top);
+      }
+      await page.setViewportSize({ width: 375, height: 812 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      const theme = page.getByRole("button", { name: prefix ? "ダークモード" : "Dark mode", exact: true });
+      const icon = (name: "moon" | "sun") => theme.locator(`[data-theme-icon="${name}"]`);
+      const expectTheme = async (dark: boolean) => {
+        await page.waitForFunction(value => document.querySelector("[data-theme-toggle]")?.getAttribute("aria-pressed") === String(value), dark);
+        expect(await page.locator("html").getAttribute("data-theme")).toBe(dark ? "dark" : "light");
+        expect(await icon(dark ? "sun" : "moon").isVisible()).toBe(true);
+        expect(await icon(dark ? "moon" : "sun").isVisible()).toBe(false);
+        expect(await theme.textContent()).toBe("");
+      };
+      await page.emulateMedia({ colorScheme: "light" });
+      await expectTheme(false);
+      await theme.focus();
+      await theme.press("Space");
+      await expectTheme(true);
+      expect(await theme.evaluate(el => el === document.activeElement)).toBe(true);
+      await theme.click();
+      await expectTheme(false);
+      await page.emulateMedia({ colorScheme: "dark" });
+      await expectTheme(true);
+      await page.emulateMedia({ colorScheme: "light" });
+      await expectTheme(false);
       const hero = page.locator("main > header");
       expect((await hero.getByRole("heading", { level: 1 }).innerText()).replace(/\s+/g, " "))
         .toBe(prefix ? "開いた後に崩れる UI を、自動で見つける。" : "Catch UI bugs that only appear after you click.");
@@ -1361,7 +1407,7 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
         expect(await columns.count()).toBe(3);
         expect(await columns.locator(".footer-col-title").allTextContents()).toEqual(prefix
           ? ["プロダクト", "検証と根拠", "ソースと AI"] : ["Product", "Evidence", "Source & AI"]);
-        expect(await columns.locator('ul[role="list"]').evaluateAll(lists => lists.map(list => list.children.length))).toEqual([4, 4, 4]);
+        expect(await columns.locator('ul[role="list"]').evaluateAll(lists => lists.map(list => list.children.length))).toEqual([4, 4, 5]);
         expect(await footer.locator("nav").count()).toBe(0);
         expect(await footer.locator(".footer-status .k-badge, .footer-status.k-badge").count()).toBe(0);
         expect(await footer.locator(".footer-status").innerText()).toBe(prefix

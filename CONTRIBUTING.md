@@ -1,4 +1,4 @@
-# Contributing to kiku (規矩)
+# Contributing to kiku
 
 Thank you for contributing to `kiku`.
 
