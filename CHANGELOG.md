@@ -9,6 +9,7 @@
 - Clarify executable contract trust boundaries and consistently escape playground HTML.
 
 ### Runtime verification
+- Preserve focus findings when slow tab setup and a navigation replay share the same verification budget.
 - Preserve the last complete Oracle baseline when verification is partial so `delta` cannot report unverified fixes ([#71](https://github.com/sakimyto/kiku/pull/71)).
 - Recover eligible Firefox overlay click timeouts from observed input delivery and check Escape from actual key delivery ([#71](https://github.com/sakimyto/kiku/pull/71)).
 

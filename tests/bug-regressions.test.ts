@@ -892,7 +892,7 @@ bugTest("NAV-15", async () => {
       tab.setAttribute('aria-selected', String(tab.getAttribute('aria-selected') !== 'true'));
     }
   }`;
-  await forAll({ gen: rng => rng.int(235, 285) }, async latency => {
+  const checkLatency = async (latency: number) => {
     for (const working of [true, false]) {
       const init = `<script>fetch('/pending-get');fetch('/tab-setup?delay=790').then(() => { ${working ? bind : ""} });</script>`;
       const html = doc("button{min-height:44px;min-width:44px}", triggerA(openDialog("ad") + ";" + escape) +
@@ -900,13 +900,19 @@ bugTest("NAV-15", async () => {
       const report = await reportForHtml(async () => { await Bun.sleep(latency); return html; });
       const errors = report.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN");
       check(errors.length === (working ? 0 : 2), `working=${working}, tab errors=${errors.length}`);
-      check(working || !report.partial, "the broken control was fully observed");
+      check(working || !report.partial, `the broken control was not fully observed: latency=${latency}, durationMs=${report.durationMs}, partialReasons=${JSON.stringify(report.partialReasons)}`);
       for (const code of ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]) {
         const hit = report.violations.find(v => v.code === code && v.target.selector === "#ad");
-        check(hit?.viewport.split(",").sort().join() === "1280x800,375x812", `lost ${code} on #ad`);
+        check(hit?.viewport.split(",").sort().join() === "1280x800,375x812",
+          `lost ${code} on #ad: working=${working}, durationMs=${report.durationMs}, ` +
+          `observed=${hit?.viewport ?? "none"}, partialReasons=${JSON.stringify(report.partialReasons)}, ` +
+          `dialogEvidence=${JSON.stringify(report.violations.filter(v => v.target.selector === "#ad").map(v => [v.code, v.viewport]))}`);
       }
     }
-  }, { runs: 2, seed: 815 });
+  };
+  await forAll({ gen: rng => rng.int(235, 285) }, checkLatency, { runs: 2, seed: 815 });
+  // A slower document must still leave time for the return and replay inside the default budget.
+  await checkLatency(360);
 }, { timeout: 60_000 });
 
 test("waiting on a broken tab leaves time to replay visible dialog findings on a slow document", async () => {
