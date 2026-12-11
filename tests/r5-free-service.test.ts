@@ -364,8 +364,14 @@ test("built English and Japanese workspaces run locally in Chromium", async () =
       ];
       // Phones hide the header icons (no room beside language and theme); the footer keeps both destinations.
       expect(await social.first().isVisible()).toBe(false);
-      for (const href of ["https://github.com/sakimyto/kiku", "https://x.com/sakimyto"])
-        expect(await page.locator(`footer a[href="${href}"]`).count()).toBe(1);
+      const footerSocial = page.locator('footer a[href="https://github.com/sakimyto/kiku"], footer a[href="https://x.com/sakimyto"]');
+      expect(await footerSocial.count()).toBe(2);
+      const [footerGitHub, footerX] = await footerSocial.evaluateAll(links => links.map(link => {
+        const { top, bottom, left } = link.getBoundingClientRect();
+        return { top, bottom, left };
+      }));
+      expect(footerGitHub!.left).toBe(footerX!.left);
+      expect(footerGitHub!.bottom).toBeLessThanOrEqual(footerX!.top);
       for (const width of [768, 1280]) {
         await page.setViewportSize({ width, height: 812 });
         expect(await socialTargets()).toEqual(expectedSocial);

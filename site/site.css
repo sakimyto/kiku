@@ -1034,6 +1034,8 @@ main .k-nav-link { white-space: normal; }
 .search-trigger-hint { display: none; color: var(--kiku-ink-secondary); }
 @container (width < 30em) {
   .header-bar :is(.search-trigger-label, .search-trigger-hint, .kbd) { display: none; }
+}
+@media (width < 30em) {
   /* Keep the phone toolbar compact; both links remain available in the footer. */
   .header-social { display: none; }
 }
