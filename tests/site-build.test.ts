@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:
 import { join, relative } from "node:path";
 import { auditContrast, validateThemes } from "../design-system/contrast-pairs.ts";
 import reference from "../design-system/kiku.contract.ts";
+import { tokens } from "../design-system/tokens.ts";
 import { utilities } from "../design-system/build.ts";
 import { buildAndVerifySite } from "../site/build.ts";
 import { componentIndex } from "../design-system/patterns.ts";
@@ -93,6 +94,24 @@ test("browser install metadata matches the CLI and live npm commands include pla
 });
 
 describe("Kiku Reference and bilingual website", () => {
+  const tonalAudit = (ink: string, surface: string) => auditContrast({
+    ...tokens,
+    inks: { ...tokens.inks, primary: { ...tokens.inks.primary, light: ink } },
+    surfaces: { ...tokens.surfaces, "container-high": { ...tokens.surfaces["container-high"], light: surface } },
+  });
+
+  test("contrast audit rejects identical ink and surface", () => {
+    expect(() => tonalAudit("#ffffff", "#ffffff")).toThrow(/Contrast 1: .*"state":"primary on container-high"/);
+  });
+
+  test("contrast audit rejects 6.998:1 instead of rounding it into a 7:1 pass", () => {
+    expect(() => tonalAudit("#515b5c", "#ffffff")).toThrow(/Contrast 6\.99: .*"minRatio":7/);
+  });
+
+  test("contrast audit rejects non-opaque background tokens", () => {
+    expect(() => tonalAudit("#000000", "#ffffff80")).toThrow("Expected an opaque color: surfaces.container-high.light");
+  });
+
   test("all eleven recipes have a contrast audit in both themes; missing themes are rejected", () => {
     const rows = auditContrast();
     expect(new Set(rows.map((row) => JSON.stringify(row))).size).toBe(rows.length);

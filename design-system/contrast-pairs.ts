@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 import { contrastRatio, parseCssColor } from "../src/color.ts";
-import { themes, tokens } from "./tokens.ts";
+import { themes, tokens, type Theme } from "./tokens.ts";
 
 type ColorGroup = "surfaces" | "inks" | "borders" | "focus";
 type ColorRef = { [G in ColorGroup]: `${G}.${keyof typeof tokens[G] & string}` }[ColorGroup];
+type AuditTokens = Readonly<Record<ColorGroup, Readonly<Record<string, Readonly<Record<Theme, string>>>>>>;
 type Rule = readonly [role: string, state: string, fg: ColorRef, bg: ColorRef, minRatio: 3 | 4.5 | 7];
 const neutral = ["canvas", "card", "sunken", "raised"] as const;
 const expressiveSurfaces = ["container-high", "container-highest"] as const;
@@ -312,17 +313,21 @@ export function validateThemes(groups: Record<string, object> = tokens): void {
           throw new Error(`Missing token theme: ${group}.${name}.${theme}`);
 }
 
-const color = (name: ColorRef, theme: typeof themes[number]) => {
+const color = (source: AuditTokens, name: ColorRef, theme: Theme) => {
   const [group, key] = name.split(".") as [ColorGroup, string];
-  const raw = (tokens[group] as Record<string, Record<typeof themes[number], string>>)[key]?.[theme];
+  const raw = source[group][key]?.[theme];
   if (!raw) throw new Error(`Unknown color token: ${name}.${theme}`);
-  return parseCssColor(raw).rgba;
+  const { rgba } = parseCssColor(raw);
+  if (rgba.a !== 1) throw new Error(`Expected an opaque color: ${name}.${theme}`);
+  return rgba;
 };
 
-export const auditContrast = () => {
-  validateThemes();
-  return contrastPairs.map((p) => {
-    const ratio = Number(contrastRatio(color(p.fgToken, p.theme), color(p.bgToken, p.theme)).toFixed(2));
-    return { ...p, ratio, passed: ratio >= p.minRatio };
+export const auditContrast = (source: AuditTokens = tokens) => {
+  validateThemes(source);
+  return contrastPairs.map((row) => {
+    // contrastRatio floors to hundredths. Each audit threshold lies on that grid.
+    const ratio = contrastRatio(color(source, row.fgToken, row.theme), color(source, row.bgToken, row.theme));
+    if (ratio < row.minRatio) throw new Error(`Contrast ${ratio}: ${JSON.stringify(row)}`);
+    return { ...row, ratio, passed: true as const };
   });
 };
