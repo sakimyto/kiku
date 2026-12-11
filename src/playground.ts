@@ -16,12 +16,12 @@ import type { CompiledContract } from "./types.ts";
 function renderAttrs(attrs: Record<string, unknown>): string {
   return Object.entries(toHtmlAttrs(attrs))
     .filter(([, v]) => v !== undefined && v !== false)
-    .map(([k, v]) => (v === true ? k : `${k}="${String(v).replace(/"/g, "&quot;")}"`))
+    .map(([k, v]) => (v === true ? k : `${k}="${escapeHtml(String(v))}"`))
     .join(" ");
 }
 
 function escapeHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 export interface PlaygroundResult {
@@ -254,7 +254,7 @@ export function generatePlaygroundHtml(
   </main>
 
   <script>
-    const kikuThemes = ${JSON.stringify(themes)};
+    const kikuThemes = ${JSON.stringify(themes).replace(/</g, "\\u003c")};
     for (const btn of document.querySelectorAll("[data-kiku-theme]")) {
       btn.addEventListener("click", () => {
         const next = btn.getAttribute("data-kiku-theme");
