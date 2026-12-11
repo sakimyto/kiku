@@ -13,6 +13,24 @@ export async function verifyStudioLayout(browser: Browser, url: string, theme: "
       await page.goto(url);
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       expect(await page.locator("html").getAttribute("data-theme") === theme, "theme did not apply");
+      const language = page.locator(".site-header .header-tools a[hreflang]");
+      const utility = await language.evaluate((el) => {
+        const themeToggle = document.querySelector("[data-theme-toggle]")!;
+        const header = el.closest("header")!;
+        const { width, height } = el.getBoundingClientRect();
+        return { width, height, languageSurface: getComputedStyle(el).backgroundColor,
+          themeSurface: getComputedStyle(themeToggle).backgroundColor, headerSurface: getComputedStyle(header).backgroundColor };
+      });
+      expect(utility.languageSurface === utility.themeSurface && utility.languageSurface !== utility.headerSurface &&
+        utility.languageSurface !== "rgba(0, 0, 0, 0)",
+        `language switch surface ${utility.languageSurface} must match the separate theme control surface ${utility.themeSurface}`);
+      expect(utility.width >= 44 && utility.height >= 44, "language switch is smaller than the 44px header target");
+      await language.focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      expect(await language.evaluate(el => el === document.activeElement && el.matches(":focus-visible") &&
+        getComputedStyle(el).outlineStyle !== "none" && parseFloat(getComputedStyle(el).outlineWidth) > 0),
+        "keyboard focus on language switch is not visible");
       const tab = (index: number) => page.locator(`#studio-tab-${index}`);
       const inBounds = async () => page.evaluate(() => {
         const root = document.documentElement;
@@ -93,6 +111,12 @@ export async function verifyStudioLayout(browser: Browser, url: string, theme: "
         await page.getByText("375px", { exact: true }).waitFor();
         await page.locator('#analysis[data-live-state="ready"]').waitFor();
         await expectPreview(true);
+      }
+      if (width === 1280) {
+        const target = new URL(url).pathname.startsWith("/ja/") ? "/studio/" : "/ja/studio/";
+        expect(await language.getAttribute("href") === target, "language switch does not preserve the Studio route");
+        await language.press("Enter");
+        await page.waitForURL(new URL(target, url).href);
       }
     }
   } finally {

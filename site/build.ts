@@ -171,7 +171,7 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
       <a class="k-nav-link icon-link" href="${REPO}" aria-label="${ja ? "GitHub リポジトリ" : "GitHub repository"}">${socialIcons.github}</a>
       <a class="k-nav-link icon-link" href="${X_PROFILE}" rel="me" aria-label="${ja ? "X（@sakimyto）" : "X (@sakimyto)"}">${socialIcons.x}</a>
     </div>
-    <a class="k-nav-link" href="${ja ? route.alternates.en : route.alternates.ja}" hreflang="${ja ? "en" : "ja"}" lang="${ja ? "en" : "ja"}">${ja ? "EN" : "日本語"}</a>
+    <a class="${button("secondary", "sm")} btn-link" href="${ja ? route.alternates.en : route.alternates.ja}" hreflang="${ja ? "en" : "ja"}" lang="${ja ? "en" : "ja"}">${ja ? "EN" : "日本語"}</a>
     <button type="button" class="${button("secondary", "sm")} theme-toggle" data-theme-toggle aria-label="${ja ? "ダークモード" : "Dark mode"}" aria-pressed="false">${themeIcons}</button>
   </div>
 </div></header>
