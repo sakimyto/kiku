@@ -73,6 +73,8 @@ npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:5173 --
 
 `--budget <ms>` は 1 ルートあたりの検査予算です。出力は JSON が既定で、端末向けの `--format pretty` とコードスキャン向けの `--format sarif` も使えます。操作可能な要素を実際に動かし、フォーカス、はみ出し、コントラスト、タップ領域などを測ります。
 
+タブリストに `aria-orientation="vertical"` があれば `ArrowDown`、それ以外は `ArrowRight` を押します。選択が変わるか、同じリストの別のタブにフォーカスが移れば応答ありと判定します。タブにフォーカスできない場合やリストを見失った場合は検査を未完了とし、`delta` を返しません。[実ブラウザでの回帰テスト](tests/cross-engine.test.ts) は `bun test tests/cross-engine.test.ts -t "tab arrows"` で実行できます。
+
 ## 動作環境と CI
 
 配布パッケージは Node.js 20 以上で動作します。CI では 8 脚マトリクス（Ubuntu Linux Node 20・22・24、macOS Node 20・24、Windows Node 20・22・24）で配布パッケージを検証し、Bun 1.4.5 で Ubuntu 全テストと macOS（macOS WebKit パリティ含む）・Windows 固有の回帰テストを実行、Ubuntu では Chromium・Firefox・WebKit の 3 エンジンも検証します。

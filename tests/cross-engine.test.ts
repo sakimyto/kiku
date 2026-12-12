@@ -20,6 +20,65 @@ const parityFixture = {
 
 for (const browser of engines) {
   const runsViewportsSequentially = browser === "webkit" && process.platform === "darwin";
+  test.skipIf(browser !== "chromium" && process.env.CI_ALL_ENGINES !== "1" && !existsSync(playwright[browser].executablePath()))(
+    `${browser} tab arrows follow orientation and accept manual focus only within the same list`, async () => {
+      let repaired = false;
+      const engine = new KikuOracleEngine({ browser });
+      const pair = (id: string, orientation?: string) => `
+        <div id="${id}" role="tablist" ${orientation ? `aria-orientation="${orientation}"` : ""}>
+          <button id="${id}-a" class="${id}" role="tab" aria-selected="true">${id} First</button>
+          <button id="${id}-b" class="${id}" role="tab" aria-selected="false" tabindex="-1">${id} Second</button>
+        </div>`;
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(`
+        <!doctype html><style>button { min-width: 80px; height: 48px; margin: 4px; }</style>
+        ${pair("automatic", "vertical")}${pair("manual")}${pair("wrong", "vertical")}
+        ${pair("escape", "horizontal")}
+        <script>
+          for (const list of document.querySelectorAll('[role=tablist]')) {
+            const tabs = [...list.children];
+            function select(next) {
+              for (const tab of tabs) {
+                tab.tabIndex = tab === next ? 0 : -1;
+                tab.setAttribute('aria-selected', String(tab === next));
+              }
+            }
+            list.onclick = e => select(e.target);
+            list.onkeydown = e => {
+              const key = list.id === 'automatic' || (list.id === 'wrong' && ${repaired}) ? 'ArrowDown' : 'ArrowRight';
+              if (e.key !== key) return;
+              e.preventDefault();
+              if (list.id === 'escape' && !${repaired}) return document.getElementById('manual-a').focus();
+              const next = tabs.find(tab => tab !== e.target);
+              if (list.id !== 'manual') select(next);
+              next.focus();
+            };
+          }
+        </script>`, { headers: { "content-type": "text/html" } }) });
+      try {
+        const verify = () => engine.verify({ url: server.url.href, viewports: ["800x600"], timeoutBudgetMs: 10_000 });
+        const broken = await verify();
+        expect(broken.partial).toBe(false);
+        expect(broken.summary.widgetsDiscovered).toBe(8);
+        const errors = broken.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN");
+        expect(errors.map(v => [v.target.textPreview, v.measured.key, v.statePath.at(-1)]).sort()).toEqual([
+          ["escape First", "ArrowRight", "ArrowRight"], ["escape Second", "ArrowRight", "ArrowRight"],
+          ["wrong First", "ArrowDown", "ArrowDown"], ["wrong Second", "ArrowDown", "ArrowDown"],
+        ]);
+        for (const v of errors) {
+          expect(v.fixHint.cause).toContain(String(v.measured.key));
+          expect(v.fixHint.suggestedActions.join(" ")).toContain(v.measured.key === "ArrowDown" ? "ArrowUp" : "ArrowLeft");
+        }
+        repaired = true;
+        const fixed = await verify();
+        expect(fixed.partial).toBe(false);
+        expect(fixed.violations).toEqual([]);
+        expect(fixed.delta).toEqual({ fixed: errors.map(v => v.id), remaining: [], newlyIntroduced: [] });
+      } finally {
+        await engine.close();
+        server.stop(true);
+      }
+    }, 30_000);
+
   test(`Oracle verification and CSS parity use ${browser} when installed`, async () => {
     const engine = new KikuOracleEngine({ browser });
     const server = Bun.serve({

@@ -37,6 +37,31 @@ async function withFixture(run: (fixture: {
 const broken = '<main style="background:#fff;color:#aaa"><p id="faint">Too faint</p></main>';
 const repaired = broken.replace("#aaa", "#111");
 
+test("missing tab focus or a lost tablist cannot certify an arrow-key repair", () =>
+  withFixture(async ({ open, opts, html, url }) => {
+    const engine = open();
+    const verify = () => engine.verify({ ...opts, url });
+    const tabs = (handler: string) => `<style>button { min-width: 80px; height: 48px }</style>
+      <h1>Settings</h1>
+      <div role="tablist" aria-orientation="vertical" ${handler}>
+        <button role="tab" aria-selected="true">First</button>
+        <button role="tab" aria-selected="false">Second</button>
+      </div>`;
+    html("/", tabs(""));
+    const baseline = await verify();
+    expect(baseline.partial).toBe(false);
+    expect(baseline.violations.map(v => v.code)).toEqual(["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"]);
+    for (const handler of ['onfocusin="event.target.blur()"', `onkeydown="if (event.key === 'ArrowDown') this.remove()"`]) {
+      html("/", tabs(handler));
+      const interrupted = await verify();
+      expect(interrupted.partialReasons, handler).toContain("widget-unavailable");
+      expect(interrupted.violations).toEqual([]);
+      expect(interrupted.delta).toBeUndefined();
+    }
+    html("/", tabs(""));
+    expect((await verify()).delta).toEqual({ fixed: [], remaining: baseline.violations.map(v => v.id), newlyIntroduced: [] });
+  }), 20_000);
+
 test("a partial route neither claims a repair nor replaces its complete delta baseline", () =>
   withFixture(async ({ open, opts, html, url, snapshot }) => {
     const engine = open();

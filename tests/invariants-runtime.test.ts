@@ -670,6 +670,7 @@ describe("browser probe", () => {
       for (const w of ws) {
         const insp = P.inspectOpenPanel(w.triggerSelector, w.adapter, w.kind, true);
         P.getMenuHighlightState(w.triggerSelector, w.adapter, w.kind); P.getTabSelectionState(w.triggerSelector); P.isStillOpen(w.triggerSelector, w.adapter, w.kind);
+        if (w.kind === "tabs") P.focusTabForArrow(w.triggerSelector);
         if (insp.panelSelector) { P.isFocusInside(insp.panelSelector); P.getFallbackCloseSelector(insp.panelSelector, w.triggerSelector); }
         P.isFocusOnTrigger(w.triggerSelector);
       }

@@ -73,6 +73,8 @@ npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:5173 --
 
 The oracle probes recognized UI states and measures outcomes such as keyboard focus, clipping, contrast and touch target size. The budget is in milliseconds per route. Use JSON (default) for automation, `--format pretty` for a terminal, or `--format sarif` for code scanning.
 
+For tablists, kiku presses `ArrowDown` when `aria-orientation="vertical"` and `ArrowRight` otherwise. A change in selection or focus moving to another tab in the same list counts as a response. If kiku cannot focus the tab or loses the list, it marks the check incomplete and withholds `delta`. Run the [browser regressions](tests/cross-engine.test.ts) with `bun test tests/cross-engine.test.ts -t "tab arrows"`.
+
 ## Supported environments and CI
 
 The packed CLI runs on Node.js 20 or newer. CI tests the packed tarball across 8 matrix legs (Ubuntu Linux Node 20/22/24, macOS Node 20/24, and Windows Node 20/22/24), runs Bun 1.4.5 native regression suites on Ubuntu, macOS (including macOS WebKit parity), and Windows, and verifies Chromium, Firefox, and WebKit on Ubuntu.
