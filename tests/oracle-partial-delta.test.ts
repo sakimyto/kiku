@@ -116,3 +116,33 @@ test("a finding pushed out of the compact report is still unresolved", () =>
     html("/", page(0));
     expect((await check()).delta?.remaining).toEqual([id]);
   }), 15_000);
+
+test("a repair at just one width leaves the same finding outstanding, including across restarts", () =>
+  withFixture(async ({ open, opts, url, html }) => {
+    const viewports = ["800x600", "375x812"];
+    const verify = (widths = viewports) => open().verify({ ...opts, url, viewports: widths, timeoutBudgetMs: 6000 });
+    html("/", broken);
+    const first = await verify();
+    const issue = first.violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")!;
+    expect(issue.viewport).toBe(viewports.join(","));
+    html("/", broken + "<style>@media(min-width:600px){#faint{color:#111}}</style>");
+    const second = await verify([...viewports].reverse());
+    expect(second.violations[0]?.viewport).toBe("375x812");
+    expect(second.delta).toEqual({ fixed: [], remaining: [issue.id], newlyIntroduced: [] });
+    html("/", repaired);
+    expect((await verify()).delta).toEqual({ fixed: [issue.id], remaining: [], newlyIntroduced: [] });
+  }), 20_000);
+
+test("switching scope cannot prove a repair in the previous screen or fragment", () =>
+  withFixture(async ({ open, opts, url, html }) => {
+    const engine = open();
+    const target = url + "/#/account";
+    for (const change of [{ viewports: ["375x812"] }, { url: url + "/#/help" }, { mode: "component" as const }]) {
+      html("/", broken);
+      const initial = await engine.verify({ ...opts, url: target });
+      expect(initial.violations).not.toHaveLength(0);
+      html("/", repaired);
+      const other = await open().verify({ ...opts, url: target, ...change });
+      expect(other.delta).toBeUndefined();
+    }
+  }), 25_000);

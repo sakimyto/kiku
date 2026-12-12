@@ -76,3 +76,15 @@ test("copying an AI request neither sends data nor includes page content", async
     await browser.close();
   }
 }, 15_000);
+
+test("beta onboarding uses the opt-in npm channel without changing the public report prompt", async () => {
+  const { betaFeedback } = await import("../site/beta-feedback.ts");
+  const command = "npx @sakimyto/kiku@beta --version";
+  for (const lang of ["en", "ja"] as const) {
+    const { html, md, prompt } = betaFeedback(lang);
+    expect(html).toContain(command);
+    expect(md).toContain(command);
+    expect(read(lang === "ja" ? "README.ja.md" : "README.md")).toContain(command);
+    expect(prompt).not.toContain(command);
+  }
+});

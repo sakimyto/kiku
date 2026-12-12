@@ -1007,7 +1007,7 @@ export async function handleMcpRequest(
                 manifestPath: cachedCtx?.manifestPath,
                 acceptBaseline: cachedCtx?.acceptBaseline,
               });
-              const fixed = !recheck.partial && !recheck.violations.some((v) => v.id === violation.id);
+              const fixed = !recheck.partial && recheck.delta?.fixed.includes(violation.id) === true;
               const newlyIntroduced = recheck.delta?.newlyIntroduced ?? [];
               const verified = fixed && recheck.delta !== undefined && newlyIntroduced.length === 0;
               if (!verified) {

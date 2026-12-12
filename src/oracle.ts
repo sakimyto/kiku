@@ -6,7 +6,7 @@ import type { Browser, BrowserContext, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
-import { violationDelta } from "./oracle-delta.ts";
+import { incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
 import { parseViewport } from "./probe-page.ts";
 import {
   decodePngRgba,
@@ -693,6 +693,12 @@ function violationSubKey(code: string, measured: Readonly<Record<string, unknown
     : code;
 }
 
+// Bind each on-disk scope to its exact evidence. An older writer may replace
+// the ID list or discard the interaction checks while preserving other keys.
+function snapshotScope(key: string, scope: string, ids: readonly string[], checks: readonly string[]) {
+  return createHash("sha256").update(JSON.stringify([key, scope, ids, checks])).digest("hex").slice(0, 32);
+}
+
 function stableViolationId(code: string, selector: string, viewport: string, routeKey = ""): string {
   const payload = routeKey ? `${routeKey}|${code}|${selector}|${viewport}` : `${code}|${selector}|${viewport}`;
   return createHash("sha256")
@@ -878,7 +884,7 @@ export class KikuOracleEngine {
   private lastViolationIdsByUrl = new Map<string, string[]>();
   // Keep the interaction requirements attached to the exact ID snapshot,
   // including snapshots temporarily held by MCP for rollback.
-  private modalChecksByIds = new WeakMap<readonly string[], readonly string[]>();
+  private baselineByIds = new WeakMap<readonly string[], { scope: string; checks: readonly string[] }>();
   private lastViolationScreenshotsById = new Map<string, string>();
   private lastDiscoveredLinksByUrl = new Map<string, string[]>();
 
@@ -1362,8 +1368,8 @@ export class KikuOracleEngine {
 
   private copyBaseline(ids: readonly string[]): string[] {
     const copy = [...ids];
-    const checks = this.modalChecksByIds.get(ids);
-    if (checks) this.modalChecksByIds.set(copy, checks);
+    const baseline = this.baselineByIds.get(ids);
+    if (baseline) this.baselineByIds.set(copy, baseline);
     return copy;
   }
 
@@ -1435,7 +1441,9 @@ export class KikuOracleEngine {
     let previousIds: string[] | undefined =
       this.lastViolationIdsByUrl.get(deltaKey) ??
       (options.targetSelector === undefined ? this.lastViolationIdsByUrl.get(options.url) : undefined);
-    let previousChecks = previousIds && this.modalChecksByIds.get(previousIds);
+    const baseline = previousIds && this.baselineByIds.get(previousIds);
+    let previousChecks = baseline?.checks;
+    let previousScope: string | undefined;
     if (!previousIds && options.manifestPath) {
       const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
       if (existsSync(snapPath)) {
@@ -1445,9 +1453,12 @@ export class KikuOracleEngine {
             violationIds?: string[];
             routes?: Record<string, string[]>;
             modalChecks?: Record<string, string[]>;
+            deltaScopes?: Record<string, string>;
           };
+          previousScope = snap.deltaScopes?.[deltaKey];
           const checks = snap.modalChecks?.[deltaKey];
-          if (Array.isArray(checks)) previousChecks = checks;
+          if (Array.isArray(checks) && checks.every(key => typeof key === "string")) previousChecks = checks;
+          else if (checks !== undefined) previousScope = undefined;
           if (snap.routes && typeof snap.routes === "object") {
             if (Object.hasOwn(snap.routes, deltaKey) && Array.isArray(snap.routes[deltaKey])) {
               previousIds = snap.routes[deltaKey];
@@ -1475,6 +1486,15 @@ export class KikuOracleEngine {
 
     const browser = await this.ensureBrowser(options.browser);
     const activeBrowser = browser.browserType().name();
+    // A finding belongs to the requested set of screens. The subset still
+    // failing is evidence, and can shrink or grow without changing identity.
+    const screens = [...new Set(viewports.map(vp => vp.label))].sort().join(",");
+    const deltaScope = createHash("sha256").update(JSON.stringify([
+      activeBrowser, screens, new URL(options.url).hash, mode, blockMutations,
+      !!options.allowRedirects, options.storageStatePath, options.contract?.contractHash, aesthetics,
+    ])).digest("hex").slice(0, 32);
+    const comparable = baseline ? baseline.scope === deltaScope : previousIds && previousScope ===
+      snapshotScope(deltaKey, deltaScope, previousIds, previousChecks ?? []);
     // macOS WebKit requires Alt+Tab to move keyboard focus across buttons and links.
     const tabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
     const shiftTabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Shift+Alt+Tab" : "Shift+Tab";
@@ -1485,7 +1505,7 @@ export class KikuOracleEngine {
     const context = await browser.newContext(contextOptions);
 
     const rawViolations: OracleViolation[] = [];
-    const observedModalChecks = new Map<string, boolean>();
+    const observedPanelChecks = new Map<string, boolean>();
     let totalWidgets = 0;
     let totalStatesExplored = 0;
     let maxFocusReturnMs = -1;
@@ -1509,7 +1529,7 @@ export class KikuOracleEngine {
       viewport: string,
       statePath: readonly string[]
     ) => {
-      const id = stableViolationId(violationSubKey(f.code, f.measured), f.target.selector, viewport, routeKey);
+      const id = stableViolationId(violationSubKey(f.code, f.measured), f.target.selector, screens, routeKey);
       const rawHint = f.code !== "ANTI_HACK_REGRESSION" ? f.target.sourceHint : null;
       const normalizedTarget =
         rawHint
@@ -1536,7 +1556,7 @@ export class KikuOracleEngine {
     const addFinding = recordFinding.bind(null, rawViolations);
     const newSample = () => ({
       maxFocusReturnMs: -1, findings: [] as OracleViolation[], partialReasons: new Set<string>(),
-      modalChecks: new Map<string, boolean>(),
+      panelChecks: new Map<string, boolean>(),
       totalWidgets: 0, totalStatesExplored: 0, totalSuppressed: 0, totalSkippedComplexBg: 0,
       observedIgnoreCount: 0, observedAllowOverflowCount: 0,
     });
@@ -2562,7 +2582,7 @@ export class KikuOracleEngine {
       type Observation = {
         id: string;
         record: (...args: WidgetFinding) => void;
-        modalChecks: Map<string, boolean>;
+        panelChecks: Map<string, boolean>;
         beforeAction: (action: PanelAction) => Promise<boolean>;
       };
       type ParentOverlayContext = {
@@ -2767,7 +2787,8 @@ export class KikuOracleEngine {
               }
             }
             // macOS WebKit blurs native buttons/links on mousedown, hiding Escape focus restoration; activate via keyboard instead.
-            const focusedTrigger = await page.evaluate(sel => {
+            const target = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
+            const focusedTrigger = await page.evaluate(({ sel, adapter, kind }) => {
               const el = window.__kikuProbe.queryComposed(sel);
               if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return false;
               const isNativeClickable =
@@ -2788,37 +2809,42 @@ export class KikuOracleEngine {
               const onClick = () => { win.__kikuEnterClickSeen = true; };
               win.__kikuEnterClickHandler = onClick;
               el.addEventListener("click", onClick, { capture: true, once: true });
-              return true;
-            }, w.triggerSelector);
+              return { wasOpen: window.__kikuProbe.isStillOpen(sel, adapter, kind) };
+            }, target);
             if (focusedTrigger) {
               try {
                 await page.keyboard.press("Enter");
                 if (await onWidgetDocument()) {
-                  const waitClick = async (maxMs: number) => {
+                  // Some native menu buttons handle Enter on keydown and cancel
+                  // the synthesized click. Never refocus or activate an opened menu twice.
+                  const activation = { ...target, wasOpen: focusedTrigger.wasOpen };
+                  const waitActivation = async (maxMs: number) => {
                     const end = performance.now() + maxMs;
-                    while (performance.now() < end) {
-                      const seen = await page
-                        .evaluate(() => Boolean((window as unknown as { __kikuEnterClickSeen?: boolean }).__kikuEnterClickSeen))
-                        .catch(() => true);
-                      if (seen) return true;
+                    do {
+                      const delivered = await page.evaluate(({ sel, adapter, kind, wasOpen }) =>
+                        Boolean((window as unknown as { __kikuEnterClickSeen?: boolean }).__kikuEnterClickSeen) ||
+                          (!wasOpen && window.__kikuProbe.isStillOpen(sel, adapter, kind)), activation
+                      ).catch(() => true);
+                      if (delivered) return true;
+                      if (performance.now() >= end) return false;
                       await page.waitForTimeout(Math.min(10, Math.max(1, end - performance.now())));
-                      if (!(await onWidgetDocument())) return true;
-                    }
-                    return false;
+                    } while (await onWidgetDocument());
+                    return true;
                   };
-                  const seenFirst = await page
-                    .evaluate(() => Boolean((window as unknown as { __kikuEnterClickSeen?: boolean }).__kikuEnterClickSeen))
-                    .catch(() => true);
-                  if (!seenFirst && remaining() > 20) {
-                    const arrived = await waitClick(Math.min(120, remaining()));
-                    if (!arrived && process.platform === "darwin" && (await onWidgetDocument())) {
-                      await page.bringToFront().catch(() => {});
-                      await page.evaluate((sel) => {
-                        const el = window.__kikuProbe.queryComposed(sel);
-                        if (el instanceof HTMLElement) el.focus();
-                      }, w.triggerSelector).catch(() => {});
+                  if (remaining() > 20 && !(await waitActivation(Math.min(120, remaining()))) &&
+                      process.platform === "darwin" && (await onWidgetDocument())) {
+                    await page.bringToFront().catch(() => {});
+                    const retry = await page.evaluate(({ sel, adapter, kind, wasOpen }) => {
+                      const win = window as unknown as { __kikuEnterClickSeen?: boolean; __kikuEnterClickTarget?: HTMLElement };
+                      const el = window.__kikuProbe.queryComposed(sel);
+                      if (!(el instanceof HTMLElement) || el !== win.__kikuEnterClickTarget || win.__kikuEnterClickSeen ||
+                          (!wasOpen && window.__kikuProbe.isStillOpen(sel, adapter, kind))) return false;
+                      el.focus();
+                      return window.__kikuProbe.isDeepActive(sel);
+                    }, activation).catch(() => false);
+                    if (retry) {
                       await page.keyboard.press("Enter");
-                      await waitClick(Math.min(80, Math.max(1, remaining())));
+                      await waitActivation(Math.min(80, Math.max(1, remaining())));
                     }
                   }
                 }
@@ -3285,12 +3311,17 @@ export class KikuOracleEngine {
           // Keep resolving by the original trigger kind after unmount. The dialog
           // fallback could otherwise mistake another open dialog for this one.
           const panelRole = inspection.controlledModal ? "dialog" : w.kind;
-          const noteModalCheck = (action: "entry" | "backward" | "forward" | "escape" | "return", failed: boolean) => {
-            if (!inspection.controlledModal) return;
-            const key = createHash("sha256").update(JSON.stringify([
-              activeBrowser, vp.label, inspection.modalTrigger, inspection.panelSelector, action,
+          const notePanelCheck = (
+            action: "entry" | "backward" | "forward" | "arrows" | "escape" | "return" | "parent",
+            failed: boolean,
+          ) => {
+            // Keep the existing dialog keys compatible with saved snapshots.
+            const key = (panelRole === "dialog" ? "" : "overlay:") + createHash("sha256").update(JSON.stringify([
+              activeBrowser, vp.label, inspection.panelTrigger, inspection.panelSelector, action,
+              ...(panelRole === "dialog" ? [] : [panelRole]),
+              ...(action === "parent" ? [parentOverlay?.panelSelector] : []),
             ])).digest("hex").slice(0, 32);
-            observation.modalChecks.set(key, failed || observation.modalChecks.get(key) === true);
+            observation.panelChecks.set(key, failed || observation.panelChecks.get(key) === true);
           };
           // Menu / combobox ArrowDown keyboard probe
           if ((w.kind === "menu" || w.kind === "combobox") && isPrimary) {
@@ -3353,6 +3384,7 @@ export class KikuOracleEngine {
                   { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
                 )) as { panelFound: boolean; itemCount: number; sig: string };
               }
+              notePanelCheck("arrows", beforeHighlight.sig === afterHighlight.sig);
               if (beforeHighlight.sig === afterHighlight.sig) {
                 const arrowFinding: RawFinding = {
                   code: "KEYBOARD_NAV_BROKEN",
@@ -3395,7 +3427,7 @@ export class KikuOracleEngine {
                 inspection.panelSelector
               );
             }
-            noteModalCheck("entry", !inspection.focusInsidePanel);
+            notePanelCheck("entry", !inspection.focusInsidePanel);
             if (!inspection.focusInsidePanel) {
               record(
                 {
@@ -3438,7 +3470,7 @@ export class KikuOracleEngine {
                     break;
                   }
                 }
-                noteModalCheck("backward", escaped);
+                notePanelCheck("backward", escaped);
               }
               if (!escaped) {
                 for (let t = 0; t < tabs; t++) {
@@ -3454,7 +3486,7 @@ export class KikuOracleEngine {
                     break;
                   }
                 }
-                noteModalCheck("forward", escaped);
+                notePanelCheck("forward", escaped);
               }
               if (escaped) {
                 record(
@@ -3564,7 +3596,7 @@ export class KikuOracleEngine {
               }
             }
 
-            noteModalCheck("escape", stillOpen);
+            notePanelCheck("escape", stillOpen);
             if (stillOpen) {
               const escFinding: RawFinding = {
                 code: "ESCAPE_NOT_CLOSED",
@@ -3597,6 +3629,7 @@ export class KikuOracleEngine {
                     kind: parentOverlay.kind,
                   }
                 );
+                notePanelCheck("parent", !parentStillOpen);
                 if (!parentStillOpen) {
                   const childReadableSel = await page.evaluate(
                     (sel) => window.__kikuProbe.getReadableSelector(sel),
@@ -3633,7 +3666,7 @@ export class KikuOracleEngine {
               });
               if (!(await onWidgetDocument())) return;
               if (focus.status === "timeout") partialReasons.add("focus-return-timeout");
-              else noteModalCheck("return", focus.status === "not-restored");
+              else notePanelCheck("return", focus.status === "not-restored");
               if (focus.status === "restored" && (!options.targetSelector || depth === 1)) {
                 sample.maxFocusReturnMs = Math.max(sample.maxFocusReturnMs, focus.elapsedMs);
               }
@@ -3734,12 +3767,12 @@ export class KikuOracleEngine {
             retry.set(widget, action);
           };
           const pending: WidgetFinding[] = [];
-          const modalChecks = new Map<string, boolean>();
+          const panelChecks = new Map<string, boolean>();
           const publish = () => {
-            for (const [key, failed] of modalChecks) {
-              sample.modalChecks.set(key, failed || sample.modalChecks.get(key) === true);
+            for (const [key, failed] of panelChecks) {
+              sample.panelChecks.set(key, failed || sample.panelChecks.get(key) === true);
             }
-            modalChecks.clear();
+            panelChecks.clear();
             for (const [finding, viewport, path, check] of pending) {
               if (check) lateTabs.set(check, [finding, viewport, path]);
               else addFinding(finding, viewport, path);
@@ -3761,7 +3794,7 @@ export class KikuOracleEngine {
             }
             if (!match.complete) partialReasons.add("widget-unavailable");
             await probeWidget(match.target, [], 1, {
-              id: widget.id, modalChecks,
+              id: widget.id, panelChecks,
               record: (...args) => { pending.push(args); },
               beforeAction: async (next) => {
                 action = next;
@@ -4612,7 +4645,7 @@ export class KikuOracleEngine {
         }
       } finally {
         rawViolations.push(...sample.findings);
-        for (const [key, failed] of sample.modalChecks) observedModalChecks.set(key, failed);
+        for (const [key, failed] of sample.panelChecks) observedPanelChecks.set(key, failed);
         for (const reason of sample.partialReasons) partialReasons.add(reason);
         totalStatesExplored += sample.totalStatesExplored;
         maxFocusReturnMs = Math.max(maxFocusReturnMs, sample.maxFocusReturnMs);
@@ -4796,15 +4829,11 @@ export class KikuOracleEngine {
           .join(",");
         deduped.set(dedupKey, {
           ...existing,
-          id: stableViolationId(subKey, existing.target.selector, mergedViewport, routeKey),
           viewport: mergedViewport,
           occurrences: existing.occurrences + 1,
         });
       } else {
-        deduped.set(dedupKey, {
-          ...v,
-          id: stableViolationId(subKey, v.target.selector, v.viewport, routeKey),
-        });
+        deduped.set(dedupKey, v);
       }
     }
 
@@ -4852,8 +4881,9 @@ export class KikuOracleEngine {
 
     // An absent violation ID is meaningful only after the failing action ran
     // again. A different viewport or a preceding focus leak can skip it.
-    if (previousChecks?.some(key => !observedModalChecks.has(key))) partialReasons.add("modal-recheck-incomplete");
-    const failedModalChecks = [...observedModalChecks].filter(([, failed]) => failed).map(([key]) => key).sort();
+    const incomplete = incompleteRecheck(previousChecks, observedPanelChecks);
+    if (incomplete) partialReasons.add(incomplete);
+    const failedPanelChecks = [...observedPanelChecks].filter(([, failed]) => failed).map(([key]) => key).sort();
     if (pageErrors.size) partialReasons.add("page-error");
     let partial = partialReasons.size > 0;
     const formatPageErrors = (limit: number, maxItems: number) =>
@@ -4864,7 +4894,8 @@ export class KikuOracleEngine {
       rootCauseList: RootCauseGroup[]
     ): KikuOracleReport => {
       const currentIds = sortedViolations.map(v => v.id);
-      const delta = !partial && previousIds ? violationDelta(previousIds, currentIds) : undefined;
+      // Older snapshots have no scope. Start a fresh comparison on the next complete run.
+      const delta = !partial && previousIds && comparable ? violationDelta(previousIds, currentIds) : undefined;
       // Report compaction may omit an unresolved ID. It is not a repair.
       if (delta?.fixed.some(id => allDeduped.some(v => v.id === id))) {
         partialReasons.add("delta-truncated");
@@ -4975,8 +5006,12 @@ export class KikuOracleEngine {
       this.lastViolationContextById.set(v.id, cachedCtx);
     }
     if (!partial) {
+      reportChecks.set(report, {
+        scope: deltaScope, failed: failedPanelChecks, observed: observedPanelChecks,
+        omitted: new Set(allDeduped.filter(v => !currentIds.includes(v.id)).map(v => v.id)),
+      });
       this.lastViolationIdsByUrl.set(deltaKey, currentIds);
-      if (failedModalChecks.length) this.modalChecksByIds.set(currentIds, failedModalChecks);
+      this.baselineByIds.set(currentIds, { scope: deltaScope, checks: failedPanelChecks });
     }
     this.lastDiscoveredLinksByUrl.set(options.url, discoveredLinks);
     if (finalUrl) {
@@ -4989,6 +5024,7 @@ export class KikuOracleEngine {
         mkdirSync(dirname(snapPath), { recursive: true });
         const routesMap: Record<string, string[]> = Object.create(null);
         const modalChecks: Record<string, string[]> = Object.create(null);
+        const deltaScopes: Record<string, string> = Object.create(null);
         let prevUrl: string | undefined;
         let prevViolationIds: string[] | undefined;
         let prevWidgetsDiscovered: number | undefined;
@@ -5004,7 +5040,9 @@ export class KikuOracleEngine {
               errorCount?: number;
               routes?: Record<string, string[]>;
               modalChecks?: Record<string, string[]>;
+              deltaScopes?: Record<string, string>;
             };
+            if (prevSnap.deltaScopes && typeof prevSnap.deltaScopes === "object") Object.assign(deltaScopes, prevSnap.deltaScopes);
             if (prevSnap.modalChecks && typeof prevSnap.modalChecks === "object") Object.assign(modalChecks, prevSnap.modalChecks);
             prevUrl = prevSnap.url;
             prevViolationIds = Array.isArray(prevSnap.violationIds) ? prevSnap.violationIds : undefined;
@@ -5051,7 +5089,9 @@ export class KikuOracleEngine {
             : {
                 routes: routesMap,
               };
-        if (failedModalChecks.length) modalChecks[deltaKey] = failedModalChecks;
+        deltaScopes[deltaKey] = snapshotScope(deltaKey, deltaScope, currentIds, failedPanelChecks);
+        snapshotPayload.deltaScopes = deltaScopes;
+        if (failedPanelChecks.length) modalChecks[deltaKey] = failedPanelChecks;
         else delete modalChecks[deltaKey];
         if (Object.keys(modalChecks).length) snapshotPayload.modalChecks = modalChecks;
         writeFileSync(snapPath, JSON.stringify(snapshotPayload, null, 2));
@@ -5326,7 +5366,7 @@ declare global {
         skippedComplexBackgroundCount: number;
         panelSelector: string | null;
         controlledModal?: boolean;
-        modalTrigger?: string;
+        panelTrigger?: string;
         focusInsidePanel: boolean;
         focusableCount: number;
       };

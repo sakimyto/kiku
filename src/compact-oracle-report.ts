@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { violationDelta } from "./oracle-delta.ts";
+import { incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
 import type { CompiledContract, KikuOracleReport, MultiRouteVerifyReport } from "./types.ts";
 
 export function compact(scope: string | undefined, r: KikuOracleReport) {
@@ -60,7 +60,7 @@ function unchangedDelta(delta: KikuOracleReport["delta"]) {
 
 export type RouteBaseline = {
   scope: string;
-  routes: { digest: string; ids: string[] }[];
+  routes: { digest: string; ids: string[]; failed?: readonly string[] }[];
   initialClean?: readonly string[];
 };
 
@@ -75,14 +75,24 @@ export function routeChanges(report: MultiRouteVerifyReport, contract: CompiledC
     routes.every(entry => !entry.error && comparable(entry.report));
   const baseline: RouteBaseline | undefined = complete ? {
     scope: digest([contract, contract.theme && [...contract.theme.tokens], contract.theme?.variants && [...contract.theme.variants],
-      report.baseUrl, routes.map(entry => [entry.route, entry.url])]),
+      report.baseUrl, routes.map(entry => [entry.route, entry.url, reportChecks.get(entry.report)?.scope])]),
     routes: routes.map(entry => ({
       digest: digest(evidence(entry.report)),
       ids: entry.report.violations.map(v => v.id),
+      failed: reportChecks.get(entry.report)?.failed,
     })),
   } : undefined;
 
   if (baseline && previous?.scope === baseline.scope && new Set(routes.map(entry => entry.route)).size === routes.length) {
+    // The engine's most recent baseline can differ from this handle's.
+    for (const [i, entry] of routes.entries()) {
+      const checks = reportChecks.get(entry.report);
+      if (!checks) continue;
+      const before = previous.routes[i]!;
+      const reason = incompleteRecheck(before.failed, checks.observed) ??
+        (before.ids.some(id => checks.omitted.has(id)) ? "delta-truncated" : undefined);
+      if (reason) return { baseline: undefined, body: { ...summary, passed: false, partial: true, incomplete: [reason] } };
+    }
     baseline.initialClean = previous.initialClean;
     const changed = baseline.routes.flatMap((next, i) => next.digest === previous.routes[i]!.digest ? [] : [i]);
     if (!changed.length) return "same";

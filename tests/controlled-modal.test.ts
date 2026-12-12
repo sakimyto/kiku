@@ -1,7 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, test } from "bun:test";
+import { routeChanges } from "../src/compact-oracle-report.ts";
+import { parseContractBoundary } from "../src/contract.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 
 const engine = new KikuOracleEngine();
@@ -200,3 +202,80 @@ test("a speculative expandable button cannot submit a form or borrow a nearby mo
     '<script>for (const el of document.querySelectorAll("button")) el.onclick = () => {throw Error("unexpected activation")}</script><header>');
   expect(await run(page, false)).toEqual([]);
 });
+
+test("a declared dialog that no longer opens cannot confirm an Escape repair", async () => {
+  const declared = (fault: Fault) => drawer(fault).replace('id="open"', 'id="open" aria-haspopup="dialog"');
+  let html = declared("escape");
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+    new Response(html, { headers: { "content-type": "text/html" } }) });
+  const verify = () => engine.verify({ url: server.url.origin, viewports: ["375x812"], timeoutBudgetMs: 6000 });
+  try {
+    const first = await verify();
+    const id = first.violations.find(v => v.code === "ESCAPE_NOT_CLOSED")!.id;
+    html = "<main>Settings</main>";
+    const missing = await verify();
+    expect(missing.delta).toBeUndefined();
+    expect(missing.partialReasons).toContain("modal-recheck-incomplete");
+    html = declared("none");
+    expect((await verify()).delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
+  } finally {
+    server.stop(true);
+  }
+}, 25_000);
+
+test("a saved route comparison still requires its own failed action after an intervening repair", async () => {
+  const contract = await parseContractBoundary({ contractInput: { extends: "minimal" } });
+  let html = drawer("escape");
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+    new Response(html, { headers: { "content-type": "text/html" } }) });
+  const check = () => engine.verifyRoutes(server.url.origin, ["/"], { viewports: ["375x812"], contract, timeoutBudgetMs: 6000 });
+  try {
+    const broken = routeChanges(await check(), contract);
+    if (broken === "same" || !broken.baseline) throw new Error("Missing comparison handle");
+    expect(broken.baseline.routes[0]?.ids).toHaveLength(1);
+    html = drawer("none");
+    expect((await check()).delta?.fixed).toHaveLength(1);
+    html = "<main>No controls</main>";
+    const missing = routeChanges(await check(), contract, broken.baseline);
+    if (missing === "same") throw new Error("A missing action was mistaken for an unchanged screen");
+    expect(missing.baseline).toBeUndefined();
+    expect(missing.body).toMatchObject({ partial: true, passed: false, incomplete: ["modal-recheck-incomplete"] });
+    html = drawer("none");
+    const repaired = routeChanges(await check(), contract, broken.baseline);
+    if (repaired === "same") throw new Error("Expected the verified change");
+    expect(repaired.body).toMatchObject({ changedRoutes: [{ delta: { fixed: broken.baseline.routes[0]!.ids } }] });
+  } finally {
+    server.stop(true);
+  }
+}, 30_000);
+
+test("saved IDs without their original comparison evidence cannot establish a repair", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kiku-proof-"));
+  const snapshot = join(dir, "last-oracle.json");
+  let html = drawer("escape");
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+    new Response(html, { headers: { "content-type": "text/html" } }) });
+  const opts = { url: server.url.origin, manifestPath: join(dir, "manifest.json"), viewports: ["375x812"], timeoutBudgetMs: 5000 };
+  try {
+    const initial = await engine.verify(opts);
+    expect(initial.violations.some(v => v.code === "ESCAPE_NOT_CLOSED")).toBe(true);
+    const saved = JSON.parse(readFileSync(snapshot, "utf8"));
+    html = "<main>No dialog here</main>";
+    for (const patch of [
+      { modalChecks: undefined }, { modalChecks: { [opts.url + "/"]: [123] } },
+      { modalChecks: undefined, deltaScopes: undefined },
+    ]) {
+      writeFileSync(snapshot, JSON.stringify({ ...saved, ...patch }));
+      const fresh = new KikuOracleEngine();
+      try {
+        const next = await fresh.verify(opts);
+        expect(next.delta).toBeUndefined();
+      } finally {
+        await fresh.close();
+      }
+    }
+  } finally {
+    server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 25_000);

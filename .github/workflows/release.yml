@@ -56,8 +56,8 @@ jobs:
         run: bun run site:build
 
       # Keep the committed version for the site contract and suite.
-      - name: Rebuild the isolated OIDC smoke package
-        if: steps.version.outputs.npm_tag == 'oidc-smoke'
+      - name: Rebuild the isolated prerelease package
+        if: steps.version.outputs.npm_tag == 'oidc-smoke' || steps.version.outputs.npm_tag == 'beta'
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: npm pkg set "version=$RELEASE_VERSION" && bun run build
@@ -202,7 +202,15 @@ jobs:
           NPM_TAG: ${{ needs.verify.outputs.npm_tag }}
         run: |
           set -euo pipefail
-          case "$NPM_TAG" in latest|oidc-smoke) ;; *) exit 1 ;; esac
+          number='(0|[1-9][0-9]*)'
+          version="${number}[.]${number}[.]${number}"
+          case "$NPM_TAG" in
+            latest) pattern="^${version}$" ;;
+            oidc-smoke) pattern="^${version}-oidc[.]${number}$" ;;
+            beta) pattern="^${version}-beta[.]${number}$" ;;
+            *) exit 1 ;;
+          esac
+          [[ "$RELEASE_VERSION" =~ $pattern ]] || exit 1
           npm publish ".release/sakimyto-kiku-${RELEASE_VERSION}.tgz" --provenance --access public --tag "$NPM_TAG" --registry https://registry.npmjs.org/
 
   github-release:

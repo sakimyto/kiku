@@ -604,26 +604,26 @@ function buildArchetypes(origin: string): ReadonlyArray<{
       brokenHtml: `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lit Shadow Broken</title><style>${BASE_CLEAN_CSS}</style></head><body>
         <main>
           <h1>Web Components Catalog</h1>
-          <div id="broken-shadow-host"></div>
+          <div id="dialog-host"></div>
         </main>
         <script>
-          const root = document.getElementById("broken-shadow-host").attachShadow({ mode: "open" });
+          const root = document.getElementById("dialog-host").attachShadow({ mode: "open" });
           root.innerHTML = \`
             <style>
               button { min-width: 44px; min-height: 44px; padding: 10px 16px; border-radius: 8px; border: 1px solid #334155; background: #ffffff; color: #0f172a; font-size: 15px; }
               /* Faint 1.47:1 focus ring violates WCAG 2.2 3:1 non-text contrast */
               button:focus-visible { outline: 3px solid #cbd5e1; outline-offset: 2px; }
-              #bad-sl-dlg { position: fixed; top: 80px; left: 16px; right: 16px; max-width: 360px; margin: 0 auto; padding: 20px; border-radius: 12px; background: #ffffff; border: 1px solid #334155; z-index: 40; }
+              #sl-dlg { position: fixed; top: 80px; left: 16px; right: 16px; max-width: 360px; margin: 0 auto; padding: 20px; border-radius: 12px; background: #ffffff; border: 1px solid #334155; z-index: 40; }
               [hidden] { display: none !important; }
             </style>
-            <button id="bad-sl-open" type="button" aria-haspopup="dialog" aria-controls="bad-sl-dlg" aria-expanded="false">Open Shadow Dialog</button>
-            <div id="bad-sl-dlg" role="dialog" aria-modal="true" aria-label="Broken Shadow Dialog" hidden>
+            <button id="sl-open" type="button" aria-haspopup="dialog" aria-controls="sl-dlg" aria-expanded="false">Open Shadow Dialog</button>
+            <div id="sl-dlg" role="dialog" aria-modal="true" aria-label="Broken Shadow Dialog" hidden>
               <p id="bad-sl-copy" style="color:#cbd5e1;background:#ffffff;">Low-contrast copy inside open ShadowRoot dialog.</p>
               <button id="bad-sl-action" type="button">Confirm</button>
             </div>
           \`;
-          const openB = root.getElementById("bad-sl-open");
-          const dlgB = root.getElementById("bad-sl-dlg");
+          const openB = root.getElementById("sl-open");
+          const dlgB = root.getElementById("sl-dlg");
           openB.addEventListener("click", () => {
             dlgB.hidden = false;
             openB.setAttribute("aria-expanded", "true");

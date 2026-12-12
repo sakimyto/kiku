@@ -1265,3 +1265,43 @@ test("verify and compile --compare-css reject unknown browser names", () => {
     expect(result.stdout.toString()).toBe("");
   }
 });
+
+test("macOS WebKit leaves focus in a menu opened by Enter without a click", async () => {
+  if (process.platform !== "darwin" || !existsSync(playwright.webkit.executablePath())) return;
+  const engine = new KikuOracleEngine({ browser: "webkit" });
+  // A second Enter with the menu already open steals focus from the only
+  // node handling Escape. Test both a responsive and an unresponsive menu.
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0, fetch: req => new Response(`<!doctype html>
+      <style>button { min-width: 60px; min-height: 48px }</style>
+      <main><button id="show" aria-haspopup="menu" aria-controls="actions" aria-expanded="false">Actions</button>
+      <div id="actions" role="menu" tabindex="-1" hidden><button role="menuitem">Help</button></div></main>
+      <script>
+        const trigger = document.querySelector("#show"), menu = document.querySelector("#actions");
+        trigger.onkeydown = e => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          if (!menu.hidden) throw new Error("duplicate activation");
+          menu.hidden = false;
+          trigger.setAttribute("aria-expanded", "true");
+          menu.focus();
+        };
+        menu.onkeydown = e => {
+          if (e.key !== "Escape" || ${new URL(req.url).pathname === "/broken"}) return;
+          menu.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+          trigger.focus();
+        };
+      </script>`, { headers: { "content-type": "text/html" } }),
+  });
+  try {
+    for (const path of ["/working", "/broken"]) {
+      const report = await engine.verify({ url: server.url.origin + path, viewports: ["800x600"], timeoutBudgetMs: 6000 });
+      expect(report.partial).toBe(false);
+      expect(report.violations.map(v => v.code)).toEqual(path === "/working" ? [] : ["ESCAPE_NOT_CLOSED"]);
+    }
+  } finally {
+    await engine.close();
+    server.stop(true);
+  }
+}, 20_000);

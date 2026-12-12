@@ -6,6 +6,8 @@ export function betaFeedback(lang: Locale) {
   const t = (en: string, ja: string) => lang === "ja" ? ja : en;
   const href = REPO + "/issues/new?template=beta.yml";
   const title = t("Share a beta test result", "ベータ検証の結果を共有する");
+  const version = "npx @sakimyto/kiku@beta --version";
+  const check = t("Check the npm beta version", "npm ベータ版のバージョンを確認");
   const note = t(
     "Did kiku miss a bug or confirm a repair? Share the outcome, control, action and timing. GitHub publishes your username and choices. Skip this if either could identify a private project. Copying the AI request sends nothing.",
     "見逃しや修正確認の事例を、判定・部品・操作・表示のタイミングの4項目で共有できます。GitHubでは投稿者名と回答が公開されます。非公開案件が推測できる場合は投稿しないでください。依頼文をコピーしても送信されません。",
@@ -17,11 +19,12 @@ export function betaFeedback(lang: Locale) {
   );
   const html = `<aside id="beta" class="feature-card stack stack-tight" aria-labelledby="beta-title">
     <h3 id="beta-title">${esc(title)}</h3>
+    <p class="prose">${esc(check)}<br><code>${esc(version)}</code></p>
     <p class="prose">${esc(note)}</p>
     <div class="hero-actions">
       ${copyButton("beta-request", t("Copy request for my AI", "AI への依頼文をコピー"), prompt)}
       <a class="${button("secondary")} btn-link" href="${href}" rel="noreferrer">${t("Open GitHub form", "GitHub の報告フォームを開く")}</a>
     </div>
   </aside>`;
-  return { html, prompt, md: `${note}\n\n[${title}](${href})` };
+  return { html, prompt, md: `${check}\n\n\`${version}\`\n\n${note}\n\n[${title}](${href})` };
 }

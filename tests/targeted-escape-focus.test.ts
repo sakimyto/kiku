@@ -133,3 +133,48 @@ test("cancelled descendants and unrelated timers cannot hide a real focus failur
   expect(r.partial).toBe(false);
   expect(r.violations.filter(v => v.code === "FOCUS_NOT_RESTORED")).toHaveLength(1);
 });
+
+test("removing a menu item cannot prove that arrow navigation was repaired", async () => {
+  let html = menu.replace('event.key === "ArrowDown" || event.key === "ArrowUp"', 'false');
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+    new Response(html, { headers: { "content-type": "text/html" } }) });
+  const check = () => engine.verify({ url: server.url.origin, targetSelector: "#account", viewports: ["800x600"] });
+  try {
+    const broken = await check();
+    const id = broken.violations.find(v => v.code === "KEYBOARD_NAV_BROKEN")!.id;
+    html = menu.replace('<button role="menuitem">Settings</button>', "");
+    const skipped = await check();
+    expect(skipped.delta).toBeUndefined();
+    expect(skipped.partialReasons).toContain("overlay-recheck-incomplete");
+    html = menu;
+    expect((await check()).delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
+  } finally {
+    server.stop(true);
+  }
+}, 15_000);
+
+test("a staged exit can finish within the Escape deadline without a CSS animation", async () => {
+  // A framework may return focus now, stage exit styles, then remove the list
+  // a few paints later even when no transition is defined for those styles.
+  const leaving = (finish: string) => menu.replace("menu.hidden = true;", `
+    menu.setAttribute("data-leave", "");
+    menu.setAttribute("data-transition", "");
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      menu.setAttribute("data-closed", "");
+      requestAnimationFrame(() => { ${finish} });
+    }));`);
+  for (const [finish, expected] of [
+    ["menu.hidden = true;", []],
+    ["", ["ESCAPE_NOT_CLOSED"]],
+    ["setTimeout(() => { menu.hidden = true; }, 220);", ["ESCAPE_NOT_CLOSED"]],
+  ] as const) {
+    // Escape during the opening phase can leave data-enter in place until unmount.
+    const html = leaving(finish);
+    const report = await verify(html, "#account", 5000);
+    const interrupted = await verify(html.replace("data-leave", "data-enter"), "#account", 5000);
+    expect(interrupted.partial).toBe(false);
+    expect(interrupted.violations.map(v => v.code)).toEqual([...expected]);
+    expect(report.partial).toBe(false);
+    expect(report.violations.map(v => v.code)).toEqual([...expected]);
+  }
+}, 20_000);

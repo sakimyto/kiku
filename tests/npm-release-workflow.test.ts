@@ -36,7 +36,7 @@ test("npm is tokenless and publishes only the verified artifact with provenance 
   expect(workflow).toContain("RELEASE_VERSION: ${{ needs.verify.outputs.version }}");
 });
 
-test("smoke tags can never create or promote a GitHub Release", () => {
+test("smoke and beta tags can never create or promote a GitHub Release", () => {
   expect(jobs["github-release"]?.if).toBe("needs.verify.outputs.npm_tag == 'latest'");
   expect(jobs["github-release"]?.needs).toEqual(["verify", "publish"]);
   expect(jobs["github-release"]?.permissions).toEqual({ contents: "write" });
@@ -46,7 +46,7 @@ test("smoke tags can never create or promote a GitHub Release", () => {
   expect(releaseWriters.map(([id]) => id)).toEqual(["github-release"]);
 });
 
-test("smoke version is built only after source and site verification and before packed CLI verification", () => {
+test("smoke or beta version is built only after source and site verification and before packed CLI verification", () => {
   const index = (command: string) => verify.steps.findIndex(step => step.run?.includes(command));
   const suite = index("&& bun test &&");
   const site = index("bun run site:build");
@@ -61,7 +61,7 @@ test("smoke version is built only after source and site verification and before 
   expect(tarball).toBeGreaterThan(cli);
   expect(consumer).toBeGreaterThan(tarball);
   expect(verify.steps[smoke]).toMatchObject({
-    if: "steps.version.outputs.npm_tag == 'oidc-smoke'",
+    if: "steps.version.outputs.npm_tag == 'oidc-smoke' || steps.version.outputs.npm_tag == 'beta'",
     run: 'npm pkg set "version=$RELEASE_VERSION" && bun run build',
   });
 });
