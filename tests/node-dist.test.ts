@@ -385,7 +385,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           `const specifiers = ${JSON.stringify(specifiers)};`,
           'const [root] = await Promise.all(specifiers.map((specifier) => import(specifier)));',
           'for (const removed of ["primitives", "elements", "theme", "esbuild", "postcss", "next"]) { await assert.rejects(import("@sakimyto/kiku/" + removed), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" }); }',
-          'assert.deepEqual(Object.keys(root).sort(), ["CONTRACT_PRESETS", "INVARIANT_TO_VIOLATIONS", "KIKU_PACKAGE_NAME", "KIKU_PRESETS", "KIKU_VERSION", "VIOLATION_TO_INVARIANT", "auditContractMatrix", "compileSourceFiles", "defineContract", "emitContractCss", "formatCompactContract", "formatMultiRoutePretty", "formatMultiRouteSarif", "formatOraclePretty", "formatOracleSarif", "formatStaticPretty", "formatStaticSarif", "generateAuditReportHtml", "generateCompactContext", "generateContractDts", "generateContractJsonSchema", "generateContractTypes", "handleMcpRequest", "initProject", "parseContractBoundary", "runDoctor", "runStaticCheck", "scaffoldProject", "startMcpStdioServer", "transformSource"]);',
+          'assert.deepEqual(Object.keys(root).sort(), ["CONTRACT_PRESETS", "INVARIANT_TO_VIOLATIONS", "KIKU_PACKAGE_NAME", "KIKU_PRESETS", "KIKU_VERSION", "VIOLATION_TO_INVARIANT", "auditContractMatrix", "compileSourceFiles", "createStaticCheckSession", "defineContract", "emitContractCss", "formatCompactContract", "formatMultiRoutePretty", "formatMultiRouteSarif", "formatOraclePretty", "formatOracleSarif", "formatStaticPretty", "formatStaticSarif", "generateAuditReportHtml", "generateCompactContext", "generateContractDts", "generateContractJsonSchema", "generateContractTypes", "handleMcpRequest", "initProject", "parseContractBoundary", "runDoctor", "runStaticCheck", "scaffoldProject", "startMcpStdioServer", "transformSource"]);',
           'import { parseContractBoundary, emitContractCss, generateAuditReportHtml, compileSourceFiles } from "@sakimyto/kiku";',
           'import { generateAccessiblePalette } from "./node_modules/@sakimyto/kiku/dist/palette.js";',
           'import { sortKikuClasses } from "./node_modules/@sakimyto/kiku/dist/format-classes.js";',
@@ -401,6 +401,11 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           'import { kikuEsbuildPlugin } from "./node_modules/@sakimyto/kiku/dist/esbuild-plugin.js";',
           'import { KikuOracleEngine } from "@sakimyto/kiku/oracle";',
           `const contract = await parseContractBoundary({ designMdPath: ${JSON.stringify(join(FIXTURES, "DESIGN.md"))}, themeCssPath: ${JSON.stringify(join(FIXTURES, "theme.css"))} });`,
+          'const check = root.createStaticCheckSession();',
+          'const input = { contract, files: ["app.tsx"], inMemoryFiles: new Map([["app.tsx", "export const App = () => <button>OK</button>"]]) };',
+          'assert.equal(check(input).manifest.interactiveTargets.length, 1);',
+          'input.inMemoryFiles.set("app.tsx", "export const App = () => <span>OK</span>");',
+          'assert.equal(check(input).manifest.interactiveTargets.length, 0);',
           'assert.deepEqual(compileSourceFiles([], contract).usedUtilities, []);',
           'const css = emitContractCss(contract, { backend: "kiku-native", minify: true, emitTypedProperties: true });',
           'const shaken = emitContractCss(contract, { backend: "kiku-native", minify: true, treeShake: true, usedUtilities: ["k-button", "flex"], usedElements: [] });',
@@ -433,7 +438,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           cwd: tmp,
           encoding: "utf8",
         });
-        expect(run.status).toBe(0);
+        expect(run.status, run.stderr).toBe(0);
         const out = JSON.parse(run.stdout) as {
           bytes: number;
           hasAtProp: boolean;

@@ -304,3 +304,25 @@ export function CustomPascalDialog() {
     }
   });
 });
+
+test("distinguishes component names from positional and flex child utilities", async () => {
+  const base = await parseContractBoundary({});
+  const contract = { ...base, visual: { ...base.visual, space: { ...base.visual.space, gutter: 12 } } };
+  const file = "component.tsx";
+  const diagnostics = (name: string) => runStaticCheck({
+    contract, files: [file],
+    inMemoryFiles: new Map([[file, `export const C = <div className="block"><div className="${name}"/></div>`]]),
+  }).diagnostics.map(d => d.code);
+
+  for (const name of ["growing-card__title", "shrinkable", "grow-panel", "flex-1-card",
+    "top-banner", "bottom-toolbar", "left-panel", "right-arrow", "inset-shadow-sm"]) {
+    expect(diagnostics(name)).toEqual([]);
+  }
+  for (const name of ["top-0", "right-auto", "bottom-1/2", "left-full", "inset-x-1.5",
+    "inset-y-px", "inset-block-0", "top-gutter", "bottom-[3rem]", "left-(--offset)"]) {
+    expect(diagnostics(name)).toContain("INVALID_CSS_INERT_PROP");
+  }
+  for (const name of ["grow", "grow-0", "shrink-2", "shrink-[3]", "flex-1", "flex-auto", "flex-initial", "flex-none"]) {
+    expect(diagnostics(name)).toContain("INVALID_PARENT_DEPENDENCY");
+  }
+});

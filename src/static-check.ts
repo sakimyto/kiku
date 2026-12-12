@@ -41,6 +41,24 @@ interface ParsedClassToken {
   readonly stateKey: string;
 }
 
+// Match complete utility values. Component names can share the same prefix.
+function isPositionOffset(base: string, contract: CompiledContract): boolean {
+  const match = /^(?:top|right|bottom|left|inset(?:-(?:x|y|inline|block|s|e))?)-(.+)$/.exec(base);
+  if (!match) return false;
+  const value = match[1]!;
+  return /^(?:auto|px|full|\d+(?:\.\d+|\/\d+)?|\[.+\]|\(--.+\))$/.test(value) ||
+    Object.hasOwn(contract.visual.space, value);
+}
+
+function isFlexChildUtility(base: string): boolean {
+  if (base === "grow" || base === "shrink") return true;
+  const match = /^(flex|grow|shrink)-(.+)$/.exec(base);
+  if (!match) return false;
+  const value = match[2]!;
+  return /^(?:\d+(?:\.\d+)?|\[.+\]|\(--.+\))$/.test(value) ||
+    (match[1] === "flex" && /^(?:auto|initial|none|\d+\/\d+)$/.test(value));
+}
+
 function parseClassToken(raw: string): ParsedClassToken {
   const parts: string[] = [];
   let depth = 0;
@@ -1057,7 +1075,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       ownPosition === "static" &&
       !hasDynamicClasses &&
       !hasDynamicInlineStyle &&
-      (/^(top|right|bottom|left|inset)-/.test(b) ||
+      (isPositionOffset(b, contract) ||
         (!parentIsFlexOrGrid &&
           parentCtx.display !== "unknown" &&
           (/^z-(?:\d+|auto|\[.+\])$/.test(b) || isContractLayerToken)))
@@ -1077,7 +1095,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       parentCtx.display !== "flex" &&
       parentCtx.display !== "inline-flex" &&
       parentCtx.display !== "unknown" &&
-      /^(flex-1|flex-auto|flex-initial|flex-none|grow|shrink)/.test(b)
+      isFlexChildUtility(b)
     ) {
       diagnostics.push({
         code: "INVALID_PARENT_DEPENDENCY",
@@ -1276,10 +1294,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
   };
 }
 
-export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
-  const start = performance.now();
-  const { contract, files, cwd = process.cwd() } = options;
-
+function emptyScan() {
   const diagnostics: StaticDiagnostic[] = [];
   const interactiveTargets: InteractiveTargetEntry[] = [];
   const staticUnknownContrastNodes: UnknownContrastEntry[] = [];
@@ -1291,10 +1306,63 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
     allowOverflowCount: 0,
   };
 
+  return { diagnostics, interactiveTargets, staticUnknownContrastNodes, detectedAdapters, counters };
+}
+
+type Scan = ReturnType<typeof emptyScan>;
+type FileCache = Map<string, { text: string; scan: Scan }>;
+
+function mergeScan(total: Scan, file: Scan) {
+  for (const d of file.diagnostics) total.diagnostics.push(d);
+  for (const t of file.interactiveTargets) total.interactiveTargets.push(t);
+  for (const n of file.staticUnknownContrastNodes) total.staticUnknownContrastNodes.push(n);
+  for (const adapter of file.detectedAdapters) total.detectedAdapters.add(adapter);
+  total.counters.unsafeClassCount += file.counters.unsafeClassCount;
+  total.counters.kikuIgnoreCount += file.counters.kikuIgnoreCount;
+  total.counters.allowOverflowCount += file.counters.allowOverflowCount;
+}
+
+/** Reuse one checker per project. Pass the complete ordered file list on every call. */
+export function createStaticCheckSession(): (options: StaticCheckOptions) => StaticCheckResult {
+  let cache: FileCache = new Map();
+  let contract: CompiledContract | undefined;
+  let cwd: string | undefined;
+  let policy: boolean | undefined;
+  return (options) => {
+    const root = options.cwd ?? process.cwd();
+    const enforce = options.enforcePolicy ?? true;
+    const previous = contract === options.contract && root === cwd && policy === enforce ? cache : new Map();
+    const next: FileCache = new Map();
+    const result = checkProject(options, { previous, next });
+    cache = next;
+    contract = options.contract;
+    cwd = root;
+    policy = enforce;
+    return result;
+  };
+}
+
+export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
+  return checkProject(options);
+}
+
+function checkProject(options: StaticCheckOptions, cache?: { previous: FileCache; next: FileCache }): StaticCheckResult {
+  const start = performance.now();
+  const { contract, files, cwd = process.cwd() } = options;
+  const total = emptyScan();
   for (const filePath of files) {
     const inMem = options.inMemoryFiles?.get(filePath);
     if (inMem === undefined && !existsSync(filePath)) continue;
     const sourceText = inMem !== undefined ? inMem : readFileSync(filePath, "utf8");
+    const hit = cache?.previous.get(filePath);
+    if (cache && hit && hit.text === sourceText) {
+      mergeScan(total, hit.scan);
+      cache.next.set(filePath, hit);
+      continue;
+    }
+    const scan = cache ? emptyScan() : total;
+    if (cache) cache.next.set(filePath, { text: sourceText, scan });
+    const { diagnostics, interactiveTargets, staticUnknownContrastNodes, detectedAdapters, counters } = scan;
     const relFile = (relative(cwd, filePath) || filePath).replaceAll("\\", "/");
 
     const rootContext: ElementContext = {
@@ -1377,6 +1445,7 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
       for (const root of parsed.roots) {
         visitTemplateNode(root, rootContext);
       }
+      if (cache) mergeScan(total, scan);
       continue;
     }
 
@@ -1550,8 +1619,12 @@ export function runStaticCheck(options: StaticCheckOptions): StaticCheckResult {
     };
 
     visit(sf, rootContext);
+    if (cache) mergeScan(total, scan);
   }
 
+  // Consumers may mutate reports. Keep cached diagnostics and nested manifest entries private.
+  const { diagnostics, interactiveTargets, staticUnknownContrastNodes, detectedAdapters, counters } =
+    cache ? structuredClone(total) : total;
   const currentBaseline: AntiHackBaseline = {
     widgetCount: interactiveTargets.length,
     unsafeClassCount: counters.unsafeClassCount,

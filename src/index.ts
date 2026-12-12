@@ -15,7 +15,7 @@ export {
   scaffoldProject,
   scaffoldProject as initProject,
 } from "./presets.ts";
-export { runStaticCheck } from "./static-check.ts";
+export { createStaticCheckSession, runStaticCheck } from "./static-check.ts";
 export { generateAuditReportHtml } from "./report-html.ts";
 export {
   formatStaticPretty,

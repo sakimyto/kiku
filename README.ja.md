@@ -177,6 +177,27 @@ kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-hei
 
 ネイティブ CSS の `compile --backend kiku-native --audit --strict` は、クラスを特定できない箇所があれば理由を表示し、終了コード `1` を返します。診断行か直前の行に `// kiku-dynamic-ok` を書くと、その箇所を確認済みにできます。[診断の読み方](docs/getting-started.md#native-extraction-and-cli-diagnostics)
 
+### エディタでの差分検査
+
+プロジェクトごとにセッションを作り、更新のたびに対象ファイルの一覧を順序どおりに渡します。直前のソースとファイル別の検査結果をメモリに保持します。マップにないファイルは毎回ディスクから読みます。
+
+```ts
+import { createStaticCheckSession, parseContractBoundary } from "@sakimyto/kiku";
+
+const check = createStaticCheckSession();
+const contract = await parseContractBoundary({ designMdPath: "DESIGN.md" });
+const sources = new Map([["src/App.tsx", "export const App = () => <button>OK</button>"]]);
+const inspect = () => check({ contract, files: [...sources.keys()], inMemoryFiles: sources });
+
+inspect();
+sources.set("src/App.tsx", "export const App = () => <button>Save</button>");
+console.log(inspect().diagnostics);
+```
+
+規約、テーマ、トークン、デザイン文書に変更があれば、規約を再解析して新しいオブジェクトを渡します。既存の規約オブジェクトは直接変更しないでください。規約の差し替え、作業ディレクトリや検査方針の変更時は全件を再解析します。毎回マニフェストを組み直し、保存済みの基準値と照合します。CIには従来の `kiku check` を使えます。
+
+`bun run build` 後に `node scripts/benchmark-static-session.mjs fixtures/broken-app` を実行すると、起動を含むCLIの全件検査と、メモリ上で1ファイルずつ編集した後の再検査を比較できます。毎回、全件検査と結果が一致することも確認します。エディタとの同期とキャッシュの初期構築は再検査時間に含みません。
+
 ## kiku がしないこと
 
 Tailwind v4 との併用が既定です。Tailwind、フレームワーク、コンポーネントライブラリ、業務ロジックのテストを置き換えません。Tailwind を使わない新規静的サイト向けの `kiku-native` は実験的です。アクセシビリティや全状態の網羅も保証しません。v0.1.0 は `check --fix` と `lift` によるソース書き換えを無効にしています。
