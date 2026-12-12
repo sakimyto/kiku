@@ -1,0 +1,45 @@
+name: Bug or error / 不具合・エラー
+description: Report a crash, false positive or missed UI state. / 誤検出・見逃しもこちらへ。
+title: "[bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Public / 公開** · [Search existing issues / 既存の報告を検索](https://github.com/sakimyto/kiku/issues) · [Private security report / 脆弱性は非公開で報告](https://github.com/sakimyto/kiku/security/advisories/new)
+        English or Japanese is welcome. Please describe the behavior in plain text. Maintainers handle implementation.
+        日本語・英語どちらでも歓迎します。動作を文章でお知らせください。実装は管理者が行います。
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment / 利用環境
+      description: Which kiku command or page, version, OS and browser? Unknown is OK. / コマンド名やページ、版、OS、ブラウザを分かる範囲で。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps / 再現手順
+      description: Describe the starting state and actions in words, e.g. open a modal and press Shift+Tab. / 初期状態と操作を文章で。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected / 期待した結果
+      description: What should have happened? / どうなるはずでしたか？
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Observed / 実際の結果
+      description: Include only a short, redacted error if needed. / 必要なら機密を除いた短いエラー文だけ添えてください。
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before posting / 投稿前の確認
+      options:
+        - label: I omitted secrets, personal data, private URLs, raw logs and attachments. / 秘密情報・個人情報・非公開URL・生ログ・添付を含めていません。
+          required: true

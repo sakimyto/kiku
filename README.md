@@ -15,6 +15,10 @@ Static linters and initial-DOM snapshots miss the UI bugs AI agents actually shi
 
 [日本語](README.ja.md) · [Free Web Studio](https://kiku.sakimyto.com/studio/) · [20 AI Bugs & Setup](https://kiku.sakimyto.com/lab/) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
 
+[Report a bug or error](https://github.com/sakimyto/kiku/issues/new?template=bug.yml) · [Suggest an improvement](https://github.com/sakimyto/kiku/issues/new?template=idea.yml) · [Report a vulnerability privately](https://github.com/sakimyto/kiku/security/advisories/new)
+
+Please use issues for feedback. Maintainers implement fixes and features. We do not accept external pull requests.
+
 ## 1-Command Zero-Test Dynamic Audit
 
 Run `@sakimyto/kiku` with Node.js 20+ to boot your dev server, crawl same-origin routes, probe dynamic UI states, and write an offline HTML compliance report with embedded visual failure evidence in a single command:

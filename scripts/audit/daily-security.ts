@@ -45,6 +45,7 @@ export function workflowFindings(path: string, contents: string): string[] {
   const events = typeof config.on === "string" ? [config.on] : Array.isArray(config.on) ? config.on :
     isRecord(config.on) ? Object.keys(config.on) : [];
   if (!events.length || events.some(event => typeof event !== "string")) throw new Error("Missing workflow events");
+  if (events.includes("issues") || events.includes("issue_comment")) findings.add("issue-trigger");
   if (events.includes("pull_request_target") || events.includes("workflow_run")) findings.add("elevated-trigger");
   if (!readOnly(config.permissions)) findings.add("workflow-permissions");
   for (const [id, job] of Object.entries(config.jobs)) {

@@ -68,3 +68,10 @@ jobs:
   expect(workflowFindings(release, githubRelease(githubGuard, "contents: write, id-token: write"))).toContain("job-permissions:github-release");
   expect(workflowFindings(release, githubRelease(githubGuard, undefined, "[verify]"))).toContain("job-permissions:github-release");
 });
+
+test("public reports and comments cannot trigger workflows even with read-only permissions", () => {
+  for (const event of ["issues", "[push, issue_comment]", "{ issues: { types: [edited] } }"]) {
+    expect(workflowFindings(path, workflow(`actions/checkout@${sha}`, "contents: read", event)))
+      .toContain("issue-trigger");
+  }
+});

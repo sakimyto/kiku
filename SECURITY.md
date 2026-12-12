@@ -20,4 +20,4 @@
 
 ## Reporting a Vulnerability
 
-Please report security issues privately via GitHub Security Advisories rather than opening a public issue. Include reproduction steps, affected version, and impact. We aim to acknowledge reports within 48 hours.
+Please report security issues privately via [GitHub Security Advisories](https://github.com/sakimyto/kiku/security/advisories/new) rather than opening a public issue. Include reproduction steps, affected version, and impact. We aim to acknowledge reports within 48 hours.

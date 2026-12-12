@@ -15,6 +15,10 @@
 
 [English](README.md) · [無料 Web スタジオ](https://kiku.sakimyto.com/ja/studio/) · [20種のバグ体験 & 導入](https://kiku.sakimyto.com/ja/lab/) · [公式サイト・実測レポート](https://kiku.sakimyto.com/ja/) · [はじめ方](docs/getting-started.md) · [Tailwind との併用](docs/migration-from-tailwind.md)
 
+[不具合・エラーを報告](https://github.com/sakimyto/kiku/issues/new?template=bug.yml) · [改善・追加を提案](https://github.com/sakimyto/kiku/issues/new?template=idea.yml) · [脆弱性を非公開で報告](https://github.com/sakimyto/kiku/security/advisories/new)
+
+誤検出や見逃しも Issue でお知らせください。実装は管理者が行い、外部からの PR は受け付けていません。
+
 ## 1 コマンド・ゼロ設定の動的 UI 監査
 
 Node.js 20 以上があれば、`npx @sakimyto/kiku` で開発サーバーの自動起動・同一オリジン全ルートの自動巡回・動的 UI 状態プローブ・証跡画像入り HTML 適合レポート出力までを 1 コマンドで完結できます。

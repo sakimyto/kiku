@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability privately / 脆弱性の非公開報告
+    url: https://github.com/sakimyto/kiku/security/advisories/new
+    about: Keep security details out of public issues. / 脆弱性の詳細はこちらへ。
