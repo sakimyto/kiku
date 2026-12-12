@@ -4882,7 +4882,9 @@ export class KikuOracleEngine {
     // An absent violation ID is meaningful only after the failing action ran
     // again. A different viewport or a preceding focus leak can skip it.
     const incomplete = incompleteRecheck(previousChecks, observedPanelChecks);
-    if (incomplete) partialReasons.add(incomplete);
+    // A timeout or navigation error already explains why a probe did not
+    // complete. Reserve the generic reason for an otherwise complete run.
+    if (incomplete && !partialReasons.size) partialReasons.add(incomplete);
     const failedPanelChecks = [...observedPanelChecks].filter(([, failed]) => failed).map(([key]) => key).sort();
     if (pageErrors.size) partialReasons.add("page-error");
     let partial = partialReasons.size > 0;

@@ -203,4 +203,5 @@ test("pilot: a dialog trigger disabled at its first click is retried once, with 
   const timedOut = await verify();
   expect(timedOut.partial).toBe(true);
   expect(timedOut).toMatchObject({ partialReasons: ["disabled-trigger-timeout"] });
+  expect(timedOut.delta).toBeUndefined();
 }, 12000);
