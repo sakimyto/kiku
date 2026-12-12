@@ -95,6 +95,8 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 
 開発者向けの日次点検と改善の進め方は [運用手順](.loop/kiku-daily.md) を参照してください。
 
+`bun --no-env-file run scripts/audit/daily-loop.ts inspect` で、日次処理を起動せずに記録時点の CI 状態と引き継ぎを確認できます。`bun test tests/daily-loop.test.ts` で [重複起動や中断時の判定](tests/daily-loop.test.ts)を検証できます。
+
 再現コマンド: `bun run bench:moat`。画像トークン（`10 × 765`）と UTF-8 ARIA スナップショット文字列（`19,664` bytes → `4,916` tokens）を分離して算出し、`kiku` 側は実際の JSON-RPC 応答全体（約 `8,321` bytes。`durationMs` の桁数により数バイト前後）を計測しています。
 
 メニューの Escape 復帰を直す実験は `bun run bench:menu-repair` で再現できます。`--live` を付けると、現行・短縮の各返答でソースを 1 回編集できます。[測定条件と結果](docs/concept-and-design.md#menu-repair-experiment)

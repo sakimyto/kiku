@@ -75,6 +75,8 @@ The packed CLI runs on Node.js 20 or newer. CI tests the packed tarball across 8
 
 The [daily maintenance runbook](.loop/kiku-daily.md) covers the development loop and `bun run scripts/audit/daily-security.ts`. The [npm release runbook](docs/npm-release.md) covers stable and OIDC smoke releases.
 
+Use `bun --no-env-file run scripts/audit/daily-loop.ts inspect` to read the local schedule handoff without running a tick. The CI status reflects the last receipt. [Exercise the daily safeguards](tests/daily-loop.test.ts) with `bun test tests/daily-loop.test.ts`.
+
 ## Checking a real app
 
 Native class extraction resolves imports through `paths`, `baseUrl` and `extends` in `tsconfig.json`. The native compiler emits `bg-clip-*` utilities. Vite, MCP and `compile --watch` reload contracts when a transitive CJS, ESM or TypeScript dependency changes.
