@@ -194,6 +194,7 @@ const commands: Readonly<Record<string, CommandFlags>> = {
   verify: { ...reportFlags, ...liveFlags, target: value, mode: ["route", "component"],
     "block-mutations": ["probe-only", "always"], routes: value },
   "probe-menu": { target: value, budget: value },
+  "probe-size": { target: value, observe: value, "min-height": value, viewport: value, budget: value },
   audit: { ...staticFlags, ...reportFlags, ...liveFlags, url: value, routes: value },
   lsp: contractFlags, mcp: {},
 };
@@ -323,6 +324,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku add <id...> [--format html|react|vue (default: detected from package.json)] [--out dir] [--no-assets] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif]  Check source",
         "  kiku verify <url> [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path]  Probe live UI states",
+        "  kiku probe-size <url> --target <selector> --observe <selector> [--min-height <px>] [--viewport WxH] [--budget <ms>]  Check size stability or minimum height after a click",
         "  kiku probe-menu <url> --target <selector> [--budget <ms>]  Compare checked menu items on reopen after Escape and Tab",
         "  kiku audit [target] --url <url> [--cmd \"npm run dev\"] [--crawl] [--include-tests] [--browser chromium|firefox|webkit] [--allow-redirects] [--format json|pretty|sarif] [--screenshots-dir dir] [--report-html path]  Run static and live checks together",
         "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties] [--audit] [--strict]  Emit contract CSS or audit native candidates",
@@ -1126,18 +1128,30 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return result.passed ? 0 : 1;
     }
 
-    if (cmd === "probe-menu") {
+    if (cmd === "probe-menu" || cmd === "probe-size") {
       const url = positionals[0];
       const target = getFlag(rest, "--target");
-      if (!url || !target) throw new Error("probe-menu requires <url> and --target <selector>");
-      const budget = parsePositiveIntFlag(rest, "--budget", " in milliseconds") ?? 15000;
+      if (!url || !target) throw new Error(`${cmd} requires <url> and --target <selector>`);
+      const budgetMs = parsePositiveIntFlag(rest, "--budget", " in milliseconds");
       const { KikuOracleEngine, requireHttpUrl } = await import("./oracle.ts");
       requireHttpUrl(url);
-      const { probeMenuSelection } = await import("./menu-selection.ts");
       const engine = new KikuOracleEngine();
       try {
+        if (cmd === "probe-size") {
+          const observe = getFlag(rest, "--observe");
+          if (!observe) throw new Error("probe-size requires --observe <selector>");
+          const minHeight = parsePositiveIntFlag(rest, "--min-height", " in CSS pixels");
+          const { parseViewport } = await import("./probe-page.ts");
+          const viewport = parseViewport(getFlag(rest, "--viewport") ?? "1280x800");
+          const { probeSize } = await import("./size-probe.ts");
+          const browser = await engine.ensureBrowser<import("playwright-core").Browser>();
+          const result = await probeSize(browser, url, { target, observe, minHeight, viewport, budgetMs });
+          console.log(JSON.stringify(result));
+          return result.verdict === "met" ? 0 : result.verdict === "violated" ? 1 : 2;
+        }
+        const { probeMenuSelection } = await import("./menu-selection.ts");
         const browser = await engine.ensureBrowser<import("playwright-core").Browser>();
-        const result = await probeMenuSelection(browser, url, target, budget);
+        const result = await probeMenuSelection(browser, url, target, budgetMs ?? 15000);
         console.log(JSON.stringify(result));
         return result.verdict === "retained" ? 0 : result.verdict === "lost" ? 1 : 2;
       } finally {

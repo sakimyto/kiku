@@ -1,12 +1,7 @@
-import type { Browser, BrowserContext, Locator } from "playwright-core";
+import type { Browser, Locator, Page } from "playwright-core";
 import { setTimeout as delay } from "node:timers/promises";
 import { requireHttpUrl } from "./oracle.ts";
-
-class Inconclusive extends Error {}
-
-function requireEvidence(condition: unknown, reason: string): asserts condition {
-  if (!condition) throw new Inconclusive(reason);
-}
+import { Inconclusive, recheckMs, requireEvidence, withProbePage } from "./probe-page.ts";
 
 function same(a: readonly string[], b: readonly string[]) {
   return a.length === b.length && a.every((key, i) => key === b[i]);
@@ -30,23 +25,7 @@ async function selection(menu: Locator) {
     candidate: items.find(it => !it.disabled && it.checked === "false")?.name };
 }
 
-const recheckMs = 500;
-
-async function readDismissal(context: BrowserContext, url: string, selector: string, key: "Tab" | "Escape", deadline: number) {
-  let blocked = false;
-  await context.route("**/*", async route => {
-    if (["GET", "HEAD", "OPTIONS"].includes(route.request().method())) return route.continue();
-    blocked = true;
-    await route.abort();
-  });
-  await context.routeWebSocket("**/*", socket => { blocked = true; socket.close(); });
-  const page = await context.newPage();
-  context.setDefaultTimeout(Math.max(1, deadline - performance.now()));
-  const response = await page.goto(url, { waitUntil: "domcontentloaded" });
-  requireEvidence(response?.ok() && page.url() === url, "target-page-unavailable");
-  let navigated = false;
-  page.on("framenavigated", frame => { if (frame === page.mainFrame()) navigated = true; });
-  page.on("popup", () => { navigated = true; });
+async function readDismissal(page: Page, selector: string, key: "Tab" | "Escape", deadline: number) {
   const trigger = page.locator(selector);
   await trigger.first().waitFor({ state: "visible" });
   requireEvidence(await trigger.count() === 1, "ambiguous-trigger");
@@ -95,33 +74,12 @@ async function readDismissal(context: BrowserContext, url: string, selector: str
   requireEvidence(await menu.count() === 1, "reopened-menu-unavailable");
   const settled = await selection(menu);
   requireEvidence(same(after.names, settled.names) && same(after.checked, settled.checked), "selection-changing-on-reopen");
-  requireEvidence(!navigated, "document-changed");
-  requireEvidence(!blocked, "blocked-request");
   requireEvidence(same(before.names, after.names), "items-changed");
   return { names: before.names, initial: initial.checked, added, before: before.checked, after: after.checked };
 }
 
-async function observe(browser: Browser, url: string, selector: string, key: "Tab" | "Escape", deadline: number) {
-  requireEvidence(deadline - performance.now() >= recheckMs, "budget-exhausted");
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce", serviceWorkers: "block" });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const remaining = deadline - performance.now();
-    requireEvidence(remaining >= recheckMs, "budget-exhausted");
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Inconclusive("budget-exhausted")), remaining);
-    });
-    return await Promise.race([readDismissal(context, url, selector, key, deadline), timeout]);
-  } catch (error) {
-    if (error instanceof Error && error.name === "TimeoutError") throw new Inconclusive("budget-exhausted");
-    if (error instanceof Error && /strict mode violation|element is not attached|execution context was destroyed/i.test(error.message)) {
-      throw new Inconclusive("target-changed");
-    }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    await context.close();
-  }
+function observe(browser: Browser, url: string, selector: string, key: "Tab" | "Escape", deadline: number) {
+  return withProbePage(browser, url, deadline, page => readDismissal(page, selector, key, deadline));
 }
 
 type SelectionResult =

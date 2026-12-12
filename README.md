@@ -115,6 +115,15 @@ Replay a published React Spectrum menu change in its existing Storybook and PR d
 
 Use `kiku probe-menu <preview-url> --target "#show"` on a preview where checked items should survive Escape. It checks one previously unchecked item, moves with ArrowDown, dismisses and reopens the menu. A separate browser session repeats the interaction with Tab. The JSON verdict is `retained` (exit 0), `lost` with the missing item names (1), or `inconclusive` (2), for example when Tab also resets the selection. It samples the checked items at reopen and 500 ms later. The command uses Chromium and a shared 15-second observation budget (`--budget <ms>`).
 
+Use `kiku probe-size` on a preview to check a size requirement after one click. The default checks that the observed box keeps its width and height. With `--min-height`, the box can start hidden.
+
+```sh
+kiku probe-size "$PREVIEW" --target '#copy' --observe '#copy-card'
+kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-height 240 --viewport 320x900
+```
+
+Use unique CSS selectors for the control and box. Chromium must observe the box appear, a boolean ARIA state toggle on the control, or a changed live message inside the box containing the control. The JSON verdict is `met` (exit 0), `violated` (1), or `inconclusive` (2). An unconfirmed click or a change during the 500 ms confirmation window prevents a verdict. Defaults are 1280×800 and `--budget 5000` ms. Run `bun run bench:size-history` from a full clone to [replay two real fixes locally](docs/concept-and-design.md#size-history).
+
 A widget probe selects the requested trigger before page-wide sampling. After an overlay closes, `summary.maxFocusReturnMs` records the longest observed Escape-to-trigger focus return in milliseconds (the requested widget for a scoped probe). Focus is observed for up to 500 ms from the key event, within the route budget. An incomplete observation reports `focus-return-timeout` and suppresses `delta`.
 
 `--report-html` and `--format sarif` map every finding to **WCAG 2.2 (Level A & AA)**, **EU EAA / EN 301 549**, and **JIS X 8341-3:2016** clauses, with 1-click **Copy AI Fix Prompt**, formula-safe **Compliance CSV** download, and an embeddable **Verified by Kiku** badge snippet.

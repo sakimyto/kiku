@@ -115,6 +115,15 @@ MCP で同じ画面を再検証するときは、`kiku_verify` または `kiku_p
 
 Escape で閉じた後もチェックが残る想定のプレビューで、`kiku probe-menu <preview-url> --target "#show"` を実行できます。未選択の 1 項目をチェックし、ArrowDown、閉じる、再度開く、の順に操作します。独立したセッションで Tab と Escape を比較し、JSON で保持 `retained`（終了 0）、消失 `lost` と消えた項目名（1）、判定不能 `inconclusive`（2）を返します。再表示時と 500 ms 後の値が食い違う場合や、Tab でも選択が戻る場合は判定不能です。Chromium を使い、観測時間は両セッション合計で既定 15 秒（`--budget <ms>`）です。
 
+プレビューでクリック後の寸法を確認するには `kiku probe-size` を使います。既定では指定した枠の幅と高さが変わらないことを検査します。`--min-height` を指定すると、操作後に初めて現れる要素にも高さの下限を設定できます。
+
+```sh
+kiku probe-size "$PREVIEW" --target '#copy' --observe '#copy-card'
+kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-height 240 --viewport 320x900
+```
+
+ボタンと枠をそれぞれ一意の CSS セレクターで指定します。Chromium で枠の出現、ボタンの ARIA 真偽値の切替、またはボタンを含む枠内の通知文の変化を確認します。結果は JSON で、合格 `met`（終了 0）、違反 `violated`（1）、判定不能 `inconclusive`（2）です。クリックの効果を確認できない場合や、その後 500 ms の観測中に寸法や状態が変わる場合は判定を保留します。既定は 1280×800、`--budget 5000` ms です。Git 履歴のある環境なら `bun run bench:size-history` で [実際の修正 2 件をローカルで再現](docs/concept-and-design.md#size-history)できます。
+
 部品の単体検証では、代表を抽出する前に指定ボタンを選びます。閉じた後のフォーカス復帰は実際の Escape 入力から最大 500 ms、ルートの予算内で観測します。復帰を確認できたときは最長の実測値を `summary.maxFocusReturnMs` に記録します。単体検証では指定部品の値です。観測未完了は `focus-return-timeout` として返し、`delta` を抑止します。
 
 `--report-html` と `--format sarif` は各指摘を **WCAG 2.2（Level A / AA）**・**EU 欧州アクセシビリティ法 EN 301 549**・**JIS X 8341-3:2016** の条項へ対応付け、HTML レポートから **AI 修正プロンプト 1クリックコピー**・**適合 CSV 出力**・**Verified by Kiku バッジ** を利用できます。

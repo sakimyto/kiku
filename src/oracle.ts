@@ -7,6 +7,7 @@ import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationEr
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
 import { violationDelta } from "./oracle-delta.ts";
+import { parseViewport } from "./probe-page.ts";
 import {
   decodePngRgba,
   evaluateComplexContrastCandidate,
@@ -324,16 +325,6 @@ export function validateStorageState(path?: string): void {
 
 export function routeChanged(requested: string, final: string): boolean {
   return differentRoute(requested, final);
-}
-
-function parseViewport(spec: string): { width: number; height: number; label: string } {
-  const match = /^([1-9]\d*)(?:x([1-9]\d*))?$/.exec(spec);
-  const width = Number(match?.[1]);
-  const height = match?.[2] ? Number(match[2]) : width <= 480 ? 812 : 800;
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width > 16384 || height > 16384) {
-    throw new Error(`Invalid viewport "${spec}"; expected WIDTH or WIDTHxHEIGHT (1–16384)`);
-  }
-  return { width, height, label: `${width}x${height}` };
 }
 
 function findRuntimeContrastSuggestions(
