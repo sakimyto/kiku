@@ -270,6 +270,7 @@ html {
   gap: var(--ds-spacing-2);
   padding-block: var(--ds-spacing-3) var(--ds-spacing-4);
 }
+#studio-language-status { overflow-wrap: anywhere; }
 .page-masthead {
   display: grid;
   justify-items: start;
@@ -863,6 +864,14 @@ main .k-nav-link { white-space: normal; }
 
 .tool-row :is(#brand, #hex, #format, #studio-scenario, #pair-fg-color, #pair-fg-hex, #pair-bg-color, #pair-bg-hex), .convert-files > select { inline-size: auto; max-inline-size: 100%; }
 #snippet-file-status:empty { position: absolute; }
+#fix[aria-disabled="true"] {
+  cursor: not-allowed;
+  background: var(--kiku-surface-sunken);
+  color: var(--kiku-ink-secondary);
+  border-color: var(--kiku-border-control);
+  box-shadow: var(--ds-elevation-flat);
+}
+#repair-proof { font-size: var(--ds-type-caption-size); }
 :is(#analysis, #exhibit-code, #changes > output) { inline-size: fit-content; }
 #studio-preview-frame, #lab-preview-frame {
   block-size: 100%;
@@ -1047,6 +1056,15 @@ main .k-nav-link { white-space: normal; }
 @media (width < 30em) {
   /* Keep the phone toolbar compact; both links remain available in the footer. */
   .header-social { display: none; }
+  /* On phones the workspace needs the whole screen, including when tabbing backward. */
+  html:has(.site-main--studio) { scroll-padding-block-start: var(--ds-spacing-0); }
+  body:has(> .site-main--studio) > .site-header { position: static; }
+  body:has(> .site-main--studio) .header-bar { padding-inline: var(--ds-spacing-3); column-gap: var(--ds-spacing-1); }
+  body:has(> .site-main--studio) .header-tools { gap: var(--ds-spacing-1); max-inline-size: 100%; flex-wrap: wrap; }
+  body:has(> .site-main--studio) .header-bar .brand { padding-inline: var(--ds-spacing-2); }
+  body:has(> .site-main--studio) .header-bar .search-trigger { padding-inline: var(--ds-spacing-0); }
+  .site-main--studio > .page-masthead { padding-block: var(--ds-spacing-2); padding-inline: var(--ds-spacing-4); }
+  .site-main--studio > .page-masthead .eyebrow { display: none; }
 }
 @container (min-width: 48em) {
   .search-trigger { min-inline-size: calc(5 * var(--ds-support-target)); justify-content: space-between; }
@@ -1134,6 +1152,7 @@ main .k-nav-link { white-space: normal; }
     border-radius: var(--ds-radii-lg);
   }
   .tool-workspace > .k-tabs > [role="tablist"] [role="tab"] {
+    padding-block: var(--ds-spacing-1);
     padding-inline: var(--ds-spacing-2);
     white-space: normal;
     overflow-wrap: anywhere;

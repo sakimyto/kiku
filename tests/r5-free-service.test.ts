@@ -474,11 +474,14 @@ async function verifyBuiltWorkspaces(dist: string) {
       const startColor = await panel.evaluate(el => getComputedStyle(el).backgroundColor);
       expect(await panel.evaluate(el => getComputedStyle(el).zIndex)).toBe("50");
       expect(await page.locator("#findings .finding-item").first().innerText()).toMatch(/ERROR\s+L1:1\s+[A-Z_]+/);
+      const beforeCodeErrors = Number(await page.locator("#analysis").getAttribute("data-errors"));
+      expect(beforeCodeErrors).toBeGreaterThan(0);
       await click("fix");
       await preview.locator(".layer-modal").waitFor();
       expect(await panel.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(startColor);
       expect(await panel.evaluate(el => getComputedStyle(el).zIndex)).not.toBe("50");
-      expect(await page.locator("#changes output").innerText()).toMatch(prefix ? /エラー [1-9]\d* 件 → 0 件/ : /[1-9]\d* errors → 0 errors/);
+      expect(await page.locator("#changes output").innerText()).toBe(prefix
+        ? `コード検査のエラー ${beforeCodeErrors} → 0 件` : `Code errors: ${beforeCodeErrors} → 0`);
       expect(await page.locator("#analysis").getAttribute("data-errors")).toBe("0");
       const code = await page.locator("#snippet").inputValue();
       await page.locator("#check-more-tools > summary").click();
@@ -633,8 +636,9 @@ async function verifyBuiltWorkspaces(dist: string) {
       await page.locator("#audit-target-url").fill("javascript:alert(1)");
       expect(await page.locator("#url-launchpad-files pre").count()).toBe(0);
       await page.locator("#audit-target-url").fill(base + "/demo-broken.html");
+      await page.locator("#url-import-options > summary").click();
       await click("audit-url-run");
-      await page.waitForFunction(() => (document.querySelector("#audit-url-status")?.textContent || "").includes("127.0.0.1"));
+      await page.waitForFunction(() => (document.querySelector("#snippet-file-status")?.textContent || "").includes("127.0.0.1"));
       await page.goto(base + prefix + "/lab/");
       const groupedExhibits = [...BUG_MUSEUM].sort((a, b) => Number(a.category === "static") - Number(b.category === "static") || a.number - b.number);
       expect(await page.locator("#exhibits button").allTextContents()).toEqual(groupedExhibits.map(b => b.shortLabel[prefix ? "ja" : "en"]));
@@ -1146,7 +1150,6 @@ async function verifyBuiltWorkspaces(dist: string) {
     expect(afterLiveFix).toContain('aria-expanded="true"');
     expect(afterLiveFix).not.toBe(beforeLiveFix);
     await page.locator("#copy-diff").waitFor({ state: "visible" });
-    await page.locator("#check-more-tools > summary").click();
     await page.locator("#peek-before").waitFor({ state: "visible" });
     await page.locator("#peek-before").click();
     expect(await page.locator("#peek-before").getAttribute("aria-pressed")).toBe("true");
@@ -1158,6 +1161,7 @@ async function verifyBuiltWorkspaces(dist: string) {
     // Wave 10+12: Studio scenario selector + A11y X-Ray toggle + Badge SVG copy
     await page.locator("#preview-xray").click();
     expect(await page.locator("#studio-preview-frame").getAttribute("data-xray")).toBe("true");
+    await page.locator("#check-more-tools > summary").click();
     await page.locator("#copy-badge").click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("<svg");
     await page.locator("#studio-scenario").selectOption("darkCardContrast");
@@ -1610,6 +1614,25 @@ async function verifyBuiltWorkspaces(dist: string) {
   }
 }
 
+test("Studio reports only score a completed measurement and exclude stale browser findings", () => {
+  const finding = { code: "POSITIVE_TABINDEX", selector: "#go", measured: "5" };
+  for (const lang of ["en", "ja"] as const) {
+    for (const liveState of ["pending", "unavailable", "ready"] as const) {
+      for (const liveViolations of [[], [finding]]) {
+        const report = buildStudioAuditMarkdown({
+          code: "<button>Hi</button>", diagnostics: [], liveState, liveViolations, viewportWidth: 320, theme: "dark", lang,
+        });
+        const measured = liveState === "ready";
+        expect(report.includes("**Score**")).toBe(measured);
+        expect(report.includes("measured violations")).toBe(measured);
+        expect(report.includes(finding.code)).toBe(measured && liveViolations.length === 1);
+        const liveSection = report.split(lang === "ja" ? "## 実ブラウザ測定" : "## Live Browser Measurements")[1]!;
+        expect(liveSection.includes(lang === "ja" ? "実測違反なし" : "- None")).toBe(measured && !liveViolations.length);
+      }
+    }
+  }
+});
+
 test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, live autofix, and Markdown report", () => {
   expect(apcaLc("#000000", "#ffffff")).toBeGreaterThan(100);
   expect(apcaLc("#ffffff", "#ffffff")).toBe(0);
@@ -1634,6 +1657,7 @@ test("Wave 8 pure studio-engine helpers: APCA Lc, CVD simulation, Health Score, 
   const md = buildStudioAuditMarkdown({
     code: "<button>Hi</button>",
     diagnostics: [],
+    liveState: "ready",
     liveViolations: [],
     viewportWidth: 333,
     theme: "light",

@@ -12,6 +12,7 @@ import { tokens } from "../design-system/tokens.ts";
 import { button, componentIndex, table } from "../design-system/patterns.ts";
 import { verifyReferenceKeyboard } from "./keyboard.ts";
 import { verifyStudioLayout } from "./studio-layout.ts";
+import { verifyStudioJourneys } from "./studio-journey.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
 import { content, renderBody, renderMarkdown, type Content, type Evidence } from "./content.ts";
 import { esc } from "./html.ts";
@@ -171,8 +172,9 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
       <a class="k-nav-link icon-link" href="${REPO}" aria-label="${ja ? "GitHub リポジトリ" : "GitHub repository"}">${socialIcons.github}</a>
       <a class="k-nav-link icon-link" href="${X_PROFILE}" rel="me" aria-label="${ja ? "X（@sakimyto）" : "X (@sakimyto)"}">${socialIcons.x}</a>
     </div>
-    <a class="k-nav-link" href="${ja ? route.alternates.en : route.alternates.ja}" hreflang="${ja ? "en" : "ja"}" lang="${ja ? "en" : "ja"}">${ja ? "EN" : "日本語"}</a>
+    <a class="${button("secondary", "sm")} btn-link" href="${ja ? route.alternates.en : route.alternates.ja}" hreflang="${ja ? "en" : "ja"}" lang="${ja ? "en" : "ja"}">${ja ? "EN" : "日本語"}</a>
     <button type="button" class="${button("secondary", "sm")} theme-toggle" data-theme-toggle aria-label="${ja ? "ダークモード" : "Dark mode"}" aria-pressed="false">${themeIcons}</button>
+    ${route.page === "studio" ? '<span id="studio-language-status" class="mono-meta" role="status" hidden></span>' : ""}
   </div>
 </div></header>
 ${searchDialog(searchIndex)}
@@ -337,6 +339,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
   const options = { viewports, timeoutBudgetMs: 30000, contract };
   try {
     const browser = await engine.ensureBrowser();
+    await verifyStudioJourneys(browser, base);
     for (const route of indexable.filter(r => r.page === "studio")) {
       for (const theme of ["light", "dark"] as const) await verifyStudioLayout(browser, base + route.path, theme);
     }

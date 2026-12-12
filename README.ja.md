@@ -181,7 +181,11 @@ Tailwind v4 との併用が既定です。Tailwind、フレームワーク、コ
 
 [Kiku Reference](design-system/) は公式サイトが使う MIT・Tailwind 不使用のデザインシステムです。**全 100 検証済みコンポーネント**（**Zero-JS 標準 HTML/CSS 65 種** ＋ **オプトイン 0 依存 JS 拡張 35 種**）と **明暗 1,414 通りのコントラスト検査**を同梱しています。npm がなくても [スターター](design-system/starter/) をそのまま開け、AI 向けには全 100 種の検証済み HTML スニペットを `kiku mcp`（`kiku://components`）および [`https://kiku.sakimyto.com/data/components.json`](https://kiku.sakimyto.com/data/components.json) で公開しています。`kiku compile src --backend kiku-native --theme ... --audit` で抽出した候補クラスのルール出力可否を監査し、`--compare-css <baseline.css> --compare-url <url>`（`--browser chromium|firefox|webkit`・`--compare-report-html` 対応）で `::before`/`::after` を含む計算済みスタイル差分も検証できます。検査範囲は [自己検証レポート](https://kiku.sakimyto.com/ja/report/) を参照してください。
 
-`bun run site:build` は英語・日本語の Studio を 320・768・1280px、明暗両テーマの Chromium で操作して検査します。Studio はプレビューの実測幅を表示し、同じサイズで隔離実測を行います。スマホ幅モードはプレビューを最大 375px に制限し、それより狭い画面では画面に収めます。
+`bun run site:build` は英語・日本語の Studio を 320・768・1280px、明暗両テーマの Chromium で操作して検査します。Studio はプレビューの実測幅を表示し、同じサイズで隔離実測を行います。スマホ幅モードはプレビューを最大 375px に制限し、それより狭い画面では画面に収めます。ヘッダーでは言語と明暗の切替を同じ背景面で示し、言語リンクにキーボードでフォーカスして同じページの別言語版に移動できることも検査します。
+
+同じタブ内の言語切替では、入力値と選択中のツールを一度だけブラウザ内で引き継ぎます。入力内容は URL に含めず、引き継げない場合は元の画面に残ります。320 × 667px では最初の画面にコード入力欄が見え、スクロール後に `Shift+Tab` で戻っても操作にフォーカスできます。URL 検査の主操作は対象へアクセスしない CLI コマンドのコピーです。任意の HTML 読み込みは分けて表示し、検査画面で元の入力に戻せます。
+
+修正後はエディターの内容を変えずに、プレビューで修正前と比較できます。修正の前後でプレビューの幅・高さ・明暗表示が同じで、両方の実測が完了した場合だけ、指摘件数を並べます。「コードを検査」タブに戻ると、中断した実測をやり直します。実測に失敗した場合は「実測を再試行」で同じコードを再検査できます。Markdown レポートには実測中・実測不可の状態を明記し、スコアと SVG バッジは実測完了後に表示します。これらの操作は [実ブラウザ検査](site/studio-journey.ts) で確認しています。
 
 ## Verified バッジと OSS 法人スポンサー
 
