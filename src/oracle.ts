@@ -2551,6 +2551,7 @@ export class KikuOracleEngine {
       type ParentOverlayContext = {
         triggerSelector: string;
         panelSelector: string;
+        role: string;
         adapter: string;
         kind: string;
       };
@@ -3057,19 +3058,11 @@ export class KikuOracleEngine {
         }
 
         // Inspect the clicked tab's panel before ArrowRight can select a different one.
-        let inspection = (await page.evaluate(
+        let inspection = await page.evaluate(
           ({ sel, adapter, kind, isMobile, contrastOpts }) =>
             window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
           { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
-        )) as {
-          open: boolean;
-          findings: RawFinding[];
-          complexCandidates: ComplexContrastCandidate[];
-          skippedComplexBackgroundCount: number;
-          panelSelector: string | null;
-          focusInsidePanel: boolean;
-          focusableCount: number;
-        };
+        );
 
         // Some comboboxes only open their popup listbox on ArrowDown rather than click alone.
         if (!inspection.open && w.kind === "combobox" && isPrimary && remaining() > 150) {
@@ -3084,11 +3077,11 @@ export class KikuOracleEngine {
             await page.keyboard.press("ArrowDown");
             await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
             if (await onWidgetDocument()) {
-              inspection = (await page.evaluate(
+              inspection = await page.evaluate(
                 ({ sel, adapter, kind, isMobile, contrastOpts }) =>
                   window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
                 { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
-              )) as typeof inspection;
+              );
             }
           }
         }
@@ -3100,11 +3093,11 @@ export class KikuOracleEngine {
             () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
           );
           if (await onWidgetDocument()) {
-            inspection = (await page.evaluate(
+            inspection = await page.evaluate(
               ({ sel, adapter, kind, isMobile, contrastOpts }) =>
                 window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
               { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
-            )) as typeof inspection;
+            );
           }
         }
 
@@ -3253,6 +3246,9 @@ export class KikuOracleEngine {
         }
 
         if (inspection.open) {
+          // Keep resolving by the original trigger kind after unmount. The dialog
+          // fallback could otherwise mistake another open dialog for this one.
+          const panelRole = inspection.controlledModal ? "dialog" : w.kind;
           // Menu / combobox ArrowDown keyboard probe
           if ((w.kind === "menu" || w.kind === "combobox") && isPrimary) {
             if (w.kind === "combobox") {
@@ -3345,7 +3341,7 @@ export class KikuOracleEngine {
             }
           }
 
-          if (w.kind === "dialog" && inspection.panelSelector) {
+          if (panelRole === "dialog" && inspection.panelSelector) {
             if (!inspection.focusInsidePanel && activeBrowser === "webkit" && remaining() > 50) {
               await page.evaluate(
                 () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
@@ -3376,7 +3372,7 @@ export class KikuOracleEngine {
               );
             }
 
-            if (w.isModal) {
+            if (w.isModal || inspection.controlledModal) {
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               let escaped = false;
               let escapeDirection: "forward" | "backward" = "forward";
@@ -3456,6 +3452,7 @@ export class KikuOracleEngine {
                 const childRes = await probeWidget(child, statePath, depth + 1, observation, {
                   triggerSelector: w.triggerSelector,
                   panelSelector: inspection.panelSelector,
+                  role: panelRole,
                   adapter: w.adapter,
                   kind: w.kind,
                 }, currentAncestors);
@@ -3527,7 +3524,7 @@ export class KikuOracleEngine {
                 severity: "error",
                 target: {
                   selector: inspection.panelSelector ?? w.triggerSelector,
-                  role: w.kind,
+                  role: panelRole,
                   textPreview: w.textPreview,
                   sourceHint: w.sourceHint,
                   classes: [],
@@ -3564,7 +3561,7 @@ export class KikuOracleEngine {
                       severity: "error",
                       target: {
                         selector: parentOverlay.panelSelector,
-                        role: parentOverlay.kind,
+                        role: parentOverlay.role,
                         textPreview: w.textPreview,
                         sourceHint: w.sourceHint,
                         classes: [],
@@ -3572,9 +3569,9 @@ export class KikuOracleEngine {
                       measured: {
                         parentSelector: parentOverlay.panelSelector,
                         childTriggerSelector: childReadableSel,
-                        childKind: w.kind,
+                        childKind: panelRole,
                       },
-                      cause: `Pressing Escape inside nested ${w.kind} prematurely closed parent ${parentOverlay.kind} (${parentOverlay.panelSelector})`,
+                      cause: `Pressing Escape inside nested ${panelRole} prematurely closed parent ${parentOverlay.role} (${parentOverlay.panelSelector})`,
                     },
                     vp.label,
                     [...statePath, "Escape"]
@@ -3599,7 +3596,7 @@ export class KikuOracleEngine {
                     severity: "error",
                     target: {
                       selector: w.triggerSelector,
-                      role: w.kind,
+                      role: panelRole,
                       textPreview: w.textPreview,
                       sourceHint: w.sourceHint,
                       classes: [],
@@ -5256,6 +5253,7 @@ declare global {
         complexCandidates: ComplexContrastCandidate[];
         skippedComplexBackgroundCount: number;
         panelSelector: string | null;
+        controlledModal?: boolean;
         focusInsidePanel: boolean;
         focusableCount: number;
       };

@@ -8971,7 +8971,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
     const active = resolveDeepActiveElement() || document.activeElement;
     const focusInsidePanel = Boolean(active && composedContains(panel, active));
-    const focusableSel = 'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    // The trigger can precede its panel in the DOM. Only promote its own visible,
+    // explicitly modal target, never a dialog found elsewhere on the page.
+    const controlledModal = kind === "popover" && !!panel.id &&
+      trigger.getAttribute("aria-controls")?.trim() === panel.id &&
+      panel.matches('dialog:modal, [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]') &&
+      isComposedVisible(panel);
+    const focusableSel = 'details > summary:first-of-type:not([tabindex="-1"]), button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
     const visibleFocusables = Array.from(panel.querySelectorAll(focusableSel)).filter((el) => isVisible(el));
     if (panel.shadowRoot && isComposedVisible(panel)) {
       for (const el of panel.shadowRoot.querySelectorAll(focusableSel)) {
@@ -8985,6 +8991,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       complexCandidates: innerScan.complexCandidates,
       skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
       panelSelector: buildSelector(panel),
+      controlledModal,
       focusInsidePanel,
       focusableCount: visibleFocusables.length,
     };
