@@ -9037,12 +9037,24 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   const tabGroups = new WeakMap();
   let nextTabGroup = 1;
+  function focusTabForArrow(triggerSelector) {
+    const trigger = queryComposedSelector(triggerSelector);
+    if (!(trigger instanceof HTMLElement)) return null;
+    // A click need not focus a native button, and nested probes can move focus away.
+    trigger.focus({ preventScroll: true });
+    return isDeepActive(triggerSelector) ? getTabSelectionState(triggerSelector) : null;
+  }
+
   function getTabSelectionState(triggerSelector) {
     const trigger = queryComposedSelector(triggerSelector);
-    if (!trigger) return { group: 0, tabCount: 0, selectedSig: "" };
-    const list = trigger.closest('[role="tablist"]') || trigger.parentElement;
+    if (!trigger) return { group: 0, tabCount: 0, selectedSig: "", key: "ArrowRight", siblingFocused: false };
+    const owner = trigger.closest('[role="tablist"]');
+    const list = owner || trigger.parentElement;
     if (list && !tabGroups.has(list)) tabGroups.set(list, nextTabGroup++);
-    const tabs = list ? Array.from(list.querySelectorAll('[role="tab"]')) : [trigger];
+    const tabs = list ? Array.from(list.querySelectorAll('[role="tab"]')).filter(
+      tab => tab.closest('[role="tablist"]') === owner
+    ) : [trigger];
+    const active = resolveDeepActiveElement();
     const selected = tabs.filter(
       (t) =>
         t.getAttribute("aria-selected") === "true" ||
@@ -9053,6 +9065,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       group: tabGroups.get(list) || 0,
       tabCount: tabs.length,
       selectedSig: selected.map(buildSelector).join(","),
+      key: owner?.getAttribute("aria-orientation")?.toLowerCase() === "vertical" ? "ArrowDown" : "ArrowRight",
+      siblingFocused: !!owner && active !== trigger && tabs.includes(active),
     };
   }
 
@@ -10569,6 +10583,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     inspectOpenPanel,
     scanPanelContrast,
     getMenuHighlightState,
+    focusTabForArrow,
     getTabSelectionState,
     getFallbackCloseSelector,
     getReadableSelector,
