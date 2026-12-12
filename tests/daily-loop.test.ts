@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { daily, jstDate } from "../scripts/audit/daily-loop.ts";
+import { daily, jstDate, suiteCounts } from "../scripts/audit/daily-loop.ts";
 
 const base = "a".repeat(40);
 const head = "b".repeat(40);
@@ -24,6 +24,10 @@ const config = (day = date, files: string[] = []) => ({ root, date: day, base, f
 const write = (day: string, file: string, value: unknown) =>
   writeFileSync(join(root, day, file + ".json"), JSON.stringify(value));
 const read = (day: string) => JSON.parse(readFileSync(join(root, day, "result.json"), "utf8"));
+function baseline(day = date, extra = {}) {
+  const claim = JSON.parse(readFileSync(join(root, day, "claim.json"), "utf8"));
+  write(day, "measurement", { date: day, base, tests: claim.tests, counts: claim.tests.map(() => 1), checks, built: true, ...extra });
+}
 function legacy() {
   mkdirSync(join(root, previous));
   write(previous, "claim", { date: previous, base, branch: "fix/daily" });
@@ -43,6 +47,7 @@ test("one JST claim, no automatic resumption or overwrite, even after the base a
   expect(daily("claim", config()).action).toBe("reconcile");
   expect(daily("claim", config("2026-12-14")).action).toBe("reconcile");
   expect(daily("record", config("2026-12-14")).action).toBe("reconcile");
+  baseline();
   write(date, "draft", quiet);
   expect(daily("record", config()).status).toBe("no-candidate");
   write(date, "draft", patch);
@@ -57,6 +62,7 @@ test("carry pending checks across quiet days and retire only a matching terminal
   const claim = daily("claim", config());
   expect(claim).toMatchObject({ action: "claimed", focus: "mcp", openPRs: [{ number: 85, head }] });
   expect(read(previous).status).toBe("complete");
+  baseline();
   write(date, "draft", quiet);
   expect(daily("check", config()).status).toBe("unverified");
   write(date, "draft", { ...quiet, reviews: [{ ...green, head: base, state: "merged" }] });
@@ -65,12 +71,14 @@ test("carry pending checks across quiet days and retire only a matching terminal
   expect(daily("record", config()).status).toBe("no-candidate");
   const tomorrow = config("2026-12-14");
   expect(daily("claim", tomorrow)).toMatchObject({ focus: "output", openPRs: [{ number: 85, head }] });
+  baseline(tomorrow.date);
   write(tomorrow.date, "draft", { ...quiet, reviews: [{ ...green, state: "merged" }] });
   expect(daily("record", tomorrow)).toMatchObject({ openPRs: [] });
 });
 
 test("classify CI and security separately from successful publication", () => {
   daily("claim", config());
+  baseline();
   for (const [ci, status] of [
     [passed, "complete"], [{ ...passed, pending: 1 }, "pending-ci"], [{ ...passed, failed: ["linux"] }, "ci-failed"],
     [{ ...passed, incomplete: true }, "unverified"], [{ ...passed, passed: 0 }, "unverified"], [null, "unverified"],
@@ -98,6 +106,7 @@ test("require available benchmark evidence and distinguish missing base capabili
   write(date, "draft", quiet);
   expect(daily("check", context).status).toBe("unverified");
   for (const [changes, status] of [[101, "unverified"], [100, "no-candidate"]] as const) {
+    baseline(date, { recheck: { full: 10000, changes, pass: true } });
     write(date, "draft", { ...quiet, tested: { ...quiet.tested, recheck: { full: 10000, changes, pass: true } } });
     expect(daily("check", context).status).toBe(status);
   }
@@ -116,6 +125,7 @@ test("reject mismatched and corrupt receipts without allocating a new day", () =
 
 test("a modified success receipt cannot drop a previously pending PR", () => {
   daily("claim", config());
+  baseline();
   write(date, "draft", patch);
   expect(daily("record", config()).status).toBe("complete");
   write(date, "result", { ...read(date), openPRs: [] });
@@ -124,6 +134,7 @@ test("a modified success receipt cannot drop a previously pending PR", () => {
 
 test("failed tests and incomplete real-change measurements cannot be reported as verified", () => {
   daily("claim", config());
+  baseline();
   write(date, "draft", { ...patch, tested: { ...patch.tested, failed: 1 } });
   expect(daily("check", config()).status).toBe("unverified");
   write(date, "draft", quiet);
@@ -131,6 +142,7 @@ test("failed tests and incomplete real-change measurements cannot be reported as
   const next = config("2026-12-14", ["scripts/size-history-experiment.ts"]);
   expect(daily("claim", next).benchmark).toBe("size-history");
   for (const [count, status] of [[1, "unverified"], [2, "no-candidate"]] as const) {
+    baseline(next.date, { sizeHistory: { pass: true, sizeDecisions: count, baselineDecisions: 0 } });
     write(next.date, "draft", { ...quiet, tested: { ...quiet.tested,
       sizeHistory: { pass: true, sizeDecisions: count, baselineDecisions: 0 } } });
     expect(daily("check", next).status).toBe(status);
@@ -163,4 +175,67 @@ test("an unresolved publication cannot be sealed as a quiet day or advance the c
   expect(daily("record", config()).action).toBe("reconcile");
   expect(existsSync(join(root, date, "result.json"))).toBe(false);
   expect(daily("claim", config("2026-12-14")).action).toBe("reconcile");
+});
+
+test("handwritten pass cannot replace the claimed checkout's measurements", () => {
+  const c = daily("claim", config());
+  write(date, "draft", quiet);
+  expect(daily("check", config()).status).toBe("unverified");
+  const measured = { date, base, tests: c.tests, counts: [4, 5], checks, built: true };
+  write(date, "measurement", { ...measured, base: head });
+  expect(daily("check", config()).status).toBe("unverified");
+  write(date, "measurement", { ...measured, counts: [4, 0] });
+  expect(daily("check", config()).status).toBe("unverified");
+  write(date, "measurement", { ...measured, checks: { ...checks, dependencies: "finding" } });
+  expect(daily("check", config()).status).toBe("finding");
+  write(date, "measurement", measured);
+  write(date, "draft", { commits: [], status: "no-candidate", next: quiet.next });
+  expect(daily("record", config()).status).toBe("no-candidate");
+  expect(read(date).checks).toEqual(checks);
+  expect(read(date).tested.rotation).toBe("pass");
+  write(date, "measurement", { ...measured, counts: [4, 1] });
+  expect(daily("claim", config("2026-12-14")).action).toBe("reconcile");
+});
+
+test("Bun JUnit counts each file once, including nested describe groups", () => {
+  const file = "tests/cli-mcp.test.ts";
+  const xml = `<testsuites tests="38">
+    <testsuite name="${file}" file="${file}" tests="38" failures="0" skipped="0">
+      <testsuite name="onboarding" file="${file}" line="36" tests="28" failures="0" skipped="0"></testsuite>
+      <testsuite name="protocol" file="${file}" line="290" tests="10" failures="0" skipped="0"></testsuite>
+    </testsuite>
+  </testsuites>`;
+  expect(suiteCounts(xml, [file, "tests/missing.ts"])).toEqual([38, 0]);
+  expect(suiteCounts(xml.replace('skipped="0"', 'skipped="1"'), [file])).toEqual([0]);
+  expect(suiteCounts(xml.replace('failures="0"', 'failures="1"'), [file])).toEqual([0]);
+  expect(suiteCounts(xml + xml, [file])).toEqual([0]);
+});
+
+test("streamed measure refuses the wrong checkout and reports the failed step without raw output", () => {
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+      "-c", "commit.gpgSign=false", ...args], { cwd: root });
+    expect(result.exitCode).toBe(0);
+  };
+  const run = (mode: string) => Bun.spawnSync([process.execPath, "--no-env-file", "run", "-", mode], {
+    cwd: root, stdin: Bun.file(join(import.meta.dir, "../scripts/audit/daily-loop.ts")), stdout: "pipe", stderr: "pipe",
+  });
+  git("init", "-q");
+  mkdirSync(join(root, "scripts/audit"), { recursive: true });
+  writeFileSync(join(root, "scripts/audit/daily-security.ts"), `console.log(JSON.stringify({checks:${JSON.stringify(checks)}}));`);
+  writeFileSync(join(root, "scripts/build.ts"), 'throw Error("private build diagnostic")');
+  git("add", "scripts");
+  git("commit", "-m", "baseline");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  expect(run("claim").exitCode).toBe(0);
+  git("commit", "--allow-empty", "-m", "different checkout");
+  expect(run("measure").exitCode).not.toBe(0);
+  git("switch", "--detach", "refs/remotes/origin/main");
+  const measured = run("measure");
+  expect(measured.exitCode).toBe(2);
+  expect(JSON.parse(measured.stdout.toString())).toMatchObject({
+    action: "measured", status: "unverified", measurement: { failed: "build", checks },
+  });
+  expect(measured.stdout.toString() + measured.stderr.toString()).not.toContain("private build diagnostic");
+  expect(JSON.parse(run("measure").stdout.toString())).toMatchObject({ cached: true, status: "unverified" });
 });
