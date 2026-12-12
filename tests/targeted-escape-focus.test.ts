@@ -178,3 +178,40 @@ test("a staged exit can finish within the Escape deadline without a CSS animatio
     expect(report.violations.map(v => v.code)).toEqual([...expected]);
   }
 }, 20_000);
+
+test("switching screens starts an independent menu baseline and keeps each failed action", async () => {
+  const broken = menu.replace('event.key === "ArrowDown" || event.key === "ArrowUp"', 'false');
+  let html = broken;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+    new Response(html, { headers: { "content-type": "text/html" } }) });
+  const opts = { url: server.url.origin + "/#/account", targetSelector: "#account", viewports: ["800x600"] };
+  const check = (options = opts) => engine.verify({ ...options, timeoutBudgetMs: 5000 });
+  try {
+    const id = (await check()).violations.find(v => v.code === "KEYBOARD_NAV_BROKEN")!.id;
+    for (const changed of [
+      { ...opts, viewports: ["375x812"] },
+      { ...opts, url: server.url.origin + "/#/help" },
+    ]) {
+      html = menu.replace('<button role="menuitem">Settings</button>', "");
+      const first = await check(changed);
+      expect(first.partial).toBe(false);
+      expect(first.delta).toBeUndefined();
+      expect((await check(changed)).delta).toEqual({ fixed: [], remaining: [], newlyIntroduced: [] });
+      const skipped = await check();
+      expect(skipped.partialReasons).toContain("overlay-recheck-incomplete");
+      expect(skipped.delta).toBeUndefined();
+      html = broken;
+      expect((await check()).delta).toEqual({ fixed: [], remaining: [id], newlyIntroduced: [] });
+    }
+    const saved = engine.getCachedViolationIds(opts.url, opts.targetSelector);
+    html = menu;
+    expect((await check()).delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
+    engine.restoreCachedViolationIds(opts.url, saved, opts.targetSelector);
+    expect((await check({ ...opts, viewports: ["375x812"] })).delta).toEqual({
+      fixed: [], remaining: [], newlyIntroduced: [],
+    });
+    expect((await check()).delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
+  } finally {
+    server.stop(true);
+  }
+}, 35_000);

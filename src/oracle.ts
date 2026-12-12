@@ -699,6 +699,28 @@ function snapshotScope(key: string, scope: string, ids: readonly string[], check
   return createHash("sha256").update(JSON.stringify([key, scope, ids, checks])).digest("hex").slice(0, 32);
 }
 
+type DeltaSnapshot = {
+  routes?: Record<string, string[]>;
+  modalChecks?: Record<string, string[]>;
+  deltaScopes?: Record<string, string>;
+};
+
+// Keep the original URL/target entry readable across upgrades. Additional
+// scopes use keys that cannot collide with URL or targeted route keys.
+function snapshotKey(snapshot: DeltaSnapshot, key: string, scope: string): string {
+  const ids = snapshot.routes?.[key];
+  const checks = snapshot.modalChecks?.[key] ?? [];
+  const proof = snapshot.deltaScopes?.[key];
+  if (typeof proof !== "string" || !Array.isArray(ids) || !Array.isArray(checks) ||
+      proof === snapshotScope(key, scope, ids, checks)) return key;
+  return JSON.stringify([key, scope]);
+}
+
+type RouteBaselines = {
+  current: readonly string[];
+  byScope: ReadonlyMap<string, { ids: readonly string[]; checks: readonly string[] }>;
+};
+
 function stableViolationId(code: string, selector: string, viewport: string, routeKey = ""): string {
   const payload = routeKey ? `${routeKey}|${code}|${selector}|${viewport}` : `${code}|${selector}|${viewport}`;
   return createHash("sha256")
@@ -881,10 +903,9 @@ export class KikuOracleEngine {
   private shadowProbeCache = new Map<string, boolean>();
   private lastViolationsById = new Map<string, OracleViolation>();
   private lastViolationContextById = new Map<string, CachedViolationContext>();
-  private lastViolationIdsByUrl = new Map<string, string[]>();
-  // Keep the interaction requirements attached to the exact ID snapshot,
-  // including snapshots temporarily held by MCP for rollback.
-  private baselineByIds = new WeakMap<readonly string[], { scope: string; checks: readonly string[] }>();
+  private lastViolationIdsByUrl = new Map<string, RouteBaselines>();
+  // MCP can roll back a speculative verification in any of the route's scopes.
+  private savedBaselines = new WeakMap<readonly string[], RouteBaselines>();
   private lastViolationScreenshotsById = new Map<string, string>();
   private lastDiscoveredLinksByUrl = new Map<string, string[]>();
 
@@ -1366,19 +1387,12 @@ export class KikuOracleEngine {
     return this.lastViolationContextById.get(id);
   }
 
-  private copyBaseline(ids: readonly string[]): string[] {
-    const copy = [...ids];
-    const baseline = this.baselineByIds.get(ids);
-    if (baseline) this.baselineByIds.set(copy, baseline);
-    return copy;
-  }
-
   getCachedViolationIds(url: string, targetSelector?: string): readonly string[] | undefined {
-    const key = normalizeDeltaCacheKey(url, targetSelector);
-    const ids =
-      this.lastViolationIdsByUrl.get(key) ??
-      (targetSelector === undefined ? this.lastViolationIdsByUrl.get(url) : undefined);
-    return ids && this.copyBaseline(ids);
+    const route = this.lastViolationIdsByUrl.get(normalizeDeltaCacheKey(url, targetSelector));
+    if (!route) return undefined;
+    const ids = [...route.current];
+    this.savedBaselines.set(ids, route);
+    return ids;
   }
 
   restoreCachedViolationIds(
@@ -1391,7 +1405,7 @@ export class KikuOracleEngine {
       this.lastViolationIdsByUrl.delete(key);
       if (targetSelector === undefined && key !== url) this.lastViolationIdsByUrl.delete(url);
     } else {
-      this.lastViolationIdsByUrl.set(key, this.copyBaseline(ids));
+      this.lastViolationIdsByUrl.set(key, this.savedBaselines.get(ids) ?? { current: [...ids], byScope: new Map() });
     }
   }
 
@@ -1435,55 +1449,6 @@ export class KikuOracleEngine {
       }
     }
 
-    // Load previous run violation IDs for delta diff (in-memory first, then .kiku/last-oracle.json)
-    const routeKey = canonicalRouteKey(options.url);
-    const deltaKey = normalizeDeltaCacheKey(options.url, options.targetSelector);
-    let previousIds: string[] | undefined =
-      this.lastViolationIdsByUrl.get(deltaKey) ??
-      (options.targetSelector === undefined ? this.lastViolationIdsByUrl.get(options.url) : undefined);
-    const baseline = previousIds && this.baselineByIds.get(previousIds);
-    let previousChecks = baseline?.checks;
-    let previousScope: string | undefined;
-    if (!previousIds && options.manifestPath) {
-      const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
-      if (existsSync(snapPath)) {
-        try {
-          const snap = JSON.parse(readFileSync(snapPath, "utf8")) as {
-            url?: string;
-            violationIds?: string[];
-            routes?: Record<string, string[]>;
-            modalChecks?: Record<string, string[]>;
-            deltaScopes?: Record<string, string>;
-          };
-          previousScope = snap.deltaScopes?.[deltaKey];
-          const checks = snap.modalChecks?.[deltaKey];
-          if (Array.isArray(checks) && checks.every(key => typeof key === "string")) previousChecks = checks;
-          else if (checks !== undefined) previousScope = undefined;
-          if (snap.routes && typeof snap.routes === "object") {
-            if (Object.hasOwn(snap.routes, deltaKey) && Array.isArray(snap.routes[deltaKey])) {
-              previousIds = snap.routes[deltaKey];
-            } else if (
-              options.targetSelector === undefined &&
-              Object.hasOwn(snap.routes, options.url) &&
-              Array.isArray(snap.routes[options.url])
-            ) {
-              previousIds = snap.routes[options.url];
-            }
-          }
-          if (
-            !previousIds &&
-            options.targetSelector === undefined &&
-            snap.url === options.url &&
-            Array.isArray(snap.violationIds)
-          ) {
-            previousIds = snap.violationIds;
-          }
-        } catch {
-          // ignore
-        }
-      }
-    }
-
     const browser = await this.ensureBrowser(options.browser);
     const activeBrowser = browser.browserType().name();
     // A finding belongs to the requested set of screens. The subset still
@@ -1493,8 +1458,29 @@ export class KikuOracleEngine {
       activeBrowser, screens, new URL(options.url).hash, mode, blockMutations,
       !!options.allowRedirects, options.storageStatePath, options.contract?.contractHash, aesthetics,
     ])).digest("hex").slice(0, 32);
-    const comparable = baseline ? baseline.scope === deltaScope : previousIds && previousScope ===
-      snapshotScope(deltaKey, deltaScope, previousIds, previousChecks ?? []);
+
+    // Only matching, complete evidence can require actions or establish a delta.
+    const routeKey = canonicalRouteKey(options.url);
+    const deltaKey = normalizeDeltaCacheKey(options.url, options.targetSelector);
+    let baseline = this.lastViolationIdsByUrl.get(deltaKey)?.byScope.get(deltaScope);
+    if (!baseline && options.manifestPath) {
+      const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
+      if (existsSync(snapPath)) {
+        try {
+          const snap = JSON.parse(readFileSync(snapPath, "utf8")) as DeltaSnapshot;
+          const slot = snapshotKey(snap, deltaKey, deltaScope);
+          const ids = snap.routes?.[slot];
+          const checks = snap.modalChecks?.[slot] ?? [];
+          if (Array.isArray(ids) && ids.every(id => typeof id === "string") &&
+              Array.isArray(checks) && checks.every(check => typeof check === "string") &&
+              snap.deltaScopes?.[slot] === snapshotScope(deltaKey, deltaScope, ids, checks)) {
+            baseline = { ids, checks };
+          }
+        } catch {
+          // Ignore corrupt or unscoped snapshots.
+        }
+      }
+    }
     // macOS WebKit requires Alt+Tab to move keyboard focus across buttons and links.
     const tabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
     const shiftTabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Shift+Alt+Tab" : "Shift+Tab";
@@ -4880,8 +4866,8 @@ export class KikuOracleEngine {
     }));
 
     // An absent violation ID is meaningful only after the failing action ran
-    // again. A different viewport or a preceding focus leak can skip it.
-    const incomplete = incompleteRecheck(previousChecks, observedPanelChecks);
+    // again in this scope. A preceding focus leak can skip it.
+    const incomplete = incompleteRecheck(baseline?.checks, observedPanelChecks);
     // A timeout or navigation error already explains why a probe did not
     // complete. Reserve the generic reason for an otherwise complete run.
     if (incomplete && !partialReasons.size) partialReasons.add(incomplete);
@@ -4897,7 +4883,7 @@ export class KikuOracleEngine {
     ): KikuOracleReport => {
       const currentIds = sortedViolations.map(v => v.id);
       // Older snapshots have no scope. Start a fresh comparison on the next complete run.
-      const delta = !partial && previousIds && comparable ? violationDelta(previousIds, currentIds) : undefined;
+      const delta = !partial && baseline ? violationDelta(baseline.ids, currentIds) : undefined;
       // Report compaction may omit an unresolved ID. It is not a repair.
       if (delta?.fixed.some(id => allDeduped.some(v => v.id === id))) {
         partialReasons.add("delta-truncated");
@@ -5012,8 +4998,9 @@ export class KikuOracleEngine {
         scope: deltaScope, failed: failedPanelChecks, observed: observedPanelChecks,
         omitted: new Set(allDeduped.filter(v => !currentIds.includes(v.id)).map(v => v.id)),
       });
-      this.lastViolationIdsByUrl.set(deltaKey, currentIds);
-      this.baselineByIds.set(currentIds, { scope: deltaScope, checks: failedPanelChecks });
+      const byScope = new Map(this.lastViolationIdsByUrl.get(deltaKey)?.byScope);
+      byScope.set(deltaScope, { ids: currentIds, checks: failedPanelChecks });
+      this.lastViolationIdsByUrl.set(deltaKey, { current: currentIds, byScope });
     }
     this.lastDiscoveredLinksByUrl.set(options.url, discoveredLinks);
     if (finalUrl) {
@@ -5034,15 +5021,12 @@ export class KikuOracleEngine {
         let prevErrorCount: number | undefined;
         if (existsSync(snapPath)) {
           try {
-            const prevSnap = JSON.parse(readFileSync(snapPath, "utf8")) as {
+            const prevSnap = JSON.parse(readFileSync(snapPath, "utf8")) as DeltaSnapshot & {
               url?: string;
               violationIds?: string[];
               widgetsDiscovered?: number;
               blockedMutationsCount?: number;
               errorCount?: number;
-              routes?: Record<string, string[]>;
-              modalChecks?: Record<string, string[]>;
-              deltaScopes?: Record<string, string>;
             };
             if (prevSnap.deltaScopes && typeof prevSnap.deltaScopes === "object") Object.assign(deltaScopes, prevSnap.deltaScopes);
             if (prevSnap.modalChecks && typeof prevSnap.modalChecks === "object") Object.assign(modalChecks, prevSnap.modalChecks);
@@ -5064,9 +5048,10 @@ export class KikuOracleEngine {
             // ignore corrupted prior snapshot
           }
         }
-        routesMap[deltaKey] = currentIds;
+        const slot = snapshotKey({ routes: routesMap, modalChecks, deltaScopes }, deltaKey, deltaScope);
+        routesMap[slot] = currentIds;
         const isFullRouteVerify = options.targetSelector === undefined;
-        if (isFullRouteVerify) {
+        if (isFullRouteVerify && options.url !== deltaKey) {
           routesMap[options.url] = currentIds;
         }
         const hasPrevFullRoute = typeof prevUrl === "string" && Array.isArray(prevViolationIds);
@@ -5091,10 +5076,10 @@ export class KikuOracleEngine {
             : {
                 routes: routesMap,
               };
-        deltaScopes[deltaKey] = snapshotScope(deltaKey, deltaScope, currentIds, failedPanelChecks);
+        deltaScopes[slot] = snapshotScope(deltaKey, deltaScope, currentIds, failedPanelChecks);
         snapshotPayload.deltaScopes = deltaScopes;
-        if (failedPanelChecks.length) modalChecks[deltaKey] = failedPanelChecks;
-        else delete modalChecks[deltaKey];
+        if (failedPanelChecks.length) modalChecks[slot] = failedPanelChecks;
+        else delete modalChecks[slot];
         if (Object.keys(modalChecks).length) snapshotPayload.modalChecks = modalChecks;
         writeFileSync(snapPath, JSON.stringify(snapshotPayload, null, 2));
       } catch {

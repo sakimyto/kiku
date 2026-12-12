@@ -183,8 +183,25 @@ test("a drawer that cannot be reached does not prove a fix, even across processe
       expect(snapshot()).toBe(saved);
     }
     html = drawer("none");
-    expect((await fresh.verify({ ...opts, viewports: ["1280x800"] })).delta).toBeUndefined();
-    expect(snapshot()).toBe(saved);
+    const desktop = { ...opts, url: opts.url + "/", viewports: ["1280x800"] };
+    const firstDesktop = await fresh.verify(desktop);
+    expect(firstDesktop.partial).toBe(false);
+    expect(firstDesktop.delta).toBeUndefined();
+    const mobile = JSON.parse(saved);
+    const both = JSON.parse(snapshot());
+    for (const field of ["routes", "modalChecks", "deltaScopes"]) {
+      expect(both[field][desktop.url]).toEqual(mobile[field][desktop.url]);
+    }
+    // Reopen both scopes from disk. A clean desktop cannot clear a mobile failure.
+    expect((await engine.verify(desktop)).delta).toEqual({ fixed: [], remaining: [], newlyIntroduced: [] });
+    const savedBoth = snapshot();
+    html = "<main>Only the header remains</main>";
+    const skipped = await fresh.verify(opts);
+    expect(skipped.partial).toBe(true);
+    expect(skipped.partialReasons).toContain("modal-recheck-incomplete");
+    expect(skipped.delta).toBeUndefined();
+    expect(snapshot()).toBe(savedBoth);
+    html = drawer("none");
     expect((await fresh.verify(opts)).delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
   } finally {
     await fresh.close();
@@ -263,12 +280,14 @@ test("saved IDs without their original comparison evidence cannot establish a re
     html = "<main>No dialog here</main>";
     for (const patch of [
       { modalChecks: undefined }, { modalChecks: { [opts.url + "/"]: [123] } },
+      { deltaScopes: undefined },
       { modalChecks: undefined, deltaScopes: undefined },
     ]) {
       writeFileSync(snapshot, JSON.stringify({ ...saved, ...patch }));
       const fresh = new KikuOracleEngine();
       try {
         const next = await fresh.verify(opts);
+        expect(next.partial).toBe(false);
         expect(next.delta).toBeUndefined();
       } finally {
         await fresh.close();
