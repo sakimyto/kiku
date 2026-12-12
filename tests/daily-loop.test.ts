@@ -239,3 +239,18 @@ test("streamed measure refuses the wrong checkout and reports the failed step wi
   expect(measured.stdout.toString() + measured.stderr.toString()).not.toContain("private build diagnostic");
   expect(JSON.parse(run("measure").stdout.toString())).toMatchObject({ cached: true, status: "unverified" });
 });
+
+test("the browser rotation includes controlled modal regressions only on bases that carry them", () => {
+  for (const day of [date, "2026-12-14", "2026-12-15"]) {
+    daily("claim", config(day));
+    baseline(day);
+    write(day, "draft", quiet);
+    expect(daily("record", config(day)).status).toBe("no-candidate");
+  }
+  const file = "tests/controlled-modal.test.ts";
+  const day = "2026-12-16";
+  const prior = daily("inspect", config(day));
+  expect(prior.focus).toBe("browser");
+  expect(prior.tests).not.toContain(file);
+  expect(daily("claim", config(day, [file])).tests).toEqual([...(prior.tests as string[]), file]);
+});

@@ -34,7 +34,7 @@ function plan(previous: Data, files: string[]) {
 type Selection = { focus: Focus; tests: string[]; benchmark?: "corpus-recheck" | "size-history"; unavailable?: string };
 function selection(focus: Focus, files: string[]): Selection {
   const tests = suites[focus].map(name => `tests/${name}.test.ts`);
-  for (const name of focus === "mcp" ? ["mcp-compact"] : focus === "browser" ? ["menu-selection", "size-probe"] : []) {
+  for (const name of focus === "mcp" ? ["mcp-compact"] : focus === "browser" ? ["menu-selection", "size-probe", "controlled-modal"] : []) {
     const test = `tests/${name}.test.ts`;
     if (files.includes(test)) tests.push(test);
   }

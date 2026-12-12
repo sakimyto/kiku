@@ -81,7 +81,9 @@ npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:5173 --
 
 ネイティブのクラス抽出は `tsconfig.json` の `paths`・`baseUrl`・`extends` をたどってインポートを解決し、コンパイラは `bg-clip-*` の CSS を出力します。Vite・MCP・`compile --watch` は、契約が間接的に参照する CJS・ESM・TypeScript ファイルの変更も読み直します。
 
-Oracle は画面幅ごとにウィジェットを探索し、モバイルでのみ表示されるドロワーも検査します。`--allow-redirects` を指定すると、遷移が落ち着いてから転送先を検査します。指摘が多いときは `fixHint` を単語の境界で短縮し、レポートを推定2,000トークン以内に収めます。SARIF のファイル URI は RFC 8089 に準拠します。
+Oracle は画面幅ごとにウィジェットを探索し、モバイルでのみ表示されるドロワーも検査します。ボタンに `aria-haspopup` がなくても、操作後に `aria-controls` が指すパネルを確認します。モーダルダイアログなら、開いた直後にフォーカスが移るか、Shift+Tab と Tab で外に抜けないかを調べます。`summary` から移動する場合も含めて、`bun test tests/controlled-modal.test.ts` で[回帰テスト](tests/controlled-modal.test.ts)を実行できます。
+
+`--allow-redirects` を指定すると、遷移が落ち着いてから転送先を検査します。指摘が多いときは `fixHint` を単語の境界で短縮し、レポートを推定2,000トークン以内に収めます。SARIF のファイル URI は RFC 8089 に準拠します。
 
 `bun run bench` では仕込んだ実行時不具合13種類をすべて検出し、正常フィクスチャは誤検出率0%（`skippedComplexBackgroundCount: 0`）でした。`bun run bench:repair` では1回の修復で実行時エラーが12件から0件へ収束し、`bun run bench:corpus` では6つの実フレームワーク構成（**React 19 + Radix + Vite `.map`**、**Next.js App Router + ガラスモーフィズム**、**Vue 3 SFC 3ステップ `Tabs -> Modal -> Popover`**、**Astro + グラデーション + 200%文字ズーム**、**Svelte 5 + フォーム検証 + `:hover`**、**Lit/Shoelace open Shadow DOM**）すべてで **誤検出 0.0%・仕込みバグ 100% 検出** を検証しています。
 
