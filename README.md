@@ -165,7 +165,7 @@ The same build exercises Studio's tabs and controls at 320, 768, and 1280px in b
 
 Studio's journey checks cover the cases a static screenshot misses. A same-tab language switch carries form values and the active tool once, in browser session storage, without putting draft text in the URL. A failed handoff leaves the draft on the current page. At 320 × 667px the editor starts within the first screen and remains reachable when moving focus backward after scrolling. The URL tool copies a CLI command without visiting the target. Optional HTML import is separate and inspectable in Check Code, with an undo step for the previous draft.
 
-After a repair, the preview can switch to the earlier code without changing the editor. Studio compares browser findings only after both audits completed at the same preview dimensions and theme. Pending, unavailable, and mismatched measurements never count as a verified repair. The build tests these journeys in a real browser through [site/studio-journey.ts](site/studio-journey.ts).
+After a repair, the preview can switch to the earlier code without changing the editor. Studio compares browser findings only after both audits finish at the same preview dimensions and theme. Returning to Check Code restarts an interrupted measurement. If the browser check fails, use **Retry browser check** to recheck the same draft. Markdown reports label pending and unavailable measurements. Scores and SVG badges require a completed browser check. The build tests these journeys in a real browser through [site/studio-journey.ts](site/studio-journey.ts).
 
 ## Verified badge & OSS sponsorship
 

@@ -114,12 +114,24 @@ export async function verifyStudioUrlJourney(page: Page, url: string) {
 }
 
 export async function verifyStudioRepairJourney(page: Page, url: string, phone: boolean) {
+  const ja = new URL(url).pathname.startsWith("/ja/");
   await page.setViewportSize(phone ? { width: 320, height: 667 } : { width: 1280, height: 900 });
   await page.goto(url);
   const edit = page.locator("#snippet"), fix = page.locator("#fix");
   const analysis = page.locator("#analysis"), preview = page.locator("#studio-preview-frame");
   const compare = page.locator("#peek-before"), proof = page.locator("#repair-proof");
   const ready = () => page.locator('#analysis[data-live-state="ready"]').waitFor();
+  const badge = page.locator("#copy-badge");
+  const downloadReport = async () => {
+    const received = page.waitForEvent("download");
+    await page.locator("#export-report").click();
+    const download = await received;
+    try {
+      return await Bun.file(await download.path()).text();
+    } finally {
+      await download.delete();
+    }
+  };
   await ready();
   const before = await edit.inputValue();
   const beforeDoc = await preview.getAttribute("srcdoc");
@@ -189,6 +201,7 @@ export async function verifyStudioRepairJourney(page: Page, url: string, phone: 
   }
   await ready();
   await page.clock.install();
+  await page.locator("#check-more-tools > summary").click();
   const second = intercept();
   await page.route(pattern, second.handler, { times: 1 });
   const secondRequest = page.waitForRequest(pattern);
@@ -199,13 +212,50 @@ export async function verifyStudioRepairJourney(page: Page, url: string, phone: 
     expect(await proof.isVisible() && !(await proof.textContent())?.includes("→"),
       "the pending after-audit appears as a finished comparison");
     expect(!(await analysis.getAttribute("class"))?.includes("tone-success"), "pending recheck appears green");
+    const pending = await downloadReport();
+    expect(!pending.includes("**Score**") && !pending.includes("0 measured violations") &&
+      pending.includes(ja ? "実測中" : "Measurement pending"), "pending report presents unmeasured results as verified");
+    expect(await badge.isDisabled() && await page.locator("#studio-health").getAttribute("data-score") === null,
+      "a pending check produced a score");
     await page.clock.fastForward(5100);
     await page.locator('#analysis[data-live-state="unavailable"]').waitFor();
     expect(!(await proof.textContent())?.includes("→"), "the unavailable after-audit appears as a finished comparison");
+    const unavailable = await downloadReport();
+    expect(!unavailable.includes("**Score**") && !unavailable.includes("0 measured violations") &&
+      unavailable.includes(ja ? "実測不可" : "Measurement unavailable") && await badge.isDisabled(),
+      "unavailable browser measurement produced a score or clean report");
   } finally {
     await afterAudit.abort();
   }
+  const codeBeforeRetry = await edit.inputValue();
+  const retry = page.locator("#retry-live");
+  expect(await retry.evaluate(el => el.getBoundingClientRect().height >= 44 &&
+    el.getBoundingClientRect().right <= document.documentElement.clientWidth), "retry is clipped or too small");
+  await retry.press("Enter");
+  await ready();
+  expect(await page.locator("#preview-title").evaluate(el => document.activeElement === el),
+    "keyboard focus was lost when the retry control disappeared");
+  expect(await edit.inputValue() === codeBeforeRetry && (await proof.textContent())?.includes(`${beforeLive} → 0`) &&
+    await badge.isEnabled() && (await downloadReport()).includes("100/100"), "retry did not verify the same repair");
+
+  // Undo starts a new measurement. Hide the preview before it completes, even
+  // when the returning panel will have exactly the same dimensions.
+  const undo = intercept();
+  await page.route(pattern, undo.handler, { times: 1 });
+  const undoRequest = page.waitForRequest(pattern);
   await page.locator("#undo-fix").click();
+  await undoRequest;
+  const undoAudit = await undo.held;
+  try {
+    await tab(page, 1).click();
+    await page.clock.fastForward(5100);
+  } finally {
+    await undoAudit.continue();
+  }
+  await tab(page, 0).click();
+  await ready();
+  expect(Number(await page.locator("#live-analysis").getAttribute("data-errors")) === beforeLive &&
+    (await downloadReport()).includes("[LIVE]"), "the restored draft lost its browser findings during a tab switch");
   expect(await edit.inputValue() === before && !(await compare.isVisible()), "undo did not clear the repair comparison");
 }
 
