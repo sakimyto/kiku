@@ -96,3 +96,23 @@ test("the multi-route delta is absent until every route has comparable evidence"
     const second = await crawl();
     expect(second.delta).toEqual({ fixed: [], remaining: [], newlyIntroduced: [] });
   }), 20_000);
+
+test("a finding pushed out of the compact report is still unresolved", () =>
+  withFixture(async ({ open, opts, url, html, snapshot }) => {
+    const engine = open();
+    const check = () => engine.verify({ ...opts, url });
+    const page = (more: number) => '<main style="color:#aaa;background:white">' +
+      Array.from({ length: more }, (_, i) => `<div id="a${i}">Faint text ${i}</div>`).join("") +
+      '<div id="z">Original faint text</div></main>';
+    html("/", page(0));
+    const id = (await check()).violations.find(v => v.target.selector === "#z")!.id;
+    const saved = snapshot();
+    html("/", page(28));
+    const crowded = await check();
+    expect(crowded.violations.some(v => v.id === id)).toBe(false);
+    expect(crowded.partialReasons).toContain("delta-truncated");
+    expect(crowded.delta).toBeUndefined();
+    expect(snapshot()).toBe(saved);
+    html("/", page(0));
+    expect((await check()).delta?.remaining).toEqual([id]);
+  }), 15_000);

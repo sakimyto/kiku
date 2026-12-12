@@ -15,6 +15,10 @@
 
 [English](README.md) · [無料 Web スタジオ](https://kiku.sakimyto.com/ja/studio/) · [20種のバグ体験 & 導入](https://kiku.sakimyto.com/ja/lab/) · [公式サイト・実測レポート](https://kiku.sakimyto.com/ja/) · [はじめ方](docs/getting-started.md) · [Tailwind との併用](docs/migration-from-tailwind.md)
 
+[ベータ検証に参加](https://kiku.sakimyto.com/ja/#beta) · [選択式の公開報告](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
+
+AI に報告案の作成を頼めます。投稿は任意です。確認した4項目と GitHub の投稿者名が公開されます。案件を特定できる情報は含めず、名前を出せない場合は投稿しないでください。
+
 [不具合・エラーを報告](https://github.com/sakimyto/kiku/issues/new?template=bug.yml) · [改善・追加を提案](https://github.com/sakimyto/kiku/issues/new?template=idea.yml) · [脆弱性を非公開で報告](https://github.com/sakimyto/kiku/security/advisories/new)
 
 誤検出や見逃しも Issue でお知らせください。実装は管理者が行い、外部からの PR は受け付けていません。
@@ -97,7 +101,7 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 | **汎用ブラウザ MCP 反復**（ARIA + PNG 画像） | `40` 回 | 目視 / LLM 推測依存（コントラスト・見切れ数値判定なし） | — | **`12,566` トークン**（ARIA 文字 `4,916` ＋ PNG 10 枚推定 `7,650`） |
 | **`kiku_verify` MCP**（`crawl: true`・テスト記述ゼロ） | **`1` 回**（**40 分の 1**） | **`10 / 10`（`100%`）** 2 ルート自動巡回検出 | **`0` 件（`0.0%`）** | **`2,081` トークン**（ARIA 文字単体比 `2.4 分の 1`、画像込み比 **`6.0 分の 1`**）＋ 1 ターン `delta`（`11 -> 0`） |
 
-途中終了した検査は `delta` を返さず、前回の完走結果を上書きしません。巡回全体の `delta` は、全ルートを過去の完走結果と比較できた場合にだけ返します。
+途中終了した検査は `delta` を返さず、前回の完走結果を上書きしません。巡回全体の `delta` は、全ルートを過去の完走結果と比較できた場合にだけ返します。操作後に表示されるモーダルでは、前回失敗した操作を同じブラウザ・画面幅・ボタン・パネルで再検証します。再検証できなければ `modal-recheck-incomplete` として判定を保留し、前回の結果を保持します。指摘の件数制限で未解決の項目がレポートから外れたときも、`delta-truncated` として判定を保留します。
 
 開発者向けの日次点検と改善の進め方は [運用手順](.loop/kiku-daily.md) を参照してください。
 

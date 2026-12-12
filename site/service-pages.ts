@@ -146,6 +146,7 @@ export function labSections(t: Translate, lang: Locale) {
           <div class="stack stack-tight"><h3>${t("Tool", "検査ツール")}</h3>${slot("tools")}</div>
         </div>
         ${status("setup-summary")}<div id="setup-cli" class="tool-row"></div><p><a class="k-nav-link" href="${routePath("docs", lang)}#docs-install">${t("See install options in Docs →", "詳しいインストール手順を見る →")}</a></p>${slot("setup-files", "setup-grid")}
+        <p><a class="k-nav-link" href="${routePath("home", lang)}#beta">${t("Share a beta test result →", "ベータ検証の結果を共有する →")}</a></p>
       </div>`,
     ],
   ] as const;

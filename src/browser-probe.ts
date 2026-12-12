@@ -4704,6 +4704,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
 
+    // Some buttons acquire aria-controls only when their panel mounts. Never
+    // expand this fallback to links, form actions or generic clickable nodes.
+    for (const el of queryScope('button[aria-expanded="false"]:not([aria-controls]):not([aria-haspopup])')) {
+      if (el.matches(':disabled, [aria-disabled="true"], [command], [formaction], [role]:not([role="button"])') ||
+          el.closest('[inert], [data-destructive]') || el.type === "reset" || (el.form && el.type !== "button")) continue;
+      tryAdd(el, "aria-generic", "popover", false);
+    }
+
     if (targetSelector !== undefined) {
       const id = queryComposedSelector(targetSelector)?.getAttribute("data-kiku-wid");
       const match = rawWidgets.find(w => w.id === id);
@@ -8992,6 +9000,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
       panelSelector: buildSelector(panel),
       controlledModal,
+      modalTrigger: controlledModal ? buildSelector(trigger) : undefined,
       focusInsidePanel,
       focusableCount: visibleFocusables.length,
     };

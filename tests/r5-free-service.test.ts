@@ -428,6 +428,9 @@ async function verifyBuiltWorkspaces(dist: string) {
       expect(await hero.locator("input, button, select, details, pre, [role=menu]").count()).toBe(0);
       expect(await hero.locator(".spec-ledger .metric-value").allTextContents()).toEqual(["0.0%", "33", "0"]);
       expect(await page.locator("main > section").count()).toBe(2);
+      const beta = page.locator("main > section #beta");
+      expect(await beta.locator("a").getAttribute("href")).toBe("https://github.com/sakimyto/kiku/issues/new?template=beta.yml");
+      expect(await beta.locator("button").getAttribute("data-copy-text")).toContain("sakimyto/kiku");
       const compare = page.locator("main > .home-compare");
       expect(await compare.locator(".home-before iframe").getAttribute("src")).toBe("/demo-broken.html");
       const expectedContrastCount = auditContrast().length;
@@ -640,6 +643,7 @@ async function verifyBuiltWorkspaces(dist: string) {
       await click("audit-url-run");
       await page.waitForFunction(() => (document.querySelector("#snippet-file-status")?.textContent || "").includes("127.0.0.1"));
       await page.goto(base + prefix + "/lab/");
+      expect(await page.locator('#setup a[href$="#beta"]').getAttribute("href")).toBe(prefix + "/#beta");
       const groupedExhibits = [...BUG_MUSEUM].sort((a, b) => Number(a.category === "static") - Number(b.category === "static") || a.number - b.number);
       expect(await page.locator("#exhibits button").allTextContents()).toEqual(groupedExhibits.map(b => b.shortLabel[prefix ? "ja" : "en"]));
       expect(await page.locator("#exhibits .side-group-label").allTextContents()).toEqual(prefix ? ["実行時 · 16", "静的検査 · 4"] : ["Runtime · 16", "Static · 4"]);

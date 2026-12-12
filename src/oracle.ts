@@ -876,6 +876,9 @@ export class KikuOracleEngine {
   private lastViolationsById = new Map<string, OracleViolation>();
   private lastViolationContextById = new Map<string, CachedViolationContext>();
   private lastViolationIdsByUrl = new Map<string, string[]>();
+  // Keep the interaction requirements attached to the exact ID snapshot,
+  // including snapshots temporarily held by MCP for rollback.
+  private modalChecksByIds = new WeakMap<readonly string[], readonly string[]>();
   private lastViolationScreenshotsById = new Map<string, string>();
   private lastDiscoveredLinksByUrl = new Map<string, string[]>();
 
@@ -1357,12 +1360,19 @@ export class KikuOracleEngine {
     return this.lastViolationContextById.get(id);
   }
 
+  private copyBaseline(ids: readonly string[]): string[] {
+    const copy = [...ids];
+    const checks = this.modalChecksByIds.get(ids);
+    if (checks) this.modalChecksByIds.set(copy, checks);
+    return copy;
+  }
+
   getCachedViolationIds(url: string, targetSelector?: string): readonly string[] | undefined {
     const key = normalizeDeltaCacheKey(url, targetSelector);
     const ids =
       this.lastViolationIdsByUrl.get(key) ??
       (targetSelector === undefined ? this.lastViolationIdsByUrl.get(url) : undefined);
-    return ids ? [...ids] : undefined;
+    return ids && this.copyBaseline(ids);
   }
 
   restoreCachedViolationIds(
@@ -1375,7 +1385,7 @@ export class KikuOracleEngine {
       this.lastViolationIdsByUrl.delete(key);
       if (targetSelector === undefined && key !== url) this.lastViolationIdsByUrl.delete(url);
     } else {
-      this.lastViolationIdsByUrl.set(key, [...ids]);
+      this.lastViolationIdsByUrl.set(key, this.copyBaseline(ids));
     }
   }
 
@@ -1425,6 +1435,7 @@ export class KikuOracleEngine {
     let previousIds: string[] | undefined =
       this.lastViolationIdsByUrl.get(deltaKey) ??
       (options.targetSelector === undefined ? this.lastViolationIdsByUrl.get(options.url) : undefined);
+    let previousChecks = previousIds && this.modalChecksByIds.get(previousIds);
     if (!previousIds && options.manifestPath) {
       const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
       if (existsSync(snapPath)) {
@@ -1433,7 +1444,10 @@ export class KikuOracleEngine {
             url?: string;
             violationIds?: string[];
             routes?: Record<string, string[]>;
+            modalChecks?: Record<string, string[]>;
           };
+          const checks = snap.modalChecks?.[deltaKey];
+          if (Array.isArray(checks)) previousChecks = checks;
           if (snap.routes && typeof snap.routes === "object") {
             if (Object.hasOwn(snap.routes, deltaKey) && Array.isArray(snap.routes[deltaKey])) {
               previousIds = snap.routes[deltaKey];
@@ -1471,6 +1485,7 @@ export class KikuOracleEngine {
     const context = await browser.newContext(contextOptions);
 
     const rawViolations: OracleViolation[] = [];
+    const observedModalChecks = new Map<string, boolean>();
     let totalWidgets = 0;
     let totalStatesExplored = 0;
     let maxFocusReturnMs = -1;
@@ -1521,6 +1536,7 @@ export class KikuOracleEngine {
     const addFinding = recordFinding.bind(null, rawViolations);
     const newSample = () => ({
       maxFocusReturnMs: -1, findings: [] as OracleViolation[], partialReasons: new Set<string>(),
+      modalChecks: new Map<string, boolean>(),
       totalWidgets: 0, totalStatesExplored: 0, totalSuppressed: 0, totalSkippedComplexBg: 0,
       observedIgnoreCount: 0, observedAllowOverflowCount: 0,
     });
@@ -2546,6 +2562,7 @@ export class KikuOracleEngine {
       type Observation = {
         id: string;
         record: (...args: WidgetFinding) => void;
+        modalChecks: Map<string, boolean>;
         beforeAction: (action: PanelAction) => Promise<boolean>;
       };
       type ParentOverlayContext = {
@@ -3064,6 +3081,25 @@ export class KikuOracleEngine {
           { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
         );
 
+        // Wait for the clicked toggle's own panel, even if it is linked only
+        // after activation. A running transition must not cause a second click.
+        if (!inspection.open && w.kind === "popover" && w.adapter === "aria-generic" && remaining() > 0) {
+          inspection = await page.evaluate(async ({ sel, adapter, kind, isMobile, contrastOpts, limit }) => {
+            const probe = window.__kikuProbe;
+            const deadline = performance.now() + limit;
+            const el = probe.queryComposed(sel);
+            let panel = probe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts);
+            while (!panel.open && el?.hasAttribute("aria-expanded") && el.isConnected && performance.now() < deadline) {
+              await new Promise(resolve => setTimeout(resolve, Math.min(16, deadline - performance.now())));
+              panel = probe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts);
+            }
+            return panel;
+          }, { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts,
+            limit: Math.min(500, remaining()) });
+          if (!(await onWidgetDocument())) return;
+          if (!inspection.open && remaining() <= 0) partialReasons.add("budget-exhausted");
+        }
+
         // Some comboboxes only open their popup listbox on ArrowDown rather than click alone.
         if (!inspection.open && w.kind === "combobox" && isPrimary && remaining() > 150) {
           const focusedCombo = await page.evaluate((sel) => {
@@ -3249,6 +3285,13 @@ export class KikuOracleEngine {
           // Keep resolving by the original trigger kind after unmount. The dialog
           // fallback could otherwise mistake another open dialog for this one.
           const panelRole = inspection.controlledModal ? "dialog" : w.kind;
+          const noteModalCheck = (action: "entry" | "backward" | "forward" | "escape" | "return", failed: boolean) => {
+            if (!inspection.controlledModal) return;
+            const key = createHash("sha256").update(JSON.stringify([
+              activeBrowser, vp.label, inspection.modalTrigger, inspection.panelSelector, action,
+            ])).digest("hex").slice(0, 32);
+            observation.modalChecks.set(key, failed || observation.modalChecks.get(key) === true);
+          };
           // Menu / combobox ArrowDown keyboard probe
           if ((w.kind === "menu" || w.kind === "combobox") && isPrimary) {
             if (w.kind === "combobox") {
@@ -3352,6 +3395,7 @@ export class KikuOracleEngine {
                 inspection.panelSelector
               );
             }
+            noteModalCheck("entry", !inspection.focusInsidePanel);
             if (!inspection.focusInsidePanel) {
               record(
                 {
@@ -3394,6 +3438,7 @@ export class KikuOracleEngine {
                     break;
                   }
                 }
+                noteModalCheck("backward", escaped);
               }
               if (!escaped) {
                 for (let t = 0; t < tabs; t++) {
@@ -3409,6 +3454,7 @@ export class KikuOracleEngine {
                     break;
                   }
                 }
+                noteModalCheck("forward", escaped);
               }
               if (escaped) {
                 record(
@@ -3518,6 +3564,7 @@ export class KikuOracleEngine {
               }
             }
 
+            noteModalCheck("escape", stillOpen);
             if (stillOpen) {
               const escFinding: RawFinding = {
                 code: "ESCAPE_NOT_CLOSED",
@@ -3586,6 +3633,7 @@ export class KikuOracleEngine {
               });
               if (!(await onWidgetDocument())) return;
               if (focus.status === "timeout") partialReasons.add("focus-return-timeout");
+              else noteModalCheck("return", focus.status === "not-restored");
               if (focus.status === "restored" && (!options.targetSelector || depth === 1)) {
                 sample.maxFocusReturnMs = Math.max(sample.maxFocusReturnMs, focus.elapsedMs);
               }
@@ -3686,7 +3734,12 @@ export class KikuOracleEngine {
             retry.set(widget, action);
           };
           const pending: WidgetFinding[] = [];
+          const modalChecks = new Map<string, boolean>();
           const publish = () => {
+            for (const [key, failed] of modalChecks) {
+              sample.modalChecks.set(key, failed || sample.modalChecks.get(key) === true);
+            }
+            modalChecks.clear();
             for (const [finding, viewport, path, check] of pending) {
               if (check) lateTabs.set(check, [finding, viewport, path]);
               else addFinding(finding, viewport, path);
@@ -3708,7 +3761,7 @@ export class KikuOracleEngine {
             }
             if (!match.complete) partialReasons.add("widget-unavailable");
             await probeWidget(match.target, [], 1, {
-              id: widget.id,
+              id: widget.id, modalChecks,
               record: (...args) => { pending.push(args); },
               beforeAction: async (next) => {
                 action = next;
@@ -4559,6 +4612,7 @@ export class KikuOracleEngine {
         }
       } finally {
         rawViolations.push(...sample.findings);
+        for (const [key, failed] of sample.modalChecks) observedModalChecks.set(key, failed);
         for (const reason of sample.partialReasons) partialReasons.add(reason);
         totalStatesExplored += sample.totalStatesExplored;
         maxFocusReturnMs = Math.max(maxFocusReturnMs, sample.maxFocusReturnMs);
@@ -4796,8 +4850,12 @@ export class KikuOracleEngine {
       },
     }));
 
+    // An absent violation ID is meaningful only after the failing action ran
+    // again. A different viewport or a preceding focus leak can skip it.
+    if (previousChecks?.some(key => !observedModalChecks.has(key))) partialReasons.add("modal-recheck-incomplete");
+    const failedModalChecks = [...observedModalChecks].filter(([, failed]) => failed).map(([key]) => key).sort();
     if (pageErrors.size) partialReasons.add("page-error");
-    const partial = partialReasons.size > 0;
+    let partial = partialReasons.size > 0;
     const formatPageErrors = (limit: number, maxItems: number) =>
       [...pageErrors].slice(0, maxItems).map(err => truncateWords(err, limit));
     const makeReport = (
@@ -4807,6 +4865,11 @@ export class KikuOracleEngine {
     ): KikuOracleReport => {
       const currentIds = sortedViolations.map(v => v.id);
       const delta = !partial && previousIds ? violationDelta(previousIds, currentIds) : undefined;
+      // Report compaction may omit an unresolved ID. It is not a repair.
+      if (delta?.fixed.some(id => allDeduped.some(v => v.id === id))) {
+        partialReasons.add("delta-truncated");
+        partial = true;
+      }
 
       const errorCount = sortedViolations.filter((v) => v.severity === "error").length;
       const warningCount = sortedViolations.filter((v) => v.severity === "warn").length;
@@ -4834,7 +4897,7 @@ export class KikuOracleEngine {
         },
         violations: sortedViolations,
         ...(rootCauseList.length ? { rootCauses: rootCauseList } : {}),
-        ...(delta ? { delta } : {}),
+        ...(!partial && delta ? { delta } : {}),
       };
     };
 
@@ -4911,7 +4974,10 @@ export class KikuOracleEngine {
       this.lastViolationsById.set(v.id, v);
       this.lastViolationContextById.set(v.id, cachedCtx);
     }
-    if (!partial) this.lastViolationIdsByUrl.set(deltaKey, currentIds);
+    if (!partial) {
+      this.lastViolationIdsByUrl.set(deltaKey, currentIds);
+      if (failedModalChecks.length) this.modalChecksByIds.set(currentIds, failedModalChecks);
+    }
     this.lastDiscoveredLinksByUrl.set(options.url, discoveredLinks);
     if (finalUrl) {
       this.lastDiscoveredLinksByUrl.set(finalUrl, discoveredLinks);
@@ -4922,6 +4988,7 @@ export class KikuOracleEngine {
         const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
         mkdirSync(dirname(snapPath), { recursive: true });
         const routesMap: Record<string, string[]> = Object.create(null);
+        const modalChecks: Record<string, string[]> = Object.create(null);
         let prevUrl: string | undefined;
         let prevViolationIds: string[] | undefined;
         let prevWidgetsDiscovered: number | undefined;
@@ -4936,7 +5003,9 @@ export class KikuOracleEngine {
               blockedMutationsCount?: number;
               errorCount?: number;
               routes?: Record<string, string[]>;
+              modalChecks?: Record<string, string[]>;
             };
+            if (prevSnap.modalChecks && typeof prevSnap.modalChecks === "object") Object.assign(modalChecks, prevSnap.modalChecks);
             prevUrl = prevSnap.url;
             prevViolationIds = Array.isArray(prevSnap.violationIds) ? prevSnap.violationIds : undefined;
             if (typeof prevSnap.widgetsDiscovered === "number") prevWidgetsDiscovered = prevSnap.widgetsDiscovered;
@@ -4982,6 +5051,9 @@ export class KikuOracleEngine {
             : {
                 routes: routesMap,
               };
+        if (failedModalChecks.length) modalChecks[deltaKey] = failedModalChecks;
+        else delete modalChecks[deltaKey];
+        if (Object.keys(modalChecks).length) snapshotPayload.modalChecks = modalChecks;
         writeFileSync(snapPath, JSON.stringify(snapshotPayload, null, 2));
       } catch {
         // non-fatal
@@ -5254,6 +5326,7 @@ declare global {
         skippedComplexBackgroundCount: number;
         panelSelector: string | null;
         controlledModal?: boolean;
+        modalTrigger?: string;
         focusInsidePanel: boolean;
         focusableCount: number;
       };

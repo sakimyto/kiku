@@ -4,7 +4,7 @@
 
 - Add `createStaticCheckSession` for editors that keep source text in memory. Unchanged files reuse their analysis while every check rebuilds the report and verifies the saved baseline.
 - Distinguish custom class names from position and flex utilities in static checks.
-- Check focus containment in modal drawers mounted after activation and provide compact repair results through MCP.
+- Check focus containment in modal drawers mounted after activation and provide compact repair results through MCP. Require matching interaction evidence before reporting a modal repair.
 - Preserve Studio drafts and compare repairs under matching browser settings.
 
 ## [0.1.8] - 2026-12-11

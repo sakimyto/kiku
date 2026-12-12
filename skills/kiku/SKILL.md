@@ -38,3 +38,9 @@ When connected over stdio (`npx -y -p @sakimyto/kiku -p playwright-core kiku mcp
 - `kiku_check` / `kiku_verify` / `kiku_audit`: `kiku_verify` and `kiku_audit` support full CLI-parity arguments (`{ url, crawl: true, maxRoutes, routes, budgetMs, browser, allowRedirects }`) and automatically track session `delta` (`fixed`, `remaining`, `newlyIntroduced`) across repeated single- and multi-route calls without leaving files behind.
 - `kiku_probe_widget` (sub-500ms targeted re-check of one selector while iterating; scoped cleanly so it does not overwrite the full-route `delta` baseline)
 - `kiku_propose_fix` (`apply: true, verify: true` applies a deterministic patch and automatically rolls back byte-for-byte if real-browser re-verification fails to clear the violation or introduces any regression)
+
+## Optional beta feedback
+
+Only when the user asks to share a case, draft one public issue for `sakimyto/kiku` with the default title and the four categorical answers from [the beta form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml). Ask about missing choices. Exclude free text, names, URLs, code, IDs, logs, screenshots and credentials. Stop if this is a security issue or identifying information would be exposed.
+
+Check for duplicates using only the categories. Show the posting account, repository, exact title and body. Explain that GitHub makes the username public. Require explicit consent for that exact post and reuse of the scenario in regression tests. If the user needs anonymity or the posting identity is unknown, do not submit. After approval, create at most one issue. Check the result by reading it back and never retry an uncertain submission.
