@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { parseContractBoundary } from "../src/contract.ts";
 import { handleMcpRequest } from "../src/mcp.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
-import type { KikuOracleReport, OracleViolation } from "../src/types.ts";
+import type { CompiledContract, KikuOracleReport, OracleViolation } from "../src/types.ts";
 
 const url = "http://localhost/menu";
 const violation: OracleViolation = {
@@ -155,4 +156,149 @@ test("conditional registration works without prior server state; old handles exp
   const again = (await call({ ...input, ifMatch: first.receipt, remember: true })).structuredContent;
   expect(again.receipt).toBe(first.receipt);
   expect((await call({ recheck: again.recheck })).structuredContent.same).toBe(true);
+});
+
+type RouteView = {
+  scope: string;
+  findings?: { id: string; measured: Record<string, number> }[];
+  delta?: { fixed?: string[]; newlyIntroduced?: string[] | "all" };
+};
+type Changes = {
+  routes?: RouteView[]; changedRoutes?: RouteView[]; base?: string; recheck?: string;
+  restored?: number[]; errors?: number; warnings?: number;
+  same?: boolean; incomplete?: string[]; totalErrors?: number; passed?: boolean;
+};
+
+function changeSession() {
+  const engine = new class extends KikuOracleEngine {
+    states = [0, 0];
+    partial = false;
+    statesExplored = 1;
+    override async crawlAndVerify() {
+      const routes = this.states.map((state, i) => {
+        const route = "/" + i;
+        const severity: OracleViolation["severity"] = state < 0 ? "warn" : "error";
+        const violations = state ? [{ ...violation, id: "v-" + i, severity, measured: { pixels: state } }] : [];
+        // The session-wide delta may reflect an unrelated verification on the same URL.
+        const delta = { newlyIntroduced: [], remaining: [], fixed: ["unrelated"] };
+        const partial = this.partial && i === 0;
+        return { route, url: url + route, report: { ...report, url: url + route, violations, partial,
+          summary: { ...report.summary, statesExplored: this.statesExplored, passed: state <= 0,
+            errorCount: Number(state > 0), warningCount: Number(state < 0) }, delta,
+          partialReasons: partial ? ["budget-exhausted"] : undefined } };
+      });
+      const errors = this.states.filter(value => value > 0).length;
+      const warnings = this.states.filter(value => value < 0).length;
+      return { schemaVersion: "1.0" as const, baseUrl: url, durationMs: 20, partial: this.partial, routes,
+        summary: { passed: !errors, partial: this.partial, routesChecked: routes.length, routesFailed: errors,
+          totalErrors: errors, totalWarnings: warnings, totalWidgetsDiscovered: routes.length } };
+    }
+  }();
+  async function check(recheck?: string, contract?: CompiledContract) {
+    const args = recheck ? { recheck } : { url, format: "changes", crawl: true };
+    const response = await handleMcpRequest(engine, { id: 1, jsonrpc: "2.0", method: "tools/call",
+      params: { name: "kiku_verify", arguments: args } }, contract);
+    const res = response.result as { isError?: boolean; content: { text: string }[]; structuredContent: Changes };
+    if (res.isError) throw new Error(res.content[0]!.text);
+    return res.structuredContent;
+  }
+  return { engine, check };
+}
+
+test("route changes reconstruct all two-route states, even when rechecking an older handle", async () => {
+  const { engine, check } = changeSession();
+  for (const before of [[0, 0], [0, 1], [1, 0], [1, 1]]) {
+    engine.states = before;
+    const start = await check();
+    expect(start.routes).toHaveLength(2);
+    expect(start.recheck).toBeDefined();
+    for (const after of [[0, 0], [0, 1], [1, 0], [1, 1], [2, 1]]) {
+      engine.states = after;
+      const result = await check(start.recheck);
+      const expected = after.flatMap((v, i) => v === before[i] ? [] : ["/" + i]);
+      if (!expected.length) {
+        expect(result).toEqual({ same: true });
+        continue;
+      }
+      expect(result.base).toBe(start.recheck);
+      expect(result.changedRoutes!.map(e => e.scope)).toEqual(expected);
+      expect(result.routes).toBeUndefined();
+      expect(result.totalErrors).toBe(after.filter(Boolean).length);
+      const restored = start.routes!.map((entry, i) => {
+        const change = result.changedRoutes!.find(e => e.scope === entry.scope);
+        if (change) {
+          expect(change.delta?.fixed ?? []).toEqual(before[i] && !after[i] ? ["v-" + i] : []);
+          expect(change.delta?.newlyIntroduced).toBe(!before[i] && after[i] ? "all" : undefined);
+        }
+        return (change ?? entry).findings?.[0]?.measured.pixels ?? 0;
+      });
+      expect(restored).toEqual(after);
+    }
+  }
+});
+
+test("an incomplete crawl preserves the handle, and a changed route set replaces the snapshot", async () => {
+  const { engine, check } = changeSession();
+  engine.states = [1, 1];
+  const start = await check();
+  engine.states = [0, 1];
+  engine.partial = true;
+  const partial = await check(start.recheck);
+  expect(partial.incomplete).toBeDefined();
+  expect(partial.passed).toBe(false);
+  expect(partial.changedRoutes).toBeUndefined();
+  expect(partial.recheck).toBeUndefined();
+  expect(partial.routes!.every(r => !r.delta)).toBe(true);
+  engine.partial = false;
+  const fixed = await check(start.recheck);
+  expect(fixed.changedRoutes![0]!.delta?.fixed).toEqual(["v-0"]);
+  engine.states = [0];
+  const smaller = await check(fixed.recheck);
+  expect(smaller.routes).toHaveLength(1);
+  expect(smaller.routes![0]!.delta).toBeUndefined();
+  expect(smaller.changedRoutes).toBeUndefined();
+  expect(await check(smaller.recheck)).toEqual({ same: true });
+});
+
+test("a changed design contract forces a full snapshot even with identical findings", async () => {
+  const { check } = changeSession();
+  const light = await parseContractBoundary({ contractInput: { extends: "minimal" } });
+  const dark = await parseContractBoundary({ contractInput: { extends: "minimal", defaultTheme: "dark" } });
+  const first = await check(undefined, light);
+  const replacement = await check(first.recheck, dark);
+  expect(replacement.routes).toHaveLength(2);
+  expect(replacement.changedRoutes).toBeUndefined();
+  expect(replacement.recheck).not.toBe(first.recheck);
+  expect(await check(replacement.recheck, dark)).toEqual({ same: true });
+});
+
+test("restoration requires matching the initial clean evidence and covers only the fixes in this call", async () => {
+  const { engine, check } = changeSession();
+  const clean = await check();
+  engine.states = [1, 1];
+  const broken = await check(clean.recheck);
+  engine.states = [0, 1];
+  const left = await check(broken.recheck);
+  expect(left.restored).toEqual([0]);
+  expect(left.errors).toBe(1);
+  expect(left.warnings).toBeUndefined();
+  engine.states = [0, 0];
+  expect((await check(left.recheck)).restored).toEqual([1]);
+  expect((await check(broken.recheck)).restored).toEqual([0, 1]);
+  engine.statesExplored = 2;
+  const changed = await check(broken.recheck);
+  expect(changed.restored).toBeUndefined();
+  expect(changed.changedRoutes).toHaveLength(2);
+  engine.statesExplored = 1;
+  engine.states = [2, 0];
+  const mixed = await check(broken.recheck);
+  expect(mixed.restored).toBeUndefined();
+  expect(mixed.changedRoutes!.map(entry => entry.scope)).toEqual(["/0", "/1"]);
+  engine.states = [1, -1];
+  const warned = await check(clean.recheck);
+  engine.states = [0, -1];
+  const warningLeft = await check(warned.recheck);
+  expect(warningLeft.restored).toEqual([0]);
+  expect(warningLeft.errors).toBe(0);
+  expect(warningLeft.warnings).toBe(1);
 });

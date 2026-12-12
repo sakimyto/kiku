@@ -6,6 +6,7 @@ import type { Browser, BrowserContext, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
+import { violationDelta } from "./oracle-delta.ts";
 import {
   decodePngRgba,
   evaluateComplexContrastCandidate,
@@ -4808,16 +4809,7 @@ export class KikuOracleEngine {
       rootCauseList: RootCauseGroup[]
     ): KikuOracleReport => {
       const currentIds = sortedViolations.map(v => v.id);
-      let delta: KikuOracleReport["delta"];
-      if (!partial && previousIds) {
-        const prevSet = new Set(previousIds);
-        const currSet = new Set(currentIds);
-        delta = {
-          fixed: previousIds.filter((id) => !currSet.has(id)),
-          remaining: currentIds.filter((id) => prevSet.has(id)),
-          newlyIntroduced: currentIds.filter((id) => !prevSet.has(id)),
-        };
-      }
+      const delta = !partial && previousIds ? violationDelta(previousIds, currentIds) : undefined;
 
       const errorCount = sortedViolations.filter((v) => v.severity === "error").length;
       const warningCount = sortedViolations.filter((v) => v.severity === "warn").length;

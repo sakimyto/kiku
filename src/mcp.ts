@@ -19,7 +19,7 @@ import { exportDtcgTokens } from "./dtcg.ts";
 import { KikuOracleEngine } from "./oracle.ts";
 import { generateAccessiblePalette, rgbaToHex } from "./palette.ts";
 import { parseSourceHint, proposeRuntimeFixFromText } from "./propose-fix.ts";
-import { compactVerification } from "./compact-oracle-report.ts";
+import { compactVerification, routeChanges, type RouteBaseline } from "./compact-oracle-report.ts";
 import type { CompiledContract, KikuOracleReport, MultiRouteVerifyReport } from "./types.ts";
 import { KIKU_VERSION } from "./version.ts";
 
@@ -54,6 +54,10 @@ export const KIKU_MCP_TOOLS = [
       additionalProperties: false,
       properties: {
         ...verifyReplyFields,
+        format: {
+          type: "string", enum: ["full", "compact", "changes"],
+          description: "Compact returns a receipt. For routes or crawl, changes remembers a snapshot. Send only recheck to rerun all routes. Keep the previous snapshot on same or incomplete. Otherwise reset on routes, replace changedRoutes by scope, or restore the zero-based indices in restored from the initial clean snapshot.",
+        },
         url: { type: "string" },
         crawl: { type: "boolean" },
         maxRoutes: { type: "number" },
@@ -420,12 +424,42 @@ function toolResult(id: McpResponse["id"], value: unknown): McpResponse {
   };
 }
 
-type RememberedVerification = { tool: string; cwd: string; args: Record<string, unknown> };
+type RememberedVerification = {
+  tool: string;
+  cwd: string;
+  args: Record<string, unknown>;
+  baseline?: RouteBaseline;
+};
 const recentVerifications = new WeakMap<KikuOracleEngine, Map<string, RememberedVerification>>();
 const maxRechecks = 64;
 
+function rememberVerification(engine: KikuOracleEngine, entry: RememberedVerification, handle?: string) {
+  const recent = recentVerifications.get(engine) ?? new Map<string, RememberedVerification>();
+  recentVerifications.set(engine, recent);
+  if (handle) recent.delete(handle);
+  else {
+    // Decimal encodes in at most seven number tokens. Evidence is compared with the full digest.
+    do { handle = randomBytes(8).readBigUInt64BE().toString(); } while (recent.has(handle));
+  }
+  recent.set(handle, entry);
+  if (recent.size > maxRechecks) recent.delete(recent.keys().next().value!);
+  return handle;
+}
+
+function sameResult(id: McpResponse["id"]): McpResponse {
+  return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "same" }], structuredContent: { same: true } } };
+}
+
 function verificationResult(engine: KikuOracleEngine, tool: string, id: McpResponse["id"], args: Record<string, unknown>, contract: CompiledContract,
-  report: KikuOracleReport | MultiRouteVerifyReport): McpResponse {
+  report: KikuOracleReport | MultiRouteVerifyReport, prior?: { handle: string; baseline: RouteBaseline }): McpResponse {
+  if (args.format === "changes" && "routes" in report) {
+    const result = routeChanges(report, contract, prior?.baseline);
+    if (result === "same") return sameResult(id);
+    if (!result.baseline) return toolResult(id, result.body);
+    const recheck = rememberVerification(engine, { tool, cwd: process.cwd(), args, baseline: result.baseline });
+    const base = "changedRoutes" in result.body ? prior?.handle : undefined;
+    return toolResult(id, { ...result.body, ...(base && { base }), recheck });
+  }
   if (args.format !== "compact") return toolResult(id, report);
   // A conditional request can register a previously stateless receipt, or register again after eviction.
   const entries = recentVerifications.get(engine);
@@ -434,20 +468,9 @@ function verificationResult(engine: KikuOracleEngine, tool: string, id: McpRespo
     entry.tool === tool && entry.cwd === cwd && entry.args.ifMatch === receipt)?.[0];
   const registering = args.remember === true && args.ifMatch && !knownReceipt(args.ifMatch);
   const reply = compactVerification(report, registering ? { ...args, ifMatch: undefined } : args, contract);
-  if (reply === "same") {
-    return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "same" }], structuredContent: { same: true } } };
-  }
+  if (reply === "same") return sameResult(id);
   if (args.remember !== true || !reply.receipt) return toolResult(id, reply);
-  const recent = entries ?? new Map<string, RememberedVerification>();
-  recentVerifications.set(engine, recent);
-  let handle = knownReceipt(reply.receipt);
-  if (handle) recent.delete(handle);
-  else {
-    // Decimal encodes in at most seven number tokens; keep the full evidence receipt for the comparison.
-    do { handle = randomBytes(8).readBigUInt64BE().toString(); } while (recent.has(handle));
-  }
-  recent.set(handle, { tool, cwd, args: { ...args, ifMatch: reply.receipt } });
-  if (recent.size > maxRechecks) recent.delete(recent.keys().next().value!);
+  const handle = rememberVerification(engine, { tool, cwd, args: { ...args, ifMatch: reply.receipt } }, knownReceipt(reply.receipt));
   return toolResult(id, { ...reply, recheck: handle });
 }
 
@@ -629,13 +652,15 @@ export async function handleMcpRequest(
       }
       let args = (raw ?? {}) as Record<string, unknown>;
       validateArgs(name, args);
-      if (args.remember === true) args = structuredClone(args);
+      if (args.remember === true || args.format === "changes") args = structuredClone(args);
+      let prior: { handle: string; baseline: RouteBaseline } | undefined;
       if (typeof args.recheck === "string") {
         const entries = recentVerifications.get(engine);
         const entry = entries?.get(args.recheck);
         if (!entries || !entry || entry.tool !== name || entry.cwd !== process.cwd()) {
-          throw new Error("Unknown recheck handle for this session, tool or workspace. Resend the original compact request with remember enabled.");
+          throw new Error("Unknown recheck handle for this session, tool or workspace. Resend the original request.");
         }
+        if (entry.baseline) prior = { handle: args.recheck, baseline: entry.baseline };
         entries.delete(args.recheck);
         entries.set(args.recheck, entry);
         args = entry.args;
@@ -653,6 +678,9 @@ export async function handleMcpRequest(
         const browser = optionalBrowser(args["browser"]);
         const allowRedirects = args["allowRedirects"] === true ? true : undefined;
         const routesArg = Array.isArray(args["routes"]) ? args["routes"].map(String) : undefined;
+        if (args.format === "changes" && args.crawl !== true && !routesArg?.length) {
+          throw new Error("format changes requires routes or crawl");
+        }
         const commonOpts = {
           viewports: Array.isArray(args["viewports"])
             ? args["viewports"].map(String)
@@ -675,7 +703,7 @@ export async function handleMcpRequest(
           : routesArg !== undefined
             ? await engine.verifyRoutes(url, routesArg, commonOpts)
             : await engine.verify({ url, ...commonOpts });
-        return verificationResult(engine, name, id, args, commonOpts.contract, report);
+        return verificationResult(engine, name, id, args, commonOpts.contract, report, prior);
       }
 
       if (name === "kiku_probe_widget") {

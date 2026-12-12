@@ -103,6 +103,14 @@ For repeated MCP checks, pass `format: "compact"` to `kiku_verify` or `kiku_prob
 
 For repeated checks in one MCP session, add `remember: true` to a compact request. Pass only `{"recheck":"<returned handle>"}` to the same tool on the next call. It reruns the saved URL, routes and options. After a change, use the handle in the new snapshot. An incomplete response leaves the previous handle usable. The server keeps the 64 most recently used handles in memory. After eviction or a server restart, send the original request again. [Six-route measurement](docs/concept-and-design.md#remembered-mcp-recheck)
 
+For a series of fixes, call `kiku_verify` with `{"url":"http://localhost:3000","routes":["/","/settings"],"format":"changes"}`. You can also use `crawl: true`. Save the initial complete snapshot and a working copy. Send only `{"recheck":"<handle>"}` to rerun every route. Apply the reply to the copy associated with that handle.
+
+- For `same` or `incomplete`, keep the last complete snapshot and handle. Retry incomplete checks.
+- A complete `routes` list resets both copies. For `changedRoutes`, check that `base` matches the handle and replace each listed route by `scope`, including routes whose findings have cleared.
+- For `restored: [0]`, restore the first route from the initial clean snapshot. Indices start at zero. All findings on the listed routes have cleared. `errors` and `warnings` count the remaining findings across all routes. Zero warnings are omitted.
+
+Save each new `recheck` handle. Run `bun run bench:corpus-recheck` to [replay the six-page repair benchmark](docs/concept-and-design.md#changed-routes).
+
 Replay a published React Spectrum menu change in its existing Storybook and PR documentation previews with `bun run bench:menu-previews` (network required). [Scope and results](docs/concept-and-design.md#menu-preview-experiment)
 
 Use `kiku probe-menu <preview-url> --target "#show"` on a preview where checked items should survive Escape. It checks one previously unchecked item, moves with ArrowDown, dismisses and reopens the menu. A separate browser session repeats the interaction with Tab. The JSON verdict is `retained` (exit 0), `lost` with the missing item names (1), or `inconclusive` (2), for example when Tab also resets the selection. It samples the checked items at reopen and 500 ms later. The command uses Chromium and a shared 15-second observation budget (`--budget <ms>`).

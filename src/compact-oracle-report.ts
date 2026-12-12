@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { violationDelta } from "./oracle-delta.ts";
 import type { CompiledContract, KikuOracleReport, MultiRouteVerifyReport } from "./types.ts";
 
 export function compact(scope: string | undefined, r: KikuOracleReport) {
@@ -57,6 +58,67 @@ function unchangedDelta(delta: KikuOracleReport["delta"]) {
   return delta !== undefined && delta.fixed.length === 0 && delta.newlyIntroduced.length === 0;
 }
 
+export type RouteBaseline = {
+  scope: string;
+  routes: { digest: string; ids: string[] }[];
+  initialClean?: readonly string[];
+};
+
+function digest(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("base64url").slice(0, 22);
+}
+
+// Route evidence is immutable per handle. Other visits can update the engine's URL-based delta.
+export function routeChanges(report: MultiRouteVerifyReport, contract: CompiledContract, previous?: RouteBaseline) {
+  const { routes, summary } = report;
+  const complete = !report.partial && !report.partialReasons?.length && !summary.partial && routes.length > 0 &&
+    routes.every(entry => !entry.error && comparable(entry.report));
+  const baseline: RouteBaseline | undefined = complete ? {
+    scope: digest([contract, contract.theme && [...contract.theme.tokens], contract.theme?.variants && [...contract.theme.variants],
+      report.baseUrl, routes.map(entry => [entry.route, entry.url])]),
+    routes: routes.map(entry => ({
+      digest: digest(evidence(entry.report)),
+      ids: entry.report.violations.map(v => v.id),
+    })),
+  } : undefined;
+
+  if (baseline && previous?.scope === baseline.scope && new Set(routes.map(entry => entry.route)).size === routes.length) {
+    baseline.initialClean = previous.initialClean;
+    const changed = baseline.routes.flatMap((next, i) => next.digest === previous.routes[i]!.digest ? [] : [i]);
+    if (!changed.length) return "same";
+    // Only the original, shared snapshot is a valid restore target across retries and branches.
+    const clean = previous.initialClean;
+    if (clean && changed.every(i => previous.routes[i]!.ids.length && baseline.routes[i]!.digest === clean[i])) {
+      const body = {
+        restored: changed, errors: summary.totalErrors,
+        ...(summary.totalWarnings > 0 && { warnings: summary.totalWarnings }),
+      };
+      return { baseline, body };
+    }
+    const changedRoutes = changed.map(i => {
+      const entry = routes[i]!;
+      const delta = violationDelta(previous.routes[i]!.ids, baseline.routes[i]!.ids);
+      return snapshotReply(entry.route, { ...entry.report, delta });
+    });
+    return { baseline, body: { ...summary, changedRoutes } };
+  }
+
+  if (baseline && summary.passed && !summary.totalWarnings && baseline.routes.every(r => !r.ids.length)) {
+    baseline.initialClean = baseline.routes.map(r => r.digest);
+  }
+  return {
+    baseline,
+    body: {
+      ...summary,
+      ...(!complete && { passed: false, partial: true, incomplete: report.partialReasons ?? ["unverified-route"] }),
+      routes: routes.map(entry => ({
+        ...snapshotReply(entry.route, { ...entry.report, delta: undefined }),
+        ...(entry.error && { error: entry.error.message }),
+      })),
+    },
+  };
+}
+
 export function compactVerification(
   report: KikuOracleReport | MultiRouteVerifyReport, args: Record<string, unknown>, contract: CompiledContract,
 ) {
@@ -71,8 +133,7 @@ export function compactVerification(
     const snapshot = multi
       ? [report.baseUrl, report.summary, report.routes.map(r => [r.route, r.url, evidence(r.report)])]
       : evidence(report);
-    receipt = createHash("sha256").update(JSON.stringify(["compact-v1", request, contract, snapshot]))
-      .digest("base64url").slice(0, 22);
+    receipt = digest(["compact-v1", request, contract, snapshot]);
     if (receipt === ifMatch && unchangedDelta(report.delta) &&
         (!multi || report.routes.every(r => unchangedDelta(r.report.delta)))) return "same";
   }

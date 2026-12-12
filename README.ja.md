@@ -103,6 +103,14 @@ MCP で同じ画面を再検証するときは、`kiku_verify` または `kiku_p
 
 同じ MCP セッションで繰り返す場合は、最初の短縮リクエストに `remember: true` を付けます。次回は同じツールに `{"recheck":"返された値"}` だけを渡すと、保存した URL・ルート・条件でブラウザを再実行します。変化したら新しい結果の値を使い、未完了なら前の値で再試行できます。セッション内で直近 64 件を保持します。サーバー再起動や 64 件の枠から外れた後は元のリクエストで登録し直します。[6 画面での実測](docs/concept-and-design.md#remembered-mcp-recheck)
 
+複数画面を順に修正するには、`kiku_verify` に `{"url":"http://localhost:3000","routes":["/","/settings"],"format":"changes"}` を渡します。`crawl: true` でも使えます。最初の完全な結果を保存し、更新用のコピーを作ります。次回は `{"recheck":"返された値"}` だけで全画面を再検査し、呼び出しに使った値に対応するコピーを更新します。
+
+- `same` と `incomplete` では前の完全な結果とハンドルを保持します。未完了なら再試行します。
+- 完全な `routes` が返ったら両方を更新します。`changedRoutes` では `base` と呼び出し時の値の一致を確認し、指摘が消えた画面も含めて該当する `scope` を丸ごと置き換えます。
+- `restored: [0]` は先頭の画面を初回の正常な記録に戻す指示です。番号は 0 から始まります。列挙された画面の指摘はすべて解消済みで、`errors` と `warnings` は全画面に残る件数です。警告が 0 件なら `warnings` を省きます。
+
+新しい `recheck` が返るたびに保存します。`bun run bench:corpus-recheck` で [6 画面の修正実験](docs/concept-and-design.md#changed-routes)を再現できます。
+
 `bun run bench:menu-previews` は公開済みの React Spectrum の変更を Storybook と PR のドキュメント画面で再検証します（ネットワーク接続が必要です）。[対象と結果](docs/concept-and-design.md#menu-preview-experiment)
 
 Escape で閉じた後もチェックが残る想定のプレビューで、`kiku probe-menu <preview-url> --target "#show"` を実行できます。未選択の 1 項目をチェックし、ArrowDown、閉じる、再度開く、の順に操作します。独立したセッションで Tab と Escape を比較し、JSON で保持 `retained`（終了 0）、消失 `lost` と消えた項目名（1）、判定不能 `inconclusive`（2）を返します。再表示時と 500 ms 後の値が食い違う場合や、Tab でも選択が戻る場合は判定不能です。Chromium を使い、観測時間は両セッション合計で既定 15 秒（`--budget <ms>`）です。
