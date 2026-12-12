@@ -184,6 +184,27 @@ Native `compile --backend kiku-native --audit --strict` exits `1` for unresolved
 
 Tailwind v4 coexistence is the default. The `kiku-native` compiler backend is experimental and intended for greenfield static sites.
 
+### Incremental static checks in an editor
+
+Keep one session per project and pass the complete, ordered source list on every update. The session retains the last source texts and per-file findings in memory. It rereads files missing from the supplied map from disk.
+
+```ts
+import { createStaticCheckSession, parseContractBoundary } from "@sakimyto/kiku";
+
+const check = createStaticCheckSession();
+const contract = await parseContractBoundary({ designMdPath: "DESIGN.md" });
+const sources = new Map([["src/App.tsx", "export const App = () => <button>OK</button>"]]);
+const inspect = () => check({ contract, files: [...sources.keys()], inMemoryFiles: sources });
+
+inspect();
+sources.set("src/App.tsx", "export const App = () => <button>Save</button>");
+console.log(inspect().diagnostics);
+```
+
+Treat the compiled contract as immutable. Reparse it when the contract, theme, tokens or design inputs change. Replacing it or changing the working directory or policy invalidates the cache. Each check rebuilds the manifest and checks any saved baseline. CI can keep using the full `kiku check` command.
+
+After `bun run build`, run `node scripts/benchmark-static-session.mjs fixtures/broken-app` to compare CLI startup plus a full scan with repeated single-file edits. It checks each in-memory edit against a fresh scan. Timings exclude editor synchronization and initial cache setup.
+
 ## What kiku does not do
 
 - It does not replace Tailwind, React, your component library, or business-logic tests.
