@@ -14,6 +14,23 @@ def main() -> int:
     if agents.is_file() and claude.is_file() and claude.stat().st_size > 450:
         errs.append(f"CLAUDE.md exceeds 450B pointer budget ({claude.stat().st_size}B)")
     docs = ROOT / "docs"
+    ledger = docs / "request-ledger.md"
+    if ledger.is_file():
+        first: dict[str, int] = {}
+        section = ""
+        for line, row in enumerate(ledger.read_text(encoding="utf-8").splitlines(), 1):
+            if row.startswith("## "):
+                section = row[3:].strip()
+            # Later evidence tables can refer back to an existing request.
+            if section not in {"依頼一覧", "ユーザー待ちの判断"}:
+                continue
+            match = re.match(r"^\|\s*(KIKU-[RU]-\d+)\s*\|", row)
+            if match:
+                key = match.group(1)
+                if key in first:
+                    errs.append(f"duplicate {key} in request-ledger.md at lines {first[key]} and {line}")
+                else:
+                    first[key] = line
     if docs.is_dir():
         for md in sorted(docs.rglob("*.md")):
             rel = md.relative_to(ROOT).as_posix()

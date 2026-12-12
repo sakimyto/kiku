@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Account menus</title>
+<style>
+  body { background: white; color: black; padding: 2rem; font: 18px system-ui; }
+  button { min-width: 48px; min-height: 48px; color: black; background: white; }
+  button:focus-visible { outline: 3px solid navy; outline-offset: 2px; }
+  [role="menu"] { position: absolute; background: white; padding: 8px; }
+</style>
+<main>
+  <button id="account" data-return="account" aria-haspopup="menu" aria-controls="account-menu" aria-expanded="false">Account</button>
+  <div id="account-menu" role="menu" hidden><button role="menuitem">Profile</button><button role="menuitem">Settings</button></div>
+  <button id="files" data-return="files" aria-haspopup="menu" aria-controls="files-menu" aria-expanded="false">Files</button>
+  <div id="files-menu" role="menu" hidden><button role="menuitem">Open</button><button role="menuitem">Save</button></div>
+</main>
+<script>
+  for (const trigger of document.querySelectorAll('[aria-haspopup="menu"]')) {
+    const menu = document.getElementById(trigger.getAttribute("aria-controls"));
+    const items = [...menu.querySelectorAll('[role="menuitem"]')];
+    trigger.addEventListener("click", () => {
+      trigger.setAttribute("aria-expanded", "true");
+      menu.hidden = false;
+      items[0].focus();
+    });
+    menu.addEventListener("keydown", event => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const direction = event.key === "ArrowDown" ? 1 : -1;
+        items[(items.indexOf(document.activeElement) + direction + items.length) % items.length].focus();
+      }
+      if (event.key === "Escape") {
+        menu.hidden = true;
+        trigger.setAttribute("aria-expanded", "false");
+        document.getElementById(trigger.dataset.return).focus();
+      }
+    });
+  }
+</script>
+</html>

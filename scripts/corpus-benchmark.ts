@@ -635,13 +635,15 @@ function buildArchetypes(origin: string): ReadonlyArray<{
   ];
 }
 
-export async function runCorpusBenchmark(): Promise<CorpusBenchmarkSummary> {
+export function serveCorpus(beforeLiveVisit?: (id: string) => Promise<void> | void) {
+  const broken = new Set<string>();
+  const visits = new Map<string, number>();
   let leakedWriteMutations = 0;
   let archetypes: ReturnType<typeof buildArchetypes> = [];
 
   const server = Bun.serve({
-    port: 0,
-    fetch(req) {
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
       const url = new URL(req.url);
       if (url.pathname === "/api/mutate" && req.method !== "GET") {
         leakedWriteMutations++;
@@ -658,11 +660,16 @@ export async function runCorpusBenchmark(): Promise<CorpusBenchmarkSummary> {
           headers: { "content-type": "application/json; charset=utf-8" },
         });
       }
-      const match = /^\/corpus\/([a-z0-9-]+)\/(clean|broken)$/.exec(url.pathname);
+      const match = /^\/corpus\/([a-z0-9-]+)\/(clean|broken|live)$/.exec(url.pathname);
       if (match) {
         const entry = archetypes.find((a) => a.id === match[1]);
         if (entry) {
-          const html = match[2] === "clean" ? entry.cleanHtml : entry.brokenHtml;
+          const isBroken = match[2] === "live" ? broken.has(entry.id) : match[2] === "broken";
+          if (match[2] === "live") {
+            visits.set(entry.id, (visits.get(entry.id) ?? 0) + 1);
+            await beforeLiveVisit?.(entry.id);
+          }
+          const html = isBroken ? entry.brokenHtml : entry.cleanHtml;
           return new Response(html, {
             headers: { "content-type": "text/html; charset=utf-8" },
           });
@@ -674,27 +681,36 @@ export async function runCorpusBenchmark(): Promise<CorpusBenchmarkSummary> {
 
   const origin = `http://127.0.0.1:${server.port}`;
   archetypes = buildArchetypes(origin);
-  const engine = new KikuOracleEngine();
+  return { server, origin, archetypes, broken, visits, get leakedWrites() { return leakedWriteMutations; } };
+}
 
+export function corpusContract() {
+  return parseContractBoundary({
+    contractInput: {
+      extends: "minimal",
+      themeSwitchStrategy: "data-theme",
+      surfaces: {
+        canvas: { light: "#ffffff", dark: "#09090b" },
+        card: { light: "#f8fafc", dark: "#18181b" },
+      },
+      inks: {
+        primary: { light: "#0f172a", dark: "#f8fafc" },
+        secondary: { light: "#334155", dark: "#cbd5e1" },
+      },
+      borders: {
+        default: { light: "#475569", dark: "#94a3b8" },
+      },
+    },
+  });
+}
+
+export async function runCorpusBenchmark(): Promise<CorpusBenchmarkSummary> {
+  const corpus = serveCorpus();
+  const { server, origin, archetypes } = corpus;
+  const engine = new KikuOracleEngine();
   try {
     await engine.ensureBrowser();
-    const contract = await parseContractBoundary({
-      contractInput: {
-        extends: "minimal",
-        themeSwitchStrategy: "data-theme",
-        surfaces: {
-          canvas: { light: "#ffffff", dark: "#09090b" },
-          card: { light: "#f8fafc", dark: "#18181b" },
-        },
-        inks: {
-          primary: { light: "#0f172a", dark: "#f8fafc" },
-          secondary: { light: "#334155", dark: "#cbd5e1" },
-        },
-        borders: {
-          default: { light: "#475569", dark: "#94a3b8" },
-        },
-      },
-    });
+    const contract = await corpusContract();
     const results: CorpusArchetypeResult[] = [];
 
     for (const arch of archetypes) {
@@ -761,7 +777,7 @@ export async function runCorpusBenchmark(): Promise<CorpusBenchmarkSummary> {
       totalExpectedBugs,
       totalDetectedBugs,
       detectionRatePct: Number(((totalDetectedBugs / Math.max(1, totalExpectedBugs)) * 100).toFixed(2)),
-      leakedWriteMutations,
+      leakedWriteMutations: corpus.leakedWrites,
       allSourceAttributed: results.every((r) => r.sourceAttributed),
       results,
     };

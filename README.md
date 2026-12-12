@@ -79,6 +79,8 @@ The packed CLI runs on Node.js 20 or newer. CI tests the packed tarball across 8
 
 The [daily maintenance runbook](.loop/kiku-daily.md) covers the development loop and `bun run scripts/audit/daily-security.ts`. The [npm release runbook](docs/npm-release.md) covers stable and OIDC smoke releases.
 
+Use `bun --no-env-file run scripts/audit/daily-loop.ts inspect` to read the local schedule handoff without running a tick. The CI status reflects the last receipt. Scheduled checks bind the scanner, suite counts and benchmark results to the claimed commit. [Exercise the daily safeguards](tests/daily-loop.test.ts) with `bun test tests/daily-loop.test.ts`.
+
 ## Checking a real app
 
 Native class extraction resolves imports through `paths`, `baseUrl` and `extends` in `tsconfig.json`. The native compiler emits `bg-clip-*` utilities. Vite, MCP and `compile --watch` reload contracts when a transitive CJS, ESM or TypeScript dependency changes.
@@ -100,6 +102,35 @@ Measured locally via `bun run bench:moat` on a 2-route interactive app with 10 d
 A partial run does not emit a `delta` or overwrite the prior complete baseline. A crawl exposes an aggregate `delta` only when every route has a comparable baseline.
 
 Reproduce directly: `bun run bench:moat`. Note: `estimatedVisionTokens` separates 10 tiled PNG viewport captures (`10 × 765`) from exact UTF-8 `ariaSnapshot` character-quarter text tokens (`4,916`), while `kiku` counts exact serialized JSON-RPC payload characters (`~8,321` bytes; ±a few bytes across runs from `durationMs` digits).
+
+Run `bun run bench:menu-repair` to replay the Chromium experiment comparing full and compact MCP reply text across a menu Escape repair. Use `--live` to enter one source edit per arm. [Method and results](docs/concept-and-design.md#menu-repair-experiment)
+
+For repeated MCP checks, pass `format: "compact"` to `kiku_verify` or `kiku_probe_widget`. Save the returned findings and `receipt`, then pass that receipt as `ifMatch` with the same request. The browser runs again. A text reply of `same` (structured result `{"same":true}`) carries forward the previous decision, including any open findings. A changed result returns a fresh snapshot. An incomplete check returns its reasons. Within a snapshot, `delta.remaining: "all"` or `delta.newlyIntroduced: "all"` refers to every listed finding ID. To fetch repair advice for a finding, call `kiku_inspect_violation` with its ID and `detail: "fixHint"`. The default full report includes execution and focus-return times. [Measurement](docs/concept-and-design.md#compact-mcp-recheck)
+
+For repeated checks in one MCP session, add `remember: true` to a compact request. Pass only `{"recheck":"<returned handle>"}` to the same tool on the next call. It reruns the saved URL, routes and options. After a change, use the handle in the new snapshot. An incomplete response leaves the previous handle usable. The server keeps the 64 most recently used handles in memory. After eviction or a server restart, send the original request again. [Six-route measurement](docs/concept-and-design.md#remembered-mcp-recheck)
+
+For a series of fixes, call `kiku_verify` with `{"url":"http://localhost:3000","routes":["/","/settings"],"format":"changes"}`. You can also use `crawl: true`. Save the initial complete snapshot and a working copy. Send only `{"recheck":"<handle>"}` to rerun every route. Apply the reply to the copy associated with that handle.
+
+- For `same` or `incomplete`, keep the last complete snapshot and handle. Retry incomplete checks.
+- A complete `routes` list resets both copies. For `changedRoutes`, check that `base` matches the handle and replace each listed route by `scope`, including routes whose findings have cleared.
+- For `restored: [0]`, restore the first route from the initial clean snapshot. Indices start at zero. All findings on the listed routes have cleared. `errors` and `warnings` count the remaining findings across all routes. Zero warnings are omitted.
+
+Save each new `recheck` handle. Run `bun run bench:corpus-recheck` to [replay the six-page repair benchmark](docs/concept-and-design.md#changed-routes).
+
+Replay a published React Spectrum menu change in its existing Storybook and PR documentation previews with `bun run bench:menu-previews` (network required). [Scope and results](docs/concept-and-design.md#menu-preview-experiment)
+
+Use `kiku probe-menu <preview-url> --target "#show"` on a preview where checked items should survive Escape. It checks one previously unchecked item, moves with ArrowDown, dismisses and reopens the menu. A separate browser session repeats the interaction with Tab. The JSON verdict is `retained` (exit 0), `lost` with the missing item names (1), or `inconclusive` (2), for example when Tab also resets the selection. It samples the checked items at reopen and 500 ms later. The command uses Chromium and a shared 15-second observation budget (`--budget <ms>`).
+
+Use `kiku probe-size` on a preview to check a size requirement after one click. The default checks that the observed box keeps its width and height. With `--min-height`, the box can start hidden.
+
+```sh
+kiku probe-size "$PREVIEW" --target '#copy' --observe '#copy-card'
+kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-height 240 --viewport 320x900
+```
+
+Use unique CSS selectors for the control and box. Chromium must observe the box appear, a boolean ARIA state toggle on the control, or a changed live message inside the box containing the control. The JSON verdict is `met` (exit 0), `violated` (1), or `inconclusive` (2). An unconfirmed click or a change during the 500 ms confirmation window prevents a verdict. Defaults are 1280×800 and `--budget 5000` ms. Run `bun run bench:size-history` from a full clone to [replay two real fixes locally](docs/concept-and-design.md#size-history).
+
+A widget probe selects the requested trigger before page-wide sampling. After an overlay closes, `summary.maxFocusReturnMs` records the longest observed Escape-to-trigger focus return in milliseconds (the requested widget for a scoped probe). Focus is observed for up to 500 ms from the key event, within the route budget. If focus is still missing and an Escape timer or a timer it scheduled is pending, the observation is incomplete. Incomplete observations report `focus-return-timeout` and preserve the last complete baseline without emitting `delta`.
 
 `--report-html` and `--format sarif` map every finding to **WCAG 2.2 (Level A & AA)**, **EU EAA / EN 301 549**, and **JIS X 8341-3:2016** clauses, with 1-click **Copy AI Fix Prompt**, formula-safe **Compliance CSV** download, and an embeddable **Verified by Kiku** badge snippet.
 

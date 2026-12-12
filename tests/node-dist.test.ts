@@ -165,8 +165,13 @@ describe("Node.js dist build and zero-browser core boundary", () => {
       try {
         const help = spawnSync("node", [DIST_CLI, "--help"], { cwd: ROOT, encoding: "utf8" });
         expect(help.status).toBe(0);
-        const commands = [...help.stdout.matchAll(/^  kiku (\w+)/gm)].map(match => match[1]);
-        expect(commands).toEqual(["init", "add", "check", "verify", "audit", "compile", "typegen", "context", "mcp", "doctor", "version"]);
+        const commands = [...help.stdout.matchAll(/^  kiku (\S+)/gm)].map(match => match[1]);
+        expect(commands).toEqual([
+          "init", "add", "check", "verify", "probe-size", "probe-menu", "audit",
+          "compile", "typegen", "context", "mcp", "doctor", "version",
+        ]);
+        expect(help.stdout).toContain("kiku probe-size <url> --target <selector> --observe <selector> [--min-height <px>]");
+        expect(help.stdout).toContain("kiku probe-menu <url> --target <selector>");
         for (const flag of ["--budget", "--minify", "--routes", "--typed-properties", "--tree-shake", "--report-html", "--strict-policy", "--no-jsx"]) {
           expect(help.stdout).toContain(flag);
         }

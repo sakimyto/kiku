@@ -99,7 +99,38 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 
 開発者向けの日次点検と改善の進め方は [運用手順](.loop/kiku-daily.md) を参照してください。
 
+`bun --no-env-file run scripts/audit/daily-loop.ts inspect` で、日次処理を起動せずに記録時点の CI 状態と引き継ぎを確認できます。日次処理は対象コミットと、機密検査・ファイル別テスト件数・ベンチマークの実測結果を照合します。`bun test tests/daily-loop.test.ts` で [重複起動や中断時の判定](tests/daily-loop.test.ts)を検証できます。
+
 再現コマンド: `bun run bench:moat`。画像トークン（`10 × 765`）と UTF-8 ARIA スナップショット文字列（`19,664` bytes → `4,916` tokens）を分離して算出し、`kiku` 側は実際の JSON-RPC 応答全体（約 `8,321` bytes。`durationMs` の桁数により数バイト前後）を計測しています。
+
+メニューの Escape 復帰を直す実験は `bun run bench:menu-repair` で再現できます。`--live` を付けると、現行・短縮の各返答でソースを 1 回編集できます。[測定条件と結果](docs/concept-and-design.md#menu-repair-experiment)
+
+MCP で同じ画面を再検証するときは、`kiku_verify` または `kiku_probe_widget` に `format: "compact"` を指定します。返った指摘と `receipt` を保存し、次の同じ呼び出しの `ifMatch` にその値を渡します。毎回ブラウザを動かし、本文が `same`（構造化結果は `{"same":true}`）なら、残っている不具合も含めて前回の判定を引き継げます。変化時は新しい結果、未完了時は理由が返ります。`delta.remaining` と `delta.newlyIntroduced` の `"all"` はその返答にある全指摘の ID を表します。修正方法だけが必要なときは `kiku_inspect_violation` に違反 ID と `detail: "fixHint"` を渡します。実行時間・フォーカス復帰時間の数値は既定の詳細形式で取得できます。[測定条件](docs/concept-and-design.md#compact-mcp-recheck)
+
+同じ MCP セッションで繰り返す場合は、最初の短縮リクエストに `remember: true` を付けます。次回は同じツールに `{"recheck":"返された値"}` だけを渡すと、保存した URL・ルート・条件でブラウザを再実行します。変化したら新しい結果の値を使い、未完了なら前の値で再試行できます。セッション内で直近 64 件を保持します。サーバー再起動や 64 件の枠から外れた後は元のリクエストで登録し直します。[6 画面での実測](docs/concept-and-design.md#remembered-mcp-recheck)
+
+複数画面を順に修正するには、`kiku_verify` に `{"url":"http://localhost:3000","routes":["/","/settings"],"format":"changes"}` を渡します。`crawl: true` でも使えます。最初の完全な結果を保存し、更新用のコピーを作ります。次回は `{"recheck":"返された値"}` だけで全画面を再検査し、呼び出しに使った値に対応するコピーを更新します。
+
+- `same` と `incomplete` では前の完全な結果とハンドルを保持します。未完了なら再試行します。
+- 完全な `routes` が返ったら両方を更新します。`changedRoutes` では `base` と呼び出し時の値の一致を確認し、指摘が消えた画面も含めて該当する `scope` を丸ごと置き換えます。
+- `restored: [0]` は先頭の画面を初回の正常な記録に戻す指示です。番号は 0 から始まります。列挙された画面の指摘はすべて解消済みで、`errors` と `warnings` は全画面に残る件数です。警告が 0 件なら `warnings` を省きます。
+
+新しい `recheck` が返るたびに保存します。`bun run bench:corpus-recheck` で [6 画面の修正実験](docs/concept-and-design.md#changed-routes)を再現できます。
+
+`bun run bench:menu-previews` は公開済みの React Spectrum の変更を Storybook と PR のドキュメント画面で再検証します（ネットワーク接続が必要です）。[対象と結果](docs/concept-and-design.md#menu-preview-experiment)
+
+Escape で閉じた後もチェックが残る想定のプレビューで、`kiku probe-menu <preview-url> --target "#show"` を実行できます。未選択の 1 項目をチェックし、ArrowDown、閉じる、再度開く、の順に操作します。独立したセッションで Tab と Escape を比較し、JSON で保持 `retained`（終了 0）、消失 `lost` と消えた項目名（1）、判定不能 `inconclusive`（2）を返します。再表示時と 500 ms 後の値が食い違う場合や、Tab でも選択が戻る場合は判定不能です。Chromium を使い、観測時間は両セッション合計で既定 15 秒（`--budget <ms>`）です。
+
+プレビューでクリック後の寸法を確認するには `kiku probe-size` を使います。既定では指定した枠の幅と高さが変わらないことを検査します。`--min-height` を指定すると、操作後に初めて現れる要素にも高さの下限を設定できます。
+
+```sh
+kiku probe-size "$PREVIEW" --target '#copy' --observe '#copy-card'
+kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-height 240 --viewport 320x900
+```
+
+ボタンと枠をそれぞれ一意の CSS セレクターで指定します。Chromium で枠の出現、ボタンの ARIA 真偽値の切替、またはボタンを含む枠内の通知文の変化を確認します。結果は JSON で、合格 `met`（終了 0）、違反 `violated`（1）、判定不能 `inconclusive`（2）です。クリックの効果を確認できない場合や、その後 500 ms の観測中に寸法や状態が変わる場合は判定を保留します。既定は 1280×800、`--budget 5000` ms です。Git 履歴のある環境なら `bun run bench:size-history` で [実際の修正 2 件をローカルで再現](docs/concept-and-design.md#size-history)できます。
+
+部品の単体検証では、代表を抽出する前に指定ボタンを選びます。閉じた後のフォーカス復帰は実際の Escape 入力から最大 500 ms、ルートの予算内で観測します。復帰を確認できたときは最長の実測値を `summary.maxFocusReturnMs` に記録します。単体検証では指定部品の値です。期限までに復帰せず、Escape で登録したタイマーやその中で登録したタイマーが残っている場合は判定を保留します。観測未完了は `focus-return-timeout` として返し、直前の完了時の基準を保って `delta` を抑止します。
 
 `--report-html` と `--format sarif` は各指摘を **WCAG 2.2（Level A / AA）**・**EU 欧州アクセシビリティ法 EN 301 549**・**JIS X 8341-3:2016** の条項へ対応付け、HTML レポートから **AI 修正プロンプト 1クリックコピー**・**適合 CSV 出力**・**Verified by Kiku バッジ** を利用できます。
 
