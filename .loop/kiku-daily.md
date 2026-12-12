@@ -2,7 +2,7 @@
 
 <!-- makeloop-source: 99e3fc43de6e87bec6635647fdd70a9c7eb6dee493b1b6099aacc52eb67b642a; personal-rules: none -->
 
-One T3 Code task runs each day at 09:00 Asia/Tokyo on the registered Mac, in its bound kiku thread. This is an ongoing loop, not a fixed backlog or a reminder. It needs the Mac and T3 Code to be available. DB impact is none. The run receipts are local files, not application data.
+One T3 Code task runs each day at 09:03 Asia/Tokyo on the registered Mac, in its bound kiku thread. This is an ongoing loop, not a fixed backlog or a reminder. It needs the Mac and T3 Code to be available. DB impact is none. The run receipts are local files, not application data.
 
 ## Start and resume
 
