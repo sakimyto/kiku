@@ -4,6 +4,7 @@ import { defaultRunner, installCommand, KIKU_VERSION, kikuCommand, kikuLiveComma
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
 import { accordion, badge, button, catalog, code, componentIndex, copyButton, copyStatusSlot, dialog, disclosure, popover, showcase, table, tabs, textCopyMessages } from "../design-system/patterns.ts";
+import { betaFeedback } from "./beta-feedback.ts";
 import { BUG_MUSEUM } from "./bug-museum-data.ts";
 import { caseLinks, componentGroups, componentHash, exhibitHash, useCaseLinks } from "./catalog-links.ts";
 import { esc } from "./html.ts";
@@ -135,6 +136,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       t("kiku · UI correctness", "kiku · UI のふるまいを検査"),
       ...labSections(t, lang).map(([id, title, html]) => ({ id, title, blocks: [custom(html, id ? "" : BUG_MUSEUM.map(exhibit => `- [${exhibit.title[lang]}](${ORIGIN}${routePath("lab", lang)}${exhibitHash(exhibit.id)}) · ${exhibit.code}`).join("\n"))] })));
     case "home": {
+      const beta = betaFeedback(lang);
       const studio = routePath("studio", lang);
       const docsPath = routePath("docs", lang);
       const lab = routePath("lab", lang);
@@ -269,7 +271,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         title, description, eyebrow, heroHtml, lead: custom(compareHtml, compareMarkdown),
         sections: [
           s(t("Add to your project in 1 minute", "自分のアプリに 1 分で導入"),
-            custom(finale, `${pre(command).md}\n\n${setupNote}\n\n${setupItems.map(([f, d]) => `- \`${f}\` — ${d}`).join("\n")}\n\n[${setupLabel}](${ORIGIN}${setup})\n\n${limits}`)),
+            custom(finale, `${pre(command).md}\n\n${setupNote}\n\n${setupItems.map(([f, d]) => `- \`${f}\` — ${d}`).join("\n")}\n\n[${setupLabel}](${ORIGIN}${setup})\n\n${limits}`),
+            custom(beta.html, beta.md)),
         ],
       };
     }
