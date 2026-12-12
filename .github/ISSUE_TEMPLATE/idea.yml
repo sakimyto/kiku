@@ -1,0 +1,31 @@
+name: Improvement / 改善・追加提案
+description: Suggest a UI state to check or a clearer diagnostic. / 検査や診断の改善案をお寄せください。
+title: "[idea] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Public / 公開** · [Search existing issues / 既存の報告を検索](https://github.com/sakimyto/kiku/issues) · [Private security report / 脆弱性は非公開で報告](https://github.com/sakimyto/kiku/security/advisories/new)
+        English or Japanese is welcome. Please describe the behavior in plain text. Maintainers handle implementation.
+        日本語・英語どちらでも歓迎します。動作を文章でお知らせください。実装は管理者が行います。
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / 困っていること
+      description: Which UI interaction or diagnostic is hard to verify today? / どんな操作や診断で困りましたか？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome / 希望する動作
+      description: Give one concrete example of a useful result. / どんな結果が得られると便利か、例を一つお願いします。
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before posting / 投稿前の確認
+      options:
+        - label: I omitted secrets, personal data, private URLs, raw logs and attachments. / 秘密情報・個人情報・非公開URL・生ログ・添付を含めていません。
+          required: true
