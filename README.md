@@ -15,6 +15,10 @@ Static linters and initial-DOM snapshots miss the UI bugs AI agents actually shi
 
 [日本語](README.ja.md) · [Free Web Studio](https://kiku.sakimyto.com/studio/) · [20 AI Bugs & Setup](https://kiku.sakimyto.com/lab/) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
 
+[Join the beta](https://kiku.sakimyto.com/#beta) · [Public report form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
+
+Your AI can prepare a draft. Sharing is optional. GitHub publishes your username and the four choices you approve. Leave out identifying details and skip the report if the account must stay private.
+
 [Report a bug or error](https://github.com/sakimyto/kiku/issues/new?template=bug.yml) · [Suggest an improvement](https://github.com/sakimyto/kiku/issues/new?template=idea.yml) · [Report a vulnerability privately](https://github.com/sakimyto/kiku/security/advisories/new)
 
 Please use issues for feedback. Maintainers implement fixes and features. We do not accept external pull requests.
@@ -101,7 +105,7 @@ Measured locally via `bun run bench:moat` on a 2-route interactive app with 10 d
 | **Generic Browser MCP Loop** (ARIA + PNG screenshots) | `40` | Visual / manual LLM inference only (no contrast/clipping/occlusion math) | — | **`12,566` tokens** (`4,916` ARIA text + `7,650` vision tokens across 10 PNGs) |
 | **`kiku_verify` MCP** (`crawl: true`, zero test code) | **`1`** (**40× fewer**) | **`10 / 10` (`100%`)** across 2 crawled routes | **`0` (`0.0%`)** | **`2,081` tokens** (`2.4×` smaller than ARIA text alone, **`6.0×` smaller** with PNGs) + 1-turn `delta` (`11 -> 0`) |
 
-A partial run does not emit a `delta` or overwrite the prior complete baseline. A crawl exposes an aggregate `delta` only when every route has a comparable baseline.
+A partial run does not emit a `delta` or overwrite the prior complete baseline. A crawl exposes an aggregate `delta` only when every route has a comparable baseline. For a modal mounted by an expandable button, kiku rechecks the failed interaction on the same browser, viewport, trigger and panel. Missing evidence produces `modal-recheck-incomplete` and preserves the previous baseline. If report limits hide a previously reported finding that is still present, `delta-truncated` also withholds the comparison.
 
 Reproduce directly: `bun run bench:moat`. Note: `estimatedVisionTokens` separates 10 tiled PNG viewport captures (`10 × 765`) from exact UTF-8 `ariaSnapshot` character-quarter text tokens (`4,916`), while `kiku` counts exact serialized JSON-RPC payload characters (`~8,321` bytes; ±a few bytes across runs from `durationMs` digits).
 

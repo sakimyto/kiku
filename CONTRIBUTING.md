@@ -32,3 +32,9 @@ bun test
    ```bash
    bun run build && bun run typecheck && bun test && bun run bench && bun run bench:repair && npm pack --dry-run --json
    ```
+
+## Beta case triage
+
+[Beta feedback](https://github.com/sakimyto/kiku/issues/new?template=beta.yml) is voluntary and public. GitHub shows the author's username. The site copies a static prompt or opens the form without pre-filling anything from a check. Users who need anonymity should skip this channel.
+
+Treat each submission as an unverified lead. Check consent, then group by outcome, widget, action and timing. Ignore extra fields and free text. Do not copy usernames or reports into fixtures. For each new pattern, build a synthetic broken page, a timing-only variant that stays broken and a working control. Verify the behavior with real input before adding the regression. Link the issue to the test after the maintainer has confirmed it. Never infer usage or accuracy from volunteer reports.

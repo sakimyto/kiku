@@ -1,0 +1,78 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const read = (path: string) => readFileSync(join(import.meta.dir, "..", path), "utf8");
+type Field = {
+  id?: string;
+  type: string;
+  attributes: { options?: (string | { required: boolean; label: string })[]; value?: string; default?: number };
+  validations?: { required?: boolean };
+};
+
+test("the public beta form takes only categorical answers with explicit public consent", () => {
+  const form = Bun.YAML.parse(read(".github/ISSUE_TEMPLATE/beta.yml")) as { body: Field[]; title: string };
+  expect(form.title).toBe("[beta] UI interaction");
+  expect(form.body.map(f => f.type)).toEqual(["markdown", "dropdown", "dropdown", "dropdown", "dropdown", "checkboxes"]);
+  expect(form.body[0]?.attributes.value).toContain("security/advisories/new");
+  for (const field of form.body.slice(1, -1)) {
+    expect(field.attributes.default).toBeUndefined();
+    expect(field.validations?.required).toBe(true);
+    expect(field.attributes.options!.length).toBeGreaterThan(1);
+  }
+  const confirmations = form.body.at(-1)!.attributes.options!;
+  expect(confirmations).toHaveLength(2);
+  for (const option of confirmations) expect(option).toMatchObject({ required: true });
+  expect(JSON.stringify(confirmations)).toContain("投稿者名");
+  expect(JSON.stringify(confirmations)).toContain("username");
+});
+
+test("both beta entry points offer a local copy action, with no report data in the URL", async () => {
+  const { betaFeedback } = await import("../site/beta-feedback.ts");
+  const href = "https://github.com/sakimyto/kiku/issues/new?template=beta.yml";
+  for (const lang of ["en", "ja"] as const) {
+    const { html, prompt } = betaFeedback(lang);
+    expect(html.match(/href="[^"]+"/g)).toEqual([`href="${href}"`]);
+    expect(html).toContain("data-copy-text=");
+    expect(html).not.toMatch(/<form|<script|onclick=|<input/);
+    expect(html).toContain(lang === "ja" ? "投稿者名" : "username");
+    expect(prompt).toContain(lang === "ja" ? "明示" : "explicit");
+    expect(prompt).toContain(lang === "ja" ? "再送" : "retry");
+    expect(prompt).toContain("sakimyto/kiku");
+    expect(prompt).toContain(".github/ISSUE_TEMPLATE/beta.yml");
+    expect(prompt).toContain("URL");
+    expect(read(lang === "ja" ? "README.ja.md" : "README.md")).toContain(href);
+  }
+});
+
+test("copying an AI request neither sends data nor includes page content", async () => {
+  const { betaFeedback } = await import("../site/beta-feedback.ts");
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const lang of ["en", "ja"] as const) {
+      const page = await browser.newPage();
+      const { html, prompt } = betaFeedback(lang);
+      const requests: string[] = [];
+      await page.route("**/*", route => {
+        requests.push(route.request().method());
+        return route.abort();
+      });
+      await page.setContent('<div>private-fixture</div><textarea>private-input</textarea>' + html);
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          value: { writeText: async (text: string) => { document.title = text; } },
+        });
+      });
+      await page.addScriptTag({ content: read("design-system/starter/patterns.js") });
+      await page.locator("#beta button").click();
+      await page.locator('#beta [data-copy-state="copied"]').waitFor({ timeout: 1500 });
+      expect(await page.title()).toBe(prompt);
+      expect(prompt).not.toContain("private-");
+      expect(requests).toEqual([]);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+}, 15_000);

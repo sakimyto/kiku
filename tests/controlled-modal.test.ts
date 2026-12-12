@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, expect, test } from "bun:test";
 import { KikuOracleEngine } from "../src/oracle.ts";
 
@@ -90,4 +93,110 @@ test("a non-modal dialog or an unrelated modal does not impose a focus trap", as
   for (const page of [drawer("entry", 'aria-label="Links"'), drawer("none")]) {
     expect(await run(page.replace("</main>", other + "</main>"))).toEqual([]);
   }
+});
+
+function delayed(html: string, ms: number) {
+  return html.replace("trigger.onclick = () => {", `trigger.onclick = async () => {
+    await new Promise(resolve => setTimeout(resolve, ${ms}));`);
+}
+
+function lateControls(html: string) {
+  return html.replace(' aria-controls="panel"', "")
+    .replace("trigger.after(panel);", 'trigger.after(panel); trigger.setAttribute("aria-controls", "panel");')
+    .replace("panel.remove();", 'panel.remove(); trigger.removeAttribute("aria-controls");');
+}
+
+const faults = {
+  entry: "FOCUS_NOT_MOVED_IN", backward: "FOCUS_TRAP_ESCAPE",
+  forward: "FOCUS_TRAP_ESCAPE", escape: "ESCAPE_NOT_CLOSED",
+} as const;
+const variants = { unchanged: (html: string) => html, delayed: (html: string) => delayed(html, 120), lateControls };
+const browsers = process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox", "webkit"] as const : ["chromium"] as const;
+
+for (const browser of browsers) {
+  test(`${browser}: the same drawer fault survives a change of mount timing until its behavior is repaired`, async () => {
+    const oracle = new KikuOracleEngine({ browser });
+    let html = "";
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+      new Response(html, { headers: { "content-type": "text/html", "cache-control": "no-store" } }) });
+    try {
+      for (const [name, vary] of Object.entries(variants)) {
+        for (const fault of Object.keys(faults) as (keyof typeof faults)[]) {
+          const url = server.url.origin + "/" + name + "/" + fault;
+          const verify = async (body: string) => {
+            html = body;
+            return oracle.verify({ url, viewports: ["375x812"], timeoutBudgetMs: 7000 });
+          };
+          const initial = await verify(drawer(fault));
+          const issue = initial.violations.find(v => v.code === faults[fault]);
+          if (!issue || initial.partial) throw new Error(`No baseline for ${name}/${fault}`);
+          const broken = await verify(vary(drawer(fault)));
+          expect(broken.partial, url).toBe(false);
+          expect(broken.delta, url).toEqual({ remaining: [issue.id], fixed: [], newlyIntroduced: [] });
+          expect(broken.violations[0]?.target.role).toBe("dialog");
+          if (fault === "backward" || fault === "forward") expect(broken.violations[0]?.measured.direction).toBe(fault);
+          const repaired = await verify(vary(drawer("none")));
+          expect(repaired.partial).toBe(false);
+          expect(repaired.violations).toEqual([]);
+          expect(repaired.delta).toEqual({ remaining: [], fixed: [issue.id], newlyIntroduced: [] });
+        }
+      }
+    } finally {
+      await oracle.close();
+      server.stop(true);
+    }
+  }, 120_000);
+}
+
+test("a drawer that cannot be reached does not prove a fix, even across processes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kiku-drawer-"));
+  const snapshot = () => readFileSync(join(dir, "last-oracle.json"), "utf8");
+  let html = drawer("forward");
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+    new Response(html, { headers: { "content-type": "text/html" } }) });
+  const fresh = new KikuOracleEngine();
+  try {
+    const opts = { url: server.url.origin, viewports: ["375x812"], manifestPath: join(dir, "manifest.json") };
+    const before = await engine.verify(opts);
+    const id = before.violations.find(v => v.code === "FOCUS_TRAP_ESCAPE")!.id;
+    const saved = snapshot();
+    const undo = engine.getCachedViolationIds(opts.url);
+    engine.restoreCachedViolationIds(opts.url, undefined);
+    engine.restoreCachedViolationIds(opts.url, undo);
+    for (const [instance, body] of [
+      [engine, delayed(drawer("forward"), 2500)],
+      [fresh, drawer("none").replaceAll("panel", "another")],
+      [engine, drawer("backward")], // the backward leak prevents the forward probe
+      [fresh, drawer("none").replace('id="open"', 'id="different"').replace("'#open'", "'#different'")],
+      [engine, "<main>Only the header remains</main>"],
+    ] as const) {
+      html = body;
+      const result = await instance.verify(opts);
+      expect(result.partialReasons).toContain("modal-recheck-incomplete");
+      // summary.passed describes confirmed errors. The CLI independently maps
+      // partial with no confirmed errors to exit 3, never to a clean exit.
+      expect(result.partial).toBe(true);
+      expect(result.summary.passed && !result.partial).toBe(false);
+      expect(result.delta).toBeUndefined();
+      expect(snapshot()).toBe(saved);
+    }
+    html = drawer("none");
+    expect((await fresh.verify({ ...opts, viewports: ["1280x800"] })).delta).toBeUndefined();
+    expect(snapshot()).toBe(saved);
+    expect((await fresh.verify(opts)).delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
+  } finally {
+    await fresh.close();
+    server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 25_000);
+
+test("a speculative expandable button cannot submit a form or borrow a nearby modal", async () => {
+  const traps = '<form><button aria-expanded="false">Send</button></form>' +
+    '<button type="reset" aria-expanded="false">Reset</button>' +
+    '<button data-destructive aria-expanded="false">Delete</button>' +
+    '<button aria-expanded="false" disabled>Disabled</button>';
+  const page = drawer("none").replace("<header>", traps +
+    '<script>for (const el of document.querySelectorAll("button")) el.onclick = () => {throw Error("unexpected activation")}</script><header>');
+  expect(await run(page, false)).toEqual([]);
 });

@@ -1,0 +1,67 @@
+name: Beta field report / ベータ検証の報告
+description: Share a UI interaction using fixed choices. Your GitHub username is public. / 選択式の公開報告です。投稿者名も公開されます。
+title: "[beta] UI interaction"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This is public, including your GitHub username.** Keep the default title. Choose categories only. If the account or choices could identify a private project, do not submit.
+        **投稿者名と内容が公開されます。** 件名は変更せず、選択肢だけで回答してください。アカウントや選択内容から非公開案件を推測できる場合は投稿しないでください。
+        [Check duplicates / 重複を確認](https://github.com/sakimyto/kiku/issues) · [Private security reports / 脆弱性は非公開で報告](https://github.com/sakimyto/kiku/security/advisories/new)
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: What happened? / 判定
+      options:
+        - Missed issue / 見逃し
+        - False alarm / 誤検出
+        - Marked fixed while still broken / 未修正なのに解消と判定
+        - Incomplete check / 検査未完了
+        - Confirmed repair / 修正を正しく確認
+    validations:
+      required: true
+  - type: dropdown
+    id: widget
+    attributes:
+      label: Control / 部品
+      options:
+        - Modal or drawer / モーダル・ドロワー
+        - Menu / メニュー
+        - Combobox / 入力候補
+        - Tabs / タブ
+        - Other or unknown / その他・不明
+    validations:
+      required: true
+  - type: dropdown
+    id: action
+    attributes:
+      label: Interaction / 操作
+      options:
+        - Open or click / 開く・クリック
+        - Tab
+        - Shift+Tab
+        - Escape
+        - Arrow keys / 矢印キー
+        - Other or unknown / その他・不明
+    validations:
+      required: true
+  - type: dropdown
+    id: timing
+    attributes:
+      label: When did the panel appear? / 表示のタイミング
+      options:
+        - Already present / 最初から存在
+        - On activation / 操作と同時
+        - After a delay / 操作から少し後
+        - Unknown or not applicable / 不明・該当なし
+    validations:
+      required: true
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Before posting / 公開前の確認
+      options:
+        - label: I agree to publish these choices and my GitHub username. Maintainers may use the scenario in regression tests. / 投稿者名と選択内容の公開、検査改善のための事例利用に同意します。
+          required: true
+        - label: I included no identifying details, URLs, source, logs, images or secrets. / 個人や案件を特定できる情報、URL、コード、ログ、画像、秘密情報を含めていません。
+          required: true
