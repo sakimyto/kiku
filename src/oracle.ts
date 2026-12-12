@@ -1560,22 +1560,30 @@ export class KikuOracleEngine {
         let discovering = true;
         let runningStartupTimer = false;
         let timerForGet: { id: number; recurring: boolean } | undefined;
+        let keyTimerOrigin: number | undefined;
         // Drain strictly within the timer task's microtask checkpoint so sibling tasks
         // (setInterval, string-delay setTimeout, rAF, network/input callbacks) never inherit the origin.
         const clearAfterMicrotasks = (id: number, hops: number) => {
           queueMicrotask(() => {
-            if (timerForGet?.id !== id) return;
+            if (timerForGet?.id !== id && keyTimerOrigin !== id) return;
             if (hops > 1) clearAfterMicrotasks(id, hops - 1);
-            else timerForGet = undefined;
+            else {
+              if (timerForGet?.id === id) timerForGet = undefined;
+              if (keyTimerOrigin === id) keyTimerOrigin = undefined;
+            }
           });
         };
         let pendingStartupGets = 0;
         let pendingTimerGets = 0;
         let keyProbeActive = false;
+        // Sealing ends admission of unrelated work. A pending timer can still
+        // schedule descendants during its callback and microtask checkpoint.
+        const tracksKeyWork = () => keyProbeActive || keyTimerOrigin !== undefined;
         let keyProbeScheduled = 0;
         const keyProbeTimers = new Set<number>();
         const keyProbeInFlight = new Set<symbol>();
         window.__kikuKeyProbeControl = (action) => {
+          if (action === "start" || action === "stop") keyTimerOrigin = undefined;
           if (action === "start") {
             keyProbeActive = true;
             keyProbeScheduled = 0;
@@ -1606,7 +1614,7 @@ export class KikuOracleEngine {
               delay > 0 &&
               (discovering || runningStartupTimer || recurring);
             const trackKeyProbe =
-              keyProbeActive &&
+              tracksKeyWork() &&
               typeof callback === "function" &&
               Number.isFinite(numericDelay) &&
               numericDelay >= 0 &&
@@ -1617,6 +1625,9 @@ export class KikuOracleEngine {
             }
             const timer = trackStartup ? { delay: delay as number, due: performance.now() + (delay as number), recurring } : null;
             const id: number = Reflect.apply(target, receiver, [function(this: unknown, ...values: unknown[]) {
+              // A stopped or superseded probe has already dropped this handle.
+              const fromKey = trackKeyProbe && keyProbeTimers.has(id);
+              if (fromKey) keyTimerOrigin = id;
               if (trackStartup) {
                 timers.delete(id);
                 lastTimerDelay.set(callback, delay as number);
@@ -1628,10 +1639,8 @@ export class KikuOracleEngine {
                 return Reflect.apply(callback, this, values);
               } finally {
                 if (trackKeyProbe) keyProbeTimers.delete(id);
-                if (trackStartup) {
-                  runningStartupTimer = false;
-                  clearAfterMicrotasks(id, 32);
-                }
+                if (trackStartup) runningStartupTimer = false;
+                if (trackStartup || fromKey) clearAfterMicrotasks(id, 32);
               }
             }, delay, ...rest]);
             if (trackStartup && timer) timers.set(id, timer);
@@ -1688,7 +1697,7 @@ export class KikuOracleEngine {
           pendingGets.set(url, (pendingGets.get(url) ?? 0) + 1);
           if (origin !== "recurring-timer") pendingStartupGets++;
           if (origin !== "independent") pendingTimerGets++;
-          const keyToken = keyProbeActive ? Symbol("key-get") : null;
+          const keyToken = tracksKeyWork() ? Symbol("key-get") : null;
           if (keyToken) {
             keyProbeScheduled++;
             keyProbeInFlight.add(keyToken);
@@ -1733,7 +1742,7 @@ export class KikuOracleEngine {
                 (input instanceof Request ? input.method : "GET")
               ).toUpperCase();
               if (method !== "GET") {
-                if (!keyProbeActive) return origFetch(input, init);
+                if (!tracksKeyWork()) return origFetch(input, init);
                 const keyToken = Symbol("key-fetch");
                 keyProbeScheduled++;
                 keyProbeInFlight.add(keyToken);
@@ -1761,7 +1770,7 @@ export class KikuOracleEngine {
           const origXhrSend = XMLHttpRequest.prototype.send;
           XMLHttpRequest.prototype.send = new Proxy(origXhrSend, {
             apply(target, receiver: XMLHttpRequest, args) {
-              if (keyProbeActive) {
+              if (tracksKeyWork()) {
                 const keyToken = Symbol("key-xhr");
                 keyProbeScheduled++;
                 keyProbeInFlight.add(keyToken);

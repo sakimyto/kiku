@@ -75,11 +75,15 @@ test("focus returning inside one shadow root is timed on its own trigger", async
   expect(r.summary.maxFocusReturnMs).toBeGreaterThanOrEqual(130);
 });
 
-test("a pending Escape callback cannot erase a complete widget delta baseline", async () => {
+async function checkPendingEscape(pending: string) {
   let html = menu.replace('data-return="account"', 'data-return="files"');
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(html, {
-    headers: { "content-type": "text/html" },
-  }) });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    if (new URL(req.url).pathname === "/slow") {
+      await Bun.sleep(850);
+      return new Response("ok");
+    }
+    return new Response(html, { headers: { "content-type": "text/html" } });
+  } });
   const check = () => engine.verify({
     url: server.url.origin, targetSelector: "#account", viewports: ["1280x800"], timeoutBudgetMs: 3000,
   });
@@ -87,7 +91,7 @@ test("a pending Escape callback cannot erase a complete widget delta baseline", 
     const broken = await check();
     const id = broken.violations.find(v => v.code === "FOCUS_NOT_RESTORED")?.id;
     if (!id) throw new Error("Expected a focus violation in the baseline");
-    html = delayed(800);
+    html = pending;
     const partial = await check();
     expect(partial.partialReasons).toContain("focus-return-timeout");
     expect(partial.violations.filter(v => v.code === "FOCUS_NOT_RESTORED")).toEqual([]);
@@ -97,4 +101,35 @@ test("a pending Escape callback cannot erase a complete widget delta baseline", 
   } finally {
     server.stop(true);
   }
+}
+
+test("a pending Escape callback cannot erase a complete widget delta baseline", () =>
+  checkPendingEscape(delayed(800)));
+
+test("a timer scheduled by a pending Escape timer survives the close observation", () =>
+  checkPendingEscape(menu.replace(focus, `setTimeout(() => setTimeout(() => { ${focus} }, 750), 50);`)));
+
+test("a chained Escape timer keeps its origin across a microtask", () =>
+  checkPendingEscape(menu.replace(focus, `setTimeout(async () => {
+    await Promise.resolve();
+    setTimeout(() => setTimeout(() => { ${focus} }, 750), 20);
+  }, 160);`)));
+
+test("a request started by a pending Escape timer keeps focus restoration inconclusive", () =>
+  checkPendingEscape(menu.replace(focus, `setTimeout(() => fetch("/slow").then(() => { ${focus} }), 160);`)));
+
+test("cancelled descendants and unrelated timers cannot hide a real focus failure", async () => {
+  const r = await verify(menu.replace(focus, `
+    const sibling = setInterval(() => {
+      clearInterval(sibling);
+      setTimeout(() => {}, 900);
+    }, 180);
+    setTimeout(() => {
+      const cancelled = setTimeout(() => { ${focus} }, 750);
+      clearTimeout(cancelled);
+      document.getElementById("files").focus();
+    }, 250);
+  `), "#account");
+  expect(r.partial).toBe(false);
+  expect(r.violations.filter(v => v.code === "FOCUS_NOT_RESTORED")).toHaveLength(1);
 });
