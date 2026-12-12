@@ -41,6 +41,24 @@ interface ParsedClassToken {
   readonly stateKey: string;
 }
 
+// Match complete utility values. Component names can share the same prefix.
+function isPositionOffset(base: string, contract: CompiledContract): boolean {
+  const match = /^(?:top|right|bottom|left|inset(?:-(?:x|y|inline|block|s|e))?)-(.+)$/.exec(base);
+  if (!match) return false;
+  const value = match[1]!;
+  return /^(?:auto|px|full|\d+(?:\.\d+|\/\d+)?|\[.+\]|\(--.+\))$/.test(value) ||
+    Object.hasOwn(contract.visual.space, value);
+}
+
+function isFlexChildUtility(base: string): boolean {
+  if (base === "grow" || base === "shrink") return true;
+  const match = /^(flex|grow|shrink)-(.+)$/.exec(base);
+  if (!match) return false;
+  const value = match[2]!;
+  return /^(?:\d+(?:\.\d+)?|\[.+\]|\(--.+\))$/.test(value) ||
+    (match[1] === "flex" && /^(?:auto|initial|none|\d+\/\d+)$/.test(value));
+}
+
 function parseClassToken(raw: string): ParsedClassToken {
   const parts: string[] = [];
   let depth = 0;
@@ -1057,7 +1075,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       ownPosition === "static" &&
       !hasDynamicClasses &&
       !hasDynamicInlineStyle &&
-      (/^(top|right|bottom|left|inset)-/.test(b) ||
+      (isPositionOffset(b, contract) ||
         (!parentIsFlexOrGrid &&
           parentCtx.display !== "unknown" &&
           (/^z-(?:\d+|auto|\[.+\])$/.test(b) || isContractLayerToken)))
@@ -1077,7 +1095,7 @@ function checkElement(input: ElementInspectionInput): ElementContext {
       parentCtx.display !== "flex" &&
       parentCtx.display !== "inline-flex" &&
       parentCtx.display !== "unknown" &&
-      /^(flex-1|flex-auto|flex-initial|flex-none|grow|shrink)/.test(b)
+      isFlexChildUtility(b)
     ) {
       diagnostics.push({
         code: "INVALID_PARENT_DEPENDENCY",
