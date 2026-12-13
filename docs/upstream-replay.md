@@ -39,7 +39,7 @@ The earlier seven examples used a different setup. For example, the nested menu 
 
 `bun run bench:tabs` checks eight healthy Radix UI examples in Chromium. `bun run bench:tabs --full` runs 1,000 distinct combinations of activation mode, orientation, text direction, tab count (6–10), starting position (0–4) and disabled count (0–4). The reference browser checks the next enabled tab and the selection independently. The oracle must observe the key and return a complete, clean report. These are variations of a single component. They are counted separately from upstream fixes.
 
-In manual mode, focus moves while selection stays put. In vertical lists the probe uses ArrowDown. If the target disappears or the handoff is still pending when observation ends, even the first check is incomplete. Look for `tab-navigation-incomplete` and [exit code 3](getting-started.md#2-check-the-ui-a-browser-renders) when there are no confirmed errors. The run cannot establish a baseline. A missing action or a different key also cannot clear a previous failure.
+In manual mode, focus moves while selection stays put. In vertical lists the probe uses ArrowDown. A failed trigger click leaves the check incomplete with `trigger-click-failed`. If the arrow never reaches the tab, the target disappears or the handoff is still pending when observation ends, look for `tab-navigation-incomplete` on a first visit. Incomplete runs without confirmed errors return [exit code 3](getting-started.md#2-check-the-ui-a-browser-renders). They cannot establish a baseline. A missing action or a different key also cannot clear a previous failure.
 
 ## Source index
 

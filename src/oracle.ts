@@ -150,13 +150,33 @@ async function pressTabArrow(page: Page, selector: string, before: TabState) {
   if (before.tabCount < 2 || !before.onTrigger) return;
   // Roving focus can be handed off in a timer after the key event. Don't
   // mistake an unfinished handoff for either a failure or a confirmed repair.
-  await page.evaluate(() => window.__kikuKeyProbeControl?.("start"));
+  const delivery = await page.evaluateHandle(({ selector, key }) => {
+    const tab = window.__kikuProbe.queryComposed(selector);
+    let received = false;
+    const capture = (event: KeyboardEvent) => {
+      if (tab && event.isTrusted && event.key === key && event.composedPath().includes(tab)) received = true;
+    };
+    window.addEventListener("keydown", capture, true);
+    window.__kikuKeyProbeControl?.("start");
+    return {
+      received: () => received,
+      stop() {
+        window.removeEventListener("keydown", capture, true);
+        window.__kikuKeyProbeControl?.("stop");
+      },
+    };
+  }, { selector, key: before.key });
   let after: TabState | undefined;
   try {
     await page.keyboard.press(before.key);
-    after = await page.evaluate(async sel => {
-      window.__kikuKeyProbeControl?.("seal");
+    after = await delivery.evaluate(async (probe, sel) => {
+      // A driver acknowledgement alone does not prove the key reached this tab.
       const deadline = performance.now() + 150;
+      while (!probe.received()) {
+        if (performance.now() >= deadline) return;
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+      window.__kikuKeyProbeControl?.("seal");
       do {
         await new Promise(resolve => requestAnimationFrame(resolve));
         if (window.__kikuKeyProbeControl?.("read").pending === 0)
@@ -164,7 +184,8 @@ async function pressTabArrow(page: Page, selector: string, before: TabState) {
       } while (performance.now() < deadline);
     }, selector);
   } finally {
-    await page.evaluate(() => window.__kikuKeyProbeControl?.("stop")).catch(() => {});
+    await delivery.evaluate(probe => probe.stop()).catch(() => {});
+    await delivery.dispose().catch(() => {});
   }
   if (!after) return;
   // In manual activation mode only focus moves. A disappearing target or
@@ -2655,6 +2676,7 @@ export class KikuOracleEngine {
           w.kind === "tabs"
             ? await page.evaluate(sel => window.__kikuProbe.getTabSelectionState(sel), w.triggerSelector)
             : null;
+        const checkTabArrow = isPrimary && preTabState !== null && preTabState.tabCount >= 2;
         if (!preTabState || preTabState.group !== previousTabGroup) {
           generation++;
           if (lateTabs.size) startCleanObservation();
@@ -2907,8 +2929,9 @@ export class KikuOracleEngine {
           }
           const clickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
           const retryWebKitClick = activeBrowser === "webkit" && process.platform === "darwin";
-          const observeFirefoxOverlayClick = activeBrowser === "firefox" && overlay;
-          if (retryWebKitClick || observeFirefoxOverlayClick) {
+          const guardTimeout = (activeBrowser === "firefox" && (overlay || checkTabArrow)) ||
+            (activeBrowser === "webkit" && (w.kind === "combobox" || checkTabArrow));
+          if (retryWebKitClick || guardTimeout) {
             const armed = await page
               .evaluate(sel => {
                 const target = window.__kikuProbe.queryComposed(sel);
@@ -2942,20 +2965,17 @@ export class KikuOracleEngine {
               Boolean(delivery?.canRetry && !delivery.click && (!delivery.pointer || overlay));
             const clickWithBudget = () => trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
             try {
-              if (observeFirefoxOverlayClick) {
-                try { await clickWithBudget(); }
-                catch (error) {
-                  if (!armed || !(error instanceof Error) || error.name !== "TimeoutError" || !(await onWidgetDocument())) throw error;
-                  const delivery = await readDelivery();
-                  if (delivery?.click && delivery.open) return;
-                  // Do not repeat an action that may already have reached a pointer handler.
-                  if (!delivery?.canRetry || delivery.pointer || delivery.click || remaining() <= 0) throw error;
-                  await clickWithBudget();
-                }
+              try { await clickWithBudget(); }
+              catch (error) {
+                if (!guardTimeout || !armed || !(error instanceof Error) || error.name !== "TimeoutError" || !(await onWidgetDocument())) throw error;
+                const delivery = await readDelivery();
+                if (delivery?.click && delivery.open) return;
+                // Do not repeat an action that may already have reached a pointer handler.
+                if (!delivery?.canRetry || delivery.pointer || delivery.click || remaining() <= 0) throw error;
+                await clickWithBudget();
                 return;
               }
-              await clickWithBudget();
-              if (!armed || !(await onWidgetDocument()) || !needsClick(await readDelivery())) return;
+              if (!retryWebKitClick || !armed || !(await onWidgetDocument()) || !needsClick(await readDelivery())) return;
               // WebKit can deliver the press without the click, even when Playwright resolves click().
               await page.bringToFront().catch(() => {});
               await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null)))).catch(() => {});
@@ -2991,7 +3011,11 @@ export class KikuOracleEngine {
         try {
           await click();
         } catch (error) {
-          if (!overlay || !(await onWidgetDocument())) return;
+          if (!overlay) {
+            if (checkTabArrow && await onWidgetDocument()) partialReasons.add("trigger-click-failed");
+            return;
+          }
+          if (!(await onWidgetDocument())) return;
           const after = await triggerState();
           const disabled = before?.disabled || after.disabled;
           const pendingHydration = hydrating(before?.load) || hydrating(after.load);
@@ -3323,7 +3347,7 @@ export class KikuOracleEngine {
         }
 
         // Tabs keyboard navigation probe
-        if (w.kind === "tabs" && preTabState && preTabState.tabCount >= 2 && isPrimary) {
+        if (checkTabArrow) {
           const selector = w.triggerSelector;
           const baseline = restored && performance.now() < readyDeadline ? initial.loading : undefined;
           const before = await page.evaluate(({ selector, baseline }) => {
