@@ -153,8 +153,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       );
       const eyebrow = t("kiku · Zero-test UI State Oracle · MIT", "kiku · Zero-test UI State Oracle · MIT");
       const homeKpis = [
-        [t("False positives", "誤検出"), "0.0%"],
-        [t("Browser checks", "自動検査項目"), "33"],
+        [t("Seeded bugs found", "仕込んだ不具合"), `${benchmarks.detection.found}/${benchmarks.detection.total}`],
+        [t("Clean fixture errors", "正常例の誤検出"), String(benchmarks.detection.falsePositives)],
         [t("Test code", "手書きテスト"), "0"],
       ] as const;
       const siteAuditKpis = [
@@ -410,8 +410,16 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const envDesc1 = t("The packed CLI runs on Node.js 20 or newer. CI tests the package on Ubuntu Linux with Node 20, 22 and 24, macOS with Node 20, and Windows with Node 22. Bun 1.4.5 runs the test suite on Ubuntu and native regression tests on macOS and Windows. Ubuntu also runs browser tests in Chromium, Firefox and WebKit.", "配布パッケージは Node.js 20 以上で動作します。CI では Ubuntu Linux で Node 20・22・24、macOS で Node 20、Windows で Node 22 を使ってパッケージを検査します。Bun 1.4.5 で Ubuntu の全テストと macOS・Windows 固有の回帰テストを実行し、Ubuntu では Chromium・Firefox・WebKit の3エンジンも検証します。");
       const envDesc2 = t("Native class extraction resolves imports through paths, baseUrl and extends in tsconfig.json. The native compiler emits bg-clip-* utilities. Vite, MCP and compile --watch reload contracts when a transitive CJS, ESM or TypeScript dependency changes.", "ネイティブのクラス抽出は tsconfig.json の paths・baseUrl・extends をたどってインポートを解決し、コンパイラは bg-clip-* の CSS を出力します。Vite・MCP・compile --watch は、契約が間接的に参照する CJS・ESM・TypeScript ファイルの変更も読み直します。");
       const benchDesc1 = t("The oracle discovers widgets across viewport sizes, including mobile-only drawers. With --allow-redirects it waits for navigation to settle before probing the destination. Dense reports shorten fixHint at word boundaries to fit the estimated 2,000-token budget. SARIF uses RFC 8089 file URIs.", "Oracle は画面幅ごとにウィジェットを探索し、モバイルでのみ表示されるドロワーも検査します。--allow-redirects を指定すると、遷移が落ち着いてから転送先を検査します。指摘が多いときは fixHint を単語の境界で短縮し、レポートを推定2,000トークン以内に収めます。SARIF のファイル URI は RFC 8089 に準拠します。");
-      const benchDesc2 = t("bun run bench detected 13/13 seeded runtime bug classes. The clean fixture produced zero errors and zero warnings (0% false positives). The broken fixture’s report used an estimated 1,964 tokens. In bun run bench:repair, one repair iteration reduced runtime errors from 8 to 0, with no new runtime findings.", "bun run bench では、仕込んだ実行時不具合13種類をすべて検出しました。正常なフィクスチャはエラー・警告ともに0件（誤検出率0%）、不具合を含むフィクスチャのレポートは推定1,964トークンでした。bun run bench:repair では1回の修復で実行時エラーが8件から0件になり、新たな実行時の指摘は0件でした。");
+      const { detection, repair } = benchmarks;
+      const benchDesc2 = t(
+        `At ${benchmarks.commit}, bun run bench found ${detection.found}/${detection.total} seeded runtime bug classes. The clean fixture produced ${detection.falsePositives} errors. In bun run bench:repair, runtime errors fell from ${repair.runtimeBefore} to ${repair.runtimeAfter} after ${repair.iterations} repair pass, with ${repair.newRuntimeFindings} new findings.`,
+        `${benchmarks.commit} で bun run bench を実行し、仕込んだ実行時不具合 ${detection.total} 種類のうち ${detection.found} 種類を検出しました。正常例のエラーは ${detection.falsePositives} 件です。bun run bench:repair では ${repair.iterations} 回の修正でエラーが ${repair.runtimeBefore} 件から ${repair.runtimeAfter} 件に減り、新たな指摘は ${repair.newRuntimeFindings} 件でした。`,
+      );
       const examples = [
+        [t("Keyboard focus under a toolbar", "固定バーに隠れるフォーカス"), "CSS",
+          t("Press Tab. Compare a thicker outline with a spacing fix.",
+            "Tab で隠れるボタン。枠線と余白の修正を比較します。"),
+          `${REPO}/blob/main/examples/css-focus.mjs`],
         [t("Zero-Tailwind showcase", "Tailwind を使わないショーケース"), "Zero-Tailwind",
           t("Full app styled solely with kiku contracts and tokens.", "kiku の契約とトークンだけで構築した Tailwind 不使用アプリ。"),
           `${REPO}/tree/main/examples/showcase-app`],
@@ -717,8 +725,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       </div>`;
       const moat = benchmarks.moat;
       const moatDesc = t(
-        `Reproducible head-to-head benchmark (bun run bench:moat) on a 2-route app with ${moat.totalSeededBugs} seeded UI defects (${moat.dynamicOrVisualPhysicsBugs} post-interaction, dark-mode, scroll, form, or pixel-contrast defects plus 1 initial-DOM defect) and a paired Clean Twin. One kiku_verify MCP call with crawl catches all ${moat.kikuStateOracle.bugsDetected}/${moat.totalSeededBugs} defects with ${moat.kikuStateOracle.falsePositives} false positives in ${moat.kikuStateOracle.reportTokens} report tokens (${moat.tokenReductionVsAriaTextX}x smaller than raw ARIA snapshots alone, ${moat.tokenReductionVsAriaAndScreenshotsX}x smaller including ${moat.rawBrowserSnapshotLoop.screenshotCount} PNG screenshots, and ${moat.toolCallReductionX}x fewer tool calls).`,
-        `2 ルート構成・計 ${moat.totalSeededBugs} 件のバグ（操作後・ダークモード・スクロール・空送信・ピクセルコントラスト等 ${moat.dynamicOrVisualPhysicsBugs} 件＋初期 DOM 1 件）と誤検出検証用の正常対照を使った再現可能ベンチマーク（bun run bench:moat）。kiku_verify MCP（crawl: true）は ${moat.kikuStateOracle.toolCalls} 回の呼び出しだけで ${moat.kikuStateOracle.bugsDetected}/${moat.totalSeededBugs} 件を誤検出 ${moat.kikuStateOracle.falsePositives} 件で検出し、出力も ${moat.kikuStateOracle.reportTokens} トークンに収束（ARIA スナップショット単体比 ${moat.tokenReductionVsAriaTextX} 分の 1、PNG ${moat.rawBrowserSnapshotLoop.screenshotCount} 枚込み比 ${moat.tokenReductionVsAriaAndScreenshotsX} 分の 1、ツール呼出 ${moat.toolCallReductionX} 分の 1）。`,
+        `Reproducible head-to-head benchmark (bun run bench:moat) on a 2-route app with ${moat.totalSeededBugs} seeded UI defects (${moat.dynamicOrVisualPhysicsBugs} post-interaction, dark-mode, scroll, form, or pixel-contrast defects plus 1 initial-DOM defect) and a paired Clean Twin. One kiku_verify MCP call with crawl catches all ${moat.kikuStateOracle.bugsDetected}/${moat.totalSeededBugs} defects with ${moat.kikuStateOracle.falsePositives} false positives in an estimated ${moat.kikuStateOracle.reportTokens} report tokens (${moat.tokenReductionVsAriaTextX}x smaller than raw ARIA snapshots alone, ${moat.tokenReductionVsAriaAndScreenshotsX}x smaller including ${moat.rawBrowserSnapshotLoop.screenshotCount} PNG screenshots, and ${moat.toolCallReductionX}x fewer tool calls).`,
+        `2 ルート構成・計 ${moat.totalSeededBugs} 件のバグ（操作後・ダークモード・スクロール・空送信・ピクセルコントラスト等 ${moat.dynamicOrVisualPhysicsBugs} 件＋初期 DOM 1 件）と誤検出検証用の正常対照を使った再現可能ベンチマーク（bun run bench:moat）。kiku_verify MCP（crawl: true）は ${moat.kikuStateOracle.toolCalls} 回の呼び出しだけで ${moat.kikuStateOracle.bugsDetected}/${moat.totalSeededBugs} 件を誤検出 ${moat.kikuStateOracle.falsePositives} 件で検出し、出力は推定 ${moat.kikuStateOracle.reportTokens} トークン（ARIA スナップショット単体比 ${moat.tokenReductionVsAriaTextX} 分の 1、PNG ${moat.rawBrowserSnapshotLoop.screenshotCount} 枚込み比 ${moat.tokenReductionVsAriaAndScreenshotsX} 分の 1、ツール呼出 ${moat.toolCallReductionX} 分の 1）。`,
       );
       return {
         title, description, eyebrow, heroHtml,

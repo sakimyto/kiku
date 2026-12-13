@@ -7,13 +7,41 @@
 
 # kiku — Zero-test UI State Oracle
 
-**Zero-test real-browser dynamic UI state oracle for AI-built and Tailwind CSS interfaces — 0.0% false positives, exact `file:line` source attribution, and 1-turn AI convergence.**
+**Press Tab and the checkout button disappears under a fixed toolbar.** kiku runs the interaction in a real browser and reports the key, the hidden control and the layer covering it. Change the CSS and repeat the interaction to see what remains and what was fixed in `delta`.
 
-Static linters and initial-DOM snapshots miss the UI bugs AI agents actually ship: modals clipped by ancestor `overflow: hidden` after clicking, white-on-white dark-mode popovers, keyboard focus hidden beneath sticky headers on `Shift+Tab`, broken `ArrowDown` / `Escape` inside menus, comboboxes, and tooltips, mouse-only `<div role="switch">` controls, and unreadable form validation states after empty submit.
-
-`kiku verify` drives a real headless browser across dynamic states (`dialog`, `popover`, `menu`, `combobox`, `tabs`, `accordion`, `disclosure`, `switch`, `tooltip`, `form` empty-submit, `:hover`, `dark mode`, and `200% text-zoom reflow`), maps findings back to exact `file:line` source coordinates (React 18/19 + SourceMap, Vue 3, Astro, Svelte, Lit Shadow DOM), and embeds red-highlighted failure PNG evidence directly into an offline WCAG 2.2 / EU EAA / JIS compliance report — **with zero hand-written test scripts**.
+Start with plain HTML, Tailwind CSS or a running app. No test scripts or design contract required. kiku also checks arrow keys in menus, focus after closing dialogs and text contrast in dark mode. Reports include source locations when available.
 
 [日本語](README.ja.md) · [Free Web Studio](https://kiku.sakimyto.com/studio/) · [20 AI Bugs & Setup](https://kiku.sakimyto.com/lab/) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
+
+## Check a running app
+
+Use Node.js 20+ in a project you trust. Start a disposable development build and replace the URL with your own.
+
+```sh
+npm install -D @sakimyto/kiku playwright-core
+npx playwright-core install chromium
+npx kiku verify http://localhost:3000 --format pretty --block-mutations always
+```
+
+`verify` clicks controls and exercises forms. Even with mutation blocking, a GET can change data. Use a [test account and disposable data](SECURITY.md). Exit 1 means findings or a failed route, 2 a command error and 3 incomplete coverage without a confirmed error.
+
+## Try the CSS example without an app
+
+Save [css-focus.mjs](examples/css-focus.mjs) in an empty directory and run the following commands there. The example starts a temporary loopback server and visits the same page three times.
+
+```sh
+npm install --ignore-scripts @sakimyto/kiku@0.1.9 playwright-core@1.65.2
+npx playwright-core install chromium
+node css-focus.mjs
+```
+
+1. Tab reveals a 72px toolbar that covers `#checkout`. The browser reports `FOCUS_OBSCURED`.
+2. A thicker outline leaves the same finding ID in `remaining`.
+3. Reserving the toolbar height plus a 12px gap on `main` moves the ID into `fixed` and leaves `newlyIntroduced` empty.
+
+[Evidence and limits](docs/css-focus.md) · [Getting started](docs/getting-started.md) · [Release checks](docs/launch-checks.md)
+
+## Beta and feedback
 
 Check the opt-in npm beta with `npx @sakimyto/kiku@beta --version`. Use `@sakimyto/kiku@beta` in place of `@sakimyto/kiku` in the verification commands below. The default npm channel stays on the stable release.
 
@@ -25,21 +53,6 @@ Your AI can prepare a draft. Sharing is optional. GitHub publishes your username
 
 Please use issues for feedback. Maintainers implement fixes and features. We do not accept external pull requests.
 
-## 1-Command Zero-Test Dynamic Audit
-
-Run `@sakimyto/kiku` with Node.js 20+ to boot your dev server, crawl same-origin routes, probe dynamic UI states, and write an offline HTML compliance report with embedded visual failure evidence in a single command:
-
-```sh
-npx playwright-core install chromium
-npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:3000 \
-  --cmd "npm run dev" \
-  --crawl \
-  --screenshots-dir .kiku/shots \
-  --report-html .kiku/verify.html
-```
-
-Keep your existing Tailwind classes, Radix/Base UI/Ark/Shoelace primitives, and framework (React, **Solid 2.0** `class` + `classList`, **Effect UI**, Next.js, Vue, Svelte, Astro, or Web Components). Pair `kiku` with 1-way state frameworks and logic verifiers such as `@tanstack/oracles`: install the bundled zero-harness Agent Skill (`skills/kiku/SKILL.md`, `npx skills add sakimyto/kiku`), use `kiku check` + `kiku.contract.ts` to enforce one canonical way to style UI, and let `kiku verify` prove the rendered browser states.
-
 ## Try it free in your browser (zero install)
 
 Everything runs locally in your browser with zero login and zero server requests:
@@ -47,12 +60,11 @@ Everything runs locally in your browser with zero login and zero server requests
 - **[Free Web Studio (`kiku.sakimyto.com/studio/`)](https://kiku.sakimyto.com/studio/)** — Paste HTML/JSX/Tailwind to check & 1-click autofix (with shareable URL hash & AI fix prompt), generate mathematically WCAG AA-verified Light/Dark palettes from a single brand color, convert CSS/DTCG/Figma tokens to `kiku.contract.ts`/Tailwind v4/DTCG/SwiftUI/Compose, or grab the **Live Page Auditor Bookmarklet** to highlight real DOM bugs on any page (including `localhost` and logged-in dashboards).
 - **[20 AI UI Bugs Lab & 60-Second Setup (`kiku.sakimyto.com/lab/`)](https://kiku.sakimyto.com/lab/)** — Toggle Broken ↔ Fixed across 20 real UI bugs AI models repeatedly ship, and generate tailored configs for Next.js / Vite / Astro / Vue / Svelte × Claude Code / Codex / Cursor / GitHub Actions.
 
-## Try it on an existing app
+## Check source files and crawl routes
 
 Install `@sakimyto/kiku` as a dev dependency or run it directly with `npx` from your app's root directory so it automatically discovers your app's `kiku.contract.*`, `theme.css`, and `tsconfig.json`.
 
 ```sh
-npm i -D @sakimyto/kiku playwright-core
 npx kiku check src --format pretty
 ```
 
@@ -74,7 +86,7 @@ For live checks, install Chromium and point kiku at an already running app—or 
 
 ```sh
 npx playwright-core install chromium
-npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:5173 --cmd "npm run dev" --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
+npx kiku verify http://localhost:5173 --cmd "npm run dev" --block-mutations always --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
 ```
 
 The oracle probes recognized UI states and measures outcomes such as keyboard focus, clipping, contrast and touch target size. The budget is in milliseconds per route. Use JSON (default) for automation, `--format pretty` for a terminal, or `--format sarif` for code scanning.
@@ -99,17 +111,17 @@ Escape uses a bounded initial observation even when browser paint frames stall. 
 
 ### Why a UI State Oracle? (Measured Benchmark)
 
-Measured locally via `bun run bench:moat` on a 2-route interactive app with 10 distinct defects (9 post-interaction, dark-mode, scroll, empty-submit form, or gradient pixel-contrast bugs + 1 initial-DOM defect) and a paired 0-defect Clean Twin:
+Measured locally at [`588f695`](https://github.com/sakimyto/kiku/blob/588f6953721ceb371aeeedc6682e98c10293fb4f/scripts/moat-benchmark.ts) via `bun run bench:moat` on a 2-route interactive app with 10 distinct defects (9 post-interaction, dark-mode, scroll, empty-submit form, or gradient pixel-contrast bugs + 1 initial-DOM defect) and a paired 0-defect Clean Twin:
 
 | Approach | Tool Calls | Defects Caught (of 10) | Clean Twin FP | Context Payload |
 | --- | --- | --- | --- | --- |
 | **Initial-DOM Static Linter** | `2` | **`1 / 10` (`10%`)** — misses 9 dynamic / pixel / multi-route defects | `0` | Static CSS geometry only |
 | **Generic Browser MCP Loop** (ARIA + PNG screenshots) | `40` | Visual / manual LLM inference only (no contrast/clipping/occlusion math) | — | **`12,566` tokens** (`4,916` ARIA text + `7,650` vision tokens across 10 PNGs) |
-| **`kiku_verify` MCP** (`crawl: true`, zero test code) | **`1`** (**40× fewer**) | **`10 / 10` (`100%`)** across 2 crawled routes | **`0` (`0.0%`)** | **`2,081` tokens** (`2.4×` smaller than ARIA text alone, **`6.0×` smaller** with PNGs) + 1-turn `delta` (`11 -> 0`) |
+| **`kiku_verify` MCP** (`crawl: true`, zero test code) | **`1`** (**40× fewer**) | **`10 / 10` (`100%`)** across 2 crawled routes | **`0` (`0.0%`)** | **`2,095` tokens** (`2.3×` smaller than ARIA text alone, **`6.0×` smaller** with PNGs) + 1-turn `delta` (`11 -> 0`) |
 
 A partial run does not emit a `delta` or overwrite the prior complete baseline. A crawl exposes an aggregate `delta` only when every route has a comparable baseline. For dialog focus, menu navigation and Escape failures, kiku requires the same action on the same browser, viewport, trigger and panel. Missing evidence produces `modal-recheck-incomplete` or `overlay-recheck-incomplete` and preserves the previous baseline. Across the same set of requested viewports, a finding keeps its ID until it clears at every width. Its `viewport` field lists the widths still affected. Each browser, viewport set and URL fragment has its own baseline. The first complete run in a new scope or after upgrading a snapshot without a scope establishes that baseline. Returning to a previous scope resumes comparison with its last complete run. If report limits hide a previously reported finding that is still present, `delta-truncated` also withholds the comparison.
 
-Reproduce directly: `bun run bench:moat`. Note: `estimatedVisionTokens` separates 10 tiled PNG viewport captures (`10 × 765`) from exact UTF-8 `ariaSnapshot` character-quarter text tokens (`4,916`), while `kiku` counts exact serialized JSON-RPC payload characters (`~8,321` bytes; ±a few bytes across runs from `durationMs` digits).
+Token counts are estimates. This run used 765 tokens per screenshot and one token per four UTF-16 code units. The ARIA snapshots weighed `19,664` bytes and the serialized kiku response weighed `8,378` bytes. Report size varies with timing fields.
 
 Run `bun run bench:menu-repair` to replay the Chromium experiment comparing full and compact MCP reply text across a menu Escape repair. Use `--live` to enter one source edit per arm. [Method and results](docs/concept-and-design.md#menu-repair-experiment)
 

@@ -369,7 +369,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
           </div>
           <div class="og-art" aria-hidden="true">
             ${kikuFlowerSvg("og-flower")}
-            <div class="og-art-badge">${brandMark("og-art-mark")}<span>33 PROBES · 0.0% FP</span></div>
+            <div class="og-art-badge">${brandMark("og-art-mark")}<span>TAB · ESC · DARK MODE</span></div>
           </div>
           </section></main></body></html>`, { waitUntil: "load" });
         await social.evaluate(() => document.fonts.ready.then(() => undefined));

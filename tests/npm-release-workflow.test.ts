@@ -65,3 +65,14 @@ test("smoke or beta version is built only after source and site verification and
     run: 'npm pkg set "version=$RELEASE_VERSION" && bun run build',
   });
 });
+
+for (const file of ["ci.yml", "release.yml"]) {
+  test(`${file} builds the public Oracle export before the cross-engine CSS example`, () => {
+    const source = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
+    const parsed = Bun.YAML.parse(source) as { jobs: Record<string, Job> };
+    const commands = parsed.jobs["cross-engine"]!.steps.map(step => step.run);
+    const build = commands.indexOf("bun run build");
+    expect(build).toBeGreaterThanOrEqual(0);
+    expect(commands.findIndex(cmd => cmd?.startsWith("CI_ALL_ENGINES=1 bun test ") && cmd.includes("tests/css-focus.test.ts"))).toBeGreaterThan(build);
+  });
+}

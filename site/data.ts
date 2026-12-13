@@ -59,11 +59,11 @@ export const caseData = {
 } as const;
 
 export const benchmarks = {
-  commit: "2de52ba",
-  evidence: `${REPO}/blob/cff2e91/docs/request-ledger.md#kiku-r-11-phase-1-のローカル検証`,
+  commit: "588f695",
+  evidence: `${REPO}/blob/588f6953721ceb371aeeedc6682e98c10293fb4f/scripts/moat-benchmark.ts`,
   commands: ["bun install --frozen-lockfile", "bunx playwright-core install chromium", "bun run bench", "bun run bench:repair", "bun run bench:moat"],
   detection: { found: 13, total: 13, falsePositives: 0 },
-  repair: { staticBefore: 18, staticAfter: 14, runtimeBefore: 9, runtimeAfter: 0, iterations: 1, newRuntimeFindings: 0 },
+  repair: { staticBefore: 18, staticAfter: 14, runtimeBefore: 12, runtimeAfter: 0, iterations: 1, newRuntimeFindings: 0 },
   moat: {
     command: "bun run bench:moat",
     routesCrawled: 2,
@@ -92,14 +92,14 @@ export const benchmarks = {
       bugsDetected: 10,
       recallPct: 100,
       falsePositives: 0,
-      reportBytes: 8321,
-      reportTokens: 2081,
+      reportBytes: 8378,
+      reportTokens: 2095,
       convergenceSecondCallErrors: 0,
       deltaFixedCount: 11,
       deltaNewlyIntroducedCount: 0,
       leakedWriteMutations: 0,
     },
-    tokenReductionVsAriaTextX: 2.4,
+    tokenReductionVsAriaTextX: 2.3,
     tokenReductionVsAriaAndScreenshotsX: 6,
     toolCallReductionX: 40,
   },
