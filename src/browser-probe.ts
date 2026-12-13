@@ -9849,99 +9849,54 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return op;
   }
 
-  function isOpaqueVisualPainter(el) {
-    const st = getComputedStyle(el);
-    if (st.pointerEvents === "none" || st.visibility === "hidden" || st.visibility === "collapse") return false;
-    if (st.clipPath && st.clipPath !== "none") return false;
-    const effOp = effectiveComposedOpacity(el);
-    if (effOp < 0.85) return false;
-    const bg = parseRgba(st.backgroundColor);
-    if (bg && bg.a * effOp >= 0.85) return true;
-    const tag = el.tagName ? el.tagName.toLowerCase() : "";
-    if (tag === "img" || tag === "canvas" || tag === "video" || tag === "iframe") return true;
-    return false;
+  // Hit testing includes transparent padding, masked pixels and empty canvases.
+  // Require a solid background across the target, not just a matching hit box.
+  function coversFocusTarget(painter, style, area) {
+    if (style.visibility !== "visible" || style.pointerEvents === "none") return false;
+    if (parseRgba(style.backgroundColor)?.a !== 1) return false;
+    for (let cur = painter; cur; cur = composedParentOf(cur)) {
+      const st = cur === painter ? style : getComputedStyle(cur);
+      if (Number(st.opacity) !== 1 || hasUnresolvedCompositing(st) ||
+          st.clipPath !== "none" || st.clip !== "auto" ||
+          st.perspective !== "none" || !keepsCornerOrientation(st)) return false;
+    }
+    return backgroundBoxCoverage(painter, style, backgroundLayerInfo(style).colorClip, area) === "full";
   }
 
-  function painterCoversRect(painter, left, top, right, bottom) {
-    const pr = painter.getBoundingClientRect();
-    const st = getComputedStyle(painter);
-    const maxRadius = Math.max(
-      parseFloat(st.borderTopLeftRadius) || 0,
-      parseFloat(st.borderTopRightRadius) || 0,
-      parseFloat(st.borderBottomLeftRadius) || 0,
-      parseFloat(st.borderBottomRightRadius) || 0
-    );
-    // Inset containment conservatively when border-radius curves painter corners.
-    const pad = maxRadius > 0 ? maxRadius : 0;
-    return (
-      pr.left + pad <= left + 0.5 &&
-      pr.top + pad <= top + 0.5 &&
-      pr.right - pad >= right - 0.5 &&
-      pr.bottom - pad >= bottom - 0.5
-    );
-  }
-
-  let _floatingCandidates = null;
-  let _floatingRescannedOnScroll = false;
-
-  function collectFloatingCandidates() {
-    const found = [];
-    const queue = [document];
-    while (queue.length > 0) {
-      const r = queue.shift();
-      for (const node of r.querySelectorAll("*")) {
-        if (node.shadowRoot) queue.push(node.shadowRoot);
-        const pos = getComputedStyle(node).position;
-        if (pos === "fixed" || pos === "sticky") found.push(node);
+  // Report an inset only if a single edge is identifiable. A flyout in the
+  // middle of the page and a full-screen overlay have no scroll-padding fix.
+  function focusInset(el, rect) {
+    const root = document.documentElement;
+    let container = root;
+    for (let cur = composedParentOf(el); cur && cur !== root; cur = composedParentOf(cur)) {
+      const st = getComputedStyle(cur);
+      // Do not mix transformed screen distances with unscaled scrollport units.
+      if (st.transform !== "none" || (st.scale && st.scale !== "none") ||
+          (st.rotate && st.rotate !== "none") || (st.zoom && parseFloat(st.zoom) !== 1)) return {};
+      if ((/(auto|scroll|hidden)/.test(st.overflowY) && cur.scrollHeight > cur.clientHeight) ||
+          (/(auto|scroll|hidden)/.test(st.overflowX) && cur.scrollWidth > cur.clientWidth)) {
+        container = cur;
+        break;
       }
     }
-    return found;
+    const box = container === root ? { left: 0, top: 0 } : container.getBoundingClientRect();
+    const left = box.left + container.clientLeft;
+    const top = box.top + container.clientTop;
+    const right = left + container.clientWidth;
+    const bottom = top + container.clientHeight;
+    const edges = [];
+    if (rect.top <= top && rect.bottom < bottom) edges.push(["top", rect.bottom - top]);
+    if (rect.bottom >= bottom && rect.top > top) edges.push(["bottom", bottom - rect.top]);
+    if (rect.left <= left && rect.right < right) edges.push(["left", rect.right - left]);
+    if (rect.right >= right && rect.left > left) edges.push(["right", right - rect.left]);
+    if (edges.length !== 1 || !(edges[0][1] > 0)) return {};
+    return { obscurerEdge: edges[0][0], obscurerInset: Math.ceil(edges[0][1]),
+      scrollContainer: container === root ? "html" : buildSelector(container) };
   }
 
-  function hasVisibleFloatingLayerInViewport() {
-    if (_floatingCandidates === null) _floatingCandidates = collectFloatingCandidates();
-    const checkList = (nodes) => {
-      for (const node of nodes) {
-        if (!node.isConnected) continue;
-        const st = getComputedStyle(node);
-        if (
-          (st.position !== "fixed" && st.position !== "sticky") ||
-          st.display === "none" ||
-          st.visibility === "hidden" ||
-          st.visibility === "collapse" ||
-          parseFloat(st.opacity || "1") < 0.85
-        ) {
-          continue;
-        }
-        const nr = node.getBoundingClientRect();
-        if (
-          nr.width > 0 &&
-          nr.height > 0 &&
-          nr.bottom > 0 &&
-          nr.top < window.innerHeight &&
-          nr.right > 0 &&
-          nr.left < window.innerWidth
-        ) {
-          return true;
-        }
-      }
-      return false;
-    };
-    if (checkList(_floatingCandidates)) return true;
-    // Catch JS-toggled scroll-activated fixed headers at most once after the page scrolls down.
-    if (!_floatingRescannedOnScroll && window.scrollY > 0) {
-      _floatingRescannedOnScroll = true;
-      _floatingCandidates = collectFloatingCandidates();
-      return checkList(_floatingCandidates);
-    }
-    return false;
-  }
-
-  // WCAG 2.2 SC 2.4.11 (Focus Not Obscured - Minimum): report only when a visually opaque,
-  // non-clipped, unrelated position:fixed or position:sticky painter strictly covers 100% of
-  // the focused element's visible bounding rect (zero false positives on transparent wrappers or partial overlap).
-  function detectFocusObscured(el) {
-    if (!hasVisibleFloatingLayerInViewport()) return null;
+  // Look up the paint stack after the key press. A :focus-within rule can
+  // introduce a fixed bar even when no floating layer existed at rest.
+  function detectFocusObscured(el, observation) {
     if (!el || !(el instanceof Element) || el.closest("[data-kiku-ignore]")) return null;
     if (!isVisible(el)) return null;
     const r = el.getBoundingClientRect();
@@ -9968,21 +9923,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     ];
 
     const labels = "labels" in el && el.labels ? Array.from(el.labels) : [];
+    const area = { left, top, right, bottom };
     let primaryLayer = null;
     let primaryPainter = null;
     for (let i = 0; i < points.length; i++) {
       const hit = deepElementFromPoint(points[i][0], points[i][1]);
       if (!hit) return null;
-      if (hit === el || composedContains(el, hit) || composedContains(hit, el)) return null;
+      if (hit === el || composedContains(el, hit)) {
+        observation.exposed = isComposedVisible(el, true) && !hasComposedAncestor(el, "[data-kiku-ignore]");
+        return null;
+      }
+      if (composedContains(hit, el)) return null;
       if (labels.some((lbl) => composedContains(lbl, hit))) return null;
 
       let layer = null;
       let painter = null;
       for (let cur = hit; cur && cur.nodeType === 1; cur = composedParentOf(cur)) {
-        if (!painter && isOpaqueVisualPainter(cur) && painterCoversRect(cur, left, top, right, bottom)) {
-          painter = cur;
-        }
-        const pos = getComputedStyle(cur).position;
+        const st = getComputedStyle(cur);
+        if (!painter && coversFocusTarget(cur, st, area)) painter = cur;
+        const pos = st.position;
         if (pos === "fixed" || pos === "sticky") {
           layer = cur;
           break;
@@ -10003,6 +9962,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       obscuredBy: buildSelector(primaryPainter),
       obscurerPosition: getComputedStyle(primaryLayer).position,
       obscurerHeight: Math.round(pRect.height),
+      ...focusInset(el, pRect),
       targetTop: Math.round(r.top),
       targetBottom: Math.round(r.bottom),
     };
@@ -10018,21 +9978,35 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const unchanged = before !== undefined && before.sig === after.sig;
     const lowContrastRing =
       before !== undefined && !unchanged ? evaluateFocusRingContrast(deepEl, before, after) : null;
-    const hasFloating = hasVisibleFloatingLayerInViewport();
+    const observation = { exposed: false };
+    const obscured = detectFocusObscured(deepEl, observation);
     return {
       selector,
       meta: targetMeta(deepEl),
       unchanged,
       lowContrastRing,
-      obscured: hasFloating ? detectFocusObscured(deepEl) : null,
-      hasFloatingLayer: hasFloating,
-      scrollY: Math.round(window.scrollY),
+      obscured,
+      exposed: observation.exposed,
+      scrolled: Array.from(focusScrolls).some(([node, pos]) =>
+        node.scrollTop !== pos.top || node.scrollLeft !== pos.left),
     };
   }
 
+  const focusScrolls = new Map();
+
+  function restoreFocusScroll() {
+    const active = resolveDeepActiveElement();
+    if (active && typeof active.blur === "function") active.blur();
+    for (const [node, pos] of focusScrolls) {
+      if (node.isConnected && (node.scrollTop !== pos.top || node.scrollLeft !== pos.left)) {
+        node.scrollTo({ top: pos.top, left: pos.left, behavior: "instant" });
+      }
+    }
+    focusScrolls.clear();
+  }
+
   function listFocusablePreFocus() {
-    _floatingCandidates = collectFloatingCandidates();
-    _floatingRescannedOnScroll = false;
+    focusScrolls.clear();
     const focusableQuery = 'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]';
     const nodes = [];
     for (const r of collectShadowRoots(document, true)) {
@@ -10045,7 +10019,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
 
     preFocusStates.clear();
-    for (const el of nodes) preFocusStates.set(buildSelector(el), captureFocusVisualState(el));
+    for (const el of nodes) {
+      preFocusStates.set(buildSelector(el), captureFocusVisualState(el));
+      for (let cur = composedParentOf(el); cur && !focusScrolls.has(cur); cur = composedParentOf(cur)) {
+        focusScrolls.set(cur, { left: cur.scrollLeft, top: cur.scrollTop });
+      }
+    }
     return preFocusStates.size;
   }
 
@@ -10675,6 +10654,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     settleEscapeMotion,
     captureActiveFocusVisual,
     listFocusablePreFocus,
+    restoreFocusScroll,
     listHoverContrastCandidates,
     setHoverProbeInstant,
     evalHoverContrast,
