@@ -7,7 +7,7 @@ A shopping cart shows a toolbar only after a control receives focus. The initial
 Save [css-focus.mjs](../examples/css-focus.mjs) in an empty directory. Read the file before running it. Use Node.js 20 or later.
 
 ```sh
-npm install --ignore-scripts @sakimyto/kiku@0.1.9 playwright-core@1.65.2
+npm install --ignore-scripts @sakimyto/kiku@0.1.10 playwright-core@1.65.2
 npx playwright-core install chromium
 node css-focus.mjs
 ```
@@ -35,7 +35,7 @@ Use real layout space for content that starts behind a fixed bar. If scrolling h
 
 ## Interpret the evidence
 
-The example above works with the published 0.1.9 API. The checks below describe this checkout. Use the same build for both measurements.
+The three visits also work on 0.1.9. The paint and replay checks below describe 0.1.10. Use the same build for both measurements.
 
 - **Full cover.** The probe checks the focused element's center and four corners against the actual hit stack. It requires a solid background covering the visible rectangle, accounts for rounded corners and background clipping, and checks again after two frames.
 - **Uncertain paint.** A transparent canvas, a masked layer or a filtered ancestor cannot establish opaque coverage on its own. A skipped measurement supplies no evidence of visibility. Hit testing cannot identify all layers with `pointer-events: none`.

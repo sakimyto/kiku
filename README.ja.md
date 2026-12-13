@@ -30,7 +30,7 @@ npx kiku verify http://localhost:3000 --format pretty --block-mutations always
 [css-focus.mjs](examples/css-focus.mjs) を空の作業ディレクトリに保存し、そこで実行します。サンプルは手元の一時サーバーで同じ画面を 3 回開きます。
 
 ```sh
-npm install --ignore-scripts @sakimyto/kiku@0.1.9 playwright-core@1.65.2
+npm install --ignore-scripts @sakimyto/kiku@0.1.10 playwright-core@1.65.2
 npx playwright-core install chromium
 node css-focus.mjs
 ```
@@ -172,7 +172,7 @@ kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-hei
 チェックアウトの後に次のステップを追加します。結果は `kiku-results.sarif` と GitHub の Step Summary に出力されます。静的検査とブラウザ検査をまとめるには、先にアプリを起動し、`mode: audit` と `url` に起動先の URL を指定します。
 
 ```yaml
-- uses: sakimyto/kiku@v0.1.9
+- uses: sakimyto/kiku@v0.1.10
   with:
     mode: check
 ```

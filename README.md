@@ -30,7 +30,7 @@ npx kiku verify http://localhost:3000 --format pretty --block-mutations always
 Save [css-focus.mjs](examples/css-focus.mjs) in an empty directory and run the following commands there. The example starts a temporary loopback server and visits the same page three times.
 
 ```sh
-npm install --ignore-scripts @sakimyto/kiku@0.1.9 playwright-core@1.65.2
+npm install --ignore-scripts @sakimyto/kiku@0.1.10 playwright-core@1.65.2
 npx playwright-core install chromium
 node css-focus.mjs
 ```
@@ -172,7 +172,7 @@ A widget probe selects the requested trigger before page-wide sampling. After an
 Add this step after checkout. It writes `kiku-results.sarif` and a GitHub Step Summary. For a combined static and live check, start the app first and set `mode: audit` and `url` to its running address.
 
 ```yaml
-- uses: sakimyto/kiku@v0.1.9
+- uses: sakimyto/kiku@v0.1.10
   with:
     mode: check
 ```

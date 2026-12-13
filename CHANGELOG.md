@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## [0.1.10] - 2026-12-13
+
+- Detect focused controls hidden behind opaque toolbars that appear on Tab. Check rounded corners, clipping and transparency, and report the covered edge when measurable.
+- Preserve the previous comparison when a blocked control disappears or its visibility cannot be confirmed. Try the [three-visit CSS example](https://github.com/sakimyto/kiku/blob/v0.1.10/docs/css-focus.md) to compare a thicker outline with a layout repair.
+- Avoid reading computed styles on unrelated elements during keyboard focus preparation.
 
 - Check Home and End on populated, closed comboboxes against a native input. Track each key independently across repairs.
 - Detect cancelled Tab in focused virtual menus and fix backward Tab in the reference menus.
