@@ -41,9 +41,23 @@ try {
   mkdirSync(consumer);
   const probe = spawnSync("bun", ["--version"], { cwd: consumer, env });
   assert.equal(probe.error?.code, "ENOENT", "Bun must be unavailable in the consumer environment");
-  const [pack] = JSON.parse(npm(["pack", "--json", "--pack-destination", temp], { cwd: root }));
+  const published = process.argv[2] === "--published";
+  assert.deepEqual(process.argv.slice(2), published ? ["--published"] : [], "Usage: node scripts/consumer-smoke.mjs [--published]");
   npm(["init", "-y"]);
-  npm(["install", "--no-audit", "--no-fund", join(temp, pack.filename)]);
+  if (published) {
+    env.npm_config_ignore_scripts = "true";
+    const { checkPublishedEvidence } = await import("./published-evidence.mjs");
+    const commit = run("git", ["rev-parse", "--verify", `refs/tags/v${pkg.version}^{commit}`], { cwd: root }).trim();
+    const registry = "--registry=https://registry.npmjs.org/";
+    npm(["install", "--prefer-online", "--ignore-scripts", "--no-audit", "--no-fund", "--save-exact", registry, "@sakimyto/kiku@latest"]);
+    const lock = JSON.parse(readFileSync(join(consumer, "package-lock.json"), "utf8"));
+    const audit = JSON.parse(npm(["audit", "signatures", "--json", "--include-attestations", registry]));
+    checkPublishedEvidence({ audit, installed: lock.packages["node_modules/@sakimyto/kiku"], version: pkg.version, commit });
+    console.log(`Verified npm latest, registry signatures and SLSA provenance for v${pkg.version} at ${commit}`);
+  } else {
+    const [pack] = JSON.parse(npm(["pack", "--json", "--pack-destination", temp], { cwd: root }));
+    npm(["install", "--no-audit", "--no-fund", join(temp, pack.filename)]);
+  }
   run(process.execPath, ["--input-type=module", "-e", `
     import assert from "node:assert/strict";
     import { createRequire } from "node:module";

@@ -471,13 +471,13 @@ function buildFixHints(
     }
     case "FOCUS_OBSCURED": {
       const obscurer = typeof measured?.obscuredBy === "string" ? measured.obscuredBy : "the fixed/sticky overlay";
-      const heightPx = typeof measured?.obscurerHeight === "number" && measured.obscurerHeight > 0 ? measured.obscurerHeight : 64;
-      return {
-        cause,
-        suggestedActions: [
-          `Add scroll-padding-top / scroll-padding-bottom (>= ${heightPx}px) on the scroll container or scroll-margin on focusable targets so keyboard focus is not hidden beneath ${obscurer} (WCAG 2.2 SC 2.4.11)`,
-        ],
-      };
+      const edge = measured?.obscurerEdge;
+      const inset = measured?.obscurerInset;
+      const container = measured?.scrollContainer;
+      const action = edge && typeof inset === "number" && container
+        ? `Try scroll-padding-${edge}: ${inset}px on ${container} for scrolling targets. Reserve space for ${obscurer} at the ${edge} edge and recheck Tab and Shift+Tab.`
+        : `Move the focus target clear of ${obscurer} or change the overlapping layout. Recheck Tab and Shift+Tab.`;
+      return { cause, suggestedActions: [action] };
     }
     case "REDUCED_MOTION_IGNORED":
       return {
@@ -1537,7 +1537,7 @@ export class KikuOracleEngine {
     const context = await browser.newContext(contextOptions);
 
     const rawViolations: OracleViolation[] = [];
-    const observedPanelChecks = new Map<string, boolean>();
+    const observedChecks = new Map<string, boolean>();
     let totalWidgets = 0;
     let totalStatesExplored = 0;
     let maxFocusReturnMs = -1;
@@ -1588,7 +1588,7 @@ export class KikuOracleEngine {
     const addFinding = recordFinding.bind(null, rawViolations);
     const newSample = () => ({
       maxFocusReturnMs: -1, findings: [] as OracleViolation[], partialReasons: new Set<string>(),
-      panelChecks: new Map<string, boolean>(),
+      checks: new Map<string, boolean>(),
       totalWidgets: 0, totalStatesExplored: 0, totalSuppressed: 0, totalSkippedComplexBg: 0,
       observedIgnoreCount: 0, observedAllowOverflowCount: 0,
     });
@@ -1871,7 +1871,7 @@ export class KikuOracleEngine {
       const tabFailures = new WeakMap<RawFinding, string>();
       const addFinding = (finding: RawFinding, viewport: string, path: readonly string[]) => {
         const key = tabFailures.get(finding);
-        if (key) sample.panelChecks.set(key, true);
+        if (key) sample.checks.set(key, true);
         recordFinding(sample.findings, finding, viewport, path);
       };
       const remaining = () => probeStart + budgetMs - performance.now();
@@ -1916,6 +1916,7 @@ export class KikuOracleEngine {
       await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
 
       // Conditional DOM settled wait (0ms if already quiet, up to 600ms for active SPA loads)
+      let initialTabDeadline = 0;
       if (!options.targetSelector) {
         const settling = performance.now();
         const { pendingTabs, pendingTabTimer } = await page.evaluate(() => {
@@ -1932,13 +1933,21 @@ export class KikuOracleEngine {
           const firstWait = tabSetupWait(300 - (settling - probeStart));
           const settled = firstWait > 0 && (await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), firstWait)).settled;
           if (!settled) {
-            // The observer follows asynchronous tab setup while the active
-            // document probes ready controls. With a startup timer pending,
-            // spending another 300 ms waiting on a long-poll leaves too little
-            // time to navigate back and inspect the controls that timer adds.
             void prepareObserver(page.url()).catch(() => {});
             const left = tabSetupWait(600 - (performance.now() - settling));
-            if (!pendingTabTimer && left > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
+            if (!pendingTabTimer && left > 0) {
+              // Popup probes precede tabs and can navigate. Overlap that work
+              // with a pending GET instead of spending the return visit's budget.
+              const deadline = performance.now() + left;
+              const defer = await page.evaluate(() => {
+                const load = window.__kikuProbe.readLoadState();
+                return !load.busy && load.gets.length > 0 && !!document.querySelector(
+                  '[aria-haspopup]:not([aria-haspopup="false"]):not(:disabled):not([aria-disabled="true"])'
+                );
+              });
+              if (defer) initialTabDeadline = deadline;
+              else await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
+            }
           }
         } else {
           const wait = pendingTabs ? tabSetupWait(600) : 600;
@@ -2199,58 +2208,47 @@ export class KikuOracleEngine {
 
       // Phase 0b: Focus-visible keyboard ring & WCAG 2.2 SC 2.4.11 Focus Not Obscured check (primary viewport only)
       if (isPrimary && !options.targetSelector) {
-        type FocusVisualSnapshot = {
-          selector: string;
-          meta: RawFinding["target"];
-          unchanged: boolean;
-          lowContrastRing: {
-            ringContrastRatio: number;
-            required: number;
-            ringColor: string;
-            adjacentBg: string;
-            indicatorKind: string;
-          } | null;
-          obscured: {
-            obscuredBy: string;
-            obscurerPosition: string;
-            obscurerHeight: number;
-            targetTop: number;
-            targetBottom: number;
-          } | null;
-          hasFloatingLayer: boolean;
-          scrollY: number;
-        };
-        const savedScroll = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
+        type FocusVisualSnapshot = NonNullable<ReturnType<Window["__kikuProbe"]["captureActiveFocusVisual"]>>;
         const preFocusCount = await page.evaluate(() => window.__kikuProbe.listFocusablePreFocus());
         const focusCount = Math.min(preFocusCount, 15);
         const checkedSelectors = new Set<string>();
         const reportedObscured = new Set<string>();
-        let maxScrollY = savedScroll.y;
-        let hasFloatingLayer = false;
+        let scrolled = false;
 
         const confirmAndReportObscured = async (snap: FocusVisualSnapshot, stepLabel: string) => {
-          if (!snap.obscured || reportedObscured.has(snap.selector)) return;
-          // Wait briefly for smooth-scroll settling only on candidate hits (0ms cost on clean pages).
+          // A missing stop or an ambiguous hit stack cannot prove a repair.
+          // Keep the direction in the key: forward focus cannot attest a reverse check.
+          const direction = stepLabel.startsWith("Shift") ? "backward" : "forward";
+          const key = "focus:" + direction + ":" + createHash("sha256")
+            .update(JSON.stringify([vp.label, snap.selector])).digest("hex").slice(0, 32);
+          if (!snap.obscured && !snap.exposed) return;
+          if (snap.obscured && reportedObscured.has(snap.selector)) return;
+          // Allow focus-triggered paint to settle on both the original failure
+          // and its replay. Other exposed stops need no additional round trip.
+          if (!snap.obscured && !baseline?.checks.includes(key)) {
+            if (!sample.checks.has(key)) sample.checks.set(key, false);
+            return;
+          }
           await page.evaluate(
             () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
           );
           const recheck = (await page.evaluate(() =>
             window.__kikuProbe.captureActiveFocusVisual()
           )) as FocusVisualSnapshot | null;
-          if (!recheck || recheck.selector !== snap.selector || !recheck.obscured) return;
+          if (!recheck || recheck.selector !== snap.selector) return;
+          if (!snap.obscured) {
+            if (recheck.exposed && !sample.checks.has(key)) sample.checks.set(key, false);
+            return;
+          }
+          if (recheck.obscured?.obscuredBy !== snap.obscured.obscuredBy) return;
+          sample.checks.set(key, true);
           reportedObscured.add(recheck.selector);
           addFinding(
             {
               code: "FOCUS_OBSCURED",
               severity: "error",
               target: recheck.meta,
-              measured: {
-                obscuredBy: recheck.obscured.obscuredBy,
-                obscurerPosition: recheck.obscured.obscurerPosition,
-                obscurerHeight: recheck.obscured.obscurerHeight,
-                targetTop: recheck.obscured.targetTop,
-                targetBottom: recheck.obscured.targetBottom,
-              },
+              measured: { ...recheck.obscured },
               cause: `Focused element is completely obscured by ${recheck.obscured.obscurerPosition} layer ${recheck.obscured.obscuredBy} (WCAG 2.2 SC 2.4.11)`,
             },
             vp.label,
@@ -2272,8 +2270,7 @@ export class KikuOracleEngine {
             window.__kikuProbe.captureActiveFocusVisual()
           )) as FocusVisualSnapshot | null;
           if (!after) continue;
-          if (after.hasFloatingLayer) hasFloatingLayer = true;
-          if (after.scrollY > maxScrollY) maxScrollY = after.scrollY;
+          scrolled ||= after.scrolled;
           if (!checkedSelectors.has(after.selector)) {
             checkedSelectors.add(after.selector);
             if (after.unchanged) {
@@ -2320,12 +2317,14 @@ export class KikuOracleEngine {
           }
         }
 
-        // If downward Tabbing scrolled a page with fixed/sticky layers, walk back up via Shift+Tab
-        // to catch sticky-header focus obscuration without wasting round trips on static-flow pages.
-        if (hasFloatingLayer && maxScrollY > savedScroll.y && checkedSelectors.size > 1) {
+        // A nested scrollport can move without changing window.scrollY.
+        if ((scrolled || baseline?.checks.some(key => key.startsWith("focus:backward:"))) && checkedSelectors.size > 1) {
           const backSteps = Math.min(checkedSelectors.size - 1, 8);
           for (let j = 0; j < backSteps; j++) {
-            if (performance.now() - probeStart > budgetMs) break;
+            if (performance.now() - probeStart > budgetMs) {
+              partialReasons.add("budget-exhausted");
+              break;
+            }
             await page.keyboard.press(shiftTabKey);
             const after = (await page.evaluate(() =>
               window.__kikuProbe.captureActiveFocusVisual()
@@ -2335,13 +2334,7 @@ export class KikuOracleEngine {
           }
         }
 
-        await page.evaluate(
-          ({ x, y, scrolled }) => {
-            if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-            if (scrolled) window.scrollTo({ left: x, top: y, behavior: "instant" });
-          },
-          { x: savedScroll.x, y: savedScroll.y, scrolled: maxScrollY > savedScroll.y }
-        );
+        await page.evaluate(() => window.__kikuProbe.restoreFocusScroll());
       }
 
       // Phase 0c: 200% text-zoom reflow check (WCAG 1.4.4 / 1.4.10) on primary desktop viewport (>= 640px)
@@ -2599,6 +2592,13 @@ export class KikuOracleEngine {
 
       type Pass = "initial" | "render" | "replay";
       const resolveWidget = async (widget: DiscoveredWidgetDto, pass: Pass) => {
+        if (!restored && initialTabDeadline && widget.kind === "tabs") {
+          // No navigation occurred. Honor the original settling deadline and
+          // resolve live controls again in case hydration replaced the tabs.
+          const left = initialTabDeadline - performance.now();
+          if (left > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
+          restored = await discover(false);
+        }
         if (!restored) return { target: widget, complete: true };
         if (pass === "render") restored = await discover(true);
         while (widgetPath(restored.url) && restored.documentId === widgetDocumentId) {
@@ -3876,7 +3876,7 @@ export class KikuOracleEngine {
           const panelChecks = new Map<string, boolean>();
           const publish = () => {
             for (const [key, failed] of panelChecks) {
-              sample.panelChecks.set(key, failed || sample.panelChecks.get(key) === true);
+              sample.checks.set(key, failed || sample.checks.get(key) === true);
             }
             panelChecks.clear();
             for (const [finding, viewport, path, check] of pending) {
@@ -4751,7 +4751,7 @@ export class KikuOracleEngine {
         }
       } finally {
         rawViolations.push(...sample.findings);
-        for (const [key, failed] of sample.panelChecks) observedPanelChecks.set(key, failed);
+        for (const [key, failed] of sample.checks) observedChecks.set(key, failed);
         for (const reason of sample.partialReasons) partialReasons.add(reason);
         totalStatesExplored += sample.totalStatesExplored;
         maxFocusReturnMs = Math.max(maxFocusReturnMs, sample.maxFocusReturnMs);
@@ -4987,11 +4987,11 @@ export class KikuOracleEngine {
 
     // An absent violation ID is meaningful only after the failing action ran
     // again in this scope. A preceding focus leak can skip it.
-    const incomplete = incompleteRecheck(requiredChecks, observedPanelChecks);
+    const incomplete = incompleteRecheck(requiredChecks, observedChecks);
     // A timeout or navigation error already explains why a probe did not
     // complete. Reserve the generic reason for an otherwise complete run.
     if (incomplete && !partialReasons.size) partialReasons.add(incomplete);
-    const failedPanelChecks = [...observedPanelChecks].filter(([, failed]) => failed).map(([key]) => key).sort();
+    const failedChecks = [...observedChecks].filter(([, failed]) => failed).map(([key]) => key).sort();
     if (pageErrors.size) partialReasons.add("page-error");
     let partial = partialReasons.size > 0;
     const formatPageErrors = (limit: number, maxItems: number) =>
@@ -5115,11 +5115,11 @@ export class KikuOracleEngine {
     }
     if (!partial) {
       reportChecks.set(report, {
-        scope: deltaScope, failed: failedPanelChecks, observed: observedPanelChecks,
+        scope: deltaScope, failed: failedChecks, observed: observedChecks,
         omitted: new Set(allDeduped.filter(v => !currentIds.includes(v.id)).map(v => v.id)),
       });
       const byScope = new Map(this.lastViolationIdsByUrl.get(deltaKey)?.byScope);
-      byScope.set(deltaScope, { ids: currentIds, checks: failedPanelChecks });
+      byScope.set(deltaScope, { ids: currentIds, checks: failedChecks });
       this.lastViolationIdsByUrl.set(deltaKey, { current: currentIds, byScope });
     }
     this.lastDiscoveredLinksByUrl.set(options.url, discoveredLinks);
@@ -5196,9 +5196,9 @@ export class KikuOracleEngine {
             : {
                 routes: routesMap,
               };
-        deltaScopes[slot] = snapshotScope(deltaKey, deltaScope, currentIds, failedPanelChecks);
+        deltaScopes[slot] = snapshotScope(deltaKey, deltaScope, currentIds, failedChecks);
         snapshotPayload.deltaScopes = deltaScopes;
-        if (failedPanelChecks.length) modalChecks[slot] = failedPanelChecks;
+        if (failedChecks.length) modalChecks[slot] = failedChecks;
         else delete modalChecks[slot];
         if (Object.keys(modalChecks).length) snapshotPayload.modalChecks = modalChecks;
         writeFileSync(snapPath, JSON.stringify(snapshotPayload, null, 2));
@@ -5534,13 +5534,17 @@ declare global {
           obscuredBy: string;
           obscurerPosition: string;
           obscurerHeight: number;
+          obscurerEdge?: string;
+          obscurerInset?: number;
+          scrollContainer?: string;
           targetTop: number;
           targetBottom: number;
         } | null;
-        hasFloatingLayer: boolean;
-        scrollY: number;
+        scrolled: boolean;
+        exposed: boolean;
       } | null;
       listFocusablePreFocus: () => number;
+      restoreFocusScroll: () => void;
       listHoverContrastCandidates: (contrastOpts?: {
         normalTextMin?: number;
         largeTextMin?: number;

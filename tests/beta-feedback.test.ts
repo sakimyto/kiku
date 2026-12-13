@@ -123,8 +123,12 @@ test("the beta demo copies the visible, pinned Chromium commands without executi
       const local = 'npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"';
       expect(await repair.locator("code").textContent()).toBe(local);
       expect(await repair.innerText()).toContain("1 → 1 → 0");
+      expect(await repair.innerText()).toContain("0.1.11-beta.0");
+      expect(md).toContain("0.1.11-beta.0");
       expect(md).toContain(local);
-      expect(read(lang === "ja" ? "README.ja.md" : "README.md")).toContain(local);
+      const readme = read(lang === "ja" ? "README.ja.md" : "README.md");
+      expect(readme).toContain(local);
+      expect(readme).toContain("0.1.11-beta.0");
       await repair.getByRole("button").click();
       await repair.locator('[data-copy-state="copied"]').waitFor({ timeout: 1500 });
       expect(await page.locator("html").getAttribute("data-copied")).toBe(local);

@@ -88,6 +88,42 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   }, 35000);
 }
 
+test("focus and tab repairs on the same page require independent evidence", async () => {
+  const engine = new KikuOracleEngine();
+  let html = "";
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response(html, { headers: { "Content-Type": "text/html" } }),
+  });
+  const inspect = (response: string, style: string) => {
+    html = tabs("ArrowRight", response).replace("<main>", `<style>
+      main{margin-top:180px} #buy{position:absolute;top:14px;left:40px}
+      #bar{position:fixed;inset:0 0 auto;height:72px;background:#163928;z-index:4}
+      ${style}</style><button id="buy">Pay</button><div id="bar"></div><main>`) +
+      `<script>next.onkeydown=e=>{if(e.key==="ArrowRight"){e.preventDefault(); first.focus()}}</script>`;
+    return engine.verify({ url: server.url.href, viewports: ["900x700"], timeoutBudgetMs: 6000 });
+  };
+  try {
+    const before = await inspect("", "");
+    const focus = before.violations.find(v => v.code === "FOCUS_OBSCURED")!.id;
+    const tab = before.violations.find(v => v.code === "KEYBOARD_NAV_BROKEN")!.id;
+    expect(before.violations).toHaveLength(2);
+    const hidden = await inspect("next.focus()", "#buy{display:none}");
+    expect(hidden.partialReasons).toContain("focus-recheck-incomplete");
+    expect(hidden.delta).toBeUndefined();
+    const visible = "#buy{top:90px}";
+    const pending = await inspect("setTimeout(() => {}, 800)", visible);
+    expect(pending.partialReasons).toContain("overlay-recheck-incomplete");
+    expect(pending.delta).toBeUndefined();
+    expect((await inspect("", visible)).delta).toEqual({ fixed: [focus], remaining: [tab], newlyIntroduced: [] });
+    expect((await inspect("next.focus()", visible)).delta).toEqual({ fixed: [tab], remaining: [], newlyIntroduced: [] });
+  } finally {
+    server.stop(true);
+    await engine.close();
+  }
+}, 30000);
+
 test("fresh CLI verification exits 3 when tab navigation remains pending", async () => {
   const html = tabs("ArrowRight", "setTimeout(() => {}, 800)");
   const server = Bun.serve({

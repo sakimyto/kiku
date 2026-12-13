@@ -27,8 +27,8 @@ export function betaFeedback(lang: Locale) {
   const commands = install + "\n" + verify;
   const localTitle = t("Verify a repair locally", "手元で修正を確かめる");
   const localNote = t(
-    "Use kiku 0.1.10-beta.2 or later. The command installs Chromium if needed. Renaming a button leaves the focus bug in place. Fixing the keyboard behavior clears it. Expect 1 → 1 → 0 and exit code 0. The example runs on your machine.",
-    "kiku 0.1.10-beta.2 以降で試せます。必要に応じて Chromium を導入します。ボタンの名前だけ変えても問題は残り、キー操作を直すと解消します。指摘は 1 → 1 → 0、終了コードは 0 です。検査は手元で完結します。",
+    "Use kiku 0.1.11-beta.0 or later. The command installs Chromium if needed. Renaming a button leaves the focus bug in place. Fixing the keyboard behavior clears it. Expect 1 → 1 → 0 and exit code 0. The example runs on your machine.",
+    "kiku 0.1.11-beta.0 以降で試せます。必要に応じて Chromium を導入します。ボタンの名前だけ変えても問題は残り、キー操作を直すと解消します。指摘は 1 → 1 → 0、終了コードは 0 です。検査は手元で完結します。",
   );
   const localCommand = 'npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"';
   const html = `<aside id="beta-demo" class="feature-card stack stack-tight" aria-labelledby="beta-demo-title">

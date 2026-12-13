@@ -355,6 +355,12 @@ describe("Phase 4: ecosystem integrations, presets, doctor, watch, production CS
     expect(paths).toContain("dist/next-plugin.js");
     expect(paths).toContain("LICENSE");
     expect(paths).toContain("README.md");
+    for (const path of ["SECURITY.md", "CONTRIBUTING.md", "examples/css-focus.mjs", "docs/css-focus.md",
+      "docs/getting-started.md", "docs/launch-checks.md", "docs/npm-release.md",
+      "assets/kiku-mark-oribe.svg", "assets/kiku-mark-dark.svg"]) {
+      expect(paths).toContain(path);
+    }
+    expect(paths.filter(path => path.startsWith("examples/"))).toEqual(["examples/css-focus.mjs"]);
     expect(paths.some((p) => p.startsWith("tests/") || p.startsWith("fixtures/") || p.startsWith("scripts/"))).toBe(
       false
     );

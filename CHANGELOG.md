@@ -2,11 +2,19 @@
 
 ## Unreleased
 
+- Verify the same dialog before a change, after a cosmetic edit and after a repair with `kiku demo`.
+- Check horizontal and vertical tabs, including manual activation and delayed focus. Incomplete first observations cannot seed a baseline.
+- Extend the [upstream replay](docs/upstream-replay.md) to ten published fixes and add [Radix UI tab controls](docs/upstream-replay.md#normal-tab-controls).
+
+## [0.1.10] - 2026-12-13
+
+- Detect focused controls hidden behind opaque toolbars that appear on Tab. Check rounded corners, clipping and transparency, and report the covered edge when measurable.
+- Preserve the previous comparison when a blocked control disappears or its visibility cannot be confirmed. Try the [three-visit CSS example](https://github.com/sakimyto/kiku/blob/v0.1.10/docs/css-focus.md) to compare a thicker outline with a layout repair.
+- Avoid reading computed styles on unrelated elements during keyboard focus preparation.
+
 - Check Home and End on populated, closed comboboxes against a native input. Track each key independently across repairs.
 - Detect cancelled Tab in focused virtual menus and fix backward Tab in the reference menus.
-- Verify the same dialog before a change, after a cosmetic edit and after a repair with `kiku demo`.
-- Check horizontal and vertical tabs, including manual activation and delayed focus. Preserve failed checks when destinations become unavailable.
-- Add a [ten-case replay](docs/upstream-replay.md) of published UI fixes, [component checks](docs/component-evidence.md) and a public beta demo.
+- Add a [seven-case replay](docs/upstream-replay.md) of published UI fixes, [component checks](docs/component-evidence.md) and a public beta demo.
 
 ## [0.1.9] - 2026-12-13
 
