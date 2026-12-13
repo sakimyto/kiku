@@ -47,11 +47,20 @@ function snapshotReply(scope: string | undefined, r: KikuOracleReport) {
 function evidence(r: KikuOracleReport) {
   const { durationMs, delta, summary, ...rest } = r;
   const { maxFocusReturnMs, ...coverage } = summary;
-  return { ...rest, coverage, focusObserved: maxFocusReturnMs !== undefined };
+  const checks = reportChecks.get(r);
+  return { ...rest, coverage, focusObserved: maxFocusReturnMs !== undefined,
+    checks: checks && [checks.scope, [...checks.observed].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), [...checks.omitted].sort()] };
+}
+
+// Map entries are invisible to JSON.stringify. Include them in every form of comparison.
+function contractIdentity(contract: CompiledContract) {
+  return [contract, contract.theme && [...contract.theme.tokens], contract.theme?.variants && [...contract.theme.variants]];
 }
 
 function comparable(r: KikuOracleReport) {
-  return !r.partial && !r.partialReasons?.length && !r.summary.pageErrors?.length && (r.httpStatus ?? 200) < 400;
+  // httpStatus describes the primary viewport only.
+  return !r.partial && !r.partialReasons?.length && !r.summary.pageErrors?.length &&
+    (r.httpStatus ?? 200) < 400 && !r.violations.some(v => v.code === "HTTP_STATUS_ERROR");
 }
 
 function unchangedDelta(delta: KikuOracleReport["delta"]) {
@@ -74,7 +83,7 @@ export function routeChanges(report: MultiRouteVerifyReport, contract: CompiledC
   const complete = !report.partial && !report.partialReasons?.length && !summary.partial && routes.length > 0 &&
     routes.every(entry => !entry.error && comparable(entry.report));
   const baseline: RouteBaseline | undefined = complete ? {
-    scope: digest([contract, contract.theme && [...contract.theme.tokens], contract.theme?.variants && [...contract.theme.variants],
+    scope: digest([contractIdentity(contract),
       report.baseUrl, routes.map(entry => [entry.route, entry.url, reportChecks.get(entry.report)?.scope])]),
     routes: routes.map(entry => ({
       digest: digest(evidence(entry.report)),
@@ -136,14 +145,14 @@ export function compactVerification(
   const request = Object.keys(inputs).sort().map(key => [key, inputs[key]]);
   const multi = "routes" in report;
   const complete = multi
-    ? !report.partial && report.routes.length > 0 && report.routes.every(r => !r.error && comparable(r.report))
+    ? !report.partial && !report.partialReasons?.length && !report.summary.partial && report.routes.length > 0 && report.routes.every(r => !r.error && comparable(r.report))
     : comparable(report);
   let receipt: string | undefined;
   if (complete) {
     const snapshot = multi
       ? [report.baseUrl, report.summary, report.routes.map(r => [r.route, r.url, evidence(r.report)])]
       : evidence(report);
-    receipt = digest(["compact-v1", request, contract, snapshot]);
+    receipt = digest(["compact-v2", request, contractIdentity(contract), snapshot]);
     if (receipt === ifMatch && unchangedDelta(report.delta) &&
         (!multi || report.routes.every(r => unchangedDelta(r.report.delta)))) return "same";
   }
@@ -154,4 +163,63 @@ export function compactVerification(
     ...(report.delta && { delta: report.delta }),
   } : snapshotReply(undefined, report);
   return { ...body, ...(receipt && { receipt }) };
+}
+
+// Keep hashes rather than DOM content or reports in the session's bounded handle cache.
+export type FindingBaseline = {
+  scope: string;
+  decision: string;
+  findings: Map<string, { hash: string; contrast: boolean }>;
+  skipped: number;
+  suppressed: number;
+  replay?: { scope: string; failed: readonly string[] };
+};
+
+export function findingChanges(report: KikuOracleReport, contract: CompiledContract, previous?: FindingBaseline) {
+  const checks = reportChecks.get(report);
+  const reasons = new Set(report.partialReasons);
+  if (!comparable(report) && !reasons.size) reasons.add("unverified-page");
+  if (checks?.omitted.size) reasons.add("delta-truncated");
+  const findings: FindingBaseline["findings"] = new Map();
+  for (const violation of report.violations) {
+    if (findings.has(violation.id)) reasons.add("duplicate-finding");
+    findings.set(violation.id, { hash: digest(violation), contrast: violation.code === "COMPUTED_CONTRAST_FAIL" });
+  }
+  const scope = digest([contractIdentity(contract), report.url, report.finalUrl, report.mode, checks?.scope]);
+  if (previous?.replay && !checks && !reasons.size) reasons.add("missing-evidence");
+  if (previous && previous.scope === scope && checks) {
+    const missing = incompleteRecheck(previous.replay?.failed, checks.observed);
+    if (missing) reasons.add(missing);
+  }
+  const { skippedComplexBackgroundCount: skipped, suppressedCount: suppressed, maxFocusReturnMs } = report.summary;
+  const removed = previous?.scope === scope ? [...previous.findings.keys()].filter(id => !findings.has(id)) : [];
+  // A new exclusion can hide the very result that disappeared. Only aggregate
+  // skip counts are available, so request a retry instead of guessing the target.
+  if (previous && removed.length && (suppressed > previous.suppressed ||
+      (skipped > previous.skipped && removed.some(id => previous.findings.get(id)?.contrast)))) {
+    reasons.add("coverage-reduced");
+  }
+  const counts = { errors: report.summary.errorCount, warnings: report.summary.warningCount,
+    ...(maxFocusReturnMs !== undefined && { focusObserved: true }) };
+  const view = (violations = report.violations) => compact(undefined, { ...report, violations, delta: undefined });
+  if (reasons.size) return {
+    baseline: undefined,
+    body: { ...view([]), ...counts, passed: false, partial: true, incomplete: [...reasons].sort() },
+  };
+
+  const baseline: FindingBaseline = {
+    scope, findings, skipped, suppressed, decision: digest(evidence(report)),
+    replay: checks && { scope: checks.scope, failed: checks.failed },
+  };
+  if (!previous || previous.scope !== scope) {
+    const snapshot = view();
+    return { baseline, body: { ...snapshot, ...counts, findings: snapshot.findings ?? [] } };
+  }
+  if (previous.decision === baseline.decision) return "same";
+
+  // The latest visit to the URL may belong to a different branch of the repair.
+  // Only the requested handle decides which entries to replace or remove.
+  const changed = report.violations.filter(v => previous.findings.get(v.id)?.hash !== findings.get(v.id)!.hash);
+  const { findings: upsert, ...metadata } = view(changed);
+  return { baseline, body: { ...metadata, ...counts, ...(removed.length && { removed }), ...(upsert && { upsert }) } };
 }

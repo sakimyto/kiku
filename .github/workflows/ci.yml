@@ -54,6 +54,9 @@ jobs:
       - name: Run benchmarks and repair convergence checks
         run: bun run bench && bun run bench:repair && bun run bench:moat
 
+      - name: Reconstruct MCP repairs and check token budgets
+        run: bun run bench:finding-changes
+
       - name: Replay published UI regressions in Chromium
         run: |
           npm ci --prefix fixtures/headlessui --ignore-scripts --no-audit --no-fund

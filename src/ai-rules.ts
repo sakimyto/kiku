@@ -32,6 +32,7 @@ export function generateAiRules(contract: CompiledContract, target: AiRulesTarge
     "   - Report the action, target and viewport from actionReview. Only claim a repair for a compared, fixed check. Treat partial, missing, first observations and skipped actions as unverified. Recheck any remaining or new failure.",
     "   - Contract changes: `npx @sakimyto/kiku diff <old> <new> --fail-on-breaking`",
     "   - MCP resources/tools: read `kiku://contract/compact`, then run `kiku_verify` (`{ url, crawl: true }` or `{ url }` with automatic session `delta`) / `kiku_probe_widget`",
+    '   - For a page or widget repair, use format "changes" and repeat with only { recheck }. Keep open findings on same. Retry incomplete runs. Apply removed and upsert only to the matching base and check both errors and warnings.',
     "",
     "## Active Contract Cheatsheet",
     "```text",
