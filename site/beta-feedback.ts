@@ -9,8 +9,8 @@ export function betaFeedback(lang: Locale) {
   const version = "npx @sakimyto/kiku@beta --version";
   const check = t("Check the npm beta version", "npm ベータ版のバージョンを確認");
   const note = t(
-    "Did kiku miss a bug or confirm a repair? Share the outcome, control, action and timing. GitHub publishes your username and choices. Skip this if either could identify a private project. Copying the AI request sends nothing.",
-    "見逃しや修正確認の事例を、判定・部品・操作・表示のタイミングの4項目で共有できます。GitHubでは投稿者名と回答が公開されます。非公開案件が推測できる場合は投稿しないでください。依頼文をコピーしても送信されません。",
+    "Did kiku miss a bug or confirm a repair? Share the outcome, control, action and timing. We group reports by these four choices to prioritize regression tests. GitHub publishes your username and choices. Skip this if either could identify a private project. Copying the AI request sends nothing.",
+    "見逃しや修正確認の事例を、判定・部品・操作・表示のタイミングの4項目で共有できます。この4項目で報告を集計し、どの操作から回帰テストに加えるかを決めます。GitHubでは投稿者名と回答が公開されます。非公開案件が推測できる場合は投稿しないでください。依頼文をコピーしても送信されません。",
   );
   // A static instruction. Never interpolate a page URL, pasted source or findings.
   const prompt = t(

@@ -129,7 +129,12 @@ for (const menuRoot of document.querySelectorAll("[data-reference-menu]")) {
       close(true);
     });
     item.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") { event.preventDefault(); close(true); return; }
+      // Backward Tab returns to the trigger inside menuRoot, so focusout alone cannot dismiss the menu.
+      if (event.key === "Escape" || (event.key === "Tab" && event.shiftKey)) {
+        event.preventDefault();
+        close(true);
+        return;
+      }
       const next = {
         ArrowDown: (i + 1) % items.length,
         ArrowUp: (i + items.length - 1) % items.length,

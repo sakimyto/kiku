@@ -49,6 +49,8 @@ Check the opt-in npm beta with `npx @sakimyto/kiku@beta --version`. Use `@sakimy
 
 Your AI can prepare a draft. Sharing is optional. GitHub publishes your username and the four choices you approve. Leave out identifying details and skip the report if the account must stay private.
 
+From a source checkout, run `bun run bench:components` to see the interactions and display checks for each reference component. [Try a past regression and triage opt-in reports](docs/component-evidence.md).
+
 [Report a bug or error](https://github.com/sakimyto/kiku/issues/new?template=bug.yml) · [Suggest an improvement](https://github.com/sakimyto/kiku/issues/new?template=idea.yml) · [Report a vulnerability privately](https://github.com/sakimyto/kiku/security/advisories/new)
 
 Please use issues for feedback. Maintainers implement fixes and features. We do not accept external pull requests.

@@ -49,6 +49,8 @@ node css-focus.mjs
 
 AI に報告案の作成を頼めます。投稿は任意です。確認した4項目と GitHub の投稿者名が公開されます。案件を特定できる情報は含めず、名前を出せない場合は投稿しないでください。
 
+リポジトリで `bun run bench:components` を実行すると、部品ごとに試した操作と表示確認の範囲が分かります。[過去の不具合を使った導入評価と同意済み報告の集計手順](docs/component-evidence.md)も用意しています。
+
 [不具合・エラーを報告](https://github.com/sakimyto/kiku/issues/new?template=bug.yml) · [改善・追加を提案](https://github.com/sakimyto/kiku/issues/new?template=idea.yml) · [脆弱性を非公開で報告](https://github.com/sakimyto/kiku/security/advisories/new)
 
 誤検出や見逃しも Issue でお知らせください。実装は管理者が行い、外部からの PR は受け付けていません。
