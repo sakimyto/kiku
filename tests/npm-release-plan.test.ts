@@ -28,3 +28,17 @@ test("rejects mismatched, malformed or unrelated tags rather than selecting a ch
     expect(() => releasePlan(version, "refs/heads/main")).toThrow("must have a stable version");
   }
 });
+
+test("only a canonical next-patch beta tag can select npm beta", () => {
+  for (const [base, patch] of [["0.1.8", "0.1.9"], ["0.1.9", "0.1.10"], ["1.0.99", "1.0.100"]] as const) {
+    for (const n of [0, 1, 12]) {
+      const version = `${patch}-beta.${n}`;
+      expect(releasePlan(base, "refs/tags/v" + version)).toEqual({ version, npmTag: "beta" });
+      expect(releasePlan(base, "refs/heads/v" + version)).toEqual({ version: base, npmTag: "" });
+    }
+  }
+  for (const tag of [
+    "v0.1.8-beta.0", "v0.1.10-beta.0", "v0.1.9-beta", "v0.1.9-beta.00", "v0.1.9-beta.-1",
+    "v0.1.9-beta.1+build", "v0.1.9-beta.1\nlatest", "v0.1.9-beta.0\n", "v0.1.9-beta.1/other",
+  ]) expect(() => releasePlan("0.1.8", "refs/tags/" + tag)).toThrow("Release tag must match");
+});

@@ -9000,7 +9000,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
       panelSelector: buildSelector(panel),
       controlledModal,
-      modalTrigger: controlledModal ? buildSelector(trigger) : undefined,
+      panelTrigger: buildSelector(trigger),
       focusInsidePanel,
       focusableCount: visibleFocusables.length,
     };
@@ -9149,7 +9149,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       escapeFocus = focus;
     }
     const due = pressedAt + budgetMs;
-    const nodes = new Set([queryComposedSelector(triggerSelector), escapePanel.panel, escapePanel.scope].filter(Boolean));
+    const panel = escapePanel.panel;
+    const expanded = trigger?.getAttribute("aria-expanded") === "true";
+    const nodes = new Set([trigger, panel, escapePanel.scope].filter(Boolean));
     // Arm in the page. Some engines acknowledge the key command long after the first paint.
     escapePanel.observation = new Promise((resolve) => {
       let frames = firstFrames;
@@ -9186,8 +9188,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (done) return;
         if (--frames === 0) {
           const state = read();
-          if (!state?.stillOpen || !recheckFrames || performance.now() >= due) { finish(state); return; }
-          frames = recheckFrames;
+          if (!state.stillOpen || performance.now() >= due) { finish(state); return; }
+          // A transition wrapper can stage a leave over several paints even
+          // with no CSS motion. Markers only justify observing until the same
+          // deadline. Only the actual disappearance counts as closure.
+          const leaving = expanded && state.focusRestored && trigger.getAttribute("aria-expanded") === "false" &&
+            panel?.isConnected && panel.hasAttribute("data-transition") &&
+            panel.getAnimations({ subtree: true }).length === 0;
+          if (!leaving && !recheckFrames) { finish(state); return; }
+          frames = leaving ? 1 : recheckFrames;
           recheckFrames = 0;
         }
         frame = requestAnimationFrame(tick);

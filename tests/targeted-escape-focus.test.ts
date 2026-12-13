@@ -133,3 +133,85 @@ test("cancelled descendants and unrelated timers cannot hide a real focus failur
   expect(r.partial).toBe(false);
   expect(r.violations.filter(v => v.code === "FOCUS_NOT_RESTORED")).toHaveLength(1);
 });
+
+test("removing a menu item cannot prove that arrow navigation was repaired", async () => {
+  let html = menu.replace('event.key === "ArrowDown" || event.key === "ArrowUp"', 'false');
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+    new Response(html, { headers: { "content-type": "text/html" } }) });
+  const check = () => engine.verify({ url: server.url.origin, targetSelector: "#account", viewports: ["800x600"] });
+  try {
+    const broken = await check();
+    const id = broken.violations.find(v => v.code === "KEYBOARD_NAV_BROKEN")!.id;
+    html = menu.replace('<button role="menuitem">Settings</button>', "");
+    const skipped = await check();
+    expect(skipped.delta).toBeUndefined();
+    expect(skipped.partialReasons).toContain("overlay-recheck-incomplete");
+    html = menu;
+    expect((await check()).delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
+  } finally {
+    server.stop(true);
+  }
+}, 15_000);
+
+test("a staged exit can finish within the Escape deadline without a CSS animation", async () => {
+  // A framework may return focus now, stage exit styles, then remove the list
+  // a few paints later even when no transition is defined for those styles.
+  const leaving = (finish: string) => menu.replace("menu.hidden = true;", `
+    menu.setAttribute("data-leave", "");
+    menu.setAttribute("data-transition", "");
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      menu.setAttribute("data-closed", "");
+      requestAnimationFrame(() => { ${finish} });
+    }));`);
+  for (const [finish, expected] of [
+    ["menu.hidden = true;", []],
+    ["", ["ESCAPE_NOT_CLOSED"]],
+    ["setTimeout(() => { menu.hidden = true; }, 220);", ["ESCAPE_NOT_CLOSED"]],
+  ] as const) {
+    // Escape during the opening phase can leave data-enter in place until unmount.
+    const html = leaving(finish);
+    const report = await verify(html, "#account", 5000);
+    const interrupted = await verify(html.replace("data-leave", "data-enter"), "#account", 5000);
+    expect(interrupted.partial).toBe(false);
+    expect(interrupted.violations.map(v => v.code)).toEqual([...expected]);
+    expect(report.partial).toBe(false);
+    expect(report.violations.map(v => v.code)).toEqual([...expected]);
+  }
+}, 20_000);
+
+test("switching screens starts an independent menu baseline and keeps each failed action", async () => {
+  const broken = menu.replace('event.key === "ArrowDown" || event.key === "ArrowUp"', 'false');
+  let html = broken;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+    new Response(html, { headers: { "content-type": "text/html" } }) });
+  const opts = { url: server.url.origin + "/#/account", targetSelector: "#account", viewports: ["800x600"] };
+  const check = (options = opts) => engine.verify({ ...options, timeoutBudgetMs: 5000 });
+  try {
+    const id = (await check()).violations.find(v => v.code === "KEYBOARD_NAV_BROKEN")!.id;
+    for (const changed of [
+      { ...opts, viewports: ["375x812"] },
+      { ...opts, url: server.url.origin + "/#/help" },
+    ]) {
+      html = menu.replace('<button role="menuitem">Settings</button>', "");
+      const first = await check(changed);
+      expect(first.partial).toBe(false);
+      expect(first.delta).toBeUndefined();
+      expect((await check(changed)).delta).toEqual({ fixed: [], remaining: [], newlyIntroduced: [] });
+      const skipped = await check();
+      expect(skipped.partialReasons).toContain("overlay-recheck-incomplete");
+      expect(skipped.delta).toBeUndefined();
+      html = broken;
+      expect((await check()).delta).toEqual({ fixed: [], remaining: [id], newlyIntroduced: [] });
+    }
+    const saved = engine.getCachedViolationIds(opts.url, opts.targetSelector);
+    html = menu;
+    expect((await check()).delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
+    engine.restoreCachedViolationIds(opts.url, saved, opts.targetSelector);
+    expect((await check({ ...opts, viewports: ["375x812"] })).delta).toEqual({
+      fixed: [], remaining: [], newlyIntroduced: [],
+    });
+    expect((await check()).delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
+  } finally {
+    server.stop(true);
+  }
+}, 35_000);

@@ -1,3 +1,19 @@
+import type { KikuOracleReport } from "./types.ts";
+
+// The compact MCP client can revisit an older snapshot after other visits to
+// this URL. Keep the evidence on the actual report, outside its wire payload.
+export const reportChecks = new WeakMap<KikuOracleReport, {
+  scope: string;
+  failed: readonly string[];
+  observed: ReadonlyMap<string, boolean>;
+  omitted: ReadonlySet<string>;
+}>();
+
+export function incompleteRecheck(required: readonly string[] | undefined, observed: ReadonlyMap<string, boolean>) {
+  const missing = required?.find(key => !observed.has(key));
+  if (missing) return missing.startsWith("overlay:") ? "overlay-recheck-incomplete" : "modal-recheck-incomplete";
+}
+
 export function violationDelta(previous: readonly string[], current: readonly string[]) {
   const before = new Set(previous);
   const after = new Set(current);

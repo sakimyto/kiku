@@ -13,12 +13,14 @@ export function releasePlan(baseVersion: string, ref: string) {
   if (ref === `refs/tags/v${baseVersion}`) return { version: baseVersion, npmTag: "latest" };
 
   const nextPatch = `${major}.${minor}.${BigInt(patch) + 1n}`;
-  const prefix = `refs/tags/v${nextPatch}-oidc.`;
-  const suffix = ref.slice(prefix.length);
-  if (ref.startsWith(prefix) && /^(0|[1-9][0-9]*)$/.exec(suffix)?.[0] === suffix) {
-    return { version: ref.slice("refs/tags/v".length), npmTag: "oidc-smoke" };
+  for (const [kind, npmTag] of [["oidc", "oidc-smoke"], ["beta", "beta"]] as const) {
+    const prefix = `refs/tags/v${nextPatch}-${kind}.`;
+    const suffix = ref.slice(prefix.length);
+    if (ref.startsWith(prefix) && /^(0|[1-9][0-9]*)$/.exec(suffix)?.[0] === suffix) {
+      return { version: ref.slice("refs/tags/v".length), npmTag };
+    }
   }
-  throw new Error("Release tag must match package.json or name an OIDC smoke build of the next patch");
+  throw new Error("Release tag must match package.json or name an OIDC smoke or beta build of the next patch");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

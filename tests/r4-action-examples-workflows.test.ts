@@ -344,7 +344,7 @@ test("release workflow calls only direct npm publish and fails closed without a 
     encoding: "utf8",
     env: { PATH: process.env.PATH ?? "", STUB_EXIT: String(stubExit), ...env },
   });
-  for (const [version, tag] of [["0.1.8", "latest"], ["0.1.9-oidc.0", "oidc-smoke"]] as const) {
+  for (const [version, tag] of [["0.1.8", "latest"], ["0.1.9-oidc.0", "oidc-smoke"], ["0.1.9-beta.0", "beta"]] as const) {
     const env = { RELEASE_VERSION: version, NPM_TAG: tag };
     const result = runPublish(env);
     expect(result.status).toBe(0);
@@ -357,6 +357,10 @@ test("release workflow calls only direct npm publish and fails closed without a 
   for (const env of [
     { RELEASE_VERSION: "0.1.8", NPM_TAG: "" },
     { RELEASE_VERSION: "0.1.8", NPM_TAG: "unexpected" },
+    { RELEASE_VERSION: "0.1.9-beta.0", NPM_TAG: "latest" },
+    { RELEASE_VERSION: "0.1.9-beta.0", NPM_TAG: "oidc-smoke" },
+    { RELEASE_VERSION: "0.1.8", NPM_TAG: "beta" },
+    { RELEASE_VERSION: "0.1.9-beta.0/other", NPM_TAG: "beta" },
     { RELEASE_VERSION: "0.1.8" },
     { NPM_TAG: "latest" },
   ] as Record<string, string>[]) {
