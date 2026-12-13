@@ -54,6 +54,11 @@ jobs:
       - name: Run benchmarks and repair convergence checks
         run: bun run bench && bun run bench:repair && bun run bench:moat
 
+      - name: Replay published UI regressions in Chromium
+        run: |
+          npm ci --prefix fixtures/headlessui --ignore-scripts --no-audit --no-fund
+          bun run bench:upstream
+
       # deploy-site.yml verifies the site with these system fonts installed. Without them the Japanese routes
       # render with fallback glyphs and wrap differently, so a layout that breaks at deploy time passes here.
       - name: Install the fonts the deploy workflow renders with
@@ -162,4 +167,5 @@ jobs:
         run: bun install --frozen-lockfile
 
       - run: bunx playwright-core install --with-deps chromium firefox webkit
+      - run: CI_ALL_ENGINES=1 bun test tests/combobox-editing.test.ts
       - run: CI_ALL_ENGINES=1 bun test tests/cross-engine.test.ts tests/controlled-modal.test.ts tests/menu-tab.test.ts

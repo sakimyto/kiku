@@ -17,7 +17,21 @@ export function betaFeedback(lang: Locale) {
     "Prepare a public beta issue for sakimyto/kiku. Use only the four choices in .github/ISSUE_TEMPLATE/beta.yml (outcome, control, interaction, timing) and the default title. Ask me for any missing categories. Do not include project details, names, URL, code, logs, images, IDs or secrets. Stop for security issues or identification risks. Check for duplicates using only the categories. Show me the public GitHub username, title and full body. Wait for my explicit permission to publish these choices with this username and reuse the case for regression tests. Only then create one issue. If the result is unclear, check without a retry.",
     "sakimyto/kiku への公開Issue案を作ってください。.github/ISSUE_TEMPLATE/beta.yml の既定の件名と判定・部品・操作・表示タイミングの選択肢だけを使い、不明点は私に確認してください。案件情報、名前、URL、コード、ログ、画像、ID、秘密情報は含めず、脆弱性や特定の恐れがあれば中止してください。分類だけで重複を確認し、公開されるGitHub投稿者名・件名・本文を私に提示してください。この投稿者名での公開と回帰検査への利用を私が明示的に承認した場合だけ1件投稿してください。結果不明なら再送せず確認してください。",
   );
-  const html = `<aside id="beta" class="feature-card stack stack-tight" aria-labelledby="beta-title">
+  const demoTitle = t("Try the beta on a broken dialog", "不具合のあるダイアログでベータ版を試す");
+  const demoNote = t(
+    "Use Node.js 20+ in an empty directory. The first command installs Chromium. The second checks our public demo. Look for FOCUS_TRAP_ESCAPE when Tab leaves the dialog. Exit code 1 means kiku found errors.",
+    "Node.js 20 以上で、空のディレクトリから実行してください。1行目で Chromium を導入し、2行目で公開デモを検査します。Tab でフォーカスがダイアログから抜けると FOCUS_TRAP_ESCAPE が表示されます。エラーを検出したため終了コードは 1 になります。",
+  );
+  const install = "npx -y playwright-core@1.65.2 install chromium";
+  const verify = "npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty";
+  const commands = install + "\n" + verify;
+  const html = `<aside id="beta-demo" class="feature-card stack stack-tight" aria-labelledby="beta-demo-title">
+    <h3 id="beta-demo-title">${esc(demoTitle)}</h3>
+    <p class="prose">${esc(demoNote)}</p>
+    <p class="prose"><code>${esc(install)}</code><br><code>${esc(verify)}</code></p>
+    ${copyButton("beta-commands", t("Copy demo commands", "デモのコマンドをコピー"), commands)}
+  </aside>
+  <aside id="beta" class="feature-card stack stack-tight" aria-labelledby="beta-title">
     <h3 id="beta-title">${esc(title)}</h3>
     <p class="prose">${esc(check)}<br><code>${esc(version)}</code></p>
     <p class="prose">${esc(note)}</p>
@@ -26,5 +40,6 @@ export function betaFeedback(lang: Locale) {
       <a class="${button("secondary")} btn-link" href="${href}" rel="noreferrer">${t("Open GitHub form", "GitHub の報告フォームを開く")}</a>
     </div>
   </aside>`;
-  return { html, prompt, md: `${check}\n\n\`${version}\`\n\n${note}\n\n[${title}](${href})` };
+  const demoMd = [demoTitle, "", demoNote, "", "```sh", commands, "```"].join("\n");
+  return { html, prompt, md: `${demoMd}\n\n${check}\n\n\`${version}\`\n\n${note}\n\n[${title}](${href})` };
 }
