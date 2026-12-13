@@ -10,6 +10,15 @@ inputs:
   url:
     description: Live URL for verify and audit.
     default: ""
+  before-url:
+    description: For verify, compare the same local route on a second port serving the base build.
+    default: ""
+  compare-actions:
+    description: For verify, replay a trusted action recording made on the same local URL.
+    default: ""
+  viewports:
+    description: For verify, comma-separated screen sizes, for example 1280x800,375x812.
+    default: ""
   routes:
     description: Comma-separated routes for verify.
     default: ""
@@ -69,6 +78,9 @@ runs:
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_URL: ${{ inputs.url }}
+        INPUT_BEFORE_URL: ${{ inputs.before-url }}
+        INPUT_COMPARE_ACTIONS: ${{ inputs.compare-actions }}
+        INPUT_VIEWPORTS: ${{ inputs.viewports }}
         INPUT_ROUTES: ${{ inputs.routes }}
         INPUT_BROWSER: ${{ inputs.browser }}
         INPUT_BUDGET: ${{ inputs.budget }}

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { chromium, firefox, webkit, type Page } from "playwright-core";
+import { prepareActionReview, reviewActions } from "../src/action-review.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { candidates } from "./upstream-candidates.ts";
 import { dependencies } from "../fixtures/headlessui/package.json";
@@ -142,15 +143,14 @@ async function bundle(pkg: keyof typeof dependencies) {
 async function compare(name: Engine) {
   const browser = await { chromium, firefox, webkit }[name].launch({ headless: true });
   const engine = new KikuOracleEngine({ browser: name });
-  let js = "";
-  const server = Bun.serve({
+  const serve = (scriptText: () => string) => Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
       const script = new URL(req.url).pathname === "/app.js";
       return new Response(
         script
-          ? js
+          ? scriptText()
           : `<!doctype html><html lang="en"><title>Controls</title>
       <style>body{background:white;color:black}button,input,li{min-width:60px;min-height:48px;background:white;color:black}
       :focus-visible{outline:3px solid navy}[role=dialog]{position:fixed;inset:100px;background:white}</style>
@@ -166,6 +166,10 @@ async function compare(name: Engine) {
       );
     },
   });
+  const reviewEngine = new KikuOracleEngine({ browser: name });
+  let js = "", previousJs = "";
+  const server = serve(() => js);
+  const base = serve(() => previousJs);
   const rows = [];
   try {
     for (const [id, old, next, label] of cases) {
@@ -189,6 +193,7 @@ async function compare(name: Engine) {
         }
       };
       const before = await run(old);
+      previousJs = js;
       const after = await run(next);
       const changed = JSON.stringify(before.behavior) !== JSON.stringify(after.behavior);
       const failures = before.result.violations;
@@ -228,6 +233,22 @@ async function compare(name: Engine) {
         { fixed: failures.map((v) => v.id), remaining: [], newlyIntroduced: [] },
         label + " delta"
       );
+      // Compare the two actual builds in a separate session, without the main
+      // oracle's in-memory history or the reference page's state.
+      const review = await reviewActions(reviewEngine, { url, viewports: ["900x700"], timeoutBudgetMs: 6500 },
+        prepareActionReview(url, new URL("/" + id, base.url).href));
+      const checked = review.actionReview;
+      assert.equal(review.partial, false, label + " comparison");
+      assert.equal(checked?.status, "compared", label);
+      assert.deepEqual(review.violations, [], label + " independent build");
+      const fixed = checked.checks.filter(row => row.outcome === "fixed").map(row => row.action).sort();
+      const expectedActions: Partial<Record<Case, string[]>> = {
+        1673: ["Tab exits menu"], 2172: ["Shift+Tab containment"], 3389: ["Shift+Tab containment"],
+        3704: ["Escape returns focus"], 1424: ["Escape preserves parent"],
+        3798: expected.map(code => code.split("/")[1] + " caret").sort(),
+      };
+      assert.deepEqual(fixed, expectedActions[id] ?? [], label + " keyboard checks");
+      assert.ok(checked.checks.every(row => ["passed", "firstPass", "fixed"].includes(row.outcome)), label);
       rows.push({
         id,
         label,
@@ -236,12 +257,15 @@ async function compare(name: Engine) {
         after: after.behavior,
         status: !changed ? "not-reproduced" : observed.length ? "verified-repair" : "manual-only",
         observed,
+        fixedActions: fixed,
       });
     }
   } finally {
+    await reviewEngine.close();
     await engine.close();
     await browser.close();
     server.stop(true);
+    base.stop(true);
   }
   return {
     browser: name,

@@ -16,6 +16,8 @@ For additional engines, run `bunx playwright-core install firefox webkit` and pa
 
 The [runner](../scripts/bench-upstream.ts) builds both releases of each example in memory and serves them over loopback. A separate Playwright session records focus, visibility, selection or caret position. kiku then checks each revision at the same URL and viewport using one engine. The runner requires complete reports, the expected old findings, a clean repaired control and an exact match between old IDs and the repair delta. Errors or missing checks fail the run.
 
+The runner also serves the two builds on separate loopback ports for [PR action review](action-review.md). A second oracle engine checks the action names in `fixedActions` independently of the original session's delta. In Chromium the six repairs cover seven actions because Home and End are checked separately. The four application-specific examples must have no verified repairs.
+
 The following results were observed on macOS in Chromium with Playwright Core 1.65.2. The upstream links identify the fixes. These are independent examples built from the published packages. Selecting ten cases from one library cannot establish a general detection or false-positive rate.
 
 | Upstream change | React package versions | Behavior under test | Chromium result |

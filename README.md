@@ -175,6 +175,8 @@ A widget probe selects the requested trigger before page-wide sampling. After an
 
 ## Official GitHub Action
 
+**Review two local builds from this checkout.** [Compare keyboard checks on a PR](docs/action-review.md) with `verify --before-url`, or save checks before editing and replay them later. The report distinguishes repairs, persistent failures, new failures and missing controls. Build this revision first. The tagged example below runs a static check.
+
 Add this step after checkout. It writes `kiku-results.sarif` and a GitHub Step Summary. For a combined static and live check, start the app first and set `mode: audit` and `url` to its running address.
 
 ```yaml
