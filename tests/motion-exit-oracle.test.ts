@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { type Browser, chromium, webkit } from "playwright-core";
 import { chromiumSandboxOptions, KikuOracleEngine, resolveBrowserExecutable } from "../src/oracle.ts";
@@ -33,21 +33,41 @@ for (const browser of ["chromium", "webkit"] as const) {
     ? describe.skip : describe;
   suite(`motion and Escape oracle (${browser})`, () => {
     const engine = new KikuOracleEngine({ browser });
-    afterAll(() => engine.close());
+    // Exercise port reuse on every run. Each independent document needs its
+    // own route so the shared engine never rechecks a previous dialog here.
+    const fixtures = new Map<string, string>();
+    let nextFixture = 0;
+    let server: ReturnType<typeof Bun.serve>;
+    beforeAll(() => {
+      server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+        const body = fixtures.get(new URL(req.url).pathname);
+        if (body === undefined) return new Response(null, { status: 404 });
+        return new Response(body, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+      } });
+    });
+    afterAll(async () => {
+      await server.stop(true);
+      await engine.close();
+    });
+
+    async function verifyFixture(document: string, viewports = ["1280x800"], timeoutBudgetMs = 10_000) {
+      const path = `/motion/${++nextFixture}`;
+      fixtures.set(path, document);
+      try {
+        const report = await engine.verify({ url: new URL(path, server.url).href, viewports, timeoutBudgetMs });
+        expect(report.delta).toBeUndefined();
+        return report;
+      } finally {
+        fixtures.delete(path);
+      }
+    }
 
     async function verify(document: string, partialReason?: string) {
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(document, {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      }) });
-      try {
-        const report = await engine.verify({ url: server.url.href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
-        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(Boolean(partialReason));
-        if (partialReason) expect(report.partialReasons).toEqual([partialReason]);
-        return report.violations.filter(v =>
-          v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED");
-      } finally {
-        await server.stop(true);
-      }
+      const report = await verifyFixture(document);
+      expect(report.partial, JSON.stringify(report.partialReasons)).toBe(Boolean(partialReason));
+      if (partialReason) expect(report.partialReasons).toEqual([partialReason]);
+      return report.violations.filter(v =>
+        v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED");
     }
 
     test("flags active CSS and WAAPI once per visible element, including inside an open shadow root", async () => {
@@ -1149,17 +1169,12 @@ for (const browser of ["chromium", "webkit"] as const) {
            #mover { position:absolute; left:0; top:${visTop}; width:32px; height:32px; transform:rotate(.02deg); box-shadow:0 36px 0 0 rgb(255, 0, ${i}); animation:init-fade 500ms linear infinite; }
            @media (max-width: 1260px) { #mover { top:${hidTop}; } }`,
         );
-        const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(doc, { headers: { "Content-Type": "text/html; charset=utf-8" } }) });
-        try {
-          const rep = await engine.verify({ url: srv.url.href, viewports: ["1280x800", "1240x800"], timeoutBudgetMs: 12_000 });
-          expect(rep.partial, JSON.stringify(rep.partialReasons)).toBe(false);
-          const v1280 = rep.violations.filter(v => v.viewport === "1280x800" && v.code === "REDUCED_MOTION_IGNORED");
-          const v1240 = rep.violations.filter(v => v.viewport === "1240x800" && v.code === "REDUCED_MOTION_IGNORED");
-          expect(v1280.length).toBe(1);
-          expect(v1240.length).toBe(0);
-        } finally {
-          await srv.stop(true);
-        }
+        const rep = await verifyFixture(doc, ["1280x800", "1240x800"], 12_000);
+        expect(rep.partial, JSON.stringify(rep.partialReasons)).toBe(false);
+        const v1280 = rep.violations.filter(v => v.viewport === "1280x800" && v.code === "REDUCED_MOTION_IGNORED");
+        const v1240 = rep.violations.filter(v => v.viewport === "1240x800" && v.code === "REDUCED_MOTION_IGNORED");
+        expect(v1280.length).toBe(1);
+        expect(v1240.length).toBe(0);
       }
     }, 25_000);
 
