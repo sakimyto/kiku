@@ -146,6 +146,42 @@ function matchLateWidget(hint: DiscoveredWidgetDto, actual: DiscoveredWidgetDto[
 
 type TabState = ReturnType<Window["__kikuProbe"]["getTabSelectionState"]>;
 
+async function tabBeforeClick({ selector, previousGroup, maxMs }: {
+  selector: string; previousGroup: number; maxMs: number;
+}) {
+  const probe = window.__kikuProbe;
+  const state = probe.getTabSelectionState(selector);
+  if (!previousGroup || state.group !== previousGroup || state.tabCount < 2 || maxMs <= 0) return state;
+  // A tab handler can move focus without cancelling the arrow's native scroll.
+  // Starting the next click mid-scroll can align the tab behind a sticky header.
+  const root = document.scrollingElement;
+  if (!root) return state;
+  const scrollable = state.key === "ArrowDown" ? root.scrollHeight > root.clientHeight : root.scrollWidth > root.clientWidth;
+  if (!scrollable) return state;
+  const tab = probe.queryComposed(selector);
+  if (!tab) return state;
+  await new Promise<void>(resolve => {
+    let rect = tab.getBoundingClientRect();
+    let stable = 0;
+    const finish = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      resolve();
+    };
+    const sample = () => {
+      if (!tab.isConnected) return finish();
+      const next = tab.getBoundingClientRect();
+      stable = rect.x === next.x && rect.y === next.y ? stable + 1 : 0;
+      if (stable >= 2) return finish();
+      rect = next;
+      frame = requestAnimationFrame(sample);
+    };
+    const timer = window.setTimeout(finish, maxMs);
+    let frame = requestAnimationFrame(sample);
+  });
+  return probe.getTabSelectionState(selector);
+}
+
 async function pressTabArrow(page: Page, selector: string, before: TabState) {
   if (before.tabCount < 2 || !before.onTrigger) return;
   // Roving focus can be handed off in a timer after the key event. Don't
@@ -2674,7 +2710,10 @@ export class KikuOracleEngine {
         // Capture pre-click tab state when widget is a tab
         const preTabState =
           w.kind === "tabs"
-            ? await page.evaluate(sel => window.__kikuProbe.getTabSelectionState(sel), w.triggerSelector)
+            ? await page.evaluate(tabBeforeClick, {
+                selector: w.triggerSelector, previousGroup: previousTabGroup,
+                maxMs: isPrimary ? Math.min(250, remaining() - inputReserveMs) : 0,
+              })
             : null;
         const checkTabArrow = isPrimary && preTabState !== null && preTabState.tabCount >= 2;
         if (!preTabState || preTabState.group !== previousTabGroup) {

@@ -41,6 +41,8 @@ The earlier seven examples used a different setup. For example, the nested menu 
 
 In manual mode, focus moves while selection stays put. In vertical lists the probe uses ArrowDown. A failed trigger click leaves the check incomplete with `trigger-click-failed`. If the arrow never reaches the tab, the target disappears or the handoff is still pending when observation ends, look for `tab-navigation-incomplete` on a first visit. Incomplete runs without confirmed errors return [exit code 3](getting-started.md#2-check-the-ui-a-browser-renders). They cannot establish a baseline. A missing action or a different key also cannot clear a previous failure.
 
+An arrow key can also scroll the page. Before clicking the next tab in the same list, kiku allows time within the existing budget for the tab to stop moving. The [sticky header regression](../tests/pilot-hardening.test.ts) checks that both panels still report horizontal clipping after the page updates its query string.
+
 ## Source index
 
 The [candidate index](../fixtures/headlessui/candidates.tsv) maps 100 distinct pull requests in the [Headless UI React changelog](https://github.com/tailwindlabs/headlessui/blob/eea57cf46fd6767ed1059012f7073b88eb159fba/packages/@headlessui-react/CHANGELOG.md) to suggested browser actions. Only the ten rows above run in the replay. Each runnable pair is checked against its indexed release. To promote another candidate, pin both packages, define an independent observation, then assert the old outcome, the repaired control and the exact delta. Keep a direct-only result if kiku cannot prove the repair.

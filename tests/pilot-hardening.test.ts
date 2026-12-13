@@ -150,10 +150,33 @@ test("pilot: a normal tabpanel can scroll vertically under a sticky header", asy
 test("pilot: query updates keep the same document and preserve horizontal tabpanel checks", async () => {
   html = tabsPage(true, "width:450px");
   const report = await verify();
-  expect(report.partial).toBe(false);
+  expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
   expect(report.partialReasons).toBeUndefined();
-  expect(report.violations.some(v => v.code === "VIEWPORT_CLIPPING" && v.target.selector === "#pa" &&
-    Number(v.measured?.overflowRightPx) > 0 && v.measured?.overflowBottomPx === 0)).toBe(true);
+  // ArrowRight also scrolls this wide document. Both panel clicks must still run
+  // under the sticky header, even after the selected tab updates the query.
+  for (const panel of ["#pa", "#pb"]) {
+    expect(report.violations.some(v => v.code === "VIEWPORT_CLIPPING" && v.target.selector === panel &&
+      v.statePath.some(step => step.startsWith("click(")) &&
+      Number(v.measured?.overflowRightPx) > 0 && v.measured?.overflowBottomPx === 0), panel).toBe(true);
+  }
+  expect(report.violations.some(v => v.code === "KEYBOARD_NAV_BROKEN")).toBe(false);
+});
+
+test("pilot: a second tab still covered after scrolling cannot count as inspected", async () => {
+  html = tabsPage(true, "width:450px") + `<script>
+    document.addEventListener("keydown", event => {
+      if (event.key !== "ArrowRight") return;
+      const cover = document.createElement("div");
+      cover.style.cssText = "position:fixed;inset:0;z-index:10;background:white";
+      document.body.append(cover);
+    });
+  </script>`;
+  const report = await verify();
+  expect(report.partialReasons).toContain("trigger-click-failed");
+  expect(report.delta).toBeUndefined();
+  const clipped = report.violations.filter(v => v.code === "VIEWPORT_CLIPPING").map(v => v.target.selector);
+  expect(clipped).toContain("#pa");
+  expect(clipped).not.toContain("#pb");
 });
 
 test("pilot: a fixed overlay still occludes a simulated modal", async () => {
