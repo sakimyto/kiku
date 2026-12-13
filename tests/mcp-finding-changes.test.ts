@@ -22,6 +22,13 @@ async function call(engine: KikuOracleEngine, args: Record<string, unknown>, nam
   return result.structuredContent;
 }
 
+// MCP records the verdict for each action without opting into CLI action details.
+function checks(scope: string, observations: [string, boolean][] = [], omitted: string[] = []) {
+  const observed = new Map(observations);
+  const failed = [...observed].filter(([, failed]) => failed).map(([key]) => key).sort();
+  return { scope, observed, failed, actions: new Map<string, never>(), omitted: new Set(omitted) };
+}
+
 function finding(id: string, pixels: number): OracleViolation {
   return { id, code: "FOCUS_NOT_RESTORED", severity: pixels < 0 ? "warn" : "error", viewport: "800x600",
     invariantId: "escape-closes-and-restores-focus", statePath: ["click(#show)", "Escape"],
@@ -97,7 +104,7 @@ test("no patch can claim an incomplete, truncated or changed-scope repair", asyn
     expect(incomplete.removed).toBeUndefined();
   }
   engine.modify = r => {
-    reportChecks.set(r, { scope: "desktop", observed: new Map(), failed: [], omitted: new Set(["0"]) });
+    reportChecks.set(r, checks("desktop", [], ["0"]));
     return r;
   };
   expect((await call(engine, { recheck })).incomplete).toContain("delta-truncated");
@@ -123,7 +130,7 @@ test("stable counts cannot hide a different keyboard observation or theme map", 
   let observed = "focus:forward:one";
   engine.modify = r => {
     const next = { ...r, delta: { fixed: [], remaining: [], newlyIntroduced: [] } };
-    reportChecks.set(next, { scope: "desktop", observed: new Map([[observed, false]]), failed: [], omitted: new Set() });
+    reportChecks.set(next, checks("desktop", [[observed, false]]));
     return next;
   };
   const args = { url, format: "compact", remember: true };
@@ -178,7 +185,7 @@ test("a mobile HTTP failure or a missing action cannot replace a complete deskto
   const engine = new Fixture();
   engine.values = [1];
   const withChecks = (r: KikuOracleReport) => {
-    reportChecks.set(r, { scope: "both", failed: ["focus:account"], observed: new Map([["focus:account", true]]), omitted: new Set() });
+    reportChecks.set(r, checks("both", [["focus:account", true]]));
     return r;
   };
   engine.modify = withChecks;
@@ -197,7 +204,7 @@ test("a mobile HTTP failure or a missing action cannot replace a complete deskto
   engine.modify = r => r;
   expect((await call(engine, { recheck })).incomplete).toEqual(["missing-evidence"]);
   engine.modify = r => {
-    reportChecks.set(r, { scope: "both", failed: [], observed: new Map(), omitted: new Set() });
+    reportChecks.set(r, checks("both"));
     return r;
   };
   expect((await call(engine, { recheck })).incomplete).toEqual(["focus-recheck-incomplete"]);
