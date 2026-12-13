@@ -9,6 +9,7 @@ import { parseContractBoundary } from "../src/contract.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { decodePngRgba } from "../src/pixel-contrast.ts";
 import { runStaticCheck } from "../src/static-check.ts";
+import type { Action, ComponentCase } from "../scripts/component-evidence.ts";
 import { expectLatestCopyResult } from "./copy-feedback-fixture.ts";
 
 const root = join(import.meta.dir, "../design-system");
@@ -20,6 +21,18 @@ let server: ReturnType<typeof Bun.serve>;
 const url = (query = "") => new URL(`/patterns.html${query}`, server.url).href;
 const specimen = (page: Page, id: string) => page.locator(`#example-${id}`);
 const focused = (locator: Locator) => locator.evaluate((node) => node === document.activeElement);
+
+const declared: ComponentCase[] = [];
+const passed: ComponentCase[] = [];
+
+function componentTest(coverage: Record<string, Action[]>, name: string, run: () => Promise<void>, timeout?: number) {
+  const cases = Object.entries(coverage).map(([id, actions]) => ({ id, actions, test: name }));
+  declared.push(...cases);
+  test(name, async () => {
+    await run();
+    passed.push(...cases);
+  }, timeout);
+}
 
 beforeAll(async () => {
   server = Bun.serve({
@@ -42,6 +55,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await engine.close();
   server?.stop(true);
+  if (process.env.KIKU_COMPONENT_REPORT === "1") console.log("KIKU_COMPONENTS=" + JSON.stringify(passed));
 });
 
 async function withPage(options: BrowserContextOptions, run: (page: Page) => Promise<void>, init?: () => void) {
@@ -61,6 +75,67 @@ async function withPage(options: BrowserContextOptions, run: (page: Page) => Pro
 }
 
 describe("Kiku Reference compiled starter", () => {
+  test("every catalog entry has one named browser case with explicit actions or a display assertion", () => {
+    expect(declared.map(c => c.id).sort()).toEqual(catalog().map(c => c.id).sort());
+    for (const { actions } of declared) {
+      expect(actions.length).toBeGreaterThan(0);
+      if (actions.includes("display")) expect(actions).toEqual(["display"]);
+    }
+  });
+
+  const links = [
+    ["nav-link", 0, "#zero-js"],
+    ["breadcrumb", 0, "#patterns"],
+    ["pricing-card", 0, "#example-fields"],
+    ["notification-item", 0, "#example-data-table"],
+    ["sidebar-nav", 1, "#example-cards"],
+    ["footer-links", 3, "#example-data-table"],
+    ["hero-banner", 0, "#zero-js"],
+    ["file-attachment", 0, "#example-code-block"],
+  ] as const;
+  componentTest({
+    ...Object.fromEntries(links.map(([id]) => [id, ["Enter"]])),
+    "search-bar": ["input", "Enter"],
+  }, "native links and search navigate by keyboard", () =>
+    withPage({ javaScriptEnabled: false }, async (page) => {
+      for (const [id, index, hash] of links) {
+        const link = specimen(page, id).getByRole("link").nth(index);
+        await link.press("Enter");
+        await page.waitForURL(url(hash));
+        expect(await page.locator(hash).isVisible()).toBe(true);
+      }
+      const search = specimen(page, "search-bar").getByRole("searchbox");
+      await search.fill("kiku");
+      await search.press("Enter");
+      await page.waitForURL(url("?q=kiku#example-search-bar"));
+    }), 15_000);
+
+  const display = [
+    ["stepper", '[aria-current="step"]', ["Review"]],
+    ["badge-tag", "span", ["Neutral", "Accent", "Info", "Success", "Warning", "Danger"]],
+    ["cards", "article h3", ["default", "sunken", "raised"]],
+    ["callouts", "aside strong", ["Info", "Success", "Warning", "Danger"]],
+    ["data-table", "caption, th[scope=col]", ["Project inventory", "Project", "Items"]],
+    ["code-block", "pre code", ["bun run design-system/build.ts"]],
+    ["avatar", '[role=img][aria-label="Aki Sato"]', ["AS"]],
+    ["avatar-group", "[role=img]", ["AS", "RM", "YI"]],
+    ["testimonial-card", "blockquote + figcaption strong", ["Mika Tanaka"]],
+    ["chat-bubble", "time", ["09:15", "09:16"]],
+    ["metric-sparkline", 'svg[role=img][aria-label*="920 to 1,420"] polyline', [""]],
+    ["feature-comparison", "th[scope=row]", ["Static CSS check", "Browser state crawl", "Shared CI baseline"]],
+    ["callout-checklist", "li span", ["Done", "Done", "Pending"]],
+    ["segmented-progress", "dd", ["45%", "21%", "12%"]],
+    ["key-value-bar", "dd", ["Operational", "v1.0.0", "Global Edge"]],
+  ] as const;
+  componentTest(Object.fromEntries(display.map(([id]) => [id, ["display"]])), "read-only samples expose visible values and roles", () =>
+    withPage({ javaScriptEnabled: false }, async (page) => {
+      for (const [id, selector, values] of display) {
+        const elements = specimen(page, id).locator(selector);
+        expect(await elements.allTextContents(), id).toEqual([...values]);
+        for (const element of await elements.all()) expect(await element.isVisible(), id).toBe(true);
+      }
+    }), 15_000);
+
   test("catalog matches the two layers of real markup and preserves token-only HTML/CSS", () => {
     expect(catalog()).toHaveLength(100);
     expect(catalog("zero-js")).toHaveLength(65);
@@ -78,10 +153,22 @@ describe("Kiku Reference compiled starter", () => {
     }
   });
 
-  test("native navigation, form controls, segmented options and radio panels do not need JavaScript", () =>
+  componentTest({
+    "buttons": ["Tab"],
+    "pagination": ["click"],
+    "fields": ["input", "Tab"],
+    "checks": ["Space", "arrows"],
+    "switch": ["Space"],
+    "segmented": ["arrows"],
+    "chips": ["click"],
+    "css-tabs": ["arrows"],
+  }, "native navigation, form controls, segmented options and radio panels do not need JavaScript", () =>
     withPage({ javaScriptEnabled: false }, async (page) => {
       await page.getByRole("navigation", { name: "Example pages" }).getByRole("link", { name: "2" }).click();
       expect(new URL(page.url()).hash).toBe("#js-extension");
+      const buttons = specimen(page, "buttons").getByRole("button");
+      await buttons.first().press("Tab");
+      expect(await focused(buttons.nth(1))).toBe(true);
       const email = page.getByRole("textbox", { name: "Email" });
       expect(await email.evaluate((node) => node.matches(":user-invalid"))).toBe(false);
       await email.fill("not-an-email");
@@ -115,7 +202,19 @@ describe("Kiku Reference compiled starter", () => {
       expect(targets).toEqual([]);
     }), 15_000);
 
-  test("native disclosure, accordion, popover, tooltip, dialogs and carousel work with scripts blocked", () =>
+  componentTest({
+    "disclosure": ["Space"],
+    "accordion": ["click", "Enter"],
+    "popover": ["click", "Escape"],
+    "tooltip": ["hover"],
+    "modal": ["Enter", "click"],
+    "alert-dialog": ["Enter", "click"],
+    "drawer": ["Enter", "click"],
+    "carousel": ["arrows"],
+    "progress": ["display"],
+    "skeleton": ["display"],
+    "responsive-card": ["display"],
+  }, "native disclosure, accordion, popover, tooltip, dialogs and carousel work with scripts blocked", () =>
     withPage({ javaScriptEnabled: false }, async (page) => {
       const summary = page.locator("details summary").first();
       await summary.press("Space");
@@ -175,7 +274,13 @@ describe("Kiku Reference compiled starter", () => {
       expect(await page.locator(".k-responsive-card").evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(" ").length)).toBe(2);
     }), 15_000);
 
-  test("ARIA tabs, action menu, listbox, combobox and command palette support keyboard workflows", () =>
+  componentTest({
+    "aria-tabs": ["arrows"],
+    "action-menu": ["arrows", "Home", "End", "Enter", "Escape", "Tab", "Shift+Tab"],
+    "combobox": ["input", "arrows", "Enter", "Escape"],
+    "custom-select": ["arrows", "Home", "End", "Enter"],
+    "command-palette": ["Enter", "input", "arrows", "Escape"],
+  }, "ARIA tabs, action menu, listbox, combobox and command palette support keyboard workflows", () =>
     withPage({}, async (page) => {
       const tab = page.locator("#specimen-tab-0");
       await tab.press("ArrowRight");
@@ -194,6 +299,17 @@ describe("Kiku Reference compiled starter", () => {
       expect(await page.locator("#draft-menu-result").textContent()).toBe("Draft duplicated");
       await actionMenu.press("ArrowUp");
       await page.keyboard.press("Escape");
+      expect(await actionMenu.getAttribute("aria-expanded")).toBe("false");
+
+      await actionMenu.press("ArrowDown");
+      expect(await actionMenu.getAttribute("aria-expanded")).toBe("true");
+      await page.keyboard.press("Tab");
+      expect(await actionMenu.getAttribute("aria-expanded")).toBe("false");
+
+      expect(await focused(page.getByRole("combobox", { name: "Find a project" }))).toBe(true);
+      await actionMenu.press("ArrowUp");
+      await page.keyboard.press("Shift+Tab");
+      expect(await focused(actionMenu)).toBe(true);
       expect(await actionMenu.getAttribute("aria-expanded")).toBe("false");
 
       const combo = page.getByRole("combobox", { name: "Find a project" });
@@ -312,7 +428,9 @@ describe("Kiku Reference compiled starter", () => {
       }, { once: true });
     }), 15_000);
 
-  test("dialog fallback, focus loop, and Escape restore focus without stealing it", () =>
+  componentTest({
+    "dialog-enhancement": ["Enter", "Tab", "Shift+Tab", "Escape"],
+  }, "dialog fallback, focus loop, and Escape restore focus without stealing it", () =>
     withPage({}, async (page) => {
       const trigger = page.getByRole("button", { name: "Try dialog" });
       await trigger.press("Enter");
@@ -343,7 +461,16 @@ describe("Kiku Reference compiled starter", () => {
       expect(await page.locator("#confirm-archive").evaluate((node: HTMLDialogElement) => node.returnValue)).toBe("confirm");
     }, () => { Reflect.deleteProperty(HTMLButtonElement.prototype, "commandForElement"); }), 15_000);
 
-  test("accordion enhancement, toast queue, sorting, real clipboard, range and legacy handlers", () =>
+  componentTest({
+    "accordion-keys": ["arrows", "Home", "End"],
+    "toasts": ["click", "Enter"],
+    "sort-table": ["click"],
+    "copy": ["click"],
+    "range": ["arrows"],
+    "document-switch": ["Space"],
+    "live-lint": ["input"],
+    "theme-toggle": ["Enter"],
+  }, "accordion enhancement, toast queue, sorting, real clipboard, range and legacy handlers", () =>
     withPage({ permissions: ["clipboard-read", "clipboard-write"] }, async (page) => {
       const accordion = page.getByRole("group", { name: "Keyboard accordion" });
       const headers = accordion.locator("summary");
@@ -413,7 +540,13 @@ describe("Kiku Reference compiled starter", () => {
     }
   });
 
-  test("native select, date and time, swatches, stars and meter work without scripts", () =>
+  componentTest({
+    "native-select": ["Space", "End", "Enter"],
+    "date-time-input": ["input"],
+    "color-swatch-picker": ["arrows", "click"],
+    "star-rating": ["Space", "arrows"],
+    "meter-gauge": ["display"],
+  }, "native select, date and time, swatches, stars and meter work without scripts", () =>
     withPage({ javaScriptEnabled: false }, async (page) => {
       const select = page.getByRole("combobox", { name: "Release channel" });
       await select.press("Space");
@@ -457,7 +590,11 @@ describe("Kiku Reference compiled starter", () => {
       expect(await gauge.isVisible()).toBe(true);
     }), 15_000);
 
-  test("split button, hover card and bottom sheet use native overlays without scripts", () =>
+  componentTest({
+    "split-button": ["Enter", "Tab", "Escape"],
+    "hover-card": ["hover", "Escape", "Enter"],
+    "bottom-sheet": ["Enter"],
+  }, "split button, hover card and bottom sheet use native overlays without scripts", () =>
     withPage({ javaScriptEnabled: false }, async (page) => {
       const split = specimen(page, "split-button");
       const dropdown = split.getByRole("button", { name: "More draft actions" });
@@ -506,7 +643,14 @@ describe("Kiku Reference compiled starter", () => {
       }
     }), 15_000);
 
-  test("tree, timeline, KPI, empty state, banner and bento render and respond without scripts", () =>
+  componentTest({
+    "tree-view": ["Enter", "Space"],
+    "timeline": ["display"],
+    "kpi-stat-card": ["display"],
+    "bento-grid": ["display"],
+    "empty-state": ["Enter"],
+    "banner-strip": ["Enter"],
+  }, "tree, timeline, KPI, empty state, banner and bento render and respond without scripts", () =>
     withPage({ javaScriptEnabled: false }, async (page) => {
       const tree = specimen(page, "tree-view");
       const leaf = tree.getByText("December notes", { exact: true });
@@ -565,7 +709,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(overlong).toEqual([]);
     }));
 
-  test("OTP accepts digits, moves focus, handles Backspace and pastes a full clipboard code", () =>
+  componentTest({
+    "otp-pin-input": ["input", "Backspace"],
+  }, "OTP accepts digits, moves focus, handles Backspace and pastes a full clipboard code", () =>
     withPage({ permissions: ["clipboard-read", "clipboard-write"] }, async (page) => {
       const slots = specimen(page, "otp-pin-input").getByRole("textbox");
       expect(await slots.count()).toBe(6);
@@ -585,7 +731,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await focused(slots.last())).toBe(true);
     }));
 
-  test("tag input adds by Enter and comma, guards duplicates and restores focus after removal", () =>
+  componentTest({
+    "tag-input": ["input", "Enter", "Backspace"],
+  }, "tag input adds by Enter and comma, guards duplicates and restores focus after removal", () =>
     withPage({}, async (page) => {
       const tags = specimen(page, "tag-input");
       const input = tags.getByRole("textbox", { name: "Add a tag" });
@@ -607,7 +755,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await focused(input)).toBe(true);
     }));
 
-  test("multi-select filters and toggles choices, synchronizing chips and the live count", () =>
+  componentTest({
+    "multi-select-chips": ["Enter", "input", "arrows", "End", "Escape", "Space"],
+  }, "multi-select filters and toggles choices, synchronizing chips and the live count", () =>
     withPage({}, async (page) => {
       const multi = specimen(page, "multi-select-chips");
       const trigger = multi.getByRole("button", { name: "Choose topics" });
@@ -638,7 +788,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await multi.getByRole("option", { selected: true }).allTextContents()).toEqual(["Documentation"]);
     }));
 
-  test("split pane applies keyboard limits and resizes both panes during a pointer drag", () =>
+  componentTest({
+    "resizable-split-pane": ["arrows", "Home", "End", "drag"],
+  }, "split pane applies keyboard limits and resizes both panes during a pointer drag", () =>
     withPage({}, async (page) => {
       const split = specimen(page, "resizable-split-pane");
       const handle = split.getByRole("separator", { name: "Source" });
@@ -670,7 +822,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await focused(handle)).toBe(true);
     }));
 
-  test("context menu supports right-click and Shift+F10, navigation, Escape and focus restoration", () =>
+  componentTest({
+    "context-menu": ["right-click", "Shift+F10", "arrows", "Home", "End", "Escape", "Enter", "Tab", "Shift+Tab"],
+  }, "context menu supports right-click and Shift+F10, navigation, Escape and focus restoration", () =>
     withPage({}, async (page) => {
       const section = specimen(page, "context-menu");
       const trigger = section.getByRole("button", { name: "Release draft actions" });
@@ -694,9 +848,19 @@ describe("Kiku Reference compiled starter", () => {
       await page.keyboard.press("Enter");
       expect(await section.getByRole("status").textContent()).toBe("Move requested");
       expect(await focused(trigger)).toBe(true);
+      for (const key of ["Tab", "Shift+Tab"]) {
+        await trigger.press("Shift+F10");
+        expect(await focused(items.first())).toBe(true);
+        await page.keyboard.press(key);
+        expect(await focused(trigger)).toBe(key === "Shift+Tab");
+        expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+        expect(await menu.isVisible()).toBe(false);
+      }
     }));
 
-  test("inline edit validates and commits on Enter and reverts on Escape", () =>
+  componentTest({
+    "inline-edit": ["click", "input", "Enter", "Escape"],
+  }, "inline edit validates and commits on Enter and reverts on Escape", () =>
     withPage({}, async (page) => {
       const edit = specimen(page, "inline-edit");
       const button = edit.getByRole("button");
@@ -717,7 +881,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await focused(button)).toBe(true);
     }));
 
-  test("file dropzone accepts files, reflects drag state and restores focus after removal", () =>
+  componentTest({
+    "file-dropzone": ["input", "drag", "Space"],
+  }, "file dropzone accepts files, reflects drag state and restores focus after removal", () =>
     withPage({}, async (page) => {
       const zone = specimen(page, "file-dropzone");
       const field = zone.getByLabel("Choose or drop attachments");
@@ -748,7 +914,9 @@ describe("Kiku Reference compiled starter", () => {
       await transfer.dispose();
     }));
 
-  test("wizard validates current fields, keeps entered values on Back and moves focus through completion", () =>
+  componentTest({
+    "stepper-wizard": ["Enter", "input", "click"],
+  }, "wizard validates current fields, keeps entered values on Back and moves focus through completion", () =>
     withPage({}, async (page) => {
       const wizard = specimen(page, "stepper-wizard");
       const next = wizard.getByRole("button", { name: "Next" });
@@ -798,7 +966,12 @@ describe("Kiku Reference compiled starter", () => {
     }
   });
 
-  test("shortcut chords, metadata, a diff and shaped statuses render without scripts", () =>
+  componentTest({
+    "kbd-shortcut": ["display"],
+    "description-list": ["display"],
+    "diff-view": ["display"],
+    "status-dot": ["display"],
+  }, "shortcut chords, metadata, a diff and shaped statuses render without scripts", () =>
     withPage({ javaScriptEnabled: false }, async (page) => {
       const shortcuts = specimen(page, "kbd-shortcut");
       expect(await shortcuts.locator("kbd > kbd:visible").allTextContents()).toEqual(["Cmd", "K", "Shift", "Tab"]);
@@ -827,7 +1000,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(new Set(shapes).size).toBe(4);
     }));
 
-  test("sticky actions stay visible inside a keyboard-scrollable form and Discard resets the field without scripts", () =>
+  componentTest({
+    "sticky-action-bar": ["scroll", "input", "Enter"],
+  }, "sticky actions stay visible inside a keyboard-scrollable form and Discard resets the field without scripts", () =>
     withPage({ javaScriptEnabled: false }, async (page) => {
       const settings = specimen(page, "sticky-action-bar").getByRole("form", { name: "Workspace settings" });
       const save = settings.getByRole("button", { name: "Save settings" });
@@ -860,7 +1035,10 @@ describe("Kiku Reference compiled starter", () => {
       ]);
     }));
 
-  test("aspect-ratio artwork and responsive masonry fit mobile and desktop without scripts", () =>
+  componentTest({
+    "aspect-media-card": ["display"],
+    "masonry-columns": ["display"],
+  }, "aspect-ratio artwork and responsive masonry fit mobile and desktop without scripts", () =>
     withPage({ javaScriptEnabled: false, viewport: { width: 375, height: 812 } }, async (page) => {
       const media = specimen(page, "aspect-media-card");
       const artwork = media.getByRole("img", { name: "Sun above hills" });
@@ -881,7 +1059,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await cards.evaluateAll((nodes) => nodes.every((card) => getComputedStyle(card).breakInside === "avoid"))).toBe(true);
     }));
 
-  test("floating label responds to focus and retains its elevated position only with a value, without scripts", () =>
+  componentTest({
+    "floating-label-input": ["click", "Tab", "input"],
+  }, "floating label responds to focus and retains its elevated position only with a value, without scripts", () =>
     withPage({ javaScriptEnabled: false }, async (page) => {
       const widget = specimen(page, "floating-label-input");
       const input = widget.getByRole("textbox", { name: "Project display name" });
@@ -900,7 +1080,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await labelOffset()).toBeCloseTo(resting, 1);
     }));
 
-  test("data table combines keyboard search with a status filter and announces the empty state", () =>
+  componentTest({
+    "data-table-filter": ["input", "Tab"],
+  }, "data table combines keyboard search with a status filter and announces the empty state", () =>
     withPage({}, async (page) => {
       const widget = specimen(page, "data-table-filter");
       const search = widget.getByRole("searchbox", { name: "Search services" });
@@ -921,7 +1103,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await widget.getByRole("rowheader").allTextContents()).toEqual(["Mint API"]);
     }));
 
-  test("destructive confirmation requires the exact phrase, resets on Escape and restores focus", () =>
+  componentTest({
+    "confirm-dialog": ["click", "Enter", "Escape", "input", "Space"],
+  }, "destructive confirmation requires the exact phrase, resets on Escape and restores focus", () =>
     withPage({}, async (page) => {
       const widget = specimen(page, "confirm-dialog");
       const trigger = widget.getByRole("button", { name: "Delete workspace" });
@@ -951,7 +1135,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await focused(trigger)).toBe(true);
     }));
 
-  test("date presets use the local calendar and manual dates constrain one another", () =>
+  componentTest({
+    "date-range-presets": ["Enter", "input"],
+  }, "date presets use the local calendar and manual dates constrain one another", () =>
     withPage({ timezoneId: "Asia/Tokyo" }, async (page) => {
       await page.clock.setFixedTime(new Date("2026-04-03T22:00:00Z"));
       const widget = specimen(page, "date-range-presets");
@@ -983,7 +1169,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await status.textContent()).toBe("Choose a start and end date.");
     }));
 
-  test("password visibility preserves the value and the toggle retains keyboard focus", () =>
+  componentTest({
+    "password-toggle": ["Tab", "Space", "click"],
+  }, "password visibility preserves the value and the toggle retains keyboard focus", () =>
     withPage({}, async (page) => {
       const widget = specimen(page, "password-toggle");
       const input = widget.getByLabel("Workspace password");
@@ -1001,7 +1189,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await toggle.getAttribute("aria-pressed")).toBe("false");
     }));
 
-  test("character counter updates politely, warns at 20 remaining and respects maxlength during typing", () =>
+  componentTest({
+    "character-counter": ["input", "End"],
+  }, "character counter updates politely, warns at 20 remaining and respects maxlength during typing", () =>
     withPage({}, async (page) => {
       const widget = specimen(page, "character-counter");
       const input = widget.getByRole("textbox", { name: "Release summary" });
@@ -1023,7 +1213,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await background()).toBe(normal);
     }));
 
-  test("question mark opens keyboard help outside editable controls and Escape restores the invoker", () =>
+  componentTest({
+    "hotkey-help-dialog": ["?", "Escape", "click"],
+  }, "question mark opens keyboard help outside editable controls and Escape restores the invoker", () =>
     withPage({}, async (page) => {
       const help = specimen(page, "hotkey-help-dialog");
       const dialog = help.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -1059,7 +1251,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await focused(trigger)).toBe(true);
     }));
 
-  test("tree uses visible items for roving focus, supports nested arrows and selects by keyboard and pointer", () =>
+  componentTest({
+    "tree-keyboard": ["arrows", "Home", "End", "Space", "Enter", "click"],
+  }, "tree uses visible items for roving focus, supports nested arrows and selects by keyboard and pointer", () =>
     withPage({}, async (page) => {
       const widget = specimen(page, "tree-keyboard");
       const tree = widget.getByRole("tree", { name: "Workspace folders" });
@@ -1099,7 +1293,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await archive.getAttribute("aria-selected")).toBe("false");
     }));
 
-  test("master-detail roves focus independently of selection and announces the active detail heading", () =>
+  componentTest({
+    "master-detail-list": ["arrows", "Home", "End", "Space", "click"],
+  }, "master-detail roves focus independently of selection and announces the active detail heading", () =>
     withPage({}, async (page) => {
       const widget = specimen(page, "master-detail-list");
       const overview = widget.getByRole("button", { name: "Overview" });
@@ -1127,7 +1323,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await widget.locator('button[tabindex="0"]').count()).toBe(1);
     }));
 
-  test("number stepper clamps bounds, updates disabled states, and announces selected count", () =>
+  componentTest({
+    "number-stepper": ["click", "input"],
+  }, "number stepper clamps bounds, updates disabled states, and announces selected count", () =>
     withPage({}, async (page) => {
       const widget = specimen(page, "number-stepper");
       const input = widget.getByRole("spinbutton", { name: "Team seats" });
@@ -1150,7 +1348,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await status.textContent()).toBe("10 seats selected");
     }));
 
-  test("collapsible sidebar toggles aria-expanded, panel visibility, and live status", () =>
+  componentTest({
+    "collapsible-sidebar": ["click"],
+  }, "collapsible sidebar toggles aria-expanded, panel visibility, and live status", () =>
     withPage({}, async (page) => {
       const widget = specimen(page, "collapsible-sidebar");
       const toggle = widget.getByRole("button", { name: "Toggle sidebar" });
@@ -1168,7 +1368,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await status.textContent()).toBe("Sidebar expanded");
     }));
 
-  test("undo toast archives safely, moves focus to Undo, and restores both item and focus", () =>
+  componentTest({
+    "undo-toast": ["click"],
+  }, "undo toast archives safely, moves focus to Undo, and restores both item and focus", () =>
     withPage({}, async (page) => {
       const widget = specimen(page, "undo-toast");
       const item = widget.locator("[data-undo-item]");
@@ -1187,7 +1389,9 @@ describe("Kiku Reference compiled starter", () => {
       expect(await focused(archive)).toBe(true);
     }));
 
-  test("reading progress synchronizes progressbar and percentage output on scroll", () =>
+  componentTest({
+    "reading-progress": ["scroll"],
+  }, "reading progress synchronizes progressbar and percentage output on scroll", () =>
     withPage({}, async (page) => {
       const widget = specimen(page, "reading-progress");
       const scroller = widget.locator("[data-reading-scroll]");
@@ -1232,7 +1436,9 @@ describe("Kiku Reference compiled starter", () => {
         .evaluate(el => getComputedStyle(el).transitionDuration)).toBe("0s");
     }));
 
-  test("copy code block copies snippet to clipboard and announces confirmation", () =>
+  componentTest({
+    "copy-code-block": ["click"],
+  }, "copy code block copies snippet to clipboard and announces confirmation", () =>
     withPage({ permissions: ["clipboard-read", "clipboard-write"] }, async (page) => {
       const widget = specimen(page, "copy-code-block");
       const btn = widget.getByRole("button", { name: "Copy snippet" });
