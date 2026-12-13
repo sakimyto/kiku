@@ -1882,6 +1882,7 @@ export class KikuOracleEngine {
       await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
 
       // Conditional DOM settled wait (0ms if already quiet, up to 600ms for active SPA loads)
+      let initialTabDeadline = 0;
       if (!options.targetSelector) {
         const settling = performance.now();
         const { pendingTabs, pendingTabTimer } = await page.evaluate(() => {
@@ -1898,13 +1899,21 @@ export class KikuOracleEngine {
           const firstWait = tabSetupWait(300 - (settling - probeStart));
           const settled = firstWait > 0 && (await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), firstWait)).settled;
           if (!settled) {
-            // The observer follows asynchronous tab setup while the active
-            // document probes ready controls. With a startup timer pending,
-            // spending another 300 ms waiting on a long-poll leaves too little
-            // time to navigate back and inspect the controls that timer adds.
             void prepareObserver(page.url()).catch(() => {});
             const left = tabSetupWait(600 - (performance.now() - settling));
-            if (!pendingTabTimer && left > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
+            if (!pendingTabTimer && left > 0) {
+              // Popup probes precede tabs and can navigate. Overlap that work
+              // with a pending GET instead of spending the return visit's budget.
+              const deadline = performance.now() + left;
+              const defer = await page.evaluate(() => {
+                const load = window.__kikuProbe.readLoadState();
+                return !load.busy && load.gets.length > 0 && !!document.querySelector(
+                  '[aria-haspopup]:not([aria-haspopup="false"]):not(:disabled):not([aria-disabled="true"])'
+                );
+              });
+              if (defer) initialTabDeadline = deadline;
+              else await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
+            }
           }
         } else {
           const wait = pendingTabs ? tabSetupWait(600) : 600;
@@ -2549,6 +2558,13 @@ export class KikuOracleEngine {
 
       type Pass = "initial" | "render" | "replay";
       const resolveWidget = async (widget: DiscoveredWidgetDto, pass: Pass) => {
+        if (!restored && initialTabDeadline && widget.kind === "tabs") {
+          // No navigation occurred. Honor the original settling deadline and
+          // resolve live controls again in case hydration replaced the tabs.
+          const left = initialTabDeadline - performance.now();
+          if (left > 0) await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), left);
+          restored = await discover(false);
+        }
         if (!restored) return { target: widget, complete: true };
         if (pass === "render") restored = await discover(true);
         while (widgetPath(restored.url) && restored.documentId === widgetDocumentId) {
