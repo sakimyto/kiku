@@ -634,6 +634,42 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings).toEqual([]);
     });
 
+    // Closing a native popover changes :popover-open without an attribute mutation.
+    // Hold the frame and deadline callbacks past the observation window.
+    function nativePopover(onEscape = "") {
+      return html(`
+        <button id="trigger" popovertarget="panel">Details</button>
+        <div id="panel" popover>Details</div>`, "", `
+        const panel = document.querySelector("#panel");
+        const timer = window.setTimeout.bind(window);
+        const raf = window.requestAnimationFrame.bind(window);
+        let slow = false;
+        window.addEventListener("keydown", event => {
+          if (event.key === "Escape" && panel.matches(":popover-open")) {
+            slow = true;
+            ${onEscape}
+          }
+        }, true);
+        window.setTimeout = (fn, ms, ...args) => timer(fn, slow && ms >= 80 && ms <= 120 ? ms + 190 : ms, ...args);
+        window.requestAnimationFrame = fn => slow ? timer(() => raf(fn), 235) : raf(fn);
+      `);
+    }
+
+    test("retains a timely native popover dismissal across delayed observation callbacks", async () => {
+      const report = await verifyFixture(nativePopover());
+      expect(report.summary.widgetsDiscovered).toBe(1);
+      expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+      expect(report.violations.map(v => v.code)).not.toContain("ESCAPE_NOT_CLOSED");
+    });
+
+    test("a late native popover close after reopening cannot reuse the first dismissal", async () => {
+      const findings = await verify(nativePopover(`
+        timer(() => panel.showPopover(), 50);
+        timer(() => panel.hidePopover(), 180);
+      `), "escape-observation-timeout");
+      expect(findings).toEqual([]);
+    });
+
     test("reports a blocked Escape observation as partial instead of passing", async () => {
       const findings = await verify(dialog(`
         const deadline = performance.now() + 200;

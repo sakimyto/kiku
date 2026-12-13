@@ -45,6 +45,17 @@ node css-focus.mjs
 
 ベータ版は `npx @sakimyto/kiku@beta --version` で確認できます。以下の検査コマンドの `@sakimyto/kiku` を `@sakimyto/kiku@beta` に置き換えると試せます。通常のインストールでは安定版を使います。
 
+### 公開デモでベータ版を試す
+
+Node.js 20 以上を使い、空のディレクトリから実行してください。1行目で Chromium を導入し、2行目で kiku の公開デモに用意したダイアログの不具合を検査します。
+
+```sh
+npx -y playwright-core@1.65.2 install chromium
+npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
+```
+
+Tab でフォーカスがダイアログの背後に移り、`FOCUS_TRAP_ESCAPE` が表示されます。エラーを検出するため終了コードは 1 です。リポジトリでは `bun run bench:upstream` で [Headless UI の実配布版7組を比較](docs/upstream-replay.md)できます。
+
 [ベータ検証に参加](https://kiku.sakimyto.com/ja/#beta) · [選択式の公開報告](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 
 AI に報告案の作成を頼めます。投稿は任意です。確認した4項目と GitHub の投稿者名が公開されます。案件を特定できる情報は含めず、名前を出せない場合は投稿しないでください。

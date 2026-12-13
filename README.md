@@ -45,6 +45,17 @@ node css-focus.mjs
 
 Check the opt-in npm beta with `npx @sakimyto/kiku@beta --version`. Use `@sakimyto/kiku@beta` in place of `@sakimyto/kiku` in the verification commands below. The default npm channel stays on the stable release.
 
+### Try the npm beta on a known failure
+
+Run these two commands in an empty directory with Node.js 20+. The first installs Chromium. The second opens the public kiku demo and checks a deliberately broken dialog.
+
+```sh
+npx -y playwright-core@1.65.2 install chromium
+npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
+```
+
+Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1. [Compare seven pairs of released Headless UI builds](docs/upstream-replay.md) with `bun run bench:upstream` from a checkout.
+
 [Join the beta](https://kiku.sakimyto.com/#beta) · [Public report form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 
 Your AI can prepare a draft. Sharing is optional. GitHub publishes your username and the four choices you approve. Leave out identifying details and skip the report if the account must stay private.

@@ -1,0 +1,19 @@
+{
+  "private": true,
+  "name": "kiku-browser-comparisons",
+  "version": "0.0.0",
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "ui161": "npm:@headlessui/react@1.6.1",
+    "ui162": "npm:@headlessui/react@1.6.2",
+    "ui166": "npm:@headlessui/react@1.6.6",
+    "ui170": "npm:@headlessui/react@1.7.0",
+    "ui177": "npm:@headlessui/react@1.7.7",
+    "ui178": "npm:@headlessui/react@1.7.8",
+    "ui222": "npm:@headlessui/react@2.2.2",
+    "ui223": "npm:@headlessui/react@2.2.3",
+    "ui228": "npm:@headlessui/react@2.2.8",
+    "ui229": "npm:@headlessui/react@2.2.9"
+  }
+}

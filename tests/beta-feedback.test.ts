@@ -88,3 +88,41 @@ test("beta onboarding uses the opt-in npm channel without changing the public re
     expect(prompt).not.toContain(command);
   }
 });
+
+test("the beta demo copies the visible, pinned Chromium commands without executing or posting them", async () => {
+  const { betaFeedback } = await import("../site/beta-feedback.ts");
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const lang of ["en", "ja"] as const) {
+      const { html, md } = betaFeedback(lang);
+      const page = await browser.newPage({ viewport: { width: 320, height: 812 } });
+      const requests: string[] = [];
+      await page.route("**/*", route => {
+        requests.push(route.request().method());
+        return route.abort();
+      });
+      await page.setContent(html);
+      const demo = page.locator("#beta-demo");
+      expect(await demo.count()).toBe(1);
+      const commands = (await demo.locator("code").allTextContents()).join("\n");
+      expect(commands).toBe("npx -y playwright-core@1.65.2 install chromium\nnpx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty");
+      expect(await demo.innerText()).toContain("FOCUS_TRAP_ESCAPE");
+      expect(md).toContain(commands);
+      expect(read(lang === "ja" ? "README.ja.md" : "README.md")).toContain(commands);
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          value: { writeText: async (text: string) => { document.documentElement.dataset.copied = text; } },
+        });
+      });
+      await page.addScriptTag({ content: read("design-system/starter/patterns.js") });
+      await demo.getByRole("button").click();
+      await demo.locator('[data-copy-state="copied"]').waitFor({ timeout: 1500 });
+      expect(await page.locator("html").getAttribute("data-copied")).toBe(commands);
+      expect(requests).toEqual([]);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+}, 15_000);

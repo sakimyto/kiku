@@ -54,6 +54,11 @@ jobs:
       - name: Run benchmarks and repair convergence checks
         run: bun run bench && bun run bench:repair && bun run bench:moat
 
+      - name: Replay published UI regressions in Chromium
+        run: |
+          npm ci --prefix fixtures/headlessui --ignore-scripts --no-audit --no-fund
+          bun run bench:upstream
+
       # deploy-site.yml verifies the site with these system fonts installed. Without them the Japanese routes
       # render with fallback glyphs and wrap differently, so a layout that breaks at deploy time passes here.
       - name: Install the fonts the deploy workflow renders with
@@ -140,9 +145,9 @@ jobs:
         run: |
           bun -e 'import { existsSync } from "node:fs"; import { webkit } from "playwright-core"; if (!existsSync(webkit.executablePath())) throw new Error("WebKit executable missing");'
           bun test tests/cross-engine.test.ts
-      - name: Verify macOS WebKit Escape frame grace and clipped exits
+      - name: Verify macOS Escape timing, native popovers and clipped exits
         if: matrix.os == 'macos-latest'
-        run: CI_ALL_ENGINES=1 bun test tests/motion-exit-oracle.test.ts --test-name-pattern 'webkit.*(stalled frame|second paint frame|timely Escape closure|blocked Escape observation|does not mask broken Escape closure with a hidden)'
+        run: CI_ALL_ENGINES=1 bun test tests/motion-exit-oracle.test.ts --test-name-pattern 'native popover|webkit.*(stalled frame|second paint frame|timely Escape closure|blocked Escape observation|does not mask broken Escape closure with a hidden)'
 
   cross-engine:
     timeout-minutes: 30
@@ -163,4 +168,5 @@ jobs:
 
       - run: bunx playwright-core install --with-deps chromium firefox webkit
       - run: bun run build
+      - run: CI_ALL_ENGINES=1 bun test tests/combobox-editing.test.ts
       - run: CI_ALL_ENGINES=1 bun test tests/cross-engine.test.ts tests/controlled-modal.test.ts tests/css-focus.test.ts tests/menu-tab.test.ts

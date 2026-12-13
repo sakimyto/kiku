@@ -73,7 +73,7 @@ for (const file of ["ci.yml", "release.yml"]) {
     const commands = parsed.jobs["cross-engine"]!.steps.map(step => step.run);
     const build = commands.indexOf("bun run build");
     expect(build).toBeGreaterThanOrEqual(0);
-    for (const suite of ["cross-engine", "controlled-modal", "css-focus", "menu-tab"]) {
+    for (const suite of ["cross-engine", "controlled-modal", "css-focus", "menu-tab", "combobox-editing"]) {
       const path = `tests/${suite}.test.ts`;
       const run = commands.findIndex(cmd => cmd?.startsWith("CI_ALL_ENGINES=1 bun test ") && cmd.split(/\s+/).includes(path));
       expect(run, path).toBeGreaterThan(build);

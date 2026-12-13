@@ -84,6 +84,7 @@
     "bench:repair": "bun run scripts/repair-benchmark.ts",
     "bench:corpus-recheck": "bun run scripts/corpus-recheck-experiment.ts",
     "bench:corpus": "bun run scripts/corpus-benchmark.ts",
+    "bench:upstream": "bun run scripts/bench-upstream.ts",
     "bench:components": "bun run scripts/component-evidence.ts",
     "bench:moat": "bun run scripts/moat-benchmark.ts",
     "site:build": "bun run site/build.ts",
