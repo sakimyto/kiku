@@ -118,6 +118,12 @@ function navigationLine(report: KikuOracleReport): string[] {
 
 export function formatOraclePretty(report: KikuOracleReport): string {
   const lines = navigationLine(report);
+  if (report.actionReview) {
+    lines.push("Keyboard checks " + report.actionReview.status);
+    for (const row of report.actionReview.checks) {
+      lines.push(`  ${row.outcome} · ${row.action} · ${row.viewport} · ${row.target ?? row.id.slice(0, 12)}`);
+    }
+  }
   for (const v of report.violations) {
     const src = v.target.sourceHint ?? v.target.selector;
     lines.push(
@@ -177,8 +183,8 @@ export function formatOracleSarif(report: KikuOracleReport, version = KIKU_VERSI
     version: "2.1.0",
     runs: [
       {
-        ...((report.partial || report.httpStatus !== undefined || report.finalUrl) && {
-          properties: { pageErrors: report.summary.pageErrors, partial: report.partial, partialReasons: report.partialReasons, httpStatus: report.httpStatus, finalUrl: report.finalUrl },
+        ...((report.actionReview || report.partial || report.httpStatus !== undefined || report.finalUrl) && {
+          properties: { actionReview: report.actionReview, pageErrors: report.summary.pageErrors, partial: report.partial, partialReasons: report.partialReasons, httpStatus: report.httpStatus, finalUrl: report.finalUrl },
         }),
         tool: {
           driver: {

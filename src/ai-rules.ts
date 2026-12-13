@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { formatCompactContract } from "./contract.ts";
 import type { CompiledContract } from "./types.ts";
@@ -26,7 +26,10 @@ export function generateAiRules(contract: CompiledContract, target: AiRulesTarge
     "4. Never add `data-kiku-ignore`, `data-allow-overflow`, or `unsafe-*` bypasses, and never delete interactive widgets to pass verification.",
     "5. Verify changes before finishing:",
     "   - Static check: `npx @sakimyto/kiku check src --format pretty`",
-    "   - Live DOM state crawl: `npx -y -p @sakimyto/kiku -p playwright-core kiku verify <url> --crawl --viewports 1280x800,375x812`",
+    "   - Live DOM state crawl: `npx -y -p @sakimyto/kiku -p playwright-core kiku verify <url> --block-mutations always --crawl --viewports 1280x800,375x812`",
+    "   - Recheck the same interaction on disposable local builds. With both running, use `npx kiku verify <current-url> --before-url <base-url> --format json` on the same route at different ports.",
+    "   - With one server, use `--save-actions <new-local-file>` before editing, then `--compare-actions <same-file>` at the exact same URL. Keep the original recording local.",
+    "   - Report the action, target and viewport from actionReview. Only claim a repair for a compared, fixed check. Treat partial, missing, first observations and skipped actions as unverified. Recheck any remaining or new failure.",
     "   - Contract changes: `npx @sakimyto/kiku diff <old> <new> --fail-on-breaking`",
     "   - MCP resources/tools: read `kiku://contract/compact`, then run `kiku_verify` (`{ url, crawl: true }` or `{ url }` with automatic session `delta`) / `kiku_probe_widget`",
     "",
@@ -67,40 +70,40 @@ export interface WriteAiRulesResult {
 export function writeAiRulesFiles(
   dir: string,
   contract: CompiledContract,
-  target: AiRulesTarget | "all",
+  target: AiRulesTarget | "all" | "default",
   options: { readonly force?: boolean } = {}
 ): WriteAiRulesResult {
   const absDir = resolve(dir);
   const createdFiles: string[] = [];
   const skippedFiles: string[] = [];
 
-  const targets: ReadonlyArray<readonly [string, AiRulesTarget]> =
-    target === "all"
-      ? [
-          ["AGENTS.md", "agents"],
-          [join(".cursor", "rules", "kiku.mdc"), "cursor"],
-        ]
-      : [
-          [
-            target === "agents"
-              ? "AGENTS.md"
-              : target === "claude"
-                ? "CLAUDE.md"
-                : target === "cursor"
-                  ? join(".cursor", "rules", "kiku.mdc")
-                  : join(".github", "copilot-instructions.md"),
-            target,
-          ],
-        ];
+  const files: Record<AiRulesTarget, string> = {
+    agents: "AGENTS.md",
+    cursor: join(".cursor", "rules", "kiku.mdc"),
+    claude: "CLAUDE.md",
+    copilot: join(".github", "copilot-instructions.md"),
+  };
+  // Preserve the original bare --ai selection. Only explicit "all" opts
+  // into creating the additional client files.
+  const targets: AiRulesTarget[] = target === "all" ? ["agents", "cursor", "claude", "copilot"]
+    : target === "default" ? ["agents", "cursor"] : [target];
 
-  for (const [relPath, kind] of targets) {
+  for (const kind of targets) {
+    const relPath = files[kind];
     const outPath = join(absDir, relPath);
-    if (existsSync(outPath) && !options.force) {
+    let linked = false;
+    for (let path = outPath; path !== absDir; path = dirname(path)) {
+      if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        linked = true;
+        break;
+      }
+    }
+    if (linked || (existsSync(outPath) && !options.force)) {
       skippedFiles.push(outPath);
       continue;
     }
     mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, generateAiRules(contract, kind));
+    writeFileSync(outPath, generateAiRules(contract, kind), { flag: options.force ? "w" : "wx" });
     createdFiles.push(outPath);
   }
 

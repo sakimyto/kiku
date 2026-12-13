@@ -406,7 +406,21 @@ export interface RootCauseGroup {
   readonly suggestedAction: string;
 }
 
+export interface ActionReview {
+  readonly status: "saved" | "compared" | "incomplete";
+  readonly reason?: string;
+  readonly checks: readonly {
+    readonly id: string;
+    readonly action: string;
+    readonly viewport: string;
+    readonly target?: string;
+    readonly outcome: "fixed" | "remaining" | "newlyIntroduced" | "passed" | "missing" | "firstFailure" | "firstPass";
+  }[];
+}
+
 export interface KikuOracleReport {
+  /** Explicit keyboard checks compared between builds or saved for a future review. */
+  readonly actionReview?: ActionReview;
   /** Main-document navigation for the first requested viewport. */
   readonly httpStatus?: number;
   readonly finalUrl?: string;

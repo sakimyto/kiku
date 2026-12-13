@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { actionSummary } from "./action-summary.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -76,6 +78,7 @@ function resolveCli(needBrowser) {
   }
 }
 
+let reviewSummary = "";
 const outputs = { passed: false, errors: 0, warnings: 0, "sarif-file": "", "report-html": "" };
 try {
   choice("MODE", "check", ["check", "verify", "audit"]);
@@ -85,6 +88,14 @@ try {
   const url = input("URL");
   if (live && !/^https?:\/\//i.test(url)) throw new Error("Live checks require an HTTP(S) url");
   const args = [mode, mode === "verify" ? url : resolve(cwd, target), "--format=sarif"];
+  const before = input("BEFORE_URL");
+  const recording = input("COMPARE_ACTIONS");
+  const viewports = input("VIEWPORTS");
+  if ((before || recording || viewports) && mode !== "verify") throw new Error("Action comparison and viewports require verify");
+  if (before && recording) throw new Error("Choose either before-url or compare-actions");
+  if (before) args.push("--before-url=" + before);
+  if (recording) args.push("--compare-actions=" + recording);
+  if (viewports) args.push("--viewports=" + viewports);
   if (mode === "audit") args.push("--url=" + url);
   if (mode === "verify" && target !== ".") args.push("--target=" + target);
   if (input("ROUTES")) {
@@ -99,6 +110,11 @@ try {
   const html = input("REPORT_HTML") && resolve(cwd, input("REPORT_HTML"));
   const sarif = resolve(cwd, input("SARIF_FILE", "kiku-results.sarif"));
   if ([html, sarif].some(path => /[\r\n]/.test(path))) throw new Error("Report paths must fit on one line");
+  if (recording) {
+    const baseline = statSync(resolve(cwd, recording));
+    const output = statSync(sarif, { throwIfNoEntry: false });
+    if (baseline.dev === output?.dev && baseline.ino === output.ino) throw new Error("Keep the recording separate from SARIF");
+  }
   if (html === sarif) throw new Error("HTML and SARIF reports need separate paths");
   if (html) args.push("--report-html=" + html);
 
@@ -118,6 +134,11 @@ try {
   }
   process.exitCode = status;
   const report = JSON.parse(output);
+  if (before || recording) {
+    const review = report.runs[0]?.properties?.actionReview;
+    reviewSummary = actionSummary(review);
+    if (review.status === "incomplete" && !status) process.exitCode = status = 3;
+  }
   for (const run of report.runs) {
     for (const result of run.results ?? []) {
       if (result.level === "error") outputs.errors++;
@@ -132,7 +153,7 @@ try {
   process.exitCode ||= 2;
 } finally {
   const summary = `### Kiku ${outputs.passed ? "passed" : "failed"}\n\n${outputs.errors} errors, ${outputs.warnings} warnings.\n`;
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + reviewSummary);
   if (process.env.GITHUB_OUTPUT) {
     for (const [key, value] of Object.entries(outputs)) appendFileSync(process.env.GITHUB_OUTPUT, key + "=" + value + "\n");
   }

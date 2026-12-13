@@ -1,11 +1,19 @@
 import type { KikuOracleReport } from "./types.ts";
 
+export interface ActionDetail {
+  readonly action: string;
+  readonly target: string;
+  readonly viewport: string;
+  readonly context?: string;
+}
+
 // The compact MCP client can revisit an older snapshot after other visits to
 // this URL. Keep the evidence on the actual report, outside its wire payload.
 export const reportChecks = new WeakMap<KikuOracleReport, {
   scope: string;
   failed: readonly string[];
   observed: ReadonlyMap<string, boolean>;
+  actions: ReadonlyMap<string, ActionDetail>;
   omitted: ReadonlySet<string>;
 }>();
 

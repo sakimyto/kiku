@@ -6,7 +6,7 @@ import type { Browser, BrowserContext, JSHandle, Page } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
-import { incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
+import { type ActionDetail, incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
 import { probeComboboxEditing } from "./combobox-editing.ts";
 import { probeMenuTab } from "./menu-tab.ts";
 import { parseViewport } from "./probe-page.ts";
@@ -281,6 +281,8 @@ export interface VerifyOptions {
   readonly targetSelector?: string;
   readonly acceptBaseline?: boolean;
   readonly timeoutBudgetMs?: number;
+  /** Track per-action evidence for an explicit review. Only complete reports can be compared. */
+  readonly trackActions?: boolean;
   readonly captureScreenshots?: boolean;
   readonly screenshotsDir?: string;
 }
@@ -1559,6 +1561,7 @@ export class KikuOracleEngine {
     const deltaScope = createHash("sha256").update(JSON.stringify([
       activeBrowser, screens, new URL(options.url).hash, mode, blockMutations,
       !!options.allowRedirects, options.storageStatePath, options.contract?.contractHash, aesthetics,
+      ...(options.trackActions ? ["action-review", browser.version()] : []),
     ])).digest("hex").slice(0, 32);
 
     // Only matching, complete evidence can require actions or establish a delta.
@@ -1595,6 +1598,7 @@ export class KikuOracleEngine {
 
     const rawViolations: OracleViolation[] = [];
     const observedChecks = new Map<string, boolean>();
+    const actions = new Map<string, ActionDetail>();
     let totalWidgets = 0;
     let totalStatesExplored = 0;
     let maxFocusReturnMs = -1;
@@ -1646,6 +1650,7 @@ export class KikuOracleEngine {
     const newSample = () => ({
       maxFocusReturnMs: -1, findings: [] as OracleViolation[], partialReasons: new Set<string>(),
       checks: new Map<string, boolean>(),
+      actions: new Map<string, ActionDetail>(),
       totalWidgets: 0, totalStatesExplored: 0, totalSuppressed: 0, totalSkippedComplexBg: 0,
       observedIgnoreCount: 0, observedAllowOverflowCount: 0,
     });
@@ -1923,6 +1928,10 @@ export class KikuOracleEngine {
     type CreatedPage = Awaited<ReturnType<typeof createPage>>;
     const inspectViewport = async (vp: Viewport, isPrimary: boolean, isDesktopPrimary: boolean, created: CreatedPage, visit: RouteVisit, sample: ReturnType<typeof newSample>, documentLoadMs: number, prepareObserver: (url: string) => Promise<Page>) => {
       const { partialReasons } = sample;
+      // Only keys that survive the probe's retry and publication rules count.
+      const describe = (key: string, action: string, target: string, context?: string) => {
+        if (options.trackActions) sample.actions.set(key, { action, target, viewport: vp.label, context });
+      };
       // A provisional tab failure can be withdrawn when hydration completes.
       // Require the key on future visits only if we actually publish the finding.
       const tabFailures = new WeakMap<RawFinding, string>();
@@ -2277,12 +2286,14 @@ export class KikuOracleEngine {
           // Keep the direction in the key: forward focus cannot attest a reverse check.
           const direction = stepLabel.startsWith("Shift") ? "backward" : "forward";
           const key = "focus:" + direction + ":" + createHash("sha256")
-            .update(JSON.stringify([vp.label, snap.selector])).digest("hex").slice(0, 32);
+            .update(JSON.stringify([vp.label, snap.selector, ...(options.trackActions ? [stepLabel, snap.meta.role] : [])]))
+            .digest("hex").slice(0, 32);
           if (!snap.obscured && !snap.exposed) return;
+          describe(key, direction === "forward" ? "Tab visibility" : "Shift+Tab visibility", snap.selector);
           if (snap.obscured && reportedObscured.has(snap.selector)) return;
-          // Allow focus-triggered paint to settle on both the original failure
-          // and its replay. Other exposed stops need no additional round trip.
-          if (!snap.obscured && !baseline?.checks.includes(key)) {
+          // A separate build or process has no in-memory baseline. Confirm
+          // both sides after paint before recording an exposed focus stop.
+          if (!snap.obscured && !options.trackActions && !baseline?.checks.includes(key)) {
             if (!sample.checks.has(key)) sample.checks.set(key, false);
             return;
           }
@@ -2375,7 +2386,7 @@ export class KikuOracleEngine {
         }
 
         // A nested scrollport can move without changing window.scrollY.
-        if ((scrolled || baseline?.checks.some(key => key.startsWith("focus:backward:"))) && checkedSelectors.size > 1) {
+        if ((scrolled || options.trackActions || baseline?.checks.some(key => key.startsWith("focus:backward:"))) && checkedSelectors.size > 1) {
           const backSteps = Math.min(checkedSelectors.size - 1, 8);
           for (let j = 0; j < backSteps; j++) {
             if (performance.now() - probeStart > budgetMs) {
@@ -2706,6 +2717,10 @@ export class KikuOracleEngine {
 
         const stepLabel = `click(${w.triggerSelector})`;
         const statePath = [...prefixPath, stepLabel];
+
+        const reviewTarget = options.trackActions && (w.kind === "combobox" || w.kind === "tabs")
+          ? await page.evaluate(sel => window.__kikuProbe.getReadableSelector(sel), w.triggerSelector)
+          : w.triggerSelector;
 
         // Capture pre-click tab state when widget is a tab
         const preTabState =
@@ -3209,6 +3224,7 @@ export class KikuOracleEngine {
             const check = "overlay:" + createHash("sha256").update(JSON.stringify([
               activeBrowser, vp.label, w.triggerSelector, "combobox-editing", key,
             ])).digest("hex").slice(0, 32);
+            describe(check, key + " caret", reviewTarget, w.controls ?? undefined);
             observation.panelChecks.set(check, blocked || observation.panelChecks.get(check) === true);
             if (!blocked) continue;
             const finding: RawFinding = {
@@ -3422,6 +3438,7 @@ export class KikuOracleEngine {
             // visit. Preserve the existing reason for a previously failed key.
             partialReasons.add(requiredChecks?.includes(action) ? "overlay-recheck-incomplete" : "tab-navigation-incomplete");
           } else {
+            describe(action, tabs.key + " tab navigation", reviewTarget);
             observation.panelChecks.set(action, false);
           }
           if (responded === false) {
@@ -3463,6 +3480,15 @@ export class KikuOracleEngine {
               ...(panelRole === "dialog" ? [] : [panelRole]),
               ...(action === "parent" ? [parentOverlay?.panelSelector] : []),
             ])).digest("hex").slice(0, 32);
+            if (options.trackActions) {
+              const labels = {
+                entry: "Enter dialog", backward: "Shift+Tab containment", forward: "Tab containment",
+                "tab-exit": "Tab exits menu", arrows: "Arrow navigation", escape: "Escape closes panel",
+                return: "Escape returns focus", parent: "Escape preserves parent",
+              };
+              describe(key, labels[action], inspection.panelTrigger ?? w.triggerSelector,
+                JSON.stringify([inspection.panelSelector, parentOverlay?.panelSelector, panelRole]));
+            }
             observation.panelChecks.set(key, failed || observation.panelChecks.get(key) === true);
           };
           // Menu / combobox ArrowDown keyboard probe
@@ -4814,7 +4840,11 @@ export class KikuOracleEngine {
         }
       } finally {
         rawViolations.push(...sample.findings);
-        for (const [key, failed] of sample.checks) observedChecks.set(key, failed);
+        for (const [key, failed] of sample.checks) {
+          observedChecks.set(key, failed);
+          const detail = sample.actions.get(key);
+          if (detail) actions.set(key, detail);
+        }
         for (const reason of sample.partialReasons) partialReasons.add(reason);
         totalStatesExplored += sample.totalStatesExplored;
         maxFocusReturnMs = Math.max(maxFocusReturnMs, sample.maxFocusReturnMs);
@@ -5178,7 +5208,7 @@ export class KikuOracleEngine {
     }
     if (!partial) {
       reportChecks.set(report, {
-        scope: deltaScope, failed: failedChecks, observed: observedChecks,
+        scope: deltaScope, failed: failedChecks, observed: observedChecks, actions,
         omitted: new Set(allDeduped.filter(v => !currentIds.includes(v.id)).map(v => v.id)),
       });
       const byScope = new Map(this.lastViolationIdsByUrl.get(deltaKey)?.byScope);

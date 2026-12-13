@@ -175,6 +175,8 @@ kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-hei
 
 ## 公式 GitHub Action
 
+**PR でキーボード操作の修正を確認する**には、このリビジョンをビルドして [修正前後の比較手順](docs/action-review.md) を使います。`verify --before-url` で 2 つのローカル環境を比較するか、修正前の操作を保存して後から再検証できます。操作対象が消えた場合は判定を保留します。以下のタグ付きの例は静的検査用です。
+
 チェックアウトの後に次のステップを追加します。結果は `kiku-results.sarif` と GitHub の Step Summary に出力されます。静的検査とブラウザ検査をまとめるには、先にアプリを起動し、`mode: audit` と `url` に起動先の URL を指定します。
 
 ```yaml
