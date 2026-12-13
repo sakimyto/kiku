@@ -105,6 +105,73 @@ for (const browser of engines) {
       await server.stop(true);
     }
   }, runsViewportsSequentially ? 60_000 : 45_000);
+
+  test.skipIf(browser !== "chromium" && process.env.CI_ALL_ENGINES !== "1" && !existsSync(playwright[browser].executablePath()))(
+    `${browser} checks arrow navigation in checkbox and radio menus`, async () => {
+      let broken = true;
+      const engine = new KikuOracleEngine({ browser });
+      const menu = (id: string, role: string, orientation = "vertical") => `
+        <button class="${id}" aria-haspopup="menu" aria-controls="${id}" aria-expanded="false">${id}</button>
+        <div id="${id}" role="menu" aria-orientation="${orientation}" hidden>
+          <button role="${role}" tabindex="-1" aria-checked="${id !== "radios"}">First</button>
+          <button role="${role}" tabindex="-1" aria-checked="${id === "radios"}" ${id === "single" ? "disabled" : ""}>Last</button>
+          ${id === "single" ? `
+            <button role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-disabled="true">Unavailable</button>
+            <div inert><button role="menuitemcheckbox" tabindex="-1" aria-checked="false">Inactive</button></div>` : ""}
+        </div>`;
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(`
+        <!doctype html><style>
+          button { min-width: 90px; min-height: 48px }
+          [aria-orientation="vertical"] button { display: block }
+        </style>
+        ${menu("checks", "menuitemcheckbox")}
+        ${menu("radios", "menuitemradio")}
+        ${menu("single", "menuitemcheckbox")}
+        ${menu("horizontal", "menuitemradio", "horizontal")}
+        <script>
+          for (const panel of document.querySelectorAll('[role="menu"]')) {
+            const trigger = panel.previousElementSibling;
+            const [first, last] = panel.children;
+            trigger.onclick = () => {
+              panel.hidden = false;
+              trigger.setAttribute('aria-expanded', 'true');
+              (panel.id === 'radios' ? last : first).focus();
+            };
+            panel.onkeydown = e => {
+              if (e.key === 'Escape') {
+                panel.hidden = true;
+                trigger.setAttribute('aria-expanded', 'false');
+                trigger.focus();
+              } else if (panel.id === 'horizontal') {
+                if (e.key === 'ArrowRight') last.focus();
+                if (e.key === 'ArrowLeft') first.focus();
+              } else if (!${broken}) {
+                if (e.key === 'ArrowDown') last.focus();
+                if (e.key === 'ArrowUp') first.focus();
+              }
+            };
+          }
+        </script>`, { headers: { "Content-Type": "text/html" } }) });
+      try {
+        const verify = () => engine.verify({ url: server.url.href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+        const before = await verify();
+        expect(before.partial).toBe(false);
+        // The initial page and each of the four independently sampled triggers.
+        expect(before.summary.statesExplored).toBe(5);
+        expect(before.violations.map(v => [v.code, v.target.selector]).sort()).toEqual([
+          ["KEYBOARD_NAV_BROKEN", "#checks"], ["KEYBOARD_NAV_BROKEN", "#radios"],
+        ]);
+        broken = false;
+        const after = await verify();
+        expect(after.partial).toBe(false);
+        expect(after.summary.statesExplored).toBe(5);
+        expect(after.violations).toEqual([]);
+        expect(after.delta?.fixed.slice().sort()).toEqual(before.violations.map(v => v.id).sort());
+      } finally {
+        await engine.close();
+        server.stop(true);
+      }
+    }, 30_000);
 }
 
 test("Escape observation waits for trusted delivery and cleanup never reopens a closed overlay", async () => {

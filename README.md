@@ -125,6 +125,8 @@ Save each new `recheck` handle. Run `bun run bench:corpus-recheck` to [replay th
 
 Replay a published React Spectrum menu change in its existing Storybook and PR documentation previews with `bun run bench:menu-previews` (network required). [Scope and results](docs/concept-and-design.md#menu-preview-experiment)
 
+In a vertical ARIA menu, `kiku verify` counts visible, enabled checkbox and radio items (`menuitemcheckbox` and `menuitemradio`) alongside ordinary menu items. With at least two choices, it tries ArrowDown and, if nothing moves, ArrowUp. [Browser tests](tests/cross-engine.test.ts) cover stuck navigation, recovery, horizontal menus and a single available choice.
+
 Use `kiku probe-menu <preview-url> --target "#show"` on a preview where checked items should survive Escape. It checks one previously unchecked item, moves with ArrowDown, dismisses and reopens the menu. A separate browser session repeats the interaction with Tab. The JSON verdict is `retained` (exit 0), `lost` with the missing item names (1), or `inconclusive` (2), for example when Tab also resets the selection. It samples the checked items at reopen and 500 ms later. The command uses Chromium and a shared 15-second observation budget (`--budget <ms>`).
 
 Use `kiku probe-size` on a preview to check a size requirement after one click. The default checks that the observed box keeps its width and height. With `--min-height`, the box can start hidden.
