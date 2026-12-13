@@ -1,6 +1,6 @@
 {
   "name": "@sakimyto/kiku",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "license": "MIT",
   "description": "Zero-test UI State Oracle — real-browser UI state verifier and design-contract checker for Tailwind CSS and AI-built interfaces.",
   "author": "sakimyto",
@@ -41,6 +41,7 @@
     "assets/kiku-mark-oribe.svg",
     "examples/css-focus.mjs",
     "docs/css-focus.md",
+    "docs/action-review.md",
     "docs/getting-started.md",
     "docs/launch-checks.md",
     "docs/npm-release.md",
