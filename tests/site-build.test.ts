@@ -329,6 +329,11 @@ describe("Kiku Reference and bilingual website", () => {
       expect(read("_headers")).toContain("X-Robots-Tag: noindex, nofollow");
       expect(read("_headers")).toContain(`/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8`);
       const redirects = read("_redirects");
+      for (const dir of [downloadDir, ...previousDownloadDirs]) {
+        for (const suffix of ["", "/"]) {
+          expect(redirects.split("\n")).toContain(`/${dir}${suffix} /${downloadDir}/patterns.html 301`);
+        }
+      }
       for (const oldDir of previousDownloadDirs) {
         expect(redirects).toContain(`/${oldDir} /${downloadDir}/patterns.html 301`);
         expect(redirects).toContain(`/${oldDir}/* /${downloadDir}/:splat 301`);
@@ -356,6 +361,19 @@ describe("Kiku Reference and bilingual website", () => {
         const variants = recipe.variants ?? {};
         for (const [axis, values] of Object.entries(variants))
           for (const value of Object.keys(values)) expect(starterCss).toContain(`.k-${name}--${axis}-${value} `);
+      }
+      const source = `${downloadDir}/patterns.html.txt`;
+      expect(read("_headers")).toContain(`/${source}\n  Content-Disposition: attachment; filename="patterns.html"\n  X-Content-Type-Options: nosniff`);
+      expect(binary(source)).toEqual(binary(`${downloadDir}/patterns.html`));
+      for (const prefix of ["", "ja/"]) {
+        const html = read(`${prefix}design-system/index.html`);
+        const md = read(`${prefix}design-system/index.md`);
+        expect(html).toContain(`href="/${downloadDir}/patterns.html"`);
+        for (const file of starterFiles) {
+          const path = file === "patterns.html" ? source : `${downloadDir}/${file}`;
+          expect(html).toContain(`href="/${path}" download="${file}"`);
+          expect(md).toContain(`[${file}](${ORIGIN}/${path})`);
+        }
       }
       const sums = read(`${downloadDir}/sha256sums.txt`);
       for (const name of starterFiles.filter((f) => f !== "sha256sums.txt"))
