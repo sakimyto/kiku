@@ -148,6 +148,13 @@ For repeated MCP checks, pass `format: "compact"` to `kiku_verify` or `kiku_prob
 
 For repeated checks in one MCP session, add `remember: true` to a compact request. Pass only `{"recheck":"<returned handle>"}` to the same tool on the next call. It reruns the saved URL, routes and options. After a change, use the handle in the new snapshot. An incomplete response leaves the previous handle usable. The server keeps the 64 most recently used handles in memory. After eviction or a server restart, send the original request again. [Six-route measurement](docs/concept-and-design.md#remembered-mcp-recheck)
 
+**Fix one page or widget in several steps.** Call `kiku_verify` with `{"url":"http://127.0.0.1:5173/cart","blockMutations":"always","format":"changes"}`. For a single trigger, call `kiku_probe_widget` with `{"url":"http://127.0.0.1:5173/cart","triggerSelector":"#account","format":"changes"}`. Save `findings` by ID and the returned `recheck`. After each edit, send only `{"recheck":"<handle>"}` to the same tool. Each call loads the page again.
+
+- Keep the saved result on `same`, including open findings. On `incomplete`, keep it and retry. A new `findings` array replaces the entire snapshot.
+- For a patch, match `base` to the saved handle. Delete IDs in `removed` and replace or add each `upsert` by ID. Save the new handle and metadata. `errors` and `warnings` count **all** remaining findings. An edit can change the failing viewport or source line without changing the ID.
+
+Run `bun run bench:finding-changes` to [replay eight fixes and compare every reconstructed result with the full report](docs/concept-and-design.md#finding-changes).
+
 For a series of fixes, call `kiku_verify` with `{"url":"http://localhost:3000","routes":["/","/settings"],"format":"changes"}`. You can also use `crawl: true`. Save the initial complete snapshot and a working copy. Send only `{"recheck":"<handle>"}` to rerun every route. Apply the reply to the copy associated with that handle.
 
 - For `same` or `incomplete`, keep the last complete snapshot and handle. Retry incomplete checks.

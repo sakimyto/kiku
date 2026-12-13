@@ -29,6 +29,7 @@ export function generateAiRules(contract: CompiledContract, target: AiRulesTarge
     "   - Live DOM state crawl: `npx -y -p @sakimyto/kiku -p playwright-core kiku verify <url> --crawl --viewports 1280x800,375x812`",
     "   - Contract changes: `npx @sakimyto/kiku diff <old> <new> --fail-on-breaking`",
     "   - MCP resources/tools: read `kiku://contract/compact`, then run `kiku_verify` (`{ url, crawl: true }` or `{ url }` with automatic session `delta`) / `kiku_probe_widget`",
+    '   - For a page or widget repair, use format "changes" and repeat with only { recheck }. Keep open findings on same. Retry incomplete runs. Apply removed and upsert only to the matching base and check both errors and warnings.',
     "",
     "## Active Contract Cheatsheet",
     "```text",

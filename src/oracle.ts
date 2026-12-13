@@ -1526,7 +1526,7 @@ export class KikuOracleEngine {
     return out;
   }
 
-  async verify(options: VerifyOptions): Promise<KikuOracleReport> {
+  async verify(options: VerifyOptions, replay?: { scope: string; ids: readonly string[]; failed: readonly string[] }): Promise<KikuOracleReport> {
     const start = performance.now();
     const budgetMs = options.timeoutBudgetMs ?? 2000;
     const mode = options.mode ?? "route";
@@ -1565,7 +1565,11 @@ export class KikuOracleEngine {
     const routeKey = canonicalRouteKey(options.url);
     const deltaKey = normalizeDeltaCacheKey(options.url, options.targetSelector);
     let baseline = this.lastViolationIdsByUrl.get(deltaKey)?.byScope.get(deltaScope);
-    if (!baseline && options.manifestPath) {
+    // A saved recheck can branch from an older visit. Only its actions require
+    // paint confirmation, even when the saved set of failed actions is empty.
+    if (replay) {
+      baseline = replay.scope === deltaScope ? { ids: replay.ids, checks: replay.failed } : undefined;
+    } else if (!baseline && options.manifestPath) {
       const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
       if (existsSync(snapPath)) {
         try {

@@ -104,6 +104,7 @@ function buildArchetypes(origin: string): ReadonlyArray<{
   readonly framework: string;
   readonly cleanHtml: string;
   readonly brokenHtml: string;
+  readonly liveRepairCss?: string;
   readonly expectedBugs: readonly ViolationCode[];
   readonly expectSourceAttribution: boolean;
 }> {
@@ -193,6 +194,13 @@ function buildArchetypes(origin: string): ReadonlyArray<{
     },
     {
       id: "nextjs-app-router-glass",
+      // Keep the same ten Tab stops for the repair experiment. The independent
+      // clean control uses two different buttons and cannot attest this repair.
+      liveRepairCss: `
+        html { scroll-padding: 88px 0 96px !important; }
+        body { padding-bottom: 120px; }
+        #faint-glass { color: #0f172a !important; }
+      `,
       framework: "Next.js App Router Sticky Header + Glassmorphism",
       expectSourceAttribution: true,
       expectedBugs: ["COMPUTED_CONTRAST_FAIL", "FOCUS_OBSCURED"],
@@ -669,7 +677,10 @@ export function serveCorpus(beforeLiveVisit?: (id: string) => Promise<void> | vo
             visits.set(entry.id, (visits.get(entry.id) ?? 0) + 1);
             await beforeLiveVisit?.(entry.id);
           }
-          const html = isBroken ? entry.brokenHtml : entry.cleanHtml;
+          const html = isBroken ? entry.brokenHtml
+            : match[2] === "live" && entry.liveRepairCss
+              ? entry.brokenHtml.replace("</style>", entry.liveRepairCss + "</style>")
+              : entry.cleanHtml;
           return new Response(html, {
             headers: { "content-type": "text/html; charset=utf-8" },
           });

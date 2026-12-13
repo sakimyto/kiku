@@ -72,7 +72,8 @@ async function run(arm: Arm) {
         assert.deepEqual(reply.routes!.filter(e => e.incomplete?.length).map(e => e.scope), [routes[0]]);
         return;
       }
-      assert(!parsed.partial && !reply.incomplete, stage);
+      assert(!parsed.partial && !reply.incomplete, JSON.stringify({ arm, stage, incomplete: reply.incomplete,
+        routes: reply.routes?.filter(r => r.incomplete?.length).map(r => [r.scope, r.incomplete]) }));
       if (arm === "changes" && (stage === "repaired" || stage.startsWith("fix "))) {
         assert(reply.restored?.length, `Missing clean restore at ${stage}`);
         assert.deepEqual(reply.restored.map(i => routes[i]), expected);

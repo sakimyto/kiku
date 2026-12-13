@@ -19,7 +19,7 @@ import { exportDtcgTokens } from "./dtcg.ts";
 import { KikuOracleEngine } from "./oracle.ts";
 import { generateAccessiblePalette, rgbaToHex } from "./palette.ts";
 import { parseSourceHint, proposeRuntimeFixFromText } from "./propose-fix.ts";
-import { compactVerification, routeChanges, type RouteBaseline } from "./compact-oracle-report.ts";
+import { compactVerification, findingChanges, routeChanges, type FindingBaseline, type RouteBaseline } from "./compact-oracle-report.ts";
 import type { CompiledContract, KikuOracleReport, MultiRouteVerifyReport } from "./types.ts";
 import { KIKU_VERSION } from "./version.ts";
 
@@ -37,10 +37,12 @@ export interface McpResponse {
   error?: { code: number; message: string };
 }
 
+const changesHelp = "Compact returns a receipt. With changes, send only recheck to rerun. Keep the last snapshot on same (including existing failures) or incomplete. For one page or widget, reset on findings. Otherwise match base to the previous handle, drop removed IDs and replace or add upsert entries by ID. Save the new recheck.";
+
 const verifyReplyFields = {
   remember: { type: "boolean", description: "With compact, remember this request in this session and return a short recheck handle." },
   recheck: { type: "string", description: "Send only the recheck handle from a remembered snapshot to run the original browser verification again." },
-  format: { type: "string", enum: ["full", "compact"], description: "Compact returns decision evidence and a receipt for a complete run." },
+  format: { type: "string", enum: ["full", "compact", "changes"], description: changesHelp },
   ifMatch: { type: "string", description: "With compact, send the receipt you last received for this request. The single word same means the fresh decision evidence matches it, including any existing failures." },
 } as const;
 
@@ -56,7 +58,7 @@ export const KIKU_MCP_TOOLS = [
         ...verifyReplyFields,
         format: {
           type: "string", enum: ["full", "compact", "changes"],
-          description: "Compact returns a receipt. For routes or crawl, changes remembers a snapshot. Send only recheck to rerun all routes. Keep the previous snapshot on same or incomplete. Otherwise reset on routes, replace changedRoutes by scope, or restore the zero-based indices in restored from the initial clean snapshot.",
+          description: changesHelp + " For routes or crawl, reset on routes, replace changedRoutes by scope, or restore zero-based indices in restored from the initial clean snapshot.",
         },
         url: { type: "string" },
         crawl: { type: "boolean" },
@@ -424,11 +426,13 @@ function toolResult(id: McpResponse["id"], value: unknown): McpResponse {
   };
 }
 
+type Baseline = RouteBaseline | FindingBaseline;
+type Prior = { handle: string; baseline: Baseline };
 type RememberedVerification = {
   tool: string;
   cwd: string;
   args: Record<string, unknown>;
-  baseline?: RouteBaseline;
+  baseline?: Baseline;
 };
 const recentVerifications = new WeakMap<KikuOracleEngine, Map<string, RememberedVerification>>();
 const maxRechecks = 64;
@@ -451,13 +455,17 @@ function sameResult(id: McpResponse["id"]): McpResponse {
 }
 
 function verificationResult(engine: KikuOracleEngine, tool: string, id: McpResponse["id"], args: Record<string, unknown>, contract: CompiledContract,
-  report: KikuOracleReport | MultiRouteVerifyReport, prior?: { handle: string; baseline: RouteBaseline }): McpResponse {
-  if (args.format === "changes" && "routes" in report) {
-    const result = routeChanges(report, contract, prior?.baseline);
+  report: KikuOracleReport | MultiRouteVerifyReport, prior?: Prior): McpResponse {
+  if (args.format === "changes") {
+    const last = prior?.baseline;
+    const result = "routes" in report
+      ? routeChanges(report, contract, last && "routes" in last ? last : undefined)
+      : findingChanges(report, contract, last && "findings" in last ? last : undefined);
     if (result === "same") return sameResult(id);
     if (!result.baseline) return toolResult(id, result.body);
     const recheck = rememberVerification(engine, { tool, cwd: process.cwd(), args, baseline: result.baseline });
-    const base = "changedRoutes" in result.body ? prior?.handle : undefined;
+    const patch = "routes" in report ? "changedRoutes" in result.body : !("findings" in result.body);
+    const base = patch ? prior?.handle : undefined;
     return toolResult(id, { ...result.body, ...(base && { base }), recheck });
   }
   if (args.format !== "compact") return toolResult(id, report);
@@ -653,7 +661,7 @@ export async function handleMcpRequest(
       let args = (raw ?? {}) as Record<string, unknown>;
       validateArgs(name, args);
       if (args.remember === true || args.format === "changes") args = structuredClone(args);
-      let prior: { handle: string; baseline: RouteBaseline } | undefined;
+      let prior: Prior | undefined;
       if (typeof args.recheck === "string") {
         const entries = recentVerifications.get(engine);
         const entry = entries?.get(args.recheck);
@@ -665,6 +673,9 @@ export async function handleMcpRequest(
         entries.set(args.recheck, entry);
         args = entry.args;
       }
+      const saved = prior?.baseline;
+      const replay = saved && "findings" in saved && saved.replay
+        ? { ...saved.replay, ids: [...saved.findings.keys()] } : undefined;
       if (args.remember === true && args.format !== "compact") throw new Error("remember requires format compact");
       if (args.ifMatch !== undefined && (args.format !== "compact" || !/^[A-Za-z0-9_-]{22}$/.test(String(args.ifMatch)))) {
         throw new Error("ifMatch requires format compact and a 22-character receipt");
@@ -678,8 +689,8 @@ export async function handleMcpRequest(
         const browser = optionalBrowser(args["browser"]);
         const allowRedirects = args["allowRedirects"] === true ? true : undefined;
         const routesArg = Array.isArray(args["routes"]) ? args["routes"].map(String) : undefined;
-        if (args.format === "changes" && args.crawl !== true && !routesArg?.length) {
-          throw new Error("format changes requires routes or crawl");
+        if (args.format === "changes" && args.crawl !== true && routesArg?.length === 0) {
+          throw new Error("format changes requires a nonempty routes list when supplied");
         }
         const commonOpts = {
           viewports: Array.isArray(args["viewports"])
@@ -702,7 +713,7 @@ export async function handleMcpRequest(
             })
           : routesArg !== undefined
             ? await engine.verifyRoutes(url, routesArg, commonOpts)
-            : await engine.verify({ url, ...commonOpts });
+            : await engine.verify({ url, ...commonOpts }, replay);
         return verificationResult(engine, name, id, args, commonOpts.contract, report, prior);
       }
 
@@ -717,8 +728,8 @@ export async function handleMcpRequest(
           timeoutBudgetMs: optionalBudgetMs(args["budgetMs"]) ?? 1000,
           browser: optionalBrowser(args["browser"]),
           allowRedirects: args["allowRedirects"] === true ? true : undefined,
-        });
-        return verificationResult(engine, name, id, args, resolved, report);
+        }, replay);
+        return verificationResult(engine, name, id, args, resolved, report, prior);
       }
 
       if (name === "kiku_check") {

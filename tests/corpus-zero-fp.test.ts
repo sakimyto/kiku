@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { runCorpusBenchmark } from "../scripts/corpus-benchmark.ts";
+import { KikuOracleEngine } from "../src/oracle.ts";
+import { corpusContract, runCorpusBenchmark, serveCorpus } from "../scripts/corpus-benchmark.ts";
 import {
   buildComplianceCsv,
   COMPLIANCE_CLAUSE_MAP,
@@ -213,3 +214,23 @@ describe("6-framework production corpus 0.0%-FP benchmark & compliance mapping",
     expect(summary.allSourceAttributed).toBe(true);
   }, 45_000);
 });
+
+test("the Next.js repair revisits the previously obscured Tab stop on both screens", async () => {
+  const id = "nextjs-app-router-glass";
+  const corpus = serveCorpus();
+  const engine = new KikuOracleEngine();
+  try {
+    const options = { url: corpus.origin + "/corpus/" + id + "/live", contract: await corpusContract(),
+      viewports: ["1280x800", "375x812"], timeoutBudgetMs: 5000 };
+    corpus.broken.add(id);
+    const before = await engine.verify(options);
+    expect(before.partial).toBe(false);
+    const obscured = before.violations.find(v => v.code === "FOCUS_OBSCURED");
+    expect(obscured?.target.selector).toBe("#nx-btn-8");
+    corpus.broken.delete(id);
+    const after = await engine.verify(options);
+    expect(after.partial).toBe(false);
+    expect(after.violations).toEqual([]);
+    expect(after.delta?.fixed).toContain(obscured!.id);
+  } finally { await engine.close(); await corpus.server.stop(true); }
+}, 30_000);

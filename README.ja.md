@@ -148,6 +148,13 @@ MCP で同じ画面を再検証するときは、`kiku_verify` または `kiku_p
 
 同じ MCP セッションで繰り返す場合は、最初の短縮リクエストに `remember: true` を付けます。次回は同じツールに `{"recheck":"返された値"}` だけを渡すと、保存した URL・ルート・条件でブラウザを再実行します。変化したら新しい結果の値を使い、未完了なら前の値で再試行できます。セッション内で直近 64 件を保持します。サーバー再起動や 64 件の枠から外れた後は元のリクエストで登録し直します。[6 画面での実測](docs/concept-and-design.md#remembered-mcp-recheck)
 
+**1 画面や 1 部品の不具合を順に直すとき**は、`kiku_verify` に `{"url":"http://127.0.0.1:5173/cart","blockMutations":"always","format":"changes"}` を渡します。特定のボタンを調べるなら、`kiku_probe_widget` に `{"url":"http://127.0.0.1:5173/cart","triggerSelector":"#account","format":"changes"}` を渡します。初回の `findings` を ID ごとに保存し、修正するたびに同じツールへ `{"recheck":"返された値"}` だけを送ります。毎回ブラウザで画面を開き直します。
+
+- `same` なら未解決の指摘も含めて前回の結果を引き継ぎます。`incomplete` なら保存内容を変えずに再試行します。`findings` が返ったら結果を丸ごと置き換えます。
+- 差分が返ったら、`base` が保存した値と一致することを確認し、`removed` の ID を削除して `upsert` を ID ごとに追加・置換します。新しい `recheck` と検査情報も保存します。`errors` と `warnings` は未解決の総数です。同じ ID でも問題が残る画面幅や発生元が変わることがあります。
+
+`bun run bench:finding-changes` で [8 件を順に直し、差分から復元した指摘を毎回通常形式と照合する実験](docs/concept-and-design.md#finding-changes)を再現できます。
+
 複数画面を順に修正するには、`kiku_verify` に `{"url":"http://localhost:3000","routes":["/","/settings"],"format":"changes"}` を渡します。`crawl: true` でも使えます。最初の完全な結果を保存し、更新用のコピーを作ります。次回は `{"recheck":"返された値"}` だけで全画面を再検査し、呼び出しに使った値に対応するコピーを更新します。
 
 - `same` と `incomplete` では前の完全な結果とハンドルを保持します。未完了なら再試行します。
