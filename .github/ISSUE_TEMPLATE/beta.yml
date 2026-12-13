@@ -29,6 +29,14 @@ body:
         - Menu / メニュー
         - Combobox / 入力候補
         - Tabs / タブ
+        - Listbox or select / リストボックス・選択欄
+        - Tooltip or popover / ツールチップ・ポップオーバー
+        - Disclosure or accordion / 開閉・アコーディオン
+        - Tree / ツリー
+        - Form field / フォーム入力欄
+        - Checkbox, radio or switch / チェックボックス・ラジオ・スイッチ
+        - Button or link / ボタン・リンク
+        - Table / テーブル
         - Other or unknown / その他・不明
     validations:
       required: true
@@ -42,6 +50,13 @@ body:
         - Shift+Tab
         - Escape
         - Arrow keys / 矢印キー
+        - Home
+        - End
+        - Enter
+        - Space
+        - Type or edit / 文字入力・編集
+        - Hover / ホバー
+        - Scroll / スクロール
         - Other or unknown / その他・不明
     validations:
       required: true

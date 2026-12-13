@@ -7,6 +7,7 @@ import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationEr
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
 import { incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
+import { probeMenuTab } from "./menu-tab.ts";
 import { parseViewport } from "./probe-page.ts";
 import {
   decodePngRgba,
@@ -623,6 +624,12 @@ function buildFixHints(
         ],
       };
     case "KEYBOARD_NAV_BROKEN":
+      if (measured?.key === "Tab") {
+        return {
+          cause,
+          suggestedActions: ["Allow Tab to close the menu and move focus to the next control"],
+        };
+      }
       if (measured?.key === "Enter/Space") {
         return {
           cause,
@@ -688,6 +695,7 @@ function aggregateMultiRouteDelta(
 }
 
 function violationSubKey(code: string, measured: Readonly<Record<string, unknown>>): string {
+  if (code === "KEYBOARD_NAV_BROKEN" && measured.key === "Tab") return code + ":Tab";
   return code === "AI_SLOP_PATTERN" && typeof measured["pattern"] === "string"
     ? `${code}:${measured["pattern"]}`
     : code;
@@ -3298,7 +3306,7 @@ export class KikuOracleEngine {
           // fallback could otherwise mistake another open dialog for this one.
           const panelRole = inspection.controlledModal ? "dialog" : w.kind;
           const notePanelCheck = (
-            action: "entry" | "backward" | "forward" | "arrows" | "escape" | "return" | "parent",
+            action: "entry" | "backward" | "forward" | "tab-exit" | "arrows" | "escape" | "return" | "parent",
             failed: boolean,
           ) => {
             // Keep the existing dialog keys compatible with saved snapshots.
@@ -3655,6 +3663,34 @@ export class KikuOracleEngine {
               else notePanelCheck("return", focus.status === "not-restored");
               if (focus.status === "restored" && (!options.targetSelector || depth === 1)) {
                 sample.maxFocusReturnMs = Math.max(sample.maxFocusReturnMs, focus.elapsedMs);
+              }
+              if (
+                isPrimary && depth === 1 && inspection.virtualMenu && inspection.panelSelector &&
+                focus.status === "restored" && remaining() > 450 && await beforeAction("cleanup")
+              ) {
+                const tab = await probeMenuTab(page, w.triggerSelector, inspection.panelSelector, tabKey);
+                if (!(await onWidgetDocument())) return;
+                if (tab) notePanelCheck("tab-exit", tab === "blocked");
+                if (tab === "blocked") {
+                  const finding: RawFinding = {
+                    code: "KEYBOARD_NAV_BROKEN",
+                    severity: "error",
+                    target: {
+                      selector: inspection.panelSelector,
+                      role: "menu",
+                      textPreview: w.textPreview,
+                      sourceHint: w.sourceHint,
+                      classes: [],
+                    },
+                    measured: { key: "Tab", defaultPrevented: 1, observationWindowMs: 200 },
+                    cause: "The open menu cancelled Tab and kept keyboard focus on the same item",
+                  };
+                  record(finding, vp.label, [...statePath, "Escape", "ArrowDown", "Tab"]);
+                  await captureEvidence(finding);
+                }
+                if (tab !== "exited" && await page.evaluate(ps => window.__kikuProbe.isFocusInside(ps), inspection.panelSelector)) {
+                  await page.keyboard.press("Escape");
+                }
               }
               if (focus.status === "not-restored") {
                 record(
@@ -5353,6 +5389,7 @@ declare global {
         skippedComplexBackgroundCount: number;
         panelSelector: string | null;
         controlledModal?: boolean;
+        virtualMenu?: boolean;
         panelTrigger?: string;
         focusInsidePanel: boolean;
         focusableCount: number;

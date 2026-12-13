@@ -9000,6 +9000,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
       panelSelector: buildSelector(panel),
       controlledModal,
+      virtualMenu: panel.matches('[role="menu"][tabindex="0"]') &&
+        trigger.matches('button[aria-haspopup="menu"], button[aria-haspopup="true"]') &&
+        trigger.getAttribute("aria-expanded") === "true" && !!panel.id &&
+        trigger.getAttribute("aria-controls") === panel.id &&
+        !!panel.querySelector('[role="menuitem"]') && document.activeElement === panel,
       panelTrigger: buildSelector(trigger),
       focusInsidePanel,
       focusableCount: visibleFocusables.length,
