@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Check Home and End on populated, closed comboboxes against a native input. Track each key independently across repairs.
+- Detect cancelled Tab in focused virtual menus and fix backward Tab in the reference menus.
+- Add a [seven-case replay](docs/upstream-replay.md) of published UI fixes, [component checks](docs/component-evidence.md) and a public beta demo.
+
 ## [0.1.9] - 2026-12-13
 
 - Add `createStaticCheckSession` for editors that keep source text in memory. Unchanged files reuse their analysis while every check rebuilds the report and verifies the saved baseline.

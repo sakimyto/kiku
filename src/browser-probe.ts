@@ -9166,10 +9166,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       let closedWithinGrace = false;
       // Mutation delivery is independent of delayed paint/deadline callbacks. Keep
       // only a timely close of these nodes, and discard it if the overlay reopens.
-      const mutations = new MutationObserver(() => {
+      const noteState = () => {
         if (isStillOpen(triggerSelector, adapter, kind)) closedWithinGrace = false;
         else if (performance.now() <= due) closedWithinGrace = true;
-      });
+      };
+      const mutations = new MutationObserver(noteState);
+      // Native popovers can close without any DOM mutation. A reopen can
+      // coalesce with another close before the queued toggle is delivered.
+      const popover = panel?.hasAttribute("popover") ? panel : null;
+      const onToggle = event => {
+        if (event.isTrusted && event.target === popover && event.newState === "closed") noteState();
+      };
+      const onReopen = event => {
+        if (event.isTrusted && event.target === popover && event.newState === "open") closedWithinGrace = false;
+      };
+      popover?.addEventListener("toggle", onToggle, true);
+      popover?.addEventListener("beforetoggle", onReopen, true);
       const parents = new Set([...nodes].map(node => node.parentNode).filter(Boolean));
       for (const node of new Set([...nodes, ...parents])) {
         mutations.observe(node, { attributes: nodes.has(node), childList: true });
@@ -9184,6 +9196,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const finish = (state) => {
         done = true;
         mutations.disconnect();
+        popover?.removeEventListener("toggle", onToggle, true);
+        popover?.removeEventListener("beforetoggle", onReopen, true);
         clearTimeout(deadline);
         clearTimeout(start);
         if (frame !== undefined) cancelAnimationFrame(frame);

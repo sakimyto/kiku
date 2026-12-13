@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { chromium, firefox, webkit, type Page } from "playwright-core";
+import { KikuOracleEngine } from "../src/oracle.ts";
+import { dependencies } from "../fixtures/headlessui/package.json";
+
+const cases = [
+  [1673, "ui166", "ui170", "Menu Tab"],
+  [2172, "ui177", "ui178", "Single-button dialog Tab"],
+  [3704, "ui222", "ui223", "SVG opener focus return"],
+  [3798, "ui228", "ui229", "Closed combobox caret"],
+  [1424, "ui161", "ui162", "Child cancels Escape"],
+  [2145, "ui177", "ui178", "Reinserted tab order"],
+  [3721, "ui222", "ui223", "Listbox reopen selection"],
+] as const;
+type Case = (typeof cases)[number][0];
+type Engine = "chromium" | "firefox" | "webkit";
+const tab = (name: Engine) => (name === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
+
+// Exercise the package independently before asking the oracle. The reference
+// observes DOM behavior directly and shares no detectors with kiku.
+async function replay(page: Page, id: Case, browser: Engine) {
+  const press = async (key: string) => {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(100);
+  };
+  const focused = () => page.evaluate(() => document.activeElement?.id);
+  const start = page.locator("#start");
+  switch (id) {
+    case 3798: {
+      await start.focus();
+      const positions: number[] = [];
+      for (const key of ["Home", "End"]) {
+        await start.evaluate((el: HTMLInputElement) => el.setSelectionRange(2, 2));
+        await press(key);
+        positions.push(await start.evaluate((el: HTMLInputElement) => el.selectionStart!));
+      }
+      return positions;
+    }
+    case 2145: {
+      await page.locator("#swap").click();
+      await page.locator("#swap").click();
+      await press(tab(browser));
+      const order = [await focused()];
+      for (let i = 0; i < 2; i++) {
+        await press("ArrowRight");
+        order.push(await focused());
+      }
+      return order;
+    }
+    case 3721: {
+      const selection = () => page.getByRole("listbox").getAttribute("aria-activedescendant");
+      await start.press("ArrowUp");
+      await page.getByRole("listbox").waitFor();
+      await page.waitForTimeout(100);
+      const first = await selection();
+      await press("Escape");
+      await press("ArrowDown");
+      return [first, await selection()];
+    }
+    case 1673: {
+      const opener = page.locator("button[aria-haspopup]");
+      await opener.focus();
+      await opener.click();
+      await page.getByRole("menu").waitFor();
+      await page.waitForTimeout(150);
+      await press(tab(browser));
+      return [await page.getByRole("menu").isVisible(), (await focused()) === "after"];
+    }
+    default: {
+      await start.focus();
+      await start.click();
+      await page.getByRole("dialog").waitFor();
+      await page.waitForTimeout(150);
+      await press(id === 2172 ? tab(browser) : "Escape");
+      if (id === 1424) return [await page.getByRole("dialog").isVisible()];
+      return [(await focused()) === (id === 2172 ? "inside" : "start")];
+    }
+  }
+}
+
+const here = join(import.meta.dir, "../fixtures/headlessui");
+const source = await Bun.file(join(here, "app.jsx")).text();
+const bundles = new Map<string, string>();
+async function bundle(pkg: keyof typeof dependencies) {
+  const cached = bundles.get(pkg);
+  if (cached) return cached;
+  const entry = join(here, "comparison.jsx");
+  const built = await Bun.build({
+    entrypoints: [entry],
+    files: { [entry]: source.replace("@headlessui/react", pkg) },
+    target: "browser",
+    minify: true,
+    define: { "process.env.NODE_ENV": '"production"' },
+  });
+  if (!built.success) throw new Error("Run npm ci --prefix fixtures/headlessui --ignore-scripts first");
+  const js = await built.outputs[0]!.text();
+  bundles.set(pkg, js);
+  return js;
+}
+
+async function compare(name: Engine) {
+  const browser = await { chromium, firefox, webkit }[name].launch({ headless: true });
+  const engine = new KikuOracleEngine({ browser: name });
+  let js = "";
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const script = new URL(req.url).pathname === "/app.js";
+      return new Response(
+        script
+          ? js
+          : `<!doctype html><html lang="en"><title>Controls</title>
+      <style>body{background:white;color:black}button,input,li{min-width:60px;min-height:48px;background:white;color:black}
+      :focus-visible{outline:3px solid navy}[role=dialog]{position:fixed;inset:100px;background:white}</style>
+      <div id="root"></div><script src="/app.js"></script></html>`,
+        {
+          headers: {
+            "Content-Type": script ? "text/javascript" : "text/html",
+            "Cache-Control": "no-store",
+            "Content-Security-Policy":
+              "default-src 'self'; style-src 'unsafe-inline'; form-action 'none'; connect-src 'none'",
+          },
+        }
+      );
+    },
+  });
+  const rows = [];
+  try {
+    for (const [id, old, next, label] of cases) {
+      const url = new URL("/" + id, server.url).href;
+      const run = async (pkg: typeof old | typeof next) => {
+        js = await bundle(pkg);
+        const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+        page.setDefaultTimeout(3500);
+        const errors: string[] = [];
+        page.on("pageerror", (e) => errors.push(e.name));
+        try {
+          await page.goto(url);
+          const behavior = await replay(page, id, name);
+          assert.deepEqual(errors, [], label);
+          const result = await engine.verify({ url, viewports: ["900x700"], timeoutBudgetMs: 6500 });
+          assert.equal(result.partial, false, label);
+          assert.equal(result.summary.pageErrors?.length ?? 0, 0, label);
+          return { behavior, result };
+        } finally {
+          await page.close();
+        }
+      };
+      const before = await run(old);
+      const after = await run(next);
+      const changed = JSON.stringify(before.behavior) !== JSON.stringify(after.behavior);
+      const failures = before.result.violations;
+      const observed = failures.map((v) => v.code + (v.measured.key ? "/" + v.measured.key : "")).sort();
+      const expected: string[] = [];
+      if (id === 1673) {
+        assert.deepEqual(before.behavior, [true, false], label);
+        assert.deepEqual(after.behavior, [false, true], label);
+        expected.push("KEYBOARD_NAV_BROKEN/Tab");
+      } else if (id === 2172 || id === 3704 || id === 1424) {
+        assert.deepEqual(before.behavior, [false], label);
+        assert.deepEqual(after.behavior, [true], label);
+        if (id === 2172) expected.push("FOCUS_TRAP_ESCAPE");
+        if (id === 3704) expected.push("FOCUS_NOT_RESTORED");
+      } else if (id === 3798) {
+        assert.deepEqual(before.behavior, [2, 2], label);
+        if (name === "chromium") assert.deepEqual(after.behavior, [0, 4], label);
+        if (after.behavior[0] === 0) expected.push("KEYBOARD_NAV_BROKEN/Home");
+        if (after.behavior[1] === 4) expected.push("KEYBOARD_NAV_BROKEN/End");
+      }
+      assert.deepEqual(observed, expected.sort(), label + " finding");
+      assert.deepEqual(after.result.violations, [], label + " repaired control");
+      assert.deepEqual(
+        after.result.delta,
+        { fixed: failures.map((v) => v.id), remaining: [], newlyIntroduced: [] },
+        label + " delta"
+      );
+      rows.push({
+        id,
+        label,
+        versions: [dependencies[old], dependencies[next]],
+        before: before.behavior,
+        after: after.behavior,
+        status: !changed ? "not-reproduced" : observed.length ? "verified-repair" : "manual-only",
+        observed,
+      });
+    }
+  } finally {
+    await engine.close();
+    await browser.close();
+    server.stop(true);
+  }
+  return {
+    browser: name,
+    verified: rows.filter((r) => r.status === "verified-repair").length,
+    total: rows.length,
+    rows,
+  };
+}
+const arg = process.argv[2] ?? "chromium";
+if (arg !== "chromium" && arg !== "firefox" && arg !== "webkit")
+  throw new Error("Expected chromium, firefox or webkit");
+console.log(JSON.stringify(await compare(arg), null, 2));

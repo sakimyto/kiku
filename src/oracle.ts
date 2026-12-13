@@ -7,6 +7,7 @@ import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationEr
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
 import { incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
+import { probeComboboxEditing } from "./combobox-editing.ts";
 import { probeMenuTab } from "./menu-tab.ts";
 import { parseViewport } from "./probe-page.ts";
 import {
@@ -624,6 +625,14 @@ function buildFixHints(
         ],
       };
     case "KEYBOARD_NAV_BROKEN":
+      if (measured?.key === "Home" || measured?.key === "End") {
+        return {
+          cause,
+          suggestedActions: [
+            `Let ${measured.key} move the caret while the combobox is closed. Handle option navigation only when its list is open.`,
+          ],
+        };
+      }
       if (measured?.key === "Tab") {
         return {
           cause,
@@ -695,7 +704,9 @@ function aggregateMultiRouteDelta(
 }
 
 function violationSubKey(code: string, measured: Readonly<Record<string, unknown>>): string {
-  if (code === "KEYBOARD_NAV_BROKEN" && measured.key === "Tab") return code + ":Tab";
+  if (code === "KEYBOARD_NAV_BROKEN" && (measured.key === "Tab" || measured.key === "Home" || measured.key === "End")) {
+    return code + ":" + measured.key;
+  }
   return code === "AI_SLOP_PATTERN" && typeof measured["pattern"] === "string"
     ? `${code}:${measured["pattern"]}`
     : code;
@@ -3092,6 +3103,32 @@ export class KikuOracleEngine {
             }
           }
           return;
+        }
+
+        if (w.kind === "combobox" && isPrimary && depth === 1 && !wasInitiallyOpen && remaining() > 400) {
+          const edits = await probeComboboxEditing(page, w.triggerSelector, w.adapter, remaining);
+          if (!(await onWidgetDocument())) return;
+          for (const { key, blocked } of edits) {
+            const check = "overlay:" + createHash("sha256").update(JSON.stringify([
+              activeBrowser, vp.label, w.triggerSelector, "combobox-editing", key,
+            ])).digest("hex").slice(0, 32);
+            observation.panelChecks.set(check, blocked || observation.panelChecks.get(check) === true);
+            if (!blocked) continue;
+            const finding: RawFinding = {
+              code: "KEYBOARD_NAV_BROKEN",
+              severity: "error",
+              target: {
+                selector: w.triggerSelector,
+                role: "combobox",
+                textPreview: null,
+                sourceHint: w.sourceHint,
+                classes: [],
+              },
+              measured: { key, role: "combobox", defaultPrevented: 1, expanded: 0 },
+              cause: `The closed combobox cancelled ${key} and left the text caret in place`,
+            };
+            record(finding, vp.label, [...statePath, key]);
+          }
         }
 
         // Inspect the clicked tab's panel before ArrowRight can select a different one.
