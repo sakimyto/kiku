@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Verify the same dialog before a change, after a cosmetic edit and after a repair with `kiku demo`.
+- Check horizontal and vertical tabs, including manual activation and delayed focus. Incomplete first observations cannot seed a baseline.
+- Extend the [upstream replay](docs/upstream-replay.md) to ten published fixes and add [Radix UI tab controls](docs/upstream-replay.md#normal-tab-controls).
+
 ## [0.1.10] - 2026-12-13
 
 - Detect focused controls hidden behind opaque toolbars that appear on Tab. Check rounded corners, clipping and transparency, and report the covered edge when measurable.

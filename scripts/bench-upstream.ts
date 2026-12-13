@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { chromium, firefox, webkit, type Page } from "playwright-core";
 import { KikuOracleEngine } from "../src/oracle.ts";
+import { candidates } from "./upstream-candidates.ts";
 import { dependencies } from "../fixtures/headlessui/package.json";
 
 const cases = [
@@ -11,9 +12,20 @@ const cases = [
   [3704, "ui222", "ui223", "SVG opener focus return"],
   [3798, "ui228", "ui229", "Closed combobox caret"],
   [1424, "ui161", "ui162", "Child cancels Escape"],
-  [2145, "ui177", "ui178", "Reinserted tab order"],
+  [2145, "ui177", "ui178", "Reversed tab order"],
   [3721, "ui222", "ui223", "Listbox reopen selection"],
+  [3389, "ui227", "ui228", "Summary receives dialog focus"],
+  [3766, "ui226", "ui227", "Single menu item activation"],
+  [3768, "ui226", "ui227", "Programmatic menu opening"],
 ] as const;
+assert.equal(new Set(cases.map(([id]) => id)).size, cases.length);
+for (const [id, old, next] of cases) {
+  const source = candidates.find(candidate => candidate.pr === id);
+  assert.ok(source, "Missing source for " + id);
+  assert.equal(dependencies[next], "npm:@headlessui/react@" + source.version);
+  assert.notEqual(dependencies[old], dependencies[next]);
+}
+
 type Case = (typeof cases)[number][0];
 type Engine = "chromium" | "firefox" | "webkit";
 const tab = (name: Engine) => (name === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
@@ -38,14 +50,29 @@ async function replay(page: Page, id: Case, browser: Engine) {
       }
       return positions;
     }
+    case 3766: {
+      await start.click();
+      await page.getByRole("menu").waitFor();
+      await page.waitForTimeout(300);
+      await page.getByRole("menuitem", { name: "A" }).click();
+      return [Number(await page.locator("#calls").textContent())];
+    }
+    case 3768: {
+      await start.evaluate((button: HTMLButtonElement) => button.click());
+      await page.waitForTimeout(150);
+      return [await page.getByRole("menu").isVisible()];
+    }
     case 2145: {
       await page.locator("#swap").click();
-      await page.locator("#swap").click();
-      await press(tab(browser));
-      const order = [await focused()];
+      await page.getByRole("tab", { name: "B" }).focus();
+      const activeTab = async () => [
+        await page.getByRole("tab", { selected: true }).textContent(),
+        Number(await page.locator("#index").textContent()),
+      ];
+      const order = [await activeTab()];
       for (let i = 0; i < 2; i++) {
         await press("ArrowRight");
-        order.push(await focused());
+        order.push(await activeTab());
       }
       return order;
     }
@@ -73,8 +100,20 @@ async function replay(page: Page, id: Case, browser: Engine) {
       await start.click();
       await page.getByRole("dialog").waitFor();
       await page.waitForTimeout(150);
+      if (id === 3389) {
+        await press("Shift+" + tab(browser));
+        return [await page.evaluate(() => document.activeElement?.tagName === "SUMMARY")];
+      }
+      if (id === 1424) {
+        await page.locator("#inside").click();
+        await page.locator("#item").waitFor();
+        assert.equal(await focused(), "item");
+      }
       await press(id === 2172 ? tab(browser) : "Escape");
-      if (id === 1424) return [await page.getByRole("dialog").isVisible()];
+      if (id === 1424) {
+        assert.equal(await page.locator("#item").isVisible(), false);
+        return [await page.getByRole("dialog").isVisible()];
+      }
       return [(await focused()) === (id === 2172 ? "inside" : "start")];
     }
   }
@@ -159,17 +198,29 @@ async function compare(name: Engine) {
         assert.deepEqual(before.behavior, [true, false], label);
         assert.deepEqual(after.behavior, [false, true], label);
         expected.push("KEYBOARD_NAV_BROKEN/Tab");
-      } else if (id === 2172 || id === 3704 || id === 1424) {
+      } else if (id === 2172 || id === 3704 || id === 1424 || id === 3389 || id === 3768) {
         assert.deepEqual(before.behavior, [false], label);
         assert.deepEqual(after.behavior, [true], label);
-        if (id === 2172) expected.push("FOCUS_TRAP_ESCAPE");
+        if (id === 2172 || id === 3389) expected.push("FOCUS_TRAP_ESCAPE");
+        if (id === 1424) expected.push("NESTED_ESCAPE_CLOSED_PARENT");
         if (id === 3704) expected.push("FOCUS_NOT_RESTORED");
+      } else if (id === 3766) {
+        // Firefox sends one click in both versions on this fixture.
+        assert.deepEqual(before.behavior, [name === "firefox" ? 1 : 2], label);
+        assert.deepEqual(after.behavior, [1], label);
+      } else if (id === 2145) {
+        assert.deepEqual(before.behavior, [["B", 1], ["A", 0], ["C", 2]], label);
+        assert.deepEqual(after.behavior, [["B", 1], ["A", 2], ["C", 0]], label);
+      } else if (id === 3721) {
+        assert.deepEqual(before.behavior, [null, null], label);
+        assert.deepEqual(after.behavior, ["C", "A"], label);
       } else if (id === 3798) {
         assert.deepEqual(before.behavior, [2, 2], label);
         if (name === "chromium") assert.deepEqual(after.behavior, [0, 4], label);
         if (after.behavior[0] === 0) expected.push("KEYBOARD_NAV_BROKEN/Home");
         if (after.behavior[1] === 4) expected.push("KEYBOARD_NAV_BROKEN/End");
       }
+      assert.ok(!expected.length || changed, label + " requires an independent behavior difference");
       assert.deepEqual(observed, expected.sort(), label + " finding");
       assert.deepEqual(after.result.violations, [], label + " repaired control");
       assert.deepEqual(
@@ -194,8 +245,10 @@ async function compare(name: Engine) {
   }
   return {
     browser: name,
+    reproduced: rows.filter((r) => r.status !== "not-reproduced").length,
     verified: rows.filter((r) => r.status === "verified-repair").length,
     total: rows.length,
+    indexed: candidates.length,
     rows,
   };
 }

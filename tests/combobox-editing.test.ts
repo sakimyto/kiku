@@ -39,6 +39,16 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         viewports: ["900x700"],
         timeoutBudgetMs: 6000,
       });
+    const checkComplete = async (step: string, path = "/") => {
+      const result = await check(path);
+      const { partialReasons, durationMs, summary } = result;
+      const diagnostics = JSON.stringify({
+        browser, step, partialReasons, durationMs, statesExplored: summary.statesExplored,
+      });
+      expect(result.partial, diagnostics).toBe(false);
+      expect(summary.statesExplored, diagnostics).toBeGreaterThan(0);
+      return result;
+    };
     try {
       // Use a separate, uninstrumented native input as the reference on this platform.
       const native = await (await engine.ensureBrowser()).newPage();
@@ -57,8 +67,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       }
       await native.close();
       if (browser === "chromium") expect(supported).toEqual(["Home", "End"]);
-      const first = await check();
-      expect(first.partial).toBe(false);
+      const first = await checkComplete("blocked keys");
       expect(first.violations.map((v) => v.measured.key).sort()).toEqual([...supported].sort());
       expect(JSON.stringify(first)).not.toContain("private-fixture");
       for (const v of first.violations) {
@@ -74,32 +83,35 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
           expect(skipped.delta).toBeUndefined();
         }
         html = fixture(stuck).replace("Search", "Updated label");
-        expect((await check()).delta?.remaining.slice().sort()).toEqual([...ids].sort());
+        expect((await checkComplete("updated label")).delta?.remaining.slice().sort()).toEqual([...ids].sort());
         html = fixture('if(e.key==="End")e.preventDefault()');
-        const half = await check();
+        const half = await checkComplete("Home repaired");
         const idFor = (key: string) => first.violations.filter((v) => v.measured.key === key).map((v) => v.id);
         expect(half.delta).toEqual({ fixed: idFor("Home"), remaining: idFor("End"), newlyIntroduced: [] });
         html = fixture("");
-        expect((await check()).delta).toEqual({ fixed: idFor("End"), remaining: [], newlyIntroduced: [] });
+        expect((await checkComplete("both repaired")).delta).toEqual({ fixed: idFor("End"), remaining: [], newlyIntroduced: [] });
       }
-      for (const [i, control] of [
-        fixture(""),
-        fixture(stuck, 'value=""'),
-        fixture(stuck, 'value="text" readonly'),
-        fixture(stuck, 'value="text" type="password"'),
-        fixture(stuck).replace('aria-autocomplete="list"', 'aria-autocomplete="inline"'),
-        fixture('e.preventDefault();input.setAttribute("aria-expanded","true")'),
-        fixture('e.preventDefault();input.value="updated"'),
-        fixture(
+      // A readonly combobox is excluded at discovery, so it cannot prove a clean interaction.
+      html = fixture(stuck, 'value="text" readonly');
+      const readonly = await check("/readonly");
+      expect(readonly.partial).toBe(true);
+      expect(readonly.partialReasons).toEqual(["widget-unavailable"]);
+      expect(readonly.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN")).toEqual([]);
+
+      for (const [name, control] of Object.entries({
+        native: fixture(""),
+        empty: fixture(stuck, 'value=""'),
+        password: fixture(stuck, 'value="text" type="password"'),
+        inline: fixture(stuck).replace('aria-autocomplete="list"', 'aria-autocomplete="inline"'),
+        expanded: fixture('e.preventDefault();input.setAttribute("aria-expanded","true")'),
+        changed: fixture('e.preventDefault();input.value="updated"'),
+        delayed: fixture(
           'e.preventDefault();setTimeout(()=>{const n=e.key==="Home"?0:input.value.length;input.setSelectionRange(n,n)},55)'
         ),
-      ].entries()) {
+      })) {
         html = control;
-        const result = await check("/control" + i);
-        expect(
-          result.violations.filter((v) => v.code === "KEYBOARD_NAV_BROKEN"),
-          "control " + i
-        ).toEqual([]);
+        const result = await checkComplete(name, "/" + name);
+        expect(result.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN"), name).toEqual([]);
       }
     } finally {
       await engine.close();

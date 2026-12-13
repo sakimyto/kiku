@@ -1,0 +1,101 @@
+pr	version	control	action	probe
+3795	2.2.9	Combobox	click	Touch the trigger beside the input
+3796	2.2.9	Modal or drawer	scroll	Scroll one of two sibling dialogs on mobile
+3798	2.2.9	Combobox	Home,End	Move the caret with Home or End after closing suggestions
+3801	2.2.9	Modal or drawer	click	Use an iOS dialog after interacting with another overlay
+3802	2.2.9	Listbox or select	click	Watch the displayed value during dismissal
+3389	2.2.8	Modal or drawer	Shift+Tab	Wrap focus to a summary inside a dialog
+3785	2.2.8	Combobox	Tab	Leave after typing and compare the displayed value
+3791	2.2.8	Combobox	arrows	Compare open state with popup visibility
+3792	2.2.8	Combobox	click	Change immediate mode before refocusing
+3766	2.2.7	Menu	click	Count callbacks on one persistent menu item
+3768	2.2.7	Menu	click	Open a menu via its button reference
+3769	2.2.7	Menu	arrows	Move the keyboard highlight with a stationary pointer
+3762	2.2.6	Listbox or select	click	Open without moving the pointer
+3755	2.2.5	Listbox or select	click	Tap the trigger and check the popup stays visible
+3734	2.2.4	Combobox	scroll	Reach the last virtual option
+3709	2.2.3	Form field	click	Click a control nested in a label
+3704	2.2.3	Modal or drawer	Escape	Return focus to an SVG trigger
+3721	2.2.3	Listbox or select	arrows	Open before options register and check both edges
+3726	2.2.3	Menu	click	Open a second menu while the first is visible
+3466	2.1.6	Listbox or select	Tab	Reach options outside the trigger subtree
+3465	2.1.6	Disclosure or accordion	click	Dismiss from a button inside the expanded panel
+3452	2.1.5	Tooltip or popover	click	Toggle a transitioning panel in Firefox
+3407	2.1.3	Tooltip or popover	scroll	Dismiss a transitioning overlay after scrolling
+3352	2.1.2	Modal or drawer	Escape	Wait for the dialog exit to finish
+3356	2.1.2	Combobox	input	Empty the virtual option list
+3361	2.1.2	Tooltip or popover	Tab	Enter a transitioning panel that takes focus
+3362	2.1.2	Tooltip or popover	click	Click outside nested portal content
+3365	2.1.2	Modal or drawer	Escape	Restore focus after the dialog closes
+3249	2.1.0	Combobox	scroll	Drag the suggestions scrollbar
+3259	2.1.0	Combobox	input	Change the text while the selected value updates
+3190	2.1.0	Combobox	scroll	Watch the input as the options scrollbar appears
+3304	2.1.0	Combobox	Escape	Observe the options throughout the exit transition
+3251	2.1.0	Checkbox, radio or switch	click	Try to focus a disabled checkbox
+3266	2.1.0	Tooltip or popover	scroll	Start a touch scroll outside the open panel
+3218	2.0.4	Modal or drawer	Escape	Check the document scroll position on dismissal
+3236	2.0.4	Combobox	input	Toggle virtualization on a filtered list
+3239	2.0.4	Tooltip or popover	Tab	Move from a trigger to its portalled content
+2891	2.0.0	Modal or drawer	scroll	Try scrolling behind an iOS modal
+2890	2.0.0	Checkbox, radio or switch	click	Activate a control marked aria-disabled
+3065	2.0.0	Combobox	Tab	Track the caret on input focus
+3112	2.0.0	Listbox or select	arrows	Follow focus while moving between options
+2889	2.0.0	Modal or drawer	scroll	Pan horizontally inside a modal
+3166	2.0.0	Modal or drawer	scroll	Drag over an input in a touch dialog
+2919	1.7.19	Modal or drawer	click	Click beyond the visible dialog surface
+3037	1.7.19	Tabs	click	Change the controlled selection from outside the list
+2690	1.7.18	Modal or drawer	click	Count dismissals on a single mobile tap
+2708	1.7.18	Tabs	arrows	Inspect hidden panels after changing selection
+2712	1.7.18	Combobox	Tab	Blur a field while suggestions are visible
+2824	1.7.18	Listbox or select	arrows	Check option announcements with a screen reader
+2866	1.7.18	Tooltip or popover	click	Press beyond a shadow root containing an overlay
+2626	1.7.17	Listbox or select	click	Reset a multiple selection via its form
+2635	1.7.17	Modal or drawer	scroll	Open a modal on a smooth-scrolling mobile page
+2642	1.7.17	Tabs	arrows	Remove all tabs during a selection change
+2654	1.7.17	Combobox	Tab	Check initial focus before entering a field
+2660	1.7.17	Combobox	input	Clear a nullable selection and reset the field
+2674	1.7.17	Tabs	arrows	Move the active tab without shifting the document
+2568	1.7.16	Combobox	input	Observe the caret after a display value update
+2572	1.7.16	Tooltip or popover	click	Dismiss beside a third-party popup
+2610	1.7.16	Combobox	click	Compare expanded state with a retained list
+2613	1.7.16	Form field	Enter	Submit a form without a submit button
+2456	1.7.15	Modal or drawer	Tab	Disable a focus trap before tabbing outside
+2471	1.7.15	Menu	input	Search for items by typing a prefix
+2485	1.7.15	Tooltip or popover	click	Switch focus to a sibling iframe
+2492	1.7.15	Tooltip or popover	Tab	Move focus within portalled content
+2347	1.7.14	Button or link	click	Check the focus ring after a pointer press
+2426	1.7.14	Combobox	Enter	Confirm text during IME composition
+2265	1.7.13	Checkbox, radio or switch	click	Toggle a switch using its label
+2322	1.7.13	Modal or drawer	Tab	Reach an allowed root inside a trap
+2326	1.7.13	Modal or drawer	Escape	Dismiss to the opening button in Safari
+2290	1.7.12	Modal or drawer	Tab	Check inertness of background and parent dialog
+2293	1.7.12	Tooltip or popover	click	Open a nested panel from its parent
+2303	1.7.12	Modal or drawer	click	Hide the dialog externally and check cleanup
+2272	1.7.11	Combobox	click	Check input focus after option selection
+2274	1.7.11	Combobox	arrows	Remove the active suggestion during navigation
+2215	1.7.9	Modal or drawer	scroll	Close one modal while another remains visible
+2145	1.7.8	Tabs	arrows	Compare active index and label after reversing tab order
+2147	1.7.8	Tooltip or popover	Tab	Traverse a panel with noninteractive children
+2172	1.7.8	Modal or drawer	Tab	Cycle through a dialog with one button
+2213	1.7.8	Tabs	arrows	Wrap past the last controlled tab
+2217	1.7.8	Modal or drawer	Escape	Close a dialog inside a shadow root
+2090	1.7.6	Combobox	input	Remount the input after editing
+2093	1.7.6	Modal or drawer	Shift+Tab	Wrap across controls with unusual tabindex values
+2100	1.7.6	Modal or drawer	scroll	Check page locking on a mobile viewport
+2019	1.7.5	Tooltip or popover	Tab	Move focus from an open panel to the window
+2024	1.7.5	Combobox	Home	Extend a selection with Shift and Home
+2042	1.7.5	Combobox	input	Update the displayed text after selecting
+2071	1.7.5	Modal or drawer	Escape	Cancel the exit transition during unmount
+2069	1.7.5	Menu	hover	Hold a stationary cursor above a moving item
+2079	1.7.5	Modal or drawer	click	Press a descendant of a dialog panel
+1916	1.7.4	Combobox	input	Count change notifications while typing
+1876	1.7.3	Tooltip or popover	click	Click within shadow contents then outside
+1887	1.7.3	Tabs	Tab	Focus a tab without activating it
+1835	1.7.1	Checkbox, radio or switch	Space	Toggle a radio in a disabled fieldset
+1837	1.7.1	Tabs	arrows	Reorder tabs while preserving selection
+1667	1.7.0	Modal or drawer	click	Release the mouse on a newly opened dialog
+1673	1.7.0	Menu	Tab	Leave a menu and reach the following control
+1680	1.7.0	Tabs	arrows	Keep a controlled selection stable across rerenders
+1789	1.7.0	Modal or drawer	Shift+Tab	Observe scroll offset at the focus boundary
+1511	1.6.4	Combobox	Escape	Dismiss suggestions inside another overlay
+1424	1.6.2	Modal or drawer	Escape	Dismiss a nested menu that consumes Escape

@@ -3,6 +3,7 @@
   "name": "kiku-browser-comparisons",
   "version": "0.0.0",
   "dependencies": {
+    "@radix-ui/react-tabs": "1.2.4",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "ui161": "npm:@headlessui/react@1.6.1",
@@ -13,6 +14,8 @@
     "ui178": "npm:@headlessui/react@1.7.8",
     "ui222": "npm:@headlessui/react@2.2.2",
     "ui223": "npm:@headlessui/react@2.2.3",
+    "ui226": "npm:@headlessui/react@2.2.6",
+    "ui227": "npm:@headlessui/react@2.2.7",
     "ui228": "npm:@headlessui/react@2.2.8",
     "ui229": "npm:@headlessui/react@2.2.9"
   }

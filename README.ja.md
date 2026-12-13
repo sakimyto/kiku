@@ -54,7 +54,13 @@ npx -y playwright-core@1.65.2 install chromium
 npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
 ```
 
-Tab でフォーカスがダイアログの背後に移り、`FOCUS_TRAP_ESCAPE` が表示されます。エラーを検出するため終了コードは 1 です。リポジトリでは `bun run bench:upstream` で [Headless UI の実配布版7組を比較](docs/upstream-replay.md)できます。
+Tab でフォーカスがダイアログの背後に移り、`FOCUS_TRAP_ESCAPE` が表示されます。エラーを検出するため終了コードは 1 です。リポジトリでは `bun run bench:upstream` で [Headless UI の実配布版10組を比較](docs/upstream-replay.md)できます。
+
+kiku 0.1.11-beta.0 以降で、修正前後を手元で検査できます。未導入の場合は Chromium をインストールします。ダイアログのボタン名を変えた段階では問題が残り、Tab と Shift+Tab の移動を直すと解消します。指摘は `1 → 1 → 0`、成功時の終了コードは 0 です。
+
+```sh
+npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
+```
 
 [ベータ検証に参加](https://kiku.sakimyto.com/ja/#beta) · [選択式の公開報告](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 
