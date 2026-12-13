@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.1.11] - 2026-12-14
+
+- Compare keyboard actions across two local builds with `verify --before-url`, or save and replay them across edits with `--save-actions` and `--compare-actions`. [Review the evidence](docs/action-review.md) for each check in the CLI or a GitHub Actions summary.
+- Use `format: "changes"` for a single page or widget in MCP. Each recheck runs the browser again and reports added, updated and removed findings against the selected snapshot.
+- Preserve the last complete snapshot on missing actions, HTTP errors, truncated results or reduced coverage. A `same` reply preserves open findings.
 - Verify the same dialog before a change, after a cosmetic edit and after a repair with `kiku demo`.
 - Check horizontal and vertical tabs, including manual activation and delayed focus. Incomplete first observations cannot seed a baseline.
 - Extend the [upstream replay](docs/upstream-replay.md) to ten published fixes and add [Radix UI tab controls](docs/upstream-replay.md#normal-tab-controls).

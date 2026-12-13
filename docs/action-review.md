@@ -1,19 +1,18 @@
 # Did the keyboard interaction get fixed?
 
-This feature is available from a built checkout of this revision. Use a disposable local app without real accounts or sensitive data. Start with a route where you can confirm the failure yourself.
+Run kiku 0.1.11 or later against a disposable local app without real accounts or sensitive data. Start with a route where you can confirm the failure yourself.
 
 ```sh
-bun install --frozen-lockfile
-bun run build
-bunx playwright-core install chromium
+npm install --ignore-scripts @sakimyto/kiku@0.1.11 playwright-core@1.65.2
+npx playwright-core install chromium
 ```
 
 ## Compare two builds
 
-Serve the base build on port 4100 and your change on port 4200. Use the same scheme, loopback host, path, query and fragment. Run this from the kiku checkout.
+Serve the base build on port 4100 and your change on port 4200. Use the same scheme, loopback host, path, query and fragment. Run this from the directory where you installed kiku.
 
 ```sh
-node dist/cli.js verify http://127.0.0.1:4200/cart \
+npx kiku verify http://127.0.0.1:4200/cart \
   --before-url http://127.0.0.1:4100/cart \
   --viewports 800x600 --budget 6000 --format pretty
 ```
@@ -25,13 +24,13 @@ If a toolbar covered the focused purchase button and the new layout reserves eno
 For one running server, record the original build before editing. Keep the file outside the served directory. Pick a fresh filename each time. Kiku will never replace it. A failing initial check exits 1 and can still save evidence. Check that `actionReview.status` is `saved` before proceeding.
 
 ```sh
-node dist/cli.js verify http://127.0.0.1:4200/cart --budget 6000 --save-actions cart.json
+npx kiku verify http://127.0.0.1:4200/cart --budget 6000 --save-actions cart.json
 ```
 
 After the edit, run the following command at the exact same URL, including the port. Use the same kiku and browser versions, browser engine, target, viewport list and order. Repeat this step on later changes. To monitor a repaired state for regressions, save a fresh recording after confirming the repair.
 
 ```sh
-node dist/cli.js verify http://127.0.0.1:4200/cart --budget 6000 --compare-actions cart.json
+npx kiku verify http://127.0.0.1:4200/cart --budget 6000 --compare-actions cart.json
 ```
 
 The file contains hashed identifiers and scope, action names, viewport sizes, outcomes and a checksum. Anyone with write access can recompute the checksum. Keep the original under your control and never trust a recording supplied by the change under review. The verifier discovers controls afresh. It runs no code from a recording. JSON and SARIF reports may contain route URLs, selectors and source hints. Review them before sharing.
@@ -53,7 +52,7 @@ With both builds running, this step uses the built kiku checkout at `./tools/kik
 
 For a trusted recording on the runner, replace `before-url` with `compare-actions` and its path relative to the working directory. The step summary lists up to 20 checks, with missing actions and failures first. Simple element IDs are visible. Complex selectors are represented by short identifiers. See `runs[0].properties.actionReview` in the SARIF file for the full comparison. An older CLI without comparison support fails the step.
 
-For assistants, run `kiku init --ai all` in a project with this build installed to generate rules for AGENTS.md, Claude, Cursor and Copilot. Existing files are skipped by default. Bare `--ai` still selects AGENTS.md and Cursor. Ask the assistant to report the target, viewport, action and outcome. The JSON field is `actionReview`.
+For assistants, run `npx kiku init --ai all` in a project with kiku installed to generate rules for AGENTS.md, Claude, Cursor and Copilot. Existing files are skipped by default. Bare `--ai` still selects AGENTS.md and Cursor. Ask the assistant to report the target, viewport, action and outcome. The JSON field is `actionReview`.
 
 | Outcome | Meaning |
 | --- | --- |

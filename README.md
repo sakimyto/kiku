@@ -25,12 +25,14 @@ npx kiku verify http://localhost:3000 --format pretty --block-mutations always
 
 `verify` clicks controls and exercises forms. Even with mutation blocking, a GET can change data. Use a [test account and disposable data](SECURITY.md). Exit 1 means findings or a failed route, 2 a command error and 3 incomplete coverage without a confirmed error.
 
+After installing kiku and Chromium, run `npx kiku demo` to try a local dialog with no app setup. Tab escapes the dialog, still escapes after a label change, then stays inside after a keyboard repair. Expect 1 → 1 → 0 findings.
+
 ## Try the CSS example without an app
 
 Save [css-focus.mjs](examples/css-focus.mjs) in an empty directory and run the following commands there. The example starts a temporary loopback server and visits the same page three times.
 
 ```sh
-npm install --ignore-scripts @sakimyto/kiku@0.1.10 playwright-core@1.65.2
+npm install --ignore-scripts @sakimyto/kiku@0.1.11 playwright-core@1.65.2
 npx playwright-core install chromium
 node css-focus.mjs
 ```
@@ -182,12 +184,12 @@ A widget probe selects the requested trigger before page-wide sampling. After an
 
 ## Official GitHub Action
 
-**Review two local builds from this checkout.** [Compare keyboard checks on a PR](docs/action-review.md) with `verify --before-url`, or save checks before editing and replay them later. The report distinguishes repairs, persistent failures, new failures and missing controls. Build this revision first. The tagged example below runs a static check.
+**Review two local builds.** [Compare keyboard checks on a PR](docs/action-review.md) with `verify --before-url`, or save checks before editing and replay them later. The report distinguishes repairs, persistent failures, new failures and missing controls. The tagged example below runs a static check.
 
 Add this step after checkout. It writes `kiku-results.sarif` and a GitHub Step Summary. For a combined static and live check, start the app first and set `mode: audit` and `url` to its running address.
 
 ```yaml
-- uses: sakimyto/kiku@v0.1.10
+- uses: sakimyto/kiku@v0.1.11
   with:
     mode: check
 ```
