@@ -176,6 +176,7 @@ const commands: Readonly<Record<string, CommandFlags>> = {
   fmt: { check: bool, write: bool },
   import: { from: ["auto", "figma-variables", "dtcg", "css-vars", "tailwind-v4", "tailwind-config"], "out-dir": value, write: bool },
   bundle: { ...contractFlags, ...cssFlags, "out-dir": value },
+  demo: { format: ["pretty", "json"] },
   doctor: { design: value, theme: value, contract: value, strict: bool, target: value },
   context: { ...contractFlags, format: ["compact", ...aiTargets] },
   diff: { format: ["json", "pretty"], "fail-on-breaking": bool },
@@ -241,7 +242,7 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
     }
   }
   const maxArgs = cmd === "add" ? Infinity
-    : ["version", "-v", "--version", "mcp", "lsp", "schema", "export", "playground"].includes(cmd)
+    : ["version", "-v", "--version", "mcp", "lsp", "demo", "schema", "export", "playground"].includes(cmd)
       ? 0 : cmd === "diff" ? 2 : 1;
   if (positionals.length > maxArgs) throw new Error(`Unexpected argument for ${cmd}: ${positionals[maxArgs]}`);
   if (seen.has("--budget") && seen.has("--timeout-budget-ms")) {
@@ -323,6 +324,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku init [dir] [--preset minimal|editorial|industrial]  Scaffold a project contract",
         "  kiku add <id...> [--format html|react|vue (default: detected from package.json)] [--out dir] [--no-assets] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif]  Check source",
+        "  kiku demo [--format pretty|json]  Verify a local dialog before and after a repair in Chromium",
         "  kiku verify <url> [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path]  Probe live UI states",
         "  kiku probe-size <url> --target <selector> --observe <selector> [--min-height <px>] [--viewport WxH] [--budget <ms>]  Check size stability or minimum height after a click",
         "  kiku probe-menu <url> --target <selector> [--budget <ms>]  Compare checked menu items on reopen after Escape and Tab",
@@ -354,6 +356,19 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
   try {
     const cwd = process.cwd();
+
+    if (cmd === "demo") {
+      const { runRepairDemo } = await import("./repair-demo.ts");
+      const result = await runRepairDemo();
+      console.log(getFlag(rest, "--format") === "json" ? JSON.stringify(result) : [
+        "Local dialog · Chromium",
+        `1. ${result.code} — keyboard focus escaped the modal`,
+        "2. Renamed the button — the same failure remains",
+        "3. Kept Tab and Shift+Tab inside — repair verified, no new findings",
+        `Findings: ${result.counts.join(" → ")}`,
+      ].join("\n"));
+      return 0;
+    }
 
     if (cmd === "init") {
       const targetDirArg = positionals[0] ?? ".";

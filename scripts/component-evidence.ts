@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { candidates } from "./upstream-candidates.ts";
 import { catalog } from "../design-system/patterns.ts";
 
 export type Action =
@@ -96,6 +97,32 @@ const interactions: Record<string, Action | undefined> = {
   "Other or unknown": undefined,
 };
 
+for (const row of candidates) {
+  if (!Object.hasOwn(families, row.control) || row.actions.some(key => !Object.values(interactions).some(action => action === key))) {
+    throw new Error("Unmapped category in candidate " + row.pr);
+  }
+}
+
+function regressionPlan(outcome: string, control: string, action: Action | undefined) {
+  const priority = outcome === "Marked fixed while still broken" ? "stop"
+    : outcome === "Confirmed repair" ? "control" : "investigate";
+  const expectation = {
+    "Marked fixed while still broken": "withhold fixed status if the same action cannot be observed",
+    "Missed issue": "detect the independent failing action",
+    "False alarm": "keep the healthy interaction clear",
+    "Incomplete check": "distinguish an incomplete run from a successful repair",
+    "Confirmed repair": "retain the repaired behavior as a positive control",
+  }[outcome];
+  if (!expectation) throw new Error("Unmapped report outcome");
+  return {
+    priority,
+    expectation,
+    checks: ["independent browser observation", "same failure after cosmetic edit", "clean repaired control", "similar healthy control"],
+    candidates: candidates.filter(row => row.control === control && action && row.actions.includes(action))
+      .map(({pr,version,probe}) => ({pr,version,probe,source:"https://github.com/tailwindlabs/headlessui/pull/" + pr})),
+  };
+}
+
 type Dropdown = { id: string; attributes: { label: string; options: string[] } };
 type Consent = { attributes: { label: string; options: { label: string; required: boolean }[] } };
 const form = Bun.YAML.parse(readFileSync(join(root, ".github/ISSUE_TEMPLATE/beta.yml"), "utf8")) as {
@@ -167,6 +194,7 @@ export function aggregate(issues: unknown[], cases: ComponentCase[]) {
       const key = interactions[group.action];
       return {
         ...group,
+        regression: regressionPlan(group.outcome, group.widget, key),
         related: matches.map((c) => c.id),
         exercised: matches.filter((c) => key && c.actions.includes(key)).map((c) => c.id),
       };

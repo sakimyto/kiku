@@ -1,0 +1,80 @@
+import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import * as playwright from "playwright-core";
+import { KikuOracleEngine } from "../src/oracle.ts";
+
+function tabs(key: string, response: string, orientation = "horizontal", second = "id=b") {
+  return `<!doctype html><style>button{width:100px;height:50px}</style>
+  <main><div role="tablist" aria-label="Panels" aria-orientation="${orientation}">
+  <button role="tab" aria-selected="true" id=a>Alpha</button>
+  <button role="tab" aria-selected="false" tabindex="-1" ${second}>Bravo</button></div>
+  <button id=other>Outside</button></main>
+  <script>
+  const first=document.querySelector("#a"), next=first.nextElementSibling;
+  first.onkeydown=e=>{if(e.key==="${key}"){e.preventDefault(); ${response}}};
+  </script>`;
+}
+
+for (const browser of ["chromium", "firefox", "webkit"] as const) {
+  if (
+    browser !== "chromium" &&
+    !existsSync(playwright[browser].executablePath()) &&
+    process.env.CI_ALL_ENGINES !== "1"
+  )
+    continue;
+  test(`${browser}: only a comparable tab movement can clear a failed arrow key`, async () => {
+    const engine = new KikuOracleEngine({ browser });
+    let html = "";
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(html, { headers: { "Content-Type": "text/html" } }),
+    });
+    const inspect = (body: string, path = "/") => {
+      html = body;
+      return engine.verify({
+        url: server.url.origin + path,
+        targetSelector: "#a",
+        viewports: ["900x700"],
+        timeoutBudgetMs: 6000,
+      });
+    };
+    const move = "first.tabIndex=-1; next.tabIndex=0; next.focus()";
+    try {
+      for (const [orientation, key] of [
+        ["horizontal", "ArrowRight"],
+        ["vertical", "ArrowDown"],
+      ] as const) {
+        const check = (handler: string) => inspect(tabs(key, handler, orientation), "/" + orientation);
+        const broken = await check("");
+        expect(broken.partial).toBe(false);
+        expect(broken.violations.map((v) => [v.code, v.measured.key])).toEqual([
+          ["KEYBOARD_NAV_BROKEN", key],
+        ]);
+        const id = broken.violations[0]!.id;
+        for (const unavailable of [
+          tabs(key, "", orientation, "id=b disabled"),
+          tabs(key, "", orientation, 'id=b aria-disabled="true"'),
+          tabs(key, "", orientation, "id=b hidden"),
+          tabs(key, "next.remove()", orientation),
+          tabs(key, "setTimeout(()=>next.focus(), 800)", orientation),
+          tabs(key, move, orientation).replace("<main>", '<main dir="rtl">'),
+          orientation === "horizontal" ? tabs("ArrowDown", move, "vertical") : tabs("ArrowRight", move),
+        ]) {
+          const skipped = await inspect(unavailable, "/" + orientation);
+          expect(skipped.partialReasons).toContain("overlay-recheck-incomplete");
+          expect(skipped.delta).toBeUndefined();
+          expect(skipped.violations.filter((v) => v.code === "KEYBOARD_NAV_BROKEN")).toEqual([]);
+        }
+        const outside = await check('document.getElementById("other").focus()');
+        expect(outside.delta?.remaining).toEqual([id]);
+        const fixed = await check(`setTimeout(()=>{ ${move} }, 50)`);
+        expect(fixed.violations).toEqual([]);
+        expect(fixed.delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
+      }
+    } finally {
+      server.stop(true);
+      await engine.close();
+    }
+  }, 35000);
+}

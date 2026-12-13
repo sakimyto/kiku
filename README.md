@@ -26,7 +26,13 @@ npx -y playwright-core@1.65.2 install chromium
 npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
 ```
 
-Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1. [Compare seven pairs of released Headless UI builds](docs/upstream-replay.md) with `bun run bench:upstream` from a checkout.
+Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1. [Compare ten pairs of released Headless UI builds](docs/upstream-replay.md) with `bun run bench:upstream` from a checkout.
+
+Run a local repair demo with kiku 0.1.10-beta.2 or later. The command installs Chromium if needed. Renaming the button leaves the focus escape in place. Keeping Tab and Shift+Tab inside the dialog clears it. Expect `1 → 1 → 0` findings and exit code 0.
+
+```sh
+npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
+```
 
 [Join the beta](https://kiku.sakimyto.com/#beta) · [Public report form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 

@@ -9066,10 +9066,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   let nextTabGroup = 1;
   function getTabSelectionState(triggerSelector) {
     const trigger = queryComposedSelector(triggerSelector);
-    if (!trigger) return { group: 0, tabCount: 0, selectedSig: "" };
+    if (!trigger) return { group: 0, tabCount: 0, selectedSig: "", focused: -1, onTrigger: false, key: "ArrowRight", members: "" };
     const list = trigger.closest('[role="tablist"]') || trigger.parentElement;
     if (list && !tabGroups.has(list)) tabGroups.set(list, nextTabGroup++);
-    const tabs = list ? Array.from(list.querySelectorAll('[role="tab"]')) : [trigger];
+    const tabs = list ? Array.from(list.querySelectorAll('[role="tab"]')).filter(t =>
+      (t.closest('[role="tablist"]') || t.parentElement) === list &&
+      !t.closest(':disabled, [inert], [aria-disabled="true"], [hidden]') && isVisible(t)
+    ) : [];
+    const active = resolveDeepActiveElement();
     const selected = tabs.filter(
       (t) =>
         t.getAttribute("aria-selected") === "true" ||
@@ -9078,7 +9082,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     );
     return {
       group: tabGroups.get(list) || 0,
-      tabCount: tabs.length,
+      tabCount: tabs.includes(trigger) ? tabs.length : 0,
+      key: list?.getAttribute("aria-orientation") === "vertical" ? "ArrowDown" : "ArrowRight",
+      focused: tabs.indexOf(active),
+      onTrigger: active === trigger,
+      members: JSON.stringify([getComputedStyle(trigger).direction, ...tabs.map(buildSelector)]),
       selectedSig: selected.map(buildSelector).join(","),
     };
   }

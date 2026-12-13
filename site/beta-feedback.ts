@@ -25,11 +25,23 @@ export function betaFeedback(lang: Locale) {
   const install = "npx -y playwright-core@1.65.2 install chromium";
   const verify = "npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty";
   const commands = install + "\n" + verify;
+  const localTitle = t("Verify a repair locally", "手元で修正を確かめる");
+  const localNote = t(
+    "Use kiku 0.1.10-beta.2 or later. The command installs Chromium if needed. Renaming a button leaves the focus bug in place. Fixing the keyboard behavior clears it. Expect 1 → 1 → 0 and exit code 0. The example runs on your machine.",
+    "kiku 0.1.10-beta.2 以降で試せます。必要に応じて Chromium を導入します。ボタンの名前だけ変えても問題は残り、キー操作を直すと解消します。指摘は 1 → 1 → 0、終了コードは 0 です。検査は手元で完結します。",
+  );
+  const localCommand = 'npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"';
   const html = `<aside id="beta-demo" class="feature-card stack stack-tight" aria-labelledby="beta-demo-title">
     <h3 id="beta-demo-title">${esc(demoTitle)}</h3>
     <p class="prose">${esc(demoNote)}</p>
     <p class="prose"><code>${esc(install)}</code><br><code>${esc(verify)}</code></p>
     ${copyButton("beta-commands", t("Copy demo commands", "デモのコマンドをコピー"), commands)}
+  </aside>
+  <aside id="beta-repair" class="feature-card stack stack-tight" aria-labelledby="beta-repair-title">
+    <h3 id="beta-repair-title">${esc(localTitle)}</h3>
+    <p class="prose">${esc(localNote)}</p>
+    <p class="prose"><code>${esc(localCommand)}</code></p>
+    ${copyButton("beta-repair-command", t("Copy repair demo", "修正デモのコマンドをコピー"), localCommand)}
   </aside>
   <aside id="beta" class="feature-card stack stack-tight" aria-labelledby="beta-title">
     <h3 id="beta-title">${esc(title)}</h3>
@@ -40,6 +52,6 @@ export function betaFeedback(lang: Locale) {
       <a class="${button("secondary")} btn-link" href="${href}" rel="noreferrer">${t("Open GitHub form", "GitHub の報告フォームを開く")}</a>
     </div>
   </aside>`;
-  const demoMd = [demoTitle, "", demoNote, "", "```sh", commands, "```"].join("\n");
+  const demoMd = [demoTitle, "", demoNote, "", "```sh", commands, "```", "", localTitle, "", localNote, "", "```sh", localCommand, "```"].join("\n");
   return { html, prompt, md: `${demoMd}\n\n${check}\n\n\`${version}\`\n\n${note}\n\n[${title}](${href})` };
 }

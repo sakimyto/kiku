@@ -104,3 +104,19 @@ test("the CLI fails closed on malformed input without leaking the input", () => 
     expect(result.stderr.toString()).not.toContain("PRIVATE");
   }
 });
+
+test("turn only consented categories into test plans with independent evidence", () => {
+  const result = aggregate([
+    {title,body, author:"PRIVATE"},
+    {title,body:body.replace("Missed issue / 見逃し", "Marked fixed while still broken / 未修正なのに解消と判定")},
+    {title,body:body.replace("Menu / メニュー","Combobox / 入力候補").replace("\nTab\n","\nEnd\n")},
+    {title,body:body.replace("Menu / メニュー","Tabs / タブ").replace("[X]","[ ]")},
+  ], cases);
+  expect(result.accepted).toBe(3);
+  const plans = result.groups.map(g=>g.regression);
+  expect(plans.filter(p=>p.candidates.some(c=>c.pr===1673))).toHaveLength(2);
+  expect(plans.find(p=>p.priority==="stop")?.checks).toContain("same failure after cosmetic edit");
+  expect(plans.find(p=>p.candidates.some(c=>c.pr===3798))?.checks).toContain("clean repaired control");
+  expect(JSON.stringify(plans)).not.toContain("PRIVATE");
+  expect(JSON.stringify(plans)).not.toContain("2145");
+});

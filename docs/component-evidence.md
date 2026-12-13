@@ -40,6 +40,8 @@ gh issue list --repo sakimyto/kiku --state all --limit 1000 \
   bun run bench:components --issues
 ```
 
-Only the default title, four exact choices and both checked confirmations from the [issue form](../.github/ISSUE_TEMPLATE/beta.yml) qualify. Additional text or missing consent increments `rejected`. The output contains counts and fixed categories. Each accepted input counts once, so a count measures reports and can include duplicates.
+Only the default title, four exact choices and both checked confirmations from the [issue form](../.github/ISSUE_TEMPLATE/beta.yml) qualify. Additional text or missing consent increments `rejected`. The output contains counts, fixed categories and maintainer-authored test ideas. Each accepted input counts once, so a count measures reports and can include duplicates.
+
+Each group's `regression` object includes a priority, an expectation, checks and related [upstream candidates](upstream-replay.md#source-index). Candidates match the control and action only. They do not establish that a report duplicates a known bug. A missing match leaves an empty candidate list. A `stop` priority means the action received a false repair report and needs an independent reproduction before it can be trusted again. The command creates no files or issues from submitted text.
 
 Start with incorrect repair claims and false alarms. Within an outcome, look for repeated control, action and timing combinations. `related` lists candidate examples. `exercised` narrows these to examples whose primary test includes the action. An empty list flags a possible gap. Confirm the exact timing and symptom independently. Recreate a minimal example with synthetic content, verify the failure before changing the oracle, then add a repair, a still-broken edit and a healthy control. Keep unconfirmed scenarios separate from verified defects.

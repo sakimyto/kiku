@@ -144,12 +144,34 @@ function matchLateWidget(hint: DiscoveredWidgetDto, actual: DiscoveredWidgetDto[
   return (added.length ? added : family).find(w => w.groupEdge === hint.groupEdge && w.groupSize >= hint.groupSize);
 }
 
-async function pressTabArrow(page: Page, selector: string) {
-  await page.keyboard.press("ArrowRight");
-  return page.evaluate(async sel => {
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    return window.__kikuProbe.getTabSelectionState(sel);
-  }, selector);
+type TabState = ReturnType<Window["__kikuProbe"]["getTabSelectionState"]>;
+
+async function pressTabArrow(page: Page, selector: string, before: TabState) {
+  if (before.tabCount < 2 || !before.onTrigger) return;
+  // Roving focus can be handed off in a timer after the key event. Don't
+  // mistake an unfinished handoff for either a failure or a confirmed repair.
+  await page.evaluate(() => window.__kikuKeyProbeControl?.("start"));
+  let after: TabState | undefined;
+  try {
+    await page.keyboard.press(before.key);
+    after = await page.evaluate(async sel => {
+      window.__kikuKeyProbeControl?.("seal");
+      const deadline = performance.now() + 150;
+      do {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (window.__kikuKeyProbeControl?.("read").pending === 0)
+          return window.__kikuProbe.getTabSelectionState(sel);
+      } while (performance.now() < deadline);
+    }, selector);
+  } finally {
+    await page.evaluate(() => window.__kikuKeyProbeControl?.("stop")).catch(() => {});
+  }
+  if (!after) return;
+  // In manual activation mode only focus moves. A disappearing target or
+  // a different set of enabled tabs cannot demonstrate a successful repair.
+  if (after.tabCount < 2 || before.group !== after.group || before.members !== after.members || before.key !== after.key) return;
+  return (after.selectedSig !== "" && before.selectedSig !== after.selectedSig) ||
+    (before.focused >= 0 && after.focused >= 0 && before.focused !== after.focused);
 }
 
 async function respondsWithoutOtherInput(page: Page, url: string, original: DiscoveredWidgetDto, target?: string) {
@@ -166,8 +188,7 @@ async function respondsWithoutOtherInput(page: Page, url: string, original: Disc
       return window.__kikuProbe.isDeepActive(sel) ? window.__kikuProbe.getTabSelectionState(sel) : null;
     }, selector);
     if (!before || before.tabCount < 2) return false;
-    const after = await pressTabArrow(page, selector);
-    return after.tabCount >= 2 && before.selectedSig !== after.selectedSig;
+    return (await pressTabArrow(page, selector, before)) === true;
   } catch (error) {
     if (error instanceof Error && /navigation|Execution context was destroyed|frame was detached/i.test(error.message)) return false;
     throw error;
@@ -654,6 +675,11 @@ function buildFixHints(
             "Use a native <button type=\"button\" role=\"switch\"> or <input type=\"checkbox\" role=\"switch\">, or handle Space in onKeyDown (calling preventDefault()) to toggle aria-checked",
           ],
         };
+      }
+      if (measured?.tabCount) {
+        return { cause, suggestedActions: [
+          `Move focus to the next enabled tab on ${measured.key}. In automatic mode, update aria-selected too.`,
+        ] };
       }
       if (measured?.role === "combobox") {
         return {
@@ -1839,7 +1865,14 @@ export class KikuOracleEngine {
     type CreatedPage = Awaited<ReturnType<typeof createPage>>;
     const inspectViewport = async (vp: Viewport, isPrimary: boolean, isDesktopPrimary: boolean, created: CreatedPage, visit: RouteVisit, sample: ReturnType<typeof newSample>, documentLoadMs: number, prepareObserver: (url: string) => Promise<Page>) => {
       const { partialReasons } = sample;
-      const addFinding = recordFinding.bind(null, sample.findings);
+      // A provisional tab failure can be withdrawn when hydration completes.
+      // Require the key on future visits only if we actually publish the finding.
+      const tabFailures = new WeakMap<RawFinding, string>();
+      const addFinding = (finding: RawFinding, viewport: string, path: readonly string[]) => {
+        const key = tabFailures.get(finding);
+        if (key) sample.panelChecks.set(key, true);
+        recordFinding(sample.findings, finding, viewport, path);
+      };
       const remaining = () => probeStart + budgetMs - performance.now();
       // Passive startup observation shares the visit budget with real browser input.
       const inputReserveMs = Math.min(150, budgetMs / 10);
@@ -3278,7 +3311,7 @@ export class KikuOracleEngine {
               }
               if (w.kind === "tabs") {
                 // Probing revealed widgets inside the tabpanel moves focus into the panel;
-                // restore focus to the tab trigger before testing ArrowRight tablist navigation.
+                // restore focus to the tab trigger before testing keyboard navigation.
                 await page.evaluate((sel) => {
                   const el = window.__kikuProbe.queryComposed(sel);
                   if (el instanceof HTMLElement) el.focus({ preventScroll: true });
@@ -3292,13 +3325,19 @@ export class KikuOracleEngine {
         if (w.kind === "tabs" && preTabState && preTabState.tabCount >= 2 && isPrimary) {
           const selector = w.triggerSelector;
           const baseline = restored && performance.now() < readyDeadline ? initial.loading : undefined;
-          const before = await page.evaluate(({ selector, baseline }) => ({
-            selected: window.__kikuProbe.getTabSelectionState(selector).selectedSig,
-            load: window.__kikuProbe.readLoadState(),
-            document: window.__kikuDocumentId ?? 0,
-            loading: baseline && window.__kikuProbe.hasNewLoad(baseline),
-          }), { selector, baseline });
-          let responded = before.selected !== (await pressTabArrow(page, selector)).selectedSig;
+          const before = await page.evaluate(({ selector, baseline }) => {
+            // A mouse click on WebKit need not focus a button.
+            const tab = window.__kikuProbe.queryComposed(selector);
+            if (tab instanceof HTMLElement) tab.focus({ preventScroll: true });
+            return {
+              tabs: window.__kikuProbe.getTabSelectionState(selector),
+              load: window.__kikuProbe.readLoadState(),
+              document: window.__kikuDocumentId ?? 0,
+              loading: baseline && window.__kikuProbe.hasNewLoad(baseline),
+            };
+          }, { selector, baseline });
+          let tabs = before.tabs;
+          let responded = await pressTabArrow(page, selector, tabs);
           if (!responded && before.loading && baseline) {
             // Retry this key on the same tab. Traffic already present at initial discovery
             // must not delay a real keyboard finding until after the widget budget expires.
@@ -3308,33 +3347,35 @@ export class KikuOracleEngine {
               return window.__kikuProbe.getTabSelectionState(selector);
             }, { selector, baseline, maxMs });
             if (ready.tabCount < 2) { partialReasons.add("widget-unavailable"); return; }
-            responded = ready.selectedSig !== (await pressTabArrow(page, selector)).selectedSig;
+            tabs = ready;
+            responded = await pressTabArrow(page, selector, tabs);
           }
-          if (!responded) {
+          const action = "overlay:" + createHash("sha256").update(JSON.stringify([
+            activeBrowser, vp.label, "tab-navigation", selector, w.elementId, w.controls, tabs.key, tabs.members,
+          ])).digest("hex").slice(0, 32);
+          if (responded !== undefined) observation.panelChecks.set(action, false);
+          if (responded === false) {
             const check = before.load.gets.length || before.load.busy || hasPendingTimer(before.load) ? {
               id: observation.id, generation,
               node: await page.evaluateHandle(sel => window.__kikuProbe.queryComposed(sel), selector),
               document: before.document,
               load: before.load,
             } : undefined;
-            record(
-              {
-                code: "KEYBOARD_NAV_BROKEN",
-                severity: "error",
-                target: {
-                  selector: w.triggerSelector,
-                  role: "tab",
-                  textPreview: w.textPreview,
-                  sourceHint: w.sourceHint,
-                  classes: [],
-                },
-                measured: { key: "ArrowRight", tabCount: preTabState.tabCount },
-                cause: "ArrowRight on tablist did not change aria-selected tab",
+            const finding: RawFinding = {
+              code: "KEYBOARD_NAV_BROKEN",
+              severity: "error",
+              target: {
+                selector: w.triggerSelector,
+                role: "tab",
+                textPreview: w.textPreview,
+                sourceHint: w.sourceHint,
+                classes: [],
               },
-              vp.label,
-              [...statePath, "ArrowRight"],
-              check
-            );
+              measured: { key: tabs.key, tabCount: tabs.tabCount },
+              cause: tabs.key + " on tablist did not move focus between tabs or change the selected tab",
+            };
+            tabFailures.set(finding, action);
+            record(finding, vp.label, [...statePath, tabs.key], check);
           }
         }
 
@@ -3779,11 +3820,10 @@ export class KikuOracleEngine {
                 if (!(node instanceof HTMLElement) || node !== window.__kikuProbe.queryComposed(selector)) return null;
                 node.focus({ preventScroll: true });
                 if (!window.__kikuProbe.isDeepActive(selector)) return null;
-                return window.__kikuProbe.getTabSelectionState(selector).selectedSig;
+                return window.__kikuProbe.getTabSelectionState(selector);
               }, { node: check.node, selector });
               if (selected !== null) {
-                const after = await pressTabArrow(page, selector);
-                if (after.tabCount >= 2 && selected !== after.selectedSig) {
+                if (await pressTabArrow(page, selector, selected)) {
                   if (generation !== check.generation) {
                     needCleanConfirmation.push([check.id, args]);
                     if (needCleanConfirmation.length === 1 && observerPage) await reserveInputTime(observerPage);
@@ -5450,6 +5490,10 @@ declare global {
       getTabSelectionState: (triggerSelector: string) => {
         group: number;
         tabCount: number;
+        key: "ArrowRight" | "ArrowDown";
+        focused: number;
+        onTrigger: boolean;
+        members: string;
         selectedSig: string;
       };
       getFallbackCloseSelector: (
