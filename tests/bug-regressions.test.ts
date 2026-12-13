@@ -857,7 +857,7 @@ bugTest("NAV-05", async () => {
 const cleanDialog = `<button id="open-clean" aria-haspopup="dialog" aria-controls="clean" onclick="clean.showModal(); closeClean.focus()">Open</button>
   <dialog id="clean" onkeydown="if(event.key==='Tab'){event.preventDefault(); closeClean.focus()}"><button id="closeClean" onclick="clean.close()">Close</button></dialog>`;
 
-async function checkTabSetup(minMs: number, maxMs: number, preceding = "") {
+async function checkTabSetup(minMs: number, maxMs: number, preceding = "", documentDelayMs = 0) {
   // A navigation returns to the same markup before the script that wires ArrowRight is ready.
   const tabs = '<div role="tablist"><button id="first" role="tab" aria-selected="true">First</button><button id="second" role="tab" aria-selected="false">Second</button></div>';
   const link = triggerA("location.assign('/elsewhere')");
@@ -872,9 +872,15 @@ async function checkTabSetup(minMs: number, maxMs: number, preceding = "") {
           second.setAttribute('aria-selected', String(!next));
         });
       });</script>`;
-      const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", preceding + link + tabs + handler));
+      const html = doc("button{min-height:44px;min-width:44px}", preceding + link + tabs + handler);
+      const report = await reportForHtml(documentDelayMs ? async () => {
+        await Bun.sleep(documentDelayMs);
+        return html;
+      } : html);
       const errors = report.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN").length;
-      check(!report.partial && errors === (working ? 0 : 2), `working=${working}, tab errors=${errors}, partial=${report.partial}`);
+      check(!report.partial && errors === (working ? 0 : 2),
+        `documentDelayMs=${documentDelayMs}, delay=${delay}, working=${working}, tab errors=${errors}, partial=${report.partial}, ` +
+        `durationMs=${report.durationMs}, partialReasons=${JSON.stringify(report.partialReasons)}`);
     }, { runs: 2, seed: 806 });
   }
 }
@@ -883,6 +889,34 @@ bugTest("NAV-06", () => checkTabSetup(200, 260), { timeout: 60_000 });
 bugTest("NAV-10", () => checkTabSetup(750, 820), { timeout: 60_000 });
 
 bugTest("NAV-14", () => checkTabSetup(750, 820, cleanDialog), { timeout: 60_000 });
+
+test("a slow return still checks the original tab before replaying a navigation", () =>
+  checkTabSetup(750, 820, cleanDialog, 105), 60_000);
+
+test.each([
+  ["standalone", "", false, true],
+  ["busy with dialog", cleanDialog, true, true],
+  ["dialog without navigation", cleanDialog, false, true],
+  ["broken handler after replacement", cleanDialog, false, false],
+] as const)("tab input uses the hydrated controls (%s)", async (_, preceding, busy, working) => {
+  const tabs = `<div role="tablist" aria-busy="${busy}">
+    <button role="tab" aria-selected="true">First</button>
+    <button role="tab" aria-selected="false">Second</button>
+  </div>`;
+  const hydrate = `<script>fetch("/tab-setup?delay=510").then(() => {
+    const placeholder = document.querySelector("[role=tablist]");
+    const ready = placeholder.cloneNode(true);
+    ready.removeAttribute("aria-busy");
+    if (${working}) ready.onkeydown = e => {
+      if (e.key !== "ArrowRight") return;
+      for (const tab of ready.children) tab.setAttribute("aria-selected", String(tab.getAttribute("aria-selected") !== "true"));
+    };
+    placeholder.replaceWith(ready);
+  });</script>`;
+  const report = await reportForHtml(doc("button{min-height:44px;min-width:44px}", preceding + tabs + hydrate));
+  expect(report.partial).toBe(false);
+  expect(report.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN")).toHaveLength(working ? 0 : 2);
+});
 
 bugTest("NAV-15", async () => {
   const escape = "document.addEventListener('keydown', e => { if(e.key === 'Escape') location.assign('/away') })";

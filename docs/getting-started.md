@@ -2,7 +2,7 @@
 
 **Zero-test live UI state oracle & design-contract checker for Tailwind CSS and AI-built interfaces.**
 
-Start with an existing Tailwind v4 app. You can run a check before writing a contract or changing any components.
+Start with [a single HTML and CSS example](css-focus.md) or an existing app. You can check keyboard behavior before writing a contract or changing any components. Tailwind is optional.
 
 ## 1. Check your source
 
@@ -17,12 +17,12 @@ By default, contract-free `check` reports bugs such as conflicting utilities or 
 
 ## 2. Check the UI a browser renders
 
-Install Chromium, start the app as usual and use a dev or staging URL you control. The verification exercises real interaction states.
+Install Chromium, start the app as usual and use a dev or staging URL you control. Verification clicks live controls. Use disposable data and a test account. Read the [trust boundaries](../SECURITY.md) before running project code or sharing reports.
 
 ```sh
 npm install -D playwright-core
 npx playwright-core install chromium
-npx kiku verify http://localhost:5173 --routes /,/settings --budget 3000 --report-html .kiku/verify.html
+npx kiku verify http://localhost:5173 --block-mutations always --routes /,/settings --budget 3000 --report-html .kiku/verify.html
 ```
 
 Leave out `--routes` to verify just the URL you pass. `--budget <ms>` (alias `--timeout-budget-ms <ms>`) accepts a positive integer and sets the probe budget per route. The default is 2000 ms. This is not a wall-clock deadline for launching Chromium or navigating. A route that fails to open has an `error` record in the JSON. Other routes still return their reports. Both `partial` and `summary.partial` explain incomplete multi-route runs.
@@ -44,7 +44,7 @@ npx kiku audit src --url http://localhost:5173 --report-html .kiku/audit.html
 
 The CLI discovers `kiku.contract.ts` or `kiku.contract.json` in the working directory. Alternatively pass `--contract path`. Any loaded contract enables policy checks. Tailwind v4 remains your utility compiler. `kiku compile --out .kiku/kiku.css` emits contract CSS. `--scope .kiku-pilot` confines emitted tokens and styling to a pilot area. `--backend kiku-native` is experimental and intended for greenfield static sites.
 
-The focused CLI consists of 11 commands: `init`, `add`, `check`, `verify`, `audit`, `compile`, `typegen`, `context`, `mcp`, `doctor`, and `version`. Use `add` to copy zero-dependency HTML/React/Vue components from Kiku Reference, `typegen` for role and variant declarations, `context` for the contract summary, `mcp` for agent integration, and `doctor` to diagnose setup.
+Common CLI commands include `init`, `add`, `check`, `verify`, `audit`, `compile`, `typegen`, `context`, `mcp`, `doctor`, and `version`. Use `add` to copy zero-dependency HTML/React/Vue components from Kiku Reference, `typegen` for role and variant declarations, `context` for the contract summary, `mcp` for agent integration, and `doctor` to diagnose setup.
 
 The package exposes its metadata at `@sakimyto/kiku/package.json`. The four JavaScript entry points are `@sakimyto/kiku` (`.`), `@sakimyto/kiku/ui` (`./ui`), `@sakimyto/kiku/vite` (`./vite`), and `@sakimyto/kiku/oracle` (`./oracle`). Use `createKiku(contract)` if untransformed code needs custom defaults. Pass an object contract, including object inheritance, or a compiled contract if its inheritance uses paths or preset names.
 

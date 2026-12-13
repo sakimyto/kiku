@@ -1,3 +1,4 @@
+import { benchmarks } from "../site/data.ts";
 import { defaultRunner, kikuCommand } from "../site/install.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -33,6 +34,18 @@ import { caseLinks, useCaseLinks } from "../site/catalog-links.ts";
 import { componentIndex } from "../design-system/patterns.ts";
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { generateSetupKit } from "../site/setup-generator.ts";
+
+test("both READMEs identify the same measured run as the public benchmark data", () => {
+  const { kikuStateOracle, rawBrowserSnapshotLoop } = benchmarks.moat;
+  for (const file of ["README.md", "README.ja.md"]) {
+    const readme = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+    expect(readme).toContain(benchmarks.evidence);
+    expect(readme).toContain(benchmarks.commit);
+    for (const count of [kikuStateOracle.reportBytes, kikuStateOracle.reportTokens, rawBrowserSnapshotLoop.totalContextTokens]) {
+      expect(readme).toContain("`" + count.toLocaleString("en-US") + "`");
+    }
+  }
+});
 
 test("one fix pass resolves conflict chains, layers, inert layout and hex contrast", () => {
   for (const source of [
@@ -426,7 +439,10 @@ async function verifyBuiltWorkspaces(dist: string) {
       expect(await hero.getByRole("link").evaluateAll(links => links.map(link => (link as HTMLAnchorElement).pathname)))
         .toEqual(["/studio/", "/lab/", "/report/"].map(path => prefix + path));
       expect(await hero.locator("input, button, select, details, pre, [role=menu]").count()).toBe(0);
-      expect(await hero.locator(".spec-ledger .metric-value").allTextContents()).toEqual(["0.0%", "33", "0"]);
+      expect(await hero.locator(".spec-ledger .metric-value").allTextContents()).toEqual(["13/13", "0", "0"]);
+      expect(await hero.locator(".spec-ledger dt").allTextContents()).toEqual(prefix
+        ? ["仕込んだ不具合", "正常例の誤検出", "手書きテスト"]
+        : ["Seeded bugs found", "Clean fixture errors", "Test code"]);
       expect(await page.locator("main > section").count()).toBe(2);
       const beta = page.locator("main > section #beta");
       expect(await beta.locator("a").getAttribute("href")).toBe("https://github.com/sakimyto/kiku/issues/new?template=beta.yml");

@@ -7,13 +7,41 @@
 
 # kiku — Zero-test UI State Oracle
 
-**テスト記述ゼロの実ブラウザ動的 UI 状態オラクル — AI 製・Tailwind CSS UI の「操作して初めて壊れるバグ」を誤検出 0.0%・正確な `file:line` 特定・1 ターン AI 収束で検出。**
+**Tab を押した瞬間、購入ボタンが固定バーの裏に隠れる。** kiku は実際のブラウザで操作し、どのキーで、どの要素が、何に隠れたかを報告します。CSS を直して同じ操作を繰り返すと、`delta` で残った指摘と解消した指摘を確認できます。
 
-静的リンターや初期 DOM スナップショットでは、AI が最も頻繁に作り込む「操作後の崩壊」を見逃します。クリック後に親の `overflow: hidden` で切れるモーダル、ダークモード切替で白地に白文字になるポップオーバー、`Shift+Tab` スクロールで固定ヘッダー裏に隠れるフォーカス、メニュー・コンボボックス・ツールチップの `ArrowDown` / `Escape` 不発、マウス専用の `<div role="switch">`、空送信して初めて露出する低コントラストなフォームエラーなどです。
-
-`kiku verify` は手書きテスト一切なしで実ブラウザを自動操作（`dialog`・`popover`・`menu`・`combobox`・`tabs`・`accordion`・`disclosure`・`switch`・`tooltip`・フォーム空送信・`:hover`・ダークモード・`200%` 文字ズーム）し、原因箇所の `file:line`（React 18/19 + SourceMap・Vue 3・Astro・Svelte・Lit Shadow DOM）と失敗瞬間の赤枠ハイライト証跡 PNG をオフライン HTML 適合レポート（WCAG 2.2 / EU EAA / JIS）へ自動出力します。
+手書きのテストや Tailwind の設定は不要です。メニューの矢印キー、ダイアログを閉じた後のフォーカス、ダークモードの文字の読みやすさも検査します。ソース位置は対応する情報がある場合に表示します。
 
 [English](README.md) · [無料 Web スタジオ](https://kiku.sakimyto.com/ja/studio/) · [20種のバグ体験 & 導入](https://kiku.sakimyto.com/ja/lab/) · [公式サイト・実測レポート](https://kiku.sakimyto.com/ja/) · [はじめ方](docs/getting-started.md) · [Tailwind との併用](docs/migration-from-tailwind.md)
+
+## 手元のアプリを検査する
+
+Node.js 20 以降で、操作しても安全な開発用アプリを起動します。次の URL は手元のものに置き換えてください。
+
+```sh
+npm install -D @sakimyto/kiku playwright-core
+npx playwright-core install chromium
+npx kiku verify http://localhost:3000 --format pretty --block-mutations always
+```
+
+`verify` はボタンを押し、フォームも操作します。書き込みを抑えるオプションを使っても、データを変更する GET などは防げません。[検証用アカウントと使い捨てのデータ](SECURITY.md)を使ってください。終了コード 1 は指摘または検査失敗、2 は実行エラー、3 は検査未完了を表します。
+
+## アプリがなくても試せる CSS の例
+
+[css-focus.mjs](examples/css-focus.mjs) を空の作業ディレクトリに保存し、そこで実行します。サンプルは手元の一時サーバーで同じ画面を 3 回開きます。
+
+```sh
+npm install --ignore-scripts @sakimyto/kiku@0.1.10 playwright-core@1.65.2
+npx playwright-core install chromium
+node css-focus.mjs
+```
+
+1. Tab で高さ 72px のバーが現れ、`#checkout` が隠れます。検出コードは `FOCUS_OBSCURED` です。
+2. 枠線を太くしてもバーは残るので、同じ ID が `remaining` に残ります。
+3. `main` の上にバーの高さと 12px の余白を確保すると、その ID は `fixed` に移り、`newlyIntroduced` は空になります。
+
+[判定条件と検証範囲](docs/css-focus.md) · [利用手順](docs/getting-started.md) · [公開前の確認項目](docs/launch-checks.md)
+
+## ベータ版とフィードバック
 
 ベータ版は `npx @sakimyto/kiku@beta --version` で確認できます。以下の検査コマンドの `@sakimyto/kiku` を `@sakimyto/kiku@beta` に置き換えると試せます。通常のインストールでは安定版を使います。
 
@@ -38,21 +66,6 @@ AI に報告案の作成を頼めます。投稿は任意です。確認した4�
 
 誤検出や見逃しも Issue でお知らせください。実装は管理者が行い、外部からの PR は受け付けていません。
 
-## 1 コマンド・ゼロ設定の動的 UI 監査
-
-Node.js 20 以上があれば、`npx @sakimyto/kiku` で開発サーバーの自動起動・同一オリジン全ルートの自動巡回・動的 UI 状態プローブ・証跡画像入り HTML 適合レポート出力までを 1 コマンドで完結できます。
-
-```sh
-npx playwright-core install chromium
-npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:3000 \
-  --cmd "npm run dev" \
-  --crawl \
-  --screenshots-dir .kiku/shots \
-  --report-html .kiku/verify.html
-```
-
-既存の Tailwind クラスや Radix / Base UI / Ark / Shoelace、あらゆる Web フレームワーク（React・**Solid 2.0** `class` + `classList`・**Effect UI**・Next.js・Vue・Svelte・Astro・Web Components）とそのまま併用できます。1通りの書き方に制約する状態フレームワークや `@tanstack/oracles` などのロジック検証とも補完関係にあり、同梱のゼロハーネス Agent Skill（`skills/kiku/SKILL.md`、`npx skills add sakimyto/kiku`）と `kiku.contract.ts`（`kiku check`）で文章のハーネスを決定論的な検査へ吸収し、`kiku verify` で実ブラウザ描画・操作状態まで検証します。
-
 ## インストール不要でブラウザから無料で試す
 
 ログイン不要・サーバー送信ゼロの 100% ブラウザ完結ツールを公開しています。
@@ -60,12 +73,11 @@ npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:3000 \
 - **[無料 Web スタジオ（`kiku.sakimyto.com/ja/studio/`）](https://kiku.sakimyto.com/ja/studio/)** — HTML/JSX/Tailwind を貼って即診断＆1クリック修正（URL共有・AI修正プロンプトコピー対応）、ブランドカラー1色からの Light/Dark WCAG AA 保証パレット生成、CSS/DTCG/Figma トークン→`kiku.contract.ts`/Tailwind v4/DTCG/SwiftUI/Compose 変換、`localhost` やログイン後画面でも使える**実測ブックマークレット監査 HUD**。
 - **[20種の AI 製 UI バグ体験 & 60秒導入ジェネレーター（`kiku.sakimyto.com/ja/lab/`）](https://kiku.sakimyto.com/ja/lab/)** — AI がよく踏む 20 種の UI バグを壊れた状態 ↔ 修正後で触って比較し、Next.js / Vite / Astro / Vue / Svelte × Claude Code / Codex / Cursor / GitHub Actions 向け設定を 1 クリック生成。
 
-## 既存アプリで試す
+## ソースの検査と複数ルートの巡回
 
 対象アプリのルートディレクトリから `@sakimyto/kiku` を導入するか `npx` で直接実行してください（アプリの `kiku.contract.*`・`theme.css`・`tsconfig.json` を自動で読み込みます）。
 
 ```sh
-npm i -D @sakimyto/kiku playwright-core
 npx kiku check src --format pretty
 ```
 
@@ -87,7 +99,7 @@ node "$KIKU_CLI" check src --format pretty
 
 ```sh
 npx playwright-core install chromium
-npx -y -p @sakimyto/kiku -p playwright-core kiku verify http://localhost:5173 --cmd "npm run dev" --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
+npx kiku verify http://localhost:5173 --cmd "npm run dev" --block-mutations always --crawl --max-routes 12 --budget 3000 --screenshots-dir .kiku/shots --report-html .kiku/verify.html
 ```
 
 `--budget <ms>` は 1 ルートあたりの検査予算です。出力は JSON が既定で、端末向けの `--format pretty` とコードスキャン向けの `--format sarif` も使えます。操作可能な要素を実際に動かし、フォーカス、はみ出し、コントラスト、タップ領域などを測ります。
@@ -108,13 +120,13 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 
 ### なぜ UI 状態オラクルか（実測ベンチマーク）
 
-2 ルート構成・計 10 件のバグ（クリック後・ダークモード・スクロール・空送信・グラデーションのピクセルコントラスト等 9 件＋初期 DOM 1 件）と誤検出ゼロ確認用の正常対照ページを `bun run bench:moat` で同一環境実測した結果です。
+2 ルート構成・計 10 件のバグ（クリック後・ダークモード・スクロール・空送信・グラデーションのピクセルコントラスト等 9 件＋初期 DOM 1 件）と誤検出ゼロ確認用の正常対照ページを使い、[`588f695`](https://github.com/sakimyto/kiku/blob/588f6953721ceb371aeeedc6682e98c10293fb4f/scripts/moat-benchmark.ts) で `bun run bench:moat` を実行しました。
 
 | 方式 | ツール呼出回数 | 検出数（10件中） | 正常対照の誤検出 | LLM 消費トークン |
 | --- | --- | --- | --- | --- |
 | **初期 DOM 静的リンター** | `2` 回 | **`1 / 10`（`10%`）** — 操作後・別ルート 9 件を見逃し | `0` 件 | 静的解析のみ |
 | **汎用ブラウザ MCP 反復**（ARIA + PNG 画像） | `40` 回 | 目視 / LLM 推測依存（コントラスト・見切れ数値判定なし） | — | **`12,566` トークン**（ARIA 文字 `4,916` ＋ PNG 10 枚推定 `7,650`） |
-| **`kiku_verify` MCP**（`crawl: true`・テスト記述ゼロ） | **`1` 回**（**40 分の 1**） | **`10 / 10`（`100%`）** 2 ルート自動巡回検出 | **`0` 件（`0.0%`）** | **`2,081` トークン**（ARIA 文字単体比 `2.4 分の 1`、画像込み比 **`6.0 分の 1`**）＋ 1 ターン `delta`（`11 -> 0`） |
+| **`kiku_verify` MCP**（`crawl: true`・テスト記述ゼロ） | **`1` 回**（**40 分の 1**） | **`10 / 10`（`100%`）** 2 ルート自動巡回検出 | **`0` 件（`0.0%`）** | **`2,095` トークン**（ARIA 文字単体比 `2.3 分の 1`、画像込み比 **`6.0 分の 1`**）＋ 1 ターン `delta`（`11 -> 0`） |
 
 途中終了した検査は `delta` を返さず、前回の完走結果を上書きしません。巡回全体の `delta` は、全ルートを過去の完走結果と比較できた場合にだけ返します。ダイアログのフォーカス、メニューの矢印移動、Escape 操作で失敗した場合は、同じブラウザ・画面幅・ボタン・パネルで再確認します。再確認できないときは `modal-recheck-incomplete` または `overlay-recheck-incomplete` を返し、前の結果を維持します。同じ画面幅の組み合わせで検査すると、一部の幅だけ直っても指摘の ID は変わりません。`viewport` には問題が残る幅を表示します。ブラウザ、画面幅の組み合わせ、URL のフラグメントなどの検査条件ごとに比較基準を保存します。初めての条件や、検査条件の記録がない旧版からの更新時は、最初の完走結果が基準になります。元の条件に戻ると、その条件で最後に完走した結果と比較します。出力上限で未解決の指摘が隠れた場合も `delta-truncated` を返し、修正済みとは判定しません。
 
@@ -122,7 +134,7 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 
 `bun --no-env-file run scripts/audit/daily-loop.ts inspect` で、日次処理を起動せずに記録時点の CI 状態と引き継ぎを確認できます。日次処理は対象コミットと、機密検査・ファイル別テスト件数・ベンチマークの実測結果を照合します。`bun test tests/daily-loop.test.ts` で [重複起動や中断時の判定](tests/daily-loop.test.ts)を検証できます。
 
-再現コマンド: `bun run bench:moat`。画像トークン（`10 × 765`）と UTF-8 ARIA スナップショット文字列（`19,664` bytes → `4,916` tokens）を分離して算出し、`kiku` 側は実際の JSON-RPC 応答全体（約 `8,321` bytes。`durationMs` の桁数により数バイト前後）を計測しています。
+トークン数は画像 1 枚を 765 トークン、文字列の UTF-16 コード単位 4 つを 1 トークンとした概算です。今回の ARIA スナップショットは `19,664` バイト、kiku の JSON-RPC 応答は `8,378` バイトでした。計測時間の桁数などで応答サイズは変動します。
 
 メニューの Escape 復帰を直す実験は `bun run bench:menu-repair` で再現できます。`--live` を付けると、現行・短縮の各返答でソースを 1 回編集できます。[測定条件と結果](docs/concept-and-design.md#menu-repair-experiment)
 
@@ -160,7 +172,7 @@ kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-hei
 チェックアウトの後に次のステップを追加します。結果は `kiku-results.sarif` と GitHub の Step Summary に出力されます。静的検査とブラウザ検査をまとめるには、先にアプリを起動し、`mode: audit` と `url` に起動先の URL を指定します。
 
 ```yaml
-- uses: sakimyto/kiku@v0.1.9
+- uses: sakimyto/kiku@v0.1.10
   with:
     mode: check
 ```

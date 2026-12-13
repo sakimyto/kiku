@@ -52,6 +52,20 @@ function liveRegistryCommandsMissingPlaywright(text: string) {
     .filter(cmd => !cmd.includes("playwright-core"));
 }
 
+test("release examples and both READMEs pin the shipped CLI and action", () => {
+  const read = (path: string) => readFileSync(join(import.meta.dir, "..", path), "utf8");
+  const { KIKU_PACKAGE_NAME: name, KIKU_VERSION: release } = version;
+  for (const path of ["README.md", "README.ja.md", "docs/css-focus.md"]) {
+    const doc = read(path);
+    expect(doc, path).toContain(`npm install --ignore-scripts ${name}@${release} playwright-core@`);
+    if (path.startsWith("README")) expect(doc.split(/\r?\n/), path).toContain(`- uses: sakimyto/kiku@v${release}`);
+  }
+  for (const example of ["nextjs-app", "tailwind-migration-parity", "vite-react"]) {
+    const pkg = JSON.parse(read(`examples/${example}/package.json`));
+    expect({ ...pkg.dependencies, ...pkg.devDependencies }[name], example).toBe(release);
+  }
+});
+
 test("browser install metadata matches the CLI and live npm commands include playwright-core", () => {
   expect(KIKU_PACKAGE_NAME).toBe(version.KIKU_PACKAGE_NAME);
   expect(KIKU_VERSION).toBe(version.KIKU_VERSION);

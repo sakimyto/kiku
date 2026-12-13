@@ -113,7 +113,9 @@ jobs:
         run: bun install --frozen-lockfile
 
       - run: bunx playwright-core install --with-deps chromium firefox webkit
-      - run: CI_ALL_ENGINES=1 bun test tests/cross-engine.test.ts tests/controlled-modal.test.ts
+      - run: bun run build
+      - run: CI_ALL_ENGINES=1 bun test tests/combobox-editing.test.ts
+      - run: CI_ALL_ENGINES=1 bun test tests/cross-engine.test.ts tests/controlled-modal.test.ts tests/css-focus.test.ts tests/menu-tab.test.ts
 
   consumer-smoke:
     timeout-minutes: 30
