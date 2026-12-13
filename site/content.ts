@@ -37,6 +37,10 @@ export const kikuInlineMark = (cls = "hero-stage-mark") =>
 const pipe = (s: unknown) => String(s).replaceAll("|", "\\|").replaceAll("\n", " ");
 const noHexEsc = (s: unknown) => esc(s).replace(/(^|[^&])#(?=[\da-f]{3,8}\b)/gi, "$1&#35;");
 export const starterFiles = ["README.md", "LICENSE", "kiku.contract.ts", "tokens.ts", "tokens.json", "kiku.css", "patterns.html", "patterns.js", "theme.js", "sha256sums.txt"] as const;
+// The hosted demo can receive edge-injected scripts. Serve its downloadable
+// source as plain text so the bytes match the published SHA-256 manifest.
+export const starterDownload = (file: typeof starterFiles[number]) =>
+  `${downloadDir}/${file === "patterns.html" ? "patterns.html.txt" : file}`;
 type Block = { html: string; md: string };
 type Section = { id?: string; title: string; subtitle?: string; blocks: Block[] };
 export type Content = {
@@ -366,7 +370,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         `<article class="type-specimen-card"><span class="mono-meta">tokens.typography.${esc(n)}</span><p class="spec-${n}">${t("The interface responds", "画面サイズになじむ読みやすさ")}</p></article>`).join("")}</div>`;
       const starterBlock = `${codePanel("ref-copy-starter", "MIT · Zero-Build", degitCmd, lang).html}
         <ul class="file-grid" role="list">${starterFiles.map(file =>
-          `<li><a class="file-pill" href="/${downloadDir}/${esc(file)}"><span>${esc(file)}</span><span aria-hidden="true">↓</span></a></li>`).join("")}</ul>`;
+          `<li><a class="file-pill" href="/${starterDownload(file)}" download="${esc(file)}"><span>${esc(file)}</span><span aria-hidden="true">↓</span></a></li>`).join("")}</ul>`;
       const contrastTabs = tabs("ref-tokens", t("Contrast and design tokens", "コントラストとデザイントークン"), [
         [t(`Contrast by role (${contrast.length} PASS)`, `ロール別コントラスト (${contrast.length} 合格)`), `${contrastTable.html}<p><a class="k-nav-link" href="/${downloadDir}/tokens.json">${esc(t("Download audited token pairs (tokens.json) →", "監査済みトークン配色データ (tokens.json) →"))}</a></p>`],
         [t(`All design tokens (${tokenRows.length})`, `全デザイントークン (${tokenRows.length} 件)`), tokensTable.html],
@@ -381,7 +385,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
             custom(`<h3>${t("Core patterns", "基本のパターン")}</h3><div id="patterns" class="showcase-frame">${showcase(ja)}</div>`, t("Try the core patterns in the starter.", "スターターで基本のパターンを試せます。")),
             custom(disclosure(t("Type scale", "文字サイズ"), typeCards), Object.keys(tokens.typography).join(", ")),
             custom(disclosure(t("Contrast & tokens", "コントラストとトークン"), contrastTabs), `${contrastTable.md}\n\n${tokensTable.md}\n\n[tokens.json](${ORIGIN}/${downloadDir}/tokens.json)`),
-            custom(`<h3>${t("MIT starter", "MIT スターター")}</h3>${starterBlock}`, `${pre(degitCmd).md}\n\n${starterFiles.map(f => `- [${f}](${ORIGIN}/${downloadDir}/${f})`).join("\n")}`),
+            custom(`<h3>${t("MIT starter", "MIT スターター")}</h3>${starterBlock}`, `${pre(degitCmd).md}\n\n${starterFiles.map(f => `- [${f}](${ORIGIN}/${starterDownload(f)})`).join("\n")}`),
           ] },
         ],
       };
