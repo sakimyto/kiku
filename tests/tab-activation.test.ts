@@ -1,5 +1,7 @@
+import { join } from "node:path";
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import * as playwright from "playwright-core";
 import { KikuOracleEngine } from "../src/oracle.ts";
 
@@ -46,7 +48,14 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         ["vertical", "ArrowDown"],
       ] as const) {
         const check = (handler: string) => inspect(tabs(key, handler, orientation), "/" + orientation);
+        // No prior failure is available to trigger the recheck safeguard.
+        const first = await check("setTimeout(() => {}, 800)");
+        expect(first.partial).toBe(true);
+        expect(first.partialReasons).toContain("tab-navigation-incomplete");
+        expect(first.violations).toEqual([]);
+        expect(first.delta).toBeUndefined();
         const broken = await check("");
+        expect(broken.delta).toBeUndefined();
         expect(broken.partial).toBe(false);
         expect(broken.violations.map((v) => [v.code, v.measured.key])).toEqual([
           ["KEYBOARD_NAV_BROKEN", key],
@@ -78,3 +87,50 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     }
   }, 35000);
 }
+
+test("fresh CLI verification exits 3 when tab navigation remains pending", async () => {
+  const html = tabs("ArrowRight", "setTimeout(() => {}, 800)");
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response(html, { headers: { "Content-Type": "text/html" } }),
+  });
+  const cwd = mkdtempSync(join(tmpdir(), "kiku-tab-cli-"));
+  try {
+    const cli = Bun.spawn(
+      [
+        process.execPath,
+        "--no-env-file",
+        join(import.meta.dir, "../src/cli.ts"),
+        "verify",
+        server.url.href,
+        "--manifest",
+        join(cwd, "kiku.manifest.json"),
+        "--target",
+        "#a",
+        "--viewports",
+        "900x700",
+        "--budget",
+        "6000",
+        "--format",
+        "json",
+      ],
+      { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }
+    );
+    const [status, out, err] = await Promise.all([
+      cli.exited,
+      new Response(cli.stdout).text(),
+      new Response(cli.stderr).text(),
+    ]);
+    expect(status, err).toBe(3);
+    expect(existsSync(join(cwd, "last-oracle.json"))).toBe(false);
+    expect(JSON.parse(out)).toMatchObject({
+      partial: true,
+      partialReasons: ["tab-navigation-incomplete"],
+      violations: [],
+    });
+  } finally {
+    server.stop(true);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 15000);

@@ -1526,6 +1526,7 @@ export class KikuOracleEngine {
         }
       }
     }
+    const requiredChecks = baseline?.checks;
     // macOS WebKit requires Alt+Tab to move keyboard focus across buttons and links.
     const tabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
     const shiftTabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Shift+Alt+Tab" : "Shift+Tab";
@@ -3338,7 +3339,7 @@ export class KikuOracleEngine {
           }, { selector, baseline });
           let tabs = before.tabs;
           let responded = await pressTabArrow(page, selector, tabs);
-          if (!responded && before.loading && baseline) {
+          if (responded === false && before.loading && baseline) {
             // Retry this key on the same tab. Traffic already present at initial discovery
             // must not delay a real keyboard finding until after the widget budget expires.
             const maxMs = Math.max(0, readyDeadline - performance.now());
@@ -3353,7 +3354,13 @@ export class KikuOracleEngine {
           const action = "overlay:" + createHash("sha256").update(JSON.stringify([
             activeBrowser, vp.label, "tab-navigation", selector, w.elementId, w.controls, tabs.key, tabs.members,
           ])).digest("hex").slice(0, 32);
-          if (responded !== undefined) observation.panelChecks.set(action, false);
+          if (responded === undefined) {
+            // An unfinished keypress cannot seed a clean baseline on the first
+            // visit. Preserve the existing reason for a previously failed key.
+            partialReasons.add(requiredChecks?.includes(action) ? "overlay-recheck-incomplete" : "tab-navigation-incomplete");
+          } else {
+            observation.panelChecks.set(action, false);
+          }
           if (responded === false) {
             const check = before.load.gets.length || before.load.busy || hasPendingTimer(before.load) ? {
               id: observation.id, generation,
@@ -4980,7 +4987,7 @@ export class KikuOracleEngine {
 
     // An absent violation ID is meaningful only after the failing action ran
     // again in this scope. A preceding focus leak can skip it.
-    const incomplete = incompleteRecheck(baseline?.checks, observedPanelChecks);
+    const incomplete = incompleteRecheck(requiredChecks, observedPanelChecks);
     // A timeout or navigation error already explains why a probe did not
     // complete. Reserve the generic reason for an otherwise complete run.
     if (incomplete && !partialReasons.size) partialReasons.add(incomplete);
