@@ -9337,7 +9337,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     escapePanel = {
       panel, scope, before, observation: null, onDelivery: null,
       pressedAt: null, capDue: null, capSnapshot: null, stopCapObserver: null, finalizeCapSnapshot: null,
-      verifiedEscapeMotion: null, verifiedEscapeFinding: null,
+      verifiedEscapeMotion: null, verifiedEscapeFinding: null, pendingBorderlineAnimations: null,
       grace: budgetMs > 0 ? { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } : null,
     };
     window.addEventListener("keydown", noteEscapeKey, true);
@@ -9362,6 +9362,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!hasAnimatedValueChange(animation, timing.target, ignoreSelfVisibility)) return;
       item.escapeMotion = motion;
       item.escapeMotionFinding = exitMotionFinding(panel, motion);
+      if (escapePanel?.pendingBorderlineAnimations) escapePanel.pendingBorderlineAnimations.add(animation);
     } finally {
       if (previous) borderlinePaintCache.set(item.el, previous);
       else borderlinePaintCache.delete(item.el);
@@ -9461,6 +9462,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (escapePanel) {
           escapePanel.verifiedEscapeMotion = null;
           escapePanel.verifiedEscapeFinding = null;
+          escapePanel.pendingBorderlineAnimations = new Set();
         }
         const startAt = performance.now();
         const { panel, scope, before } = escapePanel || {};
@@ -9475,6 +9477,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               await new Promise((resolve) => requestAnimationFrame(resolve));
               ({ found: animations, maxMotion } = collectEscapeMotion(panel, scope, before, budgetMs));
             }
+          }
+          if (escapePanel?.pendingBorderlineAnimations) {
+            for (const animation of animations) escapePanel.pendingBorderlineAnimations.add(animation);
           }
           if (escapePanel && maxMotion) {
             escapePanel.verifiedEscapeMotion = maxMotion;
@@ -9554,6 +9559,50 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     borderlineGroups.delete(id);
   }
 
+  async function waitEscapePendingMotion(availableMs) {
+    const startAt = performance.now();
+    const panelState = escapePanel;
+    const animations = panelState?.pendingBorderlineAnimations ? [...panelState.pendingBorderlineAnimations] : [];
+    if (!panelState?.grace || !animations.length) return;
+    const { triggerSelector, adapter, kind } = panelState.grace;
+    if (!isStillOpen(triggerSelector, adapter, kind)) return;
+    const capRemaining = panelState.capDue != null
+      ? Math.max(0, Math.floor(panelState.capDue - 10 - startAt))
+      : Math.min(340, availableMs);
+    const budgetMs = Math.min(availableMs, capRemaining);
+    if (budgetMs <= 0) return;
+    const { panel, scope } = panelState;
+    const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await new Promise((resolve) => {
+      let settled = false;
+      let deadline;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
+        mutations.disconnect();
+        stopPopover();
+        resolve();
+      };
+      const onState = () => {
+        if (!isStillOpen(triggerSelector, adapter, kind)) done();
+      };
+      const mutations = new MutationObserver(onState);
+      const nodes = new Set([queryComposedSelector(triggerSelector), panel, scope].filter(Boolean));
+      for (let node = composedParentOf(panel); node; node = composedParentOf(node)) nodes.add(node);
+      for (const node of [...nodes]) {
+        if (node.parentNode && (node.parentNode.nodeType === 1 || node.parentNode.nodeType === 11)) {
+          nodes.add(node.parentNode);
+        }
+      }
+      for (const node of nodes) mutations.observe(node, { attributes: node.nodeType === 1, childList: true });
+      const stopPopover = observeEscapePopover(panel, onState, () => {});
+      if (!isStillOpen(triggerSelector, adapter, kind)) { done(); return; }
+      deadline = setTimeout(done, budgetMs);
+      Promise.allSettled(animations.map(animation => animation.finished)).then(painted).then(done);
+    });
+  }
+
   async function settleEscapeMotion(availableMs) {
     const startAt = performance.now();
     const panelState = escapePanel;
@@ -9611,6 +9660,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return settled(finding);
     } finally {
       panelState?.stopCapObserver?.();
+      if (panelState) panelState.pendingBorderlineAnimations = null;
       borderlinePaintCache = new WeakMap();
       borderlineGroups.clear();
     }
@@ -10809,6 +10859,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     rememberEscapePanel,
     escapeObservation,
     observeEscapeFocus,
+    waitEscapePendingMotion,
     settleEscapeMotion,
     captureActiveFocusVisual,
     listFocusablePreFocus,

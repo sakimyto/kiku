@@ -1149,12 +1149,8 @@ export class KikuOracleEngine {
     }
   }
 
-  private async measureIsolatedShadowPainted(
-    browser: Browser,
-    spec: BorderlineShadowSpec,
-    maxDeadline?: number,
-  ): Promise<boolean> {
-    const cacheKey = JSON.stringify([
+  private shadowProbeCacheKey(browser: Browser, spec: BorderlineShadowSpec): string {
+    return JSON.stringify([
       browser.browserType().name(),
       spec.dpr,
       spec.width,
@@ -1177,6 +1173,14 @@ export class KikuOracleEngine {
       spec.clips,
       spec.textProbe ?? null,
     ]);
+  }
+
+  private async measureIsolatedShadowPainted(
+    browser: Browser,
+    spec: BorderlineShadowSpec,
+    maxDeadline?: number,
+  ): Promise<boolean> {
+    const cacheKey = this.shadowProbeCacheKey(browser, spec);
     const cached = this.shadowProbeCache.get(cacheKey);
     if (typeof cached === "boolean") return cached;
     const timeLeft = () => (maxDeadline !== undefined ? Math.floor(maxDeadline - performance.now()) : 2000);
@@ -2626,6 +2630,17 @@ export class KikuOracleEngine {
             maxMs,
           );
           if (borderline.length > 0) {
+            const needsScreenshot = borderline.some(
+              cand => typeof this.shadowProbeCache.get(this.shadowProbeCacheKey(browser, cand)) !== "boolean",
+            );
+            if (needsScreenshot && remaining() > 80) {
+              // Let pending exit motion finish under the 350ms cap before taking an isolated
+              // screenshot in the same browser process (avoids shared-compositor stalls on slow VMs).
+              await page.evaluate(
+                ms => window.__kikuProbe?.waitEscapePendingMotion?.(ms),
+                Math.max(0, Math.floor(remaining() - 50)),
+              );
+            }
             // These specs are frozen. The page tracks the closure deadline while the isolated probe paints.
             const verifyBudgetMs = Math.min(1000, Math.max(0, Math.floor(remaining() - 200)));
             if (verifyBudgetMs > 15) {
@@ -5624,6 +5639,7 @@ declare global {
       observeEscapeFocus: (windowMs: number, availableMs: number) => Promise<
         { status: "restored"; elapsedMs: number } | { status: "not-restored" | "timeout" }
       >;
+      waitEscapePendingMotion: (availableMs: number) => Promise<void>;
       settleEscapeMotion: (budgetMs: number) => Promise<{ finding: RawFinding | null; stillOpen?: boolean } | null>;
       captureActiveFocusVisual: () => {
         selector: string;

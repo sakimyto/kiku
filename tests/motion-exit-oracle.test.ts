@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { type Browser, chromium, webkit } from "playwright-core";
+import { type Browser, chromium, type Page, webkit } from "playwright-core";
 import { chromiumSandboxOptions, KikuOracleEngine, resolveBrowserExecutable } from "../src/oracle.ts";
 
 const html = (body: string, css = "", script = "") => `<!doctype html><html lang="en">
@@ -530,12 +530,12 @@ for (const browser of ["chromium", "webkit"] as const) {
           ],
           [
             "hidden-at-150ms",
-            'panel.animate([{opacity:1},{opacity:.5}], 450).finished.then(() => close()); setTimeout(() => { trigger.setAttribute("aria-expanded","false"); panel.style.visibility="hidden"; trigger.focus(); }, 150);',
+            'panel.animate([{opacity:1},{opacity:.5}], 800).finished.then(() => close()); setTimeout(() => { trigger.setAttribute("aria-expanded","false"); panel.style.visibility="hidden"; trigger.focus(); }, 150);',
             ["REDUCED_MOTION_IGNORED"],
           ],
           [
             "late-at-365ms",
-            'panel.animate([{opacity:1},{opacity:.5}], 450).finished.then(() => close()); setTimeout(() => { trigger.setAttribute("aria-expanded","false"); panel.style.visibility="hidden"; trigger.focus(); }, 365);',
+            'panel.animate([{opacity:1},{opacity:.5}], 800).finished.then(() => close()); setTimeout(() => { trigger.setAttribute("aria-expanded","false"); panel.style.visibility="hidden"; trigger.focus(); }, 365);',
             ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"],
           ],
         ] as const) {
@@ -653,7 +653,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           });
           ${exitBody}
         `,
-        '<div class="sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
+        '<div class="sh" style="width:32px;height:32px;background:red"></div>',
         extraCss,
       );
       try {
@@ -701,6 +701,80 @@ for (const browser of ["chromium", "webkit"] as const) {
         }
       } finally {
         await gapServer.stop(true);
+        await testEngine.close();
+      }
+    }, 45_000);
+
+    test("settles uncached borderline Escape motion before running isolated shadow screenshots", async () => {
+      const testEngine = new KikuOracleEngine({ browser });
+      const b = await testEngine.ensureBrowser() as Browser;
+      const origNewCtx = b.newContext.bind(b);
+      let widgetPage: Page | null = null;
+      b.newContext = async (opts?: Parameters<Browser["newContext"]>[0]) => {
+        const ctx = await origNewCtx(opts);
+        if (!opts?.viewport || opts.viewport.width !== 160) {
+          const origNewPage = ctx.newPage.bind(ctx);
+          ctx.newPage = async (...pa: Parameters<typeof origNewPage>) => {
+            const p = await origNewPage(...pa);
+            widgetPage = p;
+            return p;
+          };
+        }
+        return ctx;
+      };
+      const internals = testEngine as unknown as {
+        measureIsolatedShadowPainted: (br: Browser, spec: unknown, maxDeadline?: number) => Promise<boolean>;
+        shadowProbeCache: Map<string, boolean>;
+      };
+      const origMeasure = internals.measureIsolatedShadowPainted.bind(testEngine);
+      let measureCalls = 0;
+      internals.measureIsolatedShadowPainted = async (...args) => {
+        measureCalls++;
+        await widgetPage?.evaluate(() => {
+          const end = performance.now() + 330;
+          while (performance.now() < end) {}
+        }).catch(() => {});
+        return origMeasure(...args);
+      };
+      try {
+        for (const [label, exitScript, content, expectedDuration, expected] of [
+          [
+            "painted-180ms-under-screenshot-stall",
+            "panel.querySelector('.cold-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+            '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
+            180,
+            ["REDUCED_MOTION_IGNORED"],
+          ],
+          [
+            "clipped-300ms-under-screenshot-stall",
+            "panel.querySelector('.clipped-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
+            '<div class="clipped-sh" style="width:32px;height:32px;box-shadow:0 0 2px -4px red"></div>',
+            null,
+            ["ESCAPE_NOT_CLOSED"],
+          ],
+          [
+            "late-365ms-under-screenshot-stall",
+            "panel.querySelector('.cold-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 365).finished.then(() => close());",
+            '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
+            365,
+            ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"],
+          ],
+        ] as const) {
+          internals.shadowProbeCache.clear();
+          measureCalls = 0;
+          const report = await verifyFixture(dialog(exitScript, content), ["1280x800"], 10_000, testEngine);
+          expect(measureCalls, label).toBe(1);
+          expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+          const motionFindings = report.violations.filter(
+            v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED",
+          );
+          expect(motionFindings.map(v => v.code), label).toEqual([...expected]);
+          if (expectedDuration !== null) {
+            expect(motionFindings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(expectedDuration);
+          }
+        }
+      } finally {
+        b.newContext = origNewCtx;
         await testEngine.close();
       }
     }, 45_000);
