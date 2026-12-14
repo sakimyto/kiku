@@ -32,6 +32,7 @@ for (const browser of ["chromium", "webkit"] as const) {
   const suite = browser === "webkit" && process.env.CI_ALL_ENGINES !== "1" && !existsSync(webkit.executablePath())
     ? describe.skip : describe;
   suite(`motion and Escape oracle (${browser})`, () => {
+    const isMacWebKit = browser === "webkit" && process.platform === "darwin";
     const engine = new KikuOracleEngine({ browser });
     // Exercise port reuse on every run. Each independent document needs its
     // own route so the shared engine never rechecks a previous dialog here.
@@ -50,11 +51,11 @@ for (const browser of ["chromium", "webkit"] as const) {
       await engine.close();
     });
 
-    async function verifyFixture(document: string, viewports = ["1280x800"], timeoutBudgetMs = 10_000) {
+    async function verifyFixture(document: string, viewports = ["1280x800"], timeoutBudgetMs = 10_000, fixtureEngine = engine) {
       const path = `/motion/${++nextFixture}`;
       fixtures.set(path, document);
       try {
-        const report = await engine.verify({ url: new URL(path, server.url).href, viewports, timeoutBudgetMs });
+        const report = await fixtureEngine.verify({ url: new URL(path, server.url).href, viewports, timeoutBudgetMs });
         expect(report.delta).toBeUndefined();
         return report;
       } finally {
@@ -378,7 +379,9 @@ for (const browser of ["chromium", "webkit"] as const) {
             '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:0;contain:paint;overflow-clip-margin:20px;border-radius:4px"><div style="width:32px;height:12px;box-shadow:0 4px 0 0 red"></div></div>',
           ]
           : [
-            '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div>',
+            isMacWebKit
+              ? '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div>'
+              : '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 31px 0 0 red"></div></div>',
           ]),
         subpixelVisibleMarkup,
         subpixelVisibleObjectMarkup,
@@ -387,7 +390,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           "panel.querySelector('.wrap').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
           fixedMarkup,
         ));
-        expect(fixedEscape.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(fixedEscape.map(v => v.code), fixedMarkup).toEqual(["REDUCED_MOTION_IGNORED"]);
         expect(fixedEscape[0]?.measured.durationMs).toBe(180);
       }
 
@@ -451,6 +454,58 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }, 30_000);
 
+    test("retains only painted, changing Escape motion across a slow borderline probe", async () => {
+      const testEngine = new KikuOracleEngine({ browser });
+      const run = async (document: string) => {
+        const report = await verifyFixture(document, ["1280x800"], 10_000, testEngine);
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        return report.violations.filter(v =>
+          v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED");
+      };
+      try {
+        // Warm the DPR=1 probe before delaying delivery of real pixel measurements.
+        await run(html('<div style="width:32px;height:32px;box-shadow:2px 0 2px -2px red;animation:spin 1s linear infinite"></div>'));
+        const probe = testEngine as unknown as {
+          measureIsolatedShadowPainted: (browser: Browser, spec: unknown, maxDeadline?: number) => Promise<boolean>;
+        };
+        const measure = probe.measureIsolatedShadowPainted.bind(testEngine);
+        const pixels: boolean[] = [];
+        probe.measureIsolatedShadowPainted = async (...args) => {
+          const painted = await measure(...args);
+          pixels.push(painted);
+          await Bun.sleep(230);
+          return painted;
+        };
+        for (const [label, hidden, endOpacity, duration, closeAt, withNonBorderline, expected] of [
+          ["visible", false, 0.1, 180, 180, false, ["REDUCED_MOTION_IGNORED"]],
+          ["clipped", true, 0.1, 300, 215, false, ["ESCAPE_NOT_CLOSED"]],
+          ["stationary", false, 1, 300, 215, false, ["ESCAPE_NOT_CLOSED"]],
+          ["non-borderline+clipped", true, 0.1, 300, 180, true, ["REDUCED_MOTION_IGNORED"]],
+          ["non-borderline-unclosed", true, 0.1, 300, null, true, ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]],
+        ] as const) {
+          pixels.length = 0;
+          const findings = await run(dialog(
+            `panel.classList.add("closing");${closeAt === null ? "" : ` setTimeout(() => close(), ${closeAt});`}`,
+            `<div style="position:relative;width:${hidden ? 20 : 14}px;height:40px;overflow:clip"><div class="ht"></div></div>` +
+              (withNonBorderline ? '<div class="vis" style="width:20px;height:20px;background:red"></div>' : ""),
+            `@keyframes ht-exit { from { opacity: 1; } to { opacity: ${endOpacity}; } }
+             .ht::after { display: block; height: 30px; color: red; ${hidden
+               ? 'content: "      X"; white-space: pre; width: 100px; font: 16px/30px monospace;'
+               : 'content: "X"; width: 28px; font: 20px/30px Arial; text-align: right; text-align-last: left;'} }
+             #panel.closing .ht::after { animation: ht-exit ${duration}ms linear forwards; }` +
+              (withNonBorderline ? "\n#panel.closing .vis { animation: ht-exit 180ms linear forwards; }" : ""),
+          ));
+          expect(findings.map(v => v.code), label).toEqual([...expected]);
+          expect(pixels, label).toEqual([!hidden]);
+          if ((expected as readonly string[]).includes("REDUCED_MOTION_IGNORED")) {
+            expect(findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(180);
+          }
+        }
+      } finally {
+        await testEngine.close();
+      }
+    }, 30_000);
+
     describe("does not mask broken Escape closure with a hidden descendant", () => {
       // A slow runner must not share a single test timeout across dozens of independent browser visits.
       const caseTimeoutMs = 30_000;
@@ -505,6 +560,9 @@ for (const browser of ["chromium", "webkit"] as const) {
           ? [
             '<div style="position:fixed;top:160px;left:160px;width:32px;height:40px;overflow:clip;overflow-clip-margin:20px;border-radius:4px;transform:rotate(45deg)"><div class="empty-clip" style="width:32px;height:32px;box-shadow:0 44px 2px 0 red"></div></div>',
             '<div style="position:fixed;top:160px;left:160px;width:32px;height:0;overflow:clip;overflow-clip-margin:20px;border-radius:4px"><div class="empty-clip" style="width:32px;height:12px;box-shadow:0 4px 0 0 red"></div></div>',
+            ...(isMacWebKit
+              ? []
+              : ['<div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div class="empty-clip" style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div>']),
           ]
           : [
             '<div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div class="empty-clip" style="width:32px;height:32px;box-shadow:0 4px 0 0 red"></div></div>',
@@ -755,10 +813,15 @@ for (const browser of ["chromium", "webkit"] as const) {
             ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:0;contain:paint;overflow-clip-margin:20px;border-radius:4px"><div style="width:32px;height:12px;box-shadow:0 4px 0 0 red"></div></div></div>', ""] as const,
           ]
           : [
-            ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div></div>', ""] as const,
+            [
+              isMacWebKit
+                ? '<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div></div>'
+                : '<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 31px 0 0 red"></div></div></div>',
+              "",
+            ] as const,
           ]),
         ['<div id="fixed-wrap"><span id="pad-empty"></span></div>', '#pad-empty { position: fixed; top: 16px; left: 16px; } #pad-empty::before { content: "" ""; padding-inline: 8px; background: #dc2626; }'],
-        ...(browser === "webkit"
+        ...(isMacWebKit
           ? [['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 1px -1px red"></div></div>', ""] as const]
           : [['<div id="fixed-wrap"><div style="position:fixed;top:16px;left:16px;width:32px;height:32px;box-shadow:0 0 2px -1.5px red"></div></div>', ""] as const]),
         ['<div id="fixed-wrap"><div id="clip-dot"></div></div>', subpixelVisibleCss],
@@ -768,7 +831,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           visibleBody,
           `@keyframes fade-loop { from { opacity: 1; } to { opacity: 0.2; } } #fixed-wrap { width: 0; height: 0; overflow: hidden; animation: fade-loop 500ms linear infinite; } ${visibleClipCss}`,
         ));
-        expect(res.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(res.map(v => v.code), `${visibleBody} ${visibleClipCss}`).toEqual(["REDUCED_MOTION_IGNORED"]);
       }
 
       const subpixelHiddenCss = browser === "webkit"
@@ -800,6 +863,9 @@ for (const browser of ["chromium", "webkit"] as const) {
           ? [
             ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:40px;overflow:clip;overflow-clip-margin:20px;border-radius:4px;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 44px 2px 0 red"></div></div></div>', ""] as const,
             ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:0;overflow:clip;overflow-clip-margin:20px;border-radius:4px"><div style="width:32px;height:12px;box-shadow:0 4px 0 0 red"></div></div></div>', ""] as const,
+            ...(isMacWebKit
+              ? []
+              : [['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div></div>', ""] as const]),
           ]
           : [
             ['<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 4px 0 0 red"></div></div></div>', ""] as const,
@@ -921,8 +987,8 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(hiddenToVis[0]?.measured.durationMs).toBe(180);
       }
 
-      // Exact 1/64px LayoutUnit boundary: 28.484375px (WebKit) / 27.484375px (Chromium) still paints inside the 45deg clip.
-      const subpixelVisibleTop = browser === "webkit" ? "28.484375px" : "27.484375px";
+      // Exact 1/64px LayoutUnit boundary: 28.484375px (macOS WebKit) / 27.484375px (Chromium & Linux WebKitGTK) still paints inside the 45deg clip.
+      const subpixelVisibleTop = isMacWebKit ? "28.484375px" : "27.484375px";
       const subpixelBoundary = await verify(html(`
         <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
         <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
@@ -951,8 +1017,8 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(subpixelBoundary.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
       expect(subpixelBoundary.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
 
-      // Ancestor fractional layout top (120.5px on WebKit -> visible at 28.5px) and child sub-degree transform (rotate(.02deg) at 27.515625px on Chromium -> 0px).
-      if (browser === "webkit") {
+      // Ancestor fractional layout top (120.5px on macOS WebKit -> visible at 28.5px) and child sub-degree transform (rotate(.02deg) at 27.515625px on Chromium / Linux WebKit -> 0px).
+      if (isMacWebKit) {
         const halfPxPanel = await verify(html(`
           <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
           <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120.5px auto auto 32px;padding:20px;background:white">
@@ -994,13 +1060,15 @@ for (const browser of ["chromium", "webkit"] as const) {
               : "mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());"
           } } });
         `);
-        // Measure live ground-truth paint on the exact Chromium binary running this suite so oracle parity holds across Chromium/Skia versions.
-        const execPath = resolveBrowserExecutable("chromium", chromium.executablePath());
-        const liveBrowser = await chromium.launch({
+        // Measure live ground-truth paint on the exact binary running this suite so oracle parity holds across Chromium/Skia and WebKitGTK/Cairo versions.
+        const browserType = browser === "chromium" ? chromium : webkit;
+        const execPath = resolveBrowserExecutable(browser, browserType.executablePath());
+        const liveBrowser = await browserType.launch({
           headless: true,
           executablePath: execPath,
-          ...chromiumSandboxOptions(process.getuid?.(), process.env.CI),
-          args: ["--disable-gpu", "--disable-dev-shm-usage"],
+          ...(browser === "chromium"
+            ? { ...chromiumSandboxOptions(process.getuid?.(), process.env.CI), args: ["--disable-gpu", "--disable-dev-shm-usage"] }
+            : {}),
         });
         const measureLive = async (topCss: string) => {
           const doc = makeMicroRotDoc(topCss, true);
@@ -1089,7 +1157,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(calcTranslateVis.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
 
       // transform-box: content-box (and fill-box) resolves % in translate/transform against the content box (29x29), matching the equivalent .5px .5px control.
-      const tboxTop = browser === "webkit" ? "28px" : "27.484375px";
+      const tboxTop = isMacWebKit ? "28px" : "27.484375px";
       for (const moverStyle of [
         `box-sizing:border-box;position:absolute;left:0;top:${tboxTop};width:32px;height:32px;padding:1.5px;transform-box:content-box;translate:calc(25% - 6.75px) calc(50% - 14px);rotate:.02deg;box-shadow:0 36px 0 0 red`,
         `box-sizing:border-box;position:absolute;left:0;top:${tboxTop};width:32px;height:32px;padding:1.5px;transform-box:content-box;translate:.5px .5px;rotate:.02deg;box-shadow:0 36px 0 0 red`,
@@ -1191,8 +1259,8 @@ for (const browser of ["chromium", "webkit"] as const) {
 
     test("serializes shared per-DPR isolated shadow probes across parallel viewports", async () => {
       // Pre-warm the shared DPR=1 shadow probe, then verify two parallel same-DPR viewports whose borderline shadows disagree.
-      const visTop = browser === "webkit" ? "28.484375px" : "27.484375px";
-      const hidTop = browser === "webkit" ? "29px" : "28.5px";
+      const visTop = isMacWebKit ? "28.484375px" : "27.484375px";
+      const hidTop = isMacWebKit ? "29px" : "28.5px";
       for (let i = 0; i < 8; i++) {
         // Unique color per iteration prevents shadowProbeCache hits so every iteration executes concurrent evaluate+screenshot calls.
         const doc = html(`

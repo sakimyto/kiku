@@ -2614,13 +2614,11 @@ export class KikuOracleEngine {
             maxMs,
           );
           if (borderline.length > 0) {
-            const firstDpr = Math.round((borderline[0]?.dpr ?? 1) * 100) / 100 || 1;
-            const warm = this.shadowProbeContexts.has(firstDpr);
-            await verifyBorderlineShadows(borderline, escapeSentAt + (warm ? 200 : 265));
+            await verifyBorderlineShadows(borderline, escapeSentAt + 265);
           }
           const elapsedAfterVerify = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
-          const settleMs = Math.min(340 - elapsedAfterVerify, Math.max(1, Math.floor(remaining() - 50)));
-          if (settleMs <= 0) return { sameDocument: await onWidgetDocument(), settled: null };
+          if (remaining() <= 50) return { sameDocument: await onWidgetDocument(), settled: null };
+          const settleMs = Math.max(0, Math.min(340 - elapsedAfterVerify, Math.floor(remaining() - 50)));
           const settled = await page.evaluate(ms => window.__kikuProbe.settleEscapeMotion(ms), settleMs);
           return { sameDocument: await onWidgetDocument(), settled };
         } catch (error) {
