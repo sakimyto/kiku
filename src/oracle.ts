@@ -2602,12 +2602,10 @@ export class KikuOracleEngine {
         Math.max(0, Math.min(escapeFrameGrace(), escapeFrameGraceMs - Math.ceil(performance.now() - sentAt))),
       );
 
-      const settleEscape = async (escapeSentAt: number, checkedDocument = false) => {
+      const settleEscape = async (checkedDocument = false) => {
         if (!checkedDocument && !(await onWidgetDocument())) return { sameDocument: false, settled: null };
-        const elapsedSinceEscape = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
-        const escapeCapRemaining = 350 - elapsedSinceEscape;
-        if (escapeCapRemaining <= 0 || remaining() <= 80) return { sameDocument: true, settled: null };
-        const maxMs = Math.min(escapeCapRemaining, Math.max(1, Math.floor(remaining() - 50)));
+        if (remaining() <= 80) return { sameDocument: true, settled: null };
+        const maxMs = Math.min(350, Math.max(1, Math.floor(remaining() - 50)));
         try {
           const borderline = await page.evaluate(
             ms => window.__kikuProbe?.probeBorderlineShadows("escape", ms) ?? [],
@@ -2620,10 +2618,9 @@ export class KikuOracleEngine {
               await verifyBorderlineShadows(borderline, performance.now() + verifyBudgetMs);
             }
           }
-          const elapsedAfterVerify = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
           if (remaining() <= 50) return { sameDocument: await onWidgetDocument(), settled: null };
-          const settleMs = Math.max(0, Math.min(340 - elapsedAfterVerify, Math.floor(remaining() - 50)));
-          const settled = await page.evaluate(ms => window.__kikuProbe.settleEscapeMotion(ms), settleMs);
+          const settleBudgetMs = Math.max(0, Math.floor(remaining() - 50));
+          const settled = await page.evaluate(ms => window.__kikuProbe.settleEscapeMotion(ms), settleBudgetMs);
           return { sameDocument: await onWidgetDocument(), settled };
         } catch (error) {
           if (!(await onWidgetDocument())) return { sameDocument: false, settled: null };
@@ -3761,7 +3758,7 @@ export class KikuOracleEngine {
             }
             let { stillOpen } = firstEscapeState;
             if ((stillOpen || !firstEscapeState.focusRestored) && remaining() > 80) {
-              const { sameDocument, settled } = await settleEscape(escapeSentAt, true);
+              const { sameDocument, settled } = await settleEscape(true);
               if (!sameDocument) return;
               if (settled) {
                 stillOpen = typeof settled.stillOpen === "boolean" ? settled.stillOpen : (await readEscapeState()).stillOpen;
@@ -4724,7 +4721,7 @@ export class KikuOracleEngine {
                       );
                       let { stillOpen } = firstTipEscapeState;
                       if (stillOpen && remaining() > 80) {
-                        const { sameDocument, settled } = await settleEscape(tipEscapeSentAt, true);
+                        const { sameDocument, settled } = await settleEscape(true);
                         if (!sameDocument) {
                           tooltipDocChanged = true;
                         } else if (settled) {

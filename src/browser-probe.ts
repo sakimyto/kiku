@@ -9336,7 +9336,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     escapePanel?.stopCapObserver?.();
     escapePanel = {
       panel, scope, before, observation: null, onDelivery: null,
-      pressedAt: null, capSnapshot: null, stopCapObserver: null, finalizeCapSnapshot: null,
+      pressedAt: null, capDue: null, capSnapshot: null, stopCapObserver: null, finalizeCapSnapshot: null,
       verifiedEscapeMotion: null, verifiedEscapeFinding: null,
       grace: budgetMs > 0 ? { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } : null,
     };
@@ -9411,6 +9411,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const { panel, scope, grace } = panelState;
     const { triggerSelector, adapter, kind } = grace;
     const capDue = (panelState.pressedAt ?? performance.now()) + 350;
+    panelState.capDue = capDue;
     const open = () => isStillOpen(triggerSelector, adapter, kind);
     let closedWithinCap = !open() && performance.now() <= capDue;
     const noteState = () => {
@@ -9553,12 +9554,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     borderlineGroups.delete(id);
   }
 
-  async function settleEscapeMotion(budgetMs) {
+  async function settleEscapeMotion(availableMs) {
     const startAt = performance.now();
     const panelState = escapePanel;
     escapePanel = undefined;
     const { panel, scope, before, verifiedEscapeMotion: verifiedMotion, verifiedEscapeFinding: verifiedFinding } = panelState || {};
     const settled = finding => ({ finding, stillOpen: panelState?.finalizeCapSnapshot?.() });
+    const capRemaining = panelState?.capDue != null
+      ? Math.max(0, Math.floor(panelState.capDue - 10 - startAt))
+      : Math.min(340, availableMs);
+    const budgetMs = Math.min(availableMs, capRemaining);
     try {
       const root = scope?.isConnected ? scope : panel;
       if (!root?.isConnected || !panel || budgetMs <= 0) return verifiedMotion ? settled(verifiedFinding) : null;

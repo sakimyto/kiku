@@ -554,6 +554,57 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }, 45_000);
 
+    test("anchors the 350ms Escape settle cap to key delivery rather than pre-press driver latency", async () => {
+      const testEngine = new KikuOracleEngine({ browser });
+      const b = await testEngine.ensureBrowser() as Browser;
+      const tmpCtx = await b.newContext();
+      const tmpPage = await tmpCtx.newPage();
+      const kbProto = Object.getPrototypeOf(tmpPage.keyboard) as {
+        press: (key: string, ...args: unknown[]) => Promise<unknown>;
+      };
+      await tmpCtx.close();
+      const origPress = kbProto.press;
+      let hits = 0;
+      kbProto.press = async function (key: string, ...args: unknown[]) {
+        if (key === "Escape") {
+          hits++;
+          await Bun.sleep(220);
+        }
+        return origPress.apply(this, [key, ...args]);
+      };
+      try {
+        for (const [label, exitScript, content, duration, expected] of [
+          [
+            "borderline-180ms",
+            "panel.querySelector('.cold-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+            '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
+            180,
+            ["REDUCED_MOTION_IGNORED"],
+          ],
+          [
+            "late-385ms",
+            "panel.animate([{ opacity: 1 }, { opacity: 0.5 }], 385).finished.then(() => close());",
+            "",
+            385,
+            ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"],
+          ],
+        ] as const) {
+          hits = 0;
+          const report = await verifyFixture(dialog(exitScript, content), ["1280x800"], 10_000, testEngine);
+          expect(hits, label).toBe(1);
+          expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+          const motionFindings = report.violations.filter(
+            v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED",
+          );
+          expect(motionFindings.map(v => v.code), label).toEqual([...expected]);
+          expect(motionFindings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(duration);
+        }
+      } finally {
+        kbProto.press = origPress;
+        await testEngine.close();
+      }
+    }, 45_000);
+
     describe("does not mask broken Escape closure with a hidden descendant", () => {
       // A slow runner must not share a single test timeout across dozens of independent browser visits.
       const caseTimeoutMs = 30_000;
