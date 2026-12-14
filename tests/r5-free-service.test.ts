@@ -992,9 +992,29 @@ async function verifyBuiltWorkspaces(dist: string) {
           await page.locator("#docs-install-tab-0").click();
           expect(await page.locator('[data-copy-status="docs-copy-check"]').count()).toBe(1);
 
+          const measureTitle = () => page.locator("#main > header h1").evaluate(async el => {
+            await document.fonts.ready;
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const text = range.getBoundingClientRect();
+            const masthead = el.parentElement!.getBoundingClientRect();
+            return {
+              lines: range.getClientRects().length,
+              remaining: (masthead.right - text.right) - (text.left - masthead.left),
+              width: masthead.width,
+            };
+          });
           await open("/case/sakimyto-com/");
           await noOverflow(`${prefix}/case/sakimyto-com/`);
           if (desktop) await alignedRows(".kpi-strip > .kpi-tile", 4, `${prefix}/case/ kpi`);
+          else {
+            // Near-fit widths differ across CJK fallback fonts. Measure the text, not its CSS alignment.
+            for (const width of [320, 462, 375]) {
+              await page.setViewportSize({ width, height: 812 });
+              const heading = await measureTitle();
+              expect(heading.remaining, `${prefix}/case/ at ${width}px`).toBeGreaterThanOrEqual(16);
+            }
+          }
           expect(await page.locator(".meter-card progress").evaluateAll(els => els.map(el => Number((el as HTMLProgressElement).value))))
             .toEqual([28.19, 87.64, 98.09, 100]);
           await checkTabSwitch("case-snapshots");
@@ -1002,18 +1022,7 @@ async function verifyBuiltWorkspaces(dist: string) {
           await open("/report/");
           await noOverflow(`${prefix}/report/`);
           if (!desktop && prefix) {
-            const heading = await page.locator("#main > header h1").evaluate(async el => {
-              await document.fonts.ready;
-              const range = document.createRange();
-              range.selectNodeContents(el);
-              const text = range.getBoundingClientRect();
-              const masthead = el.parentElement!.getBoundingClientRect();
-              return {
-                lines: range.getClientRects().length,
-                remaining: (masthead.right - text.right) - (text.left - masthead.left),
-                width: masthead.width,
-              };
-            });
+            const heading = await measureTitle();
             // A mobile report title is a compact utility heading, not a full-width hero.
             // Leave a visibly larger inline-end gap even with wide CJK fallback glyphs.
             expect(heading.lines).toBe(1);

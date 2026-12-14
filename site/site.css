@@ -268,8 +268,10 @@ html {
   gap: var(--ds-spacing-3);
   border-radius: var(--ds-radii-xl);
 }
+/* Leave a clear trailing gutter even when fallback glyphs almost fill the line. */
+.compact-masthead > h1 { max-inline-size: calc(100% - var(--ds-spacing-4)); }
 @media (width < 30rem) {
-  .report-masthead > h1 {
+  .compact-masthead > h1 {
     font-size: var(--ds-type-title-size);
     line-height: var(--ds-type-title-lineHeight);
     letter-spacing: var(--ds-type-title-letterSpacing);

@@ -495,7 +495,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         "本番運用の Tailwind サイトへ導入し、コード検査・実ブラウザ検証・Vite 共存の効果と課題を 2 時点で実測しました。",
       );
       const eyebrow = t(`kiku · Production Pilot · Tailwind ${earlier.native.tailwind} · ${latest.files} Files`, `kiku · 本番サイト検証記録 · Tailwind ${earlier.native.tailwind} · ${latest.files} ファイル`);
-      const heroHtml = `<header class="page-masthead">
+      const heroHtml = `<header class="page-masthead compact-masthead">
         <h1>${esc(title)}</h1>
         <p class="eyebrow">${esc(eyebrow)}</p>
         <p class="lede hero-lede">${esc(description)}</p>
@@ -689,7 +689,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const allClean = routesClean && errorsClean && warningsClean;
       const heroStatus = allClean ? t("PASS", "合格") : t("FAIL", "要確認");
       const eyebrow = t(`kiku verify · ${heroStatus} · ${routesChecked}/${indexable.length} Routes · ${followupProbes} Light & Dark Probes`, `kiku verify · ${heroStatus} · 全 ${routesChecked}/${indexable.length} ページ · 明暗 ${followupProbes} 検査`);
-      const heroHtml = `<header class="page-masthead report-masthead">
+      const heroHtml = `<header class="page-masthead compact-masthead">
         <h1>${esc(title)}</h1>
         <p class="eyebrow">${esc(eyebrow)}</p>
         <p class="lede hero-lede">${esc(description)}</p>
