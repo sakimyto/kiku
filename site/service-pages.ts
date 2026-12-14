@@ -60,7 +60,7 @@ export function studioPage(t: Translate) {
         `<button type="button" class="${button("secondary")}" id="copy-badge" aria-describedby="export-status" disabled>${t("Copy SVG badge", "SVGバッジをコピー")}</button>`)}
     </details><iframe id="studio-audit-frame" class="studio-audit-frame" sandbox="allow-scripts" inert aria-hidden="true" tabindex="-1" title="${t("Isolated live audit runner", "隔離されたライブ実測ランナー")}"></iframe>`;
   const live = `<section id="url-launchpad" class="${card("default")} stack stack-tight" aria-label="${t("Check any URL via CLI", "コマンド1行でURLを検査")}">
-    <h3>${t("Option 1: Check any URL or localhost with 1 CLI command", "方法1：コマンド1行で URL・localhost を全自動検査")}</h3>
+    <h2 class="spec-heading">${t("Option 1: Check any URL or localhost with 1 CLI command", "方法1：コマンド1行で URL・localhost を全自動検査")}</h2>
     <p class="prose muted">${t("Copy and run the CLI command in your terminal to check menus, dialogs, forms, and dark mode in Chromium.", "CLI コマンドをターミナルで実行すると、メニュー・ダイアログ・フォーム・ダークモードを Chromium で自動検査します。")}</p>
     <label for="audit-target-url">${t("Your URL", "検査したい URL")}</label>
     ${row(
@@ -72,7 +72,7 @@ export function studioPage(t: Translate) {
     <details class="k-disclosure" id="url-import-options"><summary>${t("Or import public HTML", "または公開 HTML を読み込む")}</summary><p>${t("Imports HTML into Check Code only if this browser can read it directly. This does not run the URL’s UI states.", "ブラウザから直接読める HTML を「コードを検査」に取り込みます。URL 上の画面操作は行いません。")}</p>${row(action("audit-url-run", t("Import HTML into Check Code", "HTML をコード検査に読み込む")))}${status("audit-import-status")}</details>
   </section>
   <section class="${card("default")} stack stack-tight" aria-label="${t("Inspect an open page in browser", "開いている画面をその場で検査")}">
-    <h3>${t("Option 2: No install — inspect an open page in your browser", "方法2：インストール不要・開いている画面をその場で検査")}</h3>
+    <h2 class="spec-heading">${t("Option 2: No install — inspect an open page in your browser", "方法2：インストール不要・開いている画面をその場で検査")}</h2>
     <p class="prose muted">${t("Try the live overlay on a broken sample, or drag the button to your bookmarks bar to inspect any site locally.", "壊れたサンプル画面で動きを試すか、ボタンをブックマークバーへドラッグして任意のサイトで使えます。")}</p>
     ${row(
       action("audit-sample", t("See demo on broken modal", "壊れたサンプル画面で試す"), true),
