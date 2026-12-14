@@ -17,6 +17,7 @@ import { formatCompactContract, parseContractBoundary, getContractDependencies }
 import { auditContractMatrix } from "./doctor.ts";
 import { exportDtcgTokens } from "./dtcg.ts";
 import { KikuOracleEngine } from "./oracle.ts";
+import { reportChecks } from "./oracle-delta.ts";
 import { generateAccessiblePalette, rgbaToHex } from "./palette.ts";
 import { parseSourceHint, proposeRuntimeFixFromText } from "./propose-fix.ts";
 import { compactVerification, findingChanges, routeChanges, type FindingBaseline, type RouteBaseline } from "./compact-oracle-report.ts";
@@ -433,11 +434,18 @@ type RememberedVerification = {
   cwd: string;
   args: Record<string, unknown>;
   baseline?: Baseline;
+  replay?: Parameters<KikuOracleEngine["verify"]>[1];
 };
 const recentVerifications = new WeakMap<KikuOracleEngine, Map<string, RememberedVerification>>();
 const maxRechecks = 64;
 
-function rememberVerification(engine: KikuOracleEngine, entry: RememberedVerification, handle?: string) {
+function rememberVerification(engine: KikuOracleEngine, entry: RememberedVerification,
+  report: KikuOracleReport | MultiRouteVerifyReport, handle?: string) {
+  // Another visit can replace the engine's URL baseline before this handle is used.
+  if (!("routes" in report)) {
+    const checks = reportChecks.get(report);
+    if (checks) entry.replay = { scope: checks.scope, failed: checks.failed, ids: report.violations.map(v => v.id) };
+  }
   const recent = recentVerifications.get(engine) ?? new Map<string, RememberedVerification>();
   recentVerifications.set(engine, recent);
   if (handle) recent.delete(handle);
@@ -463,7 +471,7 @@ function verificationResult(engine: KikuOracleEngine, tool: string, id: McpRespo
       : findingChanges(report, contract, last && "findings" in last ? last : undefined);
     if (result === "same") return sameResult(id);
     if (!result.baseline) return toolResult(id, result.body);
-    const recheck = rememberVerification(engine, { tool, cwd: process.cwd(), args, baseline: result.baseline });
+    const recheck = rememberVerification(engine, { tool, cwd: process.cwd(), args, baseline: result.baseline }, report);
     const patch = "routes" in report ? "changedRoutes" in result.body : !("findings" in result.body);
     const base = patch ? prior?.handle : undefined;
     return toolResult(id, { ...result.body, ...(base && { base }), recheck });
@@ -478,7 +486,7 @@ function verificationResult(engine: KikuOracleEngine, tool: string, id: McpRespo
   const reply = compactVerification(report, registering ? { ...args, ifMatch: undefined } : args, contract);
   if (reply === "same") return sameResult(id);
   if (args.remember !== true || !reply.receipt) return toolResult(id, reply);
-  const handle = rememberVerification(engine, { tool, cwd, args: { ...args, ifMatch: reply.receipt } }, knownReceipt(reply.receipt));
+  const handle = rememberVerification(engine, { tool, cwd, args: { ...args, ifMatch: reply.receipt } }, report, knownReceipt(reply.receipt));
   return toolResult(id, { ...reply, recheck: handle });
 }
 
@@ -662,6 +670,7 @@ export async function handleMcpRequest(
       validateArgs(name, args);
       if (args.remember === true || args.format === "changes") args = structuredClone(args);
       let prior: Prior | undefined;
+      let replay: RememberedVerification["replay"];
       if (typeof args.recheck === "string") {
         const entries = recentVerifications.get(engine);
         const entry = entries?.get(args.recheck);
@@ -669,13 +678,11 @@ export async function handleMcpRequest(
           throw new Error("Unknown recheck handle for this session, tool or workspace. Resend the original request.");
         }
         if (entry.baseline) prior = { handle: args.recheck, baseline: entry.baseline };
+        replay = entry.replay;
         entries.delete(args.recheck);
         entries.set(args.recheck, entry);
         args = entry.args;
       }
-      const saved = prior?.baseline;
-      const replay = saved && "findings" in saved && saved.replay
-        ? { ...saved.replay, ids: [...saved.findings.keys()] } : undefined;
       if (args.remember === true && args.format !== "compact") throw new Error("remember requires format compact");
       if (args.ifMatch !== undefined && (args.format !== "compact" || !/^[A-Za-z0-9_-]{22}$/.test(String(args.ifMatch)))) {
         throw new Error("ifMatch requires format compact and a 22-character receipt");

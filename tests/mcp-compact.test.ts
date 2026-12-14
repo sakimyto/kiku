@@ -158,6 +158,52 @@ test("conditional registration works without prior server state; old handles exp
   expect((await call({ recheck: again.recheck })).structuredContent.same).toBe(true);
 });
 
+for (const name of ["kiku_verify", "kiku_probe_widget"]) {
+  test(name + " compact rechecks require the saved panel even after a successful repair", async () => {
+    const engine = new KikuOracleEngine();
+    const menu = await Bun.file(new URL("../fixtures/menu-repair/index.html", import.meta.url)).text();
+    const broken = menu.replace('data-return="account"', 'data-return="files"');
+    let html = broken;
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+      new Response(html, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }) });
+    async function check(recheck?: string) {
+      const args = recheck ? { recheck } : { url: server.url.href, format: "compact", remember: true, budgetMs: 6000,
+        ...(name === "kiku_probe_widget" ? { triggerSelector: "#account" } : { viewports: ["1280x800"] }) };
+      const reply = await handleMcpRequest(engine, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+      const result = reply.result as { isError?: boolean; structuredContent: {
+        recheck?: string; receipt?: string; findings?: { id: string; code: string }[];
+        delta?: { fixed?: string[]; newlyIntroduced?: string }; incomplete?: string[]; same?: boolean;
+      } };
+      expect(result.isError).toBeUndefined();
+      return result.structuredContent;
+    }
+    try {
+      const first = await check();
+      expect(first.findings?.map(v => v.code)).toEqual(["FOCUS_NOT_RESTORED"]);
+      const id = first.findings![0]!.id;
+      expect(first.recheck).toBeDefined();
+      html = menu;
+      const clean = await check(first.recheck);
+      expect(clean.findings).toBeUndefined();
+      expect(clean.delta?.fixed).toEqual([id]);
+      expect(clean.recheck).toBeDefined();
+
+      html = menu.replaceAll("account-menu", "other-menu");
+      const missing = await check(first.recheck);
+      expect(missing.incomplete).toEqual(["overlay-recheck-incomplete"]);
+      expect(missing.delta).toBeUndefined();
+      expect(missing.receipt).toBeUndefined();
+      expect(missing.recheck).toBeUndefined();
+
+      html = menu;
+      expect((await check(first.recheck)).delta?.fixed).toEqual([id]);
+      html = broken;
+      expect(await check(first.recheck)).toEqual({ same: true });
+      expect((await check(clean.recheck)).delta?.newlyIntroduced).toBe("all");
+    } finally { await engine.close(); await server.stop(true); }
+  }, 30_000);
+}
+
 type RouteView = {
   scope: string;
   findings?: { id: string; measured: Record<string, number> }[];
