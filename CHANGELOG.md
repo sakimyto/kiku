@@ -4,6 +4,7 @@
 
 ## [0.1.12] - 2026-12-14
 
+- Keep keyboard focus on the main content after using the skip link on a component deep link, even if the preview loads late or fails.
 - Recheck a page or widget against its saved compact MCP result even after another visit to the same URL. An action that cannot be repeated leaves the repair unverified.
 - Reproduce a [modal focus escape](https://kiku.sakimyto.com/lab/#bug=focus-escape) and find the matching CLI and MCP checks in the READMEs and agent skill.
 - Read the symptoms and before-and-after measurements for all 20 UI examples in English or Japanese without running JavaScript. The same examples are available as Markdown.
