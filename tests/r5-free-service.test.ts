@@ -839,6 +839,11 @@ async function verifyBuiltWorkspaces(dist: string) {
             const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
             expect(overflow, label).toBeLessThanOrEqual(0);
           };
+          const index = page.locator("main details").filter({ hasText: "FOCUS_TRAP_ESCAPE" });
+          await index.locator("summary").press("Enter");
+          expect(await index.locator("ol li:visible").count()).toBe(BUG_MUSEUM.length);
+          await noOverflow(`${prefix}/lab/ text examples`);
+          await index.locator("summary").press("Enter");
           const alignedRows = async (selector: string, perRow: number, label: string) => {
             const boxes = await page.locator(selector).evaluateAll(els => els.map(el => {
               const r = el.getBoundingClientRect();

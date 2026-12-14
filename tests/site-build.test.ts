@@ -10,6 +10,7 @@ import { buildAndVerifySite } from "../site/build.ts";
 import { componentIndex } from "../design-system/patterns.ts";
 import { BUG_MUSEUM } from "../site/bug-museum-data.ts";
 import { componentHash, exhibitHash } from "../site/catalog-links.ts";
+import { esc } from "../site/html.ts";
 import { KIKU_PACKAGE_NAME, KIKU_VERSION, NPM_PUBLISHED, defaultRunner, installCommand, kikuCommand, kikuLiveCommand } from "../site/install.ts";
 import type { SearchIndex } from "../site/search-index.ts";
 import * as version from "../src/version.ts";
@@ -58,7 +59,10 @@ test("release examples and both READMEs pin the shipped CLI and action", () => {
   for (const path of ["README.md", "README.ja.md", "docs/css-focus.md", "docs/action-review.md"]) {
     const doc = read(path);
     expect(doc, path).toContain(`npm install --ignore-scripts ${name}@${release} playwright-core@`);
-    if (path.startsWith("README")) expect(doc.split(/\r?\n/), path).toContain(`- uses: sakimyto/kiku@v${release}`);
+    if (path.startsWith("README")) {
+      expect(doc.split(/\r?\n/), path).toContain(`- uses: sakimyto/kiku@v${release}`);
+      expect(doc).toContain(ORIGIN + routePath("lab", path === "README.ja.md" ? "ja" : "en") + exhibitHash("focus-escape"));
+    }
   }
   for (const example of ["nextjs-app", "tailwind-migration-parity", "vite-react"]) {
     const pkg = JSON.parse(read(`examples/${example}/package.json`));
@@ -245,15 +249,20 @@ describe("Kiku Reference and bilingual website", () => {
         expect(nodes.Person.sameAs).toBeUndefined();
         expect(nodes.WebSite).toMatchObject({ "@id": `${ORIGIN}/#website`, isPartOf: LAB });
         if (route.page === "home") {
-          expect(nodes.SoftwareApplication.description).toBe(route.lang === "ja"
-            ? "コードのバグ・配色・実画面の崩れをブラウザだけで即検査。手書きテストは不要です。"
-            : "Check code, contrast, and live screens in your browser—no hand-written tests required.");
+          const description = route.lang === "ja"
+            ? "kiku はキーボード操作を実ブラウザで検査する CLI・MCP サーバーです。テストコードを書かずに、Tab でモーダルの外へ移るフォーカスや固定バーに隠れるボタンを検出します。"
+            : "kiku is a CLI and MCP server for keyboard accessibility testing in a real browser. Catch Tab escaping a modal or focus hidden under a toolbar without writing tests.";
+          expect(nodes.SoftwareApplication.description).toBe(description);
+          expect(html).toContain(`<meta name="description" content="${description}"`);
+          expect(html).toContain(`<meta name="twitter:description" content="${description}"`);
+          expect(read("llms.txt")).toContain(description);
           expect(html).not.toContain("ec781648");
           for (const type of ["SoftwareApplication", "SoftwareSourceCode", "WebSite", "Person"]) expect(nodes[type]).toBeDefined();
           expect(nodes.SoftwareApplication).toMatchObject({
             creator: { "@type": "Person", "@id": "https://sakimyto.com/#person" },
             isPartOf: LAB,
-            sameAs: [LAB, REPO],
+            identifier: KIKU_PACKAGE_NAME,
+            sameAs: [LAB, REPO, `https://www.npmjs.com/package/${KIKU_PACKAGE_NAME}`],
           });
           expect(nodes.SoftwareSourceCode).toMatchObject({
             codeRepository: REPO,
@@ -266,12 +275,36 @@ describe("Kiku Reference and bilingual website", () => {
             creator: { "@type": "Person", "@id": "https://sakimyto.com/#person" },
           });
           expect(nodes.BreadcrumbList.itemListElement).toHaveLength(2);
-          if (route.page === "faq") expect(nodes.FAQPage.mainEntity.length).toBeGreaterThan(0);
+          if (route.page === "faq") {
+            const answers = nodes.FAQPage.mainEntity.map((q: { acceptedAnswer: { text: string } }) => q.acceptedAnswer.text);
+            expect(answers.length).toBeGreaterThan(0);
+            for (const term of ["FOCUS_TRAP_ESCAPE", "kiku_verify", "partial"]) {
+              const answer = answers.find((a: string) => a.includes(term));
+              expect(answer).toBeDefined();
+              expect(html.split("<body>")[1]).toContain(esc(answer));
+              expect(read(route.markdown.slice(1))).toContain(answer);
+            }
+          }
         }
       }
       for (const lang of ["en", "ja"] as const) {
         const search: SearchIndex = JSON.parse(read(`data/search-${lang}.json`));
+        const labPath = routePath("lab", lang);
+        const lab = read(labPath.slice(1) + "index.html");
+        const markdown = read(labPath.slice(1) + "index.md");
+        for (const example of BUG_MUSEUM) {
+          expect(markdown).toContain(`[${example.title[lang]}](${ORIGIN}${labPath}${exhibitHash(example.id)})`);
+          if (example.diagnosticCode) expect(markdown).toContain(example.diagnosticCode);
+          else expect(markdown).not.toContain(example.code);
+          for (const text of [example.whyMissed[lang], example.measuredBefore[lang], example.measuredAfter[lang]]) {
+            expect(lab).toContain(esc(text));
+            expect(markdown).toContain(text);
+          }
+        }
+        expect(read("llms.txt")).toContain(ORIGIN + labPath + exhibitHash("focus-escape"));
         const docs = read(routePath("docs", lang).slice(1) + "index.html");
+        expect(docs).toContain("npx kiku demo");
+        expect(read(routePath("docs", lang).slice(1) + "index.md")).toContain("npx kiku demo");
         const steps = [...docs.matchAll(/<section id="([^"]+)" class="docs-step/g)].map(match => match[1]!);
         expect(steps).toHaveLength(10);
         for (const id of steps) {
@@ -325,6 +358,10 @@ describe("Kiku Reference and bilingual website", () => {
       expect(sitemap.match(/<xhtml:link rel="alternate"/g)).toHaveLength(indexable.length * 3);
       for (const path of ["404.html", "demo-broken.html"]) expect(read(path)).toContain('content="noindex, nofollow"');
       expect(read("llms.txt")).toBe(read(".well-known/llms.txt"));
+      for (const term of [KIKU_PACKAGE_NAME, REPO, "kiku_verify", "FOCUS_TRAP_ESCAPE", "partial"]) {
+        expect(read("llms.txt")).toContain(term);
+        expect(read("llms-full.txt")).toContain(term);
+      }
       expect(read("llms-full.txt")).toContain(`${ORIGIN}/data/benchmarks.json`);
       expect(read("_headers")).toContain("X-Robots-Tag: noindex, nofollow");
       expect(read("_headers")).toContain(`/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8`);

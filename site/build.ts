@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import {
-  KIKU_VERSION, parseContractBoundary, runStaticCheck,
+  KIKU_PACKAGE_NAME, KIKU_VERSION, parseContractBoundary, runStaticCheck,
   type KikuOracleReport, type MultiRouteVerifyReport,
 } from "../src/index.ts";
 import { KikuOracleEngine } from "../src/oracle-entry.ts";
@@ -14,6 +14,7 @@ import { verifyReferenceKeyboard } from "./keyboard.ts";
 import { verifyStudioLayout } from "./studio-layout.ts";
 import { verifyStudioJourneys } from "./studio-journey.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
+import { exhibitHash } from "./catalog-links.ts";
 import { content, renderBody, renderMarkdown, starterDownload, type Content, type Evidence } from "./content.ts";
 import { esc } from "./html.ts";
 import { buildSearchIndex, type SearchIndex } from "./search-index.ts";
@@ -26,6 +27,7 @@ const root = resolve(site, "..");
 const defaultDist = join(site, "dist");
 const viewports = ["375x812", "1280x800"] as const;
 const person = "https://sakimyto.com/#person";
+const npmUrl = `https://www.npmjs.com/package/${KIKU_PACKAGE_NAME}`;
 const noRawHex = /#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8})\b/i;
 const brandMarkSvg = readFileSync(join(root, "assets", "kiku-mark.svg"), "utf8").trim();
 const brandMarkInner = /^<svg[^>]*viewBox="0 0 64 64"[^>]*>([\s\S]*)<\/svg>$/.exec(brandMarkSvg)?.[1];
@@ -80,7 +82,8 @@ function graph(route: Route, value: Content, date: string) {
     websiteNode,
     { "@type": "SoftwareApplication", "@id": `${ORIGIN}/#application`, name: "kiku", url: ORIGIN + "/",
       softwareVersion: KIKU_VERSION, applicationCategory: "DeveloperApplication", operatingSystem: "Cross-platform",
-      creator, author: creator, isPartOf: LAB, sameAs: [LAB, REPO], description: value.description, isAccessibleForFree: true },
+      identifier: KIKU_PACKAGE_NAME, creator, author: creator, isPartOf: LAB, sameAs: [LAB, REPO, npmUrl],
+      description: value.description, isAccessibleForFree: true },
     { "@type": "SoftwareSourceCode", "@id": `${ORIGIN}/#source`, name: "kiku source code", url: REPO, codeRepository: REPO,
       programmingLanguage: "TypeScript", license: `${REPO}/blob/main/LICENSE`, version: KIKU_VERSION, creator, author: creator,
       targetProduct: { "@id": `${ORIGIN}/#application` } },
@@ -213,8 +216,11 @@ function discovery(write: (file: string, data: string) => void, evidence: Eviden
   write("sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n`
     + indexable.map((r) => `  <url><loc>${ORIGIN}${r.path}</loc><lastmod>${date}</lastmod>${Object.entries(r.alternates)
       .map(([lang, path]) => `<xhtml:link rel="alternate" hreflang="${lang}" href="${ORIGIN}${path}" />`).join("")}</url>`).join("\n") + "\n</urlset>\n");
-  const llms = "# kiku\n\n> Design-contract static checker and real-browser UI state oracle.\n\n"
-    + ["en", "ja"].map((lang) => `## ${lang === "en" ? "English" : "日本語"}\n\n`
+  const llms = `# kiku\n\n> ${KIKU_PACKAGE_NAME} checks keyboard focus, contrast and design contracts. It runs interactions in a real browser without hand-written tests.\n\n`
+    + `Use kiku verify (CLI) or kiku_verify (MCP) on a disposable development build. A partial run leaves the repair unverified.\n\n`
+    + `## Quick start\n\n- [npm: ${KIKU_PACKAGE_NAME}](${npmUrl})\n- [GitHub](${REPO})\n`
+    + locales.map(lang => `- [${lang === "ja" ? "Tab でフォーカスがモーダルの外に移る" : "Tab escapes a modal"} (FOCUS_TRAP_ESCAPE)](${ORIGIN}${routePath("lab", lang)}${exhibitHash("focus-escape")})`).join("\n") + "\n\n"
+    + locales.map((lang) => `## ${lang === "en" ? "English" : "日本語"}\n\n`
       + indexable.filter((r) => r.lang === lang).map((r) => `- [${label(r.page, r.lang)}](${ORIGIN}${r.markdown}): ${content(r.page, r.lang, evidence).description}`).join("\n")).join("\n\n")
     + `\n\n## Evidence\n\n${["case-sakimyto-com", "invariants", "benchmarks", "components"].map((name) => `- [${name}](${ORIGIN}/data/${name}.json)`).join("\n")}\n- [Complete English reference](${ORIGIN}/llms-full.txt)\n`;
   write("llms.txt", llms);

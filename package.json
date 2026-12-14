@@ -2,7 +2,7 @@
   "name": "@sakimyto/kiku",
   "version": "0.1.11",
   "license": "MIT",
-  "description": "Zero-test UI State Oracle — real-browser UI state verifier and design-contract checker for Tailwind CSS and AI-built interfaces.",
+  "description": "CLI and MCP server for real-browser UI testing without test scripts. Catch keyboard focus, modal dialog and contrast bugs, and check Tailwind CSS design contracts.",
   "author": "sakimyto",
   "repository": {
     "type": "git",
@@ -23,6 +23,9 @@
     "playwright",
     "static-analysis",
     "ui-testing",
+    "keyboard-navigation",
+    "focus-trap",
+    "mcp-server",
     "tailwind",
     "mcp"
   ],

@@ -134,11 +134,29 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const eyebrow = t("kiku · Browser Workspace · Local Execution", "kiku · ブラウザ検査ワークスペース · ローカル実行");
       return { ...summary(title, description, eyebrow), lead: custom(html, markdown) };
     }
-    case "lab": return summary(
-      t("Bug Lab", "UIバグ図鑑"),
-      t(`Try ${BUG_MUSEUM.length} reproductions, compare the fixes, and see how Kiku checks your own project.`, `${BUG_MUSEUM.length}件の再現例を操作し、修正前後を比べる。自分のプロジェクトに使える検査方法も確認できます。`),
-      t("kiku · UI correctness", "kiku · UI のふるまいを検査"),
-      ...labSections(t, lang).map(([id, title, html]) => ({ id, title, blocks: [custom(html, id ? "" : BUG_MUSEUM.map(exhibit => `- [${exhibit.title[lang]}](${ORIGIN}${routePath("lab", lang)}${exhibitHash(exhibit.id)}) · ${exhibit.code}`).join("\n"))] })));
+    case "lab": {
+      const examples = BUG_MUSEUM.map(exhibit => {
+        const title = exhibit.title[lang];
+        const href = ORIGIN + routePath("lab", lang) + exhibitHash(exhibit.id);
+        const code = exhibit.diagnosticCode ?? t("Demo only", "図鑑のみ");
+        const reason = exhibit.whyMissed[lang];
+        const comparison = `${exhibit.measuredBefore[lang]} → ${exhibit.measuredAfter[lang]}`;
+        return custom(
+          `<li><strong>${esc(title)}</strong> · ${esc(code)}<p>${esc(reason)}</p><p>${esc(comparison)}</p></li>`,
+          `### [${title}](${href}) · ${code}\n\n${reason}\n\n${comparison}`,
+        );
+      });
+      const index = custom(
+        disclosure(t("Compare all examples in text", "全例の修正前後をテキストで読む"),
+          `<ol class="stack">${examples.map(example => example.html).join("")}</ol>`),
+        examples.map(example => example.md).join("\n\n"),
+      );
+      return summary(
+        t("Bug Lab", "UIバグ図鑑"),
+        t(`Try ${BUG_MUSEUM.length} reproductions, compare the fixes, and see how Kiku checks your own project.`, `${BUG_MUSEUM.length}件の再現例を操作し、修正前後を比べる。自分のプロジェクトに使える検査方法も確認できます。`),
+        t("kiku · UI correctness", "kiku · UI のふるまいを検査"),
+        ...labSections(t, lang).map(([id, title, html]) => ({ id, title, blocks: [custom(html, ""), ...(!id ? [index] : [])] })));
+    }
     case "home": {
       const beta = betaFeedback(lang);
       const studio = routePath("studio", lang);
@@ -148,8 +166,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const casePath = routePath("case", lang);
       const title = t("Catch UI Bugs That Only Appear After You Click", "開いた後に崩れる UI を、自動で見つける。");
       const description = t(
-        "Check code, contrast, and live screens in your browser—no hand-written tests required.",
-        "コードのバグ・配色・実画面の崩れをブラウザだけで即検査。手書きテストは不要です。",
+        "kiku is a CLI and MCP server for keyboard accessibility testing in a real browser. Catch Tab escaping a modal or focus hidden under a toolbar without writing tests.",
+        "kiku はキーボード操作を実ブラウザで検査する CLI・MCP サーバーです。テストコードを書かずに、Tab でモーダルの外へ移るフォーカスや固定バーに隠れるボタンを検出します。",
       );
       const lede = t(
         "Kiku opens modals, menus, forms, and dark mode in a real browser to find clipping, unreadable text, and broken keyboard navigation—with zero test code.",
@@ -394,8 +412,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
     case "docs": {
       const title = t("Practical CLI & MCP Guide", "使い方ガイド");
       const description = t(
-        "Run check and verify, adopt contracts alongside Tailwind v4, and connect the MCP server over stdio.",
-        "コード検査 (check)、実ブラウザ検証 (verify)、Tailwind v4 との共存、AI 向け MCP 接続までを簡潔にまとめています。",
+        "Install kiku, reproduce a modal focus trap failure with kiku demo, then check a running app with kiku verify or the kiku_verify MCP tool.",
+        "kiku demo でモーダルからフォーカスが抜ける不具合を再現し、自分のアプリを CLI の kiku verify や MCP の kiku_verify で検査します。",
       );
       const checkDesc = t("Without a contract, check focuses on real source bugs instead of noisy style rules. It auto-discovers Tailwind v4 @theme tokens and skips test files by default. Pass --include-tests, --strict-policy, or --contract when needed.", "契約ファイルなしでも動き、まずは明らかな CSS バグだけに絞って報告します。Tailwind v4 の @theme を自動で読み込み、テストファイルは既定で除外します。必要なら --include-tests・--strict-policy・--contract を指定できます。");
       const verifyDesc = t("Start your app first. Pass comma-separated paths in --routes, per-route milliseconds in --budget, and optionally --browser chromium|firefox|webkit. Check partial and partialReasons if a heavy route hits the time budget; confirmed errors always take priority.", "アプリを起動した状態で実行します。--routes で対象ページ、--budget で 1 ページあたりの上限ミリ秒、必要に応じて --browser chromium|firefox|webkit を指定できます。時間切れで回りきれなかった場合は partial と partialReasons に理由が出ます。");
@@ -454,8 +472,14 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         step("install", t("Install", "インストール"), p(install), custom(installTabs, pre(installCommand(defaultRunner)).md)),
         step("first-check", t("Run a static check", "静的検査を実行する"), p(checkDesc),
           codePanel("docs-copy-check", t("In your app directory", "アプリのディレクトリで実行"), `cd /path/to/your-app\n${cli("check src --format pretty")}`, lang)),
-        step("verify", t("Verify live UI states", "実ブラウザで UI の状態を検証する"), p(verifyDesc),
-          codePanel("docs-copy-flags-verify", "Chromium", `npx playwright-core install chromium\n${kikuLiveCommand(defaultRunner, "verify http://localhost:5173 --routes /,/settings --budget 5000 --browser chromium --report-html audit.html")}`, lang)),
+        step("verify", t("Verify live UI states", "実ブラウザで UI の状態を検証する"),
+          p(t("After installing the npm packages, try the local dialog. Renaming the button leaves FOCUS_TRAP_ESCAPE in place. Keeping Tab and Shift+Tab inside the modal clears it. Expect 1 → 1 → 0 findings.",
+            "npm で導入したら、まずは手元のデモで試せます。ボタン名を変えても FOCUS_TRAP_ESCAPE は残ります。Tab と Shift+Tab の移動をモーダル内に収めると、指摘は 1 → 1 → 0 件と変わります。")),
+          codePanel("docs-copy-demo", t("Local demo", "ローカルデモ"), "npx playwright-core install chromium\nnpx kiku demo", lang),
+          p(t("For your own app, use disposable test data. The browser clicks controls and can submit forms.",
+            "自分のアプリでは、使い捨てのテストデータを使ってください。ブラウザがボタンを押したりフォームを送信したりすることがあります。")),
+          p(verifyDesc),
+          codePanel("docs-copy-flags-verify", "Chromium", kikuLiveCommand(defaultRunner, "verify http://localhost:5173 --routes /,/settings --budget 5000 --browser chromium --block-mutations always --report-html audit.html"), lang)),
         step("exit-codes", t("Read results and exit codes", "結果と終了コードを読む"), grid(t("Exit codes", "終了コード"), [t("Code", "コード"), t("Status", "状態"), t("Meaning", "意味")], exitCodes)),
         step("add", t("Add verified components", "検証済みの部品を追加する"), p(addDesc),
           codePanel("docs-copy-add", t("In your app directory", "アプリのディレクトリで実行"), cli("add buttons modal"), lang),
@@ -778,6 +802,12 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const faq: [string, string][] = [
         [t("What is kiku in one sentence?", "kiku をひとことで言うと何ですか？"),
           t("A tool that catches CSS bugs in source and verifies opened UI states (dialogs, tabs, menus, contrast, focus) in a real browser—without writing E2E tests.", "ソースコードの CSS バグを検出し、開いた UI の状態（モーダル・タブ・メニュー・コントラスト・フォーカス）を E2E テストなしで実ブラウザ検証するツールです。")],
+        [t("How can I test whether Tab escapes a modal dialog?", "モーダルを開いたとき、Tab で背後のボタンに移れる不具合をどう検出しますか？"),
+          t("Run kiku verify on a local test page. kiku opens the dialog in a real browser and reports FOCUS_TRAP_ESCAPE if keyboard focus reaches the page behind it. Try the same failure locally with npx kiku demo after installing kiku and Chromium.",
+            "開発用のページで kiku verify を実行します。kiku が実ブラウザでモーダルを開き、フォーカスが背後のページに移ると FOCUS_TRAP_ESCAPE を報告します。kiku と Chromium の導入後は npx kiku demo で同じ症状を試せます。")],
+        [t("How can an AI coding agent check a keyboard fix over MCP?", "AI に MCP 経由でキーボード操作の修正を確認させるには？"),
+          t("Use kiku_verify for a page or kiku_probe_widget for one trigger. Repeat the same check after the edit. Compare fixed, remaining and newlyIntroduced in delta. A partial run cannot confirm a repair.",
+            "ページ全体は kiku_verify、特定のボタンから開く部品は kiku_probe_widget で検査します。修正後に同じ条件で再実行し、delta の fixed（解消）、remaining（残存）、newlyIntroduced（新規）を確認します。partial の場合は修正を確認できていません。")],
         [t("Can kiku replace Tailwind right now?", "今すぐ Tailwind を置き換えられますか？"),
           t(`Not as a drop-in replacement for existing Tailwind apps today—use kiku alongside Tailwind v4 first. For new static or design-system sites, this site and all ${componentIndex.length} Kiku Reference components run without Tailwind, and kiku-native currently emits CSS rules for ${latest.nativeParity.cliTailwindPct}% of Tailwind 4.3 recognized candidates via CLI on sakimyto.com (${latest.nativeParity.targetCommit}). Run kiku compile --backend kiku-native --audit to inspect which CLI-extracted candidates kiku-native can emit, or --compare-css to diff computed styles in Chromium.`, `既存の Tailwind アプリを今すぐ一括置換するものではありません。まずは Tailwind v4 と併用してください。新規サイトやデザインシステム主体なら、このサイトと全 ${componentIndex.length} コンポーネントのように Tailwind なしでも組めます。kiku-native は sakimyto.com（${latest.nativeParity.targetCommit}）の Tailwind 4.3 認識候補に対し CLI で ${latest.nativeParity.cliTailwindPct}% のルールを出力でき、kiku compile --backend kiku-native --audit で抽出候補の出力可否、--compare-css で計算済みスタイル差分を事前確認できます。`)],
         [t("Is a clean report an accessibility guarantee?", "エラー 0 件ならアクセシビリティは完璧と言えますか？"), limits],

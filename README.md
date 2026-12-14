@@ -9,7 +9,7 @@
 
 **Press Tab and the checkout button disappears under a fixed toolbar.** kiku runs the interaction in a real browser and reports the key, the hidden control and the layer covering it. Change the CSS and repeat the interaction to see what remains and what was fixed in `delta`.
 
-Start with plain HTML, Tailwind CSS or a running app. No test scripts or design contract required. kiku also checks arrow keys in menus, focus after closing dialogs and text contrast in dark mode. Reports include source locations when available.
+Use the `@sakimyto/kiku` CLI or MCP server with plain HTML, Tailwind CSS or a running app. No test scripts or design contract required. kiku also checks arrow keys in menus, focus after closing dialogs and text contrast in dark mode. Reports include source locations when available.
 
 [日本語](README.ja.md) · [Free Web Studio](https://kiku.sakimyto.com/studio/) · [20 AI Bugs & Setup](https://kiku.sakimyto.com/lab/) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
 
@@ -25,7 +25,7 @@ npx kiku verify http://localhost:3000 --format pretty --block-mutations always
 
 `verify` clicks controls and exercises forms. Even with mutation blocking, a GET can change data. Use a [test account and disposable data](SECURITY.md). Exit 1 means findings or a failed route, 2 a command error and 3 incomplete coverage without a confirmed error.
 
-After installing kiku and Chromium, run `npx kiku demo` to try a local dialog with no app setup. Tab escapes the dialog, still escapes after a label change, then stays inside after a keyboard repair. Expect 1 → 1 → 0 findings.
+[See how Tab escapes a modal dialog](https://kiku.sakimyto.com/lab/#bug=focus-escape) or run `npx kiku demo` after installing kiku and Chromium. The local demo needs no app. Renaming the button leaves `FOCUS_TRAP_ESCAPE` in place. Keeping Tab and Shift+Tab inside clears it. Expect 1 → 1 → 0 findings.
 
 ## Try the CSS example without an app
 
