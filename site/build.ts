@@ -11,6 +11,7 @@ import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
 import { button, componentIndex, table } from "../design-system/patterns.ts";
 import { verifyReferenceKeyboard } from "./keyboard.ts";
+import { verifyPageLayout } from "./page-layout.ts";
 import { verifyStudioLayout } from "./studio-layout.ts";
 import { verifyStudioJourneys } from "./studio-journey.ts";
 import { buildBrokenDemoHtml } from "./negative-demo.ts";
@@ -157,7 +158,7 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
 </head>
 <body>
 <a class="skip" href="#main">${ja ? "本文へ移動" : "Skip to content"}</a>
-<header class="site-header"><div class="shell shell--wide header-bar">
+<header class="site-header"><div class="shell header-bar">
   <a class="k-nav-link brand" href="${routePath("home", route.lang)}"${route.page === "home" ? ' aria-current="page"' : ""}>${brandMark()}<span>kiku</span></a>
   <nav class="nav-scroll" aria-label="${ja ? "主ナビゲーション" : "Main navigation"}">
     ${headerPages.map((page) =>
@@ -166,7 +167,7 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
   <div class="header-tools">
     <button type="button" id="site-search-trigger" data-search-trigger class="${button("ghost", "sm")} search-trigger" commandfor="site-search" command="show-modal" aria-haspopup="dialog" aria-controls="site-search" aria-keyshortcuts="Meta+K Control+K /" aria-label="${ja ? "検索" : "Search"}">
       <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg>
-      <span class="search-trigger-label">${ja ? "検索" : "Search"}</span><span class="search-trigger-hint">${ja ? "ドキュメント、部品、バグ…" : "docs, components, bugs…"}</span><kbd class="kbd" aria-hidden="true" data-kbd-hint>⌘K</kbd>
+      <span class="search-trigger-label">${ja ? "検索" : "Search"}</span><kbd class="kbd" aria-hidden="true" data-kbd-hint>⌘K</kbd>
     </button>
     <div class="header-social">
       <a class="k-nav-link icon-link" href="${REPO}" aria-label="${ja ? "GitHub リポジトリ" : "GitHub repository"}">${socialIcons.github}</a>
@@ -178,8 +179,8 @@ ${Object.entries(route.alternates).map(([lang, path]) => `<link rel="alternate" 
   </div>
 </div></header>
 ${searchDialog(searchIndex)}
-<main id="main" tabindex="-1" class="shell site-main stack stack-roomy${route.page === "studio" ? " site-main--studio" : ""}${["reference", "lab", "docs"].includes(route.page) ? " shell--wide site-main--wide" : ""}">${renderBody(value)}</main>
-<footer class="site-footer"><div class="shell shell--wide footer-bar">
+<main id="main" tabindex="-1" class="shell site-main stack${route.page === "studio" ? " site-main--studio" : ""}">${renderBody(value)}</main>
+<footer class="site-footer"><div class="shell footer-bar">
   <div class="footer-brand">
     <strong class="brand">${brandMark()}<span>kiku</span></strong>
     <span class="muted">${ja ? "MIT オープンソース · CSS 検査 ＋ デザインシステム" : "MIT Open Source · UI State Oracle & Design System"}</span>
@@ -390,6 +391,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
     evidence.report = siteReport;
     render(indexable.filter((r) => r.page === "report"));
     discovery(write, evidence, date);
+    await verifyPageLayout(browser, base);
     const checks: { theme: "light" | "dark"; path: string; report: KikuOracleReport }[] = [];
     for (const theme of ["light", "dark"] as const) {
       for (const route of [...indexable, { page: "reference" as const, path: `/${downloadDir}/patterns.html` }]) {
