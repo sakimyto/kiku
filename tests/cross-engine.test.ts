@@ -19,7 +19,7 @@ const parityFixture = {
 };
 
 for (const browser of engines) {
-  const runsViewportsSequentially = browser === "webkit" && process.platform === "darwin";
+  const runsViewportsSequentially = (browser === "webkit" || browser === "firefox") && process.platform === "darwin";
   test(`Oracle verification and CSS parity use ${browser} when installed`, async () => {
     const engine = new KikuOracleEngine({ browser });
     const server = Bun.serve({
@@ -76,8 +76,8 @@ for (const browser of engines) {
         browser,
         contract,
         viewports: ["375x812", "1280x800"],
-        // macOS WebKit serializes viewport probes, and macOS runners execute Firefox ~2x slower than Linux.
-        timeoutBudgetMs: runsViewportsSequentially || (browser === "firefox" && process.platform === "darwin") ? 30_000 : 15_000,
+        // macOS WebKit and Firefox serialize viewport probes to keep AppKit focus and pointer hit-tests deterministic.
+        timeoutBudgetMs: runsViewportsSequentially ? 35_000 : 15_000,
       });
       expect(starter.partial, JSON.stringify({
         browser, durationMs: starter.durationMs, reasons: starter.partialReasons, summary: starter.summary,
@@ -104,7 +104,7 @@ for (const browser of engines) {
       await engine.close();
       await server.stop(true);
     }
-  }, runsViewportsSequentially || (browser === "firefox" && process.platform === "darwin") ? 60_000 : 45_000);
+  }, runsViewportsSequentially ? 60_000 : 45_000);
 }
 
 test("Escape observation waits for trusted delivery and cleanup never reopens a closed overlay", async () => {

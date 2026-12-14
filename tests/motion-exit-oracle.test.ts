@@ -416,21 +416,15 @@ for (const browser of ["chromium", "webkit"] as const) {
         ));
         expect(wsUnderline.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
         expect(wsUnderline[0]?.measured.durationMs).toBe(180);
-
-        const blur1Edge = await verify(dialog(
-          "panel.querySelector('.blur-edge').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
-          '<div class="blur-edge" style="width:32px;height:32px;box-shadow:0 0 1px -1px red"></div>',
-        ));
-        expect(blur1Edge.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
-        expect(blur1Edge[0]?.measured.durationMs).toBe(180);
-      } else {
-        const blurEdge = await verify(dialog(
-          "panel.querySelector('.blur-edge').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
-          '<div class="blur-edge" style="width:32px;height:32px;box-shadow:0 0 2px -1.5px red"></div>',
-        ));
-        expect(blurEdge.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
-        expect(blurEdge[0]?.measured.durationMs).toBe(180);
       }
+
+      const blurEdgeShadow = isMacWebKit ? "0 0 1px -1px red" : "0 0 2px -1.5px red";
+      const blurEdge = await verify(dialog(
+        "panel.querySelector('.blur-edge').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+        `<div class="blur-edge" style="width:32px;height:32px;box-shadow:${blurEdgeShadow}"></div>`,
+      ));
+      expect(blurEdge.map(v => v.code), blurEdgeShadow).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(blurEdge[0]?.measured.durationMs).toBe(180);
 
       // Cold engine (no prior shadow probe warmed) must still settle a genuinely painted borderline shadow on Escape.
       const coldEngine = new KikuOracleEngine({ browser });

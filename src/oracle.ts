@@ -4869,8 +4869,8 @@ export class KikuOracleEngine {
     };
 
     try {
-      if (activeBrowser === "webkit" && process.platform === "darwin" && viewports.length > 1) {
-        // macOS WebKit shares one NSApplication key-window focus across pages in a context;
+      if ((activeBrowser === "webkit" || activeBrowser === "firefox") && process.platform === "darwin" && viewports.length > 1) {
+        // macOS WebKit and Firefox share one NSApplication/AppKit event loop across pages in a context;
         // running viewports sequentially keeps keyboard focus and pointer hit-tests deterministic.
         probeStart = performance.now();
         for (let idx = 0; idx < viewports.length; idx++) {
