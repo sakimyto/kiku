@@ -34,7 +34,7 @@ const cases = [
 
 for (const browser of ["chromium", "firefox", "webkit"] as const) {
   const available = existsSync(playwright[browser].executablePath());
-  test.skipIf(!available && !process.env.CI_ALL_ENGINES)(`${browser} requires opaque paint over the full keyboard target`, async () => {
+  test.skipIf(!available && process.env.CI_ALL_ENGINES !== "1")(`${browser} requires opaque paint over the full keyboard target`, async () => {
     const engine = await playwright[browser].launch();
     try {
       const page = await engine.newPage({ viewport: { width: 800, height: 600 } });

@@ -48,7 +48,7 @@ test("smoke and beta tags can never create or promote a GitHub Release", () => {
 
 test("smoke or beta version is built only after source and site verification and before packed CLI verification", () => {
   const index = (command: string) => verify.steps.findIndex(step => step.run?.includes(command));
-  const suite = index("&& bun test &&");
+  const suite = index("&& CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts &&");
   const site = index("bun run site:build");
   const smoke = index("npm pkg set");
   const cli = index("dist/cli.js");
