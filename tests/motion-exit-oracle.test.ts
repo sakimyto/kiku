@@ -681,9 +681,9 @@ for (const browser of ["chromium", "webkit"] as const) {
           ],
           [
             "delayed-close-after-short-motion",
-            "panel.querySelector('.sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 110).finished.then(() => onAnimEnded()); setTimeout(() => close(), 280);",
+            "panel.querySelector('.sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => onAnimEnded(() => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => close())))));",
             "",
-            110,
+            180,
             ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"],
           ],
         ] as const).entries()) {
