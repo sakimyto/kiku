@@ -172,7 +172,7 @@ export type FindingBaseline = {
   findings: Map<string, { hash: string; contrast: boolean }>;
   skipped: number;
   suppressed: number;
-  replay?: { scope: string; failed: readonly string[] };
+  failed?: readonly string[];
 };
 
 export function findingChanges(report: KikuOracleReport, contract: CompiledContract, previous?: FindingBaseline) {
@@ -186,9 +186,9 @@ export function findingChanges(report: KikuOracleReport, contract: CompiledContr
     findings.set(violation.id, { hash: digest(violation), contrast: violation.code === "COMPUTED_CONTRAST_FAIL" });
   }
   const scope = digest([contractIdentity(contract), report.url, report.finalUrl, report.mode, checks?.scope]);
-  if (previous?.replay && !checks && !reasons.size) reasons.add("missing-evidence");
+  if (previous?.failed && !checks && !reasons.size) reasons.add("missing-evidence");
   if (previous && previous.scope === scope && checks) {
-    const missing = incompleteRecheck(previous.replay?.failed, checks.observed);
+    const missing = incompleteRecheck(previous.failed, checks.observed);
     if (missing) reasons.add(missing);
   }
   const { skippedComplexBackgroundCount: skipped, suppressedCount: suppressed, maxFocusReturnMs } = report.summary;
@@ -209,7 +209,7 @@ export function findingChanges(report: KikuOracleReport, contract: CompiledContr
 
   const baseline: FindingBaseline = {
     scope, findings, skipped, suppressed, decision: digest(evidence(report)),
-    replay: checks && { scope: checks.scope, failed: checks.failed },
+    failed: checks?.failed,
   };
   if (!previous || previous.scope !== scope) {
     const snapshot = view();
