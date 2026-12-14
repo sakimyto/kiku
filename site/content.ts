@@ -168,8 +168,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       ] as const;
       const heroHtml = `<header class="home-masthead">
         <div class="masthead-main">
-          <p class="eyebrow">${esc(eyebrow)}</p>
           <h1>${t("Catch UI bugs that only appear after you click.", "開いた後に崩れる UI&nbsp;を、自動で見つける。")}</h1>
+          <p class="eyebrow">${esc(eyebrow)}</p>
           <p class="lede hero-lede">${esc(lede)}</p>
           <div class="hero-actions">
             <a class="${button("primary", "lg")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す（無料）")}</a>
@@ -276,7 +276,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         sections: [
           s(t("Add to your project in 1 minute", "自分のアプリに 1 分で導入"),
             custom(finale, `${pre(command).md}\n\n${setupNote}\n\n${setupItems.map(([f, d]) => `- \`${f}\` — ${d}`).join("\n")}\n\n[${setupLabel}](${ORIGIN}${setup})\n\n${limits}`),
-            custom(beta.html, beta.md)),
+            custom(`<div class="card-grid-3">${beta.html}</div>`, beta.md)),
         ],
       };
     }
@@ -293,8 +293,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       );
       const eyebrow = t(`kiku · MIT Design System · ${componentIndex.length} Verified Components`, `kiku · MIT デザインシステム · 全 ${componentIndex.length} コンポーネント`);
       const heroHtml = `<header class="page-masthead">
-        <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(t("Components", "コンポーネント"))}</h1>
+        <p class="eyebrow">${esc(eyebrow)}</p>
         <p class="lede hero-lede">${t(`${componentIndex.length} verified components (${zeroJs.length} Zero-JS, ${jsExt.length} JS extensions). Light/dark contrast audited.`, `全 ${componentIndex.length} 部品（Zero-JS ${zeroJs.length} 種、JS 拡張 ${jsExt.length} 種）の明暗コントラストを検証済みです。`)}</p>
         <div class="hero-actions catalog-utilities">
           <a class="k-nav-link" href="/${downloadDir}/patterns.html">${t("Standalone demos", "単体デモ集")}</a>
@@ -496,8 +496,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       );
       const eyebrow = t(`kiku · Production Pilot · Tailwind ${earlier.native.tailwind} · ${latest.files} Files`, `kiku · 本番サイト検証記録 · Tailwind ${earlier.native.tailwind} · ${latest.files} ファイル`);
       const heroHtml = `<header class="page-masthead">
-        <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(title)}</h1>
+        <p class="eyebrow">${esc(eyebrow)}</p>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="${routePath("lab", lang)}">${t("Try 20 AI UI Bugs", "20 種のバグを体験する")}</a>
@@ -602,8 +602,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const verifiedRatePct = totals.rows > 0 ? ((verifiedTotal / totals.rows) * 100).toFixed(1) : "0.0";
       const eyebrow = t(`kiku · Formal Ledger · ${verifiedTotal}/${totals.rows} (${verifiedRatePct}%) Verified`, `kiku · 検証台帳 · ${verifiedTotal}/${totals.rows} 件（${verifiedRatePct}%）検証済み`);
       const heroHtml = `<header class="page-masthead">
-        <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(title)}</h1>
+        <p class="eyebrow">${esc(eyebrow)}</p>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="${esc(source)}">${t("Source Index on GitHub", "GitHub で原典を見る")}</a>
@@ -690,8 +690,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const heroStatus = allClean ? t("PASS", "合格") : t("FAIL", "要確認");
       const eyebrow = t(`kiku verify · ${heroStatus} · ${routesChecked}/${indexable.length} Routes · ${followupProbes} Light & Dark Probes`, `kiku verify · ${heroStatus} · 全 ${routesChecked}/${indexable.length} ページ · 明暗 ${followupProbes} 検査`);
       const heroHtml = `<header class="page-masthead report-masthead">
-        <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(title)}</h1>
+        <p class="eyebrow">${esc(eyebrow)}</p>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="/report/verify.json">${t("Raw Verification JSON", "全検査結果の生 JSON")}</a>
@@ -797,8 +797,8 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
       const casePath = routePath("case", lang);
       const eyebrow = t("kiku · Scope · Limits · Benchmarks", "kiku · 適用範囲 · 限界 · ベンチマーク");
       const heroHtml = `<header class="page-masthead">
-        <p class="eyebrow">${esc(eyebrow)}</p>
         <h1>${esc(t("Frequently Asked Questions", "よくある質問"))}</h1>
+        <p class="eyebrow">${esc(eyebrow)}</p>
         <p class="lede hero-lede">${esc(description)}</p>
         <div class="hero-actions">
           <a class="${button("primary")} btn-link" href="${studio}">${t("Try in Browser", "Webで試す")}</a>
@@ -842,11 +842,11 @@ const docsLink = ({ id, title }: Section) => `<a class="k-nav-link" href="#${esc
 export function renderBody(value: Content): string {
   const header = value.heroHtml
     ? `${value.heroHtml}${value.lead?.html ?? ""}`
-    : `<header class="page-masthead"><p class="eyebrow">${esc(value.eyebrow)}</p><h1>${esc(value.title)}</h1><p class="lede hero-lede">${esc(value.description)}</p></header>${value.lead?.html ?? ""}`;
+    : `<header class="page-masthead"><h1>${esc(value.title)}</h1><p class="eyebrow">${esc(value.eyebrow)}</p><p class="lede hero-lede">${esc(value.description)}</p></header>${value.lead?.html ?? ""}`;
   if (value.layout === "docs" && value.docsNav) {
     const { sidebar, tocLabel: toc, stepLabel } = value.docsNav;
-    return `<div class="docs-layout"><aside class="side-nav docs-side">${sidebar}</aside>
-      <article class="docs-article stack">${header}${value.sections.map(({ id, title, blocks }, i) =>
+    return `${header}<div class="docs-layout"><aside class="side-nav docs-side">${sidebar}</aside>
+      <article class="docs-article stack">${value.sections.map(({ id, title, blocks }, i) =>
         `<section id="${id}" class="docs-step stack" aria-labelledby="${id}-title"><p class="mono-meta">${stepLabel} ${i + 1}</p>
         <h2 id="${id}-title">${esc(title)}</h2>${blocks.map(b => b.html).join("\n")}</section>`).join("")}</article>
       <aside class="docs-toc side-nav"><nav aria-label="${toc}"><p class="side-group-label mono-meta">${toc}</p>

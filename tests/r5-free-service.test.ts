@@ -400,15 +400,32 @@ async function verifyBuiltWorkspaces(dist: string) {
       }));
       expect(footerGitHub!.left).toBe(footerX!.left);
       expect(footerGitHub!.bottom).toBeLessThanOrEqual(footerX!.top);
-      for (const width of [768, 1280]) {
+      for (const width of [480, 768, 1280]) {
         await page.setViewportSize({ width, height: 812 });
         expect(await socialTargets()).toEqual(expectedSocial);
         const [github, x] = await social.evaluateAll(links => links.map(el => {
-          const { top, bottom, left } = el.getBoundingClientRect();
-          return { top, bottom, left };
+          const { top, bottom, left, right } = el.getBoundingClientRect();
+          return { top, bottom, left, right };
         }));
-        expect(github!.left).toBe(x!.left);
-        expect(github!.bottom).toBeLessThanOrEqual(x!.top);
+        if (width === 1280) {
+          expect(github!.left).toBe(x!.left);
+          expect(github!.bottom).toBeLessThanOrEqual(x!.top);
+          expect(await page.locator(".search-trigger-label").isVisible()).toBe(true);
+          expect(await page.locator("[data-kbd-hint]").isVisible()).toBe(true);
+        } else {
+          expect(github!.top).toBe(x!.top);
+          expect(github!.right).toBeLessThanOrEqual(x!.left);
+          expect((await page.locator(".site-header").boundingBox())!.height).toBeLessThanOrEqual(132);
+        }
+      }
+      for (const width of [320, 768]) {
+        await page.setViewportSize({ width, height: 812 });
+        const numbers = page.locator(".home-kpi-row dd");
+        expect(await numbers.evaluateAll(items => items.map(el => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return range.getClientRects().length;
+        }))).toEqual([1, 1, 1]);
       }
       await page.setViewportSize({ width: 375, height: 812 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
@@ -716,12 +733,26 @@ async function verifyBuiltWorkspaces(dist: string) {
       for (const prefix of ["", "/ja"]) {
         for (const theme of ["light", "dark"] as const) {
           await page.emulateMedia({ colorScheme: theme });
+          const alignedRows = async (selector: string, perRow: number, label: string) => {
+            const boxes = await page.locator(selector).evaluateAll(els => els.map(el => {
+              const r = el.getBoundingClientRect();
+              return { top: r.top, height: r.height };
+            }));
+            expect(boxes.length, label).toBeGreaterThanOrEqual(2);
+            for (let i = 0; i < boxes.length; i += perRow) {
+              const row = boxes.slice(i, i + perRow);
+              if (row.length < 2) continue;
+              expect(Math.max(...row.map(b => b.top)) - Math.min(...row.map(b => b.top)), `${label} row ${i} top`).toBeLessThanOrEqual(2);
+              expect(Math.max(...row.map(b => b.height)) - Math.min(...row.map(b => b.height)), `${label} row ${i} height`).toBeLessThanOrEqual(2);
+            }
+          };
           const open = async (path: string, hash = "") => {
             await page.goto(`${base}${prefix}${path}${hash}`);
             expect(await page.locator("html").getAttribute("data-theme")).toBe(theme);
           };
 
           await open("/");
+          if (desktop) await alignedRows(".card-grid-3 > .feature-card", 3, `${prefix}/ demo cards`);
           expect(await page.locator(".home-compare > .feature-card").count()).toBe(2);
           await alignedPair(".home-compare > .home-before", ".home-compare > .home-after", desktop);
           await alignedPair(".setup-finale .finale-code", ".setup-finale .finale-copy", desktop);
@@ -788,6 +819,9 @@ async function verifyBuiltWorkspaces(dist: string) {
             }
           }
 
+          await open("/studio/", "#tab=live");
+          await page.locator("#url-launchpad").waitFor();
+          expect(await page.getByRole("heading", { level: 2 }).count()).toBe(2);
           await open("/studio/", "#tab=palette");
           await alignedPair('[data-palette-theme="light"]', '[data-palette-theme="dark"]', desktop);
 
@@ -838,19 +872,6 @@ async function verifyBuiltWorkspaces(dist: string) {
           const noOverflow = async (label: string) => {
             const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
             expect(overflow, label).toBeLessThanOrEqual(0);
-          };
-          const alignedRows = async (selector: string, perRow: number, label: string) => {
-            const boxes = await page.locator(selector).evaluateAll(els => els.map(el => {
-              const r = el.getBoundingClientRect();
-              return { top: r.top, height: r.height };
-            }));
-            expect(boxes.length, label).toBeGreaterThanOrEqual(2);
-            for (let i = 0; i < boxes.length; i += perRow) {
-              const row = boxes.slice(i, i + perRow);
-              if (row.length < 2) continue;
-              expect(Math.max(...row.map(b => b.top)) - Math.min(...row.map(b => b.top)), `${label} row ${i} top`).toBeLessThanOrEqual(2);
-              expect(Math.max(...row.map(b => b.height)) - Math.min(...row.map(b => b.height)), `${label} row ${i} height`).toBeLessThanOrEqual(2);
-            }
           };
           const checkTabSwitch = async (tabPrefix: string) => {
             await page.locator(`#${tabPrefix}-tab-1`).click();

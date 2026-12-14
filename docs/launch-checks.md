@@ -47,5 +47,6 @@ Start with a bug a reader can reproduce. Name the version and the scope of every
 | Can the example damage real data? | Use a local disposable app and test account. Inspect scripts and project configuration before execution. Read [the trust boundaries](../SECURITY.md). |
 | Do reports leak sensitive information? | Review screenshots, DOM text, URLs and storage state locally. Share a synthetic reproduction, never a production session. |
 | Are issues and disclosures routed correctly? | Point users to [maintainer-led feedback](../CONTRIBUTING.md), opt-in public reports and the [private vulnerability channel](../SECURITY.md). |
+| Do page titles stay in place during navigation? | `bun run site:build` [compares all 18 localized routes](../site/page-layout.ts) at 320, 768 and 1680 CSS pixels. The main column centers at a maximum of 1408px. The title starts at the same horizontal and vertical position on every route at each width. |
 | Are the site and CLI saying the same thing? | Check English and Japanese instructions, narrow screens, contrast, copy controls and generated metadata with `bun run site:build` and [site tests](../tests/r5-free-service.test.ts). |
 | What can this result establish? | State the browser, viewport, reached controls, partial states and known blind spots. Keep compliance and application-wide accessibility claims out of a fixture result. |
