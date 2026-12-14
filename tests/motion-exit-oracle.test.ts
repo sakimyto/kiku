@@ -605,6 +605,106 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }, 45_000);
 
+    test("waits for post-animation close handlers when settleEscapeMotion enters after verified motion leaves running state", async () => {
+      const testEngine = new KikuOracleEngine({ browser });
+      let currentDoc = "";
+      let gapHits = 0;
+      const gapServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+          const url = new URL(req.url);
+          if (url.pathname === "/gap-hit") {
+            if (url.searchParams.get("inGap") === "1") gapHits++;
+            return new Response("ok", { headers: { "Content-Type": "text/plain" } });
+          }
+          if (url.pathname === "/case") {
+            return new Response(currentDoc, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+          }
+          return new Response(null, { status: 404 });
+        },
+      });
+      const makeGapDoc = (exitBody: string, extraCss = "") => dialog(
+        `
+          const origSettle = window.__kikuProbe.settleEscapeMotion;
+          let settleCall = null;
+          let animEnded = false;
+          let scheduleClose = null;
+          const fire = () => {
+            if (!settleCall || !animEnded) return;
+            const { ms, resolve } = settleCall;
+            settleCall = null;
+            const anims = panel.getAnimations({ subtree: true });
+            const inGap = panel.isConnected && (anims.length === 0 || anims.every((a) => a.playState !== "running"));
+            scheduleClose?.();
+            Promise.all([
+              Promise.resolve(origSettle(ms)),
+              fetch("/gap-hit?inGap=" + (inGap ? "1" : "0")).catch(() => {}),
+            ]).then(([res]) => resolve(res));
+          };
+          const onAnimEnded = (closeFn = null) => {
+            animEnded = true;
+            scheduleClose = closeFn;
+            fire();
+          };
+          window.__kikuProbe.settleEscapeMotion = (ms) => new Promise((resolve) => {
+            settleCall = { ms, resolve };
+            fire();
+          });
+          ${exitBody}
+        `,
+        '<div class="sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
+        extraCss,
+      );
+      try {
+        for (const [idx, [label, exitBody, extraCss, duration, expected]] of ([
+          [
+            "waapi-post-finish-gap",
+            "panel.querySelector('.sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => onAnimEnded(() => setTimeout(() => close(), 0)));",
+            "",
+            180,
+            ["REDUCED_MOTION_IGNORED"],
+          ],
+          [
+            "css-post-finish-gap",
+            "panel.querySelector('.sh').addEventListener('animationend', () => onAnimEnded(() => setTimeout(() => close(), 0)), { once: true }); panel.classList.add('closing');",
+            "@keyframes gap-exit { to { opacity: 0.2; } } #panel.closing .sh { animation: gap-exit 180ms forwards; }",
+            180,
+            ["REDUCED_MOTION_IGNORED"],
+          ],
+          [
+            "unclosed-after-post-finish-gap",
+            "panel.querySelector('.sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => onAnimEnded());",
+            "",
+            180,
+            ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"],
+          ],
+          [
+            "delayed-close-after-short-motion",
+            "panel.querySelector('.sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 110).finished.then(() => onAnimEnded()); setTimeout(() => close(), 280);",
+            "",
+            110,
+            ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"],
+          ],
+        ] as const).entries()) {
+          gapHits = 0;
+          currentDoc = makeGapDoc(exitBody, extraCss);
+          const caseUrl = new URL(`/case?i=${idx}`, gapServer.url).href;
+          const report = await testEngine.verify({ url: caseUrl, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+          expect(gapHits, label).toBe(1);
+          expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+          const motionFindings = report.violations.filter(
+            v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED",
+          );
+          expect(motionFindings.map(v => v.code), label).toEqual([...expected]);
+          expect(motionFindings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(duration);
+        }
+      } finally {
+        await gapServer.stop(true);
+        await testEngine.close();
+      }
+    }, 45_000);
+
     describe("does not mask broken Escape closure with a hidden descendant", () => {
       // A slow runner must not share a single test timeout across dozens of independent browser visits.
       const caseTimeoutMs = 30_000;

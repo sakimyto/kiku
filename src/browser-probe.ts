@@ -9565,6 +9565,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       : Math.min(340, availableMs);
     const budgetMs = Math.min(availableMs, capRemaining);
     try {
+      const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const root = scope?.isConnected ? scope : panel;
       if (!root?.isConnected || !panel || budgetMs <= 0) return verifiedMotion ? settled(verifiedFinding) : null;
       let { found: animations, maxMotion: longest } = collectEscapeMotion(panel, scope, before, budgetMs);
@@ -9580,12 +9581,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           ({ found: animations, maxMotion: longest } = collectEscapeMotion(panel, scope, before, budgetMs));
         }
       }
-      if (!animations.length || !longest) return verifiedMotion ? settled(verifiedFinding) : null;
+      if (!animations.length || !longest) {
+        if (!verifiedMotion) return null;
+        const remainingBudget = Math.max(0, Math.floor(budgetMs - (performance.now() - startAt)));
+        if (remainingBudget > 0 && panelState?.grace &&
+            isStillOpen(panelState.grace.triggerSelector, panelState.grace.adapter, panelState.grace.kind)) {
+          // Verified motion can leave getAnimations() or playState="running" right before
+          // its .finished / animationend / transitionend close handler runs.
+          let deadline;
+          await Promise.race([
+            new Promise(resolve => { deadline = setTimeout(resolve, remainingBudget); }),
+            painted(),
+          ]);
+          clearTimeout(deadline);
+        }
+        return settled(verifiedFinding);
+      }
       const finding = verifiedMotion && verifiedMotion.durationMs > longest.durationMs
         ? verifiedFinding : exitMotionFinding(panel, longest);
       const remainingBudget = Math.max(0, Math.floor(budgetMs - (performance.now() - startAt)));
       if (remainingBudget > 0) {
-        const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         let deadline;
         await Promise.race([
           new Promise(resolve => { deadline = setTimeout(resolve, remainingBudget); }),

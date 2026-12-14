@@ -2514,6 +2514,7 @@ export class KikuOracleEngine {
         candidates: BorderlineShadowSpec[],
         maxDeadline?: number,
       ) => {
+        const hadProbes = this.shadowProbeContexts.size;
         const results: Array<{ id: number; p: boolean }> = [];
         for (const cand of candidates) {
           if (remaining() <= 120) break;
@@ -2521,10 +2522,23 @@ export class KikuOracleEngine {
           const painted = await this.measureIsolatedShadowPainted(browser, cand, maxDeadline);
           results.push({ id: cand.id, p: painted });
         }
+        if (this.shadowProbeContexts.size > hadProbes && activeBrowser === "webkit" && process.platform === "darwin") {
+          await page.bringToFront().catch(() => {});
+        }
         if (results.length > 0) {
           await page.evaluate((items) => {
             for (const { id, p } of items) window.__kikuProbe?.resolveBorderlineShadow(id, p);
           }, results).catch(() => {});
+        }
+      };
+
+      const prewarmShadowProbe = async (dpr: number | null | undefined) => {
+        if (!dpr || remaining() <= 350) return;
+        const key = Math.round(dpr * 100) / 100 || 1;
+        const coldProbe = !this.shadowProbeContexts.has(key);
+        await this.getShadowProbe(browser, dpr).catch(() => {});
+        if (coldProbe && activeBrowser === "webkit" && process.platform === "darwin") {
+          await page.bringToFront().catch(() => {});
         }
       };
 
@@ -3728,9 +3742,7 @@ export class KikuOracleEngine {
             const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, extraFrames, graceMs }) =>
               window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs),
               { ...escapeTarget, panel: inspection.panelSelector, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
-            if (escapeMeta?.prewarmDpr && remaining() > 350) {
-              await this.getShadowProbe(browser, escapeMeta.prewarmDpr).catch(() => {});
-            }
+            await prewarmShadowProbe(escapeMeta?.prewarmDpr);
             const escapeSentAt = performance.now();
             await page.keyboard.press("Escape");
             const firstEscapeState = await readEscapeObservation(escapeSentAt);
@@ -4704,9 +4716,7 @@ export class KikuOracleEngine {
                       document.documentElement.getBoundingClientRect();
                       return meta;
                     }, { sel: tt.triggerSelector, panel: tipInspection.panelSelector, graceMs: escapeFrameGrace() });
-                    if (tipEscapeMeta?.prewarmDpr && remaining() > 350) {
-                      await this.getShadowProbe(browser, tipEscapeMeta.prewarmDpr).catch(() => {});
-                    }
+                    await prewarmShadowProbe(tipEscapeMeta?.prewarmDpr);
                     const tipEscapeSentAt = performance.now();
                     await page.keyboard.press("Escape");
                     const firstTipEscapeState = await readEscapeObservation(tipEscapeSentAt);
