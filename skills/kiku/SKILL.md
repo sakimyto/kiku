@@ -1,11 +1,11 @@
 ---
 name: kiku
-description: Zero-test real-browser dynamic UI state oracle and 1-way design-contract verifier for web interfaces (React, Solid 2.0, Effect UI, Next.js, Vue, Svelte, Astro, Web Components). Use whenever building, reviewing, or verifying web UI so hidden post-interaction bugs (open modals/popovers/menus/comboboxes/tooltips, keyboard Tab/Shift+Tab/Escape/Arrow/Space, dark mode, 200% zoom, form submit, pixel contrast) are caught deterministically with 0% false positives.
+description: Use kiku to test keyboard accessibility and verify UI repairs in a real browser without writing tests. Check for Tab escaping a modal, focus hidden behind sticky headers, missing focus return after Escape, broken arrow keys in menus, and dark mode contrast issues. Also checks CSS and Tailwind design contracts. Available as the @sakimyto/kiku CLI and MCP server.
 ---
 
 # Kiku — Zero-Test Dynamic UI State Oracle & Design Contract
 
-Use `kiku` to replace prose UI review checklists with deterministic verification across both **source authoring** (1-way design contract) and **real-browser dynamic interaction states** (0% false positives, `<= 2,000`-token structured JSON, exact `file:line` source attribution, and 1-turn `delta` convergence).
+Use `kiku verify` or the `kiku_verify` MCP tool on a disposable test build. For one trigger, use `kiku_probe_widget`. Recheck the same target after editing and inspect `delta` for fixed, remaining and new findings. A partial run cannot confirm a repair.
 
 ## Closed-Loop Workflow
 

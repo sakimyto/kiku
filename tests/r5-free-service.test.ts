@@ -873,6 +873,11 @@ async function verifyBuiltWorkspaces(dist: string) {
             const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
             expect(overflow, label).toBeLessThanOrEqual(0);
           };
+          const index = page.locator("main details").filter({ hasText: "FOCUS_TRAP_ESCAPE" });
+          await index.locator("summary").press("Enter");
+          expect(await index.locator("ol li:visible").count()).toBe(BUG_MUSEUM.length);
+          await noOverflow(`${prefix}/lab/ text examples`);
+          await index.locator("summary").press("Enter");
           const checkTabSwitch = async (tabPrefix: string) => {
             await page.locator(`#${tabPrefix}-tab-1`).click();
             expect(await page.locator(`#${tabPrefix}-tab-1`).getAttribute("aria-selected")).toBe("true");
@@ -1328,10 +1333,46 @@ async function verifyBuiltWorkspaces(dist: string) {
     await page.goBack();
     await page.waitForFunction(() => (document.activeElement as HTMLElement)?.dataset.inspectId === "modal");
 
+    // Static links must still reach the list when the catalog client can't run.
+    const staticPage = await browser.newPage({ javaScriptEnabled: false });
+    try {
+      await staticPage.goto(base + "/design-system/#component-modal");
+      expect(await staticPage.locator('[data-component="modal"]:target').isVisible()).toBe(true);
+    } finally {
+      await staticPage.close();
+    }
+
+    // Start a fresh document so a same-page hash change cannot reuse the loaded catalog.
+    await page.goto("about:blank");
+    // Hold the catalog response until the user has already skipped to the main content.
+    for (const fail of [false, true]) {
+      const resume = Promise.withResolvers<void>();
+      const catalog = "**/data/components.json";
+      await page.route(catalog, async route => {
+        await resume.promise;
+        if (fail) await route.fulfill({ status: 503, body: "Unavailable" });
+        else await route.continue();
+      });
+      try {
+        await page.goto(base + (fail ? "/ja" : "") + "/design-system/#component-modal");
+        await inspector.locator("[data-detail-loading]").waitFor();
+        await page.locator('a.skip[href="#main"]').press("Enter");
+        await page.waitForURL("**/#main");
+        expect(await page.evaluate(() => document.activeElement?.id)).toBe("main");
+        resume.resolve();
+        await inspector.locator(fail ? "[data-detail-retry]" : "#catalog-inspector-title").waitFor();
+        expect(await page.evaluate(() => document.activeElement?.id)).toBe("main");
+      } finally {
+        resume.resolve();
+        await page.unroute(catalog);
+      }
+    }
+
     // Shared hashes open the actual specimen and survive round-trips in either locale.
     for (const prefix of ["", "/ja"]) {
       await page.goto(base + prefix + "/design-system/#component-modal");
       await inspector.getByRole("heading", { name: "Invoker modal", exact: true }).waitFor();
+      expect(await page.locator('[data-component="modal"]:target').count()).toBe(0);
       await page.locator('a.skip[href="#main"]').press("Enter");
       await page.waitForURL("**/#main");
       expect(await inspector.isVisible()).toBe(true);

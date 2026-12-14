@@ -290,6 +290,11 @@ async function showLocation(hash: string, focus = false, sidebarLink?: HTMLAncho
   }
   retry.hidden = true;
   retry.onclick = () => { void showLocation(hash, true); };
+  // A skip link can move focus without closing the inspector while the request is pending.
+  const startHash = location.hash;
+  const startFocus = document.activeElement;
+  const shouldFocus = () => focus && location.hash === startHash &&
+    (document.activeElement === startFocus || document.activeElement === document.body);
   try {
     const map = await loadCatalog();
     if (version !== sequence) return;
@@ -299,7 +304,7 @@ async function showLocation(hash: string, focus = false, sidebarLink?: HTMLAncho
     renderDetail(entry, row);
     loading.hidden = true;
     detailBody.hidden = false;
-    if (focus) {
+    if (shouldFocus()) {
       inspector.scrollIntoView({ block: "start" });
       title.focus({ preventScroll: true });
     }
@@ -308,7 +313,7 @@ async function showLocation(hash: string, focus = false, sidebarLink?: HTMLAncho
     state.entry = undefined;
     loading.hidden = detailBody.hidden = true;
     retry.hidden = false;
-    if (focus) retry.focus();
+    if (shouldFocus()) retry.focus();
   }
 }
 
@@ -329,4 +334,7 @@ explorer.addEventListener("click", event => {
   if (location.hash !== link.hash) history.pushState(null, "", link.hash);
   void showLocation(link.hash, true, link.hasAttribute("data-group-link") ? link : undefined);
 });
+// The static list needs fragment targets without JS. Once the inspector handles
+// these hashes, a late native jump to a hidden row can blur the user's next target.
+for (const row of rows) row.removeAttribute("id");
 void showLocation(location.hash, rowsByHash.has(location.hash));

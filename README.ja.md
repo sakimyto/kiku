@@ -9,7 +9,7 @@
 
 **Tab を押した瞬間、購入ボタンが固定バーの裏に隠れる。** kiku は実際のブラウザで操作し、どのキーで、どの要素が、何に隠れたかを報告します。CSS を直して同じ操作を繰り返すと、`delta` で残った指摘と解消した指摘を確認できます。
 
-手書きのテストや Tailwind の設定は不要です。メニューの矢印キー、ダイアログを閉じた後のフォーカス、ダークモードの文字の読みやすさも検査します。ソース位置は対応する情報がある場合に表示します。
+`@sakimyto/kiku` は CLI と MCP サーバーから使えます。手書きのテストや Tailwind の設定は不要です。メニューの矢印キー、ダイアログを閉じた後のフォーカス、ダークモードの文字の読みやすさも検査します。ソース位置は対応する情報がある場合に表示します。
 
 [English](README.md) · [無料 Web スタジオ](https://kiku.sakimyto.com/ja/studio/) · [20種のバグ体験 & 導入](https://kiku.sakimyto.com/ja/lab/) · [公式サイト・実測レポート](https://kiku.sakimyto.com/ja/) · [はじめ方](docs/getting-started.md) · [Tailwind との併用](docs/migration-from-tailwind.md)
 
@@ -25,14 +25,14 @@ npx kiku verify http://localhost:3000 --format pretty --block-mutations always
 
 `verify` はボタンを押し、フォームも操作します。書き込みを抑えるオプションを使っても、データを変更する GET などは防げません。[検証用アカウントと使い捨てのデータ](SECURITY.md)を使ってください。終了コード 1 は指摘または検査失敗、2 は実行エラー、3 は検査未完了を表します。
 
-kiku と Chromium をインストールしたら、`npx kiku demo` で手元のアプリなしでも試せます。Tab でダイアログからフォーカスが抜ける例です。ボタン名だけを変えても問題は残り、キーボード操作を直すと指摘が 1 → 1 → 0 件になります。
+[Tab でモーダルの外にフォーカスが抜ける例](https://kiku.sakimyto.com/ja/lab/#bug=focus-escape)をブラウザで試せます。kiku と Chromium の導入後は `npx kiku demo` で手元でも再現できます。ボタン名を変えても `FOCUS_TRAP_ESCAPE` は残ります。Tab と Shift+Tab の移動をモーダル内に収めると、指摘は 1 → 1 → 0 件と変わります。
 
 ## アプリがなくても試せる CSS の例
 
 [css-focus.mjs](examples/css-focus.mjs) を空の作業ディレクトリに保存し、そこで実行します。サンプルは手元の一時サーバーで同じ画面を 3 回開きます。
 
 ```sh
-npm install --ignore-scripts @sakimyto/kiku@0.1.11 playwright-core@1.65.2
+npm install --ignore-scripts @sakimyto/kiku@0.1.12 playwright-core@1.65.2
 npx playwright-core install chromium
 node css-focus.mjs
 ```
@@ -189,7 +189,7 @@ kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-hei
 チェックアウトの後に次のステップを追加します。結果は `kiku-results.sarif` と GitHub の Step Summary に出力されます。静的検査とブラウザ検査をまとめるには、先にアプリを起動し、`mode: audit` と `url` に起動先の URL を指定します。
 
 ```yaml
-- uses: sakimyto/kiku@v0.1.11
+- uses: sakimyto/kiku@v0.1.12
   with:
     mode: check
 ```
