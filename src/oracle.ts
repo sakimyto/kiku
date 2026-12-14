@@ -2602,8 +2602,8 @@ export class KikuOracleEngine {
         Math.max(0, Math.min(escapeFrameGrace(), escapeFrameGraceMs - Math.ceil(performance.now() - sentAt))),
       );
 
-      const settleEscape = async (escapeSentAt: number) => {
-        if (!(await onWidgetDocument())) return { sameDocument: false, settled: null };
+      const settleEscape = async (escapeSentAt: number, checkedDocument = false) => {
+        if (!checkedDocument && !(await onWidgetDocument())) return { sameDocument: false, settled: null };
         const elapsedSinceEscape = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
         const escapeCapRemaining = 350 - elapsedSinceEscape;
         if (escapeCapRemaining <= 0 || remaining() <= 80) return { sameDocument: true, settled: null };
@@ -2614,7 +2614,11 @@ export class KikuOracleEngine {
             maxMs,
           );
           if (borderline.length > 0) {
-            await verifyBorderlineShadows(borderline, escapeSentAt + 265);
+            // These specs are frozen. The page tracks the closure deadline while the isolated probe paints.
+            const verifyBudgetMs = Math.min(1000, Math.max(0, Math.floor(remaining() - 200)));
+            if (verifyBudgetMs > 15) {
+              await verifyBorderlineShadows(borderline, performance.now() + verifyBudgetMs);
+            }
           }
           const elapsedAfterVerify = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
           if (remaining() <= 50) return { sameDocument: await onWidgetDocument(), settled: null };
@@ -3757,10 +3761,10 @@ export class KikuOracleEngine {
             }
             let { stillOpen } = firstEscapeState;
             if ((stillOpen || !firstEscapeState.focusRestored) && remaining() > 80) {
-              const { sameDocument, settled } = await settleEscape(escapeSentAt);
+              const { sameDocument, settled } = await settleEscape(escapeSentAt, true);
               if (!sameDocument) return;
               if (settled) {
-                ({ stillOpen } = await readEscapeState());
+                stillOpen = typeof settled.stillOpen === "boolean" ? settled.stillOpen : (await readEscapeState()).stillOpen;
                 const finding = newExitFinding(settled.finding, inspection.findings);
                 if (finding) record(finding, vp.label, [...statePath, "Escape"]);
               }
@@ -4720,11 +4724,11 @@ export class KikuOracleEngine {
                       );
                       let { stillOpen } = firstTipEscapeState;
                       if (stillOpen && remaining() > 80) {
-                        const { sameDocument, settled } = await settleEscape(tipEscapeSentAt);
+                        const { sameDocument, settled } = await settleEscape(tipEscapeSentAt, true);
                         if (!sameDocument) {
                           tooltipDocChanged = true;
                         } else if (settled) {
-                          stillOpen = await readTipOpen();
+                          stillOpen = typeof settled.stillOpen === "boolean" ? settled.stillOpen : await readTipOpen();
                           const finding = newExitFinding(settled.finding, tipInspection.findings);
                           if (finding) addFinding(finding, vp.label, [...tipStatePath, "Escape"]);
                         }
@@ -5613,7 +5617,7 @@ declare global {
       observeEscapeFocus: (windowMs: number, availableMs: number) => Promise<
         { status: "restored"; elapsedMs: number } | { status: "not-restored" | "timeout" }
       >;
-      settleEscapeMotion: (budgetMs: number) => Promise<{ finding: RawFinding | null } | null>;
+      settleEscapeMotion: (budgetMs: number) => Promise<{ finding: RawFinding | null; stillOpen?: boolean } | null>;
       captureActiveFocusVisual: () => {
         selector: string;
         meta: RawFinding["target"];

@@ -9141,15 +9141,36 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     escapeFocus = undefined;
   }
 
+  function observeEscapePopover(panel, noteState, reset) {
+    // Native popovers can close without any DOM mutation. A reopen can
+    // coalesce with another close before the queued toggle is delivered.
+    const popover = panel?.hasAttribute("popover") ? panel : null;
+    const onToggle = event => {
+      if (event.isTrusted && event.target === popover && event.newState === "closed") noteState();
+    };
+    const onReopen = event => {
+      if (event.isTrusted && event.target === popover && event.newState === "open") reset();
+    };
+    popover?.addEventListener("toggle", onToggle, true);
+    popover?.addEventListener("beforetoggle", onReopen, true);
+    return () => {
+      popover?.removeEventListener("toggle", onToggle, true);
+      popover?.removeEventListener("beforetoggle", onReopen, true);
+    };
+  }
+
   function noteEscapeKey(event) {
     if (event.key !== "Escape" || !event.isTrusted) return;
     window.removeEventListener("keydown", noteEscapeKey, true);
-    if (!escapePanel) return;
+    const panelState = escapePanel;
+    if (!panelState) return;
     const now = performance.now();
     const pressedAt = event.timeStamp > 0 && event.timeStamp <= now ? event.timeStamp : now;
-    const grace = escapePanel.grace;
+    panelState.pressedAt = pressedAt;
+    const grace = panelState.grace;
     if (!grace) return;
     const { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } = grace;
+    armEscapeCapMonitor(panelState);
     const trigger = queryComposedSelector(triggerSelector);
     if (trigger && kind !== "tooltip") {
       // Listen on the trigger: focus changes within a shadow root may never reach window.
@@ -9163,11 +9184,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       escapeFocus = focus;
     }
     const due = pressedAt + budgetMs;
-    const panel = escapePanel.panel;
+    const panel = panelState.panel;
     const expanded = trigger?.getAttribute("aria-expanded") === "true";
-    const nodes = new Set([trigger, panel, escapePanel.scope].filter(Boolean));
+    const nodes = new Set([trigger, panel, panelState.scope].filter(Boolean));
     // Arm in the page. Some engines acknowledge the key command long after the first paint.
-    escapePanel.observation = new Promise((resolve) => {
+    panelState.observation = new Promise((resolve) => {
       let frames = firstFrames;
       let recheckFrames = extraFrames;
       let frame;
@@ -9180,17 +9201,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         else if (performance.now() <= due) closedWithinGrace = true;
       };
       const mutations = new MutationObserver(noteState);
-      // Native popovers can close without any DOM mutation. A reopen can
-      // coalesce with another close before the queued toggle is delivered.
-      const popover = panel?.hasAttribute("popover") ? panel : null;
-      const onToggle = event => {
-        if (event.isTrusted && event.target === popover && event.newState === "closed") noteState();
-      };
-      const onReopen = event => {
-        if (event.isTrusted && event.target === popover && event.newState === "open") closedWithinGrace = false;
-      };
-      popover?.addEventListener("toggle", onToggle, true);
-      popover?.addEventListener("beforetoggle", onReopen, true);
+      const stopPopover = observeEscapePopover(panel, noteState, () => { closedWithinGrace = false; });
       const parents = new Set([...nodes].map(node => node.parentNode).filter(Boolean));
       for (const node of new Set([...nodes, ...parents])) {
         mutations.observe(node, { attributes: nodes.has(node), childList: true });
@@ -9205,11 +9216,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const finish = (state) => {
         done = true;
         mutations.disconnect();
-        popover?.removeEventListener("toggle", onToggle, true);
-        popover?.removeEventListener("beforetoggle", onReopen, true);
+        stopPopover();
         clearTimeout(deadline);
         clearTimeout(start);
         if (frame !== undefined) cancelAnimationFrame(frame);
+        if ("reason" in state || (!state.stillOpen && (kind === "tooltip" || state.focusRestored))) {
+          panelState.stopCapObserver?.();
+        }
         resolve(state);
       };
       const tick = () => {
@@ -9237,11 +9250,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const focus = escapeFocus;
       // Arm after the probe's own timers, before the page processes the trusted key.
       window.__kikuKeyProbeControl?.("start");
-      escapePanel.observation.then(() => {
+      panelState.observation.then(() => {
         if (escapeFocus === focus) window.__kikuKeyProbeControl?.("seal");
       });
     }
-    escapePanel.onDelivery?.();
+    panelState.onDelivery?.();
   }
 
   function escapeObservation(deliveryWaitMs) {
@@ -9320,8 +9333,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     clearEscapeFocus();
+    escapePanel?.stopCapObserver?.();
     escapePanel = {
       panel, scope, before, observation: null, onDelivery: null,
+      pressedAt: null, capSnapshot: null, stopCapObserver: null, finalizeCapSnapshot: null,
       verifiedEscapeMotion: null, verifiedEscapeFinding: null,
       grace: budgetMs > 0 ? { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } : null,
     };
@@ -9389,6 +9404,47 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { found, maxMotion };
   }
 
+  // Isolated paint verification can outlast the overlay. Freeze closure in the
+  // widget document, and use it only when an exit is confirmed to be painted.
+  function armEscapeCapMonitor(panelState) {
+    if (panelState.finalizeCapSnapshot) return;
+    const { panel, scope, grace } = panelState;
+    const { triggerSelector, adapter, kind } = grace;
+    const capDue = (panelState.pressedAt ?? performance.now()) + 350;
+    const open = () => isStillOpen(triggerSelector, adapter, kind);
+    let closedWithinCap = !open() && performance.now() <= capDue;
+    const noteState = () => {
+      if (open()) closedWithinCap = false;
+      else if (performance.now() <= capDue) closedWithinCap = true;
+    };
+    const mutations = new MutationObserver(noteState);
+    const nodes = new Set([queryComposedSelector(triggerSelector), panel, scope].filter(Boolean));
+    for (let node = composedParentOf(panel); node; node = composedParentOf(node)) nodes.add(node);
+    for (const node of [...nodes]) {
+      if (node.parentNode && (node.parentNode.nodeType === 1 || node.parentNode.nodeType === 11)) {
+        nodes.add(node.parentNode);
+      }
+    }
+    for (const node of nodes) mutations.observe(node, { attributes: node.nodeType === 1, childList: true });
+    const stopPopover = observeEscapePopover(panel, noteState, () => { closedWithinCap = false; });
+    let capTimer;
+    panelState.stopCapObserver = () => {
+      mutations.disconnect();
+      stopPopover();
+      clearTimeout(capTimer);
+    };
+    panelState.finalizeCapSnapshot = () => {
+      if (panelState.capSnapshot) return panelState.capSnapshot.stillOpen;
+      panelState.stopCapObserver();
+      const liveOpen = open();
+      // If the timer stalled, require positive evidence of a timely dismissal.
+      const stillOpen = performance.now() <= capDue + 16 ? liveOpen : !(closedWithinCap && !liveOpen);
+      panelState.capSnapshot = { stillOpen };
+      return stillOpen;
+    };
+    capTimer = setTimeout(panelState.finalizeCapSnapshot, Math.max(0, capDue - performance.now()));
+  }
+
   async function probeBorderlineShadows(scopeKind, budgetMs = 350) {
     borderlinePaintCache = new WeakMap();
     borderlineCandidates.clear();
@@ -9400,6 +9456,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (scopeKind === "page") {
         inspectReducedMotionPage();
       } else if (scopeKind === "escape") {
+        if (escapePanel?.grace) armEscapeCapMonitor(escapePanel);
         if (escapePanel) {
           escapePanel.verifiedEscapeMotion = null;
           escapePanel.verifiedEscapeFinding = null;
@@ -9498,14 +9555,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   async function settleEscapeMotion(budgetMs) {
     const startAt = performance.now();
-    const { panel, scope, before } = escapePanel || {};
-    const verifiedMotion = escapePanel?.verifiedEscapeMotion || null;
-    const verifiedFinding = escapePanel?.verifiedEscapeFinding || null;
+    const panelState = escapePanel;
     escapePanel = undefined;
+    const { panel, scope, before, verifiedEscapeMotion: verifiedMotion, verifiedEscapeFinding: verifiedFinding } = panelState || {};
+    const settled = finding => ({ finding, stillOpen: panelState?.finalizeCapSnapshot?.() });
     try {
       const root = scope?.isConnected ? scope : panel;
-      const verified = verifiedMotion ? { finding: verifiedFinding } : null;
-      if (!root?.isConnected || !panel || budgetMs <= 0) return verified;
+      if (!root?.isConnected || !panel || budgetMs <= 0) return verifiedMotion ? settled(verifiedFinding) : null;
       let { found: animations, maxMotion: longest } = collectEscapeMotion(panel, scope, before, budgetMs);
       // If a framework just committed a closing marker, allow one animation frame for
       // the browser to expose the newly started transition/animation, but require
@@ -9519,7 +9575,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           ({ found: animations, maxMotion: longest } = collectEscapeMotion(panel, scope, before, budgetMs));
         }
       }
-      if (!animations.length || !longest) return verified;
+      if (!animations.length || !longest) return verifiedMotion ? settled(verifiedFinding) : null;
       const finding = verifiedMotion && verifiedMotion.durationMs > longest.durationMs
         ? verifiedFinding : exitMotionFinding(panel, longest);
       const remainingBudget = Math.max(0, Math.floor(budgetMs - (performance.now() - startAt)));
@@ -9532,8 +9588,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         ]);
         clearTimeout(deadline);
       }
-      return { finding };
+      return settled(finding);
     } finally {
+      panelState?.stopCapObserver?.();
       borderlinePaintCache = new WeakMap();
       borderlineGroups.clear();
     }

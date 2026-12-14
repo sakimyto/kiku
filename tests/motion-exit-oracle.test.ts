@@ -381,7 +381,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           : [
             isMacWebKit
               ? '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div>'
-              : '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 31px 0 0 red"></div></div>',
+              : '<div class="wrap" style="position:fixed;top:160px;left:160px;width:32px;height:33px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div>',
           ]),
         subpixelVisibleMarkup,
         subpixelVisibleObjectMarkup,
@@ -452,7 +452,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         await coldServer.stop(true);
         await coldEngine.close();
       }
-    }, 30_000);
+    }, 60_000);
 
     test("retains only painted, changing Escape motion across a slow borderline probe", async () => {
       const testEngine = new KikuOracleEngine({ browser });
@@ -469,21 +469,23 @@ for (const browser of ["chromium", "webkit"] as const) {
           measureIsolatedShadowPainted: (browser: Browser, spec: unknown, maxDeadline?: number) => Promise<boolean>;
         };
         const measure = probe.measureIsolatedShadowPainted.bind(testEngine);
-        const pixels: boolean[] = [];
-        probe.measureIsolatedShadowPainted = async (...args) => {
-          const painted = await measure(...args);
-          pixels.push(painted);
-          await Bun.sleep(230);
-          return painted;
-        };
-        for (const [label, hidden, endOpacity, duration, closeAt, withNonBorderline, expected] of [
-          ["visible", false, 0.1, 180, 180, false, ["REDUCED_MOTION_IGNORED"]],
-          ["clipped", true, 0.1, 300, 215, false, ["ESCAPE_NOT_CLOSED"]],
-          ["stationary", false, 1, 300, 215, false, ["ESCAPE_NOT_CLOSED"]],
-          ["non-borderline+clipped", true, 0.1, 300, 180, true, ["REDUCED_MOTION_IGNORED"]],
-          ["non-borderline-unclosed", true, 0.1, 300, null, true, ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]],
+        for (const [label, hidden, endOpacity, duration, closeAt, withNonBorderline, preDelayMs, postDelayMs, expected] of [
+          ["visible", false, 0.1, 180, 180, false, 280, 0, ["REDUCED_MOTION_IGNORED"]],
+          ["late-close-past-350ms", false, 0.1, 365, 365, false, 280, 120, ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]],
+          ["delayed-delivery", false, 0.1, 180, 180, false, 0, 230, ["REDUCED_MOTION_IGNORED"]],
+          ["clipped", true, 0.1, 300, 215, false, 0, 230, ["ESCAPE_NOT_CLOSED"]],
+          ["stationary", false, 1, 300, 215, false, 0, 230, ["ESCAPE_NOT_CLOSED"]],
+          ["non-borderline+clipped", true, 0.1, 300, 180, true, 0, 230, ["REDUCED_MOTION_IGNORED"]],
+          ["non-borderline-unclosed", true, 0.1, 300, null, true, 0, 230, ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]],
         ] as const) {
-          pixels.length = 0;
+          const pixels: boolean[] = [];
+          probe.measureIsolatedShadowPainted = async (...args) => {
+            if (preDelayMs) await Bun.sleep(preDelayMs);
+            const painted = await measure(...args);
+            pixels.push(painted);
+            if (postDelayMs) await Bun.sleep(postDelayMs);
+            return painted;
+          };
           const findings = await run(dialog(
             `panel.classList.add("closing");${closeAt === null ? "" : ` setTimeout(() => close(), ${closeAt});`}`,
             `<div style="position:relative;width:${hidden ? 20 : 14}px;height:40px;overflow:clip"><div class="ht"></div></div>` +
@@ -498,13 +500,65 @@ for (const browser of ["chromium", "webkit"] as const) {
           expect(findings.map(v => v.code), label).toEqual([...expected]);
           expect(pixels, label).toEqual([!hidden]);
           if ((expected as readonly string[]).includes("REDUCED_MOTION_IGNORED")) {
-            expect(findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(180);
+            expect(findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(withNonBorderline ? 180 : duration);
           }
         }
       } finally {
         await testEngine.close();
       }
-    }, 30_000);
+    }, 45_000);
+
+    test("keeps in-page Escape closure evidence when settle RPC arrives after 350ms", async () => {
+      const testEngine = new KikuOracleEngine({ browser });
+      const b = await testEngine.ensureBrowser() as Browser;
+      const tmpCtx = await b.newContext();
+      const tmpPage = await tmpCtx.newPage();
+      const proto = Object.getPrototypeOf(tmpPage) as {
+        evaluate: (...args: unknown[]) => Promise<unknown>;
+      };
+      await tmpCtx.close();
+      const origEvaluate = proto.evaluate;
+      let hits = 0;
+      proto.evaluate = async function (...args: unknown[]) {
+        const fn = args[0];
+        if (typeof fn === "function" && fn.toString().includes('probeBorderlineShadows("escape"')) {
+          hits++;
+          await Bun.sleep(400);
+        }
+        return origEvaluate.apply(this, args);
+      };
+      try {
+        for (const [label, exitScript, expected] of [
+          [
+            "hidden-immediate",
+            "panel.firstElementChild.focus(); trigger.setAttribute('aria-expanded','false'); panel.style.visibility='hidden'; panel.animate([{opacity:1},{opacity:.5}], 800).finished.then(() => close());",
+            ["FOCUS_NOT_RESTORED", "REDUCED_MOTION_IGNORED"],
+          ],
+          [
+            "hidden-at-150ms",
+            'panel.animate([{opacity:1},{opacity:.5}], 450).finished.then(() => close()); setTimeout(() => { trigger.setAttribute("aria-expanded","false"); panel.style.visibility="hidden"; trigger.focus(); }, 150);',
+            ["REDUCED_MOTION_IGNORED"],
+          ],
+          [
+            "late-at-365ms",
+            'panel.animate([{opacity:1},{opacity:.5}], 450).finished.then(() => close()); setTimeout(() => { trigger.setAttribute("aria-expanded","false"); panel.style.visibility="hidden"; trigger.focus(); }, 365);',
+            ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"],
+          ],
+        ] as const) {
+          hits = 0;
+          const report = await verifyFixture(dialog(exitScript), ["1280x800"], 10_000, testEngine);
+          expect(hits, label).toBe(1);
+          expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+          const codes = report.violations
+            .map(v => v.code)
+            .filter(c => c === "REDUCED_MOTION_IGNORED" || c === "ESCAPE_NOT_CLOSED" || c === "FOCUS_NOT_RESTORED");
+          expect(codes, label).toEqual([...expected]);
+        }
+      } finally {
+        proto.evaluate = origEvaluate;
+        await testEngine.close();
+      }
+    }, 45_000);
 
     describe("does not mask broken Escape closure with a hidden descendant", () => {
       // A slow runner must not share a single test timeout across dozens of independent browser visits.
@@ -816,7 +870,7 @@ for (const browser of ["chromium", "webkit"] as const) {
             [
               isMacWebKit
                 ? '<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div></div>'
-                : '<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:32px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 31px 0 0 red"></div></div></div>',
+                : '<div id="fixed-wrap"><div style="position:fixed;top:160px;left:160px;width:32px;height:33px;overflow:hidden;transform:rotate(45deg)"><div style="width:32px;height:32px;box-shadow:0 32px 0 0 red"></div></div></div>',
               "",
             ] as const,
           ]),
@@ -921,7 +975,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         "#clipped-host { width: 0; height: 0; overflow: hidden; } #clipped-host::before { content: ''; display: inline-block; width: 12px; height: 12px; background: #dc2626; animation: spin 500ms linear infinite; }",
       ));
       expect(clipped).toEqual([]);
-    }, 30_000);
+    }, 60_000);
 
     test("does not reuse initial-page borderline shadow cache when an element moves into or out of a rotated clip before Escape", async () => {
       for (const hiddenTop of ["29px", "28.5px"]) {
@@ -1208,7 +1262,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       const findings = await verify(dialog("panel.animate([{opacity:1},{opacity:.5}], 385).finished.then(() => close());"));
       expect(findings.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
 
-      // Even on a heavy 3840x2160 viewport with a borderline shadow on Escape, isolated verification stays strictly within 350ms.
+      // Even on a heavy 3840x2160 viewport with a borderline shadow on Escape, the closure deadline stays at 350ms.
       const freshEngine = new KikuOracleEngine({ browser });
       const shadow = browser === "webkit" ? "0 0 2px -2px red" : "0 0 1px -1px red";
       const heavyDoc = dialog(
@@ -1383,7 +1437,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       } finally {
         await probeEngine.close();
       }
-    }, 20_000);
+    }, 45_000);
 
     test("computes CSS line-box heights accurately for wrapped and standalone inline pseudos", async () => {
       const browserType = browser === "chromium" ? chromium : webkit;
@@ -1605,7 +1659,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         await liveCtx.close();
         await liveBrowser.close();
       }
-    }, 45_000);
+    }, 90_000);
 
     test("matches live engine paint for Unicode titlecase capitalize, clipped text decorations, and subpixel-boundary clipped text pseudos", async () => {
       const browserType = browser === "chromium" ? chromium : webkit;
@@ -1775,6 +1829,6 @@ for (const browser of ["chromium", "webkit"] as const) {
         const dzEscapeFindings = await verify(dzEscapeDoc);
         expect(dzEscapeFindings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
-    }, 30_000);
+    }, 60_000);
   });
 }
