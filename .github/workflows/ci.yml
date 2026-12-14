@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   verify:
-    timeout-minutes: 30
+    timeout-minutes: 45
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,8 +33,8 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Install Playwright Chromium
-        run: bunx playwright-core install chromium
+      - name: Install Playwright browsers and system fonts
+        run: bunx playwright-core install --with-deps chromium firefox webkit
 
       - name: Build dist + type declarations
         run: bun run build
@@ -48,8 +48,8 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
-      - name: Run full test suite
-        run: bun test
+      - name: Run full test suite (all engines, zero skips)
+        run: CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts
 
       - name: Run benchmarks and repair convergence checks
         run: bun run bench && bun run bench:repair && bun run bench:moat
@@ -62,11 +62,6 @@ jobs:
           npm ci --prefix fixtures/headlessui --ignore-scripts --no-audit --no-fund
           bun run bench:upstream
           bun run bench:tabs
-
-      # deploy-site.yml verifies the site with these system fonts installed. Without them the Japanese routes
-      # render with fallback glyphs and wrap differently, so a layout that breaks at deploy time passes here.
-      - name: Install the fonts the deploy workflow renders with
-        run: bunx playwright-core install --with-deps chromium
 
       - name: Build and self-verify kiku.sakimyto.com site
         run: bun run site:build
@@ -139,19 +134,19 @@ jobs:
         run: bun install --frozen-lockfile
 
       - run: bunx playwright-core install chromium
-      - name: Install WebKit on macOS
+      - name: Install WebKit and Firefox on macOS
         if: matrix.os == 'macos-latest'
-        run: bunx playwright-core install webkit
+        run: bunx playwright-core install webkit firefox
       - run: bun run build
       - run: bun test tests/r3-cross-platform.test.ts tests/r2-contract-graph.test.ts tests/r2-watch.test.ts tests/parity-diff.test.ts tests/r4-adapters-lsp-importer.test.ts tests/r4-action-examples-workflows.test.ts tests/r3-dogfood-oracle-doctor.test.ts
       - name: Verify macOS WebKit keyboard focus & overlay parity
         if: matrix.os == 'macos-latest'
         run: |
           bun -e 'import { existsSync } from "node:fs"; import { webkit } from "playwright-core"; if (!existsSync(webkit.executablePath())) throw new Error("WebKit executable missing");'
-          bun test tests/cross-engine.test.ts
+          CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/cross-engine.test.ts
       - name: Verify macOS Escape timing, native popovers and clipped exits
         if: matrix.os == 'macos-latest'
-        run: CI_ALL_ENGINES=1 bun test tests/motion-exit-oracle.test.ts --test-name-pattern 'native popover|webkit.*(stalled frame|second paint frame|timely Escape closure|blocked Escape observation|does not mask broken Escape closure with a hidden)'
+        run: CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/motion-exit-oracle.test.ts
 
   cross-engine:
     timeout-minutes: 30

@@ -139,8 +139,8 @@ test("action and workflows pin dependencies and limit input and permission scope
   expect(verifyLiveStep.run).not.toMatch(/\$\{\{/);
 
   const releaseVerifySteps = release.jobs.verify!.steps;
-  const releasePlaywrightStep = releaseVerifySteps.find(step => step.name === "Install Playwright Chromium")!;
-  expect(releasePlaywrightStep.run).toContain("playwright-core install --with-deps chromium");
+  const releasePlaywrightStep = releaseVerifySteps.find(step => step.name === "Install Playwright browsers")!;
+  expect(releasePlaywrightStep.run).toContain("playwright-core install --with-deps chromium firefox webkit");
   const releaseCheckStep = releaseVerifySteps.find(step => step.run?.includes("invariants-summary.ts --check"))!;
   expect(releaseCheckStep.run).toContain("bun run scripts/sync-catalog.ts --check");
   const releaseNpmStep = publish.steps.find(step => step.name === "Publish verified tarball to npm via OIDC")!;

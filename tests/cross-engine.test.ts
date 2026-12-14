@@ -19,7 +19,7 @@ const parityFixture = {
 };
 
 for (const browser of engines) {
-  const runsViewportsSequentially = browser === "webkit" && process.platform === "darwin";
+  const runsViewportsSequentially = (browser === "webkit" || browser === "firefox") && process.platform === "darwin";
   test(`Oracle verification and CSS parity use ${browser} when installed`, async () => {
     const engine = new KikuOracleEngine({ browser });
     const server = Bun.serve({
@@ -76,8 +76,8 @@ for (const browser of engines) {
         browser,
         contract,
         viewports: ["375x812", "1280x800"],
-        // macOS WebKit serializes viewport probes to preserve keyboard focus.
-        timeoutBudgetMs: runsViewportsSequentially ? 30_000 : 15_000,
+        // macOS WebKit and Firefox serialize viewport probes to keep AppKit focus and pointer hit-tests deterministic.
+        timeoutBudgetMs: runsViewportsSequentially ? 35_000 : 15_000,
       });
       expect(starter.partial, JSON.stringify({
         browser, durationMs: starter.durationMs, reasons: starter.partialReasons, summary: starter.summary,
@@ -173,7 +173,10 @@ test("Escape observation waits for trusted delivery and cleanup never reopens a 
 }, 15_000);
 
 test("Firefox recovers a timed-out overlay click only when delivery permits it", async () => {
-  if (!existsSync(playwright.firefox.executablePath())) return;
+  if (!existsSync(playwright.firefox.executablePath())) {
+    if (process.env.CI_ALL_ENGINES === "1") throw new Error("Firefox executable missing under CI_ALL_ENGINES=1");
+    return;
+  }
   const engine = new KikuOracleEngine({ browser: "firefox" });
   const markup = inputTriggerBrokenModalMarkup.replace('</body>', `<script>
     window.addEventListener('keydown', event => {
@@ -231,7 +234,11 @@ test("Firefox recovers a timed-out overlay click only when delivery permits it",
 }, 15_000);
 
 test("macOS WebKit recovers an overlay click when only mousedown was delivered", async () => {
-  if (process.platform !== "darwin" || !existsSync(playwright.webkit.executablePath())) return;
+  if (process.platform !== "darwin") return;
+  if (!existsSync(playwright.webkit.executablePath())) {
+    if (process.env.CI_ALL_ENGINES === "1") throw new Error("WebKit executable missing on macOS under CI_ALL_ENGINES=1");
+    return;
+  }
   const engine = new KikuOracleEngine({ browser: "webkit" });
   const deliveredClickDetail = 17;
   const server = Bun.serve({
@@ -317,7 +324,7 @@ test("same-document verification survives WebKit-style performance.timeOrigin ji
     },
   });
   const targetBrowsers: BrowserEngine[] = ["chromium"];
-  if (existsSync(playwright.webkit.executablePath())) targetBrowsers.push("webkit");
+  if (process.env.CI_ALL_ENGINES === "1" || existsSync(playwright.webkit.executablePath())) targetBrowsers.push("webkit");
   try {
     for (const browser of targetBrowsers) {
       const engine = new KikuOracleEngine({ browser });
@@ -975,7 +982,7 @@ test("Phase 2d scrolls tooltip trigger into view before focus/hover on tall scro
     },
   });
   const targetBrowsers: BrowserEngine[] = ["chromium"];
-  if (existsSync(playwright.webkit.executablePath())) targetBrowsers.push("webkit");
+  if (process.env.CI_ALL_ENGINES === "1" || existsSync(playwright.webkit.executablePath())) targetBrowsers.push("webkit");
   try {
     for (const browserName of targetBrowsers) {
       const engine = new KikuOracleEngine({ browser: browserName });
@@ -1267,7 +1274,11 @@ test("verify and compile --compare-css reject unknown browser names", () => {
 });
 
 test("macOS WebKit leaves focus in a menu opened by Enter without a click", async () => {
-  if (process.platform !== "darwin" || !existsSync(playwright.webkit.executablePath())) return;
+  if (process.platform !== "darwin") return;
+  if (!existsSync(playwright.webkit.executablePath())) {
+    if (process.env.CI_ALL_ENGINES === "1") throw new Error("WebKit executable missing on macOS under CI_ALL_ENGINES=1");
+    return;
+  }
   const engine = new KikuOracleEngine({ browser: "webkit" });
   // A second Enter with the menu already open steals focus from the only
   // node handling Escape. Test both a responsive and an unresponsive menu.

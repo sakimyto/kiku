@@ -1149,12 +1149,8 @@ export class KikuOracleEngine {
     }
   }
 
-  private async measureIsolatedShadowPainted(
-    browser: Browser,
-    spec: BorderlineShadowSpec,
-    maxDeadline?: number,
-  ): Promise<boolean> {
-    const cacheKey = JSON.stringify([
+  private shadowProbeCacheKey(browser: Browser, spec: BorderlineShadowSpec): string {
+    return JSON.stringify([
       browser.browserType().name(),
       spec.dpr,
       spec.width,
@@ -1177,6 +1173,14 @@ export class KikuOracleEngine {
       spec.clips,
       spec.textProbe ?? null,
     ]);
+  }
+
+  private async measureIsolatedShadowPainted(
+    browser: Browser,
+    spec: BorderlineShadowSpec,
+    maxDeadline?: number,
+  ): Promise<boolean> {
+    const cacheKey = this.shadowProbeCacheKey(browser, spec);
     const cached = this.shadowProbeCache.get(cacheKey);
     if (typeof cached === "boolean") return cached;
     const timeLeft = () => (maxDeadline !== undefined ? Math.floor(maxDeadline - performance.now()) : 2000);
@@ -2514,6 +2518,7 @@ export class KikuOracleEngine {
         candidates: BorderlineShadowSpec[],
         maxDeadline?: number,
       ) => {
+        const hadProbes = this.shadowProbeContexts.size;
         const results: Array<{ id: number; p: boolean }> = [];
         for (const cand of candidates) {
           if (remaining() <= 120) break;
@@ -2521,10 +2526,23 @@ export class KikuOracleEngine {
           const painted = await this.measureIsolatedShadowPainted(browser, cand, maxDeadline);
           results.push({ id: cand.id, p: painted });
         }
+        if (this.shadowProbeContexts.size > hadProbes && activeBrowser === "webkit" && process.platform === "darwin") {
+          await page.bringToFront().catch(() => {});
+        }
         if (results.length > 0) {
           await page.evaluate((items) => {
             for (const { id, p } of items) window.__kikuProbe?.resolveBorderlineShadow(id, p);
           }, results).catch(() => {});
+        }
+      };
+
+      const prewarmShadowProbe = async (dpr: number | null | undefined) => {
+        if (!dpr || remaining() <= 350) return;
+        const key = Math.round(dpr * 100) / 100 || 1;
+        const coldProbe = !this.shadowProbeContexts.has(key);
+        await this.getShadowProbe(browser, dpr).catch(() => {});
+        if (coldProbe && activeBrowser === "webkit" && process.platform === "darwin") {
+          await page.bringToFront().catch(() => {});
         }
       };
 
@@ -2602,26 +2620,36 @@ export class KikuOracleEngine {
         Math.max(0, Math.min(escapeFrameGrace(), escapeFrameGraceMs - Math.ceil(performance.now() - sentAt))),
       );
 
-      const settleEscape = async (escapeSentAt: number) => {
-        if (!(await onWidgetDocument())) return { sameDocument: false, settled: null };
-        const elapsedSinceEscape = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
-        const escapeCapRemaining = 350 - elapsedSinceEscape;
-        if (escapeCapRemaining <= 0 || remaining() <= 80) return { sameDocument: true, settled: null };
-        const maxMs = Math.min(escapeCapRemaining, Math.max(1, Math.floor(remaining() - 50)));
+      const settleEscape = async (checkedDocument = false) => {
+        if (!checkedDocument && !(await onWidgetDocument())) return { sameDocument: false, settled: null };
+        if (remaining() <= 80) return { sameDocument: true, settled: null };
+        const maxMs = Math.min(350, Math.max(1, Math.floor(remaining() - 50)));
         try {
           const borderline = await page.evaluate(
             ms => window.__kikuProbe?.probeBorderlineShadows("escape", ms) ?? [],
             maxMs,
           );
           if (borderline.length > 0) {
-            const firstDpr = Math.round((borderline[0]?.dpr ?? 1) * 100) / 100 || 1;
-            const warm = this.shadowProbeContexts.has(firstDpr);
-            await verifyBorderlineShadows(borderline, escapeSentAt + (warm ? 200 : 265));
+            const needsScreenshot = borderline.some(
+              cand => typeof this.shadowProbeCache.get(this.shadowProbeCacheKey(browser, cand)) !== "boolean",
+            );
+            if (needsScreenshot && remaining() > 80) {
+              // Let pending exit motion finish under the 350ms cap before taking an isolated
+              // screenshot in the same browser process (avoids shared-compositor stalls on slow VMs).
+              await page.evaluate(
+                ms => window.__kikuProbe?.waitEscapePendingMotion?.(ms),
+                Math.max(0, Math.floor(remaining() - 50)),
+              );
+            }
+            // These specs are frozen. The page tracks the closure deadline while the isolated probe paints.
+            const verifyBudgetMs = Math.min(1000, Math.max(0, Math.floor(remaining() - 200)));
+            if (verifyBudgetMs > 15) {
+              await verifyBorderlineShadows(borderline, performance.now() + verifyBudgetMs);
+            }
           }
-          const elapsedAfterVerify = Math.max(0, Math.ceil(performance.now() - escapeSentAt));
-          const settleMs = Math.min(340 - elapsedAfterVerify, Math.max(1, Math.floor(remaining() - 50)));
-          if (settleMs <= 0) return { sameDocument: await onWidgetDocument(), settled: null };
-          const settled = await page.evaluate(ms => window.__kikuProbe.settleEscapeMotion(ms), settleMs);
+          if (remaining() <= 50) return { sameDocument: await onWidgetDocument(), settled: null };
+          const settleBudgetMs = Math.max(0, Math.floor(remaining() - 50));
+          const settled = await page.evaluate(ms => window.__kikuProbe.settleEscapeMotion(ms), settleBudgetMs);
           return { sameDocument: await onWidgetDocument(), settled };
         } catch (error) {
           if (!(await onWidgetDocument())) return { sameDocument: false, settled: null };
@@ -3729,9 +3757,7 @@ export class KikuOracleEngine {
             const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, extraFrames, graceMs }) =>
               window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs),
               { ...escapeTarget, panel: inspection.panelSelector, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
-            if (escapeMeta?.prewarmDpr && remaining() > 350) {
-              await this.getShadowProbe(browser, escapeMeta.prewarmDpr).catch(() => {});
-            }
+            await prewarmShadowProbe(escapeMeta?.prewarmDpr);
             const escapeSentAt = performance.now();
             await page.keyboard.press("Escape");
             const firstEscapeState = await readEscapeObservation(escapeSentAt);
@@ -3759,10 +3785,10 @@ export class KikuOracleEngine {
             }
             let { stillOpen } = firstEscapeState;
             if ((stillOpen || !firstEscapeState.focusRestored) && remaining() > 80) {
-              const { sameDocument, settled } = await settleEscape(escapeSentAt);
+              const { sameDocument, settled } = await settleEscape(true);
               if (!sameDocument) return;
               if (settled) {
-                ({ stillOpen } = await readEscapeState());
+                stillOpen = typeof settled.stillOpen === "boolean" ? settled.stillOpen : (await readEscapeState()).stillOpen;
                 const finding = newExitFinding(settled.finding, inspection.findings);
                 if (finding) record(finding, vp.label, [...statePath, "Escape"]);
               }
@@ -4705,9 +4731,7 @@ export class KikuOracleEngine {
                       document.documentElement.getBoundingClientRect();
                       return meta;
                     }, { sel: tt.triggerSelector, panel: tipInspection.panelSelector, graceMs: escapeFrameGrace() });
-                    if (tipEscapeMeta?.prewarmDpr && remaining() > 350) {
-                      await this.getShadowProbe(browser, tipEscapeMeta.prewarmDpr).catch(() => {});
-                    }
+                    await prewarmShadowProbe(tipEscapeMeta?.prewarmDpr);
                     const tipEscapeSentAt = performance.now();
                     await page.keyboard.press("Escape");
                     const firstTipEscapeState = await readEscapeObservation(tipEscapeSentAt);
@@ -4722,11 +4746,11 @@ export class KikuOracleEngine {
                       );
                       let { stillOpen } = firstTipEscapeState;
                       if (stillOpen && remaining() > 80) {
-                        const { sameDocument, settled } = await settleEscape(tipEscapeSentAt);
+                        const { sameDocument, settled } = await settleEscape(true);
                         if (!sameDocument) {
                           tooltipDocChanged = true;
                         } else if (settled) {
-                          stillOpen = await readTipOpen();
+                          stillOpen = typeof settled.stillOpen === "boolean" ? settled.stillOpen : await readTipOpen();
                           const finding = newExitFinding(settled.finding, tipInspection.findings);
                           if (finding) addFinding(finding, vp.label, [...tipStatePath, "Escape"]);
                         }
@@ -4867,8 +4891,8 @@ export class KikuOracleEngine {
     };
 
     try {
-      if (activeBrowser === "webkit" && process.platform === "darwin" && viewports.length > 1) {
-        // macOS WebKit shares one NSApplication key-window focus across pages in a context;
+      if ((activeBrowser === "webkit" || activeBrowser === "firefox") && process.platform === "darwin" && viewports.length > 1) {
+        // macOS WebKit and Firefox share one NSApplication/AppKit event loop across pages in a context;
         // running viewports sequentially keeps keyboard focus and pointer hit-tests deterministic.
         probeStart = performance.now();
         for (let idx = 0; idx < viewports.length; idx++) {
@@ -5615,7 +5639,8 @@ declare global {
       observeEscapeFocus: (windowMs: number, availableMs: number) => Promise<
         { status: "restored"; elapsedMs: number } | { status: "not-restored" | "timeout" }
       >;
-      settleEscapeMotion: (budgetMs: number) => Promise<{ finding: RawFinding | null } | null>;
+      waitEscapePendingMotion: (availableMs: number) => Promise<void>;
+      settleEscapeMotion: (budgetMs: number) => Promise<{ finding: RawFinding | null; stillOpen?: boolean } | null>;
       captureActiveFocusVisual: () => {
         selector: string;
         meta: RawFinding["target"];
