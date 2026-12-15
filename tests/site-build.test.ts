@@ -192,6 +192,7 @@ describe("Kiku Reference and bilingual website", () => {
         if (route.page === "home" || route.page === "reference")
           expect(r.report.summary.widgetsDiscovered).toBeGreaterThanOrEqual(route.page === "home" ? 3 : 4);
         const html = read(route.file);
+        expect(html.split('src="/analytics.js"')).toHaveLength(2);
         expect(html).not.toMatch(/規矩|菊|コンパス × 曲尺|Compass · Square/);
         expect(read(route.markdown.slice(1))).not.toMatch(/規矩|菊/);
         expect(html.match(/<dialog id="site-search"/g)).toHaveLength(1);
@@ -325,8 +326,8 @@ describe("Kiku Reference and bilingual website", () => {
           expect(search.items.filter(item => item[0] === group).map(item => item[3])).toEqual(expected[group]);
       }
       for (const path of ["404.html", "demo-broken.html", "report/audit.html", `${downloadDir}/patterns.html`])
-        expect(read(path)).not.toContain('src="/search.js"');
-      for (const asset of ["search.js", "studio.js", "lab.js", "catalog.js", "kiku-auditor.js", "kiku-auditor.bookmarklet.txt"]) {
+        expect(read(path)).not.toMatch(/src="\/(?:search|analytics)\.js"/);
+      for (const asset of ["analytics.js", "search.js", "studio.js", "lab.js", "catalog.js", "kiku-auditor.js", "kiku-auditor.bookmarklet.txt"]) {
         expect(read(asset).length).toBeGreaterThan(100);
         expect(read(asset)).not.toMatch(/(?:from|import|require)\s*[(]?["']node:/);
       }

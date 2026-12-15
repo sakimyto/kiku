@@ -13,6 +13,8 @@ Use the `@sakimyto/kiku` CLI or MCP server with plain HTML, Tailwind CSS or a ru
 
 [日本語](README.ja.md) · [Free Web Studio](https://kiku.sakimyto.com/studio/) · [20 AI Bugs & Setup](https://kiku.sakimyto.com/lab/) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
 
+The public documentation site uses Google Analytics on canonical pages without query strings or fragments. The tag is absent from the CLI, MCP server and downloadable starter. Local previews, Global Privacy Control and Do Not Track skip it.
+
 ## Check a running app
 
 Use Node.js 20+ in a project you trust. Start a disposable development build and replace the URL with your own.

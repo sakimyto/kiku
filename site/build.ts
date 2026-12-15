@@ -136,6 +136,7 @@ function layout(route: Route, value: Content, date: string, searchIndex: SearchI
 <head>
 ${head}
 <script src="/search.js" defer></script>
+<script src="/analytics.js" defer></script>
 ${route.page === "studio" || route.page === "lab" ? `<script src="/${route.page}.js" defer></script>` : route.page === "reference" ? `<script src="/catalog.js" defer></script>` : ""}
 <title>${title}</title>
 <meta name="description" content="${esc(value.description)}" />
@@ -303,6 +304,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
     write(name + ".js", js);
     if (entry === "live-auditor") write(name + ".bookmarklet.txt", "javascript:" + encodeURIComponent(js));
   }
+  write("analytics.js", readFileSync(join(site, "analytics.js"), "utf8"));
   write("theme.js", starter["theme.js"]!);
   write("patterns.js", starter["patterns.js"]!);
   write("fonts.css", readFileSync(join(site, "fonts.css"), "utf8"));
