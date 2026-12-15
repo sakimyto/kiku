@@ -62,6 +62,16 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }
 
+    async function observeFixtureConsole(isolated: KikuOracleEngine, record: (text: string) => void) {
+      const b = await isolated.ensureBrowser() as Browser;
+      const newContext = b.newContext.bind(b);
+      b.newContext = async options => {
+        const ctx = await newContext(options);
+        ctx.on("console", message => record(message.text()));
+        return ctx;
+      };
+    }
+
     async function verifyFixture(document: string, viewports = ["1280x800"], timeoutBudgetMs = 10_000, fixtureEngine = engine) {
       const path = `/motion/${++nextFixture}`;
       fixtures.set(path, document);
@@ -490,7 +500,87 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }), 30_000);
 
+    test("anchors Escape grace and 350ms cap to in-page key delivery rather than a stale event.timeStamp", () => withIsolatedEngine(async isolated => {
+      const b = await isolated.ensureBrowser() as Browser;
+      const newContext = b.newContext.bind(b);
+      b.newContext = async (...args) => {
+        const ctx = await newContext(...args);
+        await ctx.addInitScript(() => {
+          const original = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp")!.get!;
+          Object.defineProperty(Event.prototype, "timeStamp", {
+            get() {
+              const stamp = original.call(this);
+              return this.isTrusted && this.type === "keydown" && this.key === "Escape"
+                ? Math.max(1, stamp - 180) : stamp;
+            },
+          });
+        });
+        ctx.on("page", page => {
+          const press = page.keyboard.press.bind(page.keyboard);
+          page.keyboard.press = async (key, options) => {
+            // Ensure even a fast document has a full 180ms of timestamp history.
+            if (key === "Escape") await page.waitForFunction(() => performance.now() >= 200);
+            return press(key, options);
+          };
+        });
+        return ctx;
+      };
+      const run = async (exit: string) => {
+        const report = await verifyFixture(dialog(exit), ["1280x800"], 10_000, isolated);
+        const findings = report.violations.filter(v =>
+          v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED" || v.code === "REDUCED_MOTION_IGNORED");
+        return {
+          partial: report.partial, reasons: report.partialReasons ?? [],
+          codes: findings.map(v => v.code),
+          duration: findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs,
+        };
+      };
+      const animate = (ms: number) => run(`panel.animate([{ opacity: 1 }, { opacity: 0.2 }], ${ms}).finished.then(() => close());`);
+      expect({
+        synchronous: await run("close();"),
+        timely: await animate(180),
+        late: await animate(450),
+      }).toEqual({
+        synchronous: { partial: false, reasons: [], codes: [], duration: undefined },
+        timely: { partial: false, reasons: [], codes: ["REDUCED_MOTION_IGNORED"], duration: 180 },
+        late: { partial: false, reasons: [], codes: ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"], duration: 450 },
+      });
+      const blocked = await run("const until = performance.now() + 200; while (performance.now() < until) {} close();");
+      expect(blocked.partial).toBe(true);
+      expect(blocked.reasons).toEqual(["escape-observation-timeout"]);
+    }), 30_000);
+
     if (process.platform === "darwin") {
+      if (browser === "chromium") {
+        test("parallel Chromium viewports do not steal foreground focus during Escape", () => withIsolatedEngine(async isolated => {
+          const b = await isolated.ensureBrowser() as Browser;
+          const newContext = b.newContext.bind(b);
+          const dismissed = new Set<number>();
+          let bringToFrontCalls = 0;
+          b.newContext = async (...args) => {
+            const ctx = await newContext(...args);
+            ctx.on("page", page => {
+              const front = page.bringToFront.bind(page);
+              page.bringToFront = async () => {
+                bringToFrontCalls++;
+                await front();
+              };
+              page.on("console", msg => {
+                if (msg.text() === "dialog-dismissed") dismissed.add(page.viewportSize()!.width);
+              });
+            });
+            return ctx;
+          };
+          const report = await verifyFixture(dialog('close(); console.log("dialog-dismissed");'),
+            ["375x812", "1280x800"], 10_000, isolated);
+          expect(bringToFrontCalls).toBe(0);
+          expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+          expect(dismissed).toEqual(new Set([375, 1280]));
+          expect(report.violations.filter(v =>
+            v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED" || v.code === "REDUCED_MOTION_IGNORED")).toEqual([]);
+        }), 20_000);
+      }
+
       test.each(["wall stall", "frame timeout"])("warms the timeline before Escape after a %s", scenario => withIsolatedEngine(async isolated => {
         const b = await isolated.ensureBrowser() as Browser;
         const observations: string[] = [];
@@ -636,7 +726,7 @@ for (const browser of ["chromium", "webkit"] as const) {
               queueMicrotask(() => {
                 if (sampled && anim.startTime === null) throw new Error("Exit still pending after scrub");
               });
-              const stallMs = Math.max(120, Math.min(240, Math.floor(260 - (performance.now() - keyAt))));
+              const stallMs = Math.max(40, Math.min(240, Math.floor(260 - (performance.now() - keyAt))));
               const until = performance.now() + stallMs;
               while (performance.now() < until) {}
             }
@@ -1262,6 +1352,48 @@ for (const browser of ["chromium", "webkit"] as const) {
         await gapServer.stop(true);
       }
     }), 45_000);
+
+    test("waits for a timer turn when both post-finish frames run as microtasks", () => withIsolatedEngine(async isolated => {
+      let gapHits = 0;
+      await observeFixtureConsole(isolated, text => {
+        if (text === "post-finish-gap") gapHits++;
+      });
+      for (const shouldClose of [true, false]) {
+        gapHits = 0;
+        const doc = dialog(`
+          const probe = window.__kikuProbe;
+          const origSettle = probe.settleEscapeMotion;
+          const anim = panel.animate([{ opacity: 1 }, { opacity: 0.2 }], 180);
+          probe.settleEscapeMotion = async ms => {
+            await anim.finished;
+            if (panel.isConnected && !panel.getAnimations().some(a => a.playState === "running")) {
+              console.log("post-finish-gap");
+            }
+            const raf = window.requestAnimationFrame;
+            let frames = 0;
+            window.requestAnimationFrame = fn => {
+              if (++frames > 2) return raf.call(window, fn);
+              queueMicrotask(() => fn(performance.now()));
+              return -frames;
+            };
+            try {
+              if (${shouldClose}) setTimeout(() => close(), 0);
+              return await origSettle(ms);
+            } finally {
+              window.requestAnimationFrame = raf;
+            }
+          };
+        `);
+        const report = await verifyFixture(doc, ["1280x800"], 10_000, isolated);
+        expect(gapHits).toBe(1);
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        const findings = report.violations.filter(v =>
+          v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED");
+        expect(findings.map(v => v.code)).toEqual(shouldClose
+          ? ["REDUCED_MOTION_IGNORED"] : ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
+        expect(findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs).toBe(180);
+      }
+    }), 30_000);
 
     test("settles uncached borderline Escape motion before running isolated shadow screenshots", () => withIsolatedEngine(async testEngine => {
       const b = await testEngine.ensureBrowser() as Browser;
@@ -1892,6 +2024,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         // Measure live ground-truth paint on the exact binary running this suite so oracle parity holds across Chromium/Skia and WebKitGTK/Cairo versions.
         const browserType = browser === "chromium" ? chromium : webkit;
         const execPath = resolveBrowserExecutable(browser, browserType.executablePath());
+        await engine.close();
         const liveBrowser = await browserType.launch({
           headless: true,
           executablePath: execPath,
