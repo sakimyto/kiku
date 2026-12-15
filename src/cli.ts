@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -181,6 +182,7 @@ const commands: Readonly<Record<string, CommandFlags>> = {
   import: { from: ["auto", "figma-variables", "dtcg", "css-vars", "tailwind-v4", "tailwind-config"], "out-dir": value, write: bool },
   bundle: { ...contractFlags, ...cssFlags, "out-dir": value },
   demo: { format: ["pretty", "json"] },
+  feedback: { replay: bool, browser: liveFlags.browser, format: ["json", "pretty"] },
   doctor: { design: value, theme: value, contract: value, strict: bool, target: value },
   context: { ...contractFlags, format: ["compact", ...aiTargets] },
   diff: { format: ["json", "pretty"], "fail-on-breaking": bool },
@@ -221,12 +223,14 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
     if (!flag.startsWith("--") || !Object.hasOwn(flags, name)) throw new Error(`Unknown flag for ${cmd}: ${flag}`);
     const spec = flags[name];
     let raw = equals < 0 ? undefined : arg.slice(equals + 1);
+    if (spec !== "boolean" || name === "replay") {
+      if (seen.has(flag)) throw new Error(`Repeated flag for ${cmd}: ${flag}`);
+      seen.add(flag);
+    }
     if (spec === "boolean") {
       if (raw !== undefined && raw !== "true" && raw !== "false") throw new Error(`${flag} expects true or false`);
       continue;
     }
-    if (seen.has(flag)) throw new Error(`Repeated flag for ${cmd}: ${flag}`);
-    seen.add(flag);
     if (raw === undefined) {
       const next = args[i + 1];
       if (name === "ai" && (!next || next.startsWith("-"))) continue;
@@ -248,7 +252,10 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
   }
   const maxArgs = cmd === "add" ? Infinity
     : ["version", "-v", "--version", "mcp", "lsp", "demo", "schema", "export", "playground"].includes(cmd)
-      ? 0 : cmd === "diff" ? 2 : 1;
+      ? 0 : cmd === "diff" || cmd === "feedback" ? 2 : 1;
+  if (cmd === "feedback" && (positionals[0] !== "pack" || !positionals[1] || positionals.length !== 2)) {
+    throw new Error("Usage: kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]");
+  }
   if (positionals.length > maxArgs) throw new Error(`Unexpected argument for ${cmd}: ${positionals[maxArgs]}`);
   if (seen.has("--budget") && seen.has("--timeout-budget-ms")) {
     throw new Error("--budget and --timeout-budget-ms cannot be used together");
@@ -329,6 +336,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku init [dir] [--preset minimal|editorial|industrial] [--ai [agents|claude|cursor|copilot|all]]  Scaffold a project contract",
         "  kiku add <id...> [--format html|react|vue (default: detected from package.json)] [--out dir] [--no-assets] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif|compact]  Check source",
+        "  kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]  Validate an OFP capsule locally and optionally replay it. Nothing is sent.",
         "  kiku demo [--format pretty|json]  Verify a local dialog before and after a repair in Chromium",
         "  kiku verify <url> [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path] [--format json|pretty|sarif|compact]  Probe live UI states",
         "    [--before-url <base> | --save-actions <file> | --compare-actions <file>]  Compare keyboard checks on local builds",
@@ -362,6 +370,31 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
   try {
     const cwd = process.cwd();
+
+    if (cmd === "feedback") {
+      const { describeOfpCapsule, parseOfpCapsule } = await import("./ofp.ts");
+      const path = positionals[1]!;
+      let raw: string;
+      try {
+        const stat = statSync(path);
+        if (!stat.isFile() || stat.size > 4096) throw new Error();
+        raw = readFileSync(path, "utf8");
+      } catch {
+        throw new Error("Expected a readable OFP capsule file of at most 4096 bytes");
+      }
+      const value = parseOfpCapsule(raw);
+      value.env.engine = getBrowserFlag(rest) ?? value.env.engine;
+      const result = hasFlag(rest, "--replay")
+        ? await (await import("./ofp-runner.ts")).packOfpCapsule(value)
+        : { ...describeOfpCapsule(value), replayed: false as const };
+      const summary = result.replayed
+        ? `${result.outcome} · findings ${result.observedByTool.violations} → ${result.repairedByTool.violations}`
+        : "validated locally";
+      console.log(parseOutputFormat(rest) === "pretty"
+        ? [`${value.preset} · ${value.env.engine} · ${summary}`, result.reproHash, result.consentNotice].join("\n")
+        : JSON.stringify(result));
+      return 0;
+    }
 
     if (cmd === "demo") {
       const { runRepairDemo } = await import("./repair-demo.ts");

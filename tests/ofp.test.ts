@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   computeOfpReproHash, createOfpCapsule, parseOfpCapsule, renderOfpCapsuleHtml,
 } from "../src/ofp.ts";
@@ -61,6 +64,7 @@ for (const [issue, preset, codes] of cases) {
     const value = createOfpCapsule(preset);
     value.outcome = "false_alarm";
     const result = await packOfpCapsule(value);
+    expect(result).toMatchObject({ preset, env: value.env, declaredOutcome: "false_alarm" });
     expect(result.independentCheck).toEqual({ faultyMatchedExpectation: false, repairedMatchedExpectation: true });
     expect(result.observedByTool).toEqual({ violations: codes.length, codes: [...codes] });
     expect(result.repairedByTool).toEqual({ violations: 0, codes: [] });
@@ -70,3 +74,49 @@ for (const [issue, preset, codes] of cases) {
     expect(JSON.stringify(result)).not.toContain("127.0.0.1");
   }, 30000);
 }
+
+test("Node CLI packs locally, replays on request and rejects invalid input without echoing it", () => {
+  const cwd = join(import.meta.dir, "..");
+  if (!existsSync(join(cwd, "dist/cli.js"))) {
+    const build = spawnSync("bun", ["run", "build"], { cwd, encoding: "utf8" });
+    expect(build.status, build.stderr).toBe(0);
+  }
+  const dir = mkdtempSync(join(cwd, ".ofp-"));
+  const file = join(dir, "capsule.json");
+  const invoke = (...args: string[]) => spawnSync("node", ["dist/cli.js", "feedback", ...args], {
+    cwd, encoding: "utf8", timeout: 25000,
+  });
+  try {
+    const value = createOfpCapsule("deferred-listbox-options");
+    writeFileSync(file, JSON.stringify(value));
+    const pack = invoke("pack", file);
+    expect(pack.status, pack.stderr).toBe(0);
+    expect(JSON.parse(pack.stdout)).toMatchObject({ replayed: false, preset: value.preset, env: value.env, declaredOutcome: value.outcome });
+    expect(JSON.parse(pack.stdout).independentCheck).toBeUndefined();
+    const replay = invoke("pack", file, "--replay", "--format", "json");
+    expect(replay.status, replay.stderr).toBe(0);
+    expect(JSON.parse(replay.stdout)).toMatchObject({
+      protocol: "ofp/1", replayed: true, reproHash: JSON.parse(pack.stdout).reproHash, outcome: "missed",
+      observedByTool: { codes: [], violations: 0 },
+      independentCheck: { faultyMatchedExpectation: false, repairedMatchedExpectation: true },
+    });
+    const pretty = invoke("pack", file, "--browser=webkit", "--format", "pretty");
+    expect(pretty.status, pretty.stderr).toBe(0);
+    expect(pretty.stdout).toContain("explicit consent");
+    expect(pretty.stdout).toContain(computeOfpReproHash({ ...value, env: { ...value.env, engine: "webkit" } }));
+    for (const args of [
+      ["send", file], ["pack"], ["pack", file, "extra"], ["pack", file, "--replay=1"],
+      ["pack", file, "--replay", "--replay"], ["pack", file, "--browser", "chrome"],
+      ["pack", file, "--format=sarif"], ["pack", file, "--send"],
+    ]) expect(invoke(...args).status).toBe(2);
+    for (const raw of ["{private", JSON.stringify({ ...value, log: "private" }), JSON.stringify(value).padEnd(4097)]) {
+      writeFileSync(file, raw);
+      const invalid = invoke("pack", file, "--replay");
+      expect(invalid.status).toBe(2);
+      expect(invalid.stdout).toBe("");
+      expect(invalid.stderr).not.toContain("private");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 45000);

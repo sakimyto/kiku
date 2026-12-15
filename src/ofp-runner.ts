@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { Browser, Page } from "playwright-core";
 import { KikuOracleEngine } from "./oracle.ts";
 import {
-  computeOfpReproHash, consentNotice, parseOfpCapsule, renderOfpCapsuleHtml,
+  describeOfpCapsule, parseOfpCapsule, renderOfpCapsuleHtml,
   type OfpCapsuleV1, type OfpExpectation, type OfpPackResult, type OfpStep,
 } from "./ofp.ts";
 
@@ -104,12 +104,11 @@ export async function packOfpCapsule(raw: unknown): Promise<OfpPackResult> {
       throw new Error("OFP replay did not establish a fault or a false alarm");
     }
     return {
-      protocol: value.protocol,
-      reproHash: computeOfpReproHash(value),
+      ...describeOfpCapsule(value),
+      replayed: true,
       independentCheck: { faultyMatchedExpectation, repairedMatchedExpectation },
       observedByTool, repairedByTool,
       outcome: faultyMatchedExpectation ? "false_alarm" : observedByTool.violations ? "confirmed" : "missed",
-      consentNotice,
     };
   } finally {
     server.close();

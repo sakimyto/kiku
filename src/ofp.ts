@@ -51,14 +51,12 @@ interface Observation {
   violations: number;
   codes: string[];
 }
-export interface OfpPackResult {
-  protocol: "ofp/1";
-  reproHash: string;
+export interface OfpPackResult extends ReturnType<typeof describeOfpCapsule> {
+  replayed: true;
   outcome: OfpCapsuleV1["outcome"];
   independentCheck: { faultyMatchedExpectation: boolean; repairedMatchedExpectation: boolean };
   observedByTool: Observation;
   repairedByTool: Observation;
-  consentNotice: typeof consentNotice;
 }
 
 const button: OfpNode = { tag: "button", id: "b1" };
@@ -171,6 +169,13 @@ export function serializeOfpCapsule(value: OfpCapsuleV1): string {
   return JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
     : item);
+}
+
+export function describeOfpCapsule(value: OfpCapsuleV1) {
+  return {
+    protocol: value.protocol, preset: value.preset, env: value.env, declaredOutcome: value.outcome,
+    reproHash: computeOfpReproHash(value), consentNotice,
+  } as const;
 }
 
 export function computeOfpReproHash(value: OfpCapsuleV1): string {
