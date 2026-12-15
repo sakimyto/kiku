@@ -7,7 +7,7 @@
 
 # kiku — Zero-test UI State Oracle
 
-**Tab を押した瞬間、購入ボタンが固定バーの裏に隠れる。** kiku は実際のブラウザで操作し、どのキーで、どの要素が、何に隠れたかを報告します。CSS を直して同じ操作を繰り返すと、`delta` で残った指摘と解消した指摘を確認できます。
+**Tab を押すと、購入ボタンが固定バーの裏に隠れる。** kiku は実際のブラウザでキーを押し、ボタンを覆う要素を示します。CSS を直して再実行すると、`delta` で修正結果が分かります。
 
 `@sakimyto/kiku` は CLI と MCP サーバーから使えます。手書きのテストや Tailwind の設定は不要です。メニューの矢印キー、ダイアログを閉じた後のフォーカス、ダークモードの文字の読みやすさも検査します。ソース位置は対応する情報がある場合に表示します。
 
@@ -65,6 +65,17 @@ kiku 0.1.11-beta.0 以降で、修正前後を手元で検査できます。未�
 ```sh
 npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
 ```
+
+### 見逃した不具合を手元で再現する
+
+選択肢が表示される前に ↑ を押すと、最後の項目に移れるでしょうか。この版の `@sakimyto/kiku` と `playwright-core`、Chromium を導入した環境で、OFP のサンプルを試せます。
+
+```sh
+node --input-type=module -e 'import { createOfpCapsule } from "@sakimyto/kiku"; console.log(JSON.stringify(createOfpCapsule("deferred-listbox-options")))' > capsule.json
+npx kiku feedback pack capsule.json --replay
+```
+
+`missed` は、再現できた不具合を kiku が見逃したという意味です。カプセルに URL、ログ、自由記述は含められません。外部送信はありません。
 
 [ベータ検証に参加](https://kiku.sakimyto.com/ja/#beta) · [選択式の公開報告](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 

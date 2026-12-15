@@ -167,9 +167,10 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         expect(help.status).toBe(0);
         const commands = [...help.stdout.matchAll(/^  kiku (\S+)/gm)].map(match => match[1]);
         expect(commands).toEqual([
-          "init", "add", "check", "demo", "verify", "probe-size", "probe-menu", "audit",
+          "init", "add", "check", "feedback", "demo", "verify", "probe-size", "probe-menu", "audit",
           "compile", "typegen", "context", "mcp", "doctor", "version",
         ]);
+        expect(help.stdout).toContain("kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]");
         expect(help.stdout).toContain("kiku demo [--format pretty|json]");
         expect(help.stdout).toContain("[--before-url <base> | --save-actions <file> | --compare-actions <file>]");
         expect(help.stdout).toContain("kiku probe-size <url> --target <selector> --observe <selector> [--min-height <px>]");
@@ -387,7 +388,10 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           `const specifiers = ${JSON.stringify(specifiers)};`,
           'const [root] = await Promise.all(specifiers.map((specifier) => import(specifier)));',
           'for (const removed of ["primitives", "elements", "theme", "esbuild", "postcss", "next"]) { await assert.rejects(import("@sakimyto/kiku/" + removed), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" }); }',
-          'assert.deepEqual(Object.keys(root).sort(), ["CONTRACT_PRESETS", "INVARIANT_TO_VIOLATIONS", "KIKU_PACKAGE_NAME", "KIKU_PRESETS", "KIKU_VERSION", "VIOLATION_TO_INVARIANT", "auditContractMatrix", "compileSourceFiles", "createStaticCheckSession", "defineContract", "emitContractCss", "formatCompactContract", "formatMultiRoutePretty", "formatMultiRouteSarif", "formatOraclePretty", "formatOracleSarif", "formatStaticPretty", "formatStaticSarif", "generateAuditReportHtml", "generateCompactContext", "generateContractDts", "generateContractJsonSchema", "generateContractTypes", "handleMcpRequest", "initProject", "parseContractBoundary", "runDoctor", "runStaticCheck", "scaffoldProject", "startMcpStdioServer", "transformSource"]);',
+          'assert.deepEqual(Object.keys(root).sort(), ["CONTRACT_PRESETS", "INVARIANT_TO_VIOLATIONS", "KIKU_PACKAGE_NAME", "KIKU_PRESETS", "KIKU_VERSION", "VIOLATION_TO_INVARIANT", "auditContractMatrix", "compileSourceFiles", "computeOfpReproHash", "createOfpCapsule", "createStaticCheckSession", "defineContract", "emitContractCss", "formatCompactContract", "formatMultiRoutePretty", "formatMultiRouteSarif", "formatOraclePretty", "formatOracleSarif", "formatStaticPretty", "formatStaticSarif", "generateAuditReportHtml", "generateCompactContext", "generateContractDts", "generateContractJsonSchema", "generateContractTypes", "handleMcpRequest", "initProject", "parseContractBoundary", "parseOfpCapsule", "runDoctor", "runStaticCheck", "scaffoldProject", "serializeOfpCapsule", "startMcpStdioServer", "transformSource"]);',
+          'const capsule = root.createOfpCapsule("menu-tab");',
+          'assert.deepEqual(root.parseOfpCapsule(root.serializeOfpCapsule(capsule)), capsule);',
+          'assert.match(root.computeOfpReproHash(capsule), /^sha256:[0-9a-f]{64}$/);',
           'import { parseContractBoundary, emitContractCss, generateAuditReportHtml, compileSourceFiles } from "@sakimyto/kiku";',
           'import { generateAccessiblePalette } from "./node_modules/@sakimyto/kiku/dist/palette.js";',
           'import { sortKikuClasses } from "./node_modules/@sakimyto/kiku/dist/format-classes.js";',

@@ -7,7 +7,7 @@
 
 # kiku — Zero-test UI State Oracle
 
-**Press Tab and the checkout button disappears under a fixed toolbar.** kiku runs the interaction in a real browser and reports the key, the hidden control and the layer covering it. Change the CSS and repeat the interaction to see what remains and what was fixed in `delta`.
+**Press Tab. The checkout button disappears behind a toolbar.** kiku presses the key in a real browser and shows what covered the button. Fix the CSS and run again. `delta` shows what changed.
 
 Use the `@sakimyto/kiku` CLI or MCP server with plain HTML, Tailwind CSS or a running app. No test scripts or design contract required. kiku also checks arrow keys in menus, focus after closing dialogs and text contrast in dark mode. Reports include source locations when available.
 
@@ -65,6 +65,17 @@ Run a local repair demo with kiku 0.1.11-beta.0 or later. The command installs C
 ```sh
 npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
 ```
+
+### Replay a missed bug locally
+
+Press ↑ before the options appear. Does the last option become active? With this build of `@sakimyto/kiku`, `playwright-core` and Chromium installed locally, try a fixed OFP example.
+
+```sh
+node --input-type=module -e 'import { createOfpCapsule } from "@sakimyto/kiku"; console.log(JSON.stringify(createOfpCapsule("deferred-listbox-options")))' > capsule.json
+npx kiku feedback pack capsule.json --replay
+```
+
+`missed` means the replay caught a failure that kiku missed. The capsule accepts no URLs, logs or free text. Nothing is uploaded.
 
 [Join the beta](https://kiku.sakimyto.com/#beta) · [Public report form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 
