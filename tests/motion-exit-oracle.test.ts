@@ -491,6 +491,36 @@ for (const browser of ["chromium", "webkit"] as const) {
     }), 30_000);
 
     if (process.platform === "darwin") {
+      if (browser === "chromium") {
+        test("parallel Chromium viewports do not steal foreground focus during Escape", () => withIsolatedEngine(async isolated => {
+          const b = await isolated.ensureBrowser() as Browser;
+          const newContext = b.newContext.bind(b);
+          const dismissed = new Set<number>();
+          let bringToFrontCalls = 0;
+          b.newContext = async (...args) => {
+            const ctx = await newContext(...args);
+            ctx.on("page", page => {
+              const front = page.bringToFront.bind(page);
+              page.bringToFront = async () => {
+                bringToFrontCalls++;
+                await front();
+              };
+              page.on("console", msg => {
+                if (msg.text() === "dialog-dismissed") dismissed.add(page.viewportSize()!.width);
+              });
+            });
+            return ctx;
+          };
+          const report = await verifyFixture(dialog('close(); console.log("dialog-dismissed");'),
+            ["375x812", "1280x800"], 10_000, isolated);
+          expect(bringToFrontCalls).toBe(0);
+          expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+          expect(dismissed).toEqual(new Set([375, 1280]));
+          expect(report.violations.filter(v =>
+            v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED" || v.code === "REDUCED_MOTION_IGNORED")).toEqual([]);
+        }), 20_000);
+      }
+
       test.each(["wall stall", "frame timeout"])("warms the timeline before Escape after a %s", scenario => withIsolatedEngine(async isolated => {
         const b = await isolated.ensureBrowser() as Browser;
         const observations: string[] = [];
@@ -1892,6 +1922,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         // Measure live ground-truth paint on the exact binary running this suite so oracle parity holds across Chromium/Skia and WebKitGTK/Cairo versions.
         const browserType = browser === "chromium" ? chromium : webkit;
         const execPath = resolveBrowserExecutable(browser, browserType.executablePath());
+        await engine.close();
         const liveBrowser = await browserType.launch({
           headless: true,
           executablePath: execPath,

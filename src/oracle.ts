@@ -1752,7 +1752,9 @@ export class KikuOracleEngine {
       }
     }
     const requiredChecks = baseline?.checks;
-    const restoreForeground = process.platform === "darwin" && (activeBrowser === "webkit" || activeBrowser === "chromium");
+    const sequentialViewports = (activeBrowser === "webkit" || activeBrowser === "firefox") && process.platform === "darwin" && viewports.length > 1;
+    // Bringing parallel Chromium pages to the front can steal focus during a sibling's Escape check.
+    const restoreForeground = process.platform === "darwin" && (activeBrowser === "webkit" || (activeBrowser === "chromium" && viewports.length <= 1));
     // macOS WebKit requires Alt+Tab to move keyboard focus across buttons and links.
     const tabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
     const shiftTabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Shift+Alt+Tab" : "Shift+Tab";
@@ -5439,7 +5441,7 @@ export class KikuOracleEngine {
     };
 
     try {
-      if ((activeBrowser === "webkit" || activeBrowser === "firefox") && process.platform === "darwin" && viewports.length > 1) {
+      if (sequentialViewports) {
         // macOS WebKit and Firefox share one NSApplication/AppKit event loop across pages in a context;
         // running viewports sequentially keeps keyboard focus and pointer hit-tests deterministic.
         probeStart = performance.now();
