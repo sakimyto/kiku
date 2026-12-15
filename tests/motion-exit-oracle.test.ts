@@ -871,7 +871,7 @@ for (const browser of ["chromium", "webkit"] as const) {
               queueMicrotask(() => {
                 if (sampled && anim.startTime === null) throw new Error("Exit still pending after scrub");
               });
-              const stallMs = Math.max(120, Math.min(240, Math.floor(260 - (performance.now() - keyAt))));
+              const stallMs = Math.max(40, Math.min(240, Math.floor(260 - (performance.now() - keyAt))));
               const until = performance.now() + stallMs;
               while (performance.now() < until) {}
             }
