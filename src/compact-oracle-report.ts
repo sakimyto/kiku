@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
-import type { CompiledContract, KikuOracleReport, MultiRouteVerifyReport } from "./types.ts";
+import type { CompiledContract, KikuOracleReport, MultiRouteVerifyReport, StaticCheckResult } from "./types.ts";
 
 export function compact(scope: string | undefined, r: KikuOracleReport) {
   return {
@@ -67,6 +67,14 @@ function unchangedDelta(delta: KikuOracleReport["delta"]) {
   return delta !== undefined && delta.fixed.length === 0 && delta.newlyIntroduced.length === 0;
 }
 
+// Receipts cover current evidence, but a fresh delta can still carry repairs or regressions.
+export function matchesVerificationReceipt(
+  report: KikuOracleReport | MultiRouteVerifyReport, receipt: string | undefined, ifMatch: unknown,
+) {
+  return !!receipt && receipt === ifMatch && unchangedDelta(report.delta) &&
+    (!("routes" in report) || report.routes.every(r => unchangedDelta(r.report.delta)));
+}
+
 export type RouteBaseline = {
   scope: string;
   routes: { digest: string; ids: string[]; failed?: readonly string[] }[];
@@ -75,6 +83,61 @@ export type RouteBaseline = {
 
 function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("base64url").slice(0, 22);
+}
+
+export function compactStatic(report: StaticCheckResult) {
+  const occurrences = new Map<string, number>();
+  let errors = 0;
+  const diagnostics = report.diagnostics.map(d => {
+    if (d.severity === "error") errors++;
+    // Escape literal separators in paths, themes and messages before hashing the site.
+    const site = [d.code, d.file, d.line, d.col, d.theme ?? "", d.message]
+      .map(field => String(field).replaceAll("%", "%25").replaceAll("|", "%7C")).join("|");
+    const key = createHash("sha256").update(site).digest("base64url").slice(0, 22);
+    const index = occurrences.get(key) ?? 0;
+    occurrences.set(key, index + 1);
+    return {
+      id: index ? key + "." + index : key, code: d.code, severity: d.severity,
+      loc: `${d.file}:${d.line}:${d.col}`, ...(d.theme && { theme: d.theme }), msg: d.message,
+      ...(d.measured && { measured: d.measured }),
+      ...(d.allowedReplacements?.length && { fix: d.allowedReplacements }),
+    };
+  });
+  return { passed: report.passed, files: report.filesScanned, errors, warnings: diagnostics.length - errors,
+    ...(diagnostics.length && { diagnostics }) };
+}
+
+export type StaticBaseline = {
+  scope: string;
+  decision: string;
+  files: number;
+  diagnostics: Map<string, string>;
+};
+
+function staticDecision(report: StaticCheckResult, scope: string) {
+  return digest([scope, report.passed, report.filesScanned, report.diagnostics]);
+}
+
+export function staticChanges(report: StaticCheckResult, contract: CompiledContract, previous?: StaticBaseline) {
+  const scope = digest(contractIdentity(contract));
+  const decision = staticDecision(report, scope);
+  if (previous?.decision === decision) return "same";
+  const body = compactStatic(report);
+  const { passed, files, errors, warnings, diagnostics = [] } = body;
+  const hashes = new Map(diagnostics.map((d, i) => [d.id, digest(report.diagnostics[i])]));
+  const baseline: StaticBaseline = { scope, decision, files, diagnostics: hashes };
+  if (previous?.scope !== scope) return { baseline, body };
+  const removed = [...previous.diagnostics.keys()].filter(id => !hashes.has(id));
+  const upsert = diagnostics.filter(d => previous.diagnostics.get(d.id) !== hashes.get(d.id));
+  return { baseline, body: { passed, errors, warnings, ...(previous.files !== files && { files }),
+    ...(removed.length && { removed }), ...(upsert.length && { upsert }) } };
+}
+
+export function staticReceipt(report: StaticCheckResult, contract: CompiledContract,
+  args: Record<string, unknown>, runtimeReceipt?: string) {
+  const { format, ifMatch, remember, ...inputs } = args;
+  const request = Object.keys(inputs).sort().map(key => [key, inputs[key]]);
+  return digest(["static-v1", request, staticDecision(report, digest(contractIdentity(contract))), runtimeReceipt]);
 }
 
 // Route evidence is immutable per handle. Other visits can update the engine's URL-based delta.
@@ -138,7 +201,7 @@ export function routeChanges(report: MultiRouteVerifyReport, contract: CompiledC
   };
 }
 
-export function compactVerification(
+export function verificationReceipt(
   report: KikuOracleReport | MultiRouteVerifyReport, args: Record<string, unknown>, contract: CompiledContract,
 ) {
   const { format, ifMatch, remember, ...inputs } = args;
@@ -147,22 +210,28 @@ export function compactVerification(
   const complete = multi
     ? !report.partial && !report.partialReasons?.length && !report.summary.partial && report.routes.length > 0 && report.routes.every(r => !r.error && comparable(r.report))
     : comparable(report);
-  let receipt: string | undefined;
-  if (complete) {
-    const snapshot = multi
-      ? [report.baseUrl, report.summary, report.routes.map(r => [r.route, r.url, evidence(r.report)])]
-      : evidence(report);
-    receipt = digest(["compact-v2", request, contractIdentity(contract), snapshot]);
-    if (receipt === ifMatch && unchangedDelta(report.delta) &&
-        (!multi || report.routes.every(r => unchangedDelta(r.report.delta)))) return "same";
-  }
-  const body = multi ? {
+  if (!complete) return undefined;
+  const snapshot = multi
+    ? [report.baseUrl, report.summary, report.routes.map(r => [r.route, r.url, evidence(r.report)])]
+    : evidence(report);
+  return digest(["compact-v2", request, contractIdentity(contract), snapshot]);
+}
+
+export function verificationView(report: KikuOracleReport | MultiRouteVerifyReport) {
+  return "routes" in report ? {
     ...report.summary,
     ...(report.partial && { incomplete: report.partialReasons ?? ["unspecified"] }),
     routes: report.routes.map(r => ({ ...snapshotReply(r.route, r.report), ...(r.error && { error: r.error.message }) })),
     ...(report.delta && { delta: report.delta }),
   } : snapshotReply(undefined, report);
-  return { ...body, ...(receipt && { receipt }) };
+}
+
+export function compactVerification(
+  report: KikuOracleReport | MultiRouteVerifyReport, args: Record<string, unknown>, contract: CompiledContract,
+) {
+  const receipt = verificationReceipt(report, args, contract);
+  if (matchesVerificationReceipt(report, receipt, args.ifMatch)) return "same";
+  return { ...verificationView(report), ...(receipt && { receipt }) };
 }
 
 // Keep hashes rather than DOM content or reports in the session's bounded handle cache.

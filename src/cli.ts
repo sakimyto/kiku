@@ -37,6 +37,10 @@ import { importDesignTokens, type TokenImportFormat } from "./importer.ts";
 import { compareCssParity, generateParityReportHtml } from "./parity.ts";
 import { generateAccessiblePalette } from "./palette.ts";
 import {
+  formatAuditCompact,
+  formatMultiRouteCompact,
+  formatOracleCompact,
+  formatStaticCompact,
   formatMultiRoutePretty,
   formatMultiRouteSarif,
   formatOraclePretty,
@@ -158,7 +162,7 @@ type CommandFlags = Readonly<Record<string, FlagSpec>>;
 const bool = "boolean";
 const value = "value";
 const contractFlags = { design: value, theme: value, contract: value, tokens: value } as const;
-const reportFlags = { manifest: value, "accept-baseline": bool, "report-html": value, format: ["json", "pretty", "sarif"] } as const;
+const reportFlags = { manifest: value, "accept-baseline": bool, "report-html": value, format: ["json", "pretty", "sarif", "compact"] } as const;
 const liveFlags = {
   browser: ["chromium", "firefox", "webkit"], "allow-redirects": bool,
   viewports: value, "storage-state": value, budget: value, "timeout-budget-ms": value,
@@ -278,7 +282,7 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
 
 function parseOutputFormat(args: readonly string[]): OutputFormat {
   const f = getFlag(args, "--format");
-  if (f === "pretty" || f === "sarif") return f;
+  if (f === "pretty" || f === "sarif" || f === "compact") return f;
   return "json";
 }
 
@@ -324,13 +328,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "Commands:",
         "  kiku init [dir] [--preset minimal|editorial|industrial] [--ai [agents|claude|cursor|copilot|all]]  Scaffold a project contract",
         "  kiku add <id...> [--format html|react|vue (default: detected from package.json)] [--out dir] [--no-assets] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
-        "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif]  Check source",
+        "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif|compact]  Check source",
         "  kiku demo [--format pretty|json]  Verify a local dialog before and after a repair in Chromium",
-        "  kiku verify <url> [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path]  Probe live UI states",
+        "  kiku verify <url> [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path] [--format json|pretty|sarif|compact]  Probe live UI states",
         "    [--before-url <base> | --save-actions <file> | --compare-actions <file>]  Compare keyboard checks on local builds",
         "  kiku probe-size <url> --target <selector> --observe <selector> [--min-height <px>] [--viewport WxH] [--budget <ms>]  Check size stability or minimum height after a click",
         "  kiku probe-menu <url> --target <selector> [--budget <ms>]  Compare checked menu items on reopen after Escape and Tab",
-        "  kiku audit [target] --url <url> [--cmd \"npm run dev\"] [--crawl] [--include-tests] [--browser chromium|firefox|webkit] [--allow-redirects] [--format json|pretty|sarif] [--screenshots-dir dir] [--report-html path]  Run static and live checks together",
+        "  kiku audit [target] --url <url> [--cmd \"npm run dev\"] [--crawl] [--include-tests] [--browser chromium|firefox|webkit] [--allow-redirects] [--format json|pretty|sarif|compact] [--screenshots-dir dir] [--report-html path]  Run static and live checks together",
         "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties] [--audit] [--strict]  Emit contract CSS or audit native candidates",
         "    compile --backend kiku-native --compare-css baseline.css (--compare-url url | --compare-html file) [--viewports 375x812,1280x800] [--browser chromium|firefox|webkit] [--allow-redirects] [--compare-report-html path]",
         "  kiku typegen [target] [--out path] [--no-jsx]  Generate TypeScript declarations",
@@ -1129,7 +1133,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         writeFileSync(resolvedReport, rendered.html);
       }
 
-      if (format === "pretty") {
+      if (format === "compact") {
+        console.log(formatStaticCompact(result));
+      } else if (format === "pretty") {
         console.log(formatStaticPretty(result));
       } else if (format === "sarif") {
         console.log(formatStaticSarif(result));
@@ -1261,7 +1267,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
                 mkdirSync(dirname(resolvedReport), { recursive: true });
                 writeFileSync(resolvedReport, rendered.html);
               }
-              if (format === "pretty") {
+              if (format === "compact") {
+                console.log(formatMultiRouteCompact(report));
+              } else if (format === "pretty") {
                 console.log(formatMultiRoutePretty(report));
               } else if (format === "sarif") {
                 console.log(formatMultiRouteSarif(report));
@@ -1299,7 +1307,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
               mkdirSync(dirname(resolvedReport), { recursive: true });
               writeFileSync(resolvedReport, rendered.html);
             }
-            if (format === "pretty") {
+            if (format === "compact") {
+              console.log(formatOracleCompact(report));
+            } else if (format === "pretty") {
               console.log(formatOraclePretty(report));
             } else if (format === "sarif") {
               console.log(formatOracleSarif(report));
@@ -1318,7 +1328,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const target = positionals[0] ?? ".";
       const url = getFlag(rest, "--url");
       if (!url) {
-        console.error("Missing required --url <url> flag for audit");
+        const format = getFlag(rest, "--format");
+        console.error("Missing required --url <url> flag for audit" + (format ? " with --format " + format : ""));
         return 2;
       }
       const timeoutBudgetMs =
@@ -1398,7 +1409,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
               }
               const passed = staticResult.passed && multiRouteReport.summary.passed;
               const format = parseOutputFormat(rest);
-              if (format === "pretty") {
+              if (format === "compact") {
+                console.log(formatAuditCompact(staticResult, multiRouteReport));
+              } else if (format === "pretty") {
                 console.log(formatStaticPretty(staticResult) + "\n" + formatMultiRoutePretty(multiRouteReport));
               } else if (format === "sarif") {
                 const sarif = JSON.parse(formatStaticSarif(staticResult));
@@ -1447,7 +1460,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             }
             const passed = staticResult.passed && runtimeReport.summary.passed;
             const format = parseOutputFormat(rest);
-            if (format === "pretty") {
+            if (format === "compact") {
+              console.log(formatAuditCompact(staticResult, runtimeReport));
+            } else if (format === "pretty") {
               console.log(formatStaticPretty(staticResult) + "\n" + formatOraclePretty(runtimeReport));
             } else if (format === "sarif") {
               const sarif = JSON.parse(formatStaticSarif(staticResult));

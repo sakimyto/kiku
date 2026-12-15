@@ -1,8 +1,39 @@
+import { compact, compactStatic } from "./compact-oracle-report.ts";
 import { getSarifComplianceTags } from "./compliance.ts";
 import type { KikuOracleReport, MultiRouteVerifyReport, StaticCheckResult } from "./types.ts";
 import { KIKU_VERSION } from "./version.ts";
 
-export type OutputFormat = "json" | "pretty" | "sarif";
+export type OutputFormat = "json" | "pretty" | "sarif" | "compact";
+
+export function formatStaticCompact(report: StaticCheckResult): string {
+  return JSON.stringify(compactStatic(report));
+}
+
+function oracleView(report: KikuOracleReport, scope?: string) {
+  return { ...compact(scope, report), passed: report.summary.passed && !report.partial,
+    errors: report.summary.errorCount, warnings: report.summary.warningCount,
+    ...(report.actionReview && { actionReview: report.actionReview }) };
+}
+
+function multiRouteView(report: MultiRouteVerifyReport) {
+  return { ...report.summary, passed: report.summary.passed && !report.partial,
+    ...(report.partial && { incomplete: report.partialReasons ?? ["unspecified"] }),
+    routes: report.routes.map(r => ({ ...oracleView(r.report, r.route), ...(r.error && { error: r.error.message }) })),
+    ...(report.delta && { delta: report.delta }) };
+}
+
+export function formatOracleCompact(report: KikuOracleReport): string {
+  return JSON.stringify(oracleView(report));
+}
+
+export function formatMultiRouteCompact(report: MultiRouteVerifyReport): string {
+  return JSON.stringify(multiRouteView(report));
+}
+
+export function formatAuditCompact(check: StaticCheckResult, report: KikuOracleReport | MultiRouteVerifyReport): string {
+  const runtime = "routes" in report ? multiRouteView(report) : oracleView(report);
+  return JSON.stringify({ passed: check.passed && runtime.passed, static: compactStatic(check), runtime });
+}
 
 function encodeSegments(segments: readonly string[]): string {
   return segments.map(encodeURIComponent).join("/");
