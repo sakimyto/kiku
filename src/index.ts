@@ -27,6 +27,10 @@ export {
 } from "./formatters.ts";
 export { handleMcpRequest, startMcpStdioServer } from "./mcp.ts";
 export { KIKU_VERSION, KIKU_PACKAGE_NAME } from "./version.ts";
+export { computeOfpReproHash, createOfpCapsule, parseOfpCapsule, serializeOfpCapsule } from "./ofp.ts";
+export type {
+  OfpBehaviorPreset, OfpCapsuleV1, OfpExpectation, OfpNode, OfpPackResult, OfpStep, OfpValidationIssue,
+} from "./ofp.ts";
 
 export type {
   AestheticsContract,
