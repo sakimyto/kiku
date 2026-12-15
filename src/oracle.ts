@@ -1752,6 +1752,7 @@ export class KikuOracleEngine {
       }
     }
     const requiredChecks = baseline?.checks;
+    const restoreForeground = process.platform === "darwin" && (activeBrowser === "webkit" || activeBrowser === "chromium");
     // macOS WebKit requires Alt+Tab to move keyboard focus across buttons and links.
     const tabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
     const shiftTabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Shift+Alt+Tab" : "Shift+Tab";
@@ -1847,7 +1848,7 @@ export class KikuOracleEngine {
         if (!fromBlocked204) pageErrors.add(error.message);
       });
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      if (activeBrowser === "webkit" && process.platform === "darwin" && !observer) {
+      if (restoreForeground && !observer) {
         await page.bringToFront().catch(() => {});
       }
 
@@ -2992,7 +2993,7 @@ export class KikuOracleEngine {
       await page.emulateMedia({ reducedMotion: "reduce" });
 
       const settleForegroundFrames = async (frames: number) => {
-        if (activeBrowser !== "webkit" || process.platform !== "darwin") return;
+        if (!restoreForeground) return;
         await page.bringToFront().catch(() => {});
         const capMs = frames >= 2
           ? Math.min(500, Math.max(0, Math.floor(remaining() - 350)))
@@ -3143,9 +3144,9 @@ export class KikuOracleEngine {
 
       const escapeFrameGraceMs = 120;
       const escapeFrameGrace = () => Math.min(escapeFrameGraceMs, Math.max(0, Math.floor(remaining() - 50)));
-      const readEscapeObservation = (sentAt: number) => page.evaluate(
+      const readEscapeObservation = () => page.evaluate(
         ms => window.__kikuProbe?.escapeObservation(ms),
-        Math.max(0, Math.min(escapeFrameGrace(), escapeFrameGraceMs - Math.ceil(performance.now() - sentAt))),
+        escapeFrameGrace(),
       );
 
       const settleEscape = async (checkedDocument = false) => {
@@ -4285,9 +4286,8 @@ export class KikuOracleEngine {
               window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs),
               { ...escapeTarget, panel: inspection.panelSelector, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
             await prewarmShadowProbe(escapeMeta?.prewarmDpr);
-            const escapeSentAt = performance.now();
             await page.keyboard.press("Escape");
-            const firstEscapeState = await readEscapeObservation(escapeSentAt);
+            const firstEscapeState = await readEscapeObservation();
             if (!(await onWidgetDocument())) return;
 
             const readEscapeState = () => page.evaluate(({ sel, adapter, kind }) => ({
@@ -5263,9 +5263,8 @@ export class KikuOracleEngine {
                       return meta;
                     }, { sel: tt.triggerSelector, panel: tipInspection.panelSelector, graceMs: escapeFrameGrace() });
                     await prewarmShadowProbe(tipEscapeMeta?.prewarmDpr);
-                    const tipEscapeSentAt = performance.now();
                     await page.keyboard.press("Escape");
-                    const firstTipEscapeState = await readEscapeObservation(tipEscapeSentAt);
+                    const firstTipEscapeState = await readEscapeObservation();
                     if (!(await onWidgetDocument())) {
                       tooltipDocChanged = true;
                     } else if (!firstTipEscapeState || "reason" in firstTipEscapeState) {
