@@ -1151,6 +1151,7 @@ function classicWorkerPrefix(body: Buffer, guard: string): string {
 
 export class KikuOracleEngine {
   private browser: Browser | null = null;
+  private browserCompositorWarmed = false;
   private browserLaunch: { engine: BrowserEngine; promise: Promise<Browser> } | null = null;
   private closeGeneration = 0;
   private shadowProbeContexts = new Map<number, { context: BrowserContext; page: Page; blank: Buffer; queue: Promise<void> }>();
@@ -1225,6 +1226,7 @@ export class KikuOracleEngine {
           throw new Error("Oracle engine was closed while launching browser");
         }
         this.browser = launched;
+        this.browserCompositorWarmed = false;
         return launched;
       } catch (err) {
         if (err instanceof Error && err.message.includes("Executable doesn't exist")) {
@@ -1631,6 +1633,7 @@ export class KikuOracleEngine {
 
   async close(): Promise<void> {
     this.closeGeneration++;
+    this.browserCompositorWarmed = false;
     while (this.browserLaunch) {
       const pending = this.browserLaunch.promise;
       try {
@@ -2992,19 +2995,21 @@ export class KikuOracleEngine {
       await blockWrites();
       await page.emulateMedia({ reducedMotion: "reduce" });
 
-      const settleForegroundFrames = async (frames: number) => {
+      const settleForegroundFrames = async (frames: number, coldBrowser = false) => {
         if (!restoreForeground) return;
         await page.bringToFront().catch(() => {});
         const capMs = frames >= 2
           ? Math.min(1500, Math.max(0, Math.floor(remaining() - 500)))
           : Math.min(250, Math.max(0, Math.floor(remaining() - 100)));
-        if (capMs > 15) await page.evaluate(async ({ count, capMs }) => {
+        const needSteady = frames >= 2 && coldBrowser ? 3 : 1;
+        if (capMs > 15) await page.evaluate(async ({ count, capMs, needSteady }) => {
           const start = performance.now();
           // A foregrounded page can still receive throttled frames at first.
           await new Promise<void>(resolve => {
             let frame: number;
             let previous: number | undefined;
             let wallPrevious: number | undefined;
+            let steady = 0;
             let seen = 0;
             const finish = () => {
               clearTimeout(timer);
@@ -3014,9 +3019,10 @@ export class KikuOracleEngine {
             const tick = (t: number) => {
               const now = performance.now();
               seen++;
-              if (now - start >= capMs ||
-                  (seen >= count && (count === 1 || (previous !== undefined && t - previous <= 50 &&
-                    wallPrevious !== undefined && now - wallPrevious <= 50)))) {
+              const unthrottled = previous !== undefined && t - previous <= 50 &&
+                wallPrevious !== undefined && now - wallPrevious <= 50;
+              steady = unthrottled ? steady + 1 : 0;
+              if (now - start >= capMs || (seen >= count && (count === 1 || steady >= needSteady))) {
                 finish();
                 return;
               }
@@ -3027,24 +3033,27 @@ export class KikuOracleEngine {
             const timer = setTimeout(finish, capMs);
             frame = requestAnimationFrame(tick);
           });
-        }, { count: frames, capMs }).catch(() => {});
+        }, { count: frames, capMs, needSteady }).catch(() => {});
 
         // A cold compositor may consume the entire frame wait. Reserve time for Escape separately.
         const warmupMs = frames >= 2 ? Math.min(250, Math.max(0, Math.floor(remaining() - 400))) : 0;
         if (warmupMs <= 15) return;
-        await page.evaluate(async warmupMs => {
+        await page.evaluate(async ({ warmupMs, coldBrowser }) => {
           const anim = document.documentElement.animate([], 1);
+          let composited: Animation | undefined;
           let timer: number | undefined;
           try {
+            if (coldBrowser) composited = document.documentElement.animate([{ opacity: 1 }, { opacity: 0.999 }], 1);
             await Promise.race([
-              anim.finished,
+              composited ? Promise.all([anim.finished, composited.finished]) : anim.finished,
               new Promise<void>(resolve => { timer = window.setTimeout(resolve, warmupMs); }),
             ]);
           } finally {
             clearTimeout(timer);
             anim.cancel();
+            composited?.cancel();
           }
-        }, warmupMs).catch(() => {});
+        }, { warmupMs, coldBrowser }).catch(() => {});
       };
 
       const verifyBorderlineShadows = async (
@@ -3081,8 +3090,11 @@ export class KikuOracleEngine {
           coldProbe = !existing || existing.page.isClosed();
           await this.getShadowProbe(browser, dpr).catch(() => {});
         }
-        if (restoreForeground && !created.observer && (coldProbe || !escapeTimelineWarmed)) {
-          await settleForegroundFrames(2);
+        const coldBrowser = !this.browserCompositorWarmed;
+        if (restoreForeground && !created.observer && (coldBrowser || coldProbe || !escapeTimelineWarmed)) {
+          // Claim the cold launch before parallel Chromium viewports can enter the same wait.
+          if (coldBrowser) this.browserCompositorWarmed = true;
+          await settleForegroundFrames(2, coldBrowser);
           escapeTimelineWarmed = true;
         }
       };
