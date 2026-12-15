@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { Browser, Page } from "playwright-core";
 import { KikuOracleEngine } from "./oracle.ts";
 import {
-  describeOfpCapsule, parseOfpCapsule, renderOfpCapsuleHtml,
+  classifyOfpReplayOutcome, describeOfpCapsule, parseOfpCapsule, renderOfpCapsuleHtml,
   type OfpCapsuleV1, type OfpExpectation, type OfpPackResult, type OfpStep,
 } from "./ofp.ts";
 
@@ -100,15 +100,20 @@ export async function packOfpCapsule(raw: unknown): Promise<OfpPackResult> {
     };
     const observedByTool = await observe(base + "/faulty");
     const repairedByTool = await observe(base + "/repaired");
-    if (!repairedMatchedExpectation || (faultyMatchedExpectation && !observedByTool.violations)) {
-      throw new Error("OFP replay did not establish a fault or a false alarm");
-    }
+    const outcome = classifyOfpReplayOutcome({
+      preset: value.preset,
+      engine: value.env.engine,
+      faultyMatchedExpectation,
+      repairedMatchedExpectation,
+      observedByTool,
+      repairedByTool,
+    });
     return {
       ...describeOfpCapsule(value),
       replayed: true,
       independentCheck: { faultyMatchedExpectation, repairedMatchedExpectation },
       observedByTool, repairedByTool,
-      outcome: faultyMatchedExpectation ? "false_alarm" : observedByTool.violations ? "confirmed" : "missed",
+      outcome,
     };
   } finally {
     server.close();

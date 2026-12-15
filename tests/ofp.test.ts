@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  computeOfpReproHash, createOfpCapsule, parseOfpCapsule, renderOfpCapsuleHtml,
+  classifyOfpReplayOutcome, computeOfpReproHash, createOfpCapsule, parseOfpCapsule, renderOfpCapsuleHtml,
 } from "../src/ofp.ts";
 
 test("ofp/1 rejects private input without echoing it", () => {
@@ -27,13 +27,19 @@ test("ofp/1 rejects private input without echoing it", () => {
     { ...value, capsule: { ...capsule, steps: [{ op: "press", key: "F5" }] } },
     { ...value, capsule: { ...capsule, expected: { ...capsule.expected, note: "private" } } },
     JSON.stringify(value).replace('"kiku"', '"private","tool":"kiku"'),
-  ]) expect(() => parseOfpCapsule(raw)).toThrow("Invalid OFP capsule");
+    JSON.stringify(value).replace('"protocol"', '"__proto__":{},"protocol"'),
+    JSON.stringify(value).replace('"chromium"', '"\\u0063hromium"'),
+  ]) {
+    expect(() => parseOfpCapsule(raw)).toThrow("Invalid OFP capsule");
+  }
+  expect(() => createOfpCapsule("bogus" as never)).toThrow("Invalid OFP capsule: not_allowlisted");
+  expect(() => createOfpCapsule("bogus" as never)).not.toThrow("4096");
   const json = JSON.stringify(value);
   expect(parseOfpCapsule(json.padEnd(4096))).toEqual(value);
   expect(() => parseOfpCapsule(json.padEnd(4097))).toThrow("4096");
 });
 
-test("canonical hash ignores object key order and binds the replay environment", () => {
+test("canonical hash excludes declared outcome, ignores key order, and binds env", () => {
   const value = createOfpCapsule("menu-tab");
   const { nodes, steps, expected } = value.capsule;
   const reordered = parseOfpCapsule({
@@ -43,8 +49,46 @@ test("canonical hash ignores object key order and binds the replay environment",
   const hash = computeOfpReproHash(value);
   expect(hash).toMatch(/^sha256:[a-f0-9]{64}$/);
   expect(computeOfpReproHash(reordered)).toBe(hash);
+  expect(computeOfpReproHash({ ...value, outcome: "confirmed" })).toBe(hash);
+  expect(computeOfpReproHash({ ...value, outcome: "false_alarm" })).toBe(hash);
   expect(computeOfpReproHash({ ...value, env: { ...value.env, engine: "webkit" } })).not.toBe(hash);
+  expect(computeOfpReproHash({ ...value, env: { ...value.env, viewport: "375x812" } })).not.toBe(hash);
   expect(renderOfpCapsuleHtml(value, "healthy")).toBe(renderOfpCapsuleHtml(value, "repaired"));
+});
+
+test("classifyOfpReplayOutcome separates confirmed, missed, false_alarm, and invalid baselines", () => {
+  const clean = { violations: 0, codes: [] };
+  const dirty = { violations: 1, codes: ["FOCUS_TRAP_ESCAPE"] };
+  expect(classifyOfpReplayOutcome({
+    preset: "menu-tab", engine: "chromium",
+    faultyMatchedExpectation: false, repairedMatchedExpectation: true,
+    observedByTool: dirty, repairedByTool: clean,
+  })).toBe("confirmed");
+  expect(classifyOfpReplayOutcome({
+    preset: "deferred-listbox-options", engine: "chromium",
+    faultyMatchedExpectation: false, repairedMatchedExpectation: true,
+    observedByTool: clean, repairedByTool: clean,
+  })).toBe("missed");
+  expect(classifyOfpReplayOutcome({
+    preset: "menu-tab", engine: "chromium",
+    faultyMatchedExpectation: true, repairedMatchedExpectation: true,
+    observedByTool: dirty, repairedByTool: clean,
+  })).toBe("false_alarm");
+  expect(classifyOfpReplayOutcome({
+    preset: "menu-tab", engine: "chromium",
+    faultyMatchedExpectation: false, repairedMatchedExpectation: true,
+    observedByTool: dirty, repairedByTool: dirty,
+  })).toBe("false_alarm");
+  expect(() => classifyOfpReplayOutcome({
+    preset: "closed-combobox-caret", engine: "webkit",
+    faultyMatchedExpectation: false, repairedMatchedExpectation: false,
+    observedByTool: clean, repairedByTool: clean,
+  })).toThrow("OFP repaired control did not match independent expectation for closed-combobox-caret on webkit");
+  expect(() => classifyOfpReplayOutcome({
+    preset: "menu-tab", engine: "chromium",
+    faultyMatchedExpectation: true, repairedMatchedExpectation: true,
+    observedByTool: clean, repairedByTool: clean,
+  })).toThrow("OFP faulty fixture did not reproduce a fault for menu-tab on chromium");
 });
 
 const cases = [
@@ -100,13 +144,15 @@ test("Node CLI packs locally, replays on request and rejects invalid input witho
       observedByTool: { codes: [], violations: 0 },
       independentCheck: { faultyMatchedExpectation: false, repairedMatchedExpectation: true },
     });
-    const pretty = invoke("pack", file, "--browser=webkit", "--format", "pretty");
+    expect(invoke("pack", file, "--browser=webkit").status).toBe(2);
+    const pretty = invoke("pack", file, "--replay", "--browser=webkit", "--format", "pretty");
     expect(pretty.status, pretty.stderr).toBe(0);
+    expect(pretty.stdout).toContain("webkit · missed");
     expect(pretty.stdout).toContain("explicit consent");
     expect(pretty.stdout).toContain(computeOfpReproHash({ ...value, env: { ...value.env, engine: "webkit" } }));
     for (const args of [
       ["send", file], ["pack"], ["pack", file, "extra"], ["pack", file, "--replay=1"],
-      ["pack", file, "--replay", "--replay"], ["pack", file, "--browser", "chrome"],
+      ["pack", file, "--replay", "--replay"], ["pack", file, "--replay", "--browser", "chrome"],
       ["pack", file, "--format=sarif"], ["pack", file, "--send"],
     ]) expect(invoke(...args).status).toBe(2);
     for (const raw of ["{private", JSON.stringify({ ...value, log: "private" }), JSON.stringify(value).padEnd(4097)]) {
@@ -115,6 +161,14 @@ test("Node CLI packs locally, replays on request and rejects invalid input witho
       expect(invalid.status).toBe(2);
       expect(invalid.stdout).toBe("");
       expect(invalid.stderr).not.toContain("private");
+    }
+    if (process.platform === "darwin") {
+      const caret = createOfpCapsule("closed-combobox-caret");
+      caret.env.engine = "webkit";
+      writeFileSync(file, JSON.stringify(caret));
+      const unsupported = invoke("pack", file, "--replay");
+      expect(unsupported.status).toBe(2);
+      expect(unsupported.stderr).toContain("OFP repaired control did not match independent expectation for closed-combobox-caret on webkit");
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

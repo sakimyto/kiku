@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import {
+  closeSync,
   existsSync,
+  fstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -256,6 +259,9 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
   if (cmd === "feedback" && (positionals[0] !== "pack" || !positionals[1] || positionals.length !== 2)) {
     throw new Error("Usage: kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]");
   }
+  if (cmd === "feedback" && seen.has("--browser") && !hasFlag(args, "--replay")) {
+    throw new Error("feedback --browser requires --replay");
+  }
   if (positionals.length > maxArgs) throw new Error(`Unexpected argument for ${cmd}: ${positionals[maxArgs]}`);
   if (seen.has("--budget") && seen.has("--timeout-budget-ms")) {
     throw new Error("--budget and --timeout-budget-ms cannot be used together");
@@ -375,12 +381,24 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const { describeOfpCapsule, parseOfpCapsule } = await import("./ofp.ts");
       const path = positionals[1]!;
       let raw: string;
+      let fd: number | undefined;
       try {
-        const stat = statSync(path);
+        fd = openSync(path, "r");
+        const stat = fstatSync(fd);
         if (!stat.isFile() || stat.size > 4096) throw new Error();
-        raw = readFileSync(path, "utf8");
+        const buffer = Buffer.allocUnsafe(4097);
+        let bytesRead = 0;
+        while (bytesRead < 4097) {
+          const chunk = readSync(fd, buffer, bytesRead, 4097 - bytesRead, null);
+          if (chunk === 0) break;
+          bytesRead += chunk;
+        }
+        if (bytesRead > 4096) throw new Error();
+        raw = buffer.subarray(0, bytesRead).toString("utf8");
       } catch {
         throw new Error("Expected a readable OFP capsule file of at most 4096 bytes");
+      } finally {
+        if (fd !== undefined) closeSync(fd);
       }
       const value = parseOfpCapsule(raw);
       value.env.engine = getBrowserFlag(rest) ?? value.env.engine;

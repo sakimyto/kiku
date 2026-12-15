@@ -130,6 +130,7 @@ const presets = {
 } satisfies Record<string, Recipe>;
 
 export function createOfpCapsule(preset: OfpBehaviorPreset): OfpCapsuleV1 {
+  if (typeof preset !== "string" || !Object.hasOwn(presets, preset)) invalid("not_allowlisted");
   return {
     protocol: "ofp/1", tool: "kiku", outcome: "missed", preset,
     env: { engine: "chromium", viewport: "900x700" },
@@ -138,7 +139,11 @@ export function createOfpCapsule(preset: OfpBehaviorPreset): OfpCapsuleV1 {
 }
 
 function invalid(issue: OfpValidationIssue): never {
-  throw new Error("Invalid OFP capsule: " + issue + " (4096 bytes maximum)");
+  throw new Error(
+    issue === "too_large"
+      ? "Invalid OFP capsule: too_large (4096 bytes maximum)"
+      : "Invalid OFP capsule: " + issue,
+  );
 }
 
 export function parseOfpCapsule(raw: unknown): OfpCapsuleV1 {
@@ -165,10 +170,14 @@ export function parseOfpCapsule(raw: unknown): OfpCapsuleV1 {
   return parsed;
 }
 
-export function serializeOfpCapsule(value: OfpCapsuleV1): string {
+function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
     : item);
+}
+
+export function serializeOfpCapsule(value: OfpCapsuleV1): string {
+  return canonicalJson(value);
 }
 
 export function describeOfpCapsule(value: OfpCapsuleV1) {
@@ -179,7 +188,27 @@ export function describeOfpCapsule(value: OfpCapsuleV1) {
 }
 
 export function computeOfpReproHash(value: OfpCapsuleV1): string {
-  return "sha256:" + createHash("sha256").update(serializeOfpCapsule(value)).digest("hex");
+  const { protocol, tool, preset, env, capsule } = value;
+  return "sha256:" + createHash("sha256").update(canonicalJson({ protocol, tool, preset, env, capsule })).digest("hex");
+}
+
+export function classifyOfpReplayOutcome(input: {
+  preset: OfpBehaviorPreset;
+  engine: OfpCapsuleV1["env"]["engine"];
+  faultyMatchedExpectation: boolean;
+  repairedMatchedExpectation: boolean;
+  observedByTool: Observation;
+  repairedByTool: Observation;
+}): OfpCapsuleV1["outcome"] {
+  if (!input.repairedMatchedExpectation) {
+    throw new Error(`OFP repaired control did not match independent expectation for ${input.preset} on ${input.engine}`);
+  }
+  if (input.repairedByTool.violations > 0) return "false_alarm";
+  if (input.faultyMatchedExpectation) {
+    if (input.observedByTool.violations > 0) return "false_alarm";
+    throw new Error(`OFP faulty fixture did not reproduce a fault for ${input.preset} on ${input.engine}`);
+  }
+  return input.observedByTool.violations > 0 ? "confirmed" : "missed";
 }
 
 type Variant = "faulty" | "repaired" | "healthy";
