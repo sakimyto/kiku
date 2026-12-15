@@ -9145,17 +9145,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     // Native popovers can close without any DOM mutation. A reopen can
     // coalesce with another close before the queued toggle is delivered.
     const popover = panel?.hasAttribute("popover") ? panel : null;
+    let active = true;
     const onToggle = event => {
       if (event.isTrusted && event.target === popover && event.newState === "closed") noteState();
     };
-    const onReopen = event => {
+    const onBeforeToggle = event => {
       if (event.isTrusted && event.target === popover && event.newState === "open") reset();
+      else if (event.isTrusted && event.target === popover && event.newState === "closed") {
+        // Observe script-driven hidePopover() before a delayed toggle task crosses the deadline.
+        queueMicrotask(() => { if (active) noteState(); });
+      }
     };
     popover?.addEventListener("toggle", onToggle, true);
-    popover?.addEventListener("beforetoggle", onReopen, true);
+    popover?.addEventListener("beforetoggle", onBeforeToggle, true);
     return () => {
+      active = false;
       popover?.removeEventListener("toggle", onToggle, true);
-      popover?.removeEventListener("beforetoggle", onReopen, true);
+      popover?.removeEventListener("beforetoggle", onBeforeToggle, true);
     };
   }
 
@@ -9220,6 +9226,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         clearTimeout(deadline);
         clearTimeout(start);
         if (frame !== undefined) cancelAnimationFrame(frame);
+        // Freeze candidate geometry before a short exit can detach the panel.
+        if (!("reason" in state) && state.stillOpen && panel) {
+          const { found, specs } = scanEscapeBorderline(panelState, 350);
+          if (found.length || panelState.verifiedEscapeMotion || specs.length) {
+            panelState.earlyEscapeProbe = { specs };
+          } else {
+            panelState.earlyEscapeProbe = null;
+            borderlineCandidates.clear();
+            borderlineGroups.clear();
+          }
+        }
         if ("reason" in state || (!state.stillOpen && (kind === "tooltip" || state.focusRestored))) {
           panelState.stopCapObserver?.();
         }
@@ -9334,9 +9351,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     clearEscapeFocus();
     escapePanel?.stopCapObserver?.();
+    borderlineCandidates.clear();
+    borderlineGroups.clear();
     escapePanel = {
       panel, scope, before, observation: null, onDelivery: null,
-      pressedAt: null, capDue: null, capSnapshot: null, stopCapObserver: null, finalizeCapSnapshot: null,
+      pressedAt: null, capDue: null, capSnapshot: null, noteCapState: null, stopCapObserver: null, finalizeCapSnapshot: null,
+      earlyEscapeProbe: null, verifiedEscapeAnimations: null,
       verifiedEscapeMotion: null, verifiedEscapeFinding: null, pendingBorderlineAnimations: null,
       grace: budgetMs > 0 ? { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } : null,
     };
@@ -9369,7 +9389,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
   }
 
-  function collectEscapeMotion(panel, scope, before, budgetMs) {
+  function collectEscapeMotion(panel, scope, before, budgetMs, alreadyVerified = null) {
     const found = [];
     let maxMotion = null;
     const activeRoot = scope?.isConnected ? scope : panel;
@@ -9387,7 +9407,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       let running;
       escapeMotionCandidates = candidates;
       try {
-        running = runningMotion(animation, ignoreSelfVisibility, timing);
+        running = alreadyVerified?.has(animation) || runningMotion(animation, ignoreSelfVisibility, timing);
       } finally {
         escapeMotionCandidates = null;
       }
@@ -9415,10 +9435,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     panelState.capDue = capDue;
     const open = () => isStillOpen(triggerSelector, adapter, kind);
     let closedWithinCap = !open() && performance.now() <= capDue;
+    let observedOpenAfterCap = open() && performance.now() > capDue;
     const noteState = () => {
-      if (open()) closedWithinCap = false;
-      else if (performance.now() <= capDue) closedWithinCap = true;
+      if (open()) {
+        closedWithinCap = false;
+        if (performance.now() > capDue) observedOpenAfterCap = true;
+      } else if (performance.now() <= capDue) {
+        closedWithinCap = true;
+      }
     };
+    panelState.noteCapState = noteState;
     const mutations = new MutationObserver(noteState);
     const nodes = new Set([queryComposedSelector(triggerSelector), panel, scope].filter(Boolean));
     for (let node = composedParentOf(panel); node; node = composedParentOf(node)) nodes.add(node);
@@ -9428,68 +9454,124 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     for (const node of nodes) mutations.observe(node, { attributes: node.nodeType === 1, childList: true });
-    const stopPopover = observeEscapePopover(panel, noteState, () => { closedWithinCap = false; });
+    const stopPopover = observeEscapePopover(panel, noteState, () => {
+      closedWithinCap = false;
+      if (performance.now() > capDue) observedOpenAfterCap = true;
+    });
     let capTimer;
+    let capRaf;
+    // Sample before the widget's next frame can dismiss an overdue overlay.
+    const watchCapFrame = () => {
+      capRaf = undefined;
+      if (panelState.capSnapshot) return;
+      if (performance.now() > capDue) {
+        if (open()) panelState.finalizeCapSnapshot();
+        return;
+      }
+      capRaf = requestAnimationFrame(watchCapFrame);
+    };
     panelState.stopCapObserver = () => {
       mutations.disconnect();
       stopPopover();
       clearTimeout(capTimer);
+      if (capRaf !== undefined) cancelAnimationFrame(capRaf);
+      capRaf = undefined;
     };
     panelState.finalizeCapSnapshot = () => {
-      if (panelState.capSnapshot) return panelState.capSnapshot.stillOpen;
+      if (panelState.capSnapshot) return panelState.capSnapshot;
+      if (mutations.takeRecords().length) noteState();
       panelState.stopCapObserver();
+      const now = performance.now();
       const liveOpen = open();
-      // If the timer stalled, require positive evidence of a timely dismissal.
-      const stillOpen = performance.now() <= capDue + 16 ? liveOpen : !(closedWithinCap && !liveOpen);
-      panelState.capSnapshot = { stillOpen };
-      return stillOpen;
+      let snapshot;
+      if (liveOpen || observedOpenAfterCap) {
+        snapshot = { stillOpen: true };
+      } else if (now <= capDue || closedWithinCap) {
+        snapshot = { stillOpen: false };
+      } else {
+        // Delayed observer delivery and a late dismissal are indistinguishable here.
+        snapshot = { reason: "escape-observation-timeout" };
+      }
+      panelState.capSnapshot = snapshot;
+      return snapshot;
     };
+    capRaf = requestAnimationFrame(watchCapFrame);
     capTimer = setTimeout(panelState.finalizeCapSnapshot, Math.max(0, capDue - performance.now()));
   }
 
-  async function probeBorderlineShadows(scopeKind, budgetMs = 350) {
+  function resetBorderlineScan() {
     borderlinePaintCache = new WeakMap();
     borderlineCandidates.clear();
     borderlineGroups.clear();
     borderlineShadowCount = 0;
     borderlineTextCount = 0;
+  }
+
+  function scanEscapeBorderline(panelState, budgetMs) {
+    resetBorderlineScan();
+    const { panel, scope, before } = panelState;
+    panelState.verifiedEscapeMotion = null;
+    panelState.verifiedEscapeFinding = null;
+    panelState.pendingBorderlineAnimations = new Set();
+    panelState.verifiedEscapeAnimations = new WeakSet();
+    if (!panel || budgetMs <= 0) return { found: [], specs: [] };
     collectBorderlineShadows = true;
+    let result;
     try {
-      if (scopeKind === "page") {
-        inspectReducedMotionPage();
-      } else if (scopeKind === "escape") {
-        if (escapePanel?.grace) armEscapeCapMonitor(escapePanel);
-        if (escapePanel) {
-          escapePanel.verifiedEscapeMotion = null;
-          escapePanel.verifiedEscapeFinding = null;
-          escapePanel.pendingBorderlineAnimations = new Set();
-        }
-        const startAt = performance.now();
-        const { panel, scope, before } = escapePanel || {};
-        const root = scope?.isConnected ? scope : panel;
-        if (root?.isConnected && panel && budgetMs > 0) {
-          let { found: animations, maxMotion } = collectEscapeMotion(panel, scope, before, budgetMs);
-          if (!animations.length && !borderlineCandidates.size && budgetMs - (performance.now() - startAt) > 32) {
-            const hasClosingMarker = [panel, root].some(
-              (el) => el.isConnected && el.matches('[data-state="closed"], [data-closing], [data-ending-style], [aria-hidden="true"], [inert]')
-            );
-            if (hasClosingMarker) {
-              await new Promise((resolve) => requestAnimationFrame(resolve));
-              ({ found: animations, maxMotion } = collectEscapeMotion(panel, scope, before, budgetMs));
-            }
-          }
-          if (escapePanel?.pendingBorderlineAnimations) {
-            for (const animation of animations) escapePanel.pendingBorderlineAnimations.add(animation);
-          }
-          if (escapePanel && maxMotion) {
-            escapePanel.verifiedEscapeMotion = maxMotion;
-            escapePanel.verifiedEscapeFinding = exitMotionFinding(panel, maxMotion);
-          }
-        }
-      }
+      result = collectEscapeMotion(panel, scope, before, budgetMs, panelState.verifiedEscapeAnimations);
     } finally {
       collectBorderlineShadows = false;
     }
+    const { found, maxMotion } = result;
+    for (const animation of found) {
+      // Conditional paint evidence must still go through resolveBorderlineShadow.
+      panelState.verifiedEscapeAnimations.add(animation);
+      panelState.pendingBorderlineAnimations.add(animation);
+    }
+    if (maxMotion) {
+      panelState.verifiedEscapeMotion = maxMotion;
+      panelState.verifiedEscapeFinding = exitMotionFinding(panel, maxMotion);
+    }
+    return { found, specs: groupBorderlineSpecs() };
+  }
+
+  function hasClosingMarker(panel, scope) {
+    return [panel, scope].some(el => el?.isConnected &&
+      el.matches('[data-state="closed"], [data-closing], [data-ending-style], [aria-hidden="true"], [inert]'));
+  }
+
+  async function probeBorderlineShadows(scopeKind, budgetMs = 350) {
+    if (scopeKind === "escape" && escapePanel) {
+      const panelState = escapePanel;
+      if (panelState.grace) armEscapeCapMonitor(panelState);
+      const early = panelState.earlyEscapeProbe;
+      if (early) {
+        panelState.earlyEscapeProbe = null;
+        return early.specs;
+      }
+      const startAt = performance.now();
+      const { found, specs } = scanEscapeBorderline(panelState, budgetMs);
+      // Only the asynchronous fallback can wait for a newly committed closing marker.
+      if (!found.length && !specs.length && budgetMs - (performance.now() - startAt) > 32 &&
+          hasClosingMarker(panelState.panel, panelState.scope)) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (escapePanel !== panelState) return [];
+        return scanEscapeBorderline(panelState, budgetMs).specs;
+      }
+      return specs;
+    }
+    resetBorderlineScan();
+    if (scopeKind !== "page") return [];
+    collectBorderlineShadows = true;
+    try {
+      inspectReducedMotionPage();
+    } finally {
+      collectBorderlineShadows = false;
+    }
+    return groupBorderlineSpecs();
+  }
+
+  function groupBorderlineSpecs() {
     const q256 = (v) => (Number.isFinite(v) ? Math.round(v * 256) : v);
     const specDedupKey = (spec) => JSON.stringify([
       spec.dpr,
@@ -9567,8 +9649,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const { triggerSelector, adapter, kind } = panelState.grace;
     if (!isStillOpen(triggerSelector, adapter, kind)) return;
     const capRemaining = panelState.capDue != null
-      ? Math.max(0, Math.floor(panelState.capDue - 10 - startAt))
-      : Math.min(340, availableMs);
+      ? Math.max(0, Math.floor(panelState.capDue - startAt))
+      : Math.min(350, availableMs);
     const budgetMs = Math.min(availableMs, capRemaining);
     if (budgetMs <= 0) return;
     const { panel, scope } = panelState;
@@ -9599,7 +9681,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const stopPopover = observeEscapePopover(panel, onState, () => {});
       if (!isStillOpen(triggerSelector, adapter, kind)) { done(); return; }
       deadline = setTimeout(done, budgetMs);
-      Promise.allSettled(animations.map(animation => animation.finished)).then(painted).then(done);
+      Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+        panelState?.noteCapState?.();
+        return painted();
+      }).then(done);
     });
   }
 
@@ -9608,27 +9693,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const panelState = escapePanel;
     escapePanel = undefined;
     const { panel, scope, before, verifiedEscapeMotion: verifiedMotion, verifiedEscapeFinding: verifiedFinding } = panelState || {};
-    const settled = finding => ({ finding, stillOpen: panelState?.finalizeCapSnapshot?.() });
+    const settled = finding => {
+      const cap = panelState?.finalizeCapSnapshot?.();
+      if (cap && "reason" in cap) return { finding, capReason: cap.reason };
+      return { finding, stillOpen: cap?.stillOpen };
+    };
     const capRemaining = panelState?.capDue != null
-      ? Math.max(0, Math.floor(panelState.capDue - 10 - startAt))
-      : Math.min(340, availableMs);
+      ? Math.max(0, Math.floor(panelState.capDue - startAt))
+      : Math.min(350, availableMs);
     const budgetMs = Math.min(availableMs, capRemaining);
     try {
       const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const root = scope?.isConnected ? scope : panel;
       if (!root?.isConnected || !panel || budgetMs <= 0) return verifiedMotion ? settled(verifiedFinding) : null;
-      let { found: animations, maxMotion: longest } = collectEscapeMotion(panel, scope, before, budgetMs);
+      const collect = () => collectEscapeMotion(panel, scope, before, budgetMs, panelState?.verifiedEscapeAnimations);
+      let { found: animations, maxMotion: longest } = collect();
       // If a framework just committed a closing marker, allow one animation frame for
       // the browser to expose the newly started transition/animation, but require
       // actually observed running motion before waiting or reporting a violation.
-      if (!animations.length && budgetMs - (performance.now() - startAt) > 32) {
-        const hasClosingMarker = [panel, root].some(
-          (el) => el.isConnected && el.matches('[data-state="closed"], [data-closing], [data-ending-style], [aria-hidden="true"], [inert]')
-        );
-        if (hasClosingMarker) {
-          await new Promise((resolve) => requestAnimationFrame(resolve));
-          ({ found: animations, maxMotion: longest } = collectEscapeMotion(panel, scope, before, budgetMs));
-        }
+      if (!animations.length && budgetMs - (performance.now() - startAt) > 32 && hasClosingMarker(panel, root)) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        ({ found: animations, maxMotion: longest } = collect());
       }
       if (!animations.length || !longest) {
         if (!verifiedMotion) return null;
@@ -9653,7 +9738,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         let deadline;
         await Promise.race([
           new Promise(resolve => { deadline = setTimeout(resolve, remainingBudget); }),
-          Promise.allSettled(animations.map(animation => animation.finished)).then(painted),
+          Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+            panelState?.noteCapState?.();
+            return painted();
+          }),
         ]);
         clearTimeout(deadline);
       }

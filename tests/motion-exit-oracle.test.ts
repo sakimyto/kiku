@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { type Browser, chromium, type Page, webkit } from "playwright-core";
+import { BROWSER_PROBE_SCRIPT } from "../src/browser-probe.ts";
 import { chromiumSandboxOptions, KikuOracleEngine, resolveBrowserExecutable } from "../src/oracle.ts";
 
 const html = (body: string, css = "", script = "") => `<!doctype html><html lang="en">
@@ -448,6 +449,252 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }, 60_000);
 
+    if (isMacWebKit) {
+      test("restores widget frames before Escape with a new or recreated shadow probe", async () => {
+        const cold = new KikuOracleEngine({ browser });
+        try {
+          const b = await cold.ensureBrowser() as Browser;
+          const { shadowProbeContexts: probes } = cold as unknown as {
+            shadowProbeContexts: Map<number, { page: Page }>;
+          };
+          const frames: number[] = [];
+          const warmupStates: string[] = [];
+          const newContext = b.newContext.bind(b);
+          b.newContext = async (...args) => {
+            const ctx = await newContext(...args);
+            ctx.on("page", page => {
+              page.on("console", msg => {
+                if (msg.text().startsWith("widget-frames=")) frames.push(Number(msg.text().split("=")[1]));
+                if (msg.text().startsWith("widget-warmup=")) warmupStates.push(msg.text().slice("widget-warmup=".length));
+              });
+              const front = page.bringToFront.bind(page);
+              page.bringToFront = async () => {
+                await front();
+                const probe = probes.get(1)?.page;
+                if (!probe || probe.isClosed() || page === probe) return;
+                await page.evaluate(() => {
+                  // Count distinct requested frames, never elapsed time or frames on the probe page.
+                  const ticks = new Set<number>();
+                  const raf = window.requestAnimationFrame.bind(window);
+                  // Simulate one throttled interval, then resume normal timestamps.
+                  window.requestAnimationFrame = fn => raf(t => { ticks.add(t); fn(ticks.size === 1 ? t - 100 : t); });
+                  const record = () => console.log("widget-frames=" + ticks.size);
+                  if (document.querySelector("#panel")) {
+                    const root = document.documentElement;
+                    const animate = root.animate.bind(root);
+                    let warmup: Animation | undefined;
+                    root.animate = (keyframes, options) => {
+                      const animation = animate(keyframes, options);
+                      if (Array.isArray(keyframes) && !keyframes.length && options === 1) warmup = animation;
+                      return animation;
+                    };
+                    window.addEventListener("keydown", e => {
+                      if (e.key !== "Escape") return;
+                      record();
+                      console.log("widget-warmup=" + warmup?.playState);
+                    }, { capture: true, once: true });
+                  } else {
+                    const resolve = window.__kikuProbe.resolveBorderlineShadow;
+                    window.__kikuProbe.resolveBorderlineShadow = (id, painted) => { record(); resolve(id, painted); };
+                  }
+                });
+              };
+            });
+            return ctx;
+          };
+          const shadow = '<div style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>';
+          for (const doc of [dialog("close();", shadow), dialog("close();", shadow),
+            html(shadow, "main div { animation: fade 2s infinite } @keyframes fade { to { opacity: .2 } }")]) {
+            await probes.get(1)?.page.close();
+            const report = await verifyFixture(doc, ["1280x800"], 10_000, cold);
+            expect(report.partial).toBe(false);
+            expect(probes.get(1)?.page.isClosed()).toBe(false);
+          }
+          expect(frames).toHaveLength(3);
+          expect(frames[0]).toBeGreaterThanOrEqual(3);
+          expect(frames[1]).toBeGreaterThanOrEqual(3);
+          expect(frames[2]).toBeGreaterThanOrEqual(1);
+          expect(warmupStates).toEqual(["idle", "idle"]);
+        } finally {
+          await cold.close();
+        }
+      }, 30_000);
+    }
+
+    test("uses the full Escape cap for pending and settling motion", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      try {
+        await page.setContent(dialog(""));
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const delays = await page.evaluate(async () => {
+          const probe = window.__kikuProbe;
+          document.querySelector<HTMLElement>("#trigger")!.click();
+          probe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 350);
+          document.querySelector("#panel")!.animate([{ opacity: 1 }, { opacity: .2 }], 800);
+          // Arm the in-page monitor at t=0, then inspect both deadlines without a wall-clock race.
+          let now = 0;
+          performance.now = () => now;
+          await probe.probeBorderlineShadows("escape");
+          const waits: number[] = [];
+          window.setTimeout = ((fn: () => void, delay: number) => {
+            waits.push(delay);
+            queueMicrotask(fn);
+            return 0;
+          }) as typeof window.setTimeout;
+          now = 100;
+          await probe.waitEscapePendingMotion(500);
+          now = 337;
+          await probe.settleEscapeMotion(500);
+          return waits;
+        });
+        expect(delays).toEqual([250, 13]);
+      } finally {
+        await page.close();
+      }
+    }, 15_000);
+
+    test("preserves the Escape deadline across late mutations, reopens and native popover toggles", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      try {
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const snapshots = await page.evaluate(async () => {
+          const probe = window.__kikuProbe;
+          let now = 0;
+          performance.now = () => now;
+          const frames = new Map<number, FrameRequestCallback>();
+          let nextFrame = 0;
+          window.requestAnimationFrame = fn => { frames.set(++nextFrame, fn); return nextFrame; };
+          window.cancelAnimationFrame = id => { frames.delete(id); };
+          // Keep the cap timer queued until the snapshot, including for native popovers
+          // whose asynchronous toggle event has not fired yet.
+          async function snapshot(closeAt: number, finalizeAt: number,
+            mode: "dom" | "attribute" | "reopen" | "delayed" | "pending" | "popover" | "popoverDelayed" | "frame" = "dom") {
+            now = 0;
+            const native = mode === "popover" || mode === "popoverDelayed";
+            document.body.innerHTML = native
+              ? '<button id="trigger" popovertarget="panel">Open</button><div id="panel" popover>Details</div>'
+              : '<button id="trigger" aria-controls="panel">Open</button><div id="panel" role="dialog">Details</div>';
+            const panel = document.querySelector<HTMLElement>("#panel")!;
+            if (native) panel.showPopover();
+            probe.rememberEscapePanel("#trigger", "aria", native ? "popover" : "dialog", "#panel", 1, 0, 350);
+            panel.animate([{ opacity: 1 }, { opacity: .2 }], 800);
+            await probe.probeBorderlineShadows("escape");
+            now = closeAt;
+            if (mode === "frame") {
+              for (const [id, callback] of [...frames]) {
+                frames.delete(id);
+                callback(now);
+              }
+            }
+            if (native) panel.hidePopover();
+            else panel.hidden = true;
+            if (mode === "delayed" || mode === "popoverDelayed") now = finalizeAt;
+            if (mode !== "pending") await Promise.resolve();
+            if (mode === "attribute") {
+              now = 355;
+              panel.setAttribute("data-note", "updated");
+              await Promise.resolve();
+            } else if (mode === "reopen") {
+              now = 355;
+              panel.hidden = false;
+              await Promise.resolve();
+              now = 360;
+              panel.hidden = true;
+              await Promise.resolve();
+            }
+            now = finalizeAt;
+            const result = await probe.settleEscapeMotion(0);
+            if (!result) throw new Error("Missing Escape motion snapshot");
+            const { finding, ...snapshot } = result;
+            return snapshot;
+          }
+          return {
+            timely: await snapshot(345, 351),
+            stalled: await snapshot(345, 380),
+            boundary: await snapshot(350, 352),
+            unrelated: await snapshot(345, 356, "attribute"),
+            popoverTimely: await snapshot(345, 352, "popover"),
+            reopened: await snapshot(345, 362, "reopen"),
+            openAtCapFrame: await snapshot(351, 351, "frame"),
+            delayedObserver: await snapshot(345, 352, "delayed"),
+            pendingLate: await snapshot(351, 352, "pending"),
+            popoverDelayed: await snapshot(345, 352, "popoverDelayed"),
+            late: await snapshot(351, 352),
+            popoverLate: await snapshot(351, 352, "popover"),
+            outstandingFrames: frames.size,
+          };
+        });
+        const closed = { stillOpen: false };
+        const open = { stillOpen: true };
+        const unknown = { capReason: "escape-observation-timeout" } as const;
+        expect(snapshots).toStrictEqual({
+          timely: closed, stalled: closed, boundary: closed, unrelated: closed, popoverTimely: closed,
+          reopened: open, openAtCapFrame: open,
+          delayedObserver: unknown, pendingLate: unknown, popoverDelayed: unknown,
+          late: unknown, popoverLate: unknown, outstandingFrames: 0,
+        });
+      } finally {
+        await page.close();
+      }
+    }, 15_000);
+
+    test("reports delayed observer delivery after a timely Escape dismissal as partial", async () => {
+      const report = await verifyFixture(dialog(`
+        const t0 = performance.now();
+        panel.animate([{ opacity: 1 }, { opacity: .5 }], 800);
+        setTimeout(() => {
+          close();
+          while (performance.now() - t0 < 356) {}
+        }, 200);
+      `));
+      const codes = report.violations.map(v => v.code);
+      expect(report.partial, JSON.stringify({ codes, reasons: report.partialReasons })).toBe(true);
+      expect(report.partialReasons).toContain("escape-observation-timeout");
+      expect(codes).not.toContain("ESCAPE_NOT_CLOSED");
+      expect(codes).toContain("REDUCED_MOTION_IGNORED");
+    }, 15_000);
+
+    test("keeps the motion finding when tooltip dismissal cannot be timed", async () => {
+      const findings = await verify(html(`
+        <button id="trigger" aria-describedby="tip">Tooltip</button>
+        <span id="tip" role="tooltip" hidden>Tooltip text</span>`, `
+        #tip { position: absolute; top: 145px; left: 24px; padding: 8px; background: #18181b; color: white; }`, `
+        const trigger = document.querySelector('#trigger');
+        const tip = document.querySelector('#tip');
+        trigger.onmouseenter = trigger.onfocus = () => { tip.hidden = false; };
+        trigger.onmouseleave = trigger.onblur = () => { tip.hidden = true; };
+        addEventListener('keydown', e => {
+          if (e.key !== "Escape" || tip.hidden) return;
+          const t0 = performance.now();
+          tip.animate([{ opacity: 1 }, { opacity: .5 }], 800);
+          setTimeout(() => {
+            tip.hidden = true;
+            while (performance.now() - t0 < 356) {}
+          }, 200);
+        });
+      `), "escape-observation-timeout");
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+    }, 15_000);
+
+    test("reports a late rAF dismissal when a stall crosses the Escape deadline", async () => {
+      const report = await verifyFixture(dialog(`
+        const t0 = performance.now();
+        panel.animate([{ opacity: 1 }, { opacity: .5 }], 800);
+        setTimeout(() => { while (performance.now() - t0 < 358) {} }, 343);
+        function dismiss() {
+          if (performance.now() - t0 >= 352) close();
+          else requestAnimationFrame(dismiss);
+        }
+        requestAnimationFrame(dismiss);
+      `, `<script>
+        document.querySelector("#inside").onkeydown = e => { if (e.key === "Tab") e.preventDefault(); };
+      </script>`));
+      expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+      expect(report.violations.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
+    }, 15_000);
+
     test("retains only painted, changing Escape motion across a slow borderline probe", async () => {
       const testEngine = new KikuOracleEngine({ browser });
       const run = async (document: string) => {
@@ -501,6 +748,108 @@ for (const browser of ["chromium", "webkit"] as const) {
         await testEngine.close();
       }
     }, 45_000);
+
+    const hidden34 = `<div style="display:flex;flex-wrap:wrap;width:360px">${Array.from({ length: 34 }, (_, i) =>
+      `<div style="position:relative;width:20px;height:16px;overflow:clip"><div class="ht" id="hv${i}"></div></div>`,
+    ).join("")}</div>`;
+    const trailingVis = `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="vis-tail"></div></div>`;
+    function borderlineTextExit(visible: boolean) {
+      return dialog(
+        `panel.addEventListener("animationend", () => close(), { once: true }); panel.classList.add("closing");`,
+        hidden34 + (visible ? trailingVis : ""),
+        `@keyframes ht-exit { from { opacity: 1; } to { opacity: 0.1; } }
+         .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 16px; font: 16px/16px monospace; color: red; }
+         #vis-tail::after { content: "X"; display: block; width: 28px; height: 30px; font: 20px/30px Arial; text-align: right; text-align-last: left; color: red; }
+         #panel.closing .ht::after, #panel.closing #vis-tail::after { animation: ht-exit 180ms linear forwards; }`,
+      );
+    }
+
+    async function withEscapeProbeGap(delayMs: number, run: () => Promise<void>) {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      const proto = Object.getPrototypeOf(page) as {
+        evaluate: (...args: unknown[]) => Promise<unknown>;
+      };
+      await page.close();
+      const original = proto.evaluate;
+      let hits = 0;
+      proto.evaluate = async function (this: Page, ...args: unknown[]) {
+        const fn = args[0];
+        if (typeof fn === "function" && fn.toString().includes('probeBorderlineShadows("escape"')) {
+          hits++;
+          await Bun.sleep(delayMs);
+          // On a fast first frame, make sure the exit has actually left getAnimations().
+          await this.waitForFunction(() => !document.querySelector("#panel, #tip:not([hidden])"), null, { timeout: 2000 });
+        }
+        return original.apply(this, args);
+      };
+      try {
+        await run();
+        return hits;
+      } finally {
+        proto.evaluate = original;
+      }
+    }
+
+    test("retains short visible exits across a 120ms Escape probe RPC gap", async () => {
+      const hits = await withEscapeProbeGap(120, async () => {
+        const tooltip = await verify(cssTooltipExit());
+        const moving = await verify(dialog(
+          "panel.animate([{ opacity: 1 }, { opacity: .2 }], 150).finished.then(() => close());",
+        ));
+        const stationary = await verify(dialog(
+          "panel.animate([{ opacity: 1 }, { opacity: 1 }], 150); setTimeout(() => close(), 200);",
+        ));
+        expect({
+          tooltip: tooltip.map(v => v.code),
+          moving: moving.map(v => v.code),
+          stationary: stationary.map(v => v.code),
+        }).toEqual({
+          tooltip: ["REDUCED_MOTION_IGNORED"],
+          moving: ["REDUCED_MOTION_IGNORED"],
+          stationary: ["ESCAPE_NOT_CLOSED"],
+        });
+        expect(tooltip[0]?.measured.durationMs).toBe(150);
+        expect(moving[0]?.measured.durationMs).toBe(150);
+      });
+      expect(hits).toBe(3);
+    }, 30_000);
+
+    test.each(["with visible tail", "hidden only"])("retains borderline text across a 220ms Escape probe RPC gap (%s)", async label => {
+      const visible = label === "with visible tail";
+      const hits = await withEscapeProbeGap(220, async () => {
+        const findings = await verify(borderlineTextExit(visible));
+        expect(findings.map(v => v.code)).toEqual([visible ? "REDUCED_MOTION_IGNORED" : "ESCAPE_NOT_CLOSED"]);
+        if (visible) expect(findings[0]?.measured.durationMs).toBe(180);
+      });
+      expect(hits).toBe(1);
+    }, 15_000);
+
+    test("samples a verified exit only once while settling the same running animation", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      try {
+        await page.setContent(dialog(""));
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const reads = await page.evaluate(async () => {
+          const probe = window.__kikuProbe;
+          document.querySelector<HTMLElement>("#trigger")!.click();
+          probe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 350);
+          const animation = document.querySelector("#panel")!.animate([{ opacity: 1 }, { opacity: .2 }], 800);
+          const effect = animation.effect as KeyframeEffect;
+          const getKeyframes = effect.getKeyframes.bind(effect);
+          let count = 0;
+          effect.getKeyframes = () => { count++; return getKeyframes(); };
+          await probe.probeBorderlineShadows("escape");
+          const afterScan = count;
+          await probe.settleEscapeMotion(50);
+          return [afterScan, count];
+        });
+        expect(reads).toEqual([1, 1]);
+      } finally {
+        await page.close();
+      }
+    }, 15_000);
 
     test("keeps in-page Escape closure evidence when settle RPC arrives after 350ms", async () => {
       const testEngine = new KikuOracleEngine({ browser });
@@ -1510,8 +1859,8 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
     });
 
-    test("lets a CSS tooltip exit finish with the pointer still on the trigger", async () => {
-      const findings = await verify(html(`
+    function cssTooltipExit() {
+      return html(`
         <button id="trigger" aria-describedby="tip">Tooltip</button>
         <span id="tip" role="tooltip" hidden>Tooltip text</span>`, `
         #tip { position: absolute; top: 145px; left: 24px; padding: 8px; background: #18181b; color: white; }
@@ -1525,7 +1874,11 @@ for (const browser of ["chromium", "webkit"] as const) {
           tip.addEventListener('animationend', () => { tip.hidden = true; tip.removeAttribute('data-closing'); }, {once:true});
           tip.setAttribute('data-closing', '');
         });
-      `));
+      `);
+    }
+
+    test("lets a CSS tooltip exit finish with the pointer still on the trigger", async () => {
+      const findings = await verify(cssTooltipExit());
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(150);
     });
@@ -2016,23 +2369,12 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
       // R50: 32+ hidden text candidates before 1 partially visible text candidate must deduplicate identical specs and still detect/settle the visible text (page-wide and Escape).
       {
-        const hidden34 = `<div style="display:flex;flex-wrap:wrap;width:360px">${Array.from({ length: 34 }, (_, i) =>
-          `<div style="position:relative;width:20px;height:16px;overflow:clip"><div class="ht" id="hv${i}"></div></div>`,
-        ).join("")}</div>`;
-        const trailingVis = `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="vis-tail"></div></div>`;
         const visTailCss = `${fadeCss}
           .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 16px; font: 16px/16px monospace; color: red; animation: clip-fade 500ms linear infinite alternate; }
           #vis-tail::after { content: "X"; display: block; width: 28px; height: 30px; font: 20px/30px Arial; text-align: right; text-align-last: left; color: red; animation: clip-fade 500ms linear infinite alternate; }`;
         const pageWithTrailingVis = await verify(html(`${hidden34}${trailingVis}`, visTailCss));
         expect(pageWithTrailingVis.map(v => v.code), "r50-page-34-hidden-plus-1-visible").toEqual(["REDUCED_MOTION_IGNORED"]);
-        const escapeWithTrailingVis = dialog(
-          `panel.classList.add("closing"); setTimeout(() => close(), 180);`,
-          `${hidden34}${trailingVis}`,
-          `@keyframes ht-exit { from { opacity: 1; } to { opacity: 0.1; } }
-           .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 16px; font: 16px/16px monospace; color: red; }
-           #vis-tail::after { content: "X"; display: block; width: 28px; height: 30px; font: 20px/30px Arial; text-align: right; text-align-last: left; color: red; }
-           #panel.closing .ht::after, #panel.closing #vis-tail::after { animation: ht-exit 180ms linear forwards; }`,
-        );
+        const escapeWithTrailingVis = borderlineTextExit(true);
         expect((await verify(escapeWithTrailingVis)).map(v => v.code), "r50-escape-34-hidden-plus-1-visible").toEqual(["REDUCED_MOTION_IGNORED"]);
       }
 
