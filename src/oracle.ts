@@ -2517,21 +2517,50 @@ export class KikuOracleEngine {
       const settleForegroundFrames = async (frames: number) => {
         if (activeBrowser !== "webkit" || process.platform !== "darwin") return;
         await page.bringToFront().catch(() => {});
-        // A background WebKit page may still throttle frames if foregrounding failed.
-        await page.evaluate(count => new Promise<void>(resolve => {
-          let frame: number;
-          const finish = () => {
+        const capMs = frames >= 2
+          ? Math.min(500, Math.max(0, Math.floor(remaining() - 350)))
+          : Math.min(250, Math.max(0, Math.floor(remaining() - 100)));
+        if (capMs <= 15) return;
+        await page.evaluate(async ({ count, capMs }) => {
+          const start = performance.now();
+          // A foregrounded page can still receive throttled frames at first.
+          await new Promise<void>(resolve => {
+            let frame: number;
+            let previous: number | undefined;
+            let seen = 0;
+            const finish = () => {
+              clearTimeout(timer);
+              cancelAnimationFrame(frame);
+              resolve();
+            };
+            const tick = (t: number) => {
+              seen++;
+              if (performance.now() - start >= capMs ||
+                  (seen >= count && (count === 1 || (previous !== undefined && t - previous <= 50)))) {
+                finish();
+                return;
+              }
+              previous = t;
+              frame = requestAnimationFrame(tick);
+            };
+            const timer = setTimeout(finish, capMs);
+            frame = requestAnimationFrame(tick);
+          });
+          // Wake the document timeline before Escape, within the same budget.
+          const left = capMs - (performance.now() - start);
+          if (count < 2 || left <= 15) return;
+          const anim = document.documentElement.animate([], 1);
+          let timer: number | undefined;
+          try {
+            await Promise.race([
+              anim.finished,
+              new Promise<void>(resolve => { timer = window.setTimeout(resolve, left); }),
+            ]);
+          } finally {
             clearTimeout(timer);
-            cancelAnimationFrame(frame);
-            resolve();
-          };
-          const tick = () => {
-            if (--count === 0) finish();
-            else frame = requestAnimationFrame(tick);
-          };
-          const timer = setTimeout(finish, Math.max(150, count * 125));
-          frame = requestAnimationFrame(tick);
-        }), frames).catch(() => {});
+            anim.cancel();
+          }
+        }, { count: frames, capMs }).catch(() => {});
       };
 
       const verifyBorderlineShadows = async (
@@ -3810,9 +3839,14 @@ export class KikuOracleEngine {
               const { sameDocument, settled } = await settleEscape(true);
               if (!sameDocument) return;
               if (settled) {
-                stillOpen = typeof settled.stillOpen === "boolean" ? settled.stillOpen : (await readEscapeState()).stillOpen;
                 const finding = newExitFinding(settled.finding, inspection.findings);
                 if (finding) record(finding, vp.label, [...statePath, "Escape"]);
+                if (settled.capReason && stillOpen) {
+                  partialReasons.add(settled.capReason);
+                  await cleanupEscape();
+                  return;
+                }
+                stillOpen = typeof settled.stillOpen === "boolean" ? settled.stillOpen : (await readEscapeState()).stillOpen;
               }
             }
 
@@ -4767,17 +4801,23 @@ export class KikuOracleEngine {
                         tt.triggerSelector
                       );
                       let { stillOpen } = firstTipEscapeState;
+                      let tipObservationTimedOut = false;
                       if (stillOpen && remaining() > 80) {
                         const { sameDocument, settled } = await settleEscape(true);
                         if (!sameDocument) {
                           tooltipDocChanged = true;
                         } else if (settled) {
-                          stillOpen = typeof settled.stillOpen === "boolean" ? settled.stillOpen : await readTipOpen();
                           const finding = newExitFinding(settled.finding, tipInspection.findings);
                           if (finding) addFinding(finding, vp.label, [...tipStatePath, "Escape"]);
+                          if (settled.capReason) {
+                            partialReasons.add(settled.capReason);
+                            tipObservationTimedOut = true;
+                          } else {
+                            stillOpen = typeof settled.stillOpen === "boolean" ? settled.stillOpen : await readTipOpen();
+                          }
                         }
                       }
-                      if (!tooltipDocChanged && stillOpen) {
+                      if (!tooltipDocChanged && !tipObservationTimedOut && stillOpen) {
                         const escTipFinding: RawFinding = {
                           code: "ESCAPE_NOT_CLOSED",
                           severity: "error",
@@ -5662,7 +5702,11 @@ declare global {
         { status: "restored"; elapsedMs: number } | { status: "not-restored" | "timeout" }
       >;
       waitEscapePendingMotion: (availableMs: number) => Promise<void>;
-      settleEscapeMotion: (budgetMs: number) => Promise<{ finding: RawFinding | null; stillOpen?: boolean } | null>;
+      settleEscapeMotion: (budgetMs: number) => Promise<{
+        finding: RawFinding | null;
+        stillOpen?: boolean;
+        capReason?: "escape-observation-timeout";
+      } | null>;
       captureActiveFocusVisual: () => {
         selector: string;
         meta: RawFinding["target"];

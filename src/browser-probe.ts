@@ -9226,6 +9226,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         clearTimeout(deadline);
         clearTimeout(start);
         if (frame !== undefined) cancelAnimationFrame(frame);
+        // A short visible exit can finish before the driver's next probe arrives.
+        if (!("reason" in state) && state.stillOpen && panel) {
+          const { maxMotion } = collectEscapeMotion(panel, panelState.scope, panelState.before, 350);
+          if (maxMotion) {
+            panelState.earlyEscapeMotion = maxMotion;
+            panelState.earlyEscapeFinding = exitMotionFinding(panel, maxMotion);
+          }
+        }
         if ("reason" in state || (!state.stillOpen && (kind === "tooltip" || state.focusRestored))) {
           panelState.stopCapObserver?.();
         }
@@ -9342,7 +9350,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     escapePanel?.stopCapObserver?.();
     escapePanel = {
       panel, scope, before, observation: null, onDelivery: null,
-      pressedAt: null, capDue: null, capSnapshot: null, stopCapObserver: null, finalizeCapSnapshot: null,
+      pressedAt: null, capDue: null, capSnapshot: null, noteCapState: null, stopCapObserver: null, finalizeCapSnapshot: null,
+      earlyEscapeMotion: null, earlyEscapeFinding: null,
       verifiedEscapeMotion: null, verifiedEscapeFinding: null, pendingBorderlineAnimations: null,
       grace: budgetMs > 0 ? { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } : null,
     };
@@ -9421,18 +9430,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     panelState.capDue = capDue;
     const open = () => isStillOpen(triggerSelector, adapter, kind);
     let closedWithinCap = !open() && performance.now() <= capDue;
-    let closedLate = !open() && performance.now() > capDue;
+    let observedOpenAfterCap = open() && performance.now() > capDue;
     const noteState = () => {
       if (open()) {
         closedWithinCap = false;
-        closedLate = false;
+        if (performance.now() > capDue) observedOpenAfterCap = true;
       } else if (performance.now() <= capDue) {
         closedWithinCap = true;
-        closedLate = false;
-      } else if (!closedWithinCap) {
-        closedLate = true;
       }
     };
+    panelState.noteCapState = noteState;
     const mutations = new MutationObserver(noteState);
     const nodes = new Set([queryComposedSelector(triggerSelector), panel, scope].filter(Boolean));
     for (let node = composedParentOf(panel); node; node = composedParentOf(node)) nodes.add(node);
@@ -9442,25 +9449,48 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     for (const node of nodes) mutations.observe(node, { attributes: node.nodeType === 1, childList: true });
-    const stopPopover = observeEscapePopover(panel, noteState, () => { closedWithinCap = false; closedLate = false; });
+    const stopPopover = observeEscapePopover(panel, noteState, () => {
+      closedWithinCap = false;
+      if (performance.now() > capDue) observedOpenAfterCap = true;
+    });
     let capTimer;
+    let capRaf;
+    // Sample before the widget's next frame can dismiss an overdue overlay.
+    const watchCapFrame = () => {
+      capRaf = undefined;
+      if (panelState.capSnapshot) return;
+      if (performance.now() > capDue) {
+        if (open()) panelState.finalizeCapSnapshot();
+        return;
+      }
+      capRaf = requestAnimationFrame(watchCapFrame);
+    };
     panelState.stopCapObserver = () => {
       mutations.disconnect();
       stopPopover();
       clearTimeout(capTimer);
+      if (capRaf !== undefined) cancelAnimationFrame(capRaf);
+      capRaf = undefined;
     };
     panelState.finalizeCapSnapshot = () => {
-      if (panelState.capSnapshot) return panelState.capSnapshot.stillOpen;
+      if (panelState.capSnapshot) return panelState.capSnapshot;
       if (mutations.takeRecords().length) noteState();
       panelState.stopCapObserver();
+      const now = performance.now();
       const liveOpen = open();
-      // Even in the first frame after the cap, a known late close missed the deadline.
-      const stillOpen = performance.now() <= capDue + 16
-        ? (liveOpen || (closedLate && !closedWithinCap))
-        : !(closedWithinCap && !liveOpen);
-      panelState.capSnapshot = { stillOpen };
-      return stillOpen;
+      let snapshot;
+      if (liveOpen || observedOpenAfterCap) {
+        snapshot = { stillOpen: true };
+      } else if (now <= capDue || closedWithinCap) {
+        snapshot = { stillOpen: false };
+      } else {
+        // Delayed observer delivery and a late dismissal are indistinguishable here.
+        snapshot = { reason: "escape-observation-timeout" };
+      }
+      panelState.capSnapshot = snapshot;
+      return snapshot;
     };
+    capRaf = requestAnimationFrame(watchCapFrame);
     capTimer = setTimeout(panelState.finalizeCapSnapshot, Math.max(0, capDue - performance.now()));
   }
 
@@ -9477,8 +9507,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       } else if (scopeKind === "escape") {
         if (escapePanel?.grace) armEscapeCapMonitor(escapePanel);
         if (escapePanel) {
-          escapePanel.verifiedEscapeMotion = null;
-          escapePanel.verifiedEscapeFinding = null;
+          escapePanel.verifiedEscapeMotion = escapePanel.earlyEscapeMotion ?? null;
+          escapePanel.verifiedEscapeFinding = escapePanel.earlyEscapeFinding ?? null;
           escapePanel.pendingBorderlineAnimations = new Set();
         }
         const startAt = performance.now();
@@ -9498,7 +9528,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           if (escapePanel?.pendingBorderlineAnimations) {
             for (const animation of animations) escapePanel.pendingBorderlineAnimations.add(animation);
           }
-          if (escapePanel && maxMotion) {
+          if (escapePanel && maxMotion && maxMotion.durationMs > (escapePanel.verifiedEscapeMotion?.durationMs ?? 0)) {
             escapePanel.verifiedEscapeMotion = maxMotion;
             escapePanel.verifiedEscapeFinding = exitMotionFinding(panel, maxMotion);
           }
@@ -9616,7 +9646,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const stopPopover = observeEscapePopover(panel, onState, () => {});
       if (!isStillOpen(triggerSelector, adapter, kind)) { done(); return; }
       deadline = setTimeout(done, budgetMs);
-      Promise.allSettled(animations.map(animation => animation.finished)).then(painted).then(done);
+      Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+        panelState?.noteCapState?.();
+        return painted();
+      }).then(done);
     });
   }
 
@@ -9625,7 +9658,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const panelState = escapePanel;
     escapePanel = undefined;
     const { panel, scope, before, verifiedEscapeMotion: verifiedMotion, verifiedEscapeFinding: verifiedFinding } = panelState || {};
-    const settled = finding => ({ finding, stillOpen: panelState?.finalizeCapSnapshot?.() });
+    const settled = finding => {
+      const cap = panelState?.finalizeCapSnapshot?.();
+      if (cap && "reason" in cap) return { finding, capReason: cap.reason };
+      return { finding, stillOpen: cap?.stillOpen };
+    };
     const capRemaining = panelState?.capDue != null
       ? Math.max(0, Math.floor(panelState.capDue - startAt))
       : Math.min(350, availableMs);
@@ -9670,7 +9707,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         let deadline;
         await Promise.race([
           new Promise(resolve => { deadline = setTimeout(resolve, remainingBudget); }),
-          Promise.allSettled(animations.map(animation => animation.finished)).then(painted),
+          Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+            panelState?.noteCapState?.();
+            return painted();
+          }),
         ]);
         clearTimeout(deadline);
       }

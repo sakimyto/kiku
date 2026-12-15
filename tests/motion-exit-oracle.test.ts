@@ -458,12 +458,14 @@ for (const browser of ["chromium", "webkit"] as const) {
             shadowProbeContexts: Map<number, { page: Page }>;
           };
           const frames: number[] = [];
+          const warmupStates: string[] = [];
           const newContext = b.newContext.bind(b);
           b.newContext = async (...args) => {
             const ctx = await newContext(...args);
             ctx.on("page", page => {
               page.on("console", msg => {
                 if (msg.text().startsWith("widget-frames=")) frames.push(Number(msg.text().split("=")[1]));
+                if (msg.text().startsWith("widget-warmup=")) warmupStates.push(msg.text().slice("widget-warmup=".length));
               });
               const front = page.bringToFront.bind(page);
               page.bringToFront = async () => {
@@ -474,10 +476,23 @@ for (const browser of ["chromium", "webkit"] as const) {
                   // Count distinct requested frames, never elapsed time or frames on the probe page.
                   const ticks = new Set<number>();
                   const raf = window.requestAnimationFrame.bind(window);
-                  window.requestAnimationFrame = fn => raf(t => { ticks.add(t); fn(t); });
+                  // Simulate one throttled interval, then resume normal timestamps.
+                  window.requestAnimationFrame = fn => raf(t => { ticks.add(t); fn(ticks.size === 1 ? t - 100 : t); });
                   const record = () => console.log("widget-frames=" + ticks.size);
                   if (document.querySelector("#panel")) {
-                    window.addEventListener("keydown", e => { if (e.key === "Escape") record(); }, { capture: true, once: true });
+                    const root = document.documentElement;
+                    const animate = root.animate.bind(root);
+                    let warmup: Animation | undefined;
+                    root.animate = (keyframes, options) => {
+                      const animation = animate(keyframes, options);
+                      if (Array.isArray(keyframes) && !keyframes.length && options === 1) warmup = animation;
+                      return animation;
+                    };
+                    window.addEventListener("keydown", e => {
+                      if (e.key !== "Escape") return;
+                      record();
+                      console.log("widget-warmup=" + warmup?.playState);
+                    }, { capture: true, once: true });
                   } else {
                     const resolve = window.__kikuProbe.resolveBorderlineShadow;
                     window.__kikuProbe.resolveBorderlineShadow = (id, painted) => { record(); resolve(id, painted); };
@@ -496,9 +511,10 @@ for (const browser of ["chromium", "webkit"] as const) {
             expect(probes.get(1)?.page.isClosed()).toBe(false);
           }
           expect(frames).toHaveLength(3);
-          expect(frames[0]).toBeGreaterThanOrEqual(2);
-          expect(frames[1]).toBeGreaterThanOrEqual(2);
+          expect(frames[0]).toBeGreaterThanOrEqual(3);
+          expect(frames[1]).toBeGreaterThanOrEqual(3);
           expect(frames[2]).toBeGreaterThanOrEqual(1);
+          expect(warmupStates).toEqual(["idle", "idle"]);
         } finally {
           await cold.close();
         }
@@ -547,12 +563,16 @@ for (const browser of ["chromium", "webkit"] as const) {
           const probe = window.__kikuProbe;
           let now = 0;
           performance.now = () => now;
+          const frames = new Map<number, FrameRequestCallback>();
+          let nextFrame = 0;
+          window.requestAnimationFrame = fn => { frames.set(++nextFrame, fn); return nextFrame; };
+          window.cancelAnimationFrame = id => { frames.delete(id); };
           // Keep the cap timer queued until the snapshot, including for native popovers
           // whose asynchronous toggle event has not fired yet.
           async function snapshot(closeAt: number, finalizeAt: number,
-            mode: "dom" | "attribute" | "reopen" | "pending" | "popover" = "dom") {
+            mode: "dom" | "attribute" | "reopen" | "delayed" | "pending" | "popover" | "popoverDelayed" | "frame" = "dom") {
             now = 0;
-            const native = mode === "popover";
+            const native = mode === "popover" || mode === "popoverDelayed";
             document.body.innerHTML = native
               ? '<button id="trigger" popovertarget="panel">Open</button><div id="panel" popover>Details</div>'
               : '<button id="trigger" aria-controls="panel">Open</button><div id="panel" role="dialog">Details</div>';
@@ -562,8 +582,15 @@ for (const browser of ["chromium", "webkit"] as const) {
             panel.animate([{ opacity: 1 }, { opacity: .2 }], 800);
             await probe.probeBorderlineShadows("escape");
             now = closeAt;
+            if (mode === "frame") {
+              for (const [id, callback] of [...frames]) {
+                frames.delete(id);
+                callback(now);
+              }
+            }
             if (native) panel.hidePopover();
             else panel.hidden = true;
+            if (mode === "delayed" || mode === "popoverDelayed") now = finalizeAt;
             if (mode !== "pending") await Promise.resolve();
             if (mode === "attribute") {
               now = 355;
@@ -578,27 +605,77 @@ for (const browser of ["chromium", "webkit"] as const) {
               await Promise.resolve();
             }
             now = finalizeAt;
-            return (await probe.settleEscapeMotion(0))?.stillOpen;
+            const result = await probe.settleEscapeMotion(0);
+            if (!result) throw new Error("Missing Escape motion snapshot");
+            const { finding, ...snapshot } = result;
+            return snapshot;
           }
           return {
             timely: await snapshot(345, 351),
             stalled: await snapshot(345, 380),
             boundary: await snapshot(350, 352),
             unrelated: await snapshot(345, 356, "attribute"),
-            late: await snapshot(351, 352),
-            pending: await snapshot(351, 352, "pending"),
-            reopened: await snapshot(345, 362, "reopen"),
-            popoverLate: await snapshot(351, 352, "popover"),
             popoverTimely: await snapshot(345, 352, "popover"),
+            reopened: await snapshot(345, 362, "reopen"),
+            openAtCapFrame: await snapshot(351, 351, "frame"),
+            delayedObserver: await snapshot(345, 352, "delayed"),
+            pendingLate: await snapshot(351, 352, "pending"),
+            popoverDelayed: await snapshot(345, 352, "popoverDelayed"),
+            late: await snapshot(351, 352),
+            popoverLate: await snapshot(351, 352, "popover"),
+            outstandingFrames: frames.size,
           };
         });
-        expect(snapshots).toEqual({
-          timely: false, stalled: false, boundary: false, unrelated: false,
-          late: true, pending: true, reopened: true, popoverLate: true, popoverTimely: false,
+        const closed = { stillOpen: false };
+        const open = { stillOpen: true };
+        const unknown = { capReason: "escape-observation-timeout" } as const;
+        expect(snapshots).toStrictEqual({
+          timely: closed, stalled: closed, boundary: closed, unrelated: closed, popoverTimely: closed,
+          reopened: open, openAtCapFrame: open,
+          delayedObserver: unknown, pendingLate: unknown, popoverDelayed: unknown,
+          late: unknown, popoverLate: unknown, outstandingFrames: 0,
         });
       } finally {
         await page.close();
       }
+    }, 15_000);
+
+    test("reports delayed observer delivery after a timely Escape dismissal as partial", async () => {
+      const report = await verifyFixture(dialog(`
+        const t0 = performance.now();
+        panel.animate([{ opacity: 1 }, { opacity: .5 }], 800);
+        setTimeout(() => {
+          close();
+          while (performance.now() - t0 < 356) {}
+        }, 200);
+      `));
+      const codes = report.violations.map(v => v.code);
+      expect(report.partial, JSON.stringify({ codes, reasons: report.partialReasons })).toBe(true);
+      expect(report.partialReasons).toContain("escape-observation-timeout");
+      expect(codes).not.toContain("ESCAPE_NOT_CLOSED");
+      expect(codes).toContain("REDUCED_MOTION_IGNORED");
+    }, 15_000);
+
+    test("keeps the motion finding when tooltip dismissal cannot be timed", async () => {
+      const findings = await verify(html(`
+        <button id="trigger" aria-describedby="tip">Tooltip</button>
+        <span id="tip" role="tooltip" hidden>Tooltip text</span>`, `
+        #tip { position: absolute; top: 145px; left: 24px; padding: 8px; background: #18181b; color: white; }`, `
+        const trigger = document.querySelector('#trigger');
+        const tip = document.querySelector('#tip');
+        trigger.onmouseenter = trigger.onfocus = () => { tip.hidden = false; };
+        trigger.onmouseleave = trigger.onblur = () => { tip.hidden = true; };
+        addEventListener('keydown', e => {
+          if (e.key !== "Escape" || tip.hidden) return;
+          const t0 = performance.now();
+          tip.animate([{ opacity: 1 }, { opacity: .5 }], 800);
+          setTimeout(() => {
+            tip.hidden = true;
+            while (performance.now() - t0 < 356) {}
+          }, 200);
+        });
+      `), "escape-observation-timeout");
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
     }, 15_000);
 
     test("reports a late rAF dismissal when a stall crosses the Escape deadline", async () => {
@@ -671,6 +748,50 @@ for (const browser of ["chromium", "webkit"] as const) {
         await testEngine.close();
       }
     }, 45_000);
+
+    test("retains short visible exits across a 120ms Escape probe RPC gap", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      const proto = Object.getPrototypeOf(page) as {
+        evaluate: (...args: unknown[]) => Promise<unknown>;
+      };
+      await page.close();
+      const original = proto.evaluate;
+      let hits = 0;
+      proto.evaluate = async function (this: Page, ...args: unknown[]) {
+        const fn = args[0];
+        if (typeof fn === "function" && fn.toString().includes('probeBorderlineShadows("escape"')) {
+          hits++;
+          await Bun.sleep(120);
+          // On a fast first frame, make sure the exit has actually left getAnimations().
+          await this.waitForFunction(() => !document.querySelector("#panel, #tip:not([hidden])"), null, { timeout: 2000 });
+        }
+        return original.apply(this, args);
+      };
+      try {
+        const tooltip = await verify(cssTooltipExit());
+        const moving = await verify(dialog(
+          "panel.animate([{ opacity: 1 }, { opacity: .2 }], 150).finished.then(() => close());",
+        ));
+        const stationary = await verify(dialog(
+          "panel.animate([{ opacity: 1 }, { opacity: 1 }], 150); setTimeout(() => close(), 200);",
+        ));
+        expect(hits).toBe(3);
+        expect({
+          tooltip: tooltip.map(v => v.code),
+          moving: moving.map(v => v.code),
+          stationary: stationary.map(v => v.code),
+        }).toEqual({
+          tooltip: ["REDUCED_MOTION_IGNORED"],
+          moving: ["REDUCED_MOTION_IGNORED"],
+          stationary: ["ESCAPE_NOT_CLOSED"],
+        });
+        expect(tooltip[0]?.measured.durationMs).toBe(150);
+        expect(moving[0]?.measured.durationMs).toBe(150);
+      } finally {
+        proto.evaluate = original;
+      }
+    }, 30_000);
 
     test("keeps in-page Escape closure evidence when settle RPC arrives after 350ms", async () => {
       const testEngine = new KikuOracleEngine({ browser });
@@ -1680,8 +1801,8 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
     });
 
-    test("lets a CSS tooltip exit finish with the pointer still on the trigger", async () => {
-      const findings = await verify(html(`
+    function cssTooltipExit() {
+      return html(`
         <button id="trigger" aria-describedby="tip">Tooltip</button>
         <span id="tip" role="tooltip" hidden>Tooltip text</span>`, `
         #tip { position: absolute; top: 145px; left: 24px; padding: 8px; background: #18181b; color: white; }
@@ -1695,7 +1816,11 @@ for (const browser of ["chromium", "webkit"] as const) {
           tip.addEventListener('animationend', () => { tip.hidden = true; tip.removeAttribute('data-closing'); }, {once:true});
           tip.setAttribute('data-closing', '');
         });
-      `));
+      `);
+    }
+
+    test("lets a CSS tooltip exit finish with the pointer still on the trigger", async () => {
+      const findings = await verify(cssTooltipExit());
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(150);
     });
