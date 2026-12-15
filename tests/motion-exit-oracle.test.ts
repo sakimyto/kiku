@@ -491,7 +491,7 @@ for (const browser of ["chromium", "webkit"] as const) {
     }), 30_000);
 
     if (process.platform === "darwin") {
-      test("warms opacity once per cold browser before Escape under strict CSP", () => withIsolatedEngine(async isolated => {
+      test("warms opacity on both cold and warm browser pages before Escape under strict CSP", () => withIsolatedEngine(async isolated => {
         const b = await isolated.ensureBrowser() as Browser;
         const newContext = b.newContext.bind(b);
         const errors: string[] = [];
@@ -581,7 +581,8 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(observations.map(o => o.mutations)).toEqual([0, 0]);
         expect(observations[0]!.ticks).toBeGreaterThanOrEqual(6);
         expect(observations[0]!.animations).toEqual(["[]:idle", '[{"opacity":1},{"opacity":0.999}]:idle']);
-        expect(observations[1]!.animations).toEqual(["[]:idle"]);
+        expect(observations[1]!.ticks).toBeGreaterThanOrEqual(5);
+        expect(observations[1]!.animations).toEqual(["[]:idle", '[{"opacity":1},{"opacity":0.999}]:idle']);
       }), 30_000);
 
       test.each(["wall stall", "frame timeout"])("warms the timeline before Escape after a %s", scenario => withIsolatedEngine(async isolated => {
@@ -1985,6 +1986,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         // Measure live ground-truth paint on the exact binary running this suite so oracle parity holds across Chromium/Skia and WebKitGTK/Cairo versions.
         const browserType = browser === "chromium" ? chromium : webkit;
         const execPath = resolveBrowserExecutable(browser, browserType.executablePath());
+        await engine.close();
         const liveBrowser = await browserType.launch({
           headless: true,
           executablePath: execPath,

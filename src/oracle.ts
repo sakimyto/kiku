@@ -2995,13 +2995,13 @@ export class KikuOracleEngine {
       await blockWrites();
       await page.emulateMedia({ reducedMotion: "reduce" });
 
-      const settleForegroundFrames = async (frames: number, coldBrowser = false) => {
-        if (!restoreForeground) return;
+      const settleForegroundFrames = async (frames: number, coldBrowser = false): Promise<boolean> => {
+        if (!restoreForeground) return false;
         await page.bringToFront().catch(() => {});
         const capMs = frames >= 2
           ? Math.min(1500, Math.max(0, Math.floor(remaining() - 500)))
           : Math.min(250, Math.max(0, Math.floor(remaining() - 100)));
-        const needSteady = frames >= 2 && coldBrowser ? 3 : 1;
+        const needSteady = frames >= 2 ? (coldBrowser ? 3 : 2) : 1;
         if (capMs > 15) await page.evaluate(async ({ count, capMs, needSteady }) => {
           const start = performance.now();
           // A foregrounded page can still receive throttled frames at first.
@@ -3037,23 +3037,24 @@ export class KikuOracleEngine {
 
         // A cold compositor may consume the entire frame wait. Reserve time for Escape separately.
         const warmupMs = frames >= 2 ? Math.min(250, Math.max(0, Math.floor(remaining() - 400))) : 0;
-        if (warmupMs <= 15) return;
-        await page.evaluate(async ({ warmupMs, coldBrowser }) => {
+        if (warmupMs <= 15) return false;
+        return page.evaluate(async warmupMs => {
           const anim = document.documentElement.animate([], 1);
           let composited: Animation | undefined;
           let timer: number | undefined;
           try {
-            if (coldBrowser) composited = document.documentElement.animate([{ opacity: 1 }, { opacity: 0.999 }], 1);
+            composited = document.documentElement.animate([{ opacity: 1 }, { opacity: 0.999 }], 1);
             await Promise.race([
-              composited ? Promise.all([anim.finished, composited.finished]) : anim.finished,
+              Promise.all([anim.finished, composited.finished]),
               new Promise<void>(resolve => { timer = window.setTimeout(resolve, warmupMs); }),
             ]);
+            return true;
           } finally {
             clearTimeout(timer);
             anim.cancel();
             composited?.cancel();
           }
-        }, { warmupMs, coldBrowser }).catch(() => {});
+        }, warmupMs).catch(() => false);
       };
 
       const verifyBorderlineShadows = async (
@@ -3094,8 +3095,9 @@ export class KikuOracleEngine {
         if (restoreForeground && !created.observer && (coldBrowser || coldProbe || !escapeTimelineWarmed)) {
           // Claim the cold launch before parallel Chromium viewports can enter the same wait.
           if (coldBrowser) this.browserCompositorWarmed = true;
-          await settleForegroundFrames(2, coldBrowser);
-          escapeTimelineWarmed = true;
+          const warmed = await settleForegroundFrames(2, coldBrowser);
+          if (coldBrowser && !warmed) this.browserCompositorWarmed = false;
+          if (warmed) escapeTimelineWarmed = true;
         }
       };
 
