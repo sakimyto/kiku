@@ -13,6 +13,8 @@ const TRAVERSAL_RE = /(?:^|\/)\.\.(?:\/|$)/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:\//;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const MAX_SOURCEMAP_BYTES = 5 * 1024 * 1024;
 
 const BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const BASE64_LOOKUP = new Uint8Array(128).fill(255);
@@ -406,7 +408,8 @@ export function resolveSourceMapPosition(
   if (!matched || matched.origLine < 0 || matched.sourceIdx < 0) return null;
 
   const rawSource = map.sources[matched.sourceIdx];
-  if (typeof rawSource !== "string" || !rawSource.trim()) return null;
+  if (typeof rawSource !== "string" || !rawSource.trim() || CONTROL_CHAR_RE.test(rawSource)) return null;
+  if (map.sourceRoot != null && typeof map.sourceRoot !== "string") return null;
   return {
     source: combineSourcePath(map.sourceRoot, rawSource.trim()),
     line: matched.origLine + 1,
@@ -433,12 +436,22 @@ export function extractSourceMappingUrl(jsText: string): string | null {
 
 /** Parse an inline `data:application/json[;charset=...][;base64],...` source map URI. */
 export function parseInlineSourceMap(dataUri: string): SourceMapV3 | null {
-  const match = /^data:application\/json(?:;charset=[^;,]+)?(;base64)?,(.*)$/i.exec(dataUri.trim());
+  const uri = dataUri.trim();
+  const comma = uri.indexOf(",");
+  if (comma === -1 || uri.length - comma - 1 > 3 * MAX_SOURCEMAP_BYTES) return null;
+  const match = /^data:application\/json(?:;charset=[^;,]+)?(;base64)?$/i.exec(uri.slice(0, comma));
   if (!match) return null;
+  const encoded = uri.slice(comma + 1);
   try {
-    const payload = match[1]
-      ? Buffer.from(match[2] ?? "", "base64").toString("utf8")
-      : decodeURIComponent(match[2] ?? "");
+    let payload: string;
+    if (match[1]) {
+      const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
+      if (Math.floor(encoded.length * 3 / 4) - padding > MAX_SOURCEMAP_BYTES) return null;
+      payload = Buffer.from(encoded, "base64").toString("utf8");
+    } else {
+      payload = decodeURIComponent(encoded);
+      if (Buffer.byteLength(payload, "utf8") > MAX_SOURCEMAP_BYTES) return null;
+    }
     const parsed = JSON.parse(payload) as Partial<SourceMapV3>;
     return parsed && parsed.version === 3 ? (parsed as SourceMapV3) : null;
   } catch {
@@ -458,28 +471,59 @@ export interface StackSourceResolveOptions {
   readonly mapCache: Map<string, CachedSourceMapEntry | null>;
 }
 
+function httpUrl(input: string, base?: string): URL | null {
+  if (CONTROL_CHAR_RE.test(input)) return null;
+  try {
+    const url = new URL(input, base);
+    if (url.protocol === "http:" || url.protocol === "https:") return url;
+  } catch {
+    // Malformed URLs cannot be fetched or used to attribute a source.
+  }
+  return null;
+}
+
+function escapesSourceRoot(path: string, mapBase: URL, rootCtx: SourceRootContext): boolean {
+  if (!TRAVERSAL_RE.test(path)) return false;
+  // Rooted map entries may denote either a filesystem path or a dev-server path.
+  if (path.startsWith("/") || URL_SCHEME_RE.test(path)) return true;
+
+  const base = toPosixPath(safeDecode(mapBase.pathname));
+  // Ordinary URL resolution already clamps relative paths at the origin root.
+  if (!base.startsWith("/@fs/")) return false;
+  const fsPath = base.slice("/@fs/".length);
+  const fileBase = WINDOWS_DRIVE_RE.test(fsPath) ? fsPath : `/${fsPath}`;
+  const relative = rootCtx.roots.map((root) => relativeToRoot(fileBase, root)).find((rel) => rel !== null);
+  if (!relative) return true;
+  let depth = posix.dirname(relative).split("/").filter((part) => part && part !== ".").length;
+  for (const part of path.split("/")) {
+    if (part === "..") {
+      if (depth === 0) return true;
+      depth--;
+    } else if (part && part !== ".") {
+      depth++;
+    }
+  }
+  return false;
+}
+
 function resolveMappedSourceAgainstBase(
   mappedSource: string,
   mapBaseUrl: string,
   rootCtx: SourceRootContext
-): string {
+): string | null {
   const trimmed = mappedSource.trim();
-  if (SCHEME_RE.test(trimmed) || WINDOWS_DRIVE_RE.test(trimmed)) return trimmed;
-  if (trimmed.startsWith("/")) {
-    for (const root of rootCtx.roots) {
-      if (relativeToRoot(trimmed, root)) return trimmed;
-    }
-    try {
-      return new URL(trimmed, mapBaseUrl).href;
-    } catch {
-      return trimmed;
-    }
+  const base = httpUrl(mapBaseUrl);
+  if (!base || CONTROL_CHAR_RE.test(trimmed)) return null;
+  const path = toPosixPath(safeDecode(trimmed.split(/[?#]/, 1)[0]!));
+  // URL unwrapping and source normalization can each decode percent escapes.
+  for (const candidate of [path, toPosixPath(safeDecode(path))]) {
+    if (CONTROL_CHAR_RE.test(candidate) || escapesSourceRoot(candidate, base, rootCtx)) return null;
   }
-  try {
-    return new URL(trimmed, mapBaseUrl).href;
-  } catch {
-    return trimmed;
-  }
+  if (WINDOWS_DRIVE_RE.test(path)) return toPosixPath(trimmed);
+  // Bundler and file URLs are source labels understood by normalizeSourceHint; they are never fetched.
+  if (SCHEME_RE.test(trimmed) && !/^https?:/i.test(trimmed)) return trimmed;
+  if (path.startsWith("/") && rootCtx.roots.some((root) => relativeToRoot(path, root))) return trimmed;
+  return httpUrl(trimmed, base.href)?.href ?? null;
 }
 
 async function loadSourceMapForModule(
@@ -488,14 +532,8 @@ async function loadSourceMapForModule(
 ): Promise<CachedSourceMapEntry | null> {
   if (opts.mapCache.has(moduleUrl)) return opts.mapCache.get(moduleUrl) ?? null;
 
-  let parsedModule: URL;
-  try {
-    parsedModule = new URL(moduleUrl);
-  } catch {
-    opts.mapCache.set(moduleUrl, null);
-    return null;
-  }
-  if ((parsedModule.protocol !== "http:" && parsedModule.protocol !== "https:") || !opts.allowedOrigins.has(parsedModule.origin)) {
+  const parsedModule = httpUrl(moduleUrl);
+  if (!parsedModule || !opts.allowedOrigins.has(parsedModule.origin)) {
     opts.mapCache.set(moduleUrl, null);
     return null;
   }
@@ -519,14 +557,8 @@ async function loadSourceMapForModule(
     return entry;
   }
 
-  let mapUrl: URL;
-  try {
-    mapUrl = new URL(directive, moduleUrl);
-  } catch {
-    opts.mapCache.set(moduleUrl, null);
-    return null;
-  }
-  if ((mapUrl.protocol !== "http:" && mapUrl.protocol !== "https:") || !opts.allowedOrigins.has(mapUrl.origin)) {
+  const mapUrl = httpUrl(directive, parsedModule.href);
+  if (!mapUrl || !opts.allowedOrigins.has(mapUrl.origin)) {
     opts.mapCache.set(moduleUrl, null);
     return null;
   }
@@ -576,6 +608,7 @@ export async function resolveStackSourceHint(
   if (!resolved) return fileOnlyFallback;
 
   const absOrUrlSource = resolveMappedSourceAgainstBase(resolved.source, entry.mapBaseUrl, opts.rootCtx);
+  if (!absOrUrlSource) return fileOnlyFallback;
   const normalized = normalizeSourceHint(`${absOrUrlSource}:${resolved.line}`, opts.rootCtx);
   return normalized ?? fileOnlyFallback;
 }

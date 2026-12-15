@@ -937,30 +937,80 @@ export function encodeLspMessage(msg: LspMessage): Buffer {
   return Buffer.concat([header, body]);
 }
 
+const MAX_LSP_HEADER_BYTES = 16 * 1024;
+const MAX_LSP_CONTENT_BYTES = 16 * 1024 * 1024;
+const MAX_LSP_OVERFLOW_LINE_BYTES = 128;
+const LSP_HEADER_END = Buffer.from("\r\n\r\n");
+const LSP_CONTENT_LENGTH_LINE = /^content-length[ \t]*:[ \t]*(\d+)[ \t]*\r?$/i;
+
 /** Incremental Content-Length stream parser supporting chunk splits and multi-byte UTF-8 payloads. */
 export function createLspStreamParser(onMessage: (msg: LspMessage) => void): (chunk: Buffer) => void {
-  let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  const headerLine = Buffer.alloc(MAX_LSP_HEADER_BYTES + 1); // Allow the line's trailing CR.
+  let headerBytes = 0;
+  let headerOverflow = false;
+  let delimiterBytes = 0;
+  let lineBytes = 0;
+  let lineLimit = headerLine.length;
+  let contentLength: number | undefined;
+  let remaining = 0;
+  let body: Buffer | null = null;
+  let bodyOffset = 0;
 
   return (chunk: Buffer) => {
-    buffer = Buffer.concat([buffer, chunk]);
-    while (true) {
-      const headerEnd = buffer.indexOf("\r\n\r\n");
-      if (headerEnd === -1) break;
-      const headerText = buffer.subarray(0, headerEnd).toString("ascii");
-      const lenMatch = headerText.match(/(?:^|\r?\n)content-length[ \t]*:[ \t]*(\d+)[ \t]*(?:\r?\n|$)/i);
-      if (!lenMatch) {
-        buffer = buffer.subarray(headerEnd + 4);
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (remaining === 0) {
+        const byte = chunk[offset++]!;
+        if (!headerOverflow) {
+          headerBytes++;
+          headerOverflow = headerBytes > MAX_LSP_HEADER_BYTES + LSP_HEADER_END.length;
+        }
+        // Keep the first matching length, even when its line crosses the header limit.
+        // Once beyond the limit, retain only short new lines to recover the body boundary.
+        if (contentLength === undefined) {
+          if (byte === 10) {
+            if (lineBytes > 0 && lineBytes <= lineLimit) {
+              const match = LSP_CONTENT_LENGTH_LINE.exec(headerLine.toString("latin1", 0, lineBytes));
+              if (match) contentLength = Number(match[1]);
+            }
+            lineBytes = 0;
+            if (headerBytes >= MAX_LSP_HEADER_BYTES) lineLimit = MAX_LSP_OVERFLOW_LINE_BYTES;
+          } else if (lineBytes <= lineLimit) {
+            if (lineBytes < lineLimit) headerLine[lineBytes] = byte;
+            lineBytes++;
+          }
+        }
+        delimiterBytes = byte === LSP_HEADER_END[delimiterBytes] ? delimiterBytes + 1 : byte === 13 ? 1 : 0;
+        if (delimiterBytes < LSP_HEADER_END.length) continue;
+
+        const length = contentLength;
+        const accept = !headerOverflow;
+        headerBytes = 0;
+        headerOverflow = false;
+        delimiterBytes = 0;
+        lineBytes = 0;
+        lineLimit = headerLine.length;
+        contentLength = undefined;
+        if (length === undefined || !Number.isSafeInteger(length) || length <= 0) continue;
+        remaining = length;
+        if (accept && length <= MAX_LSP_CONTENT_BYTES) body = Buffer.allocUnsafe(length);
         continue;
       }
-      const contentLength = Number(lenMatch[1]);
-      const msgStart = headerEnd + 4;
-      const msgEnd = msgStart + contentLength;
-      if (buffer.length < msgEnd) break;
-      const bodyStr = buffer.subarray(msgStart, msgEnd).toString("utf8");
-      buffer = buffer.subarray(msgEnd);
+
+      const consumed = Math.min(remaining, chunk.length - offset);
+      if (body) {
+        chunk.copy(body, bodyOffset, offset, offset + consumed);
+        bodyOffset += consumed;
+      }
+      offset += consumed;
+      remaining -= consumed;
+      if (remaining !== 0 || !body) continue;
+
+      const complete = body;
+      body = null;
+      bodyOffset = 0;
       try {
-        const parsed = JSON.parse(bodyStr) as LspMessage;
-        onMessage(parsed);
+        onMessage(JSON.parse(complete.toString("utf8")) as LspMessage);
       } catch {
         // Ignore malformed JSON-RPC frame
       }
@@ -971,51 +1021,60 @@ export function createLspStreamParser(onMessage: (msg: LspMessage) => void): (ch
 /** Start a Content-Length stdio LSP server until exit notification or stdin EOF. */
 export async function startLspStdioServer(options: KikuLspSessionOptions = {}): Promise<void> {
   const session = new KikuLspSession(options);
-  let queue = Promise.resolve();
 
   await new Promise<void>((resolveDone) => {
+    const { stdin, stdout } = process;
+    let queue = Promise.resolve();
     let settled = false;
     const finish = () => {
       if (settled) return;
       settled = true;
+      stdin.off("data", onData);
+      stdin.off("end", onEnd);
+      stdin.off("error", finish);
+      stdin.pause();
+      stdin.unref?.();
+      process.off("SIGINT", finish);
+      process.off("SIGTERM", finish);
+      // A pending write can still emit its error after shutdown starts.
+      void queue.then(() => stdout.off("error", finish));
       resolveDone();
     };
 
     const feed = createLspStreamParser((msg) => {
       queue = queue.then(async () => {
+        if (settled) return;
         if (msg?.jsonrpc === "2.0" && msg.method === "exit") {
           finish();
           return;
         }
-        try {
-          const replies = await handleLspMessage(session, msg);
-          for (const reply of replies) {
-            process.stdout.write(encodeLspMessage(reply));
-          }
-        } catch (err) {
-          if (msg.id !== undefined && msg.id !== null) {
-            process.stdout.write(
-              encodeLspMessage({
-                jsonrpc: "2.0",
-                id: msg.id,
-                error: {
-                  code: -32603,
-                  message: err instanceof Error ? err.message : String(err),
-                },
-              })
-            );
+        const replies = await handleLspMessage(session, msg);
+        for (const reply of replies) {
+          if (settled) return;
+          const written = await new Promise<boolean>((resolveWrite) => {
+            stdout.write(encodeLspMessage(reply), (error) => resolveWrite(!error));
+          });
+          if (!written) {
+            finish();
+            return;
           }
         }
-      });
+      }).catch(finish);
     });
 
-    process.stdin.on("data", (chunk: Buffer | string) => {
+    const onData = (chunk: Buffer | string) => {
+      stdin.pause();
       feed(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
-    });
-    process.stdin.on("end", () => {
-      queue.finally(finish);
-    });
-    process.stdin.resume();
+      void queue.then(() => { if (!settled) stdin.resume(); });
+    };
+    const onEnd = () => { void queue.then(finish); };
+    stdout.on("error", finish);
+    stdin.on("error", finish);
+    stdin.on("end", onEnd);
+    process.once("SIGINT", finish);
+    process.once("SIGTERM", finish);
+    stdin.on("data", onData);
+    stdin.resume();
   });
 }
 
