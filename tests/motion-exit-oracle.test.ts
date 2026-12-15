@@ -749,7 +749,22 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }, 45_000);
 
-    test("retains short visible exits across a 120ms Escape probe RPC gap", async () => {
+    const hidden34 = `<div style="display:flex;flex-wrap:wrap;width:360px">${Array.from({ length: 34 }, (_, i) =>
+      `<div style="position:relative;width:20px;height:16px;overflow:clip"><div class="ht" id="hv${i}"></div></div>`,
+    ).join("")}</div>`;
+    const trailingVis = `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="vis-tail"></div></div>`;
+    function borderlineTextExit(visible: boolean) {
+      return dialog(
+        `panel.classList.add("closing"); setTimeout(() => close(), 180);`,
+        hidden34 + (visible ? trailingVis : ""),
+        `@keyframes ht-exit { from { opacity: 1; } to { opacity: 0.1; } }
+         .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 16px; font: 16px/16px monospace; color: red; }
+         #vis-tail::after { content: "X"; display: block; width: 28px; height: 30px; font: 20px/30px Arial; text-align: right; text-align-last: left; color: red; }
+         #panel.closing .ht::after, #panel.closing #vis-tail::after { animation: ht-exit 180ms linear forwards; }`,
+      );
+    }
+
+    async function withEscapeProbeGap(delayMs: number, run: () => Promise<void>) {
       const b = await engine.ensureBrowser() as Browser;
       const page = await b.newPage();
       const proto = Object.getPrototypeOf(page) as {
@@ -762,13 +777,22 @@ for (const browser of ["chromium", "webkit"] as const) {
         const fn = args[0];
         if (typeof fn === "function" && fn.toString().includes('probeBorderlineShadows("escape"')) {
           hits++;
-          await Bun.sleep(120);
+          await Bun.sleep(delayMs);
           // On a fast first frame, make sure the exit has actually left getAnimations().
           await this.waitForFunction(() => !document.querySelector("#panel, #tip:not([hidden])"), null, { timeout: 2000 });
         }
         return original.apply(this, args);
       };
       try {
+        await run();
+        return hits;
+      } finally {
+        proto.evaluate = original;
+      }
+    }
+
+    test("retains short visible exits across a 120ms Escape probe RPC gap", async () => {
+      const hits = await withEscapeProbeGap(120, async () => {
         const tooltip = await verify(cssTooltipExit());
         const moving = await verify(dialog(
           "panel.animate([{ opacity: 1 }, { opacity: .2 }], 150).finished.then(() => close());",
@@ -776,7 +800,6 @@ for (const browser of ["chromium", "webkit"] as const) {
         const stationary = await verify(dialog(
           "panel.animate([{ opacity: 1 }, { opacity: 1 }], 150); setTimeout(() => close(), 200);",
         ));
-        expect(hits).toBe(3);
         expect({
           tooltip: tooltip.map(v => v.code),
           moving: moving.map(v => v.code),
@@ -788,10 +811,45 @@ for (const browser of ["chromium", "webkit"] as const) {
         });
         expect(tooltip[0]?.measured.durationMs).toBe(150);
         expect(moving[0]?.measured.durationMs).toBe(150);
-      } finally {
-        proto.evaluate = original;
-      }
+      });
+      expect(hits).toBe(3);
     }, 30_000);
+
+    test.each(["with visible tail", "hidden only"])("retains borderline text across a 220ms Escape probe RPC gap (%s)", async label => {
+      const visible = label === "with visible tail";
+      const hits = await withEscapeProbeGap(220, async () => {
+        const findings = await verify(borderlineTextExit(visible));
+        expect(findings.map(v => v.code)).toEqual([visible ? "REDUCED_MOTION_IGNORED" : "ESCAPE_NOT_CLOSED"]);
+        if (visible) expect(findings[0]?.measured.durationMs).toBe(180);
+      });
+      expect(hits).toBe(1);
+    }, 15_000);
+
+    test("samples a verified exit only once while settling the same running animation", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      try {
+        await page.setContent(dialog(""));
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const reads = await page.evaluate(async () => {
+          const probe = window.__kikuProbe;
+          document.querySelector<HTMLElement>("#trigger")!.click();
+          probe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 350);
+          const animation = document.querySelector("#panel")!.animate([{ opacity: 1 }, { opacity: .2 }], 800);
+          const effect = animation.effect as KeyframeEffect;
+          const getKeyframes = effect.getKeyframes.bind(effect);
+          let count = 0;
+          effect.getKeyframes = () => { count++; return getKeyframes(); };
+          await probe.probeBorderlineShadows("escape");
+          const afterScan = count;
+          await probe.settleEscapeMotion(50);
+          return [afterScan, count];
+        });
+        expect(reads).toEqual([1, 1]);
+      } finally {
+        await page.close();
+      }
+    }, 15_000);
 
     test("keeps in-page Escape closure evidence when settle RPC arrives after 350ms", async () => {
       const testEngine = new KikuOracleEngine({ browser });
@@ -2311,23 +2369,12 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
       // R50: 32+ hidden text candidates before 1 partially visible text candidate must deduplicate identical specs and still detect/settle the visible text (page-wide and Escape).
       {
-        const hidden34 = `<div style="display:flex;flex-wrap:wrap;width:360px">${Array.from({ length: 34 }, (_, i) =>
-          `<div style="position:relative;width:20px;height:16px;overflow:clip"><div class="ht" id="hv${i}"></div></div>`,
-        ).join("")}</div>`;
-        const trailingVis = `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="vis-tail"></div></div>`;
         const visTailCss = `${fadeCss}
           .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 16px; font: 16px/16px monospace; color: red; animation: clip-fade 500ms linear infinite alternate; }
           #vis-tail::after { content: "X"; display: block; width: 28px; height: 30px; font: 20px/30px Arial; text-align: right; text-align-last: left; color: red; animation: clip-fade 500ms linear infinite alternate; }`;
         const pageWithTrailingVis = await verify(html(`${hidden34}${trailingVis}`, visTailCss));
         expect(pageWithTrailingVis.map(v => v.code), "r50-page-34-hidden-plus-1-visible").toEqual(["REDUCED_MOTION_IGNORED"]);
-        const escapeWithTrailingVis = dialog(
-          `panel.classList.add("closing"); setTimeout(() => close(), 180);`,
-          `${hidden34}${trailingVis}`,
-          `@keyframes ht-exit { from { opacity: 1; } to { opacity: 0.1; } }
-           .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 16px; font: 16px/16px monospace; color: red; }
-           #vis-tail::after { content: "X"; display: block; width: 28px; height: 30px; font: 20px/30px Arial; text-align: right; text-align-last: left; color: red; }
-           #panel.closing .ht::after, #panel.closing #vis-tail::after { animation: ht-exit 180ms linear forwards; }`,
-        );
+        const escapeWithTrailingVis = borderlineTextExit(true);
         expect((await verify(escapeWithTrailingVis)).map(v => v.code), "r50-escape-34-hidden-plus-1-visible").toEqual(["REDUCED_MOTION_IGNORED"]);
       }
 
