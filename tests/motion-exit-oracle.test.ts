@@ -580,7 +580,7 @@ for (const browser of ["chromium", "webkit"] as const) {
               queueMicrotask(() => {
                 if (sampled && anim.startTime === null) throw new Error("Exit still pending after scrub");
               });
-              const stallMs = Math.max(120, Math.min(190, Math.floor(260 - (performance.now() - keyAt))));
+              const stallMs = Math.max(120, Math.min(240, Math.floor(260 - (performance.now() - keyAt))));
               const until = performance.now() + stallMs;
               while (performance.now() < until) {}
             }
@@ -591,9 +591,9 @@ for (const browser of ["chromium", "webkit"] as const) {
         };
       `);
       for (const rate of [1, -0.5]) {
-        const moving = await verify(slowExit(180, rate));
+        const moving = await verify(slowExit(120, rate));
         expect(moving.map(v => v.code), String(rate)).toEqual(["REDUCED_MOTION_IGNORED"]);
-        expect(moving[0]?.measured.durationMs).toBe(180);
+        expect(moving[0]?.measured.durationMs).toBe(120);
       }
       expect((await verify(slowExit(365, 1))).map(v => v.code).sort()).toEqual([
         "ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED",
@@ -838,6 +838,56 @@ for (const browser of ["chromium", "webkit"] as const) {
          #panel.closing .ht::after, #panel.closing #vis-tail::after { animation: ht-exit 180ms linear forwards; }`,
       );
     }
+
+    test("bounds style reads for 35 borderline exits within the Escape cap", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      try {
+        await page.setContent(borderlineTextExit(true));
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const result = await page.evaluate(async () => {
+          const probe = window.__kikuProbe;
+          document.querySelector<HTMLElement>("#trigger")!.click();
+          probe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 120);
+          // Start the fixture without arming the trusted-key early scan.
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+          const style = window.getComputedStyle;
+          let reads = 0;
+          window.getComputedStyle = (...args) => { reads++; return style(...args); };
+          const specs = await probe.probeBorderlineShadows("escape");
+          window.getComputedStyle = style;
+          for (const spec of specs) probe.resolveBorderlineShadow(spec.id, spec.width === 28);
+          const settled = await probe.settleEscapeMotion(350);
+          return { reads, widths: specs.map(s => s.width), open: settled?.stillOpen };
+        });
+        expect(result.reads).toBeLessThan(800);
+        expect(result.widths).toContain(28);
+        expect(result.widths).toContain(100);
+        expect(result.open).toBe(false);
+      } finally {
+        await page.close();
+      }
+    }, 15_000);
+
+    test("restores ancestor scale before grouping a descendant exit", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      try {
+        await page.setContent(dialog("", '<div id="ancestor"><div id="leaf" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div></div>'));
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const matrices = await page.evaluate(async () => {
+          const probe = window.__kikuProbe;
+          document.querySelector<HTMLElement>("#trigger")!.click();
+          probe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 120);
+          document.querySelector("#leaf")!.animate([{ opacity: 1 }, { opacity: .2 }], 800);
+          document.querySelector("#ancestor")!.animate([{ transform: "scale(1)" }, { transform: "scale(1.5)" }], 800);
+          return (await probe.probeBorderlineShadows("escape")).map(spec => spec.matrix);
+        });
+        expect(matrices).toEqual([[1, 0, 0, 1]]);
+      } finally {
+        await page.close();
+      }
+    }, 15_000);
 
     async function withEscapeProbeGap(delayMs: number, run: () => Promise<void>) {
       const b = await engine.ensureBrowser() as Browser;

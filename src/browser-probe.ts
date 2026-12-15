@@ -5573,6 +5573,29 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   let borderlineNextId = 1;
   let collectBorderlineShadows = false;
 
+  // Only real-element values within one synchronous scan. Never retain live styles or viewport rects.
+  let scanCache = null;
+  function createScanCache() {
+    return {
+      linearMatrix: new WeakMap(), clipMode: new WeakMap(), propTextDeco: new WeakMap(),
+      effOpacity: new WeakMap(), ownTransform: new WeakMap(), ancShadowStyle: new WeakMap(),
+    };
+  }
+
+  function resetScanCache() {
+    if (scanCache) scanCache = createScanCache();
+  }
+
+  function withScanCache(scan) {
+    if (scanCache) return scan();
+    scanCache = createScanCache();
+    try {
+      return scan();
+    } finally {
+      scanCache = null;
+    }
+  }
+
   function hasRunningCompositedAnimation(el, pseudo, opacityOnly = false) {
     let cur = el;
     let first = true;
@@ -5710,6 +5733,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (pOut > maxOut) maxOut = pOut;
     }
     return maxOut;
+  }
+
+  function ancestorShadowStyle(el) {
+    const cached = scanCache?.ancShadowStyle.get(el);
+    if (cached) return cached;
+    const cs = getComputedStyle(el);
+    const { display, position, overflowX, overflowY, willChange } = cs;
+    const clipX = display !== "inline" && clipsAxis(overflowX, cs);
+    const clipY = display !== "inline" && clipsAxis(overflowY, cs);
+    const style = {
+      display, position, overflowX, overflowY, willChange, clipX, clipY,
+      fixedCB: createsFixedContainingBlock(cs), hasPaintContain: hasPaintContain(cs),
+      rounded: (clipX || clipY) && !hasZeroBorderRadius(cs),
+      overflow: clipX || clipY ? resolveOverflowClipInfo(el, cs) : null,
+      radii: clipX || clipY ? [
+        cs.borderTopLeftRadius || "0px", cs.borderTopRightRadius || "0px",
+        cs.borderBottomRightRadius || "0px", cs.borderBottomLeftRadius || "0px",
+      ] : null,
+    };
+    scanCache?.ancShadowStyle.set(el, style);
+    return style;
   }
 
   function getAncestorShadowClip(el, cs, pseudo, minPseudoW = 0, minPseudoH = 0) {
@@ -6471,12 +6515,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let childPos = cs.position;
     let cur = pseudo ? el : composedParentOf(el);
     while (cur && cur instanceof Element) {
-      const acs = getComputedStyle(cur);
+      const acs = ancestorShadowStyle(cur);
       if (acs.display === "contents") {
         cur = composedParentOf(cur);
         continue;
       }
-      const fixedCB = createsFixedContainingBlock(acs);
+      const fixedCB = acs.fixedCB;
       if (childPos === "fixed" && !fixedCB) {
         cur = composedParentOf(cur);
         continue;
@@ -6490,21 +6534,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         cur = composedParentOf(cur);
         continue;
       }
-      if (cur === document.body && !hasPaintContain(acs)) {
-        const htmlCs = document.documentElement ? getComputedStyle(document.documentElement) : null;
-        if (htmlCs && htmlCs.overflowX === "visible" && htmlCs.overflowY === "visible" && !hasPaintContain(htmlCs)) {
+      if (cur === document.body && !acs.hasPaintContain) {
+        const htmlCs = document.documentElement ? ancestorShadowStyle(document.documentElement) : null;
+        if (htmlCs && htmlCs.overflowX === "visible" && htmlCs.overflowY === "visible" && !htmlCs.hasPaintContain) {
           cur = composedParentOf(cur);
           continue;
         }
       }
-      const clipX = acs.display !== "inline" && clipsAxis(acs.overflowX, acs);
-      const clipY = acs.display !== "inline" && clipsAxis(acs.overflowY, acs);
+      const { clipX, clipY } = acs;
       if (clipX || clipY) {
         const {
           ancW, ancH, bL, bR, bT, bB, pL, pR, pT, pB,
           rawOcm, useOcmX, useOcmY, padL, padR, padT, padB,
-        } = resolveOverflowClipInfo(cur, acs);
-        const aMat = getElementLinearMatrix(cur, acs, null);
+        } = acs.overflow;
+        const aMat = getElementLinearMatrix(cur, null, null);
         const det = aMat[0] * aMat[3] - aMat[1] * aMat[2];
         if ((clipX && padR <= padL) || (clipY && padB <= padT) || Math.abs(det) <= 1e-6) {
           emptyClip = true;
@@ -6524,7 +6567,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const ly1 = clipY ? padB : unclippedY;
         const quad = transformLocalRectQuad(aMat, lx0, lx1, ly0, ly1, ancRelTx, ancRelTy);
         const ortho = isOrthogonalLinearMat(aMat);
-        const rounded = !hasZeroBorderRadius(acs);
+        const rounded = acs.rounded;
         if (!ortho) hasObliqueClip = true;
         if (rounded) hasRoundedClip = true;
         const repOvX = !clipX ? "visible" : (useOcmX ? "clip" : "hidden");
@@ -6557,12 +6600,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           padR,
           padT,
           padB,
-          radii: [
-            acs.borderTopLeftRadius || "0px",
-            acs.borderTopRightRadius || "0px",
-            acs.borderBottomRightRadius || "0px",
-            acs.borderBottomLeftRadius || "0px",
-          ],
+          radii: acs.radii,
           mat: aMat,
           tx: ancRelTx,
           ty: ancRelTy,
@@ -6894,24 +6932,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
-  function getElementLinearMatrix(el, cs, pseudo) {
-    const chain = [];
-    let cur = pseudo ? el : composedParentOf(el);
-    while (cur && cur instanceof Element) {
-      const acs = getComputedStyle(cur);
-      if (acs.display !== "contents" && (acs.display !== "inline" || isReplacedInline(cur))) {
-        chain.push(acs);
-      }
-      cur = composedParentOf(cur);
-    }
-    const m = new DOMMatrix();
-    for (let i = chain.length - 1; i >= 0; i--) {
-      applyLinearCssTransform(m, chain[i]);
-    }
-    if (cs && cs.display !== "contents" && (pseudo || cs.display !== "inline" || isReplacedInline(el))) {
-      applyLinearCssTransform(m, cs);
-    }
+  function extendLinearMatrix(parent, el, cs, pseudo) {
+    if (cs.display === "contents" || (!pseudo && cs.display === "inline" && !isReplacedInline(el)) ||
+        ((!cs.transform || cs.transform === "none") && (!cs.rotate || cs.rotate === "none") &&
+         (!cs.scale || cs.scale === "none"))) return parent;
+    const m = new DOMMatrix([...parent, 0, 0]);
+    applyLinearCssTransform(m, cs);
     return [m.a, m.b, m.c, m.d];
+  }
+
+  function getElementLinearMatrix(el, cs, pseudo) {
+    if (pseudo) return extendLinearMatrix(getElementLinearMatrix(el, null, null), el, cs, pseudo);
+    const chain = [];
+    let matrix = [1, 0, 0, 1];
+    for (let cur = el; cur instanceof Element; cur = composedParentOf(cur)) {
+      const cached = scanCache?.linearMatrix.get(cur);
+      if (cached) { matrix = cached; break; }
+      chain.push(cur);
+    }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const cur = chain[i];
+      matrix = extendLinearMatrix(matrix, cur, cur === el && cs ? cs : getComputedStyle(cur), null);
+      scanCache?.linearMatrix.set(cur, matrix);
+    }
+    return matrix;
   }
 
   function transformLocalRectBbox(mat, x0, x1, y0, y1, tx, ty) {
@@ -6931,20 +6975,29 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
   }
 
+  function ancestorOpacity(el) {
+    let opacity = 1;
+    const chain = [];
+    for (let cur = el; cur instanceof Element; cur = composedParentOf(cur)) {
+      const cached = scanCache?.effOpacity.get(cur);
+      if (cached !== undefined) { opacity = cached; break; }
+      chain.push(cur);
+    }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const cs = getComputedStyle(chain[i]);
+      const value = parseFloat(cs.opacity);
+      if (cs.display !== "contents" && Number.isFinite(value)) opacity *= value;
+      scanCache?.effOpacity.set(chain[i], opacity);
+    }
+    return opacity;
+  }
+
   function buildBorderlineSpec(id, el, pseudo, cs, camBox = null, textProbe = null) {
     const [borderW, borderH] = pseudo ? pseudoBoxDims(cs) : resolveBorderBoxDims(el, cs);
     if (!textProbe ? !(borderW > 0 && borderH > 0) : !(borderW > 0 || borderH > 0)) return null;
     let effOpacity = parseFloat(cs.opacity);
     if (!Number.isFinite(effOpacity)) effOpacity = 1;
-    let anc = composedParentOf(el);
-    while (anc && anc instanceof Element) {
-      const acs = getComputedStyle(anc);
-      if (acs.display !== "contents") {
-        const ao = parseFloat(acs.opacity);
-        if (Number.isFinite(ao)) effOpacity *= ao;
-      }
-      anc = composedParentOf(anc);
-    }
+    effOpacity *= ancestorOpacity(composedParentOf(el));
     const animOpacity = hasRunningOpacityAnimation(el, pseudo);
     const opacity = animOpacity ? 0.95 : Math.max(0.01, Math.min(1, effOpacity));
     const snapMat = (vals) => vals.map((v) => (Math.abs(v) < 1e-12 ? 0 : v));
@@ -6996,13 +7049,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let hasTransformedAnc = false;
     let curAnc = pseudo ? el : composedParentOf(el);
     while (curAnc && curAnc instanceof Element) {
-      const acs = getComputedStyle(curAnc);
       const cl = clipByEl.get(curAnc);
-      const own = getOwnCssTransform(curAnc, acs, null);
+      let own = scanCache?.ownTransform.get(curAnc);
+      if (!own) {
+        own = getOwnCssTransform(curAnc, getComputedStyle(curAnc), null);
+        scanCache?.ownTransform.set(curAnc, own);
+      }
       if (own.hasTransform) hasTransformedAnc = true;
       if (cl || own.hasTransform) {
         ownByEl.set(curAnc, own);
-        ancChain.push({ el: curAnc, acs, cl, own });
+        ancChain.push({ el: curAnc, cl, own });
       }
       curAnc = composedParentOf(curAnc);
     }
@@ -7028,7 +7084,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     // Emit clipping and transformed ancestors as real overflow/transform boxes in exact DOM order so browser clipping matches live rendering.
     for (const entry of ancChain) {
-      const { el: ancEl, acs, cl, own } = entry;
+      const { el: ancEl, cl, own } = entry;
       if (cl && (!collapsePlainClips || !cl.ortho || cl.rounded || own.hasTransform)) {
         boxClips.push({
           kind: "box",
@@ -7053,6 +7109,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           own: { mat: own.mat, e: own.e, f: own.f, ox: own.ox, oy: own.oy },
         });
       } else if (own.hasTransform) {
+        const acs = getComputedStyle(ancEl);
         const [ancW, ancH] = resolveBorderBoxDims(ancEl, acs);
         const aMat = snapMat(getElementLinearMatrix(ancEl, acs, null));
         const ar = ancEl.getBoundingClientRect();
@@ -7294,19 +7351,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         cs.display.startsWith("inline-"))) {
       return false;
     }
-    let cur = isPseudo ? el : composedParentOf(el);
-    while (cur && cur instanceof Element) {
+    const chain = [];
+    let decorated = false;
+    for (let cur = isPseudo ? el : composedParentOf(el); cur instanceof Element; cur = composedParentOf(cur)) {
+      const cached = scanCache?.propTextDeco.get(cur);
+      if (cached !== undefined) { decorated = cached; break; }
+      chain.push(cur);
       const pcs = getComputedStyle(cur);
-      if (hasVisibleOwnTextDec(pcs)) return true;
+      if (hasVisibleOwnTextDec(pcs)) { decorated = true; break; }
       if (pcs.display !== "contents" && (
           pcs.position === "absolute" || pcs.position === "fixed" ||
           (pcs.float && pcs.float !== "none") ||
-          pcs.display.startsWith("inline-"))) {
-        break;
-      }
-      cur = composedParentOf(cur);
+          pcs.display.startsWith("inline-"))) break;
     }
-    return false;
+    for (const node of chain) scanCache?.propTextDeco.set(node, decorated);
+    return decorated;
   }
 
   function hasBaseTextPaint(el, cs, isPseudo = false) {
@@ -8367,8 +8426,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function getAncestorClipMode(node) {
     const chain = [];
+    let mode = "none";
     let cur = node;
     while (cur && cur instanceof Element) {
+      const cached = scanCache?.clipMode.get(cur);
+      if (cached) { mode = cached; break; }
       const cs = getComputedStyle(cur);
       if (cs.display === "none" || (cs.display !== "inline" && cs.contentVisibility === "hidden")) return "all";
       // display: contents generates no box, so its opacity and overflow do not affect descendants or pseudo-elements.
@@ -8381,9 +8443,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       chain.push([cur, cs]);
       cur = composedParentOf(cur);
     }
-    let mode = "none";
     for (let i = chain.length - 1; i >= 0 && mode !== "all"; i--) {
       mode = nextClipModeForContainer(mode, chain[i][0], chain[i][1]);
+      scanCache?.clipMode.set(chain[i][0], mode);
     }
     return mode;
   }
@@ -8556,6 +8618,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       : effect.pseudoElement === ""
         ? ["::backdrop", null]
         : [null];
+    const opacityOnly = standardProps.length === 1 && standardProps[0] === "opacity";
+    const isGeneratedPseudo = effect.pseudoElement === "::before" || effect.pseudoElement === "::after";
+    // Generated opacity cannot change the host or any ancestor box.
+    const ancestorInvariant = opacityOnly && isGeneratedPseudo && customProps.length === 0;
+    const sampleAt = time => {
+      if (!ancestorInvariant) resetScanCache();
+      animation.currentTime = time;
+    };
     let invertedTimes = null;
     const getInvertedTimes = () => {
       if (invertedTimes !== null) return invertedTimes;
@@ -8563,7 +8633,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!timing.easing || timing.easing === "linear" || keyframeTargets.size === 0) return invertedTimes;
       const gridTimes = Array.from(effectGridSet).sort((a, b) => a - b);
       const gridProgs = gridTimes.map((t) => {
-        animation.currentTime = t;
+        sampleAt(t);
         const p = effect.getComputedTiming().progress;
         return typeof p === "number" && Number.isFinite(p) ? p : null;
       });
@@ -8584,7 +8654,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           let pb = p1;
           for (let iter = 0; iter < 12; iter++) {
             const mid = (a + b) / 2;
-            animation.currentTime = mid;
+            sampleAt(mid);
             const pm = effect.getComputedTiming().progress;
             if (typeof pm !== "number" || !Number.isFinite(pm)) break;
             if (pa <= pb ? pm < targetP : pm > targetP) {
@@ -8607,7 +8677,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         for (const pseudo of pseudoCandidates) {
           let hasBaseline = false;
           let baseline = null;
-          const isGeneratedPseudo = pseudo === "::before" || pseudo === "::after";
           const isBackdrop = pseudo === "::backdrop";
           if (!isBackdrop && isInsideClosedDetails(target)) continue;
           const ancMode = isBackdrop
@@ -8616,11 +8685,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               ? getAncestorClipMode(target)
               : getAncestorClipMode(composedParentOf(target));
           if (ancMode === "all") continue;
-          const opacityOnly = standardProps.length === 1 && standardProps[0] === "opacity";
           let nonZeroOpacityPainted = null;
           const probe = (times) => {
             for (const t of times) {
-              animation.currentTime = t;
+              sampleAt(t);
               const cs = getComputedStyle(target, pseudo);
               let painted;
               if (opacityOnly && !isBackdrop && !ignoreSelfVisibility) {
@@ -8675,7 +8743,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           let baseline = null;
           const probe = (times) => {
             for (const t of times) {
-              animation.currentTime = t;
+              sampleAt(t);
               const cs = getComputedStyle(target, pseudo);
               const customSig = JSON.stringify(customProps.map((p) => cs.getPropertyValue(p)));
               if (seenCustom.has(customSig)) continue;
@@ -8712,6 +8780,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         } else if (savedCurrent !== null) animation.currentTime = savedCurrent;
       } catch {
         // Ignore timeline restoration errors.
+      } finally {
+        if (!ancestorInvariant) resetScanCache();
       }
     }
     return changed;
@@ -8761,6 +8831,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function inspectReducedMotionPage() {
+    return withScanCache(scanReducedMotionPage);
+  }
+
+  function scanReducedMotionPage() {
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) return [];
     try {
       const byTarget = new Map();
@@ -9524,6 +9598,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function scanEscapeBorderline(panelState, budgetMs) {
+    return withScanCache(() => collectEscapeBorderline(panelState, budgetMs));
+  }
+
+  function collectEscapeBorderline(panelState, budgetMs) {
     resetBorderlineScan();
     const { panel, scope, before } = panelState;
     panelState.verifiedEscapeMotion = null;
@@ -9578,13 +9656,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     resetBorderlineScan();
     if (scopeKind !== "page") return [];
-    collectBorderlineShadows = true;
-    try {
-      inspectReducedMotionPage();
-    } finally {
-      collectBorderlineShadows = false;
-    }
-    return groupBorderlineSpecs();
+    return withScanCache(() => {
+      collectBorderlineShadows = true;
+      try {
+        scanReducedMotionPage();
+      } finally {
+        collectBorderlineShadows = false;
+      }
+      return groupBorderlineSpecs();
+    });
   }
 
   function groupBorderlineSpecs() {
@@ -9727,7 +9807,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const root = scope?.isConnected ? scope : panel;
       if (!root?.isConnected || !panel || budgetMs <= 0) return verifiedMotion ? settled(verifiedFinding) : null;
-      const collect = () => collectEscapeMotion(panel, scope, before, budgetMs, panelState?.verifiedEscapeAnimations);
+      const collect = () => withScanCache(() =>
+        collectEscapeMotion(panel, scope, before, budgetMs, panelState?.verifiedEscapeAnimations));
       let { found: animations, maxMotion: longest } = collect();
       // If a framework just committed a closing marker, allow one animation frame for
       // the browser to expose the newly started transition/animation, but require
