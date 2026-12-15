@@ -2411,7 +2411,7 @@ export class KikuOracleEngine {
         }
         await Promise.all(page.workers().map(guardExistingWorker));
       };
-      return { page, blockWrites };
+      return { page, blockWrites, observer };
     };
 
     type Viewport = { width: number; height: number; label: string };
@@ -2996,15 +2996,15 @@ export class KikuOracleEngine {
         if (!restoreForeground) return;
         await page.bringToFront().catch(() => {});
         const capMs = frames >= 2
-          ? Math.min(500, Math.max(0, Math.floor(remaining() - 350)))
+          ? Math.min(1500, Math.max(0, Math.floor(remaining() - 500)))
           : Math.min(250, Math.max(0, Math.floor(remaining() - 100)));
-        if (capMs <= 15) return;
-        await page.evaluate(async ({ count, capMs }) => {
+        if (capMs > 15) await page.evaluate(async ({ count, capMs }) => {
           const start = performance.now();
           // A foregrounded page can still receive throttled frames at first.
           await new Promise<void>(resolve => {
             let frame: number;
             let previous: number | undefined;
+            let wallPrevious: number | undefined;
             let seen = 0;
             const finish = () => {
               clearTimeout(timer);
@@ -3012,33 +3012,39 @@ export class KikuOracleEngine {
               resolve();
             };
             const tick = (t: number) => {
+              const now = performance.now();
               seen++;
-              if (performance.now() - start >= capMs ||
-                  (seen >= count && (count === 1 || (previous !== undefined && t - previous <= 50)))) {
+              if (now - start >= capMs ||
+                  (seen >= count && (count === 1 || (previous !== undefined && t - previous <= 50 &&
+                    wallPrevious !== undefined && now - wallPrevious <= 50)))) {
                 finish();
                 return;
               }
               previous = t;
+              wallPrevious = now;
               frame = requestAnimationFrame(tick);
             };
             const timer = setTimeout(finish, capMs);
             frame = requestAnimationFrame(tick);
           });
-          // Wake the document timeline before Escape, within the same budget.
-          const left = capMs - (performance.now() - start);
-          if (count < 2 || left <= 15) return;
+        }, { count: frames, capMs }).catch(() => {});
+
+        // A cold compositor may consume the entire frame wait. Reserve time for Escape separately.
+        const warmupMs = frames >= 2 ? Math.min(250, Math.max(0, Math.floor(remaining() - 400))) : 0;
+        if (warmupMs <= 15) return;
+        await page.evaluate(async warmupMs => {
           const anim = document.documentElement.animate([], 1);
           let timer: number | undefined;
           try {
             await Promise.race([
               anim.finished,
-              new Promise<void>(resolve => { timer = window.setTimeout(resolve, left); }),
+              new Promise<void>(resolve => { timer = window.setTimeout(resolve, warmupMs); }),
             ]);
           } finally {
             clearTimeout(timer);
             anim.cancel();
           }
-        }, { count: frames, capMs }).catch(() => {});
+        }, warmupMs).catch(() => {});
       };
 
       const verifyBorderlineShadows = async (
@@ -3066,13 +3072,19 @@ export class KikuOracleEngine {
         }
       };
 
-      const prewarmShadowProbe = async (dpr: number | null | undefined) => {
-        if (!dpr || remaining() <= 350) return;
-        const key = Math.round(dpr * 100) / 100 || 1;
-        const existing = this.shadowProbeContexts.get(key);
-        const coldProbe = !existing || existing.page.isClosed();
-        await this.getShadowProbe(browser, dpr).catch(() => {});
-        if (coldProbe) await settleForegroundFrames(2);
+      let escapeTimelineWarmed = false;
+      const prepareEscape = async (dpr: number | null | undefined) => {
+        let coldProbe = false;
+        if (dpr && remaining() > 350) {
+          const key = Math.round(dpr * 100) / 100 || 1;
+          const existing = this.shadowProbeContexts.get(key);
+          coldProbe = !existing || existing.page.isClosed();
+          await this.getShadowProbe(browser, dpr).catch(() => {});
+        }
+        if (restoreForeground && !created.observer && (coldProbe || !escapeTimelineWarmed)) {
+          await settleForegroundFrames(2);
+          escapeTimelineWarmed = true;
+        }
       };
 
       if (!options.targetSelector && mode !== "component" && remaining() > 250) {
@@ -4285,7 +4297,7 @@ export class KikuOracleEngine {
             const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, extraFrames, graceMs }) =>
               window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs),
               { ...escapeTarget, panel: inspection.panelSelector, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
-            await prewarmShadowProbe(escapeMeta?.prewarmDpr);
+            await prepareEscape(escapeMeta?.prewarmDpr);
             await page.keyboard.press("Escape");
             const firstEscapeState = await readEscapeObservation();
             if (!(await onWidgetDocument())) return;
@@ -5262,7 +5274,7 @@ export class KikuOracleEngine {
                       document.documentElement.getBoundingClientRect();
                       return meta;
                     }, { sel: tt.triggerSelector, panel: tipInspection.panelSelector, graceMs: escapeFrameGrace() });
-                    await prewarmShadowProbe(tipEscapeMeta?.prewarmDpr);
+                    await prepareEscape(tipEscapeMeta?.prewarmDpr);
                     await page.keyboard.press("Escape");
                     const firstTipEscapeState = await readEscapeObservation();
                     if (!(await onWidgetDocument())) {

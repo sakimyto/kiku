@@ -491,6 +491,62 @@ for (const browser of ["chromium", "webkit"] as const) {
     }), 30_000);
 
     if (process.platform === "darwin") {
+      test.each(["wall stall", "frame timeout"])("warms the timeline before Escape after a %s", scenario => withIsolatedEngine(async isolated => {
+        const b = await isolated.ensureBrowser() as Browser;
+        const observations: string[] = [];
+        const newContext = b.newContext.bind(b);
+        b.newContext = async (...args) => {
+          const ctx = await newContext(...args);
+          ctx.on("page", page => {
+            page.on("console", msg => {
+              if (msg.text().startsWith("escape-warmup=")) observations.push(msg.text().slice("escape-warmup=".length));
+            });
+            const front = page.bringToFront.bind(page);
+            page.bringToFront = async () => {
+              await front();
+              await page.evaluate(timeout => {
+                if (!document.querySelector("#panel:not([hidden])")) return;
+                const root = document.documentElement;
+                const animate = root.animate.bind(root);
+                const raf = window.requestAnimationFrame.bind(window);
+                let ticks = 0;
+                let warmup: Animation | undefined;
+                // Keep timestamps close even when the second callback arrives late.
+                window.requestAnimationFrame = fn => raf(() => {
+                  if (timeout) return;
+                  ticks++;
+                  if (ticks === 2) setTimeout(() => fn(32), 80);
+                  else fn(ticks * 16);
+                });
+                root.animate = (keyframes, options) => {
+                  const animation = animate(keyframes, options);
+                  if (Array.isArray(keyframes) && !keyframes.length && options === 1) {
+                    warmup = animation;
+                    window.requestAnimationFrame = raf;
+                  }
+                  return animation;
+                };
+                window.addEventListener("keydown", event => {
+                  if (event.key !== "Escape") return;
+                  window.requestAnimationFrame = raf;
+                  console.log("escape-warmup=" + ticks + ":" + warmup?.playState);
+                }, { capture: true, once: true });
+              }, scenario === "frame timeout");
+            };
+          });
+          return ctx;
+        };
+        const shadow = scenario === "frame timeout"
+          ? '<div style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>' : "";
+        const report = await verifyFixture(dialog("close();", shadow), ["1280x800"], 10_000, isolated);
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(observations).toHaveLength(1);
+        const [ticks, state] = observations[0]!.split(":");
+        expect(state).toBe("idle");
+        if (scenario === "wall stall") expect(Number(ticks)).toBeGreaterThanOrEqual(3);
+        else expect(Number(ticks)).toBe(0);
+      }), 20_000);
+
       test("restores widget frames before Escape with a new or recreated shadow probe", () => withIsolatedEngine(async cold => {
         const b = await cold.ensureBrowser() as Browser;
         const { shadowProbeContexts: probes } = cold as unknown as {
