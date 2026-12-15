@@ -20,8 +20,12 @@ import { KikuOracleEngine } from "./oracle.ts";
 import { reportChecks } from "./oracle-delta.ts";
 import { generateAccessiblePalette, rgbaToHex } from "./palette.ts";
 import { parseSourceHint, proposeRuntimeFixFromText } from "./propose-fix.ts";
-import { compactVerification, findingChanges, routeChanges, type FindingBaseline, type RouteBaseline } from "./compact-oracle-report.ts";
-import type { CompiledContract, KikuOracleReport, MultiRouteVerifyReport } from "./types.ts";
+import {
+  compactStatic, compactVerification, findingChanges, matchesVerificationReceipt, routeChanges,
+  staticChanges, staticReceipt, verificationReceipt, verificationView,
+  type FindingBaseline, type RouteBaseline, type StaticBaseline,
+} from "./compact-oracle-report.ts";
+import type { CompiledContract, KikuOracleReport, MultiRouteVerifyReport, StaticCheckResult } from "./types.ts";
 import { KIKU_VERSION } from "./version.ts";
 
 export interface McpRequest {
@@ -38,52 +42,54 @@ export interface McpResponse {
   error?: { code: number; message: string };
 }
 
-const changesHelp = "Compact returns a receipt. With changes, send only recheck to rerun. Keep the last snapshot on same (including existing failures) or incomplete. For one page or widget, reset on findings. Otherwise match base to the previous handle, drop removed IDs and replace or add upsert entries by ID. Save the new recheck.";
+// Shared protocol instructions are sent once during MCP initialization.
+const replyInstructions = [
+  "verify, probe_widget, check and audit default to full. With compact, send the receipt as ifMatch or set remember for a session handle.",
+  "With changes or remembered compact, rerun with recheck alone. Keep the prior decision (including failures) on same or incomplete.",
+  "Save the new recheck. Match base before patching. Audit patches omit unchanged halves.",
+  "Reset on snapshots (no base, or explicit findings or routes). Delete removed IDs and replace or add upsert by ID.",
+  "Replace changedRoutes by scope. Restore indices in restored from the initial clean routes (zero-based).",
+].join(" ");
 
 const verifyReplyFields = {
-  remember: { type: "boolean", description: "With compact, remember this request in this session and return a short recheck handle." },
-  recheck: { type: "string", description: "Send only the recheck handle from a remembered snapshot to run the original browser verification again." },
-  format: { type: "string", enum: ["full", "compact", "changes"], description: changesHelp },
-  ifMatch: { type: "string", description: "With compact, send the receipt you last received for this request. The single word same means the fresh decision evidence matches it, including any existing failures." },
+  remember: { type: "boolean" },
+  recheck: { type: "string" },
+  format: { enum: ["full", "compact", "changes"] },
+  ifMatch: { type: "string" },
 } as const;
+
+const replayOnly = { required: ["recheck"], maxProperties: 1 } as const;
+const freshRequest = { not: { required: ["recheck"] } } as const;
+const urlOrReplay = [{ required: ["url"], ...freshRequest }, replayOnly] as const;
 
 export const KIKU_MCP_TOOLS = [
   {
     name: "kiku_verify",
-    description:
-      "Run deterministic zero-test state-crawl UI verification against one URL, explicit routes, or automatic same-origin BFS crawl, tracking session delta across calls.",
+    description: "Verify UI states. Compact receipt → ifMatch. Send recheck alone for changes or remembered compact.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         ...verifyReplyFields,
-        format: {
-          type: "string", enum: ["full", "compact", "changes"],
-          description: changesHelp + " For routes or crawl, reset on routes, replace changedRoutes by scope, or restore zero-based indices in restored from the initial clean snapshot.",
-        },
         url: { type: "string" },
         crawl: { type: "boolean" },
         maxRoutes: { type: "number" },
         routes: { type: "array", items: { type: "string" } },
         viewports: { type: "array", items: { type: "string" } },
         budgetMs: { type: "number" },
-        browser: { type: "string", enum: ["chromium", "firefox", "webkit"] },
+        browser: { enum: ["chromium", "firefox", "webkit"] },
         allowRedirects: { type: "boolean" },
         manifestPath: { type: "string" },
         storageStatePath: { type: "string" },
-        mode: { type: "string", enum: ["route", "component"] },
-        blockMutations: { type: "string", enum: ["probe-only", "always"] },
+        mode: { enum: ["route", "component"] },
+        blockMutations: { enum: ["probe-only", "always"] },
       },
-      oneOf: [
-        { required: ["url"], not: { required: ["recheck"] } },
-        { required: ["recheck"], maxProperties: 1 },
-      ],
+      oneOf: urlOrReplay,
     },
   },
   {
     name: "kiku_probe_widget",
-    description:
-      "Re-verify the specified trigger before representative sampling and return widget-scoped findings, Escape focus timing, and an isolated delta.",
+    description: "Probe one widget.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -93,50 +99,52 @@ export const KIKU_MCP_TOOLS = [
         triggerSelector: { type: "string" },
         viewport: { type: "string" },
         budgetMs: { type: "number" },
-        browser: { type: "string", enum: ["chromium", "firefox", "webkit"] },
+        browser: { enum: ["chromium", "firefox", "webkit"] },
         allowRedirects: { type: "boolean" },
         storageStatePath: { type: "string" },
       },
       oneOf: [
-        { required: ["url", "triggerSelector"], not: { required: ["recheck"] } },
-        { required: ["recheck"], maxProperties: 1 },
+        { required: ["url", "triggerSelector"], ...freshRequest },
+        replayOnly,
       ],
     },
   },
   {
     name: "kiku_inspect_violation",
-    description: "Inspect detailed diagnostics and fix hints for a cached violationId.",
+    description: "Inspect cached finding.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         violationId: { type: "string" },
-        detail: { type: "string", enum: ["full", "fixHint"], description: "Request just the cause and suggested actions when the finding is already in context." },
+        detail: { enum: ["full", "fixHint"] },
       },
       required: ["violationId"],
     },
   },
   {
     name: "kiku_check",
-    description: "Check source files against the project contract without a browser.",
+    description: "Check source.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
+        ...verifyReplyFields,
         target: { type: "string" },
         strictPolicy: { type: "boolean" },
         includeTests: { type: "boolean" },
       },
+      oneOf: [freshRequest, replayOnly],
     },
   },
   {
     name: "kiku_audit",
-    description:
-      "Run static contract checks and live real-browser UI verification (single URL, explicit routes, or same-origin crawl) together in one call.",
+    description: "Check source and verify UI.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
+        ...verifyReplyFields,
         url: { type: "string" },
         target: { type: "string" },
         crawl: { type: "boolean" },
@@ -144,31 +152,30 @@ export const KIKU_MCP_TOOLS = [
         routes: { type: "array", items: { type: "string" } },
         viewports: { type: "array", items: { type: "string" } },
         budgetMs: { type: "number" },
-        browser: { type: "string", enum: ["chromium", "firefox", "webkit"] },
+        browser: { enum: ["chromium", "firefox", "webkit"] },
         allowRedirects: { type: "boolean" },
         strictPolicy: { type: "boolean" },
         includeTests: { type: "boolean" },
         manifestPath: { type: "string" },
         storageStatePath: { type: "string" },
-        mode: { type: "string", enum: ["route", "component"] },
-        blockMutations: { type: "string", enum: ["probe-only", "always"] },
+        mode: { enum: ["route", "component"] },
+        blockMutations: { enum: ["probe-only", "always"] },
       },
-      required: ["url"],
+      oneOf: urlOrReplay,
     },
   },
   {
     name: "kiku_find_component",
-    description:
-      "Search or inspect the 100 verified zero-Tailwind Kiku Reference UI components (65 Zero-JS + 35 opt-in JS) and return verified HTML, React TSX, or Vue SFC code plus classes and WAI-ARIA metadata.",
+    description: "Search Kiku Reference.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         id: { type: "string" },
         query: { type: "string" },
-        layer: { type: "string", enum: ["zero-js", "js-extension"] },
+        layer: { enum: ["zero-js", "js-extension"] },
         category: { type: "string" },
-        format: { type: "string", enum: ["html", "react", "vue"] },
+        format: { enum: ["html", "react", "vue"] },
         limit: { type: "number" },
         includeHtml: { type: "boolean" },
       },
@@ -176,15 +183,14 @@ export const KIKU_MCP_TOOLS = [
   },
   {
     name: "kiku_generate_palette",
-    description:
-      "Generate a WCAG AA/AAA contrast-guaranteed OKLCH Light + Dark design palette from a brand color, returning verified contrast checks, theme.css, kiku.contract.ts, and W3C DTCG JSON.",
+    description: "Generate accessible palette.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         brand: { type: "string" },
         name: { type: "string" },
-        target: { type: "string", enum: ["aa", "aaa"] },
+        target: { enum: ["aa", "aaa"] },
         includeHighContrast: { type: "boolean" },
       },
       required: ["brand"],
@@ -192,8 +198,7 @@ export const KIKU_MCP_TOOLS = [
   },
   {
     name: "kiku_propose_fix",
-    description:
-      "Generate a deterministic unified diff patch (supporting single-line/multi-line JSX and cn()/clsx()/twMerge() helpers), optionally apply it inside the workspace, and optionally re-verify live in a real browser with automatic rollback on failure or regression.",
+    description: "Preview patch. Optional apply and verify with rollback.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -369,18 +374,21 @@ function validateArgs(toolName: string, args: Record<string, unknown>) {
   if ("oneOf" in schema && Object.hasOwn(args, "recheck")) {
     if (Object.keys(args).length !== 1) throw new Error("recheck must be the only argument");
   } else {
-    const required = "oneOf" in schema ? schema.oneOf[0].required : "required" in schema ? schema.required : [];
+    const fresh = "oneOf" in schema ? schema.oneOf[0] : schema;
+    const required = "required" in fresh ? fresh.required : [];
     for (const key of required) if (!Object.hasOwn(args, key)) throw new Error(`${key} is required`);
   }
-  const properties: Record<string, { type: string; items?: { type: string }; enum?: readonly string[] }> = schema.properties;
+  const properties: Record<string, { type?: string; items?: { type: string }; enum?: readonly string[] }> = schema.properties;
   for (const [key, value] of Object.entries(args)) {
     if (!Object.hasOwn(properties, key)) throw new Error(`Unknown argument: ${key}`);
     const rule = properties[key]!;
-    if (rule.type === "array") {
+    // String enums already constrain the JSON type. Keep the original type error for non-strings.
+    const type = rule.type ?? "string";
+    if (type === "array") {
       if (!Array.isArray(value)) throw new Error(`${key} must be an array`);
       if (value.some(item => typeof item !== rule.items?.type)) throw new Error(`${key} items must be ${rule.items?.type}`);
-    } else if (typeof value !== rule.type || (rule.type === "number" && !Number.isFinite(value as number))) {
-      throw new Error(`${key} must be ${rule.type}`);
+    } else if (typeof value !== type || (type === "number" && !Number.isFinite(value as number))) {
+      throw new Error(`${key} must be ${type}`);
     }
     if (rule.enum && !rule.enum.includes(value as string)) {
       throw new Error(`${key} must be one of ${rule.enum.join(", ")}`);
@@ -427,7 +435,9 @@ function toolResult(id: McpResponse["id"], value: unknown): McpResponse {
   };
 }
 
-type Baseline = RouteBaseline | FindingBaseline;
+type RuntimeReport = KikuOracleReport | MultiRouteVerifyReport;
+type RuntimeBaseline = RouteBaseline | FindingBaseline;
+type Baseline = RuntimeBaseline | { static: StaticBaseline; runtime?: RuntimeBaseline };
 type Prior = { handle: string; baseline: Baseline };
 type RememberedVerification = {
   tool: string;
@@ -440,9 +450,9 @@ const recentVerifications = new WeakMap<KikuOracleEngine, Map<string, Remembered
 const maxRechecks = 64;
 
 function rememberVerification(engine: KikuOracleEngine, entry: RememberedVerification,
-  report: KikuOracleReport | MultiRouteVerifyReport, handle?: string) {
+  report?: RuntimeReport, handle?: string) {
   // Another visit can replace the engine's URL baseline before this handle is used.
-  if (!("routes" in report)) {
+  if (report && !("routes" in report)) {
     const checks = reportChecks.get(report);
     if (checks) entry.replay = { scope: checks.scope, failed: checks.failed, ids: report.violations.map(v => v.id) };
   }
@@ -462,13 +472,32 @@ function sameResult(id: McpResponse["id"]): McpResponse {
   return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "same" }], structuredContent: { same: true } } };
 }
 
+function runtimeChanges(report: RuntimeReport, contract: CompiledContract, last?: RuntimeBaseline) {
+  return "routes" in report
+    ? routeChanges(report, contract, last && "routes" in last ? last : undefined)
+    : findingChanges(report, contract, last && "findings" in last ? last : undefined);
+}
+
+function compactResult(engine: KikuOracleEngine, tool: string, id: McpResponse["id"], args: Record<string, unknown>,
+  report: RuntimeReport | undefined, render: (ifMatch: unknown) => "same" | Record<string, unknown>) {
+  // A conditional request can register a previously stateless receipt, or register again after eviction.
+  const entries = recentVerifications.get(engine);
+  const cwd = process.cwd();
+  const knownReceipt = (receipt: unknown) => entries && Array.from(entries).find(([, entry]) =>
+    entry.tool === tool && entry.cwd === cwd && entry.args.ifMatch === receipt)?.[0];
+  const registering = args.remember === true && args.ifMatch && !knownReceipt(args.ifMatch);
+  const reply = render(registering ? undefined : args.ifMatch);
+  if (reply === "same") return sameResult(id);
+  if (args.remember !== true || typeof reply.receipt !== "string") return toolResult(id, reply);
+  const handle = rememberVerification(engine, { tool, cwd, args: { ...args, ifMatch: reply.receipt } }, report, knownReceipt(reply.receipt));
+  return toolResult(id, { ...reply, recheck: handle });
+}
+
 function verificationResult(engine: KikuOracleEngine, tool: string, id: McpResponse["id"], args: Record<string, unknown>, contract: CompiledContract,
   report: KikuOracleReport | MultiRouteVerifyReport, prior?: Prior): McpResponse {
   if (args.format === "changes") {
     const last = prior?.baseline;
-    const result = "routes" in report
-      ? routeChanges(report, contract, last && "routes" in last ? last : undefined)
-      : findingChanges(report, contract, last && "findings" in last ? last : undefined);
+    const result = runtimeChanges(report, contract, last && !("static" in last) ? last : undefined);
     if (result === "same") return sameResult(id);
     if (!result.baseline) return toolResult(id, result.body);
     const recheck = rememberVerification(engine, { tool, cwd: process.cwd(), args, baseline: result.baseline }, report);
@@ -477,17 +506,72 @@ function verificationResult(engine: KikuOracleEngine, tool: string, id: McpRespo
     return toolResult(id, { ...result.body, ...(base && { base }), recheck });
   }
   if (args.format !== "compact") return toolResult(id, report);
-  // A conditional request can register a previously stateless receipt, or register again after eviction.
-  const entries = recentVerifications.get(engine);
-  const cwd = process.cwd();
-  const knownReceipt = (receipt: unknown) => entries && Array.from(entries).find(([, entry]) =>
-    entry.tool === tool && entry.cwd === cwd && entry.args.ifMatch === receipt)?.[0];
-  const registering = args.remember === true && args.ifMatch && !knownReceipt(args.ifMatch);
-  const reply = compactVerification(report, registering ? { ...args, ifMatch: undefined } : args, contract);
-  if (reply === "same") return sameResult(id);
-  if (args.remember !== true || !reply.receipt) return toolResult(id, reply);
-  const handle = rememberVerification(engine, { tool, cwd, args: { ...args, ifMatch: reply.receipt } }, report, knownReceipt(reply.receipt));
-  return toolResult(id, { ...reply, recheck: handle });
+  return compactResult(engine, tool, id, args, report, ifMatch => compactVerification(report, { ...args, ifMatch }, contract));
+}
+
+function checkResult(engine: KikuOracleEngine, id: McpResponse["id"], args: Record<string, unknown>,
+  contract: CompiledContract, report: StaticCheckResult, prior?: Prior) {
+  const tool = "kiku_check";
+  if (args.format === "compact") {
+    return compactResult(engine, tool, id, args, undefined, ifMatch => {
+      const receipt = staticReceipt(report, contract, args);
+      return receipt === ifMatch ? "same" : { ...compactStatic(report), receipt };
+    });
+  }
+  if (args.format !== "changes") return toolResult(id, report);
+  const last = prior && "static" in prior.baseline ? prior.baseline.static : undefined;
+  const result = staticChanges(report, contract, last);
+  if (result === "same") return sameResult(id);
+  const recheck = rememberVerification(engine, { tool, cwd: process.cwd(), args, baseline: { static: result.baseline } });
+  return toolResult(id, { ...result.body, ...(last?.scope === result.baseline.scope && { base: prior?.handle }), recheck });
+}
+
+function auditResult(engine: KikuOracleEngine, id: McpResponse["id"], args: Record<string, unknown>,
+  contract: CompiledContract, check: StaticCheckResult, report: RuntimeReport, prior?: Prior) {
+  const tool = "kiku_audit";
+  const staticErrors = check.diagnostics.filter(d => d.severity === "error").length;
+  const staticWarnings = check.diagnostics.length - staticErrors;
+  const live = report.summary;
+  const runtimeErrors = "totalErrors" in live ? live.totalErrors : live.errorCount;
+  const summary = {
+    staticErrors, staticWarnings, runtimeErrors,
+    runtimeWarnings: "totalWarnings" in live ? live.totalWarnings : live.warningCount,
+    ...("routesChecked" in live && { routesChecked: live.routesChecked, routesFailed: live.routesFailed }),
+    partial: report.partial, totalErrors: staticErrors + runtimeErrors,
+  };
+  const passed = check.passed && live.passed && !report.partial;
+  const incomplete = (reasons?: readonly string[]) => ({
+    passed: false, summary: { ...summary, partial: true },
+    incomplete: reasons?.length ? reasons : ["unverified-runtime"],
+  });
+  if (args.format === "compact") {
+    return compactResult(engine, tool, id, args, report, ifMatch => {
+      // Only the combined receipt can acknowledge this audit. Never expose a half-receipt.
+      const liveReceipt = verificationReceipt(report, args, contract);
+      const receipt = liveReceipt && staticReceipt(check, contract, args, liveReceipt);
+      if (matchesVerificationReceipt(report, receipt, ifMatch)) return "same";
+      return { ...(receipt ? { passed, summary, receipt } : incomplete(report.partialReasons)),
+        static: compactStatic(check), runtime: verificationView(report) };
+    });
+  }
+  if (args.format !== "changes") return toolResult(id, { passed, summary, static: check, runtime: report });
+
+  const last = prior && "static" in prior.baseline ? prior.baseline : undefined;
+  const runtime = runtimeChanges(report, contract, last?.runtime);
+  if (runtime !== "same" && !runtime.baseline) {
+    return toolResult(id, { ...incomplete(runtime.body.incomplete), static: compactStatic(check), runtime: runtime.body });
+  }
+  const source = staticChanges(check, contract, last?.static);
+  if (source === "same" && runtime === "same") return sameResult(id);
+  // Both halves advance atomically. Reuse the unchanged half from this exact handle.
+  const baseline = {
+    static: source === "same" ? last!.static : source.baseline,
+    runtime: runtime === "same" ? last!.runtime : runtime.baseline,
+  };
+  const recheck = rememberVerification(engine, { tool, cwd: process.cwd(), args, baseline }, report);
+  return toolResult(id, { passed, summary, ...(source !== "same" && { static: source.body }),
+    ...(runtime !== "same" && { runtime: runtime.body }),
+    ...(last?.static.scope === baseline.static.scope && { base: prior?.handle }), recheck });
 }
 
 function safeParamString(value: unknown, field: string): string {
@@ -543,6 +627,7 @@ export async function handleMcpRequest(
         protocolVersion: "2024-11-05",
         serverInfo: { name: "kiku-mcp", version: KIKU_VERSION },
         capabilities: { tools: {}, resources: {} },
+        instructions: replyInstructions,
       },
     };
   }
@@ -741,14 +826,16 @@ export async function handleMcpRequest(
 
       if (name === "kiku_check") {
         const target = workspacePath(args.target === undefined ? "." : args.target);
+        const files = checkFiles(target, args.includeTests === true);
+        const resolved = contract ?? (await resolveDefaultContract(target));
         const report = runStaticCheck({
-          files: checkFiles(target, args.includeTests === true),
-          contract: contract ?? (await resolveDefaultContract(target)),
+          files,
+          contract: resolved,
           enforcePolicy: args.strictPolicy === true || ["kiku.contract.ts", "kiku.contract.json"].some(
             file => statSync(file, { throwIfNoEntry: false })?.isFile()
           ),
         });
-        return toolResult(id, report);
+        return checkResult(engine, id, args, resolved, report, prior);
       }
 
       if (name === "kiku_audit") {
@@ -770,8 +857,9 @@ export async function handleMcpRequest(
             file => statSync(file, { throwIfNoEntry: false })?.isFile()
           ),
         });
-        const staticErrors = staticReport.diagnostics.filter((d) => d.severity === "error").length;
-        const staticWarnings = staticReport.diagnostics.filter((d) => d.severity === "warn").length;
+        if (args.format === "changes" && args.crawl !== true && routesArg?.length === 0) {
+          throw new Error("format changes requires a nonempty routes list when supplied");
+        }
         const commonOpts = {
           viewports: Array.isArray(args["viewports"]) ? args["viewports"].map(String) : undefined,
           manifestPath,
@@ -783,47 +871,12 @@ export async function handleMcpRequest(
           allowRedirects,
           contract: resolved,
         };
-        if (args["crawl"] === true || routesArg !== undefined) {
-          const multiRouteReport = args["crawl"] === true
-            ? await engine.crawlAndVerify(url, {
-                ...commonOpts,
-                maxRoutes,
-                seedRoutes: routesArg,
-              })
-            : await engine.verifyRoutes(url, routesArg!, commonOpts);
-          return toolResult(id, {
-            passed: staticReport.passed && multiRouteReport.summary.passed && !multiRouteReport.partial,
-            summary: {
-              staticErrors,
-              staticWarnings,
-              runtimeErrors: multiRouteReport.summary.totalErrors,
-              runtimeWarnings: multiRouteReport.summary.totalWarnings,
-              routesChecked: multiRouteReport.summary.routesChecked,
-              routesFailed: multiRouteReport.summary.routesFailed,
-              partial: multiRouteReport.partial,
-              totalErrors: staticErrors + multiRouteReport.summary.totalErrors,
-            },
-            static: staticReport,
-            runtime: multiRouteReport,
-          });
-        }
-        const runtimeReport = await engine.verify({
-          url,
-          ...commonOpts,
-        });
-        return toolResult(id, {
-          passed: staticReport.passed && runtimeReport.summary.passed && !runtimeReport.partial,
-          summary: {
-            staticErrors,
-            staticWarnings,
-            runtimeErrors: runtimeReport.summary.errorCount,
-            runtimeWarnings: runtimeReport.summary.warningCount,
-            partial: runtimeReport.partial,
-            totalErrors: staticErrors + runtimeReport.summary.errorCount,
-          },
-          static: staticReport,
-          runtime: runtimeReport,
-        });
+        const runtime = args.crawl === true
+          ? await engine.crawlAndVerify(url, { ...commonOpts, maxRoutes, seedRoutes: routesArg })
+          : routesArg !== undefined
+            ? await engine.verifyRoutes(url, routesArg, commonOpts)
+            : await engine.verify({ url, ...commonOpts }, replay);
+        return auditResult(engine, id, args, resolved, staticReport, runtime, prior);
       }
 
       if (name === "kiku_find_component") {
@@ -1071,10 +1124,17 @@ export async function handleMcpRequest(
   };
 }
 
+const MAX_MCP_LINE_BYTES = 16 * 1024 * 1024;
+
 export async function startMcpStdioServer(): Promise<void> {
   const engine = new KikuOracleEngine();
-  const decoder = new TextDecoder();
-  let buffer = "";
+  let buffer = Buffer.alloc(0);
+  let bytes = 0;
+  let draining = false;
+  const resetLine = () => {
+    bytes = 0;
+    if (buffer.length > 64 * 1024) buffer = Buffer.alloc(0);
+  };
   let queue: Promise<void> = Promise.resolve();
   let stdoutClosed = false;
 
@@ -1178,18 +1238,38 @@ export async function startMcpStdioServer(): Promise<void> {
     };
 
     const onData = (chunk: Buffer) => {
-      buffer += decoder.decode(chunk, { stream: true });
-      let nlIdx: number;
-      while ((nlIdx = buffer.indexOf("\n")) !== -1) {
-        processLine(buffer.slice(0, nlIdx));
-        buffer = buffer.slice(nlIdx + 1);
+      // Split on LF before decoding. Grow geometrically even for one-byte writes.
+      for (let start = 0; start < chunk.length;) {
+        const newline = chunk.indexOf(10, start);
+        const end = newline < 0 ? chunk.length : newline;
+        const size = bytes + end - start;
+        if (!draining && size > MAX_MCP_LINE_BYTES) {
+          draining = true;
+          resetLine();
+          queue = queue.then(() => writeLine({ jsonrpc: "2.0", id: null, error: {
+            code: -32600, message: `Maximum request frame size is ${MAX_MCP_LINE_BYTES} bytes`,
+          } }));
+        }
+        if (!draining) {
+          if (size > buffer.length) {
+            const next = Buffer.allocUnsafe(Math.min(MAX_MCP_LINE_BYTES, Math.max(size, buffer.length * 2, 4096)));
+            buffer.copy(next, 0, 0, bytes);
+            buffer = next;
+          }
+          chunk.copy(buffer, bytes, start, end);
+          bytes = size;
+          if (newline >= 0) processLine(buffer.toString("utf8", 0, bytes));
+        }
+        if (newline < 0) break;
+        resetLine();
+        draining = false;
+        start = newline + 1;
       }
     };
 
     const onEnd = () => {
-      const tail = (buffer + decoder.decode()).trim();
-      buffer = "";
-      if (tail) processLine(tail);
+      if (bytes && !draining) processLine(buffer.toString("utf8", 0, bytes));
+      resetLine();
       shutdown(false);
     };
 
