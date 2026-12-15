@@ -2514,21 +2514,44 @@ export class KikuOracleEngine {
       });
       await page.emulateMedia({ reducedMotion: "reduce" });
 
+      const settleForegroundFrames = async (frames: number) => {
+        if (activeBrowser !== "webkit" || process.platform !== "darwin") return;
+        await page.bringToFront().catch(() => {});
+        // A background WebKit page may still throttle frames if foregrounding failed.
+        await page.evaluate(count => new Promise<void>(resolve => {
+          let frame: number;
+          const finish = () => {
+            clearTimeout(timer);
+            cancelAnimationFrame(frame);
+            resolve();
+          };
+          const tick = () => {
+            if (--count === 0) finish();
+            else frame = requestAnimationFrame(tick);
+          };
+          const timer = setTimeout(finish, Math.max(150, count * 125));
+          frame = requestAnimationFrame(tick);
+        }), frames).catch(() => {});
+      };
+
       const verifyBorderlineShadows = async (
         candidates: BorderlineShadowSpec[],
         maxDeadline?: number,
       ) => {
-        const hadProbes = this.shadowProbeContexts.size;
+        let createdProbe = false;
         const results: Array<{ id: number; p: boolean }> = [];
         for (const cand of candidates) {
           if (remaining() <= 120) break;
           if (maxDeadline !== undefined && performance.now() >= maxDeadline - 15) break;
+          const key = Math.round(cand.dpr * 100) / 100 || 1;
+          const existing = this.shadowProbeContexts.get(key);
+          const coldProbe = !existing || existing.page.isClosed();
           const painted = await this.measureIsolatedShadowPainted(browser, cand, maxDeadline);
+          // A cached measurement may leave a missing or closed probe untouched.
+          if (coldProbe && this.shadowProbeContexts.get(key)?.page.isClosed() === false) createdProbe = true;
           results.push({ id: cand.id, p: painted });
         }
-        if (this.shadowProbeContexts.size > hadProbes && activeBrowser === "webkit" && process.platform === "darwin") {
-          await page.bringToFront().catch(() => {});
-        }
+        if (createdProbe) await settleForegroundFrames(1);
         if (results.length > 0) {
           await page.evaluate((items) => {
             for (const { id, p } of items) window.__kikuProbe?.resolveBorderlineShadow(id, p);
@@ -2539,11 +2562,10 @@ export class KikuOracleEngine {
       const prewarmShadowProbe = async (dpr: number | null | undefined) => {
         if (!dpr || remaining() <= 350) return;
         const key = Math.round(dpr * 100) / 100 || 1;
-        const coldProbe = !this.shadowProbeContexts.has(key);
+        const existing = this.shadowProbeContexts.get(key);
+        const coldProbe = !existing || existing.page.isClosed();
         await this.getShadowProbe(browser, dpr).catch(() => {});
-        if (coldProbe && activeBrowser === "webkit" && process.platform === "darwin") {
-          await page.bringToFront().catch(() => {});
-        }
+        if (coldProbe) await settleForegroundFrames(2);
       };
 
       if (!options.targetSelector && mode !== "component" && remaining() > 250) {

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { type Browser, chromium, type Page, webkit } from "playwright-core";
+import { BROWSER_PROBE_SCRIPT } from "../src/browser-probe.ts";
 import { chromiumSandboxOptions, KikuOracleEngine, resolveBrowserExecutable } from "../src/oracle.ts";
 
 const html = (body: string, css = "", script = "") => `<!doctype html><html lang="en">
@@ -447,6 +448,175 @@ for (const browser of ["chromium", "webkit"] as const) {
         await coldEngine.close();
       }
     }, 60_000);
+
+    if (isMacWebKit) {
+      test("restores widget frames before Escape with a new or recreated shadow probe", async () => {
+        const cold = new KikuOracleEngine({ browser });
+        try {
+          const b = await cold.ensureBrowser() as Browser;
+          const { shadowProbeContexts: probes } = cold as unknown as {
+            shadowProbeContexts: Map<number, { page: Page }>;
+          };
+          const frames: number[] = [];
+          const newContext = b.newContext.bind(b);
+          b.newContext = async (...args) => {
+            const ctx = await newContext(...args);
+            ctx.on("page", page => {
+              page.on("console", msg => {
+                if (msg.text().startsWith("widget-frames=")) frames.push(Number(msg.text().split("=")[1]));
+              });
+              const front = page.bringToFront.bind(page);
+              page.bringToFront = async () => {
+                await front();
+                const probe = probes.get(1)?.page;
+                if (!probe || probe.isClosed() || page === probe) return;
+                await page.evaluate(() => {
+                  // Count distinct requested frames, never elapsed time or frames on the probe page.
+                  const ticks = new Set<number>();
+                  const raf = window.requestAnimationFrame.bind(window);
+                  window.requestAnimationFrame = fn => raf(t => { ticks.add(t); fn(t); });
+                  const record = () => console.log("widget-frames=" + ticks.size);
+                  if (document.querySelector("#panel")) {
+                    window.addEventListener("keydown", e => { if (e.key === "Escape") record(); }, { capture: true, once: true });
+                  } else {
+                    const resolve = window.__kikuProbe.resolveBorderlineShadow;
+                    window.__kikuProbe.resolveBorderlineShadow = (id, painted) => { record(); resolve(id, painted); };
+                  }
+                });
+              };
+            });
+            return ctx;
+          };
+          const shadow = '<div style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>';
+          for (const doc of [dialog("close();", shadow), dialog("close();", shadow),
+            html(shadow, "main div { animation: fade 2s infinite } @keyframes fade { to { opacity: .2 } }")]) {
+            await probes.get(1)?.page.close();
+            const report = await verifyFixture(doc, ["1280x800"], 10_000, cold);
+            expect(report.partial).toBe(false);
+            expect(probes.get(1)?.page.isClosed()).toBe(false);
+          }
+          expect(frames).toHaveLength(3);
+          expect(frames[0]).toBeGreaterThanOrEqual(2);
+          expect(frames[1]).toBeGreaterThanOrEqual(2);
+          expect(frames[2]).toBeGreaterThanOrEqual(1);
+        } finally {
+          await cold.close();
+        }
+      }, 30_000);
+    }
+
+    test("uses the full Escape cap for pending and settling motion", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      try {
+        await page.setContent(dialog(""));
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const delays = await page.evaluate(async () => {
+          const probe = window.__kikuProbe;
+          document.querySelector<HTMLElement>("#trigger")!.click();
+          probe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 350);
+          document.querySelector("#panel")!.animate([{ opacity: 1 }, { opacity: .2 }], 800);
+          // Arm the in-page monitor at t=0, then inspect both deadlines without a wall-clock race.
+          let now = 0;
+          performance.now = () => now;
+          await probe.probeBorderlineShadows("escape");
+          const waits: number[] = [];
+          window.setTimeout = ((fn: () => void, delay: number) => {
+            waits.push(delay);
+            queueMicrotask(fn);
+            return 0;
+          }) as typeof window.setTimeout;
+          now = 100;
+          await probe.waitEscapePendingMotion(500);
+          now = 337;
+          await probe.settleEscapeMotion(500);
+          return waits;
+        });
+        expect(delays).toEqual([250, 13]);
+      } finally {
+        await page.close();
+      }
+    }, 15_000);
+
+    test("preserves the Escape deadline across late mutations, reopens and native popover toggles", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      try {
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const snapshots = await page.evaluate(async () => {
+          const probe = window.__kikuProbe;
+          let now = 0;
+          performance.now = () => now;
+          // Keep the cap timer queued until the snapshot, including for native popovers
+          // whose asynchronous toggle event has not fired yet.
+          async function snapshot(closeAt: number, finalizeAt: number,
+            mode: "dom" | "attribute" | "reopen" | "pending" | "popover" = "dom") {
+            now = 0;
+            const native = mode === "popover";
+            document.body.innerHTML = native
+              ? '<button id="trigger" popovertarget="panel">Open</button><div id="panel" popover>Details</div>'
+              : '<button id="trigger" aria-controls="panel">Open</button><div id="panel" role="dialog">Details</div>';
+            const panel = document.querySelector<HTMLElement>("#panel")!;
+            if (native) panel.showPopover();
+            probe.rememberEscapePanel("#trigger", "aria", native ? "popover" : "dialog", "#panel", 1, 0, 350);
+            panel.animate([{ opacity: 1 }, { opacity: .2 }], 800);
+            await probe.probeBorderlineShadows("escape");
+            now = closeAt;
+            if (native) panel.hidePopover();
+            else panel.hidden = true;
+            if (mode !== "pending") await Promise.resolve();
+            if (mode === "attribute") {
+              now = 355;
+              panel.setAttribute("data-note", "updated");
+              await Promise.resolve();
+            } else if (mode === "reopen") {
+              now = 355;
+              panel.hidden = false;
+              await Promise.resolve();
+              now = 360;
+              panel.hidden = true;
+              await Promise.resolve();
+            }
+            now = finalizeAt;
+            return (await probe.settleEscapeMotion(0))?.stillOpen;
+          }
+          return {
+            timely: await snapshot(345, 351),
+            stalled: await snapshot(345, 380),
+            boundary: await snapshot(350, 352),
+            unrelated: await snapshot(345, 356, "attribute"),
+            late: await snapshot(351, 352),
+            pending: await snapshot(351, 352, "pending"),
+            reopened: await snapshot(345, 362, "reopen"),
+            popoverLate: await snapshot(351, 352, "popover"),
+            popoverTimely: await snapshot(345, 352, "popover"),
+          };
+        });
+        expect(snapshots).toEqual({
+          timely: false, stalled: false, boundary: false, unrelated: false,
+          late: true, pending: true, reopened: true, popoverLate: true, popoverTimely: false,
+        });
+      } finally {
+        await page.close();
+      }
+    }, 15_000);
+
+    test("reports a late rAF dismissal when a stall crosses the Escape deadline", async () => {
+      const report = await verifyFixture(dialog(`
+        const t0 = performance.now();
+        panel.animate([{ opacity: 1 }, { opacity: .5 }], 800);
+        setTimeout(() => { while (performance.now() - t0 < 358) {} }, 343);
+        function dismiss() {
+          if (performance.now() - t0 >= 352) close();
+          else requestAnimationFrame(dismiss);
+        }
+        requestAnimationFrame(dismiss);
+      `, `<script>
+        document.querySelector("#inside").onkeydown = e => { if (e.key === "Tab") e.preventDefault(); };
+      </script>`));
+      expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+      expect(report.violations.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
+    }, 15_000);
 
     test("retains only painted, changing Escape motion across a slow borderline probe", async () => {
       const testEngine = new KikuOracleEngine({ browser });

@@ -9145,17 +9145,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     // Native popovers can close without any DOM mutation. A reopen can
     // coalesce with another close before the queued toggle is delivered.
     const popover = panel?.hasAttribute("popover") ? panel : null;
+    let active = true;
     const onToggle = event => {
       if (event.isTrusted && event.target === popover && event.newState === "closed") noteState();
     };
-    const onReopen = event => {
+    const onBeforeToggle = event => {
       if (event.isTrusted && event.target === popover && event.newState === "open") reset();
+      else if (event.isTrusted && event.target === popover && event.newState === "closed") {
+        // Observe script-driven hidePopover() before a delayed toggle task crosses the deadline.
+        queueMicrotask(() => { if (active) noteState(); });
+      }
     };
     popover?.addEventListener("toggle", onToggle, true);
-    popover?.addEventListener("beforetoggle", onReopen, true);
+    popover?.addEventListener("beforetoggle", onBeforeToggle, true);
     return () => {
+      active = false;
       popover?.removeEventListener("toggle", onToggle, true);
-      popover?.removeEventListener("beforetoggle", onReopen, true);
+      popover?.removeEventListener("beforetoggle", onBeforeToggle, true);
     };
   }
 
@@ -9415,9 +9421,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     panelState.capDue = capDue;
     const open = () => isStillOpen(triggerSelector, adapter, kind);
     let closedWithinCap = !open() && performance.now() <= capDue;
+    let closedLate = !open() && performance.now() > capDue;
     const noteState = () => {
-      if (open()) closedWithinCap = false;
-      else if (performance.now() <= capDue) closedWithinCap = true;
+      if (open()) {
+        closedWithinCap = false;
+        closedLate = false;
+      } else if (performance.now() <= capDue) {
+        closedWithinCap = true;
+        closedLate = false;
+      } else if (!closedWithinCap) {
+        closedLate = true;
+      }
     };
     const mutations = new MutationObserver(noteState);
     const nodes = new Set([queryComposedSelector(triggerSelector), panel, scope].filter(Boolean));
@@ -9428,7 +9442,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     for (const node of nodes) mutations.observe(node, { attributes: node.nodeType === 1, childList: true });
-    const stopPopover = observeEscapePopover(panel, noteState, () => { closedWithinCap = false; });
+    const stopPopover = observeEscapePopover(panel, noteState, () => { closedWithinCap = false; closedLate = false; });
     let capTimer;
     panelState.stopCapObserver = () => {
       mutations.disconnect();
@@ -9437,10 +9451,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
     panelState.finalizeCapSnapshot = () => {
       if (panelState.capSnapshot) return panelState.capSnapshot.stillOpen;
+      if (mutations.takeRecords().length) noteState();
       panelState.stopCapObserver();
       const liveOpen = open();
-      // If the timer stalled, require positive evidence of a timely dismissal.
-      const stillOpen = performance.now() <= capDue + 16 ? liveOpen : !(closedWithinCap && !liveOpen);
+      // Even in the first frame after the cap, a known late close missed the deadline.
+      const stillOpen = performance.now() <= capDue + 16
+        ? (liveOpen || (closedLate && !closedWithinCap))
+        : !(closedWithinCap && !liveOpen);
       panelState.capSnapshot = { stillOpen };
       return stillOpen;
     };
@@ -9567,8 +9584,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const { triggerSelector, adapter, kind } = panelState.grace;
     if (!isStillOpen(triggerSelector, adapter, kind)) return;
     const capRemaining = panelState.capDue != null
-      ? Math.max(0, Math.floor(panelState.capDue - 10 - startAt))
-      : Math.min(340, availableMs);
+      ? Math.max(0, Math.floor(panelState.capDue - startAt))
+      : Math.min(350, availableMs);
     const budgetMs = Math.min(availableMs, capRemaining);
     if (budgetMs <= 0) return;
     const { panel, scope } = panelState;
@@ -9610,8 +9627,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const { panel, scope, before, verifiedEscapeMotion: verifiedMotion, verifiedEscapeFinding: verifiedFinding } = panelState || {};
     const settled = finding => ({ finding, stillOpen: panelState?.finalizeCapSnapshot?.() });
     const capRemaining = panelState?.capDue != null
-      ? Math.max(0, Math.floor(panelState.capDue - 10 - startAt))
-      : Math.min(340, availableMs);
+      ? Math.max(0, Math.floor(panelState.capDue - startAt))
+      : Math.min(350, availableMs);
     const budgetMs = Math.min(availableMs, capRemaining);
     try {
       const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
