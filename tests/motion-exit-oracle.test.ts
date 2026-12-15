@@ -490,6 +490,56 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }), 30_000);
 
+    test("anchors Escape grace and 350ms cap to in-page key delivery rather than a stale event.timeStamp", () => withIsolatedEngine(async isolated => {
+      const b = await isolated.ensureBrowser() as Browser;
+      const newContext = b.newContext.bind(b);
+      b.newContext = async (...args) => {
+        const ctx = await newContext(...args);
+        await ctx.addInitScript(() => {
+          const original = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp")!.get!;
+          Object.defineProperty(Event.prototype, "timeStamp", {
+            get() {
+              const stamp = original.call(this);
+              return this.isTrusted && this.type === "keydown" && this.key === "Escape"
+                ? Math.max(1, stamp - 180) : stamp;
+            },
+          });
+        });
+        ctx.on("page", page => {
+          const press = page.keyboard.press.bind(page.keyboard);
+          page.keyboard.press = async (key, options) => {
+            // Ensure even a fast document has a full 180ms of timestamp history.
+            if (key === "Escape") await page.waitForFunction(() => performance.now() >= 200);
+            return press(key, options);
+          };
+        });
+        return ctx;
+      };
+      const run = async (exit: string) => {
+        const report = await verifyFixture(dialog(exit), ["1280x800"], 10_000, isolated);
+        const findings = report.violations.filter(v =>
+          v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED" || v.code === "REDUCED_MOTION_IGNORED");
+        return {
+          partial: report.partial, reasons: report.partialReasons ?? [],
+          codes: findings.map(v => v.code),
+          duration: findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs,
+        };
+      };
+      const animate = (ms: number) => run(`panel.animate([{ opacity: 1 }, { opacity: 0.2 }], ${ms}).finished.then(() => close());`);
+      expect({
+        synchronous: await run("close();"),
+        timely: await animate(180),
+        late: await animate(365),
+      }).toEqual({
+        synchronous: { partial: false, reasons: [], codes: [], duration: undefined },
+        timely: { partial: false, reasons: [], codes: ["REDUCED_MOTION_IGNORED"], duration: 180 },
+        late: { partial: false, reasons: [], codes: ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"], duration: 365 },
+      });
+      const blocked = await run("const until = performance.now() + 200; while (performance.now() < until) {} close();");
+      expect(blocked.partial).toBe(true);
+      expect(blocked.reasons).toEqual(["escape-observation-timeout"]);
+    }), 30_000);
+
     if (process.platform === "darwin") {
       if (browser === "chromium") {
         test("parallel Chromium viewports do not steal foreground focus during Escape", () => withIsolatedEngine(async isolated => {

@@ -9260,7 +9260,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const panelState = escapePanel;
     if (!panelState) return;
     const now = performance.now();
-    const pressedAt = event.timeStamp > 0 && event.timeStamp <= now ? event.timeStamp : now;
+    // Start both Escape deadlines at in-page delivery. The event timestamp can predate renderer IPC.
+    const pressedAt = now;
     panelState.pressedAt = pressedAt;
     const grace = panelState.grace;
     if (!grace) return;
