@@ -9805,7 +9805,35 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       : Math.min(350, availableMs);
     const budgetMs = Math.min(availableMs, capRemaining);
     try {
-      const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const waitForCloseHandlers = async (remainingBudget, animations = []) => {
+        let waitDone = false;
+        let deadline, turn, frame;
+        const afterFinish = async () => {
+          if (animations.length) {
+            await Promise.allSettled(animations.map(animation => animation.finished));
+            if (waitDone) return;
+            panelState?.noteCapState?.();
+          }
+          // Two frames can run before a zero-delay close timer gets its turn.
+          const painted = new Promise(resolve => {
+            frame = requestAnimationFrame(() => {
+              if (!waitDone) frame = requestAnimationFrame(resolve);
+            });
+          });
+          await Promise.all([painted, new Promise(resolve => { turn = setTimeout(resolve, 0); })]);
+        };
+        try {
+          await Promise.race([
+            new Promise(resolve => { deadline = setTimeout(resolve, remainingBudget); }),
+            afterFinish(),
+          ]);
+        } finally {
+          waitDone = true;
+          clearTimeout(deadline);
+          clearTimeout(turn);
+          if (frame !== undefined) cancelAnimationFrame(frame);
+        }
+      };
       const root = scope?.isConnected ? scope : panel;
       if (!root?.isConnected || !panel || budgetMs <= 0) return verifiedMotion ? settled(verifiedFinding) : null;
       const collect = () => withScanCache(() =>
@@ -9825,29 +9853,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             isStillOpen(panelState.grace.triggerSelector, panelState.grace.adapter, panelState.grace.kind)) {
           // Verified motion can leave getAnimations() or playState="running" right before
           // its .finished / animationend / transitionend close handler runs.
-          let deadline;
-          await Promise.race([
-            new Promise(resolve => { deadline = setTimeout(resolve, remainingBudget); }),
-            painted(),
-          ]);
-          clearTimeout(deadline);
+          await waitForCloseHandlers(remainingBudget);
         }
         return settled(verifiedFinding);
       }
       const finding = verifiedMotion && verifiedMotion.durationMs > longest.durationMs
         ? verifiedFinding : exitMotionFinding(panel, longest);
       const remainingBudget = Math.max(0, Math.floor(budgetMs - (performance.now() - startAt)));
-      if (remainingBudget > 0) {
-        let deadline;
-        await Promise.race([
-          new Promise(resolve => { deadline = setTimeout(resolve, remainingBudget); }),
-          Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
-            panelState?.noteCapState?.();
-            return painted();
-          }),
-        ]);
-        clearTimeout(deadline);
-      }
+      if (remainingBudget > 0) await waitForCloseHandlers(remainingBudget, animations);
       return settled(finding);
     } finally {
       panelState?.stopCapObserver?.();

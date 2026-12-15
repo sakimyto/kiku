@@ -3038,7 +3038,8 @@ export class KikuOracleEngine {
         }, { count: frames, capMs, needSteady }).catch(() => {});
 
         // A cold compositor may consume the entire frame wait. Reserve time for Escape separately.
-        const warmupMs = frames >= 2 ? Math.min(250, Math.max(0, Math.floor(remaining() - 400))) : 0;
+        const warmupMs = frames >= 2
+          ? Math.min(coldBrowser ? 750 : 250, Math.max(0, Math.floor(remaining() - 400))) : 0;
         if (warmupMs <= 15) return false;
         return page.evaluate(async ({ warmupMs, coldBrowser }) => {
           const anim = document.documentElement.animate([], 1);
@@ -3070,7 +3071,7 @@ export class KikuOracleEngine {
               const frame = requestAnimationFrame(finish);
             });
           }
-          return true;
+          return !timedOut;
         }, { warmupMs, coldBrowser }).catch(() => false);
       };
 
@@ -3186,10 +3187,23 @@ export class KikuOracleEngine {
 
       const escapeFrameGraceMs = 120;
       const escapeFrameGrace = () => Math.min(escapeFrameGraceMs, Math.max(0, Math.floor(remaining() - 50)));
-      const readEscapeObservation = () => page.evaluate(
-        ms => window.__kikuProbe?.escapeObservation(ms),
-        escapeFrameGrace(),
-      );
+      const readEscapeObservation = async () => {
+        const changed = { sameDocument: false, state: undefined };
+        if (!widgetPath(page.url())) return changed;
+        try {
+          // Check both sides of the wait without another round trip inside the Escape cap.
+          return await page.evaluate(async ({ ms, origin, pathname, stamp }) => {
+            const matches = () => location.origin === origin && location.pathname === pathname &&
+              window.__kikuDocumentId === stamp && Boolean(window.__kikuProbe);
+            if (!matches()) return { sameDocument: false, state: undefined };
+            const state = await window.__kikuProbe.escapeObservation(ms);
+            return { sameDocument: matches(), state };
+          }, { ms: escapeFrameGrace(), origin, pathname, stamp: widgetDocumentId });
+        } catch (error) {
+          if (error instanceof Error && /navigation|Execution context was destroyed|frame was detached/i.test(error.message)) return changed;
+          throw error;
+        }
+      };
 
       const settleEscape = async (checkedDocument = false) => {
         if (!checkedDocument && !(await onWidgetDocument())) return { sameDocument: false, settled: null };
@@ -4329,8 +4343,8 @@ export class KikuOracleEngine {
               { ...escapeTarget, panel: inspection.panelSelector, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
             await prepareEscape(escapeMeta?.prewarmDpr);
             await page.keyboard.press("Escape");
-            const firstEscapeState = await readEscapeObservation();
-            if (!(await onWidgetDocument())) return;
+            const { sameDocument, state: firstEscapeState } = await readEscapeObservation();
+            if (!sameDocument) return;
 
             const readEscapeState = () => page.evaluate(({ sel, adapter, kind }) => ({
               stillOpen: window.__kikuProbe.isStillOpen(sel, adapter, kind),
@@ -5306,8 +5320,8 @@ export class KikuOracleEngine {
                     }, { sel: tt.triggerSelector, panel: tipInspection.panelSelector, graceMs: escapeFrameGrace() });
                     await prepareEscape(tipEscapeMeta?.prewarmDpr);
                     await page.keyboard.press("Escape");
-                    const firstTipEscapeState = await readEscapeObservation();
-                    if (!(await onWidgetDocument())) {
+                    const { sameDocument, state: firstTipEscapeState } = await readEscapeObservation();
+                    if (!sameDocument) {
                       tooltipDocChanged = true;
                     } else if (!firstTipEscapeState || "reason" in firstTipEscapeState) {
                       partialReasons.add(firstTipEscapeState?.reason ?? "escape-observation-timeout");

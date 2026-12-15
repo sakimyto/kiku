@@ -62,6 +62,16 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }
 
+    async function observeFixtureConsole(isolated: KikuOracleEngine, record: (text: string) => void) {
+      const b = await isolated.ensureBrowser() as Browser;
+      const newContext = b.newContext.bind(b);
+      b.newContext = async options => {
+        const ctx = await newContext(options);
+        ctx.on("console", message => record(message.text()));
+        return ctx;
+      };
+    }
+
     async function verifyFixture(document: string, viewports = ["1280x800"], timeoutBudgetMs = 10_000, fixtureEngine = engine) {
       const path = `/motion/${++nextFixture}`;
       fixtures.set(path, document);
@@ -570,6 +580,46 @@ for (const browser of ["chromium", "webkit"] as const) {
             v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED" || v.code === "REDUCED_MOTION_IGNORED")).toEqual([]);
         }), 20_000);
       }
+
+      test.each([320, 900])("retries cold opacity warmup only after timeout (%dms)", delay => withIsolatedEngine(async isolated => {
+        const observations: { opacityWarmups: number; flushes: number }[] = [];
+        await observeFixtureConsole(isolated, text => {
+          if (text.startsWith("cold=")) observations.push(JSON.parse(text.slice(5)));
+        });
+        for (const visit of [0, 1]) {
+          const doc = dialog("close();") + `<script>
+            const root = document.documentElement;
+            const animate = root.animate.bind(root);
+            const raf = requestAnimationFrame.bind(window);
+            let opacityWarmups = 0;
+            let flushes = 0;
+            root.animate = (frames, options) => {
+              const anim = animate(frames, options);
+              if (options === 1 && frames[1]?.opacity === 0.999) {
+                opacityWarmups++;
+                if (${visit} === 0) Object.defineProperty(anim, "finished", {
+                  value: new Promise(resolve => setTimeout(() => resolve(anim), ${delay})),
+                });
+                window.requestAnimationFrame = fn => {
+                  if (anim.playState === "idle") flushes++;
+                  return raf(fn);
+                };
+              }
+              return anim;
+            };
+            addEventListener("keydown", e => {
+              if (e.key === "Escape") console.log("cold=" + JSON.stringify({ opacityWarmups, flushes }));
+            }, true);
+          </script>`;
+          const report = await verifyFixture(doc, ["1280x800"], 10_000, isolated);
+          expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        }
+        const retry = delay > 750 ? 1 : 0;
+        expect(observations).toEqual([
+          { opacityWarmups: 1, flushes: 1 - retry },
+          { opacityWarmups: retry, flushes: retry },
+        ]);
+      }), 30_000);
 
       test("warms opacity once per cold browser before Escape under strict CSP", () => withIsolatedEngine(async isolated => {
         const b = await isolated.ensureBrowser() as Browser;
@@ -1447,6 +1497,48 @@ for (const browser of ["chromium", "webkit"] as const) {
         await gapServer.stop(true);
       }
     }), 45_000);
+
+    test("waits for a timer turn when both post-finish frames run as microtasks", () => withIsolatedEngine(async isolated => {
+      let gapHits = 0;
+      await observeFixtureConsole(isolated, text => {
+        if (text === "post-finish-gap") gapHits++;
+      });
+      for (const shouldClose of [true, false]) {
+        gapHits = 0;
+        const doc = dialog(`
+          const probe = window.__kikuProbe;
+          const origSettle = probe.settleEscapeMotion;
+          const anim = panel.animate([{ opacity: 1 }, { opacity: 0.2 }], 180);
+          probe.settleEscapeMotion = async ms => {
+            await anim.finished;
+            if (panel.isConnected && !panel.getAnimations().some(a => a.playState === "running")) {
+              console.log("post-finish-gap");
+            }
+            const raf = window.requestAnimationFrame;
+            let frames = 0;
+            window.requestAnimationFrame = fn => {
+              if (++frames > 2) return raf.call(window, fn);
+              queueMicrotask(() => fn(performance.now()));
+              return -frames;
+            };
+            try {
+              if (${shouldClose}) setTimeout(() => close(), 0);
+              return await origSettle(ms);
+            } finally {
+              window.requestAnimationFrame = raf;
+            }
+          };
+        `);
+        const report = await verifyFixture(doc, ["1280x800"], 10_000, isolated);
+        expect(gapHits).toBe(1);
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        const findings = report.violations.filter(v =>
+          v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED");
+        expect(findings.map(v => v.code)).toEqual(shouldClose
+          ? ["REDUCED_MOTION_IGNORED"] : ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
+        expect(findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs).toBe(180);
+      }
+    }), 30_000);
 
     test("settles uncached borderline Escape motion before running isolated shadow screenshots", () => withIsolatedEngine(async testEngine => {
       const b = await testEngine.ensureBrowser() as Browser;
