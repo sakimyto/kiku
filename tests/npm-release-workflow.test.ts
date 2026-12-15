@@ -72,10 +72,11 @@ for (const file of ["ci.yml", "release.yml"]) {
     const parsed = Bun.YAML.parse(source) as { jobs: Record<string, Job> };
     const commands = parsed.jobs["cross-engine"]!.steps.map(step => step.run);
     const build = commands.indexOf("bun run build");
+    const runner = "CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts ";
     expect(build).toBeGreaterThanOrEqual(0);
     for (const suite of ["cross-engine", "controlled-modal", "css-focus", "menu-tab", "combobox-editing"]) {
       const path = `tests/${suite}.test.ts`;
-      const run = commands.findIndex(cmd => cmd?.startsWith("CI_ALL_ENGINES=1 bun test ") && cmd.split(/\s+/).includes(path));
+      const run = commands.findIndex(cmd => cmd?.startsWith(runner) && cmd.split(/\s+/).includes(path));
       expect(run, path).toBeGreaterThan(build);
     }
   });
