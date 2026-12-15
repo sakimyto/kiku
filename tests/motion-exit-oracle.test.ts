@@ -755,7 +755,7 @@ for (const browser of ["chromium", "webkit"] as const) {
     const trailingVis = `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="vis-tail"></div></div>`;
     function borderlineTextExit(visible: boolean) {
       return dialog(
-        `panel.classList.add("closing"); setTimeout(() => close(), 180);`,
+        `panel.addEventListener("animationend", () => close(), { once: true }); panel.classList.add("closing");`,
         hidden34 + (visible ? trailingVis : ""),
         `@keyframes ht-exit { from { opacity: 1; } to { opacity: 0.1; } }
          .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 16px; font: 16px/16px monospace; color: red; }
