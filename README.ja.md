@@ -13,6 +13,8 @@
 
 [English](README.md) · [無料 Web スタジオ](https://kiku.sakimyto.com/ja/studio/) · [20種のバグ体験 & 導入](https://kiku.sakimyto.com/ja/lab/) · [公式サイト・実測レポート](https://kiku.sakimyto.com/ja/) · [はじめ方](docs/getting-started.md) · [Tailwind との併用](docs/migration-from-tailwind.md)
 
+公開サイトはクエリやフラグメントのない正規URLでGoogle Analyticsを利用します。CLI、MCPサーバー、配布用スターターにはタグを含みません。ローカルプレビューや、Global Privacy Control・Do Not Trackが有効な環境でも読み込みません。
+
 ## 手元のアプリを検査する
 
 Node.js 20 以降で、操作しても安全な開発用アプリを起動します。次の URL は手元のものに置き換えてください。
