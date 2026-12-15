@@ -52,6 +52,16 @@ for (const browser of ["chromium", "webkit"] as const) {
       await engine.close();
     });
 
+    async function withIsolatedEngine(fn: (isolated: KikuOracleEngine) => Promise<void>) {
+      await engine.close();
+      const isolated = new KikuOracleEngine({ browser });
+      try {
+        await fn(isolated);
+      } finally {
+        await isolated.close();
+      }
+    }
+
     async function verifyFixture(document: string, viewports = ["1280x800"], timeoutBudgetMs = 10_000, fixtureEngine = engine) {
       const path = `/motion/${++nextFixture}`;
       fixtures.set(path, document);
@@ -61,6 +71,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         return report;
       } finally {
         fixtures.delete(path);
+        if (fixtureEngine === engine && nextFixture % 30 === 0) await engine.close();
       }
     }
 
@@ -428,103 +439,185 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(blurEdge[0]?.measured.durationMs).toBe(180);
 
       // Cold engine (no prior shadow probe warmed) must still settle a genuinely painted borderline shadow on Escape.
-      const coldEngine = new KikuOracleEngine({ browser });
-      const coldDoc = dialog(
-        "panel.querySelector('.cold-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
-        '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
-      );
-      const coldServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(coldDoc, {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      }) });
-      try {
-        const coldReport = await coldEngine.verify({ url: coldServer.url.href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
-        expect(coldReport.partial, JSON.stringify(coldReport.partialReasons)).toBe(false);
-        const coldCodes = coldReport.violations
-          .filter(v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED")
-          .map(v => v.code);
-        expect(coldCodes).toEqual(["REDUCED_MOTION_IGNORED"]);
-      } finally {
-        await coldServer.stop(true);
-        await coldEngine.close();
-      }
+      await withIsolatedEngine(async coldEngine => {
+        const coldDoc = dialog(
+          "panel.querySelector('.cold-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+          '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
+        );
+        const coldServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(coldDoc, {
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        }) });
+        try {
+          const coldReport = await coldEngine.verify({ url: coldServer.url.href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+          expect(coldReport.partial, JSON.stringify(coldReport.partialReasons)).toBe(false);
+          const coldCodes = coldReport.violations
+            .filter(v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED")
+            .map(v => v.code);
+          expect(coldCodes).toEqual(["REDUCED_MOTION_IGNORED"]);
+        } finally {
+          await coldServer.stop(true);
+        }
+      });
     }, 60_000);
 
-    if (isMacWebKit) {
-      test("restores widget frames before Escape with a new or recreated shadow probe", async () => {
-        const cold = new KikuOracleEngine({ browser });
-        try {
-          const b = await cold.ensureBrowser() as Browser;
-          const { shadowProbeContexts: probes } = cold as unknown as {
-            shadowProbeContexts: Map<number, { page: Page }>;
+    test("waits for late Escape delivery after a slow driver acknowledgement", () => withIsolatedEngine(async isolated => {
+      const b = await isolated.ensureBrowser() as Browser;
+      const newContext = b.newContext.bind(b);
+      let deliver = false;
+      let presses = 0;
+      let delivery: Promise<void> | undefined;
+      b.newContext = async (...args) => {
+        const ctx = await newContext(...args);
+        ctx.on("page", page => {
+          const press = page.keyboard.press.bind(page.keyboard);
+          page.keyboard.press = async (key, options) => {
+            if (key !== "Escape") return press(key, options);
+            presses++;
+            await Bun.sleep(160);
+            if (deliver) delivery = Bun.sleep(20).then(() => press(key, options));
           };
-          const frames: number[] = [];
-          const warmupStates: string[] = [];
-          const newContext = b.newContext.bind(b);
-          b.newContext = async (...args) => {
-            const ctx = await newContext(...args);
-            ctx.on("page", page => {
-              page.on("console", msg => {
-                if (msg.text().startsWith("widget-frames=")) frames.push(Number(msg.text().split("=")[1]));
-                if (msg.text().startsWith("widget-warmup=")) warmupStates.push(msg.text().slice("widget-warmup=".length));
-              });
-              const front = page.bringToFront.bind(page);
-              page.bringToFront = async () => {
-                await front();
-                const probe = probes.get(1)?.page;
-                if (!probe || probe.isClosed() || page === probe) return;
-                await page.evaluate(() => {
-                  // Count distinct requested frames, never elapsed time or frames on the probe page.
-                  const ticks = new Set<number>();
-                  const raf = window.requestAnimationFrame.bind(window);
-                  // Simulate one throttled interval, then resume normal timestamps.
-                  window.requestAnimationFrame = fn => raf(t => { ticks.add(t); fn(ticks.size === 1 ? t - 100 : t); });
-                  const record = () => console.log("widget-frames=" + ticks.size);
-                  if (document.querySelector("#panel")) {
-                    const root = document.documentElement;
-                    const animate = root.animate.bind(root);
-                    let warmup: Animation | undefined;
-                    root.animate = (keyframes, options) => {
-                      const animation = animate(keyframes, options);
-                      if (Array.isArray(keyframes) && !keyframes.length && options === 1) warmup = animation;
-                      return animation;
-                    };
-                    window.addEventListener("keydown", e => {
-                      if (e.key !== "Escape") return;
-                      record();
-                      console.log("widget-warmup=" + warmup?.playState);
-                    }, { capture: true, once: true });
-                  } else {
-                    const resolve = window.__kikuProbe.resolveBorderlineShadow;
-                    window.__kikuProbe.resolveBorderlineShadow = (id, painted) => { record(); resolve(id, painted); };
-                  }
-                });
-              };
+        });
+        return ctx;
+      };
+      for (deliver of [false, true]) {
+        presses = 0;
+        const report = await verifyFixture(dialog("close();"), ["1280x800"], 10_000, isolated);
+        await delivery;
+        expect(presses).toBe(1);
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(!deliver);
+        if (!deliver) expect(report.partialReasons).toEqual(["escape-key-not-delivered"]);
+        expect(report.violations.filter(v => v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED")).toEqual([]);
+      }
+    }), 30_000);
+
+    if (process.platform === "darwin") {
+      test.each(["wall stall", "frame timeout"])("warms the timeline before Escape after a %s", scenario => withIsolatedEngine(async isolated => {
+        const b = await isolated.ensureBrowser() as Browser;
+        const observations: string[] = [];
+        const newContext = b.newContext.bind(b);
+        b.newContext = async (...args) => {
+          const ctx = await newContext(...args);
+          ctx.on("page", page => {
+            page.on("console", msg => {
+              if (msg.text().startsWith("escape-warmup=")) observations.push(msg.text().slice("escape-warmup=".length));
             });
-            return ctx;
-          };
-          const shadow = '<div style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>';
-          for (const doc of [dialog("close();", shadow), dialog("close();", shadow),
-            html(shadow, "main div { animation: fade 2s infinite } @keyframes fade { to { opacity: .2 } }")]) {
-            await probes.get(1)?.page.close();
-            const report = await verifyFixture(doc, ["1280x800"], 10_000, cold);
-            expect(report.partial).toBe(false);
-            expect(probes.get(1)?.page.isClosed()).toBe(false);
-          }
-          expect(frames).toHaveLength(3);
-          expect(frames[0]).toBeGreaterThanOrEqual(3);
-          expect(frames[1]).toBeGreaterThanOrEqual(3);
-          expect(frames[2]).toBeGreaterThanOrEqual(1);
-          expect(warmupStates).toEqual(["idle", "idle"]);
-        } finally {
-          await cold.close();
+            const front = page.bringToFront.bind(page);
+            page.bringToFront = async () => {
+              await front();
+              await page.evaluate(timeout => {
+                if (!document.querySelector("#panel:not([hidden])")) return;
+                const root = document.documentElement;
+                const animate = root.animate.bind(root);
+                const raf = window.requestAnimationFrame.bind(window);
+                let ticks = 0;
+                let warmup: Animation | undefined;
+                // Keep timestamps close even when the second callback arrives late.
+                window.requestAnimationFrame = fn => raf(() => {
+                  if (timeout) return;
+                  ticks++;
+                  if (ticks === 2) setTimeout(() => fn(32), 80);
+                  else fn(ticks * 16);
+                });
+                root.animate = (keyframes, options) => {
+                  const animation = animate(keyframes, options);
+                  if (Array.isArray(keyframes) && !keyframes.length && options === 1) {
+                    warmup = animation;
+                    window.requestAnimationFrame = raf;
+                  }
+                  return animation;
+                };
+                window.addEventListener("keydown", event => {
+                  if (event.key !== "Escape") return;
+                  window.requestAnimationFrame = raf;
+                  console.log("escape-warmup=" + ticks + ":" + warmup?.playState);
+                }, { capture: true, once: true });
+              }, scenario === "frame timeout");
+            };
+          });
+          return ctx;
+        };
+        const shadow = scenario === "frame timeout"
+          ? '<div style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>' : "";
+        const report = await verifyFixture(dialog("close();", shadow), ["1280x800"], 10_000, isolated);
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(observations).toHaveLength(1);
+        const [ticks, state] = observations[0]!.split(":");
+        expect(state).toBe("idle");
+        if (scenario === "wall stall") expect(Number(ticks)).toBeGreaterThanOrEqual(3);
+        else expect(Number(ticks)).toBe(0);
+      }), 20_000);
+
+      test("restores widget frames before Escape with a new or recreated shadow probe", () => withIsolatedEngine(async cold => {
+        const b = await cold.ensureBrowser() as Browser;
+        const { shadowProbeContexts: probes } = cold as unknown as {
+          shadowProbeContexts: Map<number, { page: Page }>;
+        };
+        const frames: number[] = [];
+        const warmupStates: string[] = [];
+        const newContext = b.newContext.bind(b);
+        b.newContext = async (...args) => {
+          const ctx = await newContext(...args);
+          ctx.on("page", page => {
+            page.on("console", msg => {
+              if (msg.text().startsWith("widget-frames=")) frames.push(Number(msg.text().split("=")[1]));
+              if (msg.text().startsWith("widget-warmup=")) warmupStates.push(msg.text().slice("widget-warmup=".length));
+            });
+            const front = page.bringToFront.bind(page);
+            page.bringToFront = async () => {
+              await front();
+              const probe = probes.get(1)?.page;
+              if (!probe || probe.isClosed() || page === probe) return;
+              await page.evaluate(() => {
+                // Count distinct requested frames, never elapsed time or frames on the probe page.
+                const ticks = new Set<number>();
+                const raf = window.requestAnimationFrame.bind(window);
+                // Simulate one throttled interval, then resume normal timestamps.
+                window.requestAnimationFrame = fn => raf(t => { ticks.add(t); fn(ticks.size === 1 ? t - 100 : t); });
+                const record = () => console.log("widget-frames=" + ticks.size);
+                if (document.querySelector("#panel")) {
+                  const root = document.documentElement;
+                  const animate = root.animate.bind(root);
+                  let warmup: Animation | undefined;
+                  root.animate = (keyframes, options) => {
+                    const animation = animate(keyframes, options);
+                    if (Array.isArray(keyframes) && !keyframes.length && options === 1) warmup = animation;
+                    return animation;
+                  };
+                  window.addEventListener("keydown", e => {
+                    if (e.key !== "Escape") return;
+                    record();
+                    console.log("widget-warmup=" + warmup?.playState);
+                  }, { capture: true, once: true });
+                } else {
+                  const resolve = window.__kikuProbe.resolveBorderlineShadow;
+                  window.__kikuProbe.resolveBorderlineShadow = (id, painted) => { record(); resolve(id, painted); };
+                }
+              });
+            };
+          });
+          return ctx;
+        };
+        const shadow = '<div style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>';
+        for (const doc of [dialog("close();", shadow), dialog("close();", shadow),
+          html(shadow, "main div { animation: fade 2s infinite } @keyframes fade { to { opacity: .2 } }")]) {
+          await probes.get(1)?.page.close();
+          const report = await verifyFixture(doc, ["1280x800"], 10_000, cold);
+          expect(report.partial).toBe(false);
+          expect(probes.get(1)?.page.isClosed()).toBe(false);
         }
-      }, 30_000);
+        expect(frames).toHaveLength(3);
+        expect(frames[0]).toBeGreaterThanOrEqual(3);
+        expect(frames[1]).toBeGreaterThanOrEqual(3);
+        expect(frames[2]).toBeGreaterThanOrEqual(1);
+        expect(warmupStates).toEqual(["idle", "idle"]);
+      }), 30_000);
     }
 
     test("a slow pending WAAPI scrub preserves the Escape deadline in either direction", async () => {
       // Start in the same task as the first exit sample, before a compositor
       // commit. A synchronous style flush stalls document.timeline for that task.
       const slowExit = (duration: number, rate: number, stationary = false) => dialog(`
+        const keyAt = performance.now();
         const animations = panel.getAnimations.bind(panel);
         panel.getAnimations = options => {
           delete panel.getAnimations;
@@ -538,7 +631,13 @@ for (const browser of ["chromium", "webkit"] as const) {
             if (el === panel && anim.currentTime > 0 && anim.currentTime < ${duration} * Math.abs(rate)) {
               window.getComputedStyle = style;
               sampled = anim.startTime === null;
-              const until = performance.now() + 190;
+              // WebKit may commit a pending play in time even if the scrub lost its anchor.
+              // Check the restored timeline before the next compositor tick can mask it.
+              queueMicrotask(() => {
+                if (sampled && anim.startTime === null) throw new Error("Exit still pending after scrub");
+              });
+              const stallMs = Math.max(120, Math.min(240, Math.floor(260 - (performance.now() - keyAt))));
+              const until = performance.now() + stallMs;
               while (performance.now() < until) {}
             }
             return style(el, pseudo);
@@ -548,9 +647,9 @@ for (const browser of ["chromium", "webkit"] as const) {
         };
       `);
       for (const rate of [1, -0.5]) {
-        const moving = await verify(slowExit(180, rate));
+        const moving = await verify(slowExit(120, rate));
         expect(moving.map(v => v.code), String(rate)).toEqual(["REDUCED_MOTION_IGNORED"]);
-        expect(moving[0]?.measured.durationMs).toBe(180);
+        expect(moving[0]?.measured.durationMs).toBe(120);
       }
       expect((await verify(slowExit(365, 1))).map(v => v.code).sort()).toEqual([
         "ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED",
@@ -732,59 +831,54 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(report.violations.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
     }, 15_000);
 
-    test("retains only painted, changing Escape motion across a slow borderline probe", async () => {
-      const testEngine = new KikuOracleEngine({ browser });
+    test("retains only painted, changing Escape motion across a slow borderline probe", () => withIsolatedEngine(async testEngine => {
       const run = async (document: string) => {
         const report = await verifyFixture(document, ["1280x800"], 10_000, testEngine);
         expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
         return report.violations.filter(v =>
           v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED");
       };
-      try {
-        // Warm the DPR=1 probe before delaying delivery of real pixel measurements.
-        await run(html('<div style="width:32px;height:32px;box-shadow:2px 0 2px -2px red;animation:spin 1s linear infinite"></div>'));
-        const probe = testEngine as unknown as {
-          measureIsolatedShadowPainted: (browser: Browser, spec: unknown, maxDeadline?: number) => Promise<boolean>;
+      // Warm the DPR=1 probe before delaying delivery of real pixel measurements.
+      await run(html('<div style="width:32px;height:32px;box-shadow:2px 0 2px -2px red;animation:spin 1s linear infinite"></div>'));
+      const probe = testEngine as unknown as {
+        measureIsolatedShadowPainted: (browser: Browser, spec: unknown, maxDeadline?: number) => Promise<boolean>;
+      };
+      const measure = probe.measureIsolatedShadowPainted.bind(testEngine);
+      for (const [label, hidden, endOpacity, duration, closeAt, withNonBorderline, preDelayMs, postDelayMs, expected] of [
+        ["visible", false, 0.1, 180, 180, false, 280, 0, ["REDUCED_MOTION_IGNORED"]],
+        ["late-close-past-350ms", false, 0.1, 365, 365, false, 280, 120, ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]],
+        ["delayed-delivery", false, 0.1, 180, 180, false, 0, 230, ["REDUCED_MOTION_IGNORED"]],
+        ["clipped", true, 0.1, 300, 215, false, 0, 230, ["ESCAPE_NOT_CLOSED"]],
+        ["stationary", false, 1, 300, 215, false, 0, 230, ["ESCAPE_NOT_CLOSED"]],
+        ["non-borderline+clipped", true, 0.1, 300, 180, true, 0, 230, ["REDUCED_MOTION_IGNORED"]],
+        ["non-borderline-unclosed", true, 0.1, 300, null, true, 0, 230, ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]],
+      ] as const) {
+        const pixels: boolean[] = [];
+        probe.measureIsolatedShadowPainted = async (...args) => {
+          if (preDelayMs) await Bun.sleep(preDelayMs);
+          const painted = await measure(...args);
+          pixels.push(painted);
+          if (postDelayMs) await Bun.sleep(postDelayMs);
+          return painted;
         };
-        const measure = probe.measureIsolatedShadowPainted.bind(testEngine);
-        for (const [label, hidden, endOpacity, duration, closeAt, withNonBorderline, preDelayMs, postDelayMs, expected] of [
-          ["visible", false, 0.1, 180, 180, false, 280, 0, ["REDUCED_MOTION_IGNORED"]],
-          ["late-close-past-350ms", false, 0.1, 365, 365, false, 280, 120, ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]],
-          ["delayed-delivery", false, 0.1, 180, 180, false, 0, 230, ["REDUCED_MOTION_IGNORED"]],
-          ["clipped", true, 0.1, 300, 215, false, 0, 230, ["ESCAPE_NOT_CLOSED"]],
-          ["stationary", false, 1, 300, 215, false, 0, 230, ["ESCAPE_NOT_CLOSED"]],
-          ["non-borderline+clipped", true, 0.1, 300, 180, true, 0, 230, ["REDUCED_MOTION_IGNORED"]],
-          ["non-borderline-unclosed", true, 0.1, 300, null, true, 0, 230, ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]],
-        ] as const) {
-          const pixels: boolean[] = [];
-          probe.measureIsolatedShadowPainted = async (...args) => {
-            if (preDelayMs) await Bun.sleep(preDelayMs);
-            const painted = await measure(...args);
-            pixels.push(painted);
-            if (postDelayMs) await Bun.sleep(postDelayMs);
-            return painted;
-          };
-          const findings = await run(dialog(
-            `panel.classList.add("closing");${closeAt === null ? "" : ` setTimeout(() => close(), ${closeAt});`}`,
-            `<div style="position:relative;width:${hidden ? 20 : 14}px;height:40px;overflow:clip"><div class="ht"></div></div>` +
-              (withNonBorderline ? '<div class="vis" style="width:20px;height:20px;background:red"></div>' : ""),
-            `@keyframes ht-exit { from { opacity: 1; } to { opacity: ${endOpacity}; } }
-             .ht::after { display: block; height: 30px; color: red; ${hidden
-               ? 'content: "      X"; white-space: pre; width: 100px; font: 16px/30px monospace;'
-               : 'content: "X"; width: 28px; font: 20px/30px Arial; text-align: right; text-align-last: left;'} }
-             #panel.closing .ht::after { animation: ht-exit ${duration}ms linear forwards; }` +
-              (withNonBorderline ? "\n#panel.closing .vis { animation: ht-exit 180ms linear forwards; }" : ""),
-          ));
-          expect(findings.map(v => v.code), label).toEqual([...expected]);
-          expect(pixels, label).toEqual([!hidden]);
-          if ((expected as readonly string[]).includes("REDUCED_MOTION_IGNORED")) {
-            expect(findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(withNonBorderline ? 180 : duration);
-          }
+        const findings = await run(dialog(
+          `panel.classList.add("closing");${closeAt === null ? "" : ` setTimeout(() => close(), ${closeAt});`}`,
+          `<div style="position:relative;width:${hidden ? 20 : 14}px;height:40px;overflow:clip"><div class="ht"></div></div>` +
+            (withNonBorderline ? '<div class="vis" style="width:20px;height:20px;background:red"></div>' : ""),
+          `@keyframes ht-exit { from { opacity: 1; } to { opacity: ${endOpacity}; } }
+           .ht::after { display: block; height: 30px; color: red; ${hidden
+             ? 'content: "      X"; white-space: pre; width: 100px; font: 16px/30px monospace;'
+             : 'content: "X"; width: 28px; font: 20px/30px Arial; text-align: right; text-align-last: left;'} }
+           #panel.closing .ht::after { animation: ht-exit ${duration}ms linear forwards; }` +
+            (withNonBorderline ? "\n#panel.closing .vis { animation: ht-exit 180ms linear forwards; }" : ""),
+        ));
+        expect(findings.map(v => v.code), label).toEqual([...expected]);
+        expect(pixels, label).toEqual([!hidden]);
+        if ((expected as readonly string[]).includes("REDUCED_MOTION_IGNORED")) {
+          expect(findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(withNonBorderline ? 180 : duration);
         }
-      } finally {
-        await testEngine.close();
       }
-    }, 45_000);
+    }), 45_000);
 
     const hidden34 = `<div style="display:flex;flex-wrap:wrap;width:360px">${Array.from({ length: 34 }, (_, i) =>
       `<div style="position:relative;width:20px;height:16px;overflow:clip"><div class="ht" id="hv${i}"></div></div>`,
@@ -800,6 +894,56 @@ for (const browser of ["chromium", "webkit"] as const) {
          #panel.closing .ht::after, #panel.closing #vis-tail::after { animation: ht-exit 180ms linear forwards; }`,
       );
     }
+
+    test("bounds style reads for 35 borderline exits within the Escape cap", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      try {
+        await page.setContent(borderlineTextExit(true));
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const result = await page.evaluate(async () => {
+          const probe = window.__kikuProbe;
+          document.querySelector<HTMLElement>("#trigger")!.click();
+          probe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 120);
+          // Start the fixture without arming the trusted-key early scan.
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+          const style = window.getComputedStyle;
+          let reads = 0;
+          window.getComputedStyle = (...args) => { reads++; return style(...args); };
+          const specs = await probe.probeBorderlineShadows("escape");
+          window.getComputedStyle = style;
+          for (const spec of specs) probe.resolveBorderlineShadow(spec.id, spec.width === 28);
+          const settled = await probe.settleEscapeMotion(350);
+          return { reads, widths: specs.map(s => s.width), open: settled?.stillOpen };
+        });
+        expect(result.reads).toBeLessThan(800);
+        expect(result.widths).toContain(28);
+        expect(result.widths).toContain(100);
+        expect(result.open).toBe(false);
+      } finally {
+        await page.close();
+      }
+    }, 15_000);
+
+    test("restores ancestor scale before grouping a descendant exit", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      try {
+        await page.setContent(dialog("", '<div id="ancestor"><div id="leaf" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div></div>'));
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const matrices = await page.evaluate(async () => {
+          const probe = window.__kikuProbe;
+          document.querySelector<HTMLElement>("#trigger")!.click();
+          probe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 120);
+          document.querySelector("#leaf")!.animate([{ opacity: 1 }, { opacity: .2 }], 800);
+          document.querySelector("#ancestor")!.animate([{ transform: "scale(1)" }, { transform: "scale(1.5)" }], 800);
+          return (await probe.probeBorderlineShadows("escape")).map(spec => spec.matrix);
+        });
+        expect(matrices).toEqual([[1, 0, 0, 1]]);
+      } finally {
+        await page.close();
+      }
+    }, 15_000);
 
     async function withEscapeProbeGap(delayMs: number, run: () => Promise<void>) {
       const b = await engine.ensureBrowser() as Browser;
@@ -922,8 +1066,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }, 15_000);
 
-    test("keeps in-page Escape closure evidence when settle RPC arrives after 350ms", async () => {
-      const testEngine = new KikuOracleEngine({ browser });
+    test("keeps in-page Escape closure evidence when settle RPC arrives after 350ms", () => withIsolatedEngine(async testEngine => {
       const b = await testEngine.ensureBrowser() as Browser;
       const tmpCtx = await b.newContext();
       const tmpPage = await tmpCtx.newPage();
@@ -970,12 +1113,10 @@ for (const browser of ["chromium", "webkit"] as const) {
         }
       } finally {
         proto.evaluate = origEvaluate;
-        await testEngine.close();
       }
-    }, 45_000);
+    }), 45_000);
 
-    test("anchors the 350ms Escape settle cap to key delivery rather than pre-press driver latency", async () => {
-      const testEngine = new KikuOracleEngine({ browser });
+    test("anchors the 350ms Escape settle cap to key delivery rather than pre-press driver latency", () => withIsolatedEngine(async testEngine => {
       const b = await testEngine.ensureBrowser() as Browser;
       const tmpCtx = await b.newContext();
       const tmpPage = await tmpCtx.newPage();
@@ -1021,12 +1162,10 @@ for (const browser of ["chromium", "webkit"] as const) {
         }
       } finally {
         kbProto.press = origPress;
-        await testEngine.close();
       }
-    }, 45_000);
+    }), 45_000);
 
-    test("waits for post-animation close handlers when settleEscapeMotion enters after verified motion leaves running state", async () => {
-      const testEngine = new KikuOracleEngine({ browser });
+    test("waits for post-animation close handlers when settleEscapeMotion enters after verified motion leaves running state", () => withIsolatedEngine(async testEngine => {
       let currentDoc = "";
       let gapHits = 0;
       const gapServer = Bun.serve({
@@ -1121,12 +1260,10 @@ for (const browser of ["chromium", "webkit"] as const) {
         }
       } finally {
         await gapServer.stop(true);
-        await testEngine.close();
       }
-    }, 45_000);
+    }), 45_000);
 
-    test("settles uncached borderline Escape motion before running isolated shadow screenshots", async () => {
-      const testEngine = new KikuOracleEngine({ browser });
+    test("settles uncached borderline Escape motion before running isolated shadow screenshots", () => withIsolatedEngine(async testEngine => {
       const b = await testEngine.ensureBrowser() as Browser;
       const origNewCtx = b.newContext.bind(b);
       let widgetPage: Page | null = null;
@@ -1195,9 +1332,8 @@ for (const browser of ["chromium", "webkit"] as const) {
         }
       } finally {
         b.newContext = origNewCtx;
-        await testEngine.close();
       }
-    }, 45_000);
+    }), 45_000);
 
     describe("does not mask broken Escape closure with a hidden descendant", () => {
       // A slow runner must not share a single test timeout across dozens of independent browser visits.
@@ -1902,27 +2038,27 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(findings.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
 
       // Even on a heavy 3840x2160 viewport with a borderline shadow on Escape, the closure deadline stays at 350ms.
-      const freshEngine = new KikuOracleEngine({ browser });
-      const shadow = browser === "webkit" ? "0 0 2px -2px red" : "0 0 1px -1px red";
-      const heavyDoc = dialog(
-        "panel.querySelector('.heavy-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 370);",
-        `<div class="heavy-sh" style="width:32px;height:32px;box-shadow:${shadow}"></div>`,
-        "body { background-image: repeating-linear-gradient(45deg, #f4f4f5 0 2px, #e4e4e7 2px 4px); }",
-      );
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(heavyDoc, {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      }) });
-      try {
-        const report = await freshEngine.verify({ url: server.url.href, viewports: ["3840x2160"], timeoutBudgetMs: 12_000 });
-        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
-        const codes = report.violations
-          .filter(v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED")
-          .map(v => v.code);
-        expect(codes).toEqual(["ESCAPE_NOT_CLOSED"]);
-      } finally {
-        await server.stop(true);
-        await freshEngine.close();
-      }
+      await withIsolatedEngine(async freshEngine => {
+        const shadow = browser === "webkit" ? "0 0 2px -2px red" : "0 0 1px -1px red";
+        const heavyDoc = dialog(
+          "panel.querySelector('.heavy-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 370);",
+          `<div class="heavy-sh" style="width:32px;height:32px;box-shadow:${shadow}"></div>`,
+          "body { background-image: repeating-linear-gradient(45deg, #f4f4f5 0 2px, #e4e4e7 2px 4px); }",
+        );
+        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(heavyDoc, {
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        }) });
+        try {
+          const report = await freshEngine.verify({ url: server.url.href, viewports: ["3840x2160"], timeoutBudgetMs: 12_000 });
+          expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+          const codes = report.violations
+            .filter(v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED")
+            .map(v => v.code);
+          expect(codes).toEqual(["ESCAPE_NOT_CLOSED"]);
+        } finally {
+          await server.stop(true);
+        }
+      });
     }, 20_000);
 
     test("still reports a panel that remains open beyond the finite-exit wait cap", async () => {
@@ -2044,8 +2180,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
 
       // 2. If shadow probe initialization fails after newContext(), the failed context must be closed before retry.
-      const probeEngine = new KikuOracleEngine({ browser });
-      try {
+      await withIsolatedEngine(async probeEngine => {
         const b = await probeEngine.ensureBrowser() as Browser;
         const baseCount = b.contexts().length;
         const origNewContext = b.newContext.bind(b);
@@ -2077,9 +2212,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         await measure(b, spec);
         expect(b.contexts().length).toBe(baseCount + 1);
         (b as unknown as { newContext: typeof b.newContext }).newContext = origNewContext;
-      } finally {
-        await probeEngine.close();
-      }
+      });
     }, 45_000);
 
     test("computes CSS line-box heights accurately for wrapped and standalone inline pseudos", async () => {
