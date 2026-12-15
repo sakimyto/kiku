@@ -49,6 +49,75 @@ test("source attribution never follows a bundle redirect with storage cookies", 
   }
 }, 20_000);
 
+async function checkClassicWorkers(
+  browser: "chromium" | "firefox" | "webkit",
+  blockMutations: "always" | "probe-only",
+  restrictImports: boolean,
+  script: string,
+  expected: string[],
+) {
+  const engine = new KikuOracleEngine({ browser });
+  const messages: string[] = [];
+  const connections: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const { pathname, host } = new URL(req.url);
+    if (req.headers.get("upgrade") === "websocket") {
+      connections.push(pathname);
+      return new Response(null, { status: 403 });
+    }
+    if (pathname.startsWith("/result/")) {
+      messages.push(pathname.slice(8));
+      return new Response("");
+    }
+    const js = (body: string) => new Response(body, { headers: { "content-type": "text/javascript" } });
+    const mode = `
+      const receiver = (function() { return this; })();
+      const label = receiver === undefined ? "strict" : receiver === self ? "sloppy" : "unexpected";
+      new WebSocket("ws://${host}/worker");
+    `;
+    if (pathname === "/strict-raw.js") return js(`"use strict";${mode}postMessage(label + "-raw");`);
+    if (pathname === "/boot.js") return js(`
+      const mode = ${JSON.stringify(mode)};
+      const options = {type: "text/javascript"};
+      const code = name => mode + 'postMessage(label + "-' + name + '");';
+      const record = e => fetch("/result/" + e.data);
+      const start = url => {
+        new Worker(url).onmessage = record;
+        URL.revokeObjectURL(url);
+      };
+      const launch = blob => start(URL.createObjectURL(blob));
+      const clients = [];
+      function connectTwice(url) {
+        let replies = 0;
+        for (let i = 0; i < 2; ++i) {
+          const client = new SharedWorker(url);
+          clients.push(client);
+          client.port.onmessage = event => {
+            record(event);
+            if (++replies === 2) URL.revokeObjectURL(url);
+          };
+        }
+      }
+      (async () => { ${script} })();
+    `);
+    const response = html(`
+      <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Show</button>
+      <div id="panel" role="dialog" aria-label="Details" aria-modal="true" hidden><button>OK</button></div>
+      <script src="/boot.js"></script>`);
+    response.headers.set("content-security-policy",
+      `script-src 'self'${restrictImports ? "" : " blob:"}; worker-src 'self' blob:`);
+    return response;
+  } });
+  try {
+    const report = await engine.verify({ ...opts, url: server.url.href, blockMutations });
+    expect({ messages: messages.sort(), connections, errors: report.summary.pageErrors ?? [], partial: report.partial })
+      .toEqual({ messages: expected.sort(), connections: [], errors: [], partial: false });
+  } finally {
+    await engine.close();
+    await server.stop(true);
+  }
+}
+
 for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox", "webkit"] as const : ["chromium"] as const) {
   test(`${browser} guards redirected, shared blob and strict CSP worker scripts`, async () => {
     const engine = new KikuOracleEngine({ browser });
@@ -110,7 +179,145 @@ for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox
     }
   }, 30_000);
 
+  test(`${browser} distinguishes continued expressions from directives across line breaks`, async () => {
+    await checkClassicWorkers(browser, "always", false, String.raw`
+      for (const [name, next] of Object.entries({
+        plus: '+ "!";', minus: '- 2;', dot: '.length;', index: '[0];', conditional: '? 1 : 2;',
+        comma: ', 1;', divide: '/ 2;', in: 'in {};', instanceof: 'instanceof Object;', unequal: '!= 1;',
+        increment: '++self.x;', decrement: '--self.x;', negate: '!0;'
+      })) {
+        launch(new Blob(['"use strict"\n' + next[0], next.slice(1), code(name), ' '.repeat(4096)], options));
+      }
+    `, [
+      "sloppy-plus", "sloppy-minus", "sloppy-dot", "sloppy-index", "sloppy-conditional",
+      "sloppy-comma", "sloppy-divide", "sloppy-in", "sloppy-instanceof", "sloppy-unequal",
+      "strict-increment", "strict-decrement", "strict-negate",
+    ]);
+  }, 30_000);
+
+  test(`${browser} runs fetched, converted and sliced classic workers without CSP blob imports`, async () => {
+    await checkClassicWorkers(browser, "always", true, String.raw`
+      launch(await fetch("/strict-raw.js").then(r => r.blob()));
+      const parts = [];
+      let iteratorReads = 0, iterations = 0, reads = 0, conversions = 0;
+      Object.defineProperty(parts, Symbol.iterator, { get() {
+        iteratorReads++;
+        return function() { iterations++; return Array.prototype.values.call(this); };
+      } });
+      Object.defineProperty(parts, 0, { get() {
+        reads++;
+        return { toString() { conversions++; return '"use strict";' + code("converted"); } };
+      } });
+      launch(new Blob(parts, options));
+      launch(new Blob([{ [Symbol.toPrimitive]() { return '"use strict";' + code("primitive"); } }], options));
+      const banner = '/*' + 'x'.repeat(65536) + '*/';
+      launch(new Blob([banner, mode, 'postMessage("slice-ran");'], options).slice(banner.length, undefined, options.type));
+      const frame = document.body.appendChild(document.createElement("iframe"));
+      launch(new frame.contentWindow.Blob([mode, 'postMessage("realm-ran");'], options));
+      if ([iteratorReads, iterations, reads, conversions].some(n => n !== 1))
+        throw Error("Blob part evaluation counts " + [iteratorReads, iterations, reads, conversions]);
+    `, ["strict-raw", "strict-converted", "strict-primitive", "slice-ran", "realm-ran"]);
+  }, 30_000);
+
+  test(`${browser} guards workers attaching during probe-only activation`, async () => {
+    await checkClassicWorkers(browser, "probe-only", false, `
+      // Construct the worker in the last unblocked task, after an early
+      // page.workers() snapshot but before the frame switches to blocking.
+      let blocked = window.__kikuBlockWs;
+      let worker;
+      Object.defineProperty(window, "__kikuBlockWs", {
+        get() { return blocked; },
+        set(value) {
+          if (value && !blocked) {
+            const url = URL.createObjectURL(new Blob(["onmessage = () => {", code("late"), "}"], options));
+            worker = new Worker(url);
+            worker.onmessage = event => {
+              URL.revokeObjectURL(url);
+              record(event);
+            };
+          }
+          blocked = value;
+        }
+      });
+      trigger.onclick = () => {
+        trigger.onclick = null;
+        trigger.setAttribute("aria-expanded", "true");
+        panel.hidden = false;
+        panel.firstElementChild.focus();
+        worker.postMessage("connect");
+      };
+    `, ["sloppy-late"]);
+  }, 30_000);
+
+  test(`${browser} preserves opaque classic workers after immediate URL revocation`, async () => {
+    await checkClassicWorkers(browser, "always", false, `
+      const raw = await fetch("/strict-raw.js").then(r => r.blob());
+      launch(raw);
+      launch(new Blob(["xx", '"use strict";', code("partial")], options).slice(2, undefined, options.type));
+      launch(new Blob([new Blob(['"use strict";']), code("mixed")], options));
+      // A nonempty Blob can swallow a directive or supply its only line break.
+      launch(new Blob([new Blob(["// comment"]), '"use strict";\\n', code("comment")], options));
+      launch(new Blob(['"use strict"', new Blob(["\\n"]), code("newline").trimStart()], options));
+      launch(new Blob([" ".repeat(65536), '"use strict";', code("long")], options));
+      launch(new Blob([{ toString() { return code("custom"); } }], options));
+      const shared = URL.createObjectURL(new Blob([
+        { toString() { return '"use strict";'; } }, mode,
+        'let clients = 0; onconnect = e => e.ports[0].postMessage(label + "-shared-" + ++clients);'
+      ], options));
+      connectTwice(shared);
+    `, [
+      "strict-raw", "strict-partial", "strict-mixed", "strict-long", "sloppy-custom", "strict-shared-1", "strict-shared-2",
+      "sloppy-comment", "strict-newline",
+    ]);
+  }, 30_000);
+
   for (const blockMutations of ["always", "probe-only"] as const) {
+    test(`${browser} ${blockMutations} preserves strict and sloppy classic Blob workers under CSP`, async () => {
+      await checkClassicWorkers(browser, blockMutations, true, String.raw`
+        // Construct and register before the click activates probe-only blocking.
+        const strict = new Blob(['\uFEFF // banner\n/* license */ "use strict";', code("direct")], options);
+        const original = URL.createObjectURL(strict);
+        const shared = URL.createObjectURL(new Blob([
+          "'use strict' /* comment */ ;", mode,
+          'let clients = 0; onconnect = e => e.ports[0].postMessage(label + "-shared-" + ++clients);'
+        ], options));
+        function* parts() {
+          yield new Blob(["/* ignored */"]);
+          yield '"other"; ';
+          yield new Uint8Array([0x27, 0x75, 0x73, 0x65, 0x20]).buffer;
+          yield new TextEncoder().encode("strict' /*\u2028*/");
+          yield code("file");
+        }
+        const file = new File(parts(), "worker.js", options);
+        const whole = file.slice(0, file.size, options.type);
+        let conversions = 0;
+        new Blob([{ [Symbol.toPrimitive]() { conversions++; return "content"; } }]);
+        file.slice(0, { valueOf() { conversions++; return file.size; } });
+        if (conversions !== 2) throw Error("repeated argument conversion");
+        let consumed = false;
+        try { new File((function*() { consumed = true; yield "x"; })()); }
+        catch (error) { if (!(error instanceof TypeError)) throw error; }
+        if (consumed) throw Error("invalid File consumed its iterator");
+        trigger.onclick = () => {
+          trigger.onclick = null;
+          trigger.setAttribute("aria-expanded", "true");
+          panel.hidden = false;
+          panel.firstElementChild.focus();
+          start(original);
+          launch(new Blob([whole], options));
+          launch(new Blob(['"other\\\ncontinued";"use strict" // trailing\r\n', code("continued")], options));
+          launch(new Blob([code("plain")], options));
+          launch(new Blob(['"use strict" /* no ASI */ + "!";', code("expression")], options));
+          launch(new Blob(['function nested() { "use strict"; }', code("nested")], options));
+          launch(new Blob(['"\\x75se strict";', code("escaped")], options));
+          connectTwice(shared);
+        };
+      `, [
+        "strict-direct", "strict-file", "strict-continued", "strict-shared-1", "strict-shared-2",
+        "sloppy-plain", "sloppy-expression", "sloppy-nested", "sloppy-escaped",
+      ]);
+    }, 30_000);
+
     test(`${browser} ${blockMutations} keeps worker locations, dependencies and revoked blob entries`, async () => {
       const engine = new KikuOracleEngine({ browser });
       const sockets: string[] = [];
