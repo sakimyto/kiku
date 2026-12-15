@@ -8856,75 +8856,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       });
     }
 
-    // 3. Ancestor overflow clipping
-    let isTopLayer = false;
-    try {
-      isTopLayer = panel.matches(":popover-open") || panel.matches("dialog:modal");
-    } catch {}
-    if (!isTopLayer) {
-      const posStyle = getComputedStyle(posEl);
-      const isFixed = posStyle.position === "fixed";
-      let cur = composedParentOf(posEl);
-      let fixedBroken = false;
-      while (cur && cur !== document.body && cur !== document.documentElement) {
-        const cst = getComputedStyle(cur);
-        if (
-          cst.transform !== "none" ||
-          cst.filter !== "none" ||
-          cst.perspective !== "none" ||
-          (cst.contain && cst.contain.includes("paint"))
-        ) {
-          fixedBroken = true;
-        }
-        if (!isFixed || fixedBroken) {
-          const clips =
-            cst.overflow === "hidden" ||
-            cst.overflow === "clip" ||
-            cst.overflowX === "hidden" ||
-            cst.overflowX === "clip" ||
-            cst.overflowY === "hidden" ||
-            cst.overflowY === "clip";
-          if (clips) {
-            const cRect = cur.getBoundingClientRect();
-            const over = Math.max(
-              panelRect.right - cRect.right,
-              cRect.left - panelRect.left,
-              panelRect.bottom - cRect.bottom,
-              cRect.top - panelRect.top
-            );
-            if (over > 2) {
-              findings.push({
-                code: "ANCESTOR_CLIPPING",
-                severity: "error",
-                target: targetMeta(panel),
-                measured: {
-                  clippedByPx: Math.round(over),
-                  ancestorSelector: buildSelector(cur),
-                },
-                cause: "Opened panel is clipped by ancestor overflow:hidden (" + buildSelector(cur) + ") by " + Math.round(over) + "px",
-              });
-              break;
-            }
-          }
-        }
-        cur = composedParentOf(cur);
-      }
-    }
-
-    // 4. Overlay occlusion (floating overlays only; in-flow panel scrolling beneath a sticky header or fixed banner is normal document flow)
-    const inset = Math.min(8, panelRect.width / 4, panelRect.height / 4);
-    const samplePoints = isInFlowDisclosure
-      ? []
-      : panelRect.width < 20 || panelRect.height < 20
-        ? [[panelRect.left + panelRect.width / 2, panelRect.top + panelRect.height / 2]]
-        : [
-            [panelRect.left + panelRect.width / 2, panelRect.top + panelRect.height / 2],
-            [panelRect.left + inset, panelRect.top + inset],
-            [panelRect.right - inset, panelRect.top + inset],
-            [panelRect.left + inset, panelRect.bottom - inset],
-            [panelRect.right - inset, panelRect.bottom - inset],
-          ];
-
     const restorePe = [];
     for (const peTarget of posEl && posEl !== panel ? [posEl, panel] : [panel]) {
       if (peTarget instanceof HTMLElement && getComputedStyle(peTarget).pointerEvents === "none") {
@@ -8940,6 +8871,158 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     try {
+      // 3. Ancestor overflow clipping
+      let isTopLayer = false;
+      try {
+        isTopLayer = panel.matches(":popover-open") || panel.matches("dialog:modal");
+      } catch {}
+      if (!isTopLayer) {
+        const posStyle = getComputedStyle(posEl);
+        const isFixed = posStyle.position === "fixed";
+        const isAbsolute = posStyle.position === "absolute";
+        let contained = !isFixed && !isAbsolute;
+        let cur = composedParentOf(posEl);
+        const hitRootNode = panel.getRootNode();
+        const hitRoot =
+          typeof ShadowRoot !== "undefined" &&
+          hitRootNode instanceof ShadowRoot &&
+          typeof hitRootNode.elementsFromPoint === "function"
+            ? hitRootNode
+            : document;
+        const clampMid = (lo, hi, a, b) => {
+          if (hi <= lo) return (lo + hi) / 2;
+          const start = Math.max(lo, a);
+          const end = Math.min(hi, b);
+          const v = start < end ? (start + end) / 2 : (lo + hi) / 2;
+          return Math.max(lo, Math.min(hi, v));
+        };
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          const cst = getComputedStyle(cur);
+          const fixedCb =
+            createsFixedContainingBlock(cst) ||
+            (cst.display !== "contents" && cst.display !== "inline" && cst.transformStyle === "preserve-3d");
+          if (isFixed) {
+            if (fixedCb) contained = true;
+          } else if (isAbsolute) {
+            if (fixedCb || (cst.display !== "contents" && cst.position !== "static")) contained = true;
+          }
+          if (contained && cst.display !== "inline" && cst.display !== "contents") {
+            const paintContain = hasPaintContain(cst);
+            const clipsX = cst.overflowX === "hidden" || cst.overflowX === "clip" || paintContain;
+            const clipsY = cst.overflowY === "hidden" || cst.overflowY === "clip" || paintContain;
+            if (clipsX || clipsY) {
+              const cRect = cur.getBoundingClientRect();
+              const overRight = clipsX ? panelRect.right - cRect.right : 0;
+              const overLeft = clipsX ? cRect.left - panelRect.left : 0;
+              const overBottom = clipsY ? panelRect.bottom - cRect.bottom : 0;
+              const overTop = clipsY ? cRect.top - panelRect.top : 0;
+              const over = Math.max(overRight, overLeft, overBottom, overTop);
+              if (over > 2) {
+                const midX = clampMid(
+                  panelRect.left + 1,
+                  panelRect.right - 1,
+                  clipsX ? cRect.left : -Infinity,
+                  clipsX ? cRect.right : Infinity
+                );
+                const midY = clampMid(
+                  panelRect.top + 1,
+                  panelRect.bottom - 1,
+                  clipsY ? cRect.top : -Infinity,
+                  clipsY ? cRect.bottom : Infinity
+                );
+                const probePts = [];
+                if (overBottom > 2) {
+                  probePts.push([
+                    midX,
+                    Math.max(
+                      panelRect.top + Math.min(4, panelRect.height / 2),
+                      Math.min(panelRect.bottom - 1, cRect.bottom + Math.min(8, overBottom / 2))
+                    ),
+                  ]);
+                }
+                if (overTop > 2) {
+                  probePts.push([
+                    midX,
+                    Math.min(
+                      panelRect.bottom - Math.min(4, panelRect.height / 2),
+                      Math.max(panelRect.top + 1, cRect.top - Math.min(8, overTop / 2))
+                    ),
+                  ]);
+                }
+                if (overRight > 2) {
+                  probePts.push([
+                    Math.max(
+                      panelRect.left + Math.min(4, panelRect.width / 2),
+                      Math.min(panelRect.right - 1, cRect.right + Math.min(8, overRight / 2))
+                    ),
+                    midY,
+                  ]);
+                }
+                if (overLeft > 2) {
+                  probePts.push([
+                    Math.min(
+                      panelRect.right - Math.min(4, panelRect.width / 2),
+                      Math.max(panelRect.left + 1, cRect.left - Math.min(8, overLeft / 2))
+                    ),
+                    midY,
+                  ]);
+                }
+                let provedUnclipped = false;
+                for (const [px, py] of probePts) {
+                  if (px < 0 || py < 0 || px >= window.innerWidth || py >= window.innerHeight) continue;
+                  const stack = hitRoot.elementsFromPoint(px, py);
+                  if (stack.some((el) => el === panel || composedContains(panel, el))) {
+                    provedUnclipped = true;
+                    break;
+                  }
+                }
+                if (!provedUnclipped) {
+                  const reason =
+                    paintContain && cst.overflowX === "visible" && cst.overflowY === "visible"
+                      ? "contain:paint"
+                      : cst.overflowX === "clip" || cst.overflowY === "clip"
+                        ? "overflow:clip"
+                        : "overflow:hidden";
+                  findings.push({
+                    code: "ANCESTOR_CLIPPING",
+                    severity: "error",
+                    target: targetMeta(panel),
+                    measured: {
+                      clippedByPx: Math.round(over),
+                      ancestorSelector: buildSelector(cur),
+                    },
+                    cause:
+                      "Opened panel is clipped by ancestor " +
+                      reason +
+                      " (" +
+                      buildSelector(cur) +
+                      ") by " +
+                      Math.round(over) +
+                      "px",
+                  });
+                  break;
+                }
+              }
+            }
+          }
+          cur = composedParentOf(cur);
+        }
+      }
+
+      // 4. Overlay occlusion (floating overlays only; in-flow panel scrolling beneath a sticky header or fixed banner is normal document flow)
+      const inset = Math.min(8, panelRect.width / 4, panelRect.height / 4);
+      const samplePoints = isInFlowDisclosure
+        ? []
+        : panelRect.width < 20 || panelRect.height < 20
+          ? [[panelRect.left + panelRect.width / 2, panelRect.top + panelRect.height / 2]]
+          : [
+              [panelRect.left + panelRect.width / 2, panelRect.top + panelRect.height / 2],
+              [panelRect.left + inset, panelRect.top + inset],
+              [panelRect.right - inset, panelRect.top + inset],
+              [panelRect.left + inset, panelRect.bottom - inset],
+              [panelRect.right - inset, panelRect.bottom - inset],
+            ];
+
       for (const [px, py] of samplePoints) {
         if (px < 0 || py < 0 || px > window.innerWidth || py > window.innerHeight) continue;
         const topEl = deepElementFromPoint(px, py) || document.elementsFromPoint(px, py)[0];
