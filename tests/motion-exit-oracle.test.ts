@@ -521,6 +521,111 @@ for (const browser of ["chromium", "webkit"] as const) {
         }), 20_000);
       }
 
+      test("warms opacity once per cold browser before Escape under strict CSP", () => withIsolatedEngine(async isolated => {
+        const b = await isolated.ensureBrowser() as Browser;
+        const newContext = b.newContext.bind(b);
+        const errors: string[] = [];
+        const observations: { ticks: number; finished: number; flushes: number; animations: string[]; mutations: number }[] = [];
+        b.newContext = async options => {
+          const ctx = await newContext({ ...options, bypassCSP: false });
+          ctx.on("page", page => {
+            page.on("pageerror", error => errors.push(error.message));
+            page.on("console", msg => {
+              if (msg.text().startsWith("warmup=")) observations.push(JSON.parse(msg.text().slice(7)));
+              if (msg.text().startsWith("csp=")) errors.push(msg.text());
+            });
+            const front = page.bringToFront.bind(page);
+            page.bringToFront = async () => {
+              await front();
+              await page.evaluate(() => {
+                if (!document.querySelector("#panel:not([hidden])")) return;
+                const root = document.documentElement;
+                const raf = window.requestAnimationFrame.bind(window);
+                const animate = root.animate.bind(root);
+                const animations: [string, Animation][] = [];
+                let ticks = 0;
+                let finished = 0;
+                let flushes = 0;
+                let mutations = 0;
+                const observer = new MutationObserver(records => { mutations += records.length; });
+                observer.observe(root, { attributes: true, childList: true, subtree: true });
+                window.requestAnimationFrame = fn => raf(t => {
+                  ticks++;
+                  fn(t - Math.max(0, 3 - ticks) * 100);
+                });
+                root.animate = (keyframes, options) => {
+                  const anim = animate(keyframes, options);
+                  if (options === 1) {
+                    window.requestAnimationFrame = fn => {
+                      if (animations.every(([, animation]) => animation.playState === "idle")) flushes++;
+                      return raf(fn);
+                    };
+                    anim.finished.then(() => { finished++; }, () => {});
+                    animations.push([JSON.stringify(keyframes), anim]);
+                  }
+                  return anim;
+                };
+                window.addEventListener("before-escape-probe", () => {
+                  mutations += observer.takeRecords().length;
+                  observer.disconnect();
+                  console.log("warmup=" + JSON.stringify({
+                    ticks, finished, flushes, mutations, animations: animations.map(([frames, anim]) => frames + ":" + anim.playState),
+                  }));
+                }, { capture: true, once: true });
+              });
+            };
+          });
+          return ctx;
+        };
+        const doc = `<!doctype html><meta http-equiv="Content-Security-Policy"
+          content="default-src 'none'; script-src 'unsafe-inline'; style-src 'none'">
+          <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+          <div id="panel" role="dialog" aria-label="Details" hidden><button>Continue</button></div>
+          <script>
+            // Record before the probe's own keydown listener requests a frame.
+            addEventListener("keydown", e => {
+              if (e.key === "Escape") dispatchEvent(new Event("before-escape-probe"));
+            }, true);
+            addEventListener("securitypolicyviolation", e => console.log("csp=" + e.violatedDirective));
+            const trigger = document.querySelector("#trigger");
+            const panel = document.querySelector("#panel");
+            trigger.onclick = () => {
+              trigger.setAttribute("aria-expanded", "true");
+              panel.hidden = false;
+              panel.firstElementChild.focus();
+            };
+            addEventListener("keydown", e => {
+              if (e.key !== "Escape") return;
+              panel.hidden = true;
+              trigger.setAttribute("aria-expanded", "false");
+              trigger.focus();
+            });
+          </script>`;
+        for (let visit = 0; visit < 2; visit++) {
+          const path = `/warmup/${visit}`;
+          fixtures.set(path, doc);
+          try {
+            // Target the dialog so unrelated page-wide hover styles do not violate the fixture's CSP.
+            const report = await isolated.verify({
+              url: new URL(path, server.url).href, viewports: ["1280x800"], timeoutBudgetMs: 10_000, targetSelector: "#trigger",
+            });
+            expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+            expect(report.violations.filter(v => v.code === "ESCAPE_NOT_CLOSED" || v.code === "REDUCED_MOTION_IGNORED")).toEqual([]);
+          } finally {
+            fixtures.delete(path);
+          }
+        }
+        expect(errors).toEqual([]);
+        expect(observations).toHaveLength(2);
+        expect(observations.map(o => o.mutations)).toEqual([0, 0]);
+        expect(observations[0]!.ticks).toBeGreaterThanOrEqual(6);
+        expect(observations[0]!.animations).toEqual(["[]:idle", '[{"opacity":1},{"opacity":0.999}]:idle']);
+        expect(observations[1]!.animations).toEqual(["[]:idle"]);
+        // A timeout cancels unfinished animations without requesting another frame.
+        expect(observations[0]!.flushes).toBe(observations[0]!.finished === 2 ? 1 : 0);
+        expect(observations[1]!.flushes).toBe(0);
+      }), 30_000);
+
       test.each(["wall stall", "frame timeout"])("warms the timeline before Escape after a %s", scenario => withIsolatedEngine(async isolated => {
         const b = await isolated.ensureBrowser() as Browser;
         const observations: string[] = [];
