@@ -43,3 +43,30 @@ test("canonical hash ignores object key order and binds the replay environment",
   expect(computeOfpReproHash({ ...value, env: { ...value.env, engine: "webkit" } })).not.toBe(hash);
   expect(renderOfpCapsuleHtml(value, "healthy")).toBe(renderOfpCapsuleHtml(value, "repaired"));
 });
+
+const cases = [
+  [1673, "menu-tab", ["KEYBOARD_NAV_BROKEN"]],
+  [2172, "dialog-single-tab", ["FOCUS_TRAP_ESCAPE"]],
+  [3704, "dialog-svg-opener", ["FOCUS_NOT_RESTORED"]],
+  [3798, "closed-combobox-caret", ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"]],
+  [1424, "nested-escape", ["NESTED_ESCAPE_CLOSED_PARENT"]],
+  [3389, "dialog-summary-shift-tab", ["FOCUS_TRAP_ESCAPE"]],
+  [3721, "deferred-listbox-options", []],
+  [3768, "programmatic-dom-click", []],
+] as const;
+
+for (const [issue, preset, codes] of cases) {
+  test(`Chromium #${issue} ${preset} reproduces the fault and verifies its repair`, async () => {
+    const { packOfpCapsule } = await import("../src/ofp-runner.ts");
+    const value = createOfpCapsule(preset);
+    value.outcome = "false_alarm";
+    const result = await packOfpCapsule(value);
+    expect(result.independentCheck).toEqual({ faultyMatchedExpectation: false, repairedMatchedExpectation: true });
+    expect(result.observedByTool).toEqual({ violations: codes.length, codes: [...codes] });
+    expect(result.repairedByTool).toEqual({ violations: 0, codes: [] });
+    expect(result.outcome).toBe(codes.length ? "confirmed" : "missed");
+    expect(result.reproHash).toBe(computeOfpReproHash(parseOfpCapsule(JSON.stringify(value))));
+    expect(result.consentNotice).toContain("explicit consent");
+    expect(JSON.stringify(result)).not.toContain("127.0.0.1");
+  }, 30000);
+}
