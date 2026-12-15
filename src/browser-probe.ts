@@ -8544,6 +8544,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     const savedStart = animation.startTime;
     const savedCurrent = animation.currentTime;
+    const rate = animation.playbackRate;
+    const pending = savedStart === null && animation.pending && animation.playState === "running"
+      && Number.isFinite(savedCurrent) && Number.isFinite(rate) && rate !== 0;
+    const timelineAtSample = pending ? animation.timeline?.currentTime : null;
+    const wallAtSample = pending ? performance.now() : 0;
     if (animation.playbackRate > 0 && savedCurrent >= activeEnd) return false;
     if (animation.playbackRate < 0 && savedCurrent <= startWindow) return false;
     const pseudoCandidates = effect.pseudoElement
@@ -8694,7 +8699,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     } finally {
       try {
         if (savedStart !== null) animation.startTime = savedStart;
-        else animation.currentTime = savedCurrent;
+        else if (pending && Number.isFinite(timelineAtSample)) {
+          // A pending play can otherwise start at the *next* compositor commit.
+          // Anchor its local time to the pre-scrub timeline tick. The next tick
+          // already includes the elapsed wall time (even if this task froze the
+          // timeline), so adding that time again would finish WebKit exits early.
+          animation.startTime = timelineAtSample - savedCurrent / rate;
+        } else if (pending) {
+          const elapsed = Math.max(0, performance.now() - wallAtSample);
+          const advanced = savedCurrent + elapsed * rate;
+          animation.currentTime = rate > 0 ? Math.min(activeEnd, advanced) : Math.max(0, advanced);
+        } else if (savedCurrent !== null) animation.currentTime = savedCurrent;
       } catch {
         // Ignore timeline restoration errors.
       }
@@ -9380,6 +9395,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     borderlinePaintCache.set(item.el, new Map(previous).set(item.key, true));
     try {
       if (!hasAnimatedValueChange(animation, timing.target, ignoreSelfVisibility)) return;
+      item.escapeAnimation = animation;
       item.escapeMotion = motion;
       item.escapeMotionFinding = exitMotionFinding(panel, motion);
       if (escapePanel?.pendingBorderlineAnimations) escapePanel.pendingBorderlineAnimations.add(animation);
@@ -9632,6 +9648,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         borderlinePaintCache.set(item.el, map);
       }
       map.set(item.key, val);
+      // A positive isolated measurement confirms the scrub already performed
+      // while the panel was attached. Do not scrub it a third time at settle.
+      if (painted === true && item.escapeAnimation) {
+        escapePanel?.verifiedEscapeAnimations?.add(item.escapeAnimation);
+      }
       if (painted === true && escapePanel && item.escapeMotion &&
           item.escapeMotion.durationMs > (escapePanel.verifiedEscapeMotion?.durationMs ?? 0)) {
         escapePanel.verifiedEscapeMotion = item.escapeMotion;
@@ -11062,6 +11083,8 @@ export class RouteVisit {
     const chain = this.commits.splice(0);
     chain.push(page.url());
     for (const landed of chain) {
+      // Non-network commits (e.g. about: and data:) bypass request routing.
+      if (!/^https?:/i.test(landed)) throw new DocumentChange("navigation-aborted");
       if (!differentRoute(this.history.at(-1)!, landed)) continue;
       if (!this.allow) throw new DocumentChange("redirected");
       if (this.history.length >= 6 || this.history.some(url => !differentRoute(url, landed))) {

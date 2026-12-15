@@ -521,6 +521,43 @@ for (const browser of ["chromium", "webkit"] as const) {
       }, 30_000);
     }
 
+    test("a slow pending WAAPI scrub preserves the Escape deadline in either direction", async () => {
+      // Start in the same task as the first exit sample, before a compositor
+      // commit. A synchronous style flush stalls document.timeline for that task.
+      const slowExit = (duration: number, rate: number, stationary = false) => dialog(`
+        const animations = panel.getAnimations.bind(panel);
+        panel.getAnimations = options => {
+          delete panel.getAnimations;
+          const rate = ${rate};
+          const anim = panel.animate([{ opacity: 1 }, { opacity: ${stationary ? 1 : 0.2} }],
+            { duration: ${duration} * Math.abs(rate), playbackRate: rate });
+          if (rate < 0) { anim.currentTime = ${duration} * Math.abs(rate); anim.playbackRate = rate; }
+          const style = window.getComputedStyle;
+          let sampled = false;
+          window.getComputedStyle = function (el, pseudo) {
+            if (el === panel && anim.currentTime > 0 && anim.currentTime < ${duration} * Math.abs(rate)) {
+              window.getComputedStyle = style;
+              sampled = anim.startTime === null;
+              const until = performance.now() + 190;
+              while (performance.now() < until) {}
+            }
+            return style(el, pseudo);
+          };
+          anim.finished.then(() => { if (sampled && !${stationary}) close(); });
+          return animations(options);
+        };
+      `);
+      for (const rate of [1, -0.5]) {
+        const moving = await verify(slowExit(180, rate));
+        expect(moving.map(v => v.code), String(rate)).toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect(moving[0]?.measured.durationMs).toBe(180);
+      }
+      expect((await verify(slowExit(365, 1))).map(v => v.code).sort()).toEqual([
+        "ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED",
+      ]);
+      expect((await verify(slowExit(180, 1, true))).map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    }, 30_000);
+
     test("uses the full Escape cap for pending and settling motion", async () => {
       const b = await engine.ensureBrowser() as Browser;
       const page = await b.newPage();
@@ -823,6 +860,40 @@ for (const browser of ["chromium", "webkit"] as const) {
         if (visible) expect(findings[0]?.measured.durationMs).toBe(180);
       });
       expect(hits).toBe(1);
+    }, 15_000);
+
+    test("does not scrub a pixel-confirmed borderline exit a third time at settle", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      try {
+        await page.setContent(dialog("", '<div id="moving" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>'));
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const reads = await page.evaluate(async () => {
+          const probe = window.__kikuProbe;
+          document.querySelector<HTMLElement>("#trigger")!.click();
+          probe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 350);
+          const animation = document.querySelector("#moving")!.animate([{ opacity: 1 }, { opacity: .2 }], 800);
+          // Each scrub starts at the low endpoint. Keyframe reads alone can
+          // also come from the compositing check while freezing the geometry.
+          const time = Object.getOwnPropertyDescriptor(Animation.prototype, "currentTime")!;
+          let count = 0;
+          Object.defineProperty(animation, "currentTime", {
+            get: time.get,
+            set(value) {
+              if (value === 0.5) count++;
+              time.set!.call(this, value);
+            },
+          });
+          const specs = await probe.probeBorderlineShadows("escape");
+          for (const spec of specs) probe.resolveBorderlineShadow(spec.id, true);
+          const confirmed = count;
+          await probe.settleEscapeMotion(50);
+          return [specs.length, confirmed, count];
+        });
+        expect(reads).toEqual([1, 2, 2]);
+      } finally {
+        await page.close();
+      }
     }, 15_000);
 
     test("samples a verified exit only once while settling the same running animation", async () => {

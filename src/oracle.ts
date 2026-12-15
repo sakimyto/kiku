@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
-import { accessSync, constants, existsSync, statSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { accessSync, closeSync, constants, existsSync, lstatSync, openSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
-import type { Browser, BrowserContext, JSHandle, Page } from "playwright-core";
+import type { Browser, BrowserContext, JSHandle, Page, Route, Worker as PageWorker } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
@@ -809,6 +809,62 @@ type DeltaSnapshot = {
   deltaScopes?: Record<string, string>;
 };
 
+// Trust the mount above the checkout, but never a redirected cache file
+// or cache directory. Check intermediate directories inside the workspace.
+function snapshotPath(manifest: string): string {
+  const dir = resolve(dirname(manifest));
+  const path = join(dir, "last-oracle.json");
+  const components = [path, dir];
+  const roots = new Set([process.cwd()]);
+  try { roots.add(realpathSync(process.cwd())); } catch {}
+  // Match the checkout boundary even when the absolute manifest uses an
+  // alias of cwd. Keep the original paths for lstat so links remain visible.
+  const parents: string[] = [];
+  for (let parent = dirname(dir); dirname(parent) !== parent; parent = dirname(parent)) {
+    let workspace = roots.has(parent);
+    if (!workspace && ![...roots].some(root => parent.startsWith(root + sep))) {
+      try { workspace = roots.has(realpathSync(parent)); } catch {}
+    }
+    if (workspace) {
+      components.push(...parents);
+      break;
+    }
+    parents.push(parent);
+  }
+  for (const component of components.reverse()) {
+    const stat = lstatSync(component, { throwIfNoEntry: false });
+    if (stat && (component === path ? !stat.isFile() : !stat.isDirectory())) {
+      throw new Error("Unsafe oracle snapshot path");
+    }
+  }
+  return path;
+}
+
+function readSnapshot(path: string): DeltaSnapshot {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    return JSON.parse(readFileSync(fd, "utf8"));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function writeSnapshot(path: string, payload: object) {
+  const tmp = join(dirname(path), `last-oracle.${process.pid}.${randomUUID()}.tmp`);
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, JSON.stringify(payload, null, 2));
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, path);
+  } catch (error) {
+    try { unlinkSync(tmp); } catch {}
+    throw error;
+  }
+}
+
 // Keep the original URL/target entry readable across upgrades. Additional
 // scopes use keys that cannot collide with URL or targeted route keys.
 function snapshotKey(snapshot: DeltaSnapshot, key: string, scope: string): string {
@@ -998,6 +1054,101 @@ interface BorderlineShadowSpec {
   textProbe?: BorderlineTextProbe;
 }
 
+// Playwright routes frame sockets, but worker globals have their own native
+// WebSocket. This function runs in a worker, including before its first import.
+function blockWorkerSockets() {
+  if (Object.hasOwn(WebSocket, "__kikuBlocked")) return;
+  const log = () => console.debug("kiku:blocked-worker-websocket");
+  WebSocket.prototype.send = log;
+  Object.defineProperty(WebSocket, "__kikuBlocked", { value: true });
+  globalThis.WebSocket = new Proxy(WebSocket, {
+    construct() {
+      log();
+      const socket = Object.assign(new EventTarget(), {
+        readyState: WebSocket.CLOSED, send: log, close() {},
+        onclose: null as ((event: CloseEvent) => void) | null,
+      });
+      queueMicrotask(() => {
+        const event = new CloseEvent("close", { code: 1008 });
+        socket.dispatchEvent(event);
+        socket.onclose?.(event);
+      });
+      return socket;
+    },
+  });
+}
+
+// Playwright never routes the subsequent request after continuing a redirect.
+// Follow same-origin hops individually, guarding the final script before it
+// starts. Leave other redirects (including native error handling) to the browser.
+async function fetchWorkerEntry(route: Route) {
+  let url = new URL(route.request().url());
+  for (let hops = 0; hops <= 20; hops++) {
+    const response = await route.fetch({ url: url.href, maxRedirects: 0 });
+    if (response.status() < 300 || response.status() >= 400) return response;
+    const location = response.headers()["location"];
+    await response.dispose();
+    if (!location || !URL.canParse(location, url)) return null;
+    const next = new URL(location, url);
+    if (next.origin !== url.origin || !/^https?:$/.test(next.protocol) || next.username || next.password) return null;
+    url = next;
+  }
+  return null;
+}
+
+type ClassicPrologue = "strict" | "sloppy" | "trivia" | "unknown";
+
+// Also serialized into the page's init script. Keep this scanner self-contained.
+// A chunk boundary is not EOF: the next bytes may continue a string or comment.
+function classicWorkerPrologue(text: string, complete: boolean): ClassicPrologue {
+  const trivia = /\s+|\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\//y;
+  let offset = 0;
+  const skipTrivia = () => {
+    trivia.lastIndex = offset;
+    while (trivia.test(text)) offset = trivia.lastIndex;
+    return !complete && (offset === text.length || text.startsWith("/*", offset) ||
+      (offset === text.length - 1 && text[offset] === "/"));
+  };
+  if (skipTrivia()) return "unknown";
+  if (offset === text.length) return "trivia";
+  while (offset < text.length) {
+    const start = offset;
+    const quote = text[offset++];
+    if (quote !== "'" && quote !== '"') return "sloppy";
+    while (offset < text.length && text[offset] !== quote) {
+      if (text[offset++] === "\\") offset++;
+    }
+    if (offset >= text.length) return complete ? "sloppy" : "unknown";
+    const end = ++offset;
+    if (skipTrivia()) return "unknown";
+    if (text[offset] === ";") offset++;
+    else if (offset < text.length) {
+      if (!/[\r\n\u2028\u2029]/.test(text.slice(end, offset))) return "sloppy";
+      // A newline only terminates the directive if the expression cannot
+      // continue. Postfix ++ and -- cannot cross that newline.
+      const next = text[offset]!;
+      if (next === "+" || next === "-" || next === "!") {
+        if (!complete && offset + 1 === text.length) return "unknown";
+        if (next === "!" ? text[offset + 1] === "=" : text[offset + 1] !== next) return "sloppy";
+      } else if (".([?,*/%&|^<>=`".includes(next)) return "sloppy";
+      else if (next === "i") {
+        const rest = text.slice(offset);
+        if (!complete && "instanceof".startsWith(rest)) return "unknown";
+        if (/^(?:in|instanceof)(?![$\w])/.test(rest)) return "sloppy";
+      }
+    }
+    // Escaped spellings are directives but cannot enable strict mode.
+    if (text.slice(start + 1, end - 1) === "use strict") return "strict";
+    if (skipTrivia()) return "unknown";
+  }
+  return complete ? "sloppy" : "unknown";
+}
+
+function classicWorkerPrefix(body: Buffer, guard: string): string {
+  const strict = classicWorkerPrologue(body.toString("utf8"), true) === "strict";
+  return `${strict ? '"use strict";' : ""}${guard};\n`;
+}
+
 export class KikuOracleEngine {
   private browser: Browser | null = null;
   private browserLaunch: { engine: BrowserEngine; promise: Promise<Browser> } | null = null;
@@ -1113,8 +1264,12 @@ export class KikuOracleEngine {
   ): Promise<{ context: BrowserContext; page: Page; blank: Buffer; queue: Promise<void> }> {
     const key = Math.round(dpr * 100) / 100 || 1;
     const existing = this.shadowProbeContexts.get(key);
-    if (existing && !existing.page.isClosed()) return existing;
-    if (existing) this.shadowProbeContexts.delete(key);
+    if (existing && !existing.page.isClosed() && !existing.context.isClosed?.() &&
+        existing.context.browser() === browser && browser.isConnected()) return existing;
+    if (existing) {
+      this.shadowProbeContexts.delete(key);
+      void existing.context.close().catch(() => {});
+    }
     const inFlight = this.shadowProbeLaunches.get(key);
     if (inFlight) return inFlight;
     const gen = this.closeGeneration;
@@ -1134,6 +1289,11 @@ export class KikuOracleEngine {
           throw new Error("Oracle engine closed while creating shadow probe");
         }
         const entry = { context, page, blank, queue: Promise.resolve() };
+        // Crashed renderers may still report isClosed() === false.
+        page.once("crash", () => {
+          if (this.shadowProbeContexts.get(key) === entry) this.shadowProbeContexts.delete(key);
+          void context.close().catch(() => {});
+        });
         this.shadowProbeContexts.set(key, entry);
         return entry;
       } catch (err) {
@@ -1577,21 +1737,18 @@ export class KikuOracleEngine {
     if (replay) {
       baseline = replay.scope === deltaScope ? { ids: replay.ids, checks: replay.failed } : undefined;
     } else if (!baseline && options.manifestPath) {
-      const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
-      if (existsSync(snapPath)) {
-        try {
-          const snap = JSON.parse(readFileSync(snapPath, "utf8")) as DeltaSnapshot;
-          const slot = snapshotKey(snap, deltaKey, deltaScope);
-          const ids = snap.routes?.[slot];
-          const checks = snap.modalChecks?.[slot] ?? [];
-          if (Array.isArray(ids) && ids.every(id => typeof id === "string") &&
-              Array.isArray(checks) && checks.every(check => typeof check === "string") &&
-              snap.deltaScopes?.[slot] === snapshotScope(deltaKey, deltaScope, ids, checks)) {
-            baseline = { ids, checks };
-          }
-        } catch {
-          // Ignore corrupt or unscoped snapshots.
+      try {
+        const snap = readSnapshot(snapshotPath(options.manifestPath));
+        const slot = snapshotKey(snap, deltaKey, deltaScope);
+        const ids = snap.routes?.[slot];
+        const checks = snap.modalChecks?.[slot] ?? [];
+        if (Array.isArray(ids) && ids.every(id => typeof id === "string") &&
+            Array.isArray(checks) && checks.every(check => typeof check === "string") &&
+            snap.deltaScopes?.[slot] === snapshotScope(deltaKey, deltaScope, ids, checks)) {
+          baseline = { ids, checks };
         }
+      } catch {
+        // Ignore corrupt or unscoped snapshots.
       }
     }
     const requiredChecks = baseline?.checks;
@@ -1666,6 +1823,22 @@ export class KikuOracleEngine {
     const createPage = async (viewContext: typeof context, vp: { width: number; height: number }, observer: boolean) => {
       const page: Page = await viewContext.newPage();
       let probeBlockingActive = observer || blockMutations === "always";
+      let workerCount = 0;
+      const workerGuards = new WeakMap<PageWorker, Promise<void>>();
+      const guardExistingWorker = (worker: PageWorker) => {
+        let pending = workerGuards.get(worker);
+        if (!pending) {
+          pending = worker.evaluate(blockWorkerSockets).catch(error => {
+            if (page.workers().includes(worker)) throw error;
+          });
+          workerGuards.set(worker, pending);
+        }
+        return pending;
+      };
+      page.on("worker", worker => {
+        workerCount++;
+        if (probeBlockingActive) void guardExistingWorker(worker).catch(() => {});
+      });
       let lastSyntheticBlockTs = -Infinity;
       page.on("pageerror", error => {
         if (observer) return;
@@ -1678,20 +1851,105 @@ export class KikuOracleEngine {
         await page.bringToFront().catch(() => {});
       }
 
+      page.on("console", message => {
+        if (message.type() === "debug" && message.text() === "kiku:blocked-worker-websocket") {
+          blockedMutationsLog.push("WS worker");
+        }
+      });
+      await page.routeWebSocket("**/*", async socket => {
+        const blocked = () => blockedMutationsLog.push(`WS ${socket.url()}`);
+        if (probeBlockingActive) {
+          blocked();
+          await socket.close();
+          return;
+        }
+        const server = socket.connectToServer();
+        socket.onMessage(message => {
+          if (probeBlockingActive) blocked();
+          else server.send(message);
+        });
+      });
+
+      // Chromium omits Sec-Fetch-Dest from routed requests. Register only
+      // worker entry points before native loading. SharedWorker clients may
+      // reuse an existing script without issuing a second network request.
+      const entries = new Map<string, boolean[]>();
+      const guard = `(${blockWorkerSockets.toString()})()`;
+      const guardPath = `/${randomUUID()}.js`;
+      await page.exposeFunction("__kikuWorkerEntry", (url: string, module: boolean) => {
+        if (typeof url !== "string" || typeof module !== "boolean") return;
+        const queue = entries.get(url) ?? [];
+        queue.push(module);
+        entries.set(url, queue);
+      });
       await page.route("**/*", async (route) => {
         const req = route.request();
         const method = req.method().toUpperCase();
+        if (req.isNavigationRequest() && req.frame() === page.mainFrame() && !/^https?:/i.test(req.url())) {
+          blockedMutationsLog.push(`${method} ${req.url()}`);
+          await route.abort("blockedbyclient");
+          return;
+        }
         if (probeBlockingActive && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
           lastSyntheticBlockTs = performance.now();
           blockedMutationsLog.push(`${method} ${req.url()}`);
           await route.fulfill({ status: 204, body: "" });
           return;
         }
-        await route.continue();
+        try {
+          if (method === "GET" && req.url().endsWith(guardPath) && new URL(req.url()).pathname === guardPath) {
+            await route.fulfill({
+              status: 200, contentType: "text/javascript; charset=utf-8",
+              headers: { "cache-control": "no-store" }, body: `${guard};\n`,
+            });
+            return;
+          }
+          const queue = entries.get(req.url());
+          const requestHeaders = req.headers();
+          const dest = requestHeaders["sec-fetch-dest"];
+          // In Chromium only the worker entry has no User-Agent at interception.
+          // A script tag using the same URL must never consume a pending entry.
+          const workerEntry = dest === "worker" || dest === "sharedworker" ||
+            (!dest && !requestHeaders["user-agent"] && req.resourceType() === "script");
+          if (probeBlockingActive && method === "GET" && workerEntry && queue?.length) {
+            const module = queue.shift();
+            if (!queue.length) entries.delete(req.url());
+            const response = await fetchWorkerEntry(route);
+            if (!response) return await route.continue();
+            try {
+              const headers = response.headers();
+              if (!response.ok() || !/^(?:text|application)\/(?:x-)?(?:java|ecma)script(?:\s*;|$)/i.test(headers["content-type"] ?? "")) {
+                await route.fulfill({ response });
+                return;
+              }
+              // A first same-origin static import installs the guard before
+              // any module dependencies without requiring data: in script-src.
+              const body = await response.body();
+              const prefix = module
+                ? `import ${JSON.stringify(new URL(guardPath, req.url()).href)};\n`
+                : classicWorkerPrefix(body, guard);
+              delete headers["content-encoding"];
+              delete headers["content-length"];
+              await route.fulfill({ response, headers, body: Buffer.concat([Buffer.from(prefix), body]) });
+            } finally {
+              await response.dispose().catch(() => {});
+            }
+            return;
+          }
+          await route.continue();
+        } catch {
+          // A closing page or a failed fetch must not reject the route callback.
+          await route.continue().catch(() => {});
+        }
       });
 
-      // Track pending GET fetches, DOM mutations, and block outgoing WS sends during probe
-      await page.addInitScript(({ blockWs, startupHorizonMs }) => {
+      // A worker event is delivered after script execution can start. Install
+      // the guard before the entry point, even for a synchronous blob worker.
+      const initArgs = {
+        blockWs: probeBlockingActive, guard, guardPath,
+        startupHorizonMs: Math.max(MIN_STARTUP_TIMER_HORIZON_MS, budgetMs),
+      };
+      const initPage = ({ blockWs, guard, guardPath, startupHorizonMs }: typeof initArgs, scan: typeof classicWorkerPrologue) => {
         type Timer = { delay: number; due: number; recurring: boolean };
         const timers = new Map<number, Timer>();
         const lastTimerDelay = new WeakMap<object, number>();
@@ -1816,19 +2074,201 @@ export class KikuOracleEngine {
             pendingTimerGet: pendingTimerGets > 0,
           };
         };
-        const OrigWS = window.WebSocket;
         window.__kikuBlockWs ||= blockWs;
+        // Blob contents cannot be read synchronously at new Worker(). Track
+        // known prefixes during construction, even before probe-only activates.
+        const NativeBlob = window.Blob;
+        const nativeSlice = NativeBlob.prototype.slice;
+        const nativeSize = Object.getOwnPropertyDescriptor(NativeBlob.prototype, "size")!.get!;
+        const isBlob = (value: unknown): value is Blob => {
+          if (value instanceof NativeBlob) return true;
+          if (value == null || typeof value !== "object") return false;
+          // Accept blobs from other frames without invoking page getters.
+          try { nativeSize.call(value); return true; } catch { return false; }
+        };
+        const scanLimit = 64 * 1024;
+        const fragmentLimit = 4096;
+        const blobPrologue = new WeakMap<Blob, Exclude<ClassicPrologue, "unknown">>();
+        // Replay exact bytes for nested trivia (including unterminated line
+        // comments) and small script fragments that may be sliced or joined.
+        const knownBytes = new WeakMap<Blob, Uint8Array>();
+        const rememberBytes = (blob: Blob, bytes: Uint8Array) => {
+          const complete = bytes.length === blob.size;
+          const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: !complete });
+          const result = scan(text, complete);
+          if (result !== "unknown") blobPrologue.set(blob, result);
+          if (complete && (result === "trivia" || blob.size <= fragmentLimit)) knownBytes.set(blob, bytes);
+        };
+        const inspectParts = (blob: Blob, parts: BlobPart[]): ClassicPrologue => {
+          const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+          const encoder = new TextEncoder();
+          const small = blob.size <= fragmentLimit ? new Uint8Array(blob.size) : undefined;
+          let remaining = scanLimit;
+          let text = "";
+          let scanAt = 0;
+          for (const [index, raw] of parts.entries()) {
+            const part = raw instanceof NativeBlob ? knownBytes.get(raw) ?? raw : raw;
+            let bytes: Uint8Array;
+            let truncated = false;
+            if (typeof part === "string") {
+              if (!part.length) continue;
+              // A standalone leading whitespace string cannot change the
+              // first token. Leave the byte budget for the following parts.
+              if (!index && blob.size > scanLimit && part.length <= scanLimit && /^\s+$/.test(part)) continue;
+              const buffer = new Uint8Array(Math.min(remaining, part.length * 3));
+              const { read, written } = encoder.encodeInto(part, buffer);
+              bytes = buffer.subarray(0, written);
+              truncated = read < part.length;
+            } else if (part instanceof ArrayBuffer || ArrayBuffer.isView(part)) {
+              if (!part.byteLength) continue;
+              const length = Math.min(remaining, part.byteLength);
+              bytes = part instanceof ArrayBuffer
+                ? new Uint8Array(part, 0, length)
+                : new Uint8Array(part.buffer, part.byteOffset, length);
+              truncated = length < part.byteLength;
+            } else {
+              const known = blobPrologue.get(part);
+              if (!part.size) continue;
+              return parts.length === 1 && known ? known : scan(text, false);
+            }
+            small?.set(bytes, scanLimit - remaining);
+            text += decoder.decode(bytes, { stream: true });
+            remaining -= bytes.byteLength;
+            if (truncated || (!remaining && index + 1 < parts.length)) return scan(text, false);
+            // Bound total rescanning for a prefix split into tiny chunks.
+            if (!small && text.length >= scanAt) {
+              const result = scan(text, false);
+              if (result !== "unknown") return result;
+              scanAt = text.length * 2;
+            }
+          }
+          text += decoder.decode();
+          const result = scan(text, true);
+          if (small && scanLimit - remaining === blob.size) knownBytes.set(blob, small);
+          else if (result === "trivia" && blob.size) {
+            const bytes = encoder.encode(text);
+            if (bytes.length === blob.size) knownBytes.set(blob, bytes);
+          }
+          return result;
+        };
+        const trackParts = <T extends typeof Blob | typeof File>(ctor: T, file: boolean) =>
+          new Proxy(ctor, {
+            construct(target, args, newTarget) {
+              if (file && args.length < 2) return Reflect.construct(target, args, newTarget);
+              const raw = args[0];
+              const iter = raw != null && typeof raw === "object" ? raw[Symbol.iterator] : undefined;
+              // Convert each part as the iterator yields it, before fetching
+              // the next one. Never replay page getters during inspection.
+              const parts = typeof iter === "function"
+                ? Array.from({ [Symbol.iterator]: () => iter.call(raw) }, (item): BlobPart => {
+                  if (typeof item === "string" || item instanceof ArrayBuffer || ArrayBuffer.isView(item) || isBlob(item))
+                    return item as BlobPart;
+                  // Web IDL string conversion rejects symbols, unlike String().
+                  if (typeof item === "symbol") throw new TypeError("Cannot convert a Symbol value to a string");
+                  return String(item);
+                })
+                : undefined;
+              const blob = Reflect.construct(target, parts ? [parts, ...args.slice(1)] : args, newTarget);
+              try {
+                const result = parts ? inspectParts(blob, parts) : blob.size === 0 ? "trivia" : "unknown";
+                if (result !== "unknown") blobPrologue.set(blob, result);
+              } catch {
+                // Tracking is optional. Preserve the native construction result.
+              }
+              return blob;
+            },
+          });
+        window.Blob = trackParts(NativeBlob, false);
+        if (typeof File !== "undefined") window.File = trackParts(File, true);
+        NativeBlob.prototype.slice = new Proxy(nativeSlice, {
+          apply(target, receiver: Blob, args) {
+            const slice = Reflect.apply(target, receiver, args);
+            const known = blobPrologue.get(receiver);
+            // Native slice has already coerced end. The output size tells us
+            // whether it covered the source without invoking valueOf twice.
+            const bytes = knownBytes.get(receiver);
+            if (known && (args[0] == null || args[0] === 0) && slice.size === receiver.size) {
+              blobPrologue.set(slice, known);
+              if (bytes) knownBytes.set(slice, bytes);
+            } else if (bytes && Number.isSafeInteger(args[0]) && args[0] >= 0) {
+              rememberBytes(slice, bytes.subarray(args[0], args[0] + slice.size));
+            }
+            return slice;
+          },
+        });
+
+        // Retain the Blob only for the lifetime of the page's object URL.
+        // Copy its bytes synchronously: bundlers revoke it immediately after new Worker().
+        type TrackedBlob = { source?: Blob; classic?: string; module?: string };
+        const blobs = new Map<string, TrackedBlob>();
+        const create = URL.createObjectURL.bind(URL);
+        const revoke = URL.revokeObjectURL.bind(URL);
+        const forget = (url: string) => {
+          const blob = blobs.get(url);
+          if (blob?.classic) revoke(blob.classic);
+          if (blob?.module) revoke(blob.module);
+          blobs.delete(url);
+        };
+        const track = (url: string, source?: Blob) => {
+          if (blobs.size >= 256) forget(blobs.keys().next().value!);
+          const blob: TrackedBlob = { source };
+          blobs.set(url, blob);
+          return blob;
+        };
+        URL.createObjectURL = object => {
+          const url = create(object);
+          if (isBlob(object)) track(url, object);
+          return url;
+        };
+        URL.revokeObjectURL = url => {
+          forget(url);
+          revoke(url);
+        };
+        const guardWorker = <T extends typeof Worker | typeof SharedWorker>(constructor: T, shared: boolean) =>
+          new Proxy(constructor, {
+            construct(target, args, newTarget) {
+              if (!window.__kikuBlockWs) {
+                const worker = Reflect.construct(target, args, newTarget);
+                if (!shared) window.__kikuStartupWorkers = (window.__kikuStartupWorkers ?? 0) + 1;
+                return worker;
+              }
+              const url = new URL(args[0], document.baseURI);
+              const module = args[1]?.type === "module";
+              if (url.protocol === "http:" || url.protocol === "https:") {
+                url.hash = "";
+                void window.__kikuWorkerEntry(url.href, module);
+                return Reflect.construct(target, args, newTarget);
+              }
+              const blob = blobs.get(url.href) ?? track(url.href);
+              const kind = module ? "module" : "classic";
+              // SharedWorker uses the script URL as part of the instance key.
+              if (!shared || !blob[kind]) {
+                const entry = JSON.stringify(url.href);
+                // Inline even opaque slices: WebKit may permit blob workers
+                // but deny blob imports. Keep the guard active without
+                // guessing strictness when the prologue is unavailable.
+                const body = blob.source ?? (module ? `import ${entry};` : `importScripts(${entry});`);
+                const strictPrefix = !module && blob.source && blobPrologue.get(blob.source) === "strict"
+                  ? '"use strict";\n' : "";
+                const prefix = module
+                  ? `import ${JSON.stringify(self.origin + guardPath)};\n`
+                  : `${guard};\n`;
+                // Dedicated workers can discard their own URL once loaded.
+                // Revoking in the caller's task can race WebKit's first read.
+                const cleanup = shared ? "" : "URL.revokeObjectURL(location.href);\n";
+                const bootstrap = create(new NativeBlob([strictPrefix, prefix, cleanup, body], { type: blob.source?.type || "text/javascript" }));
+                if (!shared) return Reflect.construct(target, [bootstrap, args[1]], newTarget);
+                blob[kind] = bootstrap;
+              }
+              return Reflect.construct(target, [blob[kind], args[1]], newTarget);
+            },
+          });
+        if (typeof Worker !== "undefined") window.Worker = guardWorker(Worker, false);
+        if (typeof SharedWorker !== "undefined") window.SharedWorker = guardWorker(SharedWorker, true);
         const pendingGets = new Map<string, number>();
         window.__kikuPendingGets = pendingGets;
         window.__kikuCompletedTasks = 0;
         window.__kikuLastMutationTs = 0;
-
-        window.WebSocket = class extends OrigWS {
-          override send(data: string | ArrayBufferLike | Blob | ArrayBufferView) {
-            if (window.__kikuBlockWs) return;
-            return super.send(data);
-          }
-        } as typeof WebSocket;
 
         type GetOrigin = "independent" | "startup-timer" | "recurring-timer";
         const beginGet = (url: string, origin: GetOrigin) => {
@@ -1868,7 +2308,21 @@ export class KikuOracleEngine {
             Object.defineProperty(Response.prototype, key, { value: new Proxy(read, {
               apply(target, receiver: Response, args) {
                 const request = responses.get(receiver);
-                const result = Reflect.apply(target, receiver, args) as Promise<unknown>;
+                let result = Reflect.apply(target, receiver, args) as Promise<unknown>;
+                if (key === "blob") result = result.then(async value => {
+                  if (value instanceof NativeBlob) {
+                    if (!value.size) blobPrologue.set(value, "trivia");
+                    else if (!value.type || /javascript|ecmascript|^text\//i.test(value.type)) {
+                      try {
+                        const prefix = await nativeSlice.call(value, 0, scanLimit).arrayBuffer();
+                        rememberBytes(value, new Uint8Array(prefix));
+                      } catch {
+                        // A failed inspection must not reject the body read.
+                      }
+                    }
+                  }
+                  return value;
+                });
                 return request ? result.finally(beginGet(request.url, request.origin)) : result;
               },
             }) });
@@ -1928,8 +2382,35 @@ export class KikuOracleEngine {
             obs.observe(document.body, { childList: true, subtree: true, attributes: true });
           }
         });
-      }, { blockWs: observer, startupHorizonMs: Math.max(MIN_STARTUP_TIMER_HORIZON_MS, budgetMs) });
-      return { page, blockWrites: () => { probeBlockingActive = true; } };
+      };
+      // Pass the scanner as source in the init script itself. No runtime code
+      // generation inside the document, even under a restrictive script-src.
+      await page.addInitScript({
+        content: `(${initPage.toString()})(${JSON.stringify(initArgs)}, ${classicWorkerPrologue.toString()});`,
+      });
+      const blockWrites = async () => {
+        if (probeBlockingActive) return;
+        probeBlockingActive = true;
+        const activate = () => {
+          window.__kikuBlockWs = true;
+          return window.__kikuStartupWorkers ?? 0;
+        };
+        await page.addInitScript(activate);
+        const counts = await Promise.all(page.frames().map(frame => frame.evaluate(activate).catch(error => {
+          if (!frame.isDetached()) throw error;
+          return 0;
+        })));
+        // A dedicated worker constructed before activation may still be
+        // attaching. Failed starts may never emit, so bound the total wait.
+        const expected = counts.reduce((sum, n) => sum + n, 0);
+        const deadline = performance.now() + 250;
+        while (workerCount < expected) {
+          const timeout = Math.ceil(deadline - performance.now());
+          if (timeout <= 0 || !await page.waitForEvent("worker", { timeout }).catch(() => null)) break;
+        }
+        await Promise.all(page.workers().map(guardExistingWorker));
+      };
+      return { page, blockWrites };
     };
 
     type Viewport = { width: number; height: number; label: string };
@@ -2452,7 +2933,6 @@ export class KikuOracleEngine {
       // Phase 1: Widget discovery (with structural representative sampling)
       const discover = (recovery: boolean) => page.evaluate(
         ({ recovery, selector, proposedDocumentId }) => {
-          if (recovery) window.__kikuBlockWs = true;
           // Stamp an immutable per-document ID instead of reading performance.timeOrigin:
           // WebKit recomputes timeOrigin via MonotonicTime::approximate<WallTime>() on every read,
           // which can flip by ±1ms mid-document and falsely trigger navigation detection.
@@ -2508,10 +2988,7 @@ export class KikuOracleEngine {
       sample.totalWidgets += widgets.length;
 
       // Phase 2: Enable probe-only mutation blocking + reducedMotion: "reduce"
-      blockWrites();
-      await page.evaluate(() => {
-        window.__kikuBlockWs = true;
-      });
+      await blockWrites();
       await page.emulateMedia({ reducedMotion: "reduce" });
 
       const settleForegroundFrames = async (frames: number) => {
@@ -2724,7 +3201,6 @@ export class KikuOracleEngine {
           else if (fresh) await page.reload(load);
           else await page.waitForLoadState("domcontentloaded", { timeout });
           if (!widgetPath(page.url())) return false;
-          await page.evaluate(() => { window.__kikuBlockWs = true; });
           await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
           restored = await discover(true);
           if (!widgetPath(restored.url)) return false;
@@ -4192,7 +4668,6 @@ export class KikuOracleEngine {
         await inspectWidgets(widgets);
         if (observation && startupTimerDue && !retry.size && !(await onWidgetDocument())) {
           // Start the real return while the read-only visit watches its startup timer.
-          await page.addInitScript(() => { window.__kikuBlockWs = true; });
           await restoreWidgetDocument(false);
         }
         // Replaying a navigation replaces this document. Finish its startup work
@@ -4967,7 +5442,12 @@ export class KikuOracleEngine {
           }
         }
       } else {
-        const createdPages = await Promise.all(viewports.map(vp => createPage(context, vp, false)));
+        // WebKit can miss the context's first Runtime.addBinding on a page
+        // being created concurrently with routeWebSocket. Finish installing
+        // that binding once before opening sibling pages. Visits stay parallel.
+        const first = activeBrowser === "webkit" && viewports.length > 1
+          ? [await createPage(context, viewports[0]!, false)] : [];
+        const createdPages = first.concat(await Promise.all(viewports.slice(first.length).map(vp => createPage(context, vp, false))));
         probeStart = performance.now();
         const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx === 0, idx === desktopPrimaryIdx, createdPages[idx]!)));
         for (const result of results) if (result.status === "rejected") throw result.reason;
@@ -4996,15 +5476,24 @@ export class KikuOracleEngine {
           if (leftMs <= 0) return null;
           const resp = await context.request.get(url, {
             timeout: Math.min(400, Math.max(50, Math.floor(leftMs))),
+            maxRedirects: 0,
           }).catch(() => null);
-          if (!resp || !resp.ok()) return null;
-          const body = await resp.body().catch(() => null);
-          if (!body || body.byteLength > MAX_SOURCEMAP_BYTES) return null;
-          const headers = resp.headers();
-          return {
-            text: body.toString("utf8"),
-            sourceMapHeader: headers["sourcemap"] || headers["x-sourcemap"] || null,
-          };
+          if (!resp) return null;
+          try {
+            if (resp.status() < 200 || resp.status() >= 300) return null;
+            const landed = requireHttpUrl(resp.url());
+            if (!allowedOrigins.has(landed.origin)) return null;
+            const headers = resp.headers();
+            if (Number(headers["content-length"]) > MAX_SOURCEMAP_BYTES) return null;
+            const body = await resp.body().catch(() => null);
+            if (!body || body.byteLength > MAX_SOURCEMAP_BYTES) return null;
+            return {
+              text: body.toString("utf8"),
+              sourceMapHeader: headers["sourcemap"] || headers["x-sourcemap"] || null,
+            };
+          } finally {
+            await resp.dispose();
+          }
         };
 
         for (const idx of stackIndices) {
@@ -5312,7 +5801,7 @@ export class KikuOracleEngine {
 
     if (!partial && options.manifestPath) {
       try {
-        const snapPath = join(dirname(options.manifestPath), "last-oracle.json");
+        const snapPath = snapshotPath(options.manifestPath);
         mkdirSync(dirname(snapPath), { recursive: true });
         const routesMap: Record<string, string[]> = Object.create(null);
         const modalChecks: Record<string, string[]> = Object.create(null);
@@ -5324,7 +5813,7 @@ export class KikuOracleEngine {
         let prevErrorCount: number | undefined;
         if (existsSync(snapPath)) {
           try {
-            const prevSnap = JSON.parse(readFileSync(snapPath, "utf8")) as DeltaSnapshot & {
+            const prevSnap = readSnapshot(snapPath) as DeltaSnapshot & {
               url?: string;
               violationIds?: string[];
               widgetsDiscovered?: number;
@@ -5384,7 +5873,7 @@ export class KikuOracleEngine {
         if (failedChecks.length) modalChecks[slot] = failedChecks;
         else delete modalChecks[slot];
         if (Object.keys(modalChecks).length) snapshotPayload.modalChecks = modalChecks;
-        writeFileSync(snapPath, JSON.stringify(snapshotPayload, null, 2));
+        writeSnapshot(snapPath, snapshotPayload);
       } catch {
         // non-fatal
       }
@@ -5601,6 +6090,8 @@ export class KikuOracleEngine {
 declare global {
   interface Window {
     __kikuBlockWs?: boolean;
+    __kikuStartupWorkers?: number;
+    __kikuWorkerEntry: (url: string, module: boolean) => Promise<void>;
     __kikuDocumentId?: number;
     __kikuPendingGets?: Map<string, number>;
     __kikuCompletedTasks: number;
