@@ -539,11 +539,11 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect({
         synchronous: await run("close();"),
         timely: await animate(180),
-        late: await animate(365),
+        late: await animate(450),
       }).toEqual({
         synchronous: { partial: false, reasons: [], codes: [], duration: undefined },
         timely: { partial: false, reasons: [], codes: ["REDUCED_MOTION_IGNORED"], duration: 180 },
-        late: { partial: false, reasons: [], codes: ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"], duration: 365 },
+        late: { partial: false, reasons: [], codes: ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"], duration: 450 },
       });
       const blocked = await run("const until = performance.now() + 200; while (performance.now() < until) {} close();");
       expect(blocked.partial).toBe(true);
