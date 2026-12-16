@@ -9201,10 +9201,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return triggerSelector || null;
   }
 
-  function isFocusInside(panelSelector) {
+  function focusTrapState(panelSelector) {
     const panel = queryComposedSelector(panelSelector);
     const active = resolveDeepActiveElement() || document.activeElement;
-    return Boolean(panel && active && composedContains(panel, active));
+    if (panel && active && composedContains(panel, active)) return "inside";
+    const isRoot = active === document.body || active === document.documentElement;
+    const isNativeModal = Boolean(panel && typeof panel.matches === "function" && panel.matches(":modal"));
+    const rootIsInert = Boolean(isRoot && (isNativeModal || (typeof active.closest === "function" && active.closest("[inert]"))));
+    const rootInteractive = Boolean(isRoot && !rootIsInert && (active.tabIndex >= 0 || active.isContentEditable));
+    if (panel && (!active || (isRoot && !rootInteractive))) return "chrome";
+    return "outside";
+  }
+
+  function isFocusInside(panelSelector) {
+    return focusTrapState(panelSelector) === "inside";
   }
 
   function isFocusOnTrigger(triggerSelector) {
@@ -11057,6 +11067,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     getTabSelectionState,
     getFallbackCloseSelector,
     getReadableSelector,
+    focusTrapState,
     isFocusInside,
     isFocusOnTrigger,
     isStillOpen,

@@ -77,6 +77,8 @@ npx kiku feedback pack capsule.json --replay
 
 `missed` means the replay caught a failure that kiku missed. Each result names the upstream issue behind the capsule under `known`, with the result kiku expects on your platform and engine. After a replay, `registry` is `agrees` when kiku already knows this result, so there is nothing new to report. It is `disagrees` when the result is worth reporting. Where the capsule's own control does not work, `known.verdict` is `no_control`. A replay there exits 2, and its message says whether there is anything new to report. Run `npx kiku feedback gaps` to list the known failure shapes this version misses. The capsule accepts no URLs, logs or free text. Nothing is uploaded.
 
+An `ofp/1` capsule can also use `kind: "package"` to name a public npm package, a pinned version, and an optional pinned repaired version. kiku validates the capsule locally and reports its `known.verdict` as `untracked`. Local replay supports only the built-in presets. It never installs the package, and `--replay` on a package capsule exits 2 after validation.
+
 [Join the beta](https://kiku.sakimyto.com/#beta) · [Public report form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 
 Your AI can prepare a draft. Sharing is optional. GitHub publishes your username and the four choices you approve. Leave out identifying details and skip the report if the account must stay private.

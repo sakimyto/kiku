@@ -27,10 +27,12 @@ export {
 } from "./formatters.ts";
 export { handleMcpRequest, startMcpStdioServer } from "./mcp.ts";
 export { KIKU_VERSION, KIKU_PACKAGE_NAME } from "./version.ts";
-export { computeOfpReproHash, createOfpCapsule, parseOfpCapsule, serializeOfpCapsule } from "./ofp.ts";
+export {
+  computeOfpReproHash, createOfpCapsule, createOfpPackageCapsule, parseOfpCapsule, serializeOfpCapsule, validateOfpRecipe,
+} from "./ofp.ts";
 export type {
-  OfpBehaviorPreset, OfpCapsuleV1, OfpExpectation, OfpKnownCell, OfpNode, OfpPackResult, OfpRegistryAgreement, OfpStep,
-  OfpValidationIssue,
+  OfpBehaviorPreset, OfpCapsuleV1, OfpEnvironment, OfpExpectation, OfpKnownCell, OfpNode, OfpOutcome, OfpPackageCapsuleV1,
+  OfpPackageTarget, OfpPackResult, OfpPresetCapsuleV1, OfpRecipe, OfpRegistryAgreement, OfpStep, OfpValidationIssue,
 } from "./ofp.ts";
 
 export type {

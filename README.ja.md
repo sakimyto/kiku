@@ -77,6 +77,8 @@ npx kiku feedback pack capsule.json --replay
 
 `missed` は、再現できた不具合を kiku が見逃したという意味です。結果の `known` には、カプセルの元になった upstream の issue と、お使いの OS とブラウザエンジンで kiku が想定する結果が入ります。再現後の `registry` が `agrees` なら、kiku が把握済みの結果なので報告は不要です。`disagrees` なら報告する価値があります。カプセル自身の対照ページが期待どおりに動かない組み合わせでは、`known.verdict` が `no_control` になります。そこでの再現は終了コード 2 で終わり、報告すべき新しい情報があるかどうかをメッセージで伝えます。この版が見逃すと分かっている不具合の型は `npx kiku feedback gaps` で一覧できます。カプセルに URL、ログ、自由記述は含められません。外部送信はありません。
 
+`ofp/1` カプセルでは、`kind: "package"` を指定して公開 npm パッケージ、固定バージョン、必要な場合は修正済みの固定バージョンを示せます。kiku はこのカプセルを手元で検査し、`known.verdict` を `untracked` とします。手元の replay が対応するのは組み込みプリセットだけです。パッケージはインストールせず、package カプセルへの `--replay` は検査後に終了コード 2 で終わります。
+
 [ベータ検証に参加](https://kiku.sakimyto.com/ja/#beta) · [選択式の公開報告](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 
 AI に報告案の作成を頼めます。投稿は任意です。確認した4項目と GitHub の投稿者名が公開されます。案件を特定できる情報は含めず、名前を出せない場合は投稿しないでください。

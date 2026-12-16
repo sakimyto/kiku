@@ -5,8 +5,9 @@ import { join } from "node:path";
 import * as playwright from "playwright-core";
 import * as ofp from "../src/ofp.ts";
 import {
-  classifyOfpReplayOutcome, computeOfpReproHash, consentNotice, createOfpCapsule, parseOfpCapsule, renderOfpCapsuleHtml,
-  type OfpBehaviorPreset, type OfpCapsuleV1, type OfpKnownShape, type OfpPackResult,
+  classifyOfpReplayOutcome, computeOfpReproHash, consentNotice, createOfpCapsule, createOfpPackageCapsule, parseOfpCapsule,
+  renderOfpCapsuleHtml, validateOfpRecipe,
+  type OfpBehaviorPreset, type OfpKnownShape, type OfpPackResult, type OfpPresetCapsuleV1,
 } from "../src/ofp.ts";
 
 test("ofp/1 rejects private input without echoing it", () => {
@@ -59,6 +60,222 @@ test("canonical hash excludes declared outcome, ignores key order, and binds env
   expect(renderOfpCapsuleHtml(value, "healthy")).toBe(renderOfpCapsuleHtml(value, "repaired"));
 });
 
+const packageTarget = (): ofp.OfpPackageTarget => ({
+  registry: "npm", name: "@ariakit/react", version: "0.4.15", repairedVersion: "0.4.16", component: "dialog", issue: 2172,
+});
+
+const packageRecipe = (): ofp.OfpRecipe => ({
+  nodes: [
+    { id: "b1", tag: "button" },
+    { id: "p1", tag: "dialog", role: "dialog" },
+    { id: "inside", tag: "button" },
+    { id: "i1", tag: "input", role: "combobox" },
+    { id: "item", tag: "button", role: "menuitem" },
+    { id: "child", tag: "div", mount: "sync" },
+  ],
+  steps: [
+    { op: "focus", target: "b1" },
+    { op: "click", target: "b1" },
+    { op: "dom-click", target: "b1" },
+    { op: "setCaret", target: "i1", position: 2 },
+    { op: "press", key: "Home" },
+    { op: "wait", until: "next-frame" },
+    { op: "press", key: "ArrowDown" },
+    { op: "wait", until: "150ms" },
+    { op: "press", key: "Escape" },
+    { op: "press", key: "Tab" },
+    { op: "setCaret", target: "i1", position: 0 },
+    { op: "press", key: "End" },
+  ],
+  expected: { checks: [
+    { after: 2, kind: "visible", target: "p1", value: true },
+    { after: 3, kind: "focus", target: "inside" },
+    { after: 4, kind: "caret", target: "i1", position: 2 },
+    { after: 5, kind: "caret", target: "i1", position: 0 },
+    { after: 7, kind: "active", target: "p1", item: "item" },
+    { after: 9, kind: "visible", target: "p1", value: false },
+    { after: 11, kind: "caret", target: "i1", position: 0 },
+    { after: 12, kind: "caret", target: "i1", position: 4 },
+  ] },
+});
+
+const validPackageCapsule = () => createOfpPackageCapsule(
+  packageTarget(), packageRecipe(), { engine: "firefox", viewport: "1280x800" },
+);
+
+const at = <T>(items: readonly T[], index: number): T => items[index]!;
+
+test("ofp/1 validates and describes public package capsules without tracking them", () => {
+  const value = validPackageCapsule();
+  expect(value).toEqual({
+    protocol: "ofp/1", tool: "kiku", kind: "package", outcome: "missed", target: packageTarget(),
+    env: { engine: "firefox", viewport: "1280x800" }, capsule: packageRecipe(),
+  });
+  expect(Object.keys(value).sort()).toEqual(["capsule", "env", "kind", "outcome", "protocol", "target", "tool"]);
+  expect(Object.keys(value.target).sort()).toEqual(["component", "issue", "name", "registry", "repairedVersion", "version"]);
+  expect(validateOfpRecipe(packageRecipe())).toEqual(packageRecipe());
+  expect(parseOfpCapsule(JSON.stringify(value))).toEqual(value);
+  expect(parseOfpCapsule(ofp.serializeOfpCapsule(value))).toEqual(value);
+
+  const { nodes, steps, expected } = value.capsule;
+  const reordered = parseOfpCapsule({
+    capsule: { expected, steps, nodes }, env: value.env, tool: "kiku", kind: "package",
+    target: { version: value.target.version, registry: "npm", name: value.target.name, component: "dialog", issue: 2172, repairedVersion: "0.4.16" },
+    protocol: "ofp/1", outcome: value.outcome,
+  });
+  const hash = computeOfpReproHash(value);
+  expect(hash).toMatch(/^sha256:[a-f0-9]{64}$/);
+  expect(computeOfpReproHash(reordered)).toBe(hash);
+  expect(computeOfpReproHash({ ...value, outcome: "confirmed" })).toBe(hash);
+  expect(computeOfpReproHash({ ...value, target: { ...value.target, version: "0.4.16" } })).not.toBe(hash);
+  expect(computeOfpReproHash({ ...value, env: { ...value.env, engine: "webkit" } })).not.toBe(hash);
+
+  const known: ofp.OfpPackageKnownCell = { source: "@ariakit/react@0.4.15", verdict: "untracked", codes: [] };
+  expect(ofp.expectOfpCell(value, "linux")).toEqual(known);
+  expect(ofp.expectOfpCell(value, "win32")).toEqual(known);
+  const described = ofp.describeOfpCapsule(value, "darwin");
+  expect(described).toMatchObject({
+    protocol: "ofp/1", kind: "package", target: packageTarget(), env: value.env, declaredOutcome: "missed", known,
+  });
+  expect("preset" in described).toBe(false);
+  expect(ofp.formatOfpPack({ ...described, replayed: false }).split("\n")).toEqual([
+    "@ariakit/react@0.4.15 · firefox · validated locally",
+    hash, consentNotice,
+    "known @ariakit/react@0.4.15 · untracked",
+  ]);
+
+  const minimalTarget = { registry: "npm", name: "dialog-component", version: "1.0.0", component: "dialog" } as const;
+  const minimal = createOfpPackageCapsule(minimalTarget, packageRecipe());
+  expect(minimal.env).toEqual({ engine: "chromium", viewport: "900x700" });
+  expect(minimal.target).toEqual(minimalTarget);
+  for (const issue of [1, 9999999]) {
+    expect(createOfpPackageCapsule({ ...minimalTarget, issue }, packageRecipe()).target.issue).toBe(issue);
+  }
+
+  const ids = ["b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "p1", "p2", "p3"];
+  const boundary = validateOfpRecipe({
+    nodes: ids.map(id => ({ id, tag: "button" })),
+    steps: Array.from({ length: 12 }, () => ({ op: "press", key: "Tab" })),
+    expected: { checks: Array.from({ length: 8 }, () => ({ after: 12, kind: "focus", target: "b1" })) },
+  });
+  expect(boundary.nodes).toHaveLength(12);
+  expect(boundary.steps).toHaveLength(12);
+  expect(boundary.expected.checks).toHaveLength(8);
+});
+
+test("ofp/1 rejects malformed package capsules and recipes without echoing input", () => {
+  const invalidPackage = (edit: (value: ofp.OfpPackageCapsuleV1) => void) => {
+    const value = validPackageCapsule();
+    edit(value);
+    for (const input of [value, JSON.stringify(value)]) {
+      expect(() => parseOfpCapsule(input)).toThrow("Invalid OFP capsule");
+    }
+  };
+
+  for (const name of ["foo..bar", "Foo", "-foo", "@/foo", "@scope/", "a".repeat(65)]) {
+    invalidPackage(value => { value.target.name = name; });
+  }
+  for (const version of ["^1.0.0", "latest", "1.0", "01.2.3", "1.2.3+build", `1.0.0-${"a".repeat(60)}`, `1.0.0-${"a".repeat(5000)}`]) {
+    invalidPackage(value => { value.target.version = version; });
+    invalidPackage(value => { value.target.repairedVersion = version; });
+  }
+  expect(() => createOfpPackageCapsule({ ...packageTarget(), version: `1.0.0-${"a".repeat(5000)}` }, packageRecipe()))
+    .toThrow("Invalid OFP capsule");
+  invalidPackage(value => { value.target.repairedVersion = value.target.version; });
+  for (const [key, bad] of [
+    ["registry", "npmjs"], ["component", "modal"], ["issue", 0], ["issue", 10000000], ["issue", 1.5],
+  ] as const) {
+    invalidPackage(value => Reflect.set(value.target, key, bad));
+  }
+  invalidPackage(value => Reflect.deleteProperty(value.target, "version"));
+  invalidPackage(value => Reflect.set(value.target, "url", "https://private"));
+  invalidPackage(value => Reflect.set(value, "preset", "menu-tab"));
+  invalidPackage(value => Reflect.deleteProperty(value, "target"));
+  invalidPackage(value => Reflect.set(value, "kind", "preset"));
+  invalidPackage(value => Reflect.set(value.env, "url", "https://private"));
+  invalidPackage(value => Reflect.set(value, "outcome", "unknown"));
+  invalidPackage(value => Reflect.set(value.env, "engine", "chrome"));
+  invalidPackage(value => Reflect.set(value.env, "viewport", "1x1"));
+
+  invalidPackage(value => { value.capsule.nodes = []; });
+  invalidPackage(value => {
+    value.capsule.nodes.push(...["b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "p2", "p3"]
+      .map(id => ({ id, tag: "button" }) as ofp.OfpNode));
+  });
+  invalidPackage(value => { value.capsule.nodes.push({ id: "b1", tag: "button" }); });
+  invalidPackage(value => { value.capsule.steps = []; });
+  invalidPackage(value => {
+    for (let index = 0; index < 10; index++) value.capsule.steps.push({ op: "press", key: "Tab" });
+  });
+  invalidPackage(value => { value.capsule.expected.checks = []; });
+  invalidPackage(value => {
+    value.capsule.expected.checks.push({ after: 12, kind: "focus", target: "inside" });
+  });
+  invalidPackage(value => Reflect.set(value.capsule, "note", "private"));
+  invalidPackage(value => Reflect.set(value.capsule.expected, "note", "private"));
+  invalidPackage(value => Reflect.set(at(value.capsule.nodes, 0), "note", "private"));
+  invalidPackage(value => Reflect.set(at(value.capsule.steps, 0), "note", "private"));
+  invalidPackage(value => Reflect.set(at(value.capsule.expected.checks, 0), "note", "private"));
+  invalidPackage(value => Reflect.set(at(value.capsule.nodes, 0), "id", "private"));
+  invalidPackage(value => Reflect.set(at(value.capsule.nodes, 0), "tag", "iframe"));
+  invalidPackage(value => Reflect.set(at(value.capsule.nodes, 0), "role", "link"));
+  invalidPackage(value => Reflect.set(at(value.capsule.nodes, 0), "mount", "async"));
+  const undefinedMount = validPackageCapsule();
+  Reflect.set(at(undefinedMount.capsule.nodes, 0), "mount", undefined);
+  expect(() => parseOfpCapsule(undefinedMount)).toThrow("Invalid OFP capsule");
+
+  for (const index of [0, 1, 2]) {
+    invalidPackage(value => Reflect.set(at(value.capsule.steps, index), "target", "b2"));
+    invalidPackage(value => Reflect.set(at(value.capsule.steps, index), "target", "private"));
+  }
+  invalidPackage(value => Reflect.set(at(value.capsule.steps, 3), "target", "b2"));
+  invalidPackage(value => Reflect.set(at(value.capsule.steps, 3), "position", -1));
+  invalidPackage(value => Reflect.set(at(value.capsule.steps, 3), "position", 65));
+  invalidPackage(value => Reflect.set(at(value.capsule.steps, 3), "position", 1.5));
+  invalidPackage(value => Reflect.set(at(value.capsule.steps, 4), "key", "F5"));
+  invalidPackage(value => Reflect.set(at(value.capsule.steps, 5), "until", "next-microtask"));
+  invalidPackage(value => Reflect.set(at(value.capsule.steps, 0), "op", "type"));
+  invalidPackage(value => Reflect.deleteProperty(at(value.capsule.steps, 0), "target"));
+
+  for (const after of [0, 13, 1.5]) {
+    invalidPackage(value => Reflect.set(at(value.capsule.expected.checks, 0), "after", after));
+  }
+  invalidPackage(value => Reflect.set(at(value.capsule.expected.checks, 0), "target", "b2"));
+  invalidPackage(value => Reflect.set(at(value.capsule.expected.checks, 1), "kind", "value"));
+  invalidPackage(value => Reflect.set(at(value.capsule.expected.checks, 0), "value", "yes"));
+  invalidPackage(value => Reflect.deleteProperty(at(value.capsule.expected.checks, 0), "value"));
+  invalidPackage(value => Reflect.set(at(value.capsule.expected.checks, 2), "position", 65));
+  invalidPackage(value => Reflect.set(at(value.capsule.expected.checks, 4), "item", "b2"));
+  invalidPackage(value => Reflect.deleteProperty(at(value.capsule.expected.checks, 4), "item"));
+  invalidPackage(value => Reflect.set(at(value.capsule.expected.checks, 1), "kind", "unknown"));
+
+  const json = JSON.stringify(validPackageCapsule());
+  for (const raw of [
+    json.replace('"kind":"package"', '"kind":"package","kind":"package"'),
+    json.replace('"name":"@ariakit/react"', '"name":"@\\u0061riakit/react"'),
+    json.replace('"protocol"', '"__proto__":{},"protocol"'),
+    json.replace('"capsule":', '"private":"value","capsule":'),
+    json.padEnd(4097),
+  ]) {
+    expect(() => parseOfpCapsule(raw)).toThrow("Invalid OFP capsule");
+    try {
+      parseOfpCapsule(raw);
+    } catch (error) {
+      expect(error instanceof Error ? error.message : "").not.toContain("private");
+    }
+  }
+  expect(parseOfpCapsule(json.padEnd(4096))).toEqual(validPackageCapsule());
+  expect(() => createOfpPackageCapsule({ ...packageTarget(), version: "latest" }, packageRecipe()))
+    .toThrow("Invalid OFP capsule: not_allowlisted");
+});
+
+test("package capsules fail closed before local replay", async () => {
+  const { packOfpCapsule } = await import("../src/ofp-runner.ts");
+  await expect(packOfpCapsule(validPackageCapsule())).rejects.toThrow(
+    "OFP local --replay supports built-in presets only; package capsules are validated locally without installing packages",
+  );
+});
+
 test("classifyOfpReplayOutcome separates confirmed, missed, false_alarm, and invalid baselines", () => {
   const clean = { violations: 0, codes: [] };
   const dirty = { violations: 1, codes: ["FOCUS_TRAP_ESCAPE"] };
@@ -100,7 +317,7 @@ type Engine = (typeof engines)[number];
 type Settled = { result: OfpPackResult } | { error: unknown };
 const clean = { violations: 0, codes: [] };
 
-function checkRegistryCell(value: OfpCapsuleV1, platform: NodeJS.Platform, settled: Settled) {
+function checkRegistryCell(value: OfpPresetCapsuleV1, platform: NodeJS.Platform, settled: Settled) {
   const { preset, env: { engine } } = value;
   const known = ofp.expectOfpCell(value, platform);
   if (known.verdict === "no_control") {
@@ -164,10 +381,10 @@ test("the known result is per platform and engine, so a cell without a working c
     value.env.engine = engine;
     return value;
   };
-  const caught: ofp.OfpKnownCell = {
+  const caught: ofp.OfpPresetKnownCell = {
     source: "tailwindlabs/headlessui#3798", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"],
   };
-  const noControl: ofp.OfpKnownCell = { source: "tailwindlabs/headlessui#3798", verdict: "no_control", codes: [] };
+  const noControl: ofp.OfpPresetKnownCell = { source: "tailwindlabs/headlessui#3798", verdict: "no_control", codes: [] };
   expect(ofp.expectOfpCell(on("chromium"), "darwin")).toEqual(caught);
   expect(ofp.expectOfpCell(on("firefox"), "darwin")).toEqual(noControl);
   expect(ofp.expectOfpCell(on("webkit"), "darwin")).toEqual(noControl);
@@ -256,7 +473,7 @@ test("compareOfpReplayToRegistry agrees only on the exact verdict and codes", ()
 test("the registry gate rejects a stale noControl entry, a wrong error, a finding beside a failed control and a disagreeing replay (broken variants)", () => {
   const caret = createOfpCapsule("closed-combobox-caret");
   caret.env.engine = "webkit";
-  const fabricated = (value: OfpCapsuleV1, outcome: OfpCapsuleV1["outcome"], codes: string[]): Settled => {
+  const fabricated = (value: OfpPresetCapsuleV1, outcome: OfpPresetCapsuleV1["outcome"], codes: string[]): Settled => {
     const described = ofp.describeOfpCapsule(value, "darwin");
     return { result: {
       ...described, replayed: true, outcome,
@@ -309,7 +526,7 @@ for (const preset of Object.keys(ofp.knownOfpShapes) as OfpBehaviorPreset[]) {
 test("pretty pack output names the known shape and whether a replay is worth reporting", () => {
   const value = createOfpCapsule("menu-tab");
   const described = ofp.describeOfpCapsule(value);
-  const replay = (outcome: OfpCapsuleV1["outcome"], codes: string[]): OfpPackResult => ({
+  const replay = (outcome: OfpPresetCapsuleV1["outcome"], codes: string[]): OfpPackResult => ({
     ...described, replayed: true, outcome,
     registry: ofp.compareOfpReplayToRegistry(described.known, { outcome, codes }),
     independentCheck: { faultyMatchedExpectation: false, repairedMatchedExpectation: true },
@@ -410,6 +627,25 @@ test("Node CLI packs locally, replays on request and rejects invalid input witho
         "The registry already lists no working control on darwin with webkit, so there is nothing new to report.\n",
       );
     }
+
+    const packageValue = validPackageCapsule();
+    writeFileSync(file, JSON.stringify(packageValue));
+    const localPackage = invoke("pack", file);
+    expect(localPackage.status, localPackage.stderr).toBe(0);
+    expect(JSON.parse(localPackage.stdout)).toMatchObject({
+      replayed: false, kind: "package", target: packageValue.target, env: packageValue.env, declaredOutcome: "missed",
+      known: { source: "@ariakit/react@0.4.15", verdict: "untracked", codes: [] },
+    });
+    expect(JSON.parse(localPackage.stdout).independentCheck).toBeUndefined();
+    expect(invoke("pack", file, "--format", "pretty").stdout)
+      .toContain("known @ariakit/react@0.4.15 · untracked\n");
+    const packageReplay = invoke("pack", file, "--replay");
+    expect(packageReplay.status).toBe(2);
+    expect(packageReplay.stdout).toBe("");
+    expect(packageReplay.stderr).toBe(
+      "OFP local --replay supports built-in presets only; package capsules are validated locally without installing packages\n",
+    );
+    expect(existsSync(join(dir, "node_modules"))).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

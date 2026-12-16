@@ -4192,21 +4192,33 @@ export class KikuOracleEngine {
 
             if (w.isModal || inspection.controlledModal) {
               const tabs = Math.min(inspection.focusableCount + 2, 6);
+              const panelSelector = inspection.panelSelector;
               let escaped = false;
               let escapeDirection: "forward" | "backward" = "forward";
               let stepsTaken = 0;
+              const pressTrapKey = async (key: string) => {
+                stepsTaken++;
+                await page.keyboard.press(key);
+                let state = await page.evaluate(
+                  (ps) => window.__kikuProbe.focusTrapState(ps),
+                  panelSelector
+                );
+                if (state === "chrome") {
+                  stepsTaken++;
+                  await page.keyboard.press(key);
+                  state = await page.evaluate(
+                    (ps) => window.__kikuProbe.focusTrapState(ps),
+                    panelSelector
+                  );
+                }
+                return state;
+              };
               if (inspection.focusInsidePanel && inspection.focusableCount >= 1) {
                 // Probe backward Shift+Tab first while focus starts near the first control so even large
                 // dialogs (> 6 focusables) verify backward wrap immediately without being masked by the forward cap.
                 const backTabs = Math.min(inspection.focusableCount + 1, 3);
                 for (let t = 0; t < backTabs; t++) {
-                  stepsTaken++;
-                  await page.keyboard.press(shiftTabKey);
-                  const inside = await page.evaluate(
-                    (ps) => window.__kikuProbe.isFocusInside(ps),
-                    inspection.panelSelector
-                  );
-                  if (!inside) {
+                  if (await pressTrapKey(shiftTabKey) !== "inside") {
                     escaped = true;
                     escapeDirection = "backward";
                     break;
@@ -4216,13 +4228,7 @@ export class KikuOracleEngine {
               }
               if (!escaped) {
                 for (let t = 0; t < tabs; t++) {
-                  stepsTaken++;
-                  await page.keyboard.press(tabKey);
-                  const inside = await page.evaluate(
-                    (ps) => window.__kikuProbe.isFocusInside(ps),
-                    inspection.panelSelector
-                  );
-                  if (!inside) {
+                  if (await pressTrapKey(tabKey) !== "inside") {
                     escaped = true;
                     escapeDirection = "forward";
                     break;
@@ -6195,6 +6201,7 @@ declare global {
         triggerSelector: string
       ) => string | null;
       getReadableSelector: (selector: string) => string;
+      focusTrapState: (panelSelector: string) => "inside" | "chrome" | "outside";
       isFocusInside: (panelSelector: string) => boolean;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
