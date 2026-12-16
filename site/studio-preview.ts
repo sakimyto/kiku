@@ -188,8 +188,8 @@ export function snippetAuditPreview(
   const { html, extraCss } = sanitizeSnippet(code);
   const themeAttr = theme === "dark" ? ' data-theme="dark"' : "";
   const safeId = auditId.replace(/[^a-z0-9-]/gi, "");
-  // The page-level CSP forbids inline scripts, so the auditor reports script
-  // load failures itself via data-kiku-studio-audit.
+  // The page-level CSP forbids inline scripts, so failures to load the external
+  // auditor surface via the 5s timeout in site/studio-client.ts.
   let scriptOrigin = "'none'";
   try {
     const { origin, protocol } = new URL(auditorUrl);

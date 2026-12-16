@@ -64,19 +64,61 @@ const inlineScriptHashes = [
 ].map(cspHash);
 // ${origin} covers subresources loaded inside sandboxed opaque-origin srcdoc
 // frames, where 'self' resolves to the opaque origin rather than the site.
-const contentSecurityPolicy = (origin: string) => [
+// Static Cloudflare Pages has no per-request nonces, so script-src stays
+// hash-only and deliberately omits 'unsafe-inline' (edge JS-detection loaders
+// that inject per-request ray IDs will be refused if enabled on the zone).
+const contentSecurityPolicy = (origin: string, frameAncestors: "'none'" | "'self'" = "'none'") => [
   "default-src 'self'",
   `script-src 'self' ${origin} https://www.googletagmanager.com ${inlineScriptHashes.join(" ")}`,
   `style-src 'self' ${origin} 'unsafe-inline'`,
-  `img-src 'self' ${origin} data:`,
+  `img-src 'self' ${origin} data: https://*.google-analytics.com https://*.googletagmanager.com`,
   `font-src 'self' ${origin}`,
-  "connect-src 'self' https: http:",
+  "connect-src 'self' https:",
   "frame-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
-  "frame-ancestors 'none'",
+  `frame-ancestors ${frameAncestors}`,
 ].join("; ");
+
+export function applyCloudflareHeaders(
+  rulesText: string,
+  pathname: string,
+  originReplacement: string,
+  baseHeaders: Record<string, string> = {},
+): Record<string, string> {
+  const result = new Map<string, [string, string]>();
+  for (const [key, value] of Object.entries(baseHeaders)) {
+    result.set(key.toLowerCase(), [key, value]);
+  }
+  let matched = false;
+  for (const rawLine of rulesText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (!/^\s/.test(rawLine)) {
+      const regexSource = "^" + trimmed.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*") + "$";
+      matched = new RegExp(regexSource).test(pathname);
+      continue;
+    }
+    if (!matched) continue;
+    if (trimmed.startsWith("!")) {
+      const target = trimmed.slice(1).trim().toLowerCase();
+      if (target) result.delete(target);
+      continue;
+    }
+    const colon = trimmed.indexOf(":");
+    if (colon <= 0) continue;
+    const name = trimmed.slice(0, colon).trim();
+    const lower = name.toLowerCase();
+    let value = trimmed.slice(colon + 1).trim();
+    if (lower === "content-security-policy") {
+      value = value.replaceAll(ORIGIN, originReplacement);
+    }
+    const existing = result.get(lower);
+    result.set(lower, existing ? [existing[0], `${existing[1]}, ${value}`] : [name, value]);
+  }
+  return Object.fromEntries(result.values());
+}
 const head = `<meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -262,13 +304,13 @@ function discovery(write: (file: string, data: string) => void, evidence: Eviden
       `# ${name} data\n\nSource: ${ORIGIN}/data/${name}.json\n\n${json(data)}`)
   ).join("\n---\n\n"));
   write("_headers", `/*
-  Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), display-capture=(), serial=(), hid=()
   Content-Security-Policy: ${contentSecurityPolicy(ORIGIN)}
-/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/badge/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n/fonts/*\n  Cache-Control: public, max-age=86400\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/${starterDownload("patterns.html")}\n  Content-Disposition: attachment; filename="patterns.html"\n  X-Content-Type-Options: nosniff\n  Cache-Control: no-transform\n  X-Robots-Tag: noindex\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
+/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/badge/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n/fonts/*\n  Cache-Control: public, max-age=86400\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/${starterDownload("patterns.html")}\n  ! X-Content-Type-Options\n  Content-Disposition: attachment; filename="patterns.html"\n  X-Content-Type-Options: nosniff\n  Cache-Control: no-transform\n  X-Robots-Tag: noindex\n/demo-broken*\n  ! X-Frame-Options\n  X-Frame-Options: SAMEORIGIN\n  ! Content-Security-Policy\n  Content-Security-Policy: ${contentSecurityPolicy(ORIGIN, "'self'")}\n  X-Robots-Tag: noindex, nofollow\n`);
   const demo = `/${downloadDir}/patterns.html`;
   write("_redirects", [
     ...[downloadDir, ...previousDownloadDirs].flatMap(dir => [`/${dir} ${demo} 301`, `/${dir}/ ${demo} 301`]),
@@ -298,7 +340,11 @@ async function verifyNoCspViolations(browser: Browser, base: string) {
     for (const route of indexable) {
       await page.goto(base + route.path);
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      if (route.page === "lab") {
+      if (route.page === "home") {
+        const compareFrame = page.frameLocator("iframe.compare-frame");
+        await compareFrame.locator("body").waitFor();
+        await compareFrame.locator("#open-demo, button, h1").first().waitFor();
+      } else if (route.page === "lab") {
         // Cycle every exhibit so each inline script hash is exercised.
         const count = await page.locator("#exhibits button[data-key]").count();
         for (let i = 0; i < count; i++) await page.locator("#lab-next").click();
@@ -402,6 +448,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
   const css = referenceCss(contract, classes);
   write("kiku.css", css);
 
+  const headersRules = readFileSync(join(dist, "_headers"), "utf8");
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch(req): Response {
@@ -414,12 +461,10 @@ export async function buildAndVerifySite(dist = defaultDist) {
         const type = extname(file);
         const body = type === ".html" && url.searchParams.get("verify-theme") === "dark"
           ? bytes.toString().replace(/<html(?=[ >])/, '<html data-theme="dark"') : bytes;
-        // Mirror the production _headers rules: /* gets the CSP while
-        // /demo-broken* and the patterns download keep their own rules so the
-        // lab compare frame and the starter download stay unaffected.
-        const cspExempt = pathname === "/demo-broken.html" || pathname === `/${downloadDir}/patterns.html`;
-        return new Response(body, { headers: { "content-type": mime[type] ?? "application/octet-stream",
-          ...(type === ".html" && !cspExempt ? { "content-security-policy": contentSecurityPolicy(base) } : {}) } });
+        const headers = applyCloudflareHeaders(headersRules, pathname, base, {
+          "content-type": mime[type] ?? "application/octet-stream",
+        });
+        return new Response(body, { headers });
       } catch {
         return new Response("Not found", { status: 404 });
       }

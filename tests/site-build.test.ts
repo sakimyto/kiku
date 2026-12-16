@@ -6,7 +6,7 @@ import { auditContrast, validateThemes } from "../design-system/contrast-pairs.t
 import reference from "../design-system/kiku.contract.ts";
 import { tokens } from "../design-system/tokens.ts";
 import { utilities } from "../design-system/build.ts";
-import { buildAndVerifySite } from "../site/build.ts";
+import { applyCloudflareHeaders, buildAndVerifySite } from "../site/build.ts";
 import { componentIndex } from "../design-system/patterns.ts";
 import { BUG_MUSEUM } from "../site/bug-museum-data.ts";
 import { componentHash, exhibitHash } from "../site/catalog-links.ts";
@@ -370,23 +370,53 @@ describe("Kiku Reference and bilingual website", () => {
       expect(read("_headers")).toContain("X-Robots-Tag: noindex, nofollow");
       expect(read("_headers")).toContain(`/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8`);
       const headers = read("_headers");
+      for (const line of headers.split(/\r?\n/)) {
+        expect(line.length).toBeLessThan(2000);
+      }
       const rootRule = /^\/\*\n([\s\S]*?)(?=^\/)/m.exec(headers);
       expect(rootRule).toBeTruthy();
       for (const header of [
-        "Strict-Transport-Security: max-age=31536000; includeSubDomains; preload",
+        "Strict-Transport-Security: max-age=31536000; includeSubDomains",
         "X-Content-Type-Options: nosniff",
         "X-Frame-Options: DENY",
         "Referrer-Policy: strict-origin-when-cross-origin",
         "Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), display-capture=(), serial=(), hid=()",
       ]) expect(rootRule![1]).toContain(header);
+      expect(rootRule![1]).not.toContain("preload");
       const csp = /Content-Security-Policy: ([^\n]+)/.exec(rootRule![1]!)![1]!;
-      for (const directive of ["object-src 'none'", "base-uri 'self'", "frame-ancestors 'none'"])
-        expect(csp).toContain(directive);
-      expect(csp).toContain(`script-src 'self' ${ORIGIN} https://www.googletagmanager.com`);
-      expect(csp).toContain("'sha256-");
-      expect(csp).not.toContain("script-src 'unsafe-inline'");
-      expect(csp).not.toContain("*");
+      const cspDirectives = Object.fromEntries(
+        csp.split(";").map((part) => {
+          const [name, ...values] = part.trim().split(/\s+/);
+          return [name!, values];
+        }),
+      );
+      expect(cspDirectives["object-src"]).toEqual(["'none'"]);
+      expect(cspDirectives["base-uri"]).toEqual(["'self'"]);
+      expect(cspDirectives["frame-ancestors"]).toEqual(["'none'"]);
+      expect(cspDirectives["script-src"]).toContain("'self'");
+      expect(cspDirectives["script-src"]).toContain(ORIGIN);
+      expect(cspDirectives["script-src"]).toContain("https://www.googletagmanager.com");
+      expect(cspDirectives["script-src"]!.some((token) => token.startsWith("'sha256-"))).toBe(true);
+      expect(cspDirectives["script-src"]).not.toContain("'unsafe-inline'");
+      expect(cspDirectives["script-src"]).not.toContain("'unsafe-eval'");
+      expect(cspDirectives["img-src"]).toContain("https://*.google-analytics.com");
+      expect(cspDirectives["img-src"]).toContain("https://*.googletagmanager.com");
+      expect(cspDirectives["connect-src"]).toContain("'self'");
+      expect(cspDirectives["connect-src"]).toContain("https:");
+      expect(cspDirectives["connect-src"]).not.toContain("http:");
+      expect(csp.split(/[;\s]+/)).not.toContain("*");
       expect(headers).toContain("/kiku-auditor.js\n  Access-Control-Allow-Origin: *");
+      expect(headers).toContain(
+        "/demo-broken*\n  ! X-Frame-Options\n  X-Frame-Options: SAMEORIGIN\n  ! Content-Security-Policy\n  Content-Security-Policy:",
+      );
+      const rootApplied = applyCloudflareHeaders(headers, "/", ORIGIN, { "content-type": "text/html" });
+      expect(rootApplied["X-Frame-Options"]).toBe("DENY");
+      expect(rootApplied["Content-Security-Policy"]).toContain("frame-ancestors 'none'");
+      const demoApplied = applyCloudflareHeaders(headers, "/demo-broken.html", ORIGIN, { "content-type": "text/html" });
+      expect(demoApplied["X-Frame-Options"]).toBe("SAMEORIGIN");
+      expect(demoApplied["Content-Security-Policy"]).toContain("frame-ancestors 'self'");
+      expect(demoApplied["Content-Security-Policy"]).not.toContain("frame-ancestors 'none'");
+      expect(demoApplied["X-Robots-Tag"]).toBe("noindex, nofollow");
       const redirects = read("_redirects");
       for (const dir of [downloadDir, ...previousDownloadDirs]) {
         for (const suffix of ["", "/"]) {
@@ -422,7 +452,9 @@ describe("Kiku Reference and bilingual website", () => {
           for (const value of Object.keys(values)) expect(starterCss).toContain(`.k-${name}--${axis}-${value} `);
       }
       const source = `${downloadDir}/patterns.html.txt`;
-      expect(read("_headers")).toContain(`/${source}\n  Content-Disposition: attachment; filename="patterns.html"\n  X-Content-Type-Options: nosniff`);
+      expect(read("_headers")).toContain(`/${source}\n  ! X-Content-Type-Options\n  Content-Disposition: attachment; filename="patterns.html"\n  X-Content-Type-Options: nosniff`);
+      const sourceApplied = applyCloudflareHeaders(headers, `/${source}`, ORIGIN, { "content-type": "text/plain" });
+      expect(sourceApplied["X-Content-Type-Options"]).toBe("nosniff");
       expect(binary(source)).toEqual(binary(`${downloadDir}/patterns.html`));
       for (const prefix of ["", "ja/"]) {
         const html = read(`${prefix}design-system/index.html`);
