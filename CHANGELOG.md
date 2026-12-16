@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Stop reporting `FOCUS_TRAP_ESCAPE` when a native or inert-backed modal cycles focus through browser chrome. Focus escapes into page content are still reported in both directions across Chromium, Firefox, and WebKit.
+- Validate `ofp/1` package capsules for public npm packages with pinned versions. Package capsules are untracked locally, and `--replay` fails closed without installing packages.
+- Run the OFP registry across all 3 engines on macOS CI as well as Linux.
 - See the upstream issue and the result kiku expects on your platform and engine for each OFP capsule under `known` in `kiku feedback pack`. After `--replay`, `registry` says whether the result agrees with what kiku already knows, so only a `disagrees` result is worth reporting. Where a capsule's own control does not work, `known.verdict` is `no_control`, and the replay error says whether there is anything new to report.
 - List the failure shapes this version is known to miss with `kiku feedback gaps`. No browser runs.
 
