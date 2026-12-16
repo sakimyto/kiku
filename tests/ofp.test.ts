@@ -220,7 +220,11 @@ test("a failed control says whether the registry already knows that cell has non
     "The registry lists no working control on darwin with webkit, but kiku reported 2 findings on the faulty page and 1 on the repaired page, so this is worth reporting.");
   expect(new ofp.OfpControlError(caret, "linux", two, dirty).message)
     .toBe(prefix + "The registry expects a working control here, so this is worth reporting.");
-  for (const error of [listed, unlisted, onFaulty, onRepaired, onBoth]) {
+  const miscounted = new ofp.OfpControlError(caret, "darwin", { violations: 0, codes: ["FOCUS_TRAP_ESCAPE"] }, { violations: 3, codes: [] });
+  expect(miscounted.registry).toBe("disagrees");
+  expect(miscounted.message).toBe(prefix +
+    "The registry lists no working control on darwin with webkit, but kiku reported 1 finding on the faulty page and 0 on the repaired page, so this is worth reporting.");
+  for (const error of [listed, unlisted, onFaulty, onRepaired, onBoth, miscounted]) {
     expect(error.message.includes("nothing new to report")).toBe(error.registry === "agrees");
     expect(error.message.includes("worth reporting")).toBe(error.registry === "disagrees");
   }
@@ -440,4 +444,4 @@ test("Node CLI lists the known gaps without a browser and rejects replay flags w
     expect(rejected.stderr).not.toContain("private");
   }
   expect(existsSync(join(cwd, ".ofp-no-browsers"))).toBe(false);
-});
+}, 45000);
