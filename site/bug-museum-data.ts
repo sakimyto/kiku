@@ -24,7 +24,12 @@ export interface BugExhibit {
 
 const pair = (en: string, ja: string): Copy => ({ en, ja });
 
+// Every inline script emitted into a sandboxed exhibit doc. build.ts turns
+// these into sha256 script-src hashes for the site-wide Content-Security-Policy.
+export const exhibitScripts = new Set<string>();
+
 function doc(title: string, markup: string, css = "", script = "") {
+  if (script) exhibitScripts.add(script);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>
 *{box-sizing:border-box}body{margin:0;background:#f5f1e7;color:#332e27;font:15px/1.45 system-ui,sans-serif}
 main{position:relative;max-width:375px;min-height:180px;margin:auto;padding:18px}

@@ -369,6 +369,24 @@ describe("Kiku Reference and bilingual website", () => {
       expect(read("llms-full.txt")).toContain(`${ORIGIN}/data/benchmarks.json`);
       expect(read("_headers")).toContain("X-Robots-Tag: noindex, nofollow");
       expect(read("_headers")).toContain(`/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8`);
+      const headers = read("_headers");
+      const rootRule = /^\/\*\n([\s\S]*?)(?=^\/)/m.exec(headers);
+      expect(rootRule).toBeTruthy();
+      for (const header of [
+        "Strict-Transport-Security: max-age=31536000; includeSubDomains; preload",
+        "X-Content-Type-Options: nosniff",
+        "X-Frame-Options: DENY",
+        "Referrer-Policy: strict-origin-when-cross-origin",
+        "Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), display-capture=(), serial=(), hid=()",
+      ]) expect(rootRule![1]).toContain(header);
+      const csp = /Content-Security-Policy: ([^\n]+)/.exec(rootRule![1]!)![1]!;
+      for (const directive of ["object-src 'none'", "base-uri 'self'", "frame-ancestors 'none'"])
+        expect(csp).toContain(directive);
+      expect(csp).toContain(`script-src 'self' ${ORIGIN} https://www.googletagmanager.com`);
+      expect(csp).toContain("'sha256-");
+      expect(csp).not.toContain("script-src 'unsafe-inline'");
+      expect(csp).not.toContain("*");
+      expect(headers).toContain("/kiku-auditor.js\n  Access-Control-Allow-Origin: *");
       const redirects = read("_redirects");
       for (const dir of [downloadDir, ...previousDownloadDirs]) {
         for (const suffix of ["", "/"]) {

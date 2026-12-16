@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import type { Browser } from "playwright-core";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import {
   KIKU_PACKAGE_NAME, KIKU_VERSION, parseContractBoundary, runStaticCheck,
@@ -14,7 +16,8 @@ import { verifyReferenceKeyboard } from "./keyboard.ts";
 import { verifyPageLayout } from "./page-layout.ts";
 import { verifyStudioLayout } from "./studio-layout.ts";
 import { verifyStudioJourneys } from "./studio-journey.ts";
-import { buildBrokenDemoHtml } from "./negative-demo.ts";
+import { buildBrokenDemoHtml, brokenDemoScript } from "./negative-demo.ts";
+import { exhibitScripts } from "./bug-museum-data.ts";
 import { exhibitHash } from "./catalog-links.ts";
 import { content, renderBody, renderMarkdown, starterDownload, type Content, type Evidence } from "./content.ts";
 import { esc } from "./html.ts";
@@ -51,6 +54,29 @@ const inlineThemeInit = readFileSync(join(root, "design-system", "starter", "the
   .replace(/^\/\/[^\n]*\n/, "")
   .trim()
   .replace(/<\/script/gi, "<\\/script");
+const cspHash = (source: string) => `'sha256-${createHash("sha256").update(source).digest("base64")}'`;
+// Every inline <script> shipped on a page or inherited into a sandboxed srcdoc
+// preview is allowed by hash so script-src never needs 'unsafe-inline'.
+const inlineScriptHashes = [
+  `(()=>{${inlineThemeInit}})();`,
+  brokenDemoScript,
+  ...exhibitScripts,
+].map(cspHash);
+// ${origin} covers subresources loaded inside sandboxed opaque-origin srcdoc
+// frames, where 'self' resolves to the opaque origin rather than the site.
+const contentSecurityPolicy = (origin: string) => [
+  "default-src 'self'",
+  `script-src 'self' ${origin} https://www.googletagmanager.com ${inlineScriptHashes.join(" ")}`,
+  `style-src 'self' ${origin} 'unsafe-inline'`,
+  `img-src 'self' ${origin} data:`,
+  `font-src 'self' ${origin}`,
+  "connect-src 'self' https: http:",
+  "frame-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
 const head = `<meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -235,7 +261,14 @@ function discovery(write: (file: string, data: string) => void, evidence: Eviden
     Object.entries({ "case-sakimyto-com": caseData, benchmarks, invariants: evidence.invariants }).map(([name, data]) =>
       `# ${name} data\n\nSource: ${ORIGIN}/data/${name}.json\n\n${json(data)}`)
   ).join("\n---\n\n"));
-  write("_headers", `/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/badge/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n/fonts/*\n  Cache-Control: public, max-age=86400\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/${starterDownload("patterns.html")}\n  Content-Disposition: attachment; filename="patterns.html"\n  X-Content-Type-Options: nosniff\n  Cache-Control: no-transform\n  X-Robots-Tag: noindex\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
+  write("_headers", `/*
+  Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), display-capture=(), serial=(), hid=()
+  Content-Security-Policy: ${contentSecurityPolicy(ORIGIN)}
+/kiku-auditor.js\n  Access-Control-Allow-Origin: *\n/badge/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n/fonts/*\n  Cache-Control: public, max-age=86400\n/*.md\n  Content-Type: text/markdown; charset=utf-8\n/${downloadDir}/kiku.contract.ts\n  ! Content-Type\n  Content-Type: text/plain; charset=utf-8\n/${starterDownload("patterns.html")}\n  Content-Disposition: attachment; filename="patterns.html"\n  X-Content-Type-Options: nosniff\n  Cache-Control: no-transform\n  X-Robots-Tag: noindex\n/demo-broken*\n  X-Robots-Tag: noindex, nofollow\n`);
   const demo = `/${downloadDir}/patterns.html`;
   write("_redirects", [
     ...[downloadDir, ...previousDownloadDirs].flatMap(dir => [`/${dir} ${demo} 301`, `/${dir}/ ${demo} 301`]),
@@ -251,6 +284,45 @@ function assertClean(report: KikuOracleReport, location: string, min = 0) {
   if (errorCount || warningCount || report.summary.skippedComplexBackgroundCount || report.partial || !report.summary.passed || widgetsDiscovered < min)
     throw Error(`verify ${location}: ${JSON.stringify({ summary: report.summary, partial: report.partialReasons,
       violations: report.violations.map((v) => [v.code, v.viewport, v.target.selector, v.measured]) })}`);
+}
+
+async function verifyNoCspViolations(browser: Browser, base: string) {
+  const page = await browser.newPage();
+  const violations: string[] = [];
+  page.on("console", (message) => {
+    if (/refused to|content security policy|violates the following/i.test(message.text()))
+      violations.push(`${message.type()}: ${message.text()}`);
+  });
+  page.setDefaultTimeout(15000);
+  try {
+    for (const route of indexable) {
+      await page.goto(base + route.path);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      if (route.page === "lab") {
+        // Cycle every exhibit so each inline script hash is exercised.
+        const count = await page.locator("#exhibits button[data-key]").count();
+        for (let i = 0; i < count; i++) await page.locator("#lab-next").click();
+      } else if (route.page === "reference") {
+        await page.locator("a[data-inspect-id]").first().click();
+        await page.waitForSelector("iframe#catalog-inspector-frame[srcdoc]");
+        await page.waitForTimeout(400);
+      } else if (route.page === "studio") {
+        await page.waitForSelector('#analysis[data-live-state="ready"], #analysis[data-live-state="unavailable"]');
+        // The live demo embeds the negative-control document in srcdoc.
+        await page.locator("#studio-tab-1").click();
+        await page.locator("#audit-sample").click();
+        const demoFrame = page.frameLocator("iframe#live-demo-frame");
+        // The external auditor script must load inside the sandboxed frame.
+        await demoFrame.locator("#kiku-live-auditor-host").waitFor();
+        // Toggling the dialog proves the allowlisted inline script executed.
+        await demoFrame.locator("#close-demo").click();
+        await demoFrame.locator('#open-demo[aria-expanded="false"]').waitFor();
+      }
+    }
+  } finally {
+    await page.close();
+  }
+  if (violations.length) throw Error(`CSP violations on the generated site:\n${violations.join("\n")}`);
 }
 
 const mime: Record<string, string> = {
@@ -332,7 +404,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
 
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
-    fetch(req) {
+    fetch(req): Response {
       const url = new URL(req.url);
       const pathname = decodeURIComponent(url.pathname);
       const file = resolve(dist, "." + pathname + (pathname.endsWith("/") ? "index.html" : ""));
@@ -342,13 +414,18 @@ export async function buildAndVerifySite(dist = defaultDist) {
         const type = extname(file);
         const body = type === ".html" && url.searchParams.get("verify-theme") === "dark"
           ? bytes.toString().replace(/<html(?=[ >])/, '<html data-theme="dark"') : bytes;
-        return new Response(body, { headers: { "content-type": mime[type] ?? "application/octet-stream" } });
+        // Mirror the production _headers rules: /* gets the CSP while
+        // /demo-broken* and the patterns download keep their own rules so the
+        // lab compare frame and the starter download stay unaffected.
+        const cspExempt = pathname === "/demo-broken.html" || pathname === `/${downloadDir}/patterns.html`;
+        return new Response(body, { headers: { "content-type": mime[type] ?? "application/octet-stream",
+          ...(type === ".html" && !cspExempt ? { "content-security-policy": contentSecurityPolicy(base) } : {}) } });
       } catch {
         return new Response("Not found", { status: 404 });
       }
     },
   });
-  const base = `http://127.0.0.1:${server.port}`;
+  const base: string = `http://127.0.0.1:${server.port}`;
   const normalize = <T>(value: T): T => JSON.parse(JSON.stringify(value).replaceAll(base, ORIGIN).replaceAll("?verify-theme=dark", ""));
   const engine = new KikuOracleEngine();
   const options = { viewports, timeoutBudgetMs: 30000, contract };
@@ -404,6 +481,7 @@ export async function buildAndVerifySite(dist = defaultDist) {
     render(indexable.filter((r) => r.page === "report"));
     discovery(write, evidence, date);
     await verifyPageLayout(browser, base);
+    await verifyNoCspViolations(browser, base);
     const checks: { theme: "light" | "dark"; path: string; report: KikuOracleReport }[] = [];
     for (const theme of ["light", "dark"] as const) {
       for (const route of [...indexable, { page: "reference" as const, path: `/${downloadDir}/patterns.html` }]) {

@@ -876,6 +876,13 @@ if (typeof KIKU_AUDITOR_STANDALONE !== "undefined" && KIKU_AUDITOR_STANDALONE &&
     } catch {
       targetOrigin = "*";
     }
+    // Reporting failed <script> loads from inside the audited document lets the
+    // host mark a live audit unavailable even under a strict page CSP.
+    EventTarget.prototype.addEventListener.call(window, "error", (event: Event) => {
+      const target = event.target;
+      if (target instanceof HTMLScriptElement)
+        window.parent.postMessage({ type: "kiku-studio-audit", auditId: studioAuditId, error: true }, targetOrigin);
+    }, true);
     const runAudit = () => {
       try {
         const { report } = measure(document);
