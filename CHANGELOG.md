@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- See the upstream issue and the result kiku expects on your platform and engine for each OFP capsule under `known` in `kiku feedback pack`. After `--replay`, `registry` says whether the result agrees with what kiku already knows, so only a `disagrees` result is worth reporting. Where a capsule's own control does not work, `known.verdict` is `no_control`, and the replay error says whether there is anything new to report.
+- List the failure shapes this version is known to miss with `kiku feedback gaps`. No browser runs.
+
 ## [0.1.13] - 2026-12-16
 
 - Audit compactly with `compact` and `changes` modes, shorter MCP schemas, and bounded MCP stdio frames ([#111](https://github.com/sakimyto/kiku/pull/111)).

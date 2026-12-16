@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { Browser, Page } from "playwright-core";
 import { KikuOracleEngine } from "./oracle.ts";
 import {
-  classifyOfpReplayOutcome, describeOfpCapsule, parseOfpCapsule, renderOfpCapsuleHtml,
+  classifyOfpReplayOutcome, compareOfpReplayToRegistry, describeOfpCapsule, OfpControlError, parseOfpCapsule, renderOfpCapsuleHtml,
   type OfpCapsuleV1, type OfpExpectation, type OfpPackResult, type OfpStep,
 } from "./ofp.ts";
 
@@ -100,6 +100,7 @@ export async function packOfpCapsule(raw: unknown): Promise<OfpPackResult> {
     };
     const observedByTool = await observe(base + "/faulty");
     const repairedByTool = await observe(base + "/repaired");
+    if (!repairedMatchedExpectation) throw new OfpControlError(value, process.platform, observedByTool, repairedByTool);
     const outcome = classifyOfpReplayOutcome({
       preset: value.preset,
       engine: value.env.engine,
@@ -108,12 +109,14 @@ export async function packOfpCapsule(raw: unknown): Promise<OfpPackResult> {
       observedByTool,
       repairedByTool,
     });
+    const described = describeOfpCapsule(value);
     return {
-      ...describeOfpCapsule(value),
+      ...described,
       replayed: true,
       independentCheck: { faultyMatchedExpectation, repairedMatchedExpectation },
       observedByTool, repairedByTool,
       outcome,
+      registry: compareOfpReplayToRegistry(described.known, { outcome, codes: observedByTool.codes }),
     };
   } finally {
     server.close();
