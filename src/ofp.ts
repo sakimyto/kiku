@@ -57,7 +57,10 @@ export interface OfpPackResult extends ReturnType<typeof describeOfpCapsule> {
   independentCheck: { faultyMatchedExpectation: boolean; repairedMatchedExpectation: boolean };
   observedByTool: Observation;
   repairedByTool: Observation;
+  registry: OfpRegistryAgreement;
 }
+
+export type OfpRegistryAgreement = "agrees" | "disagrees";
 
 const button: OfpNode = { tag: "button", id: "b1" };
 const panel: OfpNode = { tag: "div", role: "dialog", id: "p1" };
@@ -129,6 +132,27 @@ const presets = {
   },
 } satisfies Record<string, Recipe>;
 
+export interface OfpKnownShape {
+  source: `tailwindlabs/headlessui#${number}`;
+  verdict: "confirmed" | "missed";
+  codes: readonly string[];
+  noControl?: ReadonlyArray<{ platform: NodeJS.Platform; engine: OfpCapsuleV1["env"]["engine"] }>;
+}
+
+export const knownOfpShapes = {
+  "menu-tab": { source: "tailwindlabs/headlessui#1673", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN"] },
+  "programmatic-dom-click": { source: "tailwindlabs/headlessui#3768", verdict: "missed", codes: [] },
+  "dialog-single-tab": { source: "tailwindlabs/headlessui#2172", verdict: "confirmed", codes: ["FOCUS_TRAP_ESCAPE"] },
+  "dialog-svg-opener": { source: "tailwindlabs/headlessui#3704", verdict: "confirmed", codes: ["FOCUS_NOT_RESTORED"] },
+  "dialog-summary-shift-tab": { source: "tailwindlabs/headlessui#3389", verdict: "confirmed", codes: ["FOCUS_TRAP_ESCAPE"] },
+  "nested-escape": { source: "tailwindlabs/headlessui#1424", verdict: "confirmed", codes: ["NESTED_ESCAPE_CLOSED_PARENT"] },
+  "closed-combobox-caret": {
+    source: "tailwindlabs/headlessui#3798", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"],
+    noControl: [{ platform: "darwin", engine: "firefox" }, { platform: "darwin", engine: "webkit" }],
+  },
+  "deferred-listbox-options": { source: "tailwindlabs/headlessui#3721", verdict: "missed", codes: [] },
+} satisfies Record<OfpBehaviorPreset, OfpKnownShape>;
+
 export function createOfpCapsule(preset: OfpBehaviorPreset): OfpCapsuleV1 {
   if (typeof preset !== "string" || !Object.hasOwn(presets, preset)) invalid("not_allowlisted");
   return {
@@ -180,11 +204,88 @@ export function serializeOfpCapsule(value: OfpCapsuleV1): string {
   return canonicalJson(value);
 }
 
-export function describeOfpCapsule(value: OfpCapsuleV1) {
+/** What the registry expects from one replay. A shape has no result where its own control does not work. */
+export interface OfpKnownCell {
+  source: OfpKnownShape["source"];
+  verdict: OfpKnownShape["verdict"] | "no_control";
+  codes: string[];
+}
+
+export function expectOfpCell(
+  value: Pick<OfpCapsuleV1, "preset" | "env">, platform: NodeJS.Platform = process.platform,
+): OfpKnownCell {
+  const { source, verdict, codes, noControl }: OfpKnownShape = knownOfpShapes[value.preset];
+  return noControl?.some(cell => cell.platform === platform && cell.engine === value.env.engine)
+    ? { source, verdict: "no_control", codes: [] }
+    : { source, verdict, codes: [...codes] };
+}
+
+export function describeOfpCapsule(value: OfpCapsuleV1, platform: NodeJS.Platform = process.platform) {
   return {
     protocol: value.protocol, preset: value.preset, env: value.env, declaredOutcome: value.outcome,
-    reproHash: computeOfpReproHash(value), consentNotice,
+    reproHash: computeOfpReproHash(value), known: expectOfpCell(value, platform), consentNotice,
   } as const;
+}
+
+/** The repaired page failed the independent check, so the replay has no verdict. */
+export class OfpControlError extends Error {
+  readonly known: OfpKnownCell;
+  readonly registry: OfpRegistryAgreement;
+  readonly observedByTool: Observation;
+  readonly repairedByTool: Observation;
+  constructor(
+    value: Pick<OfpCapsuleV1, "preset" | "env">, platform: NodeJS.Platform,
+    observedByTool: Observation, repairedByTool: Observation,
+  ) {
+    const known = expectOfpCell(value, platform);
+    const registry = compareOfpReplayToRegistry(known, {
+      outcome: "no_control", codes: [...observedByTool.codes, ...repairedByTool.codes],
+    });
+    const where = `no working control on ${platform} with ${value.env.engine}`;
+    // Count the codes, which the comparison above reads, so the message cannot contradict the verdict.
+    const faulty = `${observedByTool.codes.length} finding${observedByTool.codes.length === 1 ? "" : "s"}`;
+    super(
+      `OFP repaired control did not match independent expectation for ${value.preset} on ${value.env.engine}. ` + (
+        registry === "agrees" ? `The registry already lists ${where}, so there is nothing new to report.`
+          : known.verdict !== "no_control" ? "The registry expects a working control here, so this is worth reporting."
+            : `The registry lists ${where}, but kiku reported ${faulty} on the faulty page and ${repairedByTool.codes.length} on the repaired page, so this is worth reporting.`),
+    );
+    this.name = "OfpControlError";
+    this.known = known;
+    this.registry = registry;
+    this.observedByTool = observedByTool;
+    this.repairedByTool = repairedByTool;
+  }
+}
+
+/** The one definition of agreement. A failed control is measured as `no_control` with the codes kiku reported on both pages. */
+export function compareOfpReplayToRegistry(
+  known: { verdict: OfpKnownCell["verdict"]; codes: readonly string[] },
+  measured: { outcome: OfpCapsuleV1["outcome"] | "no_control"; codes: readonly string[] },
+): OfpRegistryAgreement {
+  return measured.outcome === known.verdict && isDeepStrictEqual(measured.codes, known.codes)
+    ? "agrees" : "disagrees";
+}
+
+export function listOfpGaps() {
+  const shapes = Object.entries(knownOfpShapes) as Array<[OfpBehaviorPreset, OfpKnownShape]>;
+  const gaps = shapes.filter(([, shape]) => shape.verdict === "missed").map(([preset, { source }]) => ({ preset, source }));
+  return { protocol: "ofp/1", shapes: shapes.length, caught: shapes.length - gaps.length, gaps } as const;
+}
+
+export function formatOfpPack(result: OfpPackResult | (ReturnType<typeof describeOfpCapsule> & { replayed: false })): string {
+  const summary = result.replayed
+    ? `${result.outcome} · findings ${result.observedByTool.violations} → ${result.repairedByTool.violations}`
+    : "validated locally";
+  const known = result.known.verdict === "no_control"
+    ? `no working control on this platform with ${result.env.engine}` : result.known.verdict;
+  const registry = !result.replayed ? ""
+    : result.registry === "agrees" ? " · registry agrees, nothing new to report" : " · registry disagrees, worth reporting";
+  return [
+    `${result.preset} · ${result.env.engine} · ${summary}`,
+    result.reproHash, result.consentNotice,
+    `known ${result.known.source} · ${known}${registry}`,
+  ].join("\n");
 }
 
 export function computeOfpReproHash(value: OfpCapsuleV1): string {

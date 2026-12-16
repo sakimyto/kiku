@@ -256,8 +256,12 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
   const maxArgs = cmd === "add" ? Infinity
     : ["version", "-v", "--version", "mcp", "lsp", "demo", "schema", "export", "playground"].includes(cmd)
       ? 0 : cmd === "diff" || cmd === "feedback" ? 2 : 1;
-  if (cmd === "feedback" && (positionals[0] !== "pack" || !positionals[1] || positionals.length !== 2)) {
-    throw new Error("Usage: kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]");
+  if (cmd === "feedback") {
+    const gaps = positionals[0] === "gaps";
+    if (gaps ? positionals.length !== 1 || seen.has("--replay") || seen.has("--browser")
+      : positionals[0] !== "pack" || !positionals[1] || positionals.length !== 2) {
+      throw new Error("Usage: kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty] | kiku feedback gaps [--format json|pretty]");
+    }
   }
   if (cmd === "feedback" && seen.has("--browser") && !hasFlag(args, "--replay")) {
     throw new Error("feedback --browser requires --replay");
@@ -343,6 +347,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku add <id...> [--format html|react|vue (default: detected from package.json)] [--out dir] [--no-assets] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif|compact]  Check source",
         "  kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]  Validate an OFP capsule locally and optionally replay it. Nothing is sent.",
+        "    kiku feedback gaps [--format json|pretty]  List the known failure shapes this version misses. No browser runs.",
         "  kiku demo [--format pretty|json]  Verify a local dialog before and after a repair in Chromium",
         "  kiku verify <url> [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path] [--format json|pretty|sarif|compact]  Probe live UI states",
         "    [--before-url <base> | --save-actions <file> | --compare-actions <file>]  Compare keyboard checks on local builds",
@@ -377,8 +382,17 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   try {
     const cwd = process.cwd();
 
+    if (cmd === "feedback" && positionals[0] === "gaps") {
+      const report = (await import("./ofp.ts")).listOfpGaps();
+      console.log(parseOutputFormat(rest) === "pretty" ? [
+        `${report.protocol} · ${report.shapes} known shapes · ${report.caught} caught · ${report.gaps.length} missed`,
+        ...report.gaps.map(gap => `${gap.preset} · ${gap.source}`),
+      ].join("\n") : JSON.stringify(report));
+      return 0;
+    }
+
     if (cmd === "feedback") {
-      const { describeOfpCapsule, parseOfpCapsule } = await import("./ofp.ts");
+      const { describeOfpCapsule, formatOfpPack, parseOfpCapsule } = await import("./ofp.ts");
       const path = positionals[1]!;
       let raw: string;
       let fd: number | undefined;
@@ -405,12 +419,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const result = hasFlag(rest, "--replay")
         ? await (await import("./ofp-runner.ts")).packOfpCapsule(value)
         : { ...describeOfpCapsule(value), replayed: false as const };
-      const summary = result.replayed
-        ? `${result.outcome} · findings ${result.observedByTool.violations} → ${result.repairedByTool.violations}`
-        : "validated locally";
-      console.log(parseOutputFormat(rest) === "pretty"
-        ? [`${value.preset} · ${value.env.engine} · ${summary}`, result.reproHash, result.consentNotice].join("\n")
-        : JSON.stringify(result));
+      console.log(parseOutputFormat(rest) === "pretty" ? formatOfpPack(result) : JSON.stringify(result));
       return 0;
     }
 

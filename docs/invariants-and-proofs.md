@@ -26,8 +26,8 @@ Every checker is also run against a deliberately broken variant of the code it c
 |---|---|---|---|---|
 | [core](invariants/core.md) | 60 | 26 | 34 | 0 |
 | [tooling](invariants/tooling.md) | 78 | 23 | 55 | 0 |
-| [runtime](invariants/runtime.md) | 61 | 18 | 42 | 1 |
-| all | 199 | 67 | 131 | 1 |
+| [runtime](invariants/runtime.md) | 62 | 19 | 42 | 1 |
+| all | 200 | 68 | 131 | 1 |
 <!-- summary:end -->
 
 The table counts rows of the three documents. `bun run scripts/audit/invariants-summary.ts --check` fails when it is out of date, and `tests/invariants-docs.test.ts` runs that check.
