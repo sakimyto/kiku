@@ -175,10 +175,12 @@ test("ofp/1 rejects malformed package capsules and recipes without echoing input
   for (const name of ["foo..bar", "Foo", "-foo", "@/foo", "@scope/", "a".repeat(65)]) {
     invalidPackage(value => { value.target.name = name; });
   }
-  for (const version of ["^1.0.0", "latest", "1.0", "01.2.3", "1.2.3+build"]) {
+  for (const version of ["^1.0.0", "latest", "1.0", "01.2.3", "1.2.3+build", `1.0.0-${"a".repeat(60)}`, `1.0.0-${"a".repeat(5000)}`]) {
     invalidPackage(value => { value.target.version = version; });
     invalidPackage(value => { value.target.repairedVersion = version; });
   }
+  expect(() => createOfpPackageCapsule({ ...packageTarget(), version: `1.0.0-${"a".repeat(5000)}` }, packageRecipe()))
+    .toThrow("Invalid OFP capsule");
   invalidPackage(value => { value.target.repairedVersion = value.target.version; });
   for (const [key, bad] of [
     ["registry", "npmjs"], ["component", "modal"], ["issue", 0], ["issue", 10000000], ["issue", 1.5],

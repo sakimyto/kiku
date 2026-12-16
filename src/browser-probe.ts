@@ -9205,7 +9205,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const panel = queryComposedSelector(panelSelector);
     const active = resolveDeepActiveElement() || document.activeElement;
     if (panel && active && composedContains(panel, active)) return "inside";
-    if (panel && (!active || ((active === document.body || active === document.documentElement) && !active.hasAttribute("tabindex")))) return "chrome";
+    const isRoot = active === document.body || active === document.documentElement;
+    const rootTabbable = isRoot && (active.tabIndex >= 0 || Boolean(active.isContentEditable));
+    if (panel && (!active || (isRoot && !rootTabbable))) return "chrome";
     return "outside";
   }
 

@@ -351,7 +351,7 @@ function validateOfpPackageTarget(value: unknown): OfpPackageTarget {
     invalid("not_allowlisted");
   }
   if (value.registry !== "npm" || typeof value.name !== "string" || !npmNamePattern.test(value.name) || value.name.includes("..") ||
-      typeof value.version !== "string" || !pinnedVersionPattern.test(value.version) ||
+      typeof value.version !== "string" || value.version.length > 64 || !pinnedVersionPattern.test(value.version) ||
       typeof value.component !== "string" || !packageComponents.has(value.component as OfpPackageTarget["component"])) {
     invalid("not_allowlisted");
   }
@@ -359,7 +359,8 @@ function validateOfpPackageTarget(value: unknown): OfpPackageTarget {
     registry: "npm", name: value.name, version: value.version, component: value.component as OfpPackageTarget["component"],
   };
   if ("repairedVersion" in value) {
-    if (typeof value.repairedVersion !== "string" || !pinnedVersionPattern.test(value.repairedVersion) || value.repairedVersion === value.version) {
+    if (typeof value.repairedVersion !== "string" || value.repairedVersion.length > 64 ||
+        !pinnedVersionPattern.test(value.repairedVersion) || value.repairedVersion === value.version) {
       invalid("not_allowlisted");
     }
     target.repairedVersion = value.repairedVersion;
@@ -396,10 +397,12 @@ export function parseOfpCapsule(raw: unknown): OfpCapsuleV1 {
   const env = parseOfpEnvironment(value.env);
   if (value.kind === "package") {
     if (!keysAre(value, ["protocol", "tool", "kind", "outcome", "target", "env", "capsule"])) invalid("not_allowlisted");
-    return {
+    const parsed: OfpPackageCapsuleV1 = {
       protocol: "ofp/1", tool: "kiku", kind: "package", outcome,
       target: validateOfpPackageTarget(value.target), env, capsule: validateOfpRecipe(value.capsule),
     };
+    if (Buffer.byteLength(canonicalJson(parsed)) > 4096) invalid("too_large");
+    return parsed;
   }
   const { preset } = value;
   if (typeof preset !== "string" || !Object.hasOwn(presets, preset)) invalid("not_allowlisted");

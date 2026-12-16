@@ -20,10 +20,11 @@ const parityFixture = {
 
 const modalFocusTrapCss = "body{margin:24px;font-family:system-ui,sans-serif;background:#fff;color:#111}button{min-width:64px;min-height:48px;padding:8px 12px;background:#fff;color:#111;border:1px solid #111}button:focus,button:focus-visible{outline:3px solid #005fcc;outline-offset:2px}dialog,#panel{background:#fff;color:#111;border:1px solid #111;padding:20px}dialog::backdrop{background:rgba(0,0,0,.2)}#panel{position:fixed;inset:80px auto auto 80px}[hidden]{display:none!important}";
 
-function nativeDialogFixture(buttons: 1 | 2) {
+function nativeDialogFixture(buttons: 1 | 2, bodyAttr = "") {
   const second = buttons === 2 ? '<button id="inside2" type="button">Close</button>' : "";
   const closeButton = buttons === 2 ? "inside2" : "inside1";
-  return `<!doctype html><html lang="en"><head><title>Native modal</title><style>${modalFocusTrapCss}</style></head><body><main>
+  const bodyTag = bodyAttr ? `<body ${bodyAttr}>` : "<body>";
+  return `<!doctype html><html lang="en"><head><title>Native modal</title><style>${modalFocusTrapCss}</style></head>${bodyTag}<main>
     <button id="before" type="button">Before</button>
     <button id="btnOpen" type="button" aria-haspopup="dialog" aria-controls="dlg" aria-expanded="false">Open</button>
     <button id="after" type="button">After</button>
@@ -80,6 +81,24 @@ function brokenModalFixture(fault: "backward" | "forward") {
         if (${fault === "forward"} && !backward) return;
         const boundary = backward ? first : last;
         if (document.activeElement === boundary) { event.preventDefault(); (backward ? last : first).focus(); }
+      });
+      function closePanel() { panel.hidden = true; opener.setAttribute('aria-expanded', 'false'); opener.focus(); }
+    </script></main></body></html>`;
+}
+
+function editableBodyBounceModalFixture() {
+  return `<!doctype html><html lang="en"><head><title>Editable body escape</title><style>${modalFocusTrapCss}</style></head><body contenteditable="true"><main>
+    <button id="btnOpen" type="button" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Open</button>
+    <div id="panel" role="dialog" aria-modal="true" aria-labelledby="panel-title" hidden><h2 id="panel-title">Settings</h2><button id="inside1" type="button">Close</button></div>
+    <script>
+      const opener = document.getElementById('btnOpen'), panel = document.getElementById('panel'), first = document.getElementById('inside1');
+      opener.addEventListener('click', () => { panel.hidden = false; opener.setAttribute('aria-expanded', 'true'); first.focus(); });
+      first.addEventListener('click', closePanel);
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !panel.hidden) { closePanel(); return; }
+        if (event.key !== 'Tab' || panel.hidden) return;
+        event.preventDefault();
+        (document.activeElement === first ? document.body : first).focus();
       });
       function closePanel() { panel.hidden = true; opener.setAttribute('aria-expanded', 'false'); opener.focus(); }
     </script></main></body></html>`;
@@ -188,12 +207,13 @@ for (const browser of engines) {
         const path = new URL(req.url).pathname;
         const html = path === "/native-1" ? nativeDialogFixture(1)
           : path === "/native-2" ? nativeDialogFixture(2)
-            : inertModalFixture();
+            : path === "/native-tabindex-neg1" ? nativeDialogFixture(2, 'tabindex="-1"')
+              : inertModalFixture();
         return new Response(html, { headers: { "content-type": "text/html" } });
       },
     });
     try {
-      for (const path of ["/native-1", "/native-2", "/inert"]) {
+      for (const path of ["/native-1", "/native-2", "/native-tabindex-neg1", "/inert"]) {
         const report = await engine.verify({ url: server.url.origin + path, browser, viewports: ["1280x800"], timeoutBudgetMs: 12_000 });
         const detail = JSON.stringify({ browser, path, partial: report.partialReasons, violations: report.violations });
         expect(report.partial, detail).toBe(false);
@@ -217,14 +237,16 @@ for (const browser of engines) {
       port: 0,
       fetch(req) {
         const path = new URL(req.url).pathname;
-        return new Response(brokenModalFixture(path === "/backward" ? "backward" : "forward"), { headers: { "content-type": "text/html" } });
+        const html = path === "/editable-body" ? editableBodyBounceModalFixture()
+          : brokenModalFixture(path === "/backward" ? "backward" : "forward");
+        return new Response(html, { headers: { "content-type": "text/html" } });
       },
     });
     try {
-      for (const direction of ["backward", "forward"] as const) {
-        const report = await engine.verify({ url: `${server.url.origin}/${direction}`, browser, viewports: ["1280x800"], timeoutBudgetMs: 12_000 });
+      for (const [path, direction] of [["/backward", "backward"], ["/forward", "forward"], ["/editable-body", "backward"]] as const) {
+        const report = await engine.verify({ url: `${server.url.origin}${path}`, browser, viewports: ["1280x800"], timeoutBudgetMs: 12_000 });
         const escapes = report.violations.filter(v => v.code === "FOCUS_TRAP_ESCAPE");
-        const detail = JSON.stringify({ browser, direction, partial: report.partialReasons, violations: report.violations });
+        const detail = JSON.stringify({ browser, path, direction, partial: report.partialReasons, violations: report.violations });
         expect(report.partial, detail).toBe(false);
         expect(escapes, detail).toHaveLength(1);
         expect(escapes[0]?.measured.direction, detail).toBe(direction);
