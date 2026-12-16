@@ -2,8 +2,11 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import * as playwright from "playwright-core";
+import * as ofp from "../src/ofp.ts";
 import {
   classifyOfpReplayOutcome, computeOfpReproHash, createOfpCapsule, parseOfpCapsule, renderOfpCapsuleHtml,
+  type OfpBehaviorPreset, type OfpCapsuleV1, type OfpKnownShape, type OfpPackResult,
 } from "../src/ofp.ts";
 
 test("ofp/1 rejects private input without echoing it", () => {
@@ -91,32 +94,110 @@ test("classifyOfpReplayOutcome separates confirmed, missed, false_alarm, and inv
   })).toThrow("OFP faulty fixture did not reproduce a fault for menu-tab on chromium");
 });
 
-const cases = [
-  [1673, "menu-tab", ["KEYBOARD_NAV_BROKEN"]],
-  [2172, "dialog-single-tab", ["FOCUS_TRAP_ESCAPE"]],
-  [3704, "dialog-svg-opener", ["FOCUS_NOT_RESTORED"]],
-  [3798, "closed-combobox-caret", ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"]],
-  [1424, "nested-escape", ["NESTED_ESCAPE_CLOSED_PARENT"]],
-  [3389, "dialog-summary-shift-tab", ["FOCUS_TRAP_ESCAPE"]],
-  [3721, "deferred-listbox-options", []],
-  [3768, "programmatic-dom-click", []],
-] as const;
+const viewports = ["1280x800", "900x700", "375x812"] as const;
+const engines = ["chromium", "firefox", "webkit"] as const;
+type Engine = (typeof engines)[number];
+type Settled = { result: OfpPackResult } | { error: unknown };
+const clean = { violations: 0, codes: [] };
 
-for (const [issue, preset, codes] of cases) {
-  test(`Chromium #${issue} ${preset} reproduces the fault and verifies its repair`, async () => {
-    const { packOfpCapsule } = await import("../src/ofp-runner.ts");
-    const value = createOfpCapsule(preset);
-    value.outcome = "false_alarm";
-    const result = await packOfpCapsule(value);
-    expect(result).toMatchObject({ preset, env: value.env, declaredOutcome: "false_alarm" });
-    expect(result.independentCheck).toEqual({ faultyMatchedExpectation: false, repairedMatchedExpectation: true });
-    expect(result.observedByTool).toEqual({ violations: codes.length, codes: [...codes] });
-    expect(result.repairedByTool).toEqual({ violations: 0, codes: [] });
-    expect(result.outcome).toBe(codes.length ? "confirmed" : "missed");
-    expect(result.reproHash).toBe(computeOfpReproHash(parseOfpCapsule(JSON.stringify(value))));
-    expect(result.consentNotice).toContain("explicit consent");
-    expect(JSON.stringify(result)).not.toContain("127.0.0.1");
-  }, 30000);
+function checkRegistryCell(value: OfpCapsuleV1, platform: NodeJS.Platform, settled: Settled) {
+  const { preset, env: { engine } } = value;
+  const shape: OfpKnownShape = ofp.knownOfpShapes[preset];
+  const noControl = shape.noControl?.some(cell => cell.platform === platform && cell.engine === engine) ?? false;
+  if (noControl) {
+    if ("result" in settled) throw new Error(`Stale noControl entry: ${preset} replays on ${platform} ${engine}`);
+    expect(String(settled.error)).toContain(`OFP repaired control did not match independent expectation for ${preset} on ${engine}`);
+    return;
+  }
+  if ("error" in settled) throw settled.error;
+  const { result } = settled;
+  expect(result).toMatchObject({ preset, env: value.env, declaredOutcome: value.outcome });
+  expect(result.independentCheck).toEqual({ faultyMatchedExpectation: false, repairedMatchedExpectation: true });
+  expect(result.observedByTool).toEqual({ violations: shape.codes.length, codes: [...shape.codes] });
+  expect(result.repairedByTool).toEqual(clean);
+  expect(result.outcome).toBe(shape.verdict);
+  expect(result.known).toEqual({ source: shape.source, verdict: shape.verdict, codes: [...shape.codes] });
+  expect(result.registry).toBe("agrees");
+  expect(result.reproHash).toBe(computeOfpReproHash(parseOfpCapsule(JSON.stringify(value))));
+  expect(result.consentNotice).toContain("explicit consent");
+  expect(JSON.stringify(result)).not.toContain("127.0.0.1");
+}
+
+test("ofp/1 registry pins the known upstream shapes and the gaps", () => {
+  expect(ofp.describeOfpCapsule(createOfpCapsule("menu-tab")).known).toEqual({
+    source: "tailwindlabs/headlessui#1673", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN"],
+  });
+  expect(ofp.describeOfpCapsule(createOfpCapsule("closed-combobox-caret")).known).toEqual({
+    source: "tailwindlabs/headlessui#3798", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"],
+  });
+  expect(ofp.describeOfpCapsule(createOfpCapsule("deferred-listbox-options")).known).toEqual({
+    source: "tailwindlabs/headlessui#3721", verdict: "missed", codes: [],
+  });
+  expect(ofp.listOfpGaps()).toEqual({
+    protocol: "ofp/1", shapes: 8, caught: 6,
+    gaps: [
+      { preset: "programmatic-dom-click", source: "tailwindlabs/headlessui#3768" },
+      { preset: "deferred-listbox-options", source: "tailwindlabs/headlessui#3721" },
+    ],
+  });
+  for (const shape of Object.values<OfpKnownShape>(ofp.knownOfpShapes)) {
+    expect(shape.codes).toEqual([...shape.codes].sort());
+    expect(shape.codes.length === 0).toBe(shape.verdict === "missed");
+  }
+});
+
+test("compareOfpReplayToRegistry agrees only on the exact verdict and codes", () => {
+  const compare = ofp.compareOfpReplayToRegistry;
+  const caret = { verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"] } as const;
+  const missed = { verdict: "missed", codes: [] } as const;
+  expect(compare(caret, { outcome: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"] })).toBe("agrees");
+  expect(compare(missed, { outcome: "missed", codes: [] })).toBe("agrees");
+  expect(compare(missed, { outcome: "false_alarm", codes: [] })).toBe("disagrees");
+  expect(compare(caret, { outcome: "false_alarm", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"] })).toBe("disagrees");
+  expect(compare(caret, { outcome: "confirmed", codes: ["KEYBOARD_NAV_BROKEN"] })).toBe("disagrees");
+  expect(compare(caret, { outcome: "confirmed", codes: ["FOCUS_TRAP_ESCAPE", "KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"] })).toBe("disagrees");
+  expect(compare(caret, { outcome: "confirmed", codes: ["FOCUS_TRAP_ESCAPE", "KEYBOARD_NAV_BROKEN"] })).toBe("disagrees");
+  expect(compare(missed, { outcome: "confirmed", codes: ["FOCUS_TRAP_ESCAPE"] })).toBe("disagrees");
+});
+
+test("the registry gate rejects a stale noControl entry, a wrong error and a disagreeing replay (broken variants)", () => {
+  const caret = createOfpCapsule("closed-combobox-caret");
+  caret.env.engine = "webkit";
+  const fabricated = (value: OfpCapsuleV1, outcome: OfpCapsuleV1["outcome"], codes: string[]): Settled => {
+    const known = ofp.describeOfpCapsule(value).known;
+    return { result: {
+      ...ofp.describeOfpCapsule(value), replayed: true, outcome,
+      registry: ofp.compareOfpReplayToRegistry(known, { outcome, codes }),
+      independentCheck: { faultyMatchedExpectation: false, repairedMatchedExpectation: true },
+      observedByTool: { violations: codes.length, codes }, repairedByTool: clean,
+    } };
+  };
+  const controlError = new Error("OFP repaired control did not match independent expectation for closed-combobox-caret on webkit");
+  expect(() => checkRegistryCell(caret, "darwin", { error: controlError })).not.toThrow();
+  expect(() => checkRegistryCell(caret, "darwin",
+    fabricated(caret, "confirmed", ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"]))).toThrow("Stale noControl entry");
+  expect(() => checkRegistryCell(caret, "darwin", { error: new Error("kiku could not find the Playwright webkit executable") })).toThrow();
+  const menu = createOfpCapsule("menu-tab");
+  expect(() => checkRegistryCell(menu, "darwin", fabricated(menu, "confirmed", ["KEYBOARD_NAV_BROKEN"]))).not.toThrow();
+  expect(() => checkRegistryCell(menu, "darwin", fabricated(menu, "missed", []))).toThrow();
+  expect(() => checkRegistryCell(menu, "darwin", { error: controlError })).toThrow();
+});
+
+const installed = (engine: Engine) => engine === "chromium" || existsSync(playwright[engine].executablePath());
+for (const preset of Object.keys(ofp.knownOfpShapes) as OfpBehaviorPreset[]) {
+  for (const engine of engines) {
+    if (!installed(engine) && process.env.CI_ALL_ENGINES !== "1") continue;
+    for (const viewport of viewports) {
+      test(`registry gate: ${preset} on ${engine} at ${viewport} matches the registry`, async () => {
+        const { packOfpCapsule } = await import("../src/ofp-runner.ts");
+        const value = createOfpCapsule(preset);
+        value.outcome = "false_alarm";
+        value.env = { engine, viewport };
+        const settled: Settled = await packOfpCapsule(value).then(result => ({ result }), (error: unknown) => ({ error }));
+        checkRegistryCell(value, process.platform, settled);
+      }, 45000);
+    }
+  }
 }
 
 test("Node CLI packs locally, replays on request and rejects invalid input without echoing it", () => {
@@ -137,12 +218,16 @@ test("Node CLI packs locally, replays on request and rejects invalid input witho
     expect(pack.status, pack.stderr).toBe(0);
     expect(JSON.parse(pack.stdout)).toMatchObject({ replayed: false, preset: value.preset, env: value.env, declaredOutcome: value.outcome });
     expect(JSON.parse(pack.stdout).independentCheck).toBeUndefined();
+    expect(JSON.parse(pack.stdout).known).toEqual({ source: "tailwindlabs/headlessui#3721", verdict: "missed", codes: [] });
+    expect(JSON.parse(pack.stdout).registry).toBeUndefined();
     const replay = invoke("pack", file, "--replay", "--format", "json");
     expect(replay.status, replay.stderr).toBe(0);
     expect(JSON.parse(replay.stdout)).toMatchObject({
       protocol: "ofp/1", replayed: true, reproHash: JSON.parse(pack.stdout).reproHash, outcome: "missed",
       observedByTool: { codes: [], violations: 0 },
       independentCheck: { faultyMatchedExpectation: false, repairedMatchedExpectation: true },
+      known: { source: "tailwindlabs/headlessui#3721", verdict: "missed", codes: [] },
+      registry: "agrees",
     });
     expect(invoke("pack", file, "--browser=webkit").status).toBe(2);
     const pretty = invoke("pack", file, "--replay", "--browser=webkit", "--format", "pretty");

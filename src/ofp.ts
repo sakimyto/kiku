@@ -57,7 +57,10 @@ export interface OfpPackResult extends ReturnType<typeof describeOfpCapsule> {
   independentCheck: { faultyMatchedExpectation: boolean; repairedMatchedExpectation: boolean };
   observedByTool: Observation;
   repairedByTool: Observation;
+  registry: OfpRegistryAgreement;
 }
+
+export type OfpRegistryAgreement = "agrees" | "disagrees";
 
 const button: OfpNode = { tag: "button", id: "b1" };
 const panel: OfpNode = { tag: "div", role: "dialog", id: "p1" };
@@ -129,6 +132,27 @@ const presets = {
   },
 } satisfies Record<string, Recipe>;
 
+export interface OfpKnownShape {
+  source: `tailwindlabs/headlessui#${number}`;
+  verdict: "confirmed" | "missed";
+  codes: readonly string[];
+  noControl?: ReadonlyArray<{ platform: NodeJS.Platform; engine: OfpCapsuleV1["env"]["engine"] }>;
+}
+
+export const knownOfpShapes = {
+  "menu-tab": { source: "tailwindlabs/headlessui#1673", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN"] },
+  "programmatic-dom-click": { source: "tailwindlabs/headlessui#3768", verdict: "missed", codes: [] },
+  "dialog-single-tab": { source: "tailwindlabs/headlessui#2172", verdict: "confirmed", codes: ["FOCUS_TRAP_ESCAPE"] },
+  "dialog-svg-opener": { source: "tailwindlabs/headlessui#3704", verdict: "confirmed", codes: ["FOCUS_NOT_RESTORED"] },
+  "dialog-summary-shift-tab": { source: "tailwindlabs/headlessui#3389", verdict: "confirmed", codes: ["FOCUS_TRAP_ESCAPE"] },
+  "nested-escape": { source: "tailwindlabs/headlessui#1424", verdict: "confirmed", codes: ["NESTED_ESCAPE_CLOSED_PARENT"] },
+  "closed-combobox-caret": {
+    source: "tailwindlabs/headlessui#3798", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"],
+    noControl: [{ platform: "darwin", engine: "firefox" }, { platform: "darwin", engine: "webkit" }],
+  },
+  "deferred-listbox-options": { source: "tailwindlabs/headlessui#3721", verdict: "missed", codes: [] },
+} satisfies Record<OfpBehaviorPreset, OfpKnownShape>;
+
 export function createOfpCapsule(preset: OfpBehaviorPreset): OfpCapsuleV1 {
   if (typeof preset !== "string" || !Object.hasOwn(presets, preset)) invalid("not_allowlisted");
   return {
@@ -181,10 +205,25 @@ export function serializeOfpCapsule(value: OfpCapsuleV1): string {
 }
 
 export function describeOfpCapsule(value: OfpCapsuleV1) {
+  const { source, verdict, codes }: OfpKnownShape = knownOfpShapes[value.preset];
   return {
     protocol: value.protocol, preset: value.preset, env: value.env, declaredOutcome: value.outcome,
-    reproHash: computeOfpReproHash(value), consentNotice,
+    reproHash: computeOfpReproHash(value), known: { source, verdict, codes: [...codes] }, consentNotice,
   } as const;
+}
+
+export function compareOfpReplayToRegistry(
+  known: Pick<OfpKnownShape, "verdict" | "codes">,
+  measured: { outcome: OfpCapsuleV1["outcome"]; codes: readonly string[] },
+): OfpRegistryAgreement {
+  return measured.outcome === known.verdict && isDeepStrictEqual(measured.codes, known.codes)
+    ? "agrees" : "disagrees";
+}
+
+export function listOfpGaps() {
+  const shapes = Object.entries(knownOfpShapes) as Array<[OfpBehaviorPreset, OfpKnownShape]>;
+  const gaps = shapes.filter(([, shape]) => shape.verdict === "missed").map(([preset, { source }]) => ({ preset, source }));
+  return { protocol: "ofp/1", shapes: shapes.length, caught: shapes.length - gaps.length, gaps } as const;
 }
 
 export function computeOfpReproHash(value: OfpCapsuleV1): string {
