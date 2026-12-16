@@ -5,7 +5,7 @@ import { join } from "node:path";
 import * as playwright from "playwright-core";
 import * as ofp from "../src/ofp.ts";
 import {
-  classifyOfpReplayOutcome, computeOfpReproHash, createOfpCapsule, parseOfpCapsule, renderOfpCapsuleHtml,
+  classifyOfpReplayOutcome, computeOfpReproHash, consentNotice, createOfpCapsule, parseOfpCapsule, renderOfpCapsuleHtml,
   type OfpBehaviorPreset, type OfpCapsuleV1, type OfpKnownShape, type OfpPackResult,
 } from "../src/ofp.ts";
 
@@ -200,6 +200,28 @@ for (const preset of Object.keys(ofp.knownOfpShapes) as OfpBehaviorPreset[]) {
   }
 }
 
+test("pretty pack output names the known shape and whether a replay is worth reporting", () => {
+  const value = createOfpCapsule("menu-tab");
+  const described = ofp.describeOfpCapsule(value);
+  const replay = (outcome: OfpCapsuleV1["outcome"], codes: string[]): OfpPackResult => ({
+    ...described, replayed: true, outcome,
+    registry: ofp.compareOfpReplayToRegistry(described.known, { outcome, codes }),
+    independentCheck: { faultyMatchedExpectation: false, repairedMatchedExpectation: true },
+    observedByTool: { violations: codes.length, codes }, repairedByTool: clean,
+  });
+  expect(ofp.formatOfpPack({ ...described, replayed: false }).split("\n")).toEqual([
+    "menu-tab · chromium · validated locally",
+    "known tailwindlabs/headlessui#1673 · confirmed",
+    described.reproHash, consentNotice,
+  ]);
+  expect(ofp.formatOfpPack(replay("confirmed", ["KEYBOARD_NAV_BROKEN"])).split("\n").slice(0, 2)).toEqual([
+    "menu-tab · chromium · confirmed · findings 1 → 0",
+    "known tailwindlabs/headlessui#1673 · confirmed · registry agrees, nothing new to report",
+  ]);
+  expect(ofp.formatOfpPack(replay("missed", [])).split("\n")[1])
+    .toBe("known tailwindlabs/headlessui#1673 · confirmed · registry disagrees, worth reporting");
+});
+
 test("Node CLI packs locally, replays on request and rejects invalid input without echoing it", () => {
   const cwd = join(import.meta.dir, "..");
   if (!existsSync(join(cwd, "dist/cli.js"))) {
@@ -233,6 +255,8 @@ test("Node CLI packs locally, replays on request and rejects invalid input witho
     const pretty = invoke("pack", file, "--replay", "--browser=webkit", "--format", "pretty");
     expect(pretty.status, pretty.stderr).toBe(0);
     expect(pretty.stdout).toContain("webkit · missed");
+    expect(pretty.stdout).toContain("known tailwindlabs/headlessui#3721 · missed · registry agrees, nothing new to report");
+    expect(invoke("pack", file, "--format", "pretty").stdout).toContain("known tailwindlabs/headlessui#3721 · missed\n");
     expect(pretty.stdout).toContain("explicit consent");
     expect(pretty.stdout).toContain(computeOfpReproHash({ ...value, env: { ...value.env, engine: "webkit" } }));
     for (const args of [
@@ -259,3 +283,34 @@ test("Node CLI packs locally, replays on request and rejects invalid input witho
     rmSync(dir, { recursive: true, force: true });
   }
 }, 45000);
+
+test("Node CLI lists the known gaps without a browser and rejects replay flags without echoing input", () => {
+  const cwd = join(import.meta.dir, "..");
+  if (!existsSync(join(cwd, "dist/cli.js"))) {
+    const build = spawnSync("bun", ["run", "build"], { cwd, encoding: "utf8" });
+    expect(build.status, build.stderr).toBe(0);
+  }
+  const invoke = (...args: string[]) => spawnSync("node", ["dist/cli.js", "feedback", ...args], {
+    cwd, encoding: "utf8", timeout: 25000, env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: join(cwd, ".ofp-no-browsers") },
+  });
+  const gaps = invoke("gaps");
+  expect(gaps.status, gaps.stderr).toBe(0);
+  expect(gaps.stdout).toBe('{"protocol":"ofp/1","shapes":8,"caught":6,"gaps":[{"preset":"programmatic-dom-click","source":"tailwindlabs/headlessui#3768"},{"preset":"deferred-listbox-options","source":"tailwindlabs/headlessui#3721"}]}\n');
+  expect(invoke("gaps", "--format", "json").stdout).toBe(gaps.stdout);
+  expect(invoke("gaps", "--format=pretty").stdout).toBe([
+    "ofp/1 · 8 known shapes · 6 caught · 2 missed",
+    "programmatic-dom-click · tailwindlabs/headlessui#3768",
+    "deferred-listbox-options · tailwindlabs/headlessui#3721",
+    "",
+  ].join("\n"));
+  for (const args of [
+    ["gaps", "--replay"], ["gaps", "--replay=false"], ["gaps", "--browser", "webkit"], ["gaps", "--browser=webkit"],
+    ["gaps", "private"], ["gaps", "private.json"], ["gaps", "--format=sarif"], ["gaps", "gaps"], ["private"],
+  ]) {
+    const rejected = invoke(...args);
+    expect(rejected.status).toBe(2);
+    expect(rejected.stdout).toBe("");
+    expect(rejected.stderr).not.toContain("private");
+  }
+  expect(existsSync(join(cwd, ".ofp-no-browsers"))).toBe(false);
+});

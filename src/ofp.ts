@@ -226,6 +226,19 @@ export function listOfpGaps() {
   return { protocol: "ofp/1", shapes: shapes.length, caught: shapes.length - gaps.length, gaps } as const;
 }
 
+export function formatOfpPack(result: OfpPackResult | (ReturnType<typeof describeOfpCapsule> & { replayed: false })): string {
+  const summary = result.replayed
+    ? `${result.outcome} · findings ${result.observedByTool.violations} → ${result.repairedByTool.violations}`
+    : "validated locally";
+  const registry = !result.replayed ? ""
+    : result.registry === "agrees" ? " · registry agrees, nothing new to report" : " · registry disagrees, worth reporting";
+  return [
+    `${result.preset} · ${result.env.engine} · ${summary}`,
+    `known ${result.known.source} · ${result.known.verdict}${registry}`,
+    result.reproHash, result.consentNotice,
+  ].join("\n");
+}
+
 export function computeOfpReproHash(value: OfpCapsuleV1): string {
   const { protocol, tool, preset, env, capsule } = value;
   return "sha256:" + createHash("sha256").update(canonicalJson({ protocol, tool, preset, env, capsule })).digest("hex");

@@ -171,6 +171,7 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           "compile", "typegen", "context", "mcp", "doctor", "version",
         ]);
         expect(help.stdout).toContain("kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]");
+        expect(help.stdout).toContain("\n    kiku feedback gaps [--format json|pretty]  ");
         expect(help.stdout).toContain("kiku demo [--format pretty|json]");
         expect(help.stdout).toContain("[--before-url <base> | --save-actions <file> | --compare-actions <file>]");
         expect(help.stdout).toContain("kiku probe-size <url> --target <selector> --observe <selector> [--min-height <px>]");
