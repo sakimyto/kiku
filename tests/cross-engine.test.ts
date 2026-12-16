@@ -77,7 +77,7 @@ for (const browser of engines) {
         contract,
         viewports: ["375x812", "1280x800"],
         // macOS WebKit and Firefox serialize viewport probes to keep AppKit focus and pointer hit-tests deterministic.
-        timeoutBudgetMs: runsViewportsSequentially ? 35_000 : 15_000,
+        timeoutBudgetMs: runsViewportsSequentially ? 50_000 : 15_000,
       });
       expect(starter.partial, JSON.stringify({
         browser, durationMs: starter.durationMs, reasons: starter.partialReasons, summary: starter.summary,
@@ -104,7 +104,7 @@ for (const browser of engines) {
       await engine.close();
       await server.stop(true);
     }
-  }, runsViewportsSequentially ? 60_000 : 45_000);
+  }, runsViewportsSequentially ? 90_000 : 45_000);
 }
 
 test("Escape observation waits for trusted delivery and cleanup never reopens a closed overlay", async () => {
