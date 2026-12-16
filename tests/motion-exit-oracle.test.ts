@@ -29,6 +29,21 @@ function dialog(exit: string, panelContent = "", css = "") {
   `);
 }
 
+// End on schedule even if frames stall. Only the browser's finished promise can close the dialog.
+function closeAtAnimationEnd(animation: string) {
+  return `
+    const exit = ${animation};
+    const timer = setTimeout(() => {
+      if (exit.playState === 'running') exit.finish();
+    }, exit.effect.getComputedTiming().endTime);
+    exit.finished.then(() => { clearTimeout(timer); close(); });
+  `;
+}
+
+const coldShadowExit = closeAtAnimationEnd(
+  "panel.querySelector('.cold-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180)",
+);
+
 for (const browser of ["chromium", "webkit"] as const) {
   const suite = browser === "webkit" && process.env.CI_ALL_ENGINES !== "1" && !existsSync(webkit.executablePath())
     ? describe.skip : describe;
@@ -297,7 +312,10 @@ for (const browser of ["chromium", "webkit"] as const) {
 
     test("settles an exit animation whose effect easing (ease-in) composes with a narrow keyframe linear() pulse", async () => {
       const findings = await verify(dialog(
-        "panel.animate([{ transform: 'translateX(0px)', easing: 'linear(0 0%, 0 38%, 1 40%, 0 42%, 0 100%)' }, { transform: 'translateX(24px)' }], { duration: 220, easing: 'ease-in' }).finished.then(() => close());"
+        closeAtAnimationEnd(`panel.animate([
+          { transform: 'translateX(0px)', easing: 'linear(0 0%, 0 38%, 1 40%, 0 42%, 0 100%)' },
+          { transform: 'translateX(24px)' },
+        ], { duration: 220, easing: 'ease-in' })`),
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(220);
@@ -451,7 +469,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       // Cold engine (no prior shadow probe warmed) must still settle a genuinely painted borderline shadow on Escape.
       await withIsolatedEngine(async coldEngine => {
         const coldDoc = dialog(
-          "panel.querySelector('.cold-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+          coldShadowExit,
           '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
         );
         const coldServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(coldDoc, {
@@ -1227,7 +1245,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         for (const [label, exitScript, content, duration, expected] of [
           [
             "borderline-180ms",
-            "panel.querySelector('.cold-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+            coldShadowExit,
             '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
             180,
             ["REDUCED_MOTION_IGNORED"],
@@ -1243,7 +1261,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           hits = 0;
           const report = await verifyFixture(dialog(exitScript, content), ["1280x800"], 10_000, testEngine);
           expect(hits, label).toBe(1);
-          expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+          expect(report.partial, JSON.stringify({ label, reasons: report.partialReasons })).toBe(false);
           const motionFindings = report.violations.filter(
             v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED",
           );
@@ -1433,7 +1451,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         for (const [label, exitScript, content, expectedDuration, expected] of [
           [
             "painted-180ms-under-screenshot-stall",
-            "panel.querySelector('.cold-sh').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+            coldShadowExit,
             '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
             180,
             ["REDUCED_MOTION_IGNORED"],
