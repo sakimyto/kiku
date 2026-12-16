@@ -9206,8 +9206,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const active = resolveDeepActiveElement() || document.activeElement;
     if (panel && active && composedContains(panel, active)) return "inside";
     const isRoot = active === document.body || active === document.documentElement;
-    const rootTabbable = isRoot && (active.tabIndex >= 0 || Boolean(active.isContentEditable));
-    if (panel && (!active || (isRoot && !rootTabbable))) return "chrome";
+    const isNativeModal = Boolean(panel && typeof panel.matches === "function" && panel.matches(":modal"));
+    const rootIsInert = Boolean(isRoot && (isNativeModal || (typeof active.closest === "function" && active.closest("[inert]"))));
+    const rootInteractive = Boolean(isRoot && !rootIsInert && (active.tabIndex >= 0 || active.isContentEditable));
+    if (panel && (!active || (isRoot && !rootInteractive))) return "chrome";
     return "outside";
   }
 

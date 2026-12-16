@@ -208,12 +208,14 @@ for (const browser of engines) {
         const html = path === "/native-1" ? nativeDialogFixture(1)
           : path === "/native-2" ? nativeDialogFixture(2)
             : path === "/native-tabindex-neg1" ? nativeDialogFixture(2, 'tabindex="-1"')
-              : inertModalFixture();
+              : path === "/native-tabindex-0" ? nativeDialogFixture(2, 'tabindex="0"')
+                : path === "/native-contenteditable" ? nativeDialogFixture(2, 'contenteditable="true"')
+                  : inertModalFixture();
         return new Response(html, { headers: { "content-type": "text/html" } });
       },
     });
     try {
-      for (const path of ["/native-1", "/native-2", "/native-tabindex-neg1", "/inert"]) {
+      for (const path of ["/native-1", "/native-2", "/native-tabindex-neg1", "/native-tabindex-0", "/native-contenteditable", "/inert"]) {
         const report = await engine.verify({ url: server.url.origin + path, browser, viewports: ["1280x800"], timeoutBudgetMs: 12_000 });
         const detail = JSON.stringify({ browser, path, partial: report.partialReasons, violations: report.violations });
         expect(report.partial, detail).toBe(false);
