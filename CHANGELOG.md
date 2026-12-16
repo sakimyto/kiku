@@ -5,6 +5,14 @@
 - See the upstream issue and the result kiku expects on your platform and engine for each OFP capsule under `known` in `kiku feedback pack`. After `--replay`, `registry` says whether the result agrees with what kiku already knows, so only a `disagrees` result is worth reporting. Where a capsule's own control does not work, `known.verdict` is `no_control`, and the replay error says whether kiku already lists that platform and engine.
 - List the failure shapes this version is known to miss with `kiku feedback gaps`. No browser runs.
 
+## [0.1.13] - 2026-12-16
+
+- Audit compactly with `compact` and `changes` modes, shorter MCP schemas, and bounded MCP stdio frames ([#111](https://github.com/sakimyto/kiku/pull/111)).
+- Limit LSP frames and harden offline HTML and playground CSP, source-map boundary and SSRF protections, symlink-safe snapshots, and production site security headers ([#112](https://github.com/sakimyto/kiku/pull/112), [#114](https://github.com/sakimyto/kiku/pull/114), [#123](https://github.com/sakimyto/kiku/pull/123)).
+- Keep Chromium, Firefox, and WebKit oracles stable across pending-animation scrubs, strict-CSP classic Blob workers, first-page WebKit bindings, per-scan borderline style caching, macOS Escape delivery, and zero-skip cross-engine CI gates ([#107](https://github.com/sakimyto/kiku/pull/107), [#109](https://github.com/sakimyto/kiku/pull/109), [#114](https://github.com/sakimyto/kiku/pull/114), [#116](https://github.com/sakimyto/kiku/pull/116), [#118](https://github.com/sakimyto/kiku/pull/118), [#122](https://github.com/sakimyto/kiku/pull/122)).
+- Pack and validate OFP v1 allowlist feedback capsules locally with optional browser replay; nothing is sent ([#119](https://github.com/sakimyto/kiku/pull/119)).
+- Initialize the documentation site theme inline and measure canonical documentation site visits without query strings or fragments (absent from the CLI, MCP server, and starter; skipped on local previews, GPC, and DNT) ([#113](https://github.com/sakimyto/kiku/pull/113), [#120](https://github.com/sakimyto/kiku/pull/120)).
+
 ## [0.1.12] - 2026-12-14
 
 - Keep keyboard focus on the main content after using the skip link on a component deep link, even if the preview loads late or fails.
