@@ -4,9 +4,10 @@ import { isDeepStrictEqual } from "node:util";
 
 type Id = `${"b" | "p" | "i"}${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}` | "before" | "after" | "inside" | "child" | "item";
 type Key = "Tab" | "Shift+Tab" | "Escape" | "ArrowUp" | "ArrowDown" | "Home" | "End" | "Enter" | "Space";
+type WaitUntil = "next-frame" | "150ms";
 export interface OfpNode {
   id: Id;
-  tag: "button" | "div" | "svg" | "input" | "details" | "summary" | "ul" | "li";
+  tag: "button" | "div" | "svg" | "input" | "details" | "summary" | "ul" | "li" | "dialog";
   role?: "dialog" | "menu" | "menuitem" | "combobox" | "listbox" | "option" | "tabs" | "tab" | "tabpanel";
   mount?: "sync" | "deferred-next-frame" | "delayed-150ms";
 }
@@ -14,7 +15,7 @@ export type OfpStep =
   | { op: "focus" | "click" | "dom-click"; target: Id }
   | { op: "press"; key: Key }
   | { op: "setCaret"; target: Id; position: number }
-  | { op: "wait"; until: "next-frame" | "150ms" };
+  | { op: "wait"; until: WaitUntil };
 
 export type OfpExpectation = {
   checks: Array<{ after: number; target: Id } & (
@@ -25,23 +26,43 @@ export type OfpExpectation = {
   )>;
 };
 
-interface Recipe {
+export interface OfpRecipe {
   nodes: OfpNode[];
   steps: OfpStep[];
   expected: OfpExpectation;
 }
 export type OfpBehaviorPreset = keyof typeof presets;
-export interface OfpCapsuleV1 {
+export type OfpOutcome = "missed" | "false_alarm" | "confirmed";
+export interface OfpEnvironment {
+  engine: "chromium" | "firefox" | "webkit";
+  viewport: "1280x800" | "900x700" | "375x812";
+}
+export interface OfpPresetCapsuleV1 {
   protocol: "ofp/1";
   tool: "kiku";
-  outcome: "missed" | "false_alarm" | "confirmed";
+  outcome: OfpOutcome;
   preset: OfpBehaviorPreset;
-  env: {
-    engine: "chromium" | "firefox" | "webkit";
-    viewport: "1280x800" | "900x700" | "375x812";
-  };
-  capsule: Recipe;
+  env: OfpEnvironment;
+  capsule: OfpRecipe;
 }
+export interface OfpPackageTarget {
+  registry: "npm";
+  name: string;
+  version: string;
+  repairedVersion?: string;
+  component: "dialog" | "menu" | "popover" | "combobox" | "listbox" | "tabs" | "tooltip" | "disclosure";
+  issue?: number;
+}
+export interface OfpPackageCapsuleV1 {
+  protocol: "ofp/1";
+  tool: "kiku";
+  kind: "package";
+  outcome: OfpOutcome;
+  target: OfpPackageTarget;
+  env: OfpEnvironment;
+  capsule: OfpRecipe;
+}
+export type OfpCapsuleV1 = OfpPresetCapsuleV1 | OfpPackageCapsuleV1;
 
 export type OfpValidationIssue = "too_large" | "invalid_json" | "not_allowlisted";
 
@@ -51,9 +72,27 @@ interface Observation {
   violations: number;
   codes: string[];
 }
-export interface OfpPackResult extends ReturnType<typeof describeOfpCapsule> {
+interface OfpCapsuleDescriptionBase {
+  protocol: "ofp/1";
+  env: OfpEnvironment;
+  declaredOutcome: OfpOutcome;
+  reproHash: string;
+  known: OfpKnownCell;
+  consentNotice: typeof consentNotice;
+}
+export interface OfpPresetDescription extends OfpCapsuleDescriptionBase {
+  preset: OfpBehaviorPreset;
+  known: OfpPresetKnownCell;
+}
+export interface OfpPackageDescription extends OfpCapsuleDescriptionBase {
+  kind: "package";
+  target: OfpPackageTarget;
+  known: OfpPackageKnownCell;
+}
+export type OfpCapsuleDescription = OfpPresetDescription | OfpPackageDescription;
+export interface OfpPackResult extends OfpPresetDescription {
   replayed: true;
-  outcome: OfpCapsuleV1["outcome"];
+  outcome: OfpOutcome;
   independentCheck: { faultyMatchedExpectation: boolean; repairedMatchedExpectation: boolean };
   observedByTool: Observation;
   repairedByTool: Observation;
@@ -130,7 +169,7 @@ const presets = {
       { after: 6, kind: "active", target: "p1", item: "i1" },
     ] },
   },
-} satisfies Record<string, Recipe>;
+} satisfies Record<string, OfpRecipe>;
 
 export interface OfpKnownShape {
   source: `tailwindlabs/headlessui#${number}`;
@@ -153,13 +192,25 @@ export const knownOfpShapes = {
   "deferred-listbox-options": { source: "tailwindlabs/headlessui#3721", verdict: "missed", codes: [] },
 } satisfies Record<OfpBehaviorPreset, OfpKnownShape>;
 
-export function createOfpCapsule(preset: OfpBehaviorPreset): OfpCapsuleV1 {
+export function createOfpCapsule(preset: OfpBehaviorPreset): OfpPresetCapsuleV1 {
   if (typeof preset !== "string" || !Object.hasOwn(presets, preset)) invalid("not_allowlisted");
   return {
     protocol: "ofp/1", tool: "kiku", outcome: "missed", preset,
     env: { engine: "chromium", viewport: "900x700" },
     capsule: structuredClone(presets[preset]),
   };
+}
+
+export function createOfpPackageCapsule(
+  target: OfpPackageTarget,
+  capsule: OfpRecipe,
+  env: OfpEnvironment = { engine: "chromium", viewport: "900x700" },
+): OfpPackageCapsuleV1 {
+  const parsed = parseOfpCapsule({
+    protocol: "ofp/1", tool: "kiku", kind: "package", outcome: "missed", target, env, capsule,
+  });
+  if (!("kind" in parsed)) invalid("not_allowlisted");
+  return parsed;
 }
 
 function invalid(issue: OfpValidationIssue): never {
@@ -170,6 +221,168 @@ function invalid(issue: OfpValidationIssue): never {
   );
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function isJsonArray(value: unknown): value is unknown[] {
+  if (!Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === value.length && keys.every((key, index) => key === String(index));
+}
+
+function keysAre(value: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): boolean {
+  const keys = Object.keys(value);
+  return required.every(key => keys.includes(key)) &&
+    keys.every(key => required.includes(key) || optional.includes(key));
+}
+
+function boundedInteger(value: unknown, minimum: number, maximum: number): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < minimum || value > maximum) invalid("not_allowlisted");
+  return value;
+}
+
+const nodeIds = new Set<string>(["before", "after", "inside", "child", "item"]);
+for (const prefix of ["b", "p", "i"]) {
+  for (let index = 1; index <= 9; index++) nodeIds.add(`${prefix}${index}`);
+}
+const nodeTags = new Set<OfpNode["tag"]>(["button", "div", "svg", "input", "details", "summary", "ul", "li", "dialog"]);
+const nodeRoles = new Set<NonNullable<OfpNode["role"]>>([
+  "dialog", "menu", "menuitem", "combobox", "listbox", "option", "tabs", "tab", "tabpanel",
+]);
+const nodeMounts = new Set<NonNullable<OfpNode["mount"]>>(["sync", "deferred-next-frame", "delayed-150ms"]);
+const pressKeys = new Set<Key>(["Tab", "Shift+Tab", "Escape", "ArrowUp", "ArrowDown", "Home", "End", "Enter", "Space"]);
+const waitUntilValues = new Set<WaitUntil>(["next-frame", "150ms"]);
+
+function parseNodeId(value: unknown): Id {
+  if (typeof value !== "string" || !nodeIds.has(value)) invalid("not_allowlisted");
+  return value as Id;
+}
+
+export function validateOfpRecipe(value: unknown): OfpRecipe {
+  if (!isRecord(value) || !keysAre(value, ["nodes", "steps", "expected"])) invalid("not_allowlisted");
+  if (!isJsonArray(value.nodes) || value.nodes.length < 1 || value.nodes.length > 12) invalid("not_allowlisted");
+  const ids = new Set<Id>();
+  const nodes = value.nodes.map(entry => {
+    if (!isRecord(entry) || !keysAre(entry, ["id", "tag"], ["role", "mount"])) invalid("not_allowlisted");
+    const id = parseNodeId(entry.id);
+    if (ids.has(id)) invalid("not_allowlisted");
+    ids.add(id);
+    if (typeof entry.tag !== "string" || !nodeTags.has(entry.tag as OfpNode["tag"])) invalid("not_allowlisted");
+    const node: OfpNode = { id, tag: entry.tag as OfpNode["tag"] };
+    if ("role" in entry) {
+      if (typeof entry.role !== "string" || !nodeRoles.has(entry.role as NonNullable<OfpNode["role"]>)) invalid("not_allowlisted");
+      node.role = entry.role as NonNullable<OfpNode["role"]>;
+    }
+    if ("mount" in entry) {
+      if (typeof entry.mount !== "string" || !nodeMounts.has(entry.mount as NonNullable<OfpNode["mount"]>)) invalid("not_allowlisted");
+      node.mount = entry.mount as NonNullable<OfpNode["mount"]>;
+    }
+    return node;
+  });
+
+  if (!isJsonArray(value.steps) || value.steps.length < 1 || value.steps.length > 12) invalid("not_allowlisted");
+  const existingNode = (target: unknown) => {
+    const id = parseNodeId(target);
+    if (!ids.has(id)) invalid("not_allowlisted");
+    return id;
+  };
+  const steps = value.steps.map((entry): OfpStep => {
+    if (!isRecord(entry) || typeof entry.op !== "string") invalid("not_allowlisted");
+    switch (entry.op) {
+      case "focus":
+      case "click":
+      case "dom-click":
+        if (!keysAre(entry, ["op", "target"])) invalid("not_allowlisted");
+        return { op: entry.op, target: existingNode(entry.target) };
+      case "press":
+        if (!keysAre(entry, ["op", "key"]) || typeof entry.key !== "string" || !pressKeys.has(entry.key as Key)) invalid("not_allowlisted");
+        return { op: "press", key: entry.key as Key };
+      case "setCaret":
+        if (!keysAre(entry, ["op", "target", "position"])) invalid("not_allowlisted");
+        return { op: "setCaret", target: existingNode(entry.target), position: boundedInteger(entry.position, 0, 64) };
+      case "wait":
+        if (!keysAre(entry, ["op", "until"]) || typeof entry.until !== "string" || !waitUntilValues.has(entry.until as WaitUntil)) invalid("not_allowlisted");
+        return { op: "wait", until: entry.until as WaitUntil };
+      default:
+        invalid("not_allowlisted");
+    }
+  });
+
+  if (!isRecord(value.expected) || !keysAre(value.expected, ["checks"])) invalid("not_allowlisted");
+  const rawChecks = value.expected.checks;
+  if (!isJsonArray(rawChecks) || rawChecks.length < 1 || rawChecks.length > 8) invalid("not_allowlisted");
+  const checks = rawChecks.map((entry): OfpExpectation["checks"][number] => {
+    if (!isRecord(entry) || typeof entry.kind !== "string") invalid("not_allowlisted");
+    const shared = {
+      after: boundedInteger(entry.after, 1, steps.length),
+      target: existingNode(entry.target),
+    };
+    switch (entry.kind) {
+      case "focus":
+        if (!keysAre(entry, ["after", "target", "kind"])) invalid("not_allowlisted");
+        return { ...shared, kind: "focus" };
+      case "visible":
+        if (!keysAre(entry, ["after", "target", "kind", "value"]) || typeof entry.value !== "boolean") invalid("not_allowlisted");
+        return { ...shared, kind: "visible", value: entry.value };
+      case "caret":
+        if (!keysAre(entry, ["after", "target", "kind", "position"])) invalid("not_allowlisted");
+        return { ...shared, kind: "caret", position: boundedInteger(entry.position, 0, 64) };
+      case "active":
+        if (!keysAre(entry, ["after", "target", "kind", "item"])) invalid("not_allowlisted");
+        return { ...shared, kind: "active", item: existingNode(entry.item) };
+      default:
+        invalid("not_allowlisted");
+    }
+  });
+  return { nodes, steps, expected: { checks } };
+}
+
+const npmNamePattern = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,63}$/;
+const pinnedVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const packageComponents = new Set<OfpPackageTarget["component"]>([
+  "dialog", "menu", "popover", "combobox", "listbox", "tabs", "tooltip", "disclosure",
+]);
+
+function validateOfpPackageTarget(value: unknown): OfpPackageTarget {
+  if (!isRecord(value) || !keysAre(value, ["registry", "name", "version", "component"], ["repairedVersion", "issue"])) {
+    invalid("not_allowlisted");
+  }
+  if (value.registry !== "npm" || typeof value.name !== "string" || !npmNamePattern.test(value.name) || value.name.includes("..") ||
+      typeof value.version !== "string" || !pinnedVersionPattern.test(value.version) ||
+      typeof value.component !== "string" || !packageComponents.has(value.component as OfpPackageTarget["component"])) {
+    invalid("not_allowlisted");
+  }
+  const target: OfpPackageTarget = {
+    registry: "npm", name: value.name, version: value.version, component: value.component as OfpPackageTarget["component"],
+  };
+  if ("repairedVersion" in value) {
+    if (typeof value.repairedVersion !== "string" || !pinnedVersionPattern.test(value.repairedVersion) || value.repairedVersion === value.version) {
+      invalid("not_allowlisted");
+    }
+    target.repairedVersion = value.repairedVersion;
+  }
+  if ("issue" in value) target.issue = boundedInteger(value.issue, 1, 9999999);
+  return target;
+}
+
+function parseOfpOutcome(value: unknown): OfpOutcome {
+  if (value === "missed" || value === "false_alarm" || value === "confirmed") return value;
+  invalid("not_allowlisted");
+}
+
+function parseOfpEnvironment(value: unknown): OfpEnvironment {
+  if (!isRecord(value) || !keysAre(value, ["engine", "viewport"])) invalid("not_allowlisted");
+  const { engine, viewport } = value;
+  if ((engine === "chromium" || engine === "firefox" || engine === "webkit") &&
+      (viewport === "1280x800" || viewport === "900x700" || viewport === "375x812")) {
+    return { engine, viewport };
+  }
+  invalid("not_allowlisted");
+}
+
 export function parseOfpCapsule(raw: unknown): OfpCapsuleV1 {
   let value: unknown = raw;
   if (typeof raw === "string") {
@@ -178,18 +391,22 @@ export function parseOfpCapsule(raw: unknown): OfpCapsuleV1 {
     // All allowed tokens are ASCII without spaces. Reject duplicate and escaped keys too.
     if (JSON.stringify(value) !== raw.replace(/\s/g, "")) invalid("invalid_json");
   }
-  if (!value || typeof value !== "object") invalid("not_allowlisted");
-  const { preset, outcome, env } = value as Partial<OfpCapsuleV1>;
-  if (typeof preset !== "string" || !Object.hasOwn(presets, preset) ||
-      (outcome !== "missed" && outcome !== "false_alarm" && outcome !== "confirmed") ||
-      !env || (env.engine !== "chromium" && env.engine !== "firefox" && env.engine !== "webkit") ||
-      (env.viewport !== "1280x800" && env.viewport !== "900x700" && env.viewport !== "375x812")) {
-    invalid("not_allowlisted");
+  if (!isRecord(value) || value.protocol !== "ofp/1" || value.tool !== "kiku") invalid("not_allowlisted");
+  const outcome = parseOfpOutcome(value.outcome);
+  const env = parseOfpEnvironment(value.env);
+  if (value.kind === "package") {
+    if (!keysAre(value, ["protocol", "tool", "kind", "outcome", "target", "env", "capsule"])) invalid("not_allowlisted");
+    return {
+      protocol: "ofp/1", tool: "kiku", kind: "package", outcome,
+      target: validateOfpPackageTarget(value.target), env, capsule: validateOfpRecipe(value.capsule),
+    };
   }
+  const { preset } = value;
+  if (typeof preset !== "string" || !Object.hasOwn(presets, preset)) invalid("not_allowlisted");
   // Match the entire recipe, including every key and every intermediate assertion.
-  const parsed = createOfpCapsule(preset);
+  const parsed = createOfpCapsule(preset as OfpBehaviorPreset);
   parsed.outcome = outcome;
-  parsed.env = { engine: env.engine, viewport: env.viewport };
+  parsed.env = env;
   if (!isDeepStrictEqual(value, parsed)) invalid("not_allowlisted");
   return parsed;
 }
@@ -204,27 +421,51 @@ export function serializeOfpCapsule(value: OfpCapsuleV1): string {
   return canonicalJson(value);
 }
 
-/** What the registry expects from one replay. A shape has no result where its own control does not work. */
+/** What the registry expects from one replay. A shape has no result where its own control does not work. Package capsules are untracked. */
 export interface OfpKnownCell {
-  source: OfpKnownShape["source"];
-  verdict: OfpKnownShape["verdict"] | "no_control";
+  source: string;
+  verdict: OfpKnownShape["verdict"] | "no_control" | "untracked";
   codes: string[];
 }
+export interface OfpPresetKnownCell extends OfpKnownCell {
+  verdict: OfpKnownShape["verdict"] | "no_control";
+}
+export interface OfpPackageKnownCell extends OfpKnownCell {
+  verdict: "untracked";
+}
 
+type OfpCellInput =
+  | Pick<OfpPresetCapsuleV1, "preset" | "env">
+  | Pick<OfpPackageCapsuleV1, "kind" | "target" | "env">;
+
+export function expectOfpCell(value: Pick<OfpPresetCapsuleV1, "preset" | "env">, platform?: NodeJS.Platform): OfpPresetKnownCell;
+export function expectOfpCell(value: Pick<OfpPackageCapsuleV1, "kind" | "target" | "env">, platform?: NodeJS.Platform): OfpPackageKnownCell;
+export function expectOfpCell(value: OfpCellInput, platform?: NodeJS.Platform): OfpKnownCell;
 export function expectOfpCell(
-  value: Pick<OfpCapsuleV1, "preset" | "env">, platform: NodeJS.Platform = process.platform,
+  value: OfpCellInput, platform: NodeJS.Platform = process.platform,
 ): OfpKnownCell {
+  if ("kind" in value) return { source: `${value.target.name}@${value.target.version}`, verdict: "untracked", codes: [] };
   const { source, verdict, codes, noControl }: OfpKnownShape = knownOfpShapes[value.preset];
   return noControl?.some(cell => cell.platform === platform && cell.engine === value.env.engine)
     ? { source, verdict: "no_control", codes: [] }
     : { source, verdict, codes: [...codes] };
 }
 
-export function describeOfpCapsule(value: OfpCapsuleV1, platform: NodeJS.Platform = process.platform) {
+export function describeOfpCapsule(value: OfpPresetCapsuleV1, platform?: NodeJS.Platform): OfpPresetDescription;
+export function describeOfpCapsule(value: OfpPackageCapsuleV1, platform?: NodeJS.Platform): OfpPackageDescription;
+export function describeOfpCapsule(value: OfpCapsuleV1, platform?: NodeJS.Platform): OfpCapsuleDescription;
+export function describeOfpCapsule(value: OfpCapsuleV1, platform: NodeJS.Platform = process.platform): OfpCapsuleDescription {
+  const reproHash = computeOfpReproHash(value);
+  if ("kind" in value) {
+    return {
+      protocol: value.protocol, kind: "package", target: value.target, env: value.env, declaredOutcome: value.outcome,
+      reproHash, known: expectOfpCell(value, platform), consentNotice,
+    };
+  }
   return {
     protocol: value.protocol, preset: value.preset, env: value.env, declaredOutcome: value.outcome,
-    reproHash: computeOfpReproHash(value), known: expectOfpCell(value, platform), consentNotice,
-  } as const;
+    reproHash, known: expectOfpCell(value, platform), consentNotice,
+  };
 }
 
 /** The repaired page failed the independent check, so the replay has no verdict. */
@@ -234,7 +475,7 @@ export class OfpControlError extends Error {
   readonly observedByTool: Observation;
   readonly repairedByTool: Observation;
   constructor(
-    value: Pick<OfpCapsuleV1, "preset" | "env">, platform: NodeJS.Platform,
+    value: Pick<OfpPresetCapsuleV1, "preset" | "env">, platform: NodeJS.Platform,
     observedByTool: Observation, repairedByTool: Observation,
   ) {
     const known = expectOfpCell(value, platform);
@@ -273,7 +514,7 @@ export function listOfpGaps() {
   return { protocol: "ofp/1", shapes: shapes.length, caught: shapes.length - gaps.length, gaps } as const;
 }
 
-export function formatOfpPack(result: OfpPackResult | (ReturnType<typeof describeOfpCapsule> & { replayed: false })): string {
+export function formatOfpPack(result: OfpPackResult | (OfpCapsuleDescription & { replayed: false })): string {
   const summary = result.replayed
     ? `${result.outcome} · findings ${result.observedByTool.violations} → ${result.repairedByTool.violations}`
     : "validated locally";
@@ -282,15 +523,18 @@ export function formatOfpPack(result: OfpPackResult | (ReturnType<typeof describ
   const registry = !result.replayed ? ""
     : result.registry === "agrees" ? " · registry agrees, nothing new to report" : " · registry disagrees, worth reporting";
   return [
-    `${result.preset} · ${result.env.engine} · ${summary}`,
+    `${"preset" in result ? result.preset : `${result.target.name}@${result.target.version}`} · ${result.env.engine} · ${summary}`,
     result.reproHash, result.consentNotice,
     `known ${result.known.source} · ${known}${registry}`,
   ].join("\n");
 }
 
 export function computeOfpReproHash(value: OfpCapsuleV1): string {
-  const { protocol, tool, preset, env, capsule } = value;
-  return "sha256:" + createHash("sha256").update(canonicalJson({ protocol, tool, preset, env, capsule })).digest("hex");
+  const { protocol, tool, env, capsule } = value;
+  const repro = "kind" in value
+    ? { protocol, tool, kind: value.kind, target: value.target, env, capsule }
+    : { protocol, tool, preset: value.preset, env, capsule };
+  return "sha256:" + createHash("sha256").update(canonicalJson(repro)).digest("hex");
 }
 
 export function classifyOfpReplayOutcome(input: {
@@ -439,7 +683,7 @@ const templates: Record<OfpBehaviorPreset, (faulty: boolean) => string> = {
     };</script>`,
 };
 
-export function renderOfpCapsuleHtml(value: OfpCapsuleV1, variant: Variant): string {
+export function renderOfpCapsuleHtml(value: OfpPresetCapsuleV1, variant: Variant): string {
   return `<!doctype html><html lang="en"><title>OFP</title>
     <style>body{color:#111;background:white}button,input,summary{min-width:96px;min-height:48px}
     :focus-visible{outline:3px solid navy}[role=dialog]{position:fixed;inset:80px;background:white}</style>

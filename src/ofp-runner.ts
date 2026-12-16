@@ -65,6 +65,9 @@ async function replay(browser: Browser, url: string, { env, capsule }: OfpCapsul
 
 export async function packOfpCapsule(raw: unknown): Promise<OfpPackResult> {
   const value = parseOfpCapsule(raw);
+  if ("kind" in value) {
+    throw new Error("OFP local --replay supports built-in presets only; package capsules are validated locally without installing packages");
+  }
   const pages = new Map([
     ["/faulty", renderOfpCapsuleHtml(value, "faulty")],
     ["/repaired", renderOfpCapsuleHtml(value, "repaired")],
