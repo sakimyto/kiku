@@ -1298,6 +1298,10 @@ for (const browser of ["chromium", "webkit"] as const) {
           };
           window.__kikuProbe.settleEscapeMotion = (ms) => new Promise((resolve) => {
             settleCall = { ms, resolve };
+            // Once the probe has seen the exit, leave the 350 ms deadline for the real finish and close handlers.
+            for (const animation of panel.querySelector('.sh').getAnimations()) {
+              if (animation.playState === 'running') animation.finish();
+            }
             fire();
           });
           ${exitBody}
