@@ -30,13 +30,30 @@ function dialog(exit: string, panelContent = "", css = "") {
 }
 
 // End on schedule even if frames stall. Only the browser's finished promise can close the dialog.
-function closeAtAnimationEnd(animation: string) {
+function closeAtAnimationEnd(animation: string, closeCall = "close()") {
   return `
     const exit = ${animation};
+    const remaining = Math.max(
+      0,
+      Number(exit.effect.getComputedTiming().endTime) - (typeof exit.currentTime === 'number' ? exit.currentTime : 0),
+    );
     const timer = setTimeout(() => {
       if (exit.playState === 'running') exit.finish();
-    }, exit.effect.getComputedTiming().endTime);
-    exit.finished.then(() => { clearTimeout(timer); close(); });
+    }, remaining);
+    exit.finished.then(() => { clearTimeout(timer); ${closeCall}; });
+  `;
+}
+
+// Finish still-running CSS exits on schedule if frames stall; only animationend/transitionend can close the overlay.
+function finishRunningExits(root: string, delayMs: number) {
+  return `
+    setTimeout(() => {
+      const target = ${root};
+      if (!target || !target.isConnected) return;
+      for (const anim of target.getAnimations({ subtree: true })) {
+        if (anim.playState === 'running') anim.finish();
+      }
+    }, ${delayMs});
   `;
 }
 
@@ -191,10 +208,10 @@ for (const browser of ["chromium", "webkit"] as const) {
       test(`settles a 180ms ${type} exit and still reports reduced motion`, async () => {
         const findings = await verify(dialog(
           type === "waapi"
-            ? "panel.firstElementChild.animate([{opacity:1},{opacity:.5}], 180).finished.then(() => close());"
+            ? closeAtAnimationEnd("panel.firstElementChild.animate([{opacity:1},{opacity:.5}], 180)")
             : type === "css-transition"
-              ? "panel.firstElementChild.addEventListener('transitionend', () => close(), {once:true}); panel.setAttribute('data-closing', '');"
-              : "panel.addEventListener('animationend', () => close(), {once:true}); panel.setAttribute('data-closing', '');",
+              ? `panel.firstElementChild.addEventListener('transitionend', () => close(), {once:true}); panel.setAttribute('data-closing', ''); ${finishRunningExits("panel", 180)}`
+              : `panel.addEventListener('animationend', () => close(), {once:true}); panel.setAttribute('data-closing', ''); ${finishRunningExits("panel", 180)}`,
           "", type === "css-transition" ? "#panel button { transition: opacity 180ms; } #panel[data-closing] button { opacity:.5; }"
             : type === "css-animation" ? "#panel[data-closing] { animation: exit 180ms; }" : ""));
         expect(findings).toHaveLength(1);
@@ -204,7 +221,7 @@ for (const browser of ["chromium", "webkit"] as const) {
     }
 
     test("reports focus not restored even after Escape exit completes", async () => {
-      const findings = await verify(dialog("panel.firstElementChild.focus(); panel.animate([{opacity:1},{opacity:.5}], 180).finished.then(() => close(false));"));
+      const findings = await verify(dialog(`panel.firstElementChild.focus(); ${closeAtAnimationEnd("panel.animate([{opacity:1},{opacity:.5}], 180)", "close(false)")}`));
       expect(findings.map(v => v.code).sort()).toEqual(["FOCUS_NOT_RESTORED", "REDUCED_MOTION_IGNORED"]);
     });
 
@@ -213,7 +230,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         panel.firstElementChild.focus();
         trigger.setAttribute('aria-expanded', 'false');
         panel.style.visibility = 'hidden';
-        panel.animate([{opacity:1},{opacity:.5}], 180).finished.then(() => close());`));
+        ${closeAtAnimationEnd("panel.animate([{opacity:1},{opacity:.5}], 180)")}`));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
     });
 
@@ -232,6 +249,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         requestAnimationFrame(() => {
           panel.addEventListener('animationend', () => close(), {once:true});
           panel.classList.add('animating-out');
+          ${finishRunningExits("panel", 180)}
         });`, "", "#panel.animating-out { animation: exit 180ms; }"));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(180);
@@ -262,7 +280,7 @@ for (const browser of ["chromium", "webkit"] as const) {
 
     test("settles a WAAPI exit with implicit endpoints (offset 0.25 and 0.75 sharing opacity 0.3)", async () => {
       const findings = await verify(dialog(
-        "panel.animate([{ opacity: 0.3, offset: 0.25 }, { opacity: 0.3, offset: 0.75 }], 180).finished.then(() => close());"
+        closeAtAnimationEnd("panel.animate([{ opacity: 0.3, offset: 0.25 }, { opacity: 0.3, offset: 0.75 }], 180)")
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(180);
@@ -270,7 +288,7 @@ for (const browser of ["chromium", "webkit"] as const) {
 
     test("settles a negative-delay multi-iteration exit animation entering its second iteration", async () => {
       const findings = await verify(dialog(
-        "panel.animate([{ opacity: 1 }, { opacity: 0.5 }], { duration: 180, iterations: 2, delay: -180 }).finished.then(() => close());"
+        closeAtAnimationEnd("panel.animate([{ opacity: 1 }, { opacity: 0.5 }], { duration: 180, iterations: 2, delay: -180 })")
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(180);
@@ -294,7 +312,7 @@ for (const browser of ["chromium", "webkit"] as const) {
 
     test("settles a CSSTransition on a custom property that drives a rendered property", async () => {
       const findings = await verify(dialog(
-        "panel.addEventListener('transitionend', () => close(), { once: true }); panel.classList.add('slide-out');",
+        `panel.addEventListener('transitionend', () => close(), { once: true }); panel.classList.add('slide-out'); ${finishRunningExits("panel", 180)}`,
         "",
         "@property --slide-x { syntax: '<length>'; inherits: false; initial-value: 0px; } #panel { --slide-x: 0px; transform: translateX(var(--slide-x)); transition: --slide-x 180ms linear; } #panel.slide-out { --slide-x: 24px; }",
       ));
@@ -304,7 +322,7 @@ for (const browser of ["chromium", "webkit"] as const) {
 
     test("settles an exit animation using narrow linear() pulse easing between coarse sample points", async () => {
       const findings = await verify(dialog(
-        "panel.animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], { duration: 180, easing: 'linear(0 0%, 0 30%, 1 35%, 0 40%, 0 100%)' }).finished.then(() => close());"
+        closeAtAnimationEnd("panel.animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], { duration: 180, easing: 'linear(0 0%, 0 30%, 1 35%, 0 40%, 0 100%)' })")
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(180);
@@ -323,7 +341,7 @@ for (const browser of ["chromium", "webkit"] as const) {
 
     test("settles a delayed exit animation using remaining delay (delay - currentTime) rather than initial delay", async () => {
       const findings = await verify(dialog(
-        "const a = panel.animate([{ opacity: 1 }, { opacity: 0.4 }], { duration: 60, delay: 400 }); a.currentTime = 275; a.finished.then(() => close());"
+        closeAtAnimationEnd("(() => { const a = panel.animate([{ opacity: 1 }, { opacity: 0.4 }], { duration: 60, delay: 400 }); a.currentTime = 275; return a; })()")
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(60);
@@ -331,7 +349,7 @@ for (const browser of ["chromium", "webkit"] as const) {
 
     test("settles an inherited custom-property transition that animates only a descendant ::before pseudo-element", async () => {
       const findings = await verify(dialog(
-        "panel.addEventListener('transitionend', () => close(), { once: true }); panel.classList.add('pseudo-slide');",
+        `panel.addEventListener('transitionend', () => close(), { once: true }); panel.classList.add('pseudo-slide'); ${finishRunningExits("panel", 180)}`,
         '<span class="pseudo-dot"></span>',
         "@property --pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel { --pseudo-x: 0px; transition: --pseudo-x 180ms linear; } #panel.pseudo-slide { --pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; display: inline-block; width: 8px; height: 8px; background: #dc2626; transform: translateX(var(--pseudo-x)); }",
       ));
@@ -346,7 +364,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         "#panel .pseudo-dot { visibility: hidden; --pseudo-host-x: 0px; transition: --pseudo-host-x 180ms linear; }",
       ]) {
         const findings = await verify(dialog(
-          "const dot = panel.querySelector('.pseudo-dot'); dot.addEventListener('transitionend', () => close(), { once: true }); dot.classList.add('pseudo-slide');",
+          `const dot = panel.querySelector('.pseudo-dot'); dot.addEventListener('transitionend', () => close(), { once: true }); dot.classList.add('pseudo-slide'); ${finishRunningExits("dot", 180)}`,
           '<span class="pseudo-dot"></span>',
           `@property --pseudo-host-x { syntax: '<length>'; inherits: true; initial-value: 0px; } ${hostRule} #panel .pseudo-dot.pseudo-slide { --pseudo-host-x: 24px; } #panel .pseudo-dot::before { content: ''; visibility: visible; display: inline-block; width: 8px; height: 8px; background: #dc2626; transform: translateX(var(--pseudo-host-x)); }`,
         ));
@@ -361,7 +379,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         '<div class="wrap" style="width:20px;height:0;overflow-x:clip;overflow-y:visible"><div style="width:20px;height:20px;background:#dc2626"></div></div>',
       ]) {
         const findings = await verify(dialog(
-          "panel.querySelector('.wrap').animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], 180).finished.then(() => close());",
+          closeAtAnimationEnd("panel.querySelector('.wrap').animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], 180)"),
           markup,
         ));
         expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
@@ -427,7 +445,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         subpixelVisibleObjectMarkup,
       ]) {
         const fixedEscape = await verify(dialog(
-          "panel.querySelector('.wrap').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+          closeAtAnimationEnd("panel.querySelector('.wrap').animate([{ opacity: 1 }, { opacity: 0.2 }], 180)"),
           fixedMarkup,
         ));
         expect(fixedEscape.map(v => v.code), fixedMarkup).toEqual(["REDUCED_MOTION_IGNORED"]);
@@ -440,7 +458,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         'content: "" ""; padding-inline: 8px; padding-block: 4px; background: #dc2626; font-size: 0; line-height: 0;',
       ]) {
         const paddedEmptyPseudo = await verify(dialog(
-          "panel.querySelector('.padded-empty').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' }).finished.then(() => close());",
+          closeAtAnimationEnd("panel.querySelector('.padded-empty').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' })"),
           '<span class="padded-empty"></span>',
           `#panel .padded-empty::before { ${pseudoCss} }`,
         ));
@@ -450,7 +468,7 @@ for (const browser of ["chromium", "webkit"] as const) {
 
       if (browser === "webkit") {
         const wsUnderline = await verify(dialog(
-          "panel.querySelector('.ws-pre').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' }).finished.then(() => close());",
+          closeAtAnimationEnd("panel.querySelector('.ws-pre').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' })"),
           '<span class="ws-pre"></span>',
           '#panel .ws-pre::before { content: " "; white-space: pre; text-decoration: underline red; }',
         ));
@@ -460,7 +478,7 @@ for (const browser of ["chromium", "webkit"] as const) {
 
       const blurEdgeShadow = isMacWebKit ? "0 0 1px -1px red" : "0 0 2px -1.5px red";
       const blurEdge = await verify(dialog(
-        "panel.querySelector('.blur-edge').animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());",
+        closeAtAnimationEnd("panel.querySelector('.blur-edge').animate([{ opacity: 1 }, { opacity: 0.2 }], 180)"),
         `<div class="blur-edge" style="width:32px;height:32px;box-shadow:${blurEdgeShadow}"></div>`,
       ));
       expect(blurEdge.map(v => v.code), blurEdgeShadow).toEqual(["REDUCED_MOTION_IGNORED"]);
@@ -553,11 +571,10 @@ for (const browser of ["chromium", "webkit"] as const) {
           duration: findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs,
         };
       };
-      const animate = (ms: number) => run(`panel.animate([{ opacity: 1 }, { opacity: 0.2 }], ${ms}).finished.then(() => close());`);
       expect({
         synchronous: await run("close();"),
-        timely: await animate(180),
-        late: await animate(450),
+        timely: await run(closeAtAnimationEnd("panel.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")),
+        late: await run("panel.animate([{ opacity: 1 }, { opacity: 0.2 }], 450).finished.then(() => close());"),
       }).toEqual({
         synchronous: { partial: false, reasons: [], codes: [], duration: undefined },
         timely: { partial: false, reasons: [], codes: ["REDUCED_MOTION_IGNORED"], duration: 180 },
@@ -994,7 +1011,7 @@ for (const browser of ["chromium", "webkit"] as const) {
     const trailingVis = `<div style="position:relative;width:14px;height:40px;overflow:clip"><div id="vis-tail"></div></div>`;
     function borderlineTextExit(visible: boolean) {
       return dialog(
-        `panel.addEventListener("animationend", () => close(), { once: true }); panel.classList.add("closing");`,
+        `panel.addEventListener("animationend", () => close(), { once: true }); panel.classList.add("closing"); ${finishRunningExits("panel", 180)}`,
         hidden34 + (visible ? trailingVis : ""),
         `@keyframes ht-exit { from { opacity: 1; } to { opacity: 0.1; } }
          .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 16px; font: 16px/16px monospace; color: red; }
@@ -1084,7 +1101,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       const hits = await withEscapeProbeGap(120, async () => {
         const tooltip = await verify(cssTooltipExit());
         const moving = await verify(dialog(
-          "panel.animate([{ opacity: 1 }, { opacity: .2 }], 150).finished.then(() => close());",
+          closeAtAnimationEnd("panel.animate([{ opacity: 1 }, { opacity: .2 }], 150)"),
         ));
         const stationary = await verify(dialog(
           "panel.animate([{ opacity: 1 }, { opacity: 1 }], 150); setTimeout(() => close(), 200);",
@@ -1386,6 +1403,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           const probe = window.__kikuProbe;
           const origSettle = probe.settleEscapeMotion;
           const anim = panel.animate([{ opacity: 1 }, { opacity: 0.2 }], 180);
+          const finishTimer = setTimeout(() => { if (anim.playState === 'running') anim.finish(); }, 180); anim.finished.finally(() => clearTimeout(finishTimer));
           probe.settleEscapeMotion = async ms => {
             await anim.finished;
             if (panel.isConnected && !panel.getAnimations().some(a => a.playState === "running")) {
@@ -1962,7 +1980,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
           addEventListener('keydown', (e) => {
             if (e.key === 'Escape' && panel.isConnected) {
-              mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());
+              ${closeAtAnimationEnd("mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")}
             }
           });
         `));
@@ -1993,7 +2011,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
         addEventListener('keydown', (e) => {
           if (e.key === 'Escape' && panel.isConnected) {
-            mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());
+            ${closeAtAnimationEnd("mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")}
           }
         });
       `));
@@ -2017,7 +2035,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           mover.classList.add('init-anim');
           trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
           function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
-          addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close()); });
+          addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { ${closeAtAnimationEnd("mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")} } });
         `));
         expect(halfPxPanel.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
         expect(halfPxPanel.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
@@ -2040,7 +2058,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { ${
             hiddenMode
               ? "mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 310); setTimeout(() => close(), 215);"
-              : "mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close());"
+              : closeAtAnimationEnd("mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")
           } } });
         `);
         // Measure live ground-truth paint on the exact binary running this suite so oracle parity holds across Chromium/Skia and WebKitGTK/Cairo versions.
@@ -2135,7 +2153,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         mover.classList.add('init-anim');
         trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
         function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
-        addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close()); });
+        addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { ${closeAtAnimationEnd("mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")} } });
       `));
       expect(calcTranslateVis.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
       expect(calcTranslateVis.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
@@ -2162,7 +2180,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           mover.classList.add('init-anim');
           trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
           function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
-          addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180).finished.then(() => close()); });
+          addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { ${closeAtAnimationEnd("mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")} } });
         `));
         expect(tboxRes.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
         expect(tboxRes.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
@@ -2235,6 +2253,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           if (e.key !== 'Escape' || tip.hidden) return;
           tip.addEventListener('animationend', () => { tip.hidden = true; tip.removeAttribute('data-closing'); }, {once:true});
           tip.setAttribute('data-closing', '');
+          ${finishRunningExits("tip", 150)}
         });
       `);
     }
