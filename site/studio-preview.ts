@@ -179,12 +179,6 @@ export function paletteMiniAppPreview(colors: MiniAppPaletteColors, lang: "en" |
     </body></html>`;
 }
 
-function randomNonce(): string {
-  const bytes = new Uint8Array(12);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 export function snippetAuditPreview(
   code: string,
   theme: "light" | "dark",
@@ -194,8 +188,14 @@ export function snippetAuditPreview(
   const { html, extraCss } = sanitizeSnippet(code);
   const themeAttr = theme === "dark" ? ' data-theme="dark"' : "";
   const safeId = auditId.replace(/[^a-z0-9-]/gi, "");
-  const nonce = randomNonce();
+  // The page-level CSP forbids inline scripts, so failures to load the external
+  // auditor surface via the 5s timeout in site/studio-client.ts.
+  let scriptOrigin = "'none'";
+  try {
+    const { origin, protocol } = new URL(auditorUrl);
+    if (protocol === "https:" || protocol === "http:") scriptOrigin = origin;
+  } catch { /* an unparseable auditor URL must not widen the sandbox policy */ }
   return `<!doctype html><html lang="${document.documentElement.lang}"${themeAttr}><meta charset="utf-8">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; form-action 'none'">
-    <style>${previewCss}${extraCss}</style><body>${html}<script nonce="${nonce}">addEventListener("error",function(e){if(e.target&&e.target.tagName==="SCRIPT")parent.postMessage({type:"kiku-studio-audit",auditId:"${safeId}",error:true},"*")},true)</script><script nonce="${nonce}" src="${auditorUrl}" data-kiku-studio-audit="${safeId}"></script></body></html>`;
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src ${scriptOrigin}; form-action 'none'">
+    <style>${previewCss}${extraCss}</style><body>${html}<script src="${auditorUrl}" data-kiku-studio-audit="${safeId}"></script></body></html>`;
 }

@@ -1,3 +1,24 @@
+// Emitted inline in buildBrokenDemoHtml(); build.ts adds its sha256 to script-src.
+export const brokenDemoScript = `
+    const trigger = document.getElementById("open-demo");
+    const dlg = document.getElementById("broken-dlg");
+    const closeBtn = document.getElementById("close-demo");
+    trigger.addEventListener("click", () => {
+      const open = dlg.hasAttribute("hidden");
+      if (open) {
+        dlg.removeAttribute("hidden");
+        trigger.setAttribute("aria-expanded", "true");
+      } else {
+        dlg.setAttribute("hidden", "");
+        trigger.setAttribute("aria-expanded", "false");
+      }
+    });
+    closeBtn.addEventListener("click", () => {
+      dlg.setAttribute("hidden", "");
+      trigger.setAttribute("aria-expanded", "false");
+    });
+  `;
+
 export function buildBrokenDemoHtml(auditorUrl?: string, lang: "en" | "ja" = "en"): string {
   const t = (en: string, ja: string) => lang === "ja" ? ja : en;
   return `<!doctype html>
@@ -95,25 +116,7 @@ export function buildBrokenDemoHtml(auditorUrl?: string, lang: "en" | "ja" = "en
       <button type="button" id="close-demo" class="close-btn">${t("Close", "閉じる")}</button>
     </div>
   </main>
-  <script>
-    const trigger = document.getElementById("open-demo");
-    const dlg = document.getElementById("broken-dlg");
-    const closeBtn = document.getElementById("close-demo");
-    trigger.addEventListener("click", () => {
-      const open = dlg.hasAttribute("hidden");
-      if (open) {
-        dlg.removeAttribute("hidden");
-        trigger.setAttribute("aria-expanded", "true");
-      } else {
-        dlg.setAttribute("hidden", "");
-        trigger.setAttribute("aria-expanded", "false");
-      }
-    });
-    closeBtn.addEventListener("click", () => {
-      dlg.setAttribute("hidden", "");
-      trigger.setAttribute("aria-expanded", "false");
-    });
-  </script>
+  <script>${brokenDemoScript}</script>
   ${auditorUrl ? `<script src="${auditorUrl}"></script>` : ""}
 </body>
 </html>`;
