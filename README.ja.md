@@ -75,7 +75,7 @@ node --input-type=module -e 'import { createOfpCapsule } from "@sakimyto/kiku"; 
 npx kiku feedback pack capsule.json --replay
 ```
 
-`missed` は、再現できた不具合を kiku が見逃したという意味です。結果の `known` には、カプセルの元になった upstream の issue と、お使いの OS とブラウザエンジンで kiku が想定する結果が入ります。再現後の `registry` が `agrees` なら、kiku が把握済みの結果なので報告は不要です。`disagrees` なら報告する価値があります。カプセル自身の対照ページが期待どおりに動かない組み合わせでは、`known.verdict` が `no_control` になります。そこでの再現は終了コード 2 で終わり、その組み合わせを kiku が把握済みかどうかをメッセージで伝えます。この版が見逃すと分かっている不具合の型は `npx kiku feedback gaps` で一覧できます。カプセルに URL、ログ、自由記述は含められません。外部送信はありません。
+`missed` は、再現できた不具合を kiku が見逃したという意味です。結果の `known` には、カプセルの元になった upstream の issue と、お使いの OS とブラウザエンジンで kiku が想定する結果が入ります。再現後の `registry` が `agrees` なら、kiku が把握済みの結果なので報告は不要です。`disagrees` なら報告する価値があります。カプセル自身の対照ページが期待どおりに動かない組み合わせでは、`known.verdict` が `no_control` になります。そこでの再現は終了コード 2 で終わり、報告すべき新しい情報があるかどうかをメッセージで伝えます。この版が見逃すと分かっている不具合の型は `npx kiku feedback gaps` で一覧できます。カプセルに URL、ログ、自由記述は含められません。外部送信はありません。
 
 [ベータ検証に参加](https://kiku.sakimyto.com/ja/#beta) · [選択式の公開報告](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 

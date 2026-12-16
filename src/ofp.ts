@@ -238,23 +238,29 @@ export class OfpControlError extends Error {
     observedByTool: Observation, repairedByTool: Observation,
   ) {
     const known = expectOfpCell(value, platform);
-    const listed = known.verdict === "no_control";
+    const registry = compareOfpReplayToRegistry(known, {
+      outcome: "no_control", codes: [...observedByTool.codes, ...repairedByTool.codes],
+    });
+    const where = `no working control on ${platform} with ${value.env.engine}`;
+    const faulty = `${observedByTool.violations} finding${observedByTool.violations === 1 ? "" : "s"}`;
     super(
-      `OFP repaired control did not match independent expectation for ${value.preset} on ${value.env.engine}. ` + (listed
-        ? `The registry already lists no working control on ${platform} with ${value.env.engine}, so there is nothing new to report.`
-        : "The registry expects a working control here, so this is worth reporting."),
+      `OFP repaired control did not match independent expectation for ${value.preset} on ${value.env.engine}. ` + (
+        registry === "agrees" ? `The registry already lists ${where}, so there is nothing new to report.`
+          : known.verdict !== "no_control" ? "The registry expects a working control here, so this is worth reporting."
+            : `The registry lists ${where}, but kiku reported ${faulty} on the faulty page and ${repairedByTool.violations} on the repaired page, so this is worth reporting.`),
     );
     this.name = "OfpControlError";
     this.known = known;
-    this.registry = listed ? "agrees" : "disagrees";
+    this.registry = registry;
     this.observedByTool = observedByTool;
     this.repairedByTool = repairedByTool;
   }
 }
 
+/** The one definition of agreement. A failed control is measured as `no_control` with the codes kiku reported on both pages. */
 export function compareOfpReplayToRegistry(
   known: { verdict: OfpKnownCell["verdict"]; codes: readonly string[] },
-  measured: { outcome: OfpCapsuleV1["outcome"]; codes: readonly string[] },
+  measured: { outcome: OfpCapsuleV1["outcome"] | "no_control"; codes: readonly string[] },
 ): OfpRegistryAgreement {
   return measured.outcome === known.verdict && isDeepStrictEqual(measured.codes, known.codes)
     ? "agrees" : "disagrees";

@@ -202,9 +202,28 @@ test("a failed control says whether the registry already knows that cell has non
   expect(unlisted.known.verdict).toBe("confirmed");
   expect(unlisted.registry).toBe("disagrees");
   const dirty = { violations: 1, codes: ["FOCUS_TRAP_ESCAPE"] };
-  const observed = new ofp.OfpControlError(caret, "darwin", dirty, clean);
-  expect(observed.observedByTool).toEqual(dirty);
-  expect(observed.repairedByTool).toEqual(clean);
+  const two = { violations: 2, codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"] };
+  const onFaulty = new ofp.OfpControlError(caret, "darwin", dirty, clean);
+  expect(onFaulty.observedByTool).toEqual(dirty);
+  expect(onFaulty.repairedByTool).toEqual(clean);
+  expect(onFaulty.known.verdict).toBe("no_control");
+  expect(onFaulty.registry).toBe("disagrees");
+  expect(onFaulty.message).toBe(prefix +
+    "The registry lists no working control on darwin with webkit, but kiku reported 1 finding on the faulty page and 0 on the repaired page, so this is worth reporting.");
+  const onRepaired = new ofp.OfpControlError(caret, "darwin", clean, dirty);
+  expect(onRepaired.registry).toBe("disagrees");
+  expect(onRepaired.message).toBe(prefix +
+    "The registry lists no working control on darwin with webkit, but kiku reported 0 findings on the faulty page and 1 on the repaired page, so this is worth reporting.");
+  const onBoth = new ofp.OfpControlError(caret, "darwin", two, dirty);
+  expect(onBoth.registry).toBe("disagrees");
+  expect(onBoth.message).toBe(prefix +
+    "The registry lists no working control on darwin with webkit, but kiku reported 2 findings on the faulty page and 1 on the repaired page, so this is worth reporting.");
+  expect(new ofp.OfpControlError(caret, "linux", two, dirty).message)
+    .toBe(prefix + "The registry expects a working control here, so this is worth reporting.");
+  for (const error of [listed, unlisted, onFaulty, onRepaired, onBoth]) {
+    expect(error.message.includes("nothing new to report")).toBe(error.registry === "agrees");
+    expect(error.message.includes("worth reporting")).toBe(error.registry === "disagrees");
+  }
 });
 
 test("compareOfpReplayToRegistry agrees only on the exact verdict and codes", () => {
@@ -223,6 +242,11 @@ test("compareOfpReplayToRegistry agrees only on the exact verdict and codes", ()
   expect(compare(noControl, { outcome: "missed", codes: [] })).toBe("disagrees");
   expect(compare(noControl, { outcome: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"] })).toBe("disagrees");
   expect(compare(noControl, { outcome: "false_alarm", codes: [] })).toBe("disagrees");
+  expect(compare(noControl, { outcome: "no_control", codes: [] })).toBe("agrees");
+  expect(compare(noControl, { outcome: "no_control", codes: ["FOCUS_TRAP_ESCAPE"] })).toBe("disagrees");
+  expect(compare(missed, { outcome: "no_control", codes: [] })).toBe("disagrees");
+  expect(compare(caret, { outcome: "no_control", codes: [] })).toBe("disagrees");
+  expect(compare(caret, { outcome: "no_control", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"] })).toBe("disagrees");
 });
 
 test("the registry gate rejects a stale noControl entry, a wrong error, a finding beside a failed control and a disagreeing replay (broken variants)", () => {
