@@ -75,7 +75,7 @@ node --input-type=module -e 'import { createOfpCapsule } from "@sakimyto/kiku"; 
 npx kiku feedback pack capsule.json --replay
 ```
 
-`missed` means the replay caught a failure that kiku missed. The capsule accepts no URLs, logs or free text. Nothing is uploaded.
+`missed` means the replay caught a failure that kiku missed. Each result names the upstream issue behind the capsule under `known`. After a replay, `registry` is `agrees` when kiku already knows this result, so there is nothing new to report. It is `disagrees` when the result is worth reporting. Run `npx kiku feedback gaps` to list the known failure shapes this version misses. The capsule accepts no URLs, logs or free text. Nothing is uploaded.
 
 [Join the beta](https://kiku.sakimyto.com/#beta) · [Public report form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 

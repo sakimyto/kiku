@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- See the upstream issue and expected verdict for each OFP capsule under `known` in `kiku feedback pack`. After `--replay`, `registry` says whether the result agrees with what kiku already knows, so only a `disagrees` result is worth reporting.
+- List the failure shapes this version is known to miss with `kiku feedback gaps`. No browser runs.
+
 ## [0.1.12] - 2026-12-14
 
 - Keep keyboard focus on the main content after using the skip link on a component deep link, even if the preview loads late or fails.
