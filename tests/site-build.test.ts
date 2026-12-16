@@ -197,6 +197,9 @@ describe("Kiku Reference and bilingual website", () => {
         expect(read(route.markdown.slice(1))).not.toMatch(/規矩|菊/);
         expect(html.match(/<dialog id="site-search"/g)).toHaveLength(1);
         expect(html.match(/<script src="\/search\.js" defer><\/script>/g)).toHaveLength(1);
+        const headHtml = /<head>([\s\S]*?)<\/head>/i.exec(html)?.[1] ?? "";
+        expect(headHtml).toContain('matchMedia("(prefers-color-scheme: dark)")');
+        expect(headHtml).not.toMatch(/<script(?![^>]*(?:\bdefer\b|\basync\b|\btype=["']?module\b))[^>]*\bsrc=/i);
         expect(html.match(/id="site-search-p-\d+"/g)).toHaveLength(9);
         const tools = /<div class="header-tools">([\s\S]*?)<\/div>/.exec(html)![1]!;
         expect(tools.match(/<button[^>]*data-search-trigger[^>]*>/)?.[0]).toContain("k-button--variant-ghost");

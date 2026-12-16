@@ -47,6 +47,10 @@ const socialIcons = {
   x: '<svg class="social-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.24 2.25h3.31l-7.23 8.26 8.5 11.24h-6.66l-5.21-6.82-5.97 6.82H1.67l7.73-8.84L1.25 2.25h6.83l4.71 6.23Zm-1.16 17.52h1.83L7.08 4.13H5.12Z"/></svg>',
 } as const;
 const themeIcons = '<svg class="theme-icon" data-theme-icon="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20.9 13.35A9 9 0 0 1 10.65 3.1a9 9 0 1 0 10.25 10.25Z"/></svg><svg class="theme-icon" data-theme-icon="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42m-11.3 11.3-1.42 1.42"/></svg>';
+const inlineThemeInit = readFileSync(join(root, "design-system", "starter", "theme.js"), "utf8")
+  .replace(/^\/\/[^\n]*\n/, "")
+  .trim()
+  .replace(/<\/script/gi, "<\\/script");
 const head = `<meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -54,7 +58,7 @@ const head = `<meta charset="utf-8" />
 <link rel="stylesheet" href="/fonts.css" />
 <link rel="stylesheet" href="/kiku.css" />
 <link rel="stylesheet" href="/site.css" />
-<script src="/theme.js"></script>
+<script>(()=>{${inlineThemeInit}})();</script>
 <script src="/patterns.js" defer></script>`;
 const noindex = '<meta name="robots" content="noindex, nofollow" />';
 const json = (value: unknown) => JSON.stringify(value, null, 2) + "\n";
