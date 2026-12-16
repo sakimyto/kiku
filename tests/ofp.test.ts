@@ -102,36 +102,48 @@ const clean = { violations: 0, codes: [] };
 
 function checkRegistryCell(value: OfpCapsuleV1, platform: NodeJS.Platform, settled: Settled) {
   const { preset, env: { engine } } = value;
-  const shape: OfpKnownShape = ofp.knownOfpShapes[preset];
-  const noControl = shape.noControl?.some(cell => cell.platform === platform && cell.engine === engine) ?? false;
-  if (noControl) {
+  const known = ofp.expectOfpCell(value, platform);
+  if (known.verdict === "no_control") {
     if ("result" in settled) throw new Error(`Stale noControl entry: ${preset} replays on ${platform} ${engine}`);
-    expect(String(settled.error)).toContain(`OFP repaired control did not match independent expectation for ${preset} on ${engine}`);
+    const { error } = settled;
+    if (!(error instanceof ofp.OfpControlError)) throw error;
+    expect(error.message).toBe(
+      `OFP repaired control did not match independent expectation for ${preset} on ${engine}. ` +
+      `The registry already lists no working control on ${platform} with ${engine}, so there is nothing new to report.`,
+    );
+    expect(error.known).toEqual(known);
+    expect(error.registry).toBe("agrees");
+    expect(error.observedByTool).toEqual(clean);
+    expect(error.repairedByTool).toEqual(clean);
     return;
   }
   if ("error" in settled) throw settled.error;
   const { result } = settled;
   expect(result).toMatchObject({ preset, env: value.env, declaredOutcome: value.outcome });
   expect(result.independentCheck).toEqual({ faultyMatchedExpectation: false, repairedMatchedExpectation: true });
-  expect(result.observedByTool).toEqual({ violations: shape.codes.length, codes: [...shape.codes] });
+  expect(result.observedByTool).toEqual({ violations: known.codes.length, codes: known.codes });
   expect(result.repairedByTool).toEqual(clean);
-  expect(result.outcome).toBe(shape.verdict);
-  expect(result.known).toEqual({ source: shape.source, verdict: shape.verdict, codes: [...shape.codes] });
+  expect(result.outcome).toBe(known.verdict);
+  expect(result.known).toEqual(known);
   expect(result.registry).toBe("agrees");
   expect(result.reproHash).toBe(computeOfpReproHash(parseOfpCapsule(JSON.stringify(value))));
   expect(result.consentNotice).toContain("explicit consent");
   expect(JSON.stringify(result)).not.toContain("127.0.0.1");
 }
 
-test("ofp/1 registry pins the known upstream shapes and the gaps", () => {
-  expect(ofp.describeOfpCapsule(createOfpCapsule("menu-tab")).known).toEqual({
-    source: "tailwindlabs/headlessui#1673", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN"],
-  });
-  expect(ofp.describeOfpCapsule(createOfpCapsule("closed-combobox-caret")).known).toEqual({
-    source: "tailwindlabs/headlessui#3798", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"],
-  });
-  expect(ofp.describeOfpCapsule(createOfpCapsule("deferred-listbox-options")).known).toEqual({
-    source: "tailwindlabs/headlessui#3721", verdict: "missed", codes: [],
+test("ofp/1 registry pins every known upstream shape, its no-control cells and the gaps", () => {
+  expect(ofp.knownOfpShapes).toEqual({
+    "menu-tab": { source: "tailwindlabs/headlessui#1673", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN"] },
+    "programmatic-dom-click": { source: "tailwindlabs/headlessui#3768", verdict: "missed", codes: [] },
+    "dialog-single-tab": { source: "tailwindlabs/headlessui#2172", verdict: "confirmed", codes: ["FOCUS_TRAP_ESCAPE"] },
+    "dialog-svg-opener": { source: "tailwindlabs/headlessui#3704", verdict: "confirmed", codes: ["FOCUS_NOT_RESTORED"] },
+    "dialog-summary-shift-tab": { source: "tailwindlabs/headlessui#3389", verdict: "confirmed", codes: ["FOCUS_TRAP_ESCAPE"] },
+    "nested-escape": { source: "tailwindlabs/headlessui#1424", verdict: "confirmed", codes: ["NESTED_ESCAPE_CLOSED_PARENT"] },
+    "closed-combobox-caret": {
+      source: "tailwindlabs/headlessui#3798", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"],
+      noControl: [{ platform: "darwin", engine: "firefox" }, { platform: "darwin", engine: "webkit" }],
+    },
+    "deferred-listbox-options": { source: "tailwindlabs/headlessui#3721", verdict: "missed", codes: [] },
   });
   expect(ofp.listOfpGaps()).toEqual({
     protocol: "ofp/1", shapes: 8, caught: 6,
@@ -146,6 +158,55 @@ test("ofp/1 registry pins the known upstream shapes and the gaps", () => {
   }
 });
 
+test("the known result is per platform and engine, so a cell without a working control never reads as confirmed", () => {
+  const on = (engine: Engine) => {
+    const value = createOfpCapsule("closed-combobox-caret");
+    value.env.engine = engine;
+    return value;
+  };
+  const caught: ofp.OfpKnownCell = {
+    source: "tailwindlabs/headlessui#3798", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"],
+  };
+  const noControl: ofp.OfpKnownCell = { source: "tailwindlabs/headlessui#3798", verdict: "no_control", codes: [] };
+  expect(ofp.expectOfpCell(on("chromium"), "darwin")).toEqual(caught);
+  expect(ofp.expectOfpCell(on("firefox"), "darwin")).toEqual(noControl);
+  expect(ofp.expectOfpCell(on("webkit"), "darwin")).toEqual(noControl);
+  for (const platform of ["linux", "win32"] as const) {
+    for (const engine of engines) expect(ofp.expectOfpCell(on(engine), platform)).toEqual(caught);
+  }
+  expect(ofp.describeOfpCapsule(on("webkit"), "darwin").known).toEqual(noControl);
+  expect(ofp.describeOfpCapsule(on("webkit"), "linux").known).toEqual(caught);
+  expect(ofp.describeOfpCapsule(on("webkit")).known).toEqual(ofp.expectOfpCell(on("webkit"), process.platform));
+  const menu = createOfpCapsule("menu-tab");
+  for (const platform of ["darwin", "linux", "win32"] as const) {
+    expect(ofp.expectOfpCell(menu, platform)).toEqual({
+      source: "tailwindlabs/headlessui#1673", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN"],
+    });
+  }
+  ofp.expectOfpCell(menu, "darwin").codes.push("MUTATED");
+  expect(ofp.knownOfpShapes["menu-tab"].codes).toEqual(["KEYBOARD_NAV_BROKEN"]);
+});
+
+test("a failed control says whether the registry already knows that cell has none", () => {
+  const caret = createOfpCapsule("closed-combobox-caret");
+  caret.env.engine = "webkit";
+  const prefix = "OFP repaired control did not match independent expectation for closed-combobox-caret on webkit. ";
+  const listed = new ofp.OfpControlError(caret, "darwin", clean, clean);
+  expect(listed).toBeInstanceOf(Error);
+  expect(listed.name).toBe("OfpControlError");
+  expect(listed.message).toBe(prefix + "The registry already lists no working control on darwin with webkit, so there is nothing new to report.");
+  expect(listed.known).toEqual({ source: "tailwindlabs/headlessui#3798", verdict: "no_control", codes: [] });
+  expect(listed.registry).toBe("agrees");
+  const unlisted = new ofp.OfpControlError(caret, "linux", clean, clean);
+  expect(unlisted.message).toBe(prefix + "The registry expects a working control here, so this is worth reporting.");
+  expect(unlisted.known.verdict).toBe("confirmed");
+  expect(unlisted.registry).toBe("disagrees");
+  const dirty = { violations: 1, codes: ["FOCUS_TRAP_ESCAPE"] };
+  const observed = new ofp.OfpControlError(caret, "darwin", dirty, clean);
+  expect(observed.observedByTool).toEqual(dirty);
+  expect(observed.repairedByTool).toEqual(clean);
+});
+
 test("compareOfpReplayToRegistry agrees only on the exact verdict and codes", () => {
   const compare = ofp.compareOfpReplayToRegistry;
   const caret = { verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"] } as const;
@@ -158,29 +219,46 @@ test("compareOfpReplayToRegistry agrees only on the exact verdict and codes", ()
   expect(compare(caret, { outcome: "confirmed", codes: ["FOCUS_TRAP_ESCAPE", "KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"] })).toBe("disagrees");
   expect(compare(caret, { outcome: "confirmed", codes: ["FOCUS_TRAP_ESCAPE", "KEYBOARD_NAV_BROKEN"] })).toBe("disagrees");
   expect(compare(missed, { outcome: "confirmed", codes: ["FOCUS_TRAP_ESCAPE"] })).toBe("disagrees");
+  const noControl = { verdict: "no_control", codes: [] } as const;
+  expect(compare(noControl, { outcome: "missed", codes: [] })).toBe("disagrees");
+  expect(compare(noControl, { outcome: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"] })).toBe("disagrees");
+  expect(compare(noControl, { outcome: "false_alarm", codes: [] })).toBe("disagrees");
 });
 
-test("the registry gate rejects a stale noControl entry, a wrong error and a disagreeing replay (broken variants)", () => {
+test("the registry gate rejects a stale noControl entry, a wrong error, a finding beside a failed control and a disagreeing replay (broken variants)", () => {
   const caret = createOfpCapsule("closed-combobox-caret");
   caret.env.engine = "webkit";
   const fabricated = (value: OfpCapsuleV1, outcome: OfpCapsuleV1["outcome"], codes: string[]): Settled => {
-    const known = ofp.describeOfpCapsule(value).known;
+    const described = ofp.describeOfpCapsule(value, "darwin");
     return { result: {
-      ...ofp.describeOfpCapsule(value), replayed: true, outcome,
-      registry: ofp.compareOfpReplayToRegistry(known, { outcome, codes }),
+      ...described, replayed: true, outcome,
+      registry: ofp.compareOfpReplayToRegistry(described.known, { outcome, codes }),
       independentCheck: { faultyMatchedExpectation: false, repairedMatchedExpectation: true },
       observedByTool: { violations: codes.length, codes }, repairedByTool: clean,
     } };
   };
-  const controlError = new Error("OFP repaired control did not match independent expectation for closed-combobox-caret on webkit");
-  expect(() => checkRegistryCell(caret, "darwin", { error: controlError })).not.toThrow();
+  const dirty = { violations: 1, codes: ["KEYBOARD_NAV_BROKEN"] };
+  type Observed = OfpPackResult["observedByTool"];
+  const controlError = (platform: NodeJS.Platform, observed: Observed = clean, repaired: Observed = clean) =>
+    ({ error: new ofp.OfpControlError(caret, platform, observed, repaired) });
+  expect(() => checkRegistryCell(caret, "darwin", controlError("darwin"))).not.toThrow();
   expect(() => checkRegistryCell(caret, "darwin",
     fabricated(caret, "confirmed", ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"]))).toThrow("Stale noControl entry");
-  expect(() => checkRegistryCell(caret, "darwin", { error: new Error("kiku could not find the Playwright webkit executable") })).toThrow();
+  expect(() => checkRegistryCell(caret, "darwin", fabricated(caret, "missed", []))).toThrow("Stale noControl entry");
+  expect(() => checkRegistryCell(caret, "darwin", { error: new Error("kiku could not find the Playwright webkit executable") }))
+    .toThrow("kiku could not find the Playwright webkit executable");
+  expect(() => checkRegistryCell(caret, "darwin", {
+    error: new Error("OFP repaired control did not match independent expectation for closed-combobox-caret on webkit"),
+  })).toThrow();
+  expect(() => checkRegistryCell(caret, "darwin", controlError("darwin", clean, dirty))).toThrow();
+  expect(() => checkRegistryCell(caret, "darwin", controlError("darwin", dirty, clean))).toThrow();
+  expect(() => checkRegistryCell(caret, "darwin", controlError("linux"))).toThrow();
+  expect(() => checkRegistryCell(caret, "linux", controlError("linux")))
+    .toThrow("The registry expects a working control here, so this is worth reporting.");
   const menu = createOfpCapsule("menu-tab");
   expect(() => checkRegistryCell(menu, "darwin", fabricated(menu, "confirmed", ["KEYBOARD_NAV_BROKEN"]))).not.toThrow();
   expect(() => checkRegistryCell(menu, "darwin", fabricated(menu, "missed", []))).toThrow();
-  expect(() => checkRegistryCell(menu, "darwin", { error: controlError })).toThrow();
+  expect(() => checkRegistryCell(menu, "darwin", { error: new ofp.OfpControlError(menu, "darwin", clean, clean) })).toThrow();
 });
 
 const installed = (engine: Engine) => engine === "chromium" || existsSync(playwright[engine].executablePath());
@@ -211,15 +289,31 @@ test("pretty pack output names the known shape and whether a replay is worth rep
   });
   expect(ofp.formatOfpPack({ ...described, replayed: false }).split("\n")).toEqual([
     "menu-tab · chromium · validated locally",
-    "known tailwindlabs/headlessui#1673 · confirmed",
     described.reproHash, consentNotice,
+    "known tailwindlabs/headlessui#1673 · confirmed",
   ]);
-  expect(ofp.formatOfpPack(replay("confirmed", ["KEYBOARD_NAV_BROKEN"])).split("\n").slice(0, 2)).toEqual([
+  expect(ofp.formatOfpPack(replay("confirmed", ["KEYBOARD_NAV_BROKEN"])).split("\n")).toEqual([
     "menu-tab · chromium · confirmed · findings 1 → 0",
+    described.reproHash, consentNotice,
     "known tailwindlabs/headlessui#1673 · confirmed · registry agrees, nothing new to report",
   ]);
-  expect(ofp.formatOfpPack(replay("missed", [])).split("\n")[1])
+  expect(ofp.formatOfpPack(replay("missed", [])).split("\n")[3])
     .toBe("known tailwindlabs/headlessui#1673 · confirmed · registry disagrees, worth reporting");
+  const caret = createOfpCapsule("closed-combobox-caret");
+  caret.env.engine = "webkit";
+  const uncontrolled = ofp.describeOfpCapsule(caret, "darwin");
+  expect(ofp.formatOfpPack({ ...uncontrolled, replayed: false }).split("\n")).toEqual([
+    "closed-combobox-caret · webkit · validated locally",
+    uncontrolled.reproHash, consentNotice,
+    "known tailwindlabs/headlessui#3798 · no working control on this platform with webkit",
+  ]);
+  expect(ofp.formatOfpPack({
+    ...uncontrolled, replayed: true, outcome: "confirmed", registry: "disagrees",
+    independentCheck: { faultyMatchedExpectation: false, repairedMatchedExpectation: true },
+    observedByTool: { violations: 2, codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"] }, repairedByTool: clean,
+  }).split("\n")[3]).toBe(
+    "known tailwindlabs/headlessui#3798 · no working control on this platform with webkit · registry disagrees, worth reporting",
+  );
 });
 
 test("Node CLI packs locally, replays on request and rejects invalid input without echoing it", () => {
@@ -275,9 +369,18 @@ test("Node CLI packs locally, replays on request and rejects invalid input witho
       const caret = createOfpCapsule("closed-combobox-caret");
       caret.env.engine = "webkit";
       writeFileSync(file, JSON.stringify(caret));
+      const described = invoke("pack", file);
+      expect(described.status, described.stderr).toBe(0);
+      expect(JSON.parse(described.stdout).known).toEqual({ source: "tailwindlabs/headlessui#3798", verdict: "no_control", codes: [] });
+      expect(invoke("pack", file, "--format", "pretty").stdout)
+        .toContain("known tailwindlabs/headlessui#3798 · no working control on this platform with webkit\n");
       const unsupported = invoke("pack", file, "--replay");
       expect(unsupported.status).toBe(2);
-      expect(unsupported.stderr).toContain("OFP repaired control did not match independent expectation for closed-combobox-caret on webkit");
+      expect(unsupported.stdout).toBe("");
+      expect(unsupported.stderr).toBe(
+        "OFP repaired control did not match independent expectation for closed-combobox-caret on webkit. " +
+        "The registry already lists no working control on darwin with webkit, so there is nothing new to report.\n",
+      );
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

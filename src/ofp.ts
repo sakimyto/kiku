@@ -204,16 +204,56 @@ export function serializeOfpCapsule(value: OfpCapsuleV1): string {
   return canonicalJson(value);
 }
 
-export function describeOfpCapsule(value: OfpCapsuleV1) {
-  const { source, verdict, codes }: OfpKnownShape = knownOfpShapes[value.preset];
+/** What the registry expects from one replay. A shape has no result where its own control does not work. */
+export interface OfpKnownCell {
+  source: OfpKnownShape["source"];
+  verdict: OfpKnownShape["verdict"] | "no_control";
+  codes: string[];
+}
+
+export function expectOfpCell(
+  value: Pick<OfpCapsuleV1, "preset" | "env">, platform: NodeJS.Platform = process.platform,
+): OfpKnownCell {
+  const { source, verdict, codes, noControl }: OfpKnownShape = knownOfpShapes[value.preset];
+  return noControl?.some(cell => cell.platform === platform && cell.engine === value.env.engine)
+    ? { source, verdict: "no_control", codes: [] }
+    : { source, verdict, codes: [...codes] };
+}
+
+export function describeOfpCapsule(value: OfpCapsuleV1, platform: NodeJS.Platform = process.platform) {
   return {
     protocol: value.protocol, preset: value.preset, env: value.env, declaredOutcome: value.outcome,
-    reproHash: computeOfpReproHash(value), known: { source, verdict, codes: [...codes] }, consentNotice,
+    reproHash: computeOfpReproHash(value), known: expectOfpCell(value, platform), consentNotice,
   } as const;
 }
 
+/** The repaired page failed the independent check, so the replay has no verdict. */
+export class OfpControlError extends Error {
+  readonly known: OfpKnownCell;
+  readonly registry: OfpRegistryAgreement;
+  readonly observedByTool: Observation;
+  readonly repairedByTool: Observation;
+  constructor(
+    value: Pick<OfpCapsuleV1, "preset" | "env">, platform: NodeJS.Platform,
+    observedByTool: Observation, repairedByTool: Observation,
+  ) {
+    const known = expectOfpCell(value, platform);
+    const listed = known.verdict === "no_control";
+    super(
+      `OFP repaired control did not match independent expectation for ${value.preset} on ${value.env.engine}. ` + (listed
+        ? `The registry already lists no working control on ${platform} with ${value.env.engine}, so there is nothing new to report.`
+        : "The registry expects a working control here, so this is worth reporting."),
+    );
+    this.name = "OfpControlError";
+    this.known = known;
+    this.registry = listed ? "agrees" : "disagrees";
+    this.observedByTool = observedByTool;
+    this.repairedByTool = repairedByTool;
+  }
+}
+
 export function compareOfpReplayToRegistry(
-  known: Pick<OfpKnownShape, "verdict" | "codes">,
+  known: { verdict: OfpKnownCell["verdict"]; codes: readonly string[] },
   measured: { outcome: OfpCapsuleV1["outcome"]; codes: readonly string[] },
 ): OfpRegistryAgreement {
   return measured.outcome === known.verdict && isDeepStrictEqual(measured.codes, known.codes)
@@ -230,12 +270,14 @@ export function formatOfpPack(result: OfpPackResult | (ReturnType<typeof describ
   const summary = result.replayed
     ? `${result.outcome} · findings ${result.observedByTool.violations} → ${result.repairedByTool.violations}`
     : "validated locally";
+  const known = result.known.verdict === "no_control"
+    ? `no working control on this platform with ${result.env.engine}` : result.known.verdict;
   const registry = !result.replayed ? ""
     : result.registry === "agrees" ? " · registry agrees, nothing new to report" : " · registry disagrees, worth reporting";
   return [
     `${result.preset} · ${result.env.engine} · ${summary}`,
-    `known ${result.known.source} · ${result.known.verdict}${registry}`,
     result.reproHash, result.consentNotice,
+    `known ${result.known.source} · ${known}${registry}`,
   ].join("\n");
 }
 

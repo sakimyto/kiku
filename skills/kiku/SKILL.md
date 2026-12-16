@@ -41,7 +41,7 @@ When connected over stdio (`npx -y -p @sakimyto/kiku -p playwright-core kiku mcp
 
 ## Optional beta feedback
 
-After `kiku feedback pack <file> --replay`, read `registry`. Report a replay only when it is `disagrees`. `agrees` means kiku already knows this result. A result with zero findings does not cover the failure shapes that `kiku feedback gaps` lists.
+After `kiku feedback pack <file> --replay`, read `registry`. Report a replay only when it is `disagrees`. `agrees` means kiku already knows this result. `known.verdict` is `no_control` where the capsule's own control does not work. A replay there exits 2. Report it only when the message says the registry expects a working control. A result with zero findings does not cover the failure shapes that `kiku feedback gaps` lists.
 
 Only when the user asks to share a case, draft one public issue for `sakimyto/kiku` with the default title and the four categorical answers from [the beta form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml). Ask about missing choices. Exclude free text, names, URLs, code, IDs, logs, screenshots and credentials. Stop if this is a security issue or identifying information would be exposed.
 
