@@ -150,6 +150,9 @@ jobs:
         run: |
           bun -e 'import { existsSync } from "node:fs"; import { webkit } from "playwright-core"; if (!existsSync(webkit.executablePath())) throw new Error("WebKit executable missing");'
           CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/cross-engine.test.ts
+      - name: Verify macOS OFP registry across all 3 engines
+        if: matrix.os == 'macos-latest'
+        run: CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/ofp.test.ts
       - name: Verify macOS Escape timing, native popovers and clipped exits
         if: matrix.os == 'macos-latest'
         run: CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/motion-exit-oracle.test.ts
