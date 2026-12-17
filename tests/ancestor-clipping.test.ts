@@ -1307,6 +1307,159 @@ for (const browser of browsers) {
         expect(dRes.codes, label).toEqual(["ANCESTOR_CLIPPING"]);
         expect(Math.abs(dRes.px - 108), label).toBeLessThanOrEqual(2);
       }
+
+      // v23 HIGH 1: step-start pointer-events transition on an unoccluded menu must not FP OVERLAY_OCCLUDED
+      for (const [label, shouldPause] of [
+        ["pe-step-start-paused", true],
+        ["pe-step-start-running", false],
+      ] as const) {
+        const peStepHtml = `<!doctype html><html><head><style>
+          body { margin: 0; background: #fff; color: #111; }
+          #hdr { position: relative; width: 500px; height: 280px; overflow: visible; }
+          #menu { position: absolute; left: 80px; top: 48px; width: 200px; height: 180px; pointer-events: auto; transition: pointer-events 5s step-start allow-discrete; background: #fff; }
+          #menu.next { pointer-events: none !important; }
+          #menu button { pointer-events: auto; }
+        </style></head><body>
+          <header id="hdr">
+            <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
+            <div id="menu" role="menu"><button role="menuitem">One</button></div>
+          </header>
+        </body></html>`;
+        const psPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+        await psPage.setContent(peStepHtml);
+        await psPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const psRes = await psPage.evaluate(async (pause) => {
+          const menu = document.getElementById("menu")!;
+          const events: string[] = [];
+          const muts: string[] = [];
+          const mo = new MutationObserver((list) => { for (const m of list) muts.push(m.attributeName || m.type); });
+          mo.observe(menu, { attributes: true, attributeFilter: ["style"] });
+          for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+            menu.addEventListener(ev, (e) => { if (e.target === menu) events.push(ev); });
+          }
+          void getComputedStyle(menu).pointerEvents;
+          menu.classList.add("next");
+          void getComputedStyle(menu).pointerEvents;
+          const a0 = menu.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "pointer-events");
+          const origEasing = a0?.effect && "getTiming" in a0.effect ? a0.effect.getTiming().easing : null;
+          if (a0) {
+            a0.currentTime = 3750;
+            if (pause) a0.pause();
+          }
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          events.length = 0;
+          muts.length = 0;
+          const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+          await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+          mo.disconnect();
+          const a1 = menu.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "pointer-events");
+          const afterEasing = a1?.effect && "getTiming" in a1.effect ? a1.effect.getTiming().easing : null;
+          return {
+            hasBefore: Boolean(a0),
+            same: a0 === a1,
+            state: a1?.playState ?? null,
+            origEasing,
+            afterEasing,
+            peAfter: getComputedStyle(menu).pointerEvents,
+            events,
+            muts,
+            codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
+          };
+        }, shouldPause);
+        expect(psRes.hasBefore, label).toBe(true);
+        expect(psRes.same, label).toBe(true);
+        expect(psRes.state, label).toBe(shouldPause ? "paused" : "running");
+        expect(psRes.afterEasing, label).toBe(psRes.origEasing);
+        expect(psRes.peAfter, label).toBe("none");
+        expect(psRes.events, label).toEqual([]);
+        expect(psRes.muts, label).toEqual([]);
+        expect(psRes.codes, label).toEqual([]);
+      }
+
+      // v23 HIGH 2, 3, 4: single-axis overflow transition, step-start overflow transition,
+      // contain:paint with #hdr[style] opacity transition & MutationObserver, and contain:paint + content-visibility:auto (normal & !important)
+      for (const [label, hdrBaseCss, hdrNextCss, shouldPause] of [
+        ["single-axis-oy-running", "overflow-x: clip; overflow-y: visible; transition: overflow-y 5s linear allow-discrete;", "overflow-y: hidden !important;", false],
+        ["single-axis-oy-paused", "overflow-x: clip; overflow-y: visible; transition: overflow-y 5s linear allow-discrete;", "overflow-y: hidden !important;", true],
+        ["overflow-step-start-running", "overflow: visible; transition: overflow 5s step-start allow-discrete;", "overflow: hidden !important;", false],
+        ["overflow-step-start-paused", "overflow: visible; transition: overflow 5s step-start allow-discrete;", "overflow: hidden !important;", true],
+        ["contain-paint-attr-observer-paused", "contain: paint; overflow: visible; transition: overflow 5s linear allow-discrete, opacity 1s;", "overflow: hidden !important;", true],
+        ["contain-paint-cv-auto-normal-paused", "contain: paint; content-visibility: auto; overflow: visible; transition: overflow 5s linear allow-discrete, opacity 1s;", "overflow: hidden !important;", true],
+        ["contain-paint-cv-auto-important-paused", "contain: paint !important; content-visibility: auto !important; overflow: visible; transition: overflow 5s linear allow-discrete, opacity 1s;", "overflow: hidden !important;", true],
+      ] as const) {
+        const edgeHtml = `<!doctype html><html><head><style>
+          body { margin: 0; background: #fff; color: #111; }
+          #hdr { position: relative; width: 500px; height: 120px; ${hdrBaseCss} }
+          #hdr.next { ${hdrNextCss} }
+          #hdr[style] { opacity: 0.5; }
+          #menu { position: absolute; left: 80px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); background: #fff; }
+        </style></head><body>
+          <header id="hdr">
+            <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
+            <div id="menu" role="menu"><button role="menuitem">One</button></div>
+          </header>
+        </body></html>`;
+        const ePage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+        await ePage.setContent(edgeHtml);
+        await ePage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const eRes = await ePage.evaluate(async (pause) => {
+          const hdr = document.getElementById("hdr")!;
+          const events: string[] = [];
+          const muts: string[] = [];
+          const mo = new MutationObserver((list) => { for (const m of list) muts.push(m.attributeName || m.type); });
+          mo.observe(hdr, { attributes: true });
+          for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+            hdr.addEventListener(ev, (e) => {
+              if (e.target === hdr) events.push(ev + ":" + (e as TransitionEvent).propertyName);
+            });
+          }
+          void getComputedStyle(hdr).overflowY;
+          hdr.classList.add("next");
+          void getComputedStyle(hdr).overflowY;
+          const anims0 = hdr.getAnimations().filter((a) => {
+            const p = (a as CSSTransition).transitionProperty;
+            return p === "overflow" || p === "overflow-x" || p === "overflow-y";
+          });
+          const origEasings = anims0.map((a) => (a.effect && "getTiming" in a.effect ? a.effect.getTiming().easing : null));
+          for (const a of anims0) {
+            a.currentTime = 3750;
+            if (pause) a.pause();
+          }
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          events.length = 0;
+          muts.length = 0;
+          const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+          await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+          mo.disconnect();
+          const anims1 = hdr.getAnimations().filter((a) => {
+            const p = (a as CSSTransition).transitionProperty;
+            return p === "overflow" || p === "overflow-x" || p === "overflow-y";
+          });
+          const afterEasings = anims1.map((a) => (a.effect && "getTiming" in a.effect ? a.effect.getTiming().easing : null));
+          const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+          return {
+            count0: anims0.length,
+            sameAll: anims0.length === anims1.length && anims0.every((a, i) => a === anims1[i]),
+            states: anims1.map((a) => a.playState),
+            origEasings,
+            afterEasings,
+            hadStyleAfter: hdr.hasAttribute("style"),
+            events,
+            muts,
+            codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
+            px: Number(clip?.measured?.clippedByPx ?? 0),
+          };
+        }, shouldPause);
+        expect(eRes.count0, label).toBeGreaterThanOrEqual(1);
+        expect(eRes.sameAll, label).toBe(true);
+        expect(eRes.states.every((s) => s === (shouldPause ? "paused" : "running")), label).toBe(true);
+        expect(eRes.afterEasings, label).toEqual(eRes.origEasings);
+        expect(eRes.hadStyleAfter, label).toBe(false);
+        expect(eRes.events, label).toEqual([]);
+        expect(eRes.muts, label).toEqual([]);
+        expect(eRes.codes, label).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(Math.abs(eRes.px - 108), label).toBeLessThanOrEqual(2);
+      }
     } finally {
       await transInstance.close();
     }
