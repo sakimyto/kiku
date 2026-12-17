@@ -1,5 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
+import * as playwright from "playwright-core";
+import { BROWSER_PROBE_SCRIPT } from "../src/browser-probe.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
+import type { ViolationCode } from "../src/types.ts";
 
 const browsers =
   process.env.CI_ALL_ENGINES === "1"
@@ -13,6 +16,7 @@ function menuPage({
   innerStyle,
   panelStyle,
   usePopover = false,
+  wrapInPopover = false,
 }: {
   headerId?: string;
   headerStyle: string;
@@ -20,6 +24,7 @@ function menuPage({
   innerStyle?: string;
   panelStyle: string;
   usePopover?: boolean;
+  wrapInPopover?: boolean;
 }) {
   const triggerAttrs = usePopover
     ? 'popovertarget="menu" aria-haspopup="menu" aria-controls="menu"'
@@ -34,9 +39,12 @@ function menuPage({
   const wrappedMenu = innerStyle
     ? `<div id="inner" style="${innerStyle}">${menuBody}</div>`
     : menuBody;
+  const content = wrapInPopover
+    ? `<div id="pop" popover="manual" style="position:absolute; inset:48px auto auto 8px; margin:0; padding:0; border:0">${wrappedMenu}</div>`
+    : wrappedMenu;
   const headerHtml = `<header id="${headerId}" style="${headerStyle}">
     <button id="open" type="button" ${triggerAttrs}>Menu</button>
-    ${wrappedMenu}
+    ${content}
   </header>`;
   const bodyHtml = outerStyle
     ? `<div id="outer" style="${outerStyle}">${headerHtml}</div>`
@@ -81,6 +89,7 @@ ${bodyHtml}
   } else {
     btn.addEventListener("click", () => {
       const open = menu.hidden;
+      if (open && menu.parentElement.hasAttribute("popover")) menu.parentElement.showPopover();
       menu.hidden = !open;
       btn.setAttribute("aria-expanded", String(open));
       if (open) items[0].focus();
@@ -90,6 +99,7 @@ ${bodyHtml}
     if (e.key === "Escape") {
       if (!isPopover) {
         menu.hidden = true;
+        if (menu.parentElement.hasAttribute("popover")) menu.parentElement.hidePopover();
         btn.setAttribute("aria-expanded", "false");
         btn.focus();
       }
@@ -119,6 +129,115 @@ async function withServer(
 for (const browser of browsers) {
   const engine = new KikuOracleEngine({ browser });
   afterAll(() => engine.close());
+
+  const nearBottom = "margin-top: 534px; height: 64px;";
+  const menuSize = "width: 200px; height: 180px;";
+  const absoluteMenu = "position: absolute; top: 48px; left: 8px; " + menuSize;
+
+  function checkPanel(label: string, html: string, expected: ViolationCode[]) {
+    test(browser + ": " + label, async () => {
+      await withServer(
+        () => new Response(html, { headers: { "Content-Type": "text/html" } }),
+        async (url) => {
+          const report = await engine.verify({
+            url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 5000,
+          });
+          expect(report.partial).toBeFalsy();
+          expect(report.summary.widgetsDiscovered).toBe(1);
+          expect(report.violations.map((v) => v.code)).toEqual(expected);
+          for (const v of report.violations) {
+            if (v.code === "ANCESTOR_CLIPPING") expect(v.measured.ancestorSelector).toBe("#hdr");
+          }
+        },
+      );
+    }, 15_000);
+  }
+
+  checkPanel("overflow-x hidden clips a floating menu vertically", menuPage({
+    headerStyle: "position: relative; height: 64px; overflow-x: hidden;",
+    panelStyle: absoluteMenu,
+  }), ["ANCESTOR_CLIPPING"]);
+  checkPanel("overflow-y hidden clips a floating menu horizontally", menuPage({
+    headerStyle: "position: relative; width: 140px; overflow-y: hidden; height: 240px;",
+    panelStyle: absoluteMenu,
+  }), ["ANCESTOR_CLIPPING"]);
+
+  const details = (style: string) => `<!doctype html><style>
+    body { margin: 0; } summary { height: 44px; } details[open] { height: 216px; }
+    </style><header id="hdr" style="${style}"><details><summary id="open">More</summary>
+    Extra content</details></header>`;
+  checkPanel("overflow-x hidden lets an in-flow disclosure scroll vertically",
+    details("height: 64px; overflow-x: hidden;"), []);
+  checkPanel("clip margin exposes the last visible pixel of a disclosure",
+    details(nearBottom + " overflow: clip; overflow-clip-margin: 200px;"),
+    browser === "webkit" ? ["ANCESTOR_CLIPPING"] : []);
+  checkPanel("a partial clip beyond the clip margin is attributed to the header", menuPage({
+    headerStyle: "position: relative; height: 64px; overflow: clip; overflow-clip-margin: 30px;",
+    panelStyle: absoluteMenu,
+  }), ["ANCESTOR_CLIPPING"]);
+
+  for (const [edge, position] of [
+    ["top", "top: -80px; left: 8px;"],
+    ["left", "top: 8px; left: -80px;"],
+    ["right", "top: 8px; left: 120px;"],
+  ]) {
+    checkPanel("partial clip at the " + edge + " edge", menuPage({
+      headerStyle: "position: relative; margin: 120px; width: 240px; height: 200px; overflow: clip; overflow-clip-margin: 30px;",
+      panelStyle: "position: absolute; " + position + menuSize,
+    }), ["ANCESTOR_CLIPPING"]);
+  }
+
+  // At offset 0 the menu extends to y=762. Only WebKit paints it at y=599.
+  for (const offset of [0, -534]) {
+    const expected: ViolationCode[] = [];
+    if (offset === 0) expected.push("VIEWPORT_CLIPPING");
+    if (browser !== "webkit") expected.push("ANCESTOR_CLIPPING");
+    checkPanel("nested fixed menu under backdrop-filter at offset " + offset, menuPage({
+      headerStyle: nearBottom + " position: relative; overflow: hidden;",
+      innerStyle: `position: absolute; top: ${offset}px; left: 100px; backdrop-filter: blur(8px);`,
+      panelStyle: "position: fixed; top: 48px; left: 8px; " + menuSize,
+    }), expected);
+  }
+
+  // The menu's own bottom inset hides the old sample 4px from its edge.
+  const insetMenu = menuSize + " clip-path: inset(0 0 6px);";
+  checkPanel("a manual popover shields its static menu from outer overflow", menuPage({
+    headerStyle: nearBottom + " position: relative; overflow: hidden;",
+    wrapInPopover: true,
+    panelStyle: insetMenu,
+  }), []);
+  for (const position of ["fixed", "absolute"]) {
+    checkPanel("a static menu escapes overflow via its " + position + " wrapper", menuPage({
+      headerStyle: nearBottom + " overflow: hidden;",
+      innerStyle: `position: ${position}; top: 48px; left: 8px;`,
+      panelStyle: insetMenu,
+    }), []);
+  }
+
+  test(`${browser}: restores the positioner if enabling panel hit testing throws`, async () => {
+    const instance = await playwright[browser].launch();
+    try {
+      const page = await instance.newPage();
+      await page.setContent(`<button id="open" aria-expanded="true" aria-controls="menu">Menu</button>
+        <div data-slot="positioner" style="pointer-events:none!important">
+          <div id="menu" role="menu" style="pointer-events:none">One</div>
+        </div>`);
+      await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      const result = await page.evaluate(() => {
+        const menu = document.getElementById("menu")!;
+        const wrapper = menu.parentElement!;
+        menu.style.setProperty = () => { throw new Error("blocked"); };
+        try {
+          window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        } catch (error) {
+          return [String(error), wrapper.style.pointerEvents, wrapper.style.getPropertyPriority("pointer-events")];
+        }
+      });
+      expect(result).toEqual(["Error: blocked", "none", "important"]);
+    } finally {
+      await instance.close();
+    }
+  }, 15_000);
 
   test(`${browser}: catches fixed containing-block and paint-containment clipping and verifies 1-turn delta repair`, async () => {
     const fixedClipCases = [
