@@ -228,6 +228,32 @@ for (const browser of browsers) {
     popoverStyle: "position:fixed; inset:48px auto auto 8px; width:260px; height:224px; overflow:visible; contain:paint; margin:0; padding:0; border:0",
     panelStyle: absoluteMenu + " clip-path:inset(0 0 6px);",
   }), []);
+  checkPanel("panel own content-box clip-path inside contain:paint popover is not attributed to ancestor clipping", menuPage({
+    headerStyle: "position: relative; height: 64px;",
+    wrapInPopover: true,
+    popoverStyle: "position:fixed; inset:48px auto auto 8px; width:260px; height:224px; overflow:visible; contain:paint; margin:0; padding:0; border:0",
+    panelStyle: absoluteMenu + " clip-path:inset(0) content-box;",
+  }), []);
+  checkPanel("panel own circle clip-path inside contain:paint popover is not attributed to ancestor clipping", menuPage({
+    headerStyle: "position: relative; height: 64px;",
+    wrapInPopover: true,
+    popoverStyle: "position:fixed; inset:48px auto auto 8px; width:260px; height:224px; overflow:visible; contain:paint; margin:0; padding:0; border:0",
+    panelStyle: absoluteMenu + " clip-path:circle(80px);",
+  }), []);
+  checkPanel("scaled ancestor still detects clipping of a clip-path menu", menuPage({
+    headerStyle: "position: relative; width: 260px; height: 198px; overflow: hidden; transform: scale(0.5); transform-origin: top left;",
+    panelStyle: absoluteMenu + " clip-path: inset(0 0 16px);",
+  }), ["ANCESTOR_CLIPPING"], "#hdr");
+  checkPanel("scaled-up contain:paint popover does not misattribute panel own clip-path", menuPage({
+    headerStyle: "position: relative; height: 64px;",
+    wrapInPopover: true,
+    popoverStyle: "position:fixed; inset:20px auto auto 8px; width:260px; height:224px; overflow:visible; contain:paint; transform: scale(2); transform-origin: top left; margin:0; padding:0; border:0",
+    panelStyle: absoluteMenu + " clip-path: inset(0 0 6px);",
+  }), []);
+  checkPanel("transformed overflow:clip ancestor follows live browser clip-margin painting", menuPage({
+    headerStyle: "position: relative; height: 204px; transform: translate(0, 0); overflow: clip; overflow-clip-margin: 30px;",
+    panelStyle: absoluteMenu,
+  }), browser === "firefox" ? [] : ["ANCESTOR_CLIPPING"], "#hdr");
   checkPanel("a clipping manual popover with data-side positioner attribute still flags its child menu", menuPage({
     headerStyle: "position: relative; height: 64px;",
     wrapInPopover: true,

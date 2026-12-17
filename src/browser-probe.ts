@@ -8973,69 +8973,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           ? hitRootNode
           : document;
       const panelAt = (x, y) => hitRoot.elementsFromPoint(x, y).some((el) => el === panel || composedContains(panel, el));
-      const shrinkRectByClipPath = (el, rect) => {
-        const cs = getComputedStyle(el);
-        const cp = (cs.clipPath || "").trim();
-        if (!cp || cp === "none") return rect;
-        const w = rect.right - rect.left;
-        const h = rect.bottom - rect.top;
-        if (w <= 0 || h <= 0) return rect;
-        const insetArgs = extractShapeArgs(cp, "inset");
-        if (insetArgs !== null) {
-          const body = insetArgs.split(/\\s+round\\b/)[0].trim();
-          const toks = splitTopLevelTokens(body);
-          if (toks.length >= 1 && toks.length <= 4) {
-            const t = resolveClipLen(toks[0], h);
-            const r = resolveClipLen(toks[1] ?? toks[0], w);
-            const b = resolveClipLen(toks[2] ?? toks[0], h);
-            const l = resolveClipLen(toks[3] ?? (toks[1] ?? toks[0]), w);
-            if ([t, r, b, l].every(Number.isFinite)) {
-              return {
-                left: Math.max(rect.left, rect.left + Math.max(0, l)),
-                right: Math.min(rect.right, rect.right - Math.max(0, r)),
-                top: Math.max(rect.top, rect.top + Math.max(0, t)),
-                bottom: Math.min(rect.bottom, rect.bottom - Math.max(0, b)),
-              };
-            }
-          }
-        }
-        const polyArgs = extractShapeArgs(cp, "polygon");
-        if (polyArgs !== null) {
-          const segs = polyArgs.split(",").map((s) => s.trim()).filter(Boolean);
-          const startIdx = segs[0] === "nonzero" || segs[0] === "evenodd" ? 1 : 0;
-          let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-          let valid = segs.length > startIdx;
-          for (let i = startIdx; i < segs.length; i++) {
-            const pair = splitTopLevelTokens(segs[i]);
-            if (pair.length < 2) { valid = false; break; }
-            const x = resolveClipLen(pair[0], w);
-            const y = resolveClipLen(pair[1], h);
-            if (!Number.isFinite(x) || !Number.isFinite(y)) { valid = false; break; }
-            if (x < minX) minX = x;
-            if (x > maxX) maxX = x;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-          }
-          if (valid && minX <= maxX && minY <= maxY) {
-            return {
-              left: Math.max(rect.left, rect.left + minX),
-              right: Math.min(rect.right, rect.left + maxX),
-              top: Math.max(rect.top, rect.top + minY),
-              bottom: Math.min(rect.bottom, rect.top + maxY),
-            };
-          }
-        }
-        return rect;
-      };
       let ancestorClipped = false;
       if (!inTopLayer(panel)) {
         const startEl = posEl !== panel && inTopLayer(posEl) ? panel : posEl;
-        const paintRect = shrinkRectByClipPath(panel, {
-          left: panelRect.left,
-          right: panelRect.right,
-          top: panelRect.top,
-          bottom: panelRect.bottom,
-        });
         let position = getComputedStyle(startEl).position;
         let cur = composedParentOf(startEl);
         const clampMid = (lo, hi, a, b) => {
@@ -9065,54 +9005,107 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             if (clipsX || clipsY) {
               const cRect = cur.getBoundingClientRect();
               const ocm = resolveOverflowClipInfo(cur, cst, cRect.width, cRect.height);
-              const clipLeft = cRect.left + ocm.padL;
-              const clipRight = cRect.left + ocm.padR;
-              const clipTop = cRect.top + ocm.padT;
-              const clipBottom = cRect.top + ocm.padB;
-              const overRight = clipsX ? paintRect.right - clipRight : 0;
-              const overLeft = clipsX ? clipLeft - paintRect.left : 0;
-              const overBottom = clipsY ? paintRect.bottom - clipBottom : 0;
-              const overTop = clipsY ? clipTop - paintRect.top : 0;
-              const over = Math.max(overRight, overLeft, overBottom, overTop);
-              if (over > 2) {
-                const left = Math.max(0, paintRect.left + 1);
-                const right = Math.min(window.innerWidth - 1, paintRect.right - 1);
-                const top = Math.max(0, paintRect.top + 1);
-                const bottom = Math.min(window.innerHeight - 1, paintRect.bottom - 1);
-                if (left > right || top > bottom) break;
-                const midX = clampMid(left, right, clipsX ? clipLeft : -Infinity, clipsX ? clipRight : Infinity);
-                const midY = clampMid(top, bottom, clipsY ? clipTop : -Infinity, clipsY ? clipBottom : Infinity);
-                ancestorClipped =
-                  (overBottom > 2 && bottom > clipBottom && !panelAt(midX, bottom)) ||
-                  (overTop > 2 && top < clipTop && !panelAt(midX, top)) ||
-                  (overRight > 2 && right > clipRight && !panelAt(right, midY)) ||
-                  (overLeft > 2 && left < clipLeft && !panelAt(left, midY));
-                if (ancestorClipped) {
-                  const reason =
-                    paintContain && cst.overflowX === "visible" && cst.overflowY === "visible"
-                      ? "contain:paint"
-                      : cst.overflowX === "clip" || cst.overflowY === "clip"
-                        ? "overflow:clip"
-                        : "overflow:hidden";
-                  findings.push({
-                    code: "ANCESTOR_CLIPPING",
-                    severity: "error",
-                    target: targetMeta(panel),
-                    measured: {
-                      clippedByPx: Math.round(over),
-                      ancestorSelector: buildSelector(cur),
-                    },
-                    cause:
-                      "Opened panel is clipped by ancestor " +
-                      reason +
-                      " (" +
-                      buildSelector(cur) +
-                      ") by " +
-                      Math.round(over) +
-                      "px",
-                  });
-                  break;
+              const padLeft = cRect.left + ocm.bL;
+              const padRight = cRect.right - ocm.bR;
+              const padTop = cRect.top + ocm.bT;
+              const padBottom = cRect.bottom - ocm.bB;
+              const ocmLeft = cRect.left + ocm.padL;
+              const ocmRight = cRect.left + ocm.padR;
+              const ocmTop = cRect.top + ocm.padT;
+              const ocmBottom = cRect.top + ocm.padB;
+              const left = Math.max(0, panelRect.left + 1);
+              const right = Math.min(window.innerWidth - 1, panelRect.right - 1);
+              const top = Math.max(0, panelRect.top + 1);
+              const bottom = Math.min(window.innerHeight - 1, panelRect.bottom - 1);
+              if (left > right || top > bottom) break;
+              const midX = clampMid(left, right, clipsX ? padLeft : -Infinity, clipsX ? padRight : Infinity);
+              const midY = clampMid(top, bottom, clipsY ? padTop : -Infinity, clipsY ? padBottom : Infinity);
+              const untransformed = (cst.transform === "none" || !cst.transform) && (cst.scale === "none" || !cst.scale);
+              // Confirm clipping at the ancestor's actual boundary transition (hit inside -> miss outside)
+              // without mutating ancestor styles. This filters out the panel's own clip-path (any shape/box/scale)
+              // and tighter outer ancestors while following live browser overflow-clip-margin painting.
+              const measureClippedEdge = (positiveDir, padEdge, ocmEdge, panelEnd, panelStart, farInView, viewLimit, pt) => {
+                const rawOver = positiveDir ? panelEnd - padEdge : padEdge - panelEnd;
+                if (rawOver <= 2) return 0;
+                const ocmOver = positiveDir ? panelEnd - ocmEdge : ocmEdge - panelEnd;
+                if (untransformed && ocmOver <= 2) return 0;
+                const hasOverflowInView = positiveDir ? farInView > padEdge : farInView < padEdge;
+                if (!hasOverflowInView) return 0;
+                const step = positiveDir ? 1 : -1;
+                const nearOut = positiveDir
+                  ? Math.min(farInView, padEdge + 1)
+                  : Math.max(farInView, padEdge - 1);
+                let edge = padEdge;
+                if (panelAt(...pt(nearOut))) {
+                  // Pixels past the padding box still hit the panel (e.g. active overflow-clip-margin).
+                  if (panelAt(...pt(farInView))) return 0;
+                  let lo = nearOut;
+                  let hi = farInView;
+                  for (let i = 0; i < 8; i++) {
+                    const mid = (lo + hi) / 2;
+                    if (panelAt(...pt(mid))) lo = mid;
+                    else hi = mid;
+                  }
+                  edge = lo;
+                  // If an untransformed ancestor's declared clip-margin extends well past the observed
+                  // drop-off, the actual drop-off belongs to a tighter outer ancestor or panel clip-path.
+                  if (untransformed && (positiveDir ? lo < ocmEdge - 2 : lo > ocmEdge + 2)) {
+                    return 0;
+                  }
+                } else {
+                  // Confirm the panel is painted just inside padEdge when the panel spans across padEdge;
+                  // if it already missed inside, the cutoff belongs to panel clip-path or a tighter outer ancestor.
+                  const spansEdge = positiveDir ? panelStart + 1 < padEdge : panelStart - 1 > padEdge;
+                  if (spansEdge) {
+                    const inside = padEdge - step;
+                    if (inside >= 0 && inside < viewLimit && !panelAt(...pt(inside))) return 0;
+                  }
+                  if (panelAt(...pt(farInView))) return 0;
                 }
+                const effOver = positiveDir ? panelEnd - edge : edge - panelEnd;
+                return effOver > 2 ? effOver : 0;
+              };
+              let measuredClip = 0;
+              if (clipsY) {
+                measuredClip = Math.max(
+                  measuredClip,
+                  measureClippedEdge(true, padBottom, ocmBottom, panelRect.bottom, panelRect.top, bottom, window.innerHeight, (v) => [midX, v]),
+                  measureClippedEdge(false, padTop, ocmTop, panelRect.top, panelRect.bottom, top, window.innerHeight, (v) => [midX, v]),
+                );
+              }
+              if (clipsX) {
+                measuredClip = Math.max(
+                  measuredClip,
+                  measureClippedEdge(true, padRight, ocmRight, panelRect.right, panelRect.left, right, window.innerWidth, (v) => [v, midY]),
+                  measureClippedEdge(false, padLeft, ocmLeft, panelRect.left, panelRect.right, left, window.innerWidth, (v) => [v, midY]),
+                );
+              }
+              if (measuredClip > 2) {
+                ancestorClipped = true;
+                const reason =
+                  paintContain && cst.overflowX === "visible" && cst.overflowY === "visible"
+                    ? "contain:paint"
+                    : cst.overflowX === "clip" || cst.overflowY === "clip"
+                      ? "overflow:clip"
+                      : "overflow:hidden";
+                findings.push({
+                  code: "ANCESTOR_CLIPPING",
+                  severity: "error",
+                  target: targetMeta(panel),
+                  measured: {
+                    clippedByPx: Math.round(measuredClip),
+                    ancestorSelector: buildSelector(cur),
+                  },
+                  cause:
+                    "Opened panel is clipped by ancestor " +
+                    reason +
+                    " (" +
+                    buildSelector(cur) +
+                    ") by " +
+                    Math.round(measuredClip) +
+                    "px",
+                });
+                break;
               }
             }
           }
@@ -9135,6 +9128,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               [panelRect.right - inset, panelRect.bottom - inset],
             ];
 
+      const panelHasClipPath = (getComputedStyle(panel).clipPath || "none").trim() !== "none";
       for (const [px, py] of samplePoints) {
         if (px < 0 || py < 0 || px > window.innerWidth || py > window.innerHeight) continue;
         const topEl = deepElementFromPoint(px, py) || document.elementsFromPoint(px, py)[0];
@@ -9144,6 +9138,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!insidePanel && !isToast) {
           // A clipped-away pixel has no panel underneath the apparent occluder.
           if (ancestorClipped && !panelAt(px, py)) continue;
+          // Corner samples outside the panel's own clip-path reveal an ancestor behind the panel, not an occluder.
+          if (panelHasClipPath && !panelAt(px, py) && composedContains(topEl, panel)) continue;
           findings.push({
             code: "OVERLAY_OCCLUDED",
             severity: "error",
