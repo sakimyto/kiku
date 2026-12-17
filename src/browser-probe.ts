@@ -8945,97 +8945,3127 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       });
     }
 
-    // 3. Ancestor overflow clipping
-    let isTopLayer = false;
+    const restorePe = [];
     try {
-      isTopLayer = panel.matches(":popover-open") || panel.matches("dialog:modal");
-    } catch {}
-    if (!isTopLayer) {
-      const posStyle = getComputedStyle(posEl);
-      const isFixed = posStyle.position === "fixed";
-      let cur = composedParentOf(posEl);
-      let fixedBroken = false;
-      while (cur && cur !== document.body && cur !== document.documentElement) {
-        const cst = getComputedStyle(cur);
-        if (
-          cst.transform !== "none" ||
-          cst.filter !== "none" ||
-          cst.perspective !== "none" ||
-          (cst.contain && cst.contain.includes("paint"))
-        ) {
-          fixedBroken = true;
+      const suppressTransitionProps = (el, cs, excluded) => {
+        const props = (cs.transitionProperty || "none").split(",").map((s) => s.trim()).filter(Boolean);
+        if (!props.some((p) => p === "all" || excluded.includes(p))) return false;
+        const keep = props.filter((p) => p !== "all" && !excluded.includes(p));
+        try {
+          for (const anim of el.getAnimations()) {
+            const tp = anim.transitionProperty;
+            if (tp && !excluded.includes(tp) && !keep.includes(tp)) keep.push(tp);
+          }
+        } catch {}
+        el.style.setProperty("transition-property", keep.length > 0 ? keep.join(", ") : "none", "important");
+        return true;
+      };
+      const restoreStyleAttrClean = (el, prevStyleAttr) => {
+        if (prevStyleAttr === null) {
+          while (el.style.length > 0) el.style.removeProperty(el.style[0]);
+          void el.getAttribute("style");
+          el.removeAttribute("style");
+        } else {
+          el.setAttribute("style", prevStyleAttr);
         }
-        if (!isFixed || fixedBroken) {
-          const clips =
-            cst.overflow === "hidden" ||
-            cst.overflow === "clip" ||
-            cst.overflowX === "hidden" ||
-            cst.overflowX === "clip" ||
-            cst.overflowY === "hidden" ||
-            cst.overflowY === "clip";
-          if (clips) {
-            const cRect = cur.getBoundingClientRect();
-            const over = Math.max(
-              panelRect.right - cRect.right,
-              cRect.left - panelRect.left,
-              panelRect.bottom - cRect.bottom,
-              cRect.top - panelRect.top
+      };
+      const buildStructuralSelector = (el) => {
+        if (!el || !el.isConnected) return null;
+        const root = el.getRootNode();
+        const parts = [];
+        let n = el;
+        if (root && root.nodeType === 9) {
+          const docEl = root.documentElement;
+          if (!docEl) return null;
+          if (el === docEl) return ":root";
+          while (n && n !== docEl && n.parentElement) {
+            const idx = Array.prototype.indexOf.call(n.parentElement.children, n) + 1;
+            if (idx <= 0) return null;
+            parts.unshift(":nth-child(" + idx + ")");
+            n = n.parentElement;
+          }
+          if (n !== docEl) return null;
+          return ":root > " + parts.join(" > ");
+        }
+        if (typeof ShadowRoot !== "undefined" && root instanceof ShadowRoot) {
+          while (n && n.parentElement && n.parentNode !== root) {
+            const idx = Array.prototype.indexOf.call(n.parentElement.children, n) + 1;
+            if (idx <= 0) return null;
+            parts.unshift(":nth-child(" + idx + ")");
+            n = n.parentElement;
+          }
+          if (!n || n.parentNode !== root) return null;
+          const rootIdx = Array.prototype.indexOf.call(root.children, n) + 1;
+          if (rootIdx <= 0) return null;
+          parts.unshift(":nth-child(" + rootIdx + ")");
+          return ":host > " + parts.join(" > ");
+        }
+        return null;
+      };
+      const buildSuppressedTransitionPropValue = (el, cs, excluded) => {
+        const props = (cs.transitionProperty || "none").split(",").map((s) => s.trim()).filter(Boolean);
+        if (!props.some((p) => p === "all" || excluded.includes(p))) return null;
+        const keep = props.filter((p) => p !== "all" && !excluded.includes(p));
+        try {
+          for (const anim of el.getAnimations()) {
+            const tp = anim.transitionProperty;
+            if (tp && !excluded.includes(tp) && !keep.includes(tp)) keep.push(tp);
+          }
+        } catch {}
+        return keep.length > 0 ? keep.join(", ") : "none";
+      };
+      const findEarliestCascadeLayer = (root) => {
+        const win = (root && root.defaultView) || (root && root.ownerDocument && root.ownerDocument.defaultView) || window;
+        const LayerBlock = win && win.CSSLayerBlockRule;
+        const LayerStmt = win && win.CSSLayerStatementRule;
+        const ImportRule = win && win.CSSImportRule;
+        const MediaRule = win && win.CSSMediaRule;
+        const SupportsRule = win && win.CSSSupportsRule;
+        const GroupingRule = win && win.CSSGroupingRule;
+        if (!LayerBlock && !LayerStmt) return null;
+        const mediaMatches = (mediaList) => {
+          if (!mediaList || !mediaList.mediaText) return true;
+          const mt = mediaList.mediaText.trim();
+          if (!mt || mt === "all") return true;
+          if (typeof win.matchMedia !== "function") return true;
+          try { return win.matchMedia(mt).matches; } catch { return true; }
+        };
+        const sheets = [];
+        try {
+          if (root && root.styleSheets) {
+            for (const s of root.styleSheets) {
+              if (!s.disabled && mediaMatches(s.media)) sheets.push(s);
+            }
+          }
+        } catch {}
+        try {
+          if (root && Array.isArray(root.adoptedStyleSheets)) {
+            for (const s of root.adoptedStyleSheets) {
+              if (!s.disabled && mediaMatches(s.media)) sheets.push(s);
+            }
+          }
+        } catch {}
+        if (sheets.length === 0) return null;
+        // Build the active cascade layer tree in encounter order (handling forward @layer statements
+        // both at top-level and inside anonymous @layer blocks, dotted sublayer names like @layer lib.inner,
+        // nested @layer blocks, anonymous @layer blocks, and skipping inactive @media/@supports branches).
+        // The first leaf node in this tree has the highest !important cascade priority across all active author layers.
+        const rootNode = { kind: "root", anonHostRule: null, relName: "", children: [], byName: new Map() };
+        const ensureNamedPath = (parent, dottedName) => {
+          let cur = parent;
+          for (const seg of String(dottedName).split(".").map((s) => s.trim()).filter(Boolean)) {
+            let child = cur.byName.get(seg);
+            if (!child) {
+              child = {
+                kind: cur.anonHostRule ? "anon" : "named",
+                anonHostRule: cur.anonHostRule,
+                relName: cur.relName ? cur.relName + "." + seg : seg,
+                children: [],
+                byName: new Map(),
+              };
+              cur.byName.set(seg, child);
+              cur.children.push(child);
+            }
+            cur = child;
+          }
+          return cur;
+        };
+        const walkRules = (rules, parent) => {
+          for (const r of rules) {
+            if (LayerStmt && r instanceof LayerStmt) {
+              if (r.nameList) {
+                for (const name of r.nameList) ensureNamedPath(parent, name);
+              }
+            } else if (LayerBlock && r instanceof LayerBlock) {
+              if (!r.name) {
+                const node = { kind: "anon", anonHostRule: r, relName: "", children: [], byName: new Map() };
+                parent.children.push(node);
+                try { walkRules(r.cssRules, node); } catch {}
+              } else {
+                const node = ensureNamedPath(parent, r.name);
+                try { walkRules(r.cssRules, node); } catch {}
+              }
+            } else if (ImportRule && r instanceof ImportRule) {
+              if (!mediaMatches(r.media)) continue;
+              if (r.layerName !== null && r.layerName !== undefined) {
+                if (r.layerName) {
+                  const node = ensureNamedPath(parent, r.layerName);
+                  try { if (r.styleSheet && r.styleSheet.cssRules) walkRules(r.styleSheet.cssRules, node); } catch {}
+                } else {
+                  try {
+                    if (r.styleSheet && r.styleSheet.cssRules) walkRules(r.styleSheet.cssRules, parent);
+                  } catch {}
+                }
+              } else {
+                try {
+                  if (r.styleSheet && r.styleSheet.cssRules) walkRules(r.styleSheet.cssRules, parent);
+                } catch {}
+              }
+            } else if (MediaRule && r instanceof MediaRule) {
+              if (!mediaMatches(r.media)) continue;
+              try { walkRules(r.cssRules, parent); } catch {}
+            } else if (SupportsRule && r instanceof SupportsRule) {
+              let ok = true;
+              try {
+                if (r.conditionText && win.CSS && typeof win.CSS.supports === "function") {
+                  ok = win.CSS.supports(r.conditionText);
+                }
+              } catch {}
+              if (!ok) continue;
+              try { walkRules(r.cssRules, parent); } catch {}
+            } else if (GroupingRule && r instanceof GroupingRule) {
+              try { walkRules(r.cssRules, parent); } catch {}
+            }
+          }
+        };
+        for (const s of sheets) {
+          try { walkRules(s.cssRules, rootNode); } catch {}
+        }
+        if (rootNode.children.length === 0) return null;
+        let cur = rootNode.children[0];
+        while (cur.children.length > 0) cur = cur.children[0];
+        if (cur.anonHostRule) return { kind: "anon", rule: cur.anonHostRule, subLayerName: cur.relName };
+        return { kind: "named", name: cur.relName };
+      };
+      const createAdoptedOverride = (el) => {
+        const sel = buildStructuralSelector(el);
+        if (!sel) return null;
+        const root = el.getRootNode();
+        if (!root || !Array.isArray(root.adoptedStyleSheets)) return null;
+        const SheetCtor = (el.ownerDocument && el.ownerDocument.defaultView && el.ownerDocument.defaultView.CSSStyleSheet) || (typeof CSSStyleSheet !== "undefined" ? CSSStyleSheet : null);
+        if (!SheetCtor) return null;
+        let sheet = null;
+        try {
+          sheet = new SheetCtor();
+        } catch {
+          return null;
+        }
+        const earliestLayer = findEarliestCascadeLayer(root);
+        const highSpecSel = sel + ":not(#__k1__#__k2__#__k3__#__k4__#__k5__#__k6__#__k7__#__k8__)";
+        const decls = new Map();
+        let attached = false;
+        let anonRuleRef = null;
+        let suppressTransVal = null;
+        const removeAnonRule = () => {
+          if (!anonRuleRef || !earliestLayer || earliestLayer.kind !== "anon") return;
+          try {
+            const idx = Array.prototype.indexOf.call(earliestLayer.rule.cssRules, anonRuleRef);
+            if (idx >= 0) earliestLayer.rule.deleteRule(idx);
+          } catch {}
+          anonRuleRef = null;
+        };
+        const formatSheetText = (block) => {
+          if (!block) return "";
+          if (earliestLayer && earliestLayer.kind === "named") {
+            return "@layer " + earliestLayer.name + " { " + block + " } " + block;
+          }
+          return block;
+        };
+        const formatAnonText = (block) => {
+          if (!block) return "";
+          if (earliestLayer && earliestLayer.kind === "anon" && earliestLayer.subLayerName) {
+            return "@layer " + earliestLayer.subLayerName + " { " + block + " }";
+          }
+          return block;
+        };
+        const render = () => {
+          const rules = [];
+          if (suppressTransVal !== null) rules.push("transition-property: " + suppressTransVal + " !important");
+          for (const [k, v] of decls.entries()) rules.push(k + ": " + v + " !important");
+          const block = rules.length > 0 ? highSpecSel + " { " + rules.join("; ") + "; }" : "";
+          sheet.replaceSync(formatSheetText(block));
+          if (rules.length > 0 && !attached) {
+            root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+            attached = true;
+          }
+          if (earliestLayer && earliestLayer.kind === "anon") {
+            removeAnonRule();
+            if (block) {
+              const idx = earliestLayer.rule.insertRule(formatAnonText(block), earliestLayer.rule.cssRules.length);
+              anonRuleRef = earliestLayer.rule.cssRules[idx] || null;
+            }
+          }
+        };
+        return {
+          set(prop, val, nextSuppressTransVal) {
+            if (nextSuppressTransVal !== undefined && nextSuppressTransVal !== null) {
+              suppressTransVal = nextSuppressTransVal;
+            }
+            decls.set(prop, val);
+            try { render(); return true; } catch { return false; }
+          },
+          remove(prop) {
+            decls.delete(prop);
+            if (decls.size === 0 && (attached || anonRuleRef)) {
+              suppressTransVal = null;
+              removeAnonRule();
+              if (attached) {
+                try {
+                  root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet);
+                  attached = false;
+                } catch {}
+              }
+              return;
+            }
+            try { render(); } catch {}
+          },
+          hasAny() {
+            return attached || Boolean(anonRuleRef);
+          },
+          restore() {
+            if (!attached && !anonRuleRef) return;
+            try {
+              if (suppressTransVal !== null) {
+                // Two-step restore: clear property overrides first while transition-property stays suppressed,
+                // flush computed styles so values revert without starting reverse transitions, then detach sheet.
+                decls.clear();
+                const transBlock = highSpecSel + " { transition-property: " + suppressTransVal + " !important; }";
+                if (attached) {
+                  try { sheet.replaceSync(formatSheetText(transBlock)); } catch {}
+                }
+                if (earliestLayer && earliestLayer.kind === "anon" && anonRuleRef) {
+                  removeAnonRule();
+                  try {
+                    const idx = earliestLayer.rule.insertRule(formatAnonText(transBlock), earliestLayer.rule.cssRules.length);
+                    anonRuleRef = earliestLayer.rule.cssRules[idx] || null;
+                  } catch {}
+                }
+                try {
+                  void getComputedStyle(el).overflowX;
+                  void getComputedStyle(el).contentVisibility;
+                  void getComputedStyle(el).pointerEvents;
+                } catch {}
+              }
+            } finally {
+              removeAnonRule();
+              if (attached) {
+                try {
+                  root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet);
+                } catch {}
+                attached = false;
+              }
+              try { void getComputedStyle(el).overflowX; } catch {}
+            }
+          },
+        };
+      };
+      const tryScrubDiscreteTransitions = (el, props, checkDone) => {
+        const anims = [];
+        try {
+          for (const a of el.getAnimations()) {
+            if (a.playState !== "idle" && a.playState !== "finished" && props.includes(a.transitionProperty)) {
+              anims.push(a);
+            }
+          }
+        } catch {}
+        if (anims.length === 0) return null;
+        const savedEntries = anims.map((a) => {
+          let origEasing = null;
+          try {
+            origEasing = a.effect && typeof a.effect.getTiming === "function" ? a.effect.getTiming().easing : null;
+          } catch {}
+          const ct = a.effect && typeof a.effect.getComputedTiming === "function" ? a.effect.getComputedTiming() : null;
+          const d = Number(ct && Number.isFinite(Number(ct.delay)) ? ct.delay : 0);
+          const dur = Number(ct && Number.isFinite(Number(ct.activeDuration || ct.duration)) ? (ct.activeDuration || ct.duration) : 0);
+          return { a, time: a.currentTime, origEasing, changedEasing: false, d, dur };
+        });
+        const restoreAll = () => {
+          for (const item of savedEntries) {
+            if (item.changedEasing) {
+              try { item.a.effect.updateTiming({ easing: item.origEasing }); } catch {}
+              item.changedEasing = false;
+            }
+            try { item.a.currentTime = item.time; } catch {}
+          }
+        };
+        try {
+          // Temporarily switch discrete timing functions (e.g. step-start, step-end, steps()) to linear
+          // so start (0.01) and end (0.99) endpoints are always reachable within the active interval.
+          for (const item of savedEntries) {
+            if (item.origEasing && item.origEasing !== "linear" && item.a.effect && typeof item.a.effect.updateTiming === "function") {
+              try {
+                item.a.effect.updateTiming({ easing: "linear" });
+                item.changedEasing = true;
+              } catch {}
+            }
+          }
+          const applyPattern = (useEndFlags) => {
+            for (let idx = 0; idx < savedEntries.length; idx++) {
+              const item = savedEntries[idx];
+              const useEnd = useEndFlags[idx];
+              if (useEnd) {
+                if (item.dur > 0) item.a.currentTime = item.d + item.dur * 0.99;
+              } else {
+                item.a.currentTime = item.d + Math.min(1, Math.max(0, item.dur * 0.01));
+              }
+            }
+            return checkDone();
+          };
+          if (applyPattern(savedEntries.map(() => false))) return savedEntries;
+          if (applyPattern(savedEntries.map(() => true))) return savedEntries;
+          if (savedEntries.length === 2) {
+            if (applyPattern([false, true])) return savedEntries;
+            if (applyPattern([true, false])) return savedEntries;
+          }
+        } catch {}
+        restoreAll();
+        return null;
+      };
+      const restoreScrubbedTransitions = (entries) => {
+        for (const item of entries) {
+          if (item.changedEasing) {
+            try { item.a.effect.updateTiming({ easing: item.origEasing }); } catch {}
+            item.changedEasing = false;
+          }
+          try { item.a.currentTime = item.time; } catch {}
+        }
+      };
+      for (const peTarget of posEl && posEl !== panel ? [posEl, panel] : [panel]) {
+        if (peTarget instanceof HTMLElement && getComputedStyle(peTarget).pointerEvents === "none") {
+          const peCs = getComputedStyle(peTarget);
+          const prevStyleAttr = peTarget.getAttribute("style");
+          const prevVal = peTarget.style.getPropertyValue("pointer-events");
+          const prevPrio = peTarget.style.getPropertyPriority("pointer-events");
+          const heldDescendants = [];
+          let peAnim = null;
+          let peScrubbed = null;
+          let peSheet = null;
+          let peUsedInline = false;
+          let suppressedPe = false;
+          // Register cleanup BEFORE applying any override so a mid-setup exception
+          // (e.g. getComputedStyle throwing right after attaching adoptedStyleSheets) never leaks page state.
+          restorePe.push(() => {
+            if (peAnim) {
+              try { peAnim.cancel(); } catch {}
+              try { void getComputedStyle(peTarget).pointerEvents; } catch {}
+            }
+            if (peScrubbed) {
+              restoreScrubbedTransitions(peScrubbed);
+              try { void getComputedStyle(peTarget).pointerEvents; } catch {}
+            }
+            if (peSheet) {
+              peSheet.restore();
+            }
+            if (peUsedInline) {
+              if (suppressedPe) {
+                suppressTransitionProps(peTarget, peCs, ["pointer-events"]);
+                if (prevVal) peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
+                else peTarget.style.removeProperty("pointer-events");
+                try { void getComputedStyle(peTarget).pointerEvents; } catch {}
+              }
+              restoreStyleAttrClean(peTarget, prevStyleAttr);
+              try { void getComputedStyle(peTarget).pointerEvents; } catch {}
+            }
+            for (let i = heldDescendants.length - 1; i >= 0; i--) {
+              const h = heldDescendants[i];
+              if (h.anim) {
+                try { void getComputedStyle(h.el).pointerEvents; } catch {}
+                try { h.anim.cancel(); } catch {}
+                try { void getComputedStyle(h.el).pointerEvents; } catch {}
+              } else {
+                if (h.suppressed) {
+                  if (h.prevVal) h.el.style.setProperty("pointer-events", h.prevVal, h.prevPrio);
+                  else h.el.style.removeProperty("pointer-events");
+                  try { void getComputedStyle(h.el).pointerEvents; } catch {}
+                }
+                restoreStyleAttrClean(h.el, h.prevStyleAttr);
+              }
+            }
+          });
+          // Hold any descendant whose computed pointer-events is currently "none" and has allow-discrete
+          // so temporarily enabling pointer-events on peTarget never triggers inherited discrete transitions.
+          if (typeof Element !== "undefined" && typeof peTarget.querySelectorAll === "function") {
+            for (const desc of peTarget.querySelectorAll("*")) {
+              if (!(desc instanceof Element)) continue;
+              const dcs = getComputedStyle(desc);
+              if (dcs.pointerEvents === "none" && (dcs.transitionBehavior || "").includes("allow-discrete")) {
+                if (typeof desc.animate === "function") {
+                  try {
+                    const dAnim = desc.animate(
+                      [{ pointerEvents: "none" }, { pointerEvents: "none" }],
+                      { duration: 1, fill: "forwards" },
+                    );
+                    heldDescendants.push({ el: desc, anim: dAnim, suppressed: false, prevStyleAttr: null, prevVal: "", prevPrio: "" });
+                    continue;
+                  } catch {}
+                }
+                if (desc instanceof HTMLElement) {
+                  const dPrevStyle = desc.getAttribute("style");
+                  const dPrevVal = desc.style.getPropertyValue("pointer-events");
+                  const dPrevPrio = desc.style.getPropertyPriority("pointer-events");
+                  const dSup = suppressTransitionProps(desc, dcs, ["pointer-events"]);
+                  desc.style.setProperty("pointer-events", "none", "important");
+                  heldDescendants.push({ el: desc, anim: null, suppressed: dSup, prevStyleAttr: dPrevStyle, prevVal: dPrevVal, prevPrio: dPrevPrio });
+                }
+              }
+            }
+          }
+          // Prefer a temporary WAAPI animation when peTarget uses allow-discrete or has an active
+          // pointer-events transition so any running/paused CSSTransition stays untouched with zero
+          // transitioncancel events; fall back to adoptedStyleSheets, then inline !important.
+          let hasActivePeAnim = false;
+          try {
+            hasActivePeAnim = peTarget.getAnimations().some(
+              (a) => a.playState !== "idle" && a.playState !== "finished" && a.transitionProperty === "pointer-events",
             );
-            if (over > 2) {
-              findings.push({
-                code: "ANCESTOR_CLIPPING",
-                severity: "error",
-                target: targetMeta(panel),
-                measured: {
-                  clippedByPx: Math.round(over),
-                  ancestorSelector: buildSelector(cur),
-                },
-                cause: "Opened panel is clipped by ancestor overflow:hidden (" + buildSelector(cur) + ") by " + Math.round(over) + "px",
-              });
-              break;
+          } catch {}
+          const peAllowDiscrete = (peCs.transitionBehavior || "").includes("allow-discrete");
+          const usePeWaapi = peAllowDiscrete || hasActivePeAnim;
+          if (usePeWaapi && typeof peTarget.animate === "function") {
+            try {
+              peAnim = peTarget.animate(
+                [{ pointerEvents: "auto" }, { pointerEvents: "auto" }],
+                { duration: 1, fill: "forwards" },
+              );
+              if (getComputedStyle(peTarget).pointerEvents !== "auto") {
+                try { peAnim.cancel(); } catch {}
+                peAnim = null;
+              }
+            } catch {
+              if (peAnim) {
+                try { peAnim.cancel(); } catch {}
+                peAnim = null;
+              }
+            }
+          }
+          if (!peAnim && hasActivePeAnim) {
+            // If an !important rule blocked WAAPI while a pointer-events CSSTransition is running/paused
+            // (e.g. auto -> none !important at 75% with linear or step-start), scrub its currentTime
+            // temporarily to its "auto" endpoint without cancelling or mutating inline styles.
+            peScrubbed = tryScrubDiscreteTransitions(
+              peTarget,
+              ["pointer-events"],
+              () => getComputedStyle(peTarget).pointerEvents === "auto",
+            );
+          }
+          if (!peAnim && !peScrubbed && !hasActivePeAnim && !prevVal) {
+            const hasInlineImpTrans =
+              peTarget.style.getPropertyPriority("transition-property") === "important" ||
+              peTarget.style.getPropertyPriority("transition") === "important";
+            if (!peAllowDiscrete || !hasInlineImpTrans) {
+              const sheetOverride = createAdoptedOverride(peTarget);
+              if (sheetOverride) {
+                const supVal = peAllowDiscrete ? buildSuppressedTransitionPropValue(peTarget, peCs, ["pointer-events"]) : null;
+                peSheet = sheetOverride;
+                const applied = sheetOverride.set("pointer-events", "auto", supVal);
+                if (!applied || getComputedStyle(peTarget).pointerEvents !== "auto") {
+                  sheetOverride.restore();
+                  peSheet = null;
+                }
+              }
+            }
+          }
+          if (!peAnim && !peScrubbed && !peSheet && !hasActivePeAnim) {
+            peUsedInline = true;
+            suppressedPe = peAllowDiscrete
+              ? suppressTransitionProps(peTarget, peCs, ["pointer-events"])
+              : false;
+            peTarget.style.setProperty("pointer-events", "auto", "important");
+            if (suppressedPe) void getComputedStyle(peTarget).pointerEvents;
+          }
+        }
+      }
+      // 3. Ancestor overflow clipping
+      const inTopLayer = (el) => {
+        try { return el.matches(":popover-open") || el.matches("dialog:modal"); }
+        catch { return false; }
+      };
+      const hitRootNode = panel.getRootNode();
+      const hitRoot =
+        typeof ShadowRoot !== "undefined" &&
+        hitRootNode instanceof ShadowRoot &&
+        typeof hitRootNode.elementsFromPoint === "function"
+          ? hitRootNode
+          : document;
+      const panelAt = (x, y) => hitRoot.elementsFromPoint(x, y).some((el) => el === panel || composedContains(panel, el));
+      const panelClipPath = (getComputedStyle(panel).clipPath || "none").trim();
+      const panelHasClipPath = panelClipPath !== "none";
+      const isNonAxisTransformStyle = (ncs) => {
+        if (ncs.rotate && ncs.rotate !== "none" && ncs.rotate !== "0deg") return true;
+        const tr = ncs.transform;
+        if (tr && tr !== "none") {
+          const m2 = tr.match(/^matrix\\(([^)]+)\\)$/);
+          if (m2) {
+            const vals = m2[1].split(",").map(Number);
+            if (Math.abs(vals[1] || 0) > 1e-3 || Math.abs(vals[2] || 0) > 1e-3) return true;
+          } else if (tr.startsWith("matrix3d(")) {
+            const vals = tr.slice(9, -1).split(",").map(Number);
+            for (const idx of [1, 2, 3, 4, 6, 7, 8, 9, 11]) {
+              if (Math.abs(vals[idx] || 0) > 1e-3) return true;
             }
           }
         }
-        cur = composedParentOf(cur);
-      }
-    }
+        return false;
+      };
+      const hasNonAxisTransform = (el) => {
+        let node = el;
+        while (node && node instanceof Element) {
+          if (isNonAxisTransformStyle(getComputedStyle(node))) return true;
+          node = composedParentOf(node);
+        }
+        return false;
+      };
+      const getCumulativeLinearMatrix = (el) => {
+        if (typeof DOMMatrix === "undefined") return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, inverse: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }) };
+        const chain = [];
+        let node = el;
+        while (node && node instanceof Element) {
+          chain.push(node);
+          node = composedParentOf(node);
+        }
+        chain.reverse();
+        let M = new DOMMatrix();
+        for (const n of chain) {
+          const ncs = getComputedStyle(n);
+          try {
+            if (ncs.rotate && ncs.rotate !== "none" && ncs.rotate !== "0deg") {
+              const rToks = ncs.rotate.trim().split(/\\s+/);
+              let rm = null;
+              if (rToks.length === 1) rm = new DOMMatrix("rotate(" + rToks[0] + ")");
+              else if (rToks.length === 2) rm = new DOMMatrix("rotate" + rToks[0].toUpperCase() + "(" + rToks[1] + ")");
+              else if (rToks.length === 4) rm = new DOMMatrix("rotate3d(" + rToks.join(",") + ")");
+              if (rm) {
+                rm.e = 0; rm.f = 0;
+                M = M.multiply(rm);
+              }
+            }
+            if (ncs.scale && ncs.scale !== "none") {
+              const sToks = ncs.scale.trim().split(/\\s+/).map(Number);
+              if (Number.isFinite(sToks[0])) {
+                M = M.multiply(new DOMMatrix().scale(sToks[0], Number.isFinite(sToks[1]) ? sToks[1] : sToks[0]));
+              }
+            }
+            if (ncs.transform && ncs.transform !== "none") {
+              const tm = new DOMMatrix(ncs.transform);
+              tm.e = 0; tm.f = 0;
+              M = M.multiply(tm);
+            }
+          } catch {}
+        }
+        M.e = 0; M.f = 0;
+        return M;
+      };
+      const panelNeedsScanlines = panelHasClipPath || hasNonAxisTransform(panel);
+      const withAncestorsUnclipped = (targets, fn, axis = "both") => {
+        const saved = [];
+        const discreteClipProps = ["overflow", "overflow-x", "overflow-y", "contain", "content-visibility"];
+        try {
+          for (const { el, cs } of targets) {
+            if (!(el instanceof HTMLElement)) continue;
+            const entry = {
+              el,
+              cs,
+              prevStyleAttr: el.getAttribute("style"),
+              prevTransformVal: el.style.getPropertyValue("transform"),
+              prevTransformPrio: el.style.getPropertyPriority("transform"),
+              prevTranslateVal: el.style.getPropertyValue("translate"),
+              prevTranslatePrio: el.style.getPropertyPriority("translate"),
+              prevOverflowXVal: el.style.getPropertyValue("overflow-x"),
+              prevOverflowXPrio: el.style.getPropertyPriority("overflow-x"),
+              prevOverflowYVal: el.style.getPropertyValue("overflow-y"),
+              prevOverflowYPrio: el.style.getPropertyPriority("overflow-y"),
+              prevContainVal: el.style.getPropertyValue("contain"),
+              prevContainPrio: el.style.getPropertyPriority("contain"),
+              prevContentVisVal: el.style.getPropertyValue("content-visibility"),
+              prevContentVisPrio: el.style.getPropertyPriority("content-visibility"),
+              prevScrollLeft: el.scrollLeft,
+              prevScrollTop: el.scrollTop,
+              origTransform: cs.transform && cs.transform !== "none" ? cs.transform : "",
+              unclipAnims: [],
+              unclipScrubbed: [],
+              sheetOverride: null,
+              sheetExcludedProps: [],
+              shiftAnim: null,
+              mutatedInlineStyle: false,
+              usedImportantTransform: false,
+              usedImportantTranslate: false,
+              suppressedDiscreteProps: [],
+            };
+            saved.push(entry);
+            const needsOverflow = cs.overflowX !== "visible" || cs.overflowY !== "visible";
+            const needsContentVis = cs.contentVisibility === "auto";
+            const needsContain = (cs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict");
+            const nextContainVal = needsContain
+              ? (() => {
+                  const cVal = cs.contain.trim();
+                  return cVal === "strict"
+                    ? "size layout style"
+                    : cVal === "content"
+                      ? "layout style"
+                      : Array.from(new Set(cVal.split(/\\s+/).map((t) => (t === "paint" ? "layout" : t)).filter(Boolean))).join(" ") || "none";
+                })()
+              : "";
+            const preUnclipRect = (needsOverflow && (entry.prevScrollLeft || entry.prevScrollTop)) ? panel.getBoundingClientRect() : null;
+            const allowDiscrete = (cs.transitionBehavior || "").includes("allow-discrete");
+            const hasInlineImpTrans =
+              el.style.getPropertyPriority("transition-property") === "important" ||
+              el.style.getPropertyPriority("transition") === "important";
+            const ensureSheet = () => {
+              if (!entry.sheetOverride) entry.sheetOverride = createAdoptedOverride(el);
+              return entry.sheetOverride;
+            };
+            const applySheetProps = (propVals, excludedProps) => {
+              if (allowDiscrete && hasInlineImpTrans && excludedProps.length > 0) return false;
+              const sheet = ensureSheet();
+              if (!sheet) return false;
+              for (const p of excludedProps) {
+                if (!entry.sheetExcludedProps.includes(p)) entry.sheetExcludedProps.push(p);
+              }
+              const supVal =
+                allowDiscrete && entry.sheetExcludedProps.length > 0
+                  ? buildSuppressedTransitionPropValue(el, cs, entry.sheetExcludedProps)
+                  : undefined;
+              let ok = true;
+              for (const [k, v] of propVals) {
+                if (!sheet.set(k, v, supVal)) {
+                  ok = false;
+                  break;
+                }
+              }
+              return ok;
+            };
+            const removeSheetProps = (propNames) => {
+              if (!entry.sheetOverride) return;
+              for (const k of propNames) entry.sheetOverride.remove(k);
+            };
+            const hasVScrollbar =
+              el.offsetWidth - el.clientWidth - parseFloat(cs.borderLeftWidth || "0") - parseFloat(cs.borderRightWidth || "0") > 1;
+            const hasHScrollbar =
+              el.offsetHeight - el.clientHeight - parseFloat(cs.borderTopWidth || "0") - parseFloat(cs.borderBottomWidth || "0") > 1;
+            const captureChainGeom = () => {
+              const nodes = [panel];
+              let cn = composedParentOf(panel);
+              while (cn && cn !== el && cn instanceof Element) {
+                nodes.push(cn);
+                cn = composedParentOf(cn);
+              }
+              return nodes.map((n) => {
+                const ncs = getComputedStyle(n);
+                const r = n.getBoundingClientRect();
+                return {
+                  n,
+                  clipPath: ncs.clipPath || "none",
+                  overflowX: ncs.overflowX,
+                  overflowY: ncs.overflowY,
+                  contain: ncs.contain || "none",
+                  contentVisibility: ncs.contentVisibility || "visible",
+                  maskImage: ncs.maskImage || ncs.webkitMaskImage || "none",
+                  paddingTop: ncs.paddingTop,
+                  paddingRight: ncs.paddingRight,
+                  paddingBottom: ncs.paddingBottom,
+                  paddingLeft: ncs.paddingLeft,
+                  borderTopWidth: ncs.borderTopWidth,
+                  borderRightWidth: ncs.borderRightWidth,
+                  borderBottomWidth: ncs.borderBottomWidth,
+                  borderLeftWidth: ncs.borderLeftWidth,
+                  transform: ncs.transform || "none",
+                  translate: ncs.translate || "none",
+                  scale: ncs.scale || "none",
+                  rotate: ncs.rotate || "none",
+                  top: r.top,
+                  left: r.left,
+                  width: r.width,
+                  height: r.height,
+                };
+              });
+            };
+            const chainGeomChanged = (snap) => {
+              if (!snap) return false;
+              const checkPos = !entry.prevScrollLeft && !entry.prevScrollTop && !hasVScrollbar && !hasHScrollbar;
+              for (const s of snap) {
+                const ncs = getComputedStyle(s.n);
+                if (
+                  (ncs.clipPath || "none") !== s.clipPath ||
+                  ncs.overflowX !== s.overflowX ||
+                  ncs.overflowY !== s.overflowY ||
+                  (ncs.contain || "none") !== s.contain ||
+                  (ncs.contentVisibility || "visible") !== s.contentVisibility ||
+                  (ncs.maskImage || ncs.webkitMaskImage || "none") !== s.maskImage ||
+                  ncs.paddingTop !== s.paddingTop ||
+                  ncs.paddingRight !== s.paddingRight ||
+                  ncs.paddingBottom !== s.paddingBottom ||
+                  ncs.paddingLeft !== s.paddingLeft ||
+                  ncs.borderTopWidth !== s.borderTopWidth ||
+                  ncs.borderRightWidth !== s.borderRightWidth ||
+                  ncs.borderBottomWidth !== s.borderBottomWidth ||
+                  ncs.borderLeftWidth !== s.borderLeftWidth ||
+                  (ncs.transform || "none") !== s.transform ||
+                  (ncs.translate || "none") !== s.translate ||
+                  (ncs.scale || "none") !== s.scale ||
+                  (ncs.rotate || "none") !== s.rotate
+                ) {
+                  return true;
+                }
+                const r = s.n.getBoundingClientRect();
+                if (!hasVScrollbar && Math.abs(r.width - s.width) > 0.5) return true;
+                if (!hasHScrollbar && Math.abs(r.height - s.height) > 0.5) return true;
+                if (checkPos && (Math.abs(r.top - s.top) > 0.5 || Math.abs(r.left - s.left) > 0.5)) return true;
+              }
+              return false;
+            };
+            const activePropSet = new Set();
+            try {
+              for (const a of el.getAnimations()) {
+                if (a.playState !== "idle" && a.playState !== "finished" && a.transitionProperty) {
+                  activePropSet.add(a.transitionProperty);
+                }
+              }
+            } catch {}
 
-    // 4. Overlay occlusion (floating overlays only; in-flow panel scrolling beneath a sticky header or fixed banner is normal document flow)
-    const inset = Math.min(8, panelRect.width / 4, panelRect.height / 4);
-    const samplePoints = isInFlowDisclosure
-      ? []
-      : panelRect.width < 20 || panelRect.height < 20
-        ? [[panelRect.left + panelRect.width / 2, panelRect.top + panelRect.height / 2]]
-        : [
-            [panelRect.left + panelRect.width / 2, panelRect.top + panelRect.height / 2],
-            [panelRect.left + inset, panelRect.top + inset],
-            [panelRect.right - inset, panelRect.top + inset],
-            [panelRect.left + inset, panelRect.bottom - inset],
-            [panelRect.right - inset, panelRect.bottom - inset],
-          ];
-
-    const restorePe = [];
-    for (const peTarget of posEl && posEl !== panel ? [posEl, panel] : [panel]) {
-      if (peTarget instanceof HTMLElement && getComputedStyle(peTarget).pointerEvents === "none") {
-        const hadAttr = peTarget.hasAttribute("style");
-        const prevVal = peTarget.style.getPropertyValue("pointer-events");
-        const prevPrio = peTarget.style.getPropertyPriority("pointer-events");
-        peTarget.style.setProperty("pointer-events", "auto", "important");
-        restorePe.push(() => {
-          if (prevVal) peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
-          else if (!hadAttr) peTarget.removeAttribute("style");
-          else peTarget.style.removeProperty("pointer-events");
-        });
+            if (needsOverflow) {
+              const hasActiveOx = activePropSet.has("overflow") || activePropSet.has("overflow-x");
+              const hasActiveOy = activePropSet.has("overflow") || activePropSet.has("overflow-y");
+              const hasActiveOv = hasActiveOx || hasActiveOy;
+              const ovDone = () => {
+                const c = getComputedStyle(el);
+                return c.overflowX === "visible" && c.overflowY === "visible";
+              };
+              let done = false;
+              if ((allowDiscrete || hasActiveOv) && typeof el.animate === "function") {
+                let anim = null;
+                try {
+                  anim = el.animate(
+                    [{ overflowX: "visible", overflowY: "visible" }, { overflowX: "visible", overflowY: "visible" }],
+                    { duration: 1, fill: "forwards" },
+                  );
+                  if (ovDone()) {
+                    entry.unclipAnims.push(anim);
+                    done = true;
+                  } else {
+                    try { anim.cancel(); } catch {}
+                  }
+                } catch {
+                  if (anim) { try { anim.cancel(); } catch {} }
+                }
+              }
+              if (!done && hasActiveOv) {
+                if (hasActiveOx && hasActiveOy) {
+                  const scrubbed = tryScrubDiscreteTransitions(el, ["overflow", "overflow-x", "overflow-y"], ovDone);
+                  if (scrubbed) {
+                    entry.unclipScrubbed.push(...scrubbed);
+                    done = true;
+                  }
+                } else {
+                  // Only one overflow axis is actively transitioning (e.g. static overflow-x: clip + transitioning
+                  // overflow-y: visible -> hidden !important). Hold the static axis at "visible" while scrubbing
+                  // the active axis so CSS's coupled overflow-x/overflow-y computation resolves both to "visible".
+                  const staticAxis = hasActiveOx ? "overflow-y" : "overflow-x";
+                  const staticCamel = hasActiveOx ? "overflowY" : "overflowX";
+                  const activeProps = hasActiveOx ? ["overflow", "overflow-x"] : ["overflow", "overflow-y"];
+                  if (typeof el.animate === "function") {
+                    let staticAnim = null;
+                    try {
+                      staticAnim = el.animate([{ [staticCamel]: "visible" }, { [staticCamel]: "visible" }], { duration: 1, fill: "forwards" });
+                      const scrubbed = tryScrubDiscreteTransitions(el, activeProps, ovDone);
+                      if (scrubbed) {
+                        entry.unclipAnims.push(staticAnim);
+                        entry.unclipScrubbed.push(...scrubbed);
+                        done = true;
+                      } else {
+                        try { staticAnim.cancel(); } catch {}
+                      }
+                    } catch {
+                      if (staticAnim) { try { staticAnim.cancel(); } catch {} }
+                    }
+                  }
+                  if (!done) {
+                    if (applySheetProps([[staticAxis, "visible"]], [staticAxis])) {
+                      const scrubbed = tryScrubDiscreteTransitions(el, activeProps, ovDone);
+                      if (scrubbed) {
+                        entry.unclipScrubbed.push(...scrubbed);
+                        done = true;
+                      } else {
+                        removeSheetProps([staticAxis]);
+                      }
+                    }
+                  }
+                  if (!done) {
+                    // Prefer scrubbing the active axis alone (zero inline style mutation) when the static axis
+                    // is overflow-*: clip !important (e.g. inline style="overflow-x: clip !important" or stylesheet
+                    // clip !important paired with transitioning overflow-y: visible -> hidden !important).
+                    const activeAxisDone = () => {
+                      const c = getComputedStyle(el);
+                      return (hasActiveOx ? c.overflowX === "visible" : true) && (hasActiveOy ? c.overflowY === "visible" : true);
+                    };
+                    const scrubbed = tryScrubDiscreteTransitions(el, activeProps, activeAxisDone);
+                    if (scrubbed) {
+                      entry.unclipScrubbed.push(...scrubbed);
+                      done = true;
+                    }
+                  }
+                  if (!done) {
+                    const prevStaticVal = el.style.getPropertyValue(staticAxis);
+                    const prevStaticPrio = el.style.getPropertyPriority(staticAxis);
+                    if (prevStaticPrio === "important") {
+                      const preGeom = captureChainGeom();
+                      entry.mutatedInlineStyle = true;
+                      const didSup = allowDiscrete && suppressTransitionProps(el, cs, [staticAxis]);
+                      if (didSup && !entry.suppressedDiscreteProps.includes(staticAxis)) entry.suppressedDiscreteProps.push(staticAxis);
+                      el.style.setProperty(staticAxis, "visible", "important");
+                      if (chainGeomChanged(preGeom)) {
+                        if (didSup) {
+                          if (prevStaticVal) el.style.setProperty(staticAxis, prevStaticVal, prevStaticPrio);
+                          else el.style.removeProperty(staticAxis);
+                          void getComputedStyle(el).overflowX;
+                        }
+                        restoreStyleAttrClean(el, entry.prevStyleAttr);
+                        entry.mutatedInlineStyle = false;
+                      } else {
+                        const scrubbed = tryScrubDiscreteTransitions(el, activeProps, ovDone);
+                        if (scrubbed) {
+                          entry.unclipScrubbed.push(...scrubbed);
+                          done = true;
+                        } else {
+                          restoreStyleAttrClean(el, entry.prevStyleAttr);
+                          entry.mutatedInlineStyle = false;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              if (!done && !hasActiveOv) {
+                const elRect = el.getBoundingClientRect();
+                const panelWithinX = panelRect.left >= elRect.left - 1 && panelRect.right <= elRect.right + 1;
+                const panelWithinY = panelRect.top >= elRect.top - 1 && panelRect.bottom <= elRect.bottom + 1;
+                const ovEffectiveDone = () => {
+                  const c = getComputedStyle(el);
+                  if (axis === "y") return c.overflowY === "visible";
+                  if (axis === "x") return c.overflowX === "visible";
+                  const xOk = c.overflowX === "visible" || (c.overflowX === "clip" && panelWithinX);
+                  const yOk = c.overflowY === "visible" || (c.overflowY === "clip" && panelWithinY);
+                  return xOk && yOk;
+                };
+                const sheetAxes =
+                  axis === "y" && el.style.getPropertyPriority("overflow-x") === "important"
+                    ? [["overflow-y", "visible"]]
+                    : axis === "x" && el.style.getPropertyPriority("overflow-y") === "important"
+                      ? [["overflow-x", "visible"]]
+                      : [["overflow-x", "visible"], ["overflow-y", "visible"]];
+                const sheetExcl =
+                  sheetAxes.length === 1
+                    ? ["overflow", sheetAxes[0][0]]
+                    : ["overflow", "overflow-x", "overflow-y"];
+                if (applySheetProps(sheetAxes, sheetExcl) && ovEffectiveDone()) {
+                  done = true;
+                } else {
+                  removeSheetProps(sheetAxes.map((a) => a[0]));
+                }
+              }
+              if (!done && !hasActiveOv) {
+                const preGeom = captureChainGeom();
+                entry.mutatedInlineStyle = true;
+                const didSup = allowDiscrete && suppressTransitionProps(el, cs, ["overflow", "overflow-x", "overflow-y"]);
+                if (didSup) {
+                  for (const p of ["overflow", "overflow-x", "overflow-y"]) {
+                    if (!entry.suppressedDiscreteProps.includes(p)) entry.suppressedDiscreteProps.push(p);
+                  }
+                }
+                el.style.setProperty("overflow-x", "visible", "important");
+                el.style.setProperty("overflow-y", "visible", "important");
+                if (chainGeomChanged(preGeom)) {
+                  if (didSup) {
+                    if (entry.prevOverflowXVal) el.style.setProperty("overflow-x", entry.prevOverflowXVal, entry.prevOverflowXPrio);
+                    else el.style.removeProperty("overflow-x");
+                    if (entry.prevOverflowYVal) el.style.setProperty("overflow-y", entry.prevOverflowYVal, entry.prevOverflowYPrio);
+                    else el.style.removeProperty("overflow-y");
+                    void getComputedStyle(el).overflowX;
+                  }
+                  restoreStyleAttrClean(el, entry.prevStyleAttr);
+                  entry.mutatedInlineStyle = false;
+                }
+              }
+            }
+            if (needsContentVis) {
+              const hasActiveCv = activePropSet.has("content-visibility");
+              const cvDone = () => getComputedStyle(el).contentVisibility === "visible";
+              let done = false;
+              if (hasActiveCv) {
+                const scrubbed = tryScrubDiscreteTransitions(el, ["content-visibility"], cvDone);
+                if (scrubbed) {
+                  entry.unclipScrubbed.push(...scrubbed);
+                  done = true;
+                }
+              } else {
+                // Prefer adoptedStyleSheets over WAAPI for static content-visibility: auto because
+                // WebKit WAAPI contentVisibility breaks subtree hit-testing and inline style triggers [style]/MutationObserver.
+                if (applySheetProps([["content-visibility", "visible"]], ["content-visibility"]) && cvDone()) {
+                  done = true;
+                } else {
+                  removeSheetProps(["content-visibility"]);
+                }
+                if (!done) {
+                  const preGeom = captureChainGeom();
+                  entry.mutatedInlineStyle = true;
+                  const didSup = allowDiscrete && suppressTransitionProps(el, cs, ["content-visibility"]);
+                  if (didSup && !entry.suppressedDiscreteProps.includes("content-visibility")) entry.suppressedDiscreteProps.push("content-visibility");
+                  el.style.setProperty("content-visibility", "visible", "important");
+                  if (chainGeomChanged(preGeom)) {
+                    if (didSup) {
+                      if (entry.prevContentVisVal) el.style.setProperty("content-visibility", entry.prevContentVisVal, entry.prevContentVisPrio);
+                      else el.style.removeProperty("content-visibility");
+                      void getComputedStyle(el).contentVisibility;
+                    }
+                    restoreStyleAttrClean(el, entry.prevStyleAttr);
+                    entry.mutatedInlineStyle = false;
+                  }
+                }
+              }
+            }
+            if (needsContain) {
+              const hasActiveContain = activePropSet.has("contain");
+              const containDone = () => !(getComputedStyle(el).contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict");
+              let done = false;
+              if (hasActiveContain) {
+                const scrubbed = tryScrubDiscreteTransitions(el, ["contain"], containDone);
+                if (scrubbed) {
+                  entry.unclipScrubbed.push(...scrubbed);
+                  done = true;
+                }
+              } else {
+                // contain is non-animatable; use adoptedStyleSheets so el's style attribute is untouched
+                // (zero MutationObserver records and zero [style] selector transition side effects).
+                if (applySheetProps([["contain", nextContainVal]], ["contain"]) && containDone()) {
+                  done = true;
+                } else {
+                  removeSheetProps(["contain"]);
+                }
+                if (!done) {
+                  const preGeom = captureChainGeom();
+                  entry.mutatedInlineStyle = true;
+                  const didSup = allowDiscrete && suppressTransitionProps(el, cs, ["contain"]);
+                  if (didSup && !entry.suppressedDiscreteProps.includes("contain")) entry.suppressedDiscreteProps.push("contain");
+                  el.style.setProperty("contain", nextContainVal, "important");
+                  if (chainGeomChanged(preGeom)) {
+                    if (didSup) {
+                      if (entry.prevContainVal) el.style.setProperty("contain", entry.prevContainVal, entry.prevContainPrio);
+                      else el.style.removeProperty("contain");
+                      void getComputedStyle(el).contain;
+                    }
+                    restoreStyleAttrClean(el, entry.prevStyleAttr);
+                    entry.mutatedInlineStyle = false;
+                  }
+                }
+              }
+            }
+            if (needsOverflow && preUnclipRect) {
+                // Flush overflow layout change before starting WAAPI shift so Firefox preserves any active
+                // transform CSSTransition object identity and currentTime without firing transitioncancel.
+                void el.getBoundingClientRect();
+                const postUnclipRect = panel.getBoundingClientRect();
+                const needDx = preUnclipRect.left - postUnclipRect.left;
+                const needDy = preUnclipRect.top - postUnclipRect.top;
+                const isRestored = (r) =>
+                  Math.abs(r.top - preUnclipRect.top) <= 1 && Math.abs(r.left - preUnclipRect.left) <= 1;
+                if (!isRestored(postUnclipRect)) {
+                  const parentM = getCumulativeLinearMatrix(composedParentOf(el));
+                  const pDet = parentM.a * parentM.d - parentM.b * parentM.c;
+                  const parentInv = Math.abs(pDet) > 1e-6 ? parentM.inverse() : { a: 1, b: 0, c: 0, d: 1 };
+                  const localNeedDx = parentInv.a * needDx + parentInv.c * needDy;
+                  const localNeedDy = parentInv.b * needDx + parentInv.d * needDy;
+                  const shift = "translate(" + (-entry.prevScrollLeft) + "px, " + (-entry.prevScrollTop) + "px)";
+                  const nextTransform = entry.origTransform ? entry.origTransform + " " + shift : shift;
+                  let shiftedOk = false;
+                  if (typeof el.animate === "function") {
+                    // Tier 1: WAAPI individual translate (composite: add) mapped into el's parent local space.
+                    // Bypasses transform: !important and outer scale/rotation without disturbing active transform transitions.
+                    try {
+                      entry.shiftAnim = el.animate(
+                        [{ translate: localNeedDx + "px " + localNeedDy + "px" }, { translate: localNeedDx + "px " + localNeedDy + "px" }],
+                        { duration: 1, fill: "forwards", composite: "add" },
+                      );
+                      shiftedOk = isRestored(panel.getBoundingClientRect());
+                    } catch {
+                      shiftedOk = false;
+                    }
+                    if (!shiftedOk) {
+                      if (entry.shiftAnim) {
+                        try { entry.shiftAnim.cancel(); } catch {}
+                        entry.shiftAnim = null;
+                      }
+                      // Tier 2: WAAPI transform in el's local coordinate space.
+                      entry.shiftAnim = el.animate(
+                        [{ transform: nextTransform }, { transform: nextTransform }],
+                        { duration: 1, fill: "forwards" },
+                      );
+                      shiftedOk = isRestored(panel.getBoundingClientRect());
+                      if (!shiftedOk) {
+                        try { entry.shiftAnim.cancel(); } catch {}
+                        entry.shiftAnim = null;
+                      }
+                    }
+                  }
+                  if (!shiftedOk) {
+                    const activeTransProps = [];
+                    try {
+                      for (const anim of el.getAnimations()) {
+                        if (anim.playState !== "idle" && anim.playState !== "finished" && anim.transitionProperty) {
+                          activeTransProps.push(anim.transitionProperty);
+                        }
+                      }
+                    } catch {}
+                    if (!activeTransProps.includes("translate")) {
+                      // Tier 3a: inline translate !important (never cancels an active transform transition).
+                      let baseTx = 0;
+                      let baseTy = 0;
+                      const tStr = (cs.translate || "none").trim();
+                      if (tStr !== "none") {
+                        const tToks = tStr.split(/\\s+/);
+                        if (tToks[0] && tToks[0].endsWith("px")) baseTx = parseFloat(tToks[0]) || 0;
+                        if (tToks[1] && tToks[1].endsWith("px")) baseTy = parseFloat(tToks[1]) || 0;
+                      }
+                      entry.usedImportantTranslate = true;
+                      suppressTransitionProps(
+                        el,
+                        cs,
+                        [...entry.suppressedDiscreteProps, "translate"],
+                      );
+                      el.style.setProperty("translate", (baseTx + localNeedDx) + "px " + (baseTy + localNeedDy) + "px", "important");
+                      void getComputedStyle(el).translate;
+                      shiftedOk = isRestored(panel.getBoundingClientRect());
+                    }
+                    if (!shiftedOk && !activeTransProps.includes("transform")) {
+                      // Tier 3b: inline transform !important fallback when transform is not actively transitioning.
+                      entry.usedImportantTransform = true;
+                      suppressTransitionProps(
+                        el,
+                        cs,
+                        [
+                          ...entry.suppressedDiscreteProps,
+                          ...(entry.usedImportantTranslate ? ["translate"] : []),
+                          "transform",
+                        ],
+                      );
+                      el.style.setProperty("transform", nextTransform, "important");
+                      void getComputedStyle(el).transform;
+                      shiftedOk = isRestored(panel.getBoundingClientRect());
+                    }
+                    if (!shiftedOk && typeof panel.animate === "function") {
+                      // Tier 3c: shift panel via WAAPI translate so active !important transitions on el stay untouched.
+                      const pParentM = getCumulativeLinearMatrix(composedParentOf(panel));
+                      const ppDet = pParentM.a * pParentM.d - pParentM.b * pParentM.c;
+                      const ppInv = Math.abs(ppDet) > 1e-6 ? pParentM.inverse() : { a: 1, b: 0, c: 0, d: 1 };
+                      const curPR = panel.getBoundingClientRect();
+                      const remDx = preUnclipRect.left - curPR.left;
+                      const remDy = preUnclipRect.top - curPR.top;
+                      const pDx = ppInv.a * remDx + ppInv.c * remDy;
+                      const pDy = ppInv.b * remDx + ppInv.d * remDy;
+                      entry.shiftAnim = panel.animate(
+                        [{ translate: pDx + "px " + pDy + "px" }, { translate: pDx + "px " + pDy + "px" }],
+                        { duration: 1, fill: "forwards", composite: "add" },
+                      );
+                    }
+                  }
+                }
+            }
+          }
+          return fn();
+        } finally {
+          for (let i = saved.length - 1; i >= 0; i--) {
+            const {
+              el, cs, prevStyleAttr,
+              prevTransformVal, prevTransformPrio,
+              prevTranslateVal, prevTranslatePrio,
+              prevOverflowXVal, prevOverflowXPrio,
+              prevOverflowYVal, prevOverflowYPrio,
+              prevContainVal, prevContainPrio,
+              prevContentVisVal, prevContentVisPrio,
+              prevScrollLeft, prevScrollTop,
+              unclipAnims, unclipScrubbed, sheetOverride, shiftAnim, mutatedInlineStyle, usedImportantTransform, usedImportantTranslate, suppressedDiscreteProps,
+            } = saved[i];
+            if (shiftAnim) {
+              try { shiftAnim.cancel(); } catch {}
+            }
+            for (let j = unclipAnims.length - 1; j >= 0; j--) {
+              try { unclipAnims[j].cancel(); } catch {}
+            }
+            if (unclipScrubbed.length > 0) {
+              try { restoreScrubbedTransitions(unclipScrubbed); } catch {}
+              try { void getComputedStyle(el).overflowX; } catch {}
+            }
+            if (sheetOverride) {
+              try { sheetOverride.restore(); } catch {}
+            }
+            const hasSuppressedDiscrete = suppressedDiscreteProps.length > 0;
+            if (usedImportantTransform || usedImportantTranslate || hasSuppressedDiscrete) {
+              try {
+                const ex = [
+                  ...suppressedDiscreteProps,
+                  ...(usedImportantTranslate ? ["translate"] : []),
+                  ...(usedImportantTransform ? ["transform"] : []),
+                ];
+                suppressTransitionProps(el, cs, ex);
+                if (usedImportantTranslate) {
+                  if (prevTranslateVal) el.style.setProperty("translate", prevTranslateVal, prevTranslatePrio);
+                  else el.style.removeProperty("translate");
+                  try { void getComputedStyle(el).translate; } catch {}
+                }
+                if (usedImportantTransform) {
+                  if (prevTransformVal) el.style.setProperty("transform", prevTransformVal, prevTransformPrio);
+                  else el.style.removeProperty("transform");
+                  try { void getComputedStyle(el).transform; } catch {}
+                }
+                if (hasSuppressedDiscrete) {
+                  if (prevOverflowXVal) el.style.setProperty("overflow-x", prevOverflowXVal, prevOverflowXPrio);
+                  else el.style.removeProperty("overflow-x");
+                  if (prevOverflowYVal) el.style.setProperty("overflow-y", prevOverflowYVal, prevOverflowYPrio);
+                  else el.style.removeProperty("overflow-y");
+                  if (prevContainVal) el.style.setProperty("contain", prevContainVal, prevContainPrio);
+                  else el.style.removeProperty("contain");
+                  if (prevContentVisVal) el.style.setProperty("content-visibility", prevContentVisVal, prevContentVisPrio);
+                  else el.style.removeProperty("content-visibility");
+                  try { void getComputedStyle(el).overflowX; } catch {}
+                }
+              } catch {}
+            }
+            if (mutatedInlineStyle || usedImportantTransform || usedImportantTranslate || hasSuppressedDiscrete) {
+              try { restoreStyleAttrClean(el, prevStyleAttr); } catch {}
+            }
+            try {
+              if (prevScrollLeft) el.scrollLeft = prevScrollLeft;
+              if (prevScrollTop) el.scrollTop = prevScrollTop;
+              if (prevScrollLeft || prevScrollTop) void el.getBoundingClientRect();
+            } catch {}
+          }
+        }
+      };
+      let ancestorClipped = false;
+      if (!inTopLayer(panel)) {
+        const startEl = posEl !== panel && inTopLayer(posEl) ? panel : posEl;
+        let position = getComputedStyle(startEl).position;
+        let cur = composedParentOf(startEl);
+        const visitedClippers = [];
+        const clampMid = (lo, hi, a, b) => {
+          if (hi <= lo) return (lo + hi) / 2;
+          const start = Math.max(lo, a);
+          const end = Math.min(hi, b);
+          const v = start < end ? (start + end) / 2 : (lo + hi) / 2;
+          return Math.max(lo, Math.min(hi, v));
+        };
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          const cst = getComputedStyle(cur);
+          const fixedCb =
+            createsFixedContainingBlock(cst) ||
+            (cst.display !== "contents" && cst.display !== "inline" && cst.transformStyle === "preserve-3d");
+          // A positioned wrapper can itself escape ancestors above its containing block.
+          const contained = fixedCb || (position !== "fixed" &&
+            (position !== "absolute" || (cst.display !== "contents" && cst.position !== "static")));
+          if (contained && cst.display !== "contents") position = cst.position;
+          if (contained && cst.display !== "inline" && cst.display !== "contents") {
+            const paintContain = hasPaintContain(cst);
+            const { overflowX, overflowY } = cst;
+            // A hidden axis computes the opposite visible axis to auto. Disclosures can scroll there.
+            const clipsX = paintContain || overflowX === "hidden" || overflowX === "clip" ||
+              (!isInFlowDisclosure && overflowX === "auto" && overflowY === "hidden");
+            const clipsY = paintContain || overflowY === "hidden" || overflowY === "clip" ||
+              (!isInFlowDisclosure && overflowY === "auto" && overflowX === "hidden");
+            if (clipsX || clipsY) {
+              const cRect = cur.getBoundingClientRect();
+              // Compute overflow-clip-margin on untransformed dimensions, then apply live scale once.
+              const ocm = resolveOverflowClipInfo(cur, cst);
+              const scaleX = ocm.ancW > 0 ? cRect.width / ocm.ancW : 1;
+              const scaleY = ocm.ancH > 0 ? cRect.height / ocm.ancH : 1;
+              const padLeft = cRect.left + ocm.bL * scaleX;
+              const padRight = cRect.right - ocm.bR * scaleX;
+              const padTop = cRect.top + ocm.bT * scaleY;
+              const padBottom = cRect.bottom - ocm.bB * scaleY;
+              const ocmLeft = cRect.left + ocm.padL * scaleX;
+              const ocmRight = cRect.left + ocm.padR * scaleX;
+              const ocmTop = cRect.top + ocm.padT * scaleY;
+              const ocmBottom = cRect.top + ocm.padB * scaleY;
+              const left = Math.max(0, panelRect.left + 1);
+              const right = Math.min(window.innerWidth - 1, panelRect.right - 1);
+              const top = Math.max(0, panelRect.top + 1);
+              const bottom = Math.min(window.innerHeight - 1, panelRect.bottom - 1);
+              if (left > right || top > bottom) break;
+              const midX = clampMid(left, right, clipsX ? padLeft : -Infinity, clipsX ? padRight : Infinity);
+              const midY = clampMid(top, bottom, clipsY ? padTop : -Infinity, clipsY ? padBottom : Infinity);
+              const untransformed =
+                Math.abs(scaleX - 1) < 0.01 &&
+                Math.abs(scaleY - 1) < 0.01 &&
+                (cst.transform === "none" || !cst.transform) &&
+                (cst.translate === "none" || !cst.translate) &&
+                (cst.rotate === "none" || !cst.rotate) &&
+                (cst.scale === "none" || !cst.scale) &&
+                (cst.perspective === "none" || !cst.perspective) &&
+                (cst.filter === "none" || !cst.filter) &&
+                (cst.backdropFilter === "none" || !cst.backdropFilter) &&
+                (cst.willChange === "auto" || !cst.willChange) &&
+                (cst.clipPath === "none" || !cst.clipPath) &&
+                (cst.maskImage === "none" || !cst.maskImage) &&
+                (cst.webkitMaskImage === "none" || !cst.webkitMaskImage) &&
+                cst.opacity === "1" &&
+                (cst.mixBlendMode === "normal" || !cst.mixBlendMode) &&
+                (cst.isolation === "auto" || !cst.isolation);
+              const getClipPadBox = (el, cs) => {
+                const r = el.getBoundingClientRect();
+                const info = resolveOverflowClipInfo(el, cs);
+                const sx = info.ancW > 0 ? r.width / info.ancW : 1;
+                const sy = info.ancH > 0 ? r.height / info.ancH : 1;
+                return {
+                  left: r.left + info.bL * sx,
+                  right: r.right - info.bR * sx,
+                  top: r.top + info.bT * sy,
+                  bottom: r.bottom - info.bB * sy,
+                  ocmLeft: r.left + info.padL * sx,
+                  ocmRight: r.left + info.padR * sx,
+                  ocmTop: r.top + info.padT * sy,
+                  ocmBottom: r.top + info.padB * sy,
+                  rect: r,
+                };
+              };
+              const collectChainClippers = (axis = "both", bounds = panelRect) => {
+                const mayClipOnAxis = (el, acs) => {
+                  const aPaint = hasPaintContain(acs);
+                  const aClipsX = aPaint || acs.overflowX !== "visible";
+                  const aClipsY = aPaint || acs.overflowY !== "visible";
+                  if (!aClipsX && !aClipsY) return false;
+                  if (hasNonAxisTransform(el)) return true;
+                  const ap = getClipPadBox(el, acs);
+                  const clipsYEdge = aClipsY && (ap.bottom < bounds.bottom - 2 || ap.top > bounds.top + 2);
+                  const clipsXEdge = aClipsX && (ap.right < bounds.right - 2 || ap.left > bounds.left + 2);
+                  if (axis === "y") {
+                    const totallyHidesX = aClipsX && (ap.right <= bounds.left + 2 || ap.left >= bounds.right - 2);
+                    return clipsYEdge || totallyHidesX;
+                  }
+                  if (axis === "x") {
+                    const totallyHidesY = aClipsY && (ap.bottom <= bounds.top + 2 || ap.top >= bounds.bottom - 2);
+                    return clipsXEdge || totallyHidesY;
+                  }
+                  return clipsYEdge || clipsXEdge;
+                };
+                const list = [{ el: cur, cs: cst }];
+                for (const vc of visitedClippers) {
+                  if (mayClipOnAxis(vc.el, vc.cs)) list.push(vc);
+                }
+                if (inTopLayer(cur)) return list;
+                let a = composedParentOf(cur);
+                while (a && a !== document.body && a !== document.documentElement) {
+                  const acs = getComputedStyle(a);
+                  if (mayClipOnAxis(a, acs)) list.push({ el: a, cs: acs });
+                  if (inTopLayer(a)) break;
+                  a = composedParentOf(a);
+                }
+                return list;
+              };
+              const collectOuterClippers = () => {
+                const list = [{ el: cur, cs: cst }];
+                if (inTopLayer(cur)) return list;
+                let a = composedParentOf(cur);
+                while (a && a !== document.body && a !== document.documentElement) {
+                  const acs = getComputedStyle(a);
+                  if (hasPaintContain(acs) || acs.overflowX !== "visible" || acs.overflowY !== "visible") {
+                    list.push({ el: a, cs: acs });
+                  }
+                  if (inTopLayer(a)) break;
+                  a = composedParentOf(a);
+                }
+                return list;
+              };
+              const curRotated = hasNonAxisTransform(cur);
+              let measuredClip = 0;
+              if (curRotated) {
+                // When cur (or an outer ancestor of cur) has a non-axis transform (rotation/skew),
+                // evaluate each of cur's four clip edges along its exact local normal in cur's local frame
+                // so perpendicular loss is measured without 1/sin(theta) magnification or cross-edge leakage.
+                const curM = getCumulativeLinearMatrix(cur);
+                const det = Math.abs(curM.a * curM.d - curM.b * curM.c);
+                if (det > 1e-6 && ocm.ancW > 0 && ocm.ancH > 0) {
+                  const curInv = curM.inverse();
+                  const cx = (cRect.left + cRect.right) / 2;
+                  const cy = (cRect.top + cRect.bottom) / 2;
+                  const lenX = Math.hypot(curM.a, curM.b);
+                  const lenY = Math.hypot(curM.c, curM.d);
+                  const normalScaleY = lenX > 0 ? det / lenX : 1;
+                  const normalScaleX = lenY > 0 ? det / lenY : 1;
+                  const panelCorners = [
+                    [panelRect.left, panelRect.top],
+                    [panelRect.right, panelRect.top],
+                    [panelRect.left, panelRect.bottom],
+                    [panelRect.right, panelRect.bottom],
+                  ];
+                  let pMinLx = Infinity;
+                  let pMaxLx = -Infinity;
+                  let pMinLy = Infinity;
+                  let pMaxLy = -Infinity;
+                  for (const [vx, vy] of panelCorners) {
+                    const lx = curInv.a * (vx - cx) + curInv.c * (vy - cy);
+                    const ly = curInv.b * (vx - cx) + curInv.d * (vy - cy);
+                    if (lx < pMinLx) pMinLx = lx;
+                    if (lx > pMaxLx) pMaxLx = lx;
+                    if (ly < pMinLy) pMinLy = ly;
+                    if (ly > pMaxLy) pMaxLy = ly;
+                  }
+                  const padMinLx = -ocm.ancW / 2 + ocm.bL;
+                  const padMaxLx = ocm.ancW / 2 - ocm.bR;
+                  const padMinLy = -ocm.ancH / 2 + ocm.bT;
+                  const padMaxLy = ocm.ancH / 2 - ocm.bB;
+                  const panelCx0 = (panelRect.left + panelRect.right) / 2;
+                  const panelCy0 = (panelRect.top + panelRect.bottom) / 2;
+                  const measureRotatedEdge = (isY, positiveDir, padEdgeL, panelEndL, panelStartL, crossLoL, crossHiL, normalScale) => {
+                    const rawOverPx = (positiveDir ? panelEndL - padEdgeL : padEdgeL - panelEndL) * normalScale;
+                    if (rawOverPx <= 2) return 0;
+                    const toView = (u, v, dx, dy) => {
+                      const lx = isY ? u : v;
+                      const ly = isY ? v : u;
+                      return [cx + dx + curM.a * lx + curM.c * ly, cy + dy + curM.b * lx + curM.d * ly];
+                    };
+                    const hitLocal = (u, v, dx, dy) => {
+                      const [px, py] = toView(u, v, dx, dy);
+                      if (px < 0 || py < 0 || px >= window.innerWidth || py >= window.innerHeight) return false;
+                      return panelAt(px, py);
+                    };
+                    const eps = 0.02 / Math.max(0.1, normalScale);
+                    const refineLocal = (hitV, missV, u, dx, dy) => {
+                      let lo = hitV;
+                      let hi = missV;
+                      for (let k = 0; k < 20 && Math.abs(hi - lo) > eps; k++) {
+                        const mid = (lo + hi) / 2;
+                        if (hitLocal(u, mid, dx, dy)) lo = mid;
+                        else hi = mid;
+                      }
+                      return { hit: lo, edge: (lo + hi) / 2 };
+                    };
+                    const crossSpanL = Math.max(0, crossHiL - crossLoL);
+                    const crossScale = isY ? lenX : lenY;
+                    const crossSpanPx = crossSpanL * crossScale;
+                    const lineCount = Math.min(120, Math.max(9, Math.ceil(crossSpanPx / 8)));
+                    const coarseLines = [];
+                    for (let i = 0; i < lineCount; i++) {
+                      coarseLines.push(crossLoL + (crossSpanL * (i + 0.5)) / lineCount);
+                    }
+                    for (const f of [0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92]) {
+                      coarseLines.push(crossLoL + crossSpanL * f);
+                    }
+                    const scanRotatedUnclipped = (targets, fine) => withAncestorsUnclipped(targets, () => {
+                      const afterRect = panel.getBoundingClientRect();
+                      const dx = (afterRect.left + afterRect.right) / 2 - panelCx0;
+                      const dy = (afterRect.top + afterRect.bottom) / 2 - panelCy0;
+                      let lines = coarseLines;
+                      let mainSpacingPx = 8;
+                      let maxSteps = 80;
+                      if (fine) {
+                        const fineCount = Math.min(300, Math.max(lineCount + 1, Math.ceil(crossSpanPx / 2)));
+                        lines = [];
+                        for (let i = 0; i < fineCount; i++) {
+                          lines.push(crossLoL + (crossSpanL * (i + 0.5)) / fineCount);
+                        }
+                        mainSpacingPx = 3;
+                        maxSteps = 120;
+                      }
+                      const out = [];
+                      const startV = positiveDir ? Math.max(panelStartL, padEdgeL) : Math.min(panelStartL, padEdgeL);
+                      const endV = panelEndL;
+                      if (positiveDir ? endV <= startV : endV >= startV) return out;
+                      const spanPx = Math.abs(endV - startV) * normalScale;
+                      const steps = Math.min(maxSteps, Math.max(12, Math.ceil(spanPx / mainSpacingPx)));
+                      for (const u of lines) {
+                        let firstHit = null;
+                        let prevMiss = null;
+                        let bestHit = null;
+                        let firstMissAfter = null;
+                        for (let s = 0; s <= steps; s++) {
+                          const v = startV + ((endV - startV) * s) / steps;
+                          if (hitLocal(u, v, dx, dy)) {
+                            if (firstHit === null) {
+                              firstHit = v;
+                              if (s > 0) prevMiss = startV + ((endV - startV) * (s - 1)) / steps;
+                            }
+                            bestHit = v;
+                            firstMissAfter = null;
+                          } else if (bestHit !== null && firstMissAfter === null) {
+                            firstMissAfter = v;
+                          }
+                        }
+                        if (bestHit !== null) {
+                          let afterHit = bestHit;
+                          let afterEnd = bestHit;
+                          if (firstMissAfter !== null) {
+                            const ref = refineLocal(bestHit, firstMissAfter, u, dx, dy);
+                            afterHit = ref.hit;
+                            afterEnd = ref.edge;
+                          } else {
+                            const beyond = endV + (positiveDir ? 1 : -1) / Math.max(0.1, normalScale);
+                            if (!hitLocal(u, beyond, dx, dy)) {
+                              const ref = refineLocal(bestHit, beyond, u, dx, dy);
+                              afterHit = ref.hit;
+                              afterEnd = ref.edge;
+                            }
+                          }
+                          let afterStartHit = firstHit;
+                          let afterStart = firstHit;
+                          if (prevMiss !== null) {
+                            const ref = refineLocal(firstHit, prevMiss, u, dx, dy);
+                            afterStartHit = ref.hit;
+                            afterStart = ref.edge;
+                          }
+                          out.push({ u, afterStart, afterStartHit, afterEnd, afterHit });
+                        }
+                      }
+                      return out;
+                    }, "both");
+                    const evalRotatedLoss = (unclipped, otherTargets) => {
+                      const stepL = (positiveDir ? 1 : -1) / Math.max(0.1, normalScale);
+                      const measured = [];
+                      for (const { u, afterStart, afterStartHit, afterEnd, afterHit } of unclipped) {
+                        if (hitLocal(u, afterHit, 0, 0)) continue;
+                        const nearInside = padEdgeL - stepL;
+                        const hasNearInside =
+                          (positiveDir ? nearInside >= panelStartL && nearInside < afterHit : nearInside <= panelStartL && nearInside > afterHit) &&
+                          hitLocal(u, nearInside, 0, 0);
+                        const hasAfterStart =
+                          (positiveDir ? afterStartHit < afterHit : afterStartHit > afterHit) &&
+                          hitLocal(u, afterStartHit, 0, 0);
+                        let beforeEdge = null;
+                        if (hasAfterStart || hasNearInside) {
+                          const lo = hasAfterStart && hasNearInside
+                            ? (positiveDir ? Math.max(afterStartHit, nearInside) : Math.min(afterStartHit, nearInside))
+                            : (hasAfterStart ? afterStartHit : nearInside);
+                          beforeEdge = refineLocal(lo, afterHit, u, 0, 0).edge;
+                        } else if (positiveDir ? afterStartHit < afterHit : afterStartHit > afterHit) {
+                          const probeSteps = Math.min(32, Math.max(8, Math.ceil((Math.abs(afterHit - afterStartHit) * normalScale) / 6)));
+                          let found = null;
+                          for (let s = 1; s < probeSteps; s++) {
+                            const v = afterStartHit + ((afterHit - afterStartHit) * s) / probeSteps;
+                            if (hitLocal(u, v, 0, 0)) { found = v; break; }
+                          }
+                          if (found !== null) {
+                            beforeEdge = refineLocal(found, afterHit, u, 0, 0).edge;
+                          }
+                        }
+                        if (otherTargets && beforeEdge !== null && ((positiveDir ? padEdgeL - beforeEdge : beforeEdge - padEdgeL) * normalScale > 2)) {
+                          continue;
+                        }
+                        measured.push({ u, afterStart, afterStartHit, afterEnd, afterHit, beforeEdge, preInsideHit: hasNearInside });
+                      }
+                      let candidates = measured;
+                      if (otherTargets && otherTargets.length > 0 && measured.length > 0) {
+                        candidates = withAncestorsUnclipped(otherTargets, () => {
+                          const afterRect = panel.getBoundingClientRect();
+                          const dx = (afterRect.left + afterRect.right) / 2 - panelCx0;
+                          const dy = (afterRect.top + afterRect.bottom) / 2 - panelCy0;
+                          return measured.filter(({ u, afterStartHit, afterHit, beforeEdge, preInsideHit }) => {
+                            if (hitLocal(u, afterHit, dx, dy)) return false;
+                            if (!preInsideHit && hitLocal(u, padEdgeL - stepL, dx, dy)) return false;
+                            const probeCutoff = beforeEdge !== null ? beforeEdge + 0.5 * stepL : afterStartHit;
+                            if (
+                              (positiveDir ? probeCutoff <= afterHit : probeCutoff >= afterHit) &&
+                              hitLocal(u, probeCutoff, dx, dy)
+                            ) {
+                              return false;
+                            }
+                            return true;
+                          });
+                        });
+                      }
+                      let maxLossPx = 0;
+                      for (const { afterStart, afterEnd, beforeEdge } of candidates) {
+                        const effectiveStart = beforeEdge !== null ? beforeEdge : afterStart;
+                        const lossPx = (positiveDir ? afterEnd - effectiveStart : effectiveStart - afterEnd) * normalScale;
+                        if (lossPx > maxLossPx) maxLossPx = lossPx;
+                      }
+                      return Math.round(maxLossPx) > 2 ? maxLossPx : 0;
+                    };
+                    let loss = evalRotatedLoss(scanRotatedUnclipped([{ el: cur, cs: cst }], false), null);
+                    if (loss < rawOverPx - 2 && crossSpanPx > 2) {
+                      loss = Math.max(loss, evalRotatedLoss(scanRotatedUnclipped([{ el: cur, cs: cst }], true), null));
+                    }
+                    if (loss === 0) {
+                      const allTargets = collectChainClippers("both", panelRect);
+                      if (allTargets.length > 1) {
+                        loss = evalRotatedLoss(scanRotatedUnclipped(allTargets, false), allTargets.slice(1));
+                        if (loss < rawOverPx - 2 && crossSpanPx > 2) {
+                          loss = Math.max(loss, evalRotatedLoss(scanRotatedUnclipped(allTargets, true), allTargets.slice(1)));
+                        }
+                      }
+                    }
+                    return loss;
+                  };
+                  if (clipsY) {
+                    measuredClip = Math.max(
+                      measuredClip,
+                      measureRotatedEdge(true, true, padMaxLy, pMaxLy, pMinLy, pMinLx, pMaxLx, normalScaleY),
+                      measureRotatedEdge(true, false, padMinLy, pMinLy, pMaxLy, pMinLx, pMaxLx, normalScaleY),
+                    );
+                  }
+                  if (clipsX) {
+                    measuredClip = Math.max(
+                      measuredClip,
+                      measureRotatedEdge(false, true, padMaxLx, pMaxLx, pMinLx, pMinLy, pMaxLy, normalScaleX),
+                      measureRotatedEdge(false, false, padMinLx, pMinLx, pMaxLx, pMinLy, pMaxLy, normalScaleX),
+                    );
+                  }
+                }
+              } else if (panelNeedsScanlines) {
+                // When the panel carries a clip-path or non-axis transform (rotation/skew) inside an axis-aligned
+                // clipping ancestor, measure exact painted loss attributable to cur across scanlines.
+                const rawClipY = clipsY && (panelRect.bottom - padBottom > 2 || padTop - panelRect.top > 2);
+                const rawClipX = clipsX && (panelRect.right - padRight > 2 || padLeft - panelRect.left > 2);
+                if (rawClipY || rawClipX) {
+                  const pScaleX = panel.offsetWidth > 0 ? panelRect.width / panel.offsetWidth : 1;
+                  const pScaleY = panel.offsetHeight > 0 ? panelRect.height / panel.offsetHeight : 1;
+                  const parseClipLen = (tok, size, scale) => {
+                    if (!tok) return NaN;
+                    const t = tok.trim();
+                    if (t === "0") return 0;
+                    if (t.endsWith("%")) return (parseFloat(t) / 100) * size;
+                    if (t.endsWith("px")) return parseFloat(t) * scale;
+                    return NaN;
+                  };
+                  const clipHintX = [];
+                  const clipHintY = [];
+                  const addHint = (arr, v) => { if (Number.isFinite(v)) arr.push(v); };
+                  const panelLinM = getCumulativeLinearMatrix(panel);
+                  const panelPositiveAxisAligned =
+                    panelLinM.a > 1e-3 &&
+                    panelLinM.d > 1e-3 &&
+                    Math.abs(panelLinM.b) <= 1e-3 &&
+                    Math.abs(panelLinM.c) <= 1e-3;
+                  const canBoundInset = !curRotated && panelPositiveAxisAligned && !/\\b(?:margin-box|view-box)\\b/i.test(panelClipPath);
+                  const canBoundBorderBox = canBoundInset && !/\\b(?:content-box|padding-box)\\b/i.test(panelClipPath);
+                  let clipMinX = panelRect.left;
+                  let clipMaxX = panelRect.right;
+                  let clipMinY = panelRect.top;
+                  let clipMaxY = panelRect.bottom;
+                  const mInset = panelClipPath.match(/inset\\(([^)]+)\\)/i);
+                  if (mInset) {
+                    const toks = mInset[1].split(/\\bround\\b/i)[0].trim().split(/\\s+/).filter(Boolean);
+                    if (toks.length >= 1 && toks.length <= 4) {
+                      const t = parseClipLen(toks[0], panelRect.height, pScaleY);
+                      const r = parseClipLen(toks[1] ?? toks[0], panelRect.width, pScaleX);
+                      const b = parseClipLen(toks[2] ?? toks[0], panelRect.height, pScaleY);
+                      const l = parseClipLen(toks[3] ?? toks[1] ?? toks[0], panelRect.width, pScaleX);
+                      if (Number.isFinite(l) && Number.isFinite(r)) addHint(clipHintX, panelRect.left + (l + (panelRect.width - r)) / 2);
+                      if (Number.isFinite(t) && Number.isFinite(b)) addHint(clipHintY, panelRect.top + (t + (panelRect.height - b)) / 2);
+                      if (canBoundInset) {
+                        if (Number.isFinite(t) && t >= 0) clipMinY = Math.max(clipMinY, panelRect.top + t);
+                        if (Number.isFinite(r) && r >= 0) clipMaxX = Math.min(clipMaxX, panelRect.right - r);
+                        if (Number.isFinite(b) && b >= 0) clipMaxY = Math.min(clipMaxY, panelRect.bottom - b);
+                        if (Number.isFinite(l) && l >= 0) clipMinX = Math.max(clipMinX, panelRect.left + l);
+                      }
+                    }
+                  }
+                  const mAt = panelClipPath.match(/(?:circle|ellipse)\\([^)]*\\bat\\s+([^\\s)]+)\\s+([^\\s)]+)/i);
+                  if (mAt) {
+                    addHint(clipHintX, panelRect.left + parseClipLen(mAt[1], panelRect.width, pScaleX));
+                    addHint(clipHintY, panelRect.top + parseClipLen(mAt[2], panelRect.height, pScaleY));
+                  }
+                  const mXywh = panelClipPath.match(/xywh\\(([^)]+)\\)/i);
+                  if (mXywh) {
+                    const toks = mXywh[1].split(/\\bround\\b/i)[0].trim().split(/\\s+/).filter(Boolean);
+                    if (toks.length >= 4) {
+                      const x = parseClipLen(toks[0], panelRect.width, pScaleX);
+                      const y = parseClipLen(toks[1], panelRect.height, pScaleY);
+                      const cw = parseClipLen(toks[2], panelRect.width, pScaleX);
+                      const ch = parseClipLen(toks[3], panelRect.height, pScaleY);
+                      addHint(clipHintX, panelRect.left + x + cw / 2);
+                      addHint(clipHintY, panelRect.top + y + ch / 2);
+                      if (canBoundBorderBox && Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(cw) && Number.isFinite(ch) && cw >= 0 && ch >= 0) {
+                        clipMinX = Math.max(clipMinX, panelRect.left + x);
+                        clipMaxX = Math.min(clipMaxX, panelRect.left + x + cw);
+                        clipMinY = Math.max(clipMinY, panelRect.top + y);
+                        clipMaxY = Math.min(clipMaxY, panelRect.top + y + ch);
+                      }
+                    }
+                  }
+                  const mRect = panelClipPath.match(/rect\\(([^)]+)\\)/i);
+                  if (mRect) {
+                    const toks = mRect[1].split(/\\bround\\b/i)[0].trim().split(/\\s+/).filter(Boolean);
+                    if (toks.length >= 4) {
+                      const t = parseClipLen(toks[0], panelRect.height, pScaleY);
+                      const r = parseClipLen(toks[1], panelRect.width, pScaleX);
+                      const b = parseClipLen(toks[2], panelRect.height, pScaleY);
+                      const l = parseClipLen(toks[3], panelRect.width, pScaleX);
+                      addHint(clipHintX, panelRect.left + (l + r) / 2);
+                      addHint(clipHintY, panelRect.top + (t + b) / 2);
+                      if (canBoundBorderBox) {
+                        if (Number.isFinite(t)) clipMinY = Math.max(clipMinY, panelRect.top + t);
+                        if (Number.isFinite(r)) clipMaxX = Math.min(clipMaxX, panelRect.left + r);
+                        if (Number.isFinite(b)) clipMaxY = Math.min(clipMaxY, panelRect.top + b);
+                        if (Number.isFinite(l)) clipMinX = Math.max(clipMinX, panelRect.left + l);
+                      }
+                    }
+                  }
+                  const mPoly = panelClipPath.match(/polygon\\(([^)]+)\\)/i);
+                  if (mPoly) {
+                    const pts = mPoly[1].split(",").map((p) => p.trim().split(/\\s+/).filter(Boolean)).filter((p) => p.length >= 2);
+                    const xs = [];
+                    const ys = [];
+                    for (const p of pts) {
+                      const vx = parseClipLen(p[p.length - 2], panelRect.width, pScaleX);
+                      const vy = parseClipLen(p[p.length - 1], panelRect.height, pScaleY);
+                      if (Number.isFinite(vx) && Number.isFinite(vy)) {
+                        xs.push(panelRect.left + vx);
+                        ys.push(panelRect.top + vy);
+                      }
+                    }
+                    if (xs.length > 0) {
+                      addHint(clipHintX, (Math.min(...xs) + Math.max(...xs)) / 2);
+                      addHint(clipHintX, xs.reduce((a, b) => a + b, 0) / xs.length);
+                      addHint(clipHintY, (Math.min(...ys) + Math.max(...ys)) / 2);
+                      addHint(clipHintY, ys.reduce((a, b) => a + b, 0) / ys.length);
+                      for (let i = 0; i < xs.length; i++) {
+                        const j = (i + 1) % xs.length;
+                        addHint(clipHintX, (xs[i] + xs[j]) / 2);
+                        addHint(clipHintY, (ys[i] + ys[j]) / 2);
+                      }
+                      if (canBoundBorderBox && xs.length === pts.length && ys.length === pts.length) {
+                        clipMinX = Math.max(clipMinX, Math.min(...xs));
+                        clipMaxX = Math.min(clipMaxX, Math.max(...xs));
+                        clipMinY = Math.max(clipMinY, Math.min(...ys));
+                        clipMaxY = Math.min(clipMaxY, Math.max(...ys));
+                      }
+                    }
+                  }
+                  const measureAxisWithClipPath = (isY, positiveDir, padEdge, ocmEdge, panelEnd, panelStart, farInView, nearLimit, crossLo, crossHi) => {
+                    const effPanelEnd = !curRotated
+                      ? (isY ? (positiveDir ? clipMaxY : clipMinY) : (positiveDir ? clipMaxX : clipMinX))
+                      : panelEnd;
+                    const rawOver = curRotated ? Math.abs(panelEnd - panelStart) : (positiveDir ? effPanelEnd - padEdge : padEdge - effPanelEnd);
+                    if (rawOver <= 2) return 0;
+                    const ocmOver = positiveDir ? effPanelEnd - ocmEdge : ocmEdge - effPanelEnd;
+                    if (!curRotated && untransformed && ocmOver <= 2) return 0;
+                    if (!curRotated && (positiveDir ? farInView <= padEdge : farInView >= padEdge)) return 0;
+                    const parseNonNegInsetClipEdge = (el, cs, allowRounded = false) => {
+                      if (cs.display === "contents") return null;
+                      const cp = (cs.clipPath || "none").trim();
+                      if (cp === "none") return null;
+                      const m = cp.match(/inset\\(([^)]+)\\)/i);
+                      if (!m) return null;
+                      const roundSplit = m[1].split(/\\bround\\b/i);
+                      if (!allowRounded && roundSplit.length > 1 && /[1-9]/.test(roundSplit[1])) return null;
+                      const boxMatch = cp.match(/\\b([a-z]+-box)\\b/i);
+                      const boxKind = boxMatch ? boxMatch[1].toLowerCase() : "border-box";
+                      if (boxKind !== "border-box" && boxKind !== "padding-box" && boxKind !== "content-box") return null;
+                      const lm = getCumulativeLinearMatrix(el);
+                      if (!(lm.a > 1e-3 && lm.d > 1e-3 && Math.abs(lm.b) <= 1e-3 && Math.abs(lm.c) <= 1e-3)) return null;
+                      const r = el.getBoundingClientRect();
+                      const hasOffsets = el instanceof HTMLElement && el.offsetWidth > 0 && el.offsetHeight > 0;
+                      if (boxKind !== "border-box" && !hasOffsets) return null;
+                      const sx = hasOffsets ? r.width / el.offsetWidth : 1;
+                      const sy = hasOffsets ? r.height / el.offsetHeight : 1;
+                      let refL = r.left;
+                      let refR = r.right;
+                      let refT = r.top;
+                      let refB = r.bottom;
+                      if (boxKind === "padding-box" || boxKind === "content-box") {
+                        const bL = parseFloat(cs.borderLeftWidth) || 0;
+                        const bR = parseFloat(cs.borderRightWidth) || 0;
+                        const bT = parseFloat(cs.borderTopWidth) || 0;
+                        const bB = parseFloat(cs.borderBottomWidth) || 0;
+                        if (
+                          Math.abs((el.offsetWidth - bL - bR) - el.clientWidth) > 1 ||
+                          Math.abs((el.offsetHeight - bT - bB) - el.clientHeight) > 1
+                        ) {
+                          return null;
+                        }
+                        let inL = bL;
+                        let inR = bR;
+                        let inT = bT;
+                        let inB = bB;
+                        if (boxKind === "content-box") {
+                          inL += parseFloat(cs.paddingLeft) || 0;
+                          inR += parseFloat(cs.paddingRight) || 0;
+                          inT += parseFloat(cs.paddingTop) || 0;
+                          inB += parseFloat(cs.paddingBottom) || 0;
+                        }
+                        refL += inL * sx;
+                        refR -= inR * sx;
+                        refT += inT * sy;
+                        refB -= inB * sy;
+                        if (refR < refL || refB < refT) return null;
+                      }
+                      const refW = refR - refL;
+                      const refH = refB - refT;
+                      const toks = roundSplit[0].trim().split(/\\s+/).filter(Boolean);
+                      if (toks.length < 1 || toks.length > 4) return null;
+                      const it = parseClipLen(toks[0], refH, sy);
+                      const ir = parseClipLen(toks[1] ?? toks[0], refW, sx);
+                      const ib = parseClipLen(toks[2] ?? toks[0], refH, sy);
+                      const il = parseClipLen(toks[3] ?? toks[1] ?? toks[0], refW, sx);
+                      if (isY) {
+                        return positiveDir
+                          ? (Number.isFinite(ib) && ib >= 0 ? refB - ib : null)
+                          : (Number.isFinite(it) && it >= 0 ? refT + it : null);
+                      }
+                      return positiveDir
+                        ? (Number.isFinite(ir) && ir >= 0 ? refR - ir : null)
+                        : (Number.isFinite(il) && il >= 0 ? refL + il : null);
+                    };
+                    const pt = (cross, main) => (isY ? [cross, main] : [main, cross]);
+                    // Float binary search (<=0.01px error) avoids discrete 1px quantization drift on subpixel
+                    // transforms (e.g. translateY(.51px)) and WebKit's closed clip-path boundary overcount.
+                    const refineFloatBoundary = (hitPos, missPos, crossCoord) => {
+                      let lo = hitPos;
+                      let hi = missPos;
+                      for (let k = 0; k < 20 && Math.abs(hi - lo) > 0.02; k++) {
+                        const mid = (lo + hi) / 2;
+                        if (panelAt(...pt(crossCoord, mid))) lo = mid;
+                        else hi = mid;
+                      }
+                      return { hit: lo, edge: (lo + hi) / 2 };
+                    };
+                    const span = Math.max(0, crossHi - crossLo);
+                    const lineCount = Math.min(120, Math.max(9, Math.ceil(span / 8)));
+                    const coarseSeen = new Set();
+                    const sampleSet = [];
+                    const pushLine = (arr, seen, v) => {
+                      const iv = Math.round(v);
+                      if (!seen.has(iv)) {
+                        seen.add(iv);
+                        arr.push(iv + 0.5);
+                      }
+                    };
+                    for (const h of (isY ? clipHintX : clipHintY)) {
+                      if (h >= crossLo - 1 && h <= crossHi + 1) pushLine(sampleSet, coarseSeen, Math.max(crossLo, Math.min(crossHi, h)));
+                    }
+                    for (let i = 0; i < lineCount; i++) {
+                      pushLine(sampleSet, coarseSeen, crossLo + (span * (i + 0.5)) / lineCount);
+                    }
+                    for (const f of [0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92]) {
+                      pushLine(sampleSet, coarseSeen, crossLo + span * f);
+                    }
+                    const viewMainAxis = isY ? window.innerHeight : window.innerWidth;
+                    // Empirically probe whether outer ancestor oa paints panel past oPadE (zero heuristics,
+                    // zero DOM mutations). Returns true if oa paints past oPadE, false if oa clips at oPadE,
+                    // or null if inconclusive (e.g. no live hit pixel inside refEl to shift).
+                    const probeOuterClipMarginLive = (oa, oPadE, refEl, refPadStart, refPadEnd) => {
+                      const refPadEdge = positiveDir ? refPadEnd : refPadStart;
+                      // Fast path: if oPadE is strictly inside refPadEdge, direct hit-test between oPadE and refPadEdge.
+                      if (positiveDir ? oPadE < refPadEdge - 0.5 : oPadE > refPadEdge + 0.5) {
+                        const probeLimit = positiveDir ? Math.min(refPadEdge - 1, panelEnd - 1) : Math.max(refPadEdge + 1, panelEnd + 1);
+                        const probeVs = positiveDir
+                          ? [oPadE + 2, (oPadE + probeLimit) / 2, probeLimit]
+                          : [oPadE - 2, (oPadE + probeLimit) / 2, probeLimit];
+                        for (const pv of probeVs) {
+                          if (positiveDir ? pv <= oPadE || pv > probeLimit : pv >= oPadE || pv < probeLimit) continue;
+                          for (const cross of sampleSet) {
+                            if (panelAt(...pt(cross, pv))) return true;
+                          }
+                        }
+                      }
+                      // Shift oa's direct child containing refEl via WAAPI so a known live panel hit pixel
+                      // lands at oPadE +/- 2, immune to panel/wrapper clip-path holes or browser-specific
+                      // overflow-clip-margin gating (e.g. Chromium will-change:transform vs Firefox translateZ(0)).
+                      const rawProbeMain = positiveDir ? oPadE + 2 : oPadE - 2;
+                      const probeMain = positiveDir
+                        ? Math.min(viewMainAxis - 0.25, rawProbeMain)
+                        : Math.max(0.25, rawProbeMain);
+                      if (positiveDir ? probeMain < oPadE + 0.5 : probeMain > oPadE - 0.5) return null;
+                      if (probeMain < 0.25 || probeMain > viewMainAxis - 0.25) return null;
+                      let hitCross = null;
+                      let hitMain = null;
+                      const innerStart = positiveDir ? Math.max(refPadStart + 1, panelStart + 1) : Math.min(refPadEnd - 1, panelStart - 1);
+                      const innerEnd = positiveDir
+                        ? Math.min(refPadEnd - 1, oPadE - 1, panelEnd - 1)
+                        : Math.max(refPadStart + 1, oPadE + 1, panelEnd + 1);
+                      if (positiveDir ? innerEnd > innerStart : innerEnd < innerStart) {
+                        const centerCross = (crossLo + crossHi) / 2;
+                        const crossOrder = [centerCross, ...sampleSet];
+                        const innerVs = [innerEnd, (innerStart + innerEnd) / 2, innerStart];
+                        for (const iv of innerVs) {
+                          for (const cross of crossOrder) {
+                            if (panelAt(...pt(cross, iv))) {
+                              hitCross = cross;
+                              hitMain = iv;
+                              break;
+                            }
+                          }
+                          if (hitCross !== null) break;
+                        }
+                      }
+                      if (hitCross === null || hitMain === null) return null;
+                      let oaChild = refEl;
+                      while (oaChild && composedParentOf(oaChild) !== oa) oaChild = composedParentOf(oaChild);
+                      if (!oaChild || composedParentOf(oaChild) !== oa || typeof oaChild.animate !== "function") return null;
+                      const shiftMain = probeMain - hitMain;
+                      const wantDx = isY ? 0 : shiftMain;
+                      const wantDy = isY ? shiftMain : 0;
+                      const oaM = getCumulativeLinearMatrix(oa);
+                      const oaDet = oaM.a * oaM.d - oaM.b * oaM.c;
+                      const oaInv = Math.abs(oaDet) > 1e-6 ? oaM.inverse() : { a: 1, b: 0, c: 0, d: 1 };
+                      const lDx = oaInv.a * wantDx + oaInv.c * wantDy;
+                      const lDy = oaInv.b * wantDx + oaInv.d * wantDy;
+                      const oaRect0 = oa.getBoundingClientRect();
+                      let probeAnim = null;
+                      try {
+                        const verifyProbeShift = () => {
+                          const p1 = panel.getBoundingClientRect();
+                          const oa1 = oa.getBoundingClientRect();
+                          return (
+                            Math.abs((p1.left - panelRect.left) - wantDx) <= 1.5 &&
+                            Math.abs((p1.top - panelRect.top) - wantDy) <= 1.5 &&
+                            Math.abs(oa1.left - oaRect0.left) <= 0.5 &&
+                            Math.abs(oa1.top - oaRect0.top) <= 0.5
+                          );
+                        };
+                        probeAnim = oaChild.animate(
+                          [{ translate: lDx + "px " + lDy + "px" }, { translate: lDx + "px " + lDy + "px" }],
+                          { duration: 1, fill: "forwards", composite: "add" },
+                        );
+                        let ok = verifyProbeShift();
+                        if (!ok) {
+                          try { probeAnim.cancel(); } catch {}
+                          const ocCs = getComputedStyle(oaChild);
+                          const origTr = ocCs.transform && ocCs.transform !== "none" ? ocCs.transform : "";
+                          const nextTr = origTr ? "translate(" + lDx + "px, " + lDy + "px) " + origTr : "translate(" + lDx + "px, " + lDy + "px)";
+                          probeAnim = oaChild.animate([{ transform: nextTr }, { transform: nextTr }], { duration: 1, fill: "forwards" });
+                          ok = verifyProbeShift();
+                        }
+                        if (!ok) return null;
+                        return panelAt(...pt(hitCross, probeMain));
+                      } catch {
+                        return null;
+                      } finally {
+                        if (probeAnim) {
+                          try { probeAnim.cancel(); } catch {}
+                        }
+                      }
+                    };
+                    // If an outer ancestor already strictly clips >2px inside cur's own padEdge
+                    // (via overflow:hidden, contain:paint, overflow:clip, or clip-path:inset()), cur cannot
+                    // be the active clipper on this edge — skip without touching cur at all (0 DOM mutations).
+                    if (!curRotated && !inTopLayer(cur)) {
+                      const curPadBox = getClipPadBox(cur, cst);
+                      const curPadStart = isY ? curPadBox.top : curPadBox.left;
+                      const curPadEnd = isY ? curPadBox.bottom : curPadBox.right;
+                      let curPos = cst.position;
+                      let oa = composedParentOf(cur);
+                      while (oa && oa instanceof Element) {
+                        const oacs = getComputedStyle(oa);
+                        if (oacs.display === "contents") {
+                          oa = composedParentOf(oa);
+                          continue;
+                        }
+                        const oaFixedCb =
+                          createsFixedContainingBlock(oacs) ||
+                          (oacs.display !== "inline" && oacs.transformStyle === "preserve-3d");
+                        const oaContains =
+                          oaFixedCb ||
+                          (curPos !== "fixed" && (curPos !== "absolute" || oacs.position !== "static"));
+                        if (oaContains) curPos = oacs.position;
+                        let guaranteedOuterEdge = null;
+                        if (oaContains && oa !== document.body && oa !== document.documentElement && !hasNonAxisTransform(oa)) {
+                          const oaPaint = hasPaintContain(oacs);
+                          const oaOv = isY ? oacs.overflowY : oacs.overflowX;
+                          if (oaOv === "hidden") {
+                            const oap = getClipPadBox(oa, oacs);
+                            guaranteedOuterEdge = isY ? (positiveDir ? oap.bottom : oap.top) : (positiveDir ? oap.right : oap.left);
+                          } else if (oaPaint || oaOv === "clip") {
+                            const oap = getClipPadBox(oa, oacs);
+                            const oPadE = isY ? (positiveDir ? oap.bottom : oap.top) : (positiveDir ? oap.right : oap.left);
+                            const oOcmE = isY ? (positiveDir ? oap.ocmBottom : oap.ocmTop) : (positiveDir ? oap.ocmRight : oap.ocmLeft);
+                            guaranteedOuterEdge = positiveDir ? Math.max(oPadE, oOcmE) : Math.min(oPadE, oOcmE);
+                            if (positiveDir ? (oPadE < padEdge - 2 && oOcmE > oPadE + 0.5) : (oPadE > padEdge + 2 && oOcmE < oPadE - 0.5)) {
+                              const paintsPastPad = probeOuterClipMarginLive(oa, oPadE, cur, curPadStart, curPadEnd);
+                              if (paintsPastPad === false) {
+                                guaranteedOuterEdge = oPadE;
+                              }
+                            }
+                          }
+                        }
+                        if (!hasNonAxisTransform(oa)) {
+                          const cpEdge = parseNonNegInsetClipEdge(oa, oacs, true);
+                          if (cpEdge !== null) {
+                            guaranteedOuterEdge = guaranteedOuterEdge === null
+                              ? cpEdge
+                              : (positiveDir ? Math.min(guaranteedOuterEdge, cpEdge) : Math.max(guaranteedOuterEdge, cpEdge));
+                          }
+                        }
+                        if (guaranteedOuterEdge !== null && (positiveDir ? guaranteedOuterEdge < padEdge - 2 : guaranteedOuterEdge > padEdge + 2)) {
+                          return 0;
+                        }
+                        if (inTopLayer(oa)) break;
+                        oa = composedParentOf(oa);
+                      }
+                    }
+                    const mainHints = isY ? clipHintY : clipHintX;
+                    const scanAxis = curRotated ? "both" : (isY ? "y" : "x");
+                    const needsInlineMutationForEl = (el, cs, ax) => {
+                      if (!(el instanceof HTMLElement)) return false;
+                      const impOx = el.style.getPropertyPriority("overflow-x") === "important";
+                      const impOy = el.style.getPropertyPriority("overflow-y") === "important";
+                      const impContain =
+                        el.style.getPropertyPriority("contain") === "important" &&
+                        (cs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict");
+                      const impCv = el.style.getPropertyPriority("content-visibility") === "important" && cs.contentVisibility === "auto";
+                      if (impContain || impCv) return true;
+                      if (ax === "y") return impOy && cs.overflowY !== "visible";
+                      if (ax === "x") return impOx && cs.overflowX !== "visible";
+                      return (impOx && cs.overflowX !== "visible") || (impOy && cs.overflowY !== "visible");
+                    };
+                    // Zero-mutation WAAPI child-shift scanner for ancestors with inline !important clipping
+                    // (e.g. style="overflow-x: clip !important" or style="contain: paint !important").
+                    // Translates cur's direct child containing panel into cur's visible padding box so
+                    // panel/wrapper clip-path and calc()/circle()/scaleX(-1) geometry are measured live
+                    // with zero DOM attribute mutations and zero [style*=...] selector side effects.
+                    const tryScanByShiftingChild = (targetEl, targetCs, fine, ignoredOuters) => {
+                      if (curRotated || !(targetEl instanceof HTMLElement)) return null;
+                      const targetPad = getClipPadBox(targetEl, targetCs);
+                      const elPadStart = isY ? targetPad.top : targetPad.left;
+                      const elPadEnd = isY ? targetPad.bottom : targetPad.right;
+                      const targetPadEdge = positiveDir ? elPadEnd : elPadStart;
+                      const viewMain = viewMainAxis;
+                      const viewCross = isY ? window.innerWidth : window.innerHeight;
+                      const origScanStart = positiveDir
+                        ? Math.max(0.25, Math.max(panelStart + 0.25, padEdge))
+                        : Math.min(viewMain - 0.25, Math.min(panelStart - 0.25, padEdge));
+                      const rawOrigScanEnd = positiveDir
+                        ? Math.min(viewMain - 0.25, panelEnd - 0.25)
+                        : Math.max(0.25, panelEnd + 0.25);
+                      let outerClampEnd = positiveDir ? Infinity : -Infinity;
+                      let hasOpaqueOuterClipper = false;
+                      // Check outer ancestors above targetEl (skipping those already unclipped in ignoredOuters).
+                      // Note: display:contents generates no box and never clips; clip-path / mask-image clip
+                      // all painted descendants (including fixed/absolute), whereas overflow / contain:paint
+                      // clip only contained descendants (oaContains). Non-rectangular clip-path (e.g. round,
+                      // circle, polygon) and mask-image are verified live via zero-mutation targetEl WAAPI shift.
+                      if (!inTopLayer(targetEl)) {
+                        let tPos = targetCs.position;
+                        let oa = composedParentOf(targetEl);
+                        while (oa && oa instanceof Element) {
+                          const oacs = getComputedStyle(oa);
+                          if (oacs.display === "contents") {
+                            oa = composedParentOf(oa);
+                            continue;
+                          }
+                          const oaFixedCb =
+                            createsFixedContainingBlock(oacs) ||
+                            (oacs.display !== "inline" && oacs.transformStyle === "preserve-3d");
+                          const oaContains =
+                            oaFixedCb ||
+                            (tPos !== "fixed" && (tPos !== "absolute" || oacs.position !== "static"));
+                          if (oaContains) tPos = oacs.position;
+                          if (!ignoredOuters || !ignoredOuters.has(oa)) {
+                            if (
+                              (oacs.maskImage && oacs.maskImage !== "none") ||
+                              (oacs.webkitMaskImage && oacs.webkitMaskImage !== "none")
+                            ) {
+                              hasOpaqueOuterClipper = true;
+                            }
+                            if (oacs.clipPath && oacs.clipPath !== "none") {
+                              const cpEdge = parseNonNegInsetClipEdge(oa, oacs, false);
+                              if (cpEdge === null) {
+                                hasOpaqueOuterClipper = true;
+                              } else {
+                                outerClampEnd = positiveDir ? Math.min(outerClampEnd, cpEdge) : Math.max(outerClampEnd, cpEdge);
+                              }
+                            }
+                            if (oaContains && oa !== document.body && oa !== document.documentElement) {
+                              const oaPaint = hasPaintContain(oacs);
+                              const oaOv = isY ? oacs.overflowY : oacs.overflowX;
+                              const oaClipsMain = oaPaint || oaOv !== "visible";
+                              if (oaClipsMain) {
+                                if (hasNonAxisTransform(oa)) {
+                                  hasOpaqueOuterClipper = true;
+                                } else {
+                                  const oap = getClipPadBox(oa, oacs);
+                                  let oaEdge = isY
+                                    ? (positiveDir ? oap.bottom : oap.top)
+                                    : (positiveDir ? oap.right : oap.left);
+                                  if ((oaPaint || oaOv === "clip") && oaOv !== "hidden") {
+                                    const oaOcmEdge = isY
+                                      ? (positiveDir ? oap.ocmBottom : oap.ocmTop)
+                                      : (positiveDir ? oap.ocmRight : oap.ocmLeft);
+                                    const padClipsScanRange = positiveDir ? oaEdge < rawOrigScanEnd - 0.5 : oaEdge > rawOrigScanEnd + 0.5;
+                                    if (padClipsScanRange && (positiveDir ? oaOcmEdge > oaEdge + 0.5 : oaOcmEdge < oaEdge - 0.5)) {
+                                      const paintsPastPad = probeOuterClipMarginLive(oa, oaEdge, targetEl, elPadStart, elPadEnd);
+                                      if (paintsPastPad === null) return null;
+                                      if (paintsPastPad) oaEdge = oaOcmEdge;
+                                    }
+                                  }
+                                  if (positiveDir ? oaEdge < targetPadEdge - 0.5 : oaEdge > targetPadEdge + 0.5) {
+                                    return null;
+                                  }
+                                  outerClampEnd = positiveDir ? Math.min(outerClampEnd, oaEdge) : Math.max(outerClampEnd, oaEdge);
+                                }
+                              }
+                            }
+                          }
+                          if (inTopLayer(oa)) break;
+                          oa = composedParentOf(oa);
+                        }
+                      }
+                      let shiftTarget = panel;
+                      while (shiftTarget && composedParentOf(shiftTarget) !== targetEl) {
+                        shiftTarget = composedParentOf(shiftTarget);
+                      }
+                      if (!shiftTarget || composedParentOf(shiftTarget) !== targetEl || typeof shiftTarget.animate !== "function") {
+                        return null;
+                      }
+                      const winMargin = elPadEnd - elPadStart >= 8 ? 1 : 0.5;
+                      const winMin = Math.max(0.5, elPadStart + winMargin);
+                      const winMax = Math.min(viewMain - 0.5, elPadEnd - winMargin);
+                      const winSpan = winMax - winMin;
+                      if (winSpan < 3) return null;
+                      const origScanEnd = positiveDir
+                        ? Math.min(rawOrigScanEnd, outerClampEnd)
+                        : Math.max(rawOrigScanEnd, outerClampEnd);
+                      if (positiveDir ? origScanEnd <= origScanStart : origScanEnd >= origScanStart) return [];
+                      let lineCoords = sampleSet;
+                      let mainSpacing = 8;
+                      let maxMainSteps = 80;
+                      if (fine) {
+                        const fineCount = Math.min(300, Math.max(lineCount + 1, Math.ceil(span / 2)));
+                        const fineLines = [];
+                        const fineSeen = new Set(coarseSeen);
+                        for (let i = 0; i < fineCount; i++) {
+                          pushLine(fineLines, fineSeen, crossLo + (span * (i + 0.5)) / fineCount);
+                        }
+                        lineCoords = fineLines.length > 0 ? fineLines : sampleSet;
+                        mainSpacing = 3;
+                        maxMainSteps = 120;
+                      }
+                      const crossMin = Math.max(0.25, (isY ? panelRect.left : panelRect.top) + 0.25);
+                      const crossMax = Math.min(viewCross - 0.25, (isY ? panelRect.right : panelRect.bottom) - 0.25);
+                      const parentM = getCumulativeLinearMatrix(composedParentOf(shiftTarget));
+                      const pDet = parentM.a * parentM.d - parentM.b * parentM.c;
+                      const parentInv = Math.abs(pDet) > 1e-6 ? parentM.inverse() : { a: 1, b: 0, c: 0, d: 1 };
+                      const s0 = shiftTarget.getBoundingClientRect();
+                      const shiftCs = getComputedStyle(shiftTarget);
+                      const origShiftTransform = shiftCs.transform && shiftCs.transform !== "none" ? shiftCs.transform : "";
+                      let shiftHasActiveTranslate = false;
+                      try {
+                        shiftHasActiveTranslate = shiftTarget.getAnimations().some(
+                          (a) => a.playState !== "idle" && a.playState !== "finished" && a.transitionProperty === "translate",
+                        );
+                      } catch {}
+                      let baseShiftTx = 0;
+                      let baseShiftTy = 0;
+                      const baseShiftTStr = (shiftCs.translate || "none").trim();
+                      if (baseShiftTStr !== "none") {
+                        const tToks = baseShiftTStr.split(/\\s+/);
+                        if (tToks[0] && tToks[0].endsWith("px")) baseShiftTx = parseFloat(tToks[0]) || 0;
+                        if (tToks[1] && tToks[1].endsWith("px")) baseShiftTy = parseFloat(tToks[1]) || 0;
+                      }
+                      const chunkLen = Math.max(2, winSpan - 1);
+                      const chunkStep = Math.max(1.5, chunkLen - 1);
+                      const chunks = [];
+                      const totalSpan = Math.abs(origScanEnd - origScanStart);
+                      const neededChunks = Math.max(1, Math.ceil(totalSpan / chunkStep));
+                      // Never silently truncate: scan up to 512 chunks (~10ms worst case) and fall back only if exceeded.
+                      if (neededChunks > 512) return null;
+                      for (let ci = 0; ci < neededChunks; ci++) {
+                        if (positiveDir) {
+                          const lo = origScanStart + ci * chunkStep;
+                          const hi = Math.min(origScanEnd, lo + chunkLen);
+                          if (hi > lo) chunks.push([lo, hi]);
+                          if (hi >= origScanEnd) break;
+                        } else {
+                          const hi = origScanStart - ci * chunkStep;
+                          const lo = Math.max(origScanEnd, hi - chunkLen);
+                          if (hi > lo) chunks.push([lo, hi]);
+                          if (lo <= origScanEnd) break;
+                        }
+                      }
+                      const mergedByCross = new Map();
+                      const segmentsByCross = hasOpaqueOuterClipper ? new Map() : null;
+                      for (const [cLo, cHi] of chunks) {
+                        const wantMain = positiveDir ? winMax - cHi : winMin - cLo;
+                        const wantDx = isY ? 0 : wantMain;
+                        const wantDy = isY ? wantMain : 0;
+                        const localDx = parentInv.a * wantDx + parentInv.c * wantDy;
+                        const localDy = parentInv.b * wantDx + parentInv.d * wantDy;
+                        let shiftAnim = null;
+                        let shiftSheet = null;
+                        try {
+                          const verifyRigidShift = () => {
+                            const p1 = panel.getBoundingClientRect();
+                            const s1 = shiftTarget.getBoundingClientRect();
+                            const actualDx = p1.left - panelRect.left;
+                            const actualDy = p1.top - panelRect.top;
+                            const sDx = s1.left - s0.left;
+                            const sDy = s1.top - s0.top;
+                            if (
+                              Math.abs(actualDx - wantDx) <= 1.5 &&
+                              Math.abs(actualDy - wantDy) <= 1.5 &&
+                              Math.abs(actualDx - sDx) <= 1.5 &&
+                              Math.abs(actualDy - sDy) <= 1.5
+                            ) {
+                              return { actualDx, actualDy };
+                            }
+                            return null;
+                          };
+                          // Tier 1: WAAPI translate (composite: add) — zero DOM mutation, bypasses transform !important.
+                          shiftAnim = shiftTarget.animate(
+                            [{ translate: localDx + "px " + localDy + "px" }, { translate: localDx + "px " + localDy + "px" }],
+                            { duration: 1, fill: "forwards", composite: "add" },
+                          );
+                          let verified = verifyRigidShift();
+                          if (!verified) {
+                            try { shiftAnim.cancel(); } catch {}
+                            shiftAnim = null;
+                            // Tier 2: WAAPI transform — zero DOM mutation, bypasses translate: none !important.
+                            const nextTr = origShiftTransform
+                              ? "translate(" + localDx + "px, " + localDy + "px) " + origShiftTransform
+                              : "translate(" + localDx + "px, " + localDy + "px)";
+                            shiftAnim = shiftTarget.animate(
+                              [{ transform: nextTr }, { transform: nextTr }],
+                              { duration: 1, fill: "forwards" },
+                            );
+                            verified = verifyRigidShift();
+                          }
+                          if (!verified && !shiftHasActiveTranslate) {
+                            if (shiftAnim) {
+                              try { shiftAnim.cancel(); } catch {}
+                              shiftAnim = null;
+                            }
+                            // Tier 3: adoptedStyleSheets translate — zero DOM mutation when both translate and transform have stylesheet !important.
+                            const sheetOv = createAdoptedOverride(shiftTarget);
+                            if (sheetOv) {
+                              shiftSheet = sheetOv;
+                              const supVal = buildSuppressedTransitionPropValue(shiftTarget, shiftCs, ["translate"]);
+                              if (sheetOv.set("translate", (baseShiftTx + localDx) + "px " + (baseShiftTy + localDy) + "px", supVal)) {
+                                verified = verifyRigidShift();
+                              }
+                            }
+                          }
+                          if (!verified) {
+                            return null;
+                          }
+                          const { actualDx, actualDy } = verified;
+                          const dCross = isY ? actualDx : actualDy;
+                          const dMain = isY ? actualDy : actualDx;
+                          const startScan = positiveDir ? Math.max(winMin, cLo + dMain) : Math.min(winMax, cHi + dMain);
+                          const endScan = positiveDir ? Math.min(winMax, cHi + dMain) : Math.max(winMin, cLo + dMain);
+                          if (positiveDir ? endScan <= startScan : endScan >= startScan) continue;
+                          const spanMain = Math.abs(endScan - startScan);
+                          const steps = Math.min(maxMainSteps, Math.max(12, Math.ceil(spanMain / mainSpacing)));
+                          const probeCoords = [];
+                          for (let s = 0; s <= steps; s++) {
+                            probeCoords.push(startScan + ((endScan - startScan) * s) / steps);
+                          }
+                          for (const mh of mainHints) {
+                            const mv = mh + dMain;
+                            if (positiveDir ? (mv > startScan && mv < endScan) : (mv < startScan && mv > endScan)) {
+                              probeCoords.push(mv);
+                            }
+                          }
+                          if (hasOpaqueOuterClipper) {
+                            const edgeSign = positiveDir ? 1 : -1;
+                            for (const off of [0.5, 1, 2, 2.5, 3, 4, 5]) {
+                              const mv = padEdge + edgeSign * off + dMain;
+                              if (positiveDir ? (mv > startScan && mv < endScan) : (mv < startScan && mv > endScan)) {
+                                probeCoords.push(mv);
+                              }
+                            }
+                          }
+                          if (probeCoords.length > steps + 1) {
+                            probeCoords.sort((a, b) => (positiveDir ? a - b : b - a));
+                          }
+                          for (const cross of lineCoords) {
+                            const c = cross + dCross;
+                            if (c < crossMin || c > crossMax) continue;
+                            let firstHit = null;
+                            let prevMissBeforeFirst = null;
+                            let bestHit = null;
+                            let firstMissAfter = null;
+                            let curSeg = null;
+                            let segs = null;
+                            for (let s = 0; s < probeCoords.length; s++) {
+                              const v = probeCoords[s];
+                              const hit = panelAt(...pt(c, v));
+                              if (hit) {
+                                if (firstHit === null) {
+                                  firstHit = v;
+                                  if (s > 0) prevMissBeforeFirst = probeCoords[s - 1];
+                                }
+                                bestHit = v;
+                                firstMissAfter = null;
+                                if (segmentsByCross) {
+                                  const origV = v - dMain;
+                                  if (!curSeg) {
+                                    let sStart = v;
+                                    let sStartHit = v;
+                                    if (s > 0) {
+                                      const ref = refineFloatBoundary(v, probeCoords[s - 1], c);
+                                      sStartHit = ref.hit;
+                                      sStart = ref.edge;
+                                    }
+                                    curSeg = {
+                                      start: sStart - dMain,
+                                      startHit: sStartHit - dMain,
+                                      end: origV,
+                                      endHit: origV,
+                                      hits: [origV],
+                                    };
+                                  } else {
+                                    curSeg.end = origV;
+                                    curSeg.endHit = origV;
+                                    curSeg.hits.push(origV);
+                                  }
+                                }
+                              } else {
+                                if (bestHit !== null && firstMissAfter === null) {
+                                  firstMissAfter = v;
+                                }
+                                if (curSeg) {
+                                  const ref = refineFloatBoundary(curSeg.endHit + dMain, v, c);
+                                  curSeg.endHit = ref.hit - dMain;
+                                  curSeg.end = ref.edge - dMain;
+                                  if (!segs) {
+                                    segs = segmentsByCross.get(cross);
+                                    if (!segs) {
+                                      segs = [];
+                                      segmentsByCross.set(cross, segs);
+                                    }
+                                  }
+                                  segs.push(curSeg);
+                                  curSeg = null;
+                                }
+                              }
+                            }
+                            if (curSeg) {
+                              const beyond = positiveDir ? Math.min(winMax, curSeg.endHit + dMain + 0.5) : Math.max(winMin, curSeg.endHit + dMain - 0.5);
+                              if (Math.abs(beyond - (curSeg.endHit + dMain)) > 0.05 && !panelAt(...pt(c, beyond))) {
+                                const ref = refineFloatBoundary(curSeg.endHit + dMain, beyond, c);
+                                curSeg.endHit = ref.hit - dMain;
+                                curSeg.end = ref.edge - dMain;
+                              }
+                              if (!segs) {
+                                segs = segmentsByCross.get(cross);
+                                if (!segs) {
+                                  segs = [];
+                                  segmentsByCross.set(cross, segs);
+                                }
+                              }
+                              segs.push(curSeg);
+                            }
+                            if (bestHit !== null) {
+                              let afterHit = bestHit;
+                              let afterEnd = bestHit;
+                              if (firstMissAfter !== null) {
+                                const ref = refineFloatBoundary(bestHit, firstMissAfter, c);
+                                afterHit = ref.hit;
+                                afterEnd = ref.edge;
+                              } else {
+                                const beyond = positiveDir ? Math.min(winMax, bestHit + 0.5) : Math.max(winMin, bestHit - 0.5);
+                                if (Math.abs(beyond - bestHit) > 0.05 && !panelAt(...pt(c, beyond))) {
+                                  const ref = refineFloatBoundary(bestHit, beyond, c);
+                                  afterHit = ref.hit;
+                                  afterEnd = ref.edge;
+                                }
+                              }
+                              let afterStartHit = firstHit;
+                              let afterStart = firstHit;
+                              if (prevMissBeforeFirst !== null) {
+                                const ref = refineFloatBoundary(firstHit, prevMissBeforeFirst, c);
+                                afterStartHit = ref.hit;
+                                afterStart = ref.edge;
+                              }
+                              const rec = {
+                                cross,
+                                afterStart: afterStart - dMain,
+                                afterStartHit: afterStartHit - dMain,
+                                afterEnd: afterEnd - dMain,
+                                afterHit: afterHit - dMain,
+                              };
+                              const prev = mergedByCross.get(cross);
+                              if (!prev) {
+                                mergedByCross.set(cross, rec);
+                              } else {
+                                if (positiveDir ? rec.afterStart < prev.afterStart : rec.afterStart > prev.afterStart) {
+                                  prev.afterStart = rec.afterStart;
+                                  prev.afterStartHit = rec.afterStartHit;
+                                }
+                                if (positiveDir ? rec.afterEnd > prev.afterEnd : rec.afterEnd < prev.afterEnd) {
+                                  prev.afterEnd = rec.afterEnd;
+                                  prev.afterHit = rec.afterHit;
+                                }
+                              }
+                            }
+                          }
+                        } catch {
+                          return null;
+                        } finally {
+                          if (shiftAnim) {
+                            try { shiftAnim.cancel(); } catch {}
+                          }
+                          if (shiftSheet) {
+                            try { shiftSheet.restore(); } catch {}
+                          }
+                        }
+                      }
+                      const mergedVals = Array.from(mergedByCross.values());
+                      if (!hasOpaqueOuterClipper || mergedVals.length === 0) {
+                        return mergedVals;
+                      }
+                      // Verify exact panel ∩ outer intersection against arbitrary outer clip-path
+                      // (rounded inset, circle, concave polygon) and mask-image live with zero DOM mutations.
+                      // Only recorded panel-hit segments are probed so panel clip-path gaps can never FP,
+                      // and non-convex outer clips (re-opening past a notch) are scanned across every segment.
+                      let hitCross = null;
+                      let hitMain = null;
+                      const innerStart = positiveDir ? Math.max(elPadStart + 1, panelStart + 1) : Math.min(elPadEnd - 1, panelStart - 1);
+                      const innerEnd = positiveDir ? Math.min(elPadEnd - 1, panelEnd - 1) : Math.max(elPadStart + 1, panelEnd + 1);
+                      if (positiveDir ? innerEnd > innerStart : innerEnd < innerStart) {
+                        const centerCross = (crossLo + crossHi) / 2;
+                        const crossOrder = [centerCross, ...sampleSet];
+                        const innerVs = [
+                          innerEnd,
+                          (innerStart + innerEnd) / 2,
+                          innerStart,
+                          innerStart + (innerEnd - innerStart) * 0.25,
+                          innerStart + (innerEnd - innerStart) * 0.75,
+                        ];
+                        for (const iv of innerVs) {
+                          for (const cross of crossOrder) {
+                            if (panelAt(...pt(cross, iv))) {
+                              hitCross = cross;
+                              hitMain = iv;
+                              break;
+                            }
+                          }
+                          if (hitCross !== null) break;
+                        }
+                      }
+                      let preShiftAnim = null;
+                      let preShiftSheet = null;
+                      try {
+                        let basePanelRect = panelRect;
+                        // If panel has zero initial hits inside targetEl (e.g. menu starts at top:120px right
+                        // past header bottom), temporarily WAAPI-shift shiftTarget so a known panel hit lands
+                        // inside targetEl's visible padding box — still zero DOM mutations.
+                        if (hitCross === null || hitMain === null) {
+                          const winMid = (winMin + winMax) / 2;
+                          const seedCandidates = mergedVals
+                            .slice()
+                            .sort((a, b) => Math.abs(b.afterHit - b.afterStartHit) - Math.abs(a.afterHit - a.afterStartHit))
+                            .slice(0, 3);
+                          let preOk = false;
+                          for (const seedRec of seedCandidates) {
+                            const seedSegs = segmentsByCross.get(seedRec.cross);
+                            const seedHits = seedSegs && seedSegs.length > 0 ? seedSegs[0].hits : null;
+                            const seedMain = seedHits && seedHits.length > 0
+                              ? seedHits[Math.floor(seedHits.length / 2)]
+                              : seedRec.afterStartHit;
+                            const preWantMain = winMid - seedMain;
+                            const preWantDx = isY ? 0 : preWantMain;
+                            const preWantDy = isY ? preWantMain : 0;
+                            const preLocalDx = parentInv.a * preWantDx + parentInv.c * preWantDy;
+                            const preLocalDy = parentInv.b * preWantDx + parentInv.d * preWantDy;
+                            const verifyPreShift = () => {
+                              const p1 = panel.getBoundingClientRect();
+                              return (
+                                Math.abs((p1.left - panelRect.left) - preWantDx) <= 1.5 &&
+                                Math.abs((p1.top - panelRect.top) - preWantDy) <= 1.5
+                              );
+                            };
+                            let ok = false;
+                            preShiftAnim = shiftTarget.animate(
+                              [{ translate: preLocalDx + "px " + preLocalDy + "px" }, { translate: preLocalDx + "px " + preLocalDy + "px" }],
+                              { duration: 1, fill: "forwards", composite: "add" },
+                            );
+                            ok = verifyPreShift();
+                            if (!ok) {
+                              try { preShiftAnim.cancel(); } catch {}
+                              preShiftAnim = null;
+                              const nextTr = origShiftTransform
+                                ? "translate(" + preLocalDx + "px, " + preLocalDy + "px) " + origShiftTransform
+                                : "translate(" + preLocalDx + "px, " + preLocalDy + "px)";
+                              preShiftAnim = shiftTarget.animate([{ transform: nextTr }, { transform: nextTr }], { duration: 1, fill: "forwards" });
+                              ok = verifyPreShift();
+                            }
+                            if (!ok && !shiftHasActiveTranslate) {
+                              if (preShiftAnim) {
+                                try { preShiftAnim.cancel(); } catch {}
+                                preShiftAnim = null;
+                              }
+                              const sheetOv = createAdoptedOverride(shiftTarget);
+                              if (sheetOv) {
+                                preShiftSheet = sheetOv;
+                                const supVal = buildSuppressedTransitionPropValue(shiftTarget, shiftCs, ["translate"]);
+                                if (sheetOv.set("translate", (baseShiftTx + preLocalDx) + "px " + (baseShiftTy + preLocalDy) + "px", supVal)) {
+                                  ok = verifyPreShift();
+                                }
+                              }
+                            }
+                            if (ok && panelAt(...pt(seedRec.cross, winMid))) {
+                              hitCross = seedRec.cross;
+                              hitMain = winMid;
+                              basePanelRect = panel.getBoundingClientRect();
+                              preOk = true;
+                              break;
+                            }
+                            if (preShiftAnim) {
+                              try { preShiftAnim.cancel(); } catch {}
+                              preShiftAnim = null;
+                            }
+                            if (preShiftSheet) {
+                              try { preShiftSheet.restore(); } catch {}
+                              preShiftSheet = null;
+                            }
+                          }
+                          if (!preOk) return null;
+                        }
+                        const tParent = composedParentOf(targetEl);
+                        const tParentM = getCumulativeLinearMatrix(tParent);
+                        const tpDet = tParentM.a * tParentM.d - tParentM.b * tParentM.c;
+                        const tParentInv = Math.abs(tpDet) > 1e-6 ? tParentM.inverse() : { a: 1, b: 0, c: 0, d: 1 };
+                        const tpRect0 = tParent instanceof Element ? tParent.getBoundingClientRect() : null;
+                        const origTargetTransform = targetCs.transform && targetCs.transform !== "none" ? targetCs.transform : "";
+                        let targetHasActiveTranslate = false;
+                        try {
+                          targetHasActiveTranslate = targetEl.getAnimations().some(
+                            (a) => a.playState !== "idle" && a.playState !== "finished" && a.transitionProperty === "translate",
+                          );
+                        } catch {}
+                        let baseTargetTx = 0;
+                        let baseTargetTy = 0;
+                        const baseTargetTStr = (targetCs.translate || "none").trim();
+                        if (baseTargetTStr !== "none") {
+                          const tToks = baseTargetTStr.split(/\\s+/);
+                          if (tToks[0] && tToks[0].endsWith("px")) baseTargetTx = parseFloat(tToks[0]) || 0;
+                          if (tToks[1] && tToks[1].endsWith("px")) baseTargetTy = parseFloat(tToks[1]) || 0;
+                        }
+                        const outerAllows = (qCross, qMain) => {
+                          if (qCross < 0.25 || qCross > viewCross - 0.25 || qMain < 0.25 || qMain > viewMain - 0.25) {
+                            return false;
+                          }
+                          const wantDx = isY ? (qCross - hitCross) : (qMain - hitMain);
+                          const wantDy = isY ? (qMain - hitMain) : (qCross - hitCross);
+                          const lDx = tParentInv.a * wantDx + tParentInv.c * wantDy;
+                          const lDy = tParentInv.b * wantDx + tParentInv.d * wantDy;
+                          let oAnim = null;
+                          let oSheet = null;
+                          try {
+                            const verifyOuterShift = () => {
+                              const p1 = panel.getBoundingClientRect();
+                              if (
+                                Math.abs((p1.left - basePanelRect.left) - wantDx) > 1.5 ||
+                                Math.abs((p1.top - basePanelRect.top) - wantDy) > 1.5
+                              ) {
+                                return false;
+                              }
+                              if (tpRect0 && tParent instanceof Element) {
+                                const tp1 = tParent.getBoundingClientRect();
+                                if (Math.abs(tp1.left - tpRect0.left) > 0.5 || Math.abs(tp1.top - tpRect0.top) > 0.5) {
+                                  return false;
+                                }
+                              }
+                              return true;
+                            };
+                            let ok = false;
+                            if (typeof targetEl.animate === "function") {
+                              oAnim = targetEl.animate(
+                                [{ translate: lDx + "px " + lDy + "px" }, { translate: lDx + "px " + lDy + "px" }],
+                                { duration: 1, fill: "forwards", composite: "add" },
+                              );
+                              ok = verifyOuterShift();
+                              if (!ok) {
+                                try { oAnim.cancel(); } catch {}
+                                oAnim = null;
+                                const nextTr = origTargetTransform
+                                  ? "translate(" + lDx + "px, " + lDy + "px) " + origTargetTransform
+                                  : "translate(" + lDx + "px, " + lDy + "px)";
+                                oAnim = targetEl.animate([{ transform: nextTr }, { transform: nextTr }], { duration: 1, fill: "forwards" });
+                                ok = verifyOuterShift();
+                              }
+                            }
+                            if (!ok && !targetHasActiveTranslate) {
+                              if (oAnim) {
+                                try { oAnim.cancel(); } catch {}
+                                oAnim = null;
+                              }
+                              const sheetOv = createAdoptedOverride(targetEl);
+                              if (sheetOv) {
+                                oSheet = sheetOv;
+                                const supVal = buildSuppressedTransitionPropValue(targetEl, targetCs, ["translate"]);
+                                if (sheetOv.set("translate", (baseTargetTx + lDx) + "px " + (baseTargetTy + lDy) + "px", supVal)) {
+                                  ok = verifyOuterShift();
+                                }
+                              }
+                            }
+                            if (!ok) return null;
+                            return panelAt(...pt(qCross, qMain));
+                          } catch {
+                            return null;
+                          } finally {
+                            if (oAnim) {
+                              try { oAnim.cancel(); } catch {}
+                            }
+                            if (oSheet) {
+                              try { oSheet.restore(); } catch {}
+                            }
+                          }
+                        };
+                        const mergeLineSegments = (rawSegs) => {
+                          if (!rawSegs || rawSegs.length === 0) return [];
+                          const sorted = rawSegs.slice().sort((a, b) => (positiveDir ? a.start - b.start : b.start - a.start));
+                          const merged = [{
+                            start: sorted[0].start,
+                            startHit: sorted[0].startHit,
+                            end: sorted[0].end,
+                            endHit: sorted[0].endHit,
+                            hits: sorted[0].hits.slice(),
+                          }];
+                          for (let i = 1; i < sorted.length; i++) {
+                            const cur = sorted[i];
+                            const prev = merged[merged.length - 1];
+                            const overlaps = positiveDir ? cur.start <= prev.end + 0.5 : cur.start >= prev.end - 0.5;
+                            if (overlaps) {
+                              if (positiveDir ? cur.end > prev.end : cur.end < prev.end) {
+                                prev.end = cur.end;
+                                prev.endHit = cur.endHit;
+                              }
+                              for (const h of cur.hits) prev.hits.push(h);
+                            } else {
+                              merged.push({
+                                start: cur.start,
+                                startHit: cur.startHit,
+                                end: cur.end,
+                                endHit: cur.endHit,
+                                hits: cur.hits.slice(),
+                              });
+                            }
+                          }
+                          for (const seg of merged) {
+                            const rawHits = [seg.startHit, ...seg.hits, seg.endHit].sort((a, b) => (positiveDir ? a - b : b - a));
+                            const dedup = [];
+                            for (const h of rawHits) {
+                              if (dedup.length === 0 || Math.abs(h - dedup[dedup.length - 1]) > 0.1) dedup.push(h);
+                            }
+                            seg.hits = dedup;
+                          }
+                          return merged;
+                        };
+                        const refinedOuter = [];
+                        for (const rec of mergedVals) {
+                          const segs = mergeLineSegments(segmentsByCross.get(rec.cross));
+                          if (segs.length === 0) continue;
+                          let foundSegIdx = -1;
+                          let bestHit = null;
+                          let bestEnd = null;
+                          for (let si = segs.length - 1; si >= 0; si--) {
+                            const seg = segs[si];
+                            const hits = seg.hits;
+                            const lastIdx = hits.length - 1;
+                            const endOk = outerAllows(rec.cross, hits[lastIdx]);
+                            if (endOk === null) return null;
+                            if (endOk) {
+                              foundSegIdx = si;
+                              bestHit = hits[lastIdx];
+                              bestEnd = seg.end;
+                              break;
+                            }
+                            let hitIdx = -1;
+                            for (let idx = lastIdx - 1; idx >= 0; idx--) {
+                              const ok = outerAllows(rec.cross, hits[idx]);
+                              if (ok === null) return null;
+                              if (ok) {
+                                hitIdx = idx;
+                                break;
+                              }
+                            }
+                            if (hitIdx !== -1) {
+                              let lo = hits[hitIdx];
+                              let hi = hits[hitIdx + 1];
+                              const provenOver = positiveDir ? lo > padEdge + 2 : lo < padEdge - 2;
+                              if (provenOver || Math.abs(hi - lo) <= 1.5) {
+                                for (let k = 0; k < 8 && Math.abs(hi - lo) > 0.25; k++) {
+                                  const mid = (lo + hi) / 2;
+                                  const midOk = outerAllows(rec.cross, mid);
+                                  if (midOk === null) return null;
+                                  if (midOk) lo = mid;
+                                  else hi = mid;
+                                }
+                                bestHit = lo;
+                                bestEnd = (lo + hi) / 2;
+                              } else {
+                                bestHit = lo;
+                                bestEnd = lo;
+                              }
+                              foundSegIdx = si;
+                              break;
+                            }
+                          }
+                          if (foundSegIdx === -1 || bestHit === null || bestEnd === null) continue;
+                          let firstHit = bestHit;
+                          let firstStart = bestHit;
+                          for (let si = 0; si <= foundSegIdx; si++) {
+                            const seg = segs[si];
+                            const hits = seg.hits;
+                            const startOk = outerAllows(rec.cross, hits[0]);
+                            if (startOk === null) return null;
+                            if (startOk) {
+                              firstHit = hits[0];
+                              firstStart = seg.start;
+                              break;
+                            }
+                            let hitIdx = -1;
+                            for (let idx = 1; idx < hits.length; idx++) {
+                              const ok = outerAllows(rec.cross, hits[idx]);
+                              if (ok === null) return null;
+                              if (ok) {
+                                hitIdx = idx;
+                                break;
+                              }
+                            }
+                            if (hitIdx !== -1) {
+                              let loHit = hits[hitIdx];
+                              let loMiss = hits[hitIdx - 1];
+                              for (let k = 0; k < 8 && Math.abs(loHit - loMiss) > 0.25; k++) {
+                                const mid = (loHit + loMiss) / 2;
+                                const midOk = outerAllows(rec.cross, mid);
+                                if (midOk === null) return null;
+                                if (midOk) loHit = mid;
+                                else loMiss = mid;
+                              }
+                              firstHit = loHit;
+                              firstStart = (loHit + loMiss) / 2;
+                              break;
+                            }
+                          }
+                          refinedOuter.push({
+                            cross: rec.cross,
+                            afterStart: firstStart,
+                            afterStartHit: firstHit,
+                            afterEnd: bestEnd,
+                            afterHit: bestHit,
+                          });
+                        }
+                        return refinedOuter;
+                      } finally {
+                        if (preShiftAnim) {
+                          try { preShiftAnim.cancel(); } catch {}
+                        }
+                        if (preShiftSheet) {
+                          try { preShiftSheet.restore(); } catch {}
+                        }
+                      }
+                    };
+                    const scanUnclipped = (targets, fine) => {
+                      if (!curRotated) {
+                        const inlineTargets = targets.filter((t) => needsInlineMutationForEl(t.el, t.cs, scanAxis));
+                        if (inlineTargets.length === 1) {
+                          const sheetTargets = targets.filter((t) => t !== inlineTargets[0]);
+                          const ignoredOuters = new Set(sheetTargets.map((t) => t.el));
+                          const runShift = () => tryScanByShiftingChild(inlineTargets[0].el, inlineTargets[0].cs, fine, ignoredOuters);
+                          const shifted =
+                            sheetTargets.length > 0
+                              ? withAncestorsUnclipped(sheetTargets, runShift, scanAxis)
+                              : runShift();
+                          if (shifted !== null) return shifted;
+                        }
+                      }
+                      return withAncestorsUnclipped(targets, () => {
+                      const afterRect = panel.getBoundingClientRect();
+                      const dx = afterRect.left - panelRect.left;
+                      const dy = afterRect.top - panelRect.top;
+                      const dCross = isY ? dx : dy;
+                      const dMain = isY ? dy : dx;
+                      const viewMain = isY ? window.innerHeight : window.innerWidth;
+                      const viewCross = isY ? window.innerWidth : window.innerHeight;
+                      const afterStartEdge = isY ? afterRect.top : afterRect.left;
+                      const afterEndEdge = isY ? afterRect.bottom : afterRect.right;
+                      const mainMin = Math.max(0.25, afterStartEdge + 0.25);
+                      const mainMax = Math.min(viewMain - 0.25, afterEndEdge - 0.25);
+                      const crossMin = Math.max(0.25, (isY ? afterRect.left : afterRect.top) + 0.25);
+                      const crossMax = Math.min(viewCross - 0.25, (isY ? afterRect.right : afterRect.bottom) - 0.25);
+                      let lineCoords = sampleSet;
+                      let mainSpacing = 8;
+                      let maxMainSteps = 80;
+                      if (fine) {
+                        const fineCount = Math.min(300, Math.max(lineCount + 1, Math.ceil(span / 2)));
+                        const fineLines = [];
+                        const fineSeen = new Set(coarseSeen);
+                        for (let i = 0; i < fineCount; i++) {
+                          pushLine(fineLines, fineSeen, crossLo + (span * (i + 0.5)) / fineCount);
+                        }
+                        lineCoords = fineLines.length > 0 ? fineLines : sampleSet;
+                        mainSpacing = 3;
+                        maxMainSteps = 120;
+                      }
+                      const out = [];
+                      for (const cross of lineCoords) {
+                        const c = cross + dCross;
+                        if (c < crossMin || c > crossMax) continue;
+                        const fullStart = positiveDir ? Math.max(mainMin, nearLimit + dMain) : Math.min(mainMax, nearLimit + dMain);
+                        const startScan = curRotated
+                          ? (positiveDir ? mainMin : mainMax)
+                          : (positiveDir ? Math.max(mainMin, padEdge + dMain) : Math.min(mainMax, padEdge + dMain));
+                        const endScan = positiveDir ? mainMax : mainMin;
+                        if (positiveDir ? endScan <= startScan : endScan >= startScan) continue;
+                        const spanMain = Math.abs(endScan - startScan);
+                        const steps = Math.min(maxMainSteps, Math.max(12, Math.ceil(spanMain / mainSpacing)));
+                        const probeCoords = [];
+                        for (let s = 0; s <= steps; s++) {
+                          probeCoords.push(startScan + ((endScan - startScan) * s) / steps);
+                        }
+                        for (const mh of mainHints) {
+                          const mv = mh + dMain;
+                          if (positiveDir ? (mv > startScan && mv < endScan) : (mv < startScan && mv > endScan)) {
+                            probeCoords.push(mv);
+                          }
+                        }
+                        if (probeCoords.length > steps + 1) {
+                          probeCoords.sort((a, b) => (positiveDir ? a - b : b - a));
+                        }
+                        let firstHit = null;
+                        let prevMissBeforeFirst = null;
+                        let bestHit = null;
+                        let firstMissAfter = null;
+                        for (let s = 0; s < probeCoords.length; s++) {
+                          const v = probeCoords[s];
+                          if (panelAt(...pt(c, v))) {
+                            if (firstHit === null) {
+                              firstHit = v;
+                              if (s > 0) prevMissBeforeFirst = probeCoords[s - 1];
+                            }
+                            bestHit = v;
+                            firstMissAfter = null;
+                          } else if (bestHit !== null && firstMissAfter === null) {
+                            firstMissAfter = v;
+                          }
+                        }
+                        if (bestHit !== null) {
+                          let afterHit = bestHit;
+                          let afterEnd = bestHit;
+                          if (firstMissAfter !== null) {
+                            const ref = refineFloatBoundary(bestHit, firstMissAfter, c);
+                            afterHit = ref.hit;
+                            afterEnd = ref.edge;
+                          } else {
+                            const beyondEnd = positiveDir ? afterEndEdge + 0.5 : afterStartEdge - 0.5;
+                            if (beyondEnd >= 0 && beyondEnd < viewMain && !panelAt(...pt(c, beyondEnd))) {
+                              const ref = refineFloatBoundary(bestHit, beyondEnd, c);
+                              afterHit = ref.hit;
+                              afterEnd = ref.edge;
+                            } else {
+                              afterEnd = positiveDir ? Math.min(viewMain, afterEndEdge) : Math.max(0, afterStartEdge);
+                            }
+                          }
+                          let afterStartHit = firstHit;
+                          let afterStart = firstHit;
+                          if (prevMissBeforeFirst !== null) {
+                            const ref = refineFloatBoundary(firstHit, prevMissBeforeFirst, c);
+                            afterStartHit = ref.hit;
+                            afterStart = ref.edge;
+                          } else if (!curRotated && (positiveDir ? fullStart < startScan : fullStart > startScan)) {
+                            afterStartHit = startScan;
+                            afterStart = startScan;
+                          } else {
+                            const beforeStart = positiveDir ? afterStartEdge - 0.5 : afterEndEdge + 0.5;
+                            if (beforeStart >= 0 && beforeStart < viewMain && !panelAt(...pt(c, beforeStart))) {
+                              const ref = refineFloatBoundary(firstHit, beforeStart, c);
+                              afterStartHit = ref.hit;
+                              afterStart = ref.edge;
+                            } else {
+                              afterStart = positiveDir ? Math.max(0, afterStartEdge) : Math.min(viewMain, afterEndEdge);
+                            }
+                          }
+                          out.push({
+                            cross,
+                            afterStart: afterStart - dMain,
+                            afterStartHit: afterStartHit - dMain,
+                            afterEnd: afterEnd - dMain,
+                            afterHit: afterHit - dMain,
+                          });
+                        }
+                      }
+                      return out;
+                    }, scanAxis);
+                    };
+                    const evalLoss = (unclipped, otherTargets) => {
+                      const step = positiveDir ? 1 : -1;
+                      const measured = [];
+                      for (const { cross, afterStart, afterStartHit, afterEnd, afterHit } of unclipped) {
+                        if (panelAt(...pt(cross, afterHit))) continue;
+                        const scanStart = positiveDir ? Math.max(nearLimit, panelStart + 0.25) : Math.min(nearLimit, panelStart - 0.25);
+                        const nearInside = padEdge - step;
+                        const hasNearInside =
+                          !curRotated &&
+                          (positiveDir ? nearInside >= scanStart && nearInside < afterHit : nearInside <= scanStart && nearInside > afterHit) &&
+                          panelAt(...pt(cross, nearInside));
+                        const hasAfterStart =
+                          (positiveDir ? afterStartHit < afterHit : afterStartHit > afterHit) &&
+                          panelAt(...pt(cross, afterStartHit));
+                        let beforeEdge = null;
+                        if (hasAfterStart || hasNearInside) {
+                          const lo = hasAfterStart && hasNearInside
+                            ? (positiveDir ? Math.max(afterStartHit, nearInside) : Math.min(afterStartHit, nearInside))
+                            : (hasAfterStart ? afterStartHit : nearInside);
+                          beforeEdge = refineFloatBoundary(lo, afterHit, cross).edge;
+                        } else if (positiveDir ? afterStartHit < afterHit : afterStartHit > afterHit) {
+                          const probeSteps = Math.min(32, Math.max(8, Math.ceil(Math.abs(afterHit - afterStartHit) / 6)));
+                          let found = null;
+                          for (let s = 1; s < probeSteps; s++) {
+                            const v = afterStartHit + ((afterHit - afterStartHit) * s) / probeSteps;
+                            if (panelAt(...pt(cross, v))) { found = v; break; }
+                          }
+                          if (found !== null) {
+                            beforeEdge = refineFloatBoundary(found, afterHit, cross).edge;
+                          }
+                        }
+                        if (!positiveDir && !curRotated && beforeEdge !== null) {
+                          // Clamp Blink/WebKit's -1px fractional HitTestLocation bleed on negative overflow edges
+                          // back to cur's physical clip boundary so top/left 3px losses are never under-counted.
+                          const minClip = untransformed
+                            ? Math.min(padEdge, ocmEdge)
+                            : (beforeEdge < padEdge && beforeEdge >= padEdge - 1.25 && ocmEdge < padEdge - 1.25
+                                ? padEdge
+                                : Math.min(padEdge, ocmEdge));
+                          if (beforeEdge < minClip) beforeEdge = minClip;
+                        }
+                        if (!curRotated && otherTargets && beforeEdge !== null && (positiveDir ? beforeEdge < padEdge - 2 : beforeEdge > padEdge + 2)) {
+                          continue;
+                        }
+                        measured.push({ cross, afterStart, afterStartHit, afterEnd, afterHit, beforeEdge, preInsideHit: hasNearInside });
+                      }
+                      let candidates = measured;
+                      if (otherTargets && otherTargets.length > 0 && measured.length > 0) {
+                        // Prove cur itself enforces the active cutoff (coincident or nested double clip) rather than
+                        // another clipper: lifting all OTHER clippers in the chain (keeping ONLY cur clipped) must NOT
+                        // newly reveal the pixel just past beforeEdge or inside cur's boundary, and must keep afterHit clipped.
+                        candidates = withAncestorsUnclipped(otherTargets, () => {
+                          const afterRect = panel.getBoundingClientRect();
+                          const dx = afterRect.left - panelRect.left;
+                          const dy = afterRect.top - panelRect.top;
+                          const dCross = isY ? dx : dy;
+                          const dMain = isY ? dy : dx;
+                          return measured.filter(({ cross, afterStartHit, afterHit, beforeEdge, preInsideHit }) => {
+                            if (panelAt(...pt(cross + dCross, afterHit + dMain))) return false;
+                            const nearInside = padEdge - step;
+                            if (!curRotated && !preInsideHit && panelAt(...pt(cross + dCross, nearInside + dMain))) return false;
+                            const probeCutoff = beforeEdge !== null
+                              ? (positiveDir ? beforeEdge + 0.5 : Math.floor(beforeEdge) - 1)
+                              : afterStartHit;
+                            if (
+                              (positiveDir ? probeCutoff <= afterHit : probeCutoff >= afterHit) &&
+                              panelAt(...pt(cross + dCross, probeCutoff + dMain))
+                            ) {
+                              return false;
+                            }
+                            return true;
+                          });
+                        }, scanAxis);
+                      }
+                      let maxLoss = 0;
+                      for (const { afterStart, afterEnd, beforeEdge } of candidates) {
+                        const effectiveStart = beforeEdge !== null ? beforeEdge : afterStart;
+                        const loss = positiveDir ? afterEnd - effectiveStart : effectiveStart - afterEnd;
+                        if (loss > maxLoss) maxLoss = loss;
+                      }
+                      return Math.round(maxLoss) > 2 ? maxLoss : 0;
+                    };
+                    let loss = evalLoss(scanUnclipped([{ el: cur, cs: cst }], false), null);
+                    if (loss < rawOver - 2 && span > 2) {
+                      // Coarse-to-fine fallback whenever coarse lines fall short of the full axis overflow
+                      // (e.g. narrow 3-4px slits or protrusions extending past a wider region).
+                      loss = Math.max(loss, evalLoss(scanUnclipped([{ el: cur, cs: cst }], true), null));
+                    }
+                    if (loss === 0) {
+                      const effBounds = !curRotated
+                        ? { left: clipMinX, right: clipMaxX, top: clipMinY, bottom: clipMaxY }
+                        : panelRect;
+                      const allTargets = collectChainClippers(scanAxis, effBounds);
+                      if (allTargets.length > 1) {
+                        loss = evalLoss(scanUnclipped(allTargets, false), allTargets.slice(1));
+                        if (loss < rawOver - 2 && span > 2) {
+                          loss = Math.max(loss, evalLoss(scanUnclipped(allTargets, true), allTargets.slice(1)));
+                        }
+                      }
+                    }
+                    return loss;
+                  };
+                  if (clipsY) {
+                    measuredClip = Math.max(
+                      measuredClip,
+                      measureAxisWithClipPath(true, true, padBottom, ocmBottom, panelRect.bottom, panelRect.top, bottom, top, left, right),
+                      measureAxisWithClipPath(true, false, padTop, ocmTop, panelRect.top, panelRect.bottom, top, bottom, left, right),
+                    );
+                  }
+                  if (clipsX) {
+                    measuredClip = Math.max(
+                      measuredClip,
+                      measureAxisWithClipPath(false, true, padRight, ocmRight, panelRect.right, panelRect.left, right, left, top, bottom),
+                      measureAxisWithClipPath(false, false, padLeft, ocmLeft, panelRect.left, panelRect.right, left, right, top, bottom),
+                    );
+                  }
+                }
+              } else {
+                // Fast zero-DOM-mutation path for standard panels (clip-path: none).
+                const buildCrossCandidates = (midCoord, loCoord, hiCoord) => {
+                  const list = [midCoord];
+                  const spanC = hiCoord - loCoord;
+                  if (spanC > 4) {
+                    for (const v of [loCoord + 2, hiCoord - 2]) {
+                      if (Math.abs(v - midCoord) > 1) list.push(v);
+                    }
+                    const steps = Math.min(16, Math.max(4, Math.ceil(spanC / 24)));
+                    for (let i = 1; i < steps; i++) {
+                      const v = loCoord + (spanC * i) / steps;
+                      if (Math.abs(v - midCoord) > 1) list.push(v);
+                    }
+                  }
+                  return list;
+                };
+                const measureClippedEdge = (positiveDir, padEdge, ocmEdge, panelEnd, panelStart, farInView, viewLimit, crossCandidates, makePt) => {
+                  const rawOver = positiveDir ? panelEnd - padEdge : padEdge - panelEnd;
+                  if (rawOver <= 2) return 0;
+                  const ocmOver = positiveDir ? panelEnd - ocmEdge : ocmEdge - panelEnd;
+                  if (untransformed && ocmOver <= 2) return 0;
+                  const hasOverflowInView = positiveDir ? farInView > padEdge : farInView < padEdge;
+                  if (!hasOverflowInView) return 0;
+                  const step = positiveDir ? 1 : -1;
+                  const nearOut = positiveDir
+                    ? Math.min(farInView, Math.max(panelStart + 1, padEdge + 1))
+                    : Math.max(farInView, Math.min(panelStart - 1, padEdge - 1));
+                  const checkEdge = untransformed ? ocmEdge : padEdge;
+                  const spansEdge = positiveDir ? panelStart + 1 < checkEdge : panelStart - 1 > checkEdge;
+                  const inside = checkEdge - step;
+                  // Pick the first cross-axis coordinate where the panel is actually visible on this edge
+                  // (handles orthogonal double-clipping where another ancestor clips the midpoint on the other axis).
+                  let chosenCross = crossCandidates[0];
+                  if (spansEdge && inside >= 0 && inside < viewLimit) {
+                    let foundCross = null;
+                    for (const c of crossCandidates) {
+                      const ptC = (v) => makePt(c, v);
+                      if (panelAt(...ptC(nearOut)) || panelAt(...ptC(inside))) {
+                        foundCross = c;
+                        break;
+                      }
+                    }
+                    if (foundCross === null) return 0;
+                    chosenCross = foundCross;
+                  }
+                  const pt = (v) => makePt(chosenCross, v);
+                  let edge = padEdge;
+                  if (panelAt(...pt(nearOut))) {
+                    if (panelAt(...pt(farInView))) return 0;
+                    let lo = Math.round(nearOut);
+                    let hi = Math.round(farInView);
+                    if (!panelAt(...pt(lo))) lo = positiveDir ? Math.floor(nearOut) : Math.ceil(nearOut);
+                    if (panelAt(...pt(hi))) hi = positiveDir ? Math.ceil(farInView) : Math.floor(farInView);
+                    while (Math.abs(hi - lo) > 1) {
+                      const mid = lo + Math.trunc((hi - lo) / 2);
+                      if (mid === lo || mid === hi) break;
+                      if (panelAt(...pt(mid))) lo = mid;
+                      else hi = mid;
+                    }
+                    edge = positiveDir ? hi : lo;
+                    if (untransformed && (positiveDir ? edge < ocmEdge - 2 : edge > ocmEdge + 2)) {
+                      return 0;
+                    }
+                    const outerOnly = collectOuterClippers().slice(1);
+                    if (outerOnly.length > 0) {
+                      const revealedByOuter = withAncestorsUnclipped(outerOnly, () => {
+                        const afterRect = panel.getBoundingClientRect();
+                        const dx = afterRect.left - panelRect.left;
+                        const dy = afterRect.top - panelRect.top;
+                        const [px, py] = pt(hi);
+                        const [fx, fy] = pt(farInView);
+                        return panelAt(px + dx, py + dy) || panelAt(fx + dx, fy + dy);
+                      });
+                      if (revealedByOuter) return 0;
+                    }
+                  } else {
+                    if (spansEdge) {
+                      if (inside >= 0 && inside < viewLimit && !panelAt(...pt(inside))) return 0;
+                    }
+                    if (panelAt(...pt(farInView))) return 0;
+                    // For a transformed ancestor declaring overflow-clip-margin, engines differ on whether
+                    // the clip-margin stays active (e.g. Firefox honors it while Chromium drops it). If outer
+                    // clippers exist, check whether lifting only outer clippers reveals nearOut/farInView.
+                    if (!untransformed && Math.abs(ocmEdge - padEdge) > 2) {
+                      const outerOnly = collectOuterClippers().slice(1);
+                      if (outerOnly.length > 0) {
+                        const revealedByOuter = withAncestorsUnclipped(outerOnly, () => {
+                          const afterRect = panel.getBoundingClientRect();
+                          const dx = afterRect.left - panelRect.left;
+                          const dy = afterRect.top - panelRect.top;
+                          const [nx, ny] = pt(nearOut);
+                          const [fx, fy] = pt(farInView);
+                          return panelAt(nx + dx, ny + dy) || panelAt(fx + dx, fy + dy);
+                        });
+                        if (revealedByOuter) return 0;
+                      }
+                    }
+                    edge = checkEdge;
+                  }
+                  const rawEffOver = positiveDir ? panelEnd - edge : edge - panelEnd;
+                  const effOver = Math.min(rawEffOver, Math.abs(panelEnd - panelStart));
+                  return Math.round(effOver) > 2 ? effOver : 0;
+                };
+                if (clipsY) {
+                  const crossXs = buildCrossCandidates(midX, Math.max(left, clipsX ? padLeft : -Infinity), Math.min(right, clipsX ? padRight : Infinity));
+                  measuredClip = Math.max(
+                    measuredClip,
+                    measureClippedEdge(true, padBottom, ocmBottom, panelRect.bottom, panelRect.top, bottom, window.innerHeight, crossXs, (c, v) => [c, v]),
+                    measureClippedEdge(false, padTop, ocmTop, panelRect.top, panelRect.bottom, top, window.innerHeight, crossXs, (c, v) => [c, v]),
+                  );
+                }
+                if (clipsX) {
+                  const crossYs = buildCrossCandidates(midY, Math.max(top, clipsY ? padTop : -Infinity), Math.min(bottom, clipsY ? padBottom : Infinity));
+                  measuredClip = Math.max(
+                    measuredClip,
+                    measureClippedEdge(true, padRight, ocmRight, panelRect.right, panelRect.left, right, window.innerWidth, crossYs, (c, v) => [v, c]),
+                    measureClippedEdge(false, padLeft, ocmLeft, panelRect.left, panelRect.right, left, window.innerWidth, crossYs, (c, v) => [v, c]),
+                  );
+                }
+              }
+              if (measuredClip > 2) {
+                ancestorClipped = true;
+                const reason =
+                  paintContain && cst.overflowX === "visible" && cst.overflowY === "visible"
+                    ? "contain:paint"
+                    : cst.overflowX === "clip" || cst.overflowY === "clip"
+                      ? "overflow:clip"
+                      : "overflow:hidden";
+                findings.push({
+                  code: "ANCESTOR_CLIPPING",
+                  severity: "error",
+                  target: targetMeta(panel),
+                  measured: {
+                    clippedByPx: Math.round(measuredClip),
+                    ancestorSelector: buildSelector(cur),
+                  },
+                  cause:
+                    "Opened panel is clipped by ancestor " +
+                    reason +
+                    " (" +
+                    buildSelector(cur) +
+                    ") by " +
+                    Math.round(measuredClip) +
+                    "px",
+                });
+                break;
+              }
+              visitedClippers.push({ el: cur, cs: cst });
+            }
+          }
+          if (inTopLayer(cur)) break;
+          cur = composedParentOf(cur);
+        }
       }
-    }
-    try {
+
+      // 4. Overlay occlusion (floating overlays only; in-flow panel scrolling beneath a sticky header or fixed banner is normal document flow)
+      const inset = Math.min(8, panelRect.width / 4, panelRect.height / 4);
+      const samplePoints = isInFlowDisclosure
+        ? []
+        : panelRect.width < 20 || panelRect.height < 20
+          ? [[panelRect.left + panelRect.width / 2, panelRect.top + panelRect.height / 2]]
+          : [
+              [panelRect.left + panelRect.width / 2, panelRect.top + panelRect.height / 2],
+              [panelRect.left + inset, panelRect.top + inset],
+              [panelRect.right - inset, panelRect.top + inset],
+              [panelRect.left + inset, panelRect.bottom - inset],
+              [panelRect.right - inset, panelRect.bottom - inset],
+            ];
+
+      const panelHitTestable = getComputedStyle(panel).pointerEvents !== "none";
       for (const [px, py] of samplePoints) {
+        if (!panelHitTestable) break;
         if (px < 0 || py < 0 || px > window.innerWidth || py > window.innerHeight) continue;
         const topEl = deepElementFromPoint(px, py) || document.elementsFromPoint(px, py)[0];
         if (!topEl) continue;
         const insidePanel = panel === topEl || composedContains(panel, topEl) || composedContains(posEl, topEl);
         const isToast = hasComposedAncestor(topEl, '[data-layer="toast"], [role="status"], [aria-live]');
         if (!insidePanel && !isToast) {
+          // A clipped-away pixel has no panel underneath the apparent occluder.
+          if (ancestorClipped && !panelAt(px, py)) continue;
+          // Corner samples outside the panel's own clip-path or rotated geometry have no painted panel underneath, not an occluder.
+          if (panelNeedsScanlines && !panelAt(px, py)) continue;
           findings.push({
             code: "OVERLAY_OCCLUDED",
             severity: "error",
@@ -9051,7 +12081,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
     } finally {
-      for (const fn of restorePe) fn();
+      for (const fn of restorePe) {
+        try { fn(); } catch {}
+      }
     }
 
     // 5. Panel internal geometry & contrast (preserving contract contrast thresholds when supplied)
