@@ -8985,7 +8985,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           return Math.max(lo, Math.min(hi, v));
         };
         while (cur && cur !== document.body && cur !== document.documentElement) {
-          if (inTopLayer(cur)) break;
           const cst = getComputedStyle(cur);
           const fixedCb =
             createsFixedContainingBlock(cst) ||
@@ -9052,6 +9051,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               }
             }
           }
+          if (inTopLayer(cur)) break;
           cur = composedParentOf(cur);
         }
       }

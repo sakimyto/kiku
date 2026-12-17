@@ -17,6 +17,7 @@ function menuPage({
   panelStyle,
   usePopover = false,
   wrapInPopover = false,
+  popoverStyle = "position:absolute; inset:48px auto auto 8px; margin:0; padding:0; border:0",
 }: {
   headerId?: string;
   headerStyle: string;
@@ -25,6 +26,7 @@ function menuPage({
   panelStyle: string;
   usePopover?: boolean;
   wrapInPopover?: boolean;
+  popoverStyle?: string;
 }) {
   const triggerAttrs = usePopover
     ? 'popovertarget="menu" aria-haspopup="menu" aria-controls="menu"'
@@ -40,7 +42,7 @@ function menuPage({
     ? `<div id="inner" style="${innerStyle}">${menuBody}</div>`
     : menuBody;
   const content = wrapInPopover
-    ? `<div id="pop" popover="manual" style="position:absolute; inset:48px auto auto 8px; margin:0; padding:0; border:0">${wrappedMenu}</div>`
+    ? `<div id="pop" popover="manual" style="${popoverStyle}">${wrappedMenu}</div>`
     : wrappedMenu;
   const headerHtml = `<header id="${headerId}" style="${headerStyle}">
     <button id="open" type="button" ${triggerAttrs}>Menu</button>
@@ -134,7 +136,7 @@ for (const browser of browsers) {
   const menuSize = "width: 200px; height: 180px;";
   const absoluteMenu = "position: absolute; top: 48px; left: 8px; " + menuSize;
 
-  function checkPanel(label: string, html: string, expected: ViolationCode[]) {
+  function checkPanel(label: string, html: string, expected: ViolationCode[], expectedAncestor = "#hdr") {
     test(browser + ": " + label, async () => {
       await withServer(
         () => new Response(html, { headers: { "Content-Type": "text/html" } }),
@@ -146,7 +148,7 @@ for (const browser of browsers) {
           expect(report.summary.widgetsDiscovered).toBe(1);
           expect(report.violations.map((v) => v.code)).toEqual(expected);
           for (const v of report.violations) {
-            if (v.code === "ANCESTOR_CLIPPING") expect(v.measured.ancestorSelector).toBe("#hdr");
+            if (v.code === "ANCESTOR_CLIPPING") expect(v.measured.ancestorSelector).toBe(expectedAncestor);
           }
         },
       );
@@ -206,6 +208,90 @@ for (const browser of browsers) {
     wrapInPopover: true,
     panelStyle: insetMenu,
   }), []);
+  checkPanel("a clipping manual popover still flags its own absolute child menu", menuPage({
+    headerStyle: "position: relative; height: 64px;",
+    wrapInPopover: true,
+    popoverStyle: "position:fixed; inset:48px auto auto 8px; width:260px; height:100px; overflow:hidden; margin:0; padding:0; border:0",
+    panelStyle: absoluteMenu,
+  }), ["ANCESTOR_CLIPPING"], "#pop");
+  checkPanel("a clipping manual popover does not flag an unclipped fixed child menu", menuPage({
+    headerStyle: "position: relative; height: 64px;",
+    wrapInPopover: true,
+    popoverStyle: "position:fixed; inset:48px auto auto 8px; width:260px; height:100px; overflow:hidden; margin:0; padding:0; border:0",
+    panelStyle: "position: fixed; top: 96px; left: 16px; " + menuSize,
+  }), []);
+  test(`${browser}: a clipping modal dialog still flags its own absolute child menu`, async () => {
+    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Modal Clipping</title>
+<style>
+  body { margin: 0; color: #111111; background: #ffffff; font-family: sans-serif; }
+  button { min-width: 80px; min-height: 44px; color: #111111; background: #ffffff; border: 1px solid #111111; padding: 8px 12px; }
+  button:focus-visible { outline: 3px solid #111111; outline-offset: 2px; }
+  #dlg { width: 260px; height: 100px; overflow: hidden; padding: 8px; border: 1px solid #111111; background: #ffffff; }
+  #menu { position: absolute; top: 48px; left: 8px; width: 200px; height: 180px; background: #ffffff; color: #111111; border: 1px solid #111111; padding: 8px; box-sizing: border-box; z-index: 20; }
+  #menu:not([hidden]) { display: flex; flex-direction: column; gap: 8px; }
+  #menu[hidden] { display: none; }
+</style></head><body>
+<button id="launch" type="button" aria-haspopup="dialog" aria-controls="dlg" aria-expanded="false">Open Dialog</button>
+<dialog id="dlg">
+  <button id="open" type="button" aria-haspopup="menu" aria-controls="menu" aria-expanded="false">Menu</button>
+  <div id="menu" role="menu" hidden>
+    <button role="menuitem" id="i1">One</button>
+    <button role="menuitem" id="i2">Two</button>
+  </div>
+</dialog>
+<script>
+  const launch = document.getElementById("launch");
+  const dlg = document.getElementById("dlg");
+  const btn = document.getElementById("open");
+  const menu = document.getElementById("menu");
+  const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+  launch.addEventListener("click", () => {
+    if (!dlg.open) {
+      dlg.showModal();
+      launch.setAttribute("aria-expanded", "true");
+      btn.focus();
+    }
+  });
+  dlg.addEventListener("close", () => {
+    menu.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+    launch.setAttribute("aria-expanded", "false");
+    launch.focus();
+  });
+  dlg.addEventListener("cancel", (e) => {
+    if (!menu.hidden) {
+      e.preventDefault();
+      menu.hidden = true;
+      btn.setAttribute("aria-expanded", "false");
+      btn.focus();
+    }
+  });
+  btn.addEventListener("click", () => {
+    const open = menu.hidden;
+    menu.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    if (open) items[0].focus();
+  });
+  menu.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); menu.hidden = true; btn.setAttribute("aria-expanded", "false"); btn.focus(); return; }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const idx = items.indexOf(document.activeElement);
+      items[(idx + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+    }
+  });
+</script></body></html>`;
+    await withServer(
+      () => new Response(html, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, viewports: ["800x600"], timeoutBudgetMs: 12_000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        const clipping = report.violations.filter((v) => v.code === "ANCESTOR_CLIPPING" || v.code === "OVERLAY_OCCLUDED");
+        expect(clipping.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(clipping[0]?.measured.ancestorSelector).toBe("#dlg");
+      },
+    );
+  }, 20_000);
   for (const position of ["fixed", "absolute"]) {
     checkPanel("a static menu escapes overflow via its " + position + " wrapper", menuPage({
       headerStyle: nearBottom + " overflow: hidden;",
