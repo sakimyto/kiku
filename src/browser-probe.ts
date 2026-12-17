@@ -8980,12 +8980,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         } catch {}
         if (anims.length === 0) return null;
         const savedTimes = anims.map((a) => [a, a.currentTime]);
+        const getTiming = (a) => {
+          const ct = a.effect && typeof a.effect.getComputedTiming === "function" ? a.effect.getComputedTiming() : null;
+          const d = Number(ct && Number.isFinite(Number(ct.delay)) ? ct.delay : 0);
+          const dur = Number(ct && Number.isFinite(Number(ct.activeDuration || ct.duration)) ? (ct.activeDuration || ct.duration) : 0);
+          return { d, dur };
+        };
         try {
-          for (const [a] of savedTimes) a.currentTime = 0;
+          for (const [a] of savedTimes) {
+            const { d, dur } = getTiming(a);
+            a.currentTime = d + Math.min(1, Math.max(0, dur * 0.01));
+          }
           if (checkDone()) return savedTimes;
           for (const [a] of savedTimes) {
-            const dur = Number(a.effect && typeof a.effect.getComputedTiming === "function" ? a.effect.getComputedTiming().duration : 0);
-            if (Number.isFinite(dur) && dur > 0) a.currentTime = dur * 0.99;
+            const { d, dur } = getTiming(a);
+            if (dur > 0) a.currentTime = d + dur * 0.99;
           }
           if (checkDone()) return savedTimes;
         } catch {}
@@ -9067,9 +9076,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               () => getComputedStyle(peTarget).pointerEvents === "auto",
             );
           }
-          if (!peAnim && !peScrubbed) {
+          if (!peAnim && !peScrubbed && !hasActivePeAnim) {
             peUsedInline = true;
-            suppressedPe = !hasActivePeAnim && (peCs.transitionBehavior || "").includes("allow-discrete")
+            suppressedPe = (peCs.transitionBehavior || "").includes("allow-discrete")
               ? suppressTransitionProps(peTarget, peCs, ["pointer-events"])
               : false;
             peTarget.style.setProperty("pointer-events", "auto", "important");
@@ -9220,13 +9229,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               prevScrollLeft: el.scrollLeft,
               prevScrollTop: el.scrollTop,
               origTransform: cs.transform && cs.transform !== "none" ? cs.transform : "",
-              unclipAnim: null,
-              unclipScrubbed: null,
+              unclipAnims: [],
+              unclipScrubbed: [],
               shiftAnim: null,
               mutatedInlineStyle: false,
               usedImportantTransform: false,
               usedImportantTranslate: false,
-              suppressedDiscrete: false,
+              suppressedDiscreteProps: [],
             };
             saved.push(entry);
             const needsOverflow = cs.overflowX !== "visible" || cs.overflowY !== "visible";
@@ -9243,65 +9252,79 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 })()
               : "";
             const preUnclipRect = (needsOverflow && (entry.prevScrollLeft || entry.prevScrollTop)) ? panel.getBoundingClientRect() : null;
-            const isUnclippedNow = () => {
-              const checkCs = getComputedStyle(el);
-              return (
-                (!needsOverflow || (checkCs.overflowX === "visible" && checkCs.overflowY === "visible")) &&
-                (!needsContentVis || checkCs.contentVisibility === "visible") &&
-                (!needsContain || !(checkCs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict"))
-              );
-            };
-            let hasActiveDiscreteAnim = false;
-            try {
-              hasActiveDiscreteAnim = el.getAnimations().some(
-                (a) => a.playState !== "idle" && a.playState !== "finished" && discreteClipProps.includes(a.transitionProperty),
-              );
-            } catch {}
-            const useDiscreteWaapi =
-              (needsOverflow || needsContentVis || needsContain) &&
-              ((cs.transitionBehavior || "").includes("allow-discrete") || hasActiveDiscreteAnim);
-            let unclippedWithoutInline = false;
-            if (useDiscreteWaapi && typeof el.animate === "function") {
-              const kf = {};
-              if (needsOverflow) { kf.overflowX = "visible"; kf.overflowY = "visible"; }
-              if (needsContentVis) kf.contentVisibility = "visible";
-              if (needsContain) kf.contain = nextContainVal;
+            const allowDiscrete = (cs.transitionBehavior || "").includes("allow-discrete");
+            // Unclip each property group independently (overflow, content-visibility, contain) so an !important
+            // transition on one property (e.g. overflow) can scrub cleanly while a static property (e.g. contain:paint)
+            // unclips via WAAPI or inline without forcing an inline override that cancels the active transition.
+            const unclipGroup = (props, kf, checkDone, applyInline) => {
+              let hasActiveGroupAnim = false;
               try {
-                entry.unclipAnim = el.animate([kf, kf], { duration: 1, fill: "forwards" });
-                unclippedWithoutInline = isUnclippedNow();
-                if (!unclippedWithoutInline) {
-                  try { entry.unclipAnim.cancel(); } catch {}
-                  entry.unclipAnim = null;
+                hasActiveGroupAnim = el.getAnimations().some(
+                  (a) => a.playState !== "idle" && a.playState !== "finished" && props.includes(a.transitionProperty),
+                );
+              } catch {}
+              let done = false;
+              if ((allowDiscrete || hasActiveGroupAnim) && typeof el.animate === "function") {
+                try {
+                  const anim = el.animate([kf, kf], { duration: 1, fill: "forwards" });
+                  if (checkDone()) {
+                    entry.unclipAnims.push(anim);
+                    done = true;
+                  } else {
+                    try { anim.cancel(); } catch {}
+                  }
+                } catch {}
+              }
+              if (!done && hasActiveGroupAnim) {
+                const scrubbed = tryScrubDiscreteTransitions(el, props, checkDone);
+                if (scrubbed) {
+                  entry.unclipScrubbed.push(...scrubbed);
+                  done = true;
                 }
-              } catch {
-                unclippedWithoutInline = false;
-                entry.unclipAnim = null;
               }
+              if (!done && !hasActiveGroupAnim) {
+                if (allowDiscrete && suppressTransitionProps(el, cs, props)) {
+                  for (const p of props) {
+                    if (!entry.suppressedDiscreteProps.includes(p)) entry.suppressedDiscreteProps.push(p);
+                  }
+                }
+                entry.mutatedInlineStyle = true;
+                applyInline();
+              }
+            };
+            if (needsOverflow) {
+              unclipGroup(
+                ["overflow", "overflow-x", "overflow-y"],
+                { overflowX: "visible", overflowY: "visible" },
+                () => {
+                  const c = getComputedStyle(el);
+                  return c.overflowX === "visible" && c.overflowY === "visible";
+                },
+                () => {
+                  el.style.setProperty("overflow-x", "visible", "important");
+                  el.style.setProperty("overflow-y", "visible", "important");
+                },
+              );
             }
-            if (!unclippedWithoutInline && hasActiveDiscreteAnim) {
-              // If an !important rule blocked WAAPI while a discrete clip transition is running/paused
-              // (e.g. overflow: visible -> hidden !important at 75%), scrub its currentTime temporarily
-              // to its unclipped endpoint without cancelling the transition or mutating inline styles.
-              entry.unclipScrubbed = tryScrubDiscreteTransitions(el, discreteClipProps, isUnclippedNow);
-              if (entry.unclipScrubbed) unclippedWithoutInline = true;
+            if (needsContentVis) {
+              unclipGroup(
+                ["content-visibility"],
+                { contentVisibility: "visible" },
+                () => getComputedStyle(el).contentVisibility === "visible",
+                () => {
+                  el.style.setProperty("content-visibility", "visible", "important");
+                },
+              );
             }
-            if (!unclippedWithoutInline) {
-              if (!hasActiveDiscreteAnim && (cs.transitionBehavior || "").includes("allow-discrete")) {
-                entry.suppressedDiscrete = suppressTransitionProps(el, cs, discreteClipProps);
-              }
-              if (needsOverflow) {
-                entry.mutatedInlineStyle = true;
-                el.style.setProperty("overflow-x", "visible", "important");
-                el.style.setProperty("overflow-y", "visible", "important");
-              }
-              if (needsContentVis) {
-                entry.mutatedInlineStyle = true;
-                el.style.setProperty("content-visibility", "visible", "important");
-              }
-              if (needsContain) {
-                entry.mutatedInlineStyle = true;
-                el.style.setProperty("contain", nextContainVal, "important");
-              }
+            if (needsContain) {
+              unclipGroup(
+                ["contain"],
+                { contain: nextContainVal },
+                () => !(getComputedStyle(el).contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict"),
+                () => {
+                  el.style.setProperty("contain", nextContainVal, "important");
+                },
+              );
             }
             if (needsOverflow && preUnclipRect) {
                 // Flush overflow layout change before starting WAAPI shift so Firefox preserves any active
@@ -9373,7 +9396,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       suppressTransitionProps(
                         el,
                         cs,
-                        entry.suppressedDiscrete ? [...discreteClipProps, "translate"] : ["translate"],
+                        [...entry.suppressedDiscreteProps, "translate"],
                       );
                       el.style.setProperty("translate", (baseTx + localNeedDx) + "px " + (baseTy + localNeedDy) + "px", "important");
                       void getComputedStyle(el).translate;
@@ -9386,7 +9409,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         el,
                         cs,
                         [
-                          ...(entry.suppressedDiscrete ? discreteClipProps : []),
+                          ...entry.suppressedDiscreteProps,
                           ...(entry.usedImportantTranslate ? ["translate"] : []),
                           "transform",
                         ],
@@ -9426,23 +9449,24 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               prevContainVal, prevContainPrio,
               prevContentVisVal, prevContentVisPrio,
               prevScrollLeft, prevScrollTop,
-              unclipAnim, unclipScrubbed, shiftAnim, mutatedInlineStyle, usedImportantTransform, usedImportantTranslate, suppressedDiscrete,
+              unclipAnims, unclipScrubbed, shiftAnim, mutatedInlineStyle, usedImportantTransform, usedImportantTranslate, suppressedDiscreteProps,
             } = saved[i];
             if (shiftAnim) {
               try { shiftAnim.cancel(); } catch {}
             }
-            if (unclipAnim) {
-              try { unclipAnim.cancel(); } catch {}
+            for (let j = unclipAnims.length - 1; j >= 0; j--) {
+              try { unclipAnims[j].cancel(); } catch {}
             }
-            if (unclipScrubbed) {
+            if (unclipScrubbed.length > 0) {
               for (const [a, t] of unclipScrubbed) {
                 try { a.currentTime = t; } catch {}
               }
               void getComputedStyle(el).overflowX;
             }
-            if (usedImportantTransform || usedImportantTranslate || suppressedDiscrete) {
+            const hasSuppressedDiscrete = suppressedDiscreteProps.length > 0;
+            if (usedImportantTransform || usedImportantTranslate || hasSuppressedDiscrete) {
               const ex = [
-                ...(suppressedDiscrete ? discreteClipProps : []),
+                ...suppressedDiscreteProps,
                 ...(usedImportantTranslate ? ["translate"] : []),
                 ...(usedImportantTransform ? ["transform"] : []),
               ];
@@ -9457,7 +9481,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 else el.style.removeProperty("transform");
                 void getComputedStyle(el).transform;
               }
-              if (suppressedDiscrete) {
+              if (hasSuppressedDiscrete) {
                 if (prevOverflowXVal) el.style.setProperty("overflow-x", prevOverflowXVal, prevOverflowXPrio);
                 else el.style.removeProperty("overflow-x");
                 if (prevOverflowYVal) el.style.setProperty("overflow-y", prevOverflowYVal, prevOverflowYPrio);
@@ -9469,7 +9493,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 void getComputedStyle(el).overflowX;
               }
             }
-            if (mutatedInlineStyle || usedImportantTransform || usedImportantTranslate || suppressedDiscrete) {
+            if (mutatedInlineStyle || usedImportantTransform || usedImportantTranslate || hasSuppressedDiscrete) {
               restoreStyleAttrClean(el, prevStyleAttr);
             }
             if (prevScrollLeft) el.scrollLeft = prevScrollLeft;

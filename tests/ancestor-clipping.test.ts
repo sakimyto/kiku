@@ -1056,13 +1056,17 @@ for (const browser of browsers) {
         expect(Math.abs(ovRes.px - 108), label).toBeLessThanOrEqual(2);
       }
 
-      for (const [label, shouldPause] of [
-        ["important-overflow-visible-to-hidden-running", false],
-        ["important-overflow-visible-to-hidden-paused", true],
+      for (const [label, extraHdrCss, transDecl, seekMs, shouldPause] of [
+        ["important-overflow-visible-to-hidden-running", "", "overflow 5s linear allow-discrete", 3750, false],
+        ["important-overflow-visible-to-hidden-paused", "", "overflow 5s linear allow-discrete", 3750, true],
+        ["important-overflow-with-contain-paint-running", "contain: paint;", "overflow 5s linear allow-discrete", 3750, false],
+        ["important-overflow-with-contain-paint-paused", "contain: paint;", "overflow 5s linear allow-discrete", 3750, true],
+        ["important-overflow-negative-delay-running", "", "overflow 5s linear -3s allow-discrete", 750, false],
+        ["important-overflow-negative-delay-paused", "", "overflow 5s linear -3s allow-discrete", 750, true],
       ] as const) {
         const revOvHtml = `<!doctype html><html><head><style>
           body { margin: 0; }
-          #hdr { position: relative; width: 500px; height: 120px; overflow: visible; transition: overflow 5s linear allow-discrete; }
+          #hdr { position: relative; width: 500px; height: 120px; overflow: visible; ${extraHdrCss} transition: ${transDecl}; }
           #hdr.next { overflow: hidden !important; }
           #menu { position: absolute; left: 80px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); background: #fff; }
         </style></head><body>
@@ -1074,7 +1078,7 @@ for (const browser of browsers) {
         const rPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await rPage.setContent(revOvHtml);
         await rPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-        const revRes = await rPage.evaluate(async (pause) => {
+        const revRes = await rPage.evaluate(async ([seek, pause]) => {
           const hdr = document.getElementById("hdr")!;
           const menu = document.getElementById("menu")!;
           const events: string[] = [];
@@ -1086,7 +1090,7 @@ for (const browser of browsers) {
           void getComputedStyle(hdr).overflowY;
           const anims = hdr.getAnimations().filter((a) => (a as CSSTransition).transitionProperty === "overflow-x" || (a as CSSTransition).transitionProperty === "overflow-y");
           for (const a of anims) {
-            a.currentTime = 3750;
+            a.currentTime = seek;
             if (pause) a.pause();
           }
           await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -1113,7 +1117,7 @@ for (const browser of browsers) {
             ancestor: clip?.measured?.ancestorSelector ?? null,
             px: Number(clip?.measured?.clippedByPx ?? 0),
           };
-        }, shouldPause);
+        }, [seekMs, shouldPause] as const);
         expect(revRes.hasBefore, label).toBe(true);
         expect(revRes.same, label).toBe(true);
         expect(revRes.state, label).toBe(shouldPause ? "paused" : "running");
@@ -1127,14 +1131,15 @@ for (const browser of browsers) {
         expect(Math.abs(revRes.px - 108), label).toBeLessThanOrEqual(2);
       }
 
-      for (const [label, shouldPause] of [
-        ["important-pe-auto-to-none-running", false],
-        ["important-pe-auto-to-none-paused", true],
+      for (const [label, transDecl, seekMs, shouldPause] of [
+        ["important-pe-auto-to-none-running", "pointer-events 5s linear allow-discrete", 3750, false],
+        ["important-pe-auto-to-none-paused", "pointer-events 5s linear allow-discrete", 3750, true],
+        ["important-pe-negative-delay-paused", "pointer-events 5s linear -3s allow-discrete", 750, true],
       ] as const) {
         const revPeHtml = `<!doctype html><html><head><style>
           body { margin: 0; }
           #hdr { position: relative; width: 500px; height: 120px; overflow: hidden; }
-          #menu { position: absolute; left: 80px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); pointer-events: auto; transition: pointer-events 5s linear allow-discrete; background: #fff; }
+          #menu { position: absolute; left: 80px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); pointer-events: auto; transition: ${transDecl}; background: #fff; }
           #menu.next { pointer-events: none !important; }
           #menu button { pointer-events: auto; }
         </style></head><body>
@@ -1146,7 +1151,7 @@ for (const browser of browsers) {
         const rpPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await rpPage.setContent(revPeHtml);
         await rpPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-        const rpRes = await rpPage.evaluate(async (pause) => {
+        const rpRes = await rpPage.evaluate(async ([seek, pause]) => {
           const menu = document.getElementById("menu")!;
           const events: string[] = [];
           for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
@@ -1157,7 +1162,7 @@ for (const browser of browsers) {
           void getComputedStyle(menu).pointerEvents;
           const a0 = menu.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "pointer-events");
           if (a0) {
-            a0.currentTime = 3750;
+            a0.currentTime = seek;
             if (pause) a0.pause();
           }
           await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -1175,7 +1180,7 @@ for (const browser of browsers) {
             codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
             px: Number(clip?.measured?.clippedByPx ?? 0),
           };
-        }, shouldPause);
+        }, [seekMs, shouldPause] as const);
         expect(rpRes.hasBefore, label).toBe(true);
         expect(rpRes.same, label).toBe(true);
         expect(rpRes.state, label).toBe(shouldPause ? "paused" : "running");
