@@ -784,10 +784,109 @@ for (const browser of browsers) {
       expect(impRes.ancestor2).toBe("#hdr");
       expect(Math.abs(impRes.px1 - 128)).toBeLessThanOrEqual(2);
       expect(Math.abs(impRes.px2 - 128)).toBeLessThanOrEqual(2);
+
+      const activeImpHtml = clipHtml.replace(
+        "</style>",
+        "#hdr { transform: translateX(0px) !important; transition: transform 5s linear; }\n</style>",
+      );
+      const activeImpPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+      await activeImpPage.setContent(activeImpHtml);
+      await activeImpPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      await activeImpPage.click("#open");
+      const activeImpRes = await activeImpPage.evaluate(async () => {
+        const hdr = document.getElementById("hdr")!;
+        const events: string[] = [];
+        for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+          hdr.addEventListener(ev, () => events.push(ev));
+        }
+        void getComputedStyle(hdr).transform;
+        hdr.style.setProperty("transform", "translateX(70px)", "important");
+        void getComputedStyle(hdr).transform;
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        events.length = 0;
+        const a0 = hdr.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "transform");
+        const t0 = Number(a0?.currentTime ?? 0);
+        const r1 = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        const r2 = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        const a1 = hdr.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "transform");
+        const t1 = Number(a1?.currentTime ?? 0);
+        const clip1 = r1.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+        const clip2 = r2.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+        return {
+          hasBefore: Boolean(a0),
+          same: a0 === a1,
+          state: a1?.playState ?? null,
+          t0,
+          t1,
+          events,
+          codes1: r1.findings.map((f: { code: string }) => f.code),
+          codes2: r2.findings.map((f: { code: string }) => f.code),
+          px1: Number(clip1?.measured?.clippedByPx ?? 0),
+          px2: Number(clip2?.measured?.clippedByPx ?? 0),
+        };
+      });
+      expect(activeImpRes.hasBefore).toBe(true);
+      expect(activeImpRes.same).toBe(true);
+      expect(activeImpRes.state).toBe("running");
+      expect(activeImpRes.t0).toBeGreaterThan(20);
+      expect(activeImpRes.t1).toBeGreaterThanOrEqual(activeImpRes.t0);
+      expect(activeImpRes.events).toEqual([]);
+      expect(activeImpRes.codes1).toEqual(["ANCESTOR_CLIPPING"]);
+      expect(activeImpRes.codes2).toEqual(["ANCESTOR_CLIPPING"]);
+      expect(Math.abs(activeImpRes.px1 - 128)).toBeLessThanOrEqual(2);
+      expect(Math.abs(activeImpRes.px2 - 128)).toBeLessThanOrEqual(2);
+
+      for (const [label, transCss] of [
+        ["allow-discrete-overflow", "transition: overflow .3s allow-discrete;"],
+        ["allow-discrete-all", "transition: all .3s allow-discrete;"],
+        ["no-inline-style-attr", ""],
+      ] as const) {
+        const cleanStyleHtml = `<!doctype html><html><head><style>
+          body { margin: 0; }
+          #hdr { position: relative; height: 120px; overflow: hidden; ${transCss} }
+          #menu { position: absolute; top: 48px; left: 8px; width: 200px; height: 180px; clip-path: inset(0); background: #fff; }
+        </style></head><body>
+          <header id="hdr">
+            <button id="open" aria-expanded="true" aria-controls="menu">Menu</button>
+            <div id="menu" role="menu"><button role="menuitem">One</button></div>
+          </header>
+        </body></html>`;
+        const dPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+        await dPage.setContent(cleanStyleHtml);
+        await dPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const dRes = await dPage.evaluate(async () => {
+          const hdr = document.getElementById("hdr")!;
+          const events: string[] = [];
+          for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+            hdr.addEventListener(ev, () => events.push(ev));
+          }
+          const hadBefore = hdr.hasAttribute("style");
+          const attrBefore = hdr.getAttribute("style");
+          const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+          return {
+            hadBefore,
+            attrBefore,
+            hadAfter: hdr.hasAttribute("style"),
+            attrAfter: hdr.getAttribute("style"),
+            events,
+            codes: r.findings.map((f: { code: string }) => f.code),
+            px: Number(clip?.measured?.clippedByPx ?? 0),
+          };
+        });
+        expect(dRes.hadBefore, label).toBe(false);
+        expect(dRes.attrBefore, label).toBeNull();
+        expect(dRes.hadAfter, label).toBe(false);
+        expect(dRes.attrAfter, label).toBeNull();
+        expect(dRes.events, label).toEqual([]);
+        expect(dRes.codes, label).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(Math.abs(dRes.px - 108), label).toBeLessThanOrEqual(2);
+      }
     } finally {
       await transInstance.close();
     }
-  }, 45_000);
+  }, 60_000);
   test(`${browser}: enforces exact 2px vs 3px clip-path threshold on all four edges without drift`, async () => {
     const twoPxClipMarginHtml = menuPage({
       headerStyle: "position: relative; height: 100px; overflow: clip; overflow-clip-margin: 160px;",
@@ -879,6 +978,38 @@ for (const browser of browsers) {
         html: menuPage({
           headerStyle: "position: relative; height: 120px; overflow: hidden;",
           panelStyle: absoluteMenu + " clip-path: inset(0 0 105px);",
+        }),
+      },
+      {
+        label: "subpixel-0.51-bottom-2px",
+        expected: 0,
+        html: menuPage({
+          headerStyle: "position: relative; margin-top: 150px; height: 120px; overflow: hidden; transform: translateY(.51px);",
+          panelStyle: absoluteMenu + " clip-path: inset(0 0 106px);",
+        }),
+      },
+      {
+        label: "subpixel-0.50-bottom-2px",
+        expected: 0,
+        html: menuPage({
+          headerStyle: "position: relative; margin-top: 150px; height: 120px; overflow: hidden; transform: translateY(.5px);",
+          panelStyle: absoluteMenu + " clip-path: inset(0 0 106px);",
+        }),
+      },
+      {
+        label: "subpixel-0.50-top-2px",
+        expected: 0,
+        html: menuPage({
+          headerStyle: "position: relative; margin-top: 150px; height: 120px; overflow: hidden; transform: translateY(.5px);",
+          panelStyle: "position: absolute; top: -107px; left: 8px; width: 200px; height: 180px; clip-path: inset(105px 0 0);",
+        }),
+      },
+      {
+        label: "subpixel-0.50-top-3px",
+        expected: 3,
+        html: menuPage({
+          headerStyle: "position: relative; margin-top: 150px; height: 120px; overflow: hidden; transform: translateY(.5px);",
+          panelStyle: "position: absolute; top: -108px; left: 8px; width: 200px; height: 180px; clip-path: inset(105px 0 0);",
         }),
       },
       {
@@ -1045,6 +1176,34 @@ for (const browser of browsers) {
         const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
         expect(report.partial, "rotated-clean: " + JSON.stringify(report.partialReasons)).toBe(false);
         expect(report.violations, "rotated-clean").toEqual([]);
+      },
+    );
+
+    const rotatedAncestorClippedHtml = menuPage({
+      headerStyle: "position: relative; margin: 100px; width: 500px; height: 180px; overflow: hidden; transform: rotate(15deg);",
+      panelStyle: "position: absolute; top: 48px; left: 80px; width: 200px; height: 180px;",
+    });
+    await withServer(
+      () => new Response(rotatedAncestorClippedHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, "rotated-ancestor-clipped: " + JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code), "rotated-ancestor-clipped").toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector, "rotated-ancestor-clipped").toBe("#hdr");
+        expect(Number(report.violations[0]?.measured.clippedByPx), "rotated-ancestor-clipped").toBeGreaterThanOrEqual(40);
+      },
+    );
+
+    const rotatedAncestorCleanHtml = menuPage({
+      headerStyle: "position: relative; margin: 100px; width: 500px; height: 280px; overflow: hidden; transform: rotate(15deg);",
+      panelStyle: "position: absolute; top: 48px; left: 80px; width: 200px; height: 180px;",
+    });
+    await withServer(
+      () => new Response(rotatedAncestorCleanHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, "rotated-ancestor-clean: " + JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations, "rotated-ancestor-clean").toEqual([]);
       },
     );
   }, 60_000);
