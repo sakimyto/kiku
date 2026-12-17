@@ -1987,6 +1987,53 @@ for (const browser of browsers) {
           "#hdr",
           108,
         ],
+        // v36 HIGH 1: display:contents ancestor generates no box and must not clip fixed/relative descendants
+        [
+          "outer-display-contents-clip-path-fixed-hdr",
+          "display: contents; clip-path: inset(0);",
+          "position: fixed; top: 0; left: 0; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          "#hdr",
+          108,
+        ],
+        // v36 HIGH 2: rounded inset() and opaque mask-image must verify live with zero DOM mutations
+        [
+          "outer-300px-clip-path-inset-round-8px",
+          "position: relative; height: 300px; clip-path: inset(0 round 8px);",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          "#hdr",
+          108,
+        ],
+        [
+          "outer-150px-clip-path-inset-round-8px-partial",
+          "position: relative; height: 150px; clip-path: inset(0 round 8px);",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          "#hdr",
+          30,
+        ],
+        [
+          "outer-120px-clip-path-inset-round-8px-flush",
+          "position: relative; height: 120px; clip-path: inset(0 round 8px);",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          null,
+          0,
+        ],
+        [
+          "outer-300px-opaque-mask-image-fixed-hdr",
+          "position: relative; height: 300px; mask-image: linear-gradient(black, black); -webkit-mask-image: linear-gradient(black, black);",
+          "position: fixed; top: 0; left: 0; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          "#hdr",
+          108,
+        ],
       ] as const) {
         const outerTightPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await outerTightPage.setContent(`<!doctype html><html><head><style>
