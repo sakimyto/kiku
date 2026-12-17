@@ -18,6 +18,7 @@ function menuPage({
   usePopover = false,
   wrapInPopover = false,
   popoverStyle = "position:absolute; inset:48px auto auto 8px; margin:0; padding:0; border:0",
+  popoverAttrs = "",
 }: {
   headerId?: string;
   headerStyle: string;
@@ -27,6 +28,7 @@ function menuPage({
   usePopover?: boolean;
   wrapInPopover?: boolean;
   popoverStyle?: string;
+  popoverAttrs?: string;
 }) {
   const triggerAttrs = usePopover
     ? 'popovertarget="menu" aria-haspopup="menu" aria-controls="menu"'
@@ -42,7 +44,7 @@ function menuPage({
     ? `<div id="inner" style="${innerStyle}">${menuBody}</div>`
     : menuBody;
   const content = wrapInPopover
-    ? `<div id="pop" popover="manual" style="${popoverStyle}">${wrappedMenu}</div>`
+    ? `<div id="pop" popover="manual" ${popoverAttrs} style="${popoverStyle}">${wrappedMenu}</div>`
     : wrappedMenu;
   const headerHtml = `<header id="${headerId}" style="${headerStyle}">
     <button id="open" type="button" ${triggerAttrs}>Menu</button>
@@ -220,6 +222,44 @@ for (const browser of browsers) {
     popoverStyle: "position:fixed; inset:48px auto auto 8px; width:260px; height:100px; overflow:hidden; margin:0; padding:0; border:0",
     panelStyle: "position: fixed; top: 96px; left: 16px; " + menuSize,
   }), []);
+  checkPanel("panel own clip-path inside contain:paint popover is not attributed to ancestor clipping", menuPage({
+    headerStyle: "position: relative; height: 64px;",
+    wrapInPopover: true,
+    popoverStyle: "position:fixed; inset:48px auto auto 8px; width:260px; height:224px; overflow:visible; contain:paint; margin:0; padding:0; border:0",
+    panelStyle: absoluteMenu + " clip-path:inset(0 0 6px);",
+  }), []);
+  checkPanel("a clipping manual popover with data-side positioner attribute still flags its child menu", menuPage({
+    headerStyle: "position: relative; height: 64px;",
+    wrapInPopover: true,
+    popoverAttrs: 'data-side="bottom"',
+    popoverStyle: "position:fixed; inset:48px auto auto 8px; width:260px; height:100px; overflow:hidden; margin:0; padding:0; border:0",
+    panelStyle: absoluteMenu,
+  }), ["ANCESTOR_CLIPPING"], "#pop");
+  checkPanel("double-clipping nested ancestors still report the innermost clipping ancestor", menuPage({
+    outerStyle: "position: relative; height: 64px; overflow: hidden;",
+    headerStyle: "position: relative; height: 64px; overflow: hidden;",
+    panelStyle: absoluteMenu,
+  }), ["ANCESTOR_CLIPPING"], "#hdr");
+  test(`${browser}: overflow-clip-margin reduces measured clippedByPx to true painted loss`, async () => {
+    const html = menuPage({
+      headerStyle: "position: relative; height: 64px;",
+      wrapInPopover: true,
+      popoverStyle: "position:fixed; inset:48px auto auto 8px; width:260px; height:100px; overflow:clip; overflow-clip-margin:30px; margin:0; padding:0; border:0",
+      panelStyle: absoluteMenu,
+    });
+    await withServer(
+      () => new Response(html, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        const v = report.violations[0]!;
+        expect(v.measured.ancestorSelector).toBe("#pop");
+        const expectedPx = browser === "webkit" ? 128 : 98;
+        expect(Math.abs(Number(v.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(2);
+      },
+    );
+  }, 15_000);
   test(`${browser}: a clipping modal dialog still flags its own absolute child menu`, async () => {
     const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Modal Clipping</title>
 <style>
