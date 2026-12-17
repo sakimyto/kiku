@@ -8973,64 +8973,69 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           ? hitRootNode
           : document;
       const panelAt = (x, y) => hitRoot.elementsFromPoint(x, y).some((el) => el === panel || composedContains(panel, el));
-      const withoutAncestorClip = (startAncestor, fn) => {
-        const restorers = [];
-        try {
-          let a = startAncestor;
-          while (a && a !== document.body && a !== document.documentElement) {
-            const target = a;
-            if (target instanceof HTMLElement) {
-              const acs = getComputedStyle(target);
-              const aPaint = hasPaintContain(acs);
-              const aOverflow = acs.overflowX !== "visible" || acs.overflowY !== "visible";
-              if (aPaint || aOverflow) {
-                const hadAttr = target.hasAttribute("style");
-                const prevOx = target.style.getPropertyValue("overflow-x");
-                const prevOxPrio = target.style.getPropertyPriority("overflow-x");
-                const prevOy = target.style.getPropertyValue("overflow-y");
-                const prevOyPrio = target.style.getPropertyPriority("overflow-y");
-                const prevContain = target.style.getPropertyValue("contain");
-                const prevContainPrio = target.style.getPropertyPriority("contain");
-                const prevScrollLeft = target.scrollLeft;
-                const prevScrollTop = target.scrollTop;
-                if (aOverflow) {
-                  target.style.setProperty("overflow-x", "visible", "important");
-                  target.style.setProperty("overflow-y", "visible", "important");
-                }
-                if (aPaint) {
-                  const cVal = acs.contain.trim();
-                  const nextContain =
-                    cVal === "strict"
-                      ? "size layout style"
-                      : cVal === "content"
-                        ? "layout style"
-                        : Array.from(new Set(cVal.split(/\s+/).map((t) => (t === "paint" ? "layout" : t)).filter(Boolean))).join(" ") || "none";
-                  target.style.setProperty("contain", nextContain, "important");
-                }
-                restorers.push(() => {
-                  if (prevOx) target.style.setProperty("overflow-x", prevOx, prevOxPrio);
-                  else target.style.removeProperty("overflow-x");
-                  if (prevOy) target.style.setProperty("overflow-y", prevOy, prevOyPrio);
-                  else target.style.removeProperty("overflow-y");
-                  if (prevContain) target.style.setProperty("contain", prevContain, prevContainPrio);
-                  else target.style.removeProperty("contain");
-                  if (!hadAttr && !target.getAttribute("style")) target.removeAttribute("style");
-                  if (prevScrollLeft) target.scrollLeft = prevScrollLeft;
-                  if (prevScrollTop) target.scrollTop = prevScrollTop;
-                });
-              }
+      const shrinkRectByClipPath = (el, rect) => {
+        const cs = getComputedStyle(el);
+        const cp = (cs.clipPath || "").trim();
+        if (!cp || cp === "none") return rect;
+        const w = rect.right - rect.left;
+        const h = rect.bottom - rect.top;
+        if (w <= 0 || h <= 0) return rect;
+        const insetArgs = extractShapeArgs(cp, "inset");
+        if (insetArgs !== null) {
+          const body = insetArgs.split(/\\s+round\\b/)[0].trim();
+          const toks = splitTopLevelTokens(body);
+          if (toks.length >= 1 && toks.length <= 4) {
+            const t = resolveClipLen(toks[0], h);
+            const r = resolveClipLen(toks[1] ?? toks[0], w);
+            const b = resolveClipLen(toks[2] ?? toks[0], h);
+            const l = resolveClipLen(toks[3] ?? (toks[1] ?? toks[0]), w);
+            if ([t, r, b, l].every(Number.isFinite)) {
+              return {
+                left: Math.max(rect.left, rect.left + Math.max(0, l)),
+                right: Math.min(rect.right, rect.right - Math.max(0, r)),
+                top: Math.max(rect.top, rect.top + Math.max(0, t)),
+                bottom: Math.min(rect.bottom, rect.bottom - Math.max(0, b)),
+              };
             }
-            if (inTopLayer(target)) break;
-            a = composedParentOf(target);
           }
-          return fn();
-        } finally {
-          for (let i = restorers.length - 1; i >= 0; i--) restorers[i]();
         }
+        const polyArgs = extractShapeArgs(cp, "polygon");
+        if (polyArgs !== null) {
+          const segs = polyArgs.split(",").map((s) => s.trim()).filter(Boolean);
+          const startIdx = segs[0] === "nonzero" || segs[0] === "evenodd" ? 1 : 0;
+          let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+          let valid = segs.length > startIdx;
+          for (let i = startIdx; i < segs.length; i++) {
+            const pair = splitTopLevelTokens(segs[i]);
+            if (pair.length < 2) { valid = false; break; }
+            const x = resolveClipLen(pair[0], w);
+            const y = resolveClipLen(pair[1], h);
+            if (!Number.isFinite(x) || !Number.isFinite(y)) { valid = false; break; }
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+          if (valid && minX <= maxX && minY <= maxY) {
+            return {
+              left: Math.max(rect.left, rect.left + minX),
+              right: Math.min(rect.right, rect.left + maxX),
+              top: Math.max(rect.top, rect.top + minY),
+              bottom: Math.min(rect.bottom, rect.top + maxY),
+            };
+          }
+        }
+        return rect;
       };
       let ancestorClipped = false;
       if (!inTopLayer(panel)) {
         const startEl = posEl !== panel && inTopLayer(posEl) ? panel : posEl;
+        const paintRect = shrinkRectByClipPath(panel, {
+          left: panelRect.left,
+          right: panelRect.right,
+          top: panelRect.top,
+          bottom: panelRect.bottom,
+        });
         let position = getComputedStyle(startEl).position;
         let cur = composedParentOf(startEl);
         const clampMid = (lo, hi, a, b) => {
@@ -9059,125 +9064,54 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               (!isInFlowDisclosure && overflowY === "auto" && overflowX === "hidden");
             if (clipsX || clipsY) {
               const cRect = cur.getBoundingClientRect();
-              const overRight = clipsX ? panelRect.right - cRect.right : 0;
-              const overLeft = clipsX ? cRect.left - panelRect.left : 0;
-              const overBottom = clipsY ? panelRect.bottom - cRect.bottom : 0;
-              const overTop = clipsY ? cRect.top - panelRect.top : 0;
+              const ocm = resolveOverflowClipInfo(cur, cst, cRect.width, cRect.height);
+              const clipLeft = cRect.left + ocm.padL;
+              const clipRight = cRect.left + ocm.padR;
+              const clipTop = cRect.top + ocm.padT;
+              const clipBottom = cRect.top + ocm.padB;
+              const overRight = clipsX ? paintRect.right - clipRight : 0;
+              const overLeft = clipsX ? clipLeft - paintRect.left : 0;
+              const overBottom = clipsY ? paintRect.bottom - clipBottom : 0;
+              const overTop = clipsY ? clipTop - paintRect.top : 0;
               const over = Math.max(overRight, overLeft, overBottom, overTop);
               if (over > 2) {
-                // Sample across each overflowing slice (near edge, mid, far end) so neither partial
-                // overflow-clip-margin nor the panel's own edge clip-path masks the true clipping boundary.
-                const left = Math.max(0, panelRect.left + 1);
-                const right = Math.min(window.innerWidth - 1, panelRect.right - 1);
-                const top = Math.max(0, panelRect.top + 1);
-                const bottom = Math.min(window.innerHeight - 1, panelRect.bottom - 1);
+                const left = Math.max(0, paintRect.left + 1);
+                const right = Math.min(window.innerWidth - 1, paintRect.right - 1);
+                const top = Math.max(0, paintRect.top + 1);
+                const bottom = Math.min(window.innerHeight - 1, paintRect.bottom - 1);
                 if (left > right || top > bottom) break;
-                const midX = clampMid(left, right, clipsX ? cRect.left : -Infinity, clipsX ? cRect.right : Infinity);
-                const midY = clampMid(top, bottom, clipsY ? cRect.top : -Infinity, clipsY ? cRect.bottom : Infinity);
-                const edgeSpecs = [];
-                if (overBottom > 2 && bottom > cRect.bottom) {
-                  const near = Math.min(bottom, Math.max(top, cRect.bottom + 1));
-                  edgeSpecs.push({ dir: "bottom", over: overBottom, bound: cRect.bottom, near, far: bottom, pt: (v) => [midX, v] });
-                }
-                if (overTop > 2 && top < cRect.top) {
-                  const near = Math.max(top, Math.min(bottom, cRect.top - 1));
-                  edgeSpecs.push({ dir: "top", over: overTop, bound: cRect.top, near, far: top, pt: (v) => [midX, v] });
-                }
-                if (overRight > 2 && right > cRect.right) {
-                  const near = Math.min(right, Math.max(left, cRect.right + 1));
-                  edgeSpecs.push({ dir: "right", over: overRight, bound: cRect.right, near, far: right, pt: (v) => [v, midY] });
-                }
-                if (overLeft > 2 && left < cRect.left) {
-                  const near = Math.max(left, Math.min(right, cRect.left - 1));
-                  edgeSpecs.push({ dir: "left", over: overLeft, bound: cRect.left, near, far: left, pt: (v) => [v, midY] });
-                }
-                const candidateEdges = [];
-                for (const spec of edgeSpecs) {
-                  const vals = [spec.far, (spec.near + spec.far) / 2, spec.near];
-                  const missed = [];
-                  let nearHit = false;
-                  for (let i = 0; i < vals.length; i++) {
-                    const [px, py] = spec.pt(vals[i]);
-                    const hit = panelAt(px, py);
-                    if (!hit) missed.push([px, py]);
-                    else if (i === 2) nearHit = true;
-                  }
-                  if (missed.length > 0) candidateEdges.push({ spec, missed, nearHit });
-                }
-                if (candidateEdges.length > 0) {
-                  const hasPanelClipPath = getComputedStyle(panel).clipPath !== "none";
-                  const confirmedEdges = withoutAncestorClip(cur, () => {
-                    const afterRect = panel.getBoundingClientRect();
-                    const dx = afterRect.left - panelRect.left;
-                    const dy = afterRect.top - panelRect.top;
-                    return candidateEdges.filter(({ missed }) =>
-                      missed.some(([px, py]) => {
-                        const tx = px + dx;
-                        const ty = py + dy;
-                        if (tx >= 0 && tx < window.innerWidth && ty >= 0 && ty < window.innerHeight) {
-                          return panelAt(tx, ty);
-                        }
-                        return (
-                          !hasPanelClipPath &&
-                          px > afterRect.left &&
-                          px < afterRect.right &&
-                          py > afterRect.top &&
-                          py < afterRect.bottom &&
-                          panelAt(px, py)
-                        );
-                      })
-                    );
+                const midX = clampMid(left, right, clipsX ? clipLeft : -Infinity, clipsX ? clipRight : Infinity);
+                const midY = clampMid(top, bottom, clipsY ? clipTop : -Infinity, clipsY ? clipBottom : Infinity);
+                ancestorClipped =
+                  (overBottom > 2 && bottom > clipBottom && !panelAt(midX, bottom)) ||
+                  (overTop > 2 && top < clipTop && !panelAt(midX, top)) ||
+                  (overRight > 2 && right > clipRight && !panelAt(right, midY)) ||
+                  (overLeft > 2 && left < clipLeft && !panelAt(left, midY));
+                if (ancestorClipped) {
+                  const reason =
+                    paintContain && cst.overflowX === "visible" && cst.overflowY === "visible"
+                      ? "contain:paint"
+                      : cst.overflowX === "clip" || cst.overflowY === "clip"
+                        ? "overflow:clip"
+                        : "overflow:hidden";
+                  findings.push({
+                    code: "ANCESTOR_CLIPPING",
+                    severity: "error",
+                    target: targetMeta(panel),
+                    measured: {
+                      clippedByPx: Math.round(over),
+                      ancestorSelector: buildSelector(cur),
+                    },
+                    cause:
+                      "Opened panel is clipped by ancestor " +
+                      reason +
+                      " (" +
+                      buildSelector(cur) +
+                      ") by " +
+                      Math.round(over) +
+                      "px",
                   });
-                  if (confirmedEdges.length > 0) {
-                    let measuredClip = 0;
-                    for (const { spec, nearHit } of confirmedEdges) {
-                      let edgeClip = spec.over;
-                      // If pixels just past cRect still hit the panel (e.g. overflow-clip-margin),
-                      // locate the actual painted clip boundary to report true pixel loss.
-                      if (nearHit) {
-                        let lo = spec.near;
-                        let hi = spec.far;
-                        for (let step = 0; step < 8; step++) {
-                          const mid = (lo + hi) / 2;
-                          const [px, py] = spec.pt(mid);
-                          if (panelAt(px, py)) lo = mid;
-                          else hi = mid;
-                        }
-                        if (spec.dir === "bottom") edgeClip = Math.max(0, panelRect.bottom - lo);
-                        else if (spec.dir === "top") edgeClip = Math.max(0, lo - panelRect.top);
-                        else if (spec.dir === "right") edgeClip = Math.max(0, panelRect.right - lo);
-                        else if (spec.dir === "left") edgeClip = Math.max(0, lo - panelRect.left);
-                      }
-                      if (edgeClip > measuredClip) measuredClip = edgeClip;
-                    }
-                    if (measuredClip > 2) {
-                      ancestorClipped = true;
-                      const reason =
-                        paintContain && cst.overflowX === "visible" && cst.overflowY === "visible"
-                          ? "contain:paint"
-                          : cst.overflowX === "clip" || cst.overflowY === "clip"
-                            ? "overflow:clip"
-                            : "overflow:hidden";
-                      findings.push({
-                        code: "ANCESTOR_CLIPPING",
-                        severity: "error",
-                        target: targetMeta(panel),
-                        measured: {
-                          clippedByPx: Math.round(measuredClip),
-                          ancestorSelector: buildSelector(cur),
-                        },
-                        cause:
-                          "Opened panel is clipped by ancestor " +
-                          reason +
-                          " (" +
-                          buildSelector(cur) +
-                          ") by " +
-                          Math.round(measuredClip) +
-                          "px",
-                      });
-                      break;
-                    }
-                  }
+                  break;
                 }
               }
             }

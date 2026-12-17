@@ -240,6 +240,100 @@ for (const browser of browsers) {
     headerStyle: "position: relative; height: 64px; overflow: hidden;",
     panelStyle: absoluteMenu,
   }), ["ANCESTOR_CLIPPING"], "#hdr");
+  checkPanel("compound contain: layout paint clips a floating menu", menuPage({
+    headerStyle: "position: relative; height: 64px; contain: layout paint;",
+    panelStyle: absoluteMenu,
+  }), ["ANCESTOR_CLIPPING"], "#hdr");
+  checkPanel("content-visibility: auto clips a floating menu", menuPage({
+    headerStyle: "position: relative; height: 64px; content-visibility: auto;",
+    panelStyle: absoluteMenu,
+  }), ["ANCESTOR_CLIPPING"], "#hdr");
+  test(`${browser}: non-clipping inner clip-margin delegates attribution to clipping outer ancestor`, async () => {
+    const html = menuPage({
+      outerStyle: "position: relative; height: 80px; overflow: hidden;",
+      headerStyle: "position: relative; height: 100px; overflow: clip; overflow-clip-margin: 160px;",
+      panelStyle: absoluteMenu,
+    });
+    await withServer(
+      () => new Response(html, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        const v = report.violations[0]!;
+        expect(v.measured.ancestorSelector).toBe(browser === "webkit" ? "#hdr" : "#outer");
+        // Chromium scrolls #outer (overflow:hidden) by 21px to bring the focused first item into view.
+        const expectedPx = browser === "webkit" ? 128 : browser === "chromium" ? 127 : 148;
+        expect(Math.abs(Number(v.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(2);
+      },
+    );
+  }, 15_000);
+  test(`${browser}: scrolled overflow:hidden ancestor keeps detecting clipping and preserves exact style attribute`, async () => {
+    const styleVal = "position:relative;height:100px;overflow:hidden";
+    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Scrolled Clipping</title>
+<style>
+  body { margin: 0; color: #111111; background: #ffffff; font-family: sans-serif; }
+  button { min-width: 80px; min-height: 44px; color: #111111; background: #ffffff; border: 1px solid #111111; padding: 8px 12px; }
+  button:focus-visible { outline: 3px solid #111111; outline-offset: 2px; }
+  #menu { position: absolute; top: 748px; left: 8px; width: 200px; height: 180px; background: #ffffff; color: #111111; border: 1px solid #111111; padding: 8px; box-sizing: border-box; z-index: 20; }
+  #menu:not([hidden]) { display: flex; flex-direction: column; gap: 8px; }
+  #menu[hidden] { display: none; }
+</style></head><body>
+<header id="hdr" style="${styleVal}">
+  <div style="height: 700px;"></div>
+  <button id="open" type="button" aria-haspopup="menu" aria-controls="menu" aria-expanded="false">Menu</button>
+  <div style="height: 400px;"></div>
+  <div id="menu" role="menu" hidden>
+    <button role="menuitem" id="i1">One</button>
+    <button role="menuitem" id="i2">Two</button>
+  </div>
+</header>
+<script>
+  const hdr = document.getElementById("hdr");
+  hdr.scrollTop = 700;
+  const btn = document.getElementById("open");
+  const menu = document.getElementById("menu");
+  const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+  btn.addEventListener("click", () => {
+    const open = menu.hidden;
+    menu.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    if (open) items[0].focus();
+  });
+  menu.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { menu.hidden = true; btn.setAttribute("aria-expanded", "false"); btn.focus(); return; }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const idx = items.indexOf(document.activeElement);
+      items[(idx + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+    }
+  });
+</script></body></html>`;
+    await withServer(
+      () => new Response(html, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector).toBe("#hdr");
+        expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - 128)).toBeLessThanOrEqual(2);
+      },
+    );
+    const instance = await playwright[browser].launch();
+    try {
+      const page = await instance.newPage({ viewport: { width: 800, height: 600 } });
+      await page.setContent(html);
+      await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      await page.click("#open");
+      const rawStyleAfter = await page.evaluate(() => {
+        window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        return document.getElementById("hdr")!.getAttribute("style");
+      });
+      expect(rawStyleAfter).toBe(styleVal);
+    } finally {
+      await instance.close();
+    }
+  }, 20_000);
   test(`${browser}: overflow-clip-margin reduces measured clippedByPx to true painted loss`, async () => {
     const html = menuPage({
       headerStyle: "position: relative; height: 64px;",
