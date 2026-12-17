@@ -10192,7 +10192,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 while (a && a !== document.body && a !== document.documentElement) {
                   const acs = getComputedStyle(a);
                   if (hasPaintContain(acs) || acs.overflowX !== "visible" || acs.overflowY !== "visible") {
-                    list.push({ el: a, cs: acs });
+                    const ar = a.getBoundingClientRect();
+                    const mayClipPanel =
+                      hasNonAxisTransform(a) ||
+                      ar.bottom < panelRect.bottom + 2 ||
+                      ar.top > panelRect.top - 2 ||
+                      ar.right < panelRect.right + 2 ||
+                      ar.left > panelRect.left - 2;
+                    if (mayClipPanel) list.push({ el: a, cs: acs });
                   }
                   if (inTopLayer(a)) break;
                   a = composedParentOf(a);
@@ -10632,6 +10639,39 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     // with zero DOM attribute mutations and zero [style*=...] selector side effects.
                     const tryScanByShiftingChild = (targetEl, fine) => {
                       if (curRotated || !(targetEl instanceof HTMLElement)) return null;
+                      // Do not use child-shifting if an outer ancestor above targetEl has clip-path/mask-image
+                      // or clips panel along the measured axis, since shifting child into targetEl could also
+                      // shift it inside that outer clipper and misattribute the outer clip to targetEl.
+                      if (!inTopLayer(targetEl)) {
+                        let oa = composedParentOf(targetEl);
+                        while (oa && oa instanceof Element) {
+                          const oacs = getComputedStyle(oa);
+                          if (
+                            (oacs.clipPath && oacs.clipPath !== "none") ||
+                            (oacs.maskImage && oacs.maskImage !== "none") ||
+                            (oacs.webkitMaskImage && oacs.webkitMaskImage !== "none")
+                          ) {
+                            return null;
+                          }
+                          if (oa !== document.body && oa !== document.documentElement) {
+                            const oaClipsMain =
+                              hasPaintContain(oacs) ||
+                              (isY ? oacs.overflowY !== "visible" : oacs.overflowX !== "visible");
+                            if (oaClipsMain) {
+                              if (hasNonAxisTransform(oa)) return null;
+                              const oaRect = oa.getBoundingClientRect();
+                              const oaEdge = isY
+                                ? (positiveDir ? oaRect.bottom : oaRect.top)
+                                : (positiveDir ? oaRect.right : oaRect.left);
+                              if (positiveDir ? oaEdge < panelEnd + 2 : oaEdge > panelEnd - 2) {
+                                return null;
+                              }
+                            }
+                          }
+                          if (inTopLayer(oa)) break;
+                          oa = composedParentOf(oa);
+                        }
+                      }
                       let shiftTarget = panel;
                       while (shiftTarget && composedParentOf(shiftTarget) !== targetEl) {
                         shiftTarget = composedParentOf(shiftTarget);
@@ -10674,12 +10714,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       const pDet = parentM.a * parentM.d - parentM.b * parentM.c;
                       const parentInv = Math.abs(pDet) > 1e-6 ? parentM.inverse() : { a: 1, b: 0, c: 0, d: 1 };
                       const s0 = shiftTarget.getBoundingClientRect();
-                      const chunkLen = Math.max(4, winSpan - 2);
-                      const chunkStep = Math.max(3, chunkLen - 2);
+                      const shiftCs = getComputedStyle(shiftTarget);
+                      const origShiftTransform = shiftCs.transform && shiftCs.transform !== "none" ? shiftCs.transform : "";
+                      let shiftHasActiveTranslate = false;
+                      try {
+                        shiftHasActiveTranslate = shiftTarget.getAnimations().some(
+                          (a) => a.playState !== "idle" && a.playState !== "finished" && a.transitionProperty === "translate",
+                        );
+                      } catch {}
+                      let baseShiftTx = 0;
+                      let baseShiftTy = 0;
+                      const baseShiftTStr = (shiftCs.translate || "none").trim();
+                      if (baseShiftTStr !== "none") {
+                        const tToks = baseShiftTStr.split(/\\s+/);
+                        if (tToks[0] && tToks[0].endsWith("px")) baseShiftTx = parseFloat(tToks[0]) || 0;
+                        if (tToks[1] && tToks[1].endsWith("px")) baseShiftTy = parseFloat(tToks[1]) || 0;
+                      }
+                      const chunkLen = Math.max(4, winSpan - 1);
+                      const chunkStep = Math.max(3, chunkLen - 1);
                       const chunks = [];
                       const totalSpan = Math.abs(origScanEnd - origScanStart);
-                      const numChunks = Math.min(16, Math.max(1, Math.ceil(totalSpan / chunkStep)));
-                      for (let ci = 0; ci < numChunks; ci++) {
+                      const neededChunks = Math.max(1, Math.ceil(totalSpan / chunkStep));
+                      // Never silently truncate: fall back if the window is too narrow for <=64 chunks.
+                      if (neededChunks > 64) return null;
+                      for (let ci = 0; ci < neededChunks; ci++) {
                         if (positiveDir) {
                           const lo = origScanStart + ci * chunkStep;
                           const hi = Math.min(origScanEnd, lo + chunkLen);
@@ -10700,25 +10758,63 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         const localDx = parentInv.a * wantDx + parentInv.c * wantDy;
                         const localDy = parentInv.b * wantDx + parentInv.d * wantDy;
                         let shiftAnim = null;
+                        let shiftSheet = null;
                         try {
+                          const verifyRigidShift = () => {
+                            const p1 = panel.getBoundingClientRect();
+                            const s1 = shiftTarget.getBoundingClientRect();
+                            const actualDx = p1.left - panelRect.left;
+                            const actualDy = p1.top - panelRect.top;
+                            const sDx = s1.left - s0.left;
+                            const sDy = s1.top - s0.top;
+                            if (
+                              Math.abs(actualDx - wantDx) <= 1.5 &&
+                              Math.abs(actualDy - wantDy) <= 1.5 &&
+                              Math.abs(actualDx - sDx) <= 1.5 &&
+                              Math.abs(actualDy - sDy) <= 1.5
+                            ) {
+                              return { actualDx, actualDy };
+                            }
+                            return null;
+                          };
+                          // Tier 1: WAAPI translate (composite: add) — zero DOM mutation, bypasses transform !important.
                           shiftAnim = shiftTarget.animate(
                             [{ translate: localDx + "px " + localDy + "px" }, { translate: localDx + "px " + localDy + "px" }],
                             { duration: 1, fill: "forwards", composite: "add" },
                           );
-                          const p1 = panel.getBoundingClientRect();
-                          const s1 = shiftTarget.getBoundingClientRect();
-                          const actualDx = p1.left - panelRect.left;
-                          const actualDy = p1.top - panelRect.top;
-                          const sDx = s1.left - s0.left;
-                          const sDy = s1.top - s0.top;
-                          if (
-                            Math.abs(actualDx - wantDx) > 1.5 ||
-                            Math.abs(actualDy - wantDy) > 1.5 ||
-                            Math.abs(actualDx - sDx) > 1.5 ||
-                            Math.abs(actualDy - sDy) > 1.5
-                          ) {
+                          let verified = verifyRigidShift();
+                          if (!verified) {
+                            try { shiftAnim.cancel(); } catch {}
+                            shiftAnim = null;
+                            // Tier 2: WAAPI transform — zero DOM mutation, bypasses translate: none !important.
+                            const nextTr = origShiftTransform
+                              ? "translate(" + localDx + "px, " + localDy + "px) " + origShiftTransform
+                              : "translate(" + localDx + "px, " + localDy + "px)";
+                            shiftAnim = shiftTarget.animate(
+                              [{ transform: nextTr }, { transform: nextTr }],
+                              { duration: 1, fill: "forwards" },
+                            );
+                            verified = verifyRigidShift();
+                          }
+                          if (!verified && !shiftHasActiveTranslate) {
+                            if (shiftAnim) {
+                              try { shiftAnim.cancel(); } catch {}
+                              shiftAnim = null;
+                            }
+                            // Tier 3: adoptedStyleSheets translate — zero DOM mutation when both translate and transform have stylesheet !important.
+                            const sheetOv = createAdoptedOverride(shiftTarget);
+                            if (sheetOv) {
+                              shiftSheet = sheetOv;
+                              const supVal = buildSuppressedTransitionPropValue(shiftTarget, shiftCs, ["translate"]);
+                              if (sheetOv.set("translate", (baseShiftTx + localDx) + "px " + (baseShiftTy + localDy) + "px", supVal)) {
+                                verified = verifyRigidShift();
+                              }
+                            }
+                          }
+                          if (!verified) {
                             return null;
                           }
+                          const { actualDx, actualDy } = verified;
                           const dCross = isY ? actualDx : actualDy;
                           const dMain = isY ? actualDy : actualDx;
                           const startScan = positiveDir ? Math.max(winMin, cLo + dMain) : Math.min(winMax, cHi + dMain);
@@ -10808,6 +10904,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         } finally {
                           if (shiftAnim) {
                             try { shiftAnim.cancel(); } catch {}
+                          }
+                          if (shiftSheet) {
+                            try { shiftSheet.restore(); } catch {}
                           }
                         }
                       }
