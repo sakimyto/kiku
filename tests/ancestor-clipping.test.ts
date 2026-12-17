@@ -240,20 +240,81 @@ for (const browser of browsers) {
     popoverStyle: "position:fixed; inset:48px auto auto 8px; width:260px; height:224px; overflow:visible; contain:paint; margin:0; padding:0; border:0",
     panelStyle: absoluteMenu + " clip-path:circle(80px);",
   }), []);
-  checkPanel("scaled ancestor still detects clipping of a clip-path menu", menuPage({
-    headerStyle: "position: relative; width: 260px; height: 198px; overflow: hidden; transform: scale(0.5); transform-origin: top left;",
-    panelStyle: absoluteMenu + " clip-path: inset(0 0 16px);",
-  }), ["ANCESTOR_CLIPPING"], "#hdr");
+  checkPanel("panel own clip-path matching ancestor boundary exactly is not misattributed", menuPage({
+    headerStyle: "position: relative; height: 64px;",
+    wrapInPopover: true,
+    popoverStyle: "position:fixed; inset:48px auto auto 8px; width:260px; height:222px; overflow:visible; contain:paint; margin:0; padding:0; border:0",
+    panelStyle: absoluteMenu + " clip-path:inset(0 0 6px);",
+  }), []);
+  test(`${browser}: scaled ancestor still detects clipping of a clip-path menu with true painted loss`, async () => {
+    const html = menuPage({
+      headerStyle: "position: relative; width: 260px; height: 198px; overflow: hidden; transform: scale(0.5); transform-origin: top left;",
+      panelStyle: absoluteMenu + " clip-path: inset(0 0 16px);",
+    });
+    await withServer(
+      () => new Response(html, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector).toBe("#hdr");
+        expect(Number(report.violations[0]?.measured.clippedByPx)).toBeGreaterThanOrEqual(6);
+        expect(Number(report.violations[0]?.measured.clippedByPx)).toBeLessThanOrEqual(9);
+      },
+    );
+  }, 15_000);
   checkPanel("scaled-up contain:paint popover does not misattribute panel own clip-path", menuPage({
     headerStyle: "position: relative; height: 64px;",
     wrapInPopover: true,
     popoverStyle: "position:fixed; inset:20px auto auto 8px; width:260px; height:224px; overflow:visible; contain:paint; transform: scale(2); transform-origin: top left; margin:0; padding:0; border:0",
     panelStyle: absoluteMenu + " clip-path: inset(0 0 6px);",
   }), []);
+  checkPanel("scaled ancestor border-bottom still detects clipping at the true scaled padding edge", menuPage({
+    headerStyle: "position: relative; width: 260px; height: 200px; overflow: hidden; border-bottom: 8px solid #111111; transform: scale(2); transform-origin: top left;",
+    panelStyle: absoluteMenu,
+  }), ["ANCESTOR_CLIPPING"], "#hdr");
+  test(`${browser}: off-center circle clip-path still detects ancestor clipping with true painted loss`, async () => {
+    const html = menuPage({
+      headerStyle: "position: relative; width: 260px; height: 190px; overflow: hidden;",
+      panelStyle: absoluteMenu + " clip-path: circle(60px at 35px 104px);",
+    });
+    await withServer(
+      () => new Response(html, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector).toBe("#hdr");
+        expect(Number(report.violations[0]?.measured.clippedByPx)).toBeGreaterThanOrEqual(18);
+        expect(Number(report.violations[0]?.measured.clippedByPx)).toBeLessThanOrEqual(26);
+      },
+    );
+  }, 15_000);
   checkPanel("transformed overflow:clip ancestor follows live browser clip-margin painting", menuPage({
     headerStyle: "position: relative; height: 204px; transform: translate(0, 0); overflow: clip; overflow-clip-margin: 30px;",
     panelStyle: absoluteMenu,
   }), browser === "firefox" ? [] : ["ANCESTOR_CLIPPING"], "#hdr");
+  test(`${browser}: transformed overflow:clip with panel clip-path reports true painted loss only`, async () => {
+    const html = menuPage({
+      headerStyle: "position: relative; height: 204px; transform: translate(0, 0); overflow: clip; overflow-clip-margin: 30px;",
+      panelStyle: absoluteMenu + " clip-path: inset(0 0 12px);",
+    });
+    await withServer(
+      () => new Response(html, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        if (browser === "firefox") {
+          expect(report.violations.map((v) => v.code)).toEqual([]);
+        } else {
+          expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+          expect(report.violations[0]?.measured.ancestorSelector).toBe("#hdr");
+          expect(Number(report.violations[0]?.measured.clippedByPx)).toBeGreaterThanOrEqual(10);
+          expect(Number(report.violations[0]?.measured.clippedByPx)).toBeLessThanOrEqual(14);
+        }
+      },
+    );
+  }, 15_000);
   checkPanel("a clipping manual popover with data-side positioner attribute still flags its child menu", menuPage({
     headerStyle: "position: relative; height: 64px;",
     wrapInPopover: true,
